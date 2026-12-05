@@ -1,0 +1,165 @@
+{
+  "release": "0.8.35",
+  "release_kind": "Active implementation release on dev/0.8.35: publishable scale/latency benchmarking, runner upgrades (sdk.experiment.v2, competitive.experiment.v3, 4 drivers incl. read+write MCP), four competitive & cross-platform evaluation tracks on the frozen 0.8.34 surface, and 6 approved pre-1.0 verification hardening harnesses.",
+  "board": "dev/plans/runs/STATUS-0.8.35.md",
+  "plan": "dev/plans/0.8.35/plan.md",
+  "master": "dev/plans/0.8.35/plan.md",
+  "active_ref": "refs/heads/dev/0.8.35",
+  "baseline_ref": "origin/main",
+  "schema_version": 40,
+  "schema_version_source": "pub const SCHEMA_VERSION in src/rust/crates/fathomdb-schema/src/lib.rs (frozen at Schema 40 from 0.8.34)",
+  "ladder": [
+    {
+      "slice": 10,
+      "short": "PREWORK-AND-RUNNER-UPGRADE",
+      "title": "Prework triage execution, TRACK-RUNNER-STATUS.md reconciliation, sdk.experiment.v2 & competitive.experiment.v3 runner upgrade, 4 drivers (incl. read+write MCP), cross-platform RSS, CIs, and CI smoke",
+      "depends_on": [],
+      "status": "NOT_STARTED",
+      "sha": null,
+      "design_refs": [
+        "dev/plans/0.8.35/plan.md",
+        "dev/plans/0.8.35/scope.md",
+        "dev/plans/0.8.35/prework/slice-9-triage.md",
+        "dev/plans/0.8.35/slice-10/plan.md"
+      ]
+    },
+    {
+      "slice": 20,
+      "short": "COMPETITIVE-ADAPTERS",
+      "title": "Competitive adapter build and $0 dry-run validation (SQLite+FTS5/sqlite-vec, LanceDB, Mem0, Graphiti/Zep, Kuzu, SurrealDB, HippoRAG-2)",
+      "depends_on": [
+        10
+      ],
+      "status": "NOT_STARTED",
+      "sha": null,
+      "design_refs": [
+        "dev/plans/0.8.35/plan.md",
+        "dev/plans/0.8.35/scope.md"
+      ]
+    },
+    {
+      "slice": 30,
+      "short": "TRACKS-ONE-FOUR",
+      "title": "Track 1 & Track 4 execution (Evidence Sufficiency, Embedded Retrieval vs. SQLite/LanceDB, Cross-SDK/MCP/Hardware Matrix)",
+      "depends_on": [
+        20
+      ],
+      "status": "NOT_STARTED",
+      "sha": null,
+      "design_refs": [
+        "dev/plans/0.8.35/plan.md",
+        "dev/plans/0.8.35/scope.md"
+      ]
+    },
+    {
+      "slice": 40,
+      "short": "TRACKS-TWO-THREE",
+      "title": "Track 2 & Track 3 execution (Agent Memory vs. Mem0/Graphiti/Zep + Property Graph/Multi-Hop vs. Kuzu/SurrealDB/HippoRAG-2)",
+      "depends_on": [
+        20
+      ],
+      "status": "NOT_STARTED",
+      "sha": null,
+      "design_refs": [
+        "dev/plans/0.8.35/plan.md",
+        "dev/plans/0.8.35/scope.md"
+      ]
+    },
+    {
+      "slice": 45,
+      "short": "VERIFICATION-HARDENING",
+      "title": "Pre-1.0 verification hardening: GPU-concurrent backup/compact, loopback/tmpfs ENOSPC, SIGKILL mid-import, non-hard_link fallback, cargo-fuzz export/cursor targets, and stateful lifecycle soak",
+      "depends_on": [
+        10
+      ],
+      "status": "NOT_STARTED",
+      "sha": null,
+      "design_refs": [
+        "dev/plans/0.8.35/plan.md",
+        "dev/plans/0.8.35/scope.md"
+      ]
+    },
+    {
+      "slice": 50,
+      "short": "AUDIT-DOCS-AND-PUBLISH",
+      "title": "Independent result audit, docs/benchmarks/ authoring, full qualification, and HITL-gated publication",
+      "depends_on": [
+        30,
+        40,
+        45
+      ],
+      "status": "NOT_STARTED",
+      "sha": null,
+      "design_refs": [
+        "dev/plans/0.8.35/plan.md",
+        "dev/plans/0.8.35/scope.md"
+      ]
+    }
+  ],
+  "landed": [],
+  "remaining_ladder": [
+    10,
+    20,
+    30,
+    40,
+    45,
+    50
+  ],
+  "next_slice": 10,
+  "decisions": {
+    "ruled": [
+      {
+        "id": "HITL-01",
+        "topic": "Competitor final shortlist",
+        "ruling": "Approved (2026-12-05): LanceDB in Track 1 (alongside SQLite+FTS5 and SQLite+FTS5+sqlite-vec); both Graphiti/Zep and HippoRAG-2 required in Tracks 2/3.",
+        "source": "dev/plans/0.8.35/plan.md"
+      },
+      {
+        "id": "HITL-02",
+        "topic": "Priced LLM judge/reader budget and model pin",
+        "ruling": "Approved (2026-12-05): $50 total dollar cap; Gemini Hydrogen pinned as reader/judge model for Track 1 and Track 2.",
+        "source": "dev/plans/0.8.35/plan.md"
+      },
+      {
+        "id": "HITL-03",
+        "topic": "Held-out Design-Controls corpus source",
+        "ruling": "Approved (2026-12-05): Track 1 Design-Controls / Evidence Sufficiency corpus will initially not be an authored open-license benchmark committed with FathomDB for verbatim external reproduction (disclose corpus availability in docs/benchmarks/).",
+        "source": "dev/plans/0.8.35/plan.md"
+      },
+      {
+        "id": "HITL-04",
+        "topic": "Pre-1.0 verification hardening scope (6 0.8.34 adequacy items)",
+        "ruling": "Approved (2026-12-05): keep and add all 6 verification items into 0.8.35 (Slice 45 / R35-08).",
+        "source": "dev/plans/0.8.35/plan.md"
+      }
+    ],
+    "unruled": []
+  },
+  "publish_gate": {
+    "status": "PREWORK_OPEN",
+    "publication_authorized": false,
+    "scope": "Phase A Prework (Slices 0-9) in progress on dev/0.8.35; Slice 10+ execution and v0.8.35 publication require explicit HITL gates."
+  },
+  "release_readiness": {
+    "status": "IN_PROGRESS",
+    "publication_authorized": false,
+    "pages_publication_authorized": false
+  },
+  "generated_views": [
+    {
+      "id": "plan-immediate-next",
+      "file": "dev/plans/0.8.35/plan.md",
+      "location": "Master plan immediate next action"
+    },
+    {
+      "id": "status-current-state",
+      "file": "dev/plans/runs/STATUS-0.8.35.md",
+      "location": "Live board current state"
+    },
+    {
+      "id": "status-next-action",
+      "file": "dev/plans/runs/STATUS-0.8.35.md",
+      "location": "Live board next action"
+    }
+  ]
+}

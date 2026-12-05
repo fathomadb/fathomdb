@@ -1,8 +1,8 @@
 ---
-title: FathomDB 0.8.35 release scope — publishable benchmarking, runner upgrades and competitive evaluations
-status: PROPOSED
+title: FathomDB 0.8.35 release scope — publishable benchmarking, runner upgrades, competitive evaluations, and pre-1.0 verification hardening
+status: ACTIVE
 target_release: 0.8.35
-date: 2026-11-21
+date: 2026-12-05
 ---
 
 # FathomDB 0.8.35 release scope
@@ -57,12 +57,15 @@ Build on the existing config-driven coordinators on `main`
   - Maintain fast deterministic CI smoke checks for config validation, rerun
     repeatability (identical treatment hashes), and driver contracts (measuring
     correctness only — no tamper-test bloat).
-- **Benchmark artifact hygiene & optional gate timing review**:
+- **Benchmark artifact hygiene, legacy reconciliation & optional gate timing review**:
   - Enforce `scripts/check-dev-hygiene.sh` throughout the campaign: keep raw
     multi-hundred-MB benchmark traces and run outputs outside git (`data/` or
     external/release archives, never inside `dev/plans/`), committing only
     pinned experiment manifests and generated summary tables/charts in
     `docs/benchmarks/`.
+  - Reconcile/supersede pre-`0.8.35` entries in
+    [TRACK-RUNNER-STATUS.md](../../performance-benchmarking/TRACK-RUNNER-STATUS.md)
+    so published `0.8.35` tables and active track states are unambiguous.
   - Optional quality-of-life follow-up if full-gate wall-clock remains a
     bottleneck: profile and parallelize the slowest serial suites in
     `scripts/agent-verify.sh` without weakening any check.
@@ -70,17 +73,20 @@ Build on the existing config-driven coordinators on `main`
 ### 2. Competitive benchmark evaluations (four apples-to-apples tracks)
 
 All competitive runs use identical corpora, chunking, and (where applicable)
-identical LLM reader/answerer and judge models on verified installed packages:
+identical LLM reader/answerer and judge models (**Gemini Hydrogen**, **\$50**
+approved total priced-run cap) on verified installed packages:
 
 1. **Track 1 — Evidence Sufficiency & Embedded Retrieval (External Reviewer P0
    flagship)**:
    - **Competitors**: **SQLite + FTS5** (fairly equipped with identical
      revision IDs and source offsets), **SQLite + FTS5 + `sqlite-vec`** (DIY
-     stack), and **LanceDB** or **Chroma** (embedded).
+     stack), and **LanceDB** (embedded).
    - **Corpora & query classes**: Held-out **Design-Controls / Evidence
-     Sufficiency suite** (exact-ID, paraphrase, conflicting-revision,
-     missing-evidence abstention via host policy, and graph-hop) plus
-     **NFCorpus / BEIR** and scale tiers (10k / 50k / 100k).
+     Sufficiency suite** (not initially committed as an open-license corpus
+     with FathomDB; disclose corpus availability in `docs/benchmarks/` —
+     covering exact-ID, paraphrase, conflicting-revision, missing-evidence
+     abstention via host policy, and graph-hop) plus **NFCorpus / BEIR** and
+     scale tiers (10k / 50k / 100k).
    - **Metrics**: complete evidence retrieval, exact citation/span accuracy,
      host-level abstention F1, p50/p95/p99 latency, ingest-to-ready, DB bytes,
      peak RSS.
@@ -113,8 +119,23 @@ identical LLM reader/answerer and judge models on verified installed packages:
 
 - Publish `docs/benchmarks/` containing methodology, hardware/software
   disclosure, summary tables and charts, 95% confidence intervals, one-command
-  reproduction manifests, and an explicit **"What this proves and what it does
-  not establish"** section for every track.
+  reproduction manifests (with explicit corpus-availability disclosure for the
+  non-committed Design-Controls inputs), and an explicit **"What this proves and
+  what it does not establish"** section for every track.
+
+### 4. Pre-1.0 verification hardening (approved `0.8.34` adequacy items)
+
+- Real `CandleBgeEmbedder` + CUDA/Tegra concurrent `Engine::backup()` /
+  `Engine::compact()` test on RTX 3090 / Jetson Orin.
+- Real loopback/`tmpfs` `ENOSPC` fault injection during `migrate`, `backup`,
+  `export`, and `import` (`PR-09`).
+- `SIGKILL` mid-`fathomdb import` recovery test.
+- Non-`hard_link` filesystem (`FAT32`/FUSE) fallback runtime test for
+  `promote_file_no_clobber`.
+- `cargo-fuzz` targets for `logical-export/v2` NDJSON/tar parsers and
+  `DataPlaneIntegrityCursorV1` decoder (`PR-13`).
+- Long-running stateful client-app lifecycle soak harness (`migrate -> embed ->
+  backup -> compact -> MCP -> export/import -> Inspector`).
 
 ## Out of scope
 

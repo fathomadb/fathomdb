@@ -383,7 +383,11 @@ def run(
     pending_queries = [q for q in queries if not store.is_done(q["id"])]
     top_k = int(definition["workload"].get("top_k", 10))
     hipporag_dry_run = bool(settings.get("hipporag_dry_run", client.dry_run))
-    index_dir = artifact_root / "hipporag_index"
+    index_dir = (
+        Path(ctx["checkpoint_root"]) / "hipporag_index"
+        if ctx.get("checkpoint_root")
+        else (artifact_root / "hipporag_index")
+    )
     summary_path = artifact_root / "summary.json"
     summary_path.parent.mkdir(parents=True, exist_ok=True)
 

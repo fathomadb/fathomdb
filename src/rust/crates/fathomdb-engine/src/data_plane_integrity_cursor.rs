@@ -373,6 +373,112 @@ pub(crate) enum StepAbort {
     Error(EngineError),
 }
 
+/// Fuzz/test helper: forge a MAC-valid `fdbdpi1` cursor bound to `conn`'s live snapshot fingerprint.
+#[cfg(all(feature = "operator", feature = "test-hooks"))]
+#[allow(clippy::too_many_arguments)]
+pub fn forge_integrity_cursor_v1_for_fuzz(
+    conn: &Connection,
+    checks: &[DataPlaneIntegrityCheckV1],
+    ci: u32,
+    sp: u32,
+    li: i64,
+    li2: i64,
+    ls1: &str,
+    ls2: &str,
+    si: u32,
+    eff: i64,
+) -> Result<String, EngineError> {
+    let mut sorted = checks.to_vec();
+    sorted.sort_unstable();
+    let (db_id, read_context_key) = load_cursor_auth_material(conn)?;
+    let observed_write_boundary = crate::write_commit::load_next_cursor(conn);
+    let dependency_generation: u64 = conn
+        .query_row("SELECT generation FROM _fathomdb_dependency_state WHERE id=1", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .optional()
+        .map_err(|_| EngineError::Storage)?
+        .and_then(|v| u64::try_from(v).ok())
+        .unwrap_or(0);
+    let projection_generation_id: String = conn
+        .query_row(
+            "SELECT generation_id FROM _fathomdb_projection_generation_current WHERE singleton=1",
+            [],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(|_| EngineError::Storage)?
+        .flatten()
+        .unwrap_or_default();
+    let fp = compute_snapshot_fingerprint(
+        conn,
+        observed_write_boundary,
+        dependency_generation,
+        &projection_generation_id,
+    )?;
+    let cursor = DataPlaneIntegrityCursorV1 {
+        v: CURSOR_VERSION,
+        db: db_id,
+        checks: checks_bitmask(&sorted),
+        eff,
+        fp,
+        pos: CursorPosition { ci, sp, li, li2, ls1: ls1.to_string(), ls2: ls2.to_string(), si },
+    };
+    encode_cursor(&cursor, &read_context_key)
+}
+
+/// Fuzz/test helper: authenticate arbitrary JSON payload bytes with `conn`'s read-context key.
+#[cfg(all(feature = "operator", feature = "test-hooks"))]
+pub fn forge_raw_integrity_cursor_v1_for_fuzz(
+    conn: &Connection,
+    payload_json: &[u8],
+) -> Result<String, EngineError> {
+    let (_db_id, read_context_key) = load_cursor_auth_material(conn)?;
+    let mac = compute_cursor_mac(&read_context_key, payload_json);
+    let b64_payload = base64url_encode(payload_json);
+    Ok(format!("{CURSOR_PREFIX}.{b64_payload}.{mac}"))
+}
+
+/// Fuzz/test helper: decode, authenticate, and verify a `fdbdpi1` cursor against `conn`.
+#[cfg(all(feature = "operator", feature = "test-hooks"))]
+pub fn decode_integrity_cursor_v1_for_fuzz(
+    conn: &Connection,
+    token: &str,
+    checks: &[DataPlaneIntegrityCheckV1],
+) -> Result<(), EngineError> {
+    let mut sorted = checks.to_vec();
+    sorted.sort_unstable();
+    let (db_id, read_context_key) = load_cursor_auth_material(conn)?;
+    let observed_write_boundary = crate::write_commit::load_next_cursor(conn);
+    let dependency_generation: u64 = conn
+        .query_row("SELECT generation FROM _fathomdb_dependency_state WHERE id=1", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .optional()
+        .map_err(|_| EngineError::Storage)?
+        .and_then(|v| u64::try_from(v).ok())
+        .unwrap_or(0);
+    let projection_generation_id: String = conn
+        .query_row(
+            "SELECT generation_id FROM _fathomdb_projection_generation_current WHERE singleton=1",
+            [],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(|_| EngineError::Storage)?
+        .flatten()
+        .unwrap_or_default();
+    let fp = compute_snapshot_fingerprint(
+        conn,
+        observed_write_boundary,
+        dependency_generation,
+        &projection_generation_id,
+    )?;
+    let _ =
+        decode_and_verify_cursor(token, &read_context_key, &db_id, checks_bitmask(&sorted), &fp)?;
+    Ok(())
+}
+
 impl From<EngineError> for StepAbort {
     fn from(err: EngineError) -> Self {
         Self::Error(err)

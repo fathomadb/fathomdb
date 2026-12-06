@@ -175,10 +175,19 @@ fn ac32_fuzz_01_shipping_crates_have_zero_fuzz_dependencies() {
         "fuzz_wire_codecs",
         "fuzz_mcp_jsonrpc",
         "fuzz_export_and_open_recovery",
+        "fuzz_logical_export_v2",
+        "fuzz_integrity_cursor_v1",
     ] {
         assert!(
             root.join("fuzz/fuzz_targets").join(format!("{target}.rs")).is_file(),
             "missing fuzz target {target}.rs"
+        );
+        let corpus_dir = root.join("fuzz/corpus").join(target);
+        assert!(
+            corpus_dir.is_dir()
+                && fs::read_dir(&corpus_dir).is_ok_and(|mut it| it.next().is_some()),
+            "missing non-empty seed corpus for {target} at {}",
+            corpus_dir.display()
         );
     }
 

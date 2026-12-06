@@ -68,6 +68,11 @@ class = "ignored-by-design"
 reason = "Private Slice 130D fresh-process entry point; only a selected bounded Orin lifecycle parent may supply FATHOMDB_SLICE130_CASE and invoke it with --ignored --exact."
 
 [[entry]]
+id = "fathomdb-engine::slice45_gpu_backup_compact::gpu_tegra_bge_concurrent_backup_and_compact"
+class = "ignored-by-design"
+reason = "#[ignore]: requires Tegra/CUDA hardware and pre-warmed offline BGE weights; run explicitly on Jetson Orin."
+
+[[entry]]
 id = "fathomdb-embedder::aarch64_candle_cpu"
 class = "platform-excluded"
 excluded_on = 'not(all(target_arch = "aarch64", target_os = "linux"))'

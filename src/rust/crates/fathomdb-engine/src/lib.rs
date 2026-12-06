@@ -62,6 +62,11 @@ pub use context_pack::{
 mod data_plane_integrity;
 #[cfg(feature = "operator")]
 mod data_plane_integrity_cursor;
+#[cfg(all(feature = "operator", feature = "test-hooks"))]
+pub use data_plane_integrity_cursor::{
+    decode_integrity_cursor_v1_for_fuzz, forge_integrity_cursor_v1_for_fuzz,
+    forge_raw_integrity_cursor_v1_for_fuzz,
+};
 mod day2_ops;
 #[cfg(feature = "operator")]
 pub use connection_runtime::register_sqlite_vec_extension;
@@ -412,7 +417,8 @@ pub use logical_export_v2::{
 };
 #[cfg(any(test, feature = "test-hooks", feature = "operator"))]
 pub use logical_export_v2::{
-    import_logical_archive_v2, ImportAutoVacuum, LogicalImportV2Options, LogicalImportV2Report,
+    import_logical_archive_v2, parse_ndjson_member_bytes, parse_ustar_header_bytes,
+    ImportAutoVacuum, LogicalImportV2Options, LogicalImportV2Report,
 };
 pub use properties::{
     OperationalCollectionInfo, ProjectionTarget, PropertyComparisonOp, PropertyEntityClass,

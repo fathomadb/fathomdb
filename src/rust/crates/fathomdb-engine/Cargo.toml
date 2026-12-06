@@ -371,6 +371,10 @@ required-features = ["operator", "test-hooks"]
 name = "slice50_fuzz_regressions"
 required-features = ["operator", "test-hooks"]
 
+[[test]]
+name = "slice45_gpu_backup_compact"
+required-features = ["embed-cuda", "operator"]
+
 # Slice 50 grouped integration test crates (tests/<group>/main.rs).
 
 [[test]]

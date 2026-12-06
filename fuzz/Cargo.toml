@@ -70,3 +70,17 @@ path = "fuzz_targets/fuzz_export_and_open_recovery.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_logical_export_v2"
+path = "fuzz_targets/fuzz_logical_export_v2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_integrity_cursor_v1"
+path = "fuzz_targets/fuzz_integrity_cursor_v1.rs"
+test = false
+doc = false
+bench = false

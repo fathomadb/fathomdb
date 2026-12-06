@@ -396,6 +396,132 @@ pub fn verify_ustar_archive_bytes(bytes: &[u8]) -> Result<ManifestV2, LogicalExp
     Ok(manifest)
 }
 
+/// Parse and strictly validate a single 512-byte USTAR header block (fuzz/test seam).
+#[cfg(any(test, feature = "test-hooks", feature = "operator"))]
+pub fn parse_ustar_header_bytes(
+    hdr: &[u8; USTAR_BLOCK_SIZE],
+) -> Result<(String, u64), LogicalExportV2Error> {
+    parse_ustar_header(hdr)
+}
+
+/// Parse and validate an in-memory NDJSON member payload for a `logical-export/v2` table (fuzz/test seam).
+#[cfg(any(test, feature = "test-hooks", feature = "operator"))]
+pub fn parse_ndjson_member_bytes(
+    filename: &str,
+    bytes: &[u8],
+    expected_rows: u64,
+) -> Result<u64, LogicalExportV2Error> {
+    let mut cursor = io::BufReader::new(io::Cursor::new(bytes));
+    match filename {
+        FILE_PROJECTION_REGISTRY => stream_ndjson::<ProjectionRegistryExportRowV1, _>(
+            &mut cursor,
+            filename,
+            expected_rows,
+            |_| Ok(()),
+        ),
+        FILE_VECTOR_KINDS => {
+            stream_ndjson::<VectorKindExportRowV1, _>(&mut cursor, filename, expected_rows, |_| {
+                Ok(())
+            })
+        }
+        FILE_OPERATIONAL_COLLECTIONS => stream_ndjson::<OperationalCollectionExportRowV1, _>(
+            &mut cursor,
+            filename,
+            expected_rows,
+            |_| Ok(()),
+        ),
+        FILE_CANONICAL_NODES => stream_ndjson::<CanonicalNodeExportRowV1, _>(
+            &mut cursor,
+            filename,
+            expected_rows,
+            |_| Ok(()),
+        ),
+        FILE_CANONICAL_EDGES => stream_ndjson::<CanonicalEdgeExportRowV1, _>(
+            &mut cursor,
+            filename,
+            expected_rows,
+            |_| Ok(()),
+        ),
+        FILE_OPERATIONAL_MUTATIONS => stream_ndjson::<OperationalMutationExportRowV1, _>(
+            &mut cursor,
+            filename,
+            expected_rows,
+            |_| Ok(()),
+        ),
+        FILE_OPERATIONAL_STATE => stream_ndjson::<OperationalStateExportRowV1, _>(
+            &mut cursor,
+            filename,
+            expected_rows,
+            |_| Ok(()),
+        ),
+        FILE_ARTIFACT_REVISIONS => stream_ndjson::<ArtifactRevisionExportRowV1, _>(
+            &mut cursor,
+            filename,
+            expected_rows,
+            |_| Ok(()),
+        ),
+        FILE_SOURCE_VERSIONS => stream_ndjson::<SourceVersionExportRowV1, _>(
+            &mut cursor,
+            filename,
+            expected_rows,
+            |_| Ok(()),
+        ),
+        FILE_SOURCE_LINKS => {
+            stream_ndjson::<SourceLinkExportRowV1, _>(&mut cursor, filename, expected_rows, |_| {
+                Ok(())
+            })
+        }
+        FILE_SOURCE_DEPENDENCIES => stream_ndjson::<SourceDependencyExportRowV1, _>(
+            &mut cursor,
+            filename,
+            expected_rows,
+            |_| Ok(()),
+        ),
+        FILE_COMMIT_TIMESTAMPS => stream_ndjson::<CommitTimestampExportRowV1, _>(
+            &mut cursor,
+            filename,
+            expected_rows,
+            |_| Ok(()),
+        ),
+        FILE_DEPENDENCY_CLOSURES => stream_ndjson::<DependencyClosureExportRowV1, _>(
+            &mut cursor,
+            filename,
+            expected_rows,
+            |_| Ok(()),
+        ),
+        FILE_ACTUATION_RECEIPTS => stream_ndjson::<ActuationReceiptExportRowV1, _>(
+            &mut cursor,
+            filename,
+            expected_rows,
+            |_| Ok(()),
+        ),
+        FILE_ACTUATION_RECEIPT_SOURCE_REFS => stream_ndjson::<
+            ActuationReceiptSourceRefExportRowV1,
+            _,
+        >(
+            &mut cursor, filename, expected_rows, |_| Ok(())
+        ),
+        FILE_NON_CANONICAL_TERMINAL_CURSORS => stream_ndjson::<NonCanonicalTerminalCursorRowV2, _>(
+            &mut cursor,
+            filename,
+            expected_rows,
+            |_| Ok(()),
+        ),
+        FILE_VECTOR_ROWS => {
+            stream_ndjson::<VectorRowExportV2, _>(&mut cursor, filename, expected_rows, |_| Ok(()))
+        }
+        FILE_EMBED_PROBE => {
+            stream_ndjson::<EmbedProbeExportRowV2, _>(&mut cursor, filename, expected_rows, |_| {
+                Ok(())
+            })
+        }
+        _ => Err(LogicalExportV2Error::new(
+            LogicalExportV2ErrorCode::MalformedArchive,
+            format!("unknown logical-export/v2 NDJSON member '{filename}'"),
+        )),
+    }
+}
+
 fn validate_manifest_v2(m: &ManifestV2) -> Result<(), LogicalExportV2Error> {
     if m.format != LOGICAL_EXPORT_FORMAT_V2 {
         return Err(LogicalExportV2Error::new(

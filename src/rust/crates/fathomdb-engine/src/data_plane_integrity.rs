@@ -48,25 +48,25 @@ const EDGE_ENDPOINT_OWNER_QUERY: &str =
      FROM canonical_edges e \
      INDEXED BY canonical_edges_write_cursor_idx \
      WHERE e.write_cursor>?1 ORDER BY e.write_cursor LIMIT ?2";
-#[cfg(feature = "operator")]
+#[cfg(all(feature = "operator", feature = "test-hooks"))]
 const SEARCH_V1_MEMBER_QUERY: &str = "SELECT rowid,write_cursor,body,kind FROM search_index \
      WHERE rowid>=?1 ORDER BY rowid LIMIT ?2";
-#[cfg(feature = "operator")]
+#[cfg(all(feature = "operator", feature = "test-hooks"))]
 const SEARCH_V2_MEMBER_QUERY: &str = "SELECT rowid,write_cursor,body,kind FROM search_index_v2 \
      WHERE rowid>=?1 ORDER BY rowid LIMIT ?2";
-#[cfg(feature = "operator")]
+#[cfg(all(feature = "operator", feature = "test-hooks"))]
 const EDGE_SEARCH_MEMBER_QUERY: &str =
     "SELECT rowid,write_cursor,body,kind FROM search_index_edges \
      WHERE rowid>=?1 ORDER BY rowid LIMIT ?2";
-#[cfg(feature = "operator")]
+#[cfg(all(feature = "operator", feature = "test-hooks"))]
 const ATTRIBUTE_MEMBER_QUERY: &str =
     "SELECT rowid,write_cursor,attr_name,attr_value FROM canonical_attributes \
      WHERE rowid>=?1 ORDER BY rowid LIMIT ?2";
-#[cfg(feature = "operator")]
+#[cfg(all(feature = "operator", feature = "test-hooks"))]
 const PROPERTY_MEMBER_QUERY: &str =
     "SELECT rowid,write_cursor,attr_name,attr_value FROM property_search_index \
      WHERE rowid>=?1 ORDER BY rowid LIMIT ?2";
-#[cfg(feature = "operator")]
+#[cfg(all(feature = "operator", feature = "test-hooks"))]
 const PROPERTY_VALUE_MEMBER_QUERY: &str =
     "SELECT entity_class,write_cursor,attr_name,value_type,text_val,num_val,bool_val \
      FROM canonical_property_values WHERE entity_class>=?1 \
@@ -79,16 +79,16 @@ const ATTRIBUTE_OWNER_QUERY: &str =
      LEFT JOIN _fathomdb_artifact_revisions r \
        ON r.scope=n.scope AND r.artifact_class='node' AND r.write_cursor=n.write_cursor \
      WHERE n.write_cursor>?1 ORDER BY n.write_cursor LIMIT ?2";
-#[cfg(feature = "operator")]
+#[cfg(all(feature = "operator", feature = "test-hooks"))]
 const DENSE_TERMINAL_MEMBER_QUERY: &str =
     "SELECT rowid,write_cursor FROM _fathomdb_projection_terminal \
      WHERE rowid>=?1 ORDER BY rowid LIMIT ?2";
-#[cfg(feature = "operator")]
+#[cfg(all(feature = "operator", feature = "test-hooks"))]
 const DENSE_SIDECAR_MEMBER_QUERY: &str = "SELECT rowid,write_cursor FROM _fathomdb_vector_rows \
      WHERE rowid>=?1 ORDER BY rowid LIMIT ?2";
-#[cfg(feature = "operator")]
+#[cfg(all(feature = "operator", feature = "test-hooks"))]
 const DENSE_SPAN_MEMBER_QUERY: &str = "SELECT vector_rowid,write_cursor FROM _fathomdb_vector_spans WHERE vector_rowid>=?1 ORDER BY vector_rowid LIMIT ?2";
-#[cfg(feature = "operator")]
+#[cfg(all(feature = "operator", feature = "test-hooks"))]
 const DENSE_VECTOR_MEMBER_QUERY: &str =
     "SELECT rowid,rowid FROM vector_default WHERE rowid>=?1 LIMIT ?2";
 #[cfg(feature = "operator")]

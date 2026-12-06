@@ -56,7 +56,7 @@ dry_run = bool(payload.get("dry_run", True))
 top_k = int(payload.get("top_k", 10))
 save_dir = str(payload.get("save_dir") or "")
 llm_model = str(payload.get("llm_model") or "gemini-4-hydrogen")
-embed_model = str(payload.get("embed_model") or "BAAI/bge-small-en-v1.5")
+embed_model = str(payload.get("embed_model") or "facebook/contriever")
 
 query_latencies_ms = {}
 usage = {"prompt_tokens": 0, "completion_tokens": 0}
@@ -368,7 +368,7 @@ def run(
                     "top_k": top_k,
                     "save_dir": str(index_dir),
                     "llm_model": client._api_model_name(),
-                    "embed_model": str(settings.get("embed_model", "BAAI/bge-small-en-v1.5")),
+                    "embed_model": str(settings.get("embed_model", "facebook/contriever")),
                 },
                 allow_nan=False,
             ),

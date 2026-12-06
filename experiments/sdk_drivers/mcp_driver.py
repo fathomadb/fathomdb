@@ -41,7 +41,7 @@ _MCP_OPERATIONS: tuple[tuple[str, int, str], ...] = (
     ("engine.resolve_evidence_many", 1, "fetch"),
     ("graph.neighbors", 1, "expand"),
     ("graph.expand", 1, "expand"),
-    ("engine.resolve_graph_evidence", 1, "expand"),
+    ("engine.resolve_graph_evidence", 1, "fetch"),
     ("engine.actuate", 1, "actuate"),
 )
 
@@ -82,28 +82,86 @@ def _normalize_ref(ref: str) -> str:
     return f"l:{ref}"
 
 
-def _mcp_tool_args(tool: str, query: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any]:
+def _mcp_tool_args(
+    tool: str,
+    query: dict[str, Any],
+    arguments: dict[str, Any],
+    *,
+    operation_id: str | None = None,
+) -> dict[str, Any]:
     ref = _normalize_ref(str(query.get("text") or query.get("id") or ""))
     view = arguments.get("view") if isinstance(arguments.get("view"), dict) else {}
     as_of = view.get("valid_as_of")
+    frozen_context = query.get("frozen_context") or arguments.get("frozen_context")
+
     if tool == "search":
         payload: dict[str, Any] = {
             "query": str(query.get("text", "")),
             "limit": int(arguments.get("limit", 10)),
         }
+        mode = arguments.get("mode")
+        if mode is None and operation_id == "engine.search_text_only":
+            mode = "text"
+        if mode is not None:
+            payload["mode"] = str(mode)
+        if frozen_context is not None:
+            payload["frozen_context"] = str(frozen_context)
+        else:
+            freeze = arguments.get("freeze")
+            if freeze is None and operation_id in {
+                "engine.search_frozen",
+                "engine.search_with_evidence",
+            }:
+                freeze = True
+            if freeze is not None:
+                payload["freeze"] = bool(freeze)
         if as_of is not None:
             payload["as_of"] = int(as_of)
         return payload
+
     if tool == "fetch":
+        evidence_refs = query.get("evidence_refs") or arguments.get("evidence_refs")
+        graph_evidence_refs = query.get("graph_evidence_refs") or arguments.get(
+            "graph_evidence_refs"
+        )
+        if operation_id == "engine.resolve_graph_evidence" and graph_evidence_refs is None:
+            raw_ref = query.get("text") or query.get("id")
+            if raw_ref:
+                graph_evidence_refs = [str(raw_ref)]
+        elif (
+            operation_id in {"engine.resolve_evidence", "engine.resolve_evidence_many"}
+            and evidence_refs is None
+            and graph_evidence_refs is None
+        ):
+            raw_ref = query.get("text") or query.get("id")
+            if raw_ref:
+                evidence_refs = [str(raw_ref)]
+
+        if evidence_refs is not None or graph_evidence_refs is not None:
+            payload = {}
+            if frozen_context is not None:
+                payload["frozen_context"] = str(frozen_context)
+            if evidence_refs is not None:
+                payload["evidence_refs"] = [str(r) for r in evidence_refs]
+            if graph_evidence_refs is not None:
+                payload["graph_evidence_refs"] = [str(r) for r in graph_evidence_refs]
+            return payload
+
         payload = {"refs": [ref] if ref else []}
         if as_of is not None:
             payload["as_of"] = int(as_of)
         return payload
+
     if tool == "expand":
         payload = {"refs": [ref] if ref else [], "max_depth": int(arguments.get("depth", 1))}
-        if as_of is not None:
+        if frozen_context is not None:
+            payload["frozen_context"] = str(frozen_context)
+        elif as_of is not None:
             payload["as_of"] = int(as_of)
+        if arguments.get("include_evidence_refs") is not None:
+            payload["include_evidence_refs"] = bool(arguments["include_evidence_refs"])
         return payload
+
     return {k: v for k, v in arguments.items() if k != "view"}
 
 
@@ -166,6 +224,8 @@ def _run_mcp_stdio_session(
     queries: list[dict[str, Any]],
     arguments: dict[str, Any],
     warmup_per_query: int,
+    *,
+    operation_id: str | None = None,
 ) -> tuple[list[dict[str, Any]], int | None]:
     with tempfile.TemporaryDirectory(prefix="fathomdb-mcp-bench-") as tmp:
         cfg_path = Path(tmp) / "mcp-config.json"
@@ -211,7 +271,9 @@ def _run_mcp_stdio_session(
             req_id = 2
             samples: list[dict[str, Any]] = []
             for query in queries:
-                tool_args = _mcp_tool_args(tool, query, arguments)
+                tool_args = _mcp_tool_args(
+                    tool, query, arguments, operation_id=operation_id
+                )
                 for _ in range(warmup_per_query):
                     _send(
                         {
@@ -312,6 +374,7 @@ def execute(request: object, *, mcp_client: Any | None = None) -> dict[str, Any]
                 list(raw.get("queries", [])),
                 arguments,
                 int(raw.get("warmup_per_query", 0)),
+                operation_id=op_id,
             )
     except Exception as exc:
         response["error"] = {"kind": "driver_failure", "message": str(exc)}

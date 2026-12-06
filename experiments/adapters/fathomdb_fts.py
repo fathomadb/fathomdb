@@ -8,7 +8,6 @@ import math
 import os
 import platform
 import random
-import resource
 import time
 from pathlib import Path
 from typing import Any
@@ -17,6 +16,7 @@ import fathomdb
 from fathomdb import Engine
 
 from experiments import _lib
+from experiments.adapters._common import peak_rss_mib
 from experiments.fathomdb_test_setup import prepare_test_database
 
 
@@ -148,7 +148,7 @@ def run(
         "queries_per_s": len(timings) / measured_s,
         "ingest_items_per_s": len(corpus) / ingest_s,
         "ready_to_search_ms": ingest_s * 1000,
-        "peak_rss_mib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
+        "peak_rss_mib": peak_rss_mib(),
         "storage_mib": sum(
             path.stat().st_size
             for path in prepared.database_path.parent.glob("fathomdb.sqlite*")

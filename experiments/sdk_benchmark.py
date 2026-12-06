@@ -927,7 +927,14 @@ def _aggregate(
         if len(ids) != len(set(ids)):
             raise ValueError("duplicate result ID in a sample")
         if (
-            case["operation_id"] == "engine.search_text_only"
+            case["operation_id"]
+            in {
+                "engine.search_text_only",
+                "engine.search_projected_text",
+                "engine.search",
+                "engine.search_frozen",
+                "engine.search_with_evidence",
+            }
             and len(ids) > case["arguments"]["limit"]
         ):
             raise ValueError("result count exceeds declared limit")

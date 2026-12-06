@@ -479,7 +479,12 @@ if [ -n "$python_bin" ] && "$python_bin" -c 'import pytest' >/dev/null 2>&1; the
     tests/experiments/test_sdk_typescript_driver.py
     tests/experiments/test_mcp_agent_loop.py
     tests/experiments/test_sdk_registry.py
-    tests/experiments/test_sdk_scoreboard.py)
+    tests/experiments/test_sdk_scoreboard.py
+    tests/experiments/test_slice20_common.py
+    tests/experiments/test_slice20_track1.py
+    tests/experiments/test_slice20_track2.py
+    tests/experiments/test_slice20_track3.py
+    tests/experiments/test_slice20_ws5.py)
 else
   experiment_track_runner_skip_reason="pytest not installed"
 fi
@@ -498,6 +503,15 @@ run_tier_maybe_suite fast test-ledgerwatch "$ledgerwatch_skip_reason" "${ledgerw
 # Standalone Rust benchmark driver unit + protocol tests (keeps target/ at workspace root).
 run_tier_suite fast test-rust-benchmark-driver \
   cargo test --locked --manifest-path experiments/sdk_drivers/rust/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-$PWD/target}"
+
+# Gated SurrealDB competitive driver Cargo tests (opt-in so verify-fast CI does not compile 526 RocksDB/SurrealDB crates).
+surrealdb_driver_skip_reason="SURREALDB_DRIVER_TESTS!=1 (opt-in due to SurrealDB/RocksDB compile budget)"
+surrealdb_driver_command=()
+if [ "${SURREALDB_DRIVER_TESTS:-0}" = "1" ]; then
+  surrealdb_driver_skip_reason=""
+  surrealdb_driver_command=(cargo test --locked --manifest-path experiments/comp_drivers/surrealdb/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-$PWD/target}")
+fi
+run_tier_maybe_suite fast test-surrealdb-competitive-driver "$surrealdb_driver_skip_reason" "${surrealdb_driver_command[@]}"
 
 # ===========================================================================
 # HEAVY TIER — strictly serial (never parallelized by AGENT_FAST_JOBS).

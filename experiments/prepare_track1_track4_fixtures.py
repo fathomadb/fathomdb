@@ -722,6 +722,124 @@ def stage_all_fixtures(
     }
 
 
+def build_local_arm_manifests(
+    bench_dir: Path,
+    *,
+    repo_root: Path = _ROOT,
+) -> dict[str, dict[str, str]]:
+    """Build sdk.arm.v1 manifests in bench_dir/arms for locally built artifacts."""
+    import shutil
+    import sys
+
+    arms_dir = bench_dir / "arms"
+    arms_dir.mkdir(parents=True, exist_ok=True)
+    cli_bin = repo_root / "target" / "release" / "fathomdb"
+    if not cli_bin.is_file():
+        return {}
+    cli_binding = {"path": str(cli_bin.resolve()), "sha256": _sha256_file(cli_bin)}
+    version = "0.8.34"
+    rev = "local-dev-0.8.35"
+
+    manifests: dict[str, dict[str, str]] = {}
+
+    # Python arm
+    try:
+        from fathomdb import _fathomdb
+
+        py_native = Path(_fathomdb.__file__).resolve(strict=True)
+        py_native_sha = _sha256_file(py_native)
+        py_runtime = Path(sys.executable).resolve(strict=True)
+        py_driver = (repo_root / "experiments" / "sdk_drivers" / "python_driver.py").resolve(strict=True)
+        py_arm = {
+            "schema_version": "sdk.arm.v1",
+            "sdk": "python",
+            "sdk_version": version,
+            "engine_revision": rev,
+            "dependency_closure_sha256": py_native_sha,
+            "wrapper_sha256": sdk_benchmark.wrapper_sha256("python", py_native_sha, py_native),
+            "features": ["default-embedder", "default-reranker"],
+            "device": "cpu",
+            "runtime": {"path": str(py_runtime), "sha256": _sha256_file(py_runtime)},
+            "driver": {"path": str(py_driver), "sha256": _sha256_file(py_driver)},
+            "native": {"path": str(py_native), "sha256": py_native_sha},
+            "bootstrap_cli": cli_binding,
+        }
+        manifests["python"] = _write_json(arms_dir / "python-arm.json", py_arm)
+    except Exception:
+        pass
+
+    # TypeScript arm
+    ts_native = repo_root / "src" / "ts" / "fathomdb.linux-x64-gnu.node"
+    node_bin = shutil.which("node")
+    if ts_native.is_file() and node_bin:
+        ts_native_res = ts_native.resolve()
+        ts_native_sha = _sha256_file(ts_native_res)
+        ts_driver = (repo_root / "experiments" / "sdk_drivers" / "typescript_driver.mjs").resolve(strict=True)
+        ts_arm = {
+            "schema_version": "sdk.arm.v1",
+            "sdk": "typescript",
+            "sdk_version": version,
+            "engine_revision": rev,
+            "dependency_closure_sha256": ts_native_sha,
+            "wrapper_sha256": sdk_benchmark.wrapper_sha256(
+                "typescript", ts_native_sha, ts_native_res, repo_root / "src" / "ts"
+            ),
+            "features": ["default-embedder"],
+            "device": "cpu",
+            "runtime": {"path": str(Path(node_bin).resolve()), "sha256": _sha256_file(Path(node_bin).resolve())},
+            "driver": {"path": str(ts_driver), "sha256": _sha256_file(ts_driver)},
+            "native": {"path": str(ts_native_res), "sha256": ts_native_sha},
+            "bootstrap_cli": cli_binding,
+        }
+        manifests["typescript"] = _write_json(arms_dir / "ts-arm.json", ts_arm)
+
+    # Rust arm
+    rust_bin = repo_root / "experiments" / "sdk_drivers" / "rust" / "target" / "release" / "fathomdb-sdk-benchmark-driver"
+    if rust_bin.is_file():
+        rust_res = rust_bin.resolve()
+        rust_sha = _sha256_file(rust_res)
+        rust_arm = {
+            "schema_version": "sdk.arm.v1",
+            "sdk": "rust",
+            "sdk_version": version,
+            "engine_revision": rev,
+            "dependency_closure_sha256": rust_sha,
+            "wrapper_sha256": sdk_benchmark.wrapper_sha256("rust", rust_sha, rust_res),
+            "features": ["default-embedder", "default-reranker"],
+            "device": "cpu",
+            "runtime": {"path": str(rust_res), "sha256": rust_sha},
+            "driver": {"path": str(rust_res), "sha256": rust_sha},
+            "native": {"path": str(rust_res), "sha256": rust_sha},
+            "bootstrap_cli": cli_binding,
+        }
+        manifests["rust"] = _write_json(arms_dir / "rust-arm.json", rust_arm)
+
+    # MCP arm
+    mcp_bin = repo_root / "target" / "release" / "fathomdb-mcp"
+    if mcp_bin.is_file():
+        mcp_res = mcp_bin.resolve()
+        mcp_sha = _sha256_file(mcp_res)
+        mcp_driver = (repo_root / "experiments" / "sdk_drivers" / "mcp_driver.py").resolve(strict=True)
+        py_runtime = Path(sys.executable).resolve(strict=True)
+        mcp_arm = {
+            "schema_version": "sdk.arm.v1",
+            "sdk": "mcp",
+            "sdk_version": version,
+            "engine_revision": rev,
+            "dependency_closure_sha256": mcp_sha,
+            "wrapper_sha256": sdk_benchmark.wrapper_sha256("mcp", mcp_sha, mcp_res),
+            "features": ["default-embedder"],
+            "device": "cpu",
+            "runtime": {"path": str(py_runtime), "sha256": _sha256_file(py_runtime)},
+            "driver": {"path": str(mcp_driver), "sha256": _sha256_file(mcp_driver)},
+            "native": {"path": str(mcp_res), "sha256": mcp_sha},
+            "bootstrap_cli": cli_binding,
+        }
+        manifests["mcp"] = _write_json(arms_dir / "mcp-arm.json", mcp_arm)
+
+    return manifests
+
+
 def instantiate_bench_configs(
     staged: dict[str, Any],
     *,
@@ -731,6 +849,8 @@ def instantiate_bench_configs(
 ) -> list[Path]:
     """Resolve portable Track 1 & Track 4 templates into an external bench directory."""
     bench_dir = Path(bench_root)
+    if arm_manifests is None:
+        arm_manifests = build_local_arm_manifests(bench_dir)
     t1_out = bench_dir / "configs" / "competitive"
     t4_out = bench_dir / "configs" / "sdk"
     t1_out.mkdir(parents=True, exist_ok=True)

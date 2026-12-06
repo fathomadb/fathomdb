@@ -2422,10 +2422,6 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
-
-
 # --- Slice 40 Unit E: cross-SDK parity cases -------------------------------------------
 
 PARITY_SCHEMA = "sdk.parity-fixture.v1"
@@ -2624,3 +2620,7 @@ def compare_parity(expected: dict[str, list[dict[str, Any]]],
             if not isinstance(score, float) or score.hex() != float(a["score"]).hex():
                 problems.append(f"{query_id}#{rank} score: {score!r} vs oracle {a['score']!r}")
     return problems
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

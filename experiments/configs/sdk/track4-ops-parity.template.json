@@ -90,7 +90,7 @@
       "operation_id": "graph.expand",
       "operation_version": 1,
       "required": true,
-      "arguments": {"depth": 1, "view": {"valid_as_of": 1700000000}},
+      "arguments": {"depth": 1, "direction": "outgoing", "view": {"valid_as_of": 1700000000}},
       "setup": "canonical-nodes-v1",
       "boundary": "sdk_call_to_materialized_result"
     },
@@ -122,8 +122,6 @@
     "result_schema": "sdk.result.v1",
     "metrics": [
       "p50_ms",
-      "p95_ms",
-      "p99_ms",
       "ci95_low_ms",
       "ci95_high_ms",
       "queries_per_s",

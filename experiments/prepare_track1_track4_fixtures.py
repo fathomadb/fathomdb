@@ -416,7 +416,7 @@ def stage_track4_scale_fixtures(
     tier_counts = _SMOKE_SCALE_TIERS if smoke else _SCALE_TIERS
     out: dict[str, dict[str, Any]] = {}
     for tier, n_docs in tier_counts.items():
-        n_queries = 4 if smoke else 10
+        n_queries = 4 if smoke else 20
         corpus = [
             {
                 "id": f"doc-{tier}-{idx:06d}",
@@ -559,11 +559,11 @@ def stage_track4_ops_parity_fixture(output_root: Path) -> dict[str, str]:
         },
         "engine.search_expand_frozen": {
             "q_op_alpha": ["l:doc-op-1", "l:doc-op-2"],
-            "q_op_beta": ["l:doc-op-2", "l:doc-op-3"],
+            "q_op_beta": ["l:doc-op-2", "l:doc-op-1", "l:doc-op-3"],
         },
         "graph.search_expand": {
             "q_op_alpha": ["l:doc-op-1", "l:doc-op-2"],
-            "q_op_beta": ["l:doc-op-2", "l:doc-op-3"],
+            "q_op_beta": ["l:doc-op-2", "l:doc-op-1", "l:doc-op-3"],
         },
         "graph.expand": {
             "q_op_alpha": ["l:doc-op-2"],
@@ -680,6 +680,51 @@ def stage_track4_ops_mutating_fixture(output_root: Path) -> dict[str, str]:
         "q_mut_1": {
             "ids": ["doc-mut-1"],
             "receipt": {"verified": True},
+            "receipt_by_op": {
+                "engine.write": {
+                    "row_count": 1,
+                    "dangling_edge_endpoints": 0,
+                    "has_cursor": True,
+                },
+                "engine.write_with_options": {
+                    "row_count": 1,
+                    "dangling_edge_endpoints": 0,
+                    "has_cursor": True,
+                },
+                "engine.actuate": {
+                    "outcome": "committed",
+                    "affected_revision_count": 1,
+                },
+                "engine.erase_source": {
+                    "nodes_excised": 1,
+                    "edges_excised": 1,
+                },
+                "engine.purge": {
+                    "purged": True,
+                    "logical_id": "doc-mut-purge",
+                },
+                "engine.freeze_read_context": {
+                    "schema_version": 1,
+                    "view": {"valid_as_of": 1700000000},
+                    "eligibility": {
+                        "source_type": None,
+                        "kind": None,
+                        "created_after": None,
+                        "status": None,
+                        "attributes": [],
+                    },
+                    "token_prefix": "fdbfr1.",
+                },
+                "engine.resolve_evidence": {
+                    "pairs": [["art:node:doc-mut-1", "src-mut-1"]],
+                },
+                "engine.resolve_evidence_many": {
+                    "pairs": [["art:node:doc-mut-1", "src-mut-1"]],
+                },
+                "engine.resolve_graph_evidence": {
+                    "pairs": [["art:node:doc-mut-2", "src-mut-2"]],
+                },
+            },
         }
     }
     fixture = {

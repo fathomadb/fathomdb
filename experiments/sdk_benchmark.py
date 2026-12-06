@@ -888,7 +888,7 @@ def _validate_fixture_v2(fixture: dict[str, Any]) -> dict[str, Any]:
             if any(not isinstance(item, str) or not item for item in gval):
                 raise ValueError("gold IDs must be non-empty strings")
         elif isinstance(gval, dict):
-            if not (set(gval) <= {"ids", "receipt"}) or "ids" not in gval:
+            if not (set(gval) <= {"ids", "receipt", "receipt_by_op"}) or "ids" not in gval:
                 raise ValueError("gold object must contain ids and optional receipt")
             if not isinstance(gval["ids"], list) or any(
                 not isinstance(item, str) or not item for item in gval["ids"]
@@ -1555,9 +1555,15 @@ def _aggregate(
             if query_id in seen_receipts and seen_receipts[query_id] != receipt:
                 raise ValueError("inconsistent receipt across repetitions")
             gold_entry = fixture["gold"].get(query_id)
-            if isinstance(gold_entry, dict) and "receipt" in gold_entry:
-                if receipt != gold_entry["receipt"]:
-                    raise ValueError("driver receipt differs from gold receipt")
+            if isinstance(gold_entry, dict):
+                receipt_by_op = gold_entry.get("receipt_by_op")
+                if isinstance(receipt_by_op, dict) and case["operation_id"] in receipt_by_op:
+                    expected_receipt = receipt_by_op[case["operation_id"]]
+                    if receipt != expected_receipt:
+                        raise ValueError("driver receipt differs from gold receipt")
+                elif "receipt" in gold_entry:
+                    if receipt != gold_entry["receipt"]:
+                        raise ValueError("driver receipt differs from gold receipt")
             seen_receipts[query_id] = receipt
         if (
             case["operation_id"]

@@ -104,7 +104,7 @@
   ],
   "sampling": {
     "warmup_per_query": 0,
-    "repetitions": 3,
+    "repetitions": 5,
     "seed": 20261205,
     "cache_state": "first_pass_after_populated_reopen",
     "concurrency": 1,

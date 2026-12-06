@@ -1,0 +1,91 @@
+{
+  "schema_version": "competitive.experiment.v3",
+  "program_track": null,
+  "budget": {
+    "cap_usd": 3.0,
+    "reader_judge_model": "gemini-hydrogen",
+    "dry_run": true
+  },
+  "run": {
+    "schema_version": "competitive.run.v1",
+    "case_id": "track2-locomo",
+    "scoreboard": "answer",
+    "product": {
+      "name": "FathomDB",
+      "version": "0.8.35",
+      "deployment": "embedded"
+    },
+    "evidence": {
+      "kind": "local",
+      "reference_url": null
+    },
+    "workload": {
+      "name": "locomo-stratified",
+      "corpus_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "queries_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "items": 100,
+      "queries": 120,
+      "search_mode": "hybrid",
+      "top_k": 10,
+      "filter": "scope"
+    },
+    "measurement": {
+      "boundary": "public API call through materialized answer and judge",
+      "cache_state": "steady",
+      "concurrency": 1,
+      "repetitions": 1,
+      "seed": 20261206
+    },
+    "target_hardware": {
+      "cpu": "published reference CPU model",
+      "cores": 8,
+      "ram_gib": 32,
+      "storage": "NVMe SSD",
+      "gpu": "none"
+    },
+    "settings": {
+      "embed_device": "cpu",
+      "rerank_device": "cpu",
+      "embedder": "default",
+      "drain_timeout_s": 120
+    }
+  },
+  "adapter": {
+    "protocol": "competitive.adapter.v1",
+    "id": "fathomdb-track2",
+    "path": "/external/adapters/fathomdb_track2.py",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "timeout_s": 3600
+  },
+  "inputs": {
+    "corpus": {
+      "path": "/external/fixtures/track2/locomo_stratified/corpus.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "queries": {
+      "path": "/external/fixtures/track2/locomo_stratified/queries.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "gold": {
+      "path": "/external/fixtures/track2/locomo_stratified/gold.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "output": {
+    "schema_version": "competitive.result.v2",
+    "metrics": [
+      "accuracy",
+      "f1",
+      "grounded_rate",
+      "attribution_rate",
+      "temporal_correctness",
+      "cost_usd",
+      "tokens_per_verified_answer",
+      "tool_calls_per_verified_answer",
+      "p50_ms",
+      "p95_ms",
+      "answer_ms",
+      "judge_ms"
+    ]
+  }
+}

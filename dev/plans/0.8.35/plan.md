@@ -14,9 +14,9 @@ date: 2026-12-05
 > separate explicit HITL authorization.
 
 <!-- BEGIN GENERATED release-state:0.8.35:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 20** (`COMPETITIVE-ADAPTERS`) — Competitive adapter build and $0 dry-run validation (SQLite+FTS5/sqlite-vec, LanceDB, Mem0, Graphiti/Zep, Kuzu, SurrealDB, HippoRAG-2)
+**IMMEDIATE NEXT: Slice 25** (`SDK-DRIVER-PARITY`) — Mutating and opaque-token SDK benchmark protocol (sdk.fixture.v2, sdk.driver.v2, BT-R13 per-op isolation, FrozenReadContextV1 tokens)
 
-**Remaining ladder:** 20 → 25 → 30 → 40 → 45 → 50.<!-- END GENERATED release-state:0.8.35:plan-immediate-next -->
+**Remaining ladder:** 25 → 30 → 40 → 45 → 50.<!-- END GENERATED release-state:0.8.35:plan-immediate-next -->
 
 ## Goal
 

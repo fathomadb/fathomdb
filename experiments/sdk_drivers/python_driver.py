@@ -234,8 +234,6 @@ def _validate_arguments(
         optional_keys.add("use_default_embedder")
     if is_v2 and operation_id in {
         "graph.expand",
-        "graph.search_expand",
-        "engine.search_expand_frozen",
         "engine.resolve_graph_evidence",
     }:
         optional_keys |= _EXPAND_OPTIONAL_ARGS
@@ -267,7 +265,11 @@ def _validate_arguments(
     use_default_embedder = raw_args.get("use_default_embedder", False)
     if not isinstance(use_default_embedder, bool):
         raise DriverRefusal("invalid_request")
-    limit = _require_int(raw_args["limit"], minimum=1) if "limit" in raw_args else None
+    limit = (
+        _require_int(raw_args["limit"], minimum=1, maximum=100)
+        if "limit" in raw_args
+        else None
+    )
     depth = None
     if "depth" in raw_args:
         min_depth = 1 if operation_id == "graph.neighbors" else 0
@@ -308,6 +310,9 @@ def _validate_arguments(
         "include_evidence": include_evidence,
         "edge_predicates": raw_args.get("edge_predicates", ()),
         "target_predicates": raw_args.get("target_predicates", ()),
+        "raw_expand_options": {
+            k: raw_args[k] for k in _EXPAND_OPTIONAL_ARGS - {"limit"} if k in raw_args
+        },
     }
 
 
@@ -396,6 +401,8 @@ def _decode(request: object) -> dict[str, Any]:
             if not isinstance(wlist, list) or len(wlist) != warmup:
                 raise DriverRefusal("invalid_request")
             warmup_db_paths[qid] = [_validate_abs_path(wp) for wp in wlist]
+    if operation_id in _MUTATING_OPS and warmup > 0 and warmup_db_paths is None:
+        raise DriverRefusal("invalid_request")
     per_query_open = raw.get("per_query_open", False)
     if not isinstance(per_query_open, bool):
         raise DriverRefusal("invalid_request")
@@ -1132,6 +1139,8 @@ def execute(request: object, *, sdk: Any | None = None) -> dict[str, Any]:
             response["effective_options"]["use_default_embedder"] = decoded[
                 "use_default_embedder"
             ]
+        if decoded["raw_expand_options"]:
+            response["effective_options"].update(decoded["raw_expand_options"])
         sdk.admin.configure_runtime(sqlite_mode="performance")
 
         use_per_query_open = (

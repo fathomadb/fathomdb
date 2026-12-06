@@ -147,9 +147,33 @@ def _parse_u64(value: Any, *, field_name: str = "u64") -> int:
 
 
 def _extract_canonical_hash(value: Any) -> Any:
-    if isinstance(value, dict) and isinstance(value.get("digest_hex"), str):
-        return value["digest_hex"]
+    if isinstance(value, dict):
+        if isinstance(value.get("digest_hex"), str):
+            return value["digest_hex"]
+        if isinstance(value.get("digestHex"), str):
+            return value["digestHex"]
     return value
+
+
+def _normalize_mcp_locator(loc: Any) -> Any:
+    if not isinstance(loc, dict):
+        return loc
+    loc_type = loc.get("type") or loc.get("kind")
+    if loc_type == "whole_body":
+        return {"type": "whole_body"}
+    if loc_type == "utf8_bytes":
+        start = loc.get("start_inclusive")
+        if start is None:
+            start = loc.get("startInclusive")
+        end = loc.get("end_exclusive")
+        if end is None:
+            end = loc.get("endExclusive")
+        return {
+            "type": "utf8_bytes",
+            "start_inclusive": int(_parse_u64(start, field_name="locator.start_inclusive")),
+            "end_exclusive": int(_parse_u64(end, field_name="locator.end_exclusive")),
+        }
+    return loc
 
 
 def _translate_actuation_op(op_raw: dict[str, Any]) -> dict[str, Any]:
@@ -189,11 +213,13 @@ def _translate_actuation_op(op_raw: dict[str, Any]) -> dict[str, Any]:
             if val is not None:
                 if key == "canonical_source_hash":
                     val = _extract_canonical_hash(val)
+                elif key == "locator":
+                    val = _normalize_mcp_locator(val)
                 out[key] = val
         if "locator" not in out:
-            loc = rec.get("source_locator") or prov.get("source_locator")
+            loc = rec.get("source_locator") if "source_locator" in rec else prov.get("source_locator")
             if loc is not None:
-                out["locator"] = loc
+                out["locator"] = _normalize_mcp_locator(loc)
         return out
 
     if op_type == "put_derived_edge":
@@ -231,11 +257,13 @@ def _translate_actuation_op(op_raw: dict[str, Any]) -> dict[str, Any]:
             if val is not None:
                 if key == "canonical_source_hash":
                     val = _extract_canonical_hash(val)
+                elif key == "locator":
+                    val = _normalize_mcp_locator(val)
                 out[key] = val
         if "locator" not in out:
-            loc = edge.get("source_locator") or prov.get("source_locator")
+            loc = edge.get("source_locator") if "source_locator" in edge else prov.get("source_locator")
             if loc is not None:
-                out["locator"] = loc
+                out["locator"] = _normalize_mcp_locator(loc)
         return out
 
     if op_type == "register_source_dependency":
@@ -379,6 +407,11 @@ def _mcp_tool_args(
         return payload
 
     if tool == "expand":
+        if operation_id == "graph.expand" and not query.get("seed_id"):
+            raise DriverRefusal(
+                "unsupported_operation",
+                message="MCP graph.expand requires seed_id",
+            )
         for unsupported_key in ("edge_predicates", "target_predicates", "as_of_write_cursor"):
             if arguments.get(unsupported_key) is not None:
                 raise DriverRefusal(
@@ -414,8 +447,11 @@ def _mcp_tool_args(
             payload["frozen_context"] = str(frozen_context)
         elif as_of is not None:
             payload["as_of"] = int(as_of)
-        if arguments.get("include_evidence_refs") is not None:
-            payload["include_evidence_refs"] = bool(arguments["include_evidence_refs"])
+        include_ev = arguments.get("include_evidence")
+        if include_ev is None:
+            include_ev = arguments.get("include_evidence_refs")
+        if include_ev is not None:
+            payload["include_evidence_refs"] = bool(include_ev)
         return payload
 
     if tool == "actuate":
@@ -693,7 +729,9 @@ def _prepare_session_query(
         req_id += 1
         structured = (reply or {}).get("result", {}).get("structuredContent", {})
         fc = structured.get("frozen_context") if isinstance(structured, dict) else None
-        hits = structured.get("hits") if isinstance(structured, dict) else None
+        hits = structured.get("results") if isinstance(structured, dict) else None
+        if hits is None and isinstance(structured, dict):
+            hits = structured.get("hits")
         refs = [
             h["evidence_ref"]
             for h in (hits or [])
@@ -711,7 +749,7 @@ def _prepare_session_query(
             "expand",
             query,
             {**arguments, "include_evidence_refs": True},
-            operation_id="graph.expand",
+            operation_id="engine.resolve_graph_evidence",
         )
         reply = send_fn(
             {
@@ -1042,7 +1080,16 @@ def execute(request: object, *, mcp_client: Any | None = None) -> dict[str, Any]
     try:
         scope = _validate_scope_policy(raw["scope_policy"]) if is_v2 and "scope_policy" in raw else None
         tool = op_map[op_id]
-        # Pre-validate tool args before binary/SHA checks (e.g. ExpandArgs strict checks).
+        if op_id == "engine.actuate" and warmup_raw > 0:
+            w_map = raw.get("warmup_database_paths")
+            if not isinstance(w_map, dict) or any(
+                not isinstance(w_map.get(q["id"]), list) or len(w_map.get(q["id"], [])) < warmup_raw
+                for q in queries
+            ):
+                raise DriverRefusal(
+                    "invalid_request",
+                    message="warmup_database_paths required for mutating warmup",
+                )
         if tool == "expand":
             for q in queries:
                 _mcp_tool_args(tool, q, arguments, operation_id=op_id)

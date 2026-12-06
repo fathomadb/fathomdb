@@ -491,7 +491,13 @@ def test_frozen_evidence_and_graph_expand_ops(sandbox_v2, tmp_path):
     assert frc["samples"][0]["receipt"] == {
         "schema_version": 1,
         "view": {"valid_as_of": 1700000000},
-        "eligibility": {},
+        "eligibility": {
+            "source_type": None,
+            "kind": None,
+            "created_after": None,
+            "status": None,
+            "attributes": [],
+        },
         "token_prefix": "fdbfr1.",
     }
 
@@ -579,3 +585,160 @@ try {
     resp = invoke(tmp_path, DRIVER, req)
     assert resp["status"] == "complete"
     assert resp["samples"][0]["receipt"]["token_prefix"] == "fdbfr1."
+
+
+def test_ts_driver_canonical_writes_actuation_and_parity_guards(sandbox_v2, tmp_path):
+    driver, digest, log_path = sandbox_v2
+
+    # 1. graph.search_expand rejects expand-only options
+    bad_gse = base_v2_request(
+        digest,
+        "graph.search_expand",
+        {"limit": 5, "depth": 1, "direction": "outgoing", "view": {"valid_as_of": 1700000000}},
+    )
+    assert invoke(tmp_path, driver, bad_gse)["error"]["code"] == "invalid_request"
+
+    # 2. mutating op with warmup_per_query > 0 without warmup_database_paths refused
+    bad_wu = base_v2_request(digest, "engine.write")
+    bad_wu["warmup_per_query"] = 1
+    bad_wu["queries"][0]["op_payload"] = {"writes": [{"kind": "doc", "body": "x", "source_id": "s"}]}
+    assert invoke(tmp_path, driver, bad_wu)["error"]["code"] == "invalid_request"
+
+    # 3. canonical op_payload.writes with provenance on node & edge
+    digest_hex = "b" * 64
+    w_req = base_v2_request(digest, "engine.write")
+    w_req["query_database_paths"] = {"q_1.alpha": "/tmp/q1-w2.sqlite"}
+    w_req["queries"][0]["op_payload"] = {
+        "writes": [
+            {
+                "node": {"kind": "doc", "body": "n1", "source_id": "s1", "logical_id": "doc-1"},
+                "provenance": {
+                    "schema_version": 1,
+                    "role": "canonical",
+                    "artifact_revision_id": "art:1",
+                    "source_version_id": "sv:1",
+                },
+            },
+            {
+                "edge": {"kind": "links", "from": "doc-1", "to": "doc-2", "source_id": "s1"},
+                "provenance": {
+                    "schema_version": 1,
+                    "role": "derived",
+                    "artifact_revision_id": "art:e1",
+                    "source_version_id": "sv:1",
+                    "source_revision_id": "art:1",
+                    "source_locator": {"kind": "utf8_bytes", "start_inclusive": 0, "end_exclusive": 2},
+                    "canonical_source_hash": {"algorithm": "sha256", "digest_hex": digest_hex},
+                },
+            },
+        ]
+    }
+    w_resp = invoke(tmp_path, driver, w_req)
+    assert w_resp["status"] == "complete", w_resp
+
+    # 4. canonical op_payload.actuation with put_canonical_node, put_derived_node, put_derived_edge, register_source_dependency
+    act_req = base_v2_request(digest, "engine.actuate")
+    act_req["query_database_paths"] = {"q_1.alpha": "/tmp/q1-a2.sqlite"}
+    act_req["queries"][0]["op_payload"] = {
+        "actuation": {
+            "operation_id": "op-canon",
+            "operations": [
+                {
+                    "type": "put_canonical_node",
+                    "record": {
+                        "kind": "doc",
+                        "body": "c",
+                        "source_id": "s1",
+                        "logical_id": "doc-c",
+                        "provenance": {
+                            "schema_version": 1,
+                            "role": "canonical",
+                            "artifact_revision_id": "art:c1",
+                            "source_version_id": "sv:1",
+                        },
+                    },
+                },
+                {
+                    "type": "put_derived_node",
+                    "record": {
+                        "kind": "doc",
+                        "body": "d",
+                        "source_id": "s1",
+                        "logical_id": "doc-d",
+                        "provenance": {
+                            "schema_version": 1,
+                            "role": "derived",
+                            "artifact_revision_id": "art:d1",
+                            "source_version_id": "sv:1",
+                            "source_revision_id": "art:c1",
+                            "source_locator": {"kind": "whole_body"},
+                            "canonical_source_hash": {"algorithm": "sha256", "digest_hex": digest_hex},
+                        },
+                    },
+                },
+                {
+                    "type": "put_derived_edge",
+                    "record": {
+                        "kind": "links",
+                        "from": "doc-c",
+                        "to": "doc-d",
+                        "source_id": "s1",
+                        "provenance": {
+                            "schema_version": 1,
+                            "role": "derived",
+                            "artifact_revision_id": "art:e2",
+                            "source_version_id": "sv:1",
+                            "source_revision_id": "art:c1",
+                            "source_locator": {"kind": "utf8_bytes", "start_inclusive": "0", "end_exclusive": "1"},
+                            "canonical_source_hash": {"algorithm": "sha256", "digest_hex": digest_hex},
+                        },
+                    },
+                },
+                {
+                    "type": "register_source_dependency",
+                    "dependency": {
+                        "schema_version": 1,
+                        "dependency_id": "dep-1",
+                        "source_revision_id": "art:c1",
+                        "derived_revision_id": "art:d1",
+                    },
+                },
+            ],
+        }
+    }
+    act_resp = invoke(tmp_path, driver, act_req)
+    assert act_resp["status"] == "complete", act_resp
+
+    calls = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    write_call = [c for c in calls if c["fn"] == "write"][-1]
+    assert write_call["batch"][0]["provenance"] == {
+        "schemaVersion": 1,
+        "role": "canonical",
+        "artifactRevisionId": "art:1",
+        "sourceVersionId": "sv:1",
+    }
+    assert write_call["batch"][1]["edge"]["provenance"] == {
+        "schemaVersion": 1,
+        "role": "derived",
+        "artifactRevisionId": "art:e1",
+        "sourceVersionId": "sv:1",
+        "sourceRevisionId": "art:1",
+        "sourceLocator": {"kind": "utf8_bytes", "startInclusive": "0", "endExclusive": "2"},
+        "canonicalSourceHash": {"algorithm": "sha256", "digestHex": digest_hex},
+    }
+
+    act_call = [c for c in calls if c["fn"] == "actuate"][-1]
+    ops = act_call["batch"]["operations"]
+    assert ops[0]["record"]["sourceId"] == "s1"
+    assert ops[1]["record"]["provenance"]["sourceLocator"] == {"kind": "whole_body"}
+    assert ops[2]["record"]["provenance"]["sourceLocator"] == {
+        "kind": "utf8_bytes",
+        "startInclusive": "0",
+        "endExclusive": "1",
+    }
+    assert ops[3]["dependency"] == {
+        "schemaVersion": 1,
+        "dependencyId": "dep-1",
+        "sourceRevisionId": "art:c1",
+        "derivedRevisionId": "art:d1",
+    }

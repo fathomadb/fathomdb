@@ -374,14 +374,14 @@ for line in sys.stdin:
             if args.get("freeze"):
                 sc = {
                     "frozen_context": "f1-abc",
-                    "hits": [
+                    "results": [
                         {"id": "l:doc-2", "evidence_ref": "fdbev1.b"},
                         {"id": "l:doc-1", "evidence_ref": "fdbev1.a"},
                     ],
                 }
             else:
                 assert args.get("frozen_context") == "f1-abc"
-                sc = {"hits": [{"id": "l:doc-1"}]}
+                sc = {"results": [{"id": "l:doc-1"}]}
         elif name == "expand":
             assert args.get("include_evidence_refs") is True
             sc = {
@@ -448,7 +448,7 @@ for line in sys.stdin:
     if msg.get("method") == "initialize":
         print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {}}), flush=True)
     elif msg.get("method") == "tools/call":
-        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"structuredContent": {"frozen_context": "f1-abc", "hits": []}}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"structuredContent": {"frozen_context": "f1-abc", "results": []}}}), flush=True)
 """,
     )
     res = mcp_driver.execute(_base_v2_request(srv, sha, tmp_path / "db.sqlite", "engine.resolve_evidence"))
@@ -512,3 +512,104 @@ for line in sys.stdin:
     assert res_err["status"] == "blocked"
     assert res_err["error"]["kind"] == "stale_write_boundary"
     assert res_err["error"]["fields"] == {"class": "conflict", "code": "stale_write_boundary"}
+
+
+def test_mcp_driver_slice25_remediation_parity(tmp_path: Path) -> None:
+    # 1. include_evidence -> include_evidence_refs mapping
+    mapped = mcp_driver._mcp_tool_args(
+        "expand",
+        {"id": "q1", "seed_id": "doc-1", "text": "doc-1"},
+        {"depth": 1, "include_evidence": True},
+        operation_id="graph.expand",
+    )
+    assert mapped["include_evidence_refs"] is True
+
+    # 2. query-seeded graph.expand (seed_id absent) rejected as unsupported_operation
+    res_qseed = mcp_driver.execute(
+        {
+            "schema_version": "sdk.driver.v2",
+            "mode": "run-repetition",
+            "sdk": "mcp",
+            "operation_id": "graph.expand",
+            "operation_version": 1,
+            "expected_native_sha256": "0" * 64,
+            "queries": [{"id": "q1", "text": "search query"}],
+            "arguments": {"depth": 1, "view": {"valid_as_of": 1700000000}},
+            "warmup_per_query": 0,
+            "timeout_ms": 1000,
+        }
+    )
+    assert res_qseed["status"] == "blocked"
+    assert res_qseed["error"]["kind"] == "unsupported_operation"
+
+    # 3. locator & digestHex normalization in _translate_actuation_op
+    digest_hex = "c" * 64
+    op_whole = mcp_driver._translate_actuation_op(
+        {
+            "type": "put_derived_node",
+            "record": {
+                "kind": "doc",
+                "body": "x",
+                "source_id": "s1",
+                "provenance": {
+                    "artifact_revision_id": "art:1",
+                    "source_version_id": "sv:1",
+                    "source_revision_id": "art:0",
+                    "source_locator": {"kind": "whole_body"},
+                    "canonical_source_hash": {"algorithm": "sha256", "digestHex": digest_hex},
+                },
+            },
+        }
+    )
+    assert op_whole["locator"] == {"type": "whole_body"}
+    assert op_whole["canonical_source_hash"] == digest_hex
+
+    op_bytes = mcp_driver._translate_actuation_op(
+        {
+            "type": "put_derived_edge",
+            "record": {
+                "kind": "links",
+                "from": "a",
+                "to": "b",
+                "source_id": "s1",
+                "provenance": {
+                    "artifact_revision_id": "art:e1",
+                    "source_version_id": "sv:1",
+                    "source_revision_id": "art:0",
+                    "source_locator": {
+                        "kind": "utf8_bytes",
+                        "start_inclusive": "2",
+                        "end_exclusive": "9",
+                    },
+                    "canonical_source_hash": {"algorithm": "sha256", "digest_hex": digest_hex},
+                },
+            },
+        }
+    )
+    assert op_bytes["locator"] == {
+        "type": "utf8_bytes",
+        "start_inclusive": 2,
+        "end_exclusive": 9,
+    }
+    assert op_bytes["canonical_source_hash"] == digest_hex
+
+    # 4. warmup_per_query > 0 without warmup_database_paths on engine.actuate refused
+    srv, sha = _write_fake_mcp_server(tmp_path, "import sys\nsys.exit(0)\n")
+    res_wu = mcp_driver.execute(
+        _base_v2_request(
+            srv,
+            sha,
+            tmp_path / "db.sqlite",
+            "engine.actuate",
+            warmup_per_query=1,
+            queries=[
+                {
+                    "id": "q1",
+                    "text": "act",
+                    "op_payload": {"actuation": {"operation_id": "op1", "operations": []}},
+                }
+            ],
+        )
+    )
+    assert res_wu["status"] == "blocked"
+    assert res_wu["error"]["kind"] == "invalid_request"

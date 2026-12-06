@@ -515,3 +515,74 @@ def test_real_frozen_evidence_and_graph_expand_ops(tmp_path: Path) -> None:
     assert res_gse["status"] == "complete", res_gse["error"]
     assert "l:doc-1" in res_gse["samples"][0]["ids"]
     assert "l:doc-2" in res_gse["samples"][0]["ids"]
+
+
+def test_python_driver_slice25_remediation_parity(tmp_path: Path) -> None:
+    base_db = _make_base_db(tmp_path)
+
+    # 1. effective_options echoes present graph.expand optional keys
+    res_ge = python_driver.execute(
+        _v2_request(
+            base_db,
+            "graph.expand",
+            queries=[{"id": "q1", "text": "alpha", "seed_id": "doc-1"}],
+            arguments={
+                "depth": 1,
+                "limit": 10,
+                "direction": "outgoing",
+                "edge_kinds": ["links"],
+                "include_evidence": False,
+                "view": {"valid_as_of": 1700000000},
+            },
+        )
+    )
+    assert res_ge["status"] == "complete", res_ge["error"]
+    assert res_ge["effective_options"]["direction"] == "outgoing"
+    assert res_ge["effective_options"]["edge_kinds"] == ["links"]
+    assert res_ge["effective_options"]["include_evidence"] is False
+
+    # 2. graph.search_expand / engine.search_expand_frozen reject expand-only options
+    for op_id in ("graph.search_expand", "engine.search_expand_frozen"):
+        res_bad = python_driver.execute(
+            _v2_request(
+                base_db,
+                op_id,
+                arguments={
+                    "limit": 5,
+                    "depth": 1,
+                    "direction": "outgoing",
+                    "view": {"valid_as_of": 1700000000},
+                },
+            )
+        )
+        assert res_bad["status"] == "blocked"
+        assert res_bad["error"]["kind"] == "invalid_request"
+
+    # 3. limit > 100 refused
+    res_limit = python_driver.execute(
+        _v2_request(
+            base_db,
+            "engine.search",
+            arguments={"limit": 101, "view": {"valid_as_of": 1700000000}},
+        )
+    )
+    assert res_limit["status"] == "blocked"
+    assert res_limit["error"]["kind"] == "invalid_request"
+
+    # 4. mutating op with warmup_per_query > 0 without warmup_database_paths refused
+    res_wu = python_driver.execute(
+        _v2_request(
+            base_db,
+            "engine.write",
+            warmup_per_query=1,
+            queries=[
+                {
+                    "id": "q1",
+                    "text": "w",
+                    "op_payload": {"writes": [{"kind": "doc", "body": "b", "source_id": "s1"}]},
+                }
+            ],
+        )
+    )
+    assert res_wu["status"] == "blocked"
+    assert res_wu["error"]["kind"] == "invalid_request"

@@ -268,18 +268,9 @@ fn validate_arguments(op: &str, args: &Value) -> Result<(), String> {
                 "target_predicates",
             ],
         ),
-        "graph.search_expand" | "engine.search_expand_frozen" => (
-            &["limit", "depth", "view"],
-            &[
-                "use_default_embedder",
-                "direction",
-                "edge_kinds",
-                "target_kinds",
-                "include_evidence",
-                "edge_predicates",
-                "target_predicates",
-            ],
-        ),
+        "graph.search_expand" | "engine.search_expand_frozen" => {
+            (&["limit", "depth", "view"], &["use_default_embedder"])
+        }
         _ => return Err("unsupported SDK operation".into()),
     };
 
@@ -456,21 +447,61 @@ fn parse_provenance(
             .ok_or_else(|| format!("{field}.source_revision_id missing"))?;
         let source_revision_id =
             SourceRevisionId::new(src_rev).map_err(|e| format!("{field}: {e:?}"))?;
-        let hash_hex = prov
+        let hash_val = prov
             .get("canonical_source_hash")
-            .and_then(Value::as_str)
             .ok_or_else(|| format!("{field}.canonical_source_hash missing"))?;
+        let hash_hex = if let Some(s) = hash_val.as_str() {
+            s
+        } else if let Some(hobj) = hash_val.as_object() {
+            if let Some(alg) = hobj.get("algorithm").and_then(Value::as_str) {
+                if alg != "sha256" {
+                    return Err(format!("{field}.canonical_source_hash.algorithm must be sha256"));
+                }
+            }
+            hobj.get("digest_hex")
+                .or_else(|| hobj.get("digestHex"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("{field}.canonical_source_hash.digest_hex missing"))?
+        } else {
+            return Err(format!("{field}.canonical_source_hash invalid"));
+        };
         let canonical_source_hash =
             CanonicalHash::sha256(hash_hex).map_err(|e| format!("{field}: {e:?}"))?;
-        let locator = match prov.get("locator") {
+        let locator = match prov.get("source_locator").or_else(|| prov.get("locator")) {
             Some(loc) if loc.is_object() => {
                 let obj = loc.as_object().unwrap();
-                if let (Some(s), Some(e)) = (obj.get("start_inclusive"), obj.get("end_exclusive")) {
-                    let start = parse_neutral_u64(s, "locator.start_inclusive")?;
-                    let end = parse_neutral_u64(e, "locator.end_exclusive")?;
-                    SourceLocator::utf8_bytes(start, end)
-                } else {
-                    SourceLocator::whole_body()
+                let kind = obj.get("kind").or_else(|| obj.get("type")).and_then(Value::as_str);
+                match kind {
+                    Some("utf8_bytes") => {
+                        let s = obj
+                            .get("start_inclusive")
+                            .or_else(|| obj.get("startInclusive"))
+                            .ok_or("locator.start_inclusive missing")?;
+                        let e = obj
+                            .get("end_exclusive")
+                            .or_else(|| obj.get("endExclusive"))
+                            .ok_or("locator.end_exclusive missing")?;
+                        let start = parse_neutral_u64(s, "locator.start_inclusive")?;
+                        let end = parse_neutral_u64(e, "locator.end_exclusive")?;
+                        SourceLocator::utf8_bytes(start, end)
+                    }
+                    None if obj.contains_key("start_inclusive")
+                        || obj.contains_key("startInclusive") =>
+                    {
+                        let s = obj
+                            .get("start_inclusive")
+                            .or_else(|| obj.get("startInclusive"))
+                            .ok_or("locator.start_inclusive missing")?;
+                        let e = obj
+                            .get("end_exclusive")
+                            .or_else(|| obj.get("endExclusive"))
+                            .ok_or("locator.end_exclusive missing")?;
+                        let start = parse_neutral_u64(s, "locator.start_inclusive")?;
+                        let end = parse_neutral_u64(e, "locator.end_exclusive")?;
+                        SourceLocator::utf8_bytes(start, end)
+                    }
+                    Some("whole_body") | None => SourceLocator::whole_body(),
+                    Some(other) => return Err(format!("{field}.locator kind invalid: {other}")),
                 }
             }
             _ => SourceLocator::whole_body(),
@@ -499,7 +530,20 @@ fn parse_prepared_writes(query: &QueryV2) -> Result<Vec<PreparedWrite>, String> 
         .ok_or("op_payload.writes must be an array")?;
     let mut out = Vec::with_capacity(arr.len());
     for (i, item) in arr.iter().enumerate() {
-        let obj = item.as_object().ok_or_else(|| format!("writes[{i}] must be an object"))?;
+        let item_obj = item.as_object().ok_or_else(|| format!("writes[{i}] must be an object"))?;
+        let (is_edge, obj, prov_val) =
+            if let Some(edge_obj) = item_obj.get("edge").and_then(Value::as_object) {
+                (true, edge_obj, item_obj.get("provenance").or_else(|| edge_obj.get("provenance")))
+            } else if let Some(node_obj) = item_obj.get("node").and_then(Value::as_object) {
+                (false, node_obj, item_obj.get("provenance").or_else(|| node_obj.get("provenance")))
+            } else {
+                (
+                    item_obj.contains_key("from") && item_obj.contains_key("to"),
+                    item_obj,
+                    item_obj.get("provenance"),
+                )
+            };
+
         let source_id_str = obj
             .get("source_id")
             .and_then(Value::as_str)
@@ -510,13 +554,12 @@ fn parse_prepared_writes(query: &QueryV2) -> Result<Vec<PreparedWrite>, String> 
         let logical_id = obj.get("logical_id").and_then(Value::as_str).map(str::to_string);
         let properties =
             parse_property_map(obj.get("properties"), &format!("writes[{i}].properties"))?;
-        let prov_opt = obj
-            .get("provenance")
+        let prov_opt = prov_val
             .and_then(Value::as_object)
             .map(|p| parse_provenance(p, &format!("writes[{i}].provenance")))
             .transpose()?;
 
-        if obj.contains_key("from") && obj.contains_key("to") {
+        if is_edge {
             let from = obj["from"].as_str().ok_or("edge.from must be string")?.to_string();
             let to = obj["to"].as_str().ok_or("edge.to must be string")?.to_string();
             let body = obj.get("body").and_then(Value::as_str).map(str::to_string);
@@ -629,7 +672,11 @@ fn parse_write_options(query: &QueryV2) -> Result<WriteOptions, String> {
 fn parse_actuation_op(
     obj: &serde_json::Map<String, Value>,
 ) -> Result<ActuationOperationV1, String> {
-    let op = obj.get("op").and_then(Value::as_str).ok_or("actuation operation missing op")?;
+    let op = obj
+        .get("type")
+        .or_else(|| obj.get("op"))
+        .and_then(Value::as_str)
+        .ok_or("actuation operation missing type/op")?;
     match op {
         "put_latest_state" => {
             let collection = obj
@@ -681,26 +728,27 @@ fn parse_actuation_op(
             Ok(ActuationOperationV1::TransitionLifecycle(act))
         }
         "put_canonical_node" | "put_derived_node" => {
+            let rec = obj.get("record").and_then(Value::as_object).unwrap_or(obj);
             let source_id_str =
-                obj.get("source_id").and_then(Value::as_str).ok_or("node.source_id missing")?;
+                rec.get("source_id").and_then(Value::as_str).ok_or("node.source_id missing")?;
             let source_id =
                 SourceId::new(source_id_str).map_err(|e| format!("invalid source_id: {e:?}"))?;
-            let kind = obj.get("kind").and_then(Value::as_str).unwrap_or("doc").to_string();
+            let kind = rec.get("kind").and_then(Value::as_str).unwrap_or("doc").to_string();
             let body =
-                obj.get("body").and_then(Value::as_str).ok_or("node.body missing")?.to_string();
-            let logical_id = obj.get("logical_id").and_then(Value::as_str).map(str::to_string);
-            let state = match obj.get("state").and_then(Value::as_str) {
+                rec.get("body").and_then(Value::as_str).ok_or("node.body missing")?.to_string();
+            let logical_id = rec.get("logical_id").and_then(Value::as_str).map(str::to_string);
+            let state = match rec.get("state").and_then(Value::as_str) {
                 None | Some("active") => InitialState::Active,
                 Some("pending") => InitialState::Pending,
                 Some(_) => return Err("node.state invalid".into()),
             };
-            let reason = obj.get("reason").and_then(Value::as_str).map(str::to_string);
+            let reason = rec.get("reason").and_then(Value::as_str).map(str::to_string);
             let valid_from =
-                obj.get("valid_from").map(|v| parse_neutral_i64(v, "valid_from")).transpose()?;
+                rec.get("valid_from").map(|v| parse_neutral_i64(v, "valid_from")).transpose()?;
             let valid_until =
-                obj.get("valid_until").map(|v| parse_neutral_i64(v, "valid_until")).transpose()?;
-            let properties = parse_property_map(obj.get("properties"), "node.properties")?;
-            let prov_obj = obj
+                rec.get("valid_until").map(|v| parse_neutral_i64(v, "valid_until")).transpose()?;
+            let properties = parse_property_map(rec.get("properties"), "node.properties")?;
+            let prov_obj = rec
                 .get("provenance")
                 .and_then(Value::as_object)
                 .ok_or("node.provenance object missing")?;
@@ -724,27 +772,32 @@ fn parse_actuation_op(
             }
         }
         "put_derived_edge" => {
+            let rec = obj
+                .get("record")
+                .or_else(|| obj.get("edge"))
+                .and_then(Value::as_object)
+                .unwrap_or(obj);
             let source_id_str =
-                obj.get("source_id").and_then(Value::as_str).ok_or("edge.source_id missing")?;
+                rec.get("source_id").and_then(Value::as_str).ok_or("edge.source_id missing")?;
             let source_id =
                 SourceId::new(source_id_str).map_err(|e| format!("invalid source_id: {e:?}"))?;
             let kind =
-                obj.get("kind").and_then(Value::as_str).ok_or("edge.kind missing")?.to_string();
+                rec.get("kind").and_then(Value::as_str).ok_or("edge.kind missing")?.to_string();
             let from =
-                obj.get("from").and_then(Value::as_str).ok_or("edge.from missing")?.to_string();
-            let to = obj.get("to").and_then(Value::as_str).ok_or("edge.to missing")?.to_string();
-            let logical_id = obj.get("logical_id").and_then(Value::as_str).map(str::to_string);
-            let body = obj.get("body").and_then(Value::as_str).map(str::to_string);
+                rec.get("from").and_then(Value::as_str).ok_or("edge.from missing")?.to_string();
+            let to = rec.get("to").and_then(Value::as_str).ok_or("edge.to missing")?.to_string();
+            let logical_id = rec.get("logical_id").and_then(Value::as_str).map(str::to_string);
+            let body = rec.get("body").and_then(Value::as_str).map(str::to_string);
             let t_valid =
-                obj.get("t_valid").map(|v| parse_neutral_i64(v, "t_valid")).transpose()?;
+                rec.get("t_valid").map(|v| parse_neutral_i64(v, "t_valid")).transpose()?;
             let t_invalid =
-                obj.get("t_invalid").map(|v| parse_neutral_i64(v, "t_invalid")).transpose()?;
-            let confidence = obj.get("confidence").and_then(Value::as_f64);
+                rec.get("t_invalid").map(|v| parse_neutral_i64(v, "t_invalid")).transpose()?;
+            let confidence = rec.get("confidence").and_then(Value::as_f64);
             let extractor_model_id =
-                obj.get("extractor_model_id").and_then(Value::as_str).map(str::to_string);
-            let temporal_fallback = obj.get("temporal_fallback").and_then(Value::as_bool);
-            let properties = parse_property_map(obj.get("properties"), "edge.properties")?;
-            let prov_obj = obj
+                rec.get("extractor_model_id").and_then(Value::as_str).map(str::to_string);
+            let temporal_fallback = rec.get("temporal_fallback").and_then(Value::as_bool);
+            let properties = parse_property_map(rec.get("properties"), "edge.properties")?;
+            let prov_obj = rec
                 .get("provenance")
                 .and_then(Value::as_object)
                 .ok_or("edge.provenance object missing")?;
@@ -766,16 +819,18 @@ fn parse_actuation_op(
             }))
         }
         "register_source_dependency" => {
-            let src_rev = obj
+            let dep = obj.get("dependency").and_then(Value::as_object).unwrap_or(obj);
+            let src_rev = dep
                 .get("source_revision_id")
                 .and_then(Value::as_str)
                 .ok_or("source_revision_id missing")?;
-            let der_rev = obj
-                .get("derived_artifact_revision_id")
+            let der_rev = dep
+                .get("derived_revision_id")
+                .or_else(|| dep.get("derived_artifact_revision_id"))
                 .and_then(Value::as_str)
-                .ok_or("derived_artifact_revision_id missing")?;
+                .ok_or("derived_revision_id missing")?;
             let dep_id =
-                obj.get("dependency_id").and_then(Value::as_str).ok_or("dependency_id missing")?;
+                dep.get("dependency_id").and_then(Value::as_str).ok_or("dependency_id missing")?;
             let reg = SourceDependencyRegistrationV1::new(dep_id, src_rev, der_rev)
                 .map_err(|e| format!("invalid register_source_dependency: {e:?}"))?;
             Ok(ActuationOperationV1::RegisterSourceDependency(reg))
@@ -806,7 +861,7 @@ fn parse_actuation_batch(query: &QueryV2, iter_tag: &str) -> Result<ActuationBat
                 parse_actuation_op(o)
             })
             .collect::<Result<Vec<_>, _>>()?
-    } else if act_obj.contains_key("op") {
+    } else if act_obj.contains_key("op") || act_obj.contains_key("type") {
         vec![parse_actuation_op(act_obj)?]
     } else {
         return Err("op_payload.actuation requires operations array or op".into());
@@ -824,6 +879,88 @@ fn parse_actuation_batch(query: &QueryV2, iter_tag: &str) -> Result<ActuationBat
         batch = batch.with_expected_write_boundary(boundary);
     }
     Ok(batch)
+}
+
+fn dedupe_ids(ids: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for id in ids {
+        if seen.insert(id.clone()) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+fn canonical_eligibility(filter: &SearchFilter) -> Value {
+    let attrs: Vec<[&str; 2]> =
+        filter.attributes.iter().map(|(k, v)| [k.as_str(), v.as_str()]).collect();
+    json!({
+        "source_type": filter.source_type,
+        "kind": filter.kind,
+        "created_after": filter.created_after,
+        "status": filter.status,
+        "attributes": attrs,
+    })
+}
+
+fn parse_read_context(query: &QueryV2, fallback_view: ReadView) -> Result<ReadContextV1, String> {
+    let rc_opt = query
+        .op_payload
+        .as_ref()
+        .and_then(Value::as_object)
+        .and_then(|p| p.get("read_context"))
+        .and_then(Value::as_object);
+    let Some(rc) = rc_opt else {
+        return ReadContextV1::new(fallback_view, SearchFilter::default())
+            .map_err(|e| format!("invalid read_context: {e:?}"));
+    };
+    let view = if let Some(v) = rc.get("view").and_then(Value::as_object) {
+        let valid_as_of = v
+            .get("valid_as_of")
+            .ok_or_else(|| "op_payload.read_context.view.valid_as_of missing".to_string())
+            .and_then(|val| parse_neutral_i64(val, "read_context.view.valid_as_of"))?;
+        ReadView { valid_as_of: Some(valid_as_of), ..ReadView::default() }
+    } else {
+        fallback_view
+    };
+    let mut sf = SearchFilter::default();
+    if let Some(elig) = rc.get("eligibility").and_then(Value::as_object) {
+        sf.source_type = elig
+            .get("source_type")
+            .or_else(|| elig.get("sourceType"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        sf.kind = elig.get("kind").and_then(Value::as_str).map(str::to_string);
+        sf.created_after = elig
+            .get("created_after")
+            .or_else(|| elig.get("createdAfter"))
+            .filter(|v| !v.is_null())
+            .map(|v| parse_neutral_i64(v, "read_context.eligibility.created_after"))
+            .transpose()?;
+        sf.status = elig.get("status").and_then(Value::as_str).map(str::to_string);
+        if let Some(attrs) = elig.get("attributes").and_then(Value::as_array) {
+            let mut parsed = Vec::with_capacity(attrs.len());
+            for (i, pair) in attrs.iter().enumerate() {
+                let arr = pair.as_array().filter(|a| a.len() == 2).ok_or_else(|| {
+                    format!("eligibility.attributes[{i}] must be 2-element array")
+                })?;
+                let k = arr[0]
+                    .as_str()
+                    .ok_or_else(|| format!("eligibility.attributes[{i}][0] must be string"))?;
+                let v = arr[1]
+                    .as_str()
+                    .ok_or_else(|| format!("eligibility.attributes[{i}][1] must be string"))?;
+                parsed.push((k.to_string(), v.to_string()));
+            }
+            sf.attributes = parsed;
+        }
+        sf.property_predicates = parse_property_predicates(
+            elig.get("property_predicates").or_else(|| elig.get("propertyPredicates")),
+            "read_context.eligibility.property_predicates",
+        )?;
+    }
+    ReadContextV1::new(view, sf).map_err(|e| format!("invalid read_context: {e:?}"))
 }
 
 fn build_graph_expand_request(
@@ -1356,8 +1493,7 @@ fn execute_shared_op_on_engine(
             Ok(json!({"query_id": query.id, "elapsed_ns": elapsed_ns, "ids": ids}))
         }
         "engine.freeze_read_context" => {
-            let ctx = ReadContextV1::new(view, SearchFilter::default())
-                .map_err(|e| DriverError::sdk(&e.into()))?;
+            let ctx = parse_read_context(query, view).map_err(|m| DriverError::protocol(&m))?;
             for _ in 0..warmup_count {
                 engine.freeze_read_context(&ctx).map_err(|e| DriverError::sdk(&e))?;
             }
@@ -1368,7 +1504,7 @@ fn execute_shared_op_on_engine(
             let receipt = json!({
                 "schema_version": frozen.schema_version,
                 "view": {"valid_as_of": frozen.context.view.valid_as_of},
-                "eligibility": {},
+                "eligibility": canonical_eligibility(&frozen.context.eligibility),
                 "token_prefix": token_prefix,
             });
             Ok(
@@ -1418,8 +1554,7 @@ fn execute_shared_op_on_engine(
                 .search_expand_frozen(&query.text, frozen, depth, opts)
                 .map_err(|e| DriverError::sdk(&e))?;
             let elapsed_ns = start.elapsed().as_nanos();
-            let ids: Vec<String> =
-                res.all_logical_ids.into_iter().map(|id| format!("l:{id}")).collect();
+            let ids = dedupe_ids(res.all_logical_ids.into_iter().map(|id| format!("l:{id}")));
             Ok(json!({"query_id": query.id, "elapsed_ns": elapsed_ns, "ids": ids}))
         }
         "engine.search_with_evidence" => {
@@ -1461,7 +1596,7 @@ fn execute_shared_op_on_engine(
             let resolved = engine.resolve_evidence(&req).map_err(|e| DriverError::sdk(&e))?;
             let elapsed_ns = start.elapsed().as_nanos();
             let receipt = json!({
-                "resolved": [[resolved.artifact_revision_id, resolved.source_id]],
+                "pairs": [[resolved.artifact_revision_id, resolved.source_id]],
             });
             Ok(
                 json!({"query_id": query.id, "elapsed_ns": elapsed_ns, "ids": [], "receipt": receipt}),
@@ -1506,7 +1641,7 @@ fn execute_shared_op_on_engine(
                 })
                 .collect();
             pairs.sort();
-            let receipt = json!({ "resolved": pairs });
+            let receipt = json!({ "pairs": pairs });
             Ok(
                 json!({"query_id": query.id, "elapsed_ns": elapsed_ns, "ids": [], "receipt": receipt}),
             )
@@ -1534,15 +1669,14 @@ fn execute_shared_op_on_engine(
             let resolved = engine.resolve_graph_evidence(&req).map_err(|e| DriverError::sdk(&e))?;
             let elapsed_ns = start.elapsed().as_nanos();
             let receipt = json!({
-                "resolved": [[resolved.artifact_revision_id.as_str(), resolved.source_id]],
+                "pairs": [[resolved.artifact_revision_id.as_str(), resolved.source_id]],
             });
             Ok(
                 json!({"query_id": query.id, "elapsed_ns": elapsed_ns, "ids": [], "receipt": receipt}),
             )
         }
         "graph.expand" => {
-            let ctx = ReadContextV1::new(view, SearchFilter::default())
-                .map_err(|e| DriverError::sdk(&e.into()))?;
+            let ctx = parse_read_context(query, view).map_err(|m| DriverError::protocol(&m))?;
             let g_ctx = GraphReadContextV1::Current { schema_version: 1, context: ctx };
             let req = build_graph_expand_request(query, args, g_ctx, false)
                 .map_err(|m| DriverError::protocol(&m))?;
@@ -1552,8 +1686,7 @@ fn execute_shared_op_on_engine(
             let start = Instant::now();
             let res = graph::expand(engine, &req).map_err(|e| DriverError::sdk(&e))?;
             let elapsed_ns = start.elapsed().as_nanos();
-            let ids: Vec<String> =
-                res.targets.into_iter().map(|t| format!("l:{}", t.logical_id)).collect();
+            let ids = dedupe_ids(res.targets.into_iter().map(|t| format!("l:{}", t.logical_id)));
             Ok(json!({"query_id": query.id, "elapsed_ns": elapsed_ns, "ids": ids}))
         }
         "graph.search_expand" => {
@@ -1570,8 +1703,7 @@ fn execute_shared_op_on_engine(
             let res = graph::search_expand(engine, &query.text, depth, None, opts)
                 .map_err(|e| DriverError::sdk(&e))?;
             let elapsed_ns = start.elapsed().as_nanos();
-            let ids: Vec<String> =
-                res.all_logical_ids.into_iter().map(|id| format!("l:{id}")).collect();
+            let ids = dedupe_ids(res.all_logical_ids.into_iter().map(|id| format!("l:{id}")));
             Ok(json!({"query_id": query.id, "elapsed_ns": elapsed_ns, "ids": ids}))
         }
         _ => Err(DriverError::protocol("unsupported SDK operation")),
@@ -1701,13 +1833,37 @@ pub fn run_v2(request: &RunRequestV2) -> Value {
                     }
                 }
             } else {
+                let query_frozen = if needs_frozen
+                    && query
+                        .op_payload
+                        .as_ref()
+                        .and_then(Value::as_object)
+                        .and_then(|p| p.get("read_context"))
+                        .is_some()
+                {
+                    match parse_read_context(query, view) {
+                        Ok(ctx) => match engine.freeze_read_context(&ctx) {
+                            Ok(f) => Some(f),
+                            Err(err) => {
+                                failure = Some(DriverError::sdk(&err));
+                                break;
+                            }
+                        },
+                        Err(msg) => {
+                            failure = Some(DriverError::protocol(&msg));
+                            break;
+                        }
+                    }
+                } else {
+                    None
+                };
                 match execute_shared_op_on_engine(
                     &engine,
                     request,
                     args,
                     query,
                     view,
-                    frozen_ctx.as_ref(),
+                    query_frozen.as_ref().or(frozen_ctx.as_ref()),
                 ) {
                     Ok(sample) => samples.push(sample),
                     Err(err) => {

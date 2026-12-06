@@ -174,20 +174,10 @@ function argumentSpec(operationId, isV2) {
     case 'engine.search_with_evidence':
       return { required: ['limit', 'view'], optional: ['use_default_embedder'] };
     case 'engine.search_expand_frozen':
-      return {
-        required: ['limit', 'depth', 'view'],
-        optional: [
-          'use_default_embedder', 'direction', 'edge_kinds', 'target_kinds',
-          'include_evidence', 'edge_predicates', 'target_predicates',
-        ],
-      };
     case 'graph.search_expand':
       return {
         required: ['limit', 'depth', 'view'],
-        optional: [
-          'use_default_embedder', 'direction', 'edge_kinds', 'target_kinds',
-          'include_evidence', 'edge_predicates', 'target_predicates',
-        ],
+        optional: ['use_default_embedder'],
       };
     case 'graph.expand':
     case 'engine.resolve_graph_evidence':
@@ -332,6 +322,17 @@ function validate(request) {
     if (request.warmup_database_paths !== undefined) {
       validateDatabasePathMap(request.warmup_database_paths, ids, true);
     }
+    if (mutatingOperations.includes(request.operation_id) && request.warmup_per_query > 0) {
+      if (!object(request.warmup_database_paths)) {
+        throw new DriverFailure('invalid_request');
+      }
+      for (const qid of ids) {
+        const wPaths = request.warmup_database_paths[qid];
+        if (!Array.isArray(wPaths) || wPaths.length < request.warmup_per_query) {
+          throw new DriverFailure('invalid_request');
+        }
+      }
+    }
   }
 }
 
@@ -341,6 +342,10 @@ function loadedNative() {
     throw new DriverFailure('native_binding_ambiguous');
   }
   return createHash('sha256').update(readFileSync(paths[0])).digest('hex');
+}
+
+function dedupeIds(ids) {
+  return [...new Set(ids)];
 }
 
 function normalizeIds(result) {
@@ -399,13 +404,13 @@ function normalizeResult(operationId, result) {
     if (!object(result) || !Array.isArray(result.allLogicalIds)) {
       throw new DriverFailure('invalid_sdk_result');
     }
-    return result.allLogicalIds.map(prefixLogicalId);
+    return dedupeIds(result.allLogicalIds.map(prefixLogicalId));
   }
   if (operationId === 'graph.expand') {
     if (!object(result) || !Array.isArray(result.targets)) {
       throw new DriverFailure('invalid_sdk_result');
     }
-    return result.targets.map((target) => prefixLogicalId(target.logicalId));
+    return dedupeIds(result.targets.map((target) => prefixLogicalId(target.logicalId)));
   }
   throw new DriverFailure('unsupported_operation');
 }
@@ -435,50 +440,124 @@ function toCamelSearchFilter(raw) {
   return filter;
 }
 
+function canonicalEligibility(raw) {
+  const r = object(raw) ? raw : {};
+  const rawAttrs = r.attributes;
+  const attributes = Array.isArray(rawAttrs)
+    ? rawAttrs.map((pair) => [String(pair[0]), String(pair[1])])
+    : [];
+  return {
+    source_type: r.source_type ?? r.sourceType ?? null,
+    kind: r.kind ?? null,
+    created_after: r.created_after ?? r.createdAfter ?? null,
+    status: r.status ?? null,
+    attributes,
+  };
+}
+
 function buildReadContext(request, query) {
   const payload = query.op_payload ?? {};
   const rc = object(payload.read_context) ? payload.read_context : {};
+  const viewObj = object(rc.view) ? rc.view : request.arguments.view;
   return {
     schemaVersion: 1,
-    view: { validAsOf: request.arguments.view.valid_as_of },
+    view: { validAsOf: viewObj.valid_as_of ?? viewObj.validAsOf ?? request.arguments.view.valid_as_of },
     eligibility: toCamelSearchFilter(rc.eligibility ?? {}),
   };
+}
+
+function toCamelSourceLocator(loc) {
+  if (!object(loc)) return { kind: 'whole_body' };
+  const kind = loc.kind ?? loc.type;
+  if (kind === 'utf8_bytes' || loc.start_inclusive !== undefined || loc.startInclusive !== undefined) {
+    return {
+      kind: 'utf8_bytes',
+      startInclusive: u64String(loc.start_inclusive ?? loc.startInclusive),
+      endExclusive: u64String(loc.end_exclusive ?? loc.endExclusive),
+    };
+  }
+  return { kind: 'whole_body' };
+}
+
+function toCamelCanonicalHash(hash) {
+  if (typeof hash === 'string') {
+    return { algorithm: 'sha256', digestHex: hash };
+  }
+  if (!object(hash)) return hash;
+  return {
+    algorithm: hash.algorithm ?? 'sha256',
+    digestHex: hash.digest_hex ?? hash.digestHex,
+  };
+}
+
+function toCamelProvenance(prov) {
+  if (!object(prov)) return prov;
+  const role = prov.role ?? 'canonical';
+  const out = {
+    schemaVersion: prov.schema_version ?? prov.schemaVersion ?? 1,
+    role,
+    artifactRevisionId: prov.artifact_revision_id ?? prov.artifactRevisionId,
+    sourceVersionId: prov.source_version_id ?? prov.sourceVersionId,
+  };
+  if (role === 'derived') {
+    out.sourceRevisionId = prov.source_revision_id ?? prov.sourceRevisionId;
+    const rawLoc = prov.source_locator ?? prov.sourceLocator ?? prov.locator;
+    out.sourceLocator = toCamelSourceLocator(rawLoc);
+    const rawHash = prov.canonical_source_hash ?? prov.canonicalSourceHash;
+    out.canonicalSourceHash = toCamelCanonicalHash(rawHash);
+  }
+  return out;
+}
+
+function toCamelNodeRecord(n, extraProv) {
+  const node = {
+    kind: n.kind ?? 'doc',
+    body: n.body,
+    sourceId: n.source_id ?? n.sourceId,
+  };
+  if (n.logical_id !== undefined || n.logicalId !== undefined) {
+    node.logicalId = n.logical_id ?? n.logicalId;
+  }
+  if (n.properties !== undefined) node.properties = n.properties;
+  if (n.valid_from !== undefined || n.validFrom !== undefined) {
+    node.validFrom = n.valid_from ?? n.validFrom;
+  }
+  if (n.valid_until !== undefined || n.validUntil !== undefined) {
+    node.validUntil = n.valid_until ?? n.validUntil;
+  }
+  if (n.state !== undefined) node.state = n.state;
+  if (n.reason !== undefined) node.reason = n.reason;
+  const rawProv = extraProv ?? n.provenance;
+  if (object(rawProv)) node.provenance = toCamelProvenance(rawProv);
+  return node;
+}
+
+function toCamelEdgeRecord(e, extraProv) {
+  const edge = {
+    kind: e.kind,
+    from: e.from,
+    to: e.to,
+    sourceId: e.source_id ?? e.sourceId,
+  };
+  if (e.logical_id !== undefined || e.logicalId !== undefined) edge.logicalId = e.logical_id ?? e.logicalId;
+  if (e.body !== undefined) edge.body = e.body;
+  if (e.properties !== undefined) edge.properties = e.properties;
+  if (e.t_valid !== undefined || e.tValid !== undefined) edge.tValid = e.t_valid ?? e.tValid;
+  if (e.t_invalid !== undefined || e.tInvalid !== undefined) edge.tInvalid = e.t_invalid ?? e.tInvalid;
+  const rawProv = extraProv ?? e.provenance;
+  if (object(rawProv)) edge.provenance = toCamelProvenance(rawProv);
+  return edge;
 }
 
 function toCamelWriteItem(item) {
   if (!object(item)) return item;
   if (object(item.edge)) {
-    const e = item.edge;
-    const edge = {
-      kind: e.kind,
-      from: e.from,
-      to: e.to,
-      sourceId: e.source_id ?? e.sourceId,
-    };
-    if (e.logical_id !== undefined || e.logicalId !== undefined) edge.logicalId = e.logical_id ?? e.logicalId;
-    if (e.properties !== undefined) edge.properties = e.properties;
-    if (e.t_valid !== undefined || e.tValid !== undefined) edge.tValid = e.t_valid ?? e.tValid;
-    if (e.t_invalid !== undefined || e.tInvalid !== undefined) edge.tInvalid = e.t_invalid ?? e.tInvalid;
-    return { edge };
+    return { edge: toCamelEdgeRecord(item.edge, item.provenance) };
   }
-  const node = {
-    kind: item.kind ?? 'doc',
-    body: item.body,
-    sourceId: item.source_id ?? item.sourceId,
-  };
-  if (item.logical_id !== undefined || item.logicalId !== undefined) {
-    node.logicalId = item.logical_id ?? item.logicalId;
+  if (object(item.node)) {
+    return toCamelNodeRecord(item.node, item.provenance);
   }
-  if (item.properties !== undefined) node.properties = item.properties;
-  if (item.valid_from !== undefined || item.validFrom !== undefined) {
-    node.validFrom = item.valid_from ?? item.validFrom;
-  }
-  if (item.valid_until !== undefined || item.validUntil !== undefined) {
-    node.validUntil = item.valid_until ?? item.validUntil;
-  }
-  if (item.state !== undefined) node.state = item.state;
-  if (item.reason !== undefined) node.reason = item.reason;
-  return node;
+  return toCamelNodeRecord(item, undefined);
 }
 
 function buildWriteBatch(query) {
@@ -498,26 +577,33 @@ function buildWriteBatch(query) {
 
 function toCamelActuationOp(op) {
   if (!object(op)) throw new DriverFailure('invalid_fixture');
-  switch (op.type) {
+  const opType = op.type ?? op.op;
+  switch (opType) {
     case 'put_canonical_node':
-    case 'put_derived_node':
-    case 'put_derived_edge':
-      return { type: op.type, record: op.record };
+    case 'put_derived_node': {
+      const rec = object(op.record) ? op.record : op;
+      return { type: opType, record: toCamelNodeRecord(rec, undefined) };
+    }
+    case 'put_derived_edge': {
+      const rec = object(op.record) ? op.record : (object(op.edge) ? op.edge : op);
+      return { type: opType, record: toCamelEdgeRecord(rec, undefined) };
+    }
     case 'register_source_dependency': {
-      const dep = op.dependency ?? {};
+      const dep = object(op.dependency) ? op.dependency : op;
       return {
-        type: op.type,
+        type: opType,
         dependency: {
           schemaVersion: 1,
           dependencyId: dep.dependency_id ?? dep.dependencyId,
           sourceRevisionId: dep.source_revision_id ?? dep.sourceRevisionId,
-          derivedRevisionId: dep.derived_revision_id ?? dep.derivedRevisionId,
+          derivedRevisionId:
+            dep.derived_revision_id ?? dep.derivedRevisionId ?? dep.derived_artifact_revision_id,
         },
       };
     }
     case 'transition_lifecycle':
       return {
-        type: op.type,
+        type: opType,
         logicalId: op.logical_id ?? op.logicalId,
         expectedCurrentRevisionId: op.expected_current_revision_id ?? op.expectedCurrentRevisionId,
         toState: op.to_state ?? op.toState,
@@ -525,10 +611,13 @@ function toCamelActuationOp(op) {
       };
     case 'put_latest_state':
       return {
-        type: op.type,
+        type: opType,
         collection: op.collection,
         recordKey: op.record_key ?? op.recordKey,
-        payloadJson: op.payload_json ?? op.payloadJson,
+        payloadJson:
+          op.payload_json ??
+          op.payloadJson ??
+          (op.payload !== undefined ? JSON.stringify(op.payload) : undefined),
       };
     default:
       throw new DriverFailure('invalid_fixture');
@@ -758,13 +847,12 @@ function canonicalReceipt(operationId, result, request, query) {
       if (!object(result) || typeof result.token !== 'string' || !result.token.startsWith('fdbfr1.')) {
         throw new DriverFailure('invalid_sdk_result');
       }
-      const eligibility = object(query.op_payload?.read_context?.eligibility)
-        ? query.op_payload.read_context.eligibility
-        : {};
+      const rc = object(query.op_payload?.read_context) ? query.op_payload.read_context : {};
+      const rcView = object(rc.view) ? rc.view : request.arguments.view;
       return {
         schema_version: 1,
-        view: request.arguments.view,
-        eligibility,
+        view: { valid_as_of: rcView.valid_as_of ?? rcView.validAsOf ?? request.arguments.view.valid_as_of },
+        eligibility: canonicalEligibility(rc.eligibility),
         token_prefix: 'fdbfr1.',
       };
     }

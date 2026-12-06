@@ -399,8 +399,6 @@ def load_plan(path: str | Path) -> tuple[dict[str, Any], str]:
             optional_keys.add("use_default_embedder")
         if operation_id in {
             "graph.expand",
-            "graph.search_expand",
-            "engine.search_expand_frozen",
             "engine.resolve_graph_evidence",
         }:
             optional_keys |= {
@@ -460,7 +458,9 @@ def load_plan(path: str | Path) -> tuple[dict[str, Any], str]:
                 ):
                     raise ValueError(f"arguments.{pred_key} must be a list of objects")
         if "limit" in arguments:
-            _positive_int(arguments["limit"], "arguments.limit")
+            limit_val = _positive_int(arguments["limit"], "arguments.limit")
+            if limit_val > 100:
+                raise ValueError("arguments.limit exceeds registered bound (100)")
         if operation_id in {
             "engine.search_projected_text",
             "engine.search",

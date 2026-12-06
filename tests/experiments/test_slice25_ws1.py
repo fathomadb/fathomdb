@@ -510,3 +510,217 @@ def test_receipt_mode_aggregate_and_retrieval_evidence(tmp_path: Path):
     ]
     with pytest.raises(ValueError, match="gold receipt"):
         sdk_benchmark._aggregate(case, bad_samples, fixture, seed=1)
+
+
+def test_slice25_ws1_expand_option_and_limit_bounds(tmp_path: Path) -> None:
+    fixture_binding = _write_json(tmp_path / "fixture.json", _base_v2_fixture())
+    _, arm_binding = _dummy_arm(tmp_path)
+
+    for bad_op in ("graph.search_expand", "engine.search_expand_frozen"):
+        plan = {
+            "schema_version": sdk_benchmark.PLAN_SCHEMA_V2,
+            "program_track": None,
+            "suite_id": "slice25-bounds",
+            "fixtures": {"manifest": fixture_binding},
+            "arms": [{"sdk": "python", "artifact": arm_binding}],
+            "cases": [
+                {
+                    "id": "c1",
+                    "family": "latency_capacity",
+                    "operation_id": bad_op,
+                    "operation_version": 1,
+                    "required": True,
+                    "setup": "canonical-v2",
+                    "boundary": "sdk_call_to_materialized_result",
+                    "arguments": {
+                        "query_set": "all",
+                        "limit": 10,
+                        "depth": 1,
+                        "direction": "outgoing",
+                        "view": {"valid_as_of": 1700000000},
+                    },
+                }
+            ],
+            "sampling": {
+                "warmup_per_query": 0,
+                "repetitions": 1,
+                "seed": 1,
+                "cache_state": "cold",
+                "concurrency": 1,
+                "order": "balanced",
+            },
+            "output": {
+                "result_schema": "sdk.result.v1",
+                "metrics": ["p50_ms", "database_bytes", "driver_peak_rss_bytes"],
+            },
+        }
+        plan_path = tmp_path / f"plan-{bad_op}.json"
+        plan_path.write_text(json.dumps(plan), encoding="utf-8")
+        with pytest.raises(ValueError, match="unknown="):
+            sdk_benchmark.load_plan(plan_path)
+
+    over_limit_plan = {
+        "schema_version": sdk_benchmark.PLAN_SCHEMA_V2,
+        "program_track": None,
+        "suite_id": "slice25-limit",
+        "fixtures": {"manifest": fixture_binding},
+        "arms": [{"sdk": "python", "artifact": arm_binding}],
+        "cases": [
+            {
+                "id": "c1",
+                "family": "latency_capacity",
+                "operation_id": "engine.search",
+                "operation_version": 1,
+                "required": True,
+                "setup": "canonical-v2",
+                "boundary": "sdk_call_to_materialized_result",
+                "arguments": {
+                    "query_set": "all",
+                    "limit": 101,
+                    "view": {"valid_as_of": 1700000000},
+                },
+            }
+        ],
+        "sampling": {
+            "warmup_per_query": 0,
+            "repetitions": 1,
+            "seed": 1,
+            "cache_state": "cold",
+            "concurrency": 1,
+            "order": "balanced",
+        },
+        "output": {
+            "result_schema": "sdk.result.v1",
+            "metrics": ["p50_ms", "database_bytes", "driver_peak_rss_bytes"],
+        },
+    }
+    over_limit_path = tmp_path / "plan-over-limit.json"
+    over_limit_path.write_text(json.dumps(over_limit_plan), encoding="utf-8")
+    with pytest.raises(ValueError, match="limit"):
+        sdk_benchmark.load_plan(over_limit_path)
+
+
+def test_cross_driver_canonical_fixture_parity(tmp_path: Path) -> None:
+    """Verify canonical sdk.fixture.v2 actuation + freeze_read_context parity across Python and MCP."""
+    from experiments.sdk_drivers import mcp_driver, python_driver
+
+    digest_hex = hashlib.sha256(b"hello").hexdigest()
+    canonical_actuation = {
+        "schema_version": 1,
+        "operation_id": "act-parity-1",
+        "operations": [
+            {
+                "type": "put_canonical_node",
+                "record": {
+                    "kind": "doc",
+                    "body": "hello",
+                    "source_id": "src-1",
+                    "logical_id": "doc-1",
+                    "provenance": {
+                        "schema_version": 1,
+                        "role": "canonical",
+                        "artifact_revision_id": "art:1",
+                        "source_version_id": "sv:1",
+                    },
+                },
+            },
+            {
+                "type": "put_derived_node",
+                "record": {
+                    "kind": "doc",
+                    "body": "derived",
+                    "source_id": "src-1",
+                    "logical_id": "doc-2",
+                    "provenance": {
+                        "schema_version": 1,
+                        "role": "derived",
+                        "artifact_revision_id": "art:2",
+                        "source_version_id": "sv:1",
+                        "source_revision_id": "art:1",
+                        "source_locator": {"kind": "utf8_bytes", "start_inclusive": "0", "end_exclusive": "5"},
+                        "canonical_source_hash": {"algorithm": "sha256", "digest_hex": digest_hex},
+                    },
+                },
+            },
+            {
+                "type": "put_derived_edge",
+                "record": {
+                    "kind": "links",
+                    "from": "doc-1",
+                    "to": "doc-2",
+                    "source_id": "src-1",
+                    "provenance": {
+                        "schema_version": 1,
+                        "role": "derived",
+                        "artifact_revision_id": "art:e1",
+                        "source_version_id": "sv:1",
+                        "source_revision_id": "art:1",
+                        "source_locator": {"kind": "whole_body"},
+                        "canonical_source_hash": {"algorithm": "sha256", "digest_hex": digest_hex},
+                    },
+                },
+            },
+            {
+                "type": "register_source_dependency",
+                "dependency": {
+                    "schema_version": 1,
+                    "dependency_id": "dep-1",
+                    "source_revision_id": "art:1",
+                    "derived_revision_id": "art:2",
+                },
+            },
+        ],
+    }
+
+    # Python driver executes the canonical actuation payload cleanly on a real scoped DB
+    import fathomdb
+
+    db_path = tmp_path / "parity.sqlite"
+    fathomdb.admin.configure_runtime(sqlite_mode="performance")
+    eng = fathomdb.Engine.open(
+        str(db_path),
+        use_default_embedder=False,
+        scope_policy=fathomdb.ScopePolicy.single("bench"),
+    )
+    eng.close()
+    py_res = python_driver.execute(
+        {
+            "schema_version": "sdk.driver.v2",
+            "mode": "run-repetition",
+            "sdk": "python",
+            "operation_id": "engine.actuate",
+            "operation_version": 1,
+            "database_path": str(db_path),
+            "scope_policy": {"scoped": "bench"},
+            "queries": [
+                {
+                    "id": "q1",
+                    "text": "act",
+                    "op_payload": {"actuation": canonical_actuation},
+                }
+            ],
+            "arguments": {"view": {"valid_as_of": 1700000000}},
+            "warmup_per_query": 0,
+            "timeout_ms": 5000,
+            "expected_native_sha256": hashlib.sha256(
+                Path(fathomdb._fathomdb.__file__).read_bytes()
+            ).hexdigest(),
+        }
+    )
+    assert py_res["status"] == "complete", py_res["error"]
+    assert py_res["samples"][0]["receipt"]["outcome"] == "committed"
+
+    # MCP driver translates the exact same canonical actuation payload cleanly
+    mcp_args = mcp_driver._translate_actuation_args(
+        {"id": "q1", "text": "act", "op_payload": {"actuation": canonical_actuation}}
+    )
+    assert len(mcp_args["operations"]) == 4
+    assert mcp_args["operations"][1]["locator"] == {
+        "type": "utf8_bytes",
+        "start_inclusive": 0,
+        "end_exclusive": 5,
+    }
+    assert mcp_args["operations"][1]["canonical_source_hash"] == digest_hex
+    assert mcp_args["operations"][2]["locator"] == {"type": "whole_body"}
+    assert mcp_args["operations"][3]["derived_revision_id"] == "art:2"
+    assert tmp_path.is_dir()

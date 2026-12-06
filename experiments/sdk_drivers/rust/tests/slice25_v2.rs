@@ -232,7 +232,7 @@ fn real_database_exercises_all_15_new_v2_ops_and_bt_r13_isolation() {
                     SourceVersionId::new("ver-1").expect("ver"),
                     SourceRevisionId::new("art-doc-1").expect("src_rev"),
                     SourceLocator::whole_body(),
-                    CanonicalHash::sha256(doc1_hash).expect("hash"),
+                    CanonicalHash::sha256(&doc1_hash).expect("hash"),
                 ),
             }),
         ])
@@ -576,7 +576,7 @@ fn real_database_exercises_all_15_new_v2_ops_and_bt_r13_isolation() {
     );
     assert_eq!(resp["status"], "complete", "{resp}");
     assert_eq!(resp["samples"][0]["ids"], json!([]));
-    assert_eq!(resp["samples"][0]["receipt"]["resolved"], json!([["art-doc-1", "src-doc-1"]]));
+    assert_eq!(resp["samples"][0]["receipt"]["pairs"], json!([["art-doc-1", "src-doc-1"]]));
 
     let resp_empty = invoke_driver(
         binary,
@@ -617,7 +617,7 @@ fn real_database_exercises_all_15_new_v2_ops_and_bt_r13_isolation() {
         }),
     );
     assert_eq!(resp["status"], "complete", "{resp}");
-    assert_eq!(resp["samples"][0]["receipt"]["resolved"], json!([["art-doc-1", "src-doc-1"]]));
+    assert_eq!(resp["samples"][0]["receipt"]["pairs"], json!([["art-doc-1", "src-doc-1"]]));
 
     // 13. graph.expand (with explicit seed_id + neutral u64 max_work_units)
     let resp = invoke_driver(
@@ -686,5 +686,115 @@ fn real_database_exercises_all_15_new_v2_ops_and_bt_r13_isolation() {
     );
     assert_eq!(resp["status"], "complete", "{resp}");
     assert_eq!(resp["samples"][0]["ids"], json!([]));
-    assert_eq!(resp["samples"][0]["receipt"]["resolved"], json!([["art-doc-2", "src-doc-2"]]));
+    assert_eq!(resp["samples"][0]["receipt"]["pairs"], json!([["art-doc-2", "src-doc-2"]]));
+
+    // 16. canonical op_payload.read_context -> 5-key eligibility receipt
+    let resp_rc = invoke_driver(
+        binary,
+        &req_path,
+        &json!({
+            "schema_version": "sdk.driver.v2",
+            "mode": "run-repetition",
+            "sdk": "rust",
+            "operation_id": "engine.freeze_read_context",
+            "operation_version": 1,
+            "database_path": base_db,
+            "queries": [{
+                "id": "q1",
+                "text": "rc",
+                "op_payload": {
+                    "read_context": {
+                        "view": {"valid_as_of": 1_700_000_002},
+                        "eligibility": {"kind": "doc", "source_type": "user"}
+                    }
+                }
+            }],
+            "arguments": {"view": view},
+            "warmup_per_query": 0,
+            "timeout_ms": 10000,
+            "expected_native_sha256": digest,
+        }),
+    );
+    assert_eq!(resp_rc["status"], "complete", "{resp_rc}");
+    assert_eq!(
+        resp_rc["samples"][0]["receipt"]["eligibility"],
+        json!({
+            "source_type": "user",
+            "kind": "doc",
+            "created_after": null,
+            "status": null,
+            "attributes": [],
+        })
+    );
+
+    // 17. canonical op_payload.writes (wrapped node/edge + provenance) and op_payload.actuation (nested type/record)
+    let cw_db = dir.path().join("canon_w.sqlite");
+    clone_db(&base_db, &cw_db);
+    let cw_hash: String =
+        Sha256::digest(b"canonical wrapped").iter().map(|b| format!("{b:02x}")).collect();
+    let resp_cw = invoke_driver(
+        binary,
+        &req_path,
+        &json!({
+            "schema_version": "sdk.driver.v2",
+            "mode": "run-repetition",
+            "sdk": "rust",
+            "operation_id": "engine.write",
+            "operation_version": 1,
+            "database_path": base_db,
+            "query_database_paths": {"q1": cw_db},
+            "queries": [{
+                "id": "q1",
+                "text": "canon-write",
+                "op_payload": {
+                    "writes": [
+                        {
+                            "node": {
+                                "kind": "doc",
+                                "body": "canonical wrapped",
+                                "source_id": "src-cw",
+                                "logical_id": "doc-cw-1"
+                            },
+                            "provenance": {
+                                "schema_version": 1,
+                                "role": "canonical",
+                                "artifact_revision_id": "art-cw-1",
+                                "source_version_id": "ver-1"
+                            }
+                        },
+                        {
+                            "edge": {
+                                "kind": "links",
+                                "from": "doc-cw-1",
+                                "to": "doc-1",
+                                "source_id": "src-cw"
+                            },
+                            "provenance": {
+                                "schema_version": 1,
+                                "role": "derived",
+                                "artifact_revision_id": "art-cw-e1",
+                                "source_version_id": "ver-1",
+                                "source_revision_id": "art-cw-1",
+                                "source_locator": {"kind": "whole_body"},
+                                "canonical_source_hash": {"algorithm": "sha256", "digest_hex": cw_hash}
+                            }
+                        }
+                    ]
+                }
+            }],
+            "arguments": {"view": view},
+            "warmup_per_query": 0,
+            "timeout_ms": 10000,
+            "expected_native_sha256": digest,
+        }),
+    );
+    assert_eq!(resp_cw["status"], "complete", "{resp_cw}");
+    assert_eq!(resp_cw["samples"][0]["receipt"]["row_count"], 2);
+
+    // 18. graph.search_expand rejects expand-only options
+    let bad_gse = v2_request(
+        "graph.search_expand",
+        json!({"limit": 5, "depth": 1, "direction": "outgoing", "view": view}),
+    );
+    assert!(parse_request(&bad_gse.to_string()).is_err());
 }

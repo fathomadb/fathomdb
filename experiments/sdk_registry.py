@@ -169,6 +169,9 @@ def load_registry(parity_path: str | Path = _PARITY) -> dict[str, dict[str, Any]
             "bindings": {sdk: item[sdk] for sdk in ("python", "typescript", "rust")},
             "reason": _EXCLUDED.get(operation_id),
             "input_schema": "sdk.driver.v1" if disposition == "measure" else None,
+            "supported_input_schemas": (
+                ("sdk.driver.v1", "sdk.driver.v2") if disposition == "measure" else None
+            ),
             "timing_boundary": "sdk_call_to_materialized_result"
             if disposition == "measure"
             else None,
@@ -190,6 +193,7 @@ def load_registry(parity_path: str | Path = _PARITY) -> dict[str, dict[str, Any]
             if operation_id == "embed_batch_cls"
             else None,
             "input_schema": None,
+            "supported_input_schemas": None,
             "timing_boundary": None,
             "normalizer": None,
             "readiness": None,

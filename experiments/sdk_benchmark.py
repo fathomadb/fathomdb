@@ -10,7 +10,9 @@ import os
 import platform
 import random
 import re
+import shutil
 import signal
+import sqlite3
 import subprocess
 import uuid
 from datetime import UTC, datetime
@@ -26,9 +28,32 @@ PLAN_SCHEMA_V2 = "sdk.experiment.v2"
 PLAN_SCHEMAS = {PLAN_SCHEMA, PLAN_SCHEMA_V2}
 RESULT_SCHEMA = "sdk.result.v1"
 DRIVER_SCHEMA = "sdk.driver.v1"
+DRIVER_SCHEMA_V2 = "sdk.driver.v2"
+DRIVER_SCHEMAS = {DRIVER_SCHEMA, DRIVER_SCHEMA_V2}
+FIXTURE_SCHEMA_V1 = "sdk.fixture.v1"
+FIXTURE_SCHEMA_V2 = "sdk.fixture.v2"
 _ROOT = Path(__file__).resolve().parents[1]
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _ID = re.compile(r"[a-z][a-z0-9-]*\Z")
+_QUERY_ID_V2 = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
+_U64_DECIMAL = re.compile(r"[0-9]+\Z")
+_JS_MAX_SAFE_INT = (1 << 53) - 1
+_U64_MAX = (1 << 64) - 1
+_V1_BASELINE_OPS = {
+    "engine.search_text_only",
+    "engine.search_projected_text",
+    "engine.search",
+    "read.get",
+    "graph.neighbors",
+}
+_ISOLATED_DB_OPS = {
+    "engine.write",
+    "engine.write_with_options",
+    "engine.actuate",
+    "engine.erase_source",
+    "engine.purge",
+    "engine.open",
+}
 _FAMILIES = {"latency_capacity", "retrieval", "answer"}
 _METRICS = {
     "latency_capacity": {
@@ -323,16 +348,28 @@ def load_plan(path: str | Path) -> tuple[dict[str, Any], str]:
             raise ValueError("unsupported operation or version")
         if not isinstance(case["required"], bool):
             raise ValueError("case.required must be boolean")
-        if (
-            case["setup"] not in {"canonical-nodes-v1", *PARITY_SETUPS}
-            or case["boundary"] != "sdk_call_to_materialized_result"
-        ):
+        if case["boundary"] != "sdk_call_to_materialized_result":
+            raise ValueError("unsupported setup or timing boundary")
+        valid_setup = (
+            case["setup"] in {"canonical-nodes-v1", *PARITY_SETUPS}
+            if plan["schema_version"] == PLAN_SCHEMA
+            else isinstance(case["setup"], str)
+            and (
+                case["setup"] in {"canonical-nodes-v1", *PARITY_SETUPS}
+                or _ID.fullmatch(case["setup"]) is not None
+            )
+        )
+        if not valid_setup:
             raise ValueError("unsupported setup or timing boundary")
         operation_id = case["operation_id"]
-        keys = {
+        required_keys = {
             "engine.search_text_only": {"query_set", "limit", "view"},
             "engine.search_projected_text": {"query_set", "limit", "view", "name", "filter"},
-            "engine.search": {"query_set", "limit", "view", "use_default_embedder"},
+            "engine.search": (
+                {"query_set", "limit", "view", "use_default_embedder"}
+                if plan["schema_version"] == PLAN_SCHEMA
+                else {"query_set", "limit", "view"}
+            ),
             "engine.search_frozen": {"query_set", "limit", "view"},
             "engine.search_expand_frozen": {"query_set", "limit", "depth", "view"},
             "engine.search_with_evidence": {"query_set", "limit", "view"},
@@ -350,12 +387,80 @@ def load_plan(path: str | Path) -> tuple[dict[str, Any], str]:
             "graph.search_expand": {"query_set", "limit", "depth", "view"},
             "read.get": {"view"},
         }.get(operation_id, {"depth", "view"})
-        arguments = _exact(case["arguments"], "case.arguments", keys)
+        optional_keys: set[str] = set()
+        if plan["schema_version"] == PLAN_SCHEMA_V2 and operation_id in {
+            "engine.search",
+            "engine.search_frozen",
+            "engine.search_expand_frozen",
+            "engine.search_with_evidence",
+            "graph.search_expand",
+            "engine.open",
+        }:
+            optional_keys.add("use_default_embedder")
+        if operation_id in {
+            "graph.expand",
+            "graph.search_expand",
+            "engine.search_expand_frozen",
+            "engine.resolve_graph_evidence",
+        }:
+            optional_keys |= {
+                "direction",
+                "edge_kinds",
+                "target_kinds",
+                "limit",
+                "include_evidence",
+                "edge_predicates",
+                "target_predicates",
+            }
+        raw_args = case["arguments"]
+        if not isinstance(raw_args, dict):
+            raise ValueError("case.arguments must be an object")
+        extra_keys = set(raw_args) - (required_keys | optional_keys)
+        missing_keys = required_keys - set(raw_args)
+        if extra_keys or missing_keys:
+            raise ValueError(
+                f"case.arguments fields mismatch: missing={sorted(missing_keys)}, "
+                f"unknown={sorted(extra_keys)}"
+            )
+        arguments = raw_args
         if case["setup"] in PARITY_SETUPS:
             if PARITY_OPERATIONS[case["setup"]] != operation_id:
                 raise ValueError("parity setup does not match its operation")
-        elif operation_id in {"engine.search_projected_text", "engine.search"}:
+        elif plan["schema_version"] == PLAN_SCHEMA and operation_id in {
+            "engine.search_projected_text",
+            "engine.search",
+        }:
             raise ValueError("projected and hybrid search are measured only through parity setups")
+        if "use_default_embedder" in arguments and not isinstance(
+            arguments["use_default_embedder"], bool
+        ):
+            raise ValueError("arguments.use_default_embedder must be boolean")
+        if "direction" in arguments and arguments["direction"] not in {
+            "outgoing",
+            "incoming",
+            "both",
+        }:
+            raise ValueError("arguments.direction must be outgoing, incoming, or both")
+        for kind_list_key in ("edge_kinds", "target_kinds"):
+            if kind_list_key in arguments:
+                kinds = arguments[kind_list_key]
+                if not isinstance(kinds, list) or any(
+                    not isinstance(k, str) or not k for k in kinds
+                ):
+                    raise ValueError(f"arguments.{kind_list_key} must be a list of strings")
+        if "include_evidence" in arguments and not isinstance(
+            arguments["include_evidence"], bool
+        ):
+            raise ValueError("arguments.include_evidence must be boolean")
+        for pred_key in ("edge_predicates", "target_predicates"):
+            if pred_key in arguments:
+                preds = arguments[pred_key]
+                if not isinstance(preds, list) or any(
+                    not isinstance(p, dict) for p in preds
+                ):
+                    raise ValueError(f"arguments.{pred_key} must be a list of objects")
+        if "limit" in arguments:
+            _positive_int(arguments["limit"], "arguments.limit")
         if operation_id in {
             "engine.search_projected_text",
             "engine.search",
@@ -378,7 +483,10 @@ def load_plan(path: str | Path) -> tuple[dict[str, Any], str]:
             "engine.search_expand_frozen",
             "engine.resolve_graph_evidence",
         }:
-            depth = _positive_int(arguments["depth"], "arguments.depth")
+            allow_zero_depth = operation_id != "graph.neighbors"
+            depth = _positive_int(
+                arguments["depth"], "arguments.depth", zero=allow_zero_depth
+            )
             if depth > 3:
                 raise ValueError("graph depth exceeds registered bound")
         view = _exact(arguments["view"], "arguments.view", {"valid_as_of"})
@@ -407,13 +515,15 @@ def load_plan(path: str | Path) -> tuple[dict[str, Any], str]:
     if sampling["cache_state"] not in {
         "steady_after_declared_warmup",
         "first_pass_after_populated_reopen",
+        "cold",
+        "warm",
     }:
         raise ValueError("unsupported cache_state")
     if (
-        sampling["cache_state"] == "first_pass_after_populated_reopen"
+        sampling["cache_state"] in {"first_pass_after_populated_reopen", "cold"}
         and sampling["warmup_per_query"]
     ):
-        raise ValueError("first-pass cache state cannot have query warmup")
+        raise ValueError("cold or first-pass cache state cannot have query warmup")
     output = _exact(plan["output"], "output", {"result_schema", "metrics"})
     if output["result_schema"] != RESULT_SCHEMA:
         raise ValueError("sdk result schema mismatch")
@@ -508,8 +618,310 @@ def _verify_pinned(
         raise ValueError("SDK public wrapper digest drift")
 
 
+_U64_KEYS = {
+    "expected_write_boundary",
+    "as_of_write_cursor",
+    "offset",
+    "len",
+    "start_inclusive",
+    "end_exclusive",
+}
+
+
+def _validate_u64_json(value: object, name: str) -> int | str:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a non-negative integer or decimal string")
+    if isinstance(value, int):
+        if 0 <= value <= _JS_MAX_SAFE_INT:
+            return value
+        raise ValueError(f"{name} integer must be in [0, 2^53 - 1]")
+    if isinstance(value, str) and _U64_DECIMAL.fullmatch(value) is not None:
+        if int(value) <= _U64_MAX:
+            return value
+        raise ValueError(f"{name} decimal string exceeds u64 max")
+    raise ValueError(f"{name} must be a u64 JSON integer or canonical decimal string")
+
+
+def _validate_i64_json(value: object, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer")
+    if not (-_JS_MAX_SAFE_INT <= value <= _JS_MAX_SAFE_INT):
+        raise ValueError(f"{name} integer must be within +-(2^53 - 1)")
+    return value
+
+
+def _validate_properties_json(props: object, name: str) -> None:
+    if not isinstance(props, dict):
+        raise ValueError(f"{name} must be an object")
+    for key, val in props.items():
+        if not isinstance(key, str) or not key:
+            raise ValueError(f"{name} keys must be non-empty strings")
+        if isinstance(val, int) and not isinstance(val, bool):
+            _validate_i64_json(val, f"{name}.{key}")
+        elif isinstance(val, dict):
+            _validate_properties_json(val, f"{name}.{key}")
+        elif isinstance(val, list):
+            for idx, item in enumerate(val):
+                if isinstance(item, int) and not isinstance(item, bool):
+                    _validate_i64_json(item, f"{name}.{key}[{idx}]")
+                elif isinstance(item, dict):
+                    _validate_properties_json(item, f"{name}.{key}[{idx}]")
+
+
+def _validate_op_payload(payload: object, name: str, *, parent_key: str = "") -> None:
+    if isinstance(payload, dict):
+        for key, val in payload.items():
+            if not isinstance(key, str):
+                raise ValueError(f"{name} keys must be strings")
+            child_name = f"{name}.{key}"
+            if key in _U64_KEYS:
+                _validate_u64_json(val, child_name)
+            elif key == "max_work_units":
+                if parent_key in {"trace_options", "trace"}:
+                    if isinstance(val, bool) or not isinstance(val, int) or not (1 <= val <= 101):
+                        raise ValueError(f"{child_name} must be an integer in 1..=101")
+                else:
+                    _validate_u64_json(val, child_name)
+            elif key == "properties":
+                _validate_properties_json(val, child_name)
+            elif isinstance(val, (dict, list)):
+                _validate_op_payload(val, child_name, parent_key=key)
+    elif isinstance(payload, list):
+        for idx, item in enumerate(payload):
+            if isinstance(item, (dict, list)):
+                _validate_op_payload(item, f"{name}[{idx}]", parent_key=parent_key)
+
+
+def _validate_scope_policy(value: object) -> None:
+    if value == "unscoped":
+        return
+    if isinstance(value, dict) and set(value) == {"scoped"}:
+        scope = value["scoped"]
+        if isinstance(scope, str) and scope:
+            return
+    raise ValueError("scope_policy must be 'unscoped' or {'scoped': '<scope>'}")
+
+
+def _validate_fixture_v2(fixture: dict[str, Any]) -> dict[str, Any]:
+    allowed_top = {
+        "schema_version",
+        "corpus",
+        "queries",
+        "gold",
+        "scope_policy",
+        "edges",
+        "projections",
+        "oracle_mode",
+        "provenance_mode",
+        "oracles",
+        "parity",
+    }
+    unknown_top = set(fixture) - allowed_top
+    required_top = {"schema_version", "corpus", "queries", "gold"}
+    missing_top = required_top - set(fixture)
+    if unknown_top or missing_top:
+        raise ValueError(
+            f"fixture fields mismatch: missing={sorted(missing_top)}, unknown={sorted(unknown_top)}"
+        )
+    if "scope_policy" in fixture:
+        _validate_scope_policy(fixture["scope_policy"])
+    oracle_mode = fixture.get("oracle_mode", "ids")
+    if oracle_mode not in {"ids", "receipt"}:
+        raise ValueError("fixture oracle_mode must be 'ids' or 'receipt'")
+    if "provenance_mode" in fixture and not isinstance(fixture["provenance_mode"], bool):
+        raise ValueError("fixture provenance_mode must be boolean")
+
+    corpus, queries, gold = fixture["corpus"], fixture["queries"], fixture["gold"]
+    if (
+        not isinstance(corpus, list)
+        or not corpus
+        or not isinstance(queries, list)
+        or not queries
+        or not isinstance(gold, dict)
+    ):
+        raise ValueError("fixture corpus, queries, or gold shape invalid")
+
+    seen_docs: set[str] = set()
+    corpus_allowed = {
+        "id",
+        "body",
+        "kind",
+        "source_id",
+        "properties",
+        "valid_from",
+        "valid_until",
+        "deleted",
+        "provenance",
+    }
+    for row in corpus:
+        if not isinstance(row, dict):
+            raise ValueError("invalid corpus row")
+        if "scope" in row:
+            raise ValueError("per-row scope is forbidden on corpus; use top-level scope_policy")
+        if {"id", "body"} - set(row) or set(row) - corpus_allowed:
+            raise ValueError("invalid corpus row fields")
+        if (
+            not isinstance(row["id"], str)
+            or not row["id"]
+            or row["id"] in seen_docs
+            or not isinstance(row["body"], str)
+        ):
+            raise ValueError("invalid corpus row")
+        if "kind" in row and (not isinstance(row["kind"], str) or not row["kind"]):
+            raise ValueError("invalid corpus row kind")
+        if "source_id" in row and (not isinstance(row["source_id"], str) or not row["source_id"]):
+            raise ValueError("invalid corpus row source_id")
+        if "properties" in row and row["properties"] is not None:
+            _validate_properties_json(row["properties"], "corpus.properties")
+        valid_from = (
+            _validate_i64_json(row["valid_from"], "corpus.valid_from")
+            if row.get("valid_from") is not None
+            else None
+        )
+        valid_until = (
+            _validate_i64_json(row["valid_until"], "corpus.valid_until")
+            if row.get("valid_until") is not None
+            else None
+        )
+        if valid_from is not None and valid_until is not None and valid_until < valid_from:
+            raise ValueError("corpus valid_until cannot be less than valid_from")
+        if "deleted" in row and not isinstance(row["deleted"], bool):
+            raise ValueError("corpus deleted must be boolean")
+        if "provenance" in row and not isinstance(row["provenance"], (bool, dict)):
+            raise ValueError("corpus provenance must be boolean or object")
+        seen_docs.add(row["id"])
+
+    if "edges" in fixture:
+        edges = fixture["edges"]
+        if not isinstance(edges, list):
+            raise ValueError("fixture edges must be a list")
+        edge_allowed = {"kind", "from", "to", "source_id", "properties", "t_valid", "t_invalid", "provenance"}
+        for edge in edges:
+            if not isinstance(edge, dict):
+                raise ValueError("invalid edge row")
+            if "scope" in edge:
+                raise ValueError("per-row scope is forbidden on edges; use top-level scope_policy")
+            if {"kind", "from", "to", "source_id"} - set(edge) or set(edge) - edge_allowed:
+                raise ValueError("invalid edge row fields")
+            for key in ("kind", "from", "to", "source_id"):
+                if not isinstance(edge[key], str) or not edge[key]:
+                    raise ValueError(f"invalid edge.{key}")
+            if "properties" in edge and edge["properties"] is not None:
+                _validate_properties_json(edge["properties"], "edges.properties")
+            t_valid = (
+                _validate_i64_json(edge["t_valid"], "edges.t_valid")
+                if edge.get("t_valid") is not None
+                else None
+            )
+            t_invalid = (
+                _validate_i64_json(edge["t_invalid"], "edges.t_invalid")
+                if edge.get("t_invalid") is not None
+                else None
+            )
+            if t_valid is not None and t_invalid is not None and t_invalid < t_valid:
+                raise ValueError("edge t_invalid cannot be less than t_valid")
+            if "provenance" in edge and not isinstance(edge["provenance"], (bool, dict)):
+                raise ValueError("edge provenance must be boolean or object")
+
+    if "projections" in fixture:
+        projections = fixture["projections"]
+        if not isinstance(projections, list):
+            raise ValueError("fixture projections must be a list")
+        proj_allowed = {"entity_class", "name", "roles", "source", "vector_kinds"}
+        for proj in projections:
+            if not isinstance(proj, dict):
+                raise ValueError("invalid projection spec")
+            if {"entity_class", "name", "roles"} - set(proj) or set(proj) - proj_allowed:
+                raise ValueError("invalid projection spec fields")
+            if proj["entity_class"] not in {"node", "edge"}:
+                raise ValueError("projection entity_class must be 'node' or 'edge'")
+            if not isinstance(proj["name"], str) or not proj["name"]:
+                raise ValueError("projection name must be a non-empty string")
+            roles = proj["roles"]
+            if (
+                not isinstance(roles, list)
+                or not roles
+                or any(r not in {"filterable", "searchable", "vector"} for r in roles)
+            ):
+                raise ValueError("projection roles invalid")
+            if "source" in proj and proj["source"] is not None:
+                if not isinstance(proj["source"], list) or not proj["source"] or any(
+                    not isinstance(s, str) or not s for s in proj["source"]
+                ):
+                    raise ValueError("projection source must be a non-empty list of strings")
+            if "vector_kinds" in proj and proj["vector_kinds"] is not None:
+                if not isinstance(proj["vector_kinds"], list) or any(
+                    not isinstance(k, str) or not k for k in proj["vector_kinds"]
+                ):
+                    raise ValueError("projection vector_kinds must be a list of strings")
+
+    seen_queries: set[str] = set()
+    query_allowed = {"id", "text", "seed_id", "op_payload"}
+    for row in queries:
+        if not isinstance(row, dict):
+            raise ValueError("invalid query row")
+        if {"id", "text"} - set(row) or set(row) - query_allowed:
+            raise ValueError("invalid query row fields")
+        qid = row["id"]
+        if (
+            not isinstance(qid, str)
+            or _QUERY_ID_V2.fullmatch(qid) is None
+            or qid in seen_queries
+            or not isinstance(row["text"], str)
+            or not row["text"]
+        ):
+            raise ValueError("invalid query row")
+        if "seed_id" in row and row["seed_id"] is not None and (
+            not isinstance(row["seed_id"], str) or not row["seed_id"]
+        ):
+            raise ValueError("invalid query seed_id")
+        if "op_payload" in row and row["op_payload"] is not None:
+            if not isinstance(row["op_payload"], dict):
+                raise ValueError("query op_payload must be an object")
+            _validate_op_payload(row["op_payload"], "queries.op_payload")
+        seen_queries.add(qid)
+
+    if set(gold) != seen_queries:
+        raise ValueError("gold must map every query ID")
+    for gval in gold.values():
+        if isinstance(gval, list):
+            if any(not isinstance(item, str) or not item for item in gval):
+                raise ValueError("gold IDs must be non-empty strings")
+        elif isinstance(gval, dict):
+            if not (set(gval) <= {"ids", "receipt"}) or "ids" not in gval:
+                raise ValueError("gold object must contain ids and optional receipt")
+            if not isinstance(gval["ids"], list) or any(
+                not isinstance(item, str) or not item for item in gval["ids"]
+            ):
+                raise ValueError("gold.ids must be non-empty strings")
+            if "receipt" in gval and not isinstance(gval["receipt"], dict):
+                raise ValueError("gold.receipt must be an object")
+        else:
+            raise ValueError("gold entries must be list or {ids, receipt}")
+
+    if "oracles" in fixture:
+        oracles = fixture["oracles"]
+        if not isinstance(oracles, dict) or any(
+            not isinstance(operation, str)
+            or not isinstance(by_query, dict)
+            or set(by_query) != seen_queries
+            or any(
+                not isinstance(ids, list)
+                or any(not isinstance(identifier, str) for identifier in ids)
+                for ids in by_query.values()
+            )
+            for operation, by_query in oracles.items()
+        ):
+            raise ValueError(
+                "fixture oracles must map operation and every query to IDs"
+            )
+    return fixture
+
+
 def _load_fixture(binding: dict[str, str]) -> dict[str, Any]:
     fixture = _read_json(_verified_binding(binding, "fixture"))
+    if fixture.get("schema_version") == FIXTURE_SCHEMA_V2:
+        return _validate_fixture_v2(fixture)
     _exact(
         fixture,
         "fixture",
@@ -517,7 +929,7 @@ def _load_fixture(binding: dict[str, str]) -> dict[str, Any]:
         | ({"oracles"} if "oracles" in fixture else set())
         | ({"parity"} if "parity" in fixture else set()),
     )
-    if fixture["schema_version"] != "sdk.fixture.v1":
+    if fixture["schema_version"] != FIXTURE_SCHEMA_V1:
         raise ValueError("fixture version mismatch")
     corpus, queries, gold = fixture["corpus"], fixture["queries"], fixture["gold"]
     if (
@@ -582,6 +994,12 @@ def _check_oracle(
     """Verify binding correctness independently of retrieval relevance gold."""
     expected = fixture.get("oracles", {}).get(case["operation_id"])
     if expected is None:
+        if fixture.get("oracle_mode") == "receipt" and all(
+            isinstance(fixture["gold"].get(q["id"]), dict)
+            and "receipt" in fixture["gold"][q["id"]]
+            for q in fixture["queries"]
+        ):
+            return "verified"
         if case["family"] == "latency_capacity":
             raise ValueError("latency case requires an exact operation oracle")
         return "unverified"
@@ -742,9 +1160,11 @@ def _invoke_driver(
         os.killpg(process.pid, signal.SIGKILL)
         raise ValueError("SDK driver descendants survived process exit")
     response = json.loads(stdout, object_pairs_hook=_unique_object)
+    expected_schema = request.get("schema_version", DRIVER_SCHEMA)
     if (
         not isinstance(response, dict)
-        or response.get("schema_version") != DRIVER_SCHEMA
+        or expected_schema not in DRIVER_SCHEMAS
+        or response.get("schema_version") != expected_schema
         or response.get("sdk") != arm["sdk"]
     ):
         raise ValueError("SDK driver protocol mismatch")
@@ -763,11 +1183,103 @@ def suite_fixture(parity: dict[str, Any]) -> dict[str, Any]:
             "gold": {query["id"]: [] for query in parity["queries"]}, "parity": meta}
 
 
+def _checkpoint_and_verify_wal(database_path: Path) -> None:
+    conn = sqlite3.connect(str(database_path))
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE);").fetchall()
+    finally:
+        conn.close()
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(f"{database_path}{suffix}")
+        if sidecar.exists() and sidecar.stat().st_size != 0:
+            raise ValueError(f"SQLite {suffix} sidecar non-empty after WAL checkpoint")
+
+
+def _materialize_isolated_databases(
+    isolated_root: Path,
+    database_path: Path,
+    queries: list[dict[str, Any]],
+    warmup_per_query: int,
+    cache_state: str | None = None,
+) -> tuple[dict[str, str], dict[str, list[str]]]:
+    if cache_state in {"cold", "first_pass_after_populated_reopen"} and warmup_per_query > 0:
+        raise ValueError("cold or first-pass cache state cannot have query warmup")
+    isolated_root.mkdir(parents=True, mode=0o700, exist_ok=True)
+    query_database_paths: dict[str, str] = {}
+    warmup_database_paths: dict[str, list[str]] = {}
+    for query in queries:
+        qid = query["id"]
+        q_dest = isolated_root / f"query-{qid}.sqlite"
+        shutil.copy2(database_path, q_dest)
+        query_database_paths[qid] = str(q_dest)
+        if warmup_per_query > 0:
+            warmups: list[str] = []
+            for w_idx in range(warmup_per_query):
+                w_dest = isolated_root / f"warmup-{qid}-{w_idx}.sqlite"
+                shutil.copy2(database_path, w_dest)
+                warmups.append(str(w_dest))
+            warmup_database_paths[qid] = warmups
+    return query_database_paths, warmup_database_paths
+
+
+def _build_node_provenance(row: dict[str, Any]) -> dict[str, Any] | None:
+    prov = row.get("provenance")
+    if isinstance(prov, dict):
+        return prov
+    return {
+        "schema_version": 1,
+        "role": "canonical",
+        "artifact_revision_id": f"art:{row['id']}",
+        "source_version_id": f"sv:{row['id']}",
+    }
+
+
+def _build_edge_provenance(
+    edge: dict[str, Any],
+    idx: int,
+    node_meta_by_source: dict[str, tuple[str, str, str]],
+    node_meta_by_id: dict[str, tuple[str, str, str, str]],
+) -> dict[str, Any]:
+    prov = edge.get("provenance")
+    if isinstance(prov, dict):
+        return prov
+    source_meta = node_meta_by_source.get(edge["source_id"])
+    if source_meta is None:
+        from_meta = node_meta_by_id.get(edge["from"])
+        if from_meta is not None:
+            source_meta = (from_meta[0], from_meta[1], from_meta[2])
+    if source_meta is None:
+        raise ValueError(
+            f"cannot synthesize derived edge provenance for source_id={edge['source_id']!r}"
+        )
+    art_rev_id, sv_id, body = source_meta
+    return {
+        "schema_version": 1,
+        "role": "derived",
+        "artifact_revision_id": f"art:edge:{idx}:{edge['kind']}:{edge['from']}:{edge['to']}",
+        "source_version_id": sv_id,
+        "source_revision_id": art_rev_id,
+        "source_locator": {"kind": "whole_body"},
+        "canonical_source_hash": {
+            "algorithm": "sha256",
+            "digest_hex": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+        },
+    }
+
+
 def _prepare_repetition(
-    root: Path, arm: dict[str, Any], fixture: dict[str, Any], repetition: int,
+    root: Path,
+    arm: dict[str, Any],
+    fixture: dict[str, Any],
+    repetition: int,
     setup: str = "canonical-nodes-v1",
+    *,
+    operation_id: str | None = None,
+    warmup_per_query: int = 0,
+    cache_state: str | None = None,
+    use_default_embedder: bool = False,
 ) -> tuple[Path, dict[str, Any]]:
-    dense = setup == "parity-dense-v1"
+    dense = setup == "parity-dense-v1" or use_default_embedder
     hw_device = "cuda:0" if (dense and arm["device"] in {"cuda", "orin"}) else "cpu"
     import time
 
@@ -784,6 +1296,7 @@ def _prepare_repetition(
     )
     if setup in PARITY_SETUPS:
         populate_parity_database(prepared.database_path, parity_fixture(fixture))
+        _checkpoint_and_verify_wal(prepared.database_path)
         ingest_to_ready_ms = (time.perf_counter_ns() - ingest_started) / 1_000_000.0
         return prepared.database_path, {
             "setup_sha256": _digest(prepared.config_path),
@@ -793,25 +1306,116 @@ def _prepare_repetition(
             "ingest_to_ready_ms": ingest_to_ready_ms,
             "bootstrap": _bootstrap_identity(),
         }
-    from fathomdb import Engine
+    from fathomdb import Engine, EngineConfig, ProjectionSpec, ScopePolicy
 
-    engine = Engine.open(str(prepared.database_path), use_default_embedder=False)
+    is_v2 = fixture.get("schema_version") == FIXTURE_SCHEMA_V2
+    open_kwargs: dict[str, Any] = {"use_default_embedder": use_default_embedder}
+    if is_v2:
+        scope_cfg = fixture.get("scope_policy", "unscoped")
+        scope_policy = (
+            ScopePolicy.unscoped()
+            if scope_cfg == "unscoped"
+            else ScopePolicy.single(scope_cfg["scoped"])
+        )
+        open_kwargs["config"] = EngineConfig(scope_policy=scope_policy)
+
+    engine = Engine.open(str(prepared.database_path), **open_kwargs)
     try:
-        rows = [
-            {
-                "kind": "doc",
+        if is_v2 and fixture.get("projections"):
+            specs = []
+            for spec in fixture["projections"]:
+                raw_roles = set(spec["roles"])
+                has_fts = "searchable" in raw_roles
+                has_vector = "vector" in raw_roles
+                sdk_roles = {
+                    "searchable" if r == "vector" else r for r in raw_roles
+                }
+                specs.append(
+                    ProjectionSpec(
+                        name=spec["name"],
+                        roles=frozenset(sdk_roles),
+                        fts=has_fts,
+                        vector=has_vector,
+                        source=tuple(spec["source"]) if spec.get("source") is not None else None,
+                        entity_class=spec["entity_class"],
+                        vector_kinds=spec.get("vector_kinds"),
+                    )
+                )
+            engine.configure_projections(specs)
+
+        provenance_mode = bool(fixture.get("provenance_mode", False))
+        node_meta_by_source: dict[str, tuple[str, str, str]] = {}
+        node_meta_by_id: dict[str, tuple[str, str, str, str]] = {}
+        rows = []
+        for row in fixture["corpus"]:
+            source_id = row.get("source_id", f"sdk:{row['id']}")
+            item: dict[str, Any] = {
+                "kind": row.get("kind", "doc"),
                 "body": row["body"],
                 "logical_id": row["id"],
-                "source_id": f"sdk:{row['id']}",
+                "source_id": source_id,
             }
-            for row in fixture["corpus"]
-        ]
+            if row.get("properties") is not None:
+                item["properties"] = row["properties"]
+            if row.get("valid_from") is not None:
+                item["valid_from"] = row["valid_from"]
+            if row.get("valid_until") is not None:
+                item["valid_until"] = row["valid_until"]
+            use_prov = (
+                isinstance(row.get("provenance"), dict)
+                or row.get("provenance") is True
+                or (provenance_mode and row.get("provenance") is not False)
+            )
+            if use_prov:
+                prov = _build_node_provenance(row)
+                assert prov is not None
+                item["provenance"] = prov
+                if prov.get("role") == "canonical":
+                    art_id = prov["artifact_revision_id"]
+                    sv_id = prov["source_version_id"]
+                    node_meta_by_source[source_id] = (art_id, sv_id, row["body"])
+                    node_meta_by_id[row["id"]] = (art_id, sv_id, row["body"], source_id)
+            rows.append(item)
         engine.write(rows)
+        if is_v2 and fixture.get("edges"):
+            edge_items = []
+            for idx, edge in enumerate(fixture["edges"]):
+                edge_dict: dict[str, Any] = {
+                    "kind": edge["kind"],
+                    "from": edge["from"],
+                    "to": edge["to"],
+                    "source_id": edge["source_id"],
+                }
+                if edge.get("properties") is not None:
+                    edge_dict["properties"] = edge["properties"]
+                if edge.get("t_valid") is not None:
+                    edge_dict["t_valid"] = edge["t_valid"]
+                if edge.get("t_invalid") is not None:
+                    edge_dict["t_invalid"] = edge["t_invalid"]
+                use_edge_prov = (
+                    isinstance(edge.get("provenance"), dict)
+                    or edge.get("provenance") is True
+                    or (provenance_mode and edge.get("provenance") is not False)
+                )
+                if use_edge_prov:
+                    edge_dict["provenance"] = _build_edge_provenance(
+                        edge, idx, node_meta_by_source, node_meta_by_id
+                    )
+                edge_items.append({"edge": edge_dict})
+            engine.write(edge_items)
         engine.drain(timeout_s=30)
+        if is_v2:
+            deleted_rows = [row for row in fixture["corpus"] if row.get("deleted") is True]
+            for row in deleted_rows:
+                engine.transition(row["id"], "deleted")
+            if deleted_rows:
+                engine.drain(timeout_s=30)
     finally:
         engine.close()
+
+    _checkpoint_and_verify_wal(prepared.database_path)
     ingest_to_ready_ms = (time.perf_counter_ns() - ingest_started) / 1_000_000.0
-    return prepared.database_path, {
+    witness: dict[str, Any] = {
         "setup_sha256": _digest(prepared.config_path),
         "doctor_sha256": _digest(prepared.doctor_path),
         "database_sha256": _digest(prepared.database_path),
@@ -819,6 +1423,17 @@ def _prepare_repetition(
         "ingest_to_ready_ms": ingest_to_ready_ms,
         "bootstrap": _bootstrap_identity(),
     }
+    if operation_id in _ISOLATED_DB_OPS:
+        q_paths, w_paths = _materialize_isolated_databases(
+            root / f"rep-{repetition}-isolated",
+            prepared.database_path,
+            fixture["queries"],
+            warmup_per_query,
+            cache_state=cache_state,
+        )
+        witness["query_database_paths"] = q_paths
+        witness["warmup_database_paths"] = w_paths
+    return prepared.database_path, witness
 
 
 def _database_bytes(path: Path) -> int:
@@ -905,13 +1520,18 @@ def _aggregate(
     expected_count = len(queries)
     if not samples or len(samples) % expected_count:
         raise ValueError("driver sample count differs from query set")
+    oracle_mode = fixture.get("oracle_mode", "ids")
     ordered_ids: dict[str, list[str]] = {}
+    seen_receipts: dict[str, dict[str, Any]] = {}
     times: list[float] = []
     expected_order = queries * (len(samples) // expected_count)
     if [sample.get("query_id") for sample in samples] != expected_order:
         raise ValueError("duplicate, missing, or out-of-order query in repetition")
     for sample in samples:
-        item = _exact(sample, "driver sample", {"query_id", "elapsed_ns", "ids"})
+        allowed_keys = {"query_id", "elapsed_ns", "ids"}
+        if isinstance(sample, dict) and "receipt" in sample:
+            allowed_keys = {"query_id", "elapsed_ns", "ids", "receipt"}
+        item = _exact(sample, "driver sample", allowed_keys)
         query_id = item["query_id"]
         if (
             query_id not in queries
@@ -926,6 +1546,19 @@ def _aggregate(
             raise ValueError("invalid driver IDs")
         if len(ids) != len(set(ids)):
             raise ValueError("duplicate result ID in a sample")
+        if oracle_mode == "receipt":
+            if ids:
+                raise ValueError("receipt mode requires empty sample ids")
+            receipt = item.get("receipt")
+            if not isinstance(receipt, dict):
+                raise ValueError("missing or invalid driver receipt")
+            if query_id in seen_receipts and seen_receipts[query_id] != receipt:
+                raise ValueError("inconsistent receipt across repetitions")
+            gold_entry = fixture["gold"].get(query_id)
+            if isinstance(gold_entry, dict) and "receipt" in gold_entry:
+                if receipt != gold_entry["receipt"]:
+                    raise ValueError("driver receipt differs from gold receipt")
+            seen_receipts[query_id] = receipt
         if (
             case["operation_id"]
             in {
@@ -963,7 +1596,9 @@ def _aggregate(
         negative_count = 0
         abstained_count = 0
         for query_id, ids in ordered_ids.items():
-            gold = {f"l:{item}" for item in fixture["gold"][query_id]}
+            raw_gold = fixture["gold"][query_id]
+            gold_ids = raw_gold["ids"] if isinstance(raw_gold, dict) else raw_gold
+            gold = {f"l:{item}" for item in gold_ids}
             if not gold:
                 negative_count += 1
                 abstained_count += not ids
@@ -1009,7 +1644,11 @@ def _write_retrieval_evidence(
                 raise ValueError("retrieval ID has no canonical fixture source")
             row = corpus[identifier]
             hits.append(
-                {"id": identifier, "source_id": f"sdk:{row['id']}", "text": row["body"]}
+                {
+                    "id": identifier,
+                    "source_id": row.get("source_id", f"sdk:{row['id']}"),
+                    "text": row["body"],
+                }
             )
         questions.append({"id": query["id"], "hits": hits})
     _write_json(
@@ -1023,6 +1662,17 @@ def _write_retrieval_evidence(
         },
     )
     return _digest(cell_root / "evidence.json")
+
+
+def _driver_schema_for_cell(case: dict[str, Any], fixture: dict[str, Any]) -> str:
+    if (
+        fixture.get("schema_version") == FIXTURE_SCHEMA_V2
+        or "scope_policy" in fixture
+        or case["operation_id"] in _ISOLATED_DB_OPS
+        or case["operation_id"] not in _V1_BASELINE_OPS
+    ):
+        return DRIVER_SCHEMA_V2
+    return DRIVER_SCHEMA
 
 
 def _begin_cell(
@@ -1040,6 +1690,7 @@ def _begin_cell(
 ) -> dict[str, Any]:
     cell_root = output / f"{case['id']}-{arm['sdk']}"
     cell_root.mkdir(mode=0o700)
+    driver_schema = _driver_schema_for_cell(case, fixture)
     state = {
         "plan": plan,
         "plan_sha": plan_sha,
@@ -1047,6 +1698,7 @@ def _begin_cell(
         "arm_binding": arm_binding,
         "arm": arm,
         "fixture": fixture,
+        "driver_schema": driver_schema,
         "output": output,
         "receipts_root": receipts_root,
         "suite_attempt_id": suite_attempt_id,
@@ -1063,7 +1715,7 @@ def _begin_cell(
     try:
         capabilities = _invoke_driver(
             arm,
-            {"schema_version": DRIVER_SCHEMA, "mode": "capabilities"},
+            {"schema_version": driver_schema, "mode": "capabilities"},
             capability_root,
             10,
         )
@@ -1081,23 +1733,90 @@ def _begin_cell(
     return state
 
 
+def _validate_driver_response(
+    response: dict[str, Any],
+    case: dict[str, Any],
+    arm: dict[str, Any],
+    expected_sample_count: int,
+) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any], list[dict[str, Any]]]:
+    if (
+        response.get("operation_id") != case["operation_id"]
+        or response.get("operation_version") != case["operation_version"]
+    ):
+        raise ValueError("driver operation identity mismatch")
+    identity = response.get("identity")
+    if (
+        not isinstance(identity, dict)
+        or identity.get("native_sha256") != arm["native"]["sha256"]
+        or identity.get("sdk_version") != arm["sdk_version"]
+    ):
+        raise ValueError("driver native or SDK identity mismatch")
+    resources = response.get("resources")
+    if resources is not None and (
+        not isinstance(resources, dict)
+        or set(resources) != {"driver_peak_rss_bytes"}
+        or isinstance(resources["driver_peak_rss_bytes"], bool)
+        or not isinstance(resources["driver_peak_rss_bytes"], int)
+        or resources["driver_peak_rss_bytes"] <= 0
+    ):
+        raise ValueError("invalid driver resource observation")
+    effective = response.get("effective_options")
+    requested_options = {
+        key: value for key, value in case["arguments"].items() if key != "query_set"
+    }
+    if not isinstance(effective, dict) or any(
+        effective.get(key) != value for key, value in requested_options.items()
+    ):
+        raise ValueError("driver effective options mismatch")
+    samples = response.get("samples")
+    if not isinstance(samples, list) or len(samples) != expected_sample_count:
+        raise ValueError("driver sample count mismatch")
+    return identity, resources, effective, samples
+
+
 def _run_cell_repetition(state: dict[str, Any], repetition: int) -> None:
     if state["status"] != "complete":
         return
     plan, case, arm = state["plan"], state["case"], state["arm"]
     cell_root, fixture = state["cell_root"], state["fixture"]
+    driver_schema = state.get("driver_schema") or _driver_schema_for_cell(case, fixture)
     rep_root = cell_root / f"run-{repetition}"
     rep_root.mkdir(mode=0o700)
     try:
         _verify_pinned(plan, state["arm_binding"], arm)
-        database_path, setup_witness = (
-            _prepare_repetition(cell_root, arm, fixture, repetition, setup=case["setup"])
-            if case["setup"] in PARITY_SETUPS
-            else _prepare_repetition(cell_root, arm, fixture, repetition)
-        )
+        use_default_embedder = bool(case["arguments"].get("use_default_embedder", False))
+        if case["setup"] in PARITY_SETUPS:
+            database_path, setup_witness = _prepare_repetition(
+                cell_root, arm, fixture, repetition, setup=case["setup"]
+            )
+        elif driver_schema == DRIVER_SCHEMA and not use_default_embedder:
+            database_path, setup_witness = _prepare_repetition(
+                cell_root, arm, fixture, repetition
+            )
+        else:
+            database_path, setup_witness = _prepare_repetition(
+                cell_root,
+                arm,
+                fixture,
+                repetition,
+                operation_id=case["operation_id"],
+                warmup_per_query=plan["sampling"]["warmup_per_query"],
+                cache_state=plan["sampling"]["cache_state"],
+                use_default_embedder=use_default_embedder,
+            )
+        query_database_paths = setup_witness.pop("query_database_paths", None)
+        warmup_database_paths = setup_witness.pop("warmup_database_paths", None)
+        if case["operation_id"] in _ISOLATED_DB_OPS and query_database_paths is None:
+            query_database_paths, warmup_database_paths = _materialize_isolated_databases(
+                rep_root / "isolated",
+                database_path,
+                fixture["queries"],
+                plan["sampling"]["warmup_per_query"],
+                cache_state=plan["sampling"]["cache_state"],
+            )
         state["setup_witnesses"].append(setup_witness)
-        request = {
-            "schema_version": DRIVER_SCHEMA,
+        request: dict[str, Any] = {
+            "schema_version": driver_schema,
             "mode": "run-repetition",
             "sdk": arm["sdk"],
             "operation_id": case["operation_id"],
@@ -1113,6 +1832,13 @@ def _run_cell_repetition(state: dict[str, Any], repetition: int) -> None:
             "timeout_ms": 30000,
             "expected_native_sha256": arm["native"]["sha256"],
         }
+        if driver_schema == DRIVER_SCHEMA_V2:
+            if "scope_policy" in fixture:
+                request["scope_policy"] = fixture["scope_policy"]
+            if case["operation_id"] in _ISOLATED_DB_OPS and query_database_paths is not None:
+                request["query_database_paths"] = query_database_paths
+                if warmup_database_paths:
+                    request["warmup_database_paths"] = warmup_database_paths
         parity = case["setup"] in PARITY_SETUPS
         if parity:
             request["normalizer"] = "ordered_hits"
@@ -1121,48 +1847,85 @@ def _run_cell_repetition(state: dict[str, Any], repetition: int) -> None:
         if arm["sdk"] == "mcp":
             request["mcp_bin"] = arm["native"]["path"]
             request["sdk_version"] = arm["sdk_version"]
-        response = _invoke_driver(arm, request, rep_root, 120 if parity else 35)
-        _write_json(rep_root / "response.json", response)
-        if response.get("status") != "complete":
-            state["status"] = "blocked"
-            state["reason"] = str(
-                response.get("error", {}).get("kind")
-                or response.get("error", {}).get("code")
-                or "driver_blocked"
+
+        is_cold_open = case["operation_id"] == "engine.open" and (
+            plan["sampling"]["cache_state"] in {"cold", "first_pass_after_populated_reopen"}
+            or use_default_embedder
+        )
+        if case["operation_id"] == "engine.open" and not is_cold_open:
+            request["per_query_open"] = True
+
+        timeout_s = 120 if parity else 35
+        if is_cold_open:
+            assert query_database_paths is not None
+            merged_samples: list[dict[str, Any]] = []
+            peak_rss_values: list[int] = []
+            last_identity: dict[str, Any] | None = None
+            last_effective: dict[str, Any] | None = None
+            for query in fixture["queries"]:
+                qid = query["id"]
+                sample_root = rep_root / "samples" / qid
+                sample_root.mkdir(parents=True, mode=0o700)
+                sample_request = {
+                    **request,
+                    "database_path": query_database_paths[qid],
+                    "queries": [query],
+                    "query_database_paths": {qid: query_database_paths[qid]},
+                    "warmup_per_query": 0,
+                    "per_query_open": True,
+                }
+                sample_request.pop("warmup_database_paths", None)
+                sample_response = _invoke_driver(arm, sample_request, sample_root, timeout_s)
+                _write_json(sample_root / "response.json", sample_response)
+                if sample_response.get("status") != "complete":
+                    state["status"] = "blocked"
+                    state["reason"] = str(
+                        sample_response.get("error", {}).get("kind")
+                        or sample_response.get("error", {}).get("code")
+                        or "driver_blocked"
+                    )
+                    return
+                last_identity, sample_resources, last_effective, q_samples = _validate_driver_response(
+                    sample_response, case, arm, 1
+                )
+                merged_samples.extend(q_samples)
+                if sample_resources is not None:
+                    peak_rss_values.append(sample_resources["driver_peak_rss_bytes"])
+            assert last_identity is not None and last_effective is not None
+            identity = last_identity
+            effective = last_effective
+            samples = merged_samples
+            resources = (
+                {"driver_peak_rss_bytes": max(peak_rss_values)}
+                if len(peak_rss_values) == len(fixture["queries"])
+                else None
             )
-            return
-        if (
-            response.get("operation_id") != case["operation_id"]
-            or response.get("operation_version") != case["operation_version"]
-        ):
-            raise ValueError("driver operation identity mismatch")
-        identity = response.get("identity")
-        if (
-            not isinstance(identity, dict)
-            or identity.get("native_sha256") != arm["native"]["sha256"]
-            or identity.get("sdk_version") != arm["sdk_version"]
-        ):
-            raise ValueError("driver native or SDK identity mismatch")
-        resources = response.get("resources")
-        if resources is not None and (
-            not isinstance(resources, dict)
-            or set(resources) != {"driver_peak_rss_bytes"}
-            or isinstance(resources["driver_peak_rss_bytes"], bool)
-            or not isinstance(resources["driver_peak_rss_bytes"], int)
-            or resources["driver_peak_rss_bytes"] <= 0
-        ):
-            raise ValueError("invalid driver resource observation")
-        effective = response.get("effective_options")
-        requested_options = {
-            key: value for key, value in case["arguments"].items() if key != "query_set"
-        }
-        if not isinstance(effective, dict) or any(
-            effective.get(key) != value for key, value in requested_options.items()
-        ):
-            raise ValueError("driver effective options mismatch")
-        samples = response.get("samples")
-        if not isinstance(samples, list) or len(samples) != len(fixture["queries"]):
-            raise ValueError("driver sample count mismatch")
+            response = {
+                "schema_version": driver_schema,
+                "sdk": arm["sdk"],
+                "status": "complete",
+                "operation_id": case["operation_id"],
+                "operation_version": case["operation_version"],
+                "identity": identity,
+                "effective_options": effective,
+                "resources": resources,
+                "samples": samples,
+            }
+            _write_json(rep_root / "response.json", response)
+        else:
+            response = _invoke_driver(arm, request, rep_root, timeout_s)
+            _write_json(rep_root / "response.json", response)
+            if response.get("status") != "complete":
+                state["status"] = "blocked"
+                state["reason"] = str(
+                    response.get("error", {}).get("kind")
+                    or response.get("error", {}).get("code")
+                    or "driver_blocked"
+                )
+                return
+            identity, resources, effective, samples = _validate_driver_response(
+                response, case, arm, len(fixture["queries"])
+            )
         repetition_record = {
             "identity": identity,
             "effective_options": effective,
@@ -1460,7 +2223,11 @@ def _persist_cell(
 
 def _safe_arguments(case: dict[str, Any]) -> dict[str, Any]:
     if case["family"] != "answer":
-        return case["arguments"]
+        return {
+            key: value
+            for key, value in case["arguments"].items()
+            if key not in {"op_payload", "query_database_paths", "warmup_database_paths"}
+        }
     config = case["arguments"]["answer_config"]
     return {
         "answer_config_sha256": sdk_answer.validate_answer_config(config),

@@ -252,6 +252,13 @@ def _worker(resolved_path: Path, output_root: Path) -> int:
     context: dict[str, Any] = json.loads(env_context_raw) if env_context_raw else {}
     if "budget" in resolved and "budget" not in context:
         context["budget"] = resolved["budget"]
+    if (
+        "output_metrics" not in context
+        and "output" in resolved
+        and isinstance(resolved["output"], dict)
+        and isinstance(resolved["output"].get("metrics"), list)
+    ):
+        context["output_metrics"] = list(resolved["output"]["metrics"])
     sig = inspect.signature(module.run)
     if "context" in sig.parameters or any(
         p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
@@ -330,6 +337,12 @@ def run_experiment(
     adapter_context: dict[str, Any] = {}
     if "budget" in resolved:
         adapter_context["budget"] = resolved["budget"]
+    if (
+        "output" in resolved
+        and isinstance(resolved["output"], dict)
+        and isinstance(resolved["output"].get("metrics"), list)
+    ):
+        adapter_context["output_metrics"] = list(resolved["output"]["metrics"])
     if checkpoint_root is not None:
         adapter_context["checkpoint_root"] = str(
             Path(checkpoint_root).resolve(strict=False)

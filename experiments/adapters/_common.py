@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import resource
 import sys
 from collections.abc import Sequence
@@ -346,3 +347,39 @@ def scope_isolation_violations(
 ) -> int:
     """Count returned items whose scope differs from ``allowed_scope``."""
     return sum(1 for scope in returned_scopes if scope != allowed_scope)
+
+
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+
+def token_f1(prediction: str, gold: str) -> float:
+    """Compute bag-of-tokens F1 between ``prediction`` and ``gold``."""
+    pred_toks = _TOKEN_RE.findall(prediction.lower())
+    gold_toks = _TOKEN_RE.findall(gold.lower())
+    if not pred_toks and not gold_toks:
+        return 1.0
+    if not pred_toks or not gold_toks:
+        return 0.0
+    pred_counts: dict[str, int] = {}
+    for tok in pred_toks:
+        pred_counts[tok] = pred_counts.get(tok, 0) + 1
+    gold_counts: dict[str, int] = {}
+    for tok in gold_toks:
+        gold_counts[tok] = gold_counts.get(tok, 0) + 1
+    overlap = sum(min(pred_counts[tok], gold_counts.get(tok, 0)) for tok in pred_counts)
+    if overlap == 0:
+        return 0.0
+    prec = overlap / len(pred_toks)
+    rec = overlap / len(gold_toks)
+    return 2.0 * prec * rec / (prec + rec)
+
+
+def filter_output_metrics(
+    metrics: dict[str, Any], context: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Filter ``metrics`` to ``context['output_metrics']`` when provided as a non-empty list."""
+    if isinstance(context, dict):
+        requested = context.get("output_metrics")
+        if isinstance(requested, list) and requested:
+            return {k: metrics[k] for k in requested if k in metrics}
+    return metrics

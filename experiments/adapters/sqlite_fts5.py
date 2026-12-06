@@ -285,7 +285,7 @@ def evaluate_track1_run(
     ingest_fn: Callable[[list[dict[str, Any]]], float],
     search_fn: Callable[[dict[str, Any], int], list[dict[str, Any]]],
     storage_bytes_fn: Callable[[], int],
-    extra_summary: dict[str, Any] | None = None,
+    extra_summary: dict[str, Any] | Callable[[], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Execute standard Track 1 warmup, timed queries, scoring, and result packaging."""
     workload = definition["workload"]
@@ -364,6 +364,7 @@ def evaluate_track1_run(
     f1_vals: list[float] = []
     grounded_vals: list[float] = []
     attribution_vals: list[float] = []
+    temporal_vals: list[float] = []
     answer_latencies_ms: list[float] = []
     judge_latencies_ms: list[float] = []
 
@@ -442,6 +443,9 @@ def evaluate_track1_run(
             )
             grounded_vals.append(1.0 if judged["grounded"] else 0.0)
             attribution_vals.append(1.0 if judged["attributed"] else 0.0)
+            temporal_vals.append(
+                1.0 if judged.get("temporal_correct", judged["correct"]) else 0.0
+            )
 
     n_q = max(1, len(queries))
     abs_prec = _common.abstention_precision(pred_abstain_flags, gold_abstain_flags)
@@ -485,6 +489,7 @@ def evaluate_track1_run(
             "f1": sum(f1_vals) / n_q,
             "grounded_rate": sum(grounded_vals) / n_q,
             "attribution_rate": sum(attribution_vals) / n_q,
+            "temporal_correctness": sum(temporal_vals) / n_q,
             "cost_usd": float(usage["cost_usd"]),
             "tokens_per_verified_answer": float(usage["total_tokens"]) / verified_count,
             "tool_calls_per_verified_answer": float(len(queries)) / verified_count,
@@ -510,7 +515,8 @@ def evaluate_track1_run(
         "latency_ms": timings_ms,
     }
     if extra_summary:
-        summary_payload.update(extra_summary)
+        resolved_extra = extra_summary() if callable(extra_summary) else extra_summary
+        summary_payload.update(resolved_extra)
 
     summary_path = artifact_root / "summary.json"
     summary_path.write_text(

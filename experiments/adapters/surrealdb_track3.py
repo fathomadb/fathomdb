@@ -21,9 +21,11 @@ from experiments.adapters._common import (
     abstention_recall,
     complete_evidence_recall,
     exact_citation_accuracy,
+    filter_output_metrics,
     historical_path_exact_match,
     peak_rss_mib,
     scope_isolation_violations,
+    token_f1,
 )
 
 
@@ -146,6 +148,7 @@ def _build_metrics(
     storage_mib: float,
     driver_rss_mib: float,
     totals: dict[str, float | int],
+    context: dict[str, Any] | None = None,
 ) -> dict[str, float]:
     ordered = sorted(timings_ms)
     n = max(1, len(per_item))
@@ -154,7 +157,7 @@ def _build_metrics(
         stdev_ms = statistics.stdev(ordered) if len(ordered) > 1 else 0.0
         half_ci = 1.96 * stdev_ms / (len(ordered) ** 0.5) if len(ordered) > 1 else 0.0
         total_s = max(1e-9, sum(ordered) / 1000.0)
-        return {
+        metrics: dict[str, float] = {
             "p50_ms": _percentile(ordered, 0.50),
             "p95_ms": _percentile(ordered, 0.95),
             "p99_ms": _percentile(ordered, 0.99),
@@ -167,10 +170,10 @@ def _build_metrics(
             "peak_rss_mib": max(peak_rss_mib(), driver_rss_mib),
             "storage_mib": storage_mib,
         }
-    if scoreboard == "retrieval":
+    elif scoreboard == "retrieval":
         pred_abstain = [bool(item.get("abstained", False)) for item in per_item]
         gold_abstain = [bool(item.get("gold_abstain", False)) for item in per_item]
-        return {
+        metrics = {
             "recall_at_5": sum(float(i.get("recall_at_5", 0.0)) for i in per_item) / n,
             "recall_at_10": sum(float(i.get("recall_at_10", 0.0)) for i in per_item) / n,
             "ndcg_at_10": sum(float(i.get("ndcg_at_10", 0.0)) for i in per_item) / n,
@@ -185,21 +188,23 @@ def _build_metrics(
             "historical_path_exact_match": sum(float(i.get("path_exact", 0.0)) for i in per_item) / n,
             "scope_isolation_violations": float(sum(int(i.get("scope_violations", 0)) for i in per_item)),
         }
-    verified = max(1, sum(1 for i in per_item if i.get("correct")))
-    return {
-        "accuracy": sum(1.0 for i in per_item if i.get("correct")) / n,
-        "f1": sum(1.0 for i in per_item if i.get("correct")) / n,
-        "grounded_rate": sum(1.0 for i in per_item if i.get("grounded")) / n,
-        "attribution_rate": sum(1.0 for i in per_item if i.get("attributed")) / n,
-        "temporal_correctness": sum(1.0 for i in per_item if i.get("temporal_correct")) / n,
-        "cost_usd": float(totals.get("cost_usd", 0.0)),
-        "tokens_per_verified_answer": float(totals.get("total_tokens", 0)) / verified,
-        "tool_calls_per_verified_answer": float(totals.get("tool_calls", 0)) / verified,
-        "p50_ms": _percentile(ordered, 0.50),
-        "p95_ms": _percentile(ordered, 0.95),
-        "answer_ms": sum(float(i.get("answer_ms", 0.0)) for i in per_item) / n,
-        "judge_ms": sum(float(i.get("judge_ms", 0.0)) for i in per_item) / n,
-    }
+    else:
+        verified = max(1, sum(1 for i in per_item if i.get("correct")))
+        metrics = {
+            "accuracy": sum(1.0 for i in per_item if i.get("correct")) / n,
+            "f1": sum(float(i.get("f1", 0.0)) for i in per_item) / n,
+            "grounded_rate": sum(1.0 for i in per_item if i.get("grounded")) / n,
+            "attribution_rate": sum(1.0 for i in per_item if i.get("attributed")) / n,
+            "temporal_correctness": sum(1.0 for i in per_item if i.get("temporal_correct")) / n,
+            "cost_usd": float(totals.get("cost_usd", 0.0)),
+            "tokens_per_verified_answer": float(totals.get("total_tokens", 0)) / verified,
+            "tool_calls_per_verified_answer": float(totals.get("tool_calls", 0)) / verified,
+            "p50_ms": _percentile(ordered, 0.50),
+            "p95_ms": _percentile(ordered, 0.95),
+            "answer_ms": sum(float(i.get("answer_ms", 0.0)) for i in per_item) / n,
+            "judge_ms": sum(float(i.get("judge_ms", 0.0)) for i in per_item) / n,
+        }
+    return filter_output_metrics(metrics, context)
 
 
 def run(
@@ -214,7 +219,7 @@ def run(
     if not driver_bin.is_file():
         raise FileNotFoundError(f"comp-surrealdb-driver binary not found at {driver_bin}")
 
-    ctx = context or {}
+    ctx = context if context is not None else json.loads(os.environ.get("FATHOMDB_ADAPTER_CONTEXT", "{}"))
     budget = ctx.get("budget") or {"cap_usd": 50.0, "reader_judge_model": "gemini-hydrogen", "dry_run": True}
     checkpoint_root = ctx.get("checkpoint_root") or (artifact_root / "checkpoints")
     store = CheckpointStore(checkpoint_root)
@@ -293,21 +298,9 @@ def run(
                 if lid:
                     retrieved_ids.append(str(lid))
 
-            evidence = [
-                {"id": lid, "body": str(node_by_id.get(lid, {}).get("body", lid))}
-                for lid in retrieved_ids
-            ]
-            a_t0 = time.perf_counter_ns()
-            ans = client.answer(q["text"], evidence, item_id=qid)
-            answer_ms = (time.perf_counter_ns() - a_t0) / 1_000_000.0
-
             gold_entry = gold.get(qid, {})
             if isinstance(gold_entry, str):
                 gold_entry = {"answer": gold_entry}
-            j_t0 = time.perf_counter_ns()
-            judged = client.judge(q["text"], ans["answer"], gold_entry, item_id=qid)
-            judge_ms = (time.perf_counter_ns() - j_t0) / 1_000_000.0
-
             expected_ids = list(gold_entry.get("evidence_ids") or [])
             gold_path = list(gold_entry.get("path") or expected_ids)
             returned_scopes = [
@@ -316,38 +309,86 @@ def run(
             ]
             allowed_scope = str(q.get("scope") or "default")
 
-            total_ms = retrieval_ms + answer_ms + judge_ms
+            scoreboard = definition["scoreboard"]
+            if scoreboard == "answer":
+                evidence = [
+                    {"id": lid, "body": str(node_by_id.get(lid, {}).get("body", lid))}
+                    for lid in retrieved_ids
+                ]
+                a_t0 = time.perf_counter_ns()
+                ans = client.answer(q["text"], evidence, item_id=qid)
+                answer_ms = (time.perf_counter_ns() - a_t0) / 1_000_000.0
+
+                j_t0 = time.perf_counter_ns()
+                judged = client.judge(q["text"], ans["answer"], gold_entry, item_id=qid)
+                judge_ms = (time.perf_counter_ns() - j_t0) / 1_000_000.0
+
+                gold_text = str(gold_entry.get("answer", ""))
+                f1 = (
+                    1.0
+                    if (
+                        ans["abstained"]
+                        and gold_text.strip() in {"", "INSUFFICIENT_EVIDENCE", "ABSTAIN"}
+                    )
+                    else token_f1(ans["answer"], gold_text)
+                )
+                cited_ids = list(ans["cited_ids"])
+                abstained = bool(ans["abstained"])
+                correct = bool(judged["correct"])
+                grounded = bool(judged["grounded"])
+                attributed = bool(judged["attributed"])
+                temporal_correct = bool(judged["temporal_correct"])
+                cost_usd = float(ans["cost_usd"]) + float(judged["cost_usd"])
+                prompt_tokens = int(ans["prompt_tokens"]) + int(judged["prompt_tokens"])
+                completion_tokens = int(ans["completion_tokens"]) + int(judged["completion_tokens"])
+                total_ms = retrieval_ms + answer_ms + judge_ms
+            else:
+                answer_ms = 0.0
+                judge_ms = 0.0
+                f1 = 0.0
+                abstained = len(retrieved_ids) == 0
+                cited_ids = [] if abstained else retrieved_ids[: max(1, len(expected_ids))]
+                correct = False
+                grounded = False
+                attributed = False
+                temporal_correct = False
+                cost_usd = 0.0
+                prompt_tokens = 0
+                completion_tokens = 0
+                total_ms = retrieval_ms
+
             timings_ms.append(total_ms)
             payload = {
                 "latency_ms": total_ms,
                 "answer_ms": answer_ms,
                 "judge_ms": judge_ms,
                 "retrieved_ids": retrieved_ids,
-                "abstained": bool(ans["abstained"]),
+                "abstained": abstained,
                 "gold_abstain": bool(gold_entry.get("abstain", False)),
                 "recall_at_5": complete_evidence_recall(retrieved_ids[:5], expected_ids),
                 "recall_at_10": complete_evidence_recall(retrieved_ids[:10], expected_ids),
                 "ndcg_at_10": complete_evidence_recall(retrieved_ids[:10], expected_ids),
                 "mrr": 1.0 if expected_ids and retrieved_ids and retrieved_ids[0] in expected_ids else 0.0,
                 "complete_recall": complete_evidence_recall(retrieved_ids, expected_ids),
-                "exact_citation": exact_citation_accuracy(ans["cited_ids"], expected_ids)
+                "exact_citation": exact_citation_accuracy(cited_ids, expected_ids)
                 if expected_ids
                 else 1.0,
                 "path_exact": historical_path_exact_match(retrieved_ids, gold_path)
                 if gold_path
                 else 1.0,
                 "scope_violations": scope_isolation_violations(returned_scopes, allowed_scope),
-                "correct": bool(judged["correct"]),
-                "grounded": bool(judged["grounded"]),
-                "attributed": bool(judged["attributed"]),
-                "temporal_correct": bool(judged["temporal_correct"]),
+                "correct": correct,
+                "f1": f1,
+                "grounded": grounded,
+                "attributed": attributed,
+                "temporal_correct": temporal_correct,
             }
             store.record(
                 qid,
                 payload,
-                cost_usd=float(ans["cost_usd"]) + float(judged["cost_usd"]),
-                prompt_tokens=int(ans["prompt_tokens"]) + int(judged["prompt_tokens"]),
-                completion_tokens=int(ans["completion_tokens"]) + int(judged["completion_tokens"]),
+                cost_usd=cost_usd,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
                 tool_calls=1,
             )
             per_item.append(payload)
@@ -373,6 +414,7 @@ def run(
         storage_mib=storage_mib,
         driver_rss_mib=driver_rss_mib,
         totals=store.totals(),
+        context=ctx,
     )
 
     summary_path = artifact_root / "summary.json"

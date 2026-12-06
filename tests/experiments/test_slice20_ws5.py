@@ -10,7 +10,15 @@ from pathlib import Path
 import pytest
 
 from experiments import competitive_run, competitive_runner, sdk_benchmark
-from experiments.adapters import fathomdb_fts
+from experiments.adapters import (
+    fathomdb_fts,
+    fathomdb_track3,
+    hipporag2_track3,
+    kuzu_track3,
+    naive_rag_track2,
+    sqlite_fts5,
+    surrealdb_track3,
+)
 from experiments.adapters._common import peak_rss_mib
 from experiments.sdk_drivers import mcp_driver
 
@@ -271,3 +279,212 @@ def test_render_scoreboards_renders_v3_competitive_result_v2_receipt(
     assert "candidate_match" in rendered
     assert "accuracy=1" in rendered
     assert "Invalid evidence" not in rendered
+
+
+def test_v3_output_metrics_forwarded_and_honored_across_tracks(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.setattr(competitive_runner._lib, "EXPERIMENTS_DIR", tmp_path)
+
+    corpus = tmp_path / "corpus.json"
+    queries = tmp_path / "queries.json"
+    gold = tmp_path / "gold.json"
+    corpus.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "d1",
+                    "body": "amber beacon protocol",
+                    "revision_id": "rev1",
+                    "source_offset": 0,
+                    "scope": "s1",
+                    "kind": "note",
+                },
+                {
+                    "id": "d2",
+                    "body": "cobalt harbor signal",
+                    "revision_id": "rev2",
+                    "source_offset": 0,
+                    "scope": "s1",
+                    "kind": "note",
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+    queries.write_text(
+        json.dumps([{"id": "q1", "text": "amber beacon", "scope": "s1"}]),
+        encoding="utf-8",
+    )
+    gold.write_text(
+        json.dumps(
+            {
+                "q1": {
+                    "answer": "amber beacon protocol",
+                    "evidence_ids": ["d1"],
+                    "scope": "s1",
+                    "abstain": False,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    sqlite_adapter = Path(sqlite_fts5.__file__).resolve()
+    subset_metrics = ["recall_at_5", "recall_at_10", "ndcg_at_10", "mrr"]
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(
+        json.dumps(
+            {
+                "schema_version": "competitive.experiment.v3",
+                "program_track": None,
+                "budget": {
+                    "cap_usd": 1.0,
+                    "reader_judge_model": "gemini-hydrogen",
+                    "dry_run": True,
+                },
+                "run": {
+                    "schema_version": "competitive.run.v1",
+                    "case_id": "ws5-sqlite-subset-metrics",
+                    "scoreboard": "retrieval",
+                    "product": {
+                        "name": "SQLite FTS5",
+                        "version": "3.45",
+                        "deployment": "embedded",
+                    },
+                    "evidence": {"kind": "local", "reference_url": None},
+                    "workload": {
+                        "name": "mini",
+                        "corpus_sha256": _sha(corpus),
+                        "queries_sha256": _sha(queries),
+                        "items": 2,
+                        "queries": 1,
+                        "search_mode": "fts",
+                        "top_k": 5,
+                        "filter": "none",
+                    },
+                    "measurement": {
+                        "boundary": "e2e",
+                        "cache_state": "steady",
+                        "concurrency": 1,
+                        "repetitions": 1,
+                        "seed": 1,
+                    },
+                    "target_hardware": {
+                        "cpu": "test-cpu",
+                        "cores": 4,
+                        "ram_gib": 16,
+                        "storage": "ssd",
+                        "gpu": "none",
+                    },
+                    "settings": {"reader_threads": 1},
+                },
+                "adapter": {
+                    "protocol": "competitive.adapter.v1",
+                    "id": "sqlite-fts5",
+                    "path": str(sqlite_adapter),
+                    "sha256": _sha(sqlite_adapter),
+                    "timeout_s": 30,
+                },
+                "inputs": {
+                    "corpus": {"path": str(corpus), "sha256": _sha(corpus)},
+                    "queries": {"path": str(queries), "sha256": _sha(queries)},
+                    "gold": {"path": str(gold), "sha256": _sha(gold)},
+                },
+                "output": {
+                    "schema_version": "competitive.result.v2",
+                    "metrics": subset_metrics,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    _, run_dir = competitive_runner.run_experiment(
+        plan_file,
+        tmp_path / "out-sqlite",
+        tmp_path / "receipts",
+        ts=datetime(2026, 12, 5, 13, 5, tzinfo=UTC),
+    )
+    rec = json.loads((run_dir / "record.json").read_text(encoding="utf-8"))
+    comp_res = rec["metrics"]["competitive_result"]
+    assert comp_res["status"] == "complete"
+    assert list(comp_res["metrics"]) == subset_metrics
+
+    # Track 2: naive_rag_track2 honors output_metrics in context
+    t2_def = {
+        "schema_version": "competitive.run.v1",
+        "case_id": "ws5-track2-subset",
+        "scoreboard": "answer",
+        "product": {"name": "NaiveRAG", "version": "1.0", "deployment": "embedded"},
+        "evidence": {"kind": "local", "reference_url": None},
+        "workload": {
+            "name": "mini",
+            "corpus_sha256": _sha(corpus),
+            "queries_sha256": _sha(queries),
+            "items": 2,
+            "queries": 1,
+            "search_mode": "vector",
+            "top_k": 2,
+            "filter": "none",
+        },
+        "measurement": {
+            "boundary": "e2e",
+            "cache_state": "steady",
+            "concurrency": 1,
+            "repetitions": 1,
+            "seed": 1,
+        },
+        "target_hardware": {
+            "cpu": "test-cpu",
+            "cores": 4,
+            "ram_gib": 16,
+            "storage": "ssd",
+            "gpu": "none",
+        },
+        "settings": {"chunk_size": 100, "chunk_overlap": 10},
+    }
+    t2_res = naive_rag_track2.run(
+        t2_def,
+        {"corpus": corpus, "queries": queries, "gold": gold},
+        tmp_path / "out-track2",
+        context={
+            "budget": {"cap_usd": 1.0, "reader_judge_model": "gemini-hydrogen", "dry_run": True},
+            "output_metrics": ["accuracy", "cost_usd"],
+        },
+    )
+    assert list(t2_res["metrics"]) == ["accuracy", "cost_usd"]
+
+    # Track 3: _build_metrics honors output_metrics across all Track 3 adapters
+    per_item = [
+        {"correct": True, "f1": 0.75, "grounded": True, "attributed": True, "temporal_correct": True}
+    ]
+    t3_ctx = {"output_metrics": ["accuracy", "f1", "temporal_correctness"]}
+    for mod in (fathomdb_track3, kuzu_track3, hipporag2_track3):
+        kwargs: dict[str, object] = {
+            "per_item": per_item,
+            "timings_ms": [1.0],
+            "ingest_s": 0.1,
+            "num_items": 1,
+            "totals": {"cost_usd": 0.0, "total_tokens": 0, "tool_calls": 1},
+            "context": t3_ctx,
+        }
+        if mod is not hipporag2_track3:
+            kwargs["storage_mib"] = 0.1
+        filtered = mod._build_metrics("answer", **kwargs)
+        assert list(filtered) == ["accuracy", "f1", "temporal_correctness"]
+        assert filtered["f1"] == 0.75
+
+    surreal_filtered = surrealdb_track3._build_metrics(
+        "answer",
+        per_item=per_item,
+        timings_ms=[1.0],
+        ingest_s=0.1,
+        num_items=1,
+        storage_mib=0.1,
+        driver_rss_mib=1.0,
+        totals={"cost_usd": 0.0, "total_tokens": 0, "tool_calls": 1},
+        context=t3_ctx,
+    )
+    assert list(surreal_filtered) == ["accuracy", "f1", "temporal_correctness"]
+    assert surreal_filtered["f1"] == 0.75

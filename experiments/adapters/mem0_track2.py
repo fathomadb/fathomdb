@@ -169,7 +169,7 @@ def run(
             executed_count += 1
 
     totals = store.totals()
-    metrics = _aggregate_answer_metrics(item_results, totals)
+    metrics = _common.filter_output_metrics(_aggregate_answer_metrics(item_results, totals), ctx)
     summary_path = Path(artifact_root) / "summary.json"
     summary_path.write_text(
         json.dumps(

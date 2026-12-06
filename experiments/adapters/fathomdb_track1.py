@@ -60,7 +60,12 @@ def run(
     embedder = str(settings.get("embedder", default_embedder))
     warm_cache = embedder == "default"
     check_reranker = search_mode in {"reranked", "hybrid_reranked"} or rerank_device != "cpu"
-    fathomdb_bin = os.environ.get("FATHOMDB_BIN") or shutil.which("fathomdb") or "fathomdb"
+    fathomdb_bin = str(
+        (context or {}).get("fathomdb_bin")
+        or os.environ.get("FATHOMDB_BIN")
+        or shutil.which("fathomdb")
+        or "fathomdb"
+    )
 
     artifact_root = Path(artifact_root)
     artifact_root.mkdir(parents=True, exist_ok=True)
@@ -258,7 +263,7 @@ def run(
             ingest_fn=_ingest,
             search_fn=_search,
             storage_bytes_fn=_storage_bytes,
-            extra_summary={
+            extra_summary=lambda: {
                 "fathomdb_version": fathomdb.__version__,
                 "doctor_sha256": sqlite_fts5.digest_file(prepared.doctor_path),
                 "config_sha256_setup": sqlite_fts5.digest_file(prepared.config_path),

@@ -494,6 +494,12 @@ def run_experiment(
     adapter_context: dict[str, Any] = {}
     if "budget" in resolved:
         adapter_context["budget"] = resolved["budget"]
+    if (
+        "output" in resolved
+        and isinstance(resolved["output"], dict)
+        and isinstance(resolved["output"].get("metrics"), list)
+    ):
+        adapter_context["output_metrics"] = list(resolved["output"]["metrics"])
     if checkpoint_root is not None:
         adapter_context["checkpoint_root"] = str(
             Path(checkpoint_root).resolve(strict=False)

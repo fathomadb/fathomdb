@@ -6,12 +6,13 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import time
 from pathlib import Path
 from typing import Any
 
 import fathomdb
-from fathomdb import Engine
+from fathomdb import Engine, ProjectionSpec, PropertyPredicate, SearchFilter
 
 from experiments import _lib
 from experiments.adapters import _common
@@ -54,7 +55,12 @@ def run(
     settings = definition["settings"]
     if "fathomdb_bin" in settings:
         raise ValueError("fathomdb_bin must not be placed in safe settings")
-    fathomdb_bin = str(ctx.get("fathomdb_bin") or os.environ.get("FATHOMDB_BIN") or "fathomdb")
+    fathomdb_bin = str(
+        ctx.get("fathomdb_bin")
+        or os.environ.get("FATHOMDB_BIN")
+        or shutil.which("fathomdb")
+        or "fathomdb"
+    )
 
     workload = definition["workload"]
     measurement = definition["measurement"]
@@ -89,15 +95,26 @@ def run(
     resumed_count = 0
     executed_count = 0
     try:
-        rows = [
-            {
+        engine.configure_projections(
+            [ProjectionSpec(name="scope", roles=frozenset({"filterable"}))]
+        )
+        rows: list[dict[str, Any]] = []
+        for doc in docs:
+            row: dict[str, Any] = {
                 "kind": "doc",
                 "body": doc["body"],
                 "logical_id": doc["id"],
                 "source_id": f"track2:{doc['id']}",
             }
-            for doc in docs
-        ]
+            props: dict[str, Any] = {}
+            scope_val = doc.get("scope") or doc.get("user_id")
+            if scope_val is not None:
+                props["scope"] = str(scope_val)
+            if doc.get("timestamp") is not None:
+                props["timestamp"] = str(doc["timestamp"])
+            if props:
+                row["properties"] = props
+            rows.append(row)
         if rows:
             engine.write(rows)
             engine.drain(timeout_s=30)
@@ -113,19 +130,40 @@ def run(
                     continue
 
                 t0 = time.perf_counter_ns()
+                q_scope = q.get("scope")
+                search_filter = (
+                    SearchFilter(
+                        property_predicates=[
+                            PropertyPredicate(key="scope", op="eq", value=str(q_scope))
+                        ]
+                    )
+                    if q_scope is not None
+                    else None
+                )
                 search_res = engine.search(
                     q["text"],
+                    filter=search_filter,
                     limit=top_k,
                     use_graph_arm=use_graph_arm,
                     rerank_depth=rerank_depth,
                 )
-                evidence = [
-                    {
-                        "id": getattr(hit, "logical_id", None) or getattr(hit, "id", f"hit-{idx}"),
-                        "body": getattr(hit, "body", "") or getattr(hit, "snippet", ""),
-                    }
-                    for idx, hit in enumerate(search_res.results)
-                ]
+                evidence: list[dict[str, Any]] = []
+                for idx, hit in enumerate(search_res.results):
+                    hit_id = getattr(hit, "logical_id", None)
+                    if hit_id is None:
+                        raw_id = getattr(hit, "id", None)
+                        if hasattr(raw_id, "value"):
+                            hit_id = str(raw_id.value)
+                        elif raw_id is not None:
+                            hit_id = str(raw_id)
+                        else:
+                            hit_id = f"hit-{idx}"
+                    evidence.append(
+                        {
+                            "id": str(hit_id),
+                            "body": getattr(hit, "body", "") or getattr(hit, "snippet", ""),
+                        }
+                    )
 
                 t_ans_start = time.perf_counter_ns()
                 ans = client.answer(q["text"], evidence, item_id=item_id)
@@ -172,7 +210,7 @@ def run(
         engine.close()
 
     totals = store.totals()
-    metrics = _aggregate_answer_metrics(item_results, totals)
+    metrics = _common.filter_output_metrics(_aggregate_answer_metrics(item_results, totals), ctx)
     summary_path = Path(artifact_root) / "summary.json"
     summary_path.write_text(
         json.dumps(

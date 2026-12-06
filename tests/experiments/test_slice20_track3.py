@@ -419,3 +419,101 @@ def test_hipporag2_track3_dry_run(tmp_path: Path, monkeypatch):
         json.loads(plan_file.read_text(encoding="utf-8"))["run"],
         json.loads((out_dir / "adapter-result.json").read_text(encoding="utf-8")),
     )
+
+
+def test_fathomdb_track3_translates_edge_temporal_keys(tmp_path: Path, monkeypatch):
+    corpus, edges, queries, gold = _write_track3_fixture(tmp_path)
+    captured_rows: list[dict[str, object]] = []
+
+    class _FakeExpanded:
+        all_logical_ids = ["n1", "n2"]
+
+    class _FakeEngine:
+        def write(self, rows):
+            captured_rows.extend(rows)
+
+        def drain(self, timeout_s=30):
+            return None
+
+        def freeze_read_context(self, ctx):
+            return ctx
+
+        def search_expand_frozen(self, text, frozen, depth=1, limit=10):
+            return _FakeExpanded()
+
+        def close(self):
+            return None
+
+    class _FakePrepared:
+        def __init__(self, root: Path):
+            self.database_path = root / "fathomdb.sqlite"
+            self.database_path.write_bytes(b"")
+            self.doctor_path = root / "fathomdb-doctor.v1.json"
+            self.doctor_path.write_text("{}\n", encoding="utf-8")
+
+    monkeypatch.setattr(
+        fathomdb_track3,
+        "prepare_test_database",
+        lambda root, **kwargs: _FakePrepared(Path(root)),
+    )
+    monkeypatch.setattr(fathomdb_track3.Engine, "open", staticmethod(lambda *a, **k: _FakeEngine()))
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    definition = {
+        "case_id": "t3-edge-temporal-keys",
+        "scoreboard": "retrieval",
+        "settings": {},
+        "workload": {"top_k": 10},
+        "measurement": {"seed": 1},
+        "target_hardware": {
+            "cpu": "test",
+            "cores": 4,
+            "ram_gib": 16,
+            "storage": "ssd",
+            "gpu": "none",
+        },
+    }
+    fathomdb_track3.run(
+        definition,
+        {"corpus": corpus, "edges": edges, "queries": queries, "gold": gold},
+        out_dir,
+    )
+
+    edge_rows = [r["edge"] for r in captured_rows if "edge" in r]
+    assert len(edge_rows) == 2
+    assert edge_rows[0]["t_valid"] == 1
+    assert edge_rows[0]["t_invalid"] == 50
+    assert "valid_from" not in edge_rows[0]
+    assert "valid_until" not in edge_rows[0]
+
+    # Live FathomDB check: as_of=60 excludes edge n1->n2 whose valid_until=50
+    fathomdb_bin = os.environ.get("FATHOMDB_BIN") or shutil.which("fathomdb")
+    if fathomdb_bin:
+        monkeypatch.undo()
+        queries_60 = tmp_path / "queries60.json"
+        queries_60.write_text(
+            json.dumps(
+                [
+                    {
+                        "id": "q60",
+                        "text": "alpha root",
+                        "seed_ids": ["n1"],
+                        "hops": 2,
+                        "as_of": 60,
+                        "scope": "s1",
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+        live_out = tmp_path / "live-out"
+        live_out.mkdir()
+        fathomdb_track3.run(
+            definition,
+            {"corpus": corpus, "edges": edges, "queries": queries_60, "gold": gold},
+            live_out,
+        )
+        ckpt_line = (live_out / "checkpoints" / "checkpoints.jsonl").read_text(encoding="utf-8").strip()
+        retrieved = json.loads(ckpt_line)["payload"]["retrieved_ids"]
+        assert "n2" not in retrieved

@@ -615,5 +615,22 @@ run_tier_maybe_suite heavy test-napi-build-hermetic-executable "$napi_execute_sk
 _AGENT_NEXT_SUITE_GROUP="heavy-slices"
 run_tier_suite heavy test-tegra-node-early-cuinit bash scripts/tests/test_tegra_node_early_cuinit.sh
 
+slice45_fuse_skip_reason=""
+slice45_fuse_host_os="$(uname -s)"
+if [ "$slice45_fuse_host_os" != "Linux" ]; then
+  slice45_fuse_skip_reason="Slice 45 FUSE harness requires Linux"
+elif [ ! -e /dev/fuse ] || [ ! -x /usr/bin/fusermount3 ]; then
+  slice45_fuse_skip_reason="Slice 45 FUSE harness requires /dev/fuse and /usr/bin/fusermount3"
+elif ! grep -qE '^NoNewPrivs:[[:space:]]*0$' /proc/self/status 2>/dev/null; then
+  slice45_fuse_skip_reason="Slice 45 FUSE harness requires NoNewPrivs == 0 for /usr/bin/fusermount3"
+fi
+_AGENT_NEXT_SUITE_GROUP="heavy-slices"
+run_tier_maybe_suite heavy test-slice45-fuse-enospc-hardlink "$slice45_fuse_skip_reason" \
+  python3 scripts/tests/test_slice45_fuse_enospc_hardlink.py
+
+_AGENT_NEXT_SUITE_GROUP="heavy-slices"
+run_tier_suite heavy test-slice45-lifecycle-soak \
+  bash scripts/tests/test_slice45_lifecycle_soak.sh --smoke
+
 # Collect-all summary — the deliverable. MUST be the last executable line.
 suite_summary_and_exit

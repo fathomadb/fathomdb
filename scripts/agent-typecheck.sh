@@ -76,6 +76,45 @@ run_capped typecheck-rust-engine-release-test-hooks-tests \
 run_capped typecheck-rust-release-smoke-sdk \
   bash "$SCRIPT_DIR/check-release-smoke-sdk-compile.sh"
 
+# Slice 45 Item 5: typecheck fuzz/ targets in an isolated temp manifest dir and
+# isolated CARGO_TARGET_DIR so fuzz/Cargo.lock and fuzz/target/ are never
+# created in the checkout. Pass --offline outside AGENT_CI_LIVE=1 and skip
+# gracefully outside CI if libfuzzer-sys/arbitrary are absent from local cache.
+_fuzz_typecheck_dir="$(mktemp -d)"
+_cleanup_fuzz_typecheck_dir() {
+  rm -rf "$_fuzz_typecheck_dir"
+}
+trap _cleanup_fuzz_typecheck_dir EXIT
+cp -R "$PWD/fuzz/fuzz_targets" "$_fuzz_typecheck_dir/fuzz_targets"
+[ -f "$PWD/Cargo.lock" ] && cp "$PWD/Cargo.lock" "$_fuzz_typecheck_dir/Cargo.lock"
+python3 - "$PWD/fuzz/Cargo.toml" "$_fuzz_typecheck_dir/Cargo.toml" "$PWD" <<'PY'
+from pathlib import Path
+import sys
+
+src, dst, repo_root = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+text = src.read_text(encoding="utf-8")
+text = text.replace('path = "../src/rust/', f'path = "{repo_root}/src/rust/')
+dst.write_text(text, encoding="utf-8")
+PY
+_fuzz_target_dir="${_typecheck_base_target%/}/typecheck-fuzz"
+if [ "${AGENT_CI_LIVE:-0}" = "1" ]; then
+  run_capped typecheck-rust-fuzz \
+    env CARGO_TARGET_DIR="$_fuzz_target_dir" \
+    cargo check --manifest-path "$_fuzz_typecheck_dir/Cargo.toml" --bins
+else
+  _cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+  if compgen -G "$_cargo_home/registry/src/*/libfuzzer-sys-*" >/dev/null 2>&1 \
+    && compgen -G "$_cargo_home/registry/src/*/arbitrary-*" >/dev/null 2>&1; then
+    run_capped typecheck-rust-fuzz \
+      env CARGO_TARGET_DIR="$_fuzz_target_dir" \
+      cargo check --offline --manifest-path "$_fuzz_typecheck_dir/Cargo.toml" --bins
+  else
+    skip_notice typecheck-rust-fuzz "libfuzzer-sys or arbitrary not in local Cargo cache"
+  fi
+fi
+rm -rf "$_fuzz_typecheck_dir"
+trap - EXIT
+
 run_capped typecheck-python "$pyright_bin" -p src/python
 
 # TypeScript: tsc --noEmit if installed

@@ -35,3 +35,6 @@ serde_json = "1"
 [[example]]
 name = "blocked-startup"
 required-features = ["fixture-control"]
+
+[[example]]
+name = "slice45_inspector_helper"

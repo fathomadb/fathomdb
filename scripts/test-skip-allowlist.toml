@@ -73,6 +73,21 @@ class = "ignored-by-design"
 reason = "#[ignore]: requires Tegra/CUDA hardware and pre-warmed offline BGE weights; run explicitly on Jetson Orin."
 
 [[entry]]
+id = "fathomdb-engine::slice45_hardening_fuse::fuse_backup_enospc_fails_closed"
+class = "ignored-by-design"
+reason = "#[ignore]: driven by scripts/tests/test_slice45_fuse_enospc_hardlink.py under bare-metal /dev/fuse."
+
+[[entry]]
+id = "fathomdb-engine::slice45_hardening_fuse::fuse_backup_hardlink_eperm_fallback"
+class = "ignored-by-design"
+reason = "#[ignore]: driven by scripts/tests/test_slice45_fuse_enospc_hardlink.py under bare-metal /dev/fuse."
+
+[[entry]]
+id = "fathomdb-engine::slice45_hardening_fuse::fuse_backup_hardlink_eopnotsupp_fallback"
+class = "ignored-by-design"
+reason = "#[ignore]: driven by scripts/tests/test_slice45_fuse_enospc_hardlink.py under bare-metal /dev/fuse."
+
+[[entry]]
 id = "fathomdb-embedder::aarch64_candle_cpu"
 class = "platform-excluded"
 excluded_on = 'not(all(target_arch = "aarch64", target_os = "linux"))'

@@ -38,3 +38,6 @@ serde_json = "1"
 tempfile = "3"
 fathomdb-query.workspace = true
 rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
+
+[[example]]
+name = "slice45_lifecycle_helper"

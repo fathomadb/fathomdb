@@ -414,5 +414,9 @@ name = "test_hooks_projections"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "slice45_hardening_fuse"
+required-features = ["operator"]
+
+[[test]]
 name = "test_hooks_search_eval"
 required-features = ["test-hooks"]

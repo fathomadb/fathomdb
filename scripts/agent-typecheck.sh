@@ -99,14 +99,14 @@ PY
 _fuzz_target_dir="${_typecheck_base_target%/}/typecheck-fuzz"
 if [ "${AGENT_CI_LIVE:-0}" = "1" ]; then
   run_capped typecheck-rust-fuzz \
-    env CARGO_TARGET_DIR="$_fuzz_target_dir" \
+    env CARGO_TARGET_DIR="$_fuzz_target_dir" RUSTFLAGS="${RUSTFLAGS:-} -Dwarnings" \
     cargo check --manifest-path "$_fuzz_typecheck_dir/Cargo.toml" --bins
 else
   _cargo_home="${CARGO_HOME:-$HOME/.cargo}"
   if compgen -G "$_cargo_home/registry/src/*/libfuzzer-sys-*" >/dev/null 2>&1 \
     && compgen -G "$_cargo_home/registry/src/*/arbitrary-*" >/dev/null 2>&1; then
     run_capped typecheck-rust-fuzz \
-      env CARGO_TARGET_DIR="$_fuzz_target_dir" \
+      env CARGO_TARGET_DIR="$_fuzz_target_dir" RUSTFLAGS="${RUSTFLAGS:-} -Dwarnings" \
       cargo check --offline --manifest-path "$_fuzz_typecheck_dir/Cargo.toml" --bins
   else
     skip_notice typecheck-rust-fuzz "libfuzzer-sys or arbitrary not in local Cargo cache"

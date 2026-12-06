@@ -140,6 +140,12 @@ msgs = [
         "method": "tools/call",
         "params": {"name": "list_stores", "arguments": {}},
     },
+    {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": {"name": "orient", "arguments": {"store": "main"}},
+    },
 ]
 payload = "".join(json.dumps(m) + "\n" for m in msgs)
 out, err = proc.communicate(input=payload, timeout=30)
@@ -149,6 +155,8 @@ ids = {item.get("id"): item for item in lines if "id" in item}
 assert 1 in ids and "result" in ids[1], f"missing initialize result: {lines}"
 assert 2 in ids and "result" in ids[2], f"missing tools/list result: {lines}"
 assert 3 in ids and "result" in ids[3], f"missing list_stores result: {lines}"
+assert 4 in ids and "result" in ids[4], f"missing orient result: {lines}"
+assert not ids[4]["result"].get("isError", False), f"orient returned error: {ids[4]}"
 PY
 }
 

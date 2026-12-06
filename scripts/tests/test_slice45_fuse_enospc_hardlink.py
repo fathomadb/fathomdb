@@ -18,6 +18,7 @@ fault injection:
 from __future__ import annotations
 
 import errno
+import json
 import os
 import platform
 import shutil
@@ -72,6 +73,7 @@ FUSE_ACCESS = 34
 FUSE_CREATE = 35
 FUSE_DESTROY = 38
 FUSE_IOCTL = 39
+FUSE_BATCH_FORGET = 42
 FUSE_FALLOCATE = 43
 FUSE_RENAME2 = 45
 FUSE_LSEEK = 46
@@ -186,6 +188,29 @@ class PassthroughFuseDaemon:
             self._nodeid_to_rel[nid] = rel
             return nid
 
+    def _drop_nodeid(self, rel: Path) -> None:
+        with self._lock:
+            nid = self._rel_to_nodeid.pop(rel, None)
+            if nid is not None:
+                self._nodeid_to_rel.pop(nid, None)
+
+    def _rename_nodeid(self, old_rel: Path, new_rel: Path) -> None:
+        with self._lock:
+            replaced_nid = self._rel_to_nodeid.pop(new_rel, None)
+            if replaced_nid is not None:
+                self._nodeid_to_rel.pop(replaced_nid, None)
+            moved: list[tuple[Path, Path, int]] = []
+            for p, nid in list(self._rel_to_nodeid.items()):
+                if p == old_rel:
+                    moved.append((p, new_rel, nid))
+                elif p.is_relative_to(old_rel):
+                    moved.append((p, new_rel / p.relative_to(old_rel), nid))
+            for src_p, _dst_p, _nid in moved:
+                self._rel_to_nodeid.pop(src_p, None)
+            for _src_p, dst_p, nid in moved:
+                self._rel_to_nodeid[dst_p] = nid
+                self._nodeid_to_rel[nid] = dst_p
+
     def _real_path(self, nodeid: int) -> Path:
         with self._lock:
             rel = self._nodeid_to_rel.get(nodeid)
@@ -255,7 +280,11 @@ class PassthroughFuseDaemon:
     def _reply(self, unique: int, err: int, payload: bytes = b"") -> None:
         assert self._fuse_fd is not None
         header = struct.pack(OUT_HEADER_FMT, 16 + len(payload), -err if err > 0 else err, unique)
-        os.write(self._fuse_fd, header + payload)
+        try:
+            os.write(self._fuse_fd, header + payload)
+        except OSError as exc:
+            if exc.errno != errno.ENOENT:
+                raise
 
     def _serve_loop(self) -> None:
         assert self._fuse_fd is not None
@@ -281,7 +310,7 @@ class PassthroughFuseDaemon:
                 self._reply(unique, errno.EIO)
 
     def _dispatch(self, opcode: int, unique: int, nodeid: int, body: bytes) -> None:
-        if opcode == FUSE_FORGET:
+        if opcode in (FUSE_FORGET, FUSE_BATCH_FORGET):
             return
         if opcode == FUSE_DESTROY:
             self._reply(unique, 0)
@@ -325,7 +354,7 @@ class PassthroughFuseDaemon:
 
         if opcode == FUSE_SETATTR:
             valid, _pad, fh, size, _lo, atime, mtime, _ct, atime_ns, mtime_ns, _ct_ns, mode, _u4, uid, gid, _u5 = struct.unpack_from(
-                "<IIQQQQQQQIIIIIII", body, 0
+                "<IIQQQQQQIIIIIIII", body, 0
             )
             real = self._real_path(nodeid)
             if valid & FATTR_SIZE:
@@ -426,8 +455,8 @@ class PassthroughFuseDaemon:
                 return
             if zone == "mid_write_migrate":
                 # Fail writes to the migrating DB or its journal/WAL during DDL,
-                # while allowing backups in a separate directory.
-                if rel.name.startswith("db.sqlite"):
+                # while allowing db.sqlite.lock initialization and backups in a separate directory.
+                if rel.name in ("db.sqlite", "db.sqlite-wal", "db.sqlite-journal"):
                     self._reply(unique, errno.ENOSPC)
                     return
             os.lseek(fd, offset, os.SEEK_SET)
@@ -453,6 +482,7 @@ class PassthroughFuseDaemon:
             parent_rel = self._rel_path(nodeid)
             child_rel = Path(name) if parent_rel == Path(".") else parent_rel / name
             os.unlink(self.backing_dir / child_rel)
+            self._drop_nodeid(child_rel)
             self._reply(unique, 0)
             return
 
@@ -461,6 +491,7 @@ class PassthroughFuseDaemon:
             parent_rel = self._rel_path(nodeid)
             child_rel = Path(name) if parent_rel == Path(".") else parent_rel / name
             os.rmdir(self.backing_dir / child_rel)
+            self._drop_nodeid(child_rel)
             self._reply(unique, 0)
             return
 
@@ -472,6 +503,7 @@ class PassthroughFuseDaemon:
             old_rel = self._rel_path(nodeid) / old_name if self._rel_path(nodeid) != Path(".") else Path(old_name)
             new_rel = self._rel_path(newdir_nid) / new_name if self._rel_path(newdir_nid) != Path(".") else Path(new_name)
             os.replace(self.backing_dir / old_rel, self.backing_dir / new_rel)
+            self._rename_nodeid(old_rel, new_rel)
             self._reply(unique, 0)
             return
 
@@ -483,6 +515,7 @@ class PassthroughFuseDaemon:
             old_rel = self._rel_path(nodeid) / old_name if self._rel_path(nodeid) != Path(".") else Path(old_name)
             new_rel = self._rel_path(newdir_nid) / new_name if self._rel_path(newdir_nid) != Path(".") else Path(new_name)
             os.replace(self.backing_dir / old_rel, self.backing_dir / new_rel)
+            self._rename_nodeid(old_rel, new_rel)
             self._reply(unique, 0)
             return
 
@@ -652,6 +685,16 @@ def _sqlite_integrity_ok(db_path: Path) -> None:
         conn.close()
 
 
+def _sqlite_user_version(db_path: Path) -> int:
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        row = conn.execute("PRAGMA user_version").fetchone()
+        assert row is not None, f"missing PRAGMA user_version for {db_path}"
+        return int(row[0])
+    finally:
+        conn.close()
+
+
 def _run_cli(cli_bin: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [str(cli_bin), *args],
@@ -701,7 +744,18 @@ def main() -> int:
             mid_backup_dir.mkdir()
             res_mid = _run_cli(cli_bin, ["migrate", "--backup-dir", str(mid_backup_dir), "--json", str(mid_db)])
             assert res_mid.returncode != 0, f"expected mid-write ENOSPC failure, got 0: {res_mid.stdout}"
+            mid_json = json.loads(res_mid.stdout)
+            mid_err = mid_json.get("error") or mid_json
+            mid_code = mid_err.get("code")
+            assert mid_code == "E_MIGRATE_DDL_ABORTED", f"expected E_MIGRATE_DDL_ABORTED, got {mid_json}"
+            mid_backups = list(mid_backup_dir.iterdir())
+            assert any(p.name.endswith(".sqlite") for p in mid_backups), (
+                f"expected Stage 4 backup artifact in {mid_backup_dir}, got {mid_backups}"
+            )
             _sqlite_integrity_ok(backing / "mid_write_migrate" / "db.sqlite")
+            assert _sqlite_user_version(backing / "mid_write_migrate" / "db.sqlite") == 39, (
+                "expected PRAGMA user_version == 39 after Stage 5 DDL abort"
+            )
             # Copy source DB off FUSE and verify it still migrates cleanly
             recovered_db = tmp / "recovered_v39.sqlite"
             shutil.copyfile(backing / "mid_write_migrate" / "db.sqlite", recovered_db)
@@ -765,7 +819,15 @@ def main() -> int:
             import_fail_db = mount / "enospc_write" / "imported.sqlite"
             res_imp_fail = _run_cli(cli_bin, ["import", "--in", str(good_tar), "--json", str(import_fail_db)])
             assert res_imp_fail.returncode != 0, f"expected import ENOSPC failure, got 0: {res_imp_fail.stdout}"
+            imp_json = json.loads(res_imp_fail.stdout)
+            imp_err = imp_json.get("error") or imp_json
+            assert imp_err.get("code") == "E_LOGICAL_EXPORT_STORAGE", (
+                f"expected E_LOGICAL_EXPORT_STORAGE for import ENOSPC, got {imp_json}"
+            )
             assert not (backing / "enospc_write" / "imported.sqlite").exists(), "imported.sqlite must not be promoted on ENOSPC"
+            assert not any((backing / "enospc_write").iterdir()), (
+                f"import ENOSPC left partial/lock artifacts: {list((backing / 'enospc_write').iterdir())}"
+            )
             print("PASS  fathomdb import ENOSPC fail-closed cleanup")
         finally:
             daemon.unmount()

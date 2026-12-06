@@ -180,7 +180,7 @@ fn gpu_tegra_bge_concurrent_backup_and_compact() {
         .args(["--exact", TEST_NAME, "--ignored", "--nocapture", "--test-threads=1"])
         .env(CHILD_ENV, "1")
         .env("FATHOMDB_EMBED_DEVICE", "cuda:0")
-        .env("FATHOMDB_POOL_MODE", "private")
+        .env("FATHOMDB_POOL_MODE", "on")
         .output()
         .expect("spawn child process");
     assert!(

@@ -3,8 +3,9 @@
 //! Usage:
 //!   `slice45_lifecycle_helper <db_path> <backup_path> <iteration>`
 //!
-//! Opens `<db_path>`, writes a node batch, runs a search, compacts, backs up
-//! to `<backup_path>`, and closes cleanly.
+//! Opens `<db_path>` with `use_default_embedder: false` (deterministic lexical
+//! mode without downloading weights), writes a node batch, runs a search,
+//! compacts, backs up to `<backup_path>`, and closes cleanly.
 
 use std::path::PathBuf;
 

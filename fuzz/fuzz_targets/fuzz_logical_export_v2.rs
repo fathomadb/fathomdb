@@ -32,6 +32,7 @@ const NDJSON_MEMBERS: &[&str] = &[
     "actuation_receipt_source_refs.ndjson",
     "non_canonical_terminal_cursors.ndjson",
     "vector_rows.ndjson",
+    "vector_spans.ndjson",
     "embed_probe.ndjson",
 ];
 

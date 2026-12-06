@@ -510,6 +510,9 @@ pub fn parse_ndjson_member_bytes(
         FILE_VECTOR_ROWS => {
             stream_ndjson::<VectorRowExportV2, _>(&mut cursor, filename, expected_rows, |_| Ok(()))
         }
+        FILE_VECTOR_SPANS => {
+            stream_ndjson::<VectorSpanExportV2, _>(&mut cursor, filename, expected_rows, |_| Ok(()))
+        }
         FILE_EMBED_PROBE => {
             stream_ndjson::<EmbedProbeExportRowV2, _>(&mut cursor, filename, expected_rows, |_| {
                 Ok(())

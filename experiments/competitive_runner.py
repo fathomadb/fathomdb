@@ -293,6 +293,28 @@ def _verified_adapter_result(run: dict[str, Any], output: Path) -> dict[str, Any
     return result
 
 
+def resolve_spent_usd(result: dict[str, Any]) -> float:
+    """Resolve LLM spend from ``result['metrics']`` or fallback ``summary.json``."""
+    metrics = result.get("metrics")
+    if isinstance(metrics, dict) and "cost_usd" in metrics:
+        return float(metrics["cost_usd"])
+    locator = (result.get("source") or {}).get("locator")
+    if isinstance(locator, str) and locator:
+        summary_path = Path(locator)
+        if summary_path.is_file():
+            try:
+                summary = json.loads(summary_path.read_text(encoding="utf-8"))
+                if isinstance(summary, dict):
+                    if "cost_usd" in summary:
+                        return float(summary["cost_usd"])
+                    totals = summary.get("totals")
+                    if isinstance(totals, dict) and "cost_usd" in totals:
+                        return float(totals["cost_usd"])
+            except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                pass
+    return 0.0
+
+
 def _verify_source(result: dict[str, Any], output: Path) -> None:
     source = Path(result["source"]["locator"])
     if (
@@ -395,7 +417,7 @@ def run_experiment(
                 reason = "adapter_result_invalid"
             elif result["status"] == "complete" and "budget" in resolved:
                 try:
-                    spent = float(result["metrics"].get("cost_usd", 0.0))
+                    spent = resolve_spent_usd(result)
                     if resolved["budget"].get("dry_run") and spent > 0.0:
                         reason = "dry_run_budget_violation"
                     else:

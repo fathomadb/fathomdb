@@ -15,6 +15,7 @@ from experiments import _lib
 from experiments.adapters import _common
 from experiments.adapters.naive_rag_track2 import (
     _aggregate_answer_metrics,
+    _aggregate_per_class_metrics,
     _cosine,
     _deterministic_embed,
     _hardware,
@@ -45,6 +46,35 @@ def _parse_dt(value: Any) -> datetime:
     return datetime.now(UTC)
 
 
+def _blocked_result(
+    definition: dict[str, Any],
+    summary_path: Path,
+    reason: str = "budget_exceeded",
+) -> dict[str, Any]:
+    return {
+        "schema_version": "competitive.result.v1",
+        "case_id": definition["case_id"],
+        "config_sha256": _lib.config_sha256(definition),
+        "status": "blocked",
+        "observed": None,
+        "metrics": {},
+        "source": {
+            "url": None,
+            "locator": str(summary_path),
+            "sha256": _digest(summary_path),
+        },
+        "comparability": "context_only",
+        "reason": reason,
+    }
+
+
+def _extract_llm_usage(llm_client: Any) -> tuple[int, int, float]:
+    p_tok = int(getattr(llm_client, "prompt_tokens", 0) or 0)
+    c_tok = int(getattr(llm_client, "completion_tokens", 0) or 0)
+    cost = _common._compute_cost_usd(p_tok, c_tok)
+    return p_tok, c_tok, cost
+
+
 async def _run_graphiti_live(
     artifact_root: Path,
     docs: list[dict[str, Any]],
@@ -53,30 +83,64 @@ async def _run_graphiti_live(
     top_k: int,
     group_id: str,
     model_name: str,
-) -> dict[str, list[dict[str, Any]]]:
+    embed_model: str,
+    cap_usd: float,
+    spent_usd: float,
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
     from graphiti_core import Graphiti
+    from graphiti_core.cross_encoder.gemini_reranker_client import GeminiRerankerClient
     from graphiti_core.driver.falkordb_driver import FalkorDriver
     from graphiti_core.embedder.gemini import GeminiEmbedder, GeminiEmbedderConfig
     from graphiti_core.llm_client.config import LLMConfig
     from graphiti_core.llm_client.gemini_client import GeminiClient
+    from redislite.async_falkordb_client import AsyncFalkorDB
+
+    api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY must be set for live Graphiti runs")
 
     db_path = Path(artifact_root) / "graphiti_falkordb.db"
-    driver = FalkorDriver(host="localhost", port=6379, database=str(db_path))
-    llm_client = GeminiClient(config=LLMConfig(model=model_name))
-    embedder = GeminiEmbedder(config=GeminiEmbedderConfig())
-    graphiti = Graphiti(graph_driver=driver, llm_client=llm_client, embedder=embedder)
+    ingest_marker = Path(artifact_root) / "graphiti_ingest.done.json"
+    falkor_db = AsyncFalkorDB(dbfilename=str(db_path))
+    driver = FalkorDriver(falkor_db=falkor_db)
+    llm_cfg = LLMConfig(api_key=api_key, model=model_name)
+    llm_client = GeminiClient(config=llm_cfg)
+    embedder = GeminiEmbedder(
+        config=GeminiEmbedderConfig(api_key=api_key, model=embed_model)
+    )
+    cross_encoder = GeminiRerankerClient(config=llm_cfg)
+    graphiti = Graphiti(
+        graph_driver=driver,
+        llm_client=llm_client,
+        embedder=embedder,
+        cross_encoder=cross_encoder,
+    )
     try:
         await graphiti.build_indices_and_constraints()
-        for doc in docs:
-            await graphiti.add_episode(
-                name=doc["id"],
-                episode_body=doc["body"],
-                source_description="track2",
-                reference_time=_parse_dt(doc.get("timestamp")),
-                group_id=str(doc.get("user_id") or group_id),
+        if not ingest_marker.is_file():
+            for doc in docs:
+                _, _, internal_cost = _extract_llm_usage(llm_client)
+                if spent_usd + internal_cost > cap_usd:
+                    raise _common.BudgetExceededError(
+                        f"Graphiti ingest spend {spent_usd + internal_cost:.6f} exceeds cap {cap_usd:.2f}"
+                    )
+                await graphiti.add_episode(
+                    name=doc["id"],
+                    episode_body=doc["body"],
+                    source_description="track2",
+                    reference_time=_parse_dt(doc.get("timestamp")),
+                    group_id=str(doc.get("user_id") or group_id),
+                )
+            ingest_marker.write_text(
+                json.dumps({"docs": len(docs)}, indent=2) + "\n", encoding="utf-8"
             )
         results: dict[str, list[dict[str, Any]]] = {}
         for q in queries:
+            _, _, internal_cost = _extract_llm_usage(llm_client)
+            if spent_usd + internal_cost > cap_usd:
+                raise _common.BudgetExceededError(
+                    f"Graphiti search spend {spent_usd + internal_cost:.6f} exceeds cap {cap_usd:.2f}"
+                )
             gid = str(q.get("user_id") or group_id)
             edges = await graphiti.search(q["text"], group_ids=[gid], num_results=top_k)
             results[q["id"]] = [
@@ -86,7 +150,12 @@ async def _run_graphiti_live(
                 }
                 for idx, edge in enumerate(edges)
             ]
-        return results
+        p_tok, c_tok, internal_cost = _extract_llm_usage(llm_client)
+        return results, {
+            "prompt_tokens": p_tok,
+            "completion_tokens": c_tok,
+            "cost_usd": internal_cost,
+        }
     finally:
         await graphiti.close()
 
@@ -121,21 +190,50 @@ def run(
 
     dry_episodes: list[tuple[dict[str, Any], list[float]]] = []
     live_hits: dict[str, list[dict[str, Any]]] = {}
+    internal_usage: dict[str, Any] = {"prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0}
+    summary_path = Path(artifact_root) / "summary.json"
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    embed_model = str(settings.get("embed_model", "gemini-embedding-001"))
+
     if client.dry_run:
         dry_episodes = [(doc, _deterministic_embed(doc["body"])) for doc in docs]
     else:
         pending_queries = [q for q in queries if not store.is_done(q["id"])]
         if pending_queries:
-            live_hits = asyncio.run(
-                _run_graphiti_live(
-                    artifact_root,
-                    docs,
-                    pending_queries,
-                    top_k=top_k,
-                    group_id=group_id,
-                    model_name=client.model,
+            try:
+                live_hits, internal_usage = asyncio.run(
+                    _run_graphiti_live(
+                        artifact_root,
+                        docs,
+                        pending_queries,
+                        top_k=top_k,
+                        group_id=group_id,
+                        model_name=client._api_model_name(),
+                        embed_model=embed_model,
+                        cap_usd=client.cap_usd,
+                        spent_usd=float(store.totals().get("cost_usd", 0.0)),
+                    )
                 )
-            )
+            except _common.BudgetExceededError as exc:
+                totals = store.totals()
+                summary_path.write_text(
+                    json.dumps(
+                        {
+                            "schema_version": "competitive.track2-detail.v1",
+                            "adapter": "graphiti_track2",
+                            "graphiti_version": getattr(graphiti_mod, "__version__", "unknown"),
+                            "dry_run": client.dry_run,
+                            "blocked": True,
+                            "reason": str(exc),
+                            "totals": totals,
+                        },
+                        indent=2,
+                        allow_nan=False,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                return _blocked_result(definition, summary_path)
 
     item_results: list[dict[str, Any]] = []
     resumed_count = 0
@@ -150,6 +248,27 @@ def run(
                 item_results.append(dict(entry["payload"]))
                 resumed_count += 1
                 continue
+
+            if float(store.totals().get("cost_usd", 0.0)) + float(internal_usage["cost_usd"]) > client.cap_usd:
+                totals = store.totals()
+                summary_path.write_text(
+                    json.dumps(
+                        {
+                            "schema_version": "competitive.track2-detail.v1",
+                            "adapter": "graphiti_track2",
+                            "graphiti_version": getattr(graphiti_mod, "__version__", "unknown"),
+                            "dry_run": client.dry_run,
+                            "blocked": True,
+                            "reason": "budget_exceeded",
+                            "totals": totals,
+                        },
+                        indent=2,
+                        allow_nan=False,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                return _blocked_result(definition, summary_path)
 
             t0 = time.perf_counter_ns()
             if client.dry_run:
@@ -169,15 +288,36 @@ def run(
             else:
                 evidence = live_hits.get(q["id"], [])
 
-            t_ans_start = time.perf_counter_ns()
-            ans = client.answer(q["text"], evidence, item_id=item_id)
-            answer_ms = (time.perf_counter_ns() - t_ans_start) / 1_000_000.0
+            try:
+                t_ans_start = time.perf_counter_ns()
+                ans = client.answer(q["text"], evidence, item_id=item_id)
+                answer_ms = (time.perf_counter_ns() - t_ans_start) / 1_000_000.0
 
-            gold_entry = gold_map.get(q["id"], {})
-            gold_text = str(gold_entry.get("answer", ""))
-            t_judge_start = time.perf_counter_ns()
-            judged = client.judge(q["text"], ans["answer"], gold_entry, item_id=item_id)
-            judge_ms = (time.perf_counter_ns() - t_judge_start) / 1_000_000.0
+                gold_entry = gold_map.get(q["id"], {})
+                gold_text = str(gold_entry.get("answer", ""))
+                t_judge_start = time.perf_counter_ns()
+                judged = client.judge(q["text"], ans["answer"], gold_entry, item_id=item_id)
+                judge_ms = (time.perf_counter_ns() - t_judge_start) / 1_000_000.0
+            except _common.BudgetExceededError as exc:
+                totals = store.totals()
+                summary_path.write_text(
+                    json.dumps(
+                        {
+                            "schema_version": "competitive.track2-detail.v1",
+                            "adapter": "graphiti_track2",
+                            "graphiti_version": getattr(graphiti_mod, "__version__", "unknown"),
+                            "dry_run": client.dry_run,
+                            "blocked": True,
+                            "reason": str(exc),
+                            "totals": totals,
+                        },
+                        indent=2,
+                        allow_nan=False,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                return _blocked_result(definition, summary_path)
             total_ms = (time.perf_counter_ns() - t0) / 1_000_000.0
 
             f1 = (
@@ -185,6 +325,14 @@ def run(
                 if (ans["abstained"] and gold_text.strip() in {"", "INSUFFICIENT_EVIDENCE", "ABSTAIN"})
                 else _token_f1(ans["answer"], gold_text)
             )
+            expected_ids = [str(x) for x in (gold_entry.get("evidence_ids") or [])]
+            retrieved_ids = [str(ev["id"]) for ev in evidence]
+            recall = (
+                1.0
+                if (not expected_ids or set(expected_ids).issubset(set(retrieved_ids)))
+                else len(set(expected_ids) & set(retrieved_ids)) / len(set(expected_ids))
+            )
+            item_cost = float(ans["cost_usd"]) + float(judged["cost_usd"])
             payload = {
                 "item_id": item_id,
                 "category": q.get("category", "factoid"),
@@ -193,9 +341,11 @@ def run(
                 "abstained": ans["abstained"],
                 "correct": bool(judged["correct"]),
                 "f1": f1,
+                "recall": recall,
                 "grounded": bool(judged["grounded"]),
                 "attributed": bool(judged["attributed"]),
                 "temporal_correct": bool(judged["temporal_correct"]),
+                "cost_usd": item_cost,
                 "answer_ms": answer_ms,
                 "judge_ms": judge_ms,
                 "total_ms": total_ms,
@@ -203,7 +353,7 @@ def run(
             store.record(
                 item_id,
                 payload,
-                cost_usd=float(ans["cost_usd"]) + float(judged["cost_usd"]),
+                cost_usd=item_cost,
                 prompt_tokens=int(ans["prompt_tokens"]) + int(judged["prompt_tokens"]),
                 completion_tokens=int(ans["completion_tokens"]) + int(judged["completion_tokens"]),
                 tool_calls=1,
@@ -212,8 +362,31 @@ def run(
             executed_count += 1
 
     totals = store.totals()
+    totals["cost_usd"] = float(totals["cost_usd"]) + float(internal_usage["cost_usd"])
+    totals["prompt_tokens"] = int(totals["prompt_tokens"]) + int(internal_usage["prompt_tokens"])
+    totals["completion_tokens"] = int(totals["completion_tokens"]) + int(internal_usage["completion_tokens"])
+    totals["total_tokens"] = int(totals["prompt_tokens"]) + int(totals["completion_tokens"])
+    if float(totals["cost_usd"]) > client.cap_usd:
+        summary_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": "competitive.track2-detail.v1",
+                    "adapter": "graphiti_track2",
+                    "graphiti_version": getattr(graphiti_mod, "__version__", "unknown"),
+                    "dry_run": client.dry_run,
+                    "blocked": True,
+                    "reason": "budget_exceeded",
+                    "totals": totals,
+                },
+                indent=2,
+                allow_nan=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        return _blocked_result(definition, summary_path)
+
     metrics = _common.filter_output_metrics(_aggregate_answer_metrics(item_results, totals), ctx)
-    summary_path = Path(artifact_root) / "summary.json"
     summary_path.write_text(
         json.dumps(
             {
@@ -224,8 +397,10 @@ def run(
                 "resumed_items": resumed_count,
                 "executed_items": executed_count,
                 "peak_rss_mib": _common.peak_rss_mib(),
+                "internal_usage": internal_usage,
                 "totals": totals,
                 "metrics": metrics,
+                "per_class": _aggregate_per_class_metrics(item_results),
             },
             indent=2,
             allow_nan=False,

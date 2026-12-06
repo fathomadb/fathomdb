@@ -27,6 +27,7 @@ from experiments.adapters._common import (
     scope_isolation_violations,
     token_f1,
 )
+from experiments.adapters.kuzu_track3 import select_bm25_seeds
 
 
 def _sha(path: Path) -> str:
@@ -58,6 +59,9 @@ def format_surreal_traverse_request(
     as_of: int | str | None = None,
     version: str | None = None,
     mode: str = "world_time",
+    scope: str | None = None,
+    edge_predicates: list[dict[str, Any]] | None = None,
+    target_predicates: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a Track 3 ``graph-traverse`` request payload for ``comp-surrealdb-driver``."""
     hop_clamped = max(1, min(3, int(hops)))
@@ -71,6 +75,12 @@ def format_surreal_traverse_request(
         req["as_of"] = as_of
     if version is not None:
         req["version"] = version
+    if scope is not None:
+        req["scope"] = scope
+    if edge_predicates:
+        req["edge_predicates"] = list(edge_predicates)
+    if target_predicates:
+        req["target_predicates"] = list(target_predicates)
     return req
 
 
@@ -110,6 +120,8 @@ def _load_graph_inputs(
                     "as_of": q.get("as_of"),
                     "version": q.get("version"),
                     "scope": q.get("scope"),
+                    "edge_predicates": list(q.get("edge_predicates") or []),
+                    "target_predicates": list(q.get("target_predicates") or []),
                 }
             )
         else:
@@ -273,12 +285,7 @@ def run(
             hops = max(1, min(3, int(q.get("hops", 1))))
             seeds = list(q.get("seed_ids") or [])
             if not seeds and nodes:
-                tokens = [tok.lower() for tok in q["text"].split() if tok.strip()]
-                seeds = [
-                    str(n["id"])
-                    for n in nodes
-                    if any(tok in str(n.get("body", "")).lower() for tok in tokens)
-                ][:3]
+                seeds = select_bm25_seeds(q["text"], nodes, scope=q.get("scope"), limit=3)
 
             trav_req = format_surreal_traverse_request(
                 seeds,
@@ -286,6 +293,9 @@ def run(
                 as_of=q.get("as_of"),
                 version=q.get("version"),
                 mode=temporal_mode if q.get("version") else "world_time",
+                scope=q.get("scope"),
+                edge_predicates=q.get("edge_predicates"),
+                target_predicates=q.get("target_predicates"),
             )
             trav_reply = _send_driver(proc, trav_req)
             retrieval_ms = float(trav_reply["ns"]) / 1_000_000.0
@@ -423,8 +433,13 @@ def run(
             {
                 "schema_version": "competitive.track3-detail.v1",
                 "product": "SurrealDB",
+                "surrealdb_version": product_version,
                 "temporal_mode": temporal_mode,
                 "queries_completed": len(per_item),
+                "ingest_s": ingest_s,
+                "latency_ms": _percentile(sorted(timings_ms), 0.50),
+                "storage_mib": storage_mib,
+                "cost_usd": float(store.totals().get("cost_usd", 0.0)),
                 "totals": store.totals(),
             },
             indent=2,
@@ -440,7 +455,12 @@ def run(
         "config_sha256": _lib.config_sha256(definition),
         "status": "complete",
         "observed": {
-            "product_version": product_version,
+            "product_version": (
+                definition["product"]["version"]
+                if isinstance(definition.get("product"), dict)
+                and definition["product"].get("version")
+                else product_version
+            ),
             **definition["target_hardware"],
             "settings": settings,
             "workload": definition["workload"],

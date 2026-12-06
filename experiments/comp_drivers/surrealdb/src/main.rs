@@ -195,53 +195,61 @@ async fn batch_ingest(db: &Surreal<Any>, req: &Json) -> Result<(u128, Json)> {
         .unwrap_or(&[]);
     let started = Instant::now();
 
-    let mut sql = String::from("BEGIN TRANSACTION;\n");
-    let mut vars = serde_json::Map::new();
-
-    for (idx, node) in nodes.iter().enumerate() {
-        let id = node["id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("node[{idx}] missing string 'id'"))?;
-        let mut data = node
-            .as_object()
-            .ok_or_else(|| anyhow!("node[{idx}] must be an object"))?
-            .clone();
-        data.insert("logical_id".to_string(), Json::String(id.to_string()));
-        let id_var = format!("nid_{idx}");
-        let data_var = format!("ndata_{idx}");
-        vars.insert(id_var.clone(), Json::String(id.to_string()));
-        vars.insert(data_var.clone(), Json::Object(data));
-        sql.push_str(&format!(
-            "UPSERT type::record('node', ${id_var}) CONTENT ${data_var};\n"
-        ));
+    for node_chunk in nodes.chunks(500) {
+        let mut sql = String::from("BEGIN TRANSACTION;\n");
+        let mut vars = serde_json::Map::new();
+        for (idx, node) in node_chunk.iter().enumerate() {
+            let id = node["id"]
+                .as_str()
+                .ok_or_else(|| anyhow!("node[{idx}] missing string 'id'"))?;
+            let mut data = node
+                .as_object()
+                .ok_or_else(|| anyhow!("node[{idx}] must be an object"))?
+                .clone();
+            data.insert("logical_id".to_string(), Json::String(id.to_string()));
+            let id_var = format!("nid_{idx}");
+            let data_var = format!("ndata_{idx}");
+            vars.insert(id_var.clone(), Json::String(id.to_string()));
+            vars.insert(data_var.clone(), Json::Object(data));
+            sql.push_str(&format!(
+                "UPSERT type::record('node', ${id_var}) CONTENT ${data_var};\n"
+            ));
+        }
+        sql.push_str("COMMIT TRANSACTION;");
+        let _ = run_query_with_vars(db, &sql, Some(&Json::Object(vars))).await?;
     }
 
-    for (idx, edge) in edges.iter().enumerate() {
-        let from_id = edge["from"]
-            .as_str()
-            .ok_or_else(|| anyhow!("edge[{idx}] missing string 'from'"))?;
-        let to_id = edge["to"]
-            .as_str()
-            .ok_or_else(|| anyhow!("edge[{idx}] missing string 'to'"))?;
-        let data = edge
-            .as_object()
-            .ok_or_else(|| anyhow!("edge[{idx}] must be an object"))?
-            .clone();
-        let from_var = format!("efrom_{idx}");
-        let to_var = format!("eto_{idx}");
-        let data_var = format!("edata_{idx}");
-        vars.insert(from_var.clone(), Json::String(from_id.to_string()));
-        vars.insert(to_var.clone(), Json::String(to_id.to_string()));
-        vars.insert(data_var.clone(), Json::Object(data));
-        sql.push_str(&format!(
-            "LET $f_{idx} = type::record('node', ${from_var});\n\
-             LET $t_{idx} = type::record('node', ${to_var});\n\
-             RELATE $f_{idx}->relates->$t_{idx} CONTENT ${data_var};\n"
-        ));
+    // Each edge expands to 3 statements (2 LETs + 1 RELATE); 166 * 3 = 498 <= 500 statements.
+    for edge_chunk in edges.chunks(166) {
+        let mut sql = String::from("BEGIN TRANSACTION;\n");
+        let mut vars = serde_json::Map::new();
+        for (idx, edge) in edge_chunk.iter().enumerate() {
+            let from_id = edge["from"]
+                .as_str()
+                .ok_or_else(|| anyhow!("edge[{idx}] missing string 'from'"))?;
+            let to_id = edge["to"]
+                .as_str()
+                .ok_or_else(|| anyhow!("edge[{idx}] missing string 'to'"))?;
+            let data = edge
+                .as_object()
+                .ok_or_else(|| anyhow!("edge[{idx}] must be an object"))?
+                .clone();
+            let from_var = format!("efrom_{idx}");
+            let to_var = format!("eto_{idx}");
+            let data_var = format!("edata_{idx}");
+            vars.insert(from_var.clone(), Json::String(from_id.to_string()));
+            vars.insert(to_var.clone(), Json::String(to_id.to_string()));
+            vars.insert(data_var.clone(), Json::Object(data));
+            sql.push_str(&format!(
+                "LET $f_{idx} = type::record('node', ${from_var});\n\
+                 LET $t_{idx} = type::record('node', ${to_var});\n\
+                 RELATE $f_{idx}->relates->$t_{idx} CONTENT ${data_var};\n"
+            ));
+        }
+        sql.push_str("COMMIT TRANSACTION;");
+        let _ = run_query_with_vars(db, &sql, Some(&Json::Object(vars))).await?;
     }
 
-    sql.push_str("COMMIT TRANSACTION;");
-    let _ = run_query_with_vars(db, &sql, Some(&Json::Object(vars))).await?;
     Ok((
         started.elapsed().as_nanos(),
         json!({
@@ -249,6 +257,97 @@ async fn batch_ingest(db: &Surreal<Any>, req: &Json) -> Result<(u128, Json)> {
             "edges_ingested": edges.len(),
         }),
     ))
+}
+
+struct PropPredicate {
+    key: String,
+    op: String,
+    value: Json,
+}
+
+fn parse_predicates(raw: Option<&Json>) -> Result<Vec<PropPredicate>> {
+    let Some(arr) = raw.and_then(|v| v.as_array()) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let key = item
+            .get("key")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("predicate[{idx}] missing string 'key'"))?
+            .to_string();
+        let op = item
+            .get("op")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("predicate[{idx}] missing string 'op'"))?
+            .to_string();
+        let value = item
+            .get("value")
+            .cloned()
+            .ok_or_else(|| anyhow!("predicate[{idx}] missing 'value'"))?;
+        out.push(PropPredicate { key, op, value });
+    }
+    Ok(out)
+}
+
+fn lookup_prop<'a>(record: &'a Json, key: &str) -> Option<&'a Json> {
+    record
+        .get(key)
+        .or_else(|| record.get("properties").and_then(|p| p.get(key)))
+}
+
+fn matches_predicate(record: &Json, pred: &PropPredicate) -> bool {
+    let Some(actual) = lookup_prop(record, &pred.key) else {
+        return false;
+    };
+    if let (Some(a), Some(b)) = (actual.as_f64(), pred.value.as_f64()) {
+        return match pred.op.as_str() {
+            "eq" => (a - b).abs() < f64::EPSILON,
+            "ne" => (a - b).abs() >= f64::EPSILON,
+            "lt" => a < b,
+            "lte" => a <= b,
+            "gt" => a > b,
+            "gte" => a >= b,
+            _ => false,
+        };
+    }
+    if let (Some(a), Some(b)) = (actual.as_str(), pred.value.as_str()) {
+        return match pred.op.as_str() {
+            "eq" => a == b,
+            "ne" => a != b,
+            "lt" => a < b,
+            "lte" => a <= b,
+            "gt" => a > b,
+            "gte" => a >= b,
+            _ => false,
+        };
+    }
+    if let (Some(a), Some(b)) = (actual.as_bool(), pred.value.as_bool()) {
+        return match pred.op.as_str() {
+            "eq" => a == b,
+            "ne" => a != b,
+            _ => false,
+        };
+    }
+    match pred.op.as_str() {
+        "eq" => actual == &pred.value,
+        "ne" => actual != &pred.value,
+        _ => false,
+    }
+}
+
+fn matches_all_predicates(record: &Json, preds: &[PropPredicate]) -> bool {
+    preds.iter().all(|p| matches_predicate(record, p))
+}
+
+fn matches_scope(record: &Json, scope: Option<&str>) -> bool {
+    let Some(expected) = scope else {
+        return true;
+    };
+    match lookup_prop(record, "scope").and_then(|v| v.as_str()) {
+        Some(actual) => actual == expected,
+        None => expected == "default",
+    }
 }
 
 fn extract_node_id(record: &Json) -> Option<String> {
@@ -290,6 +389,12 @@ async fn graph_traverse(db: &Surreal<Any>, req: &Json) -> Result<(u128, Json)> {
 
     let as_of = req.get("as_of").filter(|v| !v.is_null());
     let version = req.get("version").filter(|v| !v.is_null());
+    let scope = req
+        .get("scope")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    let edge_predicates = parse_predicates(req.get("edge_predicates"))?;
+    let target_predicates = parse_predicates(req.get("target_predicates"))?;
     if mode == "transaction_time" && version.is_none() {
         return Err(anyhow!("transaction_time mode requires 'version'"));
     }
@@ -316,6 +421,9 @@ async fn graph_traverse(db: &Surreal<Any>, req: &Json) -> Result<(u128, Json)> {
         let res = run_query_with_vars(db, &sql, Some(&Json::Object(vars))).await?;
         if let Some(arr) = res.as_array().and_then(|a| a.first()).and_then(|v| v.as_array()) {
             for rec in arr {
+                if !matches_scope(rec, scope) {
+                    continue;
+                }
                 if let Some(nid) = extract_node_id(rec)
                     && visited_nodes.insert(nid.clone())
                 {
@@ -353,7 +461,9 @@ async fn graph_traverse(db: &Surreal<Any>, req: &Json) -> Result<(u128, Json)> {
         };
 
         for edge in edge_rows {
-            edges_out.push(edge.clone());
+            if !matches_all_predicates(edge, &edge_predicates) {
+                continue;
+            }
             let next_id = edge
                 .get("to")
                 .and_then(|v| v.as_str())
@@ -389,6 +499,10 @@ async fn graph_traverse(db: &Surreal<Any>, req: &Json) -> Result<(u128, Json)> {
                 continue;
             }
             for rec in narr {
+                if !matches_scope(rec, scope) || !matches_all_predicates(rec, &target_predicates) {
+                    continue;
+                }
+                edges_out.push(edge.clone());
                 if visited_nodes.insert(next_id.clone()) {
                     nodes_out.push(rec.clone());
                     let mut next_path = curr_path.clone();
@@ -653,6 +767,96 @@ mod tests {
             .filter_map(extract_node_id)
             .collect();
         assert_eq!(ids_v1, vec!["n1".to_string(), "n2".to_string()]);
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_graph_traverse_scope_and_predicates() {
+        let dir = temp_db_dir("rocksdb-preds");
+        let endpoint = format!("rocksdb:{}", dir.display());
+        let db = connect(&endpoint).await.unwrap();
+        db.use_ns("bench").use_db("bench").await.unwrap();
+
+        let ingest_req = json!({
+            "op": "batch_ingest",
+            "nodes": [
+                {"id": "n1", "body": "seed", "scope": "s1"},
+                {"id": "n2", "body": "match", "scope": "s1", "properties": {"role": "engineer", "rank": 5}},
+                {"id": "n3", "body": "wrong_scope", "scope": "s2", "properties": {"role": "engineer", "rank": 5}},
+                {"id": "n4", "body": "wrong_prop", "scope": "s1", "properties": {"role": "manager", "rank": 2}},
+                {"id": "n5", "body": "edge_filtered", "scope": "s1", "properties": {"role": "engineer", "rank": 5}}
+            ],
+            "edges": [
+                {"from": "n1", "to": "n2", "kind": "relates", "properties": {"weight": 10}},
+                {"from": "n1", "to": "n3", "kind": "relates", "properties": {"weight": 10}},
+                {"from": "n1", "to": "n4", "kind": "relates", "properties": {"weight": 10}},
+                {"from": "n1", "to": "n5", "kind": "relates", "properties": {"weight": 1}}
+            ]
+        });
+        let _ = batch_ingest(&db, &ingest_req).await.unwrap();
+
+        let (_, res) = graph_traverse(
+            &db,
+            &json!({
+                "seed_ids": ["n1"],
+                "hops": 1,
+                "scope": "s1",
+                "edge_predicates": [{"key": "weight", "op": "gte", "value": 5}],
+                "target_predicates": [{"key": "role", "op": "eq", "value": "engineer"}]
+            }),
+        )
+        .await
+        .unwrap();
+        let ids: Vec<String> = res["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(extract_node_id)
+            .collect();
+        assert_eq!(ids, vec!["n1".to_string(), "n2".to_string()]);
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_batch_ingest_chunking_over_500() {
+        let dir = temp_db_dir("rocksdb-chunk");
+        let endpoint = format!("rocksdb:{}", dir.display());
+        let db = connect(&endpoint).await.unwrap();
+        db.use_ns("bench").use_db("bench").await.unwrap();
+
+        let nodes: Vec<Json> = (0..650)
+            .map(|i| json!({"id": format!("c{i}"), "body": format!("node {i}"), "scope": "bulk"}))
+            .collect();
+        let edges: Vec<Json> = (0..220)
+            .map(|i| json!({"from": format!("c{i}"), "to": format!("c{}", i + 1), "kind": "relates"}))
+            .collect();
+
+        let (_, ingest_res) = batch_ingest(
+            &db,
+            &json!({"op": "batch_ingest", "nodes": nodes, "edges": edges}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ingest_res["nodes_ingested"], 650);
+        assert_eq!(ingest_res["edges_ingested"], 220);
+
+        let (_, res) = graph_traverse(
+            &db,
+            &json!({"seed_ids": ["c0"], "hops": 2, "scope": "bulk"}),
+        )
+        .await
+        .unwrap();
+        let ids: Vec<String> = res["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(extract_node_id)
+            .collect();
+        assert_eq!(ids, vec!["c0".to_string(), "c1".to_string(), "c2".to_string()]);
 
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);

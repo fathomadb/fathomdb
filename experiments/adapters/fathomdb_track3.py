@@ -12,7 +12,19 @@ from pathlib import Path
 from typing import Any
 
 import fathomdb
-from fathomdb import Engine, ReadContextV1, ReadView
+from fathomdb import (
+    CurrentGraphReadContextV1,
+    Engine,
+    GraphExpandRequestV1,
+    GraphExplicitSeedV1,
+    GraphQuerySeedV1,
+    IdSpace,
+    ProjectionRole,
+    ProjectionSpec,
+    PropertyPredicate,
+    ReadContextV1,
+    ReadView,
+)
 
 from experiments import _lib
 from experiments.adapters._common import (
@@ -78,6 +90,9 @@ def _load_graph_inputs(
                     "hops": int(q.get("hops", 1)),
                     "as_of": q.get("as_of"),
                     "scope": q.get("scope"),
+                    "edge_kinds": list(q.get("edge_kinds") or []),
+                    "edge_predicates": list(q.get("edge_predicates") or []),
+                    "target_predicates": list(q.get("target_predicates") or []),
                 }
             )
         else:
@@ -193,20 +208,36 @@ def run(
         or shutil.which("fathomdb")
         or "fathomdb"
     )
+    embedder = str(settings.get("embedder", "none"))
+    embed_device = str(settings.get("embed_device", "cpu"))
+    rerank_device = str(settings.get("rerank_device", "cpu"))
+    drain_timeout_s = max(120.0, float(settings.get("drain_timeout_s", 120.0)))
     prepared = prepare_test_database(
         artifact_root,
         test_id="fathomdb-track3",
-        embed_device="cpu",
-        rerank_device="cpu",
-        embedder="none",
+        embed_device=embed_device,
+        rerank_device=rerank_device,
+        embedder=embedder,
+        warm_cache=(embedder == "default"),
         check_reranker=False,
         fathomdb_bin=fathomdb_bin,
     )
 
-    engine = Engine.open(str(prepared.database_path), use_default_embedder=False)
+    engine = Engine.open(str(prepared.database_path), use_default_embedder=(embedder == "default"))
     timings_ms: list[float] = []
     per_item: list[dict[str, Any]] = []
+    ingest_s = 0.0
     try:
+        if embedder == "default":
+            engine.configure_projections(
+                [
+                    ProjectionSpec(
+                        name="dense",
+                        roles=frozenset({ProjectionRole.SEARCHABLE}),
+                        vector=True,
+                    )
+                ]
+            )
         rows: list[dict[str, Any]] = []
         for node in nodes:
             item: dict[str, Any] = {
@@ -219,6 +250,11 @@ def run(
                 item["valid_from"] = int(node["valid_from"])
             if node.get("valid_until") is not None:
                 item["valid_until"] = int(node["valid_until"])
+            props = dict(node.get("properties") or {})
+            if node.get("scope") is not None and "scope" not in props:
+                props["scope"] = str(node["scope"])
+            if props:
+                item["properties"] = props
             rows.append(item)
 
         for edge in edges:
@@ -234,12 +270,15 @@ def run(
             t_invalid = edge.get("t_invalid", edge.get("valid_until"))
             if t_invalid is not None:
                 edge_obj["t_invalid"] = int(t_invalid)
+            edge_props = dict(edge.get("properties") or {})
+            if edge_props:
+                edge_obj["properties"] = edge_props
             rows.append({"edge": edge_obj})
 
         ingest_started = time.perf_counter()
         if rows:
             engine.write(rows)
-            engine.drain(timeout_s=30)
+            engine.drain(timeout_s=drain_timeout_s)
         ingest_s = time.perf_counter() - ingest_started
 
         node_by_id = {str(n["id"]): n for n in nodes}
@@ -260,13 +299,71 @@ def run(
             _ = _format_temporal_query(q["text"], hops, as_of)
 
             t0 = time.perf_counter_ns()
-            frozen = engine.freeze_read_context(
-                ReadContextV1(view=ReadView(valid_as_of=as_of_int))
+            seed_ids = list(q.get("seed_ids") or [])
+            seed_spec: Any = (
+                GraphExplicitSeedV1(
+                    schema_version=1,
+                    type="explicit",
+                    logical_ids=tuple(
+                        IdSpace(space="logical", value=str(s))
+                        for s in seed_ids
+                    ),
+                )
+                if seed_ids
+                else GraphQuerySeedV1(
+                    schema_version=1,
+                    type="query",
+                    text=q["text"],
+                    ranked_limit=top_k,
+                )
             )
-            expanded = engine.search_expand_frozen(
-                q["text"], frozen, depth=hops, limit=top_k
+            edge_preds = tuple(
+                PropertyPredicate(key=str(p["key"]), op=p["op"], value=p["value"])
+                for p in (q.get("edge_predicates") or [])
             )
-            retrieved_ids = list(expanded.all_logical_ids)
+            target_preds_list = [
+                PropertyPredicate(key=str(p["key"]), op=p["op"], value=p["value"])
+                for p in (q.get("target_predicates") or [])
+            ]
+            if q.get("scope") is not None:
+                target_preds_list.append(
+                    PropertyPredicate(key="scope", op="eq", value=str(q["scope"]))
+                )
+            req = GraphExpandRequestV1(
+                schema_version=1,
+                seed=seed_spec,
+                direction="outgoing",
+                edge_kinds=tuple(str(k) for k in (q.get("edge_kinds") or ())),
+                target_kinds=(),
+                context=CurrentGraphReadContextV1(
+                    schema_version=1,
+                    type="current",
+                    context=ReadContextV1(view=ReadView(valid_as_of=as_of_int)),
+                ),
+                max_depth=hops,
+                result_limit=top_k,
+                max_work_units=str(settings.get("max_work_units", "10000")),
+                include_explanation=False,
+                edge_predicates=edge_preds,
+                target_predicates=tuple(target_preds_list),
+            )
+            if hasattr(engine, "_native"):
+                expanded = fathomdb.graph.expand(engine, req)
+                seen_ids: set[str] = set()
+                retrieved_ids: list[str] = []
+                for item_obj in (*expanded.seeds, *expanded.targets):
+                    lid = str(item_obj.logical_id)
+                    if lid not in seen_ids:
+                        seen_ids.add(lid)
+                        retrieved_ids.append(lid)
+            else:
+                frozen = engine.freeze_read_context(
+                    ReadContextV1(view=ReadView(valid_as_of=as_of_int))
+                )
+                expanded = engine.search_expand_frozen(
+                    q["text"], frozen, depth=hops, limit=top_k
+                )
+                retrieved_ids = list(expanded.all_logical_ids)
             retrieval_ms = (time.perf_counter_ns() - t0) / 1_000_000.0
 
             gold_entry = gold.get(qid, {})
@@ -389,6 +486,10 @@ def run(
                 "doctor_path": str(prepared.doctor_path),
                 "doctor_sha256": _sha(prepared.doctor_path),
                 "queries_completed": len(per_item),
+                "ingest_s": ingest_s,
+                "latency_ms": _percentile(sorted(timings_ms), 0.50),
+                "storage_mib": storage_mib,
+                "cost_usd": float(store.totals().get("cost_usd", 0.0)),
                 "totals": store.totals(),
             },
             indent=2,

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from experiments import _lib
+from experiments.adapters import _common
 from experiments.adapters._common import (
     CheckpointStore,
     ReaderJudgeClient,
@@ -36,7 +37,10 @@ _FORBIDDEN_SETTINGS_KEYS = frozenset(
 _BRIDGE_SCRIPT = r"""
 import importlib.metadata
 import json
+import os
 import sys
+import time
+from pathlib import Path
 
 payload = json.loads(sys.stdin.read())
 try:
@@ -49,49 +53,114 @@ nodes = payload["nodes"]
 edges = payload["edges"]
 queries = payload["queries"]
 dry_run = bool(payload.get("dry_run", True))
+top_k = int(payload.get("top_k", 10))
+save_dir = str(payload.get("save_dir") or "")
+llm_model = str(payload.get("llm_model") or "gemini-4-hydrogen")
+embed_model = str(payload.get("embed_model") or "BAAI/bge-small-en-v1.5")
 
-# Build adjacency + world-time lookup in the isolated HippoRAG2 worker
-adj = {}
-for e in edges:
-    adj.setdefault(str(e["from"]), []).append(e)
-node_map = {str(n["id"]): n for n in nodes}
-
+query_latencies_ms = {}
+usage = {"prompt_tokens": 0, "completion_tokens": 0}
 results = []
-for q in queries:
-    hops = max(1, min(3, int(q.get("hops", 1))))
-    as_of = q.get("as_of")
-    seeds = list(q.get("seed_ids") or [])
-    if not seeds:
-        tokens = [t.lower() for t in str(q.get("text", "")).split() if t.strip()]
-        seeds = [
-            str(n["id"])
-            for n in nodes
-            if any(t in str(n.get("body", "")).lower() for t in tokens)
-        ][:3]
-    visited = []
-    seen = set()
-    frontier = [(s, 0) for s in seeds]
-    while frontier:
-        curr, depth = frontier.pop(0)
-        if curr in seen:
-            continue
-        n = node_map.get(curr, {})
-        if as_of is not None:
-            vf, vu = n.get("valid_from"), n.get("valid_until")
-            if (vf is not None and vf > as_of) or (vu is not None and vu <= as_of):
-                continue
-        seen.add(curr)
-        visited.append(curr)
-        if depth < hops:
-            for e in adj.get(curr, []):
-                if as_of is not None:
-                    evf, evu = e.get("valid_from"), e.get("valid_until")
-                    if (evf is not None and evf > as_of) or (evu is not None and evu <= as_of):
-                        continue
-                frontier.append((str(e["to"]), depth + 1))
-    results.append({"id": q["id"], "retrieved_ids": visited})
 
-print(json.dumps({"version": version, "dry_run": dry_run, "results": results}))
+if not dry_run:
+    from hipporag import HippoRAG
+
+    api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
+    if api_key and not os.environ.get("OPENAI_API_KEY"):
+        os.environ["OPENAI_API_KEY"] = api_key
+    Path(save_dir).mkdir(parents=True, exist_ok=True)
+    hippo = HippoRAG(
+        save_dir=save_dir,
+        llm_model_name=llm_model,
+        llm_base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+        embedding_model_name=embed_model,
+    )
+    docs = [str(n.get("body") or n["id"]) for n in nodes]
+    body_to_ids = {}
+    for n in nodes:
+        body_to_ids.setdefault(str(n.get("body") or n["id"]), []).append(str(n["id"]))
+
+    t_ing = time.perf_counter()
+    if docs:
+        hippo.index(docs=docs)
+    ingest_s = time.perf_counter() - t_ing
+
+    for q in queries:
+        t_q = time.perf_counter()
+        ret = hippo.retrieve(queries=[q["text"]], num_to_retrieve=top_k)
+        query_latencies_ms[q["id"]] = (time.perf_counter() - t_q) * 1000.0
+        q_res = ret[0] if isinstance(ret, list) and ret else None
+        passages = list(getattr(q_res, "docs", []) or [])
+        r_ids = []
+        for p in passages:
+            for nid in body_to_ids.get(str(p), []):
+                if nid not in r_ids:
+                    r_ids.append(nid)
+        results.append({"id": q["id"], "retrieved_ids": r_ids[:top_k]})
+
+    llm_obj = getattr(hippo, "llm_model", None)
+    usage["prompt_tokens"] = int(getattr(llm_obj, "prompt_tokens", 0) or 0)
+    usage["completion_tokens"] = int(getattr(llm_obj, "completion_tokens", 0) or 0)
+else:
+    t_ing = time.perf_counter()
+    adj = {}
+    for e in edges:
+        adj.setdefault(str(e["from"]), []).append(e)
+    node_map = {str(n["id"]): n for n in nodes}
+    ingest_s = time.perf_counter() - t_ing
+
+    for q in queries:
+        t_q = time.perf_counter()
+        hops = max(1, min(3, int(q.get("hops", 1))))
+        as_of = q.get("as_of")
+        q_scope = q.get("scope")
+        seeds = list(q.get("seed_ids") or [])
+        if not seeds:
+            tokens = [t.lower() for t in str(q.get("text", "")).split() if t.strip()]
+            seeds = [
+                str(n["id"])
+                for n in nodes
+                if (q_scope is None or str(n.get("scope", "default")) == str(q_scope))
+                and any(t in str(n.get("body", "")).lower() for t in tokens)
+            ][:3]
+        visited = []
+        seen = set()
+        frontier = [(s, 0) for s in seeds]
+        while frontier:
+            curr, depth = frontier.pop(0)
+            if curr in seen:
+                continue
+            n = node_map.get(curr, {})
+            if q_scope is not None and str(n.get("scope", "default")) != str(q_scope):
+                continue
+            if as_of is not None:
+                vf, vu = n.get("valid_from"), n.get("valid_until")
+                if (vf is not None and vf > as_of) or (vu is not None and vu <= as_of):
+                    continue
+            seen.add(curr)
+            visited.append(curr)
+            if depth < hops:
+                for e in adj.get(curr, []):
+                    if as_of is not None:
+                        evf, evu = e.get("valid_from"), e.get("valid_until")
+                        if (evf is not None and evf > as_of) or (evu is not None and evu <= as_of):
+                            continue
+                    frontier.append((str(e["to"]), depth + 1))
+        query_latencies_ms[q["id"]] = (time.perf_counter() - t_q) * 1000.0
+        results.append({"id": q["id"], "retrieved_ids": visited})
+
+print(
+    json.dumps(
+        {
+            "version": version,
+            "dry_run": dry_run,
+            "ingest_s": ingest_s,
+            "query_latencies_ms": query_latencies_ms,
+            "usage": usage,
+            "results": results,
+        }
+    )
+)
 """
 
 
@@ -170,6 +239,24 @@ def _load_graph_inputs(
     return nodes, edges, queries, gold
 
 
+def _blocked_result(
+    definition: dict[str, Any],
+    summary_path: Path,
+    reason: str = "budget_exceeded",
+) -> dict[str, Any]:
+    return {
+        "schema_version": "competitive.result.v1",
+        "case_id": definition["case_id"],
+        "config_sha256": _lib.config_sha256(definition),
+        "status": "blocked",
+        "observed": None,
+        "metrics": {},
+        "source": {"url": None, "locator": str(summary_path), "sha256": _sha(summary_path)},
+        "comparability": "context_only",
+        "reason": reason,
+    }
+
+
 def _build_metrics(
     scoreboard: str,
     *,
@@ -177,6 +264,7 @@ def _build_metrics(
     timings_ms: list[float],
     ingest_s: float,
     num_items: int,
+    storage_mib: float,
     totals: dict[str, float | int],
     context: dict[str, Any] | None = None,
 ) -> dict[str, float]:
@@ -198,7 +286,7 @@ def _build_metrics(
             "ingest_to_ready_ms": ingest_s * 1000.0,
             "ready_to_search_ms": ingest_s * 1000.0,
             "peak_rss_mib": peak_rss_mib(),
-            "storage_mib": 0.0,
+            "storage_mib": storage_mib,
         }
     elif scoreboard == "retrieval":
         pred_abstain = [bool(item.get("abstained", False)) for item in per_item]
@@ -260,9 +348,14 @@ def run(
 
     nodes, edges, queries, gold = _load_graph_inputs(inputs)
     pending_queries = [q for q in queries if not store.is_done(q["id"])]
+    top_k = int(definition["workload"].get("top_k", 10))
+    hipporag_dry_run = bool(settings.get("hipporag_dry_run", client.dry_run))
+    index_dir = artifact_root / "hipporag_index"
+    summary_path = artifact_root / "summary.json"
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
 
     t0 = time.perf_counter()
-    worker_out: dict[str, Any] = {"version": "2.0.0", "results": []}
+    worker_out: dict[str, Any] = {"version": "2.0.0", "results": [], "ingest_s": 0.0, "query_latencies_ms": {}, "usage": {}}
     if pending_queries:
         proc = subprocess.run(
             [str(hipporag_python), "-c", _BRIDGE_SCRIPT],
@@ -271,7 +364,11 @@ def run(
                     "nodes": nodes,
                     "edges": edges,
                     "queries": pending_queries,
-                    "dry_run": client.dry_run,
+                    "dry_run": hipporag_dry_run,
+                    "top_k": top_k,
+                    "save_dir": str(index_dir),
+                    "llm_model": client._api_model_name(),
+                    "embed_model": str(settings.get("embed_model", "BAAI/bge-small-en-v1.5")),
                 },
                 allow_nan=False,
             ),
@@ -283,6 +380,38 @@ def run(
             raise RuntimeError(f"HippoRAG2 bridge failed: {proc.stderr.strip()}")
         worker_out = json.loads(proc.stdout)
     bridge_elapsed_s = time.perf_counter() - t0
+    ingest_s = float(worker_out.get("ingest_s", bridge_elapsed_s))
+    query_latencies_ms = worker_out.get("query_latencies_ms") or {}
+    worker_usage = worker_out.get("usage") or {}
+    internal_p_tok = int(worker_usage.get("prompt_tokens", 0) or 0)
+    internal_c_tok = int(worker_usage.get("completion_tokens", 0) or 0)
+    internal_cost_usd = _common._compute_cost_usd(internal_p_tok, internal_c_tok)
+    storage_mib = (
+        sum(p.stat().st_size for p in index_dir.rglob("*") if p.is_file()) / (1024.0 * 1024.0)
+        if index_dir.exists()
+        else 0.0
+    )
+
+    if float(store.totals().get("cost_usd", 0.0)) + internal_cost_usd > client.cap_usd:
+        summary_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": "competitive.track3-detail.v1",
+                    "product": "HippoRAG2",
+                    "blocked": True,
+                    "reason": "budget_exceeded",
+                    "ingest_s": ingest_s,
+                    "storage_mib": storage_mib,
+                    "cost_usd": float(store.totals().get("cost_usd", 0.0)) + internal_cost_usd,
+                    "totals": store.totals(),
+                },
+                indent=2,
+                allow_nan=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        return _blocked_result(definition, summary_path)
 
     retrieved_by_qid = {
         str(item["id"]): list(item.get("retrieved_ids", []))
@@ -304,6 +433,7 @@ def run(
                 timings_ms.append(float(payload.get("latency_ms", 0.0)))
             continue
 
+        q_bridge_ms = float(query_latencies_ms.get(qid, per_query_bridge_ms))
         retrieved_ids = retrieved_by_qid.get(qid, [])
         gold_entry = gold.get(qid, {})
         if isinstance(gold_entry, str):
@@ -322,13 +452,34 @@ def run(
                 {"id": lid, "body": str(node_by_id.get(lid, {}).get("body", lid))}
                 for lid in retrieved_ids
             ]
-            a_t0 = time.perf_counter_ns()
-            ans = client.answer(q["text"], evidence, item_id=qid)
-            answer_ms = (time.perf_counter_ns() - a_t0) / 1_000_000.0
+            try:
+                a_t0 = time.perf_counter_ns()
+                ans = client.answer(q["text"], evidence, item_id=qid)
+                answer_ms = (time.perf_counter_ns() - a_t0) / 1_000_000.0
 
-            j_t0 = time.perf_counter_ns()
-            judged = client.judge(q["text"], ans["answer"], gold_entry, item_id=qid)
-            judge_ms = (time.perf_counter_ns() - j_t0) / 1_000_000.0
+                j_t0 = time.perf_counter_ns()
+                judged = client.judge(q["text"], ans["answer"], gold_entry, item_id=qid)
+                judge_ms = (time.perf_counter_ns() - j_t0) / 1_000_000.0
+            except _common.BudgetExceededError as exc:
+                summary_path.write_text(
+                    json.dumps(
+                        {
+                            "schema_version": "competitive.track3-detail.v1",
+                            "product": "HippoRAG2",
+                            "blocked": True,
+                            "reason": str(exc),
+                            "ingest_s": ingest_s,
+                            "storage_mib": storage_mib,
+                            "cost_usd": float(store.totals().get("cost_usd", 0.0)) + internal_cost_usd,
+                            "totals": store.totals(),
+                        },
+                        indent=2,
+                        allow_nan=False,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                return _blocked_result(definition, summary_path)
 
             gold_text = str(gold_entry.get("answer", ""))
             f1 = (
@@ -348,7 +499,7 @@ def run(
             cost_usd = float(ans["cost_usd"]) + float(judged["cost_usd"])
             prompt_tokens = int(ans["prompt_tokens"]) + int(judged["prompt_tokens"])
             completion_tokens = int(ans["completion_tokens"]) + int(judged["completion_tokens"])
-            total_ms = per_query_bridge_ms + answer_ms + judge_ms
+            total_ms = q_bridge_ms + answer_ms + judge_ms
         else:
             answer_ms = 0.0
             judge_ms = 0.0
@@ -362,7 +513,7 @@ def run(
             cost_usd = 0.0
             prompt_tokens = 0
             completion_tokens = 0
-            total_ms = per_query_bridge_ms
+            total_ms = q_bridge_ms
 
         timings_ms.append(total_ms)
         payload = {
@@ -400,24 +551,40 @@ def run(
         )
         per_item.append(payload)
 
+    totals = store.totals()
+    totals["cost_usd"] = float(totals["cost_usd"]) + internal_cost_usd
+    totals["prompt_tokens"] = int(totals["prompt_tokens"]) + internal_p_tok
+    totals["completion_tokens"] = int(totals["completion_tokens"]) + internal_c_tok
+    totals["total_tokens"] = int(totals["prompt_tokens"]) + int(totals["completion_tokens"])
+
     metrics = _build_metrics(
         definition["scoreboard"],
         per_item=per_item,
         timings_ms=timings_ms,
-        ingest_s=bridge_elapsed_s,
+        ingest_s=ingest_s,
         num_items=len(nodes) + len(edges),
-        totals=store.totals(),
+        storage_mib=storage_mib,
+        totals=totals,
         context=ctx,
     )
 
-    summary_path = artifact_root / "summary.json"
     summary_path.write_text(
         json.dumps(
             {
                 "schema_version": "competitive.track3-detail.v1",
                 "product": "HippoRAG2",
+                "hipporag_version": str(worker_out.get("version") or "2.0.0"),
                 "queries_completed": len(per_item),
-                "totals": store.totals(),
+                "ingest_s": ingest_s,
+                "latency_ms": _percentile(sorted(timings_ms), 0.50),
+                "storage_mib": storage_mib,
+                "cost_usd": float(totals["cost_usd"]),
+                "internal_usage": {
+                    "prompt_tokens": internal_p_tok,
+                    "completion_tokens": internal_c_tok,
+                    "cost_usd": internal_cost_usd,
+                },
+                "totals": totals,
             },
             indent=2,
             allow_nan=False,
@@ -432,7 +599,12 @@ def run(
         "config_sha256": _lib.config_sha256(definition),
         "status": "complete",
         "observed": {
-            "product_version": str(worker_out.get("version") or "2.0.0"),
+            "product_version": (
+                definition["product"]["version"]
+                if isinstance(definition.get("product"), dict)
+                and definition["product"].get("version")
+                else str(worker_out.get("version") or "2.0.0")
+            ),
             **definition["target_hardware"],
             "settings": settings,
             "workload": definition["workload"],

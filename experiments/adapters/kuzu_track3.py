@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
+import re
 import statistics
 import time
-from collections import deque
+from collections import Counter, deque
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +28,103 @@ from experiments.adapters._common import (
     scope_isolation_violations,
     token_f1,
 )
+
+
+_STOPWORDS = frozenset(
+    {
+        "a", "an", "and", "are", "as", "at", "be", "been", "being", "but", "by",
+        "did", "do", "does", "for", "from", "had", "has", "have", "how", "if",
+        "in", "is", "it", "its", "of", "on", "or", "so", "than", "that", "the",
+        "then", "these", "this", "those", "to", "was", "were", "what", "when",
+        "where", "which", "who", "why", "with",
+    }
+)
+_WORD_RE = re.compile(r"[a-z0-9]+")
+
+
+def _filtered_tokens(text: str) -> list[str]:
+    return [t for t in _WORD_RE.findall(text.lower()) if t not in _STOPWORDS]
+
+
+def select_bm25_seeds(
+    query_text: str,
+    nodes: list[dict[str, Any]],
+    *,
+    scope: str | None = None,
+    limit: int = 3,
+) -> list[str]:
+    """Select top BM25-ranked seed node IDs after stopword filtering and scope gating."""
+    q_tokens = _filtered_tokens(query_text)
+    if not q_tokens or not nodes:
+        return []
+    scoped_nodes = [
+        n
+        for n in nodes
+        if scope is None
+        or (n.get("scope") or (n.get("properties") or {}).get("scope") or "default") == scope
+    ]
+    if not scoped_nodes:
+        return []
+    doc_tokens = [_filtered_tokens(str(n.get("body", ""))) for n in scoped_nodes]
+    avgdl = max(1.0, sum(len(dt) for dt in doc_tokens) / len(doc_tokens))
+    df: Counter[str] = Counter()
+    for dt in doc_tokens:
+        for tok in set(dt):
+            df[tok] += 1
+    n_docs = len(scoped_nodes)
+    k1, b = 1.5, 0.75
+    scored: list[tuple[float, str]] = []
+    for node, dt in zip(scoped_nodes, doc_tokens, strict=True):
+        if not dt:
+            continue
+        tf = Counter(dt)
+        dl = len(dt)
+        score = 0.0
+        for qt in q_tokens:
+            if qt not in tf:
+                continue
+            idf = math.log((n_docs - df[qt] + 0.5) / (df[qt] + 0.5) + 1.0)
+            freq = tf[qt]
+            score += idf * (freq * (k1 + 1.0)) / (freq + k1 * (1.0 - b + b * dl / avgdl))
+        if score > 0.0:
+            scored.append((score, str(node["id"])))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [nid for _, nid in scored[: max(1, limit)]]
+
+
+def _matches_predicates(record: dict[str, Any], predicates: list[dict[str, Any]]) -> bool:
+    props = record.get("properties") if isinstance(record.get("properties"), dict) else {}
+    for pred in predicates:
+        key = str(pred["key"])
+        op = str(pred["op"])
+        expected = pred["value"]
+        if key in record:
+            actual = record[key]
+        elif key in props:
+            actual = props[key]
+        else:
+            return False
+        if isinstance(actual, (int, float)) and not isinstance(actual, bool) and isinstance(expected, (int, float)) and not isinstance(expected, bool):
+            ok = {
+                "eq": actual == expected,
+                "ne": actual != expected,
+                "lt": actual < expected,
+                "lte": actual <= expected,
+                "gt": actual > expected,
+                "gte": actual >= expected,
+            }.get(op, False)
+        else:
+            ok = {
+                "eq": actual == expected,
+                "ne": actual != expected,
+                "lt": str(actual) < str(expected),
+                "lte": str(actual) <= str(expected),
+                "gt": str(actual) > str(expected),
+                "gte": str(actual) >= str(expected),
+            }.get(op, False)
+        if not ok:
+            return False
+    return True
 
 
 def _sha(path: Path) -> str:
@@ -90,6 +189,8 @@ def _load_graph_inputs(
                     "hops": int(q.get("hops", 1)),
                     "as_of": q.get("as_of"),
                     "scope": q.get("scope"),
+                    "edge_predicates": list(q.get("edge_predicates") or []),
+                    "target_predicates": list(q.get("target_predicates") or []),
                 }
             )
         else:
@@ -195,36 +296,38 @@ def run(
 
     conn.execute(
         "CREATE NODE TABLE IF NOT EXISTS Entity("
-        "id STRING, body STRING, scope STRING, valid_from INT64, valid_until INT64, PRIMARY KEY (id))"
+        "id STRING, body STRING, scope STRING, valid_from INT64, valid_until INT64, props STRING, PRIMARY KEY (id))"
     )
     conn.execute(
         "CREATE REL TABLE IF NOT EXISTS Relates("
-        "FROM Entity TO Entity, kind STRING, valid_from INT64, valid_until INT64)"
+        "FROM Entity TO Entity, kind STRING, valid_from INT64, valid_until INT64, props STRING)"
     )
 
     ingest_started = time.perf_counter()
     for node in nodes:
         conn.execute(
             "MERGE (e:Entity {id: $id}) SET e.body = $body, e.scope = $scope, "
-            "e.valid_from = $vf, e.valid_until = $vu",
+            "e.valid_from = $vf, e.valid_until = $vu, e.props = $props",
             {
                 "id": str(node["id"]),
                 "body": str(node.get("body", node["id"])),
                 "scope": str(node.get("scope", "default")),
                 "vf": int(node["valid_from"]) if node.get("valid_from") is not None else None,
                 "vu": int(node["valid_until"]) if node.get("valid_until") is not None else None,
+                "props": json.dumps(node.get("properties") or {}, sort_keys=True),
             },
         )
     for edge in edges:
         conn.execute(
             "MATCH (a:Entity {id: $from}), (b:Entity {id: $to}) "
-            "CREATE (a)-[:Relates {kind: $kind, valid_from: $vf, valid_until: $vu}]->(b)",
+            "CREATE (a)-[:Relates {kind: $kind, valid_from: $vf, valid_until: $vu, props: $props}]->(b)",
             {
                 "from": str(edge["from"]),
                 "to": str(edge["to"]),
                 "kind": str(edge.get("kind", "relates")),
                 "vf": int(edge["valid_from"]) if edge.get("valid_from") is not None else None,
                 "vu": int(edge["valid_until"]) if edge.get("valid_until") is not None else None,
+                "props": json.dumps(edge.get("properties") or {}, sort_keys=True),
             },
         )
     ingest_s = time.perf_counter() - ingest_started
@@ -246,28 +349,29 @@ def run(
         hops = max(1, min(3, int(q.get("hops", 1))))
         as_of = q.get("as_of")
         as_of_int = int(as_of) if isinstance(as_of, int) and not isinstance(as_of, bool) else None
+        q_scope = q.get("scope")
+        edge_preds = list(q.get("edge_predicates") or [])
+        target_preds = list(q.get("target_predicates") or [])
         seeds = list(q.get("seed_ids") or [])
         if not seeds and nodes:
-            tokens = [tok.lower() for tok in q["text"].split() if tok.strip()]
-            seeds = [
-                str(n["id"])
-                for n in nodes
-                if any(tok in str(n.get("body", "")).lower() for tok in tokens)
-            ][:3]
+            seeds = select_bm25_seeds(q["text"], nodes, scope=q_scope, limit=3)
 
         t0 = time.perf_counter_ns()
         visited: list[str] = []
         seen: set[str] = set()
         queue: deque[tuple[str, int]] = deque()
         for sid in seeds:
-            if as_of_int is not None and sid in node_by_id:
+            if sid in node_by_id:
                 node_meta = node_by_id[sid]
-                vf = node_meta.get("valid_from")
-                vu = node_meta.get("valid_until")
-                if vf is not None and int(vf) > as_of_int:
+                if q_scope is not None and str(node_meta.get("scope", "default")) != str(q_scope):
                     continue
-                if vu is not None and int(vu) <= as_of_int:
-                    continue
+                if as_of_int is not None:
+                    vf = node_meta.get("valid_from")
+                    vu = node_meta.get("valid_until")
+                    if vf is not None and int(vf) > as_of_int:
+                        continue
+                    if vu is not None and int(vu) <= as_of_int:
+                        continue
             if sid not in seen:
                 seen.add(sid)
                 visited.append(sid)
@@ -284,17 +388,28 @@ def run(
                     "AND (r.valid_until IS NULL OR r.valid_until > $as_of) "
                     "AND (b.valid_from IS NULL OR b.valid_from <= $as_of) "
                     "AND (b.valid_until IS NULL OR b.valid_until > $as_of) "
-                    "RETURN b.id",
+                    "RETURN b.id, b.scope, b.props, r.kind, r.props",
                     {"cid": curr, "as_of": as_of_int},
                 )
             else:
                 res = conn.execute(
-                    "MATCH (a:Entity {id: $cid})-[r:Relates]->(b:Entity) RETURN b.id",
+                    "MATCH (a:Entity {id: $cid})-[r:Relates]->(b:Entity) "
+                    "RETURN b.id, b.scope, b.props, r.kind, r.props",
                     {"cid": curr},
                 )
             while res.has_next():
                 row = res.get_next()
                 nid = str(row[0])
+                b_scope = str(row[1] or "default")
+                b_props = json.loads(row[2]) if row[2] else {}
+                r_kind = str(row[3] or "relates")
+                r_props = json.loads(row[4]) if row[4] else {}
+                if q_scope is not None and b_scope != str(q_scope):
+                    continue
+                if edge_preds and not _matches_predicates({"kind": r_kind, "properties": r_props}, edge_preds):
+                    continue
+                if target_preds and not _matches_predicates({"id": nid, "scope": b_scope, "properties": b_props}, target_preds):
+                    continue
                 if nid not in seen:
                     seen.add(nid)
                     visited.append(nid)
@@ -416,7 +531,12 @@ def run(
             {
                 "schema_version": "competitive.track3-detail.v1",
                 "product": "Kuzu",
+                "kuzu_version": getattr(kuzu, "__version__", "0.11.3"),
                 "queries_completed": len(per_item),
+                "ingest_s": ingest_s,
+                "latency_ms": _percentile(sorted(timings_ms), 0.50),
+                "storage_mib": storage_mib,
+                "cost_usd": float(store.totals().get("cost_usd", 0.0)),
                 "totals": store.totals(),
             },
             indent=2,
@@ -432,7 +552,12 @@ def run(
         "config_sha256": _lib.config_sha256(definition),
         "status": "complete",
         "observed": {
-            "product_version": getattr(kuzu, "__version__", "0.11.3"),
+            "product_version": (
+                definition["product"]["version"]
+                if isinstance(definition.get("product"), dict)
+                and definition["product"].get("version")
+                else getattr(kuzu, "__version__", "0.11.3")
+            ),
             **definition["target_hardware"],
             "settings": definition["settings"],
             "workload": definition["workload"],

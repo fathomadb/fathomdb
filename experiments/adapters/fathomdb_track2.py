@@ -12,12 +12,13 @@ from pathlib import Path
 from typing import Any
 
 import fathomdb
-from fathomdb import Engine, ProjectionSpec, PropertyPredicate, SearchFilter
+from fathomdb import Engine, ProjectionRole, ProjectionSpec, PropertyPredicate, ReadView, SearchFilter
 
 from experiments import _lib
 from experiments.adapters import _common
 from experiments.adapters.naive_rag_track2 import (
     _aggregate_answer_metrics,
+    _aggregate_per_class_metrics,
     _hardware,
     _normalize_corpus,
     _normalize_gold,
@@ -71,6 +72,7 @@ def run(
     check_reranker = bool(settings.get("check_reranker", rerank_device != "cpu"))
     use_graph_arm = bool(settings.get("use_graph_arm", False))
     rerank_depth = int(settings.get("rerank_depth", 0))
+    drain_timeout_s = max(120.0, float(settings.get("drain_timeout_s", 120.0)))
 
     prepared = prepare_test_database(
         artifact_root,
@@ -95,9 +97,16 @@ def run(
     resumed_count = 0
     executed_count = 0
     try:
-        engine.configure_projections(
-            [ProjectionSpec(name="scope", roles=frozenset({"filterable"}))]
-        )
+        projections = [ProjectionSpec(name="scope", roles=frozenset({"filterable"}))]
+        if embedder == "default":
+            projections.append(
+                ProjectionSpec(
+                    name="dense",
+                    roles=frozenset({ProjectionRole.SEARCHABLE}),
+                    vector=True,
+                )
+            )
+        engine.configure_projections(projections)
         rows: list[dict[str, Any]] = []
         for doc in docs:
             row: dict[str, Any] = {
@@ -117,7 +126,7 @@ def run(
             rows.append(row)
         if rows:
             engine.write(rows)
-            engine.drain(timeout_s=30)
+            engine.drain(timeout_s=drain_timeout_s)
 
         for rep in range(int(measurement["repetitions"])):
             for q in queries:
@@ -140,13 +149,21 @@ def run(
                     if q_scope is not None
                     else None
                 )
-                search_res = engine.search(
-                    q["text"],
-                    filter=search_filter,
-                    limit=top_k,
-                    use_graph_arm=use_graph_arm,
-                    rerank_depth=rerank_depth,
+                raw_as_of = q.get("as_of")
+                as_of_int = (
+                    int(raw_as_of)
+                    if isinstance(raw_as_of, int) and not isinstance(raw_as_of, bool)
+                    else None
                 )
+                search_kwargs: dict[str, Any] = {
+                    "filter": search_filter,
+                    "limit": top_k,
+                    "use_graph_arm": use_graph_arm,
+                    "rerank_depth": rerank_depth,
+                }
+                if as_of_int is not None:
+                    search_kwargs["view"] = ReadView(valid_as_of=as_of_int)
+                search_res = engine.search(q["text"], **search_kwargs)
                 evidence: list[dict[str, Any]] = []
                 for idx, hit in enumerate(search_res.results):
                     hit_id = getattr(hit, "logical_id", None)
@@ -181,6 +198,14 @@ def run(
                     if (ans["abstained"] and gold_text.strip() in {"", "INSUFFICIENT_EVIDENCE", "ABSTAIN"})
                     else _token_f1(ans["answer"], gold_text)
                 )
+                expected_ids = [str(x) for x in (gold_entry.get("evidence_ids") or [])]
+                retrieved_ids = [str(ev["id"]) for ev in evidence]
+                recall = (
+                    1.0
+                    if (not expected_ids or set(expected_ids).issubset(set(retrieved_ids)))
+                    else len(set(expected_ids) & set(retrieved_ids)) / len(set(expected_ids))
+                )
+                item_cost = float(ans["cost_usd"]) + float(judged["cost_usd"])
                 payload = {
                     "item_id": item_id,
                     "category": q.get("category", "factoid"),
@@ -189,9 +214,11 @@ def run(
                     "abstained": ans["abstained"],
                     "correct": bool(judged["correct"]),
                     "f1": f1,
+                    "recall": recall,
                     "grounded": bool(judged["grounded"]),
                     "attributed": bool(judged["attributed"]),
                     "temporal_correct": bool(judged["temporal_correct"]),
+                    "cost_usd": item_cost,
                     "answer_ms": answer_ms,
                     "judge_ms": judge_ms,
                     "total_ms": total_ms,
@@ -199,7 +226,7 @@ def run(
                 store.record(
                     item_id,
                     payload,
-                    cost_usd=float(ans["cost_usd"]) + float(judged["cost_usd"]),
+                    cost_usd=item_cost,
                     prompt_tokens=int(ans["prompt_tokens"]) + int(judged["prompt_tokens"]),
                     completion_tokens=int(ans["completion_tokens"]) + int(judged["completion_tokens"]),
                     tool_calls=1,
@@ -226,6 +253,7 @@ def run(
                 "peak_rss_mib": _common.peak_rss_mib(),
                 "totals": totals,
                 "metrics": metrics,
+                "per_class": _aggregate_per_class_metrics(item_results),
             },
             indent=2,
             allow_nan=False,

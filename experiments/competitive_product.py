@@ -43,6 +43,9 @@ def _exact(value: object, name: str, keys: set[str]) -> dict[str, Any]:
     return competitive_runner._exact(value, name, keys)
 
 
+_resolve_spent_usd = competitive_runner.resolve_spent_usd
+
+
 def _sha(value: object, name: str) -> str:
     if not isinstance(value, str) or _SHA.fullmatch(value) is None:
         raise ValueError(f"{name} must be a lowercase SHA-256 digest")
@@ -561,7 +564,7 @@ def run_experiment(
             and "budget" in resolved
         ):
             try:
-                spent = float(legacy_result["metrics"].get("cost_usd", 0.0))
+                spent = _resolve_spent_usd(legacy_result)
                 if resolved["budget"].get("dry_run") and spent > 0.0:
                     reason = "dry_run_budget_violation"
                 else:

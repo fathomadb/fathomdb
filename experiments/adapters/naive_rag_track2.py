@@ -142,6 +142,7 @@ def _normalize_corpus(
                     "session_id": row.get("session_id"),
                     "timestamp": row.get("timestamp") or row.get("date") or row.get("created_at"),
                     "user_id": row.get("user_id") or row.get("scope"),
+                    "scope": row.get("scope") or row.get("user_id"),
                 }
             )
     if sessions_path is not None and sessions_path.is_file():
@@ -192,6 +193,7 @@ def _normalize_queries(queries_path: Path) -> list[dict[str, Any]]:
                     "text": text,
                     "category": cat,
                     "user_id": row.get("user_id") or row.get("scope"),
+                    "scope": row.get("scope") or row.get("user_id"),
                     "as_of": row.get("as_of") or row.get("timestamp"),
                 }
             )
@@ -286,6 +288,31 @@ def _aggregate_answer_metrics(
     }
 
 
+def _aggregate_per_class_metrics(
+    item_results: list[dict[str, Any]],
+) -> dict[str, dict[str, float | int]]:
+    """Aggregate per-class recall, accuracy, temporal accuracy, latency, and cost per verified answer."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in item_results:
+        cat = str(row.get("category") or "factoid")
+        grouped.setdefault(cat, []).append(row)
+    out: dict[str, dict[str, float | int]] = {}
+    for cat, items in sorted(grouped.items()):
+        n = len(items)
+        latencies = sorted(float(r.get("total_ms", 0.0)) for r in items)
+        verified = sum(1 for r in items if r.get("correct") and r.get("grounded"))
+        total_cost = sum(float(r.get("cost_usd", 0.0)) for r in items)
+        out[cat] = {
+            "count": n,
+            "recall": sum(float(r.get("recall", 0.0)) for r in items) / n,
+            "accuracy": sum(1 for r in items if r.get("correct")) / n,
+            "temporal_accuracy": sum(1 for r in items if r.get("temporal_correct")) / n,
+            "p50_ms": _percentile(latencies, 0.50),
+            "cost_per_verified_answer": (total_cost / verified) if verified > 0 else 0.0,
+        }
+    return out
+
+
 def run(
     definition: dict[str, Any],
     inputs: dict[str, Path],
@@ -350,10 +377,13 @@ def run(
 
             t0 = time.perf_counter_ns()
             q_vec = _embed(q["text"])
+            q_scope = q.get("scope") or q.get("user_id")
             scored = sorted(
                 (
                     (_cosine(q_vec, c_vec), c)
                     for c_vec, c in zip(chunk_vecs, chunks, strict=True)
+                    if q_scope is None
+                    or (c.get("scope") or c.get("user_id")) in {None, q_scope}
                 ),
                 key=lambda pair: pair[0],
                 reverse=True,
@@ -375,6 +405,14 @@ def run(
                 if (ans["abstained"] and gold_text.strip() in {"", "INSUFFICIENT_EVIDENCE", "ABSTAIN"})
                 else _token_f1(ans["answer"], gold_text)
             )
+            expected_ids = [str(x) for x in (gold_entry.get("evidence_ids") or [])]
+            retrieved_ids = [str(ev.get("id") or ev.get("doc_id") or "") for ev in evidence]
+            recall = (
+                1.0
+                if (not expected_ids or set(expected_ids).issubset(set(retrieved_ids)))
+                else len(set(expected_ids) & set(retrieved_ids)) / len(set(expected_ids))
+            )
+            item_cost = float(ans["cost_usd"]) + float(judged["cost_usd"])
             payload = {
                 "item_id": item_id,
                 "category": q.get("category", "factoid"),
@@ -383,14 +421,15 @@ def run(
                 "abstained": ans["abstained"],
                 "correct": bool(judged["correct"]),
                 "f1": f1,
+                "recall": recall,
                 "grounded": bool(judged["grounded"]),
                 "attributed": bool(judged["attributed"]),
                 "temporal_correct": bool(judged["temporal_correct"]),
+                "cost_usd": item_cost,
                 "answer_ms": answer_ms,
                 "judge_ms": judge_ms,
                 "total_ms": total_ms,
             }
-            item_cost = float(ans["cost_usd"]) + float(judged["cost_usd"])
             item_prompt_tok = int(ans["prompt_tokens"]) + int(judged["prompt_tokens"])
             item_comp_tok = int(ans["completion_tokens"]) + int(judged["completion_tokens"])
             store.record(
@@ -420,6 +459,7 @@ def run(
                 "peak_rss_mib": _common.peak_rss_mib(),
                 "totals": totals,
                 "metrics": metrics,
+                "per_class": _aggregate_per_class_metrics(item_results),
             },
             indent=2,
             allow_nan=False,

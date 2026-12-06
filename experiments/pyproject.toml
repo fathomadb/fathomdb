@@ -14,6 +14,9 @@ track1 = [
   "pyarrow>=18,<21",
   "sqlite-vec>=0.1.6,<1",
 ]
+track2-rag = [
+  "sentence-transformers>=3.0",
+]
 track2-mem0 = [
   "mem0ai>=0.1.90,<1",
 ]
@@ -24,5 +27,10 @@ track3-kuzu = [
   "kuzu>=0.11.3,<1",
 ]
 track3-hipporag = [
-  "hipporag>=2.0,<3",
+  "hipporag>=2.0.0a0,<3",
+  "sentence-transformers>=3.0",
+  "pyarrow<20",
 ]
+
+[tool.setuptools]
+packages = []

@@ -65,7 +65,7 @@
       "required": true,
       "arguments": {
         "query_set": "all",
-        "limit": 10,
+        "limit": 1,
         "use_default_embedder": true,
         "view": {"valid_as_of": 1700000000}
       },
@@ -81,7 +81,7 @@
       "required": true,
       "arguments": {
         "query_set": "all",
-        "limit": 10,
+        "limit": 1,
         "use_default_embedder": true,
         "view": {"valid_as_of": 1700000000}
       },
@@ -97,7 +97,7 @@
       "required": true,
       "arguments": {
         "query_set": "all",
-        "limit": 10,
+        "limit": 1,
         "use_default_embedder": true,
         "view": {"valid_as_of": 1700000000}
       },

@@ -63,11 +63,12 @@
         20,
         25
       ],
-      "status": "NOT_STARTED",
+      "status": "IN_PROGRESS",
       "sha": null,
       "design_refs": [
         "dev/plans/0.8.35/plan.md",
-        "dev/plans/0.8.35/scope.md"
+        "dev/plans/0.8.35/scope.md",
+        "dev/plans/0.8.35/slice-30/plan.md"
       ]
     },
     {

@@ -701,6 +701,127 @@ def _graph_neighbors(
     )
 
 
+def _str_u64(val: Any) -> Any:
+    if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+        return str(val)
+    return val
+
+
+def _normalize_locator(raw: Any) -> Any:
+    if not isinstance(raw, dict):
+        return raw
+    loc = dict(raw)
+    if "kind" not in loc and "type" in loc:
+        loc["kind"] = loc.pop("type")
+    if "start_inclusive" in loc:
+        loc["start_inclusive"] = _str_u64(loc["start_inclusive"])
+    elif "startInclusive" in loc:
+        loc["start_inclusive"] = _str_u64(loc.pop("startInclusive"))
+    if "end_exclusive" in loc:
+        loc["end_exclusive"] = _str_u64(loc["end_exclusive"])
+    elif "endExclusive" in loc:
+        loc["end_exclusive"] = _str_u64(loc.pop("endExclusive"))
+    return loc
+
+
+def _normalize_canonical_hash(raw: Any) -> Any:
+    if isinstance(raw, str):
+        return {"algorithm": "sha256", "digest_hex": raw}
+    if not isinstance(raw, dict):
+        return raw
+    out = dict(raw)
+    if "digest_hex" not in out and "digestHex" in out:
+        out["digest_hex"] = out.pop("digestHex")
+    if "algorithm" not in out:
+        out["algorithm"] = "sha256"
+    return out
+
+
+def _normalize_provenance(raw: Any) -> Any:
+    if not isinstance(raw, dict):
+        return raw
+    prov = dict(raw)
+    prov.setdefault("schema_version", 1)
+    if "source_locator" not in prov and "locator" in prov:
+        prov["source_locator"] = prov.pop("locator")
+    prov.setdefault("role", "derived" if ("source_revision_id" in prov or "source_locator" in prov) else "canonical")
+    if "source_locator" in prov:
+        prov["source_locator"] = _normalize_locator(prov["source_locator"])
+    if "canonical_source_hash" in prov:
+        prov["canonical_source_hash"] = _normalize_canonical_hash(prov["canonical_source_hash"])
+    return prov
+
+
+def _normalize_write_item(raw: Any) -> Any:
+    if not isinstance(raw, dict):
+        return raw
+    item = dict(raw)
+    outer_prov = item.pop("provenance", None)
+    if "edge" in item and isinstance(item["edge"], dict):
+        edge = dict(item["edge"])
+        if outer_prov is not None and "provenance" not in edge:
+            edge["provenance"] = outer_prov
+        if "provenance" in edge:
+            edge["provenance"] = _normalize_provenance(edge["provenance"])
+        item["edge"] = edge
+        return item
+    if "node" in item and isinstance(item["node"], dict):
+        node = dict(item["node"])
+        if outer_prov is not None and "provenance" not in node:
+            node["provenance"] = outer_prov
+        if "provenance" in node:
+            node["provenance"] = _normalize_provenance(node["provenance"])
+        item["node"] = node
+        return item
+    if outer_prov is not None:
+        item["provenance"] = _normalize_provenance(outer_prov)
+    return item
+
+
+def _normalize_actuation_op(raw: Any) -> Any:
+    if not isinstance(raw, dict):
+        return raw
+    op = dict(raw)
+    if "type" not in op and "op" in op:
+        op["type"] = op.pop("op")
+    op_type = op.get("type")
+    if op_type in {"put_canonical_node", "put_derived_node"}:
+        if "record" in op and isinstance(op["record"], dict):
+            rec = dict(op["record"])
+            if "provenance" in rec:
+                rec["provenance"] = _normalize_provenance(rec["provenance"])
+            op["record"] = rec
+        else:
+            rec_keys = ("logical_id", "kind", "body", "source_id", "properties", "valid_from", "valid_until")
+            rec = {k: op.pop(k) for k in rec_keys if k in op}
+            if "provenance" in op:
+                rec["provenance"] = _normalize_provenance(op.pop("provenance"))
+            op["record"] = rec
+    elif op_type in {"put_canonical_edge", "put_derived_edge"}:
+        if "record" in op and isinstance(op["record"], dict):
+            rec = dict(op["record"])
+            if "provenance" in rec:
+                rec["provenance"] = _normalize_provenance(rec["provenance"])
+            op["record"] = rec
+        else:
+            edge_obj = op.pop("edge", None)
+            if isinstance(edge_obj, dict):
+                rec = dict(edge_obj)
+            else:
+                rec_keys = ("kind", "from", "to", "source_id", "properties", "t_valid", "t_invalid")
+                rec = {k: op.pop(k) for k in rec_keys if k in op}
+            if "provenance" in op:
+                rec["provenance"] = _normalize_provenance(op.pop("provenance"))
+            op["record"] = rec
+    elif op_type == "register_source_dependency":
+        if "derived_revision_id" not in op and "derived_artifact_revision_id" in op:
+            op["derived_revision_id"] = op.pop("derived_artifact_revision_id")
+    elif op_type == "put_latest_state":
+        if "value" not in op and "payload" in op:
+            op["value"] = op.pop("payload")
+    return op
+
+
 def _write(
     _sdk: Any, engine: Any, query: dict[str, Any], _view: Any, _options: dict[str, Any], _setup: dict[str, Any]
 ) -> Any:
@@ -708,7 +829,7 @@ def _write(
     writes = payload.get("writes")
     if not isinstance(writes, list):
         raise DriverRefusal("invalid_request")
-    return engine.write(writes)
+    return engine.write([_normalize_write_item(w) for w in writes])
 
 
 def _write_with_options(
@@ -719,7 +840,7 @@ def _write_with_options(
     if not isinstance(writes, list):
         raise DriverRefusal("invalid_request")
     opts = payload.get("write_options") or {}
-    return engine.write_with_options(writes, sdk.types.WriteOptions(**opts))
+    return engine.write_with_options([_normalize_write_item(w) for w in writes], sdk.types.WriteOptions(**opts))
 
 
 def _actuate(
@@ -730,10 +851,10 @@ def _actuate(
     if not isinstance(raw_act, dict):
         raise DriverRefusal("invalid_request")
     actuation = dict(raw_act)
-    if "expected_write_boundary" in actuation and isinstance(
-        actuation["expected_write_boundary"], int
-    ) and not isinstance(actuation["expected_write_boundary"], bool):
-        actuation["expected_write_boundary"] = str(actuation["expected_write_boundary"])
+    if "expected_write_boundary" in actuation:
+        actuation["expected_write_boundary"] = _str_u64(actuation["expected_write_boundary"])
+    if isinstance(actuation.get("operations"), list):
+        actuation["operations"] = [_normalize_actuation_op(op) for op in actuation["operations"]]
     return engine.actuate(actuation)
 
 

@@ -586,3 +586,111 @@ def test_python_driver_slice25_remediation_parity(tmp_path: Path) -> None:
     )
     assert res_wu["status"] == "blocked"
     assert res_wu["error"]["kind"] == "invalid_request"
+
+
+def test_python_driver_canonical_wrapped_writes_and_integer_utf8_locator(tmp_path: Path) -> None:
+    import hashlib
+    import shutil
+
+    base_db = _make_base_db(tmp_path)
+    q1_db = tmp_path / "q1.sqlite"
+    shutil.copy2(base_db, q1_db)
+
+    body_a = "canonical-wrapped-alpha"
+    body_b = "canonical-wrapped-beta"
+    hash_doc1 = hashlib.sha256(b"alpha root document").hexdigest()
+
+    res_w = python_driver.execute(
+        _v2_request(
+            base_db,
+            "engine.write",
+            query_database_paths={"q1": str(q1_db)},
+            queries=[
+                {
+                    "id": "q1",
+                    "text": "wrapped-write",
+                    "op_payload": {
+                        "writes": [
+                            {
+                                "node": {
+                                    "logical_id": "wrap-1",
+                                    "kind": "doc",
+                                    "body": body_a,
+                                    "source_id": "src-wrap-1",
+                                },
+                                "provenance": {
+                                    "role": "canonical",
+                                    "artifact_revision_id": "art:wrap-1",
+                                    "source_version_id": "sv:wrap-1",
+                                },
+                            },
+                            {
+                                "node": {
+                                    "logical_id": "wrap-2",
+                                    "kind": "doc",
+                                    "body": body_b,
+                                    "source_id": "src-1",
+                                },
+                                "provenance": {
+                                    "role": "derived",
+                                    "artifact_revision_id": "art:wrap-2",
+                                    "source_version_id": "sv:src-1",
+                                    "source_revision_id": "art:doc-1",
+                                    "canonical_source_hash": {"algorithm": "sha256", "digestHex": hash_doc1},
+                                    "source_locator": {
+                                        "type": "utf8_bytes",
+                                        "start_inclusive": 0,
+                                        "end_exclusive": 5,
+                                    },
+                                },
+                            },
+                            {
+                                "edge": {
+                                    "kind": "links",
+                                    "from": "wrap-1",
+                                    "to": "wrap-2",
+                                    "source_id": "src-1",
+                                },
+                                "provenance": {
+                                    "artifact_revision_id": "art:wrap-edge",
+                                    "source_version_id": "sv:src-1",
+                                    "source_revision_id": "art:doc-1",
+                                    "canonical_source_hash": hash_doc1,
+                                    "locator": {"kind": "whole_body"},
+                                },
+                            },
+                        ]
+                    },
+                }
+            ],
+        )
+    )
+    assert res_w["status"] == "complete", res_w["error"]
+    assert res_w["samples"][0]["receipt"] == {
+        "row_count": 3,
+        "dangling_edge_endpoints": 0,
+        "has_cursor": True,
+    }
+
+    # Verify provenance was actually stored on wrap-1 and wrap-edge (not silently dropped!)
+    res_ev = python_driver.execute(
+        _v2_request(
+            q1_db,
+            "engine.resolve_evidence",
+            queries=[{"id": "q1", "text": "canonical-wrapped-alpha"}],
+            arguments={"view": {"valid_as_of": 1700000000}},
+        )
+    )
+    assert res_ev["status"] == "complete", res_ev["error"]
+    assert ["art:wrap-1", "src-wrap-1"] in res_ev["samples"][0]["receipt"]["pairs"]
+
+    res_rge = python_driver.execute(
+        _v2_request(
+            q1_db,
+            "engine.resolve_graph_evidence",
+            queries=[{"id": "q1", "text": "wrap-1", "seed_id": "wrap-1"}],
+            arguments={"depth": 1, "view": {"valid_as_of": 1700000000}},
+        )
+    )
+    assert res_rge["status"] == "complete", res_rge["error"]
+    assert ["art:wrap-2", "src-1"] in res_rge["samples"][0]["receipt"]["pairs"]

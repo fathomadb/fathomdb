@@ -264,4 +264,5 @@ def test_instantiate_track2_track3_configs_and_budget_caps(tmp_path: Path) -> No
             hippo_caps.append(float(plan["budget"]["cap_usd"]))
 
     assert t2_live_cap_sum <= 36.0
-    assert hippo_caps and all(c <= 8.0 for c in hippo_caps)
+    assert hippo_caps and all(c <= 10.0 for c in hippo_caps)
+    assert t2_live_cap_sum + sum(hippo_caps) <= 45.0

@@ -63,18 +63,20 @@ usage = {"prompt_tokens": 0, "completion_tokens": 0}
 results = []
 
 if not dry_run:
+    import contextlib
     from hipporag import HippoRAG
 
     api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
     if api_key and not os.environ.get("OPENAI_API_KEY"):
         os.environ["OPENAI_API_KEY"] = api_key
     Path(save_dir).mkdir(parents=True, exist_ok=True)
-    hippo = HippoRAG(
-        save_dir=save_dir,
-        llm_model_name=llm_model,
-        llm_base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
-        embedding_model_name=embed_model,
-    )
+    with contextlib.redirect_stdout(sys.stderr):
+        hippo = HippoRAG(
+            save_dir=save_dir,
+            llm_model_name=llm_model,
+            llm_base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+            embedding_model_name=embed_model,
+        )
     llm_obj = getattr(hippo, "llm_model", None)
     llm_cfg = getattr(llm_obj, "llm_config", None)
     if llm_cfg is not None and isinstance(getattr(llm_cfg, "generate_params", None), dict):
@@ -98,12 +100,14 @@ if not dry_run:
 
     t_ing = time.perf_counter()
     if docs:
-        hippo.index(docs=docs)
+        with contextlib.redirect_stdout(sys.stderr):
+            hippo.index(docs=docs)
     ingest_s = time.perf_counter() - t_ing
 
     for q in queries:
         t_q = time.perf_counter()
-        ret = hippo.retrieve(queries=[q["text"]], num_to_retrieve=top_k)
+        with contextlib.redirect_stdout(sys.stderr):
+            ret = hippo.retrieve(queries=[q["text"]], num_to_retrieve=top_k)
         query_latencies_ms[q["id"]] = (time.perf_counter() - t_q) * 1000.0
         q_res = ret[0] if isinstance(ret, list) and ret else None
         passages = list(getattr(q_res, "docs", []) or [])
@@ -117,6 +121,19 @@ if not dry_run:
     if usage["prompt_tokens"] == 0 and usage["completion_tokens"] == 0:
         usage["prompt_tokens"] = int(getattr(llm_obj, "prompt_tokens", 0) or 0)
         usage["completion_tokens"] = int(getattr(llm_obj, "completion_tokens", 0) or 0)
+    if usage["prompt_tokens"] == 0 and usage["completion_tokens"] == 0:
+        import sqlite3
+        for db_p in (Path(save_dir) / "llm_cache").glob("*.sqlite"):
+            try:
+                conn = sqlite3.connect(str(db_p))
+                for row in conn.execute("SELECT metadata FROM cache"):
+                    meta = json.loads(row[0]) if row and row[0] else {}
+                    if isinstance(meta, dict):
+                        usage["prompt_tokens"] += int(meta.get("prompt_tokens", 0) or 0)
+                        usage["completion_tokens"] += int(meta.get("completion_tokens", 0) or 0)
+                conn.close()
+            except Exception:
+                pass
 else:
     t_ing = time.perf_counter()
     adj = {}

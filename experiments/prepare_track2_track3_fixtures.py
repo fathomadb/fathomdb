@@ -1054,7 +1054,7 @@ def instantiate_bench_configs(
         tpl = json.loads((tpl_dir / "track3-musique.template.json").read_text(encoding="utf-8"))
         musique_arms = [
             *[(a, p, s, 0.0, st) for (a, p, s, st) in t3_graph_arms],
-            ("hipporag2_track3", "HippoRAG2", "hipporag2", 0.0 if is_smoke else 8.0, {}),
+            ("hipporag2_track3", "HippoRAG2", "hipporag2", 0.0 if is_smoke else 10.0, {}),
         ]
         for adapter_name, product_name, arm_slug, cap, settings in musique_arms:
             case_id = f"track3-{ds_slug}-{arm_slug}"

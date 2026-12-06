@@ -505,7 +505,7 @@ def run(
         "config_sha256": _lib.config_sha256(definition),
         "status": "complete",
         "observed": {
-            "product_version": fathomdb.__version__,
+            "product_version": str(definition["product"]["version"]),
             **definition["target_hardware"],
             "settings": settings,
             "workload": definition["workload"],

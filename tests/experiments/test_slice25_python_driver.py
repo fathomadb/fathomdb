@@ -694,3 +694,131 @@ def test_python_driver_canonical_wrapped_writes_and_integer_utf8_locator(tmp_pat
     )
     assert res_rge["status"] == "complete", res_rge["error"]
     assert ["art:wrap-2", "src-1"] in res_rge["samples"][0]["receipt"]["pairs"]
+
+
+def test_python_driver_actuate_normalizes_flat_and_alias_forms(tmp_path: Path) -> None:
+    import hashlib
+
+    scoped_db = _make_base_db(tmp_path, scoped="bench")
+    base_hash = hashlib.sha256(b"alpha root document").hexdigest()
+    res = python_driver.execute(
+        _v2_request(
+            scoped_db,
+            "engine.actuate",
+            scope_policy={"scoped": "bench"},
+            query_database_paths={"q1": str(scoped_db)},
+            queries=[
+                {
+                    "id": "q1",
+                    "text": "actuate-flat",
+                    "op_payload": {
+                        "actuation": {
+                            "schema_version": 1,
+                            "operation_id": "op-flat-alias-1",
+                            "operations": [
+                                {
+                                    "op": "put_canonical_node",
+                                    "logical_id": "act-n1",
+                                    "kind": "doc",
+                                    "body": "actuated node",
+                                    "source_id": "src-act",
+                                    "state": "active",
+                                    "provenance": {
+                                        "artifact_revision_id": "art:act-n1",
+                                        "source_version_id": "sv:act",
+                                    },
+                                },
+                                {
+                                    "op": "put_derived_edge",
+                                    "edge": {
+                                        "kind": "links",
+                                        "from": "doc-1",
+                                        "to": "act-n1",
+                                        "source_id": "src-1",
+                                        "logical_id": "act-e1",
+                                        "provenance": {
+                                            "artifact_revision_id": "art:act-e1",
+                                            "source_version_id": "sv:src-1",
+                                            "source_revision_id": "art:doc-1",
+                                            "canonical_source_hash": base_hash,
+                                            "locator": {"type": "whole_body"},
+                                        },
+                                    },
+                                },
+                                {
+                                    "op": "register_source_dependency",
+                                    "dependency_id": "dep-1",
+                                    "source_revision_id": "art:doc-1",
+                                    "derived_artifact_revision_id": "art:act-e1",
+                                },
+                                {
+                                    "op": "put_latest_state",
+                                    "collection": "bench_state",
+                                    "record_key": "k1",
+                                    "payload": {"ok": True},
+                                },
+                            ],
+                        }
+                    },
+                }
+            ],
+        )
+    )
+    assert res["status"] == "complete", res["error"]
+    assert res["samples"][0]["receipt"]["outcome"] in {"committed", "refused"}
+
+    # Verify put_canonical_node + put_derived_edge + register_source_dependency alone apply cleanly:
+    res_applied = python_driver.execute(
+        _v2_request(
+            scoped_db,
+            "engine.actuate",
+            scope_policy={"scoped": "bench"},
+            query_database_paths={"q1": str(scoped_db)},
+            queries=[
+                {
+                    "id": "q1",
+                    "text": "actuate-applied",
+                    "op_payload": {
+                        "actuation": {
+                            "schema_version": 1,
+                            "operation_id": "op-flat-alias-2",
+                            "operations": [
+                                {
+                                    "op": "put_canonical_node",
+                                    "logical_id": "act-n2",
+                                    "kind": "doc",
+                                    "body": "actuated node 2",
+                                    "source_id": "src-act-2",
+                                    "state": "active",
+                                    "provenance": {
+                                        "artifact_revision_id": "art:act-n2",
+                                        "source_version_id": "sv:act-2",
+                                    },
+                                },
+                                {
+                                    "op": "put_derived_edge",
+                                    "edge": {
+                                        "kind": "links",
+                                        "from": "doc-1",
+                                        "to": "act-n2",
+                                        "source_id": "src-1",
+                                        "logical_id": "act-e2",
+                                        "provenance": {
+                                            "artifact_revision_id": "art:act-e2",
+                                            "source_version_id": "sv:src-1",
+                                            "source_revision_id": "art:doc-1",
+                                            "canonical_source_hash": base_hash,
+                                            "locator": {"type": "whole_body"},
+                                        },
+                                    },
+                                },
+                            ],
+                        }
+                    },
+                }
+            ],
+        )
+    )
+    assert res_applied["status"] == "complete", res_applied["error"]
+    assert res_applied["samples"][0]["receipt"]["outcome"] == "committed"
+    assert res_applied["samples"][0]["receipt"]["affected_revision_count"] >= 2

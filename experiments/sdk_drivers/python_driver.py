@@ -792,7 +792,17 @@ def _normalize_actuation_op(raw: Any) -> Any:
                 rec["provenance"] = _normalize_provenance(rec["provenance"])
             op["record"] = rec
         else:
-            rec_keys = ("logical_id", "kind", "body", "source_id", "properties", "valid_from", "valid_until")
+            rec_keys = (
+                "logical_id",
+                "kind",
+                "body",
+                "source_id",
+                "properties",
+                "valid_from",
+                "valid_until",
+                "state",
+                "reason",
+            )
             rec = {k: op.pop(k) for k in rec_keys if k in op}
             if "provenance" in op:
                 rec["provenance"] = _normalize_provenance(op.pop("provenance"))
@@ -808,17 +818,45 @@ def _normalize_actuation_op(raw: Any) -> Any:
             if isinstance(edge_obj, dict):
                 rec = dict(edge_obj)
             else:
-                rec_keys = ("kind", "from", "to", "source_id", "properties", "t_valid", "t_invalid")
+                rec_keys = (
+                    "kind",
+                    "from",
+                    "to",
+                    "source_id",
+                    "logical_id",
+                    "body",
+                    "properties",
+                    "t_valid",
+                    "t_invalid",
+                )
                 rec = {k: op.pop(k) for k in rec_keys if k in op}
             if "provenance" in op:
                 rec["provenance"] = _normalize_provenance(op.pop("provenance"))
+            elif "provenance" in rec:
+                rec["provenance"] = _normalize_provenance(rec["provenance"])
             op["record"] = rec
     elif op_type == "register_source_dependency":
-        if "derived_revision_id" not in op and "derived_artifact_revision_id" in op:
-            op["derived_revision_id"] = op.pop("derived_artifact_revision_id")
+        if "dependency" in op and isinstance(op["dependency"], dict):
+            dep = dict(op["dependency"])
+        else:
+            dep_keys = (
+                "schema_version",
+                "dependency_id",
+                "source_revision_id",
+                "derived_revision_id",
+                "derived_artifact_revision_id",
+            )
+            dep = {k: op.pop(k) for k in dep_keys if k in op}
+        dep.setdefault("schema_version", 1)
+        if "derived_revision_id" not in dep and "derived_artifact_revision_id" in dep:
+            dep["derived_revision_id"] = dep.pop("derived_artifact_revision_id")
+        op["dependency"] = dep
     elif op_type == "put_latest_state":
-        if "value" not in op and "payload" in op:
-            op["value"] = op.pop("payload")
+        if "payload_json" not in op and "payload" in op:
+            raw_payload = op.pop("payload")
+            op["payload_json"] = (
+                raw_payload if isinstance(raw_payload, str) else json.dumps(raw_payload)
+            )
     return op
 
 

@@ -1,0 +1,95 @@
+{
+  "schema_version": "competitive.experiment.v3",
+  "program_track": null,
+  "budget": {
+    "cap_usd": 50.0,
+    "reader_judge_model": "gemini-hydrogen",
+    "dry_run": true
+  },
+  "run": {
+    "schema_version": "competitive.run.v1",
+    "case_id": "track1-design-controls-answer",
+    "scoreboard": "answer",
+    "product": {
+      "name": "FathomDB",
+      "version": "0.8.35",
+      "deployment": "embedded"
+    },
+    "evidence": {
+      "kind": "local",
+      "reference_url": null
+    },
+    "workload": {
+      "name": "design-controls-5class",
+      "corpus_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "queries_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "items": 7,
+      "queries": 5,
+      "search_mode": "hybrid",
+      "top_k": 10,
+      "filter": "none"
+    },
+    "measurement": {
+      "boundary": "public API call through materialized answer and judge",
+      "cache_state": "steady",
+      "concurrency": 1,
+      "repetitions": 1,
+      "seed": 20261205
+    },
+    "target_hardware": {
+      "cpu": "published reference CPU model",
+      "cores": 8,
+      "ram_gib": 32,
+      "storage": "NVMe SSD",
+      "gpu": "none"
+    },
+    "settings": {
+      "embed_device": "cpu",
+      "rerank_device": "cpu",
+      "embedder": "default",
+      "resolve_evidence": true
+    }
+  },
+  "adapter": {
+    "protocol": "competitive.adapter.v1",
+    "id": "fathomdb-track1",
+    "path": "/external/adapters/fathomdb_track1.py",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "timeout_s": 1800
+  },
+  "inputs": {
+    "corpus": {
+      "path": "/external/track1/design_controls_smoke/corpus.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "queries": {
+      "path": "/external/track1/design_controls_smoke/queries.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "gold": {
+      "path": "/external/track1/design_controls_smoke/gold.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "edges": {
+      "path": "/external/track1/design_controls_smoke/edges.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "output": {
+    "schema_version": "competitive.result.v2",
+    "metrics": [
+      "accuracy",
+      "f1",
+      "grounded_rate",
+      "attribution_rate",
+      "temporal_correctness",
+      "cost_usd",
+      "tokens_per_verified_answer",
+      "tool_calls_per_verified_answer",
+      "p50_ms",
+      "p95_ms",
+      "answer_ms",
+      "judge_ms"
+    ]
+  }
+}

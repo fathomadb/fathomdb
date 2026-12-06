@@ -1,0 +1,121 @@
+{
+  "schema_version": "sdk.experiment.v2",
+  "program_track": null,
+  "suite_id": "track4-retrieval-answer",
+  "title": "Track 4 Cross-SDK Retrieval and first_sentence_v1 Answer Parity",
+  "notes": "20 measured operations (sdk_registry._MEASURE): engine.search_text_only, engine.search_projected_text, engine.search, read.get, graph.neighbors, engine.open, engine.write, engine.write_with_options, engine.actuate, engine.erase_source, engine.purge, engine.freeze_read_context, graph.expand, graph.search_expand, engine.search_frozen, engine.search_expand_frozen, engine.search_with_evidence, engine.resolve_evidence, engine.resolve_evidence_many, engine.resolve_graph_evidence. mcp_driver MCP_UNSUPPORTED_OPERATIONS (11 ops): engine.write, engine.write_with_options, engine.erase_source, engine.purge, engine.backup, engine.compact, engine.open, engine.freeze_read_context, engine.search_projected_text, graph.search_expand, engine.search_expand_frozen.",
+  "fixtures": {
+    "manifest": {
+      "path": "/external/track4/retrieval-answer.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "answer_gold": {
+      "path": "/external/track4/retrieval-answer-gold.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "arms": [
+    {
+      "sdk": "python",
+      "artifact": {
+        "path": "/external/track4/arms/python-arm.json",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    {
+      "sdk": "typescript",
+      "artifact": {
+        "path": "/external/track4/arms/ts-arm.json",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    {
+      "sdk": "rust",
+      "artifact": {
+        "path": "/external/track4/arms/rust-arm.json",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    {
+      "sdk": "mcp",
+      "artifact": {
+        "path": "/external/track4/arms/mcp-arm.json",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "retrieval-search",
+      "family": "retrieval",
+      "operation_id": "engine.search",
+      "operation_version": 1,
+      "required": true,
+      "arguments": {
+        "query_set": "all",
+        "limit": 10,
+        "view": {"valid_as_of": 1700000000}
+      },
+      "setup": "canonical-nodes-v1",
+      "boundary": "sdk_call_to_materialized_result"
+    },
+    {
+      "id": "answer-first-sentence",
+      "family": "answer",
+      "operation_id": "answer_pipeline.first_sentence_v1",
+      "operation_version": 1,
+      "required": true,
+      "arguments": {
+        "answer_config": {
+          "schema_version": "sdk.answer-config.v1",
+          "upstream": {
+            "case_id": "retrieval-search",
+            "arm_relation": "same_sdk"
+          },
+          "evidence_transform": "ordered_snippets_v1",
+          "answerer": "first_sentence_v1",
+          "prompt": "Return the first sentence of the first context snippet.\nQuestion: {question}\nContext: {context}",
+          "context": {
+            "max_hits": 5,
+            "max_chars": 2000
+          },
+          "decoding": {
+            "temperature": 0,
+            "seed": 0,
+            "max_output_chars": 256
+          },
+          "judge": "exact_token_f1_grounding_v1",
+          "gold_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "question_order": ["q1", "q2", "q3"],
+          "cost_ceiling_usd": 0
+        }
+      },
+      "setup": "bound-retrieval-v1",
+      "boundary": "answer_and_judge"
+    }
+  ],
+  "sampling": {
+    "warmup_per_query": 0,
+    "repetitions": 1,
+    "seed": 20261205,
+    "cache_state": "first_pass_after_populated_reopen",
+    "concurrency": 1,
+    "order": "balanced"
+  },
+  "output": {
+    "result_schema": "sdk.result.v1",
+    "metrics": [
+      "recall_at_10",
+      "mrr",
+      "ndcg_at_10",
+      "complete_evidence_recall",
+      "exact_citation_accuracy",
+      "abstention_f1",
+      "answer_accuracy",
+      "answer_f1",
+      "groundedness",
+      "attribution",
+      "cost_usd"
+    ]
+  }
+}

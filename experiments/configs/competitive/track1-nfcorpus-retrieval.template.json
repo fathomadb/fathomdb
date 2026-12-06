@@ -1,0 +1,90 @@
+{
+  "schema_version": "competitive.experiment.v3",
+  "program_track": null,
+  "budget": {
+    "cap_usd": 0.0,
+    "reader_judge_model": "gemini-hydrogen",
+    "dry_run": true
+  },
+  "run": {
+    "schema_version": "competitive.run.v1",
+    "case_id": "track1-nfcorpus-retrieval",
+    "scoreboard": "retrieval",
+    "product": {
+      "name": "FathomDB",
+      "version": "0.8.35",
+      "deployment": "embedded"
+    },
+    "evidence": {
+      "kind": "local",
+      "reference_url": null
+    },
+    "workload": {
+      "name": "nfcorpus",
+      "corpus_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "queries_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "items": 3633,
+      "queries": 323,
+      "search_mode": "hybrid",
+      "top_k": 10,
+      "filter": "none"
+    },
+    "measurement": {
+      "boundary": "public API call through materialized hits",
+      "cache_state": "steady",
+      "concurrency": 1,
+      "repetitions": 1,
+      "seed": 20261205
+    },
+    "target_hardware": {
+      "cpu": "published reference CPU model",
+      "cores": 8,
+      "ram_gib": 32,
+      "storage": "NVMe SSD",
+      "gpu": "none"
+    },
+    "settings": {
+      "embed_device": "cpu",
+      "rerank_device": "cpu",
+      "embedder": "default",
+      "resolve_evidence": true
+    }
+  },
+  "adapter": {
+    "protocol": "competitive.adapter.v1",
+    "id": "fathomdb-track1",
+    "path": "/external/adapters/fathomdb_track1.py",
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "timeout_s": 1800
+  },
+  "inputs": {
+    "corpus": {
+      "path": "/external/track1/nfcorpus/corpus.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "queries": {
+      "path": "/external/track1/nfcorpus/queries.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "gold": {
+      "path": "/external/track1/nfcorpus/gold.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "output": {
+    "schema_version": "competitive.result.v2",
+    "metrics": [
+      "recall_at_5",
+      "recall_at_10",
+      "ndcg_at_10",
+      "mrr",
+      "complete_support_at_10",
+      "complete_evidence_recall",
+      "exact_citation_accuracy",
+      "abstention_precision",
+      "abstention_recall",
+      "abstention_f1",
+      "scope_isolation_violations"
+    ]
+  }
+}

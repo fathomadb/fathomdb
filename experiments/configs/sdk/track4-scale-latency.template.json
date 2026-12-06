@@ -1,0 +1,127 @@
+{
+  "schema_version": "sdk.experiment.v2",
+  "program_track": null,
+  "suite_id": "track4-scale-latency",
+  "title": "Track 4 Cross-SDK Scale Latency Matrix (1k/10k/50k/100k)",
+  "notes": "Portable sdk.experiment.v2 template covering 1k, 10k, 50k, and 100k scale tiers across python, typescript, rust, and mcp arms.",
+  "fixtures": {
+    "manifest": {
+      "path": "/external/track4/scale-1k.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "arms": [
+    {
+      "sdk": "python",
+      "artifact": {
+        "path": "/external/track4/arms/python-arm.json",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    {
+      "sdk": "typescript",
+      "artifact": {
+        "path": "/external/track4/arms/ts-arm.json",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    {
+      "sdk": "rust",
+      "artifact": {
+        "path": "/external/track4/arms/rust-arm.json",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    {
+      "sdk": "mcp",
+      "artifact": {
+        "path": "/external/track4/arms/mcp-arm.json",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "fts-tier-1k",
+      "family": "latency_capacity",
+      "operation_id": "engine.search_text_only",
+      "operation_version": 1,
+      "scale_tier": "tier-1k",
+      "required": true,
+      "arguments": {
+        "query_set": "all",
+        "limit": 10,
+        "view": {"valid_as_of": 1700000000}
+      },
+      "setup": "canonical-nodes-v1",
+      "boundary": "sdk_call_to_materialized_result"
+    },
+    {
+      "id": "search-tier-10k",
+      "family": "latency_capacity",
+      "operation_id": "engine.search",
+      "operation_version": 1,
+      "scale_tier": "tier-10k",
+      "required": true,
+      "arguments": {
+        "query_set": "all",
+        "limit": 10,
+        "view": {"valid_as_of": 1700000000}
+      },
+      "setup": "canonical-nodes-v1",
+      "boundary": "sdk_call_to_materialized_result"
+    },
+    {
+      "id": "search-tier-50k",
+      "family": "latency_capacity",
+      "operation_id": "engine.search",
+      "operation_version": 1,
+      "scale_tier": "tier-50k",
+      "required": true,
+      "arguments": {
+        "query_set": "all",
+        "limit": 10,
+        "view": {"valid_as_of": 1700000000}
+      },
+      "setup": "canonical-nodes-v1",
+      "boundary": "sdk_call_to_materialized_result"
+    },
+    {
+      "id": "search-tier-100k",
+      "family": "latency_capacity",
+      "operation_id": "engine.search",
+      "operation_version": 1,
+      "scale_tier": "tier-100k",
+      "required": true,
+      "arguments": {
+        "query_set": "all",
+        "limit": 10,
+        "view": {"valid_as_of": 1700000000}
+      },
+      "setup": "canonical-nodes-v1",
+      "boundary": "sdk_call_to_materialized_result"
+    }
+  ],
+  "sampling": {
+    "warmup_per_query": 0,
+    "repetitions": 3,
+    "seed": 20261205,
+    "cache_state": "first_pass_after_populated_reopen",
+    "concurrency": 1,
+    "order": "balanced"
+  },
+  "output": {
+    "result_schema": "sdk.result.v1",
+    "metrics": [
+      "p50_ms",
+      "p95_ms",
+      "p99_ms",
+      "ci95_low_ms",
+      "ci95_high_ms",
+      "queries_per_s",
+      "ingest_to_ready_ms",
+      "database_bytes",
+      "driver_peak_rss_bytes"
+    ]
+  }
+}

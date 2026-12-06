@@ -14,9 +14,9 @@ date: 2026-12-05
 > separate explicit HITL authorization.
 
 <!-- BEGIN GENERATED release-state:0.8.35:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 25** (`SDK-DRIVER-PARITY`) — Mutating and opaque-token SDK benchmark protocol (sdk.fixture.v2, sdk.driver.v2, BT-R13 per-op isolation, FrozenReadContextV1 tokens)
+**IMMEDIATE NEXT: Slice 30** (`TRACKS-ONE-FOUR`) — Track 1 & Track 4 execution (Evidence Sufficiency, Embedded Retrieval vs. SQLite/LanceDB, Cross-SDK/MCP/Hardware Matrix)
 
-**Remaining ladder:** 25 → 30 → 40 → 45 → 50.<!-- END GENERATED release-state:0.8.35:plan-immediate-next -->
+**Remaining ladder:** 30 → 40 → 45 → 50.<!-- END GENERATED release-state:0.8.35:plan-immediate-next -->
 
 ## Goal
 

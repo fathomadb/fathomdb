@@ -46,8 +46,8 @@
       "depends_on": [
         10
       ],
-      "status": "IN_PROGRESS",
-      "sha": null,
+      "status": "LANDED",
+      "sha": "02c6be4ca",
       "design_refs": [
         "dev/plans/0.8.35/plan.md",
         "dev/plans/0.8.35/scope.md",
@@ -117,16 +117,16 @@
   ],
   "landed": [
     10,
-    20
+    20,
+    25
   ],
   "remaining_ladder": [
-    25,
     30,
     40,
     45,
     50
   ],
-  "next_slice": 25,
+  "next_slice": 30,
   "decisions": {
     "ruled": [
       {

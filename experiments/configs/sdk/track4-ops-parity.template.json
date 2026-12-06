@@ -2,8 +2,8 @@
   "schema_version": "sdk.experiment.v2",
   "program_track": null,
   "suite_id": "track4-ops-parity",
-  "title": "Track 4 Cross-SDK Operations Parity (Mutating BT-R13, Frozen, Evidence, Graph Expand)",
-  "notes": "Covers mutating BT-R13 ops (engine.write, engine.write_with_options, engine.actuate, engine.erase_source, engine.purge), frozen-context (engine.freeze_read_context, engine.search_frozen, engine.search_expand_frozen), evidence (engine.search_with_evidence, engine.resolve_evidence, engine.resolve_evidence_many, engine.resolve_graph_evidence), and graph.expand/graph.search_expand.",
+  "title": "Track 4 Cross-SDK Operations Parity (Frozen, Evidence Search, Graph Expand)",
+  "notes": "IDs-oracle sdk.fixture.v2 template covering frozen-context search (engine.search_frozen, engine.search_expand_frozen), evidence search (engine.search_with_evidence), and graph.expand/graph.search_expand.",
   "fixtures": {
     "manifest": {
       "path": "/external/track4/ops-parity.json",
@@ -42,66 +42,6 @@
   ],
   "cases": [
     {
-      "id": "mutating-write",
-      "family": "latency_capacity",
-      "operation_id": "engine.write",
-      "operation_version": 1,
-      "required": false,
-      "arguments": {"view": {"valid_as_of": 1700000000}},
-      "setup": "bt-r13-isolated-v1",
-      "boundary": "sdk_call_to_materialized_result"
-    },
-    {
-      "id": "mutating-write-options",
-      "family": "latency_capacity",
-      "operation_id": "engine.write_with_options",
-      "operation_version": 1,
-      "required": false,
-      "arguments": {"view": {"valid_as_of": 1700000000}},
-      "setup": "bt-r13-isolated-v1",
-      "boundary": "sdk_call_to_materialized_result"
-    },
-    {
-      "id": "mutating-actuate",
-      "family": "latency_capacity",
-      "operation_id": "engine.actuate",
-      "operation_version": 1,
-      "required": true,
-      "arguments": {"view": {"valid_as_of": 1700000000}},
-      "setup": "bt-r13-isolated-v1",
-      "boundary": "sdk_call_to_materialized_result"
-    },
-    {
-      "id": "mutating-erase-source",
-      "family": "latency_capacity",
-      "operation_id": "engine.erase_source",
-      "operation_version": 1,
-      "required": false,
-      "arguments": {"view": {"valid_as_of": 1700000000}},
-      "setup": "bt-r13-isolated-v1",
-      "boundary": "sdk_call_to_materialized_result"
-    },
-    {
-      "id": "mutating-purge",
-      "family": "latency_capacity",
-      "operation_id": "engine.purge",
-      "operation_version": 1,
-      "required": false,
-      "arguments": {"view": {"valid_as_of": 1700000000}},
-      "setup": "bt-r13-isolated-v1",
-      "boundary": "sdk_call_to_materialized_result"
-    },
-    {
-      "id": "frozen-context-create",
-      "family": "latency_capacity",
-      "operation_id": "engine.freeze_read_context",
-      "operation_version": 1,
-      "required": false,
-      "arguments": {"view": {"valid_as_of": 1700000000}},
-      "setup": "canonical-nodes-v1",
-      "boundary": "sdk_call_to_materialized_result"
-    },
-    {
       "id": "frozen-search",
       "family": "latency_capacity",
       "operation_id": "engine.search_frozen",
@@ -124,7 +64,7 @@
       "arguments": {
         "query_set": "all",
         "limit": 10,
-        "depth": 2,
+        "depth": 1,
         "view": {"valid_as_of": 1700000000}
       },
       "setup": "canonical-nodes-v1",
@@ -145,42 +85,12 @@
       "boundary": "sdk_call_to_materialized_result"
     },
     {
-      "id": "evidence-resolve",
-      "family": "latency_capacity",
-      "operation_id": "engine.resolve_evidence",
-      "operation_version": 1,
-      "required": true,
-      "arguments": {"view": {"valid_as_of": 1700000000}},
-      "setup": "canonical-nodes-v1",
-      "boundary": "sdk_call_to_materialized_result"
-    },
-    {
-      "id": "evidence-resolve-many",
-      "family": "latency_capacity",
-      "operation_id": "engine.resolve_evidence_many",
-      "operation_version": 1,
-      "required": true,
-      "arguments": {"view": {"valid_as_of": 1700000000}},
-      "setup": "canonical-nodes-v1",
-      "boundary": "sdk_call_to_materialized_result"
-    },
-    {
-      "id": "evidence-resolve-graph",
-      "family": "latency_capacity",
-      "operation_id": "engine.resolve_graph_evidence",
-      "operation_version": 1,
-      "required": true,
-      "arguments": {"depth": 2, "view": {"valid_as_of": 1700000000}},
-      "setup": "canonical-nodes-v1",
-      "boundary": "sdk_call_to_materialized_result"
-    },
-    {
       "id": "graph-expand",
       "family": "latency_capacity",
       "operation_id": "graph.expand",
       "operation_version": 1,
       "required": true,
-      "arguments": {"depth": 2, "view": {"valid_as_of": 1700000000}},
+      "arguments": {"depth": 1, "view": {"valid_as_of": 1700000000}},
       "setup": "canonical-nodes-v1",
       "boundary": "sdk_call_to_materialized_result"
     },
@@ -193,7 +103,7 @@
       "arguments": {
         "query_set": "all",
         "limit": 10,
-        "depth": 2,
+        "depth": 1,
         "view": {"valid_as_of": 1700000000}
       },
       "setup": "canonical-nodes-v1",

@@ -345,7 +345,7 @@ def settings_digest(spec: Mapping[str, object], manifest: Mapping[str, object]) 
             ("scope_kind", str(manifest["scope_kind"])),
             ("exclude_logical_id", str(manifest["exclude_logical_id"])),
             ("selection_digest", str(manifest["selection_digest"])),
-            ("cuda_uuid", str(manifest["cuda_uuid"])),
+            ("cuda_uuid", "" if manifest.get("cuda_uuid") is None else str(manifest["cuda_uuid"])),
         ]
     )
     return _canonical_digest(

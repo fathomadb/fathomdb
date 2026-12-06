@@ -20,6 +20,7 @@ _TRACK1_TEMPLATES = (
 _TRACK4_TEMPLATES = (
     "track4-scale-latency.template.json",
     "track4-ops-parity.template.json",
+    "track4-ops-mutating.template.json",
     "track4-retrieval-answer.template.json",
 )
 
@@ -79,8 +80,14 @@ def test_prepare_track1_track4_fixtures_smoke_and_instantiation(tmp_path: Path):
     )
     assert ops_loaded["provenance_mode"] is True
     assert len(ops_loaded["edges"]) >= 2
-    assert "engine.actuate" in ops_loaded["oracles"]
     assert "graph.expand" in ops_loaded["oracles"]
+
+    mut_path = fx_root / "track4/ops-mutating.json"
+    mut_loaded = sdk_benchmark._load_fixture(
+        {"path": str(mut_path), "sha256": prepare_track1_track4_fixtures._sha256_file(mut_path)}
+    )
+    assert mut_loaded["oracle_mode"] == "receipt"
+    assert mut_loaded["gold"]["q_mut_1"]["receipt"]["verified"] is True
 
     # Instantiated configs validate cleanly
     for name in _TRACK1_TEMPLATES:

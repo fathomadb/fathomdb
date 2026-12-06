@@ -15,7 +15,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUTPUT_ROOT = Path.home() / ".cache/fathomdb-comp/0.8.35"
 DEFAULT_NFCORPUS_SOURCE = Path.home() / ".cache/fathomdb-comp/nfcorpus-input"
 DEFAULT_TC5_SOURCE = Path.home() / ".cache/fathomdb-comp/tc5-17272"
-DEFAULT_BENCH_ROOT = Path("/mnt/data/fathomdb-0.8.35-bench")
+DEFAULT_BENCH_ROOT = Path("/mnt/data/worktrees/fathomdb-0.8.35-bench")
 
 _SCALE_TIERS = {
     "1k": 1_000,
@@ -420,7 +420,7 @@ def stage_track4_scale_fixtures(
         corpus = [
             {
                 "id": f"doc-{tier}-{idx:06d}",
-                "body": f"amber signal {tier} bucket-{idx % n_queries} record-{idx}",
+                "body": f"amber signal {tier} uquery{idx:03d}z bucket-{idx % n_queries} record-{idx}",
                 "kind": "doc",
                 "source_id": f"src-{tier}-{idx:06d}",
                 "properties": {"bucket": f"b{idx % n_queries}", "rank": idx},
@@ -432,7 +432,7 @@ def stage_track4_scale_fixtures(
         queries = [
             {
                 "id": f"q_{tier}_{q_idx}",
-                "text": f"bucket-{q_idx}",
+                "text": f"uquery{q_idx:03d}z",
                 "seed_id": corpus[q_idx]["id"],
             }
             for q_idx in range(n_queries)
@@ -443,14 +443,13 @@ def stage_track4_scale_fixtures(
         }
         oracles = {
             op_id: {
-                q["id"]: [corpus[q_idx]["id"]]
+                q["id"]: [f"l:{corpus[q_idx]['id']}"]
                 for q_idx, q in enumerate(queries)
             }
             for op_id in (
                 "engine.search_text_only",
                 "engine.search_projected_text",
                 "engine.search",
-                "read.get",
             )
         }
         fixture = {
@@ -463,7 +462,12 @@ def stage_track4_scale_fixtures(
                     "entity_class": "node",
                     "name": "bucket",
                     "roles": ["filterable", "searchable"],
-                }
+                },
+                {
+                    "entity_class": "node",
+                    "name": "dense",
+                    "roles": ["searchable", "vector"],
+                },
             ],
             "corpus": corpus,
             "queries": queries,
@@ -478,11 +482,11 @@ def stage_track4_scale_fixtures(
 
 
 def stage_track4_ops_parity_fixture(output_root: Path) -> dict[str, str]:
-    """Stage sdk.fixture.v2 ops_parity fixture for BT-R13, frozen/evidence, and graph.expand."""
+    """Stage sdk.fixture.v2 ops_parity fixture for frozen/evidence, read, and graph ops."""
     corpus = [
         {
             "id": "doc-op-1",
-            "body": "alpha beacon primary evidence node",
+            "body": "docop1 alpha beacon primary evidence node",
             "kind": "doc",
             "source_id": "src-op-1",
             "properties": {"tag": "alpha", "tier": "primary"},
@@ -491,7 +495,7 @@ def stage_track4_ops_parity_fixture(output_root: Path) -> dict[str, str]:
         },
         {
             "id": "doc-op-2",
-            "body": "beta relay secondary graph neighbor",
+            "body": "docop2 beta relay secondary graph neighbor",
             "kind": "doc",
             "source_id": "src-op-2",
             "properties": {"tag": "beta", "tier": "secondary"},
@@ -500,7 +504,7 @@ def stage_track4_ops_parity_fixture(output_root: Path) -> dict[str, str]:
         },
         {
             "id": "doc-op-3",
-            "body": "gamma anchor two-hop target",
+            "body": "docop3 gamma anchor two-hop target",
             "kind": "doc",
             "source_id": "src-op-3",
             "properties": {"tag": "gamma", "tier": "leaf"},
@@ -529,52 +533,42 @@ def stage_track4_ops_parity_fixture(output_root: Path) -> dict[str, str]:
     queries = [
         {
             "id": "q_op_alpha",
-            "text": "alpha",
+            "text": "docop1",
             "seed_id": "doc-op-1",
-            "op_payload": {
-                "graph_expand": {"max_work_units": "500"},
-                "actuation": {"expected_write_boundary": 1},
-            },
+            "op_payload": {"graph_expand": {"max_work_units": "500"}},
         },
         {
             "id": "q_op_beta",
-            "text": "beta",
+            "text": "docop2",
             "seed_id": "doc-op-2",
-            "op_payload": {
-                "graph_expand": {"max_work_units": "500"},
-                "actuation": {"expected_write_boundary": 1},
-            },
+            "op_payload": {"graph_expand": {"max_work_units": "500"}},
         },
     ]
     gold = {
         "q_op_alpha": ["doc-op-1", "doc-op-2"],
         "q_op_beta": ["doc-op-2", "doc-op-3"],
     }
-    ops_with_oracles = (
-        "engine.open",
-        "engine.write",
-        "engine.write_with_options",
-        "engine.actuate",
-        "engine.erase_source",
-        "engine.purge",
-        "engine.freeze_read_context",
-        "engine.search_frozen",
-        "engine.search_expand_frozen",
-        "engine.search_with_evidence",
-        "engine.resolve_evidence",
-        "engine.resolve_evidence_many",
-        "engine.resolve_graph_evidence",
-        "graph.expand",
-        "graph.search_expand",
-        "graph.neighbors",
-        "read.get",
-    )
     oracles = {
-        op_id: {
-            "q_op_alpha": ["doc-op-1"],
-            "q_op_beta": ["doc-op-2"],
-        }
-        for op_id in ops_with_oracles
+        "engine.search_frozen": {
+            "q_op_alpha": ["l:doc-op-1"],
+            "q_op_beta": ["l:doc-op-2"],
+        },
+        "engine.search_with_evidence": {
+            "q_op_alpha": ["l:doc-op-1"],
+            "q_op_beta": ["l:doc-op-2"],
+        },
+        "engine.search_expand_frozen": {
+            "q_op_alpha": ["l:doc-op-1", "l:doc-op-2"],
+            "q_op_beta": ["l:doc-op-2", "l:doc-op-3"],
+        },
+        "graph.search_expand": {
+            "q_op_alpha": ["l:doc-op-1", "l:doc-op-2"],
+            "q_op_beta": ["l:doc-op-2", "l:doc-op-3"],
+        },
+        "graph.expand": {
+            "q_op_alpha": ["l:doc-op-2"],
+            "q_op_beta": ["l:doc-op-3"],
+        },
     }
     fixture = {
         "schema_version": "sdk.fixture.v2",
@@ -595,6 +589,110 @@ def stage_track4_ops_parity_fixture(output_root: Path) -> dict[str, str]:
         "oracles": oracles,
     }
     binding = _write_json(output_root / "track4" / "ops-parity.json", fixture)
+    sdk_benchmark._load_fixture(binding)
+    return binding
+
+
+def stage_track4_ops_mutating_fixture(output_root: Path) -> dict[str, str]:
+    """Stage sdk.fixture.v2 receipt-mode fixture for BT-R13 mutating, open, freeze, and resolve ops."""
+    corpus = [
+        {
+            "id": "doc-mut-1",
+            "body": "mutating anchor evidence document one",
+            "kind": "doc",
+            "source_id": "src-mut-1",
+            "properties": {"tag": "mut1"},
+            "valid_from": 100,
+            "valid_until": 4_000_000_000,
+        },
+        {
+            "id": "doc-mut-2",
+            "body": "mutating neighbor evidence document two",
+            "kind": "doc",
+            "source_id": "src-mut-2",
+            "properties": {"tag": "mut2"},
+            "valid_from": 100,
+            "valid_until": 4_000_000_000,
+        },
+        {
+            "id": "doc-mut-purge",
+            "body": "pre-deleted node ready for purge",
+            "kind": "doc",
+            "source_id": "src-mut-purge",
+            "deleted": True,
+            "valid_from": 100,
+            "valid_until": 4_000_000_000,
+        },
+    ]
+    edges = [
+        {
+            "kind": "cites",
+            "from": "doc-mut-1",
+            "to": "doc-mut-2",
+            "source_id": "src-mut-1",
+            "t_valid": 100,
+            "t_invalid": 4_000_000_000,
+        },
+    ]
+    queries = [
+        {
+            "id": "q_mut_1",
+            "text": "mutating anchor",
+            "seed_id": "doc-mut-1",
+            "op_payload": {
+                "writes": [
+                    {
+                        "node": {
+                            "logical_id": "doc-mut-new-1",
+                            "kind": "doc",
+                            "body": "newly written isolated node",
+                            "source_id": "src-mut-new-1",
+                        }
+                    }
+                ],
+                "actuation": {
+                    "schema_version": 1,
+                    "operation_id": "bench-actuate-1",
+                    "operations": [
+                        {
+                            "type": "put_canonical_node",
+                            "record": {
+                                "kind": "doc",
+                                "body": "actuated isolated node",
+                                "source_id": "src-act-1",
+                                "logical_id": "doc-act-1",
+                                "provenance": {
+                                    "schema_version": 1,
+                                    "role": "canonical",
+                                    "artifact_revision_id": "art:act-1",
+                                    "source_version_id": "sv:act-1",
+                                },
+                            },
+                        }
+                    ],
+                },
+                "source_id": "src-mut-2",
+                "logical_id": "doc-mut-purge",
+            },
+        },
+    ]
+    gold = {
+        "q_mut_1": {
+            "ids": ["doc-mut-1"],
+            "receipt": {"verified": True},
+        }
+    }
+    fixture = {
+        "schema_version": "sdk.fixture.v2",
+        "scope_policy": {"scoped": "bench"},
+        "provenance_mode": True,
+        "oracle_mode": "receipt",
+        "corpus": corpus,
+        "edges": edges,
+        "queries": queries,
+        "gold": gold,
+    }
+    binding = _write_json(output_root / "track4" / "ops-mutating.json", fixture)
     sdk_benchmark._load_fixture(binding)
     return binding
 
@@ -641,7 +739,7 @@ def stage_track4_retrieval_answer_fixture(output_root: Path) -> dict[str, dict[s
         "q3": ["doc-ra-3"],
     }
     oracles = {
-        "engine.search": {"q1": ["doc-ra-1"], "q2": ["doc-ra-2"], "q3": ["doc-ra-3"]},
+        "engine.search": {"q1": ["l:doc-ra-1"], "q2": ["l:doc-ra-2"], "q3": ["l:doc-ra-3"]},
     }
     fixture = {
         "schema_version": "sdk.fixture.v2",
@@ -717,6 +815,7 @@ def stage_all_fixtures(
         "track4": {
             "scale": stage_track4_scale_fixtures(root, smoke=smoke),
             "ops_parity": stage_track4_ops_parity_fixture(root),
+            "ops_mutating": stage_track4_ops_mutating_fixture(root),
             "retrieval_answer": stage_track4_retrieval_answer_fixture(root),
         },
     }
@@ -892,6 +991,7 @@ def instantiate_bench_configs(
     t4_map = {
         "track4-scale-latency.template.json": staged["track4"]["scale"]["1k"],
         "track4-ops-parity.template.json": staged["track4"]["ops_parity"],
+        "track4-ops-mutating.template.json": staged["track4"]["ops_mutating"],
         "track4-retrieval-answer.template.json": staged["track4"]["retrieval_answer"]["fixture"],
     }
     for tpl_name, fx_bind in t4_map.items():

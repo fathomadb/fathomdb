@@ -30,11 +30,28 @@
       "depends_on": [
         10
       ],
+      "status": "IN_PROGRESS",
+      "sha": null,
+      "design_refs": [
+        "dev/plans/0.8.35/plan.md",
+        "dev/plans/0.8.35/scope.md",
+        "dev/plans/0.8.35/slice-20/plan.md",
+        "dev/plans/0.8.35/slice-20/design.md"
+      ]
+    },
+    {
+      "slice": 25,
+      "short": "SDK-DRIVER-PARITY",
+      "title": "Mutating and opaque-token SDK benchmark protocol (sdk.fixture.v2, sdk.driver.v2, BT-R13 per-op isolation, FrozenReadContextV1 tokens)",
+      "depends_on": [
+        10
+      ],
       "status": "NOT_STARTED",
       "sha": null,
       "design_refs": [
         "dev/plans/0.8.35/plan.md",
-        "dev/plans/0.8.35/scope.md"
+        "dev/plans/0.8.35/scope.md",
+        "dev/plans/0.8.35/slice-20/design.md"
       ]
     },
     {
@@ -42,7 +59,8 @@
       "short": "TRACKS-ONE-FOUR",
       "title": "Track 1 & Track 4 execution (Evidence Sufficiency, Embedded Retrieval vs. SQLite/LanceDB, Cross-SDK/MCP/Hardware Matrix)",
       "depends_on": [
-        20
+        20,
+        25
       ],
       "status": "NOT_STARTED",
       "sha": null,
@@ -101,6 +119,7 @@
   ],
   "remaining_ladder": [
     20,
+    25,
     30,
     40,
     45,

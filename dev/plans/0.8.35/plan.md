@@ -16,7 +16,7 @@ date: 2026-12-05
 <!-- BEGIN GENERATED release-state:0.8.35:plan-immediate-next -->
 **IMMEDIATE NEXT: Slice 20** (`COMPETITIVE-ADAPTERS`) — Competitive adapter build and $0 dry-run validation (SQLite+FTS5/sqlite-vec, LanceDB, Mem0, Graphiti/Zep, Kuzu, SurrealDB, HippoRAG-2)
 
-**Remaining ladder:** 20 → 30 → 40 → 45 → 50.<!-- END GENERATED release-state:0.8.35:plan-immediate-next -->
+**Remaining ladder:** 20 → 25 → 30 → 40 → 45 → 50.<!-- END GENERATED release-state:0.8.35:plan-immediate-next -->
 
 ## Goal
 
@@ -70,7 +70,8 @@ retrieval-quality, and evidence-sufficiency benchmarks in `docs/benchmarks/`.
 | 0–9 | Phase A prework audits, `TRACK-RUNNER-STATUS.md` reconciliation plan, Slice 9 triage, and Slice 10 plan | All | `v0.8.34` published + Slice 0 HITL rulings | Read-only audits (`prework/slice-0.md`..`slice-7.md`), `slice-9-triage.md`, and `slice-10/plan.md`. |
 | 10 | Prework prep & benchmark runner upgrade (`sdk.experiment.v2`, `competitive.experiment.v3`, 4 drivers, cross-platform RSS, CIs, legacy track reconciliation) | R35-01, R35-02 | Prework `0–9` | Reconciles `TRACK-RUNNER-STATUS.md`, upgrades `experiments/sdk_benchmark.py`, `experiments/competitive_runner.py`, `experiments/sdk_drivers/`, adds read+write MCP driver, and wires lean CI smoke tests. |
 | 20 | Competitive adapter build and `$0` dry-run validation (SQLite+FTS5/`sqlite-vec`, LanceDB, Mem0, Graphiti/Zep, Kùzu, SurrealDB, HippoRAG-2) | R35-03, R35-04, R35-05 | 10 | Builds/updates `experiments/adapters/` and `experiments/comp_drivers/` with `$0` cheap-validate + checkpoint/resume verification before priced runs. |
-| 30 | Track 1 & Track 4 execution (Evidence Sufficiency, Embedded Retrieval, Cross-SDK/MCP/Hardware Matrix) | R35-03, R35-06 | 20 | Uses RTX 3090 GPUs when available for embedding/eval; runs on verified installed `0.8.34` published or staged release-mode `0.8.35` candidate packages (never accidental dev builds). |
+| 25 | Mutating & opaque-token SDK benchmark protocol (`sdk.fixture.v2`, `sdk.driver.v2`, `BT-R13` per-op isolation, `FrozenReadContextV1` tokens) | R35-02 | 10 | Extends `sdk_benchmark.py` and the 4 drivers for mutating (`open`/`write*`/`actuate`/`erase_source`/`purge`) and frozen-evidence ops before Track 4. |
+| 30 | Track 1 & Track 4 execution (Evidence Sufficiency, Embedded Retrieval, Cross-SDK/MCP/Hardware Matrix) | R35-03, R35-06 | 20, 25 | Uses RTX 3090 GPUs when available for embedding/eval; runs on verified installed `0.8.34` published or staged release-mode `0.8.35` candidate packages (never accidental dev builds). |
 | 40 | Track 2 & Track 3 execution (Agent Memory + Property Graph / Multi-Hop) | R35-04, R35-05 | 20 | Can run parallel to 30 on separate compute/budget envelopes with resumable checkpoints (`<= $50` total LLM budget, Gemini Hydrogen). |
 | 45 | Pre-1.0 verification hardening (6 `0.8.34` adequacy items) | R35-08 | 10 | Exercises real GPU-concurrent backup/compact, `ENOSPC`, `SIGKILL`, non-`hard_link` fallback, `cargo-fuzz`, and stateful lifecycle soak without altering the frozen feature surface. |
 | 50 | Independent result audit, `docs/benchmarks/` authoring, and publication | R35-07 | 30, 40, 45 | Audits receipts, CIs, and claims against `dev/performance-benchmarking/PROGRAM.md` and `competitive-testing-requirements.md`; generates charts/tables; publishes `docs/benchmarks/` and `0.8.35` release. |

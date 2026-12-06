@@ -6,19 +6,20 @@ The [master plan](../0.8.35/plan.md), [scope](../0.8.35/scope.md), and [Slice 9 
 
 ## Current state
 
-<!-- BEGIN GENERATED release-state:0.8.35:status-current-state -->**Next is Slice 20 (COMPETITIVE-ADAPTERS), NOT_STARTED.** Completed on local `dev/0.8.35` per release state: 10 (`5c4a69c02`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.35:status-current-state -->
+<!-- BEGIN GENERATED release-state:0.8.35:status-current-state -->**Next is Slice 20 (COMPETITIVE-ADAPTERS), IN_PROGRESS.** Completed on local `dev/0.8.35` per release state: 10 (`5c4a69c02`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.35:status-current-state -->
 
 ## Slice ladder
 
 | Slice | Codename | Title | Depends on | Status |
 | --- | --- | --- | --- | --- |
 | 10 | `PREWORK-AND-RUNNER-UPGRADE` | Prework triage execution, `TRACK-RUNNER-STATUS.md` reconciliation, `sdk.experiment.v2` & `competitive.experiment.v3` runner upgrade, 4 drivers (incl. read+write MCP), cross-platform RSS, CIs, and CI smoke | Prework `0–9` | `LANDED` (`5c4a69c02`) |
-| 20 | `COMPETITIVE-ADAPTERS` | Competitive adapter build and `$0` dry-run validation (`SQLite+FTS5`/`sqlite-vec`, `LanceDB`, `Mem0`, `Graphiti/Zep`, `Kùzu`, `SurrealDB`, `HippoRAG-2`) | 10 | `NOT_STARTED` |
-| 30 | `TRACKS-ONE-FOUR` | Track 1 & Track 4 execution (Evidence Sufficiency, Embedded Retrieval vs. SQLite/LanceDB, Cross-SDK/MCP/Hardware Matrix) | 20 | `NOT_STARTED` |
+| 20 | `COMPETITIVE-ADAPTERS` | Competitive adapter build and `$0` dry-run validation (`SQLite+FTS5`/`sqlite-vec`, `LanceDB`, `Mem0`, `Graphiti/Zep`, `Kùzu`, `SurrealDB`, `HippoRAG-2`) | 10 | `IN_PROGRESS` |
+| 25 | `SDK-DRIVER-PARITY` | Mutating & opaque-token SDK benchmark protocol (`sdk.fixture.v2`, `sdk.driver.v2`, `BT-R13` per-op isolation, `FrozenReadContextV1` tokens) | 10 | `NOT_STARTED` |
+| 30 | `TRACKS-ONE-FOUR` | Track 1 & Track 4 execution (Evidence Sufficiency, Embedded Retrieval vs. SQLite/LanceDB, Cross-SDK/MCP/Hardware Matrix) | 20, 25 | `NOT_STARTED` |
 | 40 | `TRACKS-TWO-THREE` | Track 2 & Track 3 execution (Agent Memory vs. Mem0/Graphiti/Zep + Property Graph/Multi-Hop vs. Kùzu/SurrealDB/HippoRAG-2) | 20 | `NOT_STARTED` |
 | 45 | `VERIFICATION-HARDENING` | Pre-1.0 verification hardening: GPU-concurrent backup/compact, loopback/`tmpfs` `ENOSPC`, `SIGKILL` mid-import, non-`hard_link` fallback, `cargo-fuzz` export/cursor targets, and stateful lifecycle soak | 10 | `NOT_STARTED` |
 | 50 | `AUDIT-DOCS-AND-PUBLISH` | Independent result audit, `docs/benchmarks/` authoring, full qualification, and HITL-gated publication | 30, 40, 45 | `NOT_STARTED` |
 
 ## Next action
 
-<!-- BEGIN GENERATED release-state:0.8.35:status-next-action -->**Commission Slice 20 (COMPETITIVE-ADAPTERS)** — Competitive adapter build and $0 dry-run validation (SQLite+FTS5/sqlite-vec, LanceDB, Mem0, Graphiti/Zep, Kuzu, SurrealDB, HippoRAG-2). **Remaining ladder:** 20 → 30 → 40 → 45 → 50.<!-- END GENERATED release-state:0.8.35:status-next-action -->
+<!-- BEGIN GENERATED release-state:0.8.35:status-next-action -->**Continue Slice 20 (COMPETITIVE-ADAPTERS)** — Competitive adapter build and $0 dry-run validation (SQLite+FTS5/sqlite-vec, LanceDB, Mem0, Graphiti/Zep, Kuzu, SurrealDB, HippoRAG-2). **Remaining ladder:** 20 → 25 → 30 → 40 → 45 → 50.<!-- END GENERATED release-state:0.8.35:status-next-action -->

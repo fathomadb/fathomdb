@@ -6,7 +6,7 @@ The [master plan](../0.8.35/plan.md), [scope](../0.8.35/scope.md), and [Slice 9 
 
 ## Current state
 
-<!-- BEGIN GENERATED release-state:0.8.35:status-current-state -->**Next is Slice 25 (SDK-DRIVER-PARITY), NOT_STARTED.** Completed on local `dev/0.8.35` per release state: 10 (`5c4a69c02`) · 20 (`5495c79dd`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.35:status-current-state -->
+<!-- BEGIN GENERATED release-state:0.8.35:status-current-state -->**Next is Slice 25 (SDK-DRIVER-PARITY), IN_PROGRESS.** Completed on local `dev/0.8.35` per release state: 10 (`5c4a69c02`) · 20 (`5495c79dd`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.35:status-current-state -->
 
 ## Slice ladder
 
@@ -22,4 +22,4 @@ The [master plan](../0.8.35/plan.md), [scope](../0.8.35/scope.md), and [Slice 9 
 
 ## Next action
 
-<!-- BEGIN GENERATED release-state:0.8.35:status-next-action -->**Commission Slice 25 (SDK-DRIVER-PARITY)** — Mutating and opaque-token SDK benchmark protocol (sdk.fixture.v2, sdk.driver.v2, BT-R13 per-op isolation, FrozenReadContextV1 tokens). **Remaining ladder:** 25 → 30 → 40 → 45 → 50.<!-- END GENERATED release-state:0.8.35:status-next-action -->
+<!-- BEGIN GENERATED release-state:0.8.35:status-next-action -->**Continue Slice 25 (SDK-DRIVER-PARITY)** — Mutating and opaque-token SDK benchmark protocol (sdk.fixture.v2, sdk.driver.v2, BT-R13 per-op isolation, FrozenReadContextV1 tokens). **Remaining ladder:** 25 → 30 → 40 → 45 → 50.<!-- END GENERATED release-state:0.8.35:status-next-action -->

@@ -1,4 +1,6 @@
-# Competitive experiments and runner
+# Competitive experiments and runner (`competitive.experiment.v1` / `v3`)
+
+> **0.8.35 Note:** `experiment.example.json` (`competitive.experiment.v1`, `0.8.27`) is retained as a historical v1 fixture. For `0.8.35` (`R35-01`, `R35-03`–`R35-05`), use [`experiment-v3.example.json`](experiment-v3.example.json) (`competitive.experiment.v3`, `$50` / Gemini Hydrogen budget).
 
 Copy [`experiment.example.json`](experiment.example.json) for a repeatable local
 experiment. This is one versioned input file: `run` contains the product,

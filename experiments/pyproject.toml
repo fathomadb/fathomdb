@@ -1,0 +1,17 @@
+[project]
+name = "fathomdb-experiments"
+version = "0.8.35"
+description = "Isolated benchmark and competitive evaluation dependencies for FathomDB experiments/ (never shipped in fathomdb wheels)"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+competitors = [
+  "lancedb>=0.20,<1",
+  "pyarrow>=18,<21",
+  "sqlite-vec>=0.1.6,<1",
+  "mem0ai>=0.1.90,<1",
+  "graphiti-core>=0.11,<1",
+  "kuzu>=0.9,<1",
+  "hipporag>=2.0,<3",
+]

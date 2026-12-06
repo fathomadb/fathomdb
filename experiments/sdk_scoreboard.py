@@ -16,17 +16,33 @@ from experiments import _lib, competitive_product, sdk_answer, sdk_benchmark
 FAMILIES = ("latency_capacity", "retrieval", "answer")
 _METRICS = {
     "latency_capacity": {
-        "p50_ms", "p95_ms", "p99_ms", "queries_per_s",
-        "database_bytes", "driver_peak_rss_bytes",
+        "p50_ms",
+        "p95_ms",
+        "p99_ms",
+        "ci95_low_ms",
+        "ci95_high_ms",
+        "queries_per_s",
+        "ingest_to_ready_ms",
+        "database_bytes",
+        "driver_peak_rss_bytes",
     },
     "retrieval": {
         "p50_ms",
         "p95_ms",
         "p99_ms",
+        "ci95_low_ms",
+        "ci95_high_ms",
         "recall_at_10",
         "mrr",
         "ndcg_at_10",
         "negative_abstention",
+        "complete_evidence_recall",
+        "exact_citation_accuracy",
+        "abstention_precision",
+        "abstention_recall",
+        "abstention_f1",
+        "historical_path_exact_match",
+        "scope_isolation_violations",
     },
     "answer": {
         "answer_accuracy",
@@ -36,6 +52,8 @@ _METRICS = {
         "cost_usd",
         "answer_ms",
         "judge_ms",
+        "tokens_per_verified_answer",
+        "tool_calls_per_verified_answer",
     },
 }
 _ID = re.compile(r"[a-z][a-z0-9-]*\Z")
@@ -421,7 +439,7 @@ def build_scoreboard(
     receipts_root = Path(receipts_root)
     plan = _read_json(plan_path)
     plan_sha = _sha(plan_path)
-    _require(plan.get("schema_version") == "sdk.experiment.v1", "plan schema")
+    _require(plan.get("schema_version") in {"sdk.experiment.v1", "sdk.experiment.v2"}, "plan schema")
     _require(
         isinstance(plan.get("suite_id"), str)
         and _ID.fullmatch(plan["suite_id"]) is not None,
@@ -445,7 +463,7 @@ def build_scoreboard(
     for arm in plan["arms"]:
         _require(
             isinstance(arm, dict)
-            and arm.get("sdk") in {"python", "typescript", "rust"},
+            and arm.get("sdk") in {"python", "typescript", "rust", "mcp"},
             "SDK arm",
         )
     expected = [

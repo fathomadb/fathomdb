@@ -366,6 +366,17 @@ else
   fail "scripts/agent-lint.sh does not invoke check-dev-hygiene.sh"
 fi
 
+# Arm 10h: Benchmark hygiene (4b) warns on banned trace suffixes & nested target/ under experiments/.
+FIX_BENCH="$TMP_ROOT/fix-bench"
+make_valid_repo "$FIX_BENCH"
+mkdir -p "$FIX_BENCH/experiments/comp_drivers/foo/target"
+: > "$FIX_BENCH/experiments/trace.sqlite"
+git -C "$FIX_BENCH" add experiments/trace.sqlite >/dev/null 2>&1
+git -C "$FIX_BENCH" commit -q -m "add banned bench trace"
+assert_loud_warn "experiments/ banned trace & nested target/ emit loud warnings" \
+  "banned raw trace/archive under benchmark tree: experiments/trace.sqlite" \
+  bash "$CHECKER" --root "$FIX_BENCH"
+
 # Arm 11: Real repository passes cleanly.
 assert_pass "real repository passes scripts/check-dev-hygiene.sh cleanly" \
   bash "$CHECKER" --root "$REPO_ROOT"

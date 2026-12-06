@@ -71,6 +71,12 @@ tier   = "dev-tooling"
 note   = "standalone coverage-guided fuzzing workspace; excluded from root Cargo workspace and never shipped"
 
 [[rule]]
+prefix = "experiments/pyproject.toml"
+action = "tier"
+tier = "eval-only"
+note = "isolated competitive benchmark dependency manifest; never shipped in fathomdb wheels"
+
+[[rule]]
 prefix = "experiments/comp_drivers/"
 action = "tier"
 tier = "eval-only"

@@ -109,11 +109,11 @@ receipts, not inferred from a branch name or narration.
 | GLOBAL-01 | complete | Global sensemaking: can a bounded source-linked coverage treatment close the first run's coverage gap without losing directness, attribution, lifecycle fidelity, or acceptable cost? | Complete: the 39-question held-out comparison rejected `global_lazy_coverage_v1` on headline quality and assertion recall. Retain the source-linked map-reduce control; grounding and efficiency gains do not earn adoption. | [track plan](tracks/global-01-native-graphrag.md) · result · [receipt](../../experiments/runs/global-01-lazy-coverage-20260829T2159Z-60b3642c/record.json) |
 | REASON-01 | complete, rejected | Multi-hop treatment eligibility and native HippoRAG-2 comparison: can an explicit FathomDB relationship profile improve the diagnosed multi-hop gap, and how does an accepted treatment compare with the native system? | `protected_multiquery_v1` remains rejected. Compact-ledger v2 completed all 109 consumed-cohort cases and fixed the v1 abstention/continuation flaw, but lost 9.17 points groundedness and 5.50 points attribution versus A0. Close the offshoot; no confirmation, native comparison, or MEMORY-01 refresh is eligible. | [track plan](tracks/reason-01-native-hipporag2.md) · held-out result · v2 result · [v2 receipt](../../experiments/runs/reason-01-compact-ledger-v2-20260830T2156Z-572f51ea/record.json) |
 | SEARCH-01 | complete | IR-C FTS population: establish a FathomDB-only descriptive retrieval baseline. | Complete historical baseline; not a competitor, answer-quality, lifecycle, or latency claim. | [track plan](tracks/search-01-ir-c-baseline.md) |
-| COMP-01 | P1 | NFCorpus FTS: how do FathomDB 0.8.27 and local LanceDB compare on the same 3,633 documents and 323 test queries? | Preparing the FathomDB arm; no measured result. | [track plan](tracks/comp-01-nfcorpus-fts.md) · campaign design |
+| COMP-01 | Complete historical (`0.8.27`) | NFCorpus FTS: how do FathomDB 0.8.27 and local LanceDB compare on the same 3,633 documents and 323 test queries? | Executed `comp-01-comp01-3633-20261016T1755Z-b9aa1214` (plus `comp-02a`/`02b`, `comp-03` in `experiments/index.jsonl`); superseded by `0.8.35` Track 1 (`R35-03`). | [track plan](tracks/comp-01-nfcorpus-fts.md) |
 
 ## Execution order
 
-Every track below is governed by the Codex-native
+Every track below is governed by the cross-harness
 [Track Runner control](TRACK-RUNNER.md): a coordinator integrates isolated,
 reviewed worker lanes; it is not a release-ladder workflow. The control fixes
 the worker handoff, review, WIP, and authorization boundaries for the duration
@@ -247,6 +247,10 @@ Before execution, the track plan must name its inputs, run, decision rule, and
 stop condition. Put parameter lists in configuration rather than expanding the
 plan. Do not let this portfolio overview become an executable measurement
 contract.
+
+## `0.8.35` Benchmark Program (`R35-01`..`R35-07`)
+
+For `0.8.35`, [0.8.35/plan.md](../plans/0.8.35/plan.md) and [competitive-testing-requirements.md](competitive-testing-requirements.md) supersede the `0.8.25`–`0.8.28` historical tracks above (`COMP-01`–`COMP-03` and `slice95-tc5-release-fidelity` executed `2026-10-16`..`2026-11-05` in `experiments/index.jsonl`). Note: `dev/performance-benchmarking/gauntlet-v1.2/results/graph-retrieval-01-historical-300-0.8.26.record.json` is retained as a frozen `0.8.26` historical exception; all `0.8.35` receipts live in `experiments/runs/<run-id>/` with raw multi-hundred-MB traces stored out-of-repo under `/mnt/data/fathomdb-bench-traces/` (`FATHOMDB_BENCH_TRACE_ROOT`).
 
 ## Potential later work
 

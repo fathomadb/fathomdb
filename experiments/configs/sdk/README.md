@@ -1,4 +1,6 @@
-# Cross-SDK synthetic experiment file
+# Cross-SDK synthetic experiment file (`sdk.experiment.v1` / `v2`)
+
+> **0.8.35 Note:** `synthetic-fts.example.json` (`sdk.experiment.v1`, `0.8.27`) is retained as a historical v1 fixture. For `0.8.35` (`R35-01`, `R35-02`), use [`sdk-v2.example.json`](sdk-v2.example.json) (`sdk.experiment.v2`, 4 drivers including `fathomdb-mcp`).
 
 Copy [`synthetic-fts.example.json`](synthetic-fts.example.json),
 [`synthetic-fixture.json`](synthetic-fixture.json), and one

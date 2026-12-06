@@ -50,11 +50,10 @@ survivors even after tracer death. If bounded cleanup cannot prove quiescence,
 the tool retains FD9 custody and refuses qualification until owned work ends;
 failed or uncertain cleanup records cannot qualify offline either.
 
-Run only after exclusive GPU handoff, with the selected lease inherited on FD9.
-The Windchill lock is
-`/mnt/data/tmp2/fathomdb-0829-continuation/slice30-gd/locks/GPU-5f9cfc90-2be1-06a7-ce39-5a6d294b209b.lock`,
-inode8532374. `--help` lists required archive, interpreter, Node, model-cache,
-CUDA-library and new output paths. No image provisioning or publication occurs.
+Run only after exclusive GPU handoff, with the selected lease inherited on FD9
+(parameterized host GPU lock path; see `scripts/release/cuda-cpu-nonuse.py --help`
+for required archive, interpreter, Node, model-cache, CUDA-library, and output
+paths). No image provisioning or publication occurs.
 
 ```bash
 python3 scripts/release/cuda-cpu-nonuse.py --help
@@ -71,9 +70,11 @@ the eval-run index below keeps its existing scope.
 ## The standing rules
 
 1. **An experiment is a typed CONFIG + an index line + a durable record — never
-   a forked script.** New experiments are new config files (the
-   `eval/*/config.py` / acquire `_config.py` convention), not bespoke runners
-   with inlined constants.
+   a forked script.** New experiments are new config files under
+   `experiments/configs/<track>/` (`sdk.experiment.v2` /
+   `competitive.experiment.v3` for `0.8.35`), not bespoke runners with inlined
+   constants. Raw multi-hundred-MB benchmark traces belong outside git under
+   `/mnt/data/fathomdb-bench-traces/` (override via `FATHOMDB_BENCH_TRACE_ROOT`).
 2. **Config is typed and consumed-or-loudly-rejected.** An unknown or missing
    field raises at load; the same discipline governs `record.json` (see
    `_lib.record_from_dict`).

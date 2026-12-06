@@ -22,6 +22,8 @@ from experiments.fathomdb_test_setup import prepare_test_database
 
 
 PLAN_SCHEMA = "sdk.experiment.v1"
+PLAN_SCHEMA_V2 = "sdk.experiment.v2"
+PLAN_SCHEMAS = {PLAN_SCHEMA, PLAN_SCHEMA_V2}
 RESULT_SCHEMA = "sdk.result.v1"
 DRIVER_SCHEMA = "sdk.driver.v1"
 _ROOT = Path(__file__).resolve().parents[1]
@@ -30,10 +32,31 @@ _ID = re.compile(r"[a-z][a-z0-9-]*\Z")
 _FAMILIES = {"latency_capacity", "retrieval", "answer"}
 _METRICS = {
     "latency_capacity": {
-        "p50_ms", "p95_ms", "p99_ms", "queries_per_s",
-        "database_bytes", "driver_peak_rss_bytes",
+        "p50_ms",
+        "p95_ms",
+        "p99_ms",
+        "ci95_low_ms",
+        "ci95_high_ms",
+        "queries_per_s",
+        "ingest_to_ready_ms",
+        "database_bytes",
+        "driver_peak_rss_bytes",
     },
-    "retrieval": {"recall_at_10", "mrr", "ndcg_at_10", "negative_abstention"},
+    "retrieval": {
+        "recall_at_10",
+        "mrr",
+        "ndcg_at_10",
+        "negative_abstention",
+        "ci95_low_ms",
+        "ci95_high_ms",
+        "complete_evidence_recall",
+        "exact_citation_accuracy",
+        "abstention_precision",
+        "abstention_recall",
+        "abstention_f1",
+        "historical_path_exact_match",
+        "scope_isolation_violations",
+    },
     "answer": {
         "answer_accuracy",
         "answer_f1",
@@ -42,6 +65,8 @@ _METRICS = {
         "cost_usd",
         "answer_ms",
         "judge_ms",
+        "tokens_per_verified_answer",
+        "tool_calls_per_verified_answer",
     },
 }
 
@@ -118,6 +143,9 @@ def wrapper_sha256(
         return _wrapper_digest(root, {".js", ".ts", ".json"})
     if sdk == "rust":
         return native_sha256
+    if sdk == "mcp":
+        driver_digest = _digest(_ROOT / "experiments/sdk_drivers/mcp_driver.py")
+        return hashlib.sha256(f"{driver_digest}:{native_sha256}".encode("ascii")).hexdigest()
     raise ValueError("unknown SDK")
 
 
@@ -171,21 +199,24 @@ def _positive_int(value: object, name: str, *, zero: bool = False) -> int:
 def load_plan(path: str | Path) -> tuple[dict[str, Any], str]:
     """Read a closed suite definition and return its unchanged byte digest."""
     raw = Path(path).read_bytes()
-    plan = _exact(
-        json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object),
-        "sdk experiment",
-        {
-            "schema_version",
-            "program_track",
-            "suite_id",
-            "fixtures",
-            "arms",
-            "cases",
-            "sampling",
-            "output",
-        },
+    parsed = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
+    base_keys = {
+        "schema_version",
+        "program_track",
+        "suite_id",
+        "fixtures",
+        "arms",
+        "cases",
+        "sampling",
+        "output",
+    }
+    optional_v2 = (
+        {"title", "notes"} & set(parsed)
+        if isinstance(parsed, dict) and parsed.get("schema_version") == PLAN_SCHEMA_V2
+        else set()
     )
-    if plan["schema_version"] != PLAN_SCHEMA:
+    plan = _exact(parsed, "sdk experiment", base_keys | optional_v2)
+    if plan["schema_version"] not in PLAN_SCHEMAS:
         raise ValueError("sdk experiment schema_version mismatch")
     track = plan["program_track"]
     if track is not None and (
@@ -207,13 +238,13 @@ def load_plan(path: str | Path) -> tuple[dict[str, Any], str]:
     if "answer_gold" in fixtures:
         _binding(fixtures["answer_gold"], "fixtures.answer_gold")
     arms = plan["arms"]
-    if not isinstance(arms, list) or not arms or len(arms) > 3:
-        raise ValueError("arms must contain one to three SDKs")
+    if not isinstance(arms, list) or not arms or len(arms) > 4:
+        raise ValueError("arms must contain one to four SDK/MCP drivers")
     seen_arms: set[str] = set()
     for position, item in enumerate(arms):
         arm = _exact(item, f"arms[{position}]", {"sdk", "artifact"})
         sdk = arm["sdk"]
-        if sdk not in {"python", "typescript", "rust"} or sdk in seen_arms:
+        if sdk not in {"python", "typescript", "rust", "mcp"} or sdk in seen_arms:
             raise ValueError("arms must have distinct known SDKs")
         seen_arms.add(sdk)
         _binding(arm["artifact"], f"arms[{position}].artifact")
@@ -302,6 +333,21 @@ def load_plan(path: str | Path) -> tuple[dict[str, Any], str]:
             "engine.search_text_only": {"query_set", "limit", "view"},
             "engine.search_projected_text": {"query_set", "limit", "view", "name", "filter"},
             "engine.search": {"query_set", "limit", "view", "use_default_embedder"},
+            "engine.search_frozen": {"query_set", "limit", "view"},
+            "engine.search_expand_frozen": {"query_set", "limit", "depth", "view"},
+            "engine.search_with_evidence": {"query_set", "limit", "view"},
+            "engine.resolve_evidence": {"view"},
+            "engine.resolve_evidence_many": {"view"},
+            "engine.resolve_graph_evidence": {"depth", "view"},
+            "engine.freeze_read_context": {"view"},
+            "engine.open": {"view"},
+            "engine.write": {"view"},
+            "engine.write_with_options": {"view"},
+            "engine.actuate": {"view"},
+            "engine.erase_source": {"view"},
+            "engine.purge": {"view"},
+            "graph.expand": {"depth", "view"},
+            "graph.search_expand": {"query_set", "limit", "depth", "view"},
             "read.get": {"view"},
         }.get(operation_id, {"depth", "view"})
         arguments = _exact(case["arguments"], "case.arguments", keys)
@@ -310,7 +356,14 @@ def load_plan(path: str | Path) -> tuple[dict[str, Any], str]:
                 raise ValueError("parity setup does not match its operation")
         elif operation_id in {"engine.search_projected_text", "engine.search"}:
             raise ValueError("projected and hybrid search are measured only through parity setups")
-        if operation_id in {"engine.search_projected_text", "engine.search"}:
+        if operation_id in {
+            "engine.search_projected_text",
+            "engine.search",
+            "engine.search_frozen",
+            "engine.search_expand_frozen",
+            "engine.search_with_evidence",
+            "graph.search_expand",
+        }:
             if arguments["query_set"] != "all":
                 raise ValueError("unsupported query_set")
             _positive_int(arguments["limit"], "arguments.limit")
@@ -318,7 +371,13 @@ def load_plan(path: str | Path) -> tuple[dict[str, Any], str]:
             if arguments["query_set"] != "all":
                 raise ValueError("unsupported query_set")
             _positive_int(arguments["limit"], "arguments.limit")
-        if operation_id == "graph.neighbors":
+        if operation_id in {
+            "graph.neighbors",
+            "graph.expand",
+            "graph.search_expand",
+            "engine.search_expand_frozen",
+            "engine.resolve_graph_evidence",
+        }:
             depth = _positive_int(arguments["depth"], "arguments.depth")
             if depth > 3:
                 raise ValueError("graph depth exceeds registered bound")
@@ -393,7 +452,7 @@ def preflight(plan_path: str | Path, output_root: str | Path) -> dict[str, Any]:
         path = Path(binding["path"]).resolve(strict=True)
         if not path.is_file() or _digest(path) != binding["sha256"]:
             raise ValueError("input or SDK artifact digest drift")
-    return {"schema_version": PLAN_SCHEMA, "plan_sha256": plan_sha, "plan": plan}
+    return {"schema_version": plan["schema_version"], "plan_sha256": plan_sha, "plan": plan}
 
 
 def validate_experiment(
@@ -538,7 +597,7 @@ def _publishable_metrics(
         return {
             key: value
             for key, value in metrics.items()
-            if key not in {"p50_ms", "p95_ms", "p99_ms", "queries_per_s"}
+            if key not in {"p50_ms", "p95_ms", "p99_ms", "ci95_low_ms", "ci95_high_ms", "queries_per_s"}
         }
     return metrics
 
@@ -583,8 +642,8 @@ def _load_arm(sdk: str, binding: dict[str, str]) -> dict[str, Any]:
         not isinstance(item, str) for item in arm["features"]
     ):
         raise ValueError("arm features invalid")
-    if arm["device"] != "cpu":
-        raise ValueError("only explicit CPU synthetic SDK arms are implemented")
+    if arm["device"] not in {"cpu", "cuda", "orin"}:
+        raise ValueError("arm device must be cpu, cuda, or orin")
     for name in ("runtime", "driver", "native", "bootstrap_cli"):
         _verified_binding(arm[name], f"arm.{name}")
     if "package_root" in arm and (sdk != "typescript" or not Path(arm["package_root"]).is_absolute()):
@@ -620,6 +679,18 @@ def _driver_command(arm: dict[str, Any], request_path: Path) -> list[str]:
         ):
             raise ValueError("TypeScript driver is not the fixed repository module")
         return [runtime, driver, str(request_path)]
+    if sdk == "mcp":
+        if (
+            Path(driver).resolve()
+            != (_ROOT / "experiments/sdk_drivers/mcp_driver.py").resolve()
+        ):
+            raise ValueError("MCP driver is not the fixed repository module")
+        return [
+            runtime,
+            "-m",
+            "experiments.sdk_drivers.mcp_driver",
+            str(request_path),
+        ]
     if Path(driver).resolve() != Path(arm["native"]["path"]).resolve():
         raise ValueError("Rust driver binary must be its attested native artifact")
     return [driver, str(request_path)]
@@ -697,11 +768,15 @@ def _prepare_repetition(
     setup: str = "canonical-nodes-v1",
 ) -> tuple[Path, dict[str, Any]]:
     dense = setup == "parity-dense-v1"
+    hw_device = "cuda:0" if (dense and arm["device"] in {"cuda", "orin"}) else "cpu"
+    import time
+
+    ingest_started = time.perf_counter_ns()
     prepared = prepare_test_database(
         root,
         test_id=f"rep-{repetition}",
-        embed_device="cpu",
-        rerank_device="cpu",
+        embed_device=hw_device,
+        rerank_device=hw_device,
         embedder="default" if dense else "none",
         warm_cache=dense,
         check_reranker=False,
@@ -709,11 +784,13 @@ def _prepare_repetition(
     )
     if setup in PARITY_SETUPS:
         populate_parity_database(prepared.database_path, parity_fixture(fixture))
+        ingest_to_ready_ms = (time.perf_counter_ns() - ingest_started) / 1_000_000.0
         return prepared.database_path, {
             "setup_sha256": _digest(prepared.config_path),
             "doctor_sha256": _digest(prepared.doctor_path),
             "database_sha256": _digest(prepared.database_path),
             "database_bytes": _database_bytes(prepared.database_path),
+            "ingest_to_ready_ms": ingest_to_ready_ms,
             "bootstrap": _bootstrap_identity(),
         }
     from fathomdb import Engine
@@ -733,11 +810,13 @@ def _prepare_repetition(
         engine.drain(timeout_s=30)
     finally:
         engine.close()
+    ingest_to_ready_ms = (time.perf_counter_ns() - ingest_started) / 1_000_000.0
     return prepared.database_path, {
         "setup_sha256": _digest(prepared.config_path),
         "doctor_sha256": _digest(prepared.doctor_path),
         "database_sha256": _digest(prepared.database_path),
         "database_bytes": _database_bytes(prepared.database_path),
+        "ingest_to_ready_ms": ingest_to_ready_ms,
         "bootstrap": _bootstrap_identity(),
     }
 
@@ -790,13 +869,37 @@ def _database_metric(setup_witnesses: list[dict[str, Any]]) -> int:
     return max(values)
 
 
+def bootstrap_ci95(
+    values: list[float], *, seed: int = 0, resamples: int = 1000
+) -> tuple[float, float]:
+    """Compute paired bootstrap 95% confidence interval for the sample mean."""
+    if not values:
+        raise ValueError("bootstrap_ci95 requires at least one observation")
+    if len(values) == 1:
+        return (float(values[0]), float(values[0]))
+    rng = random.Random(seed)
+    n = len(values)
+    means: list[float] = []
+    for _ in range(resamples):
+        sample = [values[rng.randrange(n)] for _ in range(n)]
+        means.append(sum(sample) / n)
+    means.sort()
+    low_idx = max(0, int(0.025 * (len(means) - 1)))
+    high_idx = min(len(means) - 1, int(0.975 * (len(means) - 1)))
+    return (means[low_idx], means[high_idx])
+
+
 def _nearest(values: list[float], fraction: float) -> float:
     ordered = sorted(values)
     return ordered[max(0, math.ceil(len(ordered) * fraction) - 1)]
 
 
 def _aggregate(
-    case: dict[str, Any], samples: list[dict[str, Any]], fixture: dict[str, Any]
+    case: dict[str, Any],
+    samples: list[dict[str, Any]],
+    fixture: dict[str, Any],
+    *,
+    seed: int = 0,
 ) -> tuple[dict[str, float], dict[str, list[str]]]:
     queries = [row["id"] for row in fixture["queries"]]
     expected_count = len(queries)
@@ -835,6 +938,10 @@ def _aggregate(
     if set(ordered_ids) != set(queries):
         raise ValueError("driver omitted a query")
     metrics: dict[str, float] = {"p50_ms": _nearest(times, 0.5)}
+    if len(times) >= 2:
+        ci_lo, ci_hi = bootstrap_ci95(times, seed=seed)
+        metrics["ci95_low_ms"] = ci_lo
+        metrics["ci95_high_ms"] = ci_hi
     if len(times) >= 20:
         metrics["p95_ms"] = _nearest(times, 0.95)
     if len(times) >= 100:
@@ -1004,6 +1111,9 @@ def _run_cell_repetition(state: dict[str, Any], repetition: int) -> None:
             request["normalizer"] = "ordered_hits"
         if "package_root" in arm:
             request["package_root"] = arm["package_root"]
+        if arm["sdk"] == "mcp":
+            request["mcp_bin"] = arm["native"]["path"]
+            request["sdk_version"] = arm["sdk_version"]
         response = _invoke_driver(arm, request, rep_root, 120 if parity else 35)
         _write_json(rep_root / "response.json", response)
         if response.get("status") != "complete":
@@ -1104,12 +1214,21 @@ def _finish_cell(state: dict[str, Any]) -> dict[str, Any]:
     oracle_status = "unverified"
     if state["status"] == "complete":
         try:
-            metrics, ordered_ids = _aggregate(case, state["all_samples"], fixture)
+            metrics, ordered_ids = _aggregate(
+                case, state["all_samples"], fixture, seed=plan["sampling"]["seed"]
+            )
             oracle_status = (
                 "verified" if case["setup"] in PARITY_SETUPS else _check_oracle(case, fixture, ordered_ids)
             )
             metrics = _publishable_metrics(case, metrics, oracle_status)
             if case["family"] == "latency_capacity":
+                ingest_vals = [
+                    float(w["ingest_to_ready_ms"])
+                    for w in state["setup_witnesses"]
+                    if isinstance(w.get("ingest_to_ready_ms"), (int, float))
+                ]
+                if ingest_vals:
+                    metrics["ingest_to_ready_ms"] = _nearest(ingest_vals, 0.5)
                 try:
                     metrics["database_bytes"] = _database_metric(state["setup_witnesses"])
                 except ValueError:

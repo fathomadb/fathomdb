@@ -283,15 +283,9 @@ async function run(request) {
     engine = undefined;
     response.samples = samples;
     response.status = 'complete';
-    if (process.platform === 'linux') {
-      try {
-        const match = /^VmHWM:\s+(\d+)\s+kB$/m.exec(readFileSync('/proc/self/status', 'utf8'));
-        if (match) {
-          response.resources = { driver_peak_rss_bytes: Number(match[1]) * 1024 };
-        }
-      } catch {
-        // A missing procfs observation leaves the requested capacity metric unavailable.
-      }
+    const peakRss = peakRssBytes();
+    if (peakRss !== undefined) {
+      response.resources = { driver_peak_rss_bytes: peakRss };
     }
   } catch (error) {
     response.error = typedError(error);
@@ -305,6 +299,22 @@ async function run(request) {
     }
   }
   return response;
+}
+
+function peakRssBytes() {
+  if (process.platform === 'linux') {
+    try {
+      const match = /^VmHWM:\s+(\d+)\s+kB$/m.exec(readFileSync('/proc/self/status', 'utf8'));
+      if (match) return Number(match[1]) * 1024;
+    } catch {
+      return undefined;
+    }
+  }
+  if (typeof process.resourceUsage === 'function') {
+    const maxRss = process.resourceUsage().maxRSS;
+    if (Number.isFinite(maxRss) && maxRss > 0) return Number(maxRss) * 1024;
+  }
+  return undefined;
 }
 
 async function main() {

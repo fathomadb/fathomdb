@@ -366,9 +366,11 @@ fn binary_sha256() -> Result<String, DriverError> {
     let path = std::env::current_exe()
         .map_err(|_| DriverError::protocol("cannot resolve driver binary"))?;
     let bytes = fs::read(path).map_err(|_| DriverError::protocol("cannot read driver binary"))?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    let digest = Sha256::digest(bytes);
+    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+#[cfg(target_os = "linux")]
 fn peak_rss_bytes() -> Option<u64> {
     let status = fs::read_to_string("/proc/self/status").ok()?;
     status.lines().find_map(|line| {
@@ -379,6 +381,81 @@ fn peak_rss_bytes() -> Option<u64> {
             .ok()?
             .checked_mul(1024)
     })
+}
+
+#[cfg(target_os = "macos")]
+fn peak_rss_bytes() -> Option<u64> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Timeval {
+        tv_sec: i64,
+        tv_usec: i32,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct Rusage {
+        ru_utime: Timeval,
+        ru_stime: Timeval,
+        ru_maxrss: i64,
+        _rest: [i64; 13],
+    }
+    extern "C" {
+        fn getrusage(who: i32, rusage: *mut Rusage) -> i32;
+    }
+    let mut usage = Rusage::default();
+    // Safety: `usage` is a valid stack-allocated POD struct matching macOS `struct rusage`.
+    let rc = unsafe { getrusage(0, &mut usage) };
+    if rc == 0 && usage.ru_maxrss > 0 {
+        Some(usage.ru_maxrss as u64)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn peak_rss_bytes() -> Option<u64> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut core::ffi::c_void;
+    }
+    #[link(name = "psapi")]
+    extern "system" {
+        fn GetProcessMemoryInfo(
+            process: *mut core::ffi::c_void,
+            counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+    }
+    let mut counters = ProcessMemoryCounters {
+        cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+        ..Default::default()
+    };
+    // Safety: `GetCurrentProcess()` returns the current process pseudo-handle and `counters` is stack-allocated.
+    let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
+    if ok != 0 {
+        Some(counters.peak_working_set_size as u64)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn peak_rss_bytes() -> Option<u64> {
+    None
 }
 
 fn identity(native_sha256: Option<&str>) -> Value {

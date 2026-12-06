@@ -7,6 +7,9 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - "experiments/comp_drivers/surrealdb/Cargo.lock"
+      - "experiments/sdk_drivers/rust/Cargo.lock"
+      - "experiments/pyproject.toml"
       - "deny.toml"
       - ".cargo/audit.toml"
       - "package-lock.json"
@@ -40,7 +43,10 @@ jobs:
       - name: Run cargo deny check
         run: cargo deny --features default-embedder check
       - name: Run cargo audit
-        run: cargo audit
+        run: |
+          cargo audit
+          cargo audit --file experiments/comp_drivers/surrealdb/Cargo.lock
+          cargo audit --file experiments/sdk_drivers/rust/Cargo.lock
 
   npm-audit:
     name: npm audit (root & src/ts)
@@ -80,6 +86,34 @@ jobs:
               print("src/python runtime dependencies = [] (0 shipped PyPI deps)")
               sys.exit(0)
           req = pathlib.Path("/tmp/fathomdb-shipped-reqs.txt")
+          req.write_text("\n".join(deps) + "\n")
+          subprocess.check_call([sys.executable, "-m", "pip_audit", "-r", str(req)])
+          PY
+
+  pip-audit-experiments:
+    name: Python pip-audit (eval-only experiments/ manifest)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-python@ece7cb06caefa5fff7419806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.12"
+      - name: Install pip-audit
+        run: python -m pip install --upgrade pip "pip-audit==2.9.0"
+      - name: Audit eval-only benchmark dependencies (experiments/pyproject.toml)
+        run: |
+          python - <<'PY'
+          import tomllib, pathlib, subprocess, sys
+          exp = tomllib.loads(pathlib.Path("experiments/pyproject.toml").read_text())
+          deps = list(exp.get("project", {}).get("dependencies", []))
+          for group_deps in exp.get("project", {}).get("optional-dependencies", {}).values():
+              deps.extend(group_deps)
+          if not deps:
+              print("experiments dependencies = []")
+              sys.exit(0)
+          req = pathlib.Path("/tmp/fathomdb-experiments-reqs.txt")
           req.write_text("\n".join(deps) + "\n")
           subprocess.check_call([sys.executable, "-m", "pip_audit", "-r", str(req)])
           PY

@@ -5,20 +5,25 @@ Current coordination state for the
 [`experiments/`](../../experiments/README.md) holds execution receipts and the
 append-only evidence index.
 
-- **Last reconciled:** 2026-10-13
-- **Branch:** `main`
+- **Last reconciled:** 2026-12-05 (`0.8.35` Slice 10)
+- **Branch:** `dev/0.8.35`
 
 ## Immediate sequence
 
-No data-generating run is active. The three graph benchmark cells and their
-optional gauntlet suite are implemented, and the zero-paid-model smoke passes.
-GRAPH-RETRIEVAL-01's GPU-only seed qualification and historical-300 scored run
-are complete. Both native expansion depths produced a 100% no-op rate and zero
-retrieval delta on the qualified frozen seeds.
-COMP-01 is preparing the first CPU-only FathomDB NFCorpus FTS cell; no measured
-attempt has been run.
+Pre-`0.8.35` tracks (`0.8.25`–`0.8.28`, including `COMP-01`..`COMP-03` and `SCALE-01` `slice95-tc5-release-fidelity`) are reconciled as **historical / superseded**. Active `0.8.35` benchmark tracks (`R35-03`..`R35-06`, governed by [0.8.35/plan.md](../plans/0.8.35/plan.md)) are queued behind Slice 10 runner upgrades (`sdk.experiment.v2`, `competitive.experiment.v3`, 4 drivers incl. read+write `fathomdb-mcp`) and Slice 20 `$0` dry-run validation.
+
+## `0.8.35` Active Benchmark Tracks (`R35-03`..`R35-06`)
+
+| Track | State | Next action or condition |
+| --- | --- | --- |
+| `0.8.35` Track 1 (`R35-03`: Evidence Sufficiency & Embedded Retrieval vs. SQLite+FTS5/`sqlite-vec`, LanceDB) | Queued (Slice 20/30) | Build `competitive.experiment.v3` adapters & run `$0` dry-run in Slice 20; execute on `0.8.35` candidate in Slice 30. |
+| `0.8.35` Track 2 (`R35-04`: Agent Memory vs. Mem0 OSS, Graphiti/Zep, naive RAG) | Queued (Slice 20/40) | Build LoCoMo + LongMemEval adapters (`<= $50` cap, Gemini Hydrogen) in Slice 20; execute in Slice 40. |
+| `0.8.35` Track 3 (`R35-05`: Property Graph & Multi-Hop vs. Kùzu, SurrealDB, HippoRAG-2) | Queued (Slice 20/40) | Build 1–3 hop property/`as_of` + MuSiQue adapters in Slice 20; execute in Slice 40. |
+| `0.8.35` Track 4 (`R35-06`: Cross-SDK, MCP & Hardware Matrix) | Queued (Slice 10/30) | Upgrade 4 drivers (Rust/Py/TS/MCP) in Slice 10; execute CPU/RTX 3090/Orin matrix in Slice 30. |
 
 ## Track status
+
+*(Pre-`0.8.35` historical tracks `0.8.25`–`0.8.28`, superseded by `0.8.35` Tracks 1–4 above)*
 
 | Track | State | Next action or condition |
 | --- | --- | --- |
@@ -41,7 +46,7 @@ attempt has been run.
 | [GLOBAL-01](tracks/global-01-native-graphrag.md) | Complete, rejected | Preserve the held-out result and [receipt](../../experiments/runs/global-01-lazy-coverage-20260829T2159Z-60b3642c/record.json); retain the source-linked map-reduce control. |
 | [REASON-01](tracks/reason-01-native-hipporag2.md) | Complete, rejected | Preserve the held-out result, v2 result, and [v2 receipt](../../experiments/runs/reason-01-compact-ledger-v2-20260830T2156Z-572f51ea/record.json). Retain A0; no confirmation, native HippoRAG-2 run, or MEMORY-01 refresh is eligible. |
 | [SEARCH-01](tracks/search-01-ir-c-baseline.md) | Complete historical | Preserve as the lexical reference; no current run. |
-| [COMP-01](tracks/comp-01-nfcorpus-fts.md) | Preparation | Freeze inputs and qualify the FathomDB adapter, runner, receipt, and 0.8.27 build before measurement. |
+| [COMP-01](tracks/comp-01-nfcorpus-fts.md) | Complete historical (`0.8.27`); superseded by `0.8.35` Track 1 | Executed post-`2026-10-13` (`comp-01-comp01-3633-20261016T1755Z-b9aa1214`, `comp-02a`/`02b`, `comp-03` in `experiments/index.jsonl`). Superseded by `0.8.35` Track 1 (`R35-03`). |
 
 ## Board rules
 

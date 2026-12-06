@@ -255,7 +255,7 @@ def test_python_wrapper_digest_tracks_loaded_package(tmp_path: Path):
 
 
 def test_observed_bootstrap_identity_uses_loaded_python_package():
-    from fathomdb import _fathomdb
+    _fathomdb = pytest.importorskip("fathomdb._fathomdb")
 
     observed = sdk_benchmark._bootstrap_identity()
     assert observed["native_sha256"] == _digest(Path(_fathomdb.__file__))
@@ -566,7 +566,7 @@ def test_answer_plan_rejects_unimplemented_repetitions(tmp_path: Path, monkeypat
 
 
 def test_real_python_fts_rerun_has_distinct_safe_receipts(tmp_path: Path):
-    from fathomdb import _fathomdb
+    _fathomdb = pytest.importorskip("fathomdb._fathomdb")
 
     root = Path(__file__).resolve().parents[2]
     cli = root / "target/debug/fathomdb"
@@ -624,7 +624,7 @@ def test_real_python_fts_rerun_has_distinct_safe_receipts(tmp_path: Path):
 
 
 def test_real_three_sdk_fts_suite_has_equal_ordered_ids(tmp_path: Path):
-    from fathomdb import _fathomdb
+    _fathomdb = pytest.importorskip("fathomdb._fathomdb")
 
     root = Path(__file__).resolve().parents[2]
     cli = root / "target/debug/fathomdb"
@@ -639,10 +639,10 @@ def test_real_three_sdk_fts_suite_has_equal_ordered_ids(tmp_path: Path):
     version = subprocess.run(
         [str(node), "--version"], capture_output=True, text=True, check=True
     ).stdout
-    if not version.startswith("v25.") or any(
+    if not version.startswith(("v25.", "v26.")) or any(
         not path.is_file() for path in (cli, ts_native, rust_binary)
     ):
-        pytest.skip("three locally built SDK artifacts and Node 25 are required")
+        pytest.skip("three locally built SDK artifacts and Node 25/26 are required")
 
     driver_by_sdk = {
         "python": root / "experiments/sdk_drivers/python_driver.py",
@@ -716,7 +716,7 @@ def test_real_three_sdk_fts_suite_has_equal_ordered_ids(tmp_path: Path):
 
 
 def test_answer_case_binds_same_attempt_retrieval_and_scores(tmp_path: Path):
-    from fathomdb import _fathomdb
+    _fathomdb = pytest.importorskip("fathomdb._fathomdb")
 
     root = Path(__file__).resolve().parents[2]
     cli = root / "target/debug/fathomdb"

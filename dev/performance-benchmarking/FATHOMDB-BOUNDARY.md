@@ -14,7 +14,7 @@ retrieval, and returns structurally explainable results.
 
 ## Performance inside the boundary
 
-The program establishes a strong data-plane foundation:
+The program establishes a strong historical (`0.8.23`) data-plane foundation (to be refreshed on the frozen `0.8.34`/`0.8.35` surface in `0.8.35` Tracks 1–4):
 
 - FathomDB A0 scored 75.19% on the matched LOCOMO comparison versus 67.21%
   for the pinned Mem0 OSS baseline. Temporal, single-hop, and open-domain
@@ -60,10 +60,10 @@ Engine. They do justify strengthening four data-plane contracts:
 4. Extend the governed predicate grammar and stable pagination so clients do
    not need large over-fetch/filter loops for natively indexable conditions.
 
-The versioned architecture is
-`fathomdb-data-plane-architecture-v1.md`,
-and the 0.8.25 delivery plan is
-`fathomdb-data-plane-foldback-v1.md`.
+The current architecture is
+[`fathomdb-data-plane-architecture-v2.md`](../design/fathomdb-data-plane-architecture-v2.md),
+and the `0.8.35` benchmark evaluation plan is
+[`0.8.35/plan.md`](../plans/0.8.35/plan.md).
 
 ## Next steps
 

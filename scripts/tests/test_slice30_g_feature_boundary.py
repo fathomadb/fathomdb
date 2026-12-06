@@ -14,7 +14,11 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class GFeatureBoundaryTests(unittest.TestCase):
     def test_default_consumers_reject_and_explicit_feature_consumers_accept_both_surfaces(self):
-        consumer = Path(tempfile.mkdtemp(prefix="fathomdb-slice30-g-consumer-"))
+        with tempfile.TemporaryDirectory(prefix="fathomdb-slice30-g-consumer-") as tmp:
+            consumer = Path(tmp)
+            self._run_consumer_check(consumer)
+
+    def _run_consumer_check(self, consumer: Path):
         (consumer / "src").mkdir()
         shutil.copyfile(ROOT / "Cargo.lock", consumer / "Cargo.lock")
         (consumer / "Cargo.toml").write_text(

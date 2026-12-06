@@ -156,27 +156,28 @@ def check_banned_build_dirs() -> None:
     Pre-0.8.33, dev/tools/module-boundary-gate/target accumulated ~230 MiB
     inside dev/. Build outputs belong under the workspace root target/ dir.
     """
-    dev_dir = root / "dev"
-    if not dev_dir.is_dir():
-        return
-    for dirpath, dirnames, _filenames in os.walk(dev_dir, followlinks=False):
-        rel = Path(dirpath).relative_to(root)
-        rel_parts = rel.parts
-        if is_preserved_subtree(rel_parts):
-            dirnames[:] = []
+    for scan_root in ("dev", "experiments", "docs/benchmarks"):
+        scan_dir = root / scan_root
+        if not scan_dir.is_dir():
             continue
-        kept_dirs: list[str] = []
-        for name in sorted(dirnames):
-            child_parts = rel_parts + (name,)
-            if is_preserved_subtree(child_parts):
+        for dirpath, dirnames, _filenames in os.walk(scan_dir, followlinks=False):
+            rel = Path(dirpath).relative_to(root)
+            rel_parts = rel.parts
+            if is_preserved_subtree(rel_parts):
+                dirnames[:] = []
                 continue
-            if name == "target":
-                warnings.append(
-                    f"banned build directory present under dev/: {'/'.join(child_parts)}"
-                )
-                continue
-            kept_dirs.append(name)
-        dirnames[:] = kept_dirs
+            kept_dirs: list[str] = []
+            for name in sorted(dirnames):
+                child_parts = rel_parts + (name,)
+                if is_preserved_subtree(child_parts):
+                    continue
+                if name == "target":
+                    warnings.append(
+                        f"banned build directory present under {scan_root}/: {'/'.join(child_parts)}"
+                    )
+                    continue
+                kept_dirs.append(name)
+            dirnames[:] = kept_dirs
 
 
 def check_interface_frontmatter(rel: str) -> None:
@@ -252,6 +253,37 @@ for rel in tracked:
     lower = name.lower()
     if name in BANNED_PLAN_EXACT_NAMES or any(lower.endswith(sfx) for sfx in BANNED_PLAN_SUFFIXES):
         warnings.append(f"banned dump artifact under dev/plans/: {rel}")
+
+# 4b. Raw benchmark trace / binary dump guard under experiments/ and docs/benchmarks/.
+#     Raw multi-hundred-MB traces belong out-of-repo (FATHOMDB_BENCH_TRACE_ROOT).
+BENCH_BANNED_SUFFIXES = (
+    ".bin",
+    ".whl",
+    ".tgz",
+    ".tar.gz",
+    ".sqlite",
+    ".sqlite3",
+    ".sqlite-wal",
+    ".sqlite-shm",
+    ".profdata",
+    ".lcov",
+    ".log",
+)
+bench_proc = subprocess.run(
+    ["git", "-C", str(root), "ls-files", "-z", "--", "experiments", "docs/benchmarks"],
+    check=False,
+    capture_output=True,
+    text=True,
+)
+if bench_proc.returncode == 0:
+    for brel in (p for p in bench_proc.stdout.split("\0") if p):
+        blower = brel.lower()
+        if any(blower.endswith(sfx) for sfx in BENCH_BANNED_SUFFIXES):
+            warnings.append(f"banned raw trace/archive under benchmark tree: {brel}")
+        elif (blower.endswith(".jsonl") or blower.endswith(".csv")) and brel != "experiments/index.jsonl":
+            bp = root / brel
+            if bp.is_file() and bp.stat().st_size > 1024 * 1024:
+                warnings.append(f"oversized (>1 MiB) benchmark data file committed: {brel}")
 
 # 5. YAML frontmatter status:, no symlinks, and <= 50 KiB per-file advisory ceiling
 #    on every tracked dev/interfaces/** (keeps contracts scannable and avoids

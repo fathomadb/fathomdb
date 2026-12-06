@@ -24,6 +24,7 @@ fn real_database_exercises_fts_read_and_graph_sdk_calls() {
                 reason: None,
                 valid_from: Some(1_700_000_001),
                 valid_until: None,
+                properties: None,
             },
             PreparedWrite::Node {
                 kind: "doc".into(),
@@ -34,6 +35,7 @@ fn real_database_exercises_fts_read_and_graph_sdk_calls() {
                 reason: None,
                 valid_from: None,
                 valid_until: None,
+                properties: None,
             },
             PreparedWrite::Edge {
                 kind: "links".into(),
@@ -47,6 +49,7 @@ fn real_database_exercises_fts_read_and_graph_sdk_calls() {
                 confidence: None,
                 extractor_model_id: None,
                 temporal_fallback: None,
+                properties: None,
             },
         ])
         .expect("write fixture");
@@ -54,7 +57,10 @@ fn real_database_exercises_fts_read_and_graph_sdk_calls() {
     engine.close().expect("close fixture");
 
     let binary = env!("CARGO_BIN_EXE_fathomdb-sdk-benchmark-driver");
-    let digest = format!("{:x}", Sha256::digest(fs::read(binary).expect("read binary")));
+    let digest: String = Sha256::digest(fs::read(binary).expect("read binary"))
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let request = json!({
         "schema_version": "sdk.driver.v1",
         "mode": "run-repetition",

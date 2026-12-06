@@ -1,0 +1,76 @@
+{
+  "schema_version": "sdk.experiment.v2",
+  "program_track": null,
+  "suite_id": "sdk-v2-track4-example",
+  "title": "Cross-SDK & MCP 0.8.35 Track 4 Example (Template)",
+  "notes": "Example sdk.experiment.v2 manifest covering Rust/Python/TS (60-op surface) and read+write fathomdb-mcp (9 governed tools) across cpu/cuda/orin.",
+  "fixtures": {
+    "manifest": {
+      "path": "/abs/path/to/synthetic-fts.example.json",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "arms": [
+    {
+      "sdk": "python",
+      "artifact": {
+        "path": "/abs/path/to/python-arm.json",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    {
+      "sdk": "typescript",
+      "artifact": {
+        "path": "/abs/path/to/ts-arm.json",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    {
+      "sdk": "rust",
+      "artifact": {
+        "path": "/abs/path/to/rust-arm.json",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    {
+      "sdk": "mcp",
+      "artifact": {
+        "path": "/abs/path/to/mcp-arm.json",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "fts-exact-v2",
+      "family": "latency_capacity",
+      "operation_id": "engine.search_text_only",
+      "operation_version": 1,
+      "scale_tier": "embedded-synthetic",
+      "required": true,
+      "arguments": {"query_set": "all", "limit": 10, "view": {"valid_as_of": 1700000000}},
+      "setup": "canonical-nodes-v1",
+      "boundary": "sdk_call_to_materialized_result"
+    }
+  ],
+  "sampling": {
+    "warmup_per_query": 0,
+    "repetitions": 3,
+    "seed": 20261205,
+    "cache_state": "first_pass_after_populated_reopen",
+    "concurrency": 1,
+    "order": "balanced"
+  },
+  "output": {
+    "result_schema": "sdk.result.v1",
+    "metrics": [
+      "p50_ms",
+      "p95_ms",
+      "p99_ms",
+      "queries_per_s",
+      "ingest_to_ready_ms",
+      "database_bytes",
+      "driver_peak_rss_bytes"
+    ]
+  }
+}

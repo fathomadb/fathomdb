@@ -1,6 +1,6 @@
 # COMP-01 — NFCorpus FTS comparison
 
-**Status:** preparation; no measured result.
+**Status:** Complete historical (`0.8.27`); superseded by `0.8.35` Track 1 (`R35-03`, receipt `comp-01-comp01-3633-20261016T1755Z-b9aa1214` in `experiments/index.jsonl`).
 
 ## Decision
 

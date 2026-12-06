@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import platform
 import re
@@ -21,11 +22,40 @@ from experiments import _lib, competitive_run
 
 PLAN_SCHEMA = "competitive.experiment.v1"
 PRODUCT_PLAN_SCHEMA = "competitive.experiment.v2"
+EXPERIMENT_V3_SCHEMA = "competitive.experiment.v3"
 EXECUTION_SCHEMA = "competitive.execution.v1"
 ADAPTER_PROTOCOL = "competitive.adapter.v1"
+DEFAULT_LLM_BUDGET_CAP_USD = 50.0
+PINNED_READER_JUDGE_MODEL = "gemini-hydrogen"
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _ADAPTER_ID = re.compile(r"[a-z][a-z0-9-]*\Z")
 _ROOT = Path(__file__).resolve().parents[1]
+
+
+def validate_llm_budget(
+    spent_usd: float,
+    *,
+    cap_usd: float = DEFAULT_LLM_BUDGET_CAP_USD,
+    model: str = PINNED_READER_JUDGE_MODEL,
+) -> None:
+    """Enforce HITL-02 $50 LLM spend cap and pinned reader/judge model."""
+    if not math.isfinite(spent_usd) or not math.isfinite(cap_usd):
+        raise ValueError("LLM spend and cap must be finite")
+    if cap_usd < 0 or cap_usd > DEFAULT_LLM_BUDGET_CAP_USD:
+        raise ValueError(f"budget cap {cap_usd:.4f} exceeds $50.00 ceiling")
+    if spent_usd < 0 or spent_usd > cap_usd:
+        raise ValueError(f"LLM spend {spent_usd:.4f} exceeds cap {cap_usd:.2f}")
+    if model != PINNED_READER_JUDGE_MODEL:
+        raise ValueError(f"reader/judge model must be {PINNED_READER_JUDGE_MODEL}, got {model!r}")
+
+
+def validate_safe_receipt_path(path: str | Path, *, allow_tmp: bool = False) -> None:
+    """Reject /tmp (unless allow_tmp=True) and deleted dev/performance-benchmarking result paths."""
+    text = str(path)
+    if not allow_tmp and (text.startswith("/tmp/") or text == "/tmp"):
+        raise ValueError(f"receipt path must not reference /tmp: {text}")
+    if "dev/performance-benchmarking/2026-" in text:
+        raise ValueError(f"receipt path references deleted historical note: {text}")
 
 
 def _digest(path: Path) -> str:
@@ -64,13 +94,27 @@ def _sha(value: object, name: str) -> str:
 def load_plan(path: str | Path) -> tuple[dict[str, Any], str]:
     """Load a single versioned experiment input and its exact byte identity."""
     raw = Path(path).read_bytes()
-    plan = _exact(
-        json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object),
-        "experiment",
-        {"schema_version", "program_track", "run", "adapter", "inputs", "output"},
+    parsed = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
+    base_keys = {"schema_version", "program_track", "run", "adapter", "inputs", "output"}
+    extra_v3 = (
+        {"budget"} & set(parsed)
+        if isinstance(parsed, dict) and parsed.get("schema_version") == EXPERIMENT_V3_SCHEMA
+        else set()
     )
-    if plan["schema_version"] not in {PLAN_SCHEMA, PRODUCT_PLAN_SCHEMA}:
+    plan = _exact(parsed, "experiment", base_keys | extra_v3)
+    if plan["schema_version"] not in {PLAN_SCHEMA, PRODUCT_PLAN_SCHEMA, EXPERIMENT_V3_SCHEMA}:
         raise ValueError("experiment schema_version mismatch")
+    if "budget" in plan:
+        budget = _exact(plan["budget"], "budget", {"cap_usd", "reader_judge_model", "dry_run"})
+        if not isinstance(budget["cap_usd"], (int, float)) or isinstance(budget["cap_usd"], bool):
+            raise ValueError("budget.cap_usd must be numeric")
+        if not isinstance(budget["dry_run"], bool):
+            raise ValueError("budget.dry_run must be boolean")
+        validate_llm_budget(
+            0.0,
+            cap_usd=float(budget["cap_usd"]),
+            model=str(budget["reader_judge_model"]),
+        )
     track = plan["program_track"]
     if track is not None and (
         not isinstance(track, str) or re.fullmatch(r"[A-Z]+-[0-9]+", track) is None
@@ -100,7 +144,11 @@ def load_plan(path: str | Path) -> tuple[dict[str, Any], str]:
         raise ValueError("adapter.timeout_s must be a positive integer")
     inputs = plan["inputs"]
     required = {"corpus", "queries"}
-    allowed = required | {"gold"}
+    allowed = (
+        required | {"gold", "revisions", "evidence_spans", "sessions", "edges"}
+        if plan["schema_version"] == EXPERIMENT_V3_SCHEMA
+        else required | {"gold"}
+    )
     if (
         not isinstance(inputs, dict)
         or not required <= set(inputs)
@@ -122,9 +170,9 @@ def load_plan(path: str | Path) -> tuple[dict[str, Any], str]:
             raise ValueError(f"inputs.{name} digest differs from run workload")
     output = _exact(plan["output"], "output", {"schema_version", "metrics"})
     expected_result = (
-        competitive_run.RESULT_SCHEMA
-        if plan["schema_version"] == PLAN_SCHEMA
-        else "competitive.result.v2"
+        "competitive.result.v2"
+        if plan["schema_version"] == PRODUCT_PLAN_SCHEMA
+        else competitive_run.RESULT_SCHEMA
     )
     if output["schema_version"] != expected_result:
         raise ValueError("output schema_version mismatch")
@@ -169,7 +217,7 @@ def preflight(plan_path: str | Path, output_root: str | Path) -> dict[str, Any]:
         if output == path:
             raise ValueError("output root must not overwrite an input")
         resolved_inputs[name] = {"path": str(path), "sha256": actual}
-    return {
+    result_obj = {
         "schema_version": plan["schema_version"],
         "program_track": plan["program_track"],
         "plan_sha256": plan_sha,
@@ -178,6 +226,9 @@ def preflight(plan_path: str | Path, output_root: str | Path) -> dict[str, Any]:
         "inputs": resolved_inputs,
         "output": plan["output"],
     }
+    if "budget" in plan:
+        result_obj["budget"] = plan["budget"]
+    return result_obj
 
 
 def _worker(resolved_path: Path, output_root: Path) -> int:
@@ -305,8 +356,25 @@ def run_experiment(
                 resolved["output"]["metrics"]
             ):
                 reason = "adapter_result_invalid"
-            else:
+            elif result["status"] == "complete" and "budget" in resolved:
                 try:
+                    spent = float(result["metrics"].get("cost_usd", 0.0))
+                    if resolved["budget"].get("dry_run") and spent > 0.0:
+                        reason = "dry_run_budget_violation"
+                    else:
+                        validate_llm_budget(
+                            spent,
+                            cap_usd=float(resolved["budget"]["cap_usd"]),
+                            model=str(resolved["budget"]["reader_judge_model"]),
+                        )
+                except ValueError:
+                    reason = "budget_exceeded"
+            if reason is None and result is not None:
+                try:
+                    if resolved["schema_version"] == EXPERIMENT_V3_SCHEMA:
+                        validate_safe_receipt_path(
+                            receipts_root, allow_tmp="PYTEST_CURRENT_TEST" in os.environ
+                        )
                     _verify_source(result, output)
                 except (OSError, ValueError):
                     reason = "adapter_source_invalid"

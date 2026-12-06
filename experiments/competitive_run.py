@@ -32,6 +32,7 @@ _METRICS = {
         "p99_ms",
         "queries_per_s",
         "ingest_items_per_s",
+        "ingest_to_ready_ms",
         "ready_to_search_ms",
         "peak_rss_mib",
         "storage_mib",
@@ -43,6 +44,13 @@ _METRICS = {
         "mrr",
         "negative_abstention",
         "complete_support_at_10",
+        "complete_evidence_recall",
+        "exact_citation_accuracy",
+        "abstention_precision",
+        "abstention_recall",
+        "abstention_f1",
+        "historical_path_exact_match",
+        "scope_isolation_violations",
     },
     "answer": {
         "accuracy",
@@ -51,9 +59,13 @@ _METRICS = {
         "attribution_rate",
         "temporal_correctness",
         "cost_usd",
+        "tokens_per_verified_answer",
+        "tool_calls_per_verified_answer",
     },
 }
-_PROPORTIONS = _METRICS["retrieval"] | (_METRICS["answer"] - {"cost_usd"})
+_PROPORTIONS = (
+    _METRICS["retrieval"] - {"scope_isolation_violations"}
+) | (_METRICS["answer"] - {"cost_usd", "tokens_per_verified_answer", "tool_calls_per_verified_answer"})
 
 
 def _object(value: object, label: str, keys: set[str]) -> dict[str, Any]:

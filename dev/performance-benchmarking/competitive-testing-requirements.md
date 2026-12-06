@@ -1,35 +1,42 @@
 # Competitive testing requirements and acceptance criteria
 
-**Status:** Proposed experiment-infrastructure contract, 2026-10-13. These
+**Status:** Active experiment-infrastructure contract (`0.8.35`, updated `2026-12-05` from `2026-10-13`). These
 `BT-*` identifiers belong to this document; they do not amend the locked
 product acceptance criteria in `dev/acceptance.md`. Execution under the
 [Program](PROGRAM.md) still needs a registered track and its
-[Track Runner](TRACK-RUNNER.md) control. This document authorizes no corpus
-acquisition, model/GPU spend, or competitor run.
+[Track Runner](TRACK-RUNNER.md) control. Priced LLM runs in `0.8.35` are
+governed by `HITL-02` (**Gemini Hydrogen**, **\$50** total cap).
 
 ## Purpose and scope
 
-Establish three repeatable, receipt-backed scoreboards for FathomDB 0.8.27 and
-later: **latency and capacity**, **retrieval quality**, and **answer quality**.
-Two comparison axes consume those scoreboards:
+Establish repeatable, receipt-backed scoreboards for `0.8.35` (on the frozen
+`0.8.34` Schema `40` surface) across **latency and capacity**, **retrieval
+quality**, **evidence sufficiency**, and **answer quality**:
 
-1. **Product comparison:** FathomDB against embedded-scale databases with
-   capabilities beyond SQL. Published competitor measurements on sufficiently
-   described hardware are the first, context-only reference; a controlled
-   local competitor run is secondary; reproducing a vendor benchmark is
-   tertiary. A published row is never a paired performance win by itself.
-2. **SDK comparison:** Python, TypeScript, and the dedicated `fathomdb_sdk`
-   Rust crate invoke equivalent FathomDB engine source, features, and resolved
-   shared dependencies through their public APIs.
-   This measures SDK path cost and output parity, not a different database
-   product. Each shared SDK operation is registered even if a given campaign
-   does not benchmark it.
+1. **Product comparison (`competitive.experiment.v3`):** FathomDB against
+   embedded-scale databases and agent-memory/graph systems (**SQLite+FTS5**,
+   **SQLite+FTS5+`sqlite-vec`**, **LanceDB**, **Mem0 OSS**, **Graphiti/Zep**,
+   **Kùzu**, **SurrealDB**, **HippoRAG-2** per `HITL-01`). Published competitor
+   measurements on sufficiently described hardware are context-only; a
+   controlled local competitor run is secondary. Held-out Design-Controls
+   inputs are digest-pinned externally (`HITL-03`) and disclosed in
+   `docs/benchmarks/`.
+2. **SDK & MCP comparison (`sdk.experiment.v2`):** Python, TypeScript, and the
+   dedicated `fathomdb_sdk` Rust crate invoke the full **60-op** governed
+   surface through their public APIs (`0.8.34` published or staged release-mode
+   `0.8.35` candidate packages, never accidental dev builds), while the **4th
+   read+write `fathomdb-mcp` driver** executes the **9 governed MCP tools**
+   (`actuate`, `put_latest_state`, and 7 read tools) and marks non-MCP
+   operations (`erase_source`, `purge`, `backup`, `compact`, bulk non-strict
+   writes per `AC32-MCP-SAFETY-09`) explicitly unsupported.
 
-The first executable SDK slice is explicit full-text search. Hybrid, filtered,
-projected, graph, evidence, read, lifecycle, and model/provider operations
-enter as fixture and oracle contracts become ready. There is no claimed shared
-vector-only query method in 0.8.27. A benchmark case is comparable only under
-its stated workload, correctness, hardware, and timing conditions.
+A benchmark case is comparable only under its stated workload, correctness,
+hardware (`cpu`, `cuda`, `orin`), and timing conditions, with expanded metrics
+(`complete_evidence_recall`, `exact_citation_accuracy`, `abstention_*`,
+`historical_path_exact_match`, `scope_isolation_violations`,
+`ingest_to_ready_ms`, `tokens_per_verified_answer`,
+`tool_calls_per_verified_answer`), cross-platform peak RSS (Linux/macOS/Windows),
+and paired bootstrap 95% confidence intervals.
 
 ## Requirements
 

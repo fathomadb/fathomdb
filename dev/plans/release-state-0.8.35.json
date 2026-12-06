@@ -14,7 +14,7 @@
       "short": "PREWORK-AND-RUNNER-UPGRADE",
       "title": "Prework triage execution, TRACK-RUNNER-STATUS.md reconciliation, sdk.experiment.v2 & competitive.experiment.v3 runner upgrade, 4 drivers (incl. read+write MCP), cross-platform RSS, CIs, and CI smoke",
       "depends_on": [],
-      "status": "NOT_STARTED",
+      "status": "IN_PROGRESS",
       "sha": null,
       "design_refs": [
         "dev/plans/0.8.35/plan.md",

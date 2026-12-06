@@ -456,6 +456,49 @@ elif command -v python3 >/dev/null 2>&1; then
   python_bin="$(command -v python3)"
 fi
 
+# PROGRAM Track Runner & 0.8.35 benchmark runner/driver suites.
+experiment_track_runner_skip_reason=""
+experiment_track_runner_command=()
+if [ -n "$python_bin" ] && "$python_bin" -c 'import pytest' >/dev/null 2>&1; then
+  experiment_track_runner_command=(env PYTHONPATH=. "$python_bin" -m pytest -q
+    tests/experiments/test_answer_01.py
+    tests/experiments/test_fathomdb_test_setup.py
+    tests/experiments/test_tc5_gpu_v2.py
+    tests/experiments/test_scale_02.py
+    tests/experiments/test_fathomdb_locomo.py
+    tests/experiments/test_mem0_oss.py
+    tests/experiments/test_mem0_comparison.py
+    tests/experiments/test_perf_gauntlet.py
+    tests/experiments/test_perf_gauntlet_adapters.py
+    tests/experiments/test_perf_gauntlet_cells.py
+    tests/experiments/test_sdk_benchmark.py
+    tests/experiments/test_sdk_benchmark_v2.py
+    tests/experiments/test_competitive_runner.py
+    tests/experiments/test_competitive_runner_v3.py
+    tests/experiments/test_sdk_python_driver.py
+    tests/experiments/test_sdk_typescript_driver.py
+    tests/experiments/test_mcp_agent_loop.py
+    tests/experiments/test_sdk_registry.py
+    tests/experiments/test_sdk_scoreboard.py)
+else
+  experiment_track_runner_skip_reason="pytest not installed"
+fi
+run_tier_maybe_suite fast test-program-experiment-harness "$experiment_track_runner_skip_reason" "${experiment_track_runner_command[@]}"
+
+# ledgerwatch (dev/agent-tools): pure-stdlib pytest suite.
+ledgerwatch_skip_reason=""
+ledgerwatch_command=()
+if [ -n "$python_bin" ] && "$python_bin" -c 'import pytest' >/dev/null 2>&1; then
+  ledgerwatch_command=("$python_bin" -m pytest -q dev/agent-tools/ledgerwatch)
+else
+  ledgerwatch_skip_reason="pytest not installed"
+fi
+run_tier_maybe_suite fast test-ledgerwatch "$ledgerwatch_skip_reason" "${ledgerwatch_command[@]}"
+
+# Standalone Rust benchmark driver unit + protocol tests (keeps target/ at workspace root).
+run_tier_suite fast test-rust-benchmark-driver \
+  cargo test --locked --manifest-path experiments/sdk_drivers/rust/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-$PWD/target}"
+
 # ===========================================================================
 # HEAVY TIER — strictly serial (never parallelized by AGENT_FAST_JOBS).
 # ===========================================================================
@@ -528,36 +571,6 @@ _AGENT_NEXT_SUITE_GROUP="python"
 run_tier_maybe_suite heavy test-python "$python_suite_skip_reason" "${python_suite_command[@]}"
 _AGENT_NEXT_SUITE_GROUP="python"
 run_tier_maybe_suite heavy test-python-native-receipt "$python_receipt_skip_reason" python3 scripts/tests/verify_python_test_hook_receipt.py "$python_receipt_path" "$python_receipt_nonce"
-
-# PROGRAM Track Runner exercises the current LOCOMO/Mem0 harnesses directly.
-experiment_track_runner_skip_reason=""
-experiment_track_runner_command=()
-if [ -n "$python_bin" ] && "$python_bin" -c 'import pytest' >/dev/null 2>&1; then
-  experiment_track_runner_command=(env PYTHONPATH=. "$python_bin" -m pytest -q
-    tests/experiments/test_answer_01.py
-    tests/experiments/test_fathomdb_test_setup.py
-    tests/experiments/test_tc5_gpu_v2.py
-    tests/experiments/test_scale_02.py
-    tests/experiments/test_fathomdb_locomo.py
-    tests/experiments/test_mem0_oss.py
-    tests/experiments/test_mem0_comparison.py
-    tests/experiments/test_perf_gauntlet.py
-    tests/experiments/test_perf_gauntlet_adapters.py
-    tests/experiments/test_perf_gauntlet_cells.py)
-else
-  experiment_track_runner_skip_reason="pytest not installed"
-fi
-run_tier_maybe_suite fast test-program-experiment-harness "$experiment_track_runner_skip_reason" "${experiment_track_runner_command[@]}"
-
-# ledgerwatch (dev/agent-tools): pure-stdlib pytest suite.
-ledgerwatch_skip_reason=""
-ledgerwatch_command=()
-if [ -n "$python_bin" ] && "$python_bin" -c 'import pytest' >/dev/null 2>&1; then
-  ledgerwatch_command=("$python_bin" -m pytest -q dev/agent-tools/ledgerwatch)
-else
-  ledgerwatch_skip_reason="pytest not installed"
-fi
-run_tier_maybe_suite fast test-ledgerwatch "$ledgerwatch_skip_reason" "${ledgerwatch_command[@]}"
 
 # TypeScript
 ts_suite_skip_reason=""

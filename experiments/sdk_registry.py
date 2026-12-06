@@ -16,20 +16,28 @@ _MEASURE = {
     "engine.search",
     "read.get",
     "graph.neighbors",
-}
-# Measured operations whose cross-SDK comparison covers (id, score, branch).
-_ORDERED_HITS = {"engine.search_projected_text", "engine.search"}
-_SETUP = {
     "engine.open",
-    "admin.configure",
     "engine.write",
     "engine.write_with_options",
     "engine.actuate",
+    "engine.erase_source",
+    "engine.purge",
+    "engine.freeze_read_context",
+    "graph.expand",
+    "graph.search_expand",
+    "engine.search_frozen",
+    "engine.search_expand_frozen",
+    "engine.search_with_evidence",
+    "engine.resolve_evidence",
+    "engine.resolve_evidence_many",
+    "engine.resolve_graph_evidence",
+}
+# Measured operations whose cross-SDK comparison covers (id, score, branch).
+_ORDERED_HITS = {"engine.search_projected_text", "engine.search", "engine.search_frozen"}
+_SETUP = {
+    "admin.configure",
     "engine.register_source_dependency",
     "engine.transition",
-    "engine.purge",
-    "engine.erase_source",
-    "engine.freeze_read_context",
     "engine.close",
     "engine.configure_projections",
     "engine.ingest_with_extractor",
@@ -37,6 +45,8 @@ _SETUP = {
     "engine.begin_erasure_maintenance",
     "engine.queue_physical_erasure",
     "engine.withdraw_queued_erasure",
+    "engine.backup",
+    "engine.compact",
 }
 _OBSERVE = {
     "engine.dependencies_for_source",
@@ -63,14 +73,6 @@ _OBSERVE = {
     "read.get_many",
 }
 _EXCLUDED = {
-    "engine.search_frozen": "frozen-context fixture pending",
-    "engine.search_expand_frozen": "frozen graph-evidence fixture pending",
-    "engine.search_with_evidence": "evidence oracle pending",
-    "engine.resolve_evidence": "evidence resolution fixture pending",
-    "engine.resolve_evidence_many": "evidence resolution fixture pending",
-    "engine.resolve_graph_evidence": "graph evidence resolution fixture pending",
-    "graph.expand": "bounded expansion fixture pending",
-    "graph.search_expand": "search-expansion fixture pending",
     "rerank": "pinned reranker artifact and oracle pending",
     "engine.embed": "pinned embedder artifact and oracle pending",
     "context_item_from_hit": "pure client helper; not a database query benchmark",

@@ -168,7 +168,7 @@ def _normalize_corpus(
                                 "body": str(turn.get("body") or turn.get("text") or turn.get("content") or ""),
                                 "session_id": sid,
                                 "timestamp": turn.get("timestamp") or ts,
-                                "user_id": turn.get("user_id") or sess.get("user_id"),
+                                "user_id": turn.get("user_id") or turn.get("scope") or sess.get("user_id") or sess.get("scope"),
                             }
                         )
     return docs

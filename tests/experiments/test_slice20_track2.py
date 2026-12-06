@@ -388,3 +388,65 @@ def test_graphiti_track2_dry_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert rec["metrics"]["competitive_result"]["status"] == "complete"
     assert rec["metrics"]["competitive_result"]["metrics"]["cost_usd"] == 0.0
     assert competitive_product.validate_receipt(rec, out)["evidence_status"] == "verified_local"
+
+
+def test_fathomdb_track2_scope_filter_reads_user_id_and_isolates_cross_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from types import SimpleNamespace
+    import experiments.adapters.fathomdb_track2 as ft2
+
+    corpus_p = tmp_path / "corpus.json"
+    queries_p = tmp_path / "queries.json"
+    gold_p = tmp_path / "gold.json"
+    corpus_p.write_text(
+        json.dumps([
+            {"id": "d1", "body": "alpha", "scope": "other-user"},
+            {"id": "d2", "body": "alpha", "scope": "target-user"},
+        ]),
+        encoding="utf-8",
+    )
+    queries_p.write_text(
+        json.dumps([{"id": "q1", "text": "alpha", "scope": "target-user"}]),
+        encoding="utf-8",
+    )
+    gold_p.write_text(
+        json.dumps([{"id": "q1", "answer": "alpha", "evidence_ids": ["d2"]}]),
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "track2.db"
+    doctor_path = tmp_path / "doctor.json"
+    doctor_path.write_text('{"status":"ok"}', encoding="utf-8")
+
+    monkeypatch.setattr(
+        ft2,
+        "prepare_test_database",
+        lambda *args, **kwargs: SimpleNamespace(
+            database_path=db_path,
+            doctor_path=doctor_path,
+            config_path=doctor_path,
+        ),
+    )
+
+    art_dir = tmp_path / "art"
+    art_dir.mkdir()
+    res = ft2.run(
+        {
+            "case_id": "ft2-scope-test",
+            "scoreboard": "answer",
+            "product": {"name": "FathomDB", "version": "0.8.34"},
+            "workload": {"top_k": 5},
+            "measurement": {"dry_run": True, "repetitions": 1, "warmup": 0},
+            "settings": {"embedder": "none", "check_reranker": False},
+        },
+        {"corpus": corpus_p, "queries": queries_p, "gold": gold_p},
+        art_dir,
+    )
+    assert res["status"] == "complete"
+    ckpt_files = list((art_dir / "checkpoints").glob("*.jsonl"))
+    assert len(ckpt_files) == 1
+    ckpt_lines = ckpt_files[0].read_text(encoding="utf-8").splitlines()
+    assert len(ckpt_lines) == 1
+    payload = json.loads(ckpt_lines[0])["payload"]
+    assert payload["cited_ids"] == ["d2"]

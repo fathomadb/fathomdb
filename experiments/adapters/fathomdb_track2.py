@@ -130,7 +130,7 @@ def run(
                     continue
 
                 t0 = time.perf_counter_ns()
-                q_scope = q.get("scope")
+                q_scope = q.get("scope") or q.get("user_id")
                 search_filter = (
                     SearchFilter(
                         property_predicates=[

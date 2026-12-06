@@ -488,7 +488,8 @@ if [ -n "$python_bin" ] && "$python_bin" -c 'import pytest' >/dev/null 2>&1; the
     tests/experiments/test_slice25_ws1.py
     tests/experiments/test_slice25_python_driver.py
     tests/experiments/test_slice25_typescript_driver.py
-    tests/experiments/test_slice25_mcp_driver.py)
+    tests/experiments/test_slice25_mcp_driver.py
+    tests/experiments/test_slice30_ws1.py)
 else
   experiment_track_runner_skip_reason="pytest not installed"
 fi

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import time
@@ -14,6 +15,7 @@ from fathomdb import (
     EvidenceResolveManyRequestV1,
     EvidenceResolveRequestV1,
     EvidenceSearchRequestV1,
+    ProjectionRole,
     ProjectionSpec,
     PropertyPredicate,
     ReadContextV1,
@@ -99,18 +101,31 @@ def run(
         )
     )
 
+    drain_timeout_s = int(settings.get("drain_timeout_s", 1800))
+
     engine = Engine.open(
         str(prepared.database_path), use_default_embedder=(embedder == "default")
     )
     evidence_resolved_count = 0
     try:
-        engine.configure_projections(
-            [ProjectionSpec(name="scope", roles=frozenset({"filterable"}))]
-        )
+        projections = [
+            ProjectionSpec(name="scope", roles=frozenset({ProjectionRole.FILTERABLE}))
+        ]
+        if search_mode != "fts":
+            projections.append(
+                ProjectionSpec(
+                    name="dense",
+                    roles=frozenset({ProjectionRole.SEARCHABLE}),
+                    vector=True,
+                )
+            )
+        engine.configure_projections(projections)
 
         def _ingest(corpus: list[dict[str, Any]]) -> float:
-            rows = [
-                {
+            rows: list[dict[str, Any]] = []
+            edge_items: list[dict[str, Any]] = []
+            for d in corpus:
+                row: dict[str, Any] = {
                     "kind": d["kind"],
                     "body": d["body"],
                     "logical_id": d["id"],
@@ -127,37 +142,129 @@ def run(
                         "source_version_id": f"{d['source_id']}:v1",
                     },
                 }
-                for d in corpus
-            ]
+                if d.get("valid_from") is not None:
+                    row["valid_from"] = int(d["valid_from"])
+                if d.get("valid_until") is not None:
+                    row["valid_until"] = int(d["valid_until"])
+                rows.append(row)
+
+                for edge in d.get("edges") or []:
+                    if isinstance(edge, dict):
+                        edge_dict = {
+                            "kind": str(edge.get("kind") or "relates_to"),
+                            "from": str(edge.get("from") or d["id"]),
+                            "to": str(edge["to"]),
+                            "source_id": str(edge.get("source_id") or d["source_id"]),
+                        }
+                    else:
+                        edge_dict = {
+                            "kind": "relates_to",
+                            "from": d["id"],
+                            "to": str(edge),
+                            "source_id": d["source_id"],
+                        }
+                    edge_items.append({"edge": edge_dict})
+
+            if "edges" in inputs and inputs["edges"].is_file():
+                raw_edges = json.loads(inputs["edges"].read_text(encoding="utf-8"))
+                if isinstance(raw_edges, list):
+                    for edge in raw_edges:
+                        if isinstance(edge, dict) and "from" in edge and "to" in edge:
+                            edge_items.append(
+                                {
+                                    "edge": {
+                                        "kind": str(edge.get("kind") or "relates_to"),
+                                        "from": str(edge["from"]),
+                                        "to": str(edge["to"]),
+                                        "source_id": str(
+                                            edge.get("source_id")
+                                            or f"track1:edge:{edge['from']}:{edge['to']}"
+                                        ),
+                                    }
+                                }
+                            )
+
             t0 = time.perf_counter()
             engine.write(rows)
-            engine.drain(timeout_s=30)
+            if edge_items:
+                engine.write(edge_items)
+            engine.drain(timeout_s=drain_timeout_s)
             return time.perf_counter() - t0
 
         def _search(query: dict[str, Any], top_k: int) -> list[dict[str, Any]]:
             nonlocal evidence_resolved_count
             flt = _build_filter(query)
             q_text = query["text"]
+            valid_as_of = query.get("valid_as_of")
+            read_view = (
+                ReadView(valid_as_of=int(valid_as_of))
+                if valid_as_of is not None
+                else ReadView()
+            )
 
-            if search_mode == "fts" and not use_evidence_resolve:
-                res = engine.search_text_only(q_text, filter=flt, limit=top_k)
-                raw_hits = res.results
-                resolved_by_index: dict[int, dict[str, Any]] = {}
-            elif use_evidence_resolve and search_mode == "fts":
-                ctx = engine.freeze_read_context(
-                    ReadContextV1(view=ReadView(), eligibility=flt or SearchFilter())
+            if query.get("query_class") == "graph-hop" or query.get("depth") is not None:
+                depth = int(
+                    query["depth"]
+                    if query.get("depth") is not None
+                    else settings.get("graph_depth", 2)
                 )
+                ctx = engine.freeze_read_context(
+                    ReadContextV1(view=read_view, eligibility=flt or SearchFilter())
+                )
+                exp_res = engine.search_expand_frozen(
+                    q_text, ctx, depth, limit=top_k
+                )
+                hits: list[dict[str, Any]] = []
+                for hit in exp_res.search_hits:
+                    props = dict(hit.properties or {})
+                    hits.append(
+                        {
+                            "id": str(hit.id.value),
+                            "body": str(hit.body),
+                            "revision_id": str(props.get("revision_id") or ""),
+                            "source_offset": int(props.get("source_offset", 0)),
+                            "scope": str(props.get("scope", "default")),
+                            "kind": str(hit.kind),
+                            "score": float(hit.score),
+                        }
+                    )
+                for exp_node in exp_res.expanded:
+                    node = exp_node.node
+                    props = dict(getattr(node, "properties", None) or {})
+                    hits.append(
+                        {
+                            "id": str(getattr(node, "logical_id", None) or node.id.value),
+                            "body": str(node.body),
+                            "revision_id": str(props.get("revision_id") or ""),
+                            "source_offset": int(props.get("source_offset", 0)),
+                            "scope": str(props.get("scope", "default")),
+                            "kind": str(node.kind),
+                            "score": 1.0 / (1.0 + float(exp_node.hop_count)),
+                        }
+                    )
+                return hits
+
+            resolved_by_index: dict[int, dict[str, Any]] = {}
+            if use_evidence_resolve:
+                ctx = engine.freeze_read_context(
+                    ReadContextV1(view=read_view, eligibility=flt or SearchFilter())
+                )
+                ev_alpha = (
+                    0.0
+                    if search_mode == "fts"
+                    else (float(alpha) if alpha is not None else 0.5)
+                )
+                ev_rerank = 0 if search_mode == "fts" else rerank_depth
                 ev_res = engine.search_with_evidence(
                     EvidenceSearchRequestV1(
                         query=q_text,
                         context=ctx,
                         limit=top_k,
-                        rerank_depth=0,
-                        alpha=0.0,
+                        rerank_depth=ev_rerank,
+                        alpha=ev_alpha,
                     )
                 )
                 raw_hits = ev_res.search_result.results
-                resolved_by_index = {}
                 if len(ev_res.evidence) == 1:
                     ev_item = ev_res.evidence[0]
                     resolved = engine.resolve_evidence(
@@ -184,45 +291,23 @@ def run(
                                 "properties": item.resolved.properties or {},
                             }
                             evidence_resolved_count += 1
+            elif search_mode == "fts":
+                res = engine.search_text_only(
+                    q_text, view=read_view, filter=flt, limit=top_k
+                )
+                raw_hits = res.results
             else:
                 res = engine.search(
                     q_text,
                     filter=flt,
+                    view=read_view,
                     rerank_depth=rerank_depth,
                     alpha=float(alpha) if alpha is not None else None,
                     limit=top_k,
                 )
                 raw_hits = res.results
-                resolved_by_index = {}
-                if use_evidence_resolve and raw_hits:
-                    ctx = engine.freeze_read_context(
-                        ReadContextV1(view=ReadView(), eligibility=flt or SearchFilter())
-                    )
-                    ev_res = engine.search_with_evidence(
-                        EvidenceSearchRequestV1(
-                            query=q_text,
-                            context=ctx,
-                            limit=top_k,
-                            rerank_depth=rerank_depth,
-                            alpha=float(alpha) if alpha is not None else 0.5,
-                        )
-                    )
-                    if ev_res.evidence:
-                        items = engine.resolve_evidence_many(
-                            EvidenceResolveManyRequestV1(
-                                evidence_refs=[e.evidence_ref for e in ev_res.evidence],
-                                context=ctx,
-                            )
-                        )
-                        for ev_item, item in zip(ev_res.evidence, items, strict=True):
-                            if item.status == "resolved" and item.resolved is not None:
-                                resolved_by_index[ev_item.result_index] = {
-                                    "revision_id": item.resolved.artifact_revision_id,
-                                    "properties": item.resolved.properties or {},
-                                }
-                                evidence_resolved_count += 1
 
-            hits: list[dict[str, Any]] = []
+            hits = []
             for idx, hit in enumerate(raw_hits):
                 props = dict(hit.properties or {})
                 ev_info = resolved_by_index.get(idx, {})

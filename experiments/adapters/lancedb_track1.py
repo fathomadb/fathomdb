@@ -48,8 +48,12 @@ def run(
 
     def _ingest(corpus: list[dict[str, Any]]) -> float:
         nonlocal embed_dim
-        if corpus and corpus[0].get("embedding") is not None:
-            embed_dim = len(corpus[0]["embedding"])
+        first_dim = next(
+            (len(d["embedding"]) for d in corpus if d.get("embedding") is not None),
+            None,
+        )
+        if first_dim is not None:
+            embed_dim = first_dim
 
         vectors = [
             (

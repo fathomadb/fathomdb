@@ -111,6 +111,9 @@ def normalize_corpus(raw: object, expected_items: int) -> list[dict[str, Any]]:
         emb = row.get("embedding")
         if emb is not None:
             emb = [float(x) for x in emb]
+        valid_from = row.get("valid_from")
+        valid_until = row.get("valid_until", row.get("valid_to"))
+        edges = row.get("edges")
         normalized.append(
             {
                 "id": doc_id,
@@ -121,6 +124,9 @@ def normalize_corpus(raw: object, expected_items: int) -> list[dict[str, Any]]:
                 "kind": kind,
                 "source_id": source_id,
                 "embedding": emb,
+                "valid_from": int(valid_from) if valid_from is not None else None,
+                "valid_until": int(valid_until) if valid_until is not None else None,
+                "edges": list(edges) if isinstance(edges, list) else None,
             }
         )
     return normalized
@@ -140,6 +146,11 @@ def normalize_queries(raw: object, expected_queries: int) -> list[dict[str, Any]
                     "scope": None,
                     "kind": None,
                     "embedding": None,
+                    "query_class": None,
+                    "valid_as_of": None,
+                    "seed_id": None,
+                    "depth": None,
+                    "expected_abstention": None,
                 }
             )
             continue
@@ -154,6 +165,11 @@ def normalize_queries(raw: object, expected_queries: int) -> list[dict[str, Any]
             emb = item.get("embedding")
             if emb is not None:
                 emb = [float(x) for x in emb]
+            query_class = item.get("query_class")
+            valid_as_of = item.get("valid_as_of", flt.get("valid_as_of"))
+            seed_id = item.get("seed_id")
+            depth = item.get("depth")
+            exp_abs = item.get("expected_abstention", item.get("abstain"))
             normalized.append(
                 {
                     "id": qid,
@@ -161,6 +177,11 @@ def normalize_queries(raw: object, expected_queries: int) -> list[dict[str, Any]
                     "scope": str(scope) if scope is not None else None,
                     "kind": str(kind) if kind is not None else None,
                     "embedding": emb,
+                    "query_class": str(query_class) if query_class is not None else None,
+                    "valid_as_of": int(valid_as_of) if valid_as_of is not None else None,
+                    "seed_id": str(seed_id) if seed_id is not None else None,
+                    "depth": int(depth) if depth is not None else None,
+                    "expected_abstention": bool(exp_abs) if exp_abs is not None else None,
                 }
             )
             continue
@@ -183,6 +204,9 @@ def normalize_gold(raw: object) -> dict[str, dict[str, Any]]:
                 "abstain": abstain,
                 "scope": None,
                 "relevance": {},
+                "query_class": None,
+                "valid_as_of": None,
+                "historical_path": [],
             }
         elif isinstance(val, list):
             rel = [str(x) for x in val]
@@ -193,6 +217,9 @@ def normalize_gold(raw: object) -> dict[str, dict[str, Any]]:
                 "abstain": len(rel) == 0,
                 "scope": None,
                 "relevance": {doc_id: 1.0 for doc_id in rel},
+                "query_class": None,
+                "valid_as_of": None,
+                "historical_path": [],
             }
         elif isinstance(val, dict):
             rel_raw = (
@@ -205,8 +232,17 @@ def normalize_gold(raw: object) -> dict[str, dict[str, Any]]:
             cited_raw = val.get("cited_ids") or val.get("expected_citations")
             cited = [str(x) for x in cited_raw] if cited_raw is not None else list(rel)
             ans = str(val.get("answer") or "")
-            if "abstain" in val or "expected_abstain" in val:
-                abstain = bool(val.get("abstain", val.get("expected_abstain")))
+            if (
+                "abstain" in val
+                or "expected_abstain" in val
+                or "expected_abstention" in val
+            ):
+                abstain = bool(
+                    val.get(
+                        "abstain",
+                        val.get("expected_abstain", val.get("expected_abstention")),
+                    )
+                )
             elif ans:
                 abstain = ans.strip() in {"INSUFFICIENT_EVIDENCE", "ABSTAIN"}
             else:
@@ -218,6 +254,9 @@ def normalize_gold(raw: object) -> dict[str, dict[str, Any]]:
                 else {doc_id: 1.0 for doc_id in rel}
             )
             scope = val.get("scope")
+            query_class = val.get("query_class")
+            valid_as_of = val.get("valid_as_of")
+            hist_path = val.get("historical_path")
             out[str(qid)] = {
                 "relevant_ids": rel,
                 "cited_ids": cited,
@@ -225,6 +264,11 @@ def normalize_gold(raw: object) -> dict[str, dict[str, Any]]:
                 "abstain": abstain,
                 "scope": str(scope) if scope is not None else None,
                 "relevance": rel_map,
+                "query_class": str(query_class) if query_class is not None else None,
+                "valid_as_of": int(valid_as_of) if valid_as_of is not None else None,
+                "historical_path": (
+                    [str(x) for x in hist_path] if isinstance(hist_path, list) else []
+                ),
             }
         else:
             raise ValueError(f"unsupported gold entry for {qid!r}")
@@ -288,6 +332,8 @@ def evaluate_track1_run(
     extra_summary: dict[str, Any] | Callable[[], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Execute standard Track 1 warmup, timed queries, scoring, and result packaging."""
+    artifact_root = Path(artifact_root)
+    artifact_root.mkdir(parents=True, exist_ok=True)
     workload = definition["workload"]
     measurement = definition["measurement"]
     settings = definition["settings"]
@@ -346,6 +392,23 @@ def evaluate_track1_run(
         if scoreboard == "answer" or budget_cfg is not None
         else None
     )
+    ckpt_store: _common.CheckpointStore | None = None
+    if scoreboard == "answer" and client is not None:
+        ckpt_root = (
+            context.get("checkpoint_root")
+            if isinstance(context, dict) and context.get("checkpoint_root")
+            else artifact_root / "checkpoints"
+        )
+        ckpt_store = _common.CheckpointStore(
+            ckpt_root, filename="answer_checkpoints.jsonl"
+        )
+        prior_totals = ckpt_store.totals()
+        if float(prior_totals["cost_usd"]) > 0.0 and client.spent_usd == 0.0:
+            client.spent_usd = float(prior_totals["cost_usd"])
+            client.prompt_tokens = int(prior_totals["prompt_tokens"])
+            client.completion_tokens = int(prior_totals["completion_tokens"])
+            client.total_tokens = int(prior_totals["total_tokens"])
+            client._check_budget(0.0)
 
     # Retrieval & scope metrics
     recall5_vals: list[float] = []
@@ -358,6 +421,7 @@ def evaluate_track1_run(
     pred_abstain_flags: list[bool] = []
     gold_abstain_flags: list[bool] = []
     scope_violations = 0
+    class_counts: dict[str, int] = {}
 
     # Answer metrics
     acc_vals: list[float] = []
@@ -370,10 +434,14 @@ def evaluate_track1_run(
 
     for q in queries:
         qid = q["id"]
+        q_class = q.get("query_class")
+        if q_class:
+            class_counts[str(q_class)] = class_counts.get(str(q_class), 0) + 1
         hits = per_query_hits.get(qid, [])
         if min_score is not None:
             hits = [h for h in hits if float(h.get("score", 0.0)) >= min_score]
         retrieved_ids = [str(h["id"]) for h in hits]
+        retrieved_set = set(retrieved_ids)
         g = gold.get(qid, {})
         allowed_scope = q.get("scope") or g.get("scope")
         if allowed_scope is not None:
@@ -384,7 +452,11 @@ def evaluate_track1_run(
 
         required_ids: list[str] = list(g.get("relevant_ids", []))
         expected_cited: list[str] = list(g.get("cited_ids", required_ids))
-        gold_abstain = bool(g.get("abstain", False))
+        gold_abstain = bool(
+            g.get("abstain", False)
+            or q.get("expected_abstention") is True
+            or (q_class == "missing-evidence abstention" and not required_ids)
+        )
         pred_abstain = len(retrieved_ids) == 0
 
         if required_ids:
@@ -417,35 +489,79 @@ def evaluate_track1_run(
             if not gold_abstain
             else (1.0 if pred_abstain else 0.0)
         )
-        cited_pred = [] if pred_abstain else retrieved_ids[: max(1, len(expected_cited))]
-        if not gold_abstain and not expected_cited:
-            cited_pred = retrieved_ids[:1]
-        exact_cite_vals.append(
-            _common.exact_citation_accuracy(cited_pred, expected_cited)
-        )
-        pred_abstain_flags.append(pred_abstain)
-        gold_abstain_flags.append(gold_abstain)
 
         if scoreboard == "answer" and client is not None:
-            t_ans0 = time.perf_counter_ns()
-            ans = client.answer(q["text"], hits, item_id=qid)
-            answer_latencies_ms.append((time.perf_counter_ns() - t_ans0) / 1_000_000.0)
+            cached = ckpt_store.get(qid) if ckpt_store is not None and ckpt_store.is_done(qid) else None
+            if cached is not None and isinstance(cached.get("payload"), dict):
+                payload = cached["payload"]
+                ans = payload["ans"]
+                judged = payload["judged"]
+                ans_ms = float(payload.get("answer_ms", 0.0))
+                jdg_ms = float(payload.get("judge_ms", 0.0))
+            else:
+                t_ans0 = time.perf_counter_ns()
+                ans = client.answer(q["text"], hits, item_id=qid)
+                ans_ms = (time.perf_counter_ns() - t_ans0) / 1_000_000.0
 
-            t_jdg0 = time.perf_counter_ns()
-            judged = client.judge(q["text"], ans["answer"], g, item_id=qid)
-            judge_latencies_ms.append((time.perf_counter_ns() - t_jdg0) / 1_000_000.0)
+                t_jdg0 = time.perf_counter_ns()
+                judged = client.judge(q["text"], ans["answer"], g, item_id=qid)
+                jdg_ms = (time.perf_counter_ns() - t_jdg0) / 1_000_000.0
+
+                if ckpt_store is not None:
+                    ckpt_store.record(
+                        qid,
+                        {
+                            "ans": ans,
+                            "judged": judged,
+                            "answer_ms": ans_ms,
+                            "judge_ms": jdg_ms,
+                        },
+                        cost_usd=float(ans.get("cost_usd", 0.0))
+                        + float(judged.get("cost_usd", 0.0)),
+                        prompt_tokens=int(ans.get("prompt_tokens", 0))
+                        + int(judged.get("prompt_tokens", 0)),
+                        completion_tokens=int(ans.get("completion_tokens", 0))
+                        + int(judged.get("completion_tokens", 0)),
+                        tool_calls=2,
+                    )
+
+            answer_latencies_ms.append(ans_ms)
+            judge_latencies_ms.append(jdg_ms)
+
+            raw_cited = ans.get("cited_ids", [])
+            cited_pred = (
+                [str(cid) for cid in raw_cited if str(cid) in retrieved_set]
+                if isinstance(raw_cited, list)
+                else []
+            )
+            pred_abstain = bool(ans.get("abstained", len(retrieved_ids) == 0))
 
             acc_vals.append(1.0 if judged["correct"] else 0.0)
             f1_vals.append(
                 1.0
-                if (ans["abstained"] and gold_abstain)
-                else _token_f1(ans["answer"], str(g.get("answer", "")))
+                if (pred_abstain and gold_abstain)
+                else _token_f1(str(ans["answer"]), str(g.get("answer", "")))
             )
             grounded_vals.append(1.0 if judged["grounded"] else 0.0)
             attribution_vals.append(1.0 if judged["attributed"] else 0.0)
             temporal_vals.append(
                 1.0 if judged.get("temporal_correct", judged["correct"]) else 0.0
             )
+        else:
+            cited_pred = (
+                []
+                if pred_abstain
+                else (
+                    [str(h["id"]) for h in hits if h.get("cited")]
+                    or retrieved_ids[:1]
+                )
+            )
+
+        exact_cite_vals.append(
+            _common.exact_citation_accuracy(cited_pred, expected_cited)
+        )
+        pred_abstain_flags.append(pred_abstain)
+        gold_abstain_flags.append(gold_abstain)
 
     n_q = max(1, len(queries))
     abs_prec = _common.abstention_precision(pred_abstain_flags, gold_abstain_flags)
@@ -482,7 +598,15 @@ def evaluate_track1_run(
             "scope_isolation_violations": scope_violations,
         }
     elif scoreboard == "answer":
-        usage = client.usage_summary() if client is not None else {"cost_usd": 0.0, "total_tokens": 0}
+        usage = (
+            ckpt_store.totals()
+            if ckpt_store is not None
+            else (
+                client.usage_summary()
+                if client is not None
+                else {"cost_usd": 0.0, "total_tokens": 0}
+            )
+        )
         verified_count = max(1, sum(1 for v in acc_vals if v > 0.0))
         metrics = {
             "accuracy": sum(acc_vals) / n_q,
@@ -490,6 +614,10 @@ def evaluate_track1_run(
             "grounded_rate": sum(grounded_vals) / n_q,
             "attribution_rate": sum(attribution_vals) / n_q,
             "temporal_correctness": sum(temporal_vals) / n_q,
+            "exact_citation_accuracy": sum(exact_cite_vals) / n_q,
+            "abstention_precision": abs_prec,
+            "abstention_recall": abs_rec,
+            "abstention_f1": abs_f1,
             "cost_usd": float(usage["cost_usd"]),
             "tokens_per_verified_answer": float(usage["total_tokens"]) / verified_count,
             "tool_calls_per_verified_answer": float(len(queries)) / verified_count,
@@ -514,6 +642,8 @@ def evaluate_track1_run(
         "peak_rss_mib": _common.peak_rss_mib(),
         "latency_ms": timings_ms,
     }
+    if class_counts:
+        summary_payload["query_classes"] = class_counts
     if extra_summary:
         resolved_extra = extra_summary() if callable(extra_summary) else extra_summary
         summary_payload.update(resolved_extra)

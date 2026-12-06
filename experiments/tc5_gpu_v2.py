@@ -171,7 +171,17 @@ def load_config(path: str | Path) -> Tc5GpuConfig:
     if (
         document["schema_version"] != "tc5-gpu-execution.v2"
         or document["program_track"] != "SCALE-01"
-        or document["release"] not in {"0.8.23", "0.8.25", "0.8.26", "0.8.28", "0.8.29", "0.8.30"}
+        or document["release"]
+        not in {
+            "0.8.23",
+            "0.8.25",
+            "0.8.26",
+            "0.8.28",
+            "0.8.29",
+            "0.8.30",
+            "0.8.34",
+            "0.8.35",
+        }
         or document["arms"] != {"bridge": 7667, "primary": 17272}
         or document["claim_boundary"] != "fidelity_and_uncertainty_only"
         or not isinstance(measurement, dict)
@@ -225,6 +235,8 @@ def load_config(path: str | Path) -> Tc5GpuConfig:
             "0.8.28": {"0.8.27", "0.8.28"},
             "0.8.29": {"0.8.29"},
             "0.8.30": {"0.8.29", "0.8.29+tegra", "0.8.30", "0.8.30+tegra"},
+            "0.8.34": {"0.8.34", "0.8.34+tegra"},
+            "0.8.35": {"0.8.34", "0.8.34+tegra", "0.8.35", "0.8.35+tegra"},
         }[document["release"]]
         if (
             not isinstance(candidate, dict)
@@ -964,8 +976,263 @@ def run_arm(
     return receipt_path
 
 
+def build_cpu_query_job(
+    *,
+    query: Mapping[str, str],
+    database_path: Path,
+    document_count: int,
+    exclude_logical_id: str,
+    expected_vector_rows: int,
+    fixture_digest: str,
+    index_digest: str,
+    binary_digest: str,
+    manifest_path: Path,
+    model_asset_directory: Path,
+    model_asset_digest: str,
+    release: str = "0.8.35",
+    candidate_k: int = 192,
+    top_k: int = 10,
+    query_select_seed: str = "0x0E77C0125E1EC7",
+    bootstrap_seed: str = "0x0E77B007574A9",
+) -> tuple[dict[str, object], dict[str, object]]:
+    """Build one CPU-baseline private-executor job for fathomdb-tc5-benchmark."""
+    query_text = query.get("query") or query["text"]
+    manifest: dict[str, object] = {
+        "version": 1,
+        "model_asset_directory": str(model_asset_directory),
+        "model_asset_digest": model_asset_digest,
+        "database": str(database_path),
+        "scope_kind": "doc",
+        "exclude_logical_id": exclude_logical_id,
+        "selection_digest": selection_digest("doc", exclude_logical_id),
+        "query": query_text,
+        "expected_vector_rows": expected_vector_rows,
+        "allowed_candidate_k": [candidate_k],
+        "allowed_top_k": [top_k],
+        "fixture_digest": fixture_digest,
+        "index_digest": index_digest,
+        "index_construction_device": "cpu/default-embedder",
+        "query_digest": _sha_bytes(query_text.encode()),
+        "seed_digest": _sha_bytes(
+            f"{query_select_seed}\n{bootstrap_seed}".encode()
+        ),
+        "runtime_identity": f"fathomdb-{release}-tc5-cpu",
+        "build_identity": binary_digest,
+        "cuda_uuid": None,
+    }
+    spec: dict[str, object] = {
+        "version": 1,
+        "workload": "vector_stage_v1",
+        "algorithm": "bit_knn_f32_rerank_v1",
+        "rerank": "exact_f32",
+        "candidate_k": candidate_k,
+        "top_k": top_k,
+        "warmups": 0,
+        "repetitions": 1,
+        "single_process": True,
+        "manifest": str(manifest_path),
+        "settings_digest": "",
+    }
+    spec["settings_digest"] = settings_digest(spec, manifest)
+    return manifest, spec
+
+
+def _bootstrap_values(
+    values: tuple[float, ...],
+    *,
+    bootstrap_seed: str,
+    bootstrap_resamples: int,
+) -> tuple[float, float, float]:
+    state = int(bootstrap_seed, 16)
+    means: list[float] = []
+    for _ in range(bootstrap_resamples):
+        total = 0.0
+        for _ in values:
+            state = (state + 0x9E3779B97F4A7C15) & ((1 << 64) - 1)
+            value = state
+            value = ((value ^ (value >> 30)) * 0xBF58476D1CE4E5B9) & ((1 << 64) - 1)
+            value = ((value ^ (value >> 27)) * 0x94D049BB133111EB) & ((1 << 64) - 1)
+            value ^= value >> 31
+            total += values[value % len(values)]
+        means.append(total / len(values))
+    means.sort()
+    low_index = min(len(means) - 1, max(0, int(0.025 * len(means))))
+    high_index = min(len(means) - 1, max(0, math.ceil(0.975 * len(means)) - 1))
+    return means[low_index], means[high_index], statistics.pstdev(means)
+
+
+def run_tc5_cpu_baseline(
+    corpus_dir: str | Path,
+    *,
+    output_root: Path,
+    binary: Path,
+    model_asset_directory: str | Path,
+    model_asset_digest: str,
+    fathomdb_bin: str | Path = "fathomdb",
+    release: str = "0.8.35",
+    candidate_k: int = 192,
+    top_k: int = 10,
+    bootstrap_resamples: int = 1000,
+    query_select_seed: str = "0x0E77C0125E1EC7",
+    bootstrap_seed: str = "0x0E77B007574A9",
+    query_limit: int | None = None,
+) -> Path:
+    """Execute a CPU-only TC-5 baseline against a cached corpus directory (e.g. tc5-10000 or tc5-17272)."""
+    if release not in {"0.8.34", "0.8.35"}:
+        raise Tc5GpuV2Error(f"unsupported TC-5 CPU baseline release: {release!r}")
+    if output_root.exists() or output_root.is_symlink():
+        raise Tc5GpuV2Error("TC-5 output root must be new")
+    if not binary.is_file():
+        raise Tc5GpuV2Error("TC-5 CPU benchmark binary is unavailable")
+
+    corpus_path = Path(corpus_dir) / "corpus.json"
+    queries_path = Path(corpus_dir) / "queries.json"
+    if not corpus_path.is_file() or not queries_path.is_file():
+        raise Tc5GpuV2Error("TC-5 CPU corpus.json or queries.json is missing")
+
+    corpus = json.loads(corpus_path.read_text(encoding="utf-8"))
+    queries = json.loads(queries_path.read_text(encoding="utf-8"))
+    if not isinstance(corpus, list) or not isinstance(queries, list) or not corpus or not queries:
+        raise Tc5GpuV2Error("TC-5 CPU corpus or queries must be non-empty JSON lists")
+    if query_limit is not None:
+        queries = queries[:query_limit]
+
+    fixture_digest = _sha_bytes(
+        _json_bytes({"corpus": _sha_file(corpus_path), "queries": _sha_file(queries_path)})
+    )
+    doc_ids = {str(row["id"]) for row in corpus if isinstance(row, dict) and "id" in row}
+
+    output_root.mkdir(mode=0o700, parents=True)
+    jobs_root = output_root / "query-jobs"
+    jobs_root.mkdir(mode=0o700)
+
+    prepared = prepare_test_database(
+        output_root,
+        test_id="database",
+        embed_device="cpu",
+        rerank_device="cpu",
+        embedder="default",
+        warm_cache=True,
+        check_reranker=False,
+        fathomdb_bin=str(fathomdb_bin),
+    )
+    from fathomdb import Engine
+
+    engine = Engine.open(str(prepared.database_path), use_default_embedder=True)
+    try:
+        configure_tc5_dense_projection(engine)
+        for offset in range(0, len(corpus), 256):
+            engine.write(
+                [
+                    {
+                        "kind": "doc",
+                        "body": str(row.get("body") or row.get("text") or ""),
+                        "logical_id": str(row["id"]),
+                        "source_id": "tc5-cpu-baseline",
+                    }
+                    for row in corpus[offset : offset + 256]
+                ]
+            )
+        engine.drain(timeout_s=1800)
+    finally:
+        engine.close()
+
+    database = prepared.database_path
+    index_digest = _sha_file(database)
+    binary_digest = _sha_file(binary)
+    environment = binary_environment(os.environ, "")
+    results: list[dict[str, object]] = []
+
+    for offset, query in enumerate(queries, start=1):
+        stem = f"query-{offset:03d}"
+        manifest_path = jobs_root / f"{stem}.manifest.json"
+        spec_path = jobs_root / f"{stem}.spec.json"
+        result_path = jobs_root / f"{stem}.result.json"
+        query_directory = jobs_root / stem
+        query_directory.mkdir(mode=0o700)
+        query_database = query_directory / "fathomdb.sqlite"
+        shutil.copyfile(database, query_database)
+        if _sha_file(query_database) != index_digest:
+            raise Tc5GpuV2Error("query database copy does not match the qualified index")
+
+        exclude_id = str(query.get("exclude_document_id") or "__none__")
+        expected_rows = len(corpus) - 1 if exclude_id in doc_ids else len(corpus)
+        manifest, spec = build_cpu_query_job(
+            query=query,
+            database_path=query_database,
+            document_count=len(corpus),
+            exclude_logical_id=exclude_id,
+            expected_vector_rows=expected_rows,
+            fixture_digest=fixture_digest,
+            index_digest=index_digest,
+            binary_digest=binary_digest,
+            manifest_path=manifest_path,
+            model_asset_directory=Path(model_asset_directory),
+            model_asset_digest=model_asset_digest,
+            release=release,
+            candidate_k=candidate_k,
+            top_k=top_k,
+            query_select_seed=query_select_seed,
+            bootstrap_seed=bootstrap_seed,
+        )
+        _write_new_json(manifest_path, manifest)
+        _write_new_json(spec_path, spec)
+        completed = subprocess.run(
+            [str(binary), "--spec", str(spec_path), "--result", str(result_path)],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=environment,
+        )
+        if completed.returncode != 0 or not result_path.is_file():
+            raise Tc5GpuV2Error(f"TC-5 CPU executor failed at query {offset:03d}")
+        result = json.loads(result_path.read_text(encoding="utf-8"))
+        if not isinstance(result, dict) or result.get("status") != "measurement_complete":
+            raise Tc5GpuV2Error(f"TC-5 CPU executor returned nonmeasurement at query {offset:03d}")
+        results.append(result)
+
+    recalls = [float(r["recall_at_top_k"]) for r in results]
+    rerank_digests = [str(r["rerank_ids_digest"]) for r in results]
+    truth_digests = [str(r["ground_truth_ids_digest"]) for r in results]
+    low, high, sigma = _bootstrap_values(
+        tuple(recalls),
+        bootstrap_seed=bootstrap_seed,
+        bootstrap_resamples=bootstrap_resamples,
+    )
+    receipt: dict[str, object] = {
+        "schema_version": "tc5-cpu-arm-result.v2",
+        "program_track": "SCALE-01",
+        "action": "tc5-cpu-baseline",
+        "document_count": len(corpus),
+        "query_completion_count": len(results),
+        "bootstrap_resamples": bootstrap_resamples,
+        "synthetic_document_count": 0,
+        "fixture_digest": fixture_digest,
+        "index_digest": index_digest,
+        "binary_digest": binary_digest,
+        "ground_truth_sha256": _sha_bytes(_json_bytes(truth_digests)),
+        "sut_result_sha256": _sha_bytes(_json_bytes(rerank_digests)),
+        "metrics": {
+            "recall_at_10": statistics.fmean(recalls),
+            "ci_95": [low, high],
+            "bootstrap_sigma": sigma,
+        },
+        "provenance": {
+            "release": release,
+            "embed_device": "cpu",
+            "embedding_execution": "cpu",
+            "candidate_execution": "cpu/sqlite-vec",
+            "exact_f32_rerank_execution": "cpu/sqlite-vec",
+            "cross_encoder_route": "disabled",
+        },
+    }
+    receipt_path = output_root / "tc5-cpu-arm-result.v2.json"
+    _write_new_json(receipt_path, receipt)
+    return receipt_path
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """Validate or execute one admitted GPU-primary TC-5 arm."""
+    """Validate or execute one admitted GPU-primary or CPU-baseline TC-5 arm."""
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
     for command in ("dry-run", "run"):
@@ -977,10 +1244,32 @@ def main(argv: Sequence[str] | None = None) -> int:
             child.add_argument("--binary", type=Path, required=True)
             child.add_argument("--resume-from", type=Path)
             child.add_argument("--prior-executor", type=Path)
+    cpu_cmd = subparsers.add_parser("cpu-baseline")
+    cpu_cmd.add_argument("--corpus-dir", type=Path, required=True)
+    cpu_cmd.add_argument("--output-root", type=Path, required=True)
+    cpu_cmd.add_argument("--binary", type=Path, required=True)
+    cpu_cmd.add_argument("--model-asset-directory", type=Path, required=True)
+    cpu_cmd.add_argument("--model-asset-digest", required=True)
+    cpu_cmd.add_argument("--fathomdb-bin", default="fathomdb")
+    cpu_cmd.add_argument("--release", default="0.8.35")
+    cpu_cmd.add_argument("--query-limit", type=int)
+
     args = parser.parse_args(argv)
     if args.command == "dry-run":
         result = dry_run(args.config, args.arm, output_root=args.output_root)
         print(json.dumps(result, sort_keys=True))
+    elif args.command == "cpu-baseline":
+        receipt = run_tc5_cpu_baseline(
+            args.corpus_dir,
+            output_root=args.output_root,
+            binary=args.binary,
+            model_asset_directory=args.model_asset_directory,
+            model_asset_digest=args.model_asset_digest,
+            fathomdb_bin=args.fathomdb_bin,
+            release=args.release,
+            query_limit=args.query_limit,
+        )
+        print(json.dumps({"receipt": str(receipt)}, sort_keys=True))
     else:
         receipt = run_arm(
             args.config, args.arm, output_root=args.output_root, binary=args.binary,

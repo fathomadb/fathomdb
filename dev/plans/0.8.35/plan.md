@@ -14,9 +14,9 @@ date: 2026-12-05
 > separate explicit HITL authorization.
 
 <!-- BEGIN GENERATED release-state:0.8.35:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 10** (`PREWORK-AND-RUNNER-UPGRADE`) — Prework triage execution, TRACK-RUNNER-STATUS.md reconciliation, sdk.experiment.v2 & competitive.experiment.v3 runner upgrade, 4 drivers (incl. read+write MCP), cross-platform RSS, CIs, and CI smoke
+**IMMEDIATE NEXT: Slice 20** (`COMPETITIVE-ADAPTERS`) — Competitive adapter build and $0 dry-run validation (SQLite+FTS5/sqlite-vec, LanceDB, Mem0, Graphiti/Zep, Kuzu, SurrealDB, HippoRAG-2)
 
-**Remaining ladder:** 10 → 20 → 30 → 40 → 45 → 50.<!-- END GENERATED release-state:0.8.35:plan-immediate-next -->
+**Remaining ladder:** 20 → 30 → 40 → 45 → 50.<!-- END GENERATED release-state:0.8.35:plan-immediate-next -->
 
 ## Goal
 

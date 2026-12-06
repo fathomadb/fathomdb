@@ -6,13 +6,13 @@ The [master plan](../0.8.35/plan.md), [scope](../0.8.35/scope.md), and [Slice 9 
 
 ## Current state
 
-<!-- BEGIN GENERATED release-state:0.8.35:status-current-state -->**Next is Slice 10 (PREWORK-AND-RUNNER-UPGRADE), IN_PROGRESS.** Completed on local `dev/0.8.35` per release state: no slices — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.35:status-current-state -->
+<!-- BEGIN GENERATED release-state:0.8.35:status-current-state -->**Next is Slice 20 (COMPETITIVE-ADAPTERS), NOT_STARTED.** Completed on local `dev/0.8.35` per release state: 10 (`5c4a69c02`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.35:status-current-state -->
 
 ## Slice ladder
 
 | Slice | Codename | Title | Depends on | Status |
 | --- | --- | --- | --- | --- |
-| 10 | `PREWORK-AND-RUNNER-UPGRADE` | Prework triage execution, `TRACK-RUNNER-STATUS.md` reconciliation, `sdk.experiment.v2` & `competitive.experiment.v3` runner upgrade, 4 drivers (incl. read+write MCP), cross-platform RSS, CIs, and CI smoke | Prework `0–9` | `IN_PROGRESS` |
+| 10 | `PREWORK-AND-RUNNER-UPGRADE` | Prework triage execution, `TRACK-RUNNER-STATUS.md` reconciliation, `sdk.experiment.v2` & `competitive.experiment.v3` runner upgrade, 4 drivers (incl. read+write MCP), cross-platform RSS, CIs, and CI smoke | Prework `0–9` | `LANDED` (`5c4a69c02`) |
 | 20 | `COMPETITIVE-ADAPTERS` | Competitive adapter build and `$0` dry-run validation (`SQLite+FTS5`/`sqlite-vec`, `LanceDB`, `Mem0`, `Graphiti/Zep`, `Kùzu`, `SurrealDB`, `HippoRAG-2`) | 10 | `NOT_STARTED` |
 | 30 | `TRACKS-ONE-FOUR` | Track 1 & Track 4 execution (Evidence Sufficiency, Embedded Retrieval vs. SQLite/LanceDB, Cross-SDK/MCP/Hardware Matrix) | 20 | `NOT_STARTED` |
 | 40 | `TRACKS-TWO-THREE` | Track 2 & Track 3 execution (Agent Memory vs. Mem0/Graphiti/Zep + Property Graph/Multi-Hop vs. Kùzu/SurrealDB/HippoRAG-2) | 20 | `NOT_STARTED` |
@@ -21,4 +21,4 @@ The [master plan](../0.8.35/plan.md), [scope](../0.8.35/scope.md), and [Slice 9 
 
 ## Next action
 
-<!-- BEGIN GENERATED release-state:0.8.35:status-next-action -->**Continue Slice 10 (PREWORK-AND-RUNNER-UPGRADE)** — Prework triage execution, TRACK-RUNNER-STATUS.md reconciliation, sdk.experiment.v2 & competitive.experiment.v3 runner upgrade, 4 drivers (incl. read+write MCP), cross-platform RSS, CIs, and CI smoke. **Remaining ladder:** 10 → 20 → 30 → 40 → 45 → 50.<!-- END GENERATED release-state:0.8.35:status-next-action -->
+<!-- BEGIN GENERATED release-state:0.8.35:status-next-action -->**Commission Slice 20 (COMPETITIVE-ADAPTERS)** — Competitive adapter build and $0 dry-run validation (SQLite+FTS5/sqlite-vec, LanceDB, Mem0, Graphiti/Zep, Kuzu, SurrealDB, HippoRAG-2). **Remaining ladder:** 20 → 30 → 40 → 45 → 50.<!-- END GENERATED release-state:0.8.35:status-next-action -->

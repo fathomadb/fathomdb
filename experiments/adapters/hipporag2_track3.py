@@ -375,6 +375,7 @@ def run(
             text=True,
             capture_output=True,
             check=False,
+            env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"},
         )
         if proc.returncode != 0:
             raise RuntimeError(f"HippoRAG2 bridge failed: {proc.stderr.strip()}")

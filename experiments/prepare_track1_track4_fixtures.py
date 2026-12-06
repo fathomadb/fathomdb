@@ -697,7 +697,7 @@ def stage_track4_ops_mutating_fixture(output_root: Path) -> dict[str, str]:
                 },
                 "engine.erase_source": {
                     "nodes_excised": 1,
-                    "edges_excised": 1,
+                    "edges_excised": 0,
                 },
                 "engine.purge": {
                     "purged": True,
@@ -716,13 +716,16 @@ def stage_track4_ops_mutating_fixture(output_root: Path) -> dict[str, str]:
                     "token_prefix": "fdbfr1.",
                 },
                 "engine.resolve_evidence": {
-                    "pairs": [["art:node:doc-mut-1", "src-mut-1"]],
+                    "pairs": [["art:doc-mut-1", "src-mut-1"]],
                 },
                 "engine.resolve_evidence_many": {
-                    "pairs": [["art:node:doc-mut-1", "src-mut-1"]],
+                    "pairs": [
+                        ["art:doc-mut-1", "src-mut-1"],
+                        ["art:doc-mut-2", "src-mut-2"],
+                    ],
                 },
                 "engine.resolve_graph_evidence": {
-                    "pairs": [["art:node:doc-mut-2", "src-mut-2"]],
+                    "pairs": [["art:doc-mut-2", "src-mut-2"]],
                 },
             },
         }

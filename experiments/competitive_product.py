@@ -66,20 +66,42 @@ def _assert_safe(value: object, label: str = "safe payload") -> None:
         raise ValueError(f"{label} contains a path or secret-looking value")
 
 
+def _validate_budget(value: object) -> dict[str, Any]:
+    budget = _exact(value, "budget", {"cap_usd", "reader_judge_model", "dry_run"})
+    if not isinstance(budget["cap_usd"], (int, float)) or isinstance(
+        budget["cap_usd"], bool
+    ):
+        raise ValueError("budget.cap_usd must be numeric")
+    if not isinstance(budget["dry_run"], bool):
+        raise ValueError("budget.dry_run must be boolean")
+    competitive_runner.validate_llm_budget(
+        0.0,
+        cap_usd=float(budget["cap_usd"]),
+        model=str(budget["reader_judge_model"]),
+    )
+    return budget
+
+
 def safe_projection(execution_config: object) -> dict[str, Any]:
     """Project a full external product config to a deterministic path-free config."""
+    required_keys = {
+        "schema_version",
+        "program_track",
+        "plan_sha256",
+        "run",
+        "adapter",
+        "inputs",
+        "output",
+    }
+    optional_keys = (
+        {"budget"} & set(execution_config)
+        if isinstance(execution_config, dict)
+        else set()
+    )
     full = _exact(
         execution_config,
         "execution config",
-        {
-            "schema_version",
-            "program_track",
-            "plan_sha256",
-            "run",
-            "adapter",
-            "inputs",
-            "output",
-        },
+        required_keys | optional_keys,
     )
     if full["schema_version"] != EXECUTION_CONFIG_SCHEMA:
         raise ValueError("execution config schema mismatch")
@@ -118,6 +140,8 @@ def safe_projection(execution_config: object) -> dict[str, Any]:
         },
         "output_metrics": output["metrics"],
     }
+    if "budget" in full:
+        safe["budget"] = _validate_budget(full["budget"])
     _assert_safe(safe)
     return safe
 
@@ -141,21 +165,35 @@ def _validate_safe_config(value: object) -> dict[str, Any]:
         "target_hardware",
         "settings",
     }
+    extra_budget = {"budget"} & set(value) if isinstance(value, dict) else set()
     safe = _exact(
-        value, "safe config", run_keys | {"input_sha256", "adapter", "output_metrics"}
+        value,
+        "safe config",
+        run_keys | {"input_sha256", "adapter", "output_metrics"} | extra_budget,
     )
     if safe["schema_version"] != CONFIG_SCHEMA:
         raise ValueError("safe config schema mismatch")
+    if "budget" in safe:
+        _validate_budget(safe["budget"])
     base = {key: safe[key] for key in run_keys}
     base["schema_version"] = competitive_run.CONFIG_SCHEMA
     competitive_run.validate_definition(base)
     if base["evidence"]["kind"] != "local":
         raise ValueError("safe product config requires local evidence")
     digests = safe["input_sha256"]
+    allowed_inputs = {
+        "corpus",
+        "queries",
+        "gold",
+        "revisions",
+        "evidence_spans",
+        "sessions",
+        "edges",
+    }
     if (
         not isinstance(digests, dict)
         or not {"corpus", "queries"} <= set(digests)
-        or set(digests) - {"corpus", "queries", "gold"}
+        or set(digests) - allowed_inputs
     ):
         raise ValueError("safe input digest set mismatch")
     for name, digest in digests.items():
@@ -246,7 +284,7 @@ def _validate_safe_result(config: dict[str, Any], result: object) -> dict[str, A
     base = {
         key: value
         for key, value in config.items()
-        if key not in {"input_sha256", "adapter", "output_metrics"}
+        if key not in {"input_sha256", "adapter", "output_metrics", "budget"}
     }
     base["schema_version"] = competitive_run.CONFIG_SCHEMA
     legacy = {
@@ -428,11 +466,19 @@ def run_experiment(
     receipts_root: str | Path = _lib.EXPERIMENTS_DIR,
     *,
     ts: datetime | None = None,
+    checkpoint_root: str | Path | None = None,
 ) -> tuple[str, Path]:
-    """Execute a local v2 product plan and record its path-free receipt."""
+    """Execute a local v2 or v3 product plan and record its path-free receipt."""
     resolved = competitive_runner.preflight(plan_path, output_root)
-    if resolved["schema_version"] != competitive_runner.PRODUCT_PLAN_SCHEMA:
-        raise ValueError("successor product runner requires a v2 plan")
+    if resolved["schema_version"] not in {
+        competitive_runner.PRODUCT_PLAN_SCHEMA,
+        competitive_runner.EXPERIMENT_V3_SCHEMA,
+    }:
+        raise ValueError("successor product runner requires a v2 or v3 plan")
+    if resolved["schema_version"] == competitive_runner.EXPERIMENT_V3_SCHEMA:
+        competitive_runner.validate_safe_receipt_path(
+            receipts_root, allow_tmp="PYTEST_CURRENT_TEST" in os.environ
+        )
     output = Path(output_root).resolve()
     full_config = _execution_config(resolved)
     safe_config = _validate_safe_config(safe_projection(full_config))
@@ -445,6 +491,14 @@ def run_experiment(
     stderr = output / "stderr.log"
     environment = os.environ.copy()
     environment["PYTHONPATH"] = os.pathsep.join(sys.path)
+    adapter_context: dict[str, Any] = {}
+    if "budget" in resolved:
+        adapter_context["budget"] = resolved["budget"]
+    if checkpoint_root is not None:
+        adapter_context["checkpoint_root"] = str(
+            Path(checkpoint_root).resolve(strict=False)
+        )
+    environment["FATHOMDB_ADAPTER_CONTEXT"] = json.dumps(adapter_context)
     with stdout.open("wb") as out, stderr.open("wb") as err:
         try:
             completed = subprocess.run(
@@ -494,6 +548,24 @@ def run_experiment(
             competitive_runner._verify_source(legacy_result, output)
         except (OSError, ValueError, TypeError, KeyError):
             reason = "adapter_result_invalid"
+        if (
+            reason is None
+            and legacy_result is not None
+            and legacy_result["status"] == "complete"
+            and "budget" in resolved
+        ):
+            try:
+                spent = float(legacy_result["metrics"].get("cost_usd", 0.0))
+                if resolved["budget"].get("dry_run") and spent > 0.0:
+                    reason = "dry_run_budget_violation"
+                else:
+                    competitive_runner.validate_llm_budget(
+                        spent,
+                        cap_usd=float(resolved["budget"]["cap_usd"]),
+                        model=str(resolved["budget"]["reader_judge_model"]),
+                    )
+            except ValueError:
+                reason = "budget_exceeded"
     if reason is not None:
         legacy_result = competitive_runner._blocked(resolved["run"], stderr, reason)
     assert legacy_result is not None

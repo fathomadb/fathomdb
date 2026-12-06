@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
+import inspect
 import json
 import math
 import os
@@ -171,7 +172,7 @@ def load_plan(path: str | Path) -> tuple[dict[str, Any], str]:
     output = _exact(plan["output"], "output", {"schema_version", "metrics"})
     expected_result = (
         "competitive.result.v2"
-        if plan["schema_version"] == PRODUCT_PLAN_SCHEMA
+        if plan["schema_version"] in {PRODUCT_PLAN_SCHEMA, EXPERIMENT_V3_SCHEMA}
         else competitive_run.RESULT_SCHEMA
     )
     if output["schema_version"] != expected_result:
@@ -247,7 +248,17 @@ def _worker(resolved_path: Path, output_root: Path) -> int:
     for name, path in inputs.items():
         if _digest(path) != resolved["inputs"][name]["sha256"]:
             raise ValueError(f"input changed after preflight: {name}")
-    result = module.run(resolved["run"], inputs, output_root)
+    env_context_raw = os.environ.get("FATHOMDB_ADAPTER_CONTEXT")
+    context: dict[str, Any] = json.loads(env_context_raw) if env_context_raw else {}
+    if "budget" in resolved and "budget" not in context:
+        context["budget"] = resolved["budget"]
+    sig = inspect.signature(module.run)
+    if "context" in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    ):
+        result = module.run(resolved["run"], inputs, output_root, context=context)
+    else:
+        result = module.run(resolved["run"], inputs, output_root)
     (output_root / "adapter-result.json").write_text(
         json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8"
     )
@@ -292,14 +303,19 @@ def run_experiment(
     receipts_root: str | Path = _lib.EXPERIMENTS_DIR,
     *,
     ts: datetime | None = None,
+    checkpoint_root: str | Path | None = None,
 ) -> tuple[str, Path]:
     """Run one adapter attempt and write its validated result and receipt."""
     plan, _ = load_plan(plan_path)
-    if plan["schema_version"] == PRODUCT_PLAN_SCHEMA:
+    if plan["schema_version"] in {PRODUCT_PLAN_SCHEMA, EXPERIMENT_V3_SCHEMA}:
         from experiments import competitive_product
 
         return competitive_product.run_experiment(
-            plan_path, output_root, receipts_root, ts=ts
+            plan_path,
+            output_root,
+            receipts_root,
+            ts=ts,
+            checkpoint_root=checkpoint_root,
         )
     resolved = preflight(plan_path, output_root)
     output = Path(output_root).resolve()
@@ -311,6 +327,14 @@ def run_experiment(
     started = time.monotonic()
     environment = os.environ.copy()
     environment["PYTHONPATH"] = os.pathsep.join(sys.path)
+    adapter_context: dict[str, Any] = {}
+    if "budget" in resolved:
+        adapter_context["budget"] = resolved["budget"]
+    if checkpoint_root is not None:
+        adapter_context["checkpoint_root"] = str(
+            Path(checkpoint_root).resolve(strict=False)
+        )
+    environment["FATHOMDB_ADAPTER_CONTEXT"] = json.dumps(adapter_context)
     with stdout.open("wb") as out, stderr.open("wb") as err:
         try:
             completed = subprocess.run(
@@ -432,6 +456,7 @@ def main(argv: list[str] | None = None) -> int:
             selected.add_argument(
                 "--receipts-root", type=Path, default=_lib.EXPERIMENTS_DIR
             )
+            selected.add_argument("--checkpoint-root", type=Path, default=None)
     worker = sub.add_parser("worker", help=argparse.SUPPRESS)
     worker.add_argument("resolved", type=Path)
     worker.add_argument("output_root", type=Path)
@@ -443,7 +468,10 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(preflight(args.config, args.output_root), sort_keys=True))
         else:
             run_id, _ = run_experiment(
-                args.config, args.output_root, args.receipts_root
+                args.config,
+                args.output_root,
+                args.receipts_root,
+                checkpoint_root=args.checkpoint_root,
             )
             print(run_id)
             result = json.loads(

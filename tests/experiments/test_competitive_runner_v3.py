@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from experiments import competitive_run, competitive_runner
+from experiments import competitive_product, competitive_run, competitive_runner
 
 
 def _sha(path: Path) -> str:
@@ -126,7 +126,7 @@ def test_competitive_v3_preflight_and_dry_run_budget_enforcement(tmp_path: Path,
                     "queries": {"path": str(queries), "sha256": _sha(queries)},
                     "gold": {"path": str(gold), "sha256": _sha(gold)},
                 },
-                "output": {"schema_version": "competitive.result.v1", "metrics": ["accuracy", "cost_usd"]},
+                "output": {"schema_version": "competitive.result.v2", "metrics": ["accuracy", "cost_usd"]},
             }
         ),
         encoding="utf-8",
@@ -142,8 +142,11 @@ def test_competitive_v3_preflight_and_dry_run_budget_enforcement(tmp_path: Path,
         ts=datetime(2026, 12, 5, 12, 0, tzinfo=UTC),
     )
     rec = json.loads((run_dir / "record.json").read_text(encoding="utf-8"))
+    assert rec["metrics"]["competitive_result"]["schema_version"] == "competitive.result.v2"
     assert rec["metrics"]["competitive_result"]["status"] == "blocked"
     assert rec["metrics"]["competitive_result"]["reason"] == "dry_run_budget_violation"
+    row = competitive_product.validate_receipt(rec, tmp_path / "out")
+    assert row["evidence_status"] == "verified_local"
 
 
 def test_competitive_v3_complete_zero_cost_dry_run(tmp_path: Path, monkeypatch):
@@ -223,20 +226,34 @@ def test_competitive_v3_complete_zero_cost_dry_run(tmp_path: Path, monkeypatch):
                     "queries": {"path": str(queries), "sha256": _sha(queries)},
                     "gold": {"path": str(gold), "sha256": _sha(gold)},
                 },
-                "output": {"schema_version": "competitive.result.v1", "metrics": ["accuracy", "cost_usd"]},
+                "output": {"schema_version": "competitive.result.v2", "metrics": ["accuracy", "cost_usd"]},
             }
         ),
         encoding="utf-8",
     )
+    out_dir = tmp_path / "out"
+    ckpt_dir = tmp_path / "checkpoints"
     _, run_dir = competitive_runner.run_experiment(
-        plan_file, tmp_path / "out", tmp_path / "receipts", ts=datetime(2026, 12, 5, 12, 5, tzinfo=UTC)
+        plan_file,
+        out_dir,
+        tmp_path / "receipts",
+        ts=datetime(2026, 12, 5, 12, 5, tzinfo=UTC),
+        checkpoint_root=ckpt_dir,
     )
     rec = json.loads((run_dir / "record.json").read_text(encoding="utf-8"))
+    assert rec["metrics"]["competitive_result"]["schema_version"] == "competitive.result.v2"
     assert rec["metrics"]["competitive_result"]["status"] == "complete"
+    row = competitive_product.validate_receipt(rec, out_dir)
+    assert row["evidence_status"] == "verified_local"
+    assert row["comparability"] == "candidate_match"
+    exec_cfg = json.loads((out_dir / "execution-config.json").read_text(encoding="utf-8"))
+    assert "checkpoint_root" not in exec_cfg
 
 
 def test_competitive_run_v3_metrics_registered():
     assert "ingest_to_ready_ms" in competitive_run._METRICS["latency_capacity"]
+    assert "ci95_low_ms" in competitive_run._METRICS["latency_capacity"]
+    assert "ci95_high_ms" in competitive_run._METRICS["latency_capacity"]
     assert "complete_evidence_recall" in competitive_run._METRICS["retrieval"]
     assert "exact_citation_accuracy" in competitive_run._METRICS["retrieval"]
     assert "abstention_f1" in competitive_run._METRICS["retrieval"]
@@ -244,3 +261,6 @@ def test_competitive_run_v3_metrics_registered():
     assert "scope_isolation_violations" in competitive_run._METRICS["retrieval"]
     assert "tokens_per_verified_answer" in competitive_run._METRICS["answer"]
     assert "tool_calls_per_verified_answer" in competitive_run._METRICS["answer"]
+    for latency_key in ("p50_ms", "p95_ms", "answer_ms", "judge_ms"):
+        assert latency_key in competitive_run._METRICS["answer"]
+        assert latency_key not in competitive_run._PROPORTIONS

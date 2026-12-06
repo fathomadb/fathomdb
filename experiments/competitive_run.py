@@ -30,6 +30,8 @@ _METRICS = {
         "p50_ms",
         "p95_ms",
         "p99_ms",
+        "ci95_low_ms",
+        "ci95_high_ms",
         "queries_per_s",
         "ingest_items_per_s",
         "ingest_to_ready_ms",
@@ -61,11 +63,26 @@ _METRICS = {
         "cost_usd",
         "tokens_per_verified_answer",
         "tool_calls_per_verified_answer",
+        "p50_ms",
+        "p95_ms",
+        "answer_ms",
+        "judge_ms",
     },
 }
 _PROPORTIONS = (
     _METRICS["retrieval"] - {"scope_isolation_violations"}
-) | (_METRICS["answer"] - {"cost_usd", "tokens_per_verified_answer", "tool_calls_per_verified_answer"})
+) | (
+    _METRICS["answer"]
+    - {
+        "cost_usd",
+        "tokens_per_verified_answer",
+        "tool_calls_per_verified_answer",
+        "p50_ms",
+        "p95_ms",
+        "answer_ms",
+        "judge_ms",
+    }
+)
 
 
 def _object(value: object, label: str, keys: set[str]) -> dict[str, Any]:

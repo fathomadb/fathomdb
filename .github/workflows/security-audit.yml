@@ -107,13 +107,20 @@ jobs:
           python - <<'PY'
           import tomllib, pathlib, subprocess, sys
           exp = tomllib.loads(pathlib.Path("experiments/pyproject.toml").read_text())
-          deps = list(exp.get("project", {}).get("dependencies", []))
-          for group_deps in exp.get("project", {}).get("optional-dependencies", {}).values():
-              deps.extend(group_deps)
-          if not deps:
+          base_deps = list(exp.get("project", {}).get("dependencies", []))
+          extras = exp.get("project", {}).get("optional-dependencies", {})
+          if not base_deps and not extras:
               print("experiments dependencies = []")
               sys.exit(0)
-          req = pathlib.Path("/tmp/fathomdb-experiments-reqs.txt")
-          req.write_text("\n".join(deps) + "\n")
-          subprocess.check_call([sys.executable, "-m", "pip_audit", "-r", str(req)])
+          if base_deps:
+              req = pathlib.Path("/tmp/fathomdb-experiments-base-reqs.txt")
+              req.write_text("\n".join(base_deps) + "\n")
+              subprocess.check_call([sys.executable, "-m", "pip_audit", "-r", str(req)])
+          for name, group_deps in extras.items():
+              if not group_deps:
+                  continue
+              print(f"Auditing experiments extra: {name}")
+              req = pathlib.Path(f"/tmp/fathomdb-experiments-{name}-reqs.txt")
+              req.write_text("\n".join([*base_deps, *group_deps]) + "\n")
+              subprocess.check_call([sys.executable, "-m", "pip_audit", "-r", str(req)])
           PY

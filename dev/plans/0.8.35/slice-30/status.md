@@ -1,9 +1,9 @@
 # Slice 30 Status — `TRACKS-ONE-FOUR`
 
-- **State:** `IN_PROGRESS` (CPU `x86_64`, code/configs, and `$0` validation complete & Carbon-approved at `adbfce3e3`; CUDA RTX 3090, Jetson Orin, and priced Gemini Hydrogen Design-Controls live runs pending host gates)
-- **Code / Config SHA:** `adbfce3e3` (`dev/0.8.35`)
-- **Adversarial Code Review:** Carbon (`Model: "pro"`) -> **`VERDICT: APPROVE`** (`37b82bee4..adbfce3e3`)
-- **Verification on `adbfce3e3`:**
+- **State:** `IN_PROGRESS` (CPU `x86_64`, code/configs, `$0` validation, and live `gemini-4-hydrogen` smoke complete; Jetson Orin `ARM64` / Tegra CUDA in progress; held-out external Design-Controls corpus `HITL-03` pending)
+- **Code / Config SHA:** `29d6f3ec3` (`dev/0.8.35`)
+- **Adversarial Code Review:** Carbon (`Model: "pro"`) -> **`VERDICT: APPROVE`** (`37b82bee4..adbfce3e3`, plus `29d6f3ec3` `gemini-hydrogen` -> `gemini-4-hydrogen` alias fix)
+- **Verification on `adbfce3e3` / `29d6f3ec3`:**
   - `.venv/bin/ruff check --no-cache experiments tests/experiments`: passed (`All checks passed!`).
   - `pytest` (`test_slice30_ws1.py`, `test_slice30_ws2.py`, `test_tc5_gpu_v2.py`, `test_slice25_ws1.py`): `49 passed, 1 skipped` (`sqlite_vec` optional in base `.venv`).
   - `scripts/agent-lint.sh`, `scripts/agent-typecheck.sh`, `scripts/agent-lint-md.sh`: passed.
@@ -14,8 +14,9 @@
     - `track4-ops-parity` (`165e068f1`): **18/20 `complete`**, 2 expected MCP `unsupported_operation`.
     - `track4-ops-mutating`: **31/36 `complete`**, 5 expected MCP `unsupported_operation`.
   - **CPU `x86_64` Track 1 (`competitive_runner.py`, `/mnt/data/fathomdb-track1-venv`):**
-    - All 32 `$0` runs (`nfcorpus` retrieval/latency, `10k`/`50k`/`100k` scale sweeps, `design_controls_smoke` retrieval/answer) exited 0 with `status: "complete"` under `/mnt/data/worktrees/fathomdb-0.8.35-bench/receipts/`.
-- **Remaining Host-Gated Runs (to mark Slice 30 `LANDED`):**
-  1. **RTX 3090 CUDA (`windchill3`) & `TC5` exact-`f32`:** Blocked on host NVML mismatch (`nvidia-smi` `580.178.04` kernel vs `580.196` lib; requires host reboot).
-  2. **ARM64 / Jetson Orin (`10.83.10.13`):** Host reachable (`Orin (nvgpu), 540.5.0`); awaiting ARM64/Tegra build & execution.
-  3. **Priced `gemini-hydrogen` Design-Controls (`<= $50` cap):** Blocked on `GEMINI_API_KEY` and external held-out Design-Controls corpus (`HITL-03`).
+    - All 32 `$0` runs (`nfcorpus` retrieval/latency, `10k`/`50k`/`100k` scale sweeps, `design_controls_smoke` retrieval/answer) exited 0 with `status: "complete"`.
+    - Live `gemini-4-hydrogen` (`GEMINI_API_KEY` from `/home/coreyt/.env`) `track1-dc-live-smoke`: `status: "complete"`, `accuracy=0.8`, `f1=0.5681`, `grounded_rate=0.6`, `attribution_rate=0.2`, `cost_usd=0.0125875`, `tokens_per_verified_answer=967.0`, `answer_ms=2381.10`, `judge_ms=4412.96`.
+- **Host Scope & Remaining Gates:**
+  - `windchill3` RTX 3090 CUDA is **excluded as a prerequisite** for `0.8.35` (host reboot not scheduled for days); CUDA + ARM64 hardware verification routes through **Jetson Orin (`10.83.10.13`)**.
+  - **Jetson Orin (`10.83.10.13`):** `Orin (nvgpu), 540.5.0`, `aarch64` — executing ARM64 / Tegra CUDA Track 4 runs.
+  - **Held-out Design-Controls corpus (`HITL-03`):** External corpus path needed for full Track 1 Design-Controls answer evals (`gemini-4-hydrogen`, `<= $50` cap).

@@ -1,9 +1,9 @@
 # Slice 30 Status — `TRACKS-ONE-FOUR`
 
-- **State:** `IN_PROGRESS` (CPU `x86_64`, code/configs, `$0` validation, and live `gemini-4-hydrogen` smoke complete; Jetson Orin `ARM64` / Tegra CUDA in progress; held-out external Design-Controls corpus `HITL-03` pending)
+- **State:** `IN_PROGRESS` (CPU `x86_64`, code/configs, `$0` validation, live `gemini-4-hydrogen` smoke, and Jetson Orin `ARM64` / Tegra CUDA Track 4 runs complete; held-out external Design-Controls corpus `HITL-03` pending user confirmation)
 - **Code / Config SHA:** `29d6f3ec3` (`dev/0.8.35`)
 - **Adversarial Code Review:** Carbon (`Model: "pro"`) -> **`VERDICT: APPROVE`** (`37b82bee4..adbfce3e3`, plus `29d6f3ec3` `gemini-hydrogen` -> `gemini-4-hydrogen` alias fix)
-- **Verification on `adbfce3e3` / `29d6f3ec3`:**
+- **Verification on `adbfce3e3` / `29d6f3ec3` / `4d2856f94`:**
   - `.venv/bin/ruff check --no-cache experiments tests/experiments`: passed (`All checks passed!`).
   - `pytest` (`test_slice30_ws1.py`, `test_slice30_ws2.py`, `test_tc5_gpu_v2.py`, `test_slice25_ws1.py`): `49 passed, 1 skipped` (`sqlite_vec` optional in base `.venv`).
   - `scripts/agent-lint.sh`, `scripts/agent-typecheck.sh`, `scripts/agent-lint-md.sh`: passed.
@@ -13,10 +13,14 @@
     - `track4-retrieval-answer`: **8/8 `complete`** (`python`, `typescript`, `rust`, `mcp`).
     - `track4-ops-parity` (`165e068f1`): **18/20 `complete`**, 2 expected MCP `unsupported_operation`.
     - `track4-ops-mutating`: **31/36 `complete`**, 5 expected MCP `unsupported_operation`.
+  - **Jetson Orin (`10.83.10.13`, `ARM64` + `Tegra CUDA`, `4d2856f94`):**
+    - Built all 5 ARM64 + Tegra CUDA artifacts (`fathomdb-cli`, `fathomdb-mcp`, Python wheel, Rust SDK driver, TypeScript Tegra N-API `.node`).
+    - `track4-scale-latency-1k`: **4/4 `complete`** (`python` `p50=0.643 ms / p99=6.997 ms / 434.94 qps`, `typescript` `p50=1.234 ms / p99=10.993 ms / 293.16 qps`, `rust` `p50=0.526 ms / p99=6.594 ms / 468.69 qps`, `mcp` `p50=1.265 ms / p99=32.739 ms / 248.69 qps`).
+    - `track4-scale-latency-10k` (`use_default_embedder=true`, `limit=1`, `cuda:0`): **4/4 `complete`** (`python` `p50=19.865 ms / p99=33.348 ms / 47.67 qps`, `typescript` `p50=18.081 ms / p99=32.574 ms / 50.88 qps`, `rust` `p50=21.635 ms / p99=31.476 ms / 46.69 qps`, `mcp` `p50=22.485 ms / p99=2277.991 ms / 7.64 qps`).
+    - Receipts copied to `/mnt/data/worktrees/fathomdb-0.8.35-bench/orin-track4/`.
   - **CPU `x86_64` Track 1 (`competitive_runner.py`, `/mnt/data/fathomdb-track1-venv`):**
     - All 32 `$0` runs (`nfcorpus` retrieval/latency, `10k`/`50k`/`100k` scale sweeps, `design_controls_smoke` retrieval/answer) exited 0 with `status: "complete"`.
     - Live `gemini-4-hydrogen` (`GEMINI_API_KEY` from `/home/coreyt/.env`) `track1-dc-live-smoke`: `status: "complete"`, `accuracy=0.8`, `f1=0.5681`, `grounded_rate=0.6`, `attribution_rate=0.2`, `cost_usd=0.0125875`, `tokens_per_verified_answer=967.0`, `answer_ms=2381.10`, `judge_ms=4412.96`.
 - **Host Scope & Remaining Gates:**
   - `windchill3` RTX 3090 CUDA is **excluded as a prerequisite** for `0.8.35` (host reboot not scheduled for days); CUDA + ARM64 hardware verification routes through **Jetson Orin (`10.83.10.13`)**.
-  - **Jetson Orin (`10.83.10.13`):** `Orin (nvgpu), 540.5.0`, `aarch64` — executing ARM64 / Tegra CUDA Track 4 runs.
-  - **Held-out Design-Controls corpus (`HITL-03`):** External corpus path needed for full Track 1 Design-Controls answer evals (`gemini-4-hydrogen`, `<= $50` cap).
+  - **Held-out Design-Controls corpus (`HITL-03`):** External corpus path needed if running full Track 1 Design-Controls answer evals (`gemini-4-hydrogen`, `<= $50` cap); otherwise Track 1 smoke + NFCorpus + scale sweeps are complete.

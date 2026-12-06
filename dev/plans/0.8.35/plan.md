@@ -14,9 +14,9 @@ date: 2026-12-05
 > separate explicit HITL authorization.
 
 <!-- BEGIN GENERATED release-state:0.8.35:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 30** (`TRACKS-ONE-FOUR`) — Track 1 & Track 4 execution (Evidence Sufficiency, Embedded Retrieval vs. SQLite/LanceDB, Cross-SDK/MCP/Hardware Matrix)
+**IMMEDIATE NEXT: Slice 40** (`TRACKS-TWO-THREE`) — Track 2 & Track 3 execution (Agent Memory vs. Mem0/Graphiti/Zep + Property Graph/Multi-Hop vs. Kuzu/SurrealDB/HippoRAG-2)
 
-**Remaining ladder:** 30 → 40 → 45 → 50.<!-- END GENERATED release-state:0.8.35:plan-immediate-next -->
+**Remaining ladder:** 40 → 30 → 50.<!-- END GENERATED release-state:0.8.35:plan-immediate-next -->
 
 ## Goal
 

@@ -75,6 +75,22 @@ if not dry_run:
         llm_base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
         embedding_model_name=embed_model,
     )
+    llm_obj = getattr(hippo, "llm_model", None)
+    llm_cfg = getattr(llm_obj, "llm_config", None)
+    if llm_cfg is not None and isinstance(getattr(llm_cfg, "generate_params", None), dict):
+        llm_cfg.generate_params.pop("seed", None)
+    openai_cli = getattr(llm_obj, "openai_client", None)
+    if openai_cli is not None and getattr(getattr(openai_cli, "chat", None), "completions", None) is not None:
+        _orig_create = openai_cli.chat.completions.create
+        def _wrapped_create(*args, **kwargs):
+            kwargs.pop("seed", None)
+            resp = _orig_create(*args, **kwargs)
+            resp_usage = getattr(resp, "usage", None)
+            if resp_usage is not None:
+                usage["prompt_tokens"] += int(getattr(resp_usage, "prompt_tokens", 0) or 0)
+                usage["completion_tokens"] += int(getattr(resp_usage, "completion_tokens", 0) or 0)
+            return resp
+        openai_cli.chat.completions.create = _wrapped_create
     docs = [str(n.get("body") or n["id"]) for n in nodes]
     body_to_ids = {}
     for n in nodes:
@@ -98,9 +114,9 @@ if not dry_run:
                     r_ids.append(nid)
         results.append({"id": q["id"], "retrieved_ids": r_ids[:top_k]})
 
-    llm_obj = getattr(hippo, "llm_model", None)
-    usage["prompt_tokens"] = int(getattr(llm_obj, "prompt_tokens", 0) or 0)
-    usage["completion_tokens"] = int(getattr(llm_obj, "completion_tokens", 0) or 0)
+    if usage["prompt_tokens"] == 0 and usage["completion_tokens"] == 0:
+        usage["prompt_tokens"] = int(getattr(llm_obj, "prompt_tokens", 0) or 0)
+        usage["completion_tokens"] = int(getattr(llm_obj, "completion_tokens", 0) or 0)
 else:
     t_ing = time.perf_counter()
     adj = {}

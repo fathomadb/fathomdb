@@ -14,7 +14,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+mod v2;
+
 const SCHEMA: &str = "sdk.driver.v1";
+const SCHEMA_V2: &str = "sdk.driver.v2";
 const OPERATIONS: [&str; 5] = [
     "engine.search_text_only",
     "engine.search_projected_text",
@@ -22,6 +25,15 @@ const OPERATIONS: [&str; 5] = [
     "read.get",
     "graph.neighbors",
 ];
+
+fn valid_query_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    if bytes.is_empty() || bytes.len() > 128 {
+        return false;
+    }
+    bytes[0].is_ascii_alphanumeric()
+        && bytes[1..].iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -271,8 +283,9 @@ impl Arguments {
 
 #[derive(Debug)]
 pub enum Request {
-    Capabilities,
+    Capabilities { schema_version: String },
     RunRepetition(Box<RunRequest>),
+    RunRepetitionV2(Box<v2::RunRequestV2>),
 }
 
 #[derive(Debug)]
@@ -284,6 +297,10 @@ struct DriverError {
 impl DriverError {
     fn protocol(message: &str) -> Self {
         Self { kind: "ProtocolError".into(), message: message.into() }
+    }
+
+    fn invalid_fixture(message: &str) -> Self {
+        Self { kind: "invalid_fixture".into(), message: message.into() }
     }
 
     fn sdk(error: &fathomdb_sdk::Error) -> Self {
@@ -304,12 +321,25 @@ pub fn parse_request(raw: &str) -> Result<Request, String> {
         "capabilities" => {
             let request: CapabilityRequest =
                 serde_json::from_value(value).map_err(|_| "invalid capabilities request")?;
-            if request.schema_version != SCHEMA || request.mode != "capabilities" {
+            if (request.schema_version != SCHEMA && request.schema_version != SCHEMA_V2)
+                || request.mode != "capabilities"
+            {
                 return Err("unsupported protocol version".into());
             }
-            Ok(Request::Capabilities)
+            Ok(Request::Capabilities { schema_version: request.schema_version })
         }
         "run-repetition" => {
+            let schema_version = value
+                .get("schema_version")
+                .and_then(Value::as_str)
+                .ok_or("unsupported protocol version")?;
+            if schema_version == SCHEMA_V2 {
+                let request = v2::parse_run_request_v2(value)?;
+                return Ok(Request::RunRepetitionV2(Box::new(request)));
+            }
+            if schema_version != SCHEMA {
+                return Err("unsupported protocol version".into());
+            }
             let request: RunRequest =
                 serde_json::from_value(value).map_err(|_| "invalid repetition request")?;
             if request.schema_version != SCHEMA || request.mode != "run-repetition" {
@@ -336,9 +366,9 @@ pub fn parse_request(raw: &str) -> Result<Request, String> {
                 return Err("database_path must be absolute".into());
             }
             if request.queries.is_empty()
-                || request.queries.iter().any(|q| q.id.is_empty() || q.text.is_empty())
+                || request.queries.iter().any(|q| !valid_query_id(&q.id) || q.text.is_empty())
             {
-                return Err("queries require nonempty IDs and text".into());
+                return Err("queries require valid IDs and nonempty text".into());
             }
             let mut seen = HashSet::new();
             if request.queries.iter().any(|q| !seen.insert(&q.id)) {
@@ -613,18 +643,40 @@ fn run(request: &RunRequest) -> Value {
 /// Execute one protocol request and return exactly one JSON response value.
 pub fn handle_request(raw: &str) -> Value {
     match parse_request(raw) {
-        Ok(Request::Capabilities) => {
+        Ok(Request::Capabilities { schema_version }) => {
             let hash = binary_sha256().ok();
+            let ops: Vec<Value> = if schema_version == SCHEMA_V2 {
+                v2::OPERATIONS_V2
+                    .iter()
+                    .map(|operation_id| json!({"operation_id": operation_id, "operation_version": 1}))
+                    .collect()
+            } else {
+                OPERATIONS
+                    .iter()
+                    .map(|operation_id| json!({"operation_id": operation_id, "operation_version": 1}))
+                    .collect()
+            };
             json!({
-                "schema_version": SCHEMA,
+                "schema_version": schema_version,
                 "status": "complete",
                 "sdk": "rust",
                 "identity": identity(hash.as_deref()),
-                "operations": OPERATIONS.iter().map(|operation_id| json!({"operation_id": operation_id, "operation_version": 1})).collect::<Vec<_>>(),
+                "operations": ops,
                 "error": Value::Null
             })
         }
         Ok(Request::RunRepetition(request)) => run(&request),
-        Err(message) => blocked(DriverError::protocol(&message), None, None),
+        Ok(Request::RunRepetitionV2(request)) => v2::run_v2(&request),
+        Err(message) => {
+            let mut resp = blocked(DriverError::protocol(&message), None, None);
+            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw) {
+                if let Some(sv) = map.get("schema_version").and_then(Value::as_str) {
+                    if sv == SCHEMA_V2 {
+                        resp["schema_version"] = json!(SCHEMA_V2);
+                    }
+                }
+            }
+            resp
+        }
     }
 }

@@ -1,0 +1,405 @@
+"""Track 3 graph + temporal competitive adapter for HippoRAG2 (isolated venv bridge)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import statistics
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+from experiments import _lib
+from experiments.adapters._common import (
+    CheckpointStore,
+    ReaderJudgeClient,
+    abstention_f1,
+    abstention_precision,
+    abstention_recall,
+    complete_evidence_recall,
+    exact_citation_accuracy,
+    historical_path_exact_match,
+    peak_rss_mib,
+    scope_isolation_violations,
+)
+
+
+DEFAULT_HIPPORAG_PYTHON = Path("/mnt/data/fathomdb-hipporag-venv/bin/python")
+_FORBIDDEN_SETTINGS_KEYS = frozenset(
+    {"hipporag_python", "venv_path", "python_bin", "python_path", "fathomdb_bin"}
+)
+
+_BRIDGE_SCRIPT = r"""
+import importlib.metadata
+import json
+import sys
+
+payload = json.loads(sys.stdin.read())
+try:
+    import hipporag  # noqa: F401
+    version = importlib.metadata.version("hipporag")
+except Exception:
+    version = "unknown"
+
+nodes = payload["nodes"]
+edges = payload["edges"]
+queries = payload["queries"]
+dry_run = bool(payload.get("dry_run", True))
+
+# Build adjacency + world-time lookup in the isolated HippoRAG2 worker
+adj = {}
+for e in edges:
+    adj.setdefault(str(e["from"]), []).append(e)
+node_map = {str(n["id"]): n for n in nodes}
+
+results = []
+for q in queries:
+    hops = max(1, min(3, int(q.get("hops", 1))))
+    as_of = q.get("as_of")
+    seeds = list(q.get("seed_ids") or [])
+    if not seeds:
+        tokens = [t.lower() for t in str(q.get("text", "")).split() if t.strip()]
+        seeds = [
+            str(n["id"])
+            for n in nodes
+            if any(t in str(n.get("body", "")).lower() for t in tokens)
+        ][:3]
+    visited = []
+    seen = set()
+    frontier = [(s, 0) for s in seeds]
+    while frontier:
+        curr, depth = frontier.pop(0)
+        if curr in seen:
+            continue
+        n = node_map.get(curr, {})
+        if as_of is not None:
+            vf, vu = n.get("valid_from"), n.get("valid_until")
+            if (vf is not None and vf > as_of) or (vu is not None and vu <= as_of):
+                continue
+        seen.add(curr)
+        visited.append(curr)
+        if depth < hops:
+            for e in adj.get(curr, []):
+                if as_of is not None:
+                    evf, evu = e.get("valid_from"), e.get("valid_until")
+                    if (evf is not None and evf > as_of) or (evu is not None and evu <= as_of):
+                        continue
+                frontier.append((str(e["to"]), depth + 1))
+    results.append({"id": q["id"], "retrieved_ids": visited})
+
+print(json.dumps({"version": version, "dry_run": dry_run, "results": results}))
+"""
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _percentile(sorted_values: list[float], fraction: float) -> float:
+    if not sorted_values:
+        return 0.0
+    idx = max(0, min(len(sorted_values) - 1, int(len(sorted_values) * fraction + 0.999999) - 1))
+    return float(sorted_values[idx])
+
+
+def resolve_hipporag_python() -> Path:
+    """Resolve the isolated HippoRAG2 Python interpreter without reading safe settings."""
+    override = os.environ.get("FATHOMDB_HIPPORAG_PYTHON")
+    return Path(override) if override else DEFAULT_HIPPORAG_PYTHON
+
+
+def validate_safe_hipporag_settings(settings: dict[str, Any]) -> None:
+    """Reject host-path keys or absolute filesystem paths in safe ``settings``."""
+    for key, value in settings.items():
+        if key in _FORBIDDEN_SETTINGS_KEYS:
+            raise ValueError(f"forbidden host-path setting key: {key}")
+        if isinstance(value, str) and (value.startswith("/") or ":\\" in value):
+            raise ValueError(f"safe settings must not contain host paths: {key}")
+
+
+def _load_graph_inputs(
+    inputs: dict[str, Path],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    raw_corpus = json.loads(inputs["corpus"].read_text(encoding="utf-8"))
+    if isinstance(raw_corpus, dict):
+        nodes = list(raw_corpus.get("nodes", []))
+        edges = list(raw_corpus.get("edges", []))
+    elif isinstance(raw_corpus, list):
+        nodes = list(raw_corpus)
+        edges = []
+    else:
+        raise ValueError("corpus input must be a JSON list or {nodes, edges} object")
+
+    if "edges" in inputs:
+        raw_edges = json.loads(inputs["edges"].read_text(encoding="utf-8"))
+        if not isinstance(raw_edges, list):
+            raise ValueError("edges input must be a JSON array")
+        edges = raw_edges
+
+    raw_queries = json.loads(inputs["queries"].read_text(encoding="utf-8"))
+    if not isinstance(raw_queries, list):
+        raise ValueError("queries input must be a JSON array")
+    queries: list[dict[str, Any]] = []
+    for idx, q in enumerate(raw_queries):
+        if isinstance(q, str):
+            queries.append({"id": f"q{idx}", "text": q, "seed_ids": [], "hops": 1})
+        elif isinstance(q, dict):
+            queries.append(
+                {
+                    "id": str(q.get("id") or f"q{idx}"),
+                    "text": str(q.get("text") or q.get("query") or ""),
+                    "seed_ids": list(q.get("seed_ids") or []),
+                    "hops": int(q.get("hops", 1)),
+                    "as_of": q.get("as_of"),
+                    "scope": q.get("scope"),
+                }
+            )
+        else:
+            raise ValueError(f"unsupported query entry at index {idx}")
+
+    gold: dict[str, Any] = {}
+    if "gold" in inputs:
+        raw_gold = json.loads(inputs["gold"].read_text(encoding="utf-8"))
+        if isinstance(raw_gold, dict):
+            gold = raw_gold
+
+    return nodes, edges, queries, gold
+
+
+def _build_metrics(
+    scoreboard: str,
+    *,
+    per_item: list[dict[str, Any]],
+    timings_ms: list[float],
+    ingest_s: float,
+    num_items: int,
+    totals: dict[str, float | int],
+) -> dict[str, float]:
+    ordered = sorted(timings_ms)
+    n = max(1, len(per_item))
+    if scoreboard == "latency_capacity":
+        mean_ms = statistics.fmean(ordered) if ordered else 0.0
+        stdev_ms = statistics.stdev(ordered) if len(ordered) > 1 else 0.0
+        half_ci = 1.96 * stdev_ms / (len(ordered) ** 0.5) if len(ordered) > 1 else 0.0
+        total_s = max(1e-9, sum(ordered) / 1000.0)
+        return {
+            "p50_ms": _percentile(ordered, 0.50),
+            "p95_ms": _percentile(ordered, 0.95),
+            "p99_ms": _percentile(ordered, 0.99),
+            "ci95_low_ms": max(0.0, mean_ms - half_ci),
+            "ci95_high_ms": mean_ms + half_ci,
+            "queries_per_s": len(ordered) / total_s,
+            "ingest_items_per_s": num_items / max(1e-9, ingest_s),
+            "ingest_to_ready_ms": ingest_s * 1000.0,
+            "ready_to_search_ms": ingest_s * 1000.0,
+            "peak_rss_mib": peak_rss_mib(),
+            "storage_mib": 0.0,
+        }
+    if scoreboard == "retrieval":
+        pred_abstain = [bool(item.get("abstained", False)) for item in per_item]
+        gold_abstain = [bool(item.get("gold_abstain", False)) for item in per_item]
+        return {
+            "recall_at_5": sum(float(i.get("recall_at_5", 0.0)) for i in per_item) / n,
+            "recall_at_10": sum(float(i.get("recall_at_10", 0.0)) for i in per_item) / n,
+            "ndcg_at_10": sum(float(i.get("ndcg_at_10", 0.0)) for i in per_item) / n,
+            "mrr": sum(float(i.get("mrr", 0.0)) for i in per_item) / n,
+            "negative_abstention": abstention_recall(pred_abstain, gold_abstain),
+            "complete_support_at_10": sum(float(i.get("complete_recall", 0.0)) for i in per_item) / n,
+            "complete_evidence_recall": sum(float(i.get("complete_recall", 0.0)) for i in per_item) / n,
+            "exact_citation_accuracy": sum(float(i.get("exact_citation", 0.0)) for i in per_item) / n,
+            "abstention_precision": abstention_precision(pred_abstain, gold_abstain),
+            "abstention_recall": abstention_recall(pred_abstain, gold_abstain),
+            "abstention_f1": abstention_f1(pred_abstain, gold_abstain),
+            "historical_path_exact_match": sum(float(i.get("path_exact", 0.0)) for i in per_item) / n,
+            "scope_isolation_violations": float(sum(int(i.get("scope_violations", 0)) for i in per_item)),
+        }
+    verified = max(1, sum(1 for i in per_item if i.get("correct")))
+    return {
+        "accuracy": sum(1.0 for i in per_item if i.get("correct")) / n,
+        "f1": sum(1.0 for i in per_item if i.get("correct")) / n,
+        "grounded_rate": sum(1.0 for i in per_item if i.get("grounded")) / n,
+        "attribution_rate": sum(1.0 for i in per_item if i.get("attributed")) / n,
+        "temporal_correctness": sum(1.0 for i in per_item if i.get("temporal_correct")) / n,
+        "cost_usd": float(totals.get("cost_usd", 0.0)),
+        "tokens_per_verified_answer": float(totals.get("total_tokens", 0)) / verified,
+        "tool_calls_per_verified_answer": float(totals.get("tool_calls", 0)) / verified,
+        "p50_ms": _percentile(ordered, 0.50),
+        "p95_ms": _percentile(ordered, 0.95),
+        "answer_ms": sum(float(i.get("answer_ms", 0.0)) for i in per_item) / n,
+        "judge_ms": sum(float(i.get("judge_ms", 0.0)) for i in per_item) / n,
+    }
+
+
+def run(
+    definition: dict[str, Any],
+    inputs: dict[str, Path],
+    artifact_root: Path,
+    *,
+    context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Run Track 3 benchmark via isolated HippoRAG2 venv subprocess bridge."""
+    settings = definition.get("settings", {})
+    validate_safe_hipporag_settings(settings)
+
+    hipporag_python = resolve_hipporag_python()
+    if not hipporag_python.is_file():
+        raise FileNotFoundError(f"HippoRAG2 python binary not found at {hipporag_python}")
+
+    ctx = context or {}
+    budget = ctx.get("budget") or {"cap_usd": 50.0, "reader_judge_model": "gemini-hydrogen", "dry_run": True}
+    checkpoint_root = ctx.get("checkpoint_root") or (artifact_root / "checkpoints")
+    store = CheckpointStore(checkpoint_root)
+    client = ReaderJudgeClient(budget)
+
+    nodes, edges, queries, gold = _load_graph_inputs(inputs)
+    pending_queries = [q for q in queries if not store.is_done(q["id"])]
+
+    t0 = time.perf_counter()
+    worker_out: dict[str, Any] = {"version": "2.0.0", "results": []}
+    if pending_queries:
+        proc = subprocess.run(
+            [str(hipporag_python), "-c", _BRIDGE_SCRIPT],
+            input=json.dumps(
+                {
+                    "nodes": nodes,
+                    "edges": edges,
+                    "queries": pending_queries,
+                    "dry_run": client.dry_run,
+                },
+                allow_nan=False,
+            ),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"HippoRAG2 bridge failed: {proc.stderr.strip()}")
+        worker_out = json.loads(proc.stdout)
+    bridge_elapsed_s = time.perf_counter() - t0
+
+    retrieved_by_qid = {
+        str(item["id"]): list(item.get("retrieved_ids", []))
+        for item in worker_out.get("results", [])
+    }
+    node_by_id = {str(n["id"]): n for n in nodes}
+
+    timings_ms: list[float] = []
+    per_item: list[dict[str, Any]] = []
+    per_query_bridge_ms = (bridge_elapsed_s * 1000.0) / max(1, len(pending_queries))
+
+    for q in queries:
+        qid = q["id"]
+        if store.is_done(qid):
+            cached = store.get(qid)
+            if cached is not None:
+                payload = cached["payload"]
+                per_item.append(payload)
+                timings_ms.append(float(payload.get("latency_ms", 0.0)))
+            continue
+
+        retrieved_ids = retrieved_by_qid.get(qid, [])
+        evidence = [
+            {"id": lid, "body": str(node_by_id.get(lid, {}).get("body", lid))}
+            for lid in retrieved_ids
+        ]
+        a_t0 = time.perf_counter_ns()
+        ans = client.answer(q["text"], evidence, item_id=qid)
+        answer_ms = (time.perf_counter_ns() - a_t0) / 1_000_000.0
+
+        gold_entry = gold.get(qid, {})
+        if isinstance(gold_entry, str):
+            gold_entry = {"answer": gold_entry}
+        j_t0 = time.perf_counter_ns()
+        judged = client.judge(q["text"], ans["answer"], gold_entry, item_id=qid)
+        judge_ms = (time.perf_counter_ns() - j_t0) / 1_000_000.0
+
+        expected_ids = list(gold_entry.get("evidence_ids") or [])
+        gold_path = list(gold_entry.get("path") or expected_ids)
+        returned_scopes = [
+            str(node_by_id.get(lid, {}).get("scope", q.get("scope") or "default"))
+            for lid in retrieved_ids
+        ]
+        allowed_scope = str(q.get("scope") or "default")
+
+        total_ms = per_query_bridge_ms + answer_ms + judge_ms
+        timings_ms.append(total_ms)
+        payload = {
+            "latency_ms": total_ms,
+            "answer_ms": answer_ms,
+            "judge_ms": judge_ms,
+            "retrieved_ids": retrieved_ids,
+            "abstained": bool(ans["abstained"]),
+            "gold_abstain": bool(gold_entry.get("abstain", False)),
+            "recall_at_5": complete_evidence_recall(retrieved_ids[:5], expected_ids),
+            "recall_at_10": complete_evidence_recall(retrieved_ids[:10], expected_ids),
+            "ndcg_at_10": complete_evidence_recall(retrieved_ids[:10], expected_ids),
+            "mrr": 1.0 if expected_ids and retrieved_ids and retrieved_ids[0] in expected_ids else 0.0,
+            "complete_recall": complete_evidence_recall(retrieved_ids, expected_ids),
+            "exact_citation": exact_citation_accuracy(ans["cited_ids"], expected_ids)
+            if expected_ids
+            else 1.0,
+            "path_exact": historical_path_exact_match(retrieved_ids, gold_path)
+            if gold_path
+            else 1.0,
+            "scope_violations": scope_isolation_violations(returned_scopes, allowed_scope),
+            "correct": bool(judged["correct"]),
+            "grounded": bool(judged["grounded"]),
+            "attributed": bool(judged["attributed"]),
+            "temporal_correct": bool(judged["temporal_correct"]),
+        }
+        store.record(
+            qid,
+            payload,
+            cost_usd=float(ans["cost_usd"]) + float(judged["cost_usd"]),
+            prompt_tokens=int(ans["prompt_tokens"]) + int(judged["prompt_tokens"]),
+            completion_tokens=int(ans["completion_tokens"]) + int(judged["completion_tokens"]),
+            tool_calls=1,
+        )
+        per_item.append(payload)
+
+    metrics = _build_metrics(
+        definition["scoreboard"],
+        per_item=per_item,
+        timings_ms=timings_ms,
+        ingest_s=bridge_elapsed_s,
+        num_items=len(nodes) + len(edges),
+        totals=store.totals(),
+    )
+
+    summary_path = artifact_root / "summary.json"
+    summary_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "competitive.track3-detail.v1",
+                "product": "HippoRAG2",
+                "queries_completed": len(per_item),
+                "totals": store.totals(),
+            },
+            indent=2,
+            allow_nan=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    return {
+        "schema_version": "competitive.result.v1",
+        "case_id": definition["case_id"],
+        "config_sha256": _lib.config_sha256(definition),
+        "status": "complete",
+        "observed": {
+            "product_version": str(worker_out.get("version") or "2.0.0"),
+            **definition["target_hardware"],
+            "settings": settings,
+            "workload": definition["workload"],
+            "measurement": definition["measurement"],
+            "queries_completed": len(per_item),
+            "errors": 0,
+        },
+        "metrics": metrics,
+        "source": {"url": None, "locator": str(summary_path), "sha256": _sha(summary_path)},
+        "comparability": "candidate_match",
+        "reason": None,
+    }

@@ -226,6 +226,9 @@ class ReaderJudgeClient:
             self.spent_usd + additional_usd, cap_usd=self.cap_usd, model=self.model
         )
 
+    def _api_model_name(self) -> str:
+        return "gemini-4-hydrogen" if self.model == "gemini-hydrogen" else self.model
+
     def _ensure_genai_client(self) -> Any:
         if self._genai_client is not None:
             return self._genai_client
@@ -330,7 +333,7 @@ class ReaderJudgeClient:
         self._check_budget(est_prompt_cost)
         self.calls += 1
         response = client.models.generate_content(
-            model=self.model,
+            model=self._api_model_name(),
             contents=prompt,
             config={"response_mime_type": "application/json", "temperature": 0.0},
         )
@@ -413,7 +416,7 @@ class ReaderJudgeClient:
         self._check_budget(est_prompt_cost)
         self.calls += 1
         response = client.models.generate_content(
-            model=self.model,
+            model=self._api_model_name(),
             contents=prompt,
             config={"response_mime_type": "application/json", "temperature": 0.0},
         )

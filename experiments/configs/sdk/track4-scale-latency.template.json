@@ -66,6 +66,7 @@
       "arguments": {
         "query_set": "all",
         "limit": 10,
+        "use_default_embedder": true,
         "view": {"valid_as_of": 1700000000}
       },
       "setup": "canonical-nodes-v1",
@@ -81,6 +82,7 @@
       "arguments": {
         "query_set": "all",
         "limit": 10,
+        "use_default_embedder": true,
         "view": {"valid_as_of": 1700000000}
       },
       "setup": "canonical-nodes-v1",
@@ -96,6 +98,7 @@
       "arguments": {
         "query_set": "all",
         "limit": 10,
+        "use_default_embedder": true,
         "view": {"valid_as_of": 1700000000}
       },
       "setup": "canonical-nodes-v1",

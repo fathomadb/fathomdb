@@ -25,7 +25,7 @@ _SCALE_TIERS = {
 }
 
 _SMOKE_SCALE_TIERS = {
-    "1k": 12,
+    "1k": 20,
     "10k": 24,
     "50k": 36,
     "100k": 48,
@@ -416,7 +416,7 @@ def stage_track4_scale_fixtures(
     tier_counts = _SMOKE_SCALE_TIERS if smoke else _SCALE_TIERS
     out: dict[str, dict[str, Any]] = {}
     for tier, n_docs in tier_counts.items():
-        n_queries = 4 if smoke else 20
+        n_queries = 20
         corpus = [
             {
                 "id": f"doc-{tier}-{idx:06d}",
@@ -679,7 +679,6 @@ def stage_track4_ops_mutating_fixture(output_root: Path) -> dict[str, str]:
     gold = {
         "q_mut_1": {
             "ids": ["doc-mut-1"],
-            "receipt": {"verified": True},
             "receipt_by_op": {
                 "engine.write": {
                     "row_count": 1,
@@ -1035,6 +1034,20 @@ def instantiate_bench_configs(
         out_path = t1_out / tpl_name.replace(".template.json", ".json")
         _write_json(out_path, cfg)
         written.append(out_path)
+        if tpl_name == "track1-scale-latency.template.json":
+            for tier in ("10k", "50k", "100k"):
+                tier_fx = staged["track1"]["scale"][tier]
+                tier_cfg = json.loads(json.dumps(cfg))
+                tier_cfg["run"]["case_id"] = f"track1-scale-{tier}"
+                tier_cfg["run"]["workload"]["items"] = tier_fx["items"]
+                tier_cfg["run"]["workload"]["queries"] = tier_fx["queries_count"]
+                tier_cfg["run"]["workload"]["corpus_sha256"] = tier_fx["corpus"]["sha256"]
+                tier_cfg["run"]["workload"]["queries_sha256"] = tier_fx["queries"]["sha256"]
+                tier_cfg["inputs"]["corpus"] = tier_fx["corpus"]
+                tier_cfg["inputs"]["queries"] = tier_fx["queries"]
+                tier_out = t1_out / f"track1-scale-latency-{tier}.json"
+                _write_json(tier_out, tier_cfg)
+                written.append(tier_out)
 
     t4_map = {
         "track4-scale-latency.template.json": staged["track4"]["scale"]["1k"],
@@ -1056,6 +1069,19 @@ def instantiate_bench_configs(
             for arm in cfg["arms"]:
                 if arm["sdk"] in arm_manifests:
                     arm["artifact"] = arm_manifests[arm["sdk"]]
+        if tpl_name == "track4-scale-latency.template.json":
+            all_cases = list(cfg["cases"])
+            for tier in ("1k", "10k", "50k", "100k"):
+                tier_cfg = json.loads(json.dumps(cfg))
+                tier_cfg["suite_id"] = f"track4-scale-latency-{tier}"
+                tier_cfg["fixtures"]["manifest"] = staged["track4"]["scale"][tier]
+                tier_cfg["cases"] = [
+                    c for c in all_cases if c.get("scale_tier") == f"tier-{tier}"
+                ]
+                tier_out = t4_out / f"track4-scale-latency-{tier}.json"
+                _write_json(tier_out, tier_cfg)
+                written.append(tier_out)
+            cfg["cases"] = [c for c in all_cases if c.get("scale_tier") == "tier-1k"]
         out_path = t4_out / tpl_name.replace(".template.json", ".json")
         _write_json(out_path, cfg)
         written.append(out_path)

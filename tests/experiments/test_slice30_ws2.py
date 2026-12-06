@@ -87,20 +87,40 @@ def test_prepare_track1_track4_fixtures_smoke_and_instantiation(tmp_path: Path):
         {"path": str(mut_path), "sha256": prepare_track1_track4_fixtures._sha256_file(mut_path)}
     )
     assert mut_loaded["oracle_mode"] == "receipt"
-    assert mut_loaded["gold"]["q_mut_1"]["receipt"]["verified"] is True
+    assert "receipt" not in mut_loaded["gold"]["q_mut_1"]
+    assert "engine.actuate" in mut_loaded["gold"]["q_mut_1"]["receipt_by_op"]
+    assert (
+        sdk_benchmark._check_oracle(
+            {"operation_id": "engine.actuate", "family": "latency_capacity"},
+            mut_loaded,
+            {},
+        )
+        == "verified"
+    )
 
-    # Instantiated configs validate cleanly
+    # Instantiated configs validate cleanly (including per-tier Track 1 & Track 4 scale configs)
     for name in _TRACK1_TEMPLATES:
         inst_path = bench_root / "configs/competitive" / name.replace(".template.json", ".json")
         assert inst_path.is_file()
         plan, _ = competitive_runner.load_plan(inst_path)
         assert plan["schema_version"] == "competitive.experiment.v3"
+    for tier in ("10k", "50k", "100k"):
+        t1_tier = bench_root / "configs/competitive" / f"track1-scale-latency-{tier}.json"
+        assert t1_tier.is_file()
+        t1_plan, _ = competitive_runner.load_plan(t1_tier)
+        assert f"/{tier}/" in t1_plan["inputs"]["corpus"]["path"]
 
     for name in _TRACK4_TEMPLATES:
         inst_path = bench_root / "configs/sdk" / name.replace(".template.json", ".json")
         assert inst_path.is_file()
         plan, _ = sdk_benchmark.load_plan(inst_path)
         assert plan["schema_version"] == "sdk.experiment.v2"
+    for tier in ("1k", "10k", "50k", "100k"):
+        t4_tier = bench_root / "configs/sdk" / f"track4-scale-latency-{tier}.json"
+        assert t4_tier.is_file()
+        t4_plan, _ = sdk_benchmark.load_plan(t4_tier)
+        assert t4_plan["fixtures"]["manifest"]["path"].endswith(f"scale-{tier}.json")
+        assert [c["scale_tier"] for c in t4_plan["cases"]] == [f"tier-{tier}"]
 
 
 def test_portable_templates_have_no_host_paths_and_validate():

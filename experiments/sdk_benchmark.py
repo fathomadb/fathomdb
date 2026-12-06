@@ -890,6 +890,13 @@ def _validate_fixture_v2(fixture: dict[str, Any]) -> dict[str, Any]:
         elif isinstance(gval, dict):
             if not (set(gval) <= {"ids", "receipt", "receipt_by_op"}) or "ids" not in gval:
                 raise ValueError("gold object must contain ids and optional receipt")
+            if "receipt_by_op" in gval:
+                rbo = gval["receipt_by_op"]
+                if not isinstance(rbo, dict) or any(
+                    not isinstance(k, str) or not k or not isinstance(v, dict)
+                    for k, v in rbo.items()
+                ):
+                    raise ValueError("gold.receipt_by_op must map operation IDs to receipt objects")
             if not isinstance(gval["ids"], list) or any(
                 not isinstance(item, str) or not item for item in gval["ids"]
             ):
@@ -996,7 +1003,13 @@ def _check_oracle(
     if expected is None:
         if fixture.get("oracle_mode") == "receipt" and all(
             isinstance(fixture["gold"].get(q["id"]), dict)
-            and "receipt" in fixture["gold"][q["id"]]
+            and (
+                "receipt" in fixture["gold"][q["id"]]
+                or (
+                    isinstance(fixture["gold"][q["id"]].get("receipt_by_op"), dict)
+                    and case["operation_id"] in fixture["gold"][q["id"]]["receipt_by_op"]
+                )
+            )
             for q in fixture["queries"]
         ):
             return "verified"

@@ -108,7 +108,7 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _identity(native_sha256: str | None, *, sdk_version: str = "0.8.34") -> dict[str, Any]:
+def _identity(native_sha256: str | None, *, sdk_version: str = "0.8.35") -> dict[str, Any]:
     return {
         "sdk_version": sdk_version,
         "runtime": f"python-{platform.python_version()}",
@@ -969,7 +969,7 @@ def execute(request: object, *, mcp_client: Any | None = None) -> dict[str, Any]
     op_id = raw.get("operation_id")
     op_ver = raw.get("operation_version", 1)
     arguments = raw.get("arguments") if isinstance(raw.get("arguments"), dict) else {}
-    sdk_version = str(raw.get("sdk_version") or "0.8.34")
+    sdk_version = str(raw.get("sdk_version") or "0.8.35")
     mcp_bin = raw.get("mcp_bin") if isinstance(raw.get("mcp_bin"), str) else shutil.which("fathomdb-mcp")
     native_sha = (
         _file_sha256(Path(mcp_bin).resolve())

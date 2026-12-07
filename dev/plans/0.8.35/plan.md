@@ -7,7 +7,7 @@ date: 2026-12-05
 
 # FathomDB 0.8.35 release plan
 
-> **Status: ACTIVE (Phase A Prework `Slices 0–9`) — `v0.8.34` is published
+> **Status: ACTIVE — `v0.8.34` is published
 > (`7cd49bdbf`, `2026-12-04`) and Slice 0 HITL rulings are recorded.**
 > Single source of truth for live state: [release-state-0.8.35.json](../release-state-0.8.35.json)
 > and [STATUS-0.8.35.md](../runs/STATUS-0.8.35.md). Publication requires

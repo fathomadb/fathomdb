@@ -883,7 +883,7 @@ def build_local_arm_manifests(
     if not cli_bin.is_file():
         return {}
     cli_binding = {"path": str(cli_bin.resolve()), "sha256": _sha256_file(cli_bin)}
-    version = "0.8.34"
+    version = "0.8.35"
     rev = "local-dev-0.8.35"
 
     manifests: dict[str, dict[str, str]] = {}

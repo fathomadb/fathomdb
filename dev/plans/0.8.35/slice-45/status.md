@@ -1,0 +1,11 @@
+# Slice 45 Status — `VERIFICATION-HARDENING`
+
+- **State:** `LANDED`
+- **Code / Config SHA:** `5c7621ed8` (`dev/0.8.35`)
+- **Adversarial Code Review:** Carbon (`Model: "pro"`) -> **`VERDICT: APPROVE`**
+- **Verified `R35-08` Harnesses (6 / 6):**
+  1. **Item 1 — Tegra CUDA Concurrent Backup/Compact (`slice45_gpu_backup_compact`):** Verified on Jetson Orin (`10.83.10.13`, `aarch64`, `tegra-pool`, cached offline BGE weights) with `cargo test -p fathomdb-engine --features embed-cuda,operator --test slice45_gpu_backup_compact -- --ignored --exact --nocapture`, overlapping `Engine::backup()` and `Engine::compact(max_pages)` during active CUDA BGE drain (`pages_reclaimed > 0`, `check_integrity`, `verify_export_file`).
+  2. **Items 2 & 4 — Bare-Metal Userspace `/dev/fuse` `ENOSPC` & Non-`hard_link` Fallback (`scripts/tests/test_slice45_fuse_enospc_hardlink.py` + `slice45_hardening_fuse.rs`):** Verified on bare-metal `windchill3` (`/dev/fuse` + `/usr/bin/fusermount3`, `NoNewPrivs == 0`): `statvfs` preflight + mid-write/DDL `ENOSPC` fail-closed cleanup across `migrate`, `Engine::backup()`, `export`, and `import`, plus `EPERM`/`EOPNOTSUPP` on `FUSE_LINK` exercising the copy+rename fallback in `promote_file_no_clobber`.
+  3. **Item 3 — `SIGKILL` Mid-`fathomdb import` Recovery (`src/rust/crates/fathomdb-cli/tests/slice45_import_sigkill.rs`):** Verified in `cargo test -p fathomdb-cli`: `SIGKILL` mid-import leaves `<new_db>` unpromoted, direct retry while `.import.part` exists fails closed with `TargetExists`, and retry after cleanup succeeds and passes `fathomdb doctor check-integrity`.
+  4. **Item 5 — `cargo-fuzz` Targets & Regressions (`fuzz_logical_export_v2`, `fuzz_integrity_cursor_v1`, `slice50_fuzz_regressions.rs`):** Verified bounded 15s nightly `cargo fuzz run` on both targets, isolated offline `fuzz/` `cargo check` in `scripts/agent-typecheck.sh`, and `fathomdb-engine/tests/slice50_fuzz_regressions.rs`.
+  5. **Item 6 — Stateful Client-App Lifecycle Soak (`scripts/tests/test_slice45_lifecycle_soak.sh --smoke`):** Verified `shellcheck` clean (`scripts/agent-lint-shell.sh`) and `--smoke` execution chaining `fathomdb` CLI, Rust SDK (`slice45_lifecycle_helper`), `fathomdb-mcp` stdio JSON-RPC, and `fathomdb-inspector` (`OwnedWorker::spawn`) across restarts.

@@ -39,14 +39,26 @@ before Path A's heavy schema, migration, and storage-engine slices begin.
      binaries), updating `scripts/lib/test_targets.py` isolation rules to match
      `cargo-nextest` per-process semantics while maintaining exact `#[test]`
      bijection (`scripts/check-test-target-coverage.py`).
-2. **Repo cleanup / rearrange & targeted public fixes:**
-   - Capture and execute any owner-approved repo cleanup/rearrange items and
-     targeted public fixes surfaced in Prework Slices `0–9` before Phase 2
-     starts.
+2. **Repo cleanup / rearrange, targeted fixes & `0.8.35` benchmark follow-ups:**
+   - Execute owner-approved repo cleanup/rearrange and security-audit fixes
+     (`Slice 10`).
+   - **MCP `p99` tail / eager-open fix (`0.8.35` benchmark finding #3):**
+     Fix `experiments/sdk_drivers/mcp_driver.py` to set `"eager": true` and
+     complete store readiness/warmup before timed query loops (mirroring
+     Rust/Python/TS drivers opening `Engine` before timing), and add a
+     `fathomdb-mcp` regression test verifying that once an `eager: true` store
+     reaches `Ready`, the first `search` call does not pay store-open latency.
+   - **Track 1 benchmark harness fidelity (`0.8.35` benchmark finding #6):**
+     Fix `normalize_gold` in `experiments/adapters/sqlite_fts5.py` to parse
+     BEIR `{doc_id: grade}` `qrels` dicts (unblocking true BEIR NFCorpus
+     nDCG@10), and add fair 384-d vector parity / timing separation in
+     Track 1 (`lancedb_track1.py`, `sqlite_vec_stack.py`, `fathomdb_track1.py`)
+     so `0.8.36` Path A vs. `0.8.35` `vec0` vs. LanceDB comparisons are
+     apples-to-apples.
 3. **Conditional `TC-74` `--serial` fallback & `rust-workspace-race-report` retirement:**
    - Track the `>= 5` consecutive green sharded `nextest` CI runs bar on `main`
-     (currently `2 / 5` on `2026-12-07`; `0.8.35` landing will bring it to
-     `3 / 5`). Switch local `scripts/agent-test.sh` `test-rust` default from
+     (`2 / 5` prior to `0.8.35` merge on `5e9eb7359`; re-verify live streak in
+     Slice 20). Switch local `scripts/agent-test.sh` `test-rust` default from
      `--serial` to `--nextest` (retaining `--serial` as an explicit diagnostic
      flag) and retire `rust-workspace-race-report` once the `5`-run `main` bar
      and `TC-29` / `TC-72` / concurrent-drop isolation checks are met (or defer
@@ -98,16 +110,23 @@ before Path A's heavy schema, migration, and storage-engine slices begin.
      `doctor data-plane-integrity`.
 4. **Public release qualification (`v0.8.36`):**
    - Full cross-OS CI (`Linux`, `macOS`, `Windows`), low-core concurrency
-     stress, `dm-flakey`/crash-recovery migration checks, Tegra/CUDA hardware
+     stress, `dm-flakey`/crash-recovery migration checks, `10k` DB+WAL storage
+     footprint verification against `0.8.35`'s `179.79 MiB` Track 1 / `30.92 MiB`
+     Track 4 baselines (`0.8.35` benchmark finding #2), Tegra/CUDA hardware
      qualification, docs lockstep, and HITL-gated multi-registry publication.
 
 ## Non-Goals
 
-- **No `Engine::open_readonly` or Stage 1 Litestream replication work:** stays
-  in `0.8.37` (which will now build directly on `0.8.36` Path A without `vec0`).
+- **No `Engine::open_readonly`, Stage 1 Litestream replication, or deeper
+  post-`drain()` WAL auto-checkpoint policy changes:** stay in `0.8.37`
+  ([0.8.37/scope.md](../0.8.37/scope.md)).
+- **No CPU embedder backend swaps (`ort` / int8 BGE), multi-hop `graph.expand`
+  ranking changes, `collapse_by` parent collapsing, or answer-attribution
+  snippet rewrites:** stay in `0.8.38` ([0.8.38/scope.md](../0.8.38/scope.md))
+  so `0.8.36` Phase 2 preserves exact retrieval parity against `0.8.34`/`0.8.35`.
 - **No Path B partitioned IVF-Flat index:** deferred to post-1.0 backlog until
   single-partition workloads exceed Path A's `~2–4M` envelope.
 - **No overflow chunked embedding beyond 512 tokens:** remains evidence-gated
-  on the `T1` tripwire.
+  on the `T1` tripwire (`0.8.38`).
 - **No weakening of durability, WAL, physical erasure, frozen-read, or
   low-core concurrency guarantees.**

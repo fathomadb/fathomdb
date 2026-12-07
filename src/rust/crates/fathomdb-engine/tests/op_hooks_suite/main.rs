@@ -8,10 +8,13 @@ mod excise_source;
 mod rebuild_projections;
 mod rebuild_report;
 mod rebuild_vec0;
+#[cfg(debug_assertions)]
+mod slice135_persistent_provider;
 mod slice38_erasure_and_audit;
 mod slice38_properties_and_indexes;
 mod slice38_vector_kinds;
 mod slice41_purge_lineage;
+mod slice50_refusal_baseline;
 mod slice55_data_plane_integrity;
 mod slice55_wire;
 mod slice60_fix4_dependency;

@@ -1,7 +1,5 @@
 //! Persistent provider failure, truthful terminal state, and explicit recovery.
 
-#![cfg(debug_assertions)]
-
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;

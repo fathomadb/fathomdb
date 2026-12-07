@@ -15,7 +15,9 @@ and the relevant accepted ADR and interface contract before editing. Use TDD:
 write a test that fails for the required behavior, commit or stage that RED
 test for review, then implement the GREEN change without weakening the test.
 Use real databases for integration tests. Property tests cover codec,
-projection, recovery, and round-trip invariants.
+projection, recovery, and round-trip invariants. Place new pure
+`fathomdb-engine` integration tests inside the matching grouped crate per the
+[engine integration-test layout](https://github.com/fathomadb/fathomdb/blob/main/src/rust/crates/fathomdb-engine/tests/README.md).
 
 Give each concurrent writer an isolated worktree. Keep one writer per
 checkout; read-only reviews may share it. Commit with the normal hooks.

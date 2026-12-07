@@ -128,10 +128,6 @@ name = "slice75_schema26_upgrade"
 required-features = ["operator", "test-hooks", "migration-test-hooks"]
 
 [[test]]
-name = "slice135_persistent_provider"
-required-features = ["operator", "test-hooks"]
-
-[[test]]
 name = "truncate_wal"
 required-features = ["operator"]
 
@@ -250,10 +246,6 @@ name = "slice15b_search_validity_recall"
 required-features = ["test-hooks"]
 
 [[test]]
-name = "slice20_graph_evidence"
-required-features = ["test-hooks"]
-
-[[test]]
 name = "snippet_cost_receipt"
 required-features = ["test-hooks"]
 
@@ -272,11 +264,6 @@ required-features = ["operator", "test-hooks"]
 [[test]]
 name = "slice60_fix4_rss"
 required-features = ["test-hooks"]
-
-[[test]]
-name = "tc68_probe_fingerprint_cache"
-required-features = ["test-hooks"]
-
 
 [dev-dependencies]
 # Default integration tests need injected providers; normal builds exclude this dependency.
@@ -309,15 +296,7 @@ name = "slice100_interruption"
 required-features = ["operator", "test-hooks"]
 
 [[test]]
-name = "slice30_d_observer"
-required-features = ["slice30-observer", "test-hooks"]
-
-[[test]]
-name = "slice30_d_state"
-required-features = ["slice30-observer", "test-hooks"]
-
-[[test]]
-name = "slice30_d_commit"
+name = "slice30_d_suite"
 required-features = ["slice30-observer", "test-hooks"]
 
 [[test]]
@@ -330,10 +309,6 @@ required-features = ["slice30-observer", "test-hooks"]
 
 [[example]]
 name = "slice30_d_storage_diagnostic"
-required-features = ["slice30-observer", "test-hooks"]
-
-[[test]]
-name = "slice30_d_seed"
 required-features = ["slice30-observer", "test-hooks"]
 
 [[test]]

@@ -44,6 +44,7 @@ mod slice50_search_hints;
 mod slice70_query_degradations;
 mod tc33_fix6_edge_vector_prune;
 mod tc67_unsupported_vector_kind_report;
+mod tc68_probe_fingerprint_cache;
 mod tc90_transition_write_race;
 mod tc91_duplicate_embeds_and_silent_commit_loss;
 mod telemetry_capture;

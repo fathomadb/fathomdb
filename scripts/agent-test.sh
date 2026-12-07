@@ -383,6 +383,7 @@ run_tier_suite fast test-ci-workflow-contracts bash scripts/lib/run-script-batch
   scripts/tests/test_ci_verify_observability.sh \
   scripts/tests/test_ts_cache_coverage_split.sh \
   scripts/tests/test_ts_cache_coverage_split_no_rg.sh \
+  scripts/tests/test_nextest_config_selectors.sh \
   scripts/tests/test_release_surface_repo_root.sh \
   scripts/tests/test_release_surface_native_api.sh
 
@@ -551,9 +552,9 @@ run_tier_suite heavy test-heavy-engine-slice-suites bash -c '
   cargo test --locked --release --jobs 1 -p fathomdb-engine --no-default-features --features slice50-measurement,slice30-observer --lib search::paired50_tests:: -- --test-threads=1 --nocapture
   cargo test --locked --release --no-run -p fathomdb-engine --features slice30-observer,test-hooks --test slice30_g_observer
   cargo test --locked --release --jobs 1 -p fathomdb-engine --features slice30-observer,test-hooks --test slice30_g_observer -- --test-threads=1 --nocapture
-  cargo test --locked --release --no-run -p fathomdb-engine --no-default-features --features slice30-observer,test-hooks --lib --test slice30_d_observer --test slice30_d_state --test slice30_d_commit --test slice30_d_overlap --test slice30_d_seed --example slice30_d_measure
+  cargo test --locked --release --no-run -p fathomdb-engine --no-default-features --features slice30-observer,test-hooks --lib --test slice30_d_suite --test slice30_d_overlap --example slice30_d_measure
   cargo test --locked --release --jobs 1 -p fathomdb-engine --no-default-features --features slice30-observer,test-hooks --lib slice30_observer::transport_tests:: -- --test-threads=1
-  cargo test --locked --release --jobs 1 -p fathomdb-engine --no-default-features --features slice30-observer,test-hooks --test slice30_d_observer --test slice30_d_state --test slice30_d_commit --test slice30_d_overlap --test slice30_d_seed --example slice30_d_measure -- --test-threads=1
+  cargo test --locked --release --jobs 1 -p fathomdb-engine --no-default-features --features slice30-observer,test-hooks --test slice30_d_suite --test slice30_d_overlap --example slice30_d_measure -- --test-threads=1
 '
 
 _AGENT_NEXT_SUITE_GROUP="heavy-slices"

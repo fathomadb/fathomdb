@@ -32,13 +32,15 @@ before Path A's heavy schema, migration, and storage-engine slices begin.
 
 ## Phase 1 Scope — Repo Cleanup, Test Consolidation & Targeted Fixes
 
-1. **Consolidating remaining standalone `fathomdb-engine/tests/*.rs` binaries:**
+1. **Consolidating eligible standalone `fathomdb-engine/tests/*.rs` binaries:**
    - Inventory all `83` standalone engine integration tests on the `0.8.35` base
-     and migrate eligible `std::env` / `configure_runtime` / `VmRSS` binaries
-     into thematic grouped crates (preserving genuinely external/process-harness
-     binaries), updating `scripts/lib/test_targets.py` isolation rules to match
-     `cargo-nextest` per-process semantics while maintaining exact `#[test]`
-     bijection (`scripts/check-test-target-coverage.py`).
+     and migrate all pure, unpinned, process-isolation-safe binaries into
+     thematic grouped crates (`83 -> 75` standalone, `14 -> 15` grouped, net
+     `-7` linked engine binaries), preserving strict `check_grouped_test_isolation`
+     in `scripts/lib/test_targets.py` while `--serial` and single-process
+     `cargo test --test <group>` remain supported, repairing dead
+     `.config/nextest.toml` `serial-contended` selectors, and maintaining exact
+     `#[test]` bijection (`scripts/check-test-target-coverage.py`).
 2. **Repo cleanup / rearrange, targeted fixes & `0.8.35` benchmark follow-ups:**
    - Execute owner-approved repo cleanup/rearrange and security-audit fixes
      (`Slice 10`).

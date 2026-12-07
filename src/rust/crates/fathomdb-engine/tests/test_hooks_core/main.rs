@@ -26,6 +26,7 @@ mod qd_envelope_deserialize;
 mod slice15_identity_provenance;
 mod slice15e_prekn_filterable;
 mod slice18_retrieval_result_limits;
+mod slice20_graph_evidence;
 mod slice20_graph_traversal;
 mod slice20c_flush_barrier;
 mod slice23_spec_validation_reject;

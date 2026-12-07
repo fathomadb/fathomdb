@@ -1,6 +1,5 @@
 //! Current-behavior characterization only; no D50-1/D50-2 implementation.
 //! Run the ignored matrix as documented in dev/experiments/slice50-refusal-baseline/README.md.
-#![cfg(all(feature = "test-hooks", feature = "operator"))]
 
 use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 use fathomdb_engine::{

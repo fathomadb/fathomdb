@@ -1,7 +1,7 @@
 //! Real tiny governed writes; literal inputs never qualify primary synthetic cells.
-#[path = "../examples/slice30_d_measure/provider.rs"]
+#[path = "../../examples/slice30_d_measure/provider.rs"]
 mod provider;
-#[path = "../examples/slice30_d_measure/seed.rs"]
+#[path = "../../examples/slice30_d_measure/seed.rs"]
 mod seed;
 
 use fathomdb_engine::{

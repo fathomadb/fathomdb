@@ -1416,13 +1416,13 @@ def _prepare_repetition(
                     )
                 edge_items.append({"edge": edge_dict})
             engine.write(edge_items)
-        engine.drain(timeout_s=30)
+        engine.drain(timeout_s=300)
         if is_v2:
             deleted_rows = [row for row in fixture["corpus"] if row.get("deleted") is True]
             for row in deleted_rows:
                 engine.transition(row["id"], "deleted")
             if deleted_rows:
-                engine.drain(timeout_s=30)
+                engine.drain(timeout_s=300)
     finally:
         engine.close()
 

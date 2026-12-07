@@ -161,14 +161,14 @@
     "unruled": []
   },
   "publish_gate": {
-    "status": "AWAITING_HITL_AUTHORIZATION",
-    "publication_authorized": false,
-    "scope": "Slices 10, 20, 25, 30, 40, 45, and 50 landed on dev/0.8.35. Merging to main, running cross-OS ci.yml, and tagging v0.8.35 require explicit HITL authorization."
+    "status": "HITL_AUTHORIZED",
+    "publication_authorized": true,
+    "scope": "Slices 10, 20, 25, 30, 40, 45, and 50 landed on dev/0.8.35. HITL authorized main merge, cross-OS ci.yml, and v0.8.35 tag publication (2026-12-07)."
   },
   "release_readiness": {
-    "status": "READY_FOR_HITL_PUBLICATION",
-    "publication_authorized": false,
-    "pages_publication_authorized": false
+    "status": "HITL_AUTHORIZED",
+    "publication_authorized": true,
+    "pages_publication_authorized": true
   },
   "generated_views": [
     {

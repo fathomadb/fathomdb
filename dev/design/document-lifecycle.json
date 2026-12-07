@@ -273,21 +273,21 @@
     },
     {
       "path": "dev/design/worktree-branch-consolidation.md",
-      "class": "proposal",
+      "class": "superseded",
       "topic": "worktree-branch-consolidation",
       "role": "analysis",
-      "owner": "dev/design/worktree-branch-consolidation.md",
+      "owner": "dev/tools/worktree-consolidation.md",
       "release": "cross-release",
-      "successor": null
+      "successor": "dev/tools/worktree-consolidation.md"
     },
     {
       "path": "dev/design/worktree-branch-consolidator.md",
-      "class": "proposal",
+      "class": "superseded",
       "topic": "worktree-branch-consolidator",
       "role": "analysis",
-      "owner": "dev/design/worktree-branch-consolidator.md",
+      "owner": "dev/tools/worktree-consolidation.md",
       "release": "cross-release",
-      "successor": null
+      "successor": "dev/tools/worktree-consolidation.md"
     }
   ]
 }

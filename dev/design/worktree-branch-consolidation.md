@@ -2,7 +2,8 @@
 title: Worktree and Branch Consolidation Protocol
 date: 2026-08-13
 desc: Preservation-first formal procedure for converging repository checkout topology
-status: PROPOSED
+status: SUPERSEDED
+superseded_by: dev/tools/worktree-consolidation.md
 blast_radius: local git worktrees and refs only; no product API or release contract
 ---
 

@@ -127,7 +127,7 @@ Do not paraphrase, summarize, or shorten compiler diagnostics — pass them thro
 - **Subagents lose for shared-state edits.** A multi-agent edit pipeline drops tacit context at every handoff. Single-agent for any edit on shared mutable state.
 - **Worktrees** are the unit of isolation. Concurrent file-mutating subagents always operate in separate git worktrees under `/mnt/data/worktrees/`; never edit in another active writer's worktree.
 - **One writer per checkout — NEVER share a checkout across concurrent file-mutating sessions or subagents.** Two writers in one working tree race on `HEAD`/branch-switch/uncommitted edits — commits land on the wrong branch and one writer's edits surface on another's. Each concurrent writer MUST have its own git worktree (cut off `origin/main`); if you can't isolate, **serialize** (run one, let it finish + verify, then the next). Read-only subagents (audit, search, review) MAY share a checkout and run concurrently. After any concurrent run, verify-from-git and push **explicit branch refs** (HEAD-independent), never relying on current HEAD. (incident 2026-06-29)
-- **Valid agent types: enumerate, do not recall.** Check your active harness's native subagent types (or `.claude/agents/` when using Claude Code, ignoring deprecated `orchestrator`/`sealed-orchestrator`/`steward`). Never guess or invent an agent type.
+- **Valid agent types: enumerate, do not recall.** Check your active harness's native subagent types before spawning (never guess or invent an agent type, and never spawn retired `orchestrator`/`sealed-orchestrator`/`steward` seats).
 
 ## 8. Iteration discipline
 

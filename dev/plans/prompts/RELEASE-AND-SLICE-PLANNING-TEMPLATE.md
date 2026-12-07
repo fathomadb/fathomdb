@@ -102,7 +102,7 @@ Resolve every abstract tier and primitive in Sections 1–2 using **only** your 
   - `TIER_ANALYSIS_PLAN` & `ROLE_IMPLEMENTER` (`TIER_STANDARD` implementation): `opus` (architecture review, product documentation CRUD, testing adequacy, triage synthesis, complex draft slice planning, and **slice implementation**)
   - `TIER_FAST` & non-implementation `TIER_STANDARD` sweeps/verification: `sonnet` (dependency/pin sweeps, bounded read-only sweeps, independent verification)
 - **Subagents & parallel fan-out:**
-  - Use native `Agent` delegation (enumerate `.claude/agents/` first; never guess/invent agent type names).
+  - Use native `Agent` delegation (enumerate the active harness's native subagent types first; never guess/invent agent type names).
   - Fan out independent read-only Slices 1–7 and Phase C drafts in a single parallel tool-call turn.
 - **Worktree isolation:** Use `isolation: "worktree"` (or explicit `git worktree add`) for file-mutating subagents; keep reviewers read-only.
 - **HITL gates:** Use `AskUserQuestion` (or a concise scored markdown table + explicit decision prompt) and stop for owner confirmation at Slice 9 gates.

@@ -394,6 +394,23 @@ async fn eager_stores_open_at_launch() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn eager_store_serves_first_search_without_reopen() {
+    let fixture = Fixture::new();
+    fixture.store("a.sqlite", vec![node("note:a", "note", "alpha river crossing")]);
+    let harness = Harness::start(fixture.config(json!({
+        "stores": {"a": {"path": "a.sqlite", "eager": true}},
+        "idle_timeout_secs": 0
+    })))
+    .await;
+    assert!(wait_for_readiness(&harness.client, "a", "ready", Duration::from_secs(10)).await);
+    let found = harness.ok("search", json!({"store": "a", "query": "alpha"})).await;
+    assert_eq!(found["results"][0]["ref"], "l:note:a");
+    assert_eq!(found["epoch"], 1, "first search uses the eager-opened epoch without reopening");
+    assert_eq!(readiness(&harness.client, "a").await, "ready");
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_idle_clock_restarts_when_a_long_call_returns() {
     let fixture = Fixture::new();
     let harness = Harness::start(two_stores(&fixture, json!({"idle_timeout_secs": 2}))).await;

@@ -2,7 +2,8 @@
 title: Worktree and Branch Consolidator — implementation design
 date: 2026-08-13
 desc: Local, manifest-gated implementation of the worktree and branch consolidation protocol
-status: PROPOSED
+status: SUPERSEDED
+superseded_by: dev/tools/worktree-consolidation.md
 blast_radius: local Git worktrees, refs, and operator archives only; no product API or remote mutation
 refs:
   - dev/design/worktree-branch-consolidation.md

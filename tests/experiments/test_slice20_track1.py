@@ -335,6 +335,9 @@ def test_sqlite_vec_stack_track1_dry_run(tmp_path: Path, monkeypatch):
     res = rec["metrics"]["competitive_result"]
     assert res["status"] == "complete"
     assert res["metrics"]["scope_isolation_violations"] == 0
+    summary = json.loads(Path(res["source"]["locator"]).read_text(encoding="utf-8"))
+    assert summary["embed_mode"] == "deterministic_hash"
+    assert summary["embed_dim"] == 384
     row = competitive_product.validate_receipt(rec, out_dir)
     assert row["evidence_status"] == "verified_local"
 
@@ -371,6 +374,9 @@ def test_lancedb_track1_dry_run(tmp_path: Path, monkeypatch):
     res = rec["metrics"]["competitive_result"]
     assert res["status"] == "complete"
     assert res["metrics"]["scope_isolation_violations"] == 0
+    summary = json.loads(Path(res["source"]["locator"]).read_text(encoding="utf-8"))
+    assert summary["embed_mode"] == "deterministic_hash"
+    assert summary["embed_dim"] == 384
     row = competitive_product.validate_receipt(rec, out_dir)
     assert row["evidence_status"] == "verified_local"
 
@@ -409,5 +415,73 @@ def test_fathomdb_track1_dry_run(tmp_path: Path, monkeypatch):
     assert res["status"] == "complete"
     assert res["metrics"]["scope_isolation_violations"] == 0
     assert (out_dir / "fathomdb-track1" / "fathomdb-doctor.v1.json").is_file()
+    summary = json.loads(Path(res["source"]["locator"]).read_text(encoding="utf-8"))
+    assert summary["embed_mode"] == "none"
+    assert summary["embed_dim"] is None
     row = competitive_product.validate_receipt(rec, out_dir)
     assert row["evidence_status"] == "verified_local"
+
+
+def test_normalize_gold_beir_qrels_and_structured_non_regression():
+    """Slice 10 WS-5: normalize_gold supports BEIR {doc_id: grade} dicts without breaking structured dicts."""
+    from experiments.adapters import sqlite_fts5
+
+    normalized = sqlite_fts5.normalize_gold(
+        {
+            "q-pos": {"MED-1": 2, "MED-2": 1.0, "MED-0": 0},
+            "q-zero": {"MED-3": 0, "MED-4": 0.0},
+            "q-empty": {},
+            "q-structured": {
+                "relevant_ids": ["dc-01"],
+                "cited_ids": ["dc-01"],
+                "answer": "Approved.",
+                "abstain": False,
+                "scope": "design-controls",
+            },
+            "q-abstain-flag": {"abstain": True},
+        }
+    )
+
+    pos = normalized["q-pos"]
+    assert pos["relevant_ids"] == ["MED-1", "MED-2"]
+    assert pos["cited_ids"] == ["MED-1", "MED-2"]
+    assert pos["relevance"] == {"MED-1": 2.0, "MED-2": 1.0}
+    assert pos["abstain"] is False
+
+    zero = normalized["q-zero"]
+    assert zero["relevant_ids"] == []
+    assert zero["cited_ids"] == []
+    assert zero["relevance"] == {}
+    assert zero["abstain"] is True
+
+    empty = normalized["q-empty"]
+    assert empty["relevant_ids"] == []
+    assert empty["abstain"] is True
+
+    structured = normalized["q-structured"]
+    assert structured["relevant_ids"] == ["dc-01"]
+    assert structured["cited_ids"] == ["dc-01"]
+    assert structured["answer"] == "Approved."
+    assert structured["abstain"] is False
+    assert structured["scope"] == "design-controls"
+
+    abstain_flag = normalized["q-abstain-flag"]
+    assert abstain_flag["relevant_ids"] == []
+    assert abstain_flag["abstain"] is True
+
+
+def test_track1_vector_adapters_default_384d_and_parity_metadata():
+    """Slice 10 WS-5: LanceDB/sqlite-vec default to 384-d parity and keep deterministic_embedding default at 64."""
+    from experiments.adapters import fathomdb_track1, lancedb_track1, sqlite_fts5, sqlite_vec_stack
+
+    assert len(sqlite_fts5.deterministic_embedding("hello world")) == 64
+    assert lancedb_track1.DEFAULT_EMBED_DIM == 384
+    assert sqlite_vec_stack.DEFAULT_EMBED_DIM == 384
+    assert fathomdb_track1._embed_summary_fields("default") == {
+        "embed_mode": "default_bge",
+        "embed_dim": 384,
+    }
+    assert fathomdb_track1._embed_summary_fields("none") == {
+        "embed_mode": "none",
+        "embed_dim": None,
+    }

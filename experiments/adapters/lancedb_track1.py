@@ -8,6 +8,8 @@ from typing import Any
 
 from experiments.adapters import sqlite_fts5
 
+DEFAULT_EMBED_DIM = 384
+
 
 def _sql_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
@@ -39,7 +41,8 @@ def run(
     if search_mode not in {"fts", "vector", "hybrid"}:
         raise ValueError(f"lancedb_track1 unsupported search_mode: {search_mode!r}")
 
-    embed_dim = int(settings.get("embed_dim", 64))
+    embed_dim = int(settings.get("embed_dim", DEFAULT_EMBED_DIM))
+    embed_mode = "deterministic_hash"
     artifact_root = Path(artifact_root)
     db_dir = artifact_root / "lancedb_data"
     db_dir.mkdir(parents=True, exist_ok=True)
@@ -47,13 +50,18 @@ def run(
     table_holder: dict[str, Any] = {"table": None}
 
     def _ingest(corpus: list[dict[str, Any]]) -> float:
-        nonlocal embed_dim
+        nonlocal embed_dim, embed_mode
         first_dim = next(
             (len(d["embedding"]) for d in corpus if d.get("embedding") is not None),
             None,
         )
         if first_dim is not None:
             embed_dim = first_dim
+        embed_mode = (
+            "precomputed"
+            if corpus and all(d.get("embedding") is not None for d in corpus)
+            else "deterministic_hash"
+        )
 
         vectors = [
             (
@@ -144,8 +152,10 @@ def run(
         ingest_fn=_ingest,
         search_fn=_search,
         storage_bytes_fn=_storage_bytes,
-        extra_summary={
+        extra_summary=lambda: {
             "lancedb_version": getattr(lancedb, "__version__", "unknown"),
             "pyarrow_version": getattr(pa, "__version__", "unknown"),
+            "embed_mode": embed_mode,
+            "embed_dim": embed_dim,
         },
     )

@@ -360,6 +360,7 @@ Run a new `audit` after any successful or partial execution. Do not reuse an
 old manifest, approval, dry-run receipt, or freeze attestation for a later
 iteration.
 
-For the complete formal protocol and implementation details, see the internal
-[consolidation protocol](../design/worktree-branch-consolidation.md)
-and [implementation design](../design/worktree-branch-consolidator.md).
+This operator guide is the canonical reference for `scripts/worktree-consolidator.py`
+and supersedes the original historical design proposals in
+`dev/design/worktree-branch-consolidation.md` and
+`dev/design/worktree-branch-consolidator.md`.

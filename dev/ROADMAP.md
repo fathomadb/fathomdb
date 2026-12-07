@@ -23,26 +23,29 @@ decision.
 
 - **Active release lookup:** Run `python3 scripts/release-current.py` for the
   authoritative live release state and board.
-- **Latest published public release:** **`0.8.32`** (`v0.8.32`, published
-  `2026-11-28`, Schema `39`): engine-enforced caller `scope` & write authority,
-  production read+write `fathomdb-mcp` (7/9 tools, 3-channel distribution),
-  opt-in bulk writes, WAL `sync_mode`, Inspector `0.3.0` active-`scope` UI, and
-  `dm-flakey` durability + fuzzing. See [0.8.32 plan](plans/0.8.32/plan.md),
-  [state](plans/release-state-0.8.32.json), and
-  [board](plans/runs/STATUS-0.8.32.md).
-- **Latest internal hygiene release (`0.8.33`, complete):** **`0.8.33`** was an
-  internal-only, non-deployed repository and workstation hygiene release
-  (workstation cleanup, `dev/` sediment detox + advisory loud-warn
-  `scripts/check-dev-hygiene.sh`, `dev/interfaces/` capability-contract
-  refactor, `scripts/` consolidation & verify optimization, and Rust
-  integration-test binary grouping). It merged cleanly to `main` with zero
-  Axis-W bump, zero `v0.8.33` tag, and zero publication. See
-  [0.8.33 closeout](plans/0.8.33/CLOSEOUT.md), [plan](plans/0.8.33/plan.md),
-  and [scope](plans/0.8.33/scope.md).
-- **Rolled-forward public OSS scope:** The public OSS documentation overhaul,
-  automated docs/recipes, and Rust MSRV evaluation (`1.95 -> 1.100`) are
-  preserved verbatim for the next public release in
-  [rolled-forward-public-oss-scope.md](plans/0.8.33/rolled-forward-public-oss-scope.md).
+- **Latest published public release:** **`0.8.34`** (`v0.8.34`, Schema `40`):
+  standing multi-version migration (`37 -> 38 -> 39 -> 40`) via explicit
+  offline CLI `fathomdb migrate` and opt-in SDK
+  `Engine.open(..., migrate=True, migrate_backup_dir=...)`, streaming logical
+  export/import (`fathomdb.logical-export/v2`), governed Day-2 hot backup
+  (`Engine::backup`) and online compaction (`Engine::compact`), resumable
+  data-plane integrity verification, `.lock` hardening, and tested PostgreSQL +
+  `pgvector` exit and multi-DB combine recipes. See
+  [0.8.34 plan](plans/0.8.34/plan.md),
+  [state](plans/release-state-0.8.34.json), and
+  [board](plans/runs/STATUS-0.8.34.md).
+- **Benchmark & evidence baseline (`0.8.35`, merged on `main`, awaiting `v0.8.35` receipt):**
+  audited cross-platform competitive & SDK/MCP benchmarks
+  (`docs/benchmarks/index.md`) across Linux x86\_64, Jetson Orin, and Windows 11.
+  See [0.8.35 plan](plans/0.8.35/plan.md),
+  [state](plans/release-state-0.8.35.json), and
+  [board](plans/runs/STATUS-0.8.35.md).
+- **Next public release (`0.8.36`, active on `dev/0.8.36`):** Phase 1 repo
+  cleanup, security hygiene, `0.8.35` benchmark follow-ups, and engine test
+  consolidation (`Slices 10–20`), followed by Phase 2 Path A Rust vector storage
+  & SIMD kernel (`Schema 40 -> 41`, `fathomdb-vector-simd` publication,
+  `Slices 30–70`). See [0.8.36 scope](plans/0.8.36/scope.md) and
+  [0.8.36 plan](plans/0.8.36/plan.md).
 - An open todo does not automatically become roadmap scope. Work enters this
   map only when backed by a schedule, draft scope, or explicit backlog record.
 

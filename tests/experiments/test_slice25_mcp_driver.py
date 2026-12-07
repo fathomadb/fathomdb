@@ -136,13 +136,18 @@ def test_v1_rejects_v2_query_fields(query_field: str) -> None:
 def test_store_config_hybrid_and_scope() -> None:
     # 2-positional-arg compatibility
     assert mcp_driver._store_config("/tmp/db.sqlite", "search") == {
-        "stores": {"default": {"path": "/tmp/db.sqlite", "allow_writes": False}},
+        "stores": {"default": {"path": "/tmp/db.sqlite", "eager": True, "allow_writes": False}},
         "default_store": "default",
         "result_format": "structured",
     }
     assert mcp_driver._store_config("/tmp/db.sqlite", "actuate") == {
         "stores": {
-            "default": {"path": "/tmp/db.sqlite", "allow_writes": True, "scope": "bench"}
+            "default": {
+                "path": "/tmp/db.sqlite",
+                "eager": True,
+                "allow_writes": True,
+                "scope": "bench",
+            }
         },
         "default_store": "default",
         "result_format": "structured",
@@ -153,6 +158,7 @@ def test_store_config_hybrid_and_scope() -> None:
     )
     assert hybrid_cfg["search_mode"] == "hybrid"
     assert hybrid_cfg["use_default_embedder"] is True
+    assert hybrid_cfg["stores"]["default"]["eager"] is True
     assert hybrid_cfg["stores"]["default"]["scope"] == "bench-custom"
 
 
@@ -370,7 +376,9 @@ for line in sys.stdin:
     elif method == "tools/call":
         name = msg["params"]["name"]
         args = msg["params"]["arguments"]
-        if name == "search":
+        if name == "list_stores":
+            sc = {"stores": [{"name": "default", "readiness": "ready"}]}
+        elif name == "search":
             if args.get("freeze"):
                 sc = {
                     "frozen_context": "f1-abc",
@@ -448,7 +456,10 @@ for line in sys.stdin:
     if msg.get("method") == "initialize":
         print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {}}), flush=True)
     elif msg.get("method") == "tools/call":
-        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"structuredContent": {"frozen_context": "f1-abc", "results": []}}}), flush=True)
+        if msg["params"]["name"] == "list_stores":
+            print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"structuredContent": {"stores": [{"name": "default", "readiness": "ready"}]}}}), flush=True)
+        else:
+            print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"structuredContent": {"frozen_context": "f1-abc", "results": []}}}), flush=True)
 """,
     )
     res = mcp_driver.execute(_base_v2_request(srv, sha, tmp_path / "db.sqlite", "engine.resolve_evidence"))
@@ -486,6 +497,20 @@ for line in sys.stdin:
     if msg.get("method") == "initialize":
         print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {}}), flush=True)
     elif msg.get("method") == "tools/call":
+        if msg["params"]["name"] == "list_stores":
+            print(
+                json.dumps({
+                    "jsonrpc": "2.0",
+                    "id": msg["id"],
+                    "result": {
+                        "structuredContent": {
+                            "stores": [{"name": "default", "readiness": "ready"}]
+                        }
+                    },
+                }),
+                flush=True,
+            )
+            continue
         print(
             json.dumps({
                 "jsonrpc": "2.0",
@@ -613,3 +638,67 @@ def test_mcp_driver_slice25_remediation_parity(tmp_path: Path) -> None:
     )
     assert res_wu["status"] == "blocked"
     assert res_wu["error"]["kind"] == "invalid_request"
+
+
+def test_mcp_stdio_session_waits_for_eager_readiness_before_timed_calls(tmp_path: Path) -> None:
+    """Slice 10 WS-5: _run_mcp_stdio_session polls untimed list_stores until ready (and fails fast on failed)."""
+    log_file = tmp_path / "calls.jsonl"
+    srv, sha = _write_fake_mcp_server(
+        tmp_path,
+        f"""
+import json, sys
+from pathlib import Path
+
+cfg_path = sys.argv[sys.argv.index("--config") + 1]
+cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+assert cfg["stores"]["default"]["eager"] is True
+polls = 0
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{}}}}), flush=True)
+    elif method == "tools/call":
+        name = msg["params"]["name"]
+        with Path({str(log_file)!r}).open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({{"name": name}}) + "\\n")
+        if name == "list_stores":
+            polls += 1
+            state = "opening" if polls == 1 else "ready"
+            sc = {{"stores": [{{"name": "default", "readiness": state}}]}}
+        elif name == "search":
+            assert polls >= 2, "search called before store reached ready"
+            sc = {{"results": [{{"id": "l:doc-1"}}]}}
+        else:
+            sc = {{}}
+        print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"structuredContent": sc}}}}), flush=True)
+""",
+    )
+    res = mcp_driver.execute(_base_v2_request(srv, sha, tmp_path / "db.sqlite", "engine.search"))
+    assert res["status"] == "complete", res.get("error")
+    assert res["samples"][0]["ids"] == ["l:doc-1"]
+    calls = [json.loads(line)["name"] for line in log_file.read_text(encoding="utf-8").splitlines()]
+    assert calls == ["list_stores", "list_stores", "search"]
+
+    srv_fail, sha_fail = _write_fake_mcp_server(
+        tmp_path,
+        """
+import json, sys
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {}}), flush=True)
+    elif msg.get("method") == "tools/call":
+        name = msg["params"]["name"]
+        assert name == "list_stores"
+        sc = {"stores": [{"name": "default", "readiness": "failed"}]}
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"structuredContent": sc}}), flush=True)
+""",
+    )
+    res_fail = mcp_driver.execute(
+        _base_v2_request(srv_fail, sha_fail, tmp_path / "db.sqlite", "engine.search")
+    )
+    assert res_fail["status"] == "blocked"
+    assert res_fail["error"]["kind"] == "driver_failure"

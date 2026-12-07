@@ -524,7 +524,7 @@ def _store_config(
     use_default_embedder: bool = False,
     scope: str | None = None,
 ) -> dict[str, Any]:
-    store_entry: dict[str, Any] = {"path": db_path}
+    store_entry: dict[str, Any] = {"path": db_path, "eager": True}
     if tool in {"actuate", "put_latest_state"}:
         store_entry["allow_writes"] = True
         store_entry["scope"] = scope if scope is not None else "bench"
@@ -872,6 +872,49 @@ def _run_actuate_isolated_sessions(
     return samples, max_rss
 
 
+def _wait_for_store_ready(
+    send_fn: Any,
+    req_id: int,
+    *,
+    store_name: str = "default",
+    timeout_ms: int | None = None,
+) -> int:
+    """Poll untimed ``list_stores`` until ``store_name`` reports ``ready``."""
+    budget_s = (timeout_ms / 1000.0) if (timeout_ms is not None and timeout_ms > 0) else 60.0
+    deadline = time.monotonic() + budget_s
+    while True:
+        reply = send_fn(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "tools/call",
+                "params": {"name": "list_stores", "arguments": {}},
+            }
+        )
+        req_id += 1
+        structured = (reply or {}).get("result", {}).get("structuredContent", {})
+        stores = structured.get("stores") if isinstance(structured, dict) else None
+        readiness: str | None = None
+        if isinstance(stores, list):
+            for entry in stores:
+                if isinstance(entry, dict) and entry.get("name") == store_name:
+                    val = entry.get("readiness")
+                    if isinstance(val, str):
+                        readiness = val
+                    break
+        if readiness == "ready":
+            return req_id
+        if readiness == "failed":
+            raise DriverRefusal(
+                "driver_failure",
+                message=f"MCP store {store_name!r} failed eager open",
+            )
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise DriverRefusal("timeout")
+        time.sleep(min(0.01, remaining))
+
+
 def _run_mcp_stdio_session(
     mcp_bin: str,
     db_path: str,
@@ -894,7 +937,9 @@ def _run_mcp_stdio_session(
         timeout_ms=timeout_ms,
     )
     try:
-        req_id = 2
+        req_id = _wait_for_store_ready(
+            send_fn, 2, store_name="default", timeout_ms=timeout_ms
+        )
         samples: list[dict[str, Any]] = []
         for query in queries:
             prepared_query, req_id = _prepare_session_query(

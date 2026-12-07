@@ -13,33 +13,39 @@ This file owns internal fresh-bootstrap step authorship, its per-step event
 contract and the accretion guard. The old public migration loop is retained
 below as history; it is not current admission authority.
 
-## Current public boundary (0.8.32, Schema 39)
+## Current public boundary (0.8.34–0.8.35, Schema 40)
 
 The migration loop below is a locked historical implementation/design record.
-The public `Engine::open` runtime does not apply automatic migrations to a
+Public `Engine::open` does not apply automatic migrations by default to a
 nonempty earlier database. Public open accepts a missing/zero-length path and
-internally constructs the current schema at version **39** (`38` in published
-`0.8.31`, `37` in `0.8.28`–`0.8.30`); any nonempty database with another
-`user_version` is refused before product mutation. Quiescent committed Schema
-38 stores (and chained Schema 37 stores) with no pending erasures upgrade
-strictly offline via `fathomdb migrate --backup-dir <dir> <db-path>` (`38 -> 39`
-and chained `37 -> 38 -> 39`); there is no automatic migration on `Engine::open`
-and no older historical upgrade matrix.
+internally constructs the current schema at version **40** (`39` in `0.8.32`,
+`38` in `0.8.31`, `37` in `0.8.28`–`0.8.30`); any nonempty database with
+another `user_version` is refused before product mutation unless the caller
+explicitly opts into migration. Quiescent committed stores at supported prior
+versions (`37 -> 38 -> 39 -> 40`) with no pending erasures upgrade via explicit
+offline CLI `fathomdb migrate --backup-dir <dir> <db-path>` or opt-in SDK
+`Engine::open(..., migrate=true, migrate_backup_dir=...)` (`ADR #104`); there
+is no silent automatic migration on `Engine::open` and no older historical
+upgrade matrix.
 
 Migration-step definitions and the accretion guard remain maintained developer
 contracts for schema authorship, fresh bootstrap construction, and explicit
-offline CLI upgrades. They do not override the public exact-schema admission
+offline/opt-in upgrades. They do not override the public exact-schema admission
 rule in `design/engine.md` and the accepted breaking-boundary ADRs.
 
-In `0.8.32`, Step 39 (`S39-COMPOSITE`, `ADR #102` + `ADR #103`) introduces
+In `0.8.32`, Step 39 (`S39-COMPOSITE`, `ADR #102` + `ADR #103`) introduced
 scope-leading composite `(scope, ...)` keys/indexes, 8-column `vec0` (`scope
 TEXT`), single-source `fathomdb_schema::TABLE_MANIFEST` (`36` tables: `31`
 regular + `5` virtual), `_fathomdb_scope_visibility_watermarks` (`WITHOUT
 ROWID`), `_fathomdb_read_visibility_state.{global_struct_gen,
 global_struct_nonce}`, and `60` classified visibility triggers across `20`
 trigger-bearing tables (superseding Step 37's `57`-trigger coalescing set in
-[ADR #70](../adr/ADR-0.8.28-transactional-visibility-coalescing.md)). Historical
-step SQL generators remain accretion-guarded and unchanged.
+[ADR #70](../adr/ADR-0.8.28-transactional-visibility-coalescing.md)). In
+`0.8.34`, Step 40 (`ADR #104`,
+[schema-management/design.md](schema-management/design.md)) added standing
+schema-migration metadata (`_fathomdb_schema_migrations`) and explicit
+multi-version upgrade support (`37 -> 38 -> 39 -> 40`). Historical step SQL
+generators remain accretion-guarded and unchanged.
 
 ## Ownership boundary
 

@@ -407,18 +407,17 @@ run_tier_suite fast test-governance-pins bash scripts/lib/run-script-batch.sh \
   scripts/tests/test_check_sdk_surface_parity.py \
   scripts/tests/test_gate_diagnostics_0832.sh \
   scripts/tests/test_check_dependency_policy.sh \
-  scripts/tests/test_module_boundary_gate.sh \
-  scripts/tests/test_seat_path_guard.sh
+  scripts/tests/test_module_boundary_gate.sh
 
 run_tier_suite fast test-security-self-tests bash scripts/lib/run-script-batch.sh \
   scripts/tests/test_ac036_ptrace_blocker.sh \
   scripts/tests/test_security_timeouts.sh \
+  scripts/tests/test_security_audit_workflow.sh \
   scripts/tests/test_security_cycle_target_dir.sh \
   scripts/tests/test_gitleaks_history_classifier.py \
   scripts/tests/test_gitleaks_history_environment.sh \
   scripts/tests/test_ast_scan.sh \
-  scripts/tests/test_removal_detect.sh \
-  scripts/tests/test_sealed_worktree_guard.sh
+  scripts/tests/test_removal_detect.sh
 
 run_tier_suite fast test-infra-policy-self-tests bash scripts/lib/run-script-batch.sh \
   scripts/tests/test_check_property_test_scaffolds.sh \

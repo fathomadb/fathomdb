@@ -189,6 +189,26 @@ def normalize_queries(raw: object, expected_queries: int) -> list[dict[str, Any]
     return normalized
 
 
+_STRUCTURED_GOLD_KEYS = frozenset(
+    {
+        "relevant_ids",
+        "required_ids",
+        "doc_ids",
+        "cited_ids",
+        "expected_citations",
+        "answer",
+        "abstain",
+        "expected_abstain",
+        "expected_abstention",
+        "relevance",
+        "scope",
+        "query_class",
+        "valid_as_of",
+        "historical_path",
+    }
+)
+
+
 def normalize_gold(raw: object) -> dict[str, dict[str, Any]]:
     """Normalize gold references into a uniform per-query dictionary."""
     if not isinstance(raw, dict):
@@ -222,6 +242,32 @@ def normalize_gold(raw: object) -> dict[str, dict[str, Any]]:
                 "historical_path": [],
             }
         elif isinstance(val, dict):
+            if (
+                val
+                and not any(k in _STRUCTURED_GOLD_KEYS for k in val)
+                and all(
+                    isinstance(v, (int, float)) and not isinstance(v, bool)
+                    for v in val.values()
+                )
+            ):
+                rel_map = {
+                    str(doc_id): float(grade)
+                    for doc_id, grade in val.items()
+                    if float(grade) > 0.0
+                }
+                rel = list(rel_map.keys())
+                out[str(qid)] = {
+                    "relevant_ids": rel,
+                    "cited_ids": list(rel),
+                    "answer": "",
+                    "abstain": len(rel) == 0,
+                    "scope": None,
+                    "relevance": rel_map,
+                    "query_class": None,
+                    "valid_as_of": None,
+                    "historical_path": [],
+                }
+                continue
             rel_raw = (
                 val.get("relevant_ids")
                 or val.get("required_ids")

@@ -50,10 +50,12 @@ def test_mcp_driver_run_repetition_and_tool_args():
     assert extracted_targets == ["l:doc-2"]
     assert mcp_driver._store_config("/tmp/db.sqlite", "search")["stores"]["default"] == {
         "path": "/tmp/db.sqlite",
+        "eager": True,
         "allow_writes": False,
     }
     assert mcp_driver._store_config("/tmp/db.sqlite", "actuate")["stores"]["default"] == {
         "path": "/tmp/db.sqlite",
+        "eager": True,
         "allow_writes": True,
         "scope": "bench",
     }

@@ -22,8 +22,13 @@ Release `0.8.34` admits Schema `40` (with offline `fathomdb migrate` and opt-in
 supported prior versions), `logical_id`-alone active identity, engine-enforced
 caller `scope`, built-in-provider-or-none admission, hot `Engine.backup()`,
 bounded `Engine.compact()`, streaming `fathomdb.logical-export/v2`, and
-explicit maintenance as documented there. Current release-local needs and
-requirements live in the [0.8.34 release plan](plans/0.8.34/plan.md).
+explicit maintenance as documented there. Release `0.8.35` adds audited
+cross-platform competitive and SDK/MCP benchmark suites (`experiments/`,
+`tests/experiments/`), and `0.8.36` executes Phase 1 repo/security/benchmark
+fixes and engine integration-test consolidation (`Slices 10–20`) followed by
+Phase 2 Path A Rust vector storage and SIMD equivalence/verification
+(`Schema 40 -> 41`, `Slices 30–70`). Current release-local needs and
+requirements live in the [0.8.36 release plan](plans/0.8.36/plan.md).
 Historical migration fixtures do not establish a general public upgrade path;
 global acceptance IDs and thresholds are unchanged.
 

@@ -9,6 +9,8 @@ from typing import Any
 
 from experiments.adapters import sqlite_fts5
 
+DEFAULT_EMBED_DIM = 384
+
 
 def run(
     definition: dict[str, Any],
@@ -27,7 +29,8 @@ def run(
         raise ValueError(f"sqlite_vec_stack unsupported search_mode: {search_mode!r}")
 
     rrf_k = int(settings.get("rrf_k", 60))
-    embed_dim = int(settings.get("embed_dim", 64))
+    embed_dim = int(settings.get("embed_dim", DEFAULT_EMBED_DIM))
+    embed_mode = "deterministic_hash"
 
     artifact_root = Path(artifact_root)
     artifact_root.mkdir(parents=True, exist_ok=True)
@@ -82,13 +85,18 @@ def run(
                 vec_table_created = True
 
         def _ingest(corpus: list[dict[str, Any]]) -> float:
-            nonlocal embed_dim
+            nonlocal embed_dim, embed_mode
             first_dim = next(
                 (len(d["embedding"]) for d in corpus if d.get("embedding") is not None),
                 None,
             )
             if first_dim is not None:
                 embed_dim = first_dim
+            embed_mode = (
+                "precomputed"
+                if corpus and all(d.get("embedding") is not None for d in corpus)
+                else "deterministic_hash"
+            )
             _ensure_vec_table(embed_dim)
 
             t0 = time.perf_counter()
@@ -276,10 +284,12 @@ def run(
             ingest_fn=_ingest,
             search_fn=_search,
             storage_bytes_fn=_storage_bytes,
-            extra_summary={
+            extra_summary=lambda: {
                 "sqlite_version": sqlite3.sqlite_version,
                 "sqlite_vec_version": getattr(sqlite_vec, "__version__", "unknown"),
                 "rrf_k": rrf_k,
+                "embed_mode": embed_mode,
+                "embed_dim": embed_dim,
             },
         )
     finally:

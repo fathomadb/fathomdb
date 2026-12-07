@@ -42,6 +42,14 @@ scope: Items 5, 6, and 7 from 2026-11-29 owner review (queued to revisit in-sess
   - **Third-party C++ extensions (`vectorlite`/`sqlite-vss`):** Heavy external C++ deps (`hnswlib`/FAISS) that break FathomDB's single-file WAL ACID + `secure_delete` GDPR erasure + pre-KNN filter invariants.
   - **Turso (`libSQL`/`tursodb` DiskANN):** Would require replacing upstream SQLite (`libsqlite3-sys` 3.54.1) with Turso's fork/rewrite.
 - **Decision to Revisit After Item 5 Measurements & E1:**
-  - Confirm whether FathomDB should build a **FathomDB-owned Rust vector layer over normal SQLite BLOB/table pages** (preserving 100% single-file WAL ACID, `secure_delete`, `VACUUM INTO`, and pre-KNN filtering):
-    1. **Path A (near/mid-term, up to ~1–2M vectors):** Packed/SIMD Hamming exact-scan kernel in Rust bypassing `vec0` per-row overhead (`dev/design/1-2M-chunk-scaling-DECISION-BRIEF.md`).
-    2. **Long-term (`> 2M` vectors):** Engine-owned IVF-over-partition-keys or DiskANN stored inside SQLite pages.
+  - **2026-12-07 Update (`0.8.36` Phase 2 ratification):** Owner ratified **Path A**
+    (FathomDB-owned Rust vector storage & packed SIMD kernel via published
+    `fathomdb-vector-simd`, Schema `40 -> 41`, retiring `sqlite-vec` from
+    default runtime builds behind CLI-only `legacy-vec0-migrate`) for delivery
+    in **`0.8.36` Phase 2 (`Slices 30–70`)** — see
+    [0.8.36 scope](../../plans/0.8.36/scope.md) and
+    [0.8.36 plan](../../plans/0.8.36/plan.md). **Item 6 (Tripwire `T1`
+    chunked-embedding hold) remains ACTIVE** pending discriminating long-record
+    answer-level evidence.
+  - Long-term (`> 2M` vectors, post-`0.8.36` when scale evidence demands it):
+    engine-owned IVF-over-partition-keys or DiskANN stored inside SQLite pages.

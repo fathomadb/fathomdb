@@ -17,26 +17,12 @@
 .codex/*
 !.codex/skills/
 !.codex/skills/**
-# .claude/ holds SHARED harness tooling (tracked) alongside per-user/local files
+# .claude/ holds SHARED slash commands (tracked) alongside per-user/local files
 # (ignored). Ignore the dir's contents by default, then un-ignore the shared
-# agent defs + slash commands. settings.json / settings.local.json and any other
-# local files stay ignored.
+# slash commands. settings.json / settings.local.json and any local hooks/agents
+# stay ignored.
 .claude/*
-!.claude/agents/
 !.claude/commands/
-# .claude/hooks/ is per-user by default (git-commit-check.sh, session-start.sh,
-# session-stop.sh are local), so the directory stays ignored and only SHARED,
-# reviewed hooks are un-ignored by name. seat-path-guard.sh is shared: it is
-# covered by scripts/tests/test_seat_path_guard.sh, which CI runs from a fresh
-# clone, so the file has to be tracked or that suite cannot find it.
-!.claude/hooks/
-.claude/hooks/*
-!.claude/hooks/seat-path-guard.sh
-# sealed-worktree-guard.sh is shared for the same reason: it is the hook named
-# by .claude/agents/sealed-orchestrator.md's frontmatter, so a fresh clone that
-# spawns that seat must have the file, and scripts/tests/test_sealed_worktree_guard.sh
-# has to be able to find it.
-!.claude/hooks/sealed-worktree-guard.sh
 .claude/settings.local.json
 .local/
 target/

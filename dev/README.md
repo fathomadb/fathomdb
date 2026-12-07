@@ -40,7 +40,7 @@ Read these first when orienting on a release or cross-cutting change:
 ## Engineering reference
 
 - [`design/fathomdb-data-plane-architecture-v2.md`](design/fathomdb-data-plane-architecture-v2.md)
-  — active system and data-plane architecture (Schema 39, integrated workspace)
+  — active system and data-plane architecture (Schema 40, integrated workspace)
 - [`architecture.md`](architecture.md) — retained superseded 0.6.0 architecture
   snapshot
 - [ADR decision index](adr/ADR-0.6.0-decision-index.md) and the accepted ADRs

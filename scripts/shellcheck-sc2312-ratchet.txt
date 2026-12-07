@@ -48,7 +48,6 @@ scripts/tests/test_idempotent_republish.sh
 scripts/tests/test_release_version_surfaces.sh
 scripts/tests/test_release_workflow_scope.sh
 scripts/tests/test_rust_workspace_gate.sh
-scripts/tests/test_seat_path_guard.sh
 scripts/tests/test_set_version.sh
 scripts/tests/test_shell_pipefail_guards.sh
 scripts/tests/test_ts_cache_coverage_split.sh

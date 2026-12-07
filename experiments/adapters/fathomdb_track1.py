@@ -27,6 +27,12 @@ from experiments.adapters import sqlite_fts5
 from experiments.fathomdb_test_setup import prepare_test_database
 
 
+def _embed_summary_fields(embedder: str) -> dict[str, Any]:
+    if embedder == "default":
+        return {"embed_mode": "default_bge", "embed_dim": 384}
+    return {"embed_mode": "none", "embed_dim": None}
+
+
 def _build_filter(query: dict[str, Any]) -> SearchFilter | None:
     predicates: list[PropertyPredicate] = []
     if query.get("scope") is not None:
@@ -353,6 +359,7 @@ def run(
                 "doctor_sha256": sqlite_fts5.digest_file(prepared.doctor_path),
                 "config_sha256_setup": sqlite_fts5.digest_file(prepared.config_path),
                 "evidence_resolved_count": evidence_resolved_count,
+                **_embed_summary_fields(embedder),
             },
         )
     finally:

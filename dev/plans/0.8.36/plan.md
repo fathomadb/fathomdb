@@ -7,7 +7,7 @@ date: 2026-12-07
 
 # FathomDB `0.8.36` Release Plan (Draft)
 
-> **Status: DRAFT (Phase A Prework — Slice 0 complete on `dev/0.8.36`).**
+> **Status: DRAFT (Phase A Prework `Slices 0–9` complete; HITL Gate 1 ratified `2026-12-07`; Slice 10 & Release Plan under review ahead of HITL Gate 2).**
 > Stacked on `dev/0.8.35` fork-point `6fd2bc180` until `0.8.35` merges to
 > `origin/main`. Tracked `dev/plans/release-state-0.8.36.json` and
 > `dev/plans/runs/STATUS-0.8.36.md` are intentionally deferred until after the
@@ -76,31 +76,39 @@ Ship `0.8.36` in two ordered phases:
     R36); Path A SIMD runs on CPU (`AVX2/FMA` on `x86_64`, `NEON` on `aarch64`
     including Jetson Orin and Apple Silicon) and does not alter the CUDA
     toolchain floor.
-  - No `ADR-0.8.28` policy amendment is proposed in `0.8.36`; refresh adoption
-    signals in Prework Slice 1/0 if any upstream toolkit/driver floor changes
-    before Slice 9.
+  - No `ADR-0.8.28` policy amendment is proposed in `0.8.36` (confirmed
+    unchanged in [slice-1.md](prework/slice-1.md); `S1-P7` rejected toolkit or
+    fork churn).
 
 ## Requirements and Acceptance Signals (Draft)
 
 | ID | Phase | Requirement | Falsifiable acceptance signal |
 | --- | --- | --- | --- |
-| R36-01 | Phase 1 | Standalone-to-grouped `fathomdb-engine/tests/` consolidation | Eligible standalone tests (starting from `83` standalone / `14` grouped) migrate into thematic grouped crates with exact `#[test]` bijection, green `scripts/check-test-target-coverage.py`, and measured compile/link reduction. |
+| R36-01 | Phase 1 | Standalone-to-grouped `fathomdb-engine/tests/` consolidation | Eligible unpinned standalone tests (starting from `83` standalone / `14` grouped) migrate into thematic grouped crates with exact `#[test]` bijection, green `scripts/check-test-target-coverage.py`, and measured compile/link reduction. |
 | R36-02 | Phase 1 | Approved repo cleanup/rearrange & targeted public fixes | Every Slice 9-approved cleanup/rearrange item and targeted defect fix lands with TDD regression tests and clean `scripts/agent-lint.sh` / `scripts/check-dev-hygiene.sh`. |
 | R36-03 | Phase 1 | `TC-74` `--serial` default retirement (bar-gated) | Once `>= 5` consecutive green sharded `nextest` CI runs on `main` (currently `2 / 5`) and `TC-29`/`TC-72`/concurrent-drop isolation are verified, switch local `agent-test.sh` default to `--nextest` (keeping `--serial` explicit) and retire `rust-workspace-race-report`. |
-| R36-04 | Phase 2 | Path A packed-`BLOB` tables & `fathomdb-vector-simd` kernel | Normal SQLite tables (`_fathomdb_vector_meta`, `_fathomdb_vector_chunks`, `_fathomdb_vector_chunk_attrs`, `_fathomdb_vector_chunk_sq8`, `_fathomdb_vector_row_loc`, `_fathomdb_vector_f32`) + AVX2/NEON/portable SIMD kernels pass exactness, harvested reference tests, and HDF5 recall/latency gates (`Bin1F32` and `Bin1Sq8F32`, reserved `RaBitQ` slots). |
-| R36-05 | Phase 2 | Schema `40 -> 41` atomic migration & `sqlite-vec` removal | `fathomdb migrate` upgrades `0.8.30+` / Schema `40` databases atomically inside `BEGIN IMMEDIATE` (with `DELETE FROM vector_default` before `DROP TABLE` for `secure_delete`), removes `sqlite-vec` from shipped binaries/wheels, and rolls back cleanly on injected fault. |
-| R36-06 | Phase 2 | Day-2, `logical-export/v2`, thin-replica & `0.8.37` invariants | `logical-export/v2` interoperates cleanly between `0.8.34`/`0.8.35` (`vec0`) and `0.8.36` (Path A) including `--reuse-vectors`; `embedder = None` opens cleanly; `VACUUM INTO`, bounded `compact_dead_chunks`, `secure_delete` slot zeroing, and `10_000`-unit resumable `doctor data-plane-integrity` all pass. |
-| R36-07 | Phase 2 | Public `v0.8.36` qualification, docs lockstep & release | Full `agent-verify.sh`, `check-low-core-concurrency.sh`, cross-OS `ci.yml` on `main`, Tegra/CUDA qualification, docs/interface/ADR lockstep, and HITL-gated multi-registry publish + post-publish smoke verification pass. |
+| R36-04 | Phase 2 | Path A packed-`BLOB` tables & `fathomdb-vector-simd` kernel | Unified `_fathomdb_embedder_profiles` (`chunk_rows = 256`, `quant_mode`, `model_blob`) + `5` `OptInVector` tables (`_fathomdb_vector_{chunks,chunk_attrs,chunk_sq8,row_loc,f32}`, `40` `TABLE_MANIFEST` tables total) + published zero-dep AVX2/NEON/portable `fathomdb-vector-simd` pass exactness, harvested reference tests, `proptest` portable-vs-SIMD/`f64` checks, and HDF5 recall/latency gates (`Bin1F32` default, optional `Bin1Sq8F32`, reserved `RaBitQ` slots, internal `&[f32]` seam). |
+| R36-05 | Phase 2 | Schema `40 -> 41` atomic migration & `sqlite-vec` feature-gating | `fathomdb migrate` upgrades `37..=40` databases atomically inside `BEGIN IMMEDIATE` (with `DELETE FROM vector_default` before `DROP TABLE` for `secure_delete`); `sqlite-vec` is feature-gated behind `legacy-vec0-migrate` on `fathomdb-cli` (and migration tests) only (zero C `sqlite-vec` in SDKs/wheels/MCP/Inspector; documented `ADR-0.8.34 #104` carve-out); rolls back cleanly on injected fault. |
+| R36-06 | Phase 2 | Day-2, `logical-export/v2`, thin-replica, API cleanup & `0.8.37` invariants | `logical-export/v2` interoperates cleanly between `0.8.34`/`0.8.35` (`vec0`) and `0.8.36` (Path A) including `--reuse-vectors`; `embedder = None` opens cleanly; `VACUUM INTO`, bounded `compact_dead_chunks`, `secure_delete` slot zeroing, `10_000`-unit resumable `doctor data-plane-integrity`, `fathomdb-inspector` Path A cutover, and `--rebuild-vectors` / `CorruptionLocator::TableRow` removals (`CHANGELOG.md` `### Removed`) all pass. |
+| R36-07 | Phase 2 | Public `v0.8.36` qualification, docs lockstep & release | Full `agent-verify.sh`, `check-low-core-concurrency.sh`, cross-OS `ci.yml` (incl. `ubuntu-24.04-arm` NEON), Tegra/CUDA qualification, `fathomdb-vector-simd` + `promote-npm-latest` Trusted Publisher preflight, docs/interface/ADR lockstep, and HITL-gated multi-registry publish + post-publish smoke verification pass. |
 
-## Draft Slice Ladder
+## Ratified HITL Gate 1 Rulings (`2026-12-07`, [slice-9-triage.md](prework/slice-9-triage.md))
+
+1. **`H1`:** Default `quant_mode = Bin1F32` (`_fathomdb_vector_chunk_sq8` populated only when `Bin1Sq8F32` is opted in).
+2. **`H2`:** Publish `fathomdb-vector-simd` (`publish = true`, pre-tag `0.0.0-reserve` + OIDC bind), retire `fathomdb-vector-proto`, and feature-gate `sqlite-vec = "=0.1.9"` behind `legacy-vec0-migrate` enabled only on `fathomdb-cli` (and migration tests), with `ADR-0.8.34 #104` carve-out directing `< 41` SDK `migrate=True` opens to `fathomdb migrate`.
+3. **`H3`:** Approve `SCHEMA_VERSION = 41` (`40` `TABLE_MANIFEST` tables: unified `_fathomdb_embedder_profiles` + `5` `OptInVector` tables with `row_owned_cursor_column: None`, retiring `vector_default`) and scope `_fathomdb_vector_chunk_attrs` strictly to explicitly opt-in `Filterable` properties (`> 8` supported).
+4. **`H4`:** Replace `--rebuild-vec0` / `Engine::rebuild_vec0` / `RebuildKind::Vec0` -> `--rebuild-vectors` / `Engine::rebuild_vectors` / `RebuildKind::Vectors` and `CorruptionLocator::Vec0ShadowRow` -> `TableRow` with `CHANGELOG.md` `### Removed` entries (`AC-050c`, `ADR-0.6.0-no-shims-policy`).
+5. **`H5`:** Ratify all Slice 9 `include` items (`S0-P1..P5`, `S1-P1..P5`, `S2-P1..P4`, `S3-P1..P7`, `S4-P1..P7`, `S5-P1..P6`, `S6-P1..P5`, `S7-P1..P6`, `S8-P1`) and all `postpone`/`reject` dispositions.
+
+## Feature Slice Ladder (`Slices 10–70`)
 
 | Slice | Phase | Title | Requirements | Depends on | Notes |
 | --- | --- | --- | --- | --- | --- |
-| 0–9 | Prework | Phase A audits (`Slices 0–7`), triage (`Slice 9`), HITL Gates 1–2, and `Slice 10` plan | All | `0.8.35` fork (`6fd2bc180`) | Read-only audits; no product edits before Slice 9 approval. Captures Phase 2 HITL rulings (`H1`–`H3` from `experiment/rust_vec` `phase2-path-a-plan.md`). |
-| 10 | Phase 1 | Prework triage execution, repo cleanup/rearrange & targeted fixes | R36-02 | 0–9 | Executes approved Slice 9 items and provisions full owned native `.venv` wheel + TS deps. |
-| 20 | Phase 1 | Standalone-to-grouped `fathomdb-engine/tests/` consolidation & `TC-74` gate check | R36-01, R36-03 | 10 | Cuts engine test link overhead before Path A slices begin; coordinates `test_targets.py` isolation rules with `cargo-nextest`. |
-| 30 | Phase 2 | `fathomdb-vector-simd` promotion + sibling `_fathomdb_vector_chunk_sq8` + `vector_storage` | R36-04 | 20 | Integrates `experiment/rust_vec` `ADR-0.8.36`, AVX2/NEON/portable SIMD kernels, and packed-`BLOB` vector storage layer. |
-| 40 | Phase 2 | Schema `41` + `TABLE_MANIFEST` + `OptInVector` + atomic `40 -> 41` `migration_runner` removing `vec0` | R36-05 | 30 | Atomic `BEGIN IMMEDIATE` migration (`DELETE` before `DROP` for `secure_delete`) and `sqlite-vec` runtime removal. |
-| 50 | Phase 2 | Projector, search arm, dynamic `attr_<hex>` properties, bounded `compact_dead_chunks`, `logical-export/v2`, Inspector & flakey harness | R36-04, R36-06 | 40 | Lifts `vec0`'s 8-slot attr cap, wires `logical-export/v2` (`--reuse-vectors`), `embedder = None`, `VACUUM INTO`, resumable integrity, Inspector, and crash-recovery harness. |
-| 60 | Phase 2 | Harvested V&V + HDF5 equivalence + SDK/docs lockstep | R36-04, R36-06, R36-07 | 50 | Harvested `sqlite-vec`/`vec1` + real HDF5 parity/recall verification and full interface/public docs lockstep. |
-| 70 | Phase 2 | Cross-platform `Full` qualification, Trusted Publisher preflight & HITL-gated `v0.8.36` publish | R36-07 | 60 + `0.8.35` on `main` | Ensures post-`0.8.35` rebase onto `origin/main` + `release-state-0.8.36.json` / `STATUS-0.8.36.md` activation, bumps versions to `0.8.36`, verifies `fathomdb-vector-simd` crates.io Trusted Publisher + `promote-npm-latest`, runs full cross-OS/Tegra/CUDA qualification, and publishes after explicit HITL sign-off. |
+| 0–9 | Prework | Phase A audits (`Slices 0–8`), triage (`Slice 9`), HITL Gates 1–2, and `Slice 10` plan | All | `0.8.35` fork (`6fd2bc180`) | Audits & HITL Gate 1 ratified (`2026-12-07`); Slice 10 plan & Gate 2 pending final sign-off. |
+| 10 | Phase 1 | Prework triage execution, repo cleanup, security-audit fix & root OSS files | R36-02 | 0–9 | Executable plan: [slice-10/plan.md](slice-10/plan.md). |
+| 20 | Phase 1 | Standalone-to-grouped `fathomdb-engine/tests/` consolidation & `nextest.toml` repair | R36-01, R36-03 | 10 | Executable draft plan: [slice-20/plan.md](slice-20/plan.md) (`TC-74` retirement held until `main` hits `5 / 5`). |
+| 30 | Phase 2 | `fathomdb-vector-simd` promotion (`publish = true`) + `14`-member workspace lockstep + sibling `_fathomdb_vector_chunk_sq8` + `vector_storage` | R36-04 | 20 | Integrates `experiment/rust_vec` `ADR-0.8.36`, AVX2/NEON/portable SIMD kernels + in-crate `proptest` (`ubuntu-24.04-arm`), packed-`BLOB` storage (`chunk_rows = 256`), retires `fathomdb-vector-proto`, and updates all `14`-member workspace/release contract files (`Cargo.toml`, `README.md`, `contributor-map.md`, `set-version.sh`, `test_set_version.sh`, `test_release_version_surfaces.sh`, `release.yml`, `check-release-contract-truth.py`) in lockstep. |
+| 40 | Phase 2 | Schema `41` (`40` tables, unified `_fathomdb_embedder_profiles`) + `OptInVector` + atomic `40 -> 41` `migration_runner` + `legacy-vec0-migrate` CLI gating | R36-05 | 30 | Atomic `BEGIN IMMEDIATE` migration (`DELETE` before `DROP` for `secure_delete`), `-- MIGRATION-ACCRETION-EXEMPTION:`, `golden-0.8.35-schema40.sqlite`, `ADR-0.8.34 #104` carve-out, and lockstep `scripts/tests/test_sqlite_dependency_contract.sh` update. |
+| 50 | Phase 2 | Projector, search arm (`&[f32]` seam), dynamic `attr_<hex>` properties, bounded `compact_dead_chunks`, `logical-export/v2`, Inspector, `--rebuild-vectors` & flakey harness | R36-04, R36-06 | 40 | Lifts `vec0`'s 8-slot attr cap, wires `logical-export/v2` (`39/40 <-> 41` `--reuse-vectors`), `embedder = None`, `VACUUM INTO`, `10_000`-unit DPI, Inspector Path A cutover, `vector.md` supersession (`LEGACY_BUDGET` decrement), and `dm-flakey` harness. |
+| 60 | Phase 2 | Harvested V&V + HDF5 equivalence + SDK/docs lockstep | R36-04, R36-06, R36-07 | 50 | Harvested `sqlite-vec`/`vec1` + cached HDF5 (`MEAN_VEC_PIN_THRESHOLD = 256`) verification, `cli_wheel_migrate_smoke.py` (`41`/`42`) + `registry-*` smoke updates, and full interface/public docs lockstep. |
+| 70 | Phase 2 | Post-`0.8.35` rebase & release-state activation, cross-platform `Full` qualification, Trusted Publisher preflight & HITL-gated `v0.8.36` publish | R36-07 | 60 + `0.8.35` on `main` | Rebases via `git rebase --onto origin/main 6fd2bc180 dev/0.8.36` (if not done earlier), activates `release-state-0.8.36.json` + `STATUS-0.8.36.md`, bumps versions to `0.8.36`, completes `fathomdb-vector-simd` `0.0.0-reserve` + OIDC & `promote-npm-latest` audit, passes full cross-OS/Tegra/CUDA qualification, and publishes after explicit HITL sign-off. |

@@ -1,6 +1,6 @@
 ---
 title: FathomDB 0.8.36 Prework Slice 9 — Triage & HITL Gate 1
-status: DRAFT
+status: APPROVED
 target_release: 0.8.36
 date: 2026-12-07
 ---
@@ -69,20 +69,10 @@ Aggregates all proposals from Prework Slices `0–8` (`dev/plans/0.8.36/prework/
 | **S7-P7** | Slice 7 | Defer broad `ci.yml`/`release.yml` Node pin (`26.13.1` vs `25.9.0`) & `v0.8.20`/`v0.8.27` recovery cleanup | M | M | M | `postpone` |
 | **S8-P1** | Slice 8 | Preserve internal Path A `&[f32]` query seam (no live `EmbedDispatcher` required) and `chunk_rows = 256` default + bounded `compact_dead_chunks` (`Slices 30–50`) | H | L | S | `include` |
 
-## 2. HITL Gate 1 Decisions Required (Owner Rulings)
+## 2. Ratified HITL Gate 1 Decisions (Owner Approved `2026-12-07`)
 
-1. **`H1` — Default `quant_mode` for newly initialized / migrated Schema `41` stores:**
-   - **Option 1 (Recommended):** Default **`Bin1F32`** (`_fathomdb_vector_chunk_sq8` populated only when `Bin1Sq8F32` is selected; preserves `0.8.34` footprint and already hits `0.9898–0.9996` Recall@10 on `yahoo-minilm-384-normalized`).
-   - **Option 2:** Default **`Bin1Sq8F32`** on all embeddings (`+25%` vector table size for sibling SQ8 chunk BLOBs).
-2. **`H2` — `fathomdb-vector-simd` publishing & `sqlite-vec` `< 41` migration boundary:**
-   - **Option 1 (Recommended):** Publish `fathomdb-vector-simd` (`publish = true`, zero external deps, pre-tag `0.0.0-reserve` + OIDC bind), retire `fathomdb-vector-proto`, and **feature-gate `sqlite-vec = "=0.1.9"` behind `legacy-vec0-migrate` enabled only on `fathomdb-cli`** (and migration tests) — shipping zero C `sqlite-vec` in `fathomdb`, `fathomdb-sdk`, `fathomdb-py`, `fathomdb-napi`, `fathomdb-mcp`, and `fathomdb-inspector` while keeping `37..=40 -> 41` `fathomdb migrate` lossless (with an `ADR-0.8.34 #104` carve-out directing `< 41` SDK `migrate=True` opens to `fathomdb migrate`).
-   - **Option 2:** Drop `sqlite-vec` to `dev-dependencies` only and require `logical-export/v2` for `< 41` cutover (breaks in-place `fathomdb migrate` on `<= 0.8.35` DBs).
-3. **`H3` — Schema `41` table layout & pre-KNN attributes:**
-   - **Option 1 (Recommended):** Approve `SCHEMA_VERSION = 41` (**`40` `TABLE_MANIFEST` tables**: unify vector metadata into `_fathomdb_embedder_profiles` via additive `ALTER TABLE`, add the `5` `OptInVector` tables `_fathomdb_vector_{chunks,chunk_attrs,chunk_sq8,row_loc,f32}`, retire `vector_default`) and scope `_fathomdb_vector_chunk_attrs` strictly to explicitly opt-in `Filterable` properties (`> 8` supported without DDL change).
-   - **Option 2:** Keep a separate 6th `_fathomdb_vector_meta` table alongside `_fathomdb_embedder_profiles` (higher split-brain risk).
-4. **`H4` — Pre-1.0 removal of `vec0`-named CLI/API symbols (`ADR-0.6.0-no-shims-policy`):**
-   - **Option 1 (Recommended):** Replace `--rebuild-vec0` / `Engine::rebuild_vec0` / `RebuildKind::Vec0` -> `--rebuild-vectors` / `Engine::rebuild_vectors` / `RebuildKind::Vectors` and replace `CorruptionLocator::Vec0ShadowRow` -> `TableRow` in `0.8.36` with explicit `CHANGELOG.md` `### Removed` entries (`AC-050c`, no shims).
-   - **Option 2:** Retain `--rebuild-vec0` / `rebuild_vec0` as a one-release deprecated alias (requires an explicit exception to `ADR-0.6.0-no-shims-policy`).
-5. **`H5` — Phase 1 (`Slice 10`) scope & extra fixes / root OSS files (`S6-P2`):**
-   - **Option 1 (Recommended):** Approve all `include` items above (including `S6-P2` minimal root `CONTRIBUTING.md`/`SECURITY.md`/`CODE_OF_CONDUCT.md`/GitHub templates, `S1-P3` `security-audit.yml` `surrealdb` fix, `S1-P4` `fathomdb-mcp` `sha2` `0.11`, `S2-P1..P3` cruft cleanup, `S6-P1` broken `0.8.35` links, and `S5-P1..P3` `-15` to `-29` engine test consolidation + dead `nextest` filter repair) and let us know any additional targeted bug fixes or repo rearrange items to seed into Slice 10.
-   - **Option 2:** Same as Option 1, but postpone `S6-P2` (root OSS files) out of `0.8.36`.
+1. **`H1` — Default `quant_mode` (APPROVED Option 1):** Default **`Bin1F32`** for newly initialized and migrated Schema `41` stores (`_fathomdb_vector_chunk_sq8` populated only when `Bin1Sq8F32` is opted in).
+2. **`H2` — `fathomdb-vector-simd` publishing & `sqlite-vec` `< 41` migration boundary (APPROVED Option 1):** Publish `fathomdb-vector-simd` (`publish = true`, zero external deps, pre-tag `0.0.0-reserve` + `cargo yank` + crates.io OIDC bind), retire `fathomdb-vector-proto`, and **feature-gate `sqlite-vec = "=0.1.9"` behind `legacy-vec0-migrate` enabled only on `fathomdb-cli`** (and migration tests). Default `fathomdb`, `fathomdb-sdk`, `fathomdb-py`, `fathomdb-napi`, `fathomdb-mcp`, and `fathomdb-inspector` ship with zero C `sqlite-vec`; `fathomdb migrate` retains lossless `37..=40 -> 41` migration, with an `ADR-0.8.34 #104` carve-out directing `< 41` SDK `migrate=True` opens to `fathomdb migrate`.
+3. **`H3` — Schema `41` table layout & pre-KNN attributes (APPROVED Option 1):** Approve `SCHEMA_VERSION = 41` (**`40` `TABLE_MANIFEST` tables**: unify vector metadata into `_fathomdb_embedder_profiles` via additive `ALTER TABLE`, add the `5` `OptInVector` tables `_fathomdb_vector_{chunks,chunk_attrs,chunk_sq8,row_loc,f32}` with `row_owned_cursor_column: None`, retire `vector_default`) and scope `_fathomdb_vector_chunk_attrs` strictly to explicitly opt-in `Filterable` properties (`> 8` supported without DDL change).
+4. **`H4` — Pre-1.0 removal of `vec0`-named CLI/API symbols (APPROVED Option 1):** Replace `--rebuild-vec0` / `Engine::rebuild_vec0` / `RebuildKind::Vec0` -> `--rebuild-vectors` / `Engine::rebuild_vectors` / `RebuildKind::Vectors` and replace `CorruptionLocator::Vec0ShadowRow` -> `TableRow` in `0.8.36` with explicit `CHANGELOG.md` `### Removed` entries (`AC-050c`, enforcing `ADR-0.6.0-no-shims-policy`).
+5. **`H5` — Phase 1 (`Slices 10–20`) triage scope & root OSS files (APPROVED Option 1):** All `include` items in § 1 ratified (including `S6-P2` minimal root OSS files, `S1-P3` `security-audit.yml` `surrealdb` isolation, `S1-P4` `fathomdb-mcp` `sha2` `0.11`, `S1-P5` secondary audit lockfiles, `S2-P1..P3` cruft cleanup, `S6-P1` broken `0.8.35` links, `S5-P1..P3` engine test consolidation + dead `nextest` filter repair, and `S8-P1` `&[f32]` seam + `chunk_rows = 256` default). All `postpone` and `reject` dispositions ratified as recommended.

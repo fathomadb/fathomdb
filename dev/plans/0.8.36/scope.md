@@ -54,33 +54,45 @@ before Path A's heavy schema, migration, and storage-engine slices begin.
 
 ## Phase 2 Scope — Path A Rust Vector Storage & SIMD Kernel
 
-1. **Normal SQLite packed-`BLOB` vector tables (`TableExportClass::OptInVector`, Schema `40 -> 41`):**
-   - Replace `sqlite-vec`/`vec0` virtual tables with normal SQLite tables:
-     `_fathomdb_vector_meta`, `_fathomdb_vector_chunks`, dynamic
-     `_fathomdb_vector_chunk_attrs` (pre-KNN `attr_<hex>` properties replacing
-     `vec0`'s 8-slot limit), sibling `_fathomdb_vector_chunk_sq8` (avoiding
-     per-row `_fathomdb_vector_f32.sq8` B-tree lookups and WAL overflow
-     rewrites on in-place lifecycle/validity updates), `_fathomdb_vector_row_loc`,
-     and `_fathomdb_vector_f32`.
-   - Preserve `_fathomdb_embedder_profiles`, `_fathomdb_vector_rows`, and
+1. **Normal SQLite packed-`BLOB` vector tables (`TableExportClass::OptInVector`, Schema `40 -> 41`, `40` `TABLE_MANIFEST` tables):**
+   - Replace `sqlite-vec`/`vec0` virtual tables with `5` normal SQLite tables
+     (`row_owned_cursor_column: None`): `_fathomdb_vector_chunks`, dynamic
+     `_fathomdb_vector_chunk_attrs` (explicitly opt-in `Filterable` pre-KNN
+     `attr_<hex>` properties replacing `vec0`'s 8-slot limit), sibling
+     `_fathomdb_vector_chunk_sq8` (avoiding per-row `_fathomdb_vector_f32.sq8`
+     B-tree lookups and WAL overflow rewrites on in-place lifecycle/validity
+     updates), `_fathomdb_vector_row_loc`, and `_fathomdb_vector_f32`.
+   - Unify vector metadata (`chunk_rows = 256` default, `quant_mode`,
+     `model_blob`) into `_fathomdb_embedder_profiles` via additive
+     `ALTER TABLE` (`H3`), and preserve `_fathomdb_vector_rows` and
      `_fathomdb_vector_spans`.
 2. **SIMD kernel & quantization modes (`fathomdb-vector-simd`):**
-   - Ship x86_64 AVX2/FMA, aarch64 NEON, and portable Rust fallback kernels.
-   - Support `Bin1F32` and optional `Bin1Sq8F32` (zero recall loss vs.
-     `Bin1F32` verified on `nytimes-256-angular` 290k and
-     `yahoo-minilm-384-normalized` 677k) with `RaBitQ` slots reserved in
+   - Publish pure-Rust, zero-dependency `fathomdb-vector-simd` (`H2`, x86_64
+     AVX2/FMA, aarch64 NEON, and portable fallback).
+   - Default to `Bin1F32` (`H1`), with optional `Bin1Sq8F32` (zero recall loss
+     vs. `Bin1F32` verified on `nytimes-256-angular` 290k and
+     `yahoo-minilm-384-normalized` 677k) and `RaBitQ` slots reserved in
      `model_blob` / `quant_factors_blob`.
-3. **Atomic migration, day-2 operations & `0.8.37` compatibility:**
+   - Keep the internal Path A vector query path accepting `&[f32]` + reading
+     metadata without requiring a live `EmbedDispatcher` (`S8-P1`).
+3. **Atomic migration, day-2 operations, API cleanup & `0.8.37` compatibility:**
    - Atomic `BEGIN IMMEDIATE` Schema `40 -> 41` migration in `fathomdb migrate`
      (executing `DELETE FROM vector_default` before `DROP TABLE vector_default`
-     for `PRAGMA secure_delete = ON` compliance), then removing the `sqlite-vec`
-     runtime dependency.
+     for `PRAGMA secure_delete = ON` compliance). Feature-gate
+     `sqlite-vec = "=0.1.9"` behind `legacy-vec0-migrate` enabled **only** on
+     `fathomdb-cli` (and migration tests) so SDKs, Python wheels, N-API, MCP,
+     and Inspector ship zero C `sqlite-vec`, with a documented `ADR-0.8.34 #104`
+     carve-out directing `< 41` SDK `migrate=True` opens to `fathomdb migrate`
+     (`H2`).
+   - Replace `--rebuild-vec0` / `Engine::rebuild_vec0` / `RebuildKind::Vec0` ->
+     `--rebuild-vectors` / `Engine::rebuild_vectors` / `RebuildKind::Vectors`
+     and `CorruptionLocator::Vec0ShadowRow` -> `TableRow` with `CHANGELOG.md`
+     `### Removed` entries (`H4`, `ADR-0.6.0-no-shims-policy`).
    - Full `logical-export/v2` interoperability: export reads uncentered
      `_fathomdb_vector_f32.embedding`, and `--reuse-vectors` import packs chunks
      / `bin1` / `sq8` locally (`0.8.34`/`0.8.35` `vec0` ↔ `0.8.36` Path A).
-   - Clean `embedder = None` thin-replica opening, self-describing
-     `_fathomdb_vector_meta.quant_mode`, `PRAGMA secure_delete = ON` slot
-     zeroing, `VACUUM INTO` hot backup, bounded incremental
+   - Clean `embedder = None` thin-replica opening, `PRAGMA secure_delete = ON`
+     slot zeroing, `VACUUM INTO` hot backup, bounded incremental
      `compact_dead_chunks` compatible with `ExplicitMaintenance` and active
      Litestream read transactions, and `10_000`-unit resumable
      `doctor data-plane-integrity`.

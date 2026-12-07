@@ -18,6 +18,9 @@
     - `track4-scale-latency-1k`: **4/4 `complete`** (`python` `p50=0.643 ms / p99=6.997 ms / 434.94 qps`, `typescript` `p50=1.234 ms / p99=10.993 ms / 293.16 qps`, `rust` `p50=0.526 ms / p99=6.594 ms / 468.69 qps`, `mcp` `p50=1.265 ms / p99=32.739 ms / 248.69 qps`).
     - `track4-scale-latency-10k` (`use_default_embedder=true`, `limit=1`, `cuda:0`): **4/4 `complete`** (`python` `p50=19.865 ms / p99=33.348 ms / 47.67 qps`, `typescript` `p50=18.081 ms / p99=32.574 ms / 50.88 qps`, `rust` `p50=21.635 ms / p99=31.476 ms / 46.69 qps`, `mcp` `p50=22.485 ms / p99=2277.991 ms / 7.64 qps`).
     - Receipts copied to `/mnt/data/worktrees/fathomdb-0.8.35-bench/orin-track4/`.
+  - **RTX 3090 CUDA (`windchill3` `GPU 0`, `GPU-5f9cfc90-2be1-06a7-ce39-5a6d294b209b`, `b5e2d7007`):**
+    - `fathomdb-tc5-benchmark`: `status="measurement_complete"`, `embedding_device="cuda:0"`, `recall_at_top_k=1.0`, `candidate_elapsed_ns=2.25 ms`, `rerank_elapsed_ns=2.60 ms`, `ground_truth_elapsed_ns=33.08 ms` (`/mnt/data/worktrees/fathomdb-0.8.35-bench/rtx3090/tc5-rtx3090.json`).
+    - `track4-scale-latency-10k` (`repetitions=5`, `n=100`, `use_default_embedder=true`, `cuda:0`): **4/4 `complete`** (`rust` `p50=6.984 ms / p99=12.085 ms / 117.82 qps`, `python` `p50=7.103 ms / p99=11.651 ms / 116.10 qps`, `typescript` `p50=7.056 ms / p99=12.667 ms / 114.45 qps`, `mcp` `p50=7.011 ms / p99=784.501 ms / 21.11 qps`).
   - **CPU `x86_64` Track 1 (`competitive_runner.py`, `/mnt/data/fathomdb-track1-venv`):**
     - All 32 `$0` runs (`nfcorpus` retrieval/latency, `10k`/`50k`/`100k` scale sweeps, `design_controls_smoke` retrieval/answer) exited 0 with `status: "complete"`.
     - Live `gemini-4-hydrogen` (`GEMINI_API_KEY` from `/home/coreyt/.env`) `track1-dc-live-smoke`: `status: "complete"`, `accuracy=0.8`, `f1=0.5681`, `grounded_rate=0.6`, `attribution_rate=0.2`, `cost_usd=0.0125875`, `tokens_per_verified_answer=967.0`, `answer_ms=2381.10`, `judge_ms=4412.96`.

@@ -78,11 +78,12 @@
       "depends_on": [
         20
       ],
-      "status": "NOT_STARTED",
-      "sha": null,
+      "status": "LANDED",
+      "sha": "eadc7fc0d",
       "design_refs": [
         "dev/plans/0.8.35/plan.md",
-        "dev/plans/0.8.35/scope.md"
+        "dev/plans/0.8.35/scope.md",
+        "dev/plans/0.8.35/slice-40/plan.md"
       ]
     },
     {
@@ -121,14 +122,14 @@
     10,
     20,
     25,
+    40,
     45
   ],
   "remaining_ladder": [
-    40,
     30,
     50
   ],
-  "next_slice": 40,
+  "next_slice": 30,
   "decisions": {
     "ruled": [
       {

@@ -975,10 +975,10 @@ def instantiate_bench_configs(
     written: list[Path] = []
 
     t2_arms = [
-        ("fathomdb_track2", "FathomDB", 1.5, {"embedder": "default", "drain_timeout_s": 120}),
-        ("naive_rag_track2", "NaiveRAG", 1.5, {"embedder": "auto"}),
-        ("mem0_track2", "Mem0", 3.5, {"mem0_embed_provider": "huggingface"}),
-        ("graphiti_track2", "Graphiti", 4.5, {"embed_model": "gemini-embedding-001"}),
+        ("fathomdb_track2", "FathomDB", 1.25, {"embedder": "default", "drain_timeout_s": 120}),
+        ("naive_rag_track2", "NaiveRAG", 1.25, {"embedder": "auto"}),
+        ("mem0_track2", "Mem0", 3.0, {"mem0_embed_provider": "huggingface"}),
+        ("graphiti_track2", "Graphiti", 4.0, {"embed_model": "gemini-embedding-001"}),
     ]
 
     t2_datasets = [
@@ -995,7 +995,7 @@ def instantiate_bench_configs(
             continue
         tpl = json.loads((tpl_dir / tpl_name).read_text(encoding="utf-8"))
         for adapter_name, product_name, live_cap, settings in t2_arms:
-            cap = 0.0 if is_smoke else (1.5 if "pilot" in ds_slug else live_cap)
+            cap = 0.0 if is_smoke else (min(1.25, live_cap) if "pilot" in ds_slug else live_cap)
             arm_slug = adapter_name.removesuffix("_track2").replace("_", "-")
             case_id = f"track2-{ds_slug}-{arm_slug}"
             cfg = _apply_fixture_to_cfg(
@@ -1006,7 +1006,7 @@ def instantiate_bench_configs(
                 adapter_name=adapter_name,
                 product_name=product_name,
                 cap_usd=cap,
-                dry_run=is_smoke,
+                dry_run=(is_smoke or adapter_name != "hipporag2_track3"),
                 extra_settings=settings,
             )
             out_path = cfg_dir / f"{case_id}.json"
@@ -1066,7 +1066,7 @@ def instantiate_bench_configs(
                 adapter_name=adapter_name,
                 product_name=product_name,
                 cap_usd=cap,
-                dry_run=is_smoke,
+                dry_run=(is_smoke or adapter_name != "hipporag2_track3"),
                 extra_settings=settings,
             )
             out_path = cfg_dir / f"{case_id}.json"

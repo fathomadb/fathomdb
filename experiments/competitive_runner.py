@@ -301,17 +301,23 @@ def resolve_spent_usd(result: dict[str, Any]) -> float:
     locator = (result.get("source") or {}).get("locator")
     if isinstance(locator, str) and locator:
         summary_path = Path(locator)
-        if summary_path.is_file():
+        if summary_path.is_file() and (
+            summary_path.name == "summary.json" or summary_path.suffix == ".json"
+        ):
             try:
-                summary = json.loads(summary_path.read_text(encoding="utf-8"))
-                if isinstance(summary, dict):
-                    if "cost_usd" in summary:
-                        return float(summary["cost_usd"])
-                    totals = summary.get("totals")
-                    if isinstance(totals, dict) and "cost_usd" in totals:
-                        return float(totals["cost_usd"])
-            except (OSError, json.JSONDecodeError, TypeError, ValueError):
-                pass
+                raw_text = summary_path.read_text(encoding="utf-8")
+            except OSError as exc:
+                raise ValueError(f"unable to read summary JSON {summary_path}") from exc
+            try:
+                summary = json.loads(raw_text)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"malformed summary JSON in {summary_path}") from exc
+            if isinstance(summary, dict):
+                if "cost_usd" in summary:
+                    return float(summary["cost_usd"])
+                totals = summary.get("totals")
+                if isinstance(totals, dict) and "cost_usd" in totals:
+                    return float(totals["cost_usd"])
     return 0.0
 
 
@@ -405,6 +411,7 @@ def run_experiment(
     except OSError:
         reason = "input_or_adapter_missing"
     result: dict[str, Any] | None = None
+    metered_cost_usd: float | None = None
     if reason is None:
         try:
             result = _verified_adapter_result(resolved["run"], output)
@@ -415,17 +422,23 @@ def run_experiment(
                 resolved["output"]["metrics"]
             ):
                 reason = "adapter_result_invalid"
-            elif result["status"] == "complete" and "budget" in resolved:
+            elif result["status"] in {"complete", "blocked"}:
                 try:
                     spent = resolve_spent_usd(result)
-                    if resolved["budget"].get("dry_run") and spent > 0.0:
-                        reason = "dry_run_budget_violation"
-                    else:
-                        validate_llm_budget(
-                            spent,
-                            cap_usd=float(resolved["budget"]["cap_usd"]),
-                            model=str(resolved["budget"]["reader_judge_model"]),
+                    if spent == 0.0 and (output / "summary.json").is_file():
+                        spent = resolve_spent_usd(
+                            {"source": {"locator": str(output / "summary.json")}}
                         )
+                    metered_cost_usd = spent
+                    if "budget" in resolved:
+                        if resolved["budget"].get("dry_run") and spent > 0.0:
+                            reason = "dry_run_budget_violation"
+                        elif result["status"] == "complete":
+                            validate_llm_budget(
+                                spent,
+                                cap_usd=float(resolved["budget"]["cap_usd"]),
+                                model=str(resolved["budget"]["reader_judge_model"]),
+                            )
                 except ValueError:
                     reason = "budget_exceeded"
             if reason is None and result is not None:
@@ -439,6 +452,13 @@ def run_experiment(
                     reason = "adapter_source_invalid"
     if reason is not None:
         result = _blocked(resolved["run"], stderr, reason)
+        if metered_cost_usd is None and (output / "summary.json").is_file():
+            try:
+                metered_cost_usd = resolve_spent_usd(
+                    {"source": {"locator": str(output / "summary.json")}}
+                )
+            except ValueError:
+                pass
     assert result is not None
     result_path = output / "result.json"
     result_path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
@@ -459,6 +479,7 @@ def run_experiment(
         "exit_code": exit_code,
         "elapsed_s": elapsed,
         "status": result["status"],
+        **({"cost_usd": metered_cost_usd} if metered_cost_usd is not None else {}),
         "host": {
             "system": platform.system(),
             "machine": platform.machine(),
@@ -476,6 +497,7 @@ def run_experiment(
         env=_lib.env_info(),
         execution=witness,
         attempt_id=witness["attempt_id"],
+        cost_usd=metered_cost_usd,
     )
 
 

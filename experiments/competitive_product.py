@@ -545,6 +545,7 @@ def run_experiment(
     except OSError:
         reason = "input_or_adapter_missing"
     legacy_result = None
+    metered_cost_usd: float | None = None
     if reason is None:
         try:
             legacy_result = competitive_runner._verified_adapter_result(
@@ -560,23 +561,35 @@ def run_experiment(
         if (
             reason is None
             and legacy_result is not None
-            and legacy_result["status"] == "complete"
-            and "budget" in resolved
+            and legacy_result["status"] in {"complete", "blocked"}
         ):
             try:
                 spent = _resolve_spent_usd(legacy_result)
-                if resolved["budget"].get("dry_run") and spent > 0.0:
-                    reason = "dry_run_budget_violation"
-                else:
-                    competitive_runner.validate_llm_budget(
-                        spent,
-                        cap_usd=float(resolved["budget"]["cap_usd"]),
-                        model=str(resolved["budget"]["reader_judge_model"]),
+                if spent == 0.0 and (output / "summary.json").is_file():
+                    spent = _resolve_spent_usd(
+                        {"source": {"locator": str(output / "summary.json")}}
                     )
+                metered_cost_usd = spent
+                if "budget" in resolved:
+                    if resolved["budget"].get("dry_run") and spent > 0.0:
+                        reason = "dry_run_budget_violation"
+                    elif legacy_result["status"] == "complete":
+                        competitive_runner.validate_llm_budget(
+                            spent,
+                            cap_usd=float(resolved["budget"]["cap_usd"]),
+                            model=str(resolved["budget"]["reader_judge_model"]),
+                        )
             except ValueError:
                 reason = "budget_exceeded"
     if reason is not None:
         legacy_result = competitive_runner._blocked(resolved["run"], stderr, reason)
+        if metered_cost_usd is None and (output / "summary.json").is_file():
+            try:
+                metered_cost_usd = _resolve_spent_usd(
+                    {"source": {"locator": str(output / "summary.json")}}
+                )
+            except ValueError:
+                pass
     assert legacy_result is not None
     evidence_kind = (
         "adapter_summary" if legacy_result["status"] == "complete" else "execution_log"
@@ -696,7 +709,11 @@ def run_experiment(
         corpus=corpus,
         seeds=seeds,
         env=env,
-        cost_usd=safe_result["metrics"].get("cost_usd"),
+        cost_usd=(
+            safe_result["metrics"].get("cost_usd")
+            if safe_result["metrics"].get("cost_usd") is not None
+            else metered_cost_usd
+        ),
         n=safe_result["observed"]["queries_completed"]
         if safe_result["observed"]
         else 0,

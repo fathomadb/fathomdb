@@ -169,8 +169,8 @@ def run(
                     hit_id = getattr(hit, "logical_id", None)
                     if hit_id is None:
                         raw_id = getattr(hit, "id", None)
-                        if hasattr(raw_id, "value"):
-                            hit_id = str(raw_id.value)
+                        if raw_id is not None and hasattr(raw_id, "value"):
+                            hit_id = str(getattr(raw_id, "value"))
                         elif raw_id is not None:
                             hit_id = str(raw_id)
                         else:
@@ -182,20 +182,64 @@ def run(
                         }
                     )
 
-                t_ans_start = time.perf_counter_ns()
-                ans = client.answer(q["text"], evidence, item_id=item_id)
-                answer_ms = (time.perf_counter_ns() - t_ans_start) / 1_000_000.0
+                try:
+                    t_ans_start = time.perf_counter_ns()
+                    ans = client.answer(q["text"], evidence, item_id=item_id)
+                    answer_ms = (time.perf_counter_ns() - t_ans_start) / 1_000_000.0
 
-                gold_entry = gold_map.get(q["id"], {})
-                gold_text = str(gold_entry.get("answer", ""))
-                t_judge_start = time.perf_counter_ns()
-                judged = client.judge(q["text"], ans["answer"], gold_entry, item_id=item_id)
-                judge_ms = (time.perf_counter_ns() - t_judge_start) / 1_000_000.0
+                    gold_entry = gold_map.get(q["id"], {})
+                    gold_text = str(gold_entry.get("answer", ""))
+                    t_judge_start = time.perf_counter_ns()
+                    judged = client.judge(q["text"], ans["answer"], gold_entry, item_id=item_id)
+                    judge_ms = (time.perf_counter_ns() - t_judge_start) / 1_000_000.0
+                except _common.BudgetExceededError as exc:
+                    totals = store.totals()
+                    summary_path = Path(artifact_root) / "summary.json"
+                    summary_path.parent.mkdir(parents=True, exist_ok=True)
+                    summary_path.write_text(
+                        json.dumps(
+                            {
+                                "schema_version": "competitive.track2-detail.v1",
+                                "adapter": "fathomdb_track2",
+                                "fathomdb_version": fathomdb.__version__,
+                                "dry_run": client.dry_run,
+                                "blocked": True,
+                                "reason": str(exc),
+                                "cost_usd": float(totals.get("cost_usd", 0.0)),
+                                "totals": totals,
+                            },
+                            indent=2,
+                            allow_nan=False,
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    return {
+                        "schema_version": "competitive.result.v1",
+                        "case_id": definition["case_id"],
+                        "config_sha256": _lib.config_sha256(definition),
+                        "status": "blocked",
+                        "observed": None,
+                        "metrics": {},
+                        "source": {
+                            "url": None,
+                            "locator": str(summary_path),
+                            "sha256": _digest(summary_path),
+                        },
+                        "comparability": "context_only",
+                        "reason": "budget_exceeded",
+                    }
                 total_ms = (time.perf_counter_ns() - t0) / 1_000_000.0
 
                 f1 = (
                     1.0
-                    if (ans["abstained"] and gold_text.strip() in {"", "INSUFFICIENT_EVIDENCE", "ABSTAIN"})
+                    if (
+                        ans["abstained"]
+                        and (
+                            bool(gold_entry.get("abstain"))
+                            or gold_text.strip() in {"", "INSUFFICIENT_EVIDENCE", "ABSTAIN"}
+                        )
+                    )
                     else _token_f1(ans["answer"], gold_text)
                 )
                 expected_ids = [str(x) for x in (gold_entry.get("evidence_ids") or [])]

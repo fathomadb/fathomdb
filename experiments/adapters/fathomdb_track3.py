@@ -24,6 +24,7 @@ from fathomdb import (
     PropertyPredicate,
     ReadContextV1,
     ReadView,
+    SearchFilter,
 )
 
 from experiments import _lib
@@ -228,16 +229,22 @@ def run(
     per_item: list[dict[str, Any]] = []
     ingest_s = 0.0
     try:
-        if embedder == "default":
-            engine.configure_projections(
-                [
-                    ProjectionSpec(
-                        name="dense",
-                        roles=frozenset({ProjectionRole.SEARCHABLE}),
-                        vector=True,
-                    )
-                ]
+        projections = [
+            ProjectionSpec(
+                name="scope",
+                roles=frozenset({ProjectionRole.FILTERABLE}),
             )
+        ]
+        if embedder == "default":
+            projections.append(
+                ProjectionSpec(
+                    name="dense",
+                    roles=frozenset({ProjectionRole.SEARCHABLE}),
+                    vector=True,
+                )
+            )
+        if hasattr(engine, "configure_projections"):
+            engine.configure_projections(projections)
         rows: list[dict[str, Any]] = []
         for node in nodes:
             item: dict[str, Any] = {
@@ -325,10 +332,23 @@ def run(
                 PropertyPredicate(key=str(p["key"]), op=p["op"], value=p["value"])
                 for p in (q.get("target_predicates") or [])
             ]
-            if q.get("scope") is not None:
+            q_scope = q.get("scope")
+            if q_scope is not None:
                 target_preds_list.append(
-                    PropertyPredicate(key="scope", op="eq", value=str(q["scope"]))
+                    PropertyPredicate(key="scope", op="eq", value=str(q_scope))
                 )
+            read_ctx = ReadContextV1(
+                view=ReadView(valid_as_of=as_of_int),
+                eligibility=(
+                    SearchFilter(
+                        property_predicates=(
+                            PropertyPredicate(key="scope", op="eq", value=str(q_scope)),
+                        )
+                    )
+                    if q_scope is not None
+                    else SearchFilter()
+                ),
+            )
             req = GraphExpandRequestV1(
                 schema_version=1,
                 seed=seed_spec,
@@ -338,7 +358,7 @@ def run(
                 context=CurrentGraphReadContextV1(
                     schema_version=1,
                     type="current",
-                    context=ReadContextV1(view=ReadView(valid_as_of=as_of_int)),
+                    context=read_ctx,
                 ),
                 max_depth=hops,
                 result_limit=top_k,
@@ -357,13 +377,17 @@ def run(
                         seen_ids.add(lid)
                         retrieved_ids.append(lid)
             else:
-                frozen = engine.freeze_read_context(
-                    ReadContextV1(view=ReadView(valid_as_of=as_of_int))
-                )
+                frozen = engine.freeze_read_context(read_ctx)
                 expanded = engine.search_expand_frozen(
                     q["text"], frozen, depth=hops, limit=top_k
                 )
                 retrieved_ids = list(expanded.all_logical_ids)
+            if q_scope is not None:
+                retrieved_ids = [
+                    lid
+                    for lid in retrieved_ids
+                    if str(node_by_id.get(lid, {}).get("scope", q_scope)) == str(q_scope)
+                ]
             retrieval_ms = (time.perf_counter_ns() - t0) / 1_000_000.0
 
             gold_entry = gold.get(qid, {})
@@ -505,7 +529,12 @@ def run(
         "config_sha256": _lib.config_sha256(definition),
         "status": "complete",
         "observed": {
-            "product_version": str(definition["product"]["version"]),
+            "product_version": str(
+                definition["product"]["version"]
+                if isinstance(definition.get("product"), dict)
+                and definition["product"].get("version")
+                else getattr(fathomdb, "__version__", "0.0.0")
+            ),
             **definition["target_hardware"],
             "settings": settings,
             "workload": definition["workload"],

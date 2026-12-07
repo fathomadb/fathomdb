@@ -362,6 +362,7 @@ def record_run(
     env: dict[str, Any],
     execution: dict[str, Any] | None = None,
     attempt_id: str | None = None,
+    cost_usd: float | None = None,
 ) -> tuple[str, Path]:
     """Write a competitive result using the existing experiment envelope."""
     definition = validate_definition(config)
@@ -427,7 +428,7 @@ def record_run(
         },
         seeds={"query_order": definition["measurement"]["seed"]},
         env=env,
-        cost_usd=output["metrics"].get("cost_usd"),
+        cost_usd=cost_usd if cost_usd is not None else output["metrics"].get("cost_usd"),
         n=output["observed"]["queries_completed"] if output["observed"] else 0,
         headline={
             "case_id": definition["case_id"],

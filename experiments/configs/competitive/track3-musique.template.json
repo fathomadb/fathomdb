@@ -2,7 +2,7 @@
   "schema_version": "competitive.experiment.v3",
   "program_track": null,
   "budget": {
-    "cap_usd": 8.0,
+    "cap_usd": 10.0,
     "reader_judge_model": "gemini-hydrogen",
     "dry_run": true
   },

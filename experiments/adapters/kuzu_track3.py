@@ -408,12 +408,11 @@ def run(
                     continue
                 if edge_preds and not _matches_predicates({"kind": r_kind, "properties": r_props}, edge_preds):
                     continue
-                if target_preds and not _matches_predicates({"id": nid, "scope": b_scope, "properties": b_props}, target_preds):
-                    continue
                 if nid not in seen:
                     seen.add(nid)
-                    visited.append(nid)
                     queue.append((nid, depth + 1))
+                    if not target_preds or _matches_predicates({"id": nid, "scope": b_scope, "properties": b_props}, target_preds):
+                        visited.append(nid)
 
         retrieval_ms = (time.perf_counter_ns() - t0) / 1_000_000.0
         gold_entry = gold.get(qid, {})
@@ -511,8 +510,10 @@ def run(
         )
         per_item.append(payload)
 
-    storage_mib = sum(
-        p.stat().st_size for p in db_dir.rglob("*") if p.is_file()
+    storage_mib = (
+        db_dir.stat().st_size
+        if db_dir.is_file()
+        else sum(p.stat().st_size for p in db_dir.rglob("*") if p.is_file())
     ) / (1024.0 * 1024.0)
     metrics = _build_metrics(
         definition["scoreboard"],

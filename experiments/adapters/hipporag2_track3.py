@@ -57,10 +57,54 @@ top_k = int(payload.get("top_k", 10))
 save_dir = str(payload.get("save_dir") or "")
 llm_model = str(payload.get("llm_model") or "gemini-4-hydrogen")
 embed_model = str(payload.get("embed_model") or "facebook/contriever")
+cap_usd = payload.get("cap_usd")
+cap_usd = float(cap_usd) if cap_usd is not None else None
+spent_usd = float(payload.get("spent_usd", 0.0) or 0.0)
+node_scopes = dict(payload.get("node_scopes") or {})
+for n in nodes:
+    node_scopes.setdefault(str(n["id"]), str(n.get("scope", "default")))
+
+_INPUT_USD_PER_1M = 2.50
+_OUTPUT_USD_PER_1M = 10.00
+
+
+def _compute_cost_usd(p_tok: int, c_tok: int) -> float:
+    return (max(0, p_tok) / 1_000_000.0) * _INPUT_USD_PER_1M + (
+        max(0, c_tok) / 1_000_000.0
+    ) * _OUTPUT_USD_PER_1M
+
+
+def _read_llm_cache_tokens(cache_dir: Path) -> tuple[int, int]:
+    import sqlite3
+
+    p_total = 0
+    c_total = 0
+    if not cache_dir.is_dir():
+        return 0, 0
+    for db_p in cache_dir.glob("*.sqlite"):
+        try:
+            conn = sqlite3.connect(str(db_p))
+            for row in conn.execute("SELECT metadata FROM cache"):
+                meta = json.loads(row[0]) if row and row[0] else {}
+                if isinstance(meta, dict):
+                    p_total += int(meta.get("prompt_tokens", 0) or 0)
+                    c_total += int(meta.get("completion_tokens", 0) or 0)
+            conn.close()
+        except Exception:
+            pass
+    return p_total, c_total
+
+
+class _BudgetExceeded(RuntimeError):
+    pass
+
 
 query_latencies_ms = {}
 usage = {"prompt_tokens": 0, "completion_tokens": 0}
 results = []
+ingest_s = 0.0
+blocked = False
+blocked_reason = None
 
 if not dry_run:
     import contextlib
@@ -70,6 +114,7 @@ if not dry_run:
     if api_key and not os.environ.get("OPENAI_API_KEY"):
         os.environ["OPENAI_API_KEY"] = api_key
     Path(save_dir).mkdir(parents=True, exist_ok=True)
+    pre_cache_p, pre_cache_c = _read_llm_cache_tokens(Path(save_dir) / "llm_cache")
     with contextlib.redirect_stdout(sys.stderr):
         hippo = HippoRAG(
             save_dir=save_dir,
@@ -85,12 +130,20 @@ if not dry_run:
     if openai_cli is not None and getattr(getattr(openai_cli, "chat", None), "completions", None) is not None:
         _orig_create = openai_cli.chat.completions.create
         def _wrapped_create(*args, **kwargs):
+            if cap_usd is not None and spent_usd + _compute_cost_usd(
+                usage["prompt_tokens"], usage["completion_tokens"]
+            ) > cap_usd:
+                raise _BudgetExceeded("budget_exceeded")
             kwargs.pop("seed", None)
             resp = _orig_create(*args, **kwargs)
             resp_usage = getattr(resp, "usage", None)
             if resp_usage is not None:
                 usage["prompt_tokens"] += int(getattr(resp_usage, "prompt_tokens", 0) or 0)
                 usage["completion_tokens"] += int(getattr(resp_usage, "completion_tokens", 0) or 0)
+            if cap_usd is not None and spent_usd + _compute_cost_usd(
+                usage["prompt_tokens"], usage["completion_tokens"]
+            ) > cap_usd:
+                raise _BudgetExceeded("budget_exceeded")
             return resp
         openai_cli.chat.completions.create = _wrapped_create
     docs = [str(n.get("body") or n["id"]) for n in nodes]
@@ -99,41 +152,45 @@ if not dry_run:
         body_to_ids.setdefault(str(n.get("body") or n["id"]), []).append(str(n["id"]))
 
     t_ing = time.perf_counter()
-    if docs:
-        with contextlib.redirect_stdout(sys.stderr):
-            hippo.index(docs=docs)
-    ingest_s = time.perf_counter() - t_ing
+    try:
+        if docs:
+            with contextlib.redirect_stdout(sys.stderr):
+                hippo.index(docs=docs)
+        ingest_s = time.perf_counter() - t_ing
 
-    for q in queries:
-        t_q = time.perf_counter()
-        with contextlib.redirect_stdout(sys.stderr):
-            ret = hippo.retrieve(queries=[q["text"]], num_to_retrieve=top_k)
-        query_latencies_ms[q["id"]] = (time.perf_counter() - t_q) * 1000.0
-        q_res = ret[0] if isinstance(ret, list) and ret else None
-        passages = list(getattr(q_res, "docs", []) or [])
-        r_ids = []
-        for p in passages:
-            for nid in body_to_ids.get(str(p), []):
-                if nid not in r_ids:
-                    r_ids.append(nid)
-        results.append({"id": q["id"], "retrieved_ids": r_ids[:top_k]})
+        for q in queries:
+            if cap_usd is not None and spent_usd + _compute_cost_usd(
+                usage["prompt_tokens"], usage["completion_tokens"]
+            ) > cap_usd:
+                raise _BudgetExceeded("budget_exceeded")
+            t_q = time.perf_counter()
+            with contextlib.redirect_stdout(sys.stderr):
+                ret = hippo.retrieve(queries=[q["text"]], num_to_retrieve=top_k)
+            query_latencies_ms[q["id"]] = (time.perf_counter() - t_q) * 1000.0
+            q_res = ret[0] if isinstance(ret, list) and ret else None
+            passages = list(getattr(q_res, "docs", []) or [])
+            q_scope = q.get("scope")
+            r_ids = []
+            for p in passages:
+                for nid in body_to_ids.get(str(p), []):
+                    if q_scope is not None and node_scopes.get(nid, "default") != str(q_scope):
+                        continue
+                    if nid not in r_ids:
+                        r_ids.append(nid)
+            results.append({"id": q["id"], "retrieved_ids": r_ids[:top_k]})
+    except _BudgetExceeded as exc:
+        ingest_s = time.perf_counter() - t_ing
+        blocked = True
+        blocked_reason = str(exc)
 
-    if usage["prompt_tokens"] == 0 and usage["completion_tokens"] == 0:
-        usage["prompt_tokens"] = int(getattr(llm_obj, "prompt_tokens", 0) or 0)
-        usage["completion_tokens"] = int(getattr(llm_obj, "completion_tokens", 0) or 0)
-    if usage["prompt_tokens"] == 0 and usage["completion_tokens"] == 0:
-        import sqlite3
-        for db_p in (Path(save_dir) / "llm_cache").glob("*.sqlite"):
-            try:
-                conn = sqlite3.connect(str(db_p))
-                for row in conn.execute("SELECT metadata FROM cache"):
-                    meta = json.loads(row[0]) if row and row[0] else {}
-                    if isinstance(meta, dict):
-                        usage["prompt_tokens"] += int(meta.get("prompt_tokens", 0) or 0)
-                        usage["completion_tokens"] += int(meta.get("completion_tokens", 0) or 0)
-                conn.close()
-            except Exception:
-                pass
+    live_p = int(usage["prompt_tokens"])
+    live_c = int(usage["completion_tokens"])
+    if live_p == 0 and live_c == 0:
+        live_p = int(getattr(llm_obj, "prompt_tokens", 0) or 0)
+        live_c = int(getattr(llm_obj, "completion_tokens", 0) or 0)
+    post_cache_p, post_cache_c = _read_llm_cache_tokens(Path(save_dir) / "llm_cache")
+    usage["prompt_tokens"] = max(post_cache_p, pre_cache_p + live_p)
+    usage["completion_tokens"] = max(post_cache_c, pre_cache_c + live_c)
 else:
     t_ing = time.perf_counter()
     adj = {}
@@ -187,6 +244,8 @@ print(
         {
             "version": version,
             "dry_run": dry_run,
+            "blocked": blocked,
+            "blocked_reason": blocked_reason,
             "ingest_s": ingest_s,
             "query_latencies_ms": query_latencies_ms,
             "usage": usage,
@@ -382,7 +441,11 @@ def run(
     nodes, edges, queries, gold = _load_graph_inputs(inputs)
     pending_queries = [q for q in queries if not store.is_done(q["id"])]
     top_k = int(definition["workload"].get("top_k", 10))
-    hipporag_dry_run = bool(settings.get("hipporag_dry_run", client.dry_run))
+    hipporag_dry_run = (
+        bool(settings["hipporag_dry_run"])
+        if "hipporag_dry_run" in settings and settings["hipporag_dry_run"] is not None
+        else client.dry_run
+    )
     index_dir = (
         Path(ctx["checkpoint_root"]) / "hipporag_index"
         if ctx.get("checkpoint_root")
@@ -390,6 +453,7 @@ def run(
     )
     summary_path = artifact_root / "summary.json"
     summary_path.parent.mkdir(parents=True, exist_ok=True)
+    node_scopes = {str(n["id"]): str(n.get("scope", "default")) for n in nodes}
 
     t0 = time.perf_counter()
     worker_out: dict[str, Any] = {"version": "2.0.0", "results": [], "ingest_s": 0.0, "query_latencies_ms": {}, "usage": {}}
@@ -406,6 +470,9 @@ def run(
                     "save_dir": str(index_dir),
                     "llm_model": client._api_model_name(),
                     "embed_model": str(settings.get("embed_model", "facebook/contriever")),
+                    "cap_usd": client.cap_usd,
+                    "spent_usd": float(store.totals().get("cost_usd", 0.0)),
+                    "node_scopes": node_scopes,
                 },
                 allow_nan=False,
             ),
@@ -430,14 +497,17 @@ def run(
         else 0.0
     )
 
-    if float(store.totals().get("cost_usd", 0.0)) + internal_cost_usd > client.cap_usd:
+    if bool(worker_out.get("blocked")) or (
+        float(store.totals().get("cost_usd", 0.0)) + internal_cost_usd > client.cap_usd
+    ):
+        blocked_reason = str(worker_out.get("blocked_reason") or "budget_exceeded")
         summary_path.write_text(
             json.dumps(
                 {
                     "schema_version": "competitive.track3-detail.v1",
                     "product": "HippoRAG2",
                     "blocked": True,
-                    "reason": "budget_exceeded",
+                    "reason": blocked_reason,
                     "ingest_s": ingest_s,
                     "storage_mib": storage_mib,
                     "cost_usd": float(store.totals().get("cost_usd", 0.0)) + internal_cost_usd,
@@ -449,7 +519,7 @@ def run(
             + "\n",
             encoding="utf-8",
         )
-        return _blocked_result(definition, summary_path)
+        return _blocked_result(definition, summary_path, reason=blocked_reason)
 
     retrieved_by_qid = {
         str(item["id"]): list(item.get("retrieved_ids", []))

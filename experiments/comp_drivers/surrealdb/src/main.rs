@@ -499,15 +499,17 @@ async fn graph_traverse(db: &Surreal<Any>, req: &Json) -> Result<(u128, Json)> {
                 continue;
             }
             for rec in narr {
-                if !matches_scope(rec, scope) || !matches_all_predicates(rec, &target_predicates) {
+                if !matches_scope(rec, scope) {
                     continue;
                 }
                 edges_out.push(edge.clone());
                 if visited_nodes.insert(next_id.clone()) {
-                    nodes_out.push(rec.clone());
                     let mut next_path = curr_path.clone();
                     next_path.push(next_id.clone());
-                    paths_out.push(next_path.clone());
+                    if matches_all_predicates(rec, &target_predicates) {
+                        nodes_out.push(rec.clone());
+                        paths_out.push(next_path.clone());
+                    }
                     queue.push_back((next_id.clone(), depth + 1, next_path));
                 }
             }
@@ -816,6 +818,44 @@ mod tests {
             .filter_map(extract_node_id)
             .collect();
         assert_eq!(ids, vec!["n1".to_string(), "n2".to_string()]);
+
+        // Multi-hop (2-hop / 3-hop) traversal must traverse through intermediate nodes
+        // that do not match target_predicates, and only filter output targets.
+        let ingest_multihop = json!({
+            "op": "batch_ingest",
+            "nodes": [
+                {"id": "m1", "body": "seed", "scope": "s1"},
+                {"id": "m2", "body": "mid1", "scope": "s1", "properties": {"role": "manager"}},
+                {"id": "m3", "body": "mid2", "scope": "s1", "properties": {"role": "analyst"}},
+                {"id": "m4", "body": "target", "scope": "s1", "properties": {"role": "engineer"}}
+            ],
+            "edges": [
+                {"from": "m1", "to": "m2", "kind": "relates", "properties": {"weight": 10}},
+                {"from": "m2", "to": "m3", "kind": "relates", "properties": {"weight": 10}},
+                {"from": "m3", "to": "m4", "kind": "relates", "properties": {"weight": 10}}
+            ]
+        });
+        let _ = batch_ingest(&db, &ingest_multihop).await.unwrap();
+
+        let (_, res3) = graph_traverse(
+            &db,
+            &json!({
+                "seed_ids": ["m1"],
+                "hops": 3,
+                "scope": "s1",
+                "edge_predicates": [{"key": "weight", "op": "gte", "value": 5}],
+                "target_predicates": [{"key": "role", "op": "eq", "value": "engineer"}]
+            }),
+        )
+        .await
+        .unwrap();
+        let ids3: Vec<String> = res3["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(extract_node_id)
+            .collect();
+        assert_eq!(ids3, vec!["m1".to_string(), "m4".to_string()]);
 
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);

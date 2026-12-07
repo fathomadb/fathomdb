@@ -1,6 +1,6 @@
 # Rust SDK
 
-Crate: `fathomdb-sdk` (`0.8.34`; import `fathomdb_sdk`). It has the same
+Crate: `fathomdb-sdk` (`0.8.35`; import `fathomdb_sdk`). It has the same
 surface as the Python
 and TypeScript SDKs:
 
@@ -314,7 +314,7 @@ is added.
   `read::get` and `read::get_many` with `ReadView { include_superseded: true, .. }`
   use indexed `SEARCH`-only lookup without scanning `canonical_nodes`.
 
-## Day-2 maintenance and opt-in open-time migration (0.8.34, Schema 40)
+## Day-2 maintenance and opt-in open-time migration (0.8.35, Schema 40)
 
 - **Hot backup (`Engine::backup<P: AsRef<Path>>(&self, out_path: P) -> Result<BackupReport>`):**
   Executes SQLite `VACUUM INTO` on a pooled reader connection without acquiring

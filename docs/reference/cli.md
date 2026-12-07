@@ -1,10 +1,10 @@
 # CLI
 
-Binary: `fathomdb` (`0.8.34`). Operator-only; the CLI does **not** ship application-surface verbs
+Binary: `fathomdb` (`0.8.35`). Operator-only; the CLI does **not** ship application-surface verbs
 like `search`, `get`, or `list`. Use the SDK for those.
 
 Authoritative spec:
-[`dev/interfaces/cli.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.34/dev/interfaces/cli.md);
+[`dev/interfaces/cli.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/dev/interfaces/cli.md);
 recovery semantics owned by `dev/design/recovery.md`.
 
 ## Roots
@@ -17,9 +17,9 @@ The CLI exposes five roots:
   lossy / non-bit-preserving root.
 - `fathomdb migrate` (`--backup-dir <dir> [--allow-current]`,
   `--plan | --dry-run [--allow-current]`, or `--restore <backup>`) — offline,
-  backup-verified Schema `37 -> 38 -> 39 -> 40` upgrade root (`0.8.34`).
+  backup-verified Schema `37 -> 38 -> 39 -> 40` upgrade root (`0.8.35`).
 - `fathomdb export` / `fathomdb import` — streaming `fathomdb.logical-export/v2`
-  logical export and import roots (`0.8.34`).
+  logical export and import roots (`0.8.35`).
 
 ## Output
 
@@ -121,20 +121,20 @@ Inspection failures use `inspection_unavailable`, `inspection_lock_missing`,
 `database_schema_mismatch`, or `integrity_corrupt` without exposing raw SQLite
 diagnostics.
 
-Install the 0.8.34 CLI at the exact version and confirm its identity:
+Install the 0.8.35 CLI at the exact version and confirm its identity:
 
 ```bash
-cargo install fathomdb-cli --version '=0.8.34' --locked
+cargo install fathomdb-cli --version '=0.8.35' --locked
 fathomdb --version
 ```
 
 The operator CLI is also packaged as a lockstep `fathomdb-cli` PyPI binary
-wheel installable via `pip install 'fathomdb[cli]==0.8.34'`
-(`pip install fathomdb-cli==0.8.34`) without requiring a Rust toolchain (while
+wheel installable via `pip install 'fathomdb[cli]==0.8.35'`
+(`pip install fathomdb-cli==0.8.35`) without requiring a Rust toolchain (while
 keeping the base `fathomdb` SDK package free of console scripts).
 
 For source builds, use the [Rust install procedure](../install/rust.md).
-Default 0.8.34 opens require a fresh or already-current schema-40 database;
+Default 0.8.35 opens require a fresh or already-current schema-40 database;
 an older non-empty database is rejected before product mutation. Upgrade
 committed schema-37, 38, or 39 stores explicitly offline using
 `fathomdb migrate --backup-dir <dir> <db_path>` (or via opt-in SDK
@@ -193,9 +193,9 @@ version, and whether one is refused. Its JSON record is
 exits `70`; otherwise it exits `0`. See
 [GPU acceleration](../embedder.md#cuda-library-and-gpu-requirements).
 
-For a confirmed classic Jetson/Tegra CUDA host, use the separate 0.8.34
+For a confirmed classic Jetson/Tegra CUDA host, use the separate 0.8.35
 [Python installation route](../install/python.md#jetson-tegra-cuda) after
-manifest verification: `fathomdb==0.8.34+tegra` from
+manifest verification: `fathomdb==0.8.35+tegra` from
 `https://fathomadb.github.io/fathomdb/tegra/simple/`. It uses one index and an
 exact version; do not use a floating requirement or `--extra-index-url`.
 Unsupported targets have no supported Tegra CUDA route.
@@ -337,7 +337,7 @@ fathomdb migrate --restore <backup> [--json] <db_path>
 
 Upgrades a quiescent committed Schema `37`, `38`, or `39` database offline to
 Schema `40` (`37 -> 38 -> 39 -> 40`) via the standing `MigrationChainRunner`
-(`0.8.34`). Default `Engine::open` remains strictly `CurrentOnly`
+(`0.8.35`). Default `Engine::open` remains strictly `CurrentOnly`
 (`user_version == 40`); applications may also opt in explicitly via
 `Engine.open(..., migrate=True, migrate_backup_dir=...)`.
 
@@ -437,4 +437,4 @@ See [Python API](python-api.md) / [TypeScript API](typescript-api.md).
 
 - [Errors](errors.md)
 - [Install — Rust / CLI](../install/rust.md)
-- Locked spec: [`dev/interfaces/cli.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.34/dev/interfaces/cli.md)
+- Locked spec: [`dev/interfaces/cli.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/dev/interfaces/cli.md)

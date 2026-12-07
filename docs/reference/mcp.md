@@ -1,7 +1,7 @@
 # MCP Server Reference (`fathomdb-mcp`)
 
-> **Release 0.8.34, pre-1.0 beta.**
-> `fathomdb-mcp` opens stores strictly `CurrentOnly` (Schema 40 in `0.8.34`, no
+> **Release 0.8.35, pre-1.0 beta.**
+> `fathomdb-mcp` opens stores strictly `CurrentOnly` (Schema 40 in `0.8.35`, no
 > automatic migration).
 
 Client-facing reference for the `fathomdb-mcp` stdio server and Rust embedding

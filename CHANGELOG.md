@@ -10,6 +10,42 @@ AC-050c) gates merges against this invariant.
 
 ## Unreleased
 
+## 0.8.35 — 2026-12-07
+
+Prepared on `dev/0.8.35` (registry publication on `crates.io`, PyPI, npm, GitHub
+Releases, and Jetson Tegra Pages remains pending `v0.8.35` tag). Keeps Schema
+**40** frozen from `0.8.34` and delivers publishable cross-platform
+benchmarking (`docs/benchmarks/index.md`), runner/driver parity upgrades, and
+six pre-1.0 verification hardening harnesses.
+
+### Added
+
+- **Audited Benchmarks & Public Results (`docs/benchmarks/index.md`, `R35-07`):**
+  Published receipt-traced, scope-bounded results across Track 1 (embedded
+  retrieval vs. LanceDB, SQLite+FTS5, and `sqlite-vec` on `windchill3`),
+  Track 2 (agent memory vs. `naive-rag`, `mem0`, and `graphiti` on LoCoMo and
+  LongMemEval), Track 3 (property graph & multi-hop vs. Kuzu, SurrealDB, and
+  HippoRAG-2 on `graph-temporal` and MuSiQue), Track 4 (cross-SDK Rust,
+  Python, TypeScript, and MCP parity across `windchill3` CPU, RTX 3090, and
+  Jetson Orin), and TC5 (`bit_knn_f32_rerank_v1` `recall_at_top_k = 1.0` on
+  RTX 3090).
+- **Runner & SDK Driver Upgrades (`sdk.experiment.v2`, `competitive.experiment.v3`):**
+  Added 4-SDK benchmark drivers (Rust, Python, TypeScript, and read+write MCP)
+  with opaque `FrozenReadContextV1` tokens, `BT-R13` per-op isolation,
+  cross-platform RSS, and 95% confidence intervals.
+- **Pre-1.0 Verification Hardening (`Slice 45`, `R35-08`):**
+  Added 6 verification harnesses covering Tegra CUDA concurrent
+  `Engine::backup()` / `Engine::compact()`, loopback/tmpfs `ENOSPC`, `SIGKILL`
+  mid-import, non-`hard_link` fallback, `cargo-fuzz` export/cursor targets,
+  and stateful lifecycle soak.
+
+### Changed
+
+- **Version & Documentation Lockstep:** Bumped workspace version from `0.8.34`
+  to `0.8.35` across crates, Python/TypeScript bindings, generated-doc
+  templates, and public/package documentation (retaining `Newest published
+  release: 0.8.34` until `v0.8.35` publication).
+
 ## 0.8.34 — 2026-12-04
 
 Published `2026-12-04` (`v0.8.34`, commit `9f3d08cb9`) across `crates.io`, PyPI

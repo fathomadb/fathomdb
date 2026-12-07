@@ -4,20 +4,20 @@ Rust application code uses `fathomdb-sdk`, the peer of the Python and
 TypeScript SDKs. The lower-level facade and operator CLI remain separate
 consumption routes:
 
-- **`fathomdb-sdk`** (`0.8.34`) — the
+- **`fathomdb-sdk`** (`0.8.35`) — the
   [Rust SDK](../reference/rust-sdk.md) with the Python/TypeScript surface.
 - **`fathomdb` facade crate** — re-exports the runtime verbs from
   `fathomdb-engine` for downstream Rust libraries and applications.
 - **`fathomdb-cli` operator CLI** — `fathomdb doctor`, `fathomdb recover`,
   `fathomdb export` / `import`, and offline `fathomdb migrate` verbs.
   Operator-only; does **not** ship `search` / `get` / `list` query verbs.
-- **`fathomdb-mcp` MCP server** (`0.8.34`) — stdio MCP
+- **`fathomdb-mcp` MCP server** (`0.8.35`) — stdio MCP
   server and embeddable Rust library over `fathomdb-sdk` with default read-only
   posture (`allow_writes: false`) and opt-in per-store scoped writes (`default = []`
   on crates.io; pass `--features default-embedder` for hybrid search). See the
   [MCP reference](../reference/mcp.md).
 
-> **Release 0.8.34, pre-1.0 beta.**
+> **Release 0.8.35, pre-1.0 beta.**
 
 ## Requirements
 
@@ -31,25 +31,25 @@ consumption routes:
 
 ## Install the lower-level facade, CLI, and MCP server
 
-Use the exact-version commands on this page for `0.8.34`. Source consumers can use the trusted
+Use the exact-version commands on this page for `0.8.35`. Source consumers can use the trusted
 release checkout.
 
 Lower-level library:
 
 ```bash
-cargo add fathomdb@=0.8.34
+cargo add fathomdb@=0.8.35
 ```
 
 CLI:
 
 ```bash
-cargo install fathomdb-cli --version '=0.8.34' --locked
+cargo install fathomdb-cli --version '=0.8.35' --locked
 ```
 
 MCP server (`default = []`; add `--features default-embedder` for CPU hybrid search):
 
 ```bash
-cargo install fathomdb-mcp --version '=0.8.34' --locked
+cargo install fathomdb-mcp --version '=0.8.35' --locked
 ```
 
 Since 0.8.28, source crates use `rusqlite` 0.41.1 / `libsqlite3-sys` 0.39.1
@@ -58,15 +58,15 @@ per connection without a caller flag. Pin the application SDK and CLI to the
 matching release; source consumers must also keep sibling crate versions and
 required repository patches aligned.
 
-For the immutable 0.8.34 data-plane inspection route, pin the exact version and
+For the immutable 0.8.35 data-plane inspection route, pin the exact version and
 verify the discovered binary:
 
 ```bash
-cargo install fathomdb-cli --version '=0.8.34' --locked
+cargo install fathomdb-cli --version '=0.8.35' --locked
 fathomdb --version
 ```
 
-Release `0.8.34` bootstraps a missing or zero-length path directly at
+Release `0.8.35` bootstraps a missing or zero-length path directly at
 schema **40** (`39` in `0.8.32`) with `PRAGMA auto_vacuum = INCREMENTAL`, and
 default opens accept a non-empty database only when its committed schema
 matches. Upgrade committed Schema 37, 38, or 39 stores offline via
@@ -79,7 +79,7 @@ automatic-upgrade route on `Engine::open`.
 For the application surface shared with Python and TypeScript:
 
 ```bash
-cargo add fathomdb-sdk@=0.8.34
+cargo add fathomdb-sdk@=0.8.35
 ```
 
 Use this complete program in `src/main.rs`, then run `cargo run`:
@@ -98,7 +98,7 @@ fn main() -> fathomdb_sdk::Result<()> {
 
 See the [Rust SDK reference](../reference/rust-sdk.md) for operations and
 option defaults. To build from source, use a trusted
-`release/0.8.34` checkout beside the application:
+`release/0.8.35` checkout beside the application:
 
 ```bash
 cargo add fathomdb-sdk --path ../fathomdb/src/rust/crates/fathomdb-sdk

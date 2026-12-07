@@ -1,6 +1,6 @@
 # Reference
 
-Reference for FathomDB **0.8.34**. Field spellings and type-level details are
+Reference for FathomDB **0.8.35**. Field spellings and type-level details are
 authoritative in the interface specs (`dev/interfaces/README.md`, shared
 capability contracts under `dev/interfaces/contracts/`, and language/surface
 deltas `dev/interfaces/{python,typescript,rust-sdk,rust,cli,mcp,mcp-tools,wire}.md`);
@@ -11,7 +11,7 @@ this section is the client-facing view.
 - [TypeScript API](typescript-api.md) — Promise-based `Engine`, `admin`,
   governed reads, data-plane additions, data shapes, and instrumentation.
 - [Rust SDK](rust-sdk.md) — `fathomdb-sdk`, the Rust peer of the Python and
-  TypeScript SDKs (`0.8.34`).
+  TypeScript SDKs (`0.8.35`).
 - [Rust API](rust-api.md) — facade model, Engine methods, public carrier
   families, feature boundary, and links to generated rustdoc.
 - [CLI](cli.md) — `fathomdb doctor` + `fathomdb recover` + `fathomdb migrate` +

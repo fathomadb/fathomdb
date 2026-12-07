@@ -1,5 +1,6 @@
 {
   "release": "0.8.35",
+  "public_docs_target_release": "0.8.35",
   "release_kind": "Active implementation release on dev/0.8.35: publishable scale/latency benchmarking, runner upgrades (sdk.experiment.v2, competitive.experiment.v3, 4 drivers incl. read+write MCP), four competitive & cross-platform evaluation tracks on the frozen 0.8.34 surface, and 6 approved pre-1.0 verification hardening harnesses.",
   "board": "dev/plans/runs/STATUS-0.8.35.md",
   "plan": "dev/plans/0.8.35/plan.md",

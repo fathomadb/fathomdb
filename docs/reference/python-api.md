@@ -1,9 +1,9 @@
 # Python API
 
 Module: `fathomdb`. Authoritative spec:
-[`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.34/dev/interfaces/python.md).
+[`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/dev/interfaces/python.md).
 
-> **Release 0.8.34, pre-1.0 beta.**
+> **Release 0.8.35, pre-1.0 beta.**
 
 ## Representative top-level imports
 
@@ -1108,7 +1108,7 @@ are not frozen across concurrent additive writes). Cross-scope edge endpoints
 raise `WriteValidationError` and cross-scope evidence tokens raise
 `EvidenceError("evidence_unavailable")` (D-01 nondisclosure).
 
-## Day-2 maintenance and opt-in open-time migration (0.8.34, Schema 40)
+## Day-2 maintenance and opt-in open-time migration (0.8.35, Schema 40)
 
 - **Hot backup (`engine.backup(out_path) -> BackupReport`):** Executes SQLite
   `VACUUM INTO` on a pooled reader connection without acquiring the writer
@@ -1145,4 +1145,4 @@ raise `WriteValidationError` and cross-scope evidence tokens raise
 - [Config knobs](config.md)
 - [Errors](errors.md)
 - [Erasure](../operations/erasure.md)
-- Locked spec: [`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.34/dev/interfaces/python.md)
+- Locked spec: [`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/dev/interfaces/python.md)

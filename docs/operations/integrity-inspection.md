@@ -7,10 +7,10 @@ authority.
 ## Before you run it
 
 1. Install the exact CLI version paired with the store and confirm
-   `fathomdb --version`. For `0.8.34`, use
-   `cargo install fathomdb-cli --version '=0.8.34' --locked` or install the
-   lockstep `fathomdb-cli` PyPI binary wheel via `pip install 'fathomdb[cli]==0.8.34'`
-   (`pip install fathomdb-cli==0.8.34`).
+   `fathomdb --version`. For `0.8.35`, use
+   `cargo install fathomdb-cli --version '=0.8.35' --locked` or install the
+   lockstep `fathomdb-cli` PyPI binary wheel via `pip install 'fathomdb[cli]==0.8.35'`
+   (`pip install fathomdb-cli==0.8.35`).
 2. Stop every FathomDB process using the database. The product `.lock` must
    exist and be acquirable. Raw external SQLite writers do not participate in
    this lock protocol and must also be stopped.
@@ -33,7 +33,7 @@ Omit `--check` to run all five checks in canonical order. To narrow the run,
 repeat `--check` with `dependency_chain`, `active_searchable_orphans`,
 `projection_generation`, `mutation_readiness`, or `edge_endpoint_integrity`.
 Bounded runs accept `1–10,000` work units and `1–100` findings. Starting in
-`0.8.34`, operators on large stores can also resume across bounded batches via
+`0.8.35`, operators on large stores can also resume across bounded batches via
 `--resume <CURSOR>` (continuing from `nextCursor` in the JSON report) or run an
 unbounded full-store scan via `--unbounded`.
 
@@ -63,10 +63,10 @@ reviewed recovery procedure if a finding requires mutation.
 
 ## Upgrading a Schema 37, 38, or 39 database before inspection
 
-In `0.8.34` (Schema 40; `0.8.32` used Schema 39),
+In `0.8.35` (Schema 40; `0.8.32` used Schema 39),
 `fathomdb doctor data-plane-integrity` and default `Engine::open` both require
 `user_version == 40`. To upgrade an existing quiescent Schema 37, 38, or 39
-store before inspecting or opening it under `0.8.34`, run the offline migrate
+store before inspecting or opening it under `0.8.35`, run the offline migrate
 command:
 
 ```bash

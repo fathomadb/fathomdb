@@ -187,7 +187,7 @@ specific caller source.
 
 ## Schedule an explicit maintenance window
 
-New format-40 stores (`0.8.34`; format-39 in `0.8.32`) can opt
+New format-40 stores (`0.8.35`; format-39 in `0.8.32`) can opt
 into persisted explicit maintenance:
 
 ```python
@@ -227,7 +227,7 @@ Explicit reopen preserves policy/fences and performs no autonomous cleanup.
 
 Autonomous remains the default. Direct online erase/purge under explicit policy
 refuses `maintenance_required`; use the window's selected ticket. Format 40 is
-required for both profiles in `0.8.34` (Format 39 in `0.8.32`): quiescent
+required for both profiles in `0.8.35` (Format 39 in `0.8.32`): quiescent
 committed Schema 37, 38, and 39 stores upgrade offline via
 `fathomdb migrate --backup-dir <dir> <db_path>` (or opt-in SDK
 `Engine.open(..., migrate=True, migrate_backup_dir=...)`), preserving

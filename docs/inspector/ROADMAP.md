@@ -1,8 +1,8 @@
 # Inspector ROADMAP
 
-## Current release line (FathomDB 0.8.34 / Schema 40)
+## Current release line (FathomDB 0.8.35 / Schema 40)
 
-Inspector upgrades onto FathomDB `0.8.34` (schema `40`) and
+Inspector upgrades onto FathomDB `0.8.35` (schema `40`) and
 carries forward local attachment, complete record/tree inspection, native
 record-keyed FTS/BM25, stored vectors/L2, cache-only CPU hybrid, interactive
 directed graph, whole-body and partial UTF-8 source/dependency/history
@@ -16,7 +16,7 @@ inspection, and in-session comparison of two actual observations. It adds:
   and graph views (uncluttered on single-scope `""` stores; strictly
   subordinate to `D-01` nondisclosure so hidden-only scopes never appear in
   `catalog().scopes`, counts, or dropdowns).
-- **Whole-database Backup DB & Logical Export `v2` (`0.8.34`):**
+- **Whole-database Backup DB & Logical Export `v2` (`0.8.35`):**
   Explicit **Backup DB** (`op: "database_backup"`, `Engine::backup` `VACUUM INTO`
   snapshot + `.sha256` sidecar) and **Export Archive (v2)** (`op:
   "database_export"`, `fathomdb.logical-export/v2` directory or POSIX USTAR
@@ -110,4 +110,4 @@ maintenance, retain content, delay erasure or reconstruct erased bytes.
 Positive Engine end-to-end export is required only for a qualified supported
 Engine that legitimately exposes this state; other native-view positives remain
 required. That retained-erasure rule remains distinct from the whole-database
-**Backup DB** and **Export Archive (v2)** controls added for `0.8.34`.
+**Backup DB** and **Export Archive (v2)** controls added for `0.8.35`.

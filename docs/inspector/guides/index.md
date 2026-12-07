@@ -1,6 +1,6 @@
 # Inspection views
 
-Inspector implements these views for FathomDB 0.8.34 (schema 40). They
+Inspector implements these views for FathomDB 0.8.35 (schema 40). They
 coordinate exact record identity and separately observed context; physical
 representations may contain copied content. Installed technical checks cover
 the selected `D4 = B` Ubuntu 24.04 pairing; the unperformed five-person study
@@ -76,4 +76,4 @@ maintenance, retain content, delay erasure or reconstruct erased bytes.
 Positive Engine end-to-end export is required only for a qualified supported
 Engine that legitimately exposes this state; other native-view positives remain
 required. That retained-erasure rule remains distinct from the whole-database
-**Backup DB** and **Export Archive (v2)** controls added for `0.8.34`.
+**Backup DB** and **Export Archive (v2)** controls added for `0.8.35`.

@@ -1,6 +1,6 @@
 # Rust API
 
-Crate: `fathomdb` (`0.8.34`). The facade re-exports the supported application
+Crate: `fathomdb` (`0.8.35`). The facade re-exports the supported application
 surface from `fathomdb-engine`; generated item-level documentation is published
 at [`docs.rs/fathomdb`](https://docs.rs/fathomdb/). The locked
 [Rust interface](https://github.com/fathomadb/fathomdb/blob/main/dev/interfaces/rust.md)
@@ -9,7 +9,7 @@ owns the contract and feature-gating details.
 ## Surface model
 
 This facade is not namespace-identical to the Python and TypeScript SDKs;
-for that surface in Rust, use [`fathomdb-sdk`](rust-sdk.md) (`0.8.34`). Application
+for that surface in Rust, use [`fathomdb-sdk`](rust-sdk.md) (`0.8.35`). Application
 operations are inherent `Engine` methods and public carriers are facade
 re-exports. The default feature set contains no recovery-named or raw-SQL
 method. The `operator` feature enables the diagnostic and recovery seam used by
@@ -74,7 +74,7 @@ See [filter semantics](../guides/hybrid-search-filtering.md) for metadata and
 historical-view limits. Application SDK users pass `TextSearchOptions.filter`.
 
 `0.8.28–0.8.30` used format 37, `0.8.31` used format 38, `0.8.32` used format
-39, and `0.8.34` uses format 40 (`_fathomdb_schema_migrations` ledger + fresh
+39, and `0.8.35` uses format 40 (`_fathomdb_schema_migrations` ledger + fresh
 `PRAGMA auto_vacuum = INCREMENTAL`, with standing `37 -> 38 -> 39 -> 40`
 migration via explicit offline `fathomdb migrate` or opt-in SDK open).
 `PhysicalErasurePolicy` is persisted; the typed queue/status/withdraw APIs and
@@ -229,7 +229,7 @@ is built-in default or none, with no caller-provider injection.
   `ReadView { include_superseded: true, .. }` execute an indexed `SEARCH`-only
   SQL lookup without full-table scans.
 
-## 0.8.34 Day-2 maintenance, Schema 40 migration, and `.lock` hardening
+## 0.8.35 Day-2 maintenance, Schema 40 migration, and `.lock` hardening
 
 - **Schema 40 & opt-in open-time migration (`Engine::open_with_choice_config_create_and_migrate`):**
   Fresh/empty stores bootstrap at Schema `40` (`_fathomdb_schema_migrations`

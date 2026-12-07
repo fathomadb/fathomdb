@@ -49,12 +49,14 @@ nav:
       - Prompt Context: guides/prompt-context.md
       - MCP Server: guides/mcp-server.md
   - Release Notes:
+      - 0.8.35: release-notes/0.8.35.md
       - 0.8.34: release-notes/0.8.34.md
       - 0.8.32: release-notes/0.8.32.md
       - 0.8.31: release-notes/0.8.31.md
       - 0.8.30: release-notes/0.8.30.md
       - 0.8.29: release-notes/0.8.29.md
       - 0.8.28: release-notes/0.8.28.md
+  - Benchmarks: benchmarks/index.md
   - Positions:
       - Index: positions/index.md
       - SDK Parity: positions/sdk-parity.md

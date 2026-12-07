@@ -1006,7 +1006,7 @@ def instantiate_bench_configs(
                 adapter_name=adapter_name,
                 product_name=product_name,
                 cap_usd=cap,
-                dry_run=(is_smoke or adapter_name != "hipporag2_track3"),
+                dry_run=is_smoke,
                 extra_settings=settings,
             )
             out_path = cfg_dir / f"{case_id}.json"
@@ -1066,7 +1066,7 @@ def instantiate_bench_configs(
                 adapter_name=adapter_name,
                 product_name=product_name,
                 cap_usd=cap,
-                dry_run=(is_smoke or adapter_name != "hipporag2_track3"),
+                dry_run=is_smoke,
                 extra_settings=settings,
             )
             out_path = cfg_dir / f"{case_id}.json"

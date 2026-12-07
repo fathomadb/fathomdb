@@ -1,12 +1,12 @@
 # FathomDB 0.8.35 release status
 
-**ACTIVE — Slice 50 (`AUDIT-DOCS-AND-PUBLISH`) on `dev/0.8.35`.**
+**AWAITING HITL AUTHORIZATION — All slices (10–50) `LANDED` on `dev/0.8.35`.**
 The [state](../release-state-0.8.35.json) owns structured status, decisions, and delivery receipts.
 The [master plan](../0.8.35/plan.md), [scope](../0.8.35/scope.md), and [Slice 9 triage](../0.8.35/prework/slice-9-triage.md) own settled HITL decisions, requirements, and execution contracts.
 
 ## Current state
 
-<!-- BEGIN GENERATED release-state:0.8.35:status-current-state -->**Next is Slice 50 (AUDIT-DOCS-AND-PUBLISH), IN_PROGRESS.** Completed on local `dev/0.8.35` per release state: 10 (`5c4a69c02`) · 20 (`5495c79dd`) · 25 (`02c6be4ca`) · 30 (`433984a3a`) · 40 (`eadc7fc0d`) · 45 (`5c7621ed8`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.35:status-current-state -->
+**All slices (10–50) landed on local `dev/0.8.35`:** 10 (`5c4a69c02`) · 20 (`5495c79dd`) · 25 (`02c6be4ca`) · 30 (`433984a3a`) · 40 (`eadc7fc0d`) · 45 (`5c7621ed8`) · 50 (`2cc1f8a80`) — state-owned, pending HITL `main` merge and `v0.8.35` tag.
 
 ## Slice ladder
 
@@ -18,8 +18,8 @@ The [master plan](../0.8.35/plan.md), [scope](../0.8.35/scope.md), and [Slice 9 
 | 30 | `TRACKS-ONE-FOUR` | Track 1 & Track 4 execution (Evidence Sufficiency, Embedded Retrieval vs. SQLite/LanceDB, Cross-SDK/MCP/Hardware Matrix) | 20, 25 | `LANDED` (`433984a3a`) |
 | 40 | `TRACKS-TWO-THREE` | Track 2 & Track 3 execution (Agent Memory vs. Mem0/Graphiti/Zep + Property Graph/Multi-Hop vs. Kùzu/SurrealDB/HippoRAG-2) | 20 | `LANDED` (`eadc7fc0d`) |
 | 45 | `VERIFICATION-HARDENING` | Pre-1.0 verification hardening: GPU-concurrent backup/compact, loopback/`tmpfs` `ENOSPC`, `SIGKILL` mid-import, non-`hard_link` fallback, `cargo-fuzz` export/cursor targets, and stateful lifecycle soak | 10 | `LANDED` (`5c7621ed8`) |
-| 50 | `AUDIT-DOCS-AND-PUBLISH` | Independent result audit, `docs/benchmarks/` authoring, full qualification, and HITL-gated publication | 30, 40, 45 | `IN_PROGRESS` |
+| 50 | `AUDIT-DOCS-AND-PUBLISH` | Independent result audit, `docs/benchmarks/` authoring, full qualification, and HITL-gated publication | 30, 40, 45 | `LANDED` (`2cc1f8a80`) |
 
 ## Next action
 
-<!-- BEGIN GENERATED release-state:0.8.35:status-next-action -->**Continue Slice 50 (AUDIT-DOCS-AND-PUBLISH)** — Independent result audit, docs/benchmarks/ authoring, full qualification, and HITL-gated publication. **Remaining ladder:** 50.<!-- END GENERATED release-state:0.8.35:status-next-action -->
+**Awaiting HITL publication authorization:** Merge `dev/0.8.35` → `main`, wait for cross-OS `ci.yml` on `main`, and push `v0.8.35` (followed by post-tag closeout). **Remaining ladder:** none.

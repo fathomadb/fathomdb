@@ -13,10 +13,8 @@ date: 2026-12-05
 > and [STATUS-0.8.35.md](../runs/STATUS-0.8.35.md). Publication requires
 > separate explicit HITL authorization.
 
-<!-- BEGIN GENERATED release-state:0.8.35:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 50** (`AUDIT-DOCS-AND-PUBLISH`) — Independent result audit, docs/benchmarks/ authoring, full qualification, and HITL-gated publication
-
-**Remaining ladder:** 50.<!-- END GENERATED release-state:0.8.35:plan-immediate-next -->
+<!-- BEGIN GENERATED release-state:0.8.35:plan-landed-roll-up -->
+**LANDED on `origin/main`, in full:** Slices 10 (`5c4a69c02`) · 20 (`5495c79dd`) · 25 (`02c6be4ca`) · 30 (`433984a3a`) · 40 (`eadc7fc0d`) · 45 (`5c7621ed8`) · 50 (`2cc1f8a80`). SCHEMA is 40; remaining ladder = none.<!-- END GENERATED release-state:0.8.35:plan-landed-roll-up -->
 
 ## Goal
 

@@ -111,11 +111,12 @@
         40,
         45
       ],
-      "status": "IN_PROGRESS",
-      "sha": null,
+      "status": "LANDED",
+      "sha": "2cc1f8a80",
       "design_refs": [
         "dev/plans/0.8.35/plan.md",
-        "dev/plans/0.8.35/scope.md"
+        "dev/plans/0.8.35/scope.md",
+        "dev/plans/0.8.35/slice-50/plan.md"
       ]
     }
   ],
@@ -125,12 +126,11 @@
     25,
     30,
     40,
-    45
-  ],
-  "remaining_ladder": [
+    45,
     50
   ],
-  "next_slice": 50,
+  "remaining_ladder": [],
+  "next_slice": null,
   "decisions": {
     "ruled": [
       {
@@ -163,28 +163,18 @@
   "publish_gate": {
     "status": "AWAITING_HITL_AUTHORIZATION",
     "publication_authorized": false,
-    "scope": "Slices 10, 20, 25, 30, 40, and 45 landed on dev/0.8.35; Slice 50 (AUDIT-DOCS-AND-PUBLISH) is IN_PROGRESS. Merging to main, cutting release/0.8.35, and tagging v0.8.35 require explicit HITL authorization."
+    "scope": "Slices 10, 20, 25, 30, 40, 45, and 50 landed on dev/0.8.35. Merging to main, running cross-OS ci.yml, and tagging v0.8.35 require explicit HITL authorization."
   },
   "release_readiness": {
-    "status": "IN_PROGRESS",
+    "status": "READY_FOR_HITL_PUBLICATION",
     "publication_authorized": false,
     "pages_publication_authorized": false
   },
   "generated_views": [
     {
-      "id": "plan-immediate-next",
+      "id": "plan-landed-roll-up",
       "file": "dev/plans/0.8.35/plan.md",
-      "location": "Master plan immediate next action"
-    },
-    {
-      "id": "status-current-state",
-      "file": "dev/plans/runs/STATUS-0.8.35.md",
-      "location": "Live board current state"
-    },
-    {
-      "id": "status-next-action",
-      "file": "dev/plans/runs/STATUS-0.8.35.md",
-      "location": "Live board next action"
+      "location": "Final landed source roll-up; completed ladder has no next-slice controls"
     }
   ]
 }

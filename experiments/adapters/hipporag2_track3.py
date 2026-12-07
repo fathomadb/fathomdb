@@ -35,6 +35,7 @@ _FORBIDDEN_SETTINGS_KEYS = frozenset(
 )
 
 _BRIDGE_SCRIPT = r"""
+import contextlib
 import importlib.metadata
 import json
 import os
@@ -44,7 +45,8 @@ from pathlib import Path
 
 payload = json.loads(sys.stdin.read())
 try:
-    import hipporag  # noqa: F401
+    with contextlib.redirect_stdout(sys.stderr):
+        import hipporag  # noqa: F401
     version = importlib.metadata.version("hipporag")
 except Exception:
     version = "unknown"
@@ -483,7 +485,8 @@ def run(
         )
         if proc.returncode != 0:
             raise RuntimeError(f"HippoRAG2 bridge failed: {proc.stderr.strip()}")
-        worker_out = json.loads(proc.stdout)
+        stdout_lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+        worker_out = json.loads(stdout_lines[-1] if stdout_lines else proc.stdout)
     bridge_elapsed_s = time.perf_counter() - t0
     ingest_s = float(worker_out.get("ingest_s", bridge_elapsed_s))
     query_latencies_ms = worker_out.get("query_latencies_ms") or {}

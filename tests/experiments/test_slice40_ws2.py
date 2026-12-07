@@ -254,12 +254,18 @@ def test_instantiate_track2_track3_configs_and_budget_caps(tmp_path: Path) -> No
         plan, _ = competitive_runner.load_plan(cfg_path)
         out_probe = tmp_path / "preflight-probe" / cfg_path.stem
         competitive_runner.preflight(cfg_path, out_probe)
-        if (
-            cfg_path.name.startswith("track2-")
-            and "smoke" not in cfg_path.name
-            and "pilot" not in cfg_path.name
-        ):
-            t2_live_cap_sum += float(plan["budget"]["cap_usd"])
+        if cfg_path.name.startswith("track2-"):
+            if "smoke" in cfg_path.name:
+                assert plan["budget"]["dry_run"] is True
+            else:
+                assert plan["budget"]["dry_run"] is False
+                if "pilot" not in cfg_path.name:
+                    t2_live_cap_sum += float(plan["budget"]["cap_usd"])
+        elif cfg_path.name.startswith("track3-"):
+            if "hipporag2" in cfg_path.name and "smoke" not in cfg_path.name:
+                assert plan["budget"]["dry_run"] is False
+            else:
+                assert plan["budget"]["dry_run"] is True
         if "hipporag2" in cfg_path.name:
             hippo_caps.append(float(plan["budget"]["cap_usd"]))
 

@@ -115,7 +115,7 @@ def test_reader_judge_client_live_genai_and_fail_closed(monkeypatch: pytest.Monk
     assert judged["temporal_correct"] is True
     assert judged["cost_usd"] > 0.0
     assert len(recorded) == 2
-    assert recorded[0]["model"] == "gemini-hydrogen"
+    assert recorded[0]["model"] == "gemini-4-hydrogen"
 
 
 def test_reader_judge_client_enforces_budget_cap(monkeypatch: pytest.MonkeyPatch):

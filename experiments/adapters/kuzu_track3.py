@@ -510,11 +510,19 @@ def run(
         )
         per_item.append(payload)
 
-    storage_mib = (
+    for handle in (conn, db):
+        close_fn = getattr(handle, "close", None)
+        if callable(close_fn):
+            close_fn()
+    wal_path = Path(f"{db_dir}.wal")
+    storage_bytes = (
         db_dir.stat().st_size
         if db_dir.is_file()
         else sum(p.stat().st_size for p in db_dir.rglob("*") if p.is_file())
-    ) / (1024.0 * 1024.0)
+    )
+    if wal_path.is_file():
+        storage_bytes += wal_path.stat().st_size
+    storage_mib = storage_bytes / (1024.0 * 1024.0)
     metrics = _build_metrics(
         definition["scoreboard"],
         per_item=per_item,

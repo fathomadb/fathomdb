@@ -163,7 +163,8 @@ def _wrap_mem0_llm(memory: Any, internal_tokens: dict[str, int]) -> None:
                 return resp
 
             _wrapped_gen._fathomdb_wrapped = True  # type: ignore[attr-defined]
-            sync_models.generate_content = _wrapped_gen
+            if sync_models is not None:
+                sync_models.generate_content = _wrapped_gen
 
         chat_comp = getattr(getattr(client, "chat", None), "completions", None)
         orig_create = getattr(chat_comp, "create", None)
@@ -178,7 +179,8 @@ def _wrap_mem0_llm(memory: Any, internal_tokens: dict[str, int]) -> None:
                 return resp
 
             _wrapped_create._fathomdb_wrapped = True  # type: ignore[attr-defined]
-            chat_comp.create = _wrapped_create
+            if chat_comp is not None:
+                chat_comp.create = _wrapped_create
 
     orig_gen_resp = getattr(llm, "generate_response", None)
     if callable(orig_gen_resp) and not getattr(orig_gen_resp, "_fathomdb_wrapped", False):

@@ -1,56 +1,101 @@
 ---
-title: FathomDB 0.8.36 release scope — standalone-to-grouped Rust test consolidation & TC-74 serial fallback retirement
-status: PROPOSED
+title: FathomDB 0.8.36 release scope — repo cleanup, Rust test consolidation, targeted fixes & Path A Rust vector storage
+status: DRAFT
 target_release: 0.8.36
-date: 2026-12-04
+date: 2026-12-07
 ---
 
 # FathomDB `0.8.36` Release Scope
 
 ## Theme
 
-Consolidate remaining standalone `fathomdb-engine/tests/*.rs` integration-test
-binaries into thematic grouped crates following `cargo-nextest` per-test OS
-process isolation and archive sharding adopted in `0.8.34` Slice 56
-([Slice 56 plan](../0.8.34/slice-56/plan.md)), and complete any follow-on
-retirement of the `TC-74` local `--serial` fallback and advisory
-`rust-workspace-race-report` job once `>= 5` consecutive green sharded CI runs
-accumulate on `main`.
+Public release (`Full` ceremony profile, Schema `40 -> 41`) executed in two
+ordered phases on `dev/0.8.36`:
 
-## Context & Problem Statement
+1. **Phase 1 — Repo cleanup, Rust test-binary consolidation & targeted fixes:**
+   Consolidate remaining standalone `src/rust/crates/fathomdb-engine/tests/*.rs`
+   integration-test binaries (`83` standalone vs. `14` grouped crates on the
+   `dev/0.8.35` base) into thematic grouped crates under `cargo-nextest`
+   per-test OS process isolation, land any targeted repo cleanup/rearrange and
+   public fixes needed for `0.8.36`, and retire the `TC-74` local `--serial`
+   fallback and advisory `rust-workspace-race-report` CI job once `>= 5`
+   consecutive green sharded `nextest` CI runs accumulate on `main`.
+2. **Phase 2 — Path A Rust vector storage & SIMD kernel (Schema `40 -> 41`):**
+   Replace `sqlite-vec`/`vec0` with FathomDB-owned normal SQLite packed-`BLOB`
+   tables and a Rust AVX2/NEON SIMD exact-scan kernel (`fathomdb-vector-simd`),
+   delivering the measured `~10×` scan speedup (`~4.0M` rows at `< 100 ms` p50),
+   removing `vec0`'s 8-slot metadata limit via dynamic chunk attributes, and
+   preserving full day-2 and `0.8.37` multi-process/replication compatibility.
 
-- In `0.8.33` (Slice 50), grouping `244` pure `fathomdb-engine` integration
-  tests into `14` thematic crates cut engine test binaries from `323 -> 93`
-  (`-71.2%`) and reduced cold engine-edit link overhead to `81.5s`.
-- In `0.8.34` (Slice 56), `cargo-nextest` per-test OS process isolation,
-  `.config/nextest.toml` `[test-groups]`, bootstrap pinning, and 4-way
-  `cargo nextest archive` sharding moved CI `verify` under `< 20m` wall-clock.
-- Two follow-on cleanups remain for `0.8.36`:
-  1. **Standalone vs. grouped binary split (`79` standalone vs. `14` grouped):**
-     With `cargo-nextest` isolating every `#[test]` in its own OS process,
-     standalone `std::env` / `configure_runtime` / `VmRSS` test binaries can be
-     consolidated into thematic grouped crates to further cut compile/link time.
-  2. **Final `TC-74` serial fallback retirement:**
-     Once `>= 5` consecutive green sharded `nextest` CI runs accumulate on
-     `main` (per `dev/design/release.md`), switch local `agent-test.sh`
-     `test-rust` from `--serial` to `--nextest` and retire the advisory
-     `rust-workspace-race-report` job.
+Executing Phase 1 before Phase 2 cuts engine test-binary compile/link latency
+before Path A's heavy schema, migration, and storage-engine slices begin.
 
-## Proposed Scope
+## Phase 1 Scope — Repo Cleanup, Test Consolidation & Targeted Fixes
 
 1. **Consolidating remaining standalone `fathomdb-engine/tests/*.rs` binaries:**
-   - Migrate eligible `std::env` / `configure_runtime` / `VmRSS` standalone
-     test files into thematic grouped crates (preserving only genuinely
-     external/process-harness binaries), shrinking workspace link targets while
-     maintaining exact `#[test]` bijection (`scripts/check-test-target-coverage.py`).
-2. **Retiring the `TC-74` local `--serial` fallback & `rust-workspace-race-report`:**
-   - Verify `>= 5` consecutive green sharded `nextest` CI runs on `main`,
-     switch local `scripts/agent-test.sh` `test-rust` to `--nextest` (keeping
-     `--serial` as an explicit diagnostic flag), and retire the advisory
-     `rust-workspace-race-report` CI job per `dev/design/release.md`.
+   - Inventory all `83` standalone engine integration tests on the `0.8.35` base
+     and migrate eligible `std::env` / `configure_runtime` / `VmRSS` binaries
+     into thematic grouped crates (preserving genuinely external/process-harness
+     binaries), updating `scripts/lib/test_targets.py` isolation rules to match
+     `cargo-nextest` per-process semantics while maintaining exact `#[test]`
+     bijection (`scripts/check-test-target-coverage.py`).
+2. **Repo cleanup / rearrange & targeted public fixes:**
+   - Capture and execute any owner-approved repo cleanup/rearrange items and
+     targeted public fixes surfaced in Prework Slices `0–9` before Phase 2
+     starts.
+3. **Conditional `TC-74` `--serial` fallback & `rust-workspace-race-report` retirement:**
+   - Track the `>= 5` consecutive green sharded `nextest` CI runs bar on `main`
+     (currently `2 / 5` on `2026-12-07`; `0.8.35` landing will bring it to
+     `3 / 5`). Switch local `scripts/agent-test.sh` `test-rust` default from
+     `--serial` to `--nextest` (retaining `--serial` as an explicit diagnostic
+     flag) and retire `rust-workspace-race-report` once the `5`-run `main` bar
+     and `TC-29` / `TC-72` / concurrent-drop isolation checks are met (or defer
+     only the final CI job removal to the first qualifying post-bar commit).
+
+## Phase 2 Scope — Path A Rust Vector Storage & SIMD Kernel
+
+1. **Normal SQLite packed-`BLOB` vector tables (`TableExportClass::OptInVector`, Schema `40 -> 41`):**
+   - Replace `sqlite-vec`/`vec0` virtual tables with normal SQLite tables:
+     `_fathomdb_vector_meta`, `_fathomdb_vector_chunks`, dynamic
+     `_fathomdb_vector_chunk_attrs` (pre-KNN `attr_<hex>` properties replacing
+     `vec0`'s 8-slot limit), sibling `_fathomdb_vector_chunk_sq8` (avoiding
+     per-row `_fathomdb_vector_f32.sq8` B-tree lookups and WAL overflow
+     rewrites on in-place lifecycle/validity updates), `_fathomdb_vector_row_loc`,
+     and `_fathomdb_vector_f32`.
+   - Preserve `_fathomdb_embedder_profiles`, `_fathomdb_vector_rows`, and
+     `_fathomdb_vector_spans`.
+2. **SIMD kernel & quantization modes (`fathomdb-vector-simd`):**
+   - Ship x86_64 AVX2/FMA, aarch64 NEON, and portable Rust fallback kernels.
+   - Support `Bin1F32` and optional `Bin1Sq8F32` (zero recall loss vs.
+     `Bin1F32` verified on `nytimes-256-angular` 290k and
+     `yahoo-minilm-384-normalized` 677k) with `RaBitQ` slots reserved in
+     `model_blob` / `quant_factors_blob`.
+3. **Atomic migration, day-2 operations & `0.8.37` compatibility:**
+   - Atomic `BEGIN IMMEDIATE` Schema `40 -> 41` migration in `fathomdb migrate`
+     (executing `DELETE FROM vector_default` before `DROP TABLE vector_default`
+     for `PRAGMA secure_delete = ON` compliance), then removing the `sqlite-vec`
+     runtime dependency.
+   - Full `logical-export/v2` interoperability: export reads uncentered
+     `_fathomdb_vector_f32.embedding`, and `--reuse-vectors` import packs chunks
+     / `bin1` / `sq8` locally (`0.8.34`/`0.8.35` `vec0` ↔ `0.8.36` Path A).
+   - Clean `embedder = None` thin-replica opening, self-describing
+     `_fathomdb_vector_meta.quant_mode`, `PRAGMA secure_delete = ON` slot
+     zeroing, `VACUUM INTO` hot backup, bounded incremental
+     `compact_dead_chunks` compatible with `ExplicitMaintenance` and active
+     Litestream read transactions, and `10_000`-unit resumable
+     `doctor data-plane-integrity`.
+4. **Public release qualification (`v0.8.36`):**
+   - Full cross-OS CI (`Linux`, `macOS`, `Windows`), low-core concurrency
+     stress, `dm-flakey`/crash-recovery migration checks, Tegra/CUDA hardware
+     qualification, docs lockstep, and HITL-gated multi-registry publication.
 
 ## Non-Goals
 
-- No public SDK, CLI, MCP, or Schema changes unless an explicit defect is
-  uncovered during consolidation.
-- No weakening of durability, WAL, frozen-read, or low-core concurrency tests.
+- **No `Engine::open_readonly` or Stage 1 Litestream replication work:** stays
+  in `0.8.37` (which will now build directly on `0.8.36` Path A without `vec0`).
+- **No Path B partitioned IVF-Flat index:** deferred to post-1.0 backlog until
+  single-partition workloads exceed Path A's `~2–4M` envelope.
+- **No overflow chunked embedding beyond 512 tokens:** remains evidence-gated
+  on the `T1` tripwire.
+- **No weakening of durability, WAL, physical erasure, frozen-read, or
+  low-core concurrency guarantees.**

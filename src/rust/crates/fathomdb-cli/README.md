@@ -16,16 +16,16 @@ releases.
 
 ## Install
 
-Use the exact-version commands below after `0.8.34` publication completes (newest
-published release: `0.8.32`):
+Use the exact-version commands below after `0.8.35` publication completes (newest
+published release: `0.8.34`):
 
 ```bash
-cargo install fathomdb-cli --version '=0.8.34' --locked
+cargo install fathomdb-cli --version '=0.8.35' --locked
 fathomdb --version
 ```
 
 That installs a binary named `fathomdb`. `fathomdb-cli` is also packaged as a
-lockstep PyPI binary wheel installable via `pip install 'fathomdb[cli]==0.8.34'`
+lockstep PyPI binary wheel installable via `pip install 'fathomdb[cli]==0.8.35'`
 while keeping the base `fathomdb` SDK wheel free of console scripts.
 
 ## Five roots

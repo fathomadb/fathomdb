@@ -7,9 +7,9 @@ This page records the audited competitive, cross-SDK, and hardware-matrix benchm
 | Host | CPU / SoC | RAM | GPU / Accelerator | OS / Runtime |
 | --- | --- | --- | --- | --- |
 | `windchill3` (x86_64) | AMD Ryzen Threadripper PRO 5945WX (12-Core / 24-thread) | 62.6 GiB (`62.643 GiB`) | NVIDIA GeForce RTX 3090 (`GPU-5f9cfc90-2be1-06a7-ce39-5a6d294b209b`, driver `580.196.07`) | Linux x86_64 |
-| Jetson Orin (`10.83.10.13`) | NVIDIA Jetson Orin (`aarch64` Tegra) | Unified LPDDR5 | Orin Integrated Ampere GPU | Ubuntu 22.04 / L4T R36 |
+| Jetson Orin (`10.83.10.13`) | NVIDIA Jetson Orin (`aarch64` Tegra) | 64 GiB Unified LPDDR5 (`AGX Orin 64 GB`) | Orin Integrated Ampere GPU | Ubuntu 22.04 / L4T R36 |
 
-- **Clean-commit remediation:** All CPU Track 1 and Track 4 runs were re-executed on clean `0.8.35` commit `2144c419d` (`dirty: false`).
+- **Clean-commit & binary provenance:** All CPU Track 1 and CPU Track 4 runs were re-executed on clean `0.8.35` commit `2144c419d` (`dirty: false`) with `0.8.35` binaries. RTX 3090, Jetson Orin, and Track 2/3 runs were executed on the frozen pre-bump `0.8.34` surface/binaries (same Schema `40` engine surface prior to the `0.8.35` version bump); additionally, `experiments/sdk_benchmark.py` emits `"source_provenance": "unverified"` on Track 4 `result.json` records because the runner does not yet embed a cryptographic source-build attestation in per-cell result receipts.
 - **Standing tripwire `T1` (512-wordpiece cut):** Long-context Track 1 and Track 2 runs embed documents using the default embedder's 512-wordpiece token window; evidence located past the 512-wordpiece boundary is not represented in dense vector embeddings unless chunked or matched via FTS/graph edges.
 
 ---
@@ -20,12 +20,12 @@ Executed on `windchill3` (CPU-only, commit `2144c419d`, `dirty: false`) comparin
 
 ### Design-Controls (`design-controls-5class`, `5` queries, `$0` extractive)
 
-| Adapter | Recall@5 | Recall@10 | nDCG@10 | MRR | Exact Citation | Accuracy | F1 | Grounded | Attribution | Temporal | p50 (ms) | Peak RSS (MiB) | `config_sha256` / `result_sha256` |
+| Adapter | Recall@5 | Recall@10 | nDCG@10 | MRR | Exact Citation | Accuracy | F1 | Grounded | Attribution | Temporal | p50 (ms) | Peak RSS (MiB) | `config_sha256` / `result_sha256` (ret & ans) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `fathomdb_track1` (hybrid) | `0.80` | `0.80` | `0.80` | `0.80` | `0.60` | `0.80` | `0.3257` | `1.00` | `1.00` | `0.80` | `67.18` (ret) / `69.69` (ans) | `301.3` | `289a146157a7` / `8aa7d1222bb5` |
-| `lancedb_track1` (hybrid) | `0.80` | `0.80` | `0.7262` | `0.70` | `0.40` | `0.80` | `0.3326` | `1.00` | `1.00` | `0.80` | `2.43` (ret) / `2.42` (ans) | `187.6` | `c10484493321` / `3e1cbbe2767d` |
-| `sqlite_fts5` | `0.80` | `0.80` | `0.7262` | `0.70` | `0.40` | `0.80` | `0.4344` | `1.00` | `1.00` | `0.80` | `0.064` | `22.1` | `d76426017de6` / `e5494bd789a0` |
-| `sqlite_vec_stack` (hybrid) | `0.80` | `0.80` | `0.7262` | `0.70` | `0.40` | `0.80` | `0.3326` | `1.00` | `1.00` | `0.80` | `0.228` (ans) | `35.4` | `3f952f9e5860` / `57a6bd2dd1f0` |
+| `fathomdb_track1` (hybrid) | `0.80` | `0.80` | `0.80` | `0.80` | `0.60` | `0.80` | `0.3257` | `1.00` | `1.00` | `0.80` | `67.18` (ret) / `69.69` (ans) | `301.3` | ret `289a146157a7` / `8aa7d1222bb5`; ans `2e00d82acdf8` / `4d0890c9e5f0` |
+| `lancedb_track1` (hybrid) | `0.80` | `0.80` | `0.7262` | `0.70` | `0.40` | `0.80` | `0.3326` | `1.00` | `1.00` | `0.80` | `2.43` (ret) / `2.42` (ans) | `187.6` | ret `c10484493321` / `3e1cbbe2767d`; ans `2461744e5ba4` / `d9e5558fa0a7` |
+| `sqlite_fts5` | `0.80` | `0.80` | `0.7262` | `0.70` | `0.40` | `0.80` | `0.4344` | `1.00` | `1.00` | `0.80` | `0.064` | `22.1` | ret `d76426017de6` / `e5494bd789a0`; ans `84e10ca6eb2d` / `4e0d3bce871b` |
+| `sqlite_vec_stack` (hybrid) | `0.80` | `0.80` | `0.7262` | `0.70` | `0.40` | `0.80` | `0.3326` | `1.00` | `1.00` | `0.80` | `0.228` (ans) | `35.4` | ret `3f952f9e5860` / `57a6bd2dd1f0`; ans `b8cf07bd8285` / `19dc3a8872dd` |
 
 All adapters recorded `0` scope-isolation violations.
 
@@ -34,22 +34,22 @@ All adapters recorded `0` scope-isolation violations.
 
 ### NFCorpus Latency (`3633` docs, `323` queries) & Scale Latency (`10k` / `50k` / `100k`, `100` queries)
 
-| Workload | Adapter | Queries | p50 (ms) | p95 (ms) | p99 (ms) | QPS | Ingest (items/s) | Storage (MiB) | Peak RSS (MiB) | `result_sha256` |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `nfcorpus-latency` | `fathomdb_track1` | `323` | `63.72` | `74.35` | `80.03` | `15.47` | `6.91` | `66.82` | `509.5` | `bc59c8a03d79` |
-| `nfcorpus-latency` | `lancedb_track1` | `323` | `3.28` | `3.89` | `4.41` | `299.99` | `21238.94` | `5.55` | `290.5` | `18f034b92b5d` |
-| `nfcorpus-latency` | `sqlite_fts5` | `323` | `1.28` | `8.75` | `10.35` | `313.42` | `30508.84` | `17.84` | `43.3` | `e7973fe8602b` |
-| `nfcorpus-latency` | `sqlite_vec_stack` | `323` | `3.43` | `11.97` | `12.91` | `179.24` | `5240.09` | `19.04` | `58.4` | `c04e7061ec5b` |
-| `scale-latency-10k` | `fathomdb_track1` | `100` | `92.97` | `107.33` | `113.83` | `10.78` | `9.96` | `179.79` | `573.0` | `486ed098abef` |
-| `scale-latency-10k` | `lancedb_track1` | `100` | `3.76` | `4.62` | `5.11` | `257.69` | `19472.65` | `13.37` | `447.1` | `a1007b3f9aee` |
-| `scale-latency-10k` | `sqlite_fts5` | `100` | `28.87` | `38.01` | `45.05` | `35.18` | `25177.86` | `47.47` | `59.9` | `7e1f86ed9d7f` |
-| `scale-latency-10k` | `sqlite_vec_stack` | `100` | `36.21` | `46.16` | `52.94` | `27.92` | `4496.63` | `50.57` | `76.4` | `ae6c842ac958` |
-| `scale-latency-50k` | `lancedb_track1` | `100` | `6.82` | `7.89` | `12.14` | `142.54` | `49794.54` | `64.07` | `1019.6` | `5545cca7bf3f` |
-| `scale-latency-50k` | `sqlite_fts5` | `100` | `143.19` | `190.41` | `222.89` | `7.00` | `20892.95` | `237.80` | `212.6` | `466e272f0831` |
-| `scale-latency-50k` | `sqlite_vec_stack` | `100` | `170.59` | `220.28` | `258.86` | `5.95` | `4342.28` | `253.68` | `224.9` | `c0474e1caa5a` |
-| `scale-latency-100k` | `lancedb_track1` | `100` | `10.10` | `11.11` | `14.28` | `96.88` | `48297.97` | `125.76` | `1565.6` | `90cd7d40cdc5` |
-| `scale-latency-100k` | `sqlite_fts5` | `100` | `284.28` | `388.34` | `447.72` | `3.53` | `19494.54` | `479.44` | `406.3` | `39ef79155456` |
-| `scale-latency-100k` | `sqlite_vec_stack` | `100` | `339.92` | `431.49` | `499.92` | `2.97` | `4262.11` | `511.48` | `418.9` | `790a29923a32` |
+| Workload | Adapter | Queries | p50 (ms) | p95 (ms) | p99 (ms) | 95% CI (ms) | QPS | Ingest (items/s) | Storage (MiB) | Peak RSS (MiB) | `result_sha256` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `nfcorpus-latency` | `fathomdb_track1` | `323` | `63.72` | `74.35` | `80.03` | `64.25–64.98` | `15.47` | `6.91` | `66.82` | `509.5` | `bc59c8a03d79` |
+| `nfcorpus-latency` | `lancedb_track1` | `323` | `3.28` | `3.89` | `4.41` | `3.31–3.36` | `299.99` | `21238.94` | `5.55` | `290.5` | `18f034b92b5d` |
+| `nfcorpus-latency` | `sqlite_fts5` | `323` | `1.28` | `8.75` | `10.35` | `2.97–3.41` | `313.42` | `30508.84` | `17.84` | `43.3` | `e7973fe8602b` |
+| `nfcorpus-latency` | `sqlite_vec_stack` | `323` | `3.43` | `11.97` | `12.91` | `5.32–5.83` | `179.24` | `5240.09` | `19.04` | `58.4` | `c04e7061ec5b` |
+| `scale-latency-10k` | `fathomdb_track1` | `100` | `92.97` | `107.33` | `113.83` | `91.76–93.75` | `10.78` | `9.96` | `179.79` | `573.0` | `486ed098abef` |
+| `scale-latency-10k` | `lancedb_track1` | `100` | `3.76` | `4.62` | `5.11` | `3.84–3.92` | `257.69` | `19472.65` | `13.37` | `447.1` | `a1007b3f9aee` |
+| `scale-latency-10k` | `sqlite_fts5` | `100` | `28.87` | `38.01` | `45.05` | `27.69–29.16` | `35.18` | `25177.86` | `47.47` | `59.9` | `7e1f86ed9d7f` |
+| `scale-latency-10k` | `sqlite_vec_stack` | `100` | `36.21` | `46.16` | `52.94` | `35.04–36.60` | `27.92` | `4496.63` | `50.57` | `76.4` | `ae6c842ac958` |
+| `scale-latency-50k` | `lancedb_track1` | `100` | `6.82` | `7.89` | `12.14` | `6.89–7.13` | `142.54` | `49794.54` | `64.07` | `1019.6` | `5545cca7bf3f` |
+| `scale-latency-50k` | `sqlite_fts5` | `100` | `143.19` | `190.41` | `222.89` | `139.15–146.41` | `7.00` | `20892.95` | `237.80` | `212.6` | `466e272f0831` |
+| `scale-latency-50k` | `sqlite_vec_stack` | `100` | `170.59` | `220.28` | `258.86` | `164.20–171.82` | `5.95` | `4342.28` | `253.68` | `224.9` | `c0474e1caa5a` |
+| `scale-latency-100k` | `lancedb_track1` | `100` | `10.10` | `11.11` | `14.28` | `10.04–10.60` | `96.88` | `48297.97` | `125.76` | `1565.6` | `90cd7d40cdc5` |
+| `scale-latency-100k` | `sqlite_fts5` | `100` | `284.28` | `388.34` | `447.72` | `276.30–290.80` | `3.53` | `19494.54` | `479.44` | `406.3` | `39ef79155456` |
+| `scale-latency-100k` | `sqlite_vec_stack` | `100` | `339.92` | `431.49` | `499.92` | `328.69–343.71` | `2.97` | `4262.11` | `511.48` | `418.9` | `790a29923a32` |
 
 **What Track 1 proves and what it does not establish:**
 
@@ -124,30 +124,32 @@ Executed with `gemini-4-hydrogen` as reader/judge (`HITL-02`).
 
 ## Track 4 & TC5 — Cross-SDK Parity, Hardware Matrix & Vector Stage
 
-### CPU Track 4 (`windchill3`, commit `2144c419d`, `dirty: false`)
+### CPU Track 4 (`windchill3`, commit `2144c419d`, `dirty: false`, `0.8.35` binaries)
 
-- **`track4-scale-latency-1k` (`4/4 complete`):**
-  - Rust: `p50 = 0.195 ms`, `p95 = 2.940 ms`, `p99 = 3.108 ms`, `810.14 qps`, `2.12 MB` DB, `27.96 MB` RSS.
-  - Python: `p50 = 0.221 ms`, `p95 = 3.079 ms`, `p99 = 3.269 ms`, `777.32 qps`, `50.88 MB` RSS.
-  - TypeScript: `p50 = 0.299 ms`, `p95 = 3.649 ms`, `p99 = 6.071 ms`, `653.61 qps`, `109.81 MB` RSS.
-  - MCP: `p50 = 0.370 ms`, `p95 = 5.938 ms`, `p99 = 20.218 ms`, `477.95 qps`, `34.82 MB` RSS.
-- **`track4-retrieval-answer` (`8/8 complete`):** All 4 drivers (`rust`, `python`, `typescript`, `mcp`) achieved `recall_at_10 = 1.0`, `mrr = 1.0`, `ndcg_at_10 = 1.0`, `answer_accuracy = 1.0`, `answer_f1 = 1.0`, `groundedness = 1.0` (`$0` extractive).
-- **`track4-ops-parity`:** `18/20` complete + `2` expected MCP `unsupported_operation` (`frozen-search-expand-mcp`, `graph-search-expand-mcp`).
-- **`track4-ops-mutating`:** `31/36` complete + `5` expected MCP `unsupported_operation` (`frozen-context-create-mcp`, `mutating-erase-source-mcp`, `mutating-purge-mcp`, `mutating-write-mcp`, `mutating-write-options-mcp`) per `AC32-MCP-SAFETY-09`.
+- **`track4-scale-latency-1k` (`suite_attempt_id = 8ef074af93fc4fc58cef19396f49e0fd`, `4/4 complete`):**
+  - Rust: `p50 = 0.195 ms`, `95% CI = [0.966, 1.494] ms`, `p95 = 2.940 ms`, `p99 = 3.108 ms`, `810.14 qps`, `2.02 MiB` DB (`2,121,728` bytes), `26.7 MiB` RSS (`execution_config_sha256 = b9b3e0065123`, `result_sha256 = 89793339ab55`).
+  - Python: `p50 = 0.221 ms`, `95% CI = [1.017, 1.556] ms`, `p95 = 3.079 ms`, `p99 = 3.269 ms`, `777.32 qps`, `48.5 MiB` RSS (`execution_config_sha256 = 452b830d8cf8`, `result_sha256 = 2aadd250b3b5`).
+  - TypeScript: `p50 = 0.299 ms`, `95% CI = [1.197, 1.849] ms`, `p95 = 3.649 ms`, `p99 = 6.071 ms`, `653.61 qps`, `104.7 MiB` RSS (`execution_config_sha256 = f512a47aa584`, `result_sha256 = 073cecbec710`).
+  - MCP: `p50 = 0.370 ms`, `95% CI = [1.292, 3.015] ms`, `p95 = 5.938 ms`, `p99 = 20.218 ms`, `477.95 qps`, `33.2 MiB` RSS (`execution_config_sha256 = fdce1b6ce59f`, `result_sha256 = 4d414ee9faf0`).
+- **`track4-retrieval-answer` (`suite_attempt_id = 64de00f0ffc94280b0f8aeabb4b01c4d`, `8/8 complete`):** All 4 drivers (`rust`, `python`, `typescript`, `mcp`) achieved `recall_at_10 = 1.0`, `mrr = 1.0`, `ndcg_at_10 = 1.0`, `answer_accuracy = 1.0`, `answer_f1 = 1.0`, `groundedness = 1.0` (`$0` extractive; `retrieval-search` `execution_config_sha256 / result_sha256`: Rust `f309b8b61a9f / d0f964648864`, Python `8576a8571aba / 9944780b85a7`, TS `56767a08c557 / 48a492c3f59a`, MCP `b544cf553a31 / b70a4a7b2839`).
+- **`track4-ops-parity` (`suite_attempt_id = a44575db4e5c47789280980f9af6e302`, `18/20 complete`):** `18/20` complete + `2` expected MCP `unsupported_operation` (`frozen-search-expand-mcp`, `graph-search-expand-mcp`; `suite_config_sha256 = 5822f8a451e2`).
+- **`track4-ops-mutating` (`suite_attempt_id = e822b2dab9dc47e7b98d0cdf6c6534a4`, `31/36 complete`):** `31/36` complete + `5` expected MCP `unsupported_operation` (`frozen-context-create-mcp`, `mutating-erase-source-mcp`, `mutating-purge-mcp`, `mutating-write-mcp`, `mutating-write-options-mcp`) per `AC32-MCP-SAFETY-09` (`suite_config_sha256 = 879947ac7d07`).
 
 ### Hardware Matrix: RTX 3090 (`10k`, `n=100`, 5 reps) & Jetson Orin (`1k` + `24-doc` smoke)
 
-| Host / Suite | SDK | Status | p50 (ms) | p95 (ms) | p99 (ms) | QPS | DB Bytes | Peak RSS (MiB) |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| RTX 3090 `results-10k-rep5` | Rust | `complete` | `6.98` | `11.16` | `12.09` | `117.82` | `32,423,936` | `405.5` |
-| RTX 3090 `results-10k-rep5` | Python | `complete` | `7.10` | `11.33` | `11.65` | `116.10` | `32,423,936` | `424.9` |
-| RTX 3090 `results-10k-rep5` | TypeScript | `complete` | `7.06` | `12.04` | `12.67` | `114.45` | `32,428,032` | `510.2` |
-| RTX 3090 `results-10k-rep5` | MCP | `complete` | `7.01` | `15.14` | `784.50` | `21.11` | `32,448,512` | `403.6` |
-| Jetson Orin `results-1k` | Rust | `complete` | `0.53` | `5.45` | `6.59` | `468.69` | `765,952` | `269.6` |
-| Jetson Orin `results-1k` | Python | `complete` | `0.64` | `6.19` | `7.00` | `434.94` | `765,952` | `289.9` |
-| Jetson Orin `results-1k` | TypeScript | `complete` | `1.23` | `8.17` | `10.99` | `293.16` | `765,952` | `318.8` |
-| Jetson Orin `results-1k` | MCP | `complete` | `1.27` | `11.57` | `32.74` | `248.69` | `765,952` | `32.1` |
-| Jetson Orin `results-10k` (`24-doc` smoke) | Rust / Py / TS / MCP | `complete` | `18.08–22.49` | `30.28–40.97` | `31.48–2277.99` | `7.64–50.88` | `860,160` | `585.9–632.9` |
+Executed on pre-bump `0.8.34` binaries (frozen Schema `40` engine surface). Suite attempt IDs: RTX 3090 `results-10k-rep5` (`d2b4a772b28b456d8a1718ed39049832`), Jetson Orin `results-1k` (`ba1195e7c9f34e26904619f434912c48`), Jetson Orin `results-10k` (`0bedbdd828ff4808920a6beabb728642`).
+
+| Host / Suite | SDK | Status | p50 (ms) | 95% CI (ms) | p95 (ms) | p99 (ms) | QPS | DB (MiB) | Peak RSS (MiB) | `execution_config_sha256` / `result_sha256` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| RTX 3090 `results-10k-rep5` | Rust | `complete` | `6.98` | `8.06–8.89` | `11.16` | `12.09` | `117.82` | `30.92` | `405.5` | `d48bd260c5d7` / `36f4aadb72f3` |
+| RTX 3090 `results-10k-rep5` | Python | `complete` | `7.10` | `8.19–9.02` | `11.33` | `11.65` | `116.10` | `30.92` | `424.9` | `ca4ea53e76a4` / `1a3814983369` |
+| RTX 3090 `results-10k-rep5` | TypeScript | `complete` | `7.06` | `8.28–9.17` | `12.04` | `12.67` | `114.45` | `30.93` | `510.2` | `c2a1066b2552` / `a81e6a046b73` |
+| RTX 3090 `results-10k-rep5` | MCP | `complete` | `7.01` | `16.03–86.51` | `15.14` | `784.50` | `21.11` | `30.95` | `403.6` | `d1fa0744c6da` / `2e092333565f` |
+| Jetson Orin `results-1k` | Rust | `complete` | `0.53` | `1.71–2.55` | `5.45` | `6.59` | `468.69` | `0.73` | `269.6` | `ae22deefb5e3` / `ffaced9da21f` |
+| Jetson Orin `results-1k` | Python | `complete` | `0.64` | `1.85–2.76` | `6.19` | `7.00` | `434.94` | `0.73` | `289.9` | `b2fdf54dd336` / `3f6cd6901c85` |
+| Jetson Orin `results-1k` | TypeScript | `complete` | `1.23` | `2.79–4.02` | `8.17` | `10.99` | `293.16` | `0.73` | `318.8` | `edfc02b1e93e` / `a03b375467c0` |
+| Jetson Orin `results-1k` | MCP | `complete` | `1.27` | `2.73–5.51` | `11.57` | `32.74` | `248.69` | `0.73` | `32.1` | `648a0a1204ff` / `d7383b61d884` |
+| Jetson Orin `results-10k` (`24-doc` smoke) | Rust / Py / TS / MCP | `complete` | `18.08–22.49` | `18.71–239.51` | `30.28–40.97` | `31.48–2277.99` | `7.64–50.88` | `0.82` | `585.9–632.9` | `edb4cdab4252`/`b7baeea40c66` (Rust), `7886c61decc7`/`38d2f1b4ea4c` (Py), `7b7bc2246044`/`467c781f409a` (TS), `b2beeb72f55b`/`a936435dc3f9` (MCP) |
 
 ### TC5 Vector Stage (`tc5-rtx3090.json` vs `out-tc5-cpu-v2`)
 
@@ -157,13 +159,13 @@ Executed with `gemini-4-hydrogen` as reader/judge (`HITL-02`).
 **What Track 4 & TC5 prove and what they do not establish:**
 
 - Proves cross-SDK parity (`Rust`, `Python`, `TypeScript`, and read-only `MCP`) across `1k` CPU, `10k` RTX 3090 (`~114–118 qps` across Rust/Python/TS), `1k` Jetson Orin, and `recall_at_top_k = 1.0` on TC5 `10k` bit-kNN + exact-f32 rerank.
-- Does **not** establish CPU `10k`/`50k`/`100k` Track 4 dense-embedder throughput: `out-track4-scale-latency-v3` `50k`/`100k` cells are excluded, and clean CPU `track4-scale-latency-10k` hit `status = blocked` (`SchedulerError` after the `300s` `drain()` timeout; `50k`/`100k` scaling is covered by Track 1 `scale-latency`).
-- Jetson Orin `orin-track4/results-10k` (`database_bytes = 860,160`) is a `24-doc` smoke fixture and is **not** comparable to the `10k`-document RTX 3090 run (`database_bytes = 32,423,936`).
+- Does **not** establish CPU `10k`/`50k`/`100k` Track 4 dense-embedder throughput: `out-track4-scale-latency-v3` `50k`/`100k` cells are excluded, and clean CPU `track4-scale-latency-10k` (`suite_attempt_id = 6e3dd2142e7d4e71a033231673cb8077`) hit `status = blocked` (`SchedulerError` after the `300s` `drain()` timeout; `50k`/`100k` scaling is covered by Track 1 `scale-latency`).
+- Jetson Orin `orin-track4/results-10k` (`0.82 MiB` / `860,160` bytes) is a `24-doc` smoke fixture and is **not** comparable to the `10k`-document RTX 3090 run (`30.92 MiB` / `32,423,936` bytes).
 - `out-tc5-cpu-v2` (`device_unavailable`) is a CUDA preflight check, not a CPU vector-stage latency measurement.
 
 ---
 
 ## Cumulative LLM Spend Ledger & Reproduction
 
-- **Cumulative LLM spend (`HITL-02`):** `~$11.73` total across all audited Track 1/2/3 runs (`<= $50.00` approved cap), consisting of Track 1 `dc-live-smoke` (`$0.0125`), Track 2 live runs (`~$2.37` across full, subset, pilot, and smoke runs), and Track 3 `hipporag2-v3-cached` (`$9.1413`).
-- **Reproduction:** Benchmark drivers and configs live under `experiments/` (`experiments/run_track1.py`, `experiments/run_track2.py`, `experiments/run_track3.py`, `experiments/run_track4.py`, `experiments/sdk_drivers/`). Run `python3 experiments/run_track1.py --help` (and corresponding Track 2–4 entrypoints) after provisioning `.venv` via `bash scripts/setup-python-owned.sh --provision`.
+- **Cumulative LLM spend (`HITL-02`):** `$11.7322` (`~$11.73 <= $50.00` approved cap) across all audited Track 1/2/3 runs: clean Track 1 `dc-live-smoke` (`$0.012478`) + superseded Slice 30 Track 1 `dc-live-smoke` (`$0.012588`) + Track 2 complete runs (`$2.352913` across full, subset, pilot, and smoke runs) + Track 3 `hipporag2-v3-cached` (`$9.141265`) + Track 3 `hipporag2-live-cached` (`$0.212945`).
+- **Reproduction:** Benchmark runners, fixture builders, and configs live under `experiments/` (`experiments/competitive_runner.py`, `experiments/competitive_run.py`, `experiments/sdk_benchmark.py`, `experiments/prepare_track1_track4_fixtures.py`, `experiments/prepare_track2_track3_fixtures.py`, `experiments/tc5_gpu_v2.py`, `experiments/sdk_drivers/`, `experiments/configs/`). Run `python3 experiments/competitive_runner.py --help` and `python3 experiments/sdk_benchmark.py --help` after provisioning `.venv` via `bash scripts/setup-python-owned.sh --provision`.

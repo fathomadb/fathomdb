@@ -224,7 +224,7 @@ database (`0.8.35`) and re-ingest through the public write surface.
 
 Release qualification validates concrete workloads on named machines; it is
 not a general latency SLA. Current qualification and its limits are recorded
-in the [0.8.35 release status](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/dev/plans/runs/STATUS-0.8.34.md).
+in the [0.8.35 release status](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/dev/plans/runs/STATUS-0.8.35.md).
 
 Clients evaluating FathomDB for performance-sensitive workloads should still
 measure on their own corpus and hardware rather than treating a release-gate

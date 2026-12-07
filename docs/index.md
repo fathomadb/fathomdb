@@ -52,7 +52,7 @@ AArch64/glibc, macOS x64/arm64, and Windows x64. See the
 - [Positions](positions/index.md) — consumer-relevant technical
   positions (SDK parity, recovery surface, tokenizer policy,
   embedder identity).
-- [0.8.35 release notes](release-notes/0.8.34.md),
+- [0.8.35 release notes](release-notes/0.8.35.md),
   [0.8.32 release notes](release-notes/0.8.32.md),
   [0.8.31 release notes](release-notes/0.8.31.md), and earlier
   [0.8.30 release notes](release-notes/0.8.30.md).

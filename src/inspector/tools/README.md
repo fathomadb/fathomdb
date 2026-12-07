@@ -131,7 +131,7 @@ study is historical and removed.
 
 ## Installed 0.3.0 qualification
 
-Inspector targets FathomDB `0.8.34` (compiled schema `40`, `TABLE_MANIFEST`-backed
+Inspector targets FathomDB `0.8.35` (compiled schema `40`, `TABLE_MANIFEST`-backed
 admission, refusing Schema `39` and older) and retains
 the `D4 = B` Docker-free native Ubuntu 24.04 (`glibc 2.39`) qualification stack
 (Chromium + bundled SQLite + Landlock; zero Docker, Ubuntu 22.04, `openbox`,
@@ -311,7 +311,7 @@ replacing it. A fresh sibling stage is revalidated before Linux atomic
 `RENAME_NOREPLACE`. Failed or interrupted copy removes only that self-created
 stage; unrelated entries remain.
 
-For FathomDB `0.8.34` release automation, `.github/workflows/release.yml`
+For FathomDB `0.8.35` release automation, `.github/workflows/release.yml`
 includes the `build-inspector` job on `ubuntu-24.04`, which runs
 `cargo fetch --locked`, `package.sh`, `scripts/check-glibc-floor.sh --floor 2.39`,
 `local-release.py seal`, and `local-release.py verify --source`, stages

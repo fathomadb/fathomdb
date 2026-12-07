@@ -358,7 +358,7 @@ def _build_metrics(
     timings_ms: list[float],
     ingest_s: float,
     num_items: int,
-    storage_mib: float,
+    storage_mib: float = 0.0,
     totals: dict[str, float | int],
     context: dict[str, Any] | None = None,
 ) -> dict[str, float]:

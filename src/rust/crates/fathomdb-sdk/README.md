@@ -15,8 +15,8 @@ If you are writing a Rust application against FathomDB, depend on this crate.
 
 ## Status: pre-1.0, beta
 
-Release **0.8.34** is the current release candidate (publication pending; newest
-published release: `0.8.32`). It introduces store format **40** (`PRAGMA
+Release **0.8.35** is the current release candidate (publication pending; newest
+published release: `0.8.34`). It introduces store format **40** (`PRAGMA
 auto_vacuum = INCREMENTAL` on fresh databases), standing multi-version
 migration (`37 -> 38 -> 39 -> 40`) via explicit offline `fathomdb migrate` and
 opt-in `OpenOptions::with_migrate`, governed Day-2 maintenance
@@ -32,13 +32,13 @@ change between micro releases.
 ## Install
 
 ```bash
-cargo add fathomdb-sdk@=0.8.34
+cargo add fathomdb-sdk@=0.8.35
 ```
 
 To enable the pinned default embedder, add `--features default-embedder` to
 that command. Model use can download weights; the example below requires no
 model feature. See the
-[Rust install guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.34/docs/install/rust.md).
+[Rust install guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/docs/install/rust.md).
 
 ## Example
 
@@ -75,8 +75,8 @@ fn main() -> fathomdb_sdk::Result<()> {
 identity under the default autonomous policy. Stores using explicit-maintenance
 policy require the exclusive maintenance API; queued intents do not delete or
 hide rows, and only a Complete result certifies cleanup. See the
-[maintenance guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.34/docs/operations/erasure.md)
-and the [SDK reference](https://github.com/fathomadb/fathomdb/blob/release/0.8.34/docs/reference/rust-sdk.md)
+[maintenance guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/docs/operations/erasure.md)
+and the [SDK reference](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/docs/reference/rust-sdk.md)
 for hybrid search, graph operations, Day-2 `backup` / `compact`, opt-in
 `OpenOptions::with_migrate`, and option defaults.
 
@@ -113,7 +113,7 @@ cross-encoder caches before success. Loading, cache waits, inference or another
 release returns `ErrorKind::Overloaded` immediately and changes neither cache.
 Empty/repeated calls construct nothing; healthy later calls reload on demand.
 Engine-owned Mean providers close separately with their Engine. Terminal CUDA
-loss still requires process restart. See [model lifetime](https://github.com/fathomadb/fathomdb/blob/release/0.8.34/docs/embedder.md#release-module-models).
+loss still requires process restart. See [model lifetime](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/docs/embedder.md#release-module-models).
 
 ## Not in this crate
 

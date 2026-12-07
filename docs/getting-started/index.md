@@ -6,7 +6,7 @@ AArch64/glibc, macOS x64/arm64, and Windows x64. See the
 
 ## Where to go
 
-- [0.8.35 release notes](../release-notes/0.8.34.md) — release changes,
+- [0.8.35 release notes](../release-notes/0.8.35.md) — release changes,
   compatibility boundaries, and schema migration guidance.
 
 - [Quickstart](quickstart.md) — install, open, write, search,

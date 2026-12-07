@@ -576,11 +576,13 @@ def test_real_python_fts_rerun_has_distinct_safe_receipts(tmp_path: Path):
     assert driver.is_file()
     native = Path(_fathomdb.__file__)
     runtime = Path(sys.executable).resolve()
+    import fathomdb
+
     arm_manifest = {
         "schema_version": "sdk.arm.v1",
         "sdk": "python",
-        "sdk_version": "0.8.27",
-        "engine_revision": "local-synthetic-0.8.27",
+        "sdk_version": fathomdb.__version__,
+        "engine_revision": f"local-synthetic-{fathomdb.__version__}",
         "dependency_closure_sha256": "0" * 64,
         "wrapper_sha256": sdk_benchmark.wrapper_sha256("python"),
         "features": [],
@@ -772,11 +774,13 @@ def test_answer_case_binds_same_attempt_retrieval_and_scores(tmp_path: Path):
     driver = root / "experiments/sdk_drivers/python_driver.py"
     native = Path(_fathomdb.__file__)
     runtime = Path(sys.executable).resolve()
+    import fathomdb
+
     arm = {
         "schema_version": "sdk.arm.v1",
         "sdk": "python",
-        "sdk_version": "0.8.27",
-        "engine_revision": "local-synthetic-0.8.27",
+        "sdk_version": fathomdb.__version__,
+        "engine_revision": f"local-synthetic-{fathomdb.__version__}",
         "dependency_closure_sha256": "0" * 64,
         "wrapper_sha256": sdk_benchmark.wrapper_sha256("python"),
         "features": [],

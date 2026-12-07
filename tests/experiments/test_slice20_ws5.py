@@ -72,7 +72,7 @@ def test_mcp_tool_args_mutual_exclusion_rules():
     # expand: omit as_of when frozen_context is set
     expand_frozen = mcp_driver._mcp_tool_args(
         "expand",
-        {"id": "q1", "text": "doc-1"},
+        {"id": "q1", "text": "doc-1", "seed_id": "doc-1"},
         {"depth": 2, "frozen_context": "fc-123", "view": {"valid_as_of": 1700000000}},
         operation_id="graph.expand",
     )

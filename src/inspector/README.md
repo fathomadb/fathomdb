@@ -11,7 +11,7 @@ dependency/source investigation, retained history and actual frozen graph eviden
 (adopted in Inspector 0.2.0).
 Slice 60 adds bounded A/B observation comparison and complete person investigation,
 and `0.8.34` adds whole-database hot backup and streaming logical export v2.
-The source package targets FathomDB `0.8.34` (compiled Schema `40`, validated
+The source package targets FathomDB `0.8.35` (compiled Schema `40`, validated
 from `fathomdb_schema::TABLE_MANIFEST` plus the 8-column `vec0` `scope TEXT`
 shape guard) on native Ubuntu 24.04 (`glibc 2.39`) with outside-`body` node/edge
 `properties` inspection, an active-`scope` switcher and per-view scope filters
@@ -27,7 +27,7 @@ local candidate distributions promote to ignored `dist/inspector/0.3.0/`
 (`dist/inspector/0.2.1/` and `dist/inspector/0.2.0/` remain separate). No
 human-validation claim is made.
 
-This branch targets the `0.8.34` Engine/schema (compiled format `40`).
+This branch targets the `0.8.35` Engine/schema (compiled format `40`).
 Inspector admits Schema `40` stores and cleanly refuses Schema `39`
 (`0.8.32`) and older or missing-layout stores without mutating files.
 

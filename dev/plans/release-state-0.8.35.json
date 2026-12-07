@@ -111,7 +111,7 @@
         40,
         45
       ],
-      "status": "NOT_STARTED",
+      "status": "IN_PROGRESS",
       "sha": null,
       "design_refs": [
         "dev/plans/0.8.35/plan.md",
@@ -161,9 +161,9 @@
     "unruled": []
   },
   "publish_gate": {
-    "status": "PREWORK_OPEN",
+    "status": "AWAITING_HITL_AUTHORIZATION",
     "publication_authorized": false,
-    "scope": "Phase A Prework (Slices 0-9) in progress on dev/0.8.35; Slice 10+ execution and v0.8.35 publication require explicit HITL gates."
+    "scope": "Slices 10, 20, 25, 30, 40, and 45 landed on dev/0.8.35; Slice 50 (AUDIT-DOCS-AND-PUBLISH) is IN_PROGRESS. Merging to main, cutting release/0.8.35, and tagging v0.8.35 require explicit HITL authorization."
   },
   "release_readiness": {
     "status": "IN_PROGRESS",

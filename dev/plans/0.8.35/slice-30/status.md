@@ -1,6 +1,6 @@
 # Slice 30 Status — `TRACKS-ONE-FOUR`
 
-- **State:** `IN_PROGRESS` (CPU `x86_64`, code/configs, `$0` validation, live `gemini-4-hydrogen` smoke, and Jetson Orin `ARM64` / Tegra CUDA Track 4 runs complete; held-out external Design-Controls corpus `HITL-03` pending user confirmation)
+- **State:** `LANDED` (CPU `x86_64`, code/configs, `$0` validation, live `gemini-4-hydrogen` smoke, Jetson Orin `ARM64` / Tegra CUDA Track 4, and RTX 3090 `GPU 0` CUDA Track 4 `10k` + `TC5` complete; `HITL-03` held-out Design-Controls corpus availability disclosed in `docs/benchmarks/` per Slice 50)
 - **Code / Config SHA:** `29d6f3ec3` (`dev/0.8.35`)
 - **Adversarial Code Review:** Carbon (`Model: "pro"`) -> **`VERDICT: APPROVE`** (`37b82bee4..adbfce3e3`, plus `29d6f3ec3` `gemini-hydrogen` -> `gemini-4-hydrogen` alias fix)
 - **Verification on `adbfce3e3` / `29d6f3ec3` / `4d2856f94`:**

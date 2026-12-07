@@ -63,8 +63,8 @@
         20,
         25
       ],
-      "status": "IN_PROGRESS",
-      "sha": null,
+      "status": "LANDED",
+      "sha": "433984a3a",
       "design_refs": [
         "dev/plans/0.8.35/plan.md",
         "dev/plans/0.8.35/scope.md",
@@ -122,14 +122,14 @@
     10,
     20,
     25,
+    30,
     40,
     45
   ],
   "remaining_ladder": [
-    30,
     50
   ],
-  "next_slice": 30,
+  "next_slice": 50,
   "decisions": {
     "ruled": [
       {

@@ -106,7 +106,7 @@ async def _run_graphiti_live(
     llm_cfg = LLMConfig(api_key=api_key, model=model_name)
     llm_client = GeminiClient(config=llm_cfg)
     embedder = GeminiEmbedder(
-        config=GeminiEmbedderConfig(api_key=api_key, model=embed_model)
+        config=GeminiEmbedderConfig(api_key=api_key, embedding_model=embed_model)
     )
     cross_encoder = GeminiRerankerClient(config=llm_cfg)
     graphiti = Graphiti(

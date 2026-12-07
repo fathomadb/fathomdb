@@ -182,7 +182,7 @@ expect_rc() {
 
 # expect_out <regex> <desc>
 expect_out() {
-  if printf '%s' "$OUT" | grep -qE "$1"; then
+  if grep -qE -- "$1" <<<"$OUT"; then
     pass "$2"
   else
     fail "$2 — expected output matching /$1/; got: $OUT"
@@ -191,7 +191,7 @@ expect_out() {
 
 # expect_no_out <regex> <desc>
 expect_no_out() {
-  if printf '%s' "$OUT" | grep -qE "$1"; then
+  if grep -qE -- "$1" <<<"$OUT"; then
     fail "$2 — output must NOT match /$1/; got: $OUT"
   else
     pass "$2"

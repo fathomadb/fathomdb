@@ -115,7 +115,7 @@ expect_rc() {
 
 # expect_out <regex> <desc>
 expect_out() {
-  if printf '%s' "$OUT" | grep -qE "$1"; then
+  if grep -qE -- "$1" <<<"$OUT"; then
     pass "$2"
   else
     fail "$2 — expected output matching /$1/; got: $OUT"
@@ -127,10 +127,10 @@ expect_out() {
 expect_routes_to_hitl() {
   local desc="$1"
   local ok=1
-  printf '%s' "$OUT" | grep -q 'this re-opens' || ok=0
-  printf '%s' "$OUT" | grep -q 'HITL sign-off' || ok=0
-  printf '%s' "$OUT" | grep -q 'DO NOT update the pin to make this pass' || ok=0
-  printf '%s' "$OUT" | grep -q 'failure mode this gate exists to' || ok=0
+  grep -qF -- 'this re-opens' <<<"$OUT" || ok=0
+  grep -qF -- 'HITL sign-off' <<<"$OUT" || ok=0
+  grep -qF -- 'DO NOT update the pin to make this pass' <<<"$OUT" || ok=0
+  grep -qF -- 'failure mode this gate exists to' <<<"$OUT" || ok=0
   if [ "$ok" -eq 1 ]; then
     pass "$desc routes the reader to the HITL for a fresh sign-off"
   else

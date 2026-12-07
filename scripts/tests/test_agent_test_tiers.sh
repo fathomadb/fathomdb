@@ -268,7 +268,7 @@ expect_group_labels() {
   fi
 }
 expect_group_labels rust "test-rust test-check-low-core-concurrency"
-expect_group_labels python "test-python test-python-native-receipt"
+expect_group_labels python "test-program-experiment-native test-python test-python-native-receipt"
 expect_group_labels ts "test-ts test-napi-build-hermetic-executable"
 expect_group_labels heavy-slices "test-heavy-engine-slice-suites test-heavy-sdk-slice-suites test-slice30-g-cli test-tegra-node-early-cuinit test-slice45-fuse-enospc-hardlink test-slice45-lifecycle-soak"
 

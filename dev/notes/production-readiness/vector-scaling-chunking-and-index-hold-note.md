@@ -21,16 +21,13 @@ scope: Items 5, 6, and 7 from 2026-11-29 owner review (queued to revisit in-sess
 
 ---
 
-## 2. Chunked Embedding — Evidence-Gated Re-Evaluation (Item 6)
+## 2. Chunked Embedding — CLOSED (`2026-12-08`, `TC-2a9f89fa`)
 
-- **Owner Direction:** Do **not** implement chunked embedding until we empirically prove *where* retrieval/answer performance improves enough to pay for the latency and storage overhead. Prior experiments (archived at `2b750478b^:dev/design/long-record-embedding.md` and `2b750478b^:dev/design/overflow-chunking-reevaluation.md`) found flat pooled hybrid recall (`0.000`) while multiplying O(N) vector rows by 3–5×.
-- **Hypothesis to Investigate When Resumed (Was the Test Set Misaligned?):**
-  - Prior corpora had two masking effects:
-    1. Turn-level datasets (`LoCoMo` turns, `Memex` extraction gold) had ~0% of gold past the 512-token cut.
-    2. On session/article datasets where 19–37% of gold *was* past 512 tokens, the **vector arm alone gained +0.086 R@10**, but FathomDB's **3:1 text-dominant RRF (`RRF_WEIGHT_TEXT = 3.0`, `RRF_WEIGHT_VECTOR = 1.0`)** let FTS5 (which indexes the full record with no 512-token cut) rescue lexical-overlap queries, flattening pooled hybrid gain.
-  - Answer-level evaluation (`Tripwire T1`) has never been run.
-- **Discriminating Test Set Needed Before Any Chunking Commit:**
-  - Long records (`1,000–8,000+` tokens) with gold evidence strictly past token 512 **AND** low-lexical-overlap / paraphrased / conceptual queries where FTS5 cannot rescue retrieval, evaluated on both retrieval recall and end-to-end answer quality + EP-17 match-centered snippet accuracy, weighed against CS64/vector-scan latency cost (`2b750478b^:dev/design/overflow-chunking-reevaluation.md` § 4).
+- **Disposition (`2026-12-08`):** **Fixed-window overflow chunking in FathomDB is closed.** A discriminating long-document `T1` evaluation (documents of `1k–8k+` tokens, gold evidence strictly past token `512`, paraphrased low-lexical-overlap queries) proved that caller-owned structure-aware chunking significantly outperforms fixed-window overflow chunking (`p = 0.006`) because section headers, transcript timestamps, and document boundaries are content-type-specific. Meanwhile, bounded **Best-Window CE** recovers most of the ranking and abstention gain at `1×` records and `1×` vector storage without multiplying the linear vector scan.
+- **Engine outcome:**
+  - `_fathomdb_vector_spans` remains single-window (`window_number = 0`) for stored-head coverage telemetry (`Format 35+`).
+  - Callers own structure-aware splitting; FathomDB delivers opt-in bounded **Best-Window CE + winning UTF-8 byte span** wired to `EP-17` and general `filterable`-property **`collapse_by` / `max_per_group`** in [`0.8.38/scope.md`](../../plans/0.8.38/scope.md).
+  - Standing ledger todo `TC-2a9f89fa-5302-44b7-a14e-97b9d9cbde90` is closed.
 
 ---
 
@@ -49,7 +46,7 @@ scope: Items 5, 6, and 7 from 2026-11-29 owner review (queued to revisit in-sess
     in **`0.8.36` Phase 2 (`Slices 30–70`)** — see
     [0.8.36 scope](../../plans/0.8.36/scope.md) and
     [0.8.36 plan](../../plans/0.8.36/plan.md). **Item 6 (Tripwire `T1`
-    chunked-embedding hold) remains ACTIVE** pending discriminating long-record
-    answer-level evidence.
+    overflow-chunking hold) is CLOSED (`2026-12-08`)** in favor of caller-owned
+    structure-aware chunking plus opt-in bounded Best-Window CE in `0.8.38`.
   - Long-term (`> 2M` vectors, post-`0.8.36` when scale evidence demands it):
     engine-owned IVF-over-partition-keys or DiskANN stored inside SQLite pages.

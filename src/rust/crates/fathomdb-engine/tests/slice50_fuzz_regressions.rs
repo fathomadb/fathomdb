@@ -772,7 +772,7 @@ fn fuzz_regression_wire_codecs_archives_writes_and_actuation() {
     // Non-matching include_vectors / invalid policy / bad span bounds must fail closed.
     let mismatch = serde_json::json!({
         "format_version": LOGICAL_EXPORT_FORMAT_V1,
-        "schema_version": 40,
+        "schema_version": fathomdb_schema::SCHEMA_VERSION,
         "include_audit": false,
         "include_vectors": true,
         "physical_erasure_policy": "autonomous",
@@ -863,7 +863,7 @@ fn fuzz_regression_export_restore_and_corrupt_open_recovery() {
     // 1. Adversarial logical archive restore with invalid row_kind / invalid state / invalid properties JSON.
     let bad_restore_json = serde_json::json!({
         "format_version": LOGICAL_EXPORT_FORMAT_V1,
-        "schema_version": 40,
+        "schema_version": fathomdb_schema::SCHEMA_VERSION,
         "include_audit": false,
         "include_vectors": false,
         "physical_erasure_policy": "autonomous",

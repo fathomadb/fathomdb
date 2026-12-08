@@ -43,7 +43,12 @@ import {
   ProjectionGenerationError,
   rethrowTyped,
 } from "./errors.js";
-import { decodeNativeProperties, type PropertyEntityClass, type PropertyMap } from "./properties.js";
+import {
+  decodeNativeProperties,
+  encodePropertyPredicate,
+  type PropertyEntityClass,
+  type PropertyMap,
+} from "./properties.js";
 import { validateFfiString } from "./validation.js";
 import { nativeFrozenContext } from "./search.js";
 import type {
@@ -402,6 +407,8 @@ function toNativeFilterTerm(t: FilterTerm): NativeFilterTermInput {
       return { term: "status", valueStr: t.value };
     case "json":
       return { term: "json", predicate: toNativePredicate(t.predicate) };
+    case "property":
+      return { term: "property", propertyPredicate: encodePropertyPredicate(t.predicate) };
   }
 }
 

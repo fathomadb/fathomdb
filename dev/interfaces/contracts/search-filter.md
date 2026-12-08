@@ -51,9 +51,17 @@ Design authority: [`retrieval.md`](../../design/retrieval.md) and
   equality predicates on `Filterable` node projections; non-empty `attributes`
   excludes edge hits), and `property_predicates` (flat typed inline-property
   comparisons `eq | ne | lt | lte | gt | gte`).
-- **Unified `Filter` / `Predicate`:** Lowered via `Filter::to_search_filter()`
-  when passed to search; converting a `SearchFilter` carrying `attributes` to
-  `Filter` or lowering an unsupported `Json` term fails with `InvalidFilter`.
+- **Unified `Filter` / `Predicate`:** Closed six-variant grammar (`SourceType`,
+  `Kind`, `CreatedAfter`, `Status`, `Json`, `Property(PropertyPredicate)`)
+  across Rust, Python (`fathomdb.filter.Property`), and TypeScript
+  (`{ term: "property", predicate }`). Lowered via `Filter::to_search_filter()`
+  when passed to search (and `from_search_filter` / `searchFilterToFilter` in
+  reverse, preserving `property_predicates`); converting a `SearchFilter`
+  carrying `attributes` to `Filter` or lowering an unsupported `Json` term
+  fails with `InvalidFilter`. Under default active `ReadView`, `read.list` and
+  `read.canonical_page` drive selective `property_predicates` (`eq`, ranges)
+  directly from the `canonical_property_values_{text,num,bool}_idx` covering
+  indexes rather than scanning `canonical_nodes`.
 - **`ReadView`:** Carries `valid_as_of` (optional epoch seconds; default now),
   `include_superseded` (default `false`), `include_inactive` (default `false`),
   and `include_out_of_window` (default `false`). Independent flags widen only

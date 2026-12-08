@@ -87,9 +87,13 @@ Cross-language contract for all governed mutation paths (`engine.write`,
 
 ## 5. Atomic actuation (`engine.actuate`) & `PutLatestState`
 
-- `engine.actuate(ActuationBatchV1)` executes a bounded, strict-only atomic
-  transaction with idempotent `(scope, operation_id)` replay and optional CAS
-  `expected_write_boundary` precondition.
+- `engine.actuate(ActuationBatchV1)` executes a bounded (**`1..=128`
+  operations**, schema-enforced on `_fathomdb_actuation_receipts`), strict-only
+  atomic transaction with idempotent `(scope, operation_id)` replay and
+  optional CAS `expected_write_boundary` precondition. Larger multi-record
+  derivations should split across sequential actuation batches (or use
+  `engine.write` when CAS / derived-dependency actuation receipts are not
+  needed).
 - Supported actuation operations:
   - `PutCanonicalNode`, `PutDerivedNode`, `PutDerivedEdge`
   - `RegisterSourceDependency`, `TransitionLifecycle`

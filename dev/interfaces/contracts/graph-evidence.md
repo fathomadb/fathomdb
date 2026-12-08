@@ -21,8 +21,11 @@ and [`ADR-0.8.32 #103`](../../adr/ADR-0.8.32-frozen-read-additive-stability-and-
 ## 1. Bounded graph traversal (`graph.*`)
 
 - **`graph.neighbors(logical_id, depth, direction?, view?)`:** Bounded neighbor
-  traversal (`depth` `1..=3`, default `direction = "both"`) respecting
-  `ReadView` and `ScopePolicy`.
+  traversal (`depth` `1..=3`, default `direction = "both"`, engine-enforced hard
+  cap of **`50`** results) respecting `ReadView` and `ScopePolicy`. Callers
+  needing larger bounded fan-out should use `graph.expand` (`result_limit` with
+  `max_work_units <= 10,000`) or indexed property reads via `read.canonical_page`
+  / `read.list`.
 - **`graph.search_expand(query, options)`:** Ranked search (`search_limit`
   default `10`, valid `1..=100`) followed by bounded neighbor expansion (per-root
   graph-neighbor hard cap `50`).

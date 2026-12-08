@@ -123,12 +123,17 @@ before Path A's heavy schema, migration, and storage-engine slices begin.
   post-`drain()` WAL auto-checkpoint policy changes:** stay in `0.8.37`
   ([0.8.37/scope.md](../0.8.37/scope.md)).
 - **No CPU embedder backend swaps (`ort` / int8 BGE), multi-hop `graph.expand`
-  ranking changes, `collapse_by` parent collapsing, or answer-attribution
-  snippet rewrites:** stay in `0.8.38` ([0.8.38/scope.md](../0.8.38/scope.md))
-  so `0.8.36` Phase 2 preserves exact retrieval parity against `0.8.34`/`0.8.35`.
+  ranking changes, `O1` Best-Window CE, `O4` `collapse_by` group collapsing,
+  `F3` `PropertyPredicate` `in`/OR groups, `O8` raw CE logits, or
+  answer-attribution snippet rewrites:** stay in `0.8.38`
+  ([0.8.38/scope.md](../0.8.38/scope.md)) so `0.8.36` Phase 2 preserves exact
+  retrieval parity against `0.8.34`/`0.8.35`.
 - **No Path B partitioned IVF-Flat index:** deferred to post-1.0 backlog until
   single-partition workloads exceed Path A's `~2–4M` envelope.
-- **No overflow chunked embedding beyond 512 tokens:** remains evidence-gated
-  on the `T1` tripwire (`0.8.38`).
+- **No engine-owned fixed-window overflow chunking beyond 512 tokens:** closed
+  `2026-12-08` (`TC-2a9f89fa`); callers own structure-aware chunking,
+  `_fathomdb_vector_spans` remains single-window (`window_number = 0`), and
+  engine-side long-document gain is slotted as opt-in bounded Best-Window CE in
+  `0.8.38`.
 - **No weakening of durability, WAL, physical erasure, frozen-read, or
   low-core concurrency guarantees.**

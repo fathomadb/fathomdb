@@ -639,11 +639,17 @@ Return the database's content-free visibility snapshot (`schema_version`,
 `projection_cursor`) on one deferred reader transaction without acquiring the
 writer lock. Raises `ClosingError` after close.
 
-### `read.list(engine, kind, predicates=None, *, limit=100) -> list[NodeRecord]`
+### `read.list(engine, kind, predicates=None, *, limit=100, filter=None, view=None) -> list[NodeRecord]`
 
-*(G4 / Slice 35)* List **active** `canonical_nodes` of the given `kind`
-(`superseded_at IS NULL`), optionally filtered by a list of closed
-`Predicate` dicts (AND-combined), up to `limit` rows (default 100).
+*(G4 / Slice 35; unified `Filter` + `Property` parity)* List **active**
+`canonical_nodes` of the given `kind` (`superseded_at IS NULL`), optionally
+filtered by either a list of closed `Predicate` dicts (AND-combined) **or** a
+unified `fathomdb.Filter` (including `fathomdb.filter.Property(PropertyPredicate)`
+over declared `filterable` properties), up to `limit` rows (default 100),
+optionally scoped by `view: ReadView | None`. Passing both `predicates` and
+`filter` raises `ValueError`. Under default active `ReadView`, selective
+`Property` predicates (`eq`, ranges) drive directly from the
+`canonical_property_values_*_idx` covering indexes.
 
 Each predicate dict has the shape:
 

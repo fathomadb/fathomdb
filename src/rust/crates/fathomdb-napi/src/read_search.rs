@@ -590,11 +590,12 @@ pub async fn read_list(
 }
 
 /// 0.8.11 Slice 40 (#17) — one term of the unified `Filter` grammar. `term` ∈
-/// `{"source_type","kind","created_after","status","json"}`. For the four
-/// shorthand terms set `valueStr`/`valueInt`; for `json` set `predicate`.
+/// `{"source_type","kind","created_after","status","json","property"}`. For
+/// the four shorthand terms set `valueStr`/`valueInt`; for `json` set
+/// `predicate`; for `property` set `propertyPredicate`.
 #[napi(object)]
 pub struct FilterTermInput {
-    /// Discriminator: source_type | kind | created_after | status | json.
+    /// Discriminator: source_type | kind | created_after | status | json | property.
     pub term: String,
     /// String value for source_type/kind/status terms.
     pub value_str: Option<String>,
@@ -602,6 +603,8 @@ pub struct FilterTermInput {
     pub value_int: Option<i64>,
     /// The G4 predicate for a `json` term.
     pub predicate: Option<PredicateInput>,
+    /// Typed inline-property predicate for a `property` term.
+    pub property_predicate: Option<PropertyPredicateInput>,
 }
 
 pub(crate) fn napi_filter_term_to_rust(term: FilterTermInput) -> Result<RustFilterTerm> {
@@ -624,9 +627,19 @@ pub(crate) fn napi_filter_term_to_rust(term: FilterTermInput) -> Result<RustFilt
             })?;
             Ok(RustFilterTerm::Json(napi_predicate_to_rust(pred)?))
         }
+        "property" => {
+            let pred = term.property_predicate.ok_or_else(|| {
+                typed_error(
+                    CODE_INVALID_FILTER,
+                    "property term requires propertyPredicate",
+                    JsonValue::Null,
+                )
+            })?;
+            Ok(RustFilterTerm::Property(property_predicate_input_to_rust(pred)?))
+        }
         other => Err(typed_error(
             CODE_INVALID_FILTER,
-            format!("unknown filter term '{other}'; expected source_type/kind/created_after/status/json"),
+            format!("unknown filter term '{other}'; expected source_type/kind/created_after/status/json/property"),
             JsonValue::Null,
         )),
     }

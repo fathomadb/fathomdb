@@ -20,9 +20,9 @@ Two backends, two lowerings:
   constant-fold vs the partition ``kind`` via ``resolve_source_type``), so the
   constant-fold is never re-implemented (and cannot drift) in Python.
 
-Closed grammar (inherits ADR-0.8.0): exactly five term variants; no DSL, no
-fused/unchecked builders, implicit AND, values bound as parameters. Cross-binding
-parity with the TypeScript ``Filter`` (``surface.test`` / filter suites).
+Closed grammar (inherits ADR-0.8.0): six term variants (including ``Property``);
+no DSL, no fused/unchecked builders, implicit AND, values bound as parameters.
+Cross-binding parity with the TypeScript ``Filter`` (``surface.test`` / filter suites).
 """
 
 from __future__ import annotations
@@ -32,9 +32,9 @@ from dataclasses import dataclass, field
 from typing import Any, Union
 
 from fathomdb.errors import InvalidFilterError
-from fathomdb.types import SearchFilter
+from fathomdb.types import PropertyPredicate, SearchFilter
 
-# ----- the five closed FilterTerm variants (mirror the Rust enum) -----------
+# ----- the six closed FilterTerm variants (mirror the Rust enum) ------------
 
 
 @dataclass(frozen=True)
@@ -77,7 +77,15 @@ class Json:
     predicate: dict[str, Any]
 
 
-FilterTerm = Union[SourceType, Kind, CreatedAfter, Status, Json]
+@dataclass(frozen=True)
+class Property:
+    """Typed scalar predicate evaluated against a declared ``filterable`` node
+    property. Accepted on both ``search`` and ``read.list``."""
+
+    predicate: PropertyPredicate
+
+
+FilterTerm = Union[SourceType, Kind, CreatedAfter, Status, Json, Property]
 
 _VEC0_JSON_REJECT = (
     "arbitrary json-path predicate not supported on search_filtered; it would "
@@ -94,13 +102,14 @@ class Filter:
     terms: tuple[FilterTerm, ...] = field(default_factory=tuple)
 
     def to_search_filter(self) -> SearchFilter:
-        """vec0 (``search``) backend dispatch. Typed-rejects a :class:`Json`
-        term (D3 no-demotion guarantee); otherwise returns the closed
+        """Search backend dispatch. Typed-rejects a :class:`Json` term
+        (D3 no-demotion guarantee); otherwise returns the closed
         ``SearchFilter`` sugar (canonical-order-independent of term order)."""
         source_type: str | None = None
         kind: str | None = None
         created_after: int | None = None
         status: str | None = None
+        property_predicates: builtins.list[PropertyPredicate] = []
         for term in self.terms:
             if isinstance(term, SourceType):
                 source_type = term.value
@@ -110,6 +119,12 @@ class Filter:
                 created_after = term.value
             elif isinstance(term, Status):
                 status = term.value
+            elif isinstance(term, Property):
+                if not isinstance(term.predicate, PropertyPredicate):
+                    raise InvalidFilterError(
+                        f"Property term requires PropertyPredicate, got {type(term.predicate).__name__}"
+                    )
+                property_predicates.append(term.predicate)
             elif isinstance(term, Json):
                 raise InvalidFilterError(_VEC0_JSON_REJECT)
             else:  # pragma: no cover - defense in depth
@@ -119,12 +134,13 @@ class Filter:
             kind=kind,
             created_after=created_after,
             status=status,
+            property_predicates=property_predicates,
         )
 
     def to_native_terms(self) -> builtins.list[dict[str, Any]]:
         """``read.list`` backend: term dicts for the native ``read_list_filter``.
         The engine performs the authoritative total dispatch (constant-folds +
-        ``json_extract``)."""
+        ``json_extract`` + indexed ``canonical_property_values``)."""
         out: builtins.list[dict[str, Any]] = []
         for term in self.terms:
             if isinstance(term, SourceType):
@@ -137,6 +153,19 @@ class Filter:
                 out.append({"term": "status", "value": term.value})
             elif isinstance(term, Json):
                 out.append({"term": "json", "predicate": term.predicate})
+            elif isinstance(term, Property):
+                if not isinstance(term.predicate, PropertyPredicate):
+                    raise InvalidFilterError(
+                        f"Property term requires PropertyPredicate, got {type(term.predicate).__name__}"
+                    )
+                out.append(
+                    {
+                        "term": "property",
+                        "key": term.predicate.key,
+                        "op": term.predicate.op,
+                        "value": term.predicate.value,
+                    }
+                )
             else:  # pragma: no cover - defense in depth
                 raise InvalidFilterError(f"unknown filter term: {term!r}")
         return out
@@ -149,9 +178,9 @@ def from_search_filter(sf: SearchFilter) -> Filter:
     Projected-attribute predicates deliberately have no unified grammar term;
     reject them rather than dropping a caller constraint.
     """
-    if sf.attributes or sf.property_predicates:
+    if sf.attributes:
         raise InvalidFilterError(
-            "projected attribute or property predicates are not supported by the unified Filter grammar"
+            "projected attribute predicates are not supported by the unified Filter grammar"
         )
     terms: list[FilterTerm] = []
     if sf.source_type is not None:
@@ -162,6 +191,8 @@ def from_search_filter(sf: SearchFilter) -> Filter:
         terms.append(CreatedAfter(sf.created_after))
     if sf.status is not None:
         terms.append(Status(sf.status))
+    for pred in sf.property_predicates:
+        terms.append(Property(pred))
     return Filter(tuple(terms))
 
 
@@ -173,5 +204,6 @@ __all__ = [
     "CreatedAfter",
     "Status",
     "Json",
+    "Property",
     "from_search_filter",
 ]

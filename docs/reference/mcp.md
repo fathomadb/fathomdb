@@ -96,7 +96,7 @@ store with `allow_writes: true` + writable `scope`) expose **9 tools**.
 | `fetch` | Read + Write | Logical-ref retrieval (`l:<id>`) or exact frozen-evidence resolution (`frozen_context` + `evidence_refs` / `graph_evidence_refs`). |
 | `expand` | Read + Write | Bounded graph expansion with optional `frozen_context` and `include_evidence_refs`. |
 | `feedback` | Read + Write | Record agent relevance labels against a cached hybrid `response_id`. |
-| `actuate` | Write-enabled only | Atomic strict-only `ActuationBatchV1` (`PutCanonicalNode`, `PutDerivedNode`, `PutDerivedEdge`, `RegisterSourceDependency`, `TransitionLifecycle`, `PutLatestState`) with `operation_id` replay and CAS `expected_write_boundary`. |
+| `actuate` | Write-enabled only | Atomic strict-only `ActuationBatchV1` (`1–128` operations per batch: `PutCanonicalNode`, `PutDerivedNode`, `PutDerivedEdge`, `RegisterSourceDependency`, `TransitionLifecycle`, `PutLatestState`) with `operation_id` replay and CAS `expected_write_boundary`. |
 | `put_latest_state` | Write-enabled only | Ergonomic atomic `latest_state` checkpoint wrapper over `ActuationBatchV1` (`PutLatestState`). |
 
 Store-bound responses populate `state` from `read::visibility_state` (`EP-01`):

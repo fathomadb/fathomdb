@@ -66,6 +66,7 @@ Populate the deferred `timings_ms` leaf in `QueryTrace` (`fathomdb-engine/src/se
 - `vec_phase1_bit_ms` & `vec_phase2_f32_ms` — tracks `vec0` O(N) linear-scan scaling as corpus grows.
 - `graph_arm_ms` / `graph_expand_ms` + `GraphFrontierStats` (seeds, hops reached, edges visited, work units consumed, cap hit).
 - `fusion_ms` & `rerank_ms` — isolates RRF and cross-encoder TinyBERT cost.
+- **CE score distribution & raw logits (`O8`, opt-in on `explain = true`):** expose per-hit raw un-sigmoided CE logits alongside rerank-pool summary statistics (pool size, top-1/top-k margin, min/median/max logit) in `Explanation` / `QueryTrace` so callers can implement application-owned margin-based abstention without re-running the cross-encoder.
 - `total_tx_ms` & `snapshot_wait_ms` — measures reader-pool handoff and SQLite snapshot duration.
 
 ### 4.2 Retrieval Quality & Silent Degradation Counters (Always-On `Relaxed` Atomics)

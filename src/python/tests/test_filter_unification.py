@@ -20,13 +20,14 @@ import json
 
 import pytest
 
-from fathomdb import Engine, Filter, SearchFilter, read
+from fathomdb import Engine, Filter, ProjectionSpec, PropertyPredicate, SearchFilter, read
 from fathomdb.errors import InvalidFilterError
 from fathomdb.filter import (
 
     CreatedAfter,
     Json,
     Kind,
+    Property,
     SourceType,
     Status,
     from_search_filter,
@@ -161,7 +162,7 @@ def test_read_list_rejects_both_predicates_and_filter(db_path: str) -> None:
 
 
 def test_filter_term_closed_set_anchor() -> None:
-    """The five FilterTerm variants exist and lower to the native term shape
+    """The six FilterTerm variants exist and lower to the native term shape
     (mirror of the TS discriminated union)."""
     terms = Filter((
         SourceType("s"),
@@ -169,6 +170,7 @@ def test_filter_term_closed_set_anchor() -> None:
         CreatedAfter(1),
         Status("st"),
         Json({"type": "eq", "path": "$.status", "value": "open"}),
+        Property(PropertyPredicate(key="parent_id", op="eq", value="doc-1")),
     )).to_native_terms()
     assert [t["term"] for t in terms] == [
         "source_type",
@@ -176,4 +178,83 @@ def test_filter_term_closed_set_anchor() -> None:
         "created_after",
         "status",
         "json",
+        "property",
     ]
+
+
+def test_property_predicate_round_trips_through_unified_filter() -> None:
+    pred_parent = PropertyPredicate(key="parent_id", op="eq", value="doc-1")
+    pred_seq = PropertyPredicate(key="seq", op="gte", value=2)
+    sf = SearchFilter(kind="chunk", property_predicates=[pred_parent, pred_seq])
+    unified = from_search_filter(sf)
+    assert unified.terms == (
+        Kind("chunk"),
+        Property(pred_parent),
+        Property(pred_seq),
+    )
+    assert unified.to_search_filter() == sf
+
+
+def test_read_list_filter_property_predicate_parity(db_path: str) -> None:
+    engine = Engine.open(db_path)
+    try:
+        engine.configure_projections([
+            ProjectionSpec(name="parent_id", roles=frozenset({"filterable"}), entity_class="node"),
+            ProjectionSpec(name="seq", roles=frozenset({"filterable"}), entity_class="node"),
+            ProjectionSpec(name="pinned", roles=frozenset({"filterable"}), entity_class="node"),
+        ])
+        engine.write([
+            {
+                "kind": "chunk",
+                "body": "alpha chunk",
+                "logical_id": "c1",
+                "source_id": _SOURCE_ID,
+                "properties": {"parent_id": "doc-1", "seq": 1, "pinned": False},
+            },
+            {
+                "kind": "chunk",
+                "body": "beta chunk",
+                "logical_id": "c2",
+                "source_id": _SOURCE_ID,
+                "properties": {"parent_id": "doc-1", "seq": 2, "pinned": True},
+            },
+            {
+                "kind": "chunk",
+                "body": "gamma chunk",
+                "logical_id": "c3",
+                "source_id": _SOURCE_ID,
+                "properties": {"parent_id": "doc-2", "seq": 3, "pinned": True},
+            },
+        ])
+        rows = read.list(
+            engine,
+            "chunk",
+            filter=Filter((
+                Property(PropertyPredicate(key="parent_id", op="eq", value="doc-1")),
+                Property(PropertyPredicate(key="seq", op="gte", value=2)),
+                Property(PropertyPredicate(key="pinned", op="eq", value=True)),
+            )),
+        )
+        assert [r.logical_id for r in rows] == ["c2"]
+
+        search_res = engine.search(
+            "chunk",
+            filter=Filter((
+                Kind("chunk"),
+                Property(PropertyPredicate(key="parent_id", op="eq", value="doc-1")),
+                Property(PropertyPredicate(key="seq", op="gte", value=2)),
+            )),
+        )
+        assert [h.id.value for h in search_res.results] == ["c2"]
+
+        # Undeclared property fails closed with InvalidFilterError.
+        with pytest.raises(InvalidFilterError):
+            read.list(
+                engine,
+                "chunk",
+                filter=Filter((
+                    Property(PropertyPredicate(key="undeclared_key", op="eq", value="x")),
+                )),
+            )
+    finally:
+        engine.close()

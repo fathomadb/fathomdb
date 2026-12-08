@@ -177,7 +177,11 @@ is added.
   Violations return `ErrorKind::WriteValidation` with zero rows committed;
   committed batches always report `WriteReceipt.dangling_edge_endpoints == 0`.
   Same-batch forward references and active self-loops succeed. `Engine::actuate`
-  retains `ActuationOutcomeV1::Refused` (`ReferenceUnavailable`).
+  applies `1–128` operations atomically per batch (split larger derivations
+  across sequential batches) and retains `ActuationOutcomeV1::Refused`
+  (`ReferenceUnavailable`). `graph::neighbors` is hard-capped at `50` results
+  (use `graph::expand` or indexed `read::canonical_page` / `read::list` for
+  larger fan-out).
 - **Bounded `graph::expand` predicates and historical reconstruction:**
   Construct `GraphExpandRequestV1` via `GraphExpandRequestV1::new(...)`
   (`#[non_exhaustive]`) and optional fluent builders `.with_edge_predicates(...)`

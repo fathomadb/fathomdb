@@ -31,7 +31,7 @@ the first open selects performance.
 
 | Capability | Engine method or facade entry point | Principal result |
 | ---------- | ----------------------------------- | ---------------- |
-| Atomic caller-decided batch | `Engine::actuate` | `ActuationReceiptV1` |
+| Atomic caller-decided batch (`1–128` ops) | `Engine::actuate` | `ActuationReceiptV1` |
 | Source-dependency registration | `Engine::register_source_dependency` | `SourceDependencyV1` |
 | Dependencies for a source | `Engine::dependencies_for_source` | `DependencyListV1` |
 | Dependency for a derived revision | `Engine::dependency_for_derived` | `Option<SourceDependencyV1>` |
@@ -114,8 +114,12 @@ is built-in default or none, with no caller-provider injection.
   failing atomically with `EngineError::WriteValidation` on violation and
   reporting `WriteReceipt.dangling_edge_endpoints == 0` on every commit.
   Same-batch forward references and active self-loops commit normally;
-  `Engine::actuate` retains `ActuationOutcomeV1::Refused`
-  (`ReferenceUnavailable`).
+  `Engine::actuate` applies `1–128` operations atomically per batch (split
+  larger derivations across sequential batches) and retains
+  `ActuationOutcomeV1::Refused` (`ReferenceUnavailable`). `Engine::graph_neighbors`
+  enforces a hard `50`-result cap (`LIMIT 50`; use `Engine::graph_expand` or
+  indexed `Engine::read_canonical_page` / `Engine::read_list_filter` for larger
+  fan-out).
 - `GraphExpandRequestV1` is `#[non_exhaustive]` with
   `GraphExpandRequestV1::new(...)` and fluent builders for closed inline
   `edge_predicates` and `target_predicates` (`<= 32` each, implicit `AND`;

@@ -624,11 +624,16 @@ Return the database's content-free visibility snapshot (`schemaVersion`,
 `projectionCursor`) on one deferred reader transaction without acquiring the
 writer lock. Rejects with `ClosingError` after close.
 
-### `read.list(engine, kind, predicates?, limit?): Promise<NodeRecord[]>`
+### `read.list(engine, kind, predicates?, limit?, filter?, view?): Promise<NodeRecord[]>`
 
-*(G4 / Slice 35)* List **active** `canonical_nodes` of the given `kind`
-(`superseded_at IS NULL`), optionally filtered by a `Predicate[]` array
-(AND-combined), up to `limit` rows (default 100).
+*(G4 / Slice 35; unified `Filter` + `property` parity)* List **active**
+`canonical_nodes` of the given `kind` (`superseded_at IS NULL`), optionally
+filtered by either a `Predicate[]` array (AND-combined) **or** a unified
+`Filter` (including `{ term: "property", predicate: PropertyPredicate }` over
+declared `filterable` properties), up to `limit` rows (default 100), optionally
+scoped by `view?: ReadView`. Passing both `predicates` and `filter` rejects.
+Under default active `ReadView`, selective `property` predicates (`eq`, ranges)
+drive directly from the `canonical_property_values_*_idx` covering indexes.
 
 ```ts
 interface Predicate {

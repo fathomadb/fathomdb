@@ -617,25 +617,26 @@ export function nativeFrozenContext(context: FrozenReadContextV1): NativeFrozenR
 /**
  * 0.8.11 Slice 40 (#17) — one term of the unified `Filter` grammar (G4 + G10),
  * a discriminated union mirroring `fathomdb_engine::FilterTerm`
- * (ADR-0.8.11, Option A). Exactly five variants: the four G10 shorthand metadata
- * fields plus the general G4 json-path `Predicate` (`json`). The `json` term is
- * accepted on `read.listFilter` but **typed-rejected** on `search` (D3: an
- * arbitrary json-path predicate is never demoted to a post-KNN `json_extract`).
+ * (ADR-0.8.11, Option A). Six variants: the four G10 shorthand metadata fields,
+ * the general G4 json-path `Predicate` (`json`), and the typed declared-property
+ * `PropertyPredicate` (`property`). The `json` term is accepted on
+ * `read.listFilter` but **typed-rejected** on `search` (D3: an arbitrary
+ * json-path predicate is never demoted to a post-KNN `json_extract`).
  */
 export type FilterTerm =
   | { term: "source_type"; value: string }
   | { term: "kind"; value: string }
   | { term: "created_after"; value: number }
   | { term: "status"; value: string }
-  | { term: "json"; predicate: Predicate };
+  | { term: "json"; predicate: Predicate }
+  | { term: "property"; predicate: PropertyPredicate };
 
 /**
  * 0.8.11 Slice 40 (#17) — the unified, closed `Filter` contract. ONE typed
- * surface (implicit-AND `terms`) dispatched to two backends: the vec0-metadata
- * indexed pre-KNN `WHERE` for `search`, and `json_extract` over
- * `canonical_nodes.body` for `read.listFilter`. The shipped `SearchFilter` (G10)
- * and `Predicate` lists (G4) re-express as sugar that lowers into this type (D4).
- * Mirrors the Python `fathomdb.filter.Filter` (cross-binding parity, X1).
+ * surface (implicit-AND `terms`) dispatched to two backends: search filtering
+ * and `read.listFilter`. The shipped `SearchFilter` (G10) and `Predicate` lists
+ * (G4) re-express as sugar that lowers into this type (D4). Mirrors the Python
+ * `fathomdb.filter.Filter` (cross-binding parity, X1).
  */
 export interface Filter {
   terms: FilterTerm[];
@@ -651,12 +652,13 @@ export function isUnifiedFilter(f: SearchFilter | Filter | undefined): f is Filt
 }
 
 /**
- * vec0 (`search`) backend lowering of the unified `Filter` to the shipped
- * `SearchFilter` sugar. Typed-rejects a `json` term with `InvalidFilterError`
- * (D3 no-demotion guarantee); the lowering is canonical-order-independent.
+ * Search backend lowering of the unified `Filter` to the shipped `SearchFilter`
+ * sugar. Typed-rejects a `json` term with `InvalidFilterError` (D3 no-demotion
+ * guarantee); the lowering is canonical-order-independent.
  */
 export function filterToSearchFilter(filter: Filter): SearchFilter {
   const sf: SearchFilter = {};
+  const propertyPredicates: PropertyPredicate[] = [];
   for (const t of filter.terms) {
     switch (t.term) {
       case "source_type":
@@ -671,21 +673,25 @@ export function filterToSearchFilter(filter: Filter): SearchFilter {
       case "status":
         sf.status = t.value;
         break;
+      case "property":
+        encodePropertyPredicate(t.predicate);
+        propertyPredicates.push(t.predicate);
+        break;
       case "json":
         throw new InvalidFilterError(VEC0_JSON_REJECT);
     }
+  }
+  if (propertyPredicates.length > 0) {
+    sf.propertyPredicates = propertyPredicates;
   }
   return sf;
 }
 
 /** D4 sugar: re-express a shipped `SearchFilter` as the unified `Filter`. */
 export function searchFilterToFilter(sf: SearchFilter): Filter {
-  if (
-    (sf.attributes !== undefined && sf.attributes.length > 0) ||
-    (sf.propertyPredicates !== undefined && sf.propertyPredicates.length > 0)
-  ) {
+  if (sf.attributes !== undefined && sf.attributes.length > 0) {
     throw new InvalidFilterError(
-      "projected attribute or property predicates are not supported by the unified Filter grammar",
+      "projected attribute predicates are not supported by the unified Filter grammar",
     );
   }
   const terms: FilterTerm[] = [];
@@ -693,6 +699,11 @@ export function searchFilterToFilter(sf: SearchFilter): Filter {
   if (sf.kind !== undefined) terms.push({ term: "kind", value: sf.kind });
   if (sf.createdAfter !== undefined) terms.push({ term: "created_after", value: sf.createdAfter });
   if (sf.status !== undefined) terms.push({ term: "status", value: sf.status });
+  if (sf.propertyPredicates !== undefined) {
+    for (const predicate of sf.propertyPredicates) {
+      terms.push({ term: "property", predicate });
+    }
+  }
   return { terms };
 }
 

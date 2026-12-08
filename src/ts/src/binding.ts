@@ -1214,13 +1214,15 @@ export interface NativePredicateInput {
 
 /// 0.8.11 Slice 40 (#17) — one term of the unified `Filter` grammar. Mirrors the
 /// napi `FilterTermInput` struct. `term` ∈ `{"source_type","kind",
-/// "created_after","status","json"}`; the four shorthand terms set
-/// `valueStr`/`valueInt`, the `json` term sets `predicate`.
+/// "created_after","status","json","property"}`; the four shorthand terms set
+/// `valueStr`/`valueInt`, `json` sets `predicate`, and `property` sets
+/// `propertyPredicate`.
 export interface NativeFilterTermInput {
   term: string;
   valueStr?: string | null;
   valueInt?: number | null;
   predicate?: NativePredicateInput | null;
+  propertyPredicate?: NativePropertyPredicateInput | null;
 }
 
 export const native = loadNative() as NativeModule;

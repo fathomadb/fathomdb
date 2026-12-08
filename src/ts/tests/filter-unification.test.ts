@@ -22,6 +22,7 @@ import {
   filterToSearchFilter,
   searchFilterToFilter,
   type Filter,
+  type PropertyPredicate,
   type SearchFilter,
 } from "../src/index.js";
 import { InvalidFilterError } from "../src/errors.js";
@@ -154,6 +155,103 @@ test("read.list rejects both predicates and filter", async () => {
           { terms: [{ term: "status", value: "open" }] },
         ),
       /pass either/,
+    );
+  } finally {
+    await engine.close();
+  }
+});
+
+test("PropertyPredicate round-trips through unified Filter", () => {
+  const predParent: PropertyPredicate = { key: "parent_id", op: "eq", value: "doc-1" };
+  const predSeq: PropertyPredicate = { key: "seq", op: "gte", value: 2 };
+  const sf: SearchFilter = {
+    kind: "chunk",
+    propertyPredicates: [predParent, predSeq],
+  };
+  const unified = searchFilterToFilter(sf);
+  assert.deepEqual(unified.terms, [
+    { term: "kind", value: "chunk" },
+    { term: "property", predicate: predParent },
+    { term: "property", predicate: predSeq },
+  ]);
+  assert.deepEqual(filterToSearchFilter(unified), sf);
+  assert.throws(
+    () =>
+      filterToSearchFilter({
+        terms: [
+          {
+            term: "property",
+            predicate: { key: "", op: "eq", value: "x" } as PropertyPredicate,
+          },
+        ],
+      }),
+    InvalidFilterError,
+  );
+});
+
+test("read.list(filter) supports PropertyPredicate parity", async () => {
+  const engine = await Engine.open(freshDbPath());
+  try {
+    await engine.configureProjections([
+      { name: "parent_id", roles: ["filterable"], fts: false, vector: false, entityClass: "node" },
+      { name: "seq", roles: ["filterable"], fts: false, vector: false, entityClass: "node" },
+      { name: "pinned", roles: ["filterable"], fts: false, vector: false, entityClass: "node" },
+    ]);
+    await engine.write([
+      {
+        kind: "chunk",
+        body: "alpha chunk",
+        logicalId: "c1",
+        sourceId: SOURCE_ID,
+        properties: { parent_id: "doc-1", seq: 1, pinned: false },
+      },
+      {
+        kind: "chunk",
+        body: "beta chunk",
+        logicalId: "c2",
+        sourceId: SOURCE_ID,
+        properties: { parent_id: "doc-1", seq: 2, pinned: true },
+      },
+      {
+        kind: "chunk",
+        body: "gamma chunk",
+        logicalId: "c3",
+        sourceId: SOURCE_ID,
+        properties: { parent_id: "doc-2", seq: 3, pinned: true },
+      },
+    ]);
+    const rows = await read.list(engine, "chunk", undefined, 100, {
+      terms: [
+        { term: "property", predicate: { key: "parent_id", op: "eq", value: "doc-1" } },
+        { term: "property", predicate: { key: "seq", op: "gte", value: 2 } },
+        { term: "property", predicate: { key: "pinned", op: "eq", value: true } },
+      ],
+    });
+    assert.deepEqual(
+      rows.map((r) => r.logicalId),
+      ["c2"],
+    );
+
+    const searchRes = await engine.search("chunk", {
+      terms: [
+        { term: "kind", value: "chunk" },
+        { term: "property", predicate: { key: "parent_id", op: "eq", value: "doc-1" } },
+        { term: "property", predicate: { key: "seq", op: "gte", value: 2 } },
+      ],
+    });
+    assert.deepEqual(
+      searchRes.results.map((h) => h.id.value),
+      ["c2"],
+    );
+
+    await assert.rejects(
+      () =>
+        read.list(engine, "chunk", undefined, 100, {
+          terms: [
+            { term: "property", predicate: { key: "undeclared_key", op: "eq", value: "x" } },
+          ],
+        }),
+      InvalidFilterError,
     );
   } finally {
     await engine.close();

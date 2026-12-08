@@ -417,51 +417,8 @@ pub(crate) fn read_list_in_tx(
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let json_valid_guard = if predicates.is_empty() { "" } else { " AND json_valid(cn.body)" };
-
-    // Bind parameters in exact placeholder order: [scope..., kind, predicate_values..., optional now, property_predicates...].
-    let mut params: Vec<rusqlite::types::Value> = Vec::with_capacity(4 + predicates.len());
-    let mut scope_sql = String::new();
-    scope.append_sql_values("cn.scope", &mut scope_sql, &mut params);
-    let kind_idx = params.len() + 1;
-    params.push(rusqlite::types::Value::Text(kind.to_string()));
-    let pred_start = params.len() + 1;
-    for pred in predicates {
-        params.push(Predicate::bind_value(pred));
-    }
-    let now_idx = params.len() + 1;
-    let node_sql = view.node_sql("cn", now_idx);
-    if let Some(now) = view.now_param() {
-        params.push(rusqlite::types::Value::Integer(now));
-    }
-
-    let mut sql = format!(
-        "SELECT cn.logical_id, cn.kind, cn.body, cn.write_cursor, cn.properties \
-         FROM canonical_nodes cn \
-         WHERE {scope_sql} AND cn.kind = ?{kind_idx}{node_sql} \
-         AND cn.logical_id IS NOT NULL{json_valid_guard}"
-    );
-
-    for (i, pred) in predicates.iter().enumerate() {
-        let param_idx = pred_start + i;
-        sql.push_str(" AND ");
-        sql.push_str(&Predicate::to_sql_clause(pred, param_idx));
-    }
-    if !property_predicates.is_empty() {
-        let prop_filter = SearchFilter {
-            property_predicates: property_predicates.to_vec(),
-            ..Default::default()
-        };
-        let prop_sql = crate::filter::append_node_eligibility_sql_view(
-            &tx,
-            Some(&prop_filter),
-            "cn",
-            &mut params,
-            view,
-        )?;
-        sql.push_str(&prop_sql);
-    }
-    sql.push_str(&format!(" LIMIT {limit}"));
+    let (sql, params) =
+        read_list_query_on(&tx, kind, predicates, property_predicates, limit, view, scope)?;
 
     let mut statement = tx.prepare(&sql)?;
 
@@ -480,6 +437,96 @@ pub(crate) fn read_list_in_tx(
         out.push(row?);
     }
     Ok(out)
+}
+
+fn read_list_query_on(
+    connection: &Connection,
+    kind: &str,
+    predicates: &[Predicate],
+    property_predicates: &[crate::properties::PropertyPredicate],
+    limit: usize,
+    view: &ReadView,
+    scope: &ScopePredicate,
+) -> rusqlite::Result<(String, Vec<rusqlite::types::Value>)> {
+    let json_valid_guard = if predicates.is_empty() { "" } else { " AND json_valid(cn.body)" };
+    let relaxed = view.include_superseded || view.include_inactive;
+    let cpv_driver = if !relaxed {
+        crate::filter::select_cpv_driver_predicate(property_predicates)
+    } else {
+        None
+    };
+
+    let mut params: Vec<rusqlite::types::Value> =
+        Vec::with_capacity(4 + predicates.len() + property_predicates.len() * 2);
+    let (from_clause, driver_where) = if let Some((driver_idx, _)) = cpv_driver {
+        let driver_cond = crate::filter::cpv_property_condition_sql(
+            "cpv_0",
+            &property_predicates[driver_idx],
+            0,
+            &mut params,
+        );
+        (
+            "FROM canonical_property_values cpv_0 \
+             CROSS JOIN canonical_nodes cn ON cn.write_cursor = cpv_0.write_cursor",
+            format!("{driver_cond} AND "),
+        )
+    } else {
+        ("FROM canonical_nodes cn", String::new())
+    };
+
+    let mut scope_sql = String::new();
+    scope.append_sql_values("cn.scope", &mut scope_sql, &mut params);
+    let kind_idx = params.len() + 1;
+    params.push(rusqlite::types::Value::Text(kind.to_string()));
+    let pred_start = params.len() + 1;
+    for pred in predicates {
+        params.push(Predicate::bind_value(pred));
+    }
+    let now_idx = params.len() + 1;
+    let node_sql = view.node_sql("cn", now_idx);
+    if let Some(now) = view.now_param() {
+        params.push(rusqlite::types::Value::Integer(now));
+    }
+
+    let mut sql = format!(
+        "SELECT cn.logical_id, cn.kind, cn.body, cn.write_cursor, cn.properties \
+         {from_clause} \
+         WHERE {driver_where}{scope_sql} AND cn.kind = ?{kind_idx}{node_sql} \
+         AND cn.logical_id IS NOT NULL{json_valid_guard}"
+    );
+
+    for (i, pred) in predicates.iter().enumerate() {
+        let param_idx = pred_start + i;
+        sql.push_str(" AND ");
+        sql.push_str(&Predicate::to_sql_clause(pred, param_idx));
+    }
+    let remaining_props: Vec<_> = match cpv_driver {
+        Some((driver_idx, _)) => property_predicates
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| *idx != driver_idx)
+            .map(|(_, pred)| pred.clone())
+            .collect(),
+        None => property_predicates.to_vec(),
+    };
+    if !remaining_props.is_empty() {
+        let prop_filter =
+            SearchFilter { property_predicates: remaining_props, ..Default::default() };
+        let prop_sql = crate::filter::append_node_eligibility_sql_view(
+            connection,
+            Some(&prop_filter),
+            "cn",
+            &mut params,
+            view,
+        )?;
+        sql.push_str(&prop_sql);
+    }
+    match cpv_driver {
+        Some((_, true)) => sql.push_str(&format!(" ORDER BY cpv_0.write_cursor ASC LIMIT {limit}")),
+        Some((_, false)) => sql.push_str(&format!(" ORDER BY cn.write_cursor ASC LIMIT {limit}")),
+        None => sql.push_str(&format!(" LIMIT {limit}")),
+    }
+    Ok((sql, params))
 }
 
 pub(crate) fn read_canonical_page_in_tx(
@@ -618,7 +665,23 @@ fn canonical_page_query_on(
     limit: usize,
     scope: &ScopePredicate,
 ) -> rusqlite::Result<(String, Vec<rusqlite::types::Value>)> {
-    let mut binds = Vec::with_capacity(6);
+    let relaxed = view.include_superseded || view.include_inactive;
+    let cpv_driver = if !relaxed {
+        crate::filter::select_cpv_driver_predicate(&filter.property_predicates)
+    } else {
+        None
+    };
+
+    let mut binds = Vec::with_capacity(6 + filter.property_predicates.len() * 2);
+    let driver_cond = cpv_driver.map(|(driver_idx, _)| {
+        crate::filter::cpv_property_condition_sql(
+            "cpv_0",
+            &filter.property_predicates[driver_idx],
+            0,
+            &mut binds,
+        )
+    });
+
     let mut scope_sql = String::new();
     scope.append_sql_values("n.scope", &mut scope_sql, &mut binds);
     let kind_idx = binds.len() + 1;
@@ -632,15 +695,27 @@ fn canonical_page_query_on(
     if let Some(now) = view.now_param() {
         binds.push(rusqlite::types::Value::Integer(now));
     }
+
+    let remaining_filter_storage;
+    let effective_filter = match cpv_driver {
+        Some((driver_idx, _)) => {
+            let mut rem = filter.clone();
+            rem.property_predicates.remove(driver_idx);
+            remaining_filter_storage = rem;
+            &remaining_filter_storage
+        }
+        None => filter,
+    };
+
     let eligibility = match connection {
         Some(conn) => crate::filter::append_node_eligibility_sql_view(
             conn,
-            Some(filter),
+            Some(effective_filter),
             "n",
             &mut binds,
             view,
         )?,
-        None => append_node_eligibility_sql(Some(filter), "n", &mut binds),
+        None => append_node_eligibility_sql(Some(effective_filter), "n", &mut binds),
     };
     let limit_idx = binds.len() + 1;
     let query_limit = limit.checked_add(1).ok_or(rusqlite::Error::InvalidQuery)?;
@@ -648,13 +723,43 @@ fn canonical_page_query_on(
         i64::try_from(query_limit)
             .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, i64::MAX))?,
     ));
-    let sql = format!(
-        "SELECT n.logical_id,n.kind,n.body,n.write_cursor,n.properties \
-         FROM canonical_nodes n \
-         WHERE {scope_sql} AND n.kind=?{kind_idx} AND n.write_cursor>?{after_idx} AND n.logical_id IS NOT NULL \
-         {visibility}{eligibility} \
-         ORDER BY n.write_cursor ASC LIMIT ?{limit_idx}"
-    );
+    let sql = if let Some(driver_cond) = driver_cond {
+        let driver_is_eq = cpv_driver.is_some_and(|(_, is_eq)| is_eq);
+        if driver_is_eq {
+            format!(
+                "SELECT n.logical_id,n.kind,n.body,n.write_cursor,n.properties \
+                 FROM canonical_property_values cpv_0 \
+                 CROSS JOIN canonical_nodes n ON n.write_cursor = cpv_0.write_cursor \
+                 WHERE {driver_cond} AND cpv_0.write_cursor>?{after_idx} \
+                 AND {scope_sql} AND n.kind=?{kind_idx} AND n.logical_id IS NOT NULL \
+                 {visibility}{eligibility} \
+                 ORDER BY cpv_0.write_cursor ASC LIMIT ?{limit_idx}"
+            )
+        } else {
+            // Range predicates (`<`, `<=`, `>`, `>=`) must drive from
+            // `canonical_property_values_{text,num}_idx` rather than scanning
+            // the clustered PK `(entity_class, write_cursor, attr_name)` to
+            // avoid a temp B-tree; unary `+` prevents PK takeover while keeping
+            // the `after` filter inside the covering index scan.
+            format!(
+                "SELECT n.logical_id,n.kind,n.body,n.write_cursor,n.properties \
+                 FROM canonical_property_values cpv_0 \
+                 CROSS JOIN canonical_nodes n ON n.write_cursor = cpv_0.write_cursor \
+                 WHERE {driver_cond} AND +cpv_0.write_cursor>?{after_idx} \
+                 AND {scope_sql} AND n.kind=?{kind_idx} AND n.logical_id IS NOT NULL \
+                 {visibility}{eligibility} \
+                 ORDER BY n.write_cursor ASC LIMIT ?{limit_idx}"
+            )
+        }
+    } else {
+        format!(
+            "SELECT n.logical_id,n.kind,n.body,n.write_cursor,n.properties \
+             FROM canonical_nodes n \
+             WHERE {scope_sql} AND n.kind=?{kind_idx} AND n.write_cursor>?{after_idx} AND n.logical_id IS NOT NULL \
+             {visibility}{eligibility} \
+             ORDER BY n.write_cursor ASC LIMIT ?{limit_idx}"
+        )
+    };
     Ok((sql, binds))
 }
 
@@ -880,4 +985,476 @@ impl From<FrozenReadError> for PageReaderError {
     fn from(error: FrozenReadError) -> Self {
         Self::Engine(EngineError::FrozenRead(error))
     }
+}
+
+#[cfg(test)]
+fn filterable_node_spec(name: &str) -> crate::projection_registry::ProjectionSpec {
+    use crate::projection_registry::{ProjectionRole, ProjectionSpec};
+    use crate::properties::PropertyEntityClass;
+    use std::collections::BTreeSet;
+    ProjectionSpec {
+        name: name.to_string(),
+        roles: BTreeSet::from([ProjectionRole::Filterable]),
+        fts: None,
+        vector: None,
+        source: None,
+        entity_class: PropertyEntityClass::Node,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn canonical_page_property_eq_drives_from_cpv_index_without_temp_btree() {
+    use crate::properties::{PropertyComparisonOp, PropertyPredicate, PropertyValue};
+    use tempfile::TempDir;
+
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("f1_eq_plan.sqlite");
+    let engine = crate::Engine::open(&path).expect("open").engine;
+    engine
+        .configure_projections(
+            &[
+                filterable_node_spec("parent_id"),
+                filterable_node_spec("score"),
+                filterable_node_spec("pinned"),
+            ],
+            &[],
+        )
+        .expect("configure projections");
+
+    let guard = engine.connection.lock().expect("conn lock");
+    let conn = guard.as_ref().expect("open conn");
+    let scope = ScopePredicate::unscoped();
+    let view = ReadView::default();
+
+    for (pred, expected_idx) in [
+        (
+            PropertyPredicate {
+                key: "parent_id".into(),
+                op: PropertyComparisonOp::Eq,
+                value: PropertyValue::String("doc-42".into()),
+            },
+            "canonical_property_values_text_idx",
+        ),
+        (
+            PropertyPredicate {
+                key: "score".into(),
+                op: PropertyComparisonOp::Eq,
+                value: PropertyValue::Int(7),
+            },
+            "canonical_property_values_num_idx",
+        ),
+        (
+            PropertyPredicate {
+                key: "pinned".into(),
+                op: PropertyComparisonOp::Eq,
+                value: PropertyValue::Bool(true),
+            },
+            "canonical_property_values_bool_idx",
+        ),
+    ] {
+        let mut filter = SearchFilter::default();
+        filter.property_predicates.push(pred);
+        let (sql, binds) =
+            canonical_page_query_on(Some(conn), "chunk", &view, &filter, 0, 50, &scope)
+                .expect("build query");
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).expect("explain");
+        let plan: Vec<String> = stmt
+            .query_map(rusqlite::params_from_iter(binds.iter()), |row| row.get(3))
+            .expect("plan rows")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("collect plan");
+        let joined = plan.join(" | ");
+        assert!(
+            joined.contains(expected_idx),
+            "expected {expected_idx} in plan for sql={sql}, got: {joined}"
+        );
+        assert!(
+            !joined.contains("SCAN canonical_nodes") && !joined.contains("SCAN n"),
+            "must not scan canonical_nodes for sql={sql}, got: {joined}"
+        );
+        assert!(
+            !joined.contains("USE TEMP B-TREE FOR ORDER BY"),
+            "Eq pagination must preserve covering-index write_cursor order without temp B-tree; sql={sql}, got: {joined}"
+        );
+    }
+    drop(guard);
+    engine.close().expect("close");
+}
+
+#[cfg(test)]
+#[test]
+fn canonical_page_property_range_and_ne_plans() {
+    use crate::properties::{PropertyComparisonOp, PropertyPredicate, PropertyValue};
+    use tempfile::TempDir;
+
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("f1_range_plan.sqlite");
+    let engine = crate::Engine::open(&path).expect("open").engine;
+    engine
+        .configure_projections(
+            &[
+                filterable_node_spec("event_date"),
+                filterable_node_spec("status_tag"),
+                filterable_node_spec("pinned"),
+            ],
+            &[],
+        )
+        .expect("configure projections");
+
+    let guard = engine.connection.lock().expect("conn lock");
+    let conn = guard.as_ref().expect("open conn");
+    let scope = ScopePredicate::unscoped();
+    let view = ReadView::default();
+
+    // Range drives from cpv index rather than scanning canonical_nodes.
+    let mut range_filter = SearchFilter::default();
+    range_filter.property_predicates.push(PropertyPredicate {
+        key: "event_date".into(),
+        op: PropertyComparisonOp::Gte,
+        value: PropertyValue::String("2026-01-01".into()),
+    });
+    let (sql, binds) =
+        canonical_page_query_on(Some(conn), "chunk", &view, &range_filter, 0, 50, &scope)
+            .expect("range query");
+    let plan: Vec<String> = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .expect("explain")
+        .query_map(rusqlite::params_from_iter(binds.iter()), |row| row.get(3))
+        .expect("rows")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect");
+    let joined = plan.join(" | ");
+    assert!(
+        joined.contains("canonical_property_values_text_idx"),
+        "expected text index for range query: {joined}"
+    );
+    assert!(
+        !joined.contains("SCAN canonical_nodes") && !joined.contains("SCAN n"),
+        "range query must not scan canonical_nodes: {joined}"
+    );
+
+    // Multi-predicate [Ne, Bool Eq, String Eq] picks String Eq as driver (no temp B-tree).
+    let mut multi_filter = SearchFilter::default();
+    multi_filter.property_predicates.push(PropertyPredicate {
+        key: "status_tag".into(),
+        op: PropertyComparisonOp::Ne,
+        value: PropertyValue::String("deleted".into()),
+    });
+    multi_filter.property_predicates.push(PropertyPredicate {
+        key: "pinned".into(),
+        op: PropertyComparisonOp::Eq,
+        value: PropertyValue::Bool(true),
+    });
+    multi_filter.property_predicates.push(PropertyPredicate {
+        key: "event_date".into(),
+        op: PropertyComparisonOp::Eq,
+        value: PropertyValue::String("2026-05-01".into()),
+    });
+    let (sql, binds) =
+        canonical_page_query_on(Some(conn), "chunk", &view, &multi_filter, 0, 50, &scope)
+            .expect("multi query");
+    let plan: Vec<String> = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .expect("explain")
+        .query_map(rusqlite::params_from_iter(binds.iter()), |row| row.get(3))
+        .expect("rows")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect");
+    let joined = plan.join(" | ");
+    assert!(
+        joined.contains("canonical_property_values_text_idx"),
+        "multi-predicate must prefer high-cardinality String Eq driver: {joined}"
+    );
+    assert!(
+        !joined.contains("USE TEMP B-TREE FOR ORDER BY"),
+        "Eq-driven multi-predicate must avoid temp B-tree: {joined}"
+    );
+
+    // Ne-only keeps canonical_nodes as outer loop so LIMIT can short-circuit,
+    // and unary `+n.write_cursor` prevents SQLite transitive-inequality rewrite
+    // from turning the correlated EXISTS lookup into a `write_cursor>?` range scan.
+    let mut ne_filter = SearchFilter::default();
+    ne_filter.property_predicates.push(PropertyPredicate {
+        key: "status_tag".into(),
+        op: PropertyComparisonOp::Ne,
+        value: PropertyValue::String("deleted".into()),
+    });
+    let (sql, binds) =
+        canonical_page_query_on(Some(conn), "chunk", &view, &ne_filter, 0, 50, &scope)
+            .expect("ne query");
+    assert!(
+        sql.contains("FROM canonical_nodes n"),
+        "Ne-only query must keep canonical_nodes outer loop: {sql}"
+    );
+    let ne_plan: Vec<String> = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .expect("explain ne")
+        .query_map(rusqlite::params_from_iter(binds.iter()), |row| row.get(3))
+        .expect("rows")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect");
+    let ne_joined = ne_plan.join(" | ");
+    assert!(
+        ne_joined.contains("SEARCH cpv_p0 EXISTS USING PRIMARY KEY (entity_class=? AND write_cursor=? AND attr_name=?)"),
+        "Ne-only correlated EXISTS must use exact PK point lookup (never write_cursor>?): {ne_joined}"
+    );
+
+    // read_list_query_on with Eq property predicate also drives from cpv covering index.
+    let list_preds = vec![PropertyPredicate {
+        key: "event_date".into(),
+        op: PropertyComparisonOp::Eq,
+        value: PropertyValue::String("2026-05-01".into()),
+    }];
+    let (list_sql, list_binds) =
+        read_list_query_on(conn, "chunk", &[], &list_preds, 50, &view, &scope).expect("list sql");
+    let list_plan: Vec<String> = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {list_sql}"))
+        .expect("explain list")
+        .query_map(rusqlite::params_from_iter(list_binds.iter()), |row| row.get(3))
+        .expect("rows")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect");
+    let list_joined = list_plan.join(" | ");
+    assert!(
+        list_joined.contains("canonical_property_values_text_idx"),
+        "read_list_query_on must drive from cpv index: {list_joined}"
+    );
+    assert!(
+        !list_joined.contains("SCAN canonical_nodes") && !list_joined.contains("SCAN cn"),
+        "read_list_query_on must not scan canonical_nodes: {list_joined}"
+    );
+    assert!(
+        !list_joined.contains("USE TEMP B-TREE FOR ORDER BY"),
+        "Eq-driven read_list_query_on must preserve covering-index order without temp B-tree: {list_joined}"
+    );
+
+    // read_list_query_on with range predicate also drives from cpv covering index (not PK scan).
+    let list_range_preds = vec![PropertyPredicate {
+        key: "event_date".into(),
+        op: PropertyComparisonOp::Gte,
+        value: PropertyValue::String("2026-01-01".into()),
+    }];
+    let (list_range_sql, list_range_binds) =
+        read_list_query_on(conn, "chunk", &[], &list_range_preds, 50, &view, &scope)
+            .expect("list range sql");
+    let list_range_plan: Vec<String> = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {list_range_sql}"))
+        .expect("explain list range")
+        .query_map(rusqlite::params_from_iter(list_range_binds.iter()), |row| row.get(3))
+        .expect("rows")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect");
+    let list_range_joined = list_range_plan.join(" | ");
+    assert!(
+        list_range_joined.contains("canonical_property_values_text_idx"),
+        "range read_list_query_on must drive from cpv index: {list_range_joined}"
+    );
+    assert!(
+        !list_range_joined.contains("SCAN canonical_nodes")
+            && !list_range_joined.contains("SCAN cn"),
+        "range read_list_query_on must not scan canonical_nodes: {list_range_joined}"
+    );
+
+    drop(guard);
+    engine.close().expect("close");
+}
+
+#[cfg(test)]
+#[test]
+fn canonical_page_and_read_list_property_predicates_end_to_end() {
+    use crate::filter::{Filter, FilterTerm};
+    use crate::frozen_read::ReadContextV1;
+    use crate::identity::SourceId;
+    use crate::pagination::PageRequestV1;
+    use crate::properties::{PropertyComparisonOp, PropertyMap, PropertyPredicate, PropertyValue};
+    use crate::record_lifecycle::InitialState;
+    use crate::write::PreparedWrite;
+    use tempfile::TempDir;
+
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("f1_e2e.sqlite");
+    let engine = crate::Engine::open(&path).expect("open").engine;
+    engine
+        .configure_projections(
+            &[filterable_node_spec("parent_id"), filterable_node_spec("seq")],
+            &[],
+        )
+        .expect("configure projections");
+
+    let mut writes = Vec::new();
+    for i in 0..30 {
+        let parent = if i % 6 == 0 { "target-parent" } else { "other-parent" };
+        let mut props = PropertyMap::new();
+        props.insert("parent_id".into(), PropertyValue::String(parent.into()));
+        props.insert("seq".into(), PropertyValue::Int(i));
+        writes.push(PreparedWrite::Node {
+            kind: "chunk".into(),
+            body: format!("chunk body {i}"),
+            logical_id: Some(format!("chunk-{i:02}")),
+            source_id: SourceId::new("src:f1").expect("source_id"),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(props),
+        });
+    }
+    engine.write(&writes).expect("seed chunks");
+
+    // Supersede chunk-06 so it must not appear under default ReadView,
+    // and must appear under include_superseded=true.
+    let mut updated_props = PropertyMap::new();
+    updated_props.insert("parent_id".into(), PropertyValue::String("other-parent".into()));
+    updated_props.insert("seq".into(), PropertyValue::Int(6));
+    engine
+        .write(&[PreparedWrite::Node {
+            kind: "chunk".into(),
+            body: "chunk body 6 updated".into(),
+            logical_id: Some("chunk-06".into()),
+            source_id: SourceId::new("src:f1").expect("source_id"),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(updated_props),
+        }])
+        .expect("supersede chunk-06");
+
+    // 1. Paginate Eq + range conjunction (page size = 2) -> expects chunk-00, chunk-12, chunk-18, chunk-24.
+    let mut eligibility = SearchFilter::default();
+    eligibility.property_predicates.push(PropertyPredicate {
+        key: "parent_id".into(),
+        op: PropertyComparisonOp::Eq,
+        value: PropertyValue::String("target-parent".into()),
+    });
+    eligibility.property_predicates.push(PropertyPredicate {
+        key: "seq".into(),
+        op: PropertyComparisonOp::Gte,
+        value: PropertyValue::Int(0),
+    });
+    let frozen = engine
+        .freeze_read_context(&ReadContextV1 {
+            schema_version: 1,
+            view: ReadView::default(),
+            eligibility,
+        })
+        .expect("freeze");
+
+    let mut collected = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = engine
+            .read_canonical_page(
+                "chunk",
+                &frozen,
+                &PageRequestV1 { schema_version: 1, limit: 2, cursor },
+            )
+            .expect("page");
+        collected.extend(page.items.into_iter().map(|n| n.logical_id));
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(collected, vec!["chunk-00", "chunk-12", "chunk-18", "chunk-24"]);
+
+    // 2. Relaxed view (include_superseded=true) still sees superseded chunk-06 via inline JSON path.
+    let mut relaxed_filter = SearchFilter::default();
+    relaxed_filter.property_predicates.push(PropertyPredicate {
+        key: "parent_id".into(),
+        op: PropertyComparisonOp::Eq,
+        value: PropertyValue::String("target-parent".into()),
+    });
+    let relaxed_frozen = engine
+        .freeze_read_context(&ReadContextV1 {
+            schema_version: 1,
+            view: ReadView { include_superseded: true, ..ReadView::default() },
+            eligibility: relaxed_filter,
+        })
+        .expect("freeze relaxed");
+    let relaxed_page = engine
+        .read_canonical_page(
+            "chunk",
+            &relaxed_frozen,
+            &PageRequestV1 { schema_version: 1, limit: 20, cursor: None },
+        )
+        .expect("relaxed page");
+    let relaxed_ids: Vec<String> = relaxed_page.items.into_iter().map(|n| n.logical_id).collect();
+    assert_eq!(relaxed_ids, vec!["chunk-00", "chunk-06", "chunk-12", "chunk-18", "chunk-24"]);
+
+    // 3. read_list_filter with PropertyPredicate matches exact same active set.
+    let listed = engine
+        .read_list_filter(
+            "chunk",
+            &Filter {
+                terms: vec![
+                    FilterTerm::Property(PropertyPredicate {
+                        key: "parent_id".into(),
+                        op: PropertyComparisonOp::Eq,
+                        value: PropertyValue::String("target-parent".into()),
+                    }),
+                    FilterTerm::Property(PropertyPredicate {
+                        key: "seq".into(),
+                        op: PropertyComparisonOp::Gt,
+                        value: PropertyValue::Int(10),
+                    }),
+                ],
+            },
+            10,
+            &ReadView::default(),
+        )
+        .expect("read_list_filter");
+    let mut listed_ids: Vec<String> = listed.into_iter().map(|n| n.logical_id).collect();
+    listed_ids.sort();
+    assert_eq!(listed_ids, vec!["chunk-12", "chunk-18", "chunk-24"]);
+
+    // 4. Range-driven read_list_filter with limit < matches must preserve write_cursor ASC order
+    // (earliest write_cursors, not lowest property values), matching relaxed ReadView and canonical_page.
+    let desc_writes: Vec<PreparedWrite> = [300i64, 200, 100]
+        .into_iter()
+        .enumerate()
+        .map(|(idx, seq_val)| {
+            let mut props = PropertyMap::new();
+            props.insert("parent_id".into(), PropertyValue::String("order-parent".into()));
+            props.insert("seq".into(), PropertyValue::Int(seq_val));
+            PreparedWrite::Node {
+                kind: "order_chunk".into(),
+                body: format!("order chunk {idx}"),
+                logical_id: Some(format!("ord-{idx}")),
+                source_id: SourceId::new("src:f1-order").expect("source_id"),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: Some(props),
+            }
+        })
+        .collect();
+    engine.write(&desc_writes).expect("seed descending seq");
+
+    let range_only = Filter {
+        terms: vec![FilterTerm::Property(PropertyPredicate {
+            key: "seq".into(),
+            op: PropertyComparisonOp::Gte,
+            value: PropertyValue::Int(100),
+        })],
+    };
+    let active_limited = engine
+        .read_list_filter("order_chunk", &range_only, 2, &ReadView::default())
+        .expect("active range list");
+    let relaxed_limited = engine
+        .read_list_filter(
+            "order_chunk",
+            &range_only,
+            2,
+            &ReadView { include_superseded: true, ..ReadView::default() },
+        )
+        .expect("relaxed range list");
+    let active_ord: Vec<String> = active_limited.into_iter().map(|n| n.logical_id).collect();
+    let relaxed_ord: Vec<String> = relaxed_limited.into_iter().map(|n| n.logical_id).collect();
+    assert_eq!(active_ord, vec!["ord-0", "ord-1"]);
+    assert_eq!(active_ord, relaxed_ord);
+
+    engine.close().expect("close");
 }

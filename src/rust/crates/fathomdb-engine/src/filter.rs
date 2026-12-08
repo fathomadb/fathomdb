@@ -595,7 +595,40 @@ fn is_packed_pushable_property_predicate(pred: &PropertyPredicate) -> bool {
         && matches!(pred.value, PropertyValue::String(_) | PropertyValue::Bool(_))
 }
 
-fn cpv_property_condition_sql(
+/// Select the most selective `property_predicates` entry to drive an indexed
+/// `canonical_property_values` outer loop (`Eq` on string/number before `Eq`
+/// on bool before range `Lt`/`Lte`/`Gt`/`Gte`). Returns `(index, is_eq)`, or
+/// `None` when empty or `Ne`-only (so low-selectivity `!=` predicates keep
+/// `canonical_nodes` outer).
+pub(crate) fn select_cpv_driver_predicate(
+    predicates: &[PropertyPredicate],
+) -> Option<(usize, bool)> {
+    let mut best: Option<(u8, usize, bool)> = None;
+    for (idx, pred) in predicates.iter().enumerate() {
+        let (rank, is_eq) = match pred.op {
+            PropertyComparisonOp::Eq => match pred.value {
+                PropertyValue::Bool(_) => (2u8, true),
+                PropertyValue::String(_) | PropertyValue::Int(_) | PropertyValue::Float(_) => {
+                    (3u8, true)
+                }
+            },
+            PropertyComparisonOp::Lt
+            | PropertyComparisonOp::Lte
+            | PropertyComparisonOp::Gt
+            | PropertyComparisonOp::Gte => (1u8, false),
+            PropertyComparisonOp::Ne => continue,
+        };
+        if best.is_none_or(|(best_rank, _, _)| rank > best_rank) {
+            best = Some((rank, idx, is_eq));
+            if rank == 3 {
+                break;
+            }
+        }
+    }
+    best.map(|(_, idx, is_eq)| (idx, is_eq))
+}
+
+pub(crate) fn cpv_property_condition_sql(
     cpv_alias: &str,
     pred: &PropertyPredicate,
     base_offset: usize,
@@ -685,7 +718,7 @@ fn append_cpv_property_predicate(
             sql.push_str(&format!(
                 " AND EXISTS(SELECT 1 FROM canonical_property_values {cpv_alias} \
                  WHERE {cpv_alias}.entity_class = 'node' \
-                 AND {cpv_alias}.write_cursor = {alias}.write_cursor \
+                 AND {cpv_alias}.write_cursor = +{alias}.write_cursor \
                  AND {cpv_alias}.attr_name = ?{key_index} \
                  AND {cpv_alias}.text_val IS NOT NULL \
                  AND {cpv_alias}.text_val {sql_op} ?{val_index})"
@@ -696,7 +729,7 @@ fn append_cpv_property_predicate(
             sql.push_str(&format!(
                 " AND EXISTS(SELECT 1 FROM canonical_property_values {cpv_alias} \
                  WHERE {cpv_alias}.entity_class = 'node' \
-                 AND {cpv_alias}.write_cursor = {alias}.write_cursor \
+                 AND {cpv_alias}.write_cursor = +{alias}.write_cursor \
                  AND {cpv_alias}.attr_name = ?{key_index} \
                  AND {cpv_alias}.num_val IS NOT NULL \
                  AND {cpv_alias}.num_val {sql_op} ?{val_index})"
@@ -708,7 +741,7 @@ fn append_cpv_property_predicate(
             sql.push_str(&format!(
                 " AND EXISTS(SELECT 1 FROM canonical_property_values {cpv_alias} \
                  WHERE {cpv_alias}.entity_class = 'node' \
-                 AND {cpv_alias}.write_cursor = {alias}.write_cursor \
+                 AND {cpv_alias}.write_cursor = +{alias}.write_cursor \
                  AND {cpv_alias}.attr_name = ?{key_index} \
                  AND {cpv_alias}.num_val IS NOT NULL \
                  AND {cpv_alias}.num_val {sql_op} ?{val_index})"
@@ -719,7 +752,7 @@ fn append_cpv_property_predicate(
             sql.push_str(&format!(
                 " AND EXISTS(SELECT 1 FROM canonical_property_values {cpv_alias} \
                  WHERE {cpv_alias}.entity_class = 'node' \
-                 AND {cpv_alias}.write_cursor = {alias}.write_cursor \
+                 AND {cpv_alias}.write_cursor = +{alias}.write_cursor \
                  AND {cpv_alias}.attr_name = ?{key_index} \
                  AND {cpv_alias}.bool_val IS NOT NULL \
                  AND {cpv_alias}.bool_val {sql_op} ?{val_index})"

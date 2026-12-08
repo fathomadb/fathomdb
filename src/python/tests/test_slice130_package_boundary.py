@@ -458,6 +458,16 @@ def test_python_declarations_match_pre_move_baseline_with_approved_deltas() -> N
             "TransitionLifecycleActuationV1, PutLatestStateActuationV1]"
         ),
     }
+    # 0.8.36 Slice 51 (F4 binding parity): FilterTerm adds Property(PropertyPredicate)
+    # matching Rust FilterTerm::Property and TypeScript FilterTerm.
+    filter_term_row = expected["fathomdb.filter.FilterTerm"]
+    assert filter_term_row["signature"] == (
+        "FilterTerm = Union[SourceType, Kind, CreatedAfter, Status, Json]"
+    )
+    expected["fathomdb.filter.FilterTerm"] = {
+        **filter_term_row,
+        "signature": "FilterTerm = Union[SourceType, Kind, CreatedAfter, Status, Json, Property]",
+    }
     observed = {row["path"]: row for row in declarations}
     assert len(declarations) == len(observed) == len(expected) == (
         1132 + len(declared) - 8 + 1 - 12 + 2 * len(EP03_EP17_TYPE_DECLARATIONS) + 1

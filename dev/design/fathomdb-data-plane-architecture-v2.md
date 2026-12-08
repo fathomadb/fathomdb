@@ -3,13 +3,13 @@ title: FathomDB data-plane architecture v2
 status: ACTIVE
 architecture_version: 2.2
 implementation_status: active source authority for the integrated profile
-target_release: 0.8.32
+target_release: 0.8.36
 baseline: dev/design/fathomdb-data-plane-architecture-v1.md
 approval_status: APPROVED
 approved_by: 0.8.25 Slice 6 HITL seq-272..274
 activation_gate: 0.8.25 Slice 7 S7-07 GREEN
 activated_on: 2026-09-02
-last_reconciled: 2026-12-08 0.8.36 Slice 30 workspace profile (14 members including publishable fathomdb-vector-simd, fathomdb-mcp, and fathomdb-inspector)
+last_reconciled: 2026-12-08 0.8.36 pre-Slice-50 reconciliation (14 workspace members, Schema 40 live / Schema 41 staged, 60 governed ops, standing migration + Day-2 maintenance)
 ---
 
 # FathomDB data-plane architecture v2
@@ -46,7 +46,9 @@ The current Rust workspace has **fourteen** members: `fathomdb`, `fathomdb-sdk`,
 the publishable `fathomdb-mcp` binary, the internal `fathomdb-tc5-benchmark`, and
 `fathomdb-inspector` (`src/inspector/`). The dedicated
 Rust application SDK is a peer of the Python and TypeScript SDKs, with the
-58 live governed operation endpoints across `Engine`, `read`, `graph`, `admin` and
+60 live governed operation endpoints (`99` allowlist members in
+`scripts/governed-surface-pin.json`) across `Engine` (including hot `backup`
+and bounded `compact` per `ADR-0.8.34 #104`), `read`, `graph`, `admin` and
 root-level `rerank`. The standalone `embed_batch_cls` and explicit `release_models` operations
 remain outside that signed map. Arguments and defaults follow the accepted
 [Rust SDK translations](../adr/ADR-0.8.27-rust-sdk-parity.md), including the
@@ -154,11 +156,19 @@ An actual future engine heartbeat event can still be forwarded.
 ### Open, storage, and concurrency
 
 `Engine::open` configures the process SQLite runtime before admission. A
-missing or zero-length path bootstraps directly at schema 39. A nonempty
-database is admitted only when its effective committed schema and required
-shape match Schema 39 (via explicit offline `fathomdb migrate` for Schema 37/38
-stores; `Engine::open` performs no public automatic migration); otherwise it is
-refused under the persistent admission lock before product mutation.
+missing or zero-length path bootstraps directly at the current `SCHEMA_VERSION`
+(`40` today, with `PRAGMA auto_vacuum = INCREMENTAL` set before `WAL` and DDL;
+staged `SCHEMA_VERSION = 41` Path A cutover lands in `0.8.36` Slice 50). Default
+`Engine::open` (`CurrentOnly`) and `fathomdb-mcp` admit a nonempty database only
+when its committed schema and required shape match current `SCHEMA_VERSION`;
+otherwise they fail closed under the persistent admission lock before product
+mutation. Standing forward upgrades from `SCHEMA_VERSION = 37` (`0.8.30`) are
+supported via explicit offline CLI `fathomdb migrate` (atomic single pre-chain
+backup, `--plan`, `--allow-current`, `--restore`) and opt-in SDK
+`OpenOptions { migrate: true, migrate_backup_dir }` (`ADR-0.8.34 #104`,
+`HITL-1`; with the `ADR-0.8.36 #105` `H2` carve-out refusing `< 41 -> >= 41`
+in-process SDK upgrades in favor of offline CLI `fathomdb migrate` built with
+`legacy-vec0-migrate`).
 
 Canonical records, provenance, dependencies, operational state, actuation
 receipts, projection state, FTS, and vector state remain in one SQLite product
@@ -180,19 +190,27 @@ on the primary writer connection.
 
 ### Current storage, retrieval and maintenance boundaries
 
-Current format 39 (`S39-COMPOSITE`) builds on format 38's commit-timestamp index
-and format 37's maintenance policy/queue/fence metadata and
+Current live format `40` (`S40-LEDGER`, `0.8.34`/`0.8.35`) builds on format
+`39`'s (`S39-COMPOSITE`) composite `(scope, ...)` keys/indexes and single-source
+`TABLE_MANIFEST` contract, format `38`'s commit-timestamp index, and format
+`37`'s maintenance policy/queue/fence metadata and
 [transaction-owned visibility coalescing](../adr/ADR-0.8.28-transactional-visibility-coalescing.md),
-adding composite `(scope, ...)` keys/indexes, an 8-column `vec0` index
-(`scope TEXT`), scoped provenance/dependency/actuation/erasure tables, and the
-single-source `TABLE_MANIFEST` contract, while the `0.8.28+` SQLite registry
-dependencies continue providing per-connection page caches. Canonical/projection
-batches retain one checked generation/nonce advance; vector cleanup stays active,
-and outer writer admissions validate clean state under the SQLite write lock.
-Runtime opens refuse older formats until upgraded offline with `fathomdb migrate`
-(from Schema 37 or 38; older formats remain refused without automatic migration). Runtime vec0 lifecycle/validity metadata enforces dense
-eligibility before KNN limits; historical-view fallback and direct filtered body
-FTS share the maintained [retrieval owner](retrieval.md).
+replacing legacy `_fathomdb_migrations` with `_fathomdb_schema_migrations` and
+bootstrapping fresh stores with `PRAGMA auto_vacuum = INCREMENTAL`, while the
+`0.8.28+` SQLite registry dependencies continue providing per-connection page
+caches. Canonical/projection batches retain one checked generation/nonce
+advance; vector cleanup stays active, and outer writer admissions validate clean
+state under the SQLite write lock. Default runtime opens (`CurrentOnly`) refuse
+older formats until upgraded via offline `fathomdb migrate` or opt-in SDK
+`OpenOptions { migrate: true, migrate_backup_dir }` (`37 -> ... -> current`,
+subject to the `ADR-0.8.36 #105` `< 41 -> >= 41` CLI-only carve-out; stores
+`< 37` remain unsupported). Today's live runtime still uses the 8-column `vec0`
+index with pre-KNN lifecycle/validity eligibility while `0.8.36` Slices 30–40
+stage `fathomdb-vector-simd`, Path A packed-BLOB storage (`STEP_41_SQL`,
+`PATH_A_TABLE_MANIFEST`, `apply_41_pre_stamp`, `verify_41_post`), and
+`legacy-vec0-migrate` ahead of the atomic Schema `41` cutover in Slice 50;
+historical-view fallback and direct filtered body FTS share the maintained
+[retrieval owner](retrieval.md).
 
 Production provider admission selects built-in default or none. Numerical
 mismatch/verification failure returns no Engine; persistent acceptance cache
@@ -267,11 +285,25 @@ receipt/replay interpretation, or partial graph commit.
 
 ### Operator boundary
 
-`fathomdb doctor data-plane-integrity` is the version-matched, bounded,
-machine-readable integrity route. It resolves the product database identity,
-requires quiescence, opens SQLite immutably, and performs no recovery or
-mutation. Doctor and recovery remain operator-only and absent from governed
-Python, TypeScript, and Rust application SDKs.
+The operator CLI (`fathomdb-cli`) exposes five root commands (`doctor`,
+`recover`, `migrate`, `export`, `import`) per `ADR-0.8.34 #104`:
+
+- `fathomdb doctor data-plane-integrity` is the version-matched, machine-readable
+  integrity route (bounded by default, with `--resume` and `--unbounded`
+  continuation passes); it resolves database identity, requires quiescence,
+  opens SQLite immutably, and performs no recovery or mutation. `doctor` also
+  owns `compact` (bounded `incremental_vacuum` + `wal_checkpoint(PASSIVE)`),
+  `recompute-mean`, `migration-history`, `verify-export`, and read-only
+  inspection verbs.
+- `fathomdb migrate` (`--plan`, `--allow-current`, `--restore`), `fathomdb
+  export` / `fathomdb import` (`fathomdb.logical-export/v2`), and `fathomdb
+  recover --accept-data-loss` remain CLI-only operator surfaces.
+- Governed Python, TypeScript, and Rust application SDKs expose non-lossy Day-2
+  `Engine::backup` (`VACUUM INTO` on a pooled `query_only=ON` reader) and
+  bounded `Engine::compact` (`ADR-0.8.34 #104` `HITL-5`), plus opt-in
+  `OpenOptions { migrate: true, migrate_backup_dir }` (`HITL-1`, subject to the
+  `ADR-0.8.36 #105` `< 41` CLI-only carve-out); doctor, restore, and recovery
+  remain absent from SDKs.
 
 ### Preserved boundary and deferred destination
 
@@ -470,10 +502,15 @@ hidden inside a FathomDB data-plane claim.
 
 ## Compatibility and safety
 
-The following destination rules follow the accepted breaking-contract boundary:
-affected actuation contracts change V1 in place, and noncurrent
-databases are refused rather than migrated. The later graph-evidence decision
-adds a first-generation V1 sidecar without creating a parallel graph API.
+The following destination rules follow the accepted breaking-contract boundary
+(`ADR-0.8.26 #53`, partially superseded for standing migrations by
+`ADR-0.8.34 #104` and amended by `ADR-0.8.36 #105`): affected actuation
+contracts change V1 in place, and noncurrent databases are refused by default
+(`CurrentOnly`) rather than silently migrated (requiring explicit offline
+`fathomdb migrate` or opt-in SDK `OpenOptions { migrate: true,
+migrate_backup_dir }`, with `< 41 -> >= 41` upgrades CLI-only). The later
+graph-evidence decision adds a first-generation V1 sidecar without creating a
+parallel graph API.
 
 - Every new persisted or public request and response carries an explicit
   integer schema/wire version. New revision, dependency, actuation-batch,
@@ -527,8 +564,9 @@ reuses, amends, or supersedes them.
 Run `python3 scripts/release-current.py` to find the current release state
 and its allocation. The [engineering index](../README.md#where-the-live-work-is)
 links the plan and board conventions. Accepted ADRs and maintained interface
-contracts define semantics. The [.31 release notes](../../docs/release-notes/0.8.31.md)
-describe the current published registry and Tegra Pages delivery. The
-[.30](../../docs/release-notes/0.8.30.md) and [.29 notes](../../docs/release-notes/0.8.29.md) retain their historical scope. Historical
-allocations and activation evidence remain in their release plans and Git
-history.
+contracts define semantics. The [.34 release notes](../../docs/release-notes/0.8.34.md)
+describe the latest published registry and Tegra Pages delivery, with
+[.35](../../docs/release-notes/0.8.35.md) as the active release target selected
+by `scripts/release-current.py`. Historical release notes retain their original
+scope; historical allocations and activation evidence remain in their release
+plans and Git history.

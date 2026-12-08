@@ -1,31 +1,33 @@
 ---
 title: Inspector user needs
-date: 2026-11-23
+date: 2026-12-08
 product: FathomDB Inspector
 target_release: 0.3.0
-desc: Research and user outcomes for FathomDB-native inspection
+desc: Research and user outcomes for FathomDB-native inspection through FathomDB 0.8.35 / Schema 40
 status: ACTIVE
 ---
 
 # Inspector user needs
 
-Current delivery scope targets FathomDB `0.8.32` (Schema `39`,
-`TABLE_MANIFEST`-backed admission refusing Schema `38` and older) under
-Slice 30 (`R32-06`), building on
-the `0.3.0` (`0.8.31`, Schema `38`), `0.2.1` (`0.8.30`), and
-owner-adopted 0.2.0 baselines. Functional INS/V01/X,
-T-01–T-05, High investigation goals, `AC31-60-*`, and `R32-06` requirements
-remain required. Inspector adds `TABLE_MANIFEST`-backed Schema `39` admission,
-an active-`scope` switcher and per-view scope filters strictly subordinate to
-the 8-flag `D-01` erasure/inactive nondisclosure policy, outside-`body`
-node/edge `properties` inspection, historical `as_of` graph exploration,
-hosted `inspector-browser-smoke` Playwright CI coverage in
-`.github/workflows/ci.yml`, `--scoped` default `local-ci.sh`, bounded `P7-02`
-subprocess/browser timeouts, retained `D4 = B` native Ubuntu 24.04 (`glibc 2.39`)
-Chromium + bundled SQLite qualification, and GitHub Release artifact delivery
-via `.github/workflows/release.yml` (`build-inspector`). The five-person study
-remains removed by owner decision
-(INS-020-LOCAL-RELEASE); no human sessions
+Current delivery scope targets FathomDB `0.8.34`/`0.8.35` (Schema `40`,
+`TABLE_MANIFEST`-backed admission including `_fathomdb_schema_migrations` and
+refusing Schema `39` and older; staged Schema `41` Path A cutover lands in
+`0.8.36` Slice 50), building on the `0.8.32` (Schema `39` / `R32-06`), `0.3.0`
+(`0.8.31`, Schema `38`), `0.2.1` (`0.8.30`), and owner-adopted `0.2.0`
+baselines. Functional INS/V01/X, T-01–T-05, High investigation goals,
+`AC31-60-*`, and `R32-06` requirements remain required. Inspector adds
+`TABLE_MANIFEST`-backed Schema `40` admission, whole-database hot backup
+(`VACUUM INTO`) and `fathomdb.logical-export/v2` archive export UI/API
+(`0.8.34`, strictly separate from deferred arbitrary query-result sharing), an
+active-`scope` switcher and per-view scope filters strictly subordinate to the
+8-flag `D-01` erasure/inactive nondisclosure policy, outside-`body` node/edge
+`properties` inspection, historical `as_of` graph exploration, hosted
+`inspector-browser-smoke` Playwright CI coverage in `.github/workflows/ci.yml`,
+`--scoped` default `local-ci.sh`, bounded `P7-02` subprocess/browser timeouts,
+retained `D4 = B` native Ubuntu 24.04 (`glibc 2.39`) Chromium + bundled SQLite
+qualification, and GitHub Release artifact delivery via
+`.github/workflows/release.yml` (`build-inspector`). The five-person study
+remains removed by owner decision (INS-020-LOCAL-RELEASE); no human sessions
 occurred or count as passed. Historical `0.2.0` / `0.2.1` / `0.3.0`
 source/design evidence retains its actual version and execution scope.
 
@@ -42,10 +44,11 @@ The broader needs inventory is informed by research into existing tools;
 the owner has placed the assessed Need and Should actions in Inspector v0.2.0
 scope. Usability targets and unresolved detailed contracts remain proposals.
 Inspector versions are separate from FathomDB database release numbering.
-Inspector currently targets FathomDB `0.8.32` (Schema `39`), superseding the
-earlier `0.3.0` (`0.8.31`, Schema `38`), `0.2.1` (`0.8.30`, Schema `37`), and
-`0.2.0` (`0.8.29`) records; the original preparation material retains its
-historical source context.
+Inspector currently targets FathomDB `0.8.34`/`0.8.35` (Schema `40`; staged
+Schema `41` Path A cutover in `0.8.36` Slice 50), superseding the earlier
+`0.8.32` (Schema `39`), `0.3.0` (`0.8.31`, Schema `38`), `0.2.1` (`0.8.30`,
+Schema `37`), and `0.2.0` (`0.8.29`) records; the original preparation material
+retains its historical source context.
 
 The Inspector is a tool for inspecting a database, not a tutor or explanatory
 agent. Users build their mental model through documentation and operation of

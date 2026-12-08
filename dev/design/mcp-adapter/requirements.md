@@ -78,8 +78,11 @@ one database file, with no network listener. Meets AN-018.
 to the protocol output channel, including during open, migration, embedder
 warm-up and model download, and when a handler panics. Meets AN-018.
 
-- MR-002.1 Over a session that opens a database requiring migration, warms the
-  embedder, and calls every tool, every stdout byte parses as JSON-RPC.
+- MR-002.1 Over a session that opens a store (noting production `fathomdb-mcp`
+  admits only current `SCHEMA_VERSION` under `CurrentOnly` per `ADR-0.8.34
+  #104` and refuses non-current stores with typed `IncompatibleSchemaVersion`
+  without auto-migrating), warms the embedder, and calls every tool, every
+  stdout byte parses as JSON-RPC.
 - MR-002.2 A forced panic in one tool handler yields a JSON-RPC error for that
   request, writes nothing else to stdout, and a following call to another tool
   succeeds.
@@ -244,11 +247,12 @@ outside current tool scope).
   "valid, no match" distinction.
 - MR-014.3 Counts (MR-022) and change queries (MR-055) in a scoped session
   reflect only records in A.
-- MR-014.4 Under `0.8.32` (`SC-01`–`SC-10`), invalid or conflicting scope
+- MR-014.4 Under `0.8.32+` (`SC-01`–`SC-10`), invalid or conflicting scope
   configurations (including enabling `allow_writes: true` without an explicit
-  non-empty writable caller `ScopePolicy`, or attempting to open a non-Schema-39
-  database via `MR-003.3` `IncompatibleSchemaVersion`) fail closed at startup
-  or open without weakening scope isolation.
+  non-empty writable caller `ScopePolicy`, or attempting to open a database
+  whose `PRAGMA user_version` does not match compiled `SCHEMA_VERSION`
+  (`CurrentOnly`) via `MR-003.3` `IncompatibleSchemaVersion`) fail closed at
+  startup or open without weakening scope isolation.
 - MR-014.5 Records written through the adapter carry the session's scope as
   stamped by the engine from launch policy, not from the body; an agent cannot
   write into another scope.

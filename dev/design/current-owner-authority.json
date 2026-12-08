@@ -165,7 +165,11 @@
     {
       "path": "dev/design/migrations.md",
       "profile": "current",
-      "semantic_authority": ["dev/adr/ADR-0.8.26-breaking-v1-contract-and-fresh-database-boundary.md"],
+      "semantic_authority": [
+        "dev/adr/ADR-0.8.26-breaking-v1-contract-and-fresh-database-boundary.md",
+        "dev/adr/ADR-0.8.34-standing-migration-and-day2-maintenance.md",
+        "dev/adr/ADR-0.8.36-path-a-vector-storage.md"
+      ],
       "implementation_witness": ["src/rust/crates/fathomdb-schema/tests/migrations.rs"],
       "evidence_only": []
     },
@@ -261,6 +265,7 @@
       "profile": "current",
       "semantic_authority": [
         "dev/adr/ADR-0.8.34-standing-migration-and-day2-maintenance.md",
+        "dev/adr/ADR-0.8.36-path-a-vector-storage.md",
         "dev/interfaces/cli.md",
         "dev/interfaces/wire.md"
       ],

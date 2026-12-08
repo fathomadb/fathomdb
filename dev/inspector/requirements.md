@@ -1,26 +1,26 @@
 ---
 title: Inspector requirements
-date: 2026-11-23
+date: 2026-12-08
 product: FathomDB Inspector
 target_release: 0.3.0
-desc: Product requirements and adopted scope through FathomDB 0.8.32 / Schema 39
+desc: Product requirements and adopted scope through FathomDB 0.8.35 / Schema 40
 status: ACTIVE
 ---
 
 # Inspector requirements
 
-Current delivery scope targets FathomDB `0.8.32` (Schema `39`,
-`TABLE_MANIFEST`-backed admission refusing Schema `38` and older) under
-Slice 30 (`R32-06`), building on
-Inspector `0.3.0` (Slice 60,
-`R31-08` / `AC31-60-01`..`AC31-60-09`) and the completed
-owner-adopted 0.2.0 and `0.2.1` baselines. Functional
-INS/V01/X, T-01–T-05, High investigation goals, `AC31-60-*`, and `R32-06`
-requirements remain required; repo-level `dev/acceptance.md` stays locked. The
-five-person study remains removed by owner decision
-(INS-020-LOCAL-RELEASE); no human sessions
-occurred or count as passed. Historical `0.2.0` / `0.2.1` source/design
-evidence retains its actual version and execution scope.
+Current delivery scope targets FathomDB `0.8.34`/`0.8.35` (Schema `40`,
+`TABLE_MANIFEST`-backed admission including `_fathomdb_schema_migrations` and
+refusing Schema `39` and older; staged Schema `41` Path A cutover lands in
+`0.8.36` Slice 50), building on `0.8.32` (Schema `39` / `R32-06`), Inspector
+`0.3.0` (`R31-08` / `AC31-60-01`..`AC31-60-09`), and the completed
+owner-adopted `0.2.0` and `0.2.1` baselines. Functional INS/V01/X, T-01–T-05,
+High investigation goals, `AC31-60-*`, `R32-06`, and `0.8.34` whole-DB backup /
+`logical-export/v2` requirements remain required; repo-level
+`dev/acceptance.md` stays locked. The five-person study remains removed by
+owner decision (INS-020-LOCAL-RELEASE); no human sessions occurred or count as
+passed. Historical `0.2.0` / `0.2.1` source/design evidence retains its actual
+version and execution scope.
 
 ## Conceptual distinctions and identity rules
 
@@ -117,8 +117,10 @@ deferred. UN-03 is covered for scoped counts and kind/collection summaries;
 statistical distributions are deferred. UN-05 is covered for implemented,
 declared constraints; arbitrary predicates and SQL are deferred. UN-11, UN-17,
 and UN-18 retain only incidental coverage: comprehensive anomaly analysis,
-persistent investigation workspaces, and general export workflows are deferred.
-The owner-authorized narrow `--show-erased` export below is in v0.2.0.
+persistent investigation workspaces, and arbitrary query-result export/sharing
+workflows remain deferred. The owner-authorized narrow `--show-erased` export
+below (`0.2.0`) and whole-database hot backup / `fathomdb.logical-export/v2`
+archive export (`0.8.34`) are in scope.
 Record-navigation context is required but does not imply persistent storage.
 Critical scope includes direct recorded object/origin links and revision
 distinction. INS-07 adds tracing beyond those direct links and navigation
@@ -206,7 +208,25 @@ exact-origin/policy reads have their own scope, never an invented query snapshot
 Native allocation and relaxed scratch amplification require bounded admission;
 resource refusal is explicit and does not waive positive lexical functionality.
 
-### FathomDB 0.8.32 contract additions (Schema 39 & active-`scope` UI)
+### FathomDB 0.8.34 / 0.8.35 contract additions (Schema 40 & whole-DB backup / `logical-export/v2`)
+
+FathomDB `0.8.34` (`ADR-0.8.34 #104`) upgrades Inspector onto Schema `40`
+(`compiled_schema = 40`, validated via `fathomdb_schema::TABLE_MANIFEST`
+including `_fathomdb_schema_migrations`, refusing Schema `39` and older;
+`0.8.36` Slice 50 will cut Inspector over to Schema `41` Path A without
+`sqlite-vec`) while adding two bounded whole-database Day-2 maintenance actions
+distinct from deferred arbitrary query-result sharing:
+
+- **Whole-database hot backup (`VACUUM INTO`):** Expose a local backup trigger
+  delegating to `Engine::backup` on a pooled `query_only=ON` reader connection
+  with streaming SHA-256 receipt output (`src/inspector/tests/integration/backup_export.rs`,
+  `src/inspector/tests/browser/backup-export.mjs`).
+- **Whole-database `fathomdb.logical-export/v2` archive export:** Expose
+  streaming `logical-export/v2` archive export to an explicit local destination
+  honoring `ADR-0.8.34` `HITL-3` fail-closed `phase = 'queued'` erasure refusal
+  and `D-01` disclosure boundaries.
+
+### FathomDB 0.8.32 contract additions (Schema 39 & active-`scope` UI, carried forward)
 
 FathomDB `0.8.32` Slice 30 (`R32-06`) upgrades Inspector onto Schema `39` while
 preserving all `0.2.x` and `0.3.0` contracts:
@@ -478,9 +498,9 @@ The 2026-10-31 owner ruling resolves B16-01 and qualifies the original
 2026-10-30 positive-fixture wording below; D-01 defaults/flags are unchanged.
 
 `--show-erased` explicitly authorizes export of selected still-retained content
-awaiting physical erasure, after all applicable gates. This is the only added
-export workflow; general result export/share, saved investigations and bulk
-archival remain deferred. An export preserves the exact selected value/content
+awaiting physical erasure, after all applicable gates. Alongside `0.8.34`'s
+whole-database hot backup and `fathomdb.logical-export/v2` archive export above,
+arbitrary query-result export/share and saved investigations remain deferred. An export preserves the exact selected value/content
 and its database/class/identity/revision/observation scope where disclosable;
 no formatter silently changes numeric/text values. Use bounded local streaming
 under the existing byte/work/cancel budgets and an explicit user-selected local

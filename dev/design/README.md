@@ -26,7 +26,7 @@ those authorities override explanatory design prose.
 
 ## Live subsystem owner map (`"class": "maintained"`)
 
-All 25 maintained design documents in [`document-lifecycle.json`](document-lifecycle.json):
+All 27 maintained design documents in [`document-lifecycle.json`](document-lifecycle.json):
 
 | Subsystem / topic | Role | Maintained owner | Scope summary |
 | --- | --- | --- | --- |
@@ -40,6 +40,8 @@ All 25 maintained design documents in [`document-lifecycle.json`](document-lifec
 | MCP requirements (`mcp-adapter-requirements`) | `requirements` | [`mcp-adapter/requirements.md`](mcp-adapter/requirements.md) | `MR-###`, `SC-01`–`SC-10`, and `AC32-MCP-SAFETY-01`–`09` behavioral acceptance criteria |
 | Operational store (`op-store`) | `design` | [`op-store.md`](op-store.md) | Same-file operational state collections and mutations |
 | Migrations (`migrations`) | `design` | [`migrations.md`](migrations.md) | Schema versioning and fresh-database boundary policy |
+| Schema management (`schema-management`) | `design` | [`schema-management/design.md`](schema-management/design.md) | Standing multi-version `MigrationChainRunner`, Schema `40`/`41`, and streaming `fathomdb.logical-export/v2` design |
+| Schema management requirements (`schema-management`) | `requirements` | [`schema-management/requirements-and-acceptance.md`](schema-management/requirements-and-acceptance.md) | `SM-REQ-01`..`12`, `D2-REQ-01`..`04`, `SM-AC-01`..`15`, and `D2-AC-01`..`04` standing migration and Day-2 criteria |
 | Errors (`errors`) | `design` | [`errors.md`](errors.md) | Engine and SDK typed error taxonomy |
 | Retrieval (`retrieval`) | `design` | [`retrieval.md`](retrieval.md) | Eligibility, frozen reads, ranked retrieval pipeline, and result-limit bounds |
 | Projections (`projections`) | `design` | [`projections.md`](projections.md) | Eager projection runtime, commit visibility, and nested-source projections |

@@ -26,19 +26,25 @@ Per
 [`ADR-0.8.31-cli-pypi-wheel-and-37-to-38-upgrade.md`](adr/ADR-0.8.31-cli-pypi-wheel-and-37-to-38-upgrade.md),
 [`ADR-0.8.32-caller-scope-isolation.md`](adr/ADR-0.8.32-caller-scope-isolation.md),
 [`ADR-0.8.32-mcp-read-write-and-distribution.md`](adr/ADR-0.8.32-mcp-read-write-and-distribution.md),
-and
 [`ADR-0.8.34-standing-migration-and-day2-maintenance.md`](adr/ADR-0.8.34-standing-migration-and-day2-maintenance.md),
-`REQ-036`/`REQ-045` permit the offline operator CLI `fathomdb migrate`
-(`37 -> 38 -> 39 -> 40`) and opt-in SDK `Engine::open(..., migrate=True,
-migrate_backup_dir=...)` while default `Engine::open` and `fathomdb-mcp` remain
-schema-40-only (no default automatic migration), and `REQ-037`/`AC-041` remain
-intact via companion `fathomdb-cli` and `fathomdb-mcp` PyPI wheels (`fathomdb`
-keeps `[project.scripts]` empty).
+and
+[`ADR-0.8.36-path-a-vector-storage.md`](adr/ADR-0.8.36-path-a-vector-storage.md)
+(`#105`), `REQ-036`/`REQ-045` support the five-root operator CLI (`doctor`
+including `compact`/`recompute-mean`/`migration-history`/`verify-export`,
+`recover`, `migrate` [`37 -> 38 -> 39 -> 40`, staging `40 -> 41`], `export`,
+`import`), governed SDK Day-2 `Engine::backup` and `Engine::compact`, and
+opt-in SDK `Engine::open(..., migrate=True, migrate_backup_dir=...)` (with the
+`ADR-0.8.36 #105` `< 41 -> >= 41` CLI-only `legacy-vec0-migrate` carve-out),
+while default `Engine::open` and `fathomdb-mcp` remain `CurrentOnly` (no
+default automatic migration) and `REQ-037`/`AC-041` remain intact via companion
+`fathomdb-cli` and `fathomdb-mcp` PyPI wheels (`fathomdb` keeps
+`[project.scripts]` empty).
 Current release-local needs/requirements and accepted measurement replacements
 live in the canonical active release selected by `scripts/release-current.py`
-(currently [`dev/plans/0.8.34/plan.md`](plans/0.8.34/plan.md)). Historical
-migration fixtures do not establish a general automatic upgrade path; global
-acceptance IDs/thresholds in `dev/acceptance.md` are unchanged.
+(currently [`dev/plans/0.8.35/plan.md`](plans/0.8.35/plan.md), with active
+branch development in [`dev/plans/0.8.36/plan.md`](plans/0.8.36/plan.md)).
+Historical migration fixtures do not establish a default automatic upgrade
+path; global acceptance IDs/thresholds in `dev/acceptance.md` are unchanged.
 
 This file captures the user-needs framing for the 0.6.0 rewrite: who FathomDB
 is for, what outcomes they need, and what constraints matter. It is intentionally

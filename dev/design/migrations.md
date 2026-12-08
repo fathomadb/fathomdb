@@ -24,7 +24,10 @@ another `user_version` is refused before product mutation unless the caller
 explicitly opts into migration. Quiescent committed stores at supported prior
 versions (`37 -> 38 -> 39 -> 40`) with no pending erasures upgrade via explicit
 offline CLI `fathomdb migrate --backup-dir <dir> <db-path>` or opt-in SDK
-`Engine::open(..., migrate=true, migrate_backup_dir=...)` (`ADR #104`); there
+`Engine::open(..., migrate=true, migrate_backup_dir=...)` (`ADR #104`; amended
+by `ADR #105` / `H2` so `< 41 -> >= 41` `vec0 -> Path A` upgrades are CLI-only
+via `legacy-vec0-migrate`, with in-process SDK `migrate=true` returning
+`IncompatibleSchemaVersion` directing callers to `fathomdb migrate`); there
 is no silent automatic migration on `Engine::open` and no older historical
 upgrade matrix.
 

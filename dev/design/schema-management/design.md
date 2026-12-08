@@ -44,8 +44,8 @@ Every schema or persistence change in FathomDB MUST be classified into one of th
 | Tier | Change Class | Permitted Mechanism | Examples | Forbidden Patterns |
 | :--- | :--- | :--- | :--- | :--- |
 | **Tier A** | **Canonical DDL (Expand-and-Contract)** | In-place transactional SQLite DDL inside `MigrationStep` (`BEGIN IMMEDIATE`). Additive columns carry safe `DEFAULT` or `NULL`. Table recreations follow SQLite's 12-step rule (`foreign_keys = OFF`, `DELETE FROM _tmp` before `DROP TABLE _tmp`, Stage 6 `foreign_key_check`). | `ALTER TABLE canonical_nodes ADD COLUMN ...`, new metadata/index tables, `_fathomdb_commit_timestamps`, `_fathomdb_schema_migrations` (`DROP TABLE _fathomdb_migrations`). | Unreviewed ad-hoc legacy table-copy shims; silent dropping of unmigrated columns. |
-| **Tier B** | **Derived Indexes, Triggers & Projections** | Idempotent transactional drop/recreate for lightweight derived metadata/triggers (`visibility_coalescing_trigger_sql!`, EAV/property tables, non-destructive `vec0` metadata reshapes preserving f32 vectors); **or** generation-bump + explicit `projections_pending = true` flag for heavy vector/FTS repopulation. | Adding visibility triggers, backfilling `canonical_property_values` (bracketed by `MigrationVisibilityCoalesceGuard`), reshaping `vec0` columns (`38 -> 39`). | Mutating canonical rows to patch derived drift; silently leaving `vec0`/FTS out of sync with `projection_cursor`. |
-| **Tier C** | **Structural / Breaking Store Reshapes** | Lossless streaming **`fathomdb export` -> `fathomdb import`** (`fathomdb.logical-export/v2`) into a fresh target store, OR verified offline snapshot rewrite (`VACUUM INTO`) when only page-level storage settings change. | Converting legacy `auto_vacuum = NONE` stores to `PRAGMA auto_vacuum = INCREMENTAL`, switching embedder model/dimension, migrating to a new vector index backend. | Running non-transactional `VACUUM` or partial multi-tx table rewrites inside an in-place `fathomdb migrate` step. |
+| **Tier B** | **Derived Indexes, Triggers, Projections & In-Place Repackable Vector Storage** | Idempotent transactional drop/recreate for lightweight derived metadata/triggers (`visibility_coalescing_trigger_sql!`, EAV/property tables, non-destructive `vec0` metadata reshapes, and in-place SQLite derived vector repacking where uncentered `f32` payloads already reside in SQLite); **or** generation-bump + explicit `projections_pending = true` flag for heavy vector/FTS repopulation. | Adding visibility triggers, backfilling `canonical_property_values` (bracketed by `MigrationVisibilityCoalesceGuard`), reshaping `vec0` columns (`38 -> 39`), repacking `vec0 -> Path A` (`40 -> 41`, `S41-PATH-A-VECTOR`, `MigrationTier::TierB`). | Mutating canonical rows to patch derived drift; silently leaving vectors/FTS out of sync with `projection_cursor`. |
+| **Tier C** | **Structural / Breaking Store Reshapes** | Lossless streaming **`fathomdb export` -> `fathomdb import`** (`fathomdb.logical-export/v2`) into a fresh target store, OR verified offline snapshot rewrite (`VACUUM INTO`) when only page-level storage settings change. | Converting legacy `auto_vacuum = NONE` stores to `PRAGMA auto_vacuum = INCREMENTAL`, switching embedder model/dimension, migrating to an external vector/storage backend. | Running non-transactional `VACUUM` or partial multi-tx table rewrites inside an in-place `fathomdb migrate` step. |
 
 **Critical SQLite `PRAGMA secure_delete = ON` Note:** SQLite's `secure_delete = ON` zeroes cells deleted by `DELETE` or `UPDATE`, **not** whole tables removed via `DROP TABLE`. Therefore, any migration step that creates a temporary staging table (`_tmp`) holding canonical or operational payloads MUST execute `DELETE FROM _tmp;` before `DROP TABLE _tmp;` under `PRAGMA secure_delete = ON` so temporary pages are zero-filled before entering the freelist.
 
@@ -74,30 +74,30 @@ pub struct StepMetadata {
 
 ### 3.2 Engine Handler Registry & `MigrationChainRunner` in `fathomdb-engine`
 
-`fathomdb-engine::operator::migrate` binds engine-specific handlers to each `StepMetadata` entry:
+Un-gated `pub(crate)` `fathomdb_engine::migration_runner` binds engine-specific handlers to each `StepMetadata` entry (so both offline CLI `fathomdb migrate` and opt-in SDK `OpenOptions { migrate: true }` share one single runner):
 
 ```rust
-pub struct EngineMigrationStep {
-    pub meta: &'static fathomdb_schema::StepMetadata,
+pub(crate) struct EngineMigrationStep {
+    pub(crate) meta: &'static fathomdb_schema::StepMetadata,
     /// Schema-version-aware read-only preflight safe to run in Stage 2 / `--plan`
     /// against an unmigrated store at `seen_version <= meta.from_version`.
-    pub chain_preflight: fn(&Connection, seen_version: u32) -> Result<StepPreflightReport, MigrateError>,
+    pub(crate) chain_preflight: fn(&Connection, u32) -> Result<(), MigrateError>,
     /// Immediate pre-step invariant check on the RW connection right before hop `k -> k+1`
     /// when `PRAGMA user_version == meta.from_version`.
-    pub pre_apply_check: fn(&Connection) -> Result<(), MigrateError>,
+    pub(crate) pre_apply_check: fn(&Connection) -> Result<(), MigrateError>,
     /// Runs inside `BEGIN IMMEDIATE` AFTER `meta.sql` executes and BEFORE `PRAGMA user_version = to_version`.
-    pub apply_pre_stamp: fn(&Connection, &mut MigrationContext) -> Result<(), String>,
+    pub(crate) apply_pre_stamp: fn(&Connection, &mut MigrationContext) -> Result<(), String>,
     /// Runs inside the SAME `BEGIN IMMEDIATE` AFTER `PRAGMA user_version = to_version` is stamped
     /// (e.g., `rehash_serving_declaration_for_schema_38`, which reads `user_version >= 38`).
-    pub apply_post_stamp: fn(&Connection, &mut MigrationContext) -> Result<(), String>,
+    pub(crate) apply_post_stamp: fn(&Connection, &mut MigrationContext) -> Result<(), String>,
     /// Post-chain verification when `meta.to_version == SCHEMA_VERSION`.
-    pub verify_post: fn(&Connection) -> Result<(), String>,
+    pub(crate) verify_post: fn(&Connection) -> Result<(), String>,
 }
 ```
 
 **Registry Invariants (enforced by Rust tests in `fathomdb-schema` and `fathomdb-engine`):**
 
-1. **Strict contiguity & exhaustiveness:** Adjacent entries satisfy `steps[i].to_version == steps[i+1].from_version`, `steps.last().to_version == SCHEMA_VERSION`, and a unit test asserts 1:1 bijection between `fathomdb_schema::UPGRADE_STEPS` and `fathomdb_engine::operator::migrate::ENGINE_STEPS`.
+1. **Strict contiguity & exhaustiveness:** Adjacent entries satisfy `steps[i].to_version == steps[i+1].from_version`, `steps.last().to_version == SCHEMA_VERSION`, and a unit test asserts 1:1 bijection between `fathomdb_schema::UPGRADE_STEPS` and `fathomdb_engine::migration_runner::ENGINE_STEPS`.
 2. **Non-vacuous checksums:** `step_checksum_sha256` hashes `id + "\0" + sql + "\0" + rust_apply_version_tag`, so Rust-only or hybrid steps can never produce a vacuous empty-string hash.
 3. **Bootstrap equivalence:** Running fresh bootstrap (`0 -> SCHEMA_VERSION`) configured with identical `_fathomdb_projection_registry` + `EmbedderIdentity` and running `0 -> 37 -> ... -> SCHEMA_VERSION` MUST yield identical normalized `sqlite_schema` DDL, `TABLE_MANIFEST` coverage, and trigger counts.
 4. **Immutability of shipped steps:** Once a release containing `from_version -> to_version` publishes, its `step_checksum_sha256` and upgrade semantics are frozen.
@@ -114,12 +114,12 @@ CREATE TABLE _fathomdb_schema_migrations (
     to_version           INTEGER PRIMARY KEY CHECK (to_version > from_version),
     from_version         INTEGER NOT NULL CHECK (from_version >= 0),
     step_id              TEXT    NOT NULL CHECK (length(step_id) > 0),
-    step_checksum_sha256 TEXT    NOT NULL CHECK (length(step_checksum_sha256) = 64 AND step_checksum_sha256 = lower(step_checksum_sha256)),
+    step_checksum_sha256 TEXT    NOT NULL CHECK (length(step_checksum_sha256) = 64 AND step_checksum_sha256 = lower(step_checksum_sha256) AND step_checksum_sha256 NOT GLOB '*[^0-9a-f]*'),
     applied_at_ms        INTEGER NOT NULL CHECK (applied_at_ms >= 0),
     fathomdb_version     TEXT    NOT NULL CHECK (length(fathomdb_version) > 0),
     backup_sha256        TEXT    CHECK (
         (mode = 'bootstrap' AND backup_sha256 IS NULL) OR
-        (mode = 'offline_migrate' AND backup_sha256 IS NOT NULL AND length(backup_sha256) = 64 AND backup_sha256 = lower(backup_sha256))
+        (mode = 'offline_migrate' AND backup_sha256 IS NOT NULL AND length(backup_sha256) = 64 AND backup_sha256 = lower(backup_sha256) AND backup_sha256 NOT GLOB '*[^0-9a-f]*')
     ),
     duration_ms          INTEGER NOT NULL CHECK (duration_ms >= 0),
     mode                 TEXT    NOT NULL CHECK (mode IN ('bootstrap', 'offline_migrate'))

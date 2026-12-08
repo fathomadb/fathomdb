@@ -3,11 +3,12 @@ title: Path A (and Path B) Vector Layer — Acceptance, V&V, and Equivalence Pla
 status: PROPOSED
 date: 2026-12-08
 target_release: 0.8.36
+blast_radius: fathomdb-vector-simd; fathomdb-engine; fathomdb-cli; fathomdb-inspector; REQ-011, REQ-025c, REQ-028b, REQ-028c, REQ-040, REQ-044, AC-027c, AC-027d, AC-050c, AC-072, AC-075, AC-080, SM-REQ-02, SM-REQ-07, SM-REQ-11, SM-REQ-12, D2-REQ-01, D2-REQ-02, D2-REQ-03, INS-04, INS-08.4, INS-09.3
 ---
 
 # Path A Vector Layer — Acceptance, V&V, and Equivalence Plan
 
-This plan defines how FathomDB uses upstream **`sqlite-vec`** (commit `04d28bd2`) and SQLite **`vec1`** (commit `18fddd4c`) reference scenarios as acceptance criteria, verification/validation (V&V) tests, and equivalence oracles when replacing `vec0` with **Path A** (packed SQLite `BLOB` tables + Rust SIMD exact scan, with optional `1-bit -> int8 (SQ8) -> f32` or future `RaBitQ`) and, later as needed, **Path B** (`IVF-Flat` over SQLite `BLOB`s).
+This plan defines how FathomDB uses upstream **`sqlite-vec`** (commit `04d28bd2`) and SQLite **`vec1`** (commit `18fddd4c`) reference scenarios as acceptance criteria, verification/validation (V&V) tests, and equivalence oracles when replacing `vec0` with **Path A** (packed SQLite `BLOB` tables + Rust SIMD exact scan, with optional `1-bit -> int8 (SQ8) -> f32` or future `RaBitQ`) and, later as needed, **Path B** (`IVF-Flat` over SQLite `BLOB`s). It traces directly to [rust-vec-path-a-design.md](rust-vec-path-a-design.md) § 0 (`REQ-011`, `REQ-025c`, `REQ-028b/c`, `REQ-040`, `REQ-044`, `AC-027c/d`, `AC-050c`, `AC-072`, `AC-075`, `AC-080`, `SM-REQ-02/07/11/12`, `D2-REQ-01/02/03`, and Inspector `INS-04`/`INS-08.4`/`INS-09.3`).
 
 ---
 

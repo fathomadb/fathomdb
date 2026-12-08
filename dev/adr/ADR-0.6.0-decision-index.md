@@ -16,7 +16,8 @@ release plan and board.
 Numbering preserves historical IDs `#1`–`#76` (with `#67` formatted for
 `ADR-0.8.28-vector-compatibility-open-policy.md`, the duplicate `#66` for
 `ADR-0.8.29-agent-hints-sidecar.md` reassigned to `#77`, previously
-unindexed ADRs assigned `#78`–`#98`, and `0.8.32` ADRs assigned `#99`–`#103`).
+unindexed ADRs assigned `#78`–`#98`, `0.8.32` ADRs assigned `#99`–`#103`, and
+`0.8.34`/`0.8.36` ADRs assigned `#104`–`#105`).
 
 ## Active / Governing ADRs
 
@@ -37,7 +38,7 @@ unindexed ADRs assigned `#78`–`#98`, and `0.8.32` ADRs assigned `#99`–`#103`
 | 8b | 0.6.0 | acceptance | Projection freshness SLI numerical target | accepted (HITL 2026-04-27) | [ADR-0.6.0-projection-freshness-sli.md](ADR-0.6.0-projection-freshness-sli.md) |
 | 9b | 0.6.0 | acceptance | Retrieval p50/p99 latency gates | accepted (HITL 2026-04-27) | [ADR-0.6.0-retrieval-latency-gates.md](ADR-0.6.0-retrieval-latency-gates.md) |
 | 10b | 0.6.0 | acceptance | Tier-1 CI platforms list | accepted (HITL 2026-04-27) | [ADR-0.6.0-tier1-ci-platforms.md](ADR-0.6.0-tier1-ci-platforms.md) |
-| 11b | 0.6.0 | architecture | Crate topology (`fathomdb-engine` boundary) | accepted (HITL 2026-04-27) | [ADR-0.6.0-crate-topology.md](ADR-0.6.0-crate-topology.md) |
+| 11b | 0.6.0 | architecture | Crate topology (`fathomdb-engine` boundary) | accepted (HITL 2026-04-27); amended by #105 (`fathomdb-vector-simd`) | [ADR-0.6.0-crate-topology.md](ADR-0.6.0-crate-topology.md) |
 | 13 | 0.6.0 | architecture | Vector index location (`vec0` in same SQLite file) | accepted (HITL 2026-04-27) | [ADR-0.6.0-vector-index-location.md](ADR-0.6.0-vector-index-location.md) |
 | 14 | 0.6.0 | architecture | Scheduler shape — tokio runtime + per-job tasks | accepted; runtime topology partially superseded by #56 | [ADR-0.6.0-scheduler-shape.md](ADR-0.6.0-scheduler-shape.md) |
 | 16 | 0.6.0 | design | Projection model — push (eager) | accepted; admission/rediscovery partially superseded by #56 | [ADR-0.6.0-projection-model.md](ADR-0.6.0-projection-model.md) |

@@ -9,6 +9,29 @@ status: locked
 
 # Acceptance Criteria
 
+## Current applicability
+
+The locked `0.6.0` `AC-NNN` identifiers below are retained for traceability;
+they are never renumbered or deleted. Where an accepted post-`0.6.0` ADR
+amends or supersedes a `0.6.0` criterion, the accepted ADR and active
+[architecture](design/fathomdb-data-plane-architecture-v2.md) are
+authoritative:
+
+- **`AC-046a/b/c` & `AC-070` (auto-migrate on open):** Default `Engine::open`
+  and `fathomdb-mcp` remain strictly `CurrentOnly` fail-closed (`ADR-0.8.26
+  #53`); standing forward upgrades run via offline `fathomdb migrate` or opt-in
+  SDK `OpenOptions { migrate: true, migrate_backup_dir }` (`ADR-0.8.34 #104`),
+  with `< 41 -> >= 41` upgrades CLI-only via `legacy-vec0-migrate`
+  (`ADR-0.8.36 #105`).
+- **`AC-040a` (`doctor` verb count):** Expanded from 7 read-only verbs to 20
+  `doctor` verbs (including authorized non-lossy `recompute-mean` and `compact`)
+  across five CLI roots (`doctor`, `recover`, `migrate`, `export`, `import`)
+  per `ADR-0.8.26 #55` and `ADR-0.8.34 #104`.
+- **`AC-079` (governed surface allowlist):** The original `30`-member `0.6.0`
+  allowlist baseline is superseded by `scripts/governed-surface-pin.json`
+  (`99` allowlist members / `60` live governed operations under `ADR-0.8.34
+  #104`).
+
 Format:
 
 ```markdown

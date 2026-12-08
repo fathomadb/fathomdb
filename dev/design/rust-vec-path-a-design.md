@@ -3,9 +3,19 @@ title: Path A Vector Layer — Packed SQLite BLOB + Rust SIMD Engine Design
 status: PROPOSED
 date: 2026-12-08
 target_release: 0.8.36
+blast_radius: fathomdb-vector-simd; fathomdb-schema; fathomdb-engine; fathomdb-cli; fathomdb-inspector; REQ-011, REQ-025c, REQ-028b, REQ-028c, REQ-040, REQ-044, REQ-051 (superseded by ADR #105), SM-REQ-02, SM-REQ-03, SM-REQ-07, SM-REQ-11, SM-REQ-12, D2-REQ-01, D2-REQ-02, D2-REQ-03, INS-04, INS-08.4, INS-09.3
 ---
 
 # Path A Vector Layer — Architecture & Storage Design
+
+## 0. Governance & Requirement Traceability
+
+| Governance Authority | Traced IDs | Path A Contract Coverage |
+| --- | --- | --- |
+| Core Requirements & ACs (`dev/requirements.md`, `dev/acceptance.md`) | `REQ-011`, `REQ-025c`, `REQ-028b/c`, `REQ-040`, `REQ-044`, `REQ-051` (superseded by `#105`), `AC-027c/d`, `AC-035b`, `AC-050c`, `AC-055`, `AC-058`, `AC-072`, `AC-075`, `AC-080` | Same-file SQLite WAL ACID vector storage, exact 1-bit + `f32`/opt-in `SQ8` scan via `fathomdb-vector-simd`, GDPR `secure_delete` slot zeroing, `--rebuild-vectors` + `CorruptionLocator::TableRow`, and `recall@10 >= 0.90` on real BGE. |
+| Schema & Day-2 (`dev/design/schema-management/requirements-and-acceptance.md`) | `SM-REQ-02`, `SM-REQ-03`, `SM-REQ-07`, `SM-REQ-11`, `SM-REQ-12`, `D2-REQ-01`, `D2-REQ-02`, `D2-REQ-03` | Tier B atomic `40 -> 41` migration (`S41-PATH-A-VECTOR`), CLI-only `legacy-vec0-migrate` `< 41` SDK carve-out, `logical-export/v2` `--reuse-vectors` portability, `VACUUM INTO`, bounded `compact_dead_chunks`, and `10_000`-unit resumable DPI. |
+| Inspector (`dev/inspector/{needs,requirements,acceptance}.md`) | `V01-N04`, `V01-N06`, `INS-04`, `INS-08.4`, `INS-09.3` | Schema `41` `TABLE_MANIFEST` (`40` tables) admission without `sqlite-vec`, inspecting stored vector representations, mean-centering state, and bounded similarity neighborhoods over Path A tables. |
+| Accepted ADRs | `ADR-0.8.36` (`#105`), `ADR-0.8.34` (`#104`), `ADR-0.6.0` `#8`, `#9`, `#11`, `#11b` | Ratified HITL Gate 1 rulings `H1`–`H5` (`Bin1F32` default, sibling `_fathomdb_vector_chunk_sq8`, CLI-only `legacy-vec0-migrate`, `SCHEMA_VERSION = 41`, no-shims `--rebuild-vectors`). |
 
 ## 1. Motivation & Invariants
 
@@ -52,7 +62,9 @@ Each row packs up to `chunk_rows` vectors sharing `(scope, kind, source_type)`:
   - `valid_from_blob BLOB`, `valid_until_blob BLOB`, `created_at_blob BLOB` — `[i64 LE; row_count]` each (normalized closed `[lower, upper]` bounds via `vector_validity_bounds`)
   - `statuses_blob BLOB` — packed `[u16 LE len, utf8 bytes]` per slot (`2 B/slot` for default empty `""`; zeroed on delete)
   - `quant_factors_blob BLOB` — nullable reserved column (`[f32; 2]` per slot = `row_count * 8` bytes) for future RaBitQ norm/dot correction factors
-- Indexes: `(scope, kind, live_count)` and `(source_type, scope, live_count)`.
+- Indexes (canonical names single-sourced in `fathomdb_schema::PATH_A_VECTOR_TABLES_SQL`):
+  - `_fathomdb_vector_chunks_filter_idx` on `_fathomdb_vector_chunks(scope, kind, live_count)`
+  - `_fathomdb_vector_chunks_st_idx` on `_fathomdb_vector_chunks(source_type, scope, live_count)`
 
 ### 2.3 `_fathomdb_vector_chunk_sq8` (Opt-In Sibling Chunk-Packed SQ8, `TC-1664aac6`)
 
@@ -65,16 +77,18 @@ Each row packs up to `chunk_rows` vectors sharing `(scope, kind, source_type)`:
 
 - `chunk_id INTEGER NOT NULL`, `attr_key TEXT NOT NULL`, `values_blob BLOB NOT NULL`, `PRIMARY KEY (chunk_id, attr_key)`
 - Layout: `[presence_mask: row_count.div_ceil(8) bytes] + row_count * [u16 LE len, utf8 bytes]`.
-- Sparse-key invariants:
+- Sparse-key invariants & FathomDB typed-value encoding contract:
   1. Late-appearing `attr_key` on tail-append or `update_attrs_for_rowid` backfills all prior slots as absent (`bit = 0`, `len = 0`).
   2. Omitted existing `attr_key` on tail-append extends with absent slots, resizing `presence_mask` across `8`-slot byte boundaries.
-  3. Present empty `""` (`bit = 1, len = 0`) is strictly distinct from absent/deleted (`bit = 0, len = 0`); trailing padding bits in `presence_mask` MUST be `0`.
-  4. Duplicate `attr_key`, empty `attr_key`, or `value.len() > u16::MAX` fails closed before mutating SQLite; dead slots are cleared and keys with zero surviving present slots are pruned on update/delete/compaction.
+  3. At the low-level `PackedVectorStore` UTF-8 container codec layer, a present empty payload (`bit = 1, len = 0`) is strictly distinct from absent/deleted (`bit = 0, len = 0`), and trailing padding bits in `presence_mask` MUST be `0`.
+  4. **FathomDB Engine typed-tag contract (shared identically across `apply_41_pre_stamp`, Slice 50 `index_projector`, and `filter.rs`):** FathomDB stores `encode_property_vec0_metadata`-tagged UTF-8 strings in `_fathomdb_vector_chunk_attrs` so `String` and `Bool` domains never collide: `PropertyValue::String(s)` encodes as `"\u{1}" + s` (thus present empty `PropertyValue::String("")` stores `"\u{1}"` with `bit = 1, len = 1`, byte `0x01`), `PropertyValue::Bool(false)` encodes as `"\u{2}b:0"`, `PropertyValue::Bool(true)` encodes as `"\u{2}b:1"`, and absent/`Int`/`Float`/`None` omits the slot (`bit = 0, len = 0`).
+  5. Duplicate `attr_key`, empty `attr_key`, or `value.len() > u16::MAX` fails closed before mutating SQLite; dead slots are cleared and keys with zero surviving present slots are pruned on update/delete/compaction.
 
 ### 2.5 `_fathomdb_vector_row_loc` & `_fathomdb_vector_f32`
 
 - `_fathomdb_vector_row_loc`: `rowid INTEGER PRIMARY KEY, chunk_id INTEGER NOT NULL, slot INTEGER NOT NULL, created_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT ''`
 - `_fathomdb_vector_f32`: `rowid INTEGER PRIMARY KEY, embedding BLOB NOT NULL` (`dim * 4` little-endian uncentered `f32` bytes; no `sq8` column).
+- **Exact join key (`0.8.37` N:1 forward compatibility):** `_fathomdb_vector_row_loc.rowid` and `_fathomdb_vector_f32.rowid` join `1:1` against **`_fathomdb_vector_rows.rowid`** (and `_fathomdb_vector_spans.vector_rowid`); `_fathomdb_vector_rows` has columns `(rowid, kind, write_cursor)` — never `r.vector_rowid` — and neither `_fathomdb_vector_row_loc` nor `_fathomdb_vector_f32` carries a `UNIQUE(write_cursor)` constraint.
 
 ---
 
@@ -95,3 +109,19 @@ Each row packs up to `chunk_rows` vectors sharing `(scope, kind, source_type)`:
 - **Pre-KNN Eligibility:** Evaluates `active_mask`, 2-bit `lifecycle`, `status`, temporal bounds (strictly enforced for `kind == "edge_fact"` even when `include_out_of_window == true`), `created_after`, and `_fathomdb_vector_chunk_attrs` equality before Hamming insertion into the `top_k_bit` heap (deterministic `(dist, rowid)` tie-breaking).
 - **Bounded Integrity (`verify_integrity_chunked`):** Starts from `i64::MIN` when `after_chunk_id` is `None` (`<= 10_000` work units/call) and verifies all 5 tables, exact BLOB lengths, tight zone maps, zeroed dead slots, zero trailing mask bits, `row_loc`/`f32`/`chunk_sq8` bijections, orphan attr absence, and bit-exact `bin_blob`/`sq8_blob` parity.
 - **Migration (`37..=40 -> 41`, `H2`):** `sqlite-vec` is feature-gated behind `legacy-vec0-migrate` on `fathomdb-cli` (and migration tests) only; atomic `BEGIN IMMEDIATE` migration packs `vector_default` into Path A tables, verifies integrity, and runs `DELETE FROM vector_default` before `DROP TABLE vector_default`.
+
+### 4.1 Inspector Path A Cutover (`INS-04`, `INS-08.4`, `INS-09.3`, `V01-N04`, Slice 50)
+
+- `fathomdb-inspector` drops `sqlite-vec` linkage/auto-extension and admits `SCHEMA_VERSION = 41` using `fathomdb_schema::TABLE_MANIFEST` (`40` tables, retiring `vector_default` and validating the `5` Path A `OptInVector` tables plus `_fathomdb_embedder_profiles.(chunk_rows, quant_mode, model_blob)` in `src/inspector/src/admission.rs`).
+- Vector representation inspection and bounded similarity-neighborhood views read profile/centering/quant-mode metadata from `_fathomdb_embedder_profiles` and resolve exact row associations across `_fathomdb_vector_rows.rowid` ↔ `_fathomdb_vector_row_loc.rowid` ↔ `_fathomdb_vector_chunks` / `_fathomdb_vector_f32` without opening any virtual table.
+
+### 4.2 `fathomdb.logical-export/v2` Vector Round-Trip (`SM-REQ-11`, `SM-AC-12`, `SM-AC-13`, Slice 50)
+
+- **`fathomdb export --include-vectors`:** Streams uncentered `f32` payloads (`vectors.f32.bin`) and `_fathomdb_vector_spans` by joining `_fathomdb_vector_rows.rowid` → `_fathomdb_vector_row_loc.rowid` → `_fathomdb_vector_f32.embedding` (never exporting derived `bin_blob`, `sq8_blob`, or `mean_vec`), preserving full archive compatibility between `0.8.34`/`0.8.35` (`vec0`) and `0.8.36` (Path A).
+- **`fathomdb import --reuse-vectors`:** Validates `EmbedderIdentity` and 45-probe `_fathomdb_embed_probe` equivalence, pins `mean_vec` iff `identity_requires_mean_centering && vector_count >= 256`, and packs imported uncentered `f32` vectors directly into Path A tables via `PackedVectorStore::upsert_batch_with_source_type_on_conn` (deriving `bin_blob`, optional sibling `sq8_blob`, and `encode_property_vec0_metadata`-tagged `_fathomdb_vector_chunk_attrs`) without re-embedding.
+
+### 4.3 `--rebuild-vectors` & `CorruptionLocator::TableRow` Recovery/Integrity (`REQ-028b/c`, `AC-027c/d`, `AC-050c`, `AC-080`, `D2-REQ-03`, Slice 50)
+
+- Per `H4` and `ADR-0.6.0-no-shims-policy`, Slice 50 replaces `--rebuild-vec0` / `Engine::rebuild_vec0` / `RebuildKind::Vec0` with `--rebuild-vectors` / `Engine::rebuild_vectors` / `RebuildKind::Vectors` and removes `CorruptionLocator::Vec0ShadowRow` in favor of `CorruptionLocator::TableRow { table, rowid }` (recorded under `CHANGELOG.md` `### Removed`).
+- `--rebuild-vectors` clears all `5` Path A `_fathomdb_vector_*` tables alongside `_fathomdb_vector_rows` and `_fathomdb_vector_spans` under `PRAGMA secure_delete = ON`, resets projection watermarks, and re-projects deterministically from `canonical_nodes`/`canonical_edges`.
+- `doctor data-plane-integrity` (`10_000`-unit resumable `--resume` and `--unbounded` modes) drives `PackedVectorStore::verify_integrity_chunked` and reports any corrupt chunk/row/attr/SQ8/f32 artifact using `CorruptionLocator::TableRow { table, rowid }`.

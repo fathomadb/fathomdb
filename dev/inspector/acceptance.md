@@ -1,22 +1,27 @@
 ---
 title: Inspector acceptance criteria
-date: 2026-10-28
+date: 2026-12-08
 product: FathomDB Inspector
-target_release: 0.2.0
-desc: Stable Inspector criteria, fixtures, and v0.2.0 action signals
+target_release: 0.3.0
+desc: Stable Inspector criteria, fixtures, and active delivery signals through FathomDB 0.8.35 / Schema 40
 status: ACTIVE
 ---
 
 # Inspector acceptance criteria
 
-Current delivery scope is owner-adopted 0.2.0, amended by
-INS-020-LOCAL-RELEASE. Functional INS/V01/X,
-T-01–T-05 and High investigation goals remain required. The five-person study
-was removed by owner decision; no human sessions occurred or count as passed.
-Slices20–60/70 technical qualification and75 UX remediation are complete;
-80 completed readiness and90 released locally
-to ignored `dist/inspector/0.2.0/`. Historical
-source/design evidence retains its actual version and execution scope.
+Current delivery scope targets FathomDB `0.8.34`/`0.8.35` (Schema `40`,
+`TABLE_MANIFEST`-backed admission including `_fathomdb_schema_migrations`,
+active-`scope` UI, whole-database hot backup + `fathomdb.logical-export/v2`
+archive export, hosted `inspector-browser-smoke` CI, and GitHub Release
+`build-inspector` artifact delivery; staged Schema `41` Path A cutover lands in
+`0.8.36` Slice 50), building on the `0.8.32` (`R32-06`), `0.3.0` (`R31-08`),
+`0.2.1`, and owner-adopted `0.2.0` (`INS-020-LOCAL-RELEASE`) baselines.
+Functional INS/V01/X, T-01–T-05, High investigation goals, `AC31-60-*`,
+`R32-06`, and `0.8.34` backup/export checks (`tests/integration/backup_export.rs`,
+`tests/browser/backup-export.mjs`) remain required. The five-person study was
+removed by owner decision; no human sessions occurred or count as passed.
+Historical `0.2.0` local release evidence (`dist/inspector/0.2.0/`) retains its
+actual version and execution scope.
 
 ## Acceptance criteria
 
@@ -121,7 +126,9 @@ also exercises INS-X02–X05 and INS-X07–X11 rather than assuming those pass. 
 - **INS-X09 — installed lifecycle:** On the declared exact target, an installed/bundled artifact launches without a development server or Internet, discloses Engine mode before attach, opens a supported F-07 database, exercises all native views and exits within the stated bound with owned locks/handles/workers released. Missing models and refusal paths remain actionable; a skipped required positive view fails qualification.
 - **INS-X10 — aggregate resource contract:** F-06 meets every row of the requirements operating-budget table across repeated navigation, cancel/retry, queued work and detach. Validate bytes/rows/examined links, peak memory, retained observations, acknowledged cancellation versus execution completion and finite shutdown. Budget exhaustion yields scoped partial/cancelled/busy outcomes, never complete empty success. Exact large/Unicode/numeric values round-trip through chunks and explicit copy.
 
-- **INS-X11 — erasure-pending export:** With `--show-erased` and other applicable gates satisfied, explicitly export selected still-retained erasure-pending content to a local destination with exact value/identity/revision/context, bounded streaming and honest complete/partial/cancelled/error outcomes. F-04/F-06 checks bytes/structured values, all overlap restrictions, content disappearing before/during read and no mutation/network/erasure delay. With no flag or a denying overlapping gate, export, copy and alternate representation/evidence paths cannot disclose that content. Positive Engine end-to-end export is required only where a qualified supported Engine legitimately exposes readable retained-erasure content. Otherwise real Engine tests verify atomic deletion/absence/no reconstruction and no eligible target under all flags; typed policy/export contract tests cover supplied-content gate/stream semantics without mocking the database or fabricating storage state. Report that qualification scope explicitly. General export tooling remains outside v0.2.0.
+- **INS-X11 — erasure-pending export:** With `--show-erased` and other applicable gates satisfied, explicitly export selected still-retained erasure-pending content to a local destination with exact value/identity/revision/context, bounded streaming and honest complete/partial/cancelled/error outcomes. F-04/F-06 checks bytes/structured values, all overlap restrictions, content disappearing before/during read and no mutation/network/erasure delay. With no flag or a denying overlapping gate, export, copy and alternate representation/evidence paths cannot disclose that content. Positive Engine end-to-end export is required only where a qualified supported Engine legitimately exposes readable retained-erasure content. Otherwise real Engine tests verify atomic deletion/absence/no reconstruction and no eligible target under all flags; typed policy/export contract tests cover supplied-content gate/stream semantics without mocking the database or fabricating storage state. Report that qualification scope explicitly. Arbitrary query-result export/share
+remains deferred; whole-database hot backup and `fathomdb.logical-export/v2`
+archive export (`0.8.34`) are governed separately under `requirements.md`.
 
 ## Fixtures and evaluation
 

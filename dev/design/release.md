@@ -92,8 +92,8 @@ gates registry dependencies between tiers.
 | T4b  | `fathomdb-vector-simd`                                       | Leaf (no in-workspace deps). Pure-Rust SIMD vector kernels depended on by `fathomdb-engine` (T5); publishes before T5 (`publish-rust-t4b-vector-simd`). |
 | T5   | `fathomdb-engine`                                            | Depends on T1+T2+T3+T4+T4b (`fathomdb-embedder-api`, `fathomdb-schema`, `fathomdb-query`, `fathomdb-embedder`, `fathomdb-vector-simd`). Largest crate; publishes only after all its deps are resolvable on crates.io. |
 | T6   | `fathomdb`, `fathomdb-sdk`                                   | Facade and Rust application SDK. Both depend on `fathomdb-engine` (T5) and publish in the T6 job, facade first, using their configured trusted publishers. |
-| T7   | `fathomdb-cli`                                               | Depends on `fathomdb` facade (T6) per ADR-0.6.0-crate-topology amendment 2026-05-11.                                                                                |
-| T8   | Python wheel (`src/python/`); TypeScript package (`src/ts/`) | Both wrap `fathomdb-engine` directly (PyO3 / napi-rs); they can publish in parallel after T5 (engine) resolves on crates.io. PyPI / npm publishing is independent of T6..T7. |
+| T7   | `fathomdb-cli`, `fathomdb-mcp`                               | `fathomdb-cli` depends on `fathomdb` facade (T6) per ADR-0.6.0-crate-topology amendment 2026-05-11; `fathomdb-mcp` depends on `fathomdb-sdk` (T6) and publishes after T6 resolves on crates.io. |
+| T8   | Python wheels (`src/python/`, companion `src/python-cli/`, `src/python-mcp/`); TypeScript package (`src/ts/`); GitHub Release `build-inspector` tarball (`src/inspector/`) | Python/TS bindings wrap `fathomdb-engine` directly (PyO3 / napi-rs) alongside lockstep `fathomdb-cli` and `fathomdb-mcp` PyPI wheels and the `fathomdb-inspector` release archive; PyPI / npm / GitHub Release publishing is gated on `all-builds-passed` and independent of T6..T7 crates.io polling. |
 
 Cross-ecosystem gate: every tier must succeed before the next tier
 starts. `all-builds-passed` gates Tier T1 from starting until every
@@ -197,7 +197,8 @@ issue its first token. It must publish after its dependencies are available.
 ### Dependent-crate dry-run limitation (WF-FIX-2, 2026-05-25)
 
 `cargo publish --dry-run --no-verify` for dependent crates
-(`fathomdb-engine`, `fathomdb-embedder`, `fathomdb`, `fathomdb-sdk`, `fathomdb-cli`)
+(`fathomdb-query`, `fathomdb-embedder`, `fathomdb-engine`, `fathomdb`,
+`fathomdb-sdk`, `fathomdb-cli`, `fathomdb-mcp`)
 cannot succeed in either CI or local rehearsal. `--no-verify` skips
 the verify (compile) step, **not** the package step. `cargo package`
 rewrites path dependencies to versioned dependencies and resolves
@@ -376,14 +377,18 @@ is the sole owner of the workspace Rust test invocation across local
     `actions/upload-artifact`.
 - **Phased transition & removal criteria:** Verified by
   `scripts/tests/test_rust_workspace_gate.sh`, `test_agent_test_collect_all.sh`,
-  and `scripts/tests/test_ci_rust_workspace_gate.sh`. In phase 1 (0.8.34
+  `scripts/tests/test_ci_rust_workspace_gate.sh`, and `0.8.36` Slice 20's
+  `.config/nextest.toml` dead-selector guard
+  (`scripts/tests/test_nextest_config_selectors.sh`). In phase 1 (`0.8.34`
   Slice 56), Linux CI gating transitions from serial `verify` to build-once
   `cargo-nextest` archive sharding (`verify-rust-build` + 4 `verify-rust-shard`
   runners + `verify-rust-doctests`) after demonstrating >= 10 consecutive local
   `cargo nextest run` passes with `0` flakes (`CI-AC-03`), while retaining
   local `--serial` in `scripts/agent-test.sh` and diagnostic
   `rust-workspace-race-report` on CI until >= 5 consecutive green sharded CI
-  runs accumulate on `main`. Final retirement removes `--serial` as default
+  runs accumulate on `main` (re-checked at `0.8.36` Slice 20: `2 / 5` prior to
+  `0.8.35` merge, `0 / 5` on current `main` — `--serial` default held pending
+  the 5-run bar). Final retirement removes `--serial` as default
   and retires `rust-workspace-race-report` via an explicit follow-up decision
   once that 5-run `main` bar is met and remaining workspace races (`TC-29`,
   `TC-72`, concurrent-drop) are closed or verified isolated under `serial-contended`.

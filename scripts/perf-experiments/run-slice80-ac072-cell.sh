@@ -38,6 +38,7 @@ actual_input_sha=$(git ls-tree -r "$source_sha" -- \
   src/rust/crates/fathomdb-engine/tests/perf_gates.rs \
   src/rust/crates/fathomdb-engine/tests/reader_pool.rs \
   src/rust/crates/fathomdb-query src/rust/crates/fathomdb-schema \
+  src/rust/crates/fathomdb-vector-simd \
   src/rust/crates/fathomdb-embedder src/rust/crates/fathomdb-embedder-api | sha256sum | awk '{print $1}')
 dirty_inputs=$(git status --porcelain -- \
   Cargo.toml Cargo.lock .cargo/config.toml \
@@ -46,6 +47,7 @@ dirty_inputs=$(git status --porcelain -- \
   src/rust/crates/fathomdb-engine/tests/perf_gates.rs \
   src/rust/crates/fathomdb-engine/tests/reader_pool.rs \
   src/rust/crates/fathomdb-query src/rust/crates/fathomdb-schema \
+  src/rust/crates/fathomdb-vector-simd \
   src/rust/crates/fathomdb-embedder src/rust/crates/fathomdb-embedder-api)
 if [ "$actual_source_sha" != "$source_sha" ] || [ "$actual_binary_sha" != "$expected_binary_sha" ] || \
   [ "$actual_input_sha" != "$expected_input_sha" ] || [ -n "$dirty_inputs" ]; then

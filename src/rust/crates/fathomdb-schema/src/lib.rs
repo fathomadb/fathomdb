@@ -612,7 +612,11 @@ mod tests {
                 .unwrap();
             assert_eq!(exists, 1, "expected table {} after STEP_41_SQL", entry.name);
         }
-        for idx in ["_fathomdb_vector_chunks_filter_idx", "_fathomdb_vector_chunks_st_idx"] {
+        for idx in [
+            "_fathomdb_vector_chunks_filter_idx",
+            "_fathomdb_vector_chunks_st_idx",
+            "_fathomdb_vector_chunks_open_idx",
+        ] {
             let exists: i64 = conn
                 .query_row(
                     "SELECT count(*) FROM sqlite_master WHERE type='index' AND name=?1",

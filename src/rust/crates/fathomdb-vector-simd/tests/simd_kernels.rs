@@ -273,6 +273,77 @@ fn cosine_distance_le_bytes_panics_on_len_mismatch() {
     let _ = cosine_distance_f32_le_bytes(&[0u8; 31], &[0.0f32; 8]);
 }
 
+#[test]
+fn unaligned_byte_slice_offsets_match_aligned_and_oracles() {
+    let mut rng = SplitMix64(0x1357_2468_9abc_def0);
+    for dim in [1usize, 3, 7, 8, 15, 16, 31, 32, 33, 63, 64, 384] {
+        let a = rng.next_vec(dim, 10.0);
+        let b = rng.next_vec(dim, 10.0);
+        let a_bytes = vec_to_le_bytes(&a);
+        let bin_len = dim.div_ceil(8);
+        let mut ab = vec![0u8; bin_len];
+        let mut bb = vec![0u8; bin_len];
+        quantize_binary_f32(&a, &mut ab);
+        quantize_binary_f32(&b, &mut bb);
+        let mut sq8 = Vec::new();
+        quantize_sq8(&a, &mut sq8);
+
+        let expected_hamming = hamming_distance_portable(&ab, &bb);
+        let expected_l2 = l2_distance_f32(&a, &b);
+        let expected_cos = cosine_distance_f32_le_bytes(&a_bytes, &b);
+        let expected_sq8 = l2_distance_sq8_blob(&sq8, &b);
+
+        for offset in 1usize..=7usize {
+            let mut pad_ab = vec![0xaau8; offset + bin_len + 3];
+            pad_ab[offset..offset + bin_len].copy_from_slice(&ab);
+            let mut pad_bb = vec![0x55u8; offset + bin_len + 3];
+            pad_bb[offset..offset + bin_len].copy_from_slice(&bb);
+            assert_eq!(
+                hamming_distance(
+                    &pad_ab[offset..offset + bin_len],
+                    &pad_bb[offset..offset + bin_len]
+                ),
+                expected_hamming,
+                "unaligned hamming mismatch at dim={dim}, offset={offset}"
+            );
+
+            let mut pad_f32 = vec![0x77u8; offset + a_bytes.len() + 3];
+            pad_f32[offset..offset + a_bytes.len()].copy_from_slice(&a_bytes);
+            let unaligned_f32 = &pad_f32[offset..offset + a_bytes.len()];
+            let got_l2 = l2_distance_f32_le_bytes(unaligned_f32, &b);
+            assert!(
+                (got_l2 - expected_l2).abs() <= 1e-5,
+                "unaligned l2 mismatch at dim={dim}, offset={offset}: {got_l2} vs {expected_l2}"
+            );
+            let got_cos = cosine_distance_f32_le_bytes(unaligned_f32, &b);
+            match (got_cos, expected_cos) {
+                (Some(g), Some(e)) => assert!(
+                    (g - e).abs() <= 1e-12,
+                    "unaligned cosine mismatch at dim={dim}, offset={offset}: {g} vs {e}"
+                ),
+                (None, None) => {}
+                other => panic!(
+                    "unaligned cosine Option mismatch at dim={dim}, offset={offset}: {other:?}"
+                ),
+            }
+
+            let mut pad_sq8 = vec![0x33u8; offset + sq8.len() + 3];
+            pad_sq8[offset..offset + sq8.len()].copy_from_slice(&sq8);
+            let got_sq8 = l2_distance_sq8_blob(&pad_sq8[offset..offset + sq8.len()], &b);
+            match (got_sq8, expected_sq8) {
+                (Some(g), Some(e)) => assert!(
+                    (g - e).abs() <= 1e-5,
+                    "unaligned sq8 mismatch at dim={dim}, offset={offset}: {g} vs {e}"
+                ),
+                (None, None) => {}
+                other => {
+                    panic!("unaligned sq8 Option mismatch at dim={dim}, offset={offset}: {other:?}")
+                }
+            }
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(96))]
 

@@ -65,6 +65,7 @@ Each row packs up to `chunk_rows` vectors sharing `(scope, kind, source_type)`:
 - Indexes (canonical names single-sourced in `fathomdb_schema::PATH_A_VECTOR_TABLES_SQL`):
   - `_fathomdb_vector_chunks_filter_idx` on `_fathomdb_vector_chunks(scope, kind, live_count)`
   - `_fathomdb_vector_chunks_st_idx` on `_fathomdb_vector_chunks(source_type, scope, live_count)`
+  - `_fathomdb_vector_chunks_open_idx` on `_fathomdb_vector_chunks(scope, kind, source_type, row_count)` (covering index for `O(1)` open-chunk tail-append lookup without temp B-tree or BLOB reads)
 
 ### 2.3 `_fathomdb_vector_chunk_sq8` (Opt-In Sibling Chunk-Packed SQ8, `TC-1664aac6`)
 

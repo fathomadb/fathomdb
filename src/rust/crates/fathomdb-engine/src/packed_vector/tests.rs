@@ -830,6 +830,81 @@ fn pa_ac_05_corruption_fail_closed_and_chunked_integrity_check() {
         ));
         tx.rollback().unwrap();
     }
+    // Non-NULL quant_factors_blob under Bin1F32 and empty kind/source_type must fail verify_integrity.
+    {
+        let tx = conn.transaction().unwrap();
+        tx.execute(
+            "UPDATE _fathomdb_vector_chunks SET quant_factors_blob = X'01020304' WHERE chunk_id = 1",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            PackedVectorStore::verify_integrity(&tx),
+            Err(PackedVecError::CorruptChunk { chunk_id: 1, .. })
+        ));
+        tx.rollback().unwrap();
+    }
+    {
+        let tx = conn.transaction().unwrap();
+        tx.execute("UPDATE _fathomdb_vector_chunks SET kind = '' WHERE chunk_id = 1", []).unwrap();
+        assert!(matches!(
+            PackedVectorStore::verify_integrity(&tx),
+            Err(PackedVecError::CorruptChunk { chunk_id: 1, .. })
+        ));
+        tx.rollback().unwrap();
+    }
+    {
+        let tx = conn.transaction().unwrap();
+        tx.execute("UPDATE _fathomdb_vector_chunks SET source_type = '' WHERE chunk_id = 1", [])
+            .unwrap();
+        assert!(matches!(
+            PackedVectorStore::verify_integrity(&tx),
+            Err(PackedVecError::CorruptChunk { chunk_id: 1, .. })
+        ));
+        tx.rollback().unwrap();
+    }
+}
+
+#[test]
+fn open_chunk_probe_uses_covering_index_without_temp_btree() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    PackedVectorStore::init_test_schema(&conn, 16, 4, QuantMode::Bin1F32).unwrap();
+    {
+        let mut tx = conn.transaction().unwrap();
+        let v = vec![0.5f32; 16];
+        for id in 1..=10i64 {
+            PackedVectorStore::upsert_batch(
+                &mut tx,
+                "default",
+                "doc",
+                &[PackedVecItem::active(id, &v)],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    let mut stmt = conn
+        .prepare(
+            "EXPLAIN QUERY PLAN
+             SELECT MAX(chunk_id)
+             FROM _fathomdb_vector_chunks
+             WHERE scope = ?1 AND kind = ?2 AND source_type = ?3 AND row_count < ?4",
+        )
+        .unwrap();
+    let plan: Vec<String> = stmt
+        .query_map(rusqlite::params!["default", "doc", "article", 4i64], |r| r.get::<_, String>(3))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let joined = plan.join(" | ");
+    assert!(
+        joined.contains("COVERING INDEX _fathomdb_vector_chunks_open_idx"),
+        "expected covering index _fathomdb_vector_chunks_open_idx in query plan, got: {joined}"
+    );
+    assert!(
+        !joined.contains("TEMP B-TREE"),
+        "open-chunk lookup must not use TEMP B-TREE, got: {joined}"
+    );
 }
 
 #[test]
@@ -919,7 +994,8 @@ fn pa_ac_07_sibling_chunk_sq8_rerank_compaction_gdpr_and_integrity() {
 
     let mut rng = SplitMix64(0x9001);
     let mut stored_vecs: BTreeMap<i64, Vec<f32>> = BTreeMap::new();
-    // Insert via mixed tail-append and multi-chunk batch (10 rows -> 3 chunks: 4, 4, 2).
+    // Insert 80 rows via mixed tail-append and multi-chunk batch (80 rows -> 20 chunks of 4)
+    // so Stage 1 (top_k_bit=64) -> Stage 2 (sq8_keep=32) -> Stage 3 (final_limit=5) genuinely prunes.
     {
         let mut tx = conn.transaction().unwrap();
         for id in 1..=3i64 {
@@ -934,7 +1010,7 @@ fn pa_ac_07_sibling_chunk_sq8_rerank_compaction_gdpr_and_integrity() {
             stored_vecs.insert(id, v);
         }
         let batch_vecs: Vec<(i64, Vec<f32>)> =
-            (4..=10i64).map(|id| (id, rng.next_unit_vec(dim))).collect();
+            (4..=80i64).map(|id| (id, rng.next_unit_vec(dim))).collect();
         let batch_items: Vec<PackedVecItem<'_>> =
             batch_vecs.iter().map(|(id, v)| PackedVecItem::active(*id, v.as_slice())).collect();
         PackedVectorStore::upsert_batch(&mut tx, "default", "doc", &batch_items).unwrap();
@@ -945,15 +1021,15 @@ fn pa_ac_07_sibling_chunk_sq8_rerank_compaction_gdpr_and_integrity() {
         let sq8_chunks: i64 = tx
             .query_row("SELECT count(*) FROM _fathomdb_vector_chunk_sq8", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(sq8_chunks, 3);
-        assert_eq!(PackedVectorStore::verify_integrity(&tx).unwrap().live_rows, 10);
+        assert_eq!(sq8_chunks, 20);
+        assert_eq!(PackedVectorStore::verify_integrity(&tx).unwrap().live_rows, 80);
 
         // set_mean_and_requantize rewrites bin_blob only; SQ8 stays uncentered & passes integrity.
         let mean = rng.next_unit_vec(dim);
         PackedVectorStore::set_mean_and_requantize(&mut tx, Some(&mean)).unwrap();
-        assert_eq!(PackedVectorStore::verify_integrity(&tx).unwrap().live_rows, 10);
+        assert_eq!(PackedVectorStore::verify_integrity(&tx).unwrap().live_rows, 80);
 
-        // Search via chunk-grouped SQ8 rerank and verify exact match vs per-row SQ8 + f32 oracle.
+        // Search via chunk-grouped SQ8 rerank (64 -> 32 -> 5) and verify exact match vs 3-stage oracle.
         let q = rng.next_unit_vec(dim);
         let filter = PackedSearchFilter {
             include_out_of_window: true,
@@ -961,25 +1037,52 @@ fn pa_ac_07_sibling_chunk_sq8_rerank_compaction_gdpr_and_integrity() {
             include_superseded: true,
             ..Default::default()
         };
-        let hits =
-            PackedVectorStore::search_filtered_with_explain(&tx, &filter, &q, 10, 5, true).unwrap();
-        assert_eq!(hits.len(), 5);
+        let top_k_bit = 64usize;
+        let final_limit = 5usize;
+        let sq8_keep = final_limit.saturating_mul(4).max(32).min(top_k_bit);
+        assert_eq!(sq8_keep, 32);
+        let hits = PackedVectorStore::search_filtered_with_explain(
+            &tx,
+            &filter,
+            &q,
+            top_k_bit,
+            final_limit,
+            true,
+        )
+        .unwrap();
+        assert_eq!(hits.len(), final_limit);
 
-        let mut oracle_sq8: Vec<(i64, f32)> = stored_vecs
+        let bin_bytes = dim.div_ceil(8);
+        let mut q_bin = vec![0u8; bin_bytes];
+        quantize_binary_centered_f32(&q, &mean, &mut q_bin);
+        let mut oracle_bit: Vec<(i64, u32)> = stored_vecs
             .iter()
             .map(|(&id, v)| {
+                let mut vb = vec![0u8; bin_bytes];
+                quantize_binary_centered_f32(v, &mean, &mut vb);
+                (id, fathomdb_vector_simd::hamming_distance(&vb, &q_bin))
+            })
+            .collect();
+        oracle_bit.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        oracle_bit.truncate(top_k_bit);
+
+        let mut oracle_sq8: Vec<(i64, f32)> = oracle_bit
+            .into_iter()
+            .map(|(id, _)| {
                 let mut blob = Vec::new();
-                quantize_sq8(v, &mut blob);
+                quantize_sq8(&stored_vecs[&id], &mut blob);
                 (id, l2_distance_sq8_blob(&blob, &q).unwrap())
             })
             .collect();
         oracle_sq8.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        oracle_sq8.truncate(sq8_keep);
+
         let mut oracle_f32: Vec<(i64, f32)> = oracle_sq8
             .into_iter()
             .map(|(id, _)| (id, l2_distance_f32(&stored_vecs[&id], &q)))
             .collect();
         oracle_f32.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-        oracle_f32.truncate(5);
+        oracle_f32.truncate(final_limit);
         let expected_ids: Vec<i64> = oracle_f32.iter().map(|(id, _)| *id).collect();
         let actual_ids: Vec<i64> = hits.iter().map(|h| h.rowid).collect();
         assert_eq!(actual_ids, expected_ids);
@@ -995,7 +1098,7 @@ fn pa_ac_07_sibling_chunk_sq8_rerank_compaction_gdpr_and_integrity() {
             false,
         )
         .unwrap();
-        assert_eq!(all_sq8.len(), 10);
+        assert_eq!(all_sq8.len(), 80);
 
         // score_preselected_rowids parity
         let pre =
@@ -1005,6 +1108,56 @@ fn pa_ac_07_sibling_chunk_sq8_rerank_compaction_gdpr_and_integrity() {
         assert!(pre.iter().all(|h| h.cosine_distance.is_some()));
 
         tx.commit().unwrap();
+    }
+
+    // Prove Stage-2 SQ8 truncation genuinely excludes candidates ranked > sq8_keep (33..=64)
+    // from Stage-3 f32 reranking even when their exact f32 distance would rank #1.
+    {
+        let mut q = vec![0.0f32; dim];
+        q[0] = 10.0;
+        q[1] = -10.0;
+        // Exact copy of q: f32 L2 = 0.0, but [min=-10, max=10] places 0.0 at 127.5 steps so
+        // SQ8 rounding across 30 zero dims yields sq8_l2 ~= 0.2148.
+        let target_vec = q.clone();
+        // Decoys with [min=-10, max=9.921875] have scale = 10/128 exactly, placing 0.0 on
+        // exact grid point 128 -> sq8_l2 = 0.078125 < 0.2148, while f32 L2 = 0.078125 > 0.0.
+        let mut decoy_vec = vec![0.0f32; dim];
+        decoy_vec[0] = 9.921875;
+        decoy_vec[1] = -10.0;
+        let filter = PackedSearchFilter {
+            include_out_of_window: true,
+            include_inactive: true,
+            include_superseded: true,
+            ..Default::default()
+        };
+
+        let run_mode = |mode: QuantMode| -> Vec<i64> {
+            let mut c = Connection::open_in_memory().unwrap();
+            PackedVectorStore::init_test_schema(&c, dim, 8, mode).unwrap();
+            let mut tx = c.transaction().unwrap();
+            let mut items_owned: Vec<(i64, Vec<f32>)> = Vec::with_capacity(40);
+            items_owned.push((1, target_vec.clone()));
+            for id in 2..=36i64 {
+                items_owned.push((id, decoy_vec.clone()));
+            }
+            let items: Vec<PackedVecItem<'_>> = items_owned
+                .iter()
+                .map(|(id, v)| PackedVecItem::active(*id, v.as_slice()))
+                .collect();
+            PackedVectorStore::upsert_batch(&mut tx, "default", "doc", &items).unwrap();
+            let hits =
+                PackedVectorStore::search_filtered_with_explain(&tx, &filter, &q, 64, 5, false)
+                    .unwrap();
+            hits.into_iter().map(|h| h.rowid).collect()
+        };
+
+        let bin1_ids = run_mode(QuantMode::Bin1F32);
+        assert_eq!(bin1_ids[0], 1, "unpruned Bin1F32 must return exact-match target rowid=1 first");
+        let sq8_ids = run_mode(QuantMode::Bin1Sq8F32);
+        assert!(
+            !sq8_ids.contains(&1),
+            "Stage-2 SQ8 (sq8_keep=32) must prune target rowid=1 ranked #36 by SQ8; got {sq8_ids:?}"
+        );
     }
 
     // Corruption detection for _fathomdb_vector_chunk_sq8.
@@ -1024,7 +1177,7 @@ fn pa_ac_07_sibling_chunk_sq8_rerank_compaction_gdpr_and_integrity() {
         )
         .unwrap();
         assert!(matches!(
-            PackedVectorStore::search_filtered_with_explain(&tx, &open_filter, &q, 10, 5, false),
+            PackedVectorStore::search_filtered_with_explain(&tx, &open_filter, &q, 80, 5, false),
             Err(PackedVecError::CorruptChunk { chunk_id: 1, .. })
         ));
         assert!(matches!(
@@ -1038,7 +1191,7 @@ fn pa_ac_07_sibling_chunk_sq8_rerank_compaction_gdpr_and_integrity() {
         let tx = conn.transaction().unwrap();
         tx.execute("DELETE FROM _fathomdb_vector_chunk_sq8 WHERE chunk_id = 1", []).unwrap();
         assert!(matches!(
-            PackedVectorStore::search_filtered_with_explain(&tx, &open_filter, &q, 10, 5, false),
+            PackedVectorStore::search_filtered_with_explain(&tx, &open_filter, &q, 80, 5, false),
             Err(PackedVecError::CorruptChunk { chunk_id: 1, .. })
         ));
         assert!(matches!(
@@ -1102,7 +1255,7 @@ fn pa_ac_07_sibling_chunk_sq8_rerank_compaction_gdpr_and_integrity() {
         let retired = PackedVectorStore::compact_dead_chunks(&mut tx, 1, 4, None).unwrap();
         assert!(retired >= 1);
         let rep = PackedVectorStore::verify_integrity(&tx).unwrap();
-        assert_eq!(rep.live_rows, 8);
+        assert_eq!(rep.live_rows, 78);
         assert_eq!(rep.dead_slots, 0);
         tx.commit().unwrap();
     }

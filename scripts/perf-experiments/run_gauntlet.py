@@ -777,6 +777,7 @@ def _prepare_artifacts(
             "src/rust/crates/fathomdb-engine/tests/reader_pool.rs",
             "src/rust/crates/fathomdb-query",
             "src/rust/crates/fathomdb-schema",
+            "src/rust/crates/fathomdb-vector-simd",
             "src/rust/crates/fathomdb-embedder",
             "src/rust/crates/fathomdb-embedder-api",
         ]

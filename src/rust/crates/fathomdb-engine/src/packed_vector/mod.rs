@@ -1172,39 +1172,13 @@ impl PackedVectorStore {
             let bin_bytes = meta.dim.div_ceil(8);
             let mut idx = 0usize;
 
-            let open_raw: Option<(i64, RawChunkTuple)> = sp
-                .query_row(
-                    "SELECT chunk_id, row_count, live_count, min_valid_from, max_valid_until,
-                        min_created_at, max_created_at, rowids_blob, bin_blob, active_mask,
-                        lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob,
-                        statuses_blob
+            let open_chunk_id: Option<i64> = sp.query_row(
+                "SELECT MAX(chunk_id)
                  FROM _fathomdb_vector_chunks
-                 WHERE scope = ?1 AND kind = ?2 AND source_type = ?3 AND row_count < ?4
-                 ORDER BY chunk_id DESC LIMIT 1",
-                    rusqlite::params![scope, kind, source_type, meta.chunk_rows as i64],
-                    |r| {
-                        Ok((
-                            r.get(0)?,
-                            (
-                                r.get(1)?,
-                                r.get(2)?,
-                                r.get(3)?,
-                                r.get(4)?,
-                                r.get(5)?,
-                                r.get(6)?,
-                                r.get(7)?,
-                                r.get(8)?,
-                                r.get(9)?,
-                                r.get(10)?,
-                                r.get(11)?,
-                                r.get(12)?,
-                                r.get(13)?,
-                                r.get(14)?,
-                            ),
-                        ))
-                    },
-                )
-                .optional()?;
+                 WHERE scope = ?1 AND kind = ?2 AND source_type = ?3 AND row_count < ?4",
+                rusqlite::params![scope, kind, source_type, meta.chunk_rows as i64],
+                |r| r.get(0),
+            )?;
 
             let mut f32_stmt = sp.prepare_cached(
                 "INSERT INTO _fathomdb_vector_f32(rowid, embedding) VALUES (?1, ?2)",
@@ -1224,8 +1198,8 @@ impl PackedVectorStore {
             let mut bin_one = vec![0u8; bin_bytes];
             let mean_ref = meta.mean_vec.as_deref();
 
-            if let Some((chunk_id, raw)) = open_raw {
-                let mut c = Self::validate_raw_chunk(chunk_id, meta.chunk_rows, bin_bytes, raw)?;
+            if let Some(chunk_id) = open_chunk_id {
+                let mut c = Self::load_chunk_row(sp, chunk_id, meta.chunk_rows, bin_bytes)?;
                 let old_row_count = c.row_count;
                 let space = meta.chunk_rows - old_row_count;
                 let take = space.min(items.len());
@@ -2375,7 +2349,7 @@ impl PackedVectorStore {
                         min_created_at, max_created_at,
                         rowids_blob, bin_blob, active_mask,
                         lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob,
-                        statuses_blob
+                        statuses_blob, kind, source_type, quant_factors_blob
                  FROM _fathomdb_vector_chunks
                  WHERE chunk_id > ?1
                  ORDER BY chunk_id ASC",
@@ -2386,7 +2360,7 @@ impl PackedVectorStore {
                         min_created_at, max_created_at,
                         rowids_blob, bin_blob, active_mask,
                         lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob,
-                        statuses_blob
+                        statuses_blob, kind, source_type, quant_factors_blob
                  FROM _fathomdb_vector_chunks
                  WHERE chunk_id >= ?1
                  ORDER BY chunk_id ASC",
@@ -2417,6 +2391,30 @@ impl PackedVectorStore {
                 row.get(13)?,
                 row.get(14)?,
             );
+            let chunk_kind: String = row.get(15)?;
+            let chunk_source_type: String = row.get(16)?;
+            let quant_factors_blob: Option<Vec<u8>> = row.get(17)?;
+            if chunk_kind.is_empty() || chunk_source_type.is_empty() {
+                return Err(PackedVecError::CorruptChunk {
+                    chunk_id,
+                    reason: format!(
+                        "empty chunk partition key: kind={chunk_kind:?} source_type={chunk_source_type:?}"
+                    ),
+                });
+            }
+            match meta.quant_mode {
+                QuantMode::Bin1F32 | QuantMode::Bin1Sq8F32 => {
+                    if quant_factors_blob.is_some() {
+                        return Err(PackedVecError::CorruptChunk {
+                            chunk_id,
+                            reason: format!(
+                                "unexpected non-NULL quant_factors_blob under {:?}",
+                                meta.quant_mode
+                            ),
+                        });
+                    }
+                }
+            }
             let c = Self::validate_raw_chunk(chunk_id, meta.chunk_rows, bin_bytes, raw)?;
             chunk_count += 1;
             last_chunk_id = chunk_id;
@@ -2624,8 +2622,10 @@ impl PackedVectorStore {
             }
             let orphan_attr_chunk: Option<i64> = conn
                 .query_row(
-                    "SELECT chunk_id FROM _fathomdb_vector_chunk_attrs
-                     WHERE chunk_id NOT IN (SELECT chunk_id FROM _fathomdb_vector_chunks)
+                    "SELECT a.chunk_id FROM _fathomdb_vector_chunk_attrs a
+                     WHERE NOT EXISTS (
+                         SELECT 1 FROM _fathomdb_vector_chunks c WHERE c.chunk_id = a.chunk_id
+                     )
                      LIMIT 1",
                     [],
                     |r| r.get(0),

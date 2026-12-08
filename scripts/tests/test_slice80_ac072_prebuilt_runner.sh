@@ -24,6 +24,7 @@ input_sha=$(git -C "$root" ls-tree -r "$source_sha" -- \
   src/rust/crates/fathomdb-engine/tests/perf_gates.rs \
   src/rust/crates/fathomdb-engine/tests/reader_pool.rs \
   src/rust/crates/fathomdb-query src/rust/crates/fathomdb-schema \
+  src/rust/crates/fathomdb-vector-simd \
   src/rust/crates/fathomdb-embedder src/rust/crates/fathomdb-embedder-api | sha256sum | awk '{print $1}')
 capture="$temp_dir/invocation"
 cat >"$temp_dir/fake-test" <<'EOF'

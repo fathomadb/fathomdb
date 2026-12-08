@@ -533,6 +533,8 @@ CREATE INDEX IF NOT EXISTS _fathomdb_vector_chunks_filter_idx
     ON _fathomdb_vector_chunks(scope, kind, live_count);
 CREATE INDEX IF NOT EXISTS _fathomdb_vector_chunks_st_idx
     ON _fathomdb_vector_chunks(source_type, scope, live_count);
+CREATE INDEX IF NOT EXISTS _fathomdb_vector_chunks_open_idx
+    ON _fathomdb_vector_chunks(scope, kind, source_type, row_count);
 CREATE TABLE IF NOT EXISTS _fathomdb_vector_chunk_sq8 (
     chunk_id INTEGER PRIMARY KEY,
     sq8_blob BLOB NOT NULL
@@ -673,7 +675,7 @@ pub const STEP_41_METADATA: StepMetadata = StepMetadata {
     tier: MigrationTier::TierB,
     sql: STEP_41_SQL,
     rust_apply_version_tag: STEP_41_RUST_TAG,
-    step_checksum_sha256: "4b7748fc3ca73bc8488bad477e3c1969d5f448cb1d30c003825570193917d1da",
+    step_checksum_sha256: "3c0e4717ae77acb6865c5f930fac74d8a28ed43095aa313304e6c63ee8a673d6",
     needs_projection_rebuild: false,
 };
 

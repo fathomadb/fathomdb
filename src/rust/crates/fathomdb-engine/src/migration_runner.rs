@@ -449,12 +449,10 @@ pub(crate) fn apply_41_pre_stamp_hook(
 // Wired into ENGINE_STEPS in Slice 50.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn apply_41_pre_stamp(conn: &Connection) -> Result<usize, String> {
-    use std::collections::{BTreeMap, BTreeSet};
-
     use fathomdb_embedder_api::EmbedderIdentity;
     use rusqlite::OptionalExtension as _;
 
-    use crate::packed_vector::{PackedVecItem, PackedVectorStore, QuantMode};
+    use crate::packed_vector::QuantMode;
 
     let vec0_exists: bool = conn
         .query_row(
@@ -494,7 +492,7 @@ pub(crate) fn apply_41_pre_stamp(conn: &Connection) -> Result<usize, String> {
 
     // Validate default embedder profile whenever present (including embedder=None stores
     // that previously initialized a profile row).
-    let validated_dim: Option<usize> = if let Some(DefaultEmbedderProfileRow {
+    let validated_profile: Option<(usize, usize)> = if let Some(DefaultEmbedderProfileRow {
         ref name,
         ref revision,
         dimension: dim_i64,
@@ -519,6 +517,8 @@ pub(crate) fn apply_41_pre_stamp(conn: &Connection) -> Result<usize, String> {
         let dim = usize::try_from(dim_i64).map_err(|_| format!("dimension overflow: {dim_i64}"))?;
         let dim_u32 =
             u32::try_from(dim_i64).map_err(|_| format!("dimension u32 overflow: {dim_i64}"))?;
+        let chunk_rows_usize = usize::try_from(chunk_rows)
+            .map_err(|_| format!("chunk_rows overflow: {chunk_rows}"))?;
         if let Some(bytes) = mean_vec {
             let identity = EmbedderIdentity::new(name.clone(), revision.clone(), dim_u32);
             if !crate::mean::identity_requires_mean_centering(&identity) {
@@ -542,10 +542,12 @@ pub(crate) fn apply_41_pre_stamp(conn: &Connection) -> Result<usize, String> {
                 }
             }
         }
-        Some(dim)
+        Some((dim, chunk_rows_usize))
     } else {
         None
     };
+
+    let guard = MigrationVisibilityCoalesceGuard::begin(conn)?;
 
     if !vec0_exists {
         let orphan_rows: i64 = conn
@@ -556,248 +558,301 @@ pub(crate) fn apply_41_pre_stamp(conn: &Connection) -> Result<usize, String> {
                 "refusing Schema 41 migration: vector_default is absent but _fathomdb_vector_rows has {orphan_rows} row(s)"
             ));
         }
-        let guard = MigrationVisibilityCoalesceGuard::begin(conn)?;
         guard.finish()?;
         return Ok(0);
     }
 
-    let dim = validated_dim.ok_or_else(|| {
-        "refusing Schema 41 migration: vector_default exists but _fathomdb_embedder_profiles lacks a 'default' row".to_string()
-    })?;
-    let dim_u32 = u32::try_from(dim).map_err(|_| format!("dimension u32 overflow: {dim}"))?;
-    let vec0_dim = crate::vector_storage::vector_partition_dimension(conn)
-        .map_err(|err| format!("failed to inspect vector_default dimension: {err}"))?
-        .ok_or_else(|| {
-            "refusing Schema 41 migration: unable to parse vector_default embedding dimension"
-                .to_string()
-        })?;
-    if vec0_dim != dim_u32 {
-        return Err(format!(
-            "refusing Schema 41 migration: vector_default dimension ({vec0_dim}) disagrees with _fathomdb_embedder_profiles.dimension ({dim_u32})"
-        ));
-    }
-
-    // Fail-closed discovery of all attr_* columns on vector_default (never silently skip malformed attr_* tokens).
-    let tokens = crate::vector_storage::vector_partition_column_tokens(conn)
-        .map_err(|err| format!("failed to inspect vector_default columns: {err}"))?
-        .ok_or_else(|| "vector_default DDL vanished during Schema 41 migration".to_string())?;
-    let mut attr_cols: Vec<(String, String)> = Vec::new();
-    let mut seen_attr_keys: BTreeSet<String> = BTreeSet::new();
-    for token in tokens {
-        if token.starts_with("attr_") {
-            let logical = crate::vector_storage::decode_attr_vec0_column(&token).ok_or_else(|| {
-                format!(
-                    "refusing Schema 41 migration: malformed vector_default attribute column {token:?}"
-                )
-            })?;
-            if !seen_attr_keys.insert(logical.clone()) {
-                return Err(format!(
-                    "refusing Schema 41 migration: duplicate decoded vector_default attribute {logical:?}"
-                ));
-            }
-            attr_cols.push((token, logical));
-        }
-    }
-    attr_cols.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let expected_rowids: BTreeSet<i64> = {
-        let mut stmt =
-            conn.prepare("SELECT rowid FROM _fathomdb_vector_rows ORDER BY rowid ASC")
-                .map_err(|err| format!("failed to prepare _fathomdb_vector_rows query: {err}"))?;
-        let res = stmt
-            .query_map([], |row| row.get::<_, i64>(0))
-            .map_err(|err| format!("failed to read _fathomdb_vector_rows: {err}"))?
-            .collect::<rusqlite::Result<BTreeSet<_>>>()
-            .map_err(|err| format!("failed to collect _fathomdb_vector_rows: {err}"))?;
-        res
-    };
-
-    struct OwnedMigratedRow {
-        rowid: i64,
-        vector: Vec<f32>,
-        created_at: i64,
-        status: String,
-        lifecycle: u8,
-        valid_from: i64,
-        valid_until: i64,
-        attrs: Vec<(String, String)>,
-    }
-
-    let select_attrs = if attr_cols.is_empty() {
-        String::new()
-    } else {
-        format!(
-            ", {}",
-            attr_cols.iter().map(|(col, _)| format!("\"{col}\"")).collect::<Vec<_>>().join(", ")
-        )
-    };
-    let select_sql = format!(
-        "SELECT rowid, embedding, source_type, kind, created_at, status, lifecycle, valid_from, valid_until, scope{select_attrs}
-         FROM vector_default ORDER BY rowid ASC"
-    );
-
-    let mut grouped: BTreeMap<(String, String, String), Vec<OwnedMigratedRow>> = BTreeMap::new();
-    let mut seen_rowids: BTreeSet<i64> = BTreeSet::new();
+    #[cfg(not(any(test, feature = "legacy-vec0-migrate")))]
     {
-        let mut stmt = conn
-            .prepare(&select_sql)
-            .map_err(|err| format!("failed to prepare vector_default scan: {err}"))?;
-        let mut rows =
-            stmt.query([]).map_err(|err| format!("failed to query vector_default rows: {err}"))?;
-        while let Some(row) =
-            rows.next().map_err(|err| format!("failed to iterate vector_default rows: {err}"))?
-        {
-            let rowid: i64 =
-                row.get(0).map_err(|err| format!("failed reading vector_default.rowid: {err}"))?;
-            if !expected_rowids.contains(&rowid) {
-                return Err(format!(
-                    "refusing Schema 41 migration: vector_default rowid={rowid} missing from _fathomdb_vector_rows"
-                ));
-            }
-            if !seen_rowids.insert(rowid) {
-                return Err(format!(
-                    "refusing Schema 41 migration: duplicate vector_default rowid={rowid}"
-                ));
-            }
-            let emb_bytes: Vec<u8> = row.get(1).map_err(|err| {
-                format!("failed reading vector_default.embedding for rowid={rowid}: {err}")
+        let _ = validated_profile;
+        return Err(
+            "refusing Schema 41 migration: vector_default requires the `legacy-vec0-migrate` feature (run `fathomdb migrate`)"
+                .to_string(),
+        );
+    }
+
+    #[cfg(any(test, feature = "legacy-vec0-migrate"))]
+    {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        use crate::packed_vector::{PackedVecItem, PackedVectorStore};
+
+        let (dim, flush_cap) = validated_profile.ok_or_else(|| {
+            "refusing Schema 41 migration: vector_default exists but _fathomdb_embedder_profiles lacks a 'default' row".to_string()
+        })?;
+        let dim_u32 = u32::try_from(dim).map_err(|_| format!("dimension u32 overflow: {dim}"))?;
+        let vec0_dim = crate::vector_storage::vector_partition_dimension(conn)
+            .map_err(|err| format!("failed to inspect vector_default dimension: {err}"))?
+            .ok_or_else(|| {
+                "refusing Schema 41 migration: unable to parse vector_default embedding dimension"
+                    .to_string()
             })?;
-            let expected_emb_len = dim.saturating_mul(4);
-            if emb_bytes.len() != expected_emb_len {
-                return Err(format!(
-                    "refusing Schema 41 migration: rowid={rowid} embedding byte length {} != expected {expected_emb_len}",
-                    emb_bytes.len()
-                ));
-            }
-            let mut vector = Vec::with_capacity(dim);
-            for (idx, chunk) in emb_bytes.chunks_exact(4).enumerate() {
-                let val = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                if !val.is_finite() {
+        if vec0_dim != dim_u32 {
+            return Err(format!(
+                "refusing Schema 41 migration: vector_default dimension ({vec0_dim}) disagrees with _fathomdb_embedder_profiles.dimension ({dim_u32})"
+            ));
+        }
+
+        // Fail-closed discovery of all attr_* columns on vector_default (never silently skip malformed attr_* tokens).
+        let tokens = crate::vector_storage::vector_partition_column_tokens(conn)
+            .map_err(|err| format!("failed to inspect vector_default columns: {err}"))?
+            .ok_or_else(|| "vector_default DDL vanished during Schema 41 migration".to_string())?;
+        let mut attr_cols: Vec<(String, String)> = Vec::new();
+        let mut seen_attr_keys: BTreeSet<String> = BTreeSet::new();
+        for token in tokens {
+            if token.starts_with("attr_") {
+                let logical = crate::vector_storage::decode_attr_vec0_column(&token).ok_or_else(|| {
+                    format!(
+                        "refusing Schema 41 migration: malformed vector_default attribute column {token:?}"
+                    )
+                })?;
+                if !seen_attr_keys.insert(logical.clone()) {
                     return Err(format!(
-                        "refusing Schema 41 migration: non-finite float at rowid={rowid} index={idx}: {val}"
+                        "refusing Schema 41 migration: duplicate decoded vector_default attribute {logical:?}"
                     ));
                 }
-                vector.push(val);
+                attr_cols.push((token, logical));
             }
-            let source_type: String = row.get(2).map_err(|err| {
-                format!("failed reading vector_default.source_type for rowid={rowid}: {err}")
-            })?;
-            let kind: String = row.get(3).map_err(|err| {
-                format!("failed reading vector_default.kind for rowid={rowid}: {err}")
-            })?;
-            let created_at: i64 = row.get(4).map_err(|err| {
-                format!("failed reading vector_default.created_at for rowid={rowid}: {err}")
-            })?;
-            let status: String = row.get(5).map_err(|err| {
-                format!("failed reading vector_default.status for rowid={rowid}: {err}")
-            })?;
-            let lifecycle_i64: i64 = row.get(6).map_err(|err| {
-                format!("failed reading vector_default.lifecycle for rowid={rowid}: {err}")
-            })?;
-            if !(0..=3).contains(&lifecycle_i64) {
-                return Err(format!(
-                    "refusing Schema 41 migration: invalid lifecycle={lifecycle_i64} for rowid={rowid}"
-                ));
-            }
-            let valid_from: i64 = row.get(7).map_err(|err| {
-                format!("failed reading vector_default.valid_from for rowid={rowid}: {err}")
-            })?;
-            let valid_until: i64 = row.get(8).map_err(|err| {
-                format!("failed reading vector_default.valid_until for rowid={rowid}: {err}")
-            })?;
-            let scope: String = row.get(9).map_err(|err| {
-                format!("failed reading vector_default.scope for rowid={rowid}: {err}")
-            })?;
+        }
+        attr_cols.sort_by(|a, b| a.0.cmp(&b.0));
 
-            let mut attrs = Vec::new();
-            for (idx, (col_name, logical)) in attr_cols.iter().enumerate() {
-                let val: Option<String> = row.get(10 + idx).map_err(|err| {
-                    format!("failed reading vector_default.{col_name} for rowid={rowid}: {err}")
-                })?;
-                if let Some(s) = val.filter(|v| !v.is_empty()) {
-                    if !is_valid_tagged_vector_attr_value(&s) {
+        // O(1)-memory exact rowid bijection verification:
+        // Every scanned vector_default rowid must be strictly ascending (proving uniqueness)
+        // and present in _fathomdb_vector_rows; post-scan count == expected_count proves set equality.
+        let expected_count_i64: i64 = conn
+            .query_row("SELECT COUNT(*) FROM _fathomdb_vector_rows", [], |row| row.get(0))
+            .map_err(|err| format!("failed to count _fathomdb_vector_rows: {err}"))?;
+        let expected_count = usize::try_from(expected_count_i64)
+            .map_err(|_| format!("invalid _fathomdb_vector_rows count: {expected_count_i64}"))?;
+
+        struct OwnedMigratedRow {
+            rowid: i64,
+            vector: Vec<f32>,
+            created_at: i64,
+            status: String,
+            lifecycle: u8,
+            valid_from: i64,
+            valid_until: i64,
+            attrs: Vec<(String, String)>,
+        }
+
+        fn flush_partition_buffer(
+            conn: &Connection,
+            scope: &str,
+            kind: &str,
+            source_type: &str,
+            buf: &mut Vec<OwnedMigratedRow>,
+        ) -> Result<(), String> {
+            if buf.is_empty() {
+                return Ok(());
+            }
+            let attr_slices: Vec<Vec<(&str, &str)>> = buf
+                .iter()
+                .map(|r| r.attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect())
+                .collect();
+            let items: Vec<PackedVecItem<'_>> = buf
+                .iter()
+                .zip(attr_slices.iter())
+                .map(|(r, attrs)| PackedVecItem {
+                    rowid: r.rowid,
+                    vector: &r.vector,
+                    lifecycle: r.lifecycle,
+                    valid_from: r.valid_from,
+                    valid_until: r.valid_until,
+                    created_at: r.created_at,
+                    status: &r.status,
+                    attrs: attrs.as_slice(),
+                })
+                .collect();
+            PackedVectorStore::upsert_batch_with_source_type_on_conn(
+                conn,
+                scope,
+                kind,
+                source_type,
+                &items,
+            )
+            .map_err(|err| {
+                format!(
+                    "failed packing Path A vector batch (scope={scope:?}, kind={kind:?}, source_type={source_type:?}): {err}"
+                )
+            })?;
+            buf.clear();
+            Ok(())
+        }
+
+        let select_attrs = if attr_cols.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ", {}",
+                attr_cols
+                    .iter()
+                    .map(|(col, _)| format!("\"{col}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        let select_sql = format!(
+            "SELECT rowid, embedding, source_type, kind, created_at, status, lifecycle, valid_from, valid_until, scope{select_attrs}
+             FROM vector_default ORDER BY rowid ASC"
+        );
+
+        let mut buffers: BTreeMap<(String, String, String), Vec<OwnedMigratedRow>> =
+            BTreeMap::new();
+        let mut prev_rowid: Option<i64> = None;
+        let mut scanned_count = 0usize;
+        {
+            let mut exists_stmt = conn
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_rows WHERE rowid = ?1)",
+                )
+                .map_err(|err| format!("failed to prepare _fathomdb_vector_rows probe: {err}"))?;
+            let mut stmt = conn
+                .prepare(&select_sql)
+                .map_err(|err| format!("failed to prepare vector_default scan: {err}"))?;
+            let mut rows = stmt
+                .query([])
+                .map_err(|err| format!("failed to query vector_default rows: {err}"))?;
+            while let Some(row) = rows
+                .next()
+                .map_err(|err| format!("failed to iterate vector_default rows: {err}"))?
+            {
+                let rowid: i64 = row
+                    .get(0)
+                    .map_err(|err| format!("failed reading vector_default.rowid: {err}"))?;
+                if let Some(prev) = prev_rowid {
+                    if rowid <= prev {
                         return Err(format!(
-                            "refusing Schema 41 migration: corrupt untagged value in vector_default.{col_name} (logical {logical:?}) at rowid={rowid}"
+                            "refusing Schema 41 migration: duplicate or out-of-order vector_default rowid={rowid} after {prev}"
                         ));
                     }
-                    attrs.push((logical.clone(), s));
+                }
+                prev_rowid = Some(rowid);
+
+                let in_vector_rows: bool =
+                    exists_stmt.query_row([rowid], |r| r.get(0)).map_err(|err| {
+                        format!("failed probing _fathomdb_vector_rows for rowid={rowid}: {err}")
+                    })?;
+                if !in_vector_rows {
+                    return Err(format!(
+                        "refusing Schema 41 migration: vector_default rowid={rowid} missing from _fathomdb_vector_rows"
+                    ));
+                }
+                scanned_count += 1;
+
+                let emb_bytes: Vec<u8> = row.get(1).map_err(|err| {
+                    format!("failed reading vector_default.embedding for rowid={rowid}: {err}")
+                })?;
+                let expected_emb_len = dim.saturating_mul(4);
+                if emb_bytes.len() != expected_emb_len {
+                    return Err(format!(
+                        "refusing Schema 41 migration: rowid={rowid} embedding byte length {} != expected {expected_emb_len}",
+                        emb_bytes.len()
+                    ));
+                }
+                let mut vector = Vec::with_capacity(dim);
+                for (idx, chunk) in emb_bytes.chunks_exact(4).enumerate() {
+                    let val = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    if !val.is_finite() {
+                        return Err(format!(
+                            "refusing Schema 41 migration: non-finite float at rowid={rowid} index={idx}: {val}"
+                        ));
+                    }
+                    vector.push(val);
+                }
+                let source_type: String = row.get(2).map_err(|err| {
+                    format!("failed reading vector_default.source_type for rowid={rowid}: {err}")
+                })?;
+                let kind: String = row.get(3).map_err(|err| {
+                    format!("failed reading vector_default.kind for rowid={rowid}: {err}")
+                })?;
+                let created_at: i64 = row.get(4).map_err(|err| {
+                    format!("failed reading vector_default.created_at for rowid={rowid}: {err}")
+                })?;
+                let status: String = row.get(5).map_err(|err| {
+                    format!("failed reading vector_default.status for rowid={rowid}: {err}")
+                })?;
+                let lifecycle_i64: i64 = row.get(6).map_err(|err| {
+                    format!("failed reading vector_default.lifecycle for rowid={rowid}: {err}")
+                })?;
+                if !(0..=3).contains(&lifecycle_i64) {
+                    return Err(format!(
+                        "refusing Schema 41 migration: invalid lifecycle={lifecycle_i64} for rowid={rowid}"
+                    ));
+                }
+                let valid_from: i64 = row.get(7).map_err(|err| {
+                    format!("failed reading vector_default.valid_from for rowid={rowid}: {err}")
+                })?;
+                let valid_until: i64 = row.get(8).map_err(|err| {
+                    format!("failed reading vector_default.valid_until for rowid={rowid}: {err}")
+                })?;
+                let scope: String = row.get(9).map_err(|err| {
+                    format!("failed reading vector_default.scope for rowid={rowid}: {err}")
+                })?;
+
+                let mut attrs = Vec::new();
+                for (idx, (col_name, logical)) in attr_cols.iter().enumerate() {
+                    let val: Option<String> = row.get(10 + idx).map_err(|err| {
+                        format!("failed reading vector_default.{col_name} for rowid={rowid}: {err}")
+                    })?;
+                    if let Some(s) = val.filter(|v| !v.is_empty()) {
+                        if !is_valid_tagged_vector_attr_value(&s) {
+                            return Err(format!(
+                                "refusing Schema 41 migration: corrupt untagged value in vector_default.{col_name} (logical {logical:?}) at rowid={rowid}"
+                            ));
+                        }
+                        attrs.push((logical.clone(), s));
+                    }
+                }
+
+                let key = (scope, kind, source_type);
+                let buf =
+                    buffers.entry(key.clone()).or_insert_with(|| Vec::with_capacity(flush_cap));
+                buf.push(OwnedMigratedRow {
+                    rowid,
+                    vector,
+                    created_at,
+                    status,
+                    lifecycle: lifecycle_i64 as u8,
+                    valid_from,
+                    valid_until,
+                    attrs,
+                });
+                if buf.len() >= flush_cap {
+                    flush_partition_buffer(conn, &key.0, &key.1, &key.2, buf)?;
                 }
             }
-
-            grouped.entry((scope, kind, source_type)).or_default().push(OwnedMigratedRow {
-                rowid,
-                vector,
-                created_at,
-                status,
-                lifecycle: lifecycle_i64 as u8,
-                valid_from,
-                valid_until,
-                attrs,
-            });
         }
+
+        if scanned_count != expected_count {
+            return Err(format!(
+                "refusing Schema 41 migration: _fathomdb_vector_rows ({expected_count} row(s)) and vector_default ({scanned_count} row(s)) rowid bijection mismatch"
+            ));
+        }
+
+        for ((scope, kind, source_type), mut buf) in buffers {
+            flush_partition_buffer(conn, &scope, &kind, &source_type, &mut buf)?;
+        }
+
+        // Verify packed integrity & 1:1 row count BEFORE deleting/dropping vector_default.
+        let report = PackedVectorStore::verify_integrity(conn)
+            .map_err(|err| format!("Path A pre-drop verify_integrity failed: {err}"))?;
+        if report.live_rows != scanned_count {
+            return Err(format!(
+                "Path A pre-drop live_rows mismatch: packed {} != source_vec0 {}",
+                report.live_rows, scanned_count
+            ));
+        }
+
+        // Zero vec0 shadow pages under PRAGMA secure_delete = ON, then drop vector_default.
+        conn.execute("DELETE FROM vector_default", [])
+            .map_err(|err| format!("failed to zero vector_default rows before drop: {err}"))?;
+        conn.execute("DROP TABLE vector_default", [])
+            .map_err(|err| format!("failed to drop vector_default virtual table: {err}"))?;
+
+        guard.finish()?;
+        Ok(scanned_count)
     }
-
-    if seen_rowids != expected_rowids {
-        return Err(format!(
-            "refusing Schema 41 migration: _fathomdb_vector_rows ({} row(s)) and vector_default ({} row(s)) rowid bijection mismatch",
-            expected_rowids.len(),
-            seen_rowids.len()
-        ));
-    }
-
-    let source_vec0_count = seen_rowids.len();
-    for ((scope, kind, source_type), group) in &grouped {
-        let attr_slices: Vec<Vec<(&str, &str)>> = group
-            .iter()
-            .map(|r| r.attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect())
-            .collect();
-        let items: Vec<PackedVecItem<'_>> = group
-            .iter()
-            .zip(attr_slices.iter())
-            .map(|(r, attrs)| PackedVecItem {
-                rowid: r.rowid,
-                vector: &r.vector,
-                lifecycle: r.lifecycle,
-                valid_from: r.valid_from,
-                valid_until: r.valid_until,
-                created_at: r.created_at,
-                status: &r.status,
-                attrs: attrs.as_slice(),
-            })
-            .collect();
-        PackedVectorStore::upsert_batch_with_source_type_on_conn(
-            conn,
-            scope,
-            kind,
-            source_type,
-            &items,
-        )
-        .map_err(|err| {
-            format!(
-                "failed packing Path A vector batch (scope={scope:?}, kind={kind:?}, source_type={source_type:?}): {err}"
-            )
-        })?;
-    }
-
-    // Verify packed integrity & 1:1 row count BEFORE deleting/dropping vector_default.
-    let report = PackedVectorStore::verify_integrity(conn)
-        .map_err(|err| format!("Path A pre-drop verify_integrity failed: {err}"))?;
-    if report.live_rows != source_vec0_count {
-        return Err(format!(
-            "Path A pre-drop live_rows mismatch: packed {} != source_vec0 {}",
-            report.live_rows, source_vec0_count
-        ));
-    }
-
-    // Zero vec0 shadow pages under PRAGMA secure_delete = ON, then drop vector_default.
-    conn.execute("DELETE FROM vector_default", [])
-        .map_err(|err| format!("failed to zero vector_default rows before drop: {err}"))?;
-    conn.execute("DROP TABLE vector_default", [])
-        .map_err(|err| format!("failed to drop vector_default virtual table: {err}"))?;
-
-    let guard = MigrationVisibilityCoalesceGuard::begin(conn)?;
-    guard.finish()?;
-    Ok(source_vec0_count)
 }
 
 /// Staged Schema `40 -> 41` post-commit verifier (`S41-PATH-A-VECTOR`, `ADR-0.8.36`).
@@ -4026,6 +4081,132 @@ mod tests {
                 err.contains("bijection") || err.contains("mismatch"),
                 "expected bijection error, got: {err}"
             );
+        }
+    }
+
+    #[test]
+    fn staged_40_to_41_migrates_multi_chunk_corpus_over_256_rows() {
+        crate::configure_runtime(crate::RuntimeSqliteMode::Performance).unwrap();
+        register_sqlite_vec_extension();
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = dir.path().join("multi_chunk_600.sqlite");
+        let opened = crate::Engine::open_with_choice(&db, crate::EmbedderChoice::None).unwrap();
+        opened.engine.close().unwrap();
+
+        let mut conn = Connection::open(&db).unwrap();
+        let dim = 16usize;
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS vector_default;
+             DELETE FROM _fathomdb_embedder_profiles;
+             INSERT INTO _fathomdb_embedder_profiles(profile, name, revision, dimension)
+               VALUES ('default', 'test-multi-chunk', 'rev-1', 16);
+             CREATE VIRTUAL TABLE vector_default USING vec0(
+               embedding float[16],
+               source_type text,
+               kind text,
+               created_at integer,
+               status text,
+               lifecycle integer,
+               valid_from integer,
+               valid_until integer,
+               scope text,
+               attr_746167 text
+             );",
+        )
+        .unwrap();
+
+        let total_rows = 600usize;
+        let mut expected_embs: std::collections::BTreeMap<i64, Vec<u8>> =
+            std::collections::BTreeMap::new();
+        {
+            let tx = conn.transaction().unwrap();
+            let mut vr_stmt = tx
+                .prepare("INSERT INTO _fathomdb_vector_rows(rowid, kind, write_cursor) VALUES (?1, ?2, ?3)")
+                .unwrap();
+            let mut vec_stmt = tx
+                .prepare(
+                    "INSERT INTO vector_default(
+                        rowid, embedding, source_type, kind, created_at, status,
+                        lifecycle, valid_from, valid_until, scope, attr_746167
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                )
+                .unwrap();
+            for i in 1..=total_rows {
+                let rowid = i as i64;
+                // 320 rows in (default, doc, article) -> 2 chunks (256 + 64),
+                // 280 rows in (tenant-b, note, article) -> 2 chunks (256 + 24).
+                let (scope, kind) =
+                    if i <= 320 { ("default", "doc") } else { ("tenant-b", "note") };
+                let mut emb = Vec::with_capacity(dim * 4);
+                for d in 0..dim {
+                    let v = ((i * 31 + d * 17) % 101) as f32 / 100.0 - 0.5;
+                    emb.extend_from_slice(&v.to_le_bytes());
+                }
+                let attr_val = if i % 3 == 0 {
+                    ""
+                } else if i % 3 == 1 {
+                    "\u{1}alpha"
+                } else {
+                    "\u{2}b:1"
+                };
+                vr_stmt.execute(rusqlite::params![rowid, kind, rowid]).unwrap();
+                vec_stmt
+                    .execute(rusqlite::params![
+                        rowid,
+                        emb.as_slice(),
+                        "article",
+                        kind,
+                        1_700_000_000i64 + rowid,
+                        if i % 5 == 0 { "draft" } else { "" },
+                        (i % 4) as i64,
+                        1_600_000_000i64,
+                        1_900_000_000i64,
+                        scope,
+                        attr_val,
+                    ])
+                    .unwrap();
+                expected_embs.insert(rowid, emb);
+            }
+            drop(vec_stmt);
+            drop(vr_stmt);
+            tx.commit().unwrap();
+        }
+
+        let migrated = run_staged_40_to_41_migration(&mut conn, false)
+            .expect("600-row multi-chunk 40->41 migration must succeed");
+        assert_eq!(migrated, total_rows);
+
+        let chunk_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM _fathomdb_vector_chunks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            chunk_count, 4,
+            "600 rows across 320 + 280 partitions at chunk_rows=256 must pack into 4 chunks"
+        );
+        let default_chunks: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM _fathomdb_vector_chunks WHERE scope='default' AND kind='doc'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(default_chunks, 2);
+
+        let report = crate::packed_vector::PackedVectorStore::verify_integrity(&conn).unwrap();
+        assert_eq!(report.live_rows, total_rows);
+        assert_eq!(report.chunk_count, 4);
+
+        // Spot-check boundary rowids across chunk boundaries (1, 256, 257, 320, 321, 576, 577, 600).
+        for check_id in [1i64, 256, 257, 320, 321, 576, 577, 600] {
+            let got: Vec<u8> = conn
+                .query_row(
+                    "SELECT embedding FROM _fathomdb_vector_f32 WHERE rowid = ?1",
+                    [check_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(got, expected_embs[&check_id], "embedding mismatch at rowid={check_id}");
         }
     }
 }

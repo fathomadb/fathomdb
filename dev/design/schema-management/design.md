@@ -246,7 +246,14 @@ Use the existing committed SHA-256-pinned fixtures under `dev/fixtures/`:
 - `dev/fixtures/golden-0.8.30-schema37.sqlite` (`620 KiB`, published `0.8.30`, retains `src-erase-1` absence check)
 - `dev/fixtures/golden-0.8.31-schema38.sqlite` (`984 KiB`, published `0.8.31`, retains `src-erase-1` absence check)
 - `dev/fixtures/golden-0.8.32-schema39.sqlite` (`<= 1.5 MiB` budget, published `0.8.32`, includes completed physical erasure of `CANARY_ERASED_PII` plus one unadmitted `phase = 'queued'` erasure request)
+- `dev/fixtures/golden-0.8.35-schema40.sqlite` (`1.14 MiB`, `<= 1.5 MiB` budget, Schema `40`, includes completed physical erasure of `CANARY_ERASED_PII`, one unadmitted `phase = 'queued'` erasure request, pinned `384`-d `mean_vec`, multi-scope/lifecycle/`edge_fact` vectors, and all four `Filterable` `attr_<hex>` metadata states)
 - Plus one newly frozen golden fixture (`<= 1.5 MiB`) added at every future `SCHEMA_VERSION` release.
+
+### 7.1.1 Schema `40 -> 41` Path A Migration (`S41-PATH-A-VECTOR`, `ADR-0.8.36`)
+
+- **Tier B atomic upgrade inside Stage 5 `BEGIN IMMEDIATE`:** `STEP_41_SQL` adds `chunk_rows` (`DEFAULT 256`), `quant_mode` (`DEFAULT 'bin1_f32'`), and `model_blob` (`BLOB`) to `_fathomdb_embedder_profiles` and creates the five Path A `OptInVector` tables (`_fathomdb_vector_{chunks,chunk_sq8,chunk_attrs,row_loc,f32}`) single-sourced from `fathomdb_schema::PATH_A_VECTOR_TABLES_SQL`.
+- **Fail-closed packing & `secure_delete` drop:** `apply_41_pre_stamp` validates `'default'` profile/dimension/`mean_vec` consistency and `vector_default` <-> `_fathomdb_vector_rows` bijection, packs all rows via `PackedVectorStore::upsert_batch_with_source_type_on_conn` (explicit SQLite `SAVEPOINT`), preserves `encode_property_vec0_metadata` typed prefixes (`\u{1}...` for `String`, `\u{2}b:0`/`\u{2}b:1` for `Bool`; empty `""`/`NULL` mapped to absent) in `_fathomdb_vector_chunk_attrs`, runs `PackedVectorStore::verify_integrity`, and executes `DELETE FROM vector_default` (zeroing shadow pages under `PRAGMA secure_delete = ON`) before `DROP TABLE vector_default`.
+- **CLI-only `legacy-vec0-migrate` boundary (`ADR-0.8.34 #104` carve-out):** `legacy-vec0-migrate` is enabled on `fathomdb-cli` only (`fathomdb-sdk`, Python, TypeScript, MCP, and Inspector never forward it). In Stage 2 (`check_legacy_vec0_migrate_policy`), `MigrateCaller::SdkOptIn` refuses `seen < 41 && target_version >= 41` unconditionally with `IncompatibleSchemaVersion` directing users to `fathomdb migrate --backup-dir <dir> <db_path>`, while forward `>= 41` SDK opt-in migrations continue without `sqlite-vec`.
 
 **Required CI & Qualification Gates:**
 

@@ -16,6 +16,8 @@ const GOLDEN_SCHEMA_38_SHA256: &str =
     "e0a078bde37ec3e973bba8b03c9bfb7c42505b16da1b038ca946fb08332c8036";
 const GOLDEN_SCHEMA_39_SHA256: &str =
     "8f2a4cb11bc670e7a245f733436a180bb6287d761296efbfaaf1be795121e680";
+const GOLDEN_SCHEMA_40_SHA256: &str =
+    "53e23f16cbb05861519bc27df950898b3e14385a88ff93e2a771196baa5e92a9";
 
 fn golden_schema_37_path() -> PathBuf {
     if let Some(path) =
@@ -45,6 +47,16 @@ fn golden_schema_39_path() -> PathBuf {
     }
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../../dev/fixtures/golden-0.8.32-schema39.sqlite")
+}
+
+fn golden_schema_40_path() -> PathBuf {
+    if let Some(path) =
+        std::env::var_os("FATHOMDB_GOLDEN_SCHEMA_40_PATH").filter(|value| !value.is_empty())
+    {
+        return PathBuf::from(path);
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../dev/fixtures/golden-0.8.35-schema40.sqlite")
 }
 
 fn sha256_file(path: &Path) -> String {
@@ -541,6 +553,137 @@ fn golden_0832_schema39_fixture_invariants() {
         !path.with_extension("sqlite-wal").exists(),
         "golden fixture must not carry a committed -wal sidecar"
     );
+}
+
+#[test]
+fn golden_0835_schema40_fixture_invariants() {
+    configure_test_runtime();
+    let path = golden_schema_40_path();
+    let bytes = fs::read(&path)
+        .unwrap_or_else(|err| panic!("read golden schema-40 fixture {}: {err}", path.display()));
+    assert!(bytes.len() <= 1_572_864, "golden-0.8.35-schema40.sqlite exceeds 1.5 MiB");
+    assert_eq!(sha256_file(&path), GOLDEN_SCHEMA_40_SHA256, "golden schema-40 checksum mismatch");
+    assert!(
+        !bytes.windows(b"CANARY_ERASED_PII".len()).any(|w| w == b"CANARY_ERASED_PII"),
+        "CANARY_ERASED_PII must be absent from raw golden-0.8.35-schema40.sqlite bytes"
+    );
+    for suffix in ["-wal", "-shm", ".lock"] {
+        assert!(
+            !PathBuf::from(format!("{}{suffix}", path.display())).exists(),
+            "golden schema-40 fixture must not carry a committed {suffix} sidecar"
+        );
+    }
+
+    let dir = TempDir::new().unwrap();
+    let copy = dir.path().join("golden40.sqlite");
+    fs::copy(&path, &copy).unwrap();
+    // Run read-only migration preflight via the CLI-configured facade (which enables
+    // `legacy-vec0-migrate`) so `sqlite-vec` is registered in-process across both
+    // Slice 40 and Slice 50+ (when `Engine::open` stops registering `vec0`).
+    let plan = fathomdb::plan_migration_chain(&copy).unwrap();
+    assert_eq!(plan.from_version, 40);
+    let conn = Connection::open(&copy).unwrap();
+    let uv: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(uv, 40);
+    let fts_san_raw: String = conn
+        .query_row(
+            "SELECT value FROM _fathomdb_open_state WHERE key = '_fathomdb_fts_sanitation'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let fts_san: serde_json::Value = serde_json::from_str(&fts_san_raw).unwrap();
+    assert_eq!(
+        fts_san.get("phase").and_then(|v| v.as_str()),
+        Some("clean"),
+        "golden-0.8.35-schema40.sqlite must have clean FTS sanitation: {fts_san_raw}"
+    );
+    let queued: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM _fathomdb_erasure_requests WHERE phase = 'queued'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(queued, 1);
+    let completed: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM _fathomdb_erasure_requests WHERE phase = 'complete'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(completed >= 1);
+    let scopes: i64 = conn
+        .query_row("SELECT count(DISTINCT scope) FROM canonical_nodes", [], |r| r.get(0))
+        .unwrap();
+    assert!(scopes >= 2, "expected multi-scope nodes");
+    let superseded: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM canonical_nodes WHERE superseded_at IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(superseded >= 1, "expected at least 1 superseded node");
+    for table in [
+        "canonical_nodes",
+        "canonical_edges",
+        "canonical_attributes",
+        "canonical_property_values",
+        "_fathomdb_source_versions",
+        "_fathomdb_source_links",
+        "_fathomdb_source_dependencies",
+        "_fathomdb_vector_kinds",
+        "_fathomdb_vector_rows",
+        "_fathomdb_vector_spans",
+        "_fathomdb_projection_registry",
+        "_fathomdb_projection_state",
+        "search_index_edges",
+        "operational_collections",
+        "operational_state",
+        "operational_mutations",
+    ] {
+        let count: i64 =
+            conn.query_row(&format!("SELECT count(*) FROM \"{table}\""), [], |r| r.get(0)).unwrap();
+        assert!(count >= 1, "expected >= 1 row in {table}, got {count}");
+    }
+
+    // Path A migration richness invariants: pinned mean_vec, multi-scope/lifecycle/edge_fact,
+    // and all 4 Filterable attr_<hex> states (String, empty String "", Bool(false), absent "").
+    let mean_len: Option<i64> = conn
+        .query_row(
+            "SELECT length(mean_vec) FROM _fathomdb_embedder_profiles WHERE profile = 'default'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(mean_len, Some(384 * 4), "expected pinned 384-d mean_vec");
+    let vec_rows: Vec<(String, String, i64, i64, String, String, String)> = conn
+        .prepare(
+            "SELECT source_type, kind, lifecycle, valid_until, scope, attr_746167, attr_666c6167
+             FROM vector_default ORDER BY rowid ASC",
+        )
+        .unwrap()
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(vec_rows.len() >= 7, "expected >= 7 vector_default rows, got {}", vec_rows.len());
+    assert!(
+        vec_rows.iter().any(|r| r.0 == "edge_fact" && r.3 == 1_849_999_999),
+        "expected edge_fact vector with finite inclusive valid_until (t_invalid - 1)"
+    );
+    assert!(vec_rows.iter().any(|r| r.2 == 1), "expected lifecycle=1 (pending) vector row");
+    assert!(vec_rows.iter().any(|r| r.2 == 2), "expected lifecycle=2 (superseded) vector row");
+    assert!(vec_rows.iter().any(|r| r.4 == "tenant-alpha"), "expected tenant-alpha scoped vector");
+    assert!(vec_rows.iter().any(|r| r.5 == "\u{1}alpha"), "expected non-empty String attr");
+    assert!(vec_rows.iter().any(|r| r.5 == "\u{1}"), "expected present empty String(\"\") attr");
+    assert!(vec_rows.iter().any(|r| r.5.is_empty()), "expected absent attr sentinel \"\"");
+    assert!(vec_rows.iter().any(|r| r.6 == "\u{2}b:0"), "expected Bool(false) attr");
+    assert!(vec_rows.iter().any(|r| r.6 == "\u{2}b:1"), "expected Bool(true) attr");
 }
 
 #[test]

@@ -16,7 +16,7 @@ configuration-feature tc5-benchmark tc5
 configuration-feature operator operator
 configuration-case ml-cpu default-embedder,default-reranker
 configuration-case ml-cuda embed-cuda,rerank-cuda
-configuration-case migration migration-test-hooks
+configuration-case migration migration-test-hooks,legacy-vec0-migrate
 configuration-case slice72 slice72-test-hooks
 configuration-case slice30-projection slice30-observer,test-hooks
 configuration-case cuda-pool-observer cuda-pool-observer

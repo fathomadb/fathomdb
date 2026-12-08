@@ -538,10 +538,8 @@ pub(super) fn engine_open_error_to_py(err: EngineOpenError) -> PyErr {
             exc
         }
         EngineOpenError::Corruption(detail) => corruption_to_py(detail),
-        EngineOpenError::IncompatibleSchemaVersion { seen, supported } => {
-            IncompatibleSchemaVersionError::new_err(format!(
-                "database schema version {seen} is incompatible with supported version {supported}"
-            ))
+        err @ EngineOpenError::IncompatibleSchemaVersion { .. } => {
+            IncompatibleSchemaVersionError::new_err(err.to_string())
         }
         EngineOpenError::MigrationError {
             schema_version_before,

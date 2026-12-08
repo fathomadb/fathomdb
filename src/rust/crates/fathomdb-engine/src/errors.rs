@@ -222,10 +222,19 @@ impl Display for EngineOpenError {
                     detail.stage, detail.recovery_hint.code
                 )
             }
-            Self::IncompatibleSchemaVersion { seen, supported } => write!(
-                f,
-                "database schema version {seen} is incompatible with supported version {supported}"
-            ),
+            Self::IncompatibleSchemaVersion { seen, supported } => {
+                if (37..41).contains(seen) && *supported >= 41 {
+                    write!(
+                        f,
+                        "database schema version {seen} is incompatible with supported version {supported}; use `fathomdb migrate --backup-dir <dir> <db_path>` to upgrade pre-41 databases"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "database schema version {seen} is incompatible with supported version {supported}"
+                    )
+                }
+            }
             Self::MigrationError {
                 schema_version_before,
                 schema_version_current,

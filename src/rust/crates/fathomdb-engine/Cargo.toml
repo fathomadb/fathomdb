@@ -49,6 +49,11 @@ test-hooks = ["rusqlite/hooks", "rusqlite/trace"]
 # Private migration seam for historical migration fixtures. Unlike `test-hooks`,
 # this is deliberately not forwarded by the facade or any language binding.
 migration-test-hooks = []
+# ADR-0.8.36 (H2): CLI-only feature enabling pre-41 vec0 -> Schema 41 Path A
+# upgrades (sqlite-vec becomes optional behind this feature in Slice 50).
+# Intentionally NOT forwarded by fathomdb-sdk, fathomdb-py, fathomdb-napi,
+# fathomdb-mcp, or fathomdb-inspector.
+legacy-vec0-migrate = []
 # Slice 27 fix-1 (Q5=BIND-RUST, AC-074): the operator/recovery seam
 # (rebuild_*, excise_source, dump_*, trace_source_ref, truncate_wal,
 # verify_embedder, check_integrity, safe_export, recompute_mean + their

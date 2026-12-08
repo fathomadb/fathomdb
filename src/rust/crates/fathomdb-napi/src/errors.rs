@@ -567,11 +567,9 @@ pub(crate) fn engine_open_error_to_napi(err: EngineOpenError) -> Error {
             json!({ "path": path.to_string_lossy() }),
         ),
         EngineOpenError::Corruption(detail) => corruption_to_napi(detail),
-        EngineOpenError::IncompatibleSchemaVersion { seen, supported } => typed_error(
+        err @ EngineOpenError::IncompatibleSchemaVersion { seen, supported } => typed_error(
             CODE_INCOMPATIBLE_SCHEMA_VERSION,
-            format!(
-                "database schema version {seen} is incompatible with supported version {supported}"
-            ),
+            err.to_string(),
             json!({ "seen": seen, "supported": supported }),
         ),
         EngineOpenError::MigrationError {

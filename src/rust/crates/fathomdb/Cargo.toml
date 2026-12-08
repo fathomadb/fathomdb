@@ -27,6 +27,9 @@ default = []
 # DEFAULT facade is recovery-clean + raw-SQL-free at the method level;
 # `fathomdb-cli` enables this so `recover`/`doctor` still compile.
 operator = ["fathomdb-engine/operator"]
+# ADR-0.8.36 (H2): CLI-only feature forwarding for pre-41 vec0 -> Schema 41
+# migrations (`fathomdb migrate`). Never enabled by SDKs, MCP, or inspector.
+legacy-vec0-migrate = ["fathomdb-engine/legacy-vec0-migrate"]
 # Supported product embedder capability forwarding. A CUDA-capable artifact
 # contains the CPU path too; runtime selection remains `FATHOMDB_EMBED_DEVICE`.
 default-embedder = ["fathomdb-engine/default-embedder"]

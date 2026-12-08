@@ -45,6 +45,68 @@ use std::sync::Mutex;
 
 const FLOOR_SCHEMA_VERSION: u32 = 37;
 
+/// First schema version using Path A packed-BLOB vector storage (`ADR-0.8.36`).
+/// Pre-41 databases require the `legacy-vec0-migrate` CLI build (`H2`).
+const PATH_A_SCHEMA_VERSION: u32 = 41;
+
+/// Origin of a migration invocation for enforcing the `ADR-0.8.34 #104` /
+/// `ADR-0.8.36 #105` `< 41` SDK `migrate = true` carve-out (`H2`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MigrateCaller {
+    /// Offline CLI (`fathomdb migrate`), allowed to upgrade `< 41 -> >= 41`
+    /// iff built with `legacy-vec0-migrate`.
+    #[cfg_attr(not(any(test, feature = "operator")), allow(dead_code))]
+    Cli,
+    /// In-process SDK opt-in (`OpenOptions { migrate: true }`), unconditionally
+    /// prohibited from upgrading `< 41 -> >= 41` regardless of Cargo workspace
+    /// feature unification.
+    SdkOptIn,
+}
+
+/// Enforce the `H2` / `ADR-0.8.34 #104` carve-out in Stage 2 (after
+/// `seen == target_version` short-circuit and before Stage 3-5 backup creation).
+pub(crate) fn check_legacy_vec0_migrate_policy(
+    caller: MigrateCaller,
+    seen: u32,
+    target_version: u32,
+    legacy_vec0_enabled: bool,
+) -> Result<(), MigrateError> {
+    if target_version >= PATH_A_SCHEMA_VERSION && seen < PATH_A_SCHEMA_VERSION {
+        match caller {
+            MigrateCaller::SdkOptIn => {
+                return Err(MigrateError {
+                    code: MigrateErrorCode::UnsupportedVersion,
+                    message: format!(
+                        "SDK opt-in migrate=true cannot upgrade pre-41 vec0 database (Schema {seen} -> {target_version}); run `fathomdb migrate --backup-dir <dir> <db_path>` using the CLI"
+                    ),
+                    seen_version: Some(seen),
+                    preflight: None,
+                    backup_path: None,
+                    backup_sha256: None,
+                    completed_steps: Vec::new(),
+                    failed_step: None,
+                });
+            }
+            MigrateCaller::Cli if !legacy_vec0_enabled => {
+                return Err(MigrateError {
+                    code: MigrateErrorCode::UnsupportedVersion,
+                    message: format!(
+                        "cannot upgrade pre-41 vec0 database (Schema {seen} -> {target_version}): binary was built without the `legacy-vec0-migrate` feature"
+                    ),
+                    seen_version: Some(seen),
+                    preflight: None,
+                    backup_path: None,
+                    backup_sha256: None,
+                    completed_steps: Vec::new(),
+                    failed_step: None,
+                });
+            }
+            MigrateCaller::Cli => {}
+        }
+    }
+    Ok(())
+}
+
 /// Preflight edge-endpoint counts observed before upgrade.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MigratePreflightReport {
@@ -361,6 +423,710 @@ fn verify_40_post(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+/// Validate a non-empty `vec0` `attr_<hex>` value matches the canonical
+/// `encode_property_vec0_metadata` prefix contract (`\u{1}...` for `String`,
+/// `\u{2}b:0` / `\u{2}b:1` for `Bool`).
+#[cfg_attr(not(test), allow(dead_code))]
+fn is_valid_tagged_vector_attr_value(val: &str) -> bool {
+    val.starts_with('\u{1}') || val == "\u{2}b:0" || val == "\u{2}b:1"
+}
+
+/// Staged Schema `40 -> 41` pre-stamp engine hook (`S41-PATH-A-VECTOR`, `ADR-0.8.36`).
+///
+/// Packs all live `vector_default` rows into the five Path A `OptInVector` tables
+/// (respecting `_fathomdb_embedder_profiles.mean_vec`, `chunk_rows`, and `quant_mode`),
+/// verifies `1:1` integrity before deletion, and then executes `DELETE FROM vector_default`
+/// (zeroing shadow pages under `PRAGMA secure_delete = ON`) followed by `DROP TABLE vector_default`.
+// Wired into ENGINE_STEPS in Slice 50.
+#[allow(dead_code)]
+pub(crate) fn apply_41_pre_stamp_hook(
+    conn: &Connection,
+    _ctx: &mut MigrationContext,
+) -> Result<(), String> {
+    apply_41_pre_stamp(conn).map(|_| ())
+}
+
+// Wired into ENGINE_STEPS in Slice 50.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn apply_41_pre_stamp(conn: &Connection) -> Result<usize, String> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use fathomdb_embedder_api::EmbedderIdentity;
+    use rusqlite::OptionalExtension as _;
+
+    use crate::packed_vector::{PackedVecItem, PackedVectorStore, QuantMode};
+
+    let vec0_exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='vector_default')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|err| format!("failed to inspect sqlite_master for vector_default: {err}"))?;
+
+    struct DefaultEmbedderProfileRow {
+        name: String,
+        revision: String,
+        dimension: i64,
+        mean_vec: Option<Vec<u8>>,
+        chunk_rows: i64,
+        quant_mode: String,
+    }
+
+    let profile: Option<DefaultEmbedderProfileRow> = conn
+        .query_row(
+            "SELECT name, revision, dimension, mean_vec, chunk_rows, quant_mode
+             FROM _fathomdb_embedder_profiles WHERE profile = 'default'",
+            [],
+            |row| {
+                Ok(DefaultEmbedderProfileRow {
+                    name: row.get(0)?,
+                    revision: row.get(1)?,
+                    dimension: row.get(2)?,
+                    mean_vec: row.get(3)?,
+                    chunk_rows: row.get(4)?,
+                    quant_mode: row.get(5)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|err| format!("failed to query _fathomdb_embedder_profiles: {err}"))?;
+
+    // Validate default embedder profile whenever present (including embedder=None stores
+    // that previously initialized a profile row).
+    let validated_dim: Option<usize> = if let Some(DefaultEmbedderProfileRow {
+        ref name,
+        ref revision,
+        dimension: dim_i64,
+        ref mean_vec,
+        chunk_rows,
+        ref quant_mode,
+    }) = profile
+    {
+        if dim_i64 <= 0 {
+            return Err(format!(
+                "invalid _fathomdb_embedder_profiles.dimension={dim_i64} for 'default' profile"
+            ));
+        }
+        if chunk_rows <= 0 {
+            return Err(format!(
+                "invalid _fathomdb_embedder_profiles.chunk_rows={chunk_rows} for 'default' profile"
+            ));
+        }
+        QuantMode::parse(quant_mode).map_err(|err| {
+            format!("invalid _fathomdb_embedder_profiles.quant_mode {quant_mode:?}: {err}")
+        })?;
+        let dim = usize::try_from(dim_i64).map_err(|_| format!("dimension overflow: {dim_i64}"))?;
+        let dim_u32 =
+            u32::try_from(dim_i64).map_err(|_| format!("dimension u32 overflow: {dim_i64}"))?;
+        if let Some(bytes) = mean_vec {
+            let identity = EmbedderIdentity::new(name.clone(), revision.clone(), dim_u32);
+            if !crate::mean::identity_requires_mean_centering(&identity) {
+                return Err(format!(
+                    "non-null mean_vec present on non-mean-centering embedder identity '{}@{}'",
+                    identity.name, identity.revision
+                ));
+            }
+            let expected_len = dim.saturating_mul(4);
+            if bytes.len() != expected_len {
+                return Err(format!(
+                    "mean_vec blob length {} != expected {} for dimension {dim}",
+                    bytes.len(),
+                    expected_len
+                ));
+            }
+            for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
+                let v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                if !v.is_finite() {
+                    return Err(format!("non-finite mean_vec float at index {idx}: {v}"));
+                }
+            }
+        }
+        Some(dim)
+    } else {
+        None
+    };
+
+    if !vec0_exists {
+        let orphan_rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM _fathomdb_vector_rows", [], |row| row.get(0))
+            .map_err(|err| format!("failed to count _fathomdb_vector_rows: {err}"))?;
+        if orphan_rows != 0 {
+            return Err(format!(
+                "refusing Schema 41 migration: vector_default is absent but _fathomdb_vector_rows has {orphan_rows} row(s)"
+            ));
+        }
+        let guard = MigrationVisibilityCoalesceGuard::begin(conn)?;
+        guard.finish()?;
+        return Ok(0);
+    }
+
+    let dim = validated_dim.ok_or_else(|| {
+        "refusing Schema 41 migration: vector_default exists but _fathomdb_embedder_profiles lacks a 'default' row".to_string()
+    })?;
+    let dim_u32 = u32::try_from(dim).map_err(|_| format!("dimension u32 overflow: {dim}"))?;
+    let vec0_dim = crate::vector_storage::vector_partition_dimension(conn)
+        .map_err(|err| format!("failed to inspect vector_default dimension: {err}"))?
+        .ok_or_else(|| {
+            "refusing Schema 41 migration: unable to parse vector_default embedding dimension"
+                .to_string()
+        })?;
+    if vec0_dim != dim_u32 {
+        return Err(format!(
+            "refusing Schema 41 migration: vector_default dimension ({vec0_dim}) disagrees with _fathomdb_embedder_profiles.dimension ({dim_u32})"
+        ));
+    }
+
+    // Fail-closed discovery of all attr_* columns on vector_default (never silently skip malformed attr_* tokens).
+    let tokens = crate::vector_storage::vector_partition_column_tokens(conn)
+        .map_err(|err| format!("failed to inspect vector_default columns: {err}"))?
+        .ok_or_else(|| "vector_default DDL vanished during Schema 41 migration".to_string())?;
+    let mut attr_cols: Vec<(String, String)> = Vec::new();
+    let mut seen_attr_keys: BTreeSet<String> = BTreeSet::new();
+    for token in tokens {
+        if token.starts_with("attr_") {
+            let logical = crate::vector_storage::decode_attr_vec0_column(&token).ok_or_else(|| {
+                format!(
+                    "refusing Schema 41 migration: malformed vector_default attribute column {token:?}"
+                )
+            })?;
+            if !seen_attr_keys.insert(logical.clone()) {
+                return Err(format!(
+                    "refusing Schema 41 migration: duplicate decoded vector_default attribute {logical:?}"
+                ));
+            }
+            attr_cols.push((token, logical));
+        }
+    }
+    attr_cols.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let expected_rowids: BTreeSet<i64> = {
+        let mut stmt =
+            conn.prepare("SELECT rowid FROM _fathomdb_vector_rows ORDER BY rowid ASC")
+                .map_err(|err| format!("failed to prepare _fathomdb_vector_rows query: {err}"))?;
+        let res = stmt
+            .query_map([], |row| row.get::<_, i64>(0))
+            .map_err(|err| format!("failed to read _fathomdb_vector_rows: {err}"))?
+            .collect::<rusqlite::Result<BTreeSet<_>>>()
+            .map_err(|err| format!("failed to collect _fathomdb_vector_rows: {err}"))?;
+        res
+    };
+
+    struct OwnedMigratedRow {
+        rowid: i64,
+        vector: Vec<f32>,
+        created_at: i64,
+        status: String,
+        lifecycle: u8,
+        valid_from: i64,
+        valid_until: i64,
+        attrs: Vec<(String, String)>,
+    }
+
+    let select_attrs = if attr_cols.is_empty() {
+        String::new()
+    } else {
+        format!(
+            ", {}",
+            attr_cols.iter().map(|(col, _)| format!("\"{col}\"")).collect::<Vec<_>>().join(", ")
+        )
+    };
+    let select_sql = format!(
+        "SELECT rowid, embedding, source_type, kind, created_at, status, lifecycle, valid_from, valid_until, scope{select_attrs}
+         FROM vector_default ORDER BY rowid ASC"
+    );
+
+    let mut grouped: BTreeMap<(String, String, String), Vec<OwnedMigratedRow>> = BTreeMap::new();
+    let mut seen_rowids: BTreeSet<i64> = BTreeSet::new();
+    {
+        let mut stmt = conn
+            .prepare(&select_sql)
+            .map_err(|err| format!("failed to prepare vector_default scan: {err}"))?;
+        let mut rows =
+            stmt.query([]).map_err(|err| format!("failed to query vector_default rows: {err}"))?;
+        while let Some(row) =
+            rows.next().map_err(|err| format!("failed to iterate vector_default rows: {err}"))?
+        {
+            let rowid: i64 =
+                row.get(0).map_err(|err| format!("failed reading vector_default.rowid: {err}"))?;
+            if !expected_rowids.contains(&rowid) {
+                return Err(format!(
+                    "refusing Schema 41 migration: vector_default rowid={rowid} missing from _fathomdb_vector_rows"
+                ));
+            }
+            if !seen_rowids.insert(rowid) {
+                return Err(format!(
+                    "refusing Schema 41 migration: duplicate vector_default rowid={rowid}"
+                ));
+            }
+            let emb_bytes: Vec<u8> = row.get(1).map_err(|err| {
+                format!("failed reading vector_default.embedding for rowid={rowid}: {err}")
+            })?;
+            let expected_emb_len = dim.saturating_mul(4);
+            if emb_bytes.len() != expected_emb_len {
+                return Err(format!(
+                    "refusing Schema 41 migration: rowid={rowid} embedding byte length {} != expected {expected_emb_len}",
+                    emb_bytes.len()
+                ));
+            }
+            let mut vector = Vec::with_capacity(dim);
+            for (idx, chunk) in emb_bytes.chunks_exact(4).enumerate() {
+                let val = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                if !val.is_finite() {
+                    return Err(format!(
+                        "refusing Schema 41 migration: non-finite float at rowid={rowid} index={idx}: {val}"
+                    ));
+                }
+                vector.push(val);
+            }
+            let source_type: String = row.get(2).map_err(|err| {
+                format!("failed reading vector_default.source_type for rowid={rowid}: {err}")
+            })?;
+            let kind: String = row.get(3).map_err(|err| {
+                format!("failed reading vector_default.kind for rowid={rowid}: {err}")
+            })?;
+            let created_at: i64 = row.get(4).map_err(|err| {
+                format!("failed reading vector_default.created_at for rowid={rowid}: {err}")
+            })?;
+            let status: String = row.get(5).map_err(|err| {
+                format!("failed reading vector_default.status for rowid={rowid}: {err}")
+            })?;
+            let lifecycle_i64: i64 = row.get(6).map_err(|err| {
+                format!("failed reading vector_default.lifecycle for rowid={rowid}: {err}")
+            })?;
+            if !(0..=3).contains(&lifecycle_i64) {
+                return Err(format!(
+                    "refusing Schema 41 migration: invalid lifecycle={lifecycle_i64} for rowid={rowid}"
+                ));
+            }
+            let valid_from: i64 = row.get(7).map_err(|err| {
+                format!("failed reading vector_default.valid_from for rowid={rowid}: {err}")
+            })?;
+            let valid_until: i64 = row.get(8).map_err(|err| {
+                format!("failed reading vector_default.valid_until for rowid={rowid}: {err}")
+            })?;
+            let scope: String = row.get(9).map_err(|err| {
+                format!("failed reading vector_default.scope for rowid={rowid}: {err}")
+            })?;
+
+            let mut attrs = Vec::new();
+            for (idx, (col_name, logical)) in attr_cols.iter().enumerate() {
+                let val: Option<String> = row.get(10 + idx).map_err(|err| {
+                    format!("failed reading vector_default.{col_name} for rowid={rowid}: {err}")
+                })?;
+                if let Some(s) = val.filter(|v| !v.is_empty()) {
+                    if !is_valid_tagged_vector_attr_value(&s) {
+                        return Err(format!(
+                            "refusing Schema 41 migration: corrupt untagged value in vector_default.{col_name} (logical {logical:?}) at rowid={rowid}"
+                        ));
+                    }
+                    attrs.push((logical.clone(), s));
+                }
+            }
+
+            grouped.entry((scope, kind, source_type)).or_default().push(OwnedMigratedRow {
+                rowid,
+                vector,
+                created_at,
+                status,
+                lifecycle: lifecycle_i64 as u8,
+                valid_from,
+                valid_until,
+                attrs,
+            });
+        }
+    }
+
+    if seen_rowids != expected_rowids {
+        return Err(format!(
+            "refusing Schema 41 migration: _fathomdb_vector_rows ({} row(s)) and vector_default ({} row(s)) rowid bijection mismatch",
+            expected_rowids.len(),
+            seen_rowids.len()
+        ));
+    }
+
+    let source_vec0_count = seen_rowids.len();
+    for ((scope, kind, source_type), group) in &grouped {
+        let attr_slices: Vec<Vec<(&str, &str)>> = group
+            .iter()
+            .map(|r| r.attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect())
+            .collect();
+        let items: Vec<PackedVecItem<'_>> = group
+            .iter()
+            .zip(attr_slices.iter())
+            .map(|(r, attrs)| PackedVecItem {
+                rowid: r.rowid,
+                vector: &r.vector,
+                lifecycle: r.lifecycle,
+                valid_from: r.valid_from,
+                valid_until: r.valid_until,
+                created_at: r.created_at,
+                status: &r.status,
+                attrs: attrs.as_slice(),
+            })
+            .collect();
+        PackedVectorStore::upsert_batch_with_source_type_on_conn(
+            conn,
+            scope,
+            kind,
+            source_type,
+            &items,
+        )
+        .map_err(|err| {
+            format!(
+                "failed packing Path A vector batch (scope={scope:?}, kind={kind:?}, source_type={source_type:?}): {err}"
+            )
+        })?;
+    }
+
+    // Verify packed integrity & 1:1 row count BEFORE deleting/dropping vector_default.
+    let report = PackedVectorStore::verify_integrity(conn)
+        .map_err(|err| format!("Path A pre-drop verify_integrity failed: {err}"))?;
+    if report.live_rows != source_vec0_count {
+        return Err(format!(
+            "Path A pre-drop live_rows mismatch: packed {} != source_vec0 {}",
+            report.live_rows, source_vec0_count
+        ));
+    }
+
+    // Zero vec0 shadow pages under PRAGMA secure_delete = ON, then drop vector_default.
+    conn.execute("DELETE FROM vector_default", [])
+        .map_err(|err| format!("failed to zero vector_default rows before drop: {err}"))?;
+    conn.execute("DROP TABLE vector_default", [])
+        .map_err(|err| format!("failed to drop vector_default virtual table: {err}"))?;
+
+    let guard = MigrationVisibilityCoalesceGuard::begin(conn)?;
+    guard.finish()?;
+    Ok(source_vec0_count)
+}
+
+/// Staged Schema `40 -> 41` post-commit verifier (`S41-PATH-A-VECTOR`, `ADR-0.8.36`).
+///
+/// Audits `sqlite_master` against `(TABLE_MANIFEST \ {"vector_default"}) ∪ PATH_A_TABLE_MANIFEST`,
+/// proves `vector_default` and all `vector_default_*` shadows are absent, proves unconditional
+/// `COUNT(*)` + two-way `LEFT JOIN` anti-join rowid-set bijection across
+/// `_fathomdb_vector_rows <-> _fathomdb_vector_row_loc <-> _fathomdb_vector_f32`, and runs
+/// `PackedVectorStore::verify_integrity(conn)`.
+// Wired into ENGINE_STEPS in Slice 50 (where sqlite_master audit collapses into validate_schema_invariants(conn, 41)).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn verify_41_post(conn: &Connection) -> Result<(), String> {
+    use std::collections::BTreeSet;
+
+    use crate::packed_vector::PackedVectorStore;
+
+    // 1. Core schema-level invariants (shared with validate_schema_invariants).
+    erasure_maintenance::read_policy(conn)
+        .map_err(|_| "Schema 41 post-verify failed: invalid physical erasure policy".to_string())?;
+    erasure_queue::validate(conn)
+        .map_err(|_| "Schema 41 post-verify failed: invalid erasure queue state".to_string())?;
+    validate_dependency_generation_on_open(conn, PATH_A_SCHEMA_VERSION).map_err(|err| {
+        format!("Schema 41 post-verify failed: dependency generation invalid: {err}")
+    })?;
+    frozen_read::validate_on_open(conn, PATH_A_SCHEMA_VERSION)
+        .map_err(|_| "Schema 41 post-verify failed: read visibility state invalid".to_string())?;
+    dependency_closure::validate_closure_state_on_open(conn, PATH_A_SCHEMA_VERSION).map_err(
+        |err| format!("Schema 41 post-verify failed: dependency closure state invalid: {err}"),
+    )?;
+    physical_erasure::validate_state(conn)
+        .map_err(|_| "Schema 41 post-verify failed: physical erasure state invalid".to_string())?;
+
+    // 2. Exact sqlite_master table-classification audit against
+    // (TABLE_MANIFEST \ {"vector_default"}) ∪ PATH_A_TABLE_MANIFEST.
+    let expected_tables: BTreeSet<&str> = fathomdb_schema::TABLE_MANIFEST
+        .iter()
+        .map(|e| e.name)
+        .filter(|name| *name != "vector_default")
+        .chain(fathomdb_schema::PATH_A_TABLE_MANIFEST.iter().map(|e| e.name))
+        .collect();
+    let actual_tables: BTreeSet<String> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT name FROM sqlite_master
+                 WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+                 ORDER BY name ASC",
+            )
+            .map_err(|err| format!("Schema 41 post-verify sqlite_master query failed: {err}"))?;
+        let res = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|err| format!("Schema 41 post-verify sqlite_master read failed: {err}"))?
+            .collect::<rusqlite::Result<BTreeSet<_>>>()
+            .map_err(|err| format!("Schema 41 post-verify sqlite_master collect failed: {err}"))?;
+        res
+    };
+
+    for name in &actual_tables {
+        if name == "vector_default" || fathomdb_schema::is_vec0_shadow_table(name) {
+            return Err(format!(
+                "Schema 41 post-verify failed: legacy vec0 table {name:?} remained in sqlite_master"
+            ));
+        }
+        if !expected_tables.contains(name.as_str()) && !fathomdb_schema::is_fts5_shadow_table(name)
+        {
+            return Err(format!(
+                "Schema 41 post-verify failed: unclassified table {name:?} in sqlite_master"
+            ));
+        }
+    }
+    for required in &expected_tables {
+        if !actual_tables.contains(*required) {
+            return Err(format!(
+                "Schema 41 post-verify failed: required Schema 41 table {required:?} missing from sqlite_master"
+            ));
+        }
+    }
+
+    // Verify _fathomdb_embedder_profiles Path A columns and built-in triggers exist.
+    let profile_cols: BTreeSet<String> = {
+        let mut stmt = conn
+            .prepare("SELECT name FROM pragma_table_info('_fathomdb_embedder_profiles')")
+            .map_err(|err| {
+                format!("failed to inspect _fathomdb_embedder_profiles columns: {err}")
+            })?;
+        let res = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|err| format!("failed to read _fathomdb_embedder_profiles columns: {err}"))?
+            .collect::<rusqlite::Result<BTreeSet<_>>>()
+            .map_err(|err| {
+                format!("failed to collect _fathomdb_embedder_profiles columns: {err}")
+            })?;
+        res
+    };
+    for col in ["chunk_rows", "quant_mode", "model_blob"] {
+        if !profile_cols.contains(col) {
+            return Err(format!(
+                "Schema 41 post-verify failed: _fathomdb_embedder_profiles missing column {col:?}"
+            ));
+        }
+    }
+    for trigger_name in fathomdb_schema::BUILTIN_NON_VISIBILITY_TRIGGERS {
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=?1)",
+                [*trigger_name],
+                |row| row.get(0),
+            )
+            .map_err(|err| format!("failed to inspect trigger {trigger_name}: {err}"))?;
+        if !exists {
+            return Err(format!(
+                "Schema 41 post-verify failed: missing built-in trigger {trigger_name:?}"
+            ));
+        }
+    }
+
+    // 3. Unconditional COUNT(*) + two-way LEFT JOIN anti-join bijection across
+    // _fathomdb_vector_rows.rowid <-> _fathomdb_vector_row_loc.rowid <-> _fathomdb_vector_f32.rowid.
+    let rows_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM _fathomdb_vector_rows", [], |r| r.get(0))
+        .map_err(|err| format!("failed to count _fathomdb_vector_rows: {err}"))?;
+    let loc_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM _fathomdb_vector_row_loc", [], |r| r.get(0))
+        .map_err(|err| format!("failed to count _fathomdb_vector_row_loc: {err}"))?;
+    let f32_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM _fathomdb_vector_f32", [], |r| r.get(0))
+        .map_err(|err| format!("failed to count _fathomdb_vector_f32: {err}"))?;
+    if rows_count != loc_count || rows_count != f32_count {
+        return Err(format!(
+            "Schema 41 post-verify row count bijection mismatch: _fathomdb_vector_rows={rows_count}, _fathomdb_vector_row_loc={loc_count}, _fathomdb_vector_f32={f32_count}"
+        ));
+    }
+
+    let anti_join_checks = [
+        (
+            "rows missing from row_loc",
+            "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_rows r LEFT JOIN _fathomdb_vector_row_loc l ON l.rowid = r.rowid WHERE l.rowid IS NULL)",
+        ),
+        (
+            "row_loc missing from rows",
+            "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc l LEFT JOIN _fathomdb_vector_rows r ON r.rowid = l.rowid WHERE r.rowid IS NULL)",
+        ),
+        (
+            "rows missing from f32",
+            "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_rows r LEFT JOIN _fathomdb_vector_f32 f ON f.rowid = r.rowid WHERE f.rowid IS NULL)",
+        ),
+        (
+            "f32 missing from rows",
+            "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_f32 f LEFT JOIN _fathomdb_vector_rows r ON r.rowid = f.rowid WHERE r.rowid IS NULL)",
+        ),
+    ];
+    for (label, sql) in anti_join_checks {
+        let mismatch: bool = conn
+            .query_row(sql, [], |r| r.get(0))
+            .map_err(|err| format!("Schema 41 bijection anti-join ({label}) failed: {err}"))?;
+        if mismatch {
+            return Err(format!("Schema 41 post-verify rowid bijection mismatch: {label}"));
+        }
+    }
+
+    // 4. Verify PackedVectorStore integrity when a 'default' embedder profile exists;
+    // otherwise (embedder=None without profile) require all 5 Path A tables to be empty.
+    let has_default_profile: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM _fathomdb_embedder_profiles WHERE profile = 'default')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|err| format!("failed to check default embedder profile: {err}"))?;
+    if has_default_profile {
+        let report = PackedVectorStore::verify_integrity(conn).map_err(|err| {
+            format!("Schema 41 post-verify PackedVectorStore::verify_integrity failed: {err}")
+        })?;
+        if report.live_rows != usize::try_from(rows_count).unwrap_or(usize::MAX) {
+            return Err(format!(
+                "Schema 41 post-verify live_rows mismatch: packed {} != _fathomdb_vector_rows {rows_count}",
+                report.live_rows
+            ));
+        }
+    } else {
+        if rows_count != 0 {
+            return Err(format!(
+                "Schema 41 post-verify failed: no 'default' embedder profile but _fathomdb_vector_rows has {rows_count} row(s)"
+            ));
+        }
+        for entry in fathomdb_schema::PATH_A_TABLE_MANIFEST {
+            let count: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM \"{}\"", entry.name), [], |r| r.get(0))
+                .map_err(|err| format!("failed to count {}: {err}", entry.name))?;
+            if count != 0 {
+                return Err(format!(
+                    "Schema 41 post-verify failed: no 'default' embedder profile but {} has {count} row(s)",
+                    entry.name
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Test-only Stage 5/6 harness for staged Schema `40 -> 41` execution in Slice 40
+/// (mirrors production `MigrationChainRunner` Stage 5 & 6 verbatim).
+#[cfg(test)]
+pub(crate) fn run_staged_40_to_41_migration(
+    conn: &mut Connection,
+    fail_after_pack: bool,
+) -> Result<usize, MigrateError> {
+    conn.execute_batch("PRAGMA secure_delete = ON; PRAGMA foreign_keys = OFF;").map_err(|err| {
+        MigrateError::simple(
+            MigrateErrorCode::RollbackFailedOrDdlAborted,
+            format!("failed to configure Stage 5 pragmas: {err}"),
+        )
+    })?;
+    conn.execute_batch("BEGIN IMMEDIATE").map_err(|err| {
+        MigrateError::simple(
+            MigrateErrorCode::RollbackFailedOrDdlAborted,
+            format!("failed to start BEGIN IMMEDIATE for Schema 41: {err}"),
+        )
+    })?;
+
+    let step_res: Result<usize, String> = (|| {
+        conn.execute_batch(fathomdb_schema::STEP_41_SQL)
+            .map_err(|err| format!("STEP_41_SQL DDL batch failed: {err}"))?;
+        let migrated = apply_41_pre_stamp(conn)?;
+        if fail_after_pack {
+            return Err("injected fault after apply_41_pre_stamp".to_string());
+        }
+        conn.pragma_update(None, "user_version", PATH_A_SCHEMA_VERSION)
+            .map_err(|err| format!("failed to stamp user_version=41: {err}"))?;
+        let record = MigrateStepRecord {
+            from_version: 40,
+            to_version: PATH_A_SCHEMA_VERSION,
+            step_id: fathomdb_schema::STEP_41_METADATA.id.to_string(),
+            step_checksum_sha256: fathomdb_schema::STEP_41_METADATA
+                .step_checksum_sha256
+                .to_string(),
+            duration_ms: 0,
+            applied_at_ms: now_unix_ms(),
+        };
+        insert_offline_ledger_row(
+            conn,
+            &record,
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        )?;
+        Ok(migrated)
+    })();
+
+    let migrated = match step_res {
+        Ok(n) => {
+            if let Err(err) = conn.execute_batch("COMMIT") {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(MigrateError::simple(
+                    MigrateErrorCode::RollbackFailedOrDdlAborted,
+                    format!("Schema 41 COMMIT failed: {err}"),
+                ));
+            }
+            n
+        }
+        Err(message) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(MigrateError::simple(
+                MigrateErrorCode::RollbackFailedOrDdlAborted,
+                message,
+            ));
+        }
+    };
+
+    // Stage 6 post-commit checks: PRAGMA foreign_keys = ON, foreign_key_check, integrity_check, verify_41_post.
+    conn.execute_batch("PRAGMA foreign_keys = ON;").map_err(|err| {
+        MigrateError::simple(
+            MigrateErrorCode::DatabaseInvalid,
+            format!("failed to re-enable foreign_keys after Schema 41: {err}"),
+        )
+    })?;
+    let fk_violations: usize = conn
+        .prepare("PRAGMA foreign_key_check")
+        .and_then(|mut stmt| Ok(stmt.query_map([], |_| Ok(()))?.count()))
+        .map_err(|err| {
+            MigrateError::simple(
+                MigrateErrorCode::DatabaseInvalid,
+                format!("post-Schema-41 PRAGMA foreign_key_check failed: {err}"),
+            )
+        })?;
+    if fk_violations != 0 {
+        return Err(MigrateError::simple(
+            MigrateErrorCode::DatabaseInvalid,
+            format!("post-Schema-41 PRAGMA foreign_key_check found {fk_violations} violation(s)"),
+        ));
+    }
+    let ic: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).map_err(|err| {
+        MigrateError::simple(
+            MigrateErrorCode::DatabaseInvalid,
+            format!("post-Schema-41 PRAGMA integrity_check failed: {err}"),
+        )
+    })?;
+    if ic != "ok" {
+        return Err(MigrateError::simple(
+            MigrateErrorCode::DatabaseInvalid,
+            format!("post-Schema-41 PRAGMA integrity_check reported: {ic}"),
+        ));
+    }
+    verify_41_post(conn)
+        .map_err(|msg| MigrateError::simple(MigrateErrorCode::DatabaseInvalid, msg))?;
+    Ok(migrated)
+}
+
+#[cfg(test)]
+fn run_migration_chain_for_test(
+    db_path: &Path,
+    backup_dir: &Path,
+    target_version: u32,
+) -> Result<MigrateChainOutcome, MigrateError> {
+    let canonical_path = canonical_database_path(db_path)
+        .map_err(|err| map_open_error_for_migrate(err, target_version))?;
+    let mut pending_lock = crate::acquire_lock_without_metadata_mutation(&canonical_path)
+        .map_err(|err| map_open_error_for_migrate(err, target_version))?;
+    let res = run_migration_chain_with_policy_and_verifier_locked(
+        &canonical_path,
+        &mut pending_lock,
+        backup_dir,
+        MigrateChainOptions { target_version, allow_current: false },
+        MigrateCaller::Cli,
+        None,
+        |_| Ok(()),
+    );
+    pending_lock.cleanup_if_created();
+    res.map(|(outcome, _)| outcome)
+}
+
 /// Ordered engine handlers matching `fathomdb_schema::UPGRADE_STEPS` 1:1.
 pub(crate) const ENGINE_STEPS: &[EngineMigrationStep] = &[
     EngineMigrationStep {
@@ -469,7 +1235,12 @@ pub fn plan_migration_chain(db_path: impl AsRef<Path>) -> Result<MigratePlanRepo
 
         let shm = ShmSnapshot::capture(&canonical_path)
             .map_err(|err| map_open_error_for_migrate(err, target_version))?;
-        let preflight_res = run_stage2_readonly_preflights(&canonical_path, target_version, None);
+        let preflight_res = run_stage2_readonly_preflights(
+            &canonical_path,
+            target_version,
+            MigrateCaller::Cli,
+            None,
+        );
         let _ = shm.restore();
         let stage2 = preflight_res?;
 
@@ -553,7 +1324,7 @@ where
         .map_err(|err| map_open_error_for_migrate(err, target_version))?;
 
     // Stage 1: Acquire hardened .lock WITHOUT initializing/mutating it.
-    let mut pending_lock = acquire_lock_without_metadata_mutation(&canonical_path)
+    let mut pending_lock = crate::acquire_lock_without_metadata_mutation(&canonical_path)
         .map_err(|err| map_open_error_for_migrate(err, target_version))?;
 
     let result = run_migration_chain_with_policy_and_verifier_locked(
@@ -561,6 +1332,7 @@ where
         &mut pending_lock,
         backup_dir,
         options,
+        MigrateCaller::Cli,
         requested_physical_erasure_policy,
         post_verify,
     );
@@ -583,6 +1355,7 @@ fn run_migration_chain_with_policy_and_verifier_locked<V, T>(
     pending_lock: &mut crate::open::PendingDatabaseLock,
     backup_dir: &Path,
     options: MigrateChainOptions,
+    caller: MigrateCaller,
     requested_physical_erasure_policy: Option<crate::PhysicalErasurePolicy>,
     post_verify: V,
 ) -> Result<(MigrateChainOutcome, Option<T>), MigrateError>
@@ -606,6 +1379,7 @@ where
         match run_stage2_readonly_preflights(
             canonical_path,
             target_version,
+            caller,
             requested_physical_erasure_policy,
         ) {
             Ok(stage2) => Ok((stage2, shm)),
@@ -934,6 +1708,7 @@ pub(crate) fn run_sdk_opt_in_migration_locked(
         pending_lock,
         backup_dir,
         MigrateChainOptions { target_version: SCHEMA_VERSION, allow_current: true },
+        MigrateCaller::SdkOptIn,
         requested_physical_erasure_policy,
         |conn| {
             let mut stmt = conn.prepare("PRAGMA integrity_check").map_err(|err| {
@@ -1374,6 +2149,7 @@ fn resolve_chain(
 fn run_stage2_readonly_preflights(
     canonical_path: &Path,
     target_version: u32,
+    caller: MigrateCaller,
     requested_physical_erasure_policy: Option<crate::PhysicalErasurePolicy>,
 ) -> Result<Stage2Preflight, MigrateError> {
     // Immutable probe on main database file first.
@@ -1493,6 +2269,13 @@ fn run_stage2_readonly_preflights(
             queued_erasure_requests: queued,
         });
     }
+
+    check_legacy_vec0_migrate_policy(
+        caller,
+        seen,
+        target_version,
+        cfg!(feature = "legacy-vec0-migrate"),
+    )?;
 
     let chain = resolve_chain(seen, target_version)?;
 
@@ -2748,5 +3531,501 @@ mod tests {
             ENGINE_STEPS.last().expect("non-empty ENGINE_STEPS").meta.to_version,
             SCHEMA_VERSION
         );
+    }
+
+    #[test]
+    fn legacy_vec0_migrate_policy_and_open_error_display_enforce_h2_carveout() {
+        // SDK opt-in ALWAYS rejects < 41 -> >= 41 regardless of Cargo feature unification.
+        for from in 37..=40 {
+            for feature_on in [false, true] {
+                let err =
+                    check_legacy_vec0_migrate_policy(MigrateCaller::SdkOptIn, from, 41, feature_on)
+                        .expect_err("SDK migrate=true must refuse pre-41 -> 41 unconditionally");
+                assert_eq!(err.code, MigrateErrorCode::UnsupportedVersion);
+                assert_eq!(err.seen_version, Some(from));
+                assert!(
+                    err.message.contains("fathomdb migrate"),
+                    "expected CLI upgrade guidance in message: {}",
+                    err.message
+                );
+            }
+            // SDK opt-in still allows < 40 -> 40 while SCHEMA_VERSION == 40.
+            if from < 40 {
+                check_legacy_vec0_migrate_policy(MigrateCaller::SdkOptIn, from, 40, false)
+                    .expect("SDK migrate=true must still allow pre-40 -> 40");
+            }
+        }
+        // SDK opt-in allows >= 41 -> >= 42 (future Path A -> Path A hops).
+        check_legacy_vec0_migrate_policy(MigrateCaller::SdkOptIn, 41, 42, false)
+            .expect("SDK migrate=true must allow 41 -> 42 without legacy-vec0-migrate");
+
+        // CLI allows < 41 -> 41 iff legacy_vec0_enabled == true.
+        for from in 37..=40 {
+            let err = check_legacy_vec0_migrate_policy(MigrateCaller::Cli, from, 41, false)
+                .expect_err("CLI without legacy-vec0-migrate must refuse pre-41 -> 41");
+            assert_eq!(err.code, MigrateErrorCode::UnsupportedVersion);
+            assert_eq!(err.seen_version, Some(from));
+            check_legacy_vec0_migrate_policy(MigrateCaller::Cli, from, 41, true)
+                .expect("CLI with legacy-vec0-migrate must allow pre-41 -> 41");
+        }
+
+        // EngineOpenError::IncompatibleSchemaVersion Display appends CLI guidance only for (37..41, >= 41).
+        let msg_pre41 =
+            EngineOpenError::IncompatibleSchemaVersion { seen: 40, supported: 41 }.to_string();
+        assert!(
+            msg_pre41.contains("fathomdb migrate --backup-dir"),
+            "expected CLI upgrade guidance in pre-41 open error: {msg_pre41}"
+        );
+        let msg_v40 =
+            EngineOpenError::IncompatibleSchemaVersion { seen: 39, supported: 40 }.to_string();
+        assert_eq!(msg_v40, "database schema version 39 is incompatible with supported version 40");
+        let msg_old =
+            EngineOpenError::IncompatibleSchemaVersion { seen: 36, supported: 41 }.to_string();
+        assert_eq!(msg_old, "database schema version 36 is incompatible with supported version 41");
+    }
+
+    #[test]
+    fn staged_40_to_41_migrates_all_four_golden_fixtures_with_multihop_and_secure_delete() {
+        crate::configure_runtime(crate::RuntimeSqliteMode::Performance).unwrap();
+        register_sqlite_vec_extension();
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let fixtures = [
+            ("golden-0.8.30-schema37.sqlite", 37u32),
+            ("golden-0.8.31-schema38.sqlite", 38u32),
+            ("golden-0.8.32-schema39.sqlite", 39u32),
+            ("golden-0.8.35-schema40.sqlite", 40u32),
+        ];
+
+        for (name, start_ver) in fixtures {
+            let dir = tempfile::TempDir::new().unwrap();
+            let db = dir.path().join(name);
+            std::fs::copy(repo_root.join("dev/fixtures").join(name), &db).unwrap();
+
+            // Multi-hop 37/38/39 -> 40 via live MigrationChainRunner first.
+            if start_ver < 40 {
+                let backup_dir = dir.path().join("backups");
+                let outcome = run_migration_chain_for_test(&db, &backup_dir, 40)
+                    .unwrap_or_else(|e| panic!("failed {name} {start_ver}->40: {e}"));
+                assert_eq!(outcome.to_version, 40);
+            }
+
+            // Capture complete pre-migration vec0 snapshot before 40 -> 41.
+            let mut conn = Connection::open(&db).unwrap();
+            let pre_vec_exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='vector_default')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(pre_vec_exists, "{name}: expected vector_default at Schema 40");
+            let pre_mean: Option<Vec<u8>> = conn
+                .query_row(
+                    "SELECT mean_vec FROM _fathomdb_embedder_profiles WHERE profile='default'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let pre_attr_cols = crate::vector_storage::actual_vector_attr_columns(&conn).unwrap();
+            let select_attrs = if pre_attr_cols.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    ", {}",
+                    pre_attr_cols.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ")
+                )
+            };
+            #[allow(clippy::type_complexity)]
+            let pre_rows: Vec<(
+                i64,
+                Vec<u8>,
+                String,
+                String,
+                i64,
+                String,
+                i64,
+                i64,
+                i64,
+                String,
+                Vec<(String, String)>,
+            )> = {
+                let sql = format!(
+                    "SELECT rowid, embedding, source_type, kind, created_at, status, lifecycle, valid_from, valid_until, scope{select_attrs}
+                     FROM vector_default ORDER BY rowid ASC"
+                );
+                let mut stmt = conn.prepare(&sql).unwrap();
+                let decoded_names: Vec<String> = pre_attr_cols
+                    .iter()
+                    .map(|c| crate::vector_storage::decode_attr_vec0_column(c).unwrap())
+                    .collect();
+                stmt.query_map([], |r| {
+                    let mut attrs = Vec::new();
+                    for (i, logical) in decoded_names.iter().enumerate() {
+                        let val: Option<String> = r.get(10 + i)?;
+                        if let Some(s) = val.filter(|v| !v.is_empty()) {
+                            attrs.push((logical.clone(), s));
+                        }
+                    }
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                        r.get(9)?,
+                        attrs,
+                    ))
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+            };
+
+            let migrated = run_staged_40_to_41_migration(&mut conn, false)
+                .unwrap_or_else(|e| panic!("staged 40->41 failed for {name}: {e}"));
+            assert_eq!(migrated, pre_rows.len(), "{name}: migrated row count mismatch");
+
+            // Post-migration verification: mean_vec preserved, 1:1 f32 & metadata parity, zero vec0 tables.
+            let post_mean: Option<Vec<u8>> = conn
+                .query_row(
+                    "SELECT mean_vec FROM _fathomdb_embedder_profiles WHERE profile='default'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(post_mean, pre_mean, "{name}: mean_vec altered by 40->41");
+
+            let vec0_left: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name = 'vector_default' OR name LIKE 'vector_default_%'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(vec0_left, 0, "{name}: vector_default or shadow tables remained");
+
+            for (rowid, emb, _st, _kind, created_at, status, _lc, _vf, _vu, _scope, attrs) in
+                &pre_rows
+            {
+                let post_emb: Vec<u8> = conn
+                    .query_row(
+                        "SELECT embedding FROM _fathomdb_vector_f32 WHERE rowid = ?1",
+                        [rowid],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(&post_emb, emb, "{name}: f32 embedding mismatch for rowid={rowid}");
+                let (chunk_id, slot, post_ca, post_st): (i64, i64, i64, String) = conn
+                    .query_row(
+                        "SELECT chunk_id, slot, created_at, status FROM _fathomdb_vector_row_loc WHERE rowid = ?1",
+                        [rowid],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .unwrap();
+                assert_eq!(post_ca, *created_at);
+                assert_eq!(&post_st, status);
+
+                // Verify decoded attrs in _fathomdb_vector_chunk_attrs match exactly.
+                for (attr_key, expected_val) in attrs {
+                    let stored =
+                        crate::packed_vector::PackedVectorStore::read_attr_for_slot_for_test(
+                            &conn,
+                            chunk_id,
+                            attr_key,
+                            slot as usize,
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        stored.as_deref(),
+                        Some(expected_val.as_str()),
+                        "{name}: attr {attr_key:?} mismatch at rowid={rowid}"
+                    );
+                }
+            }
+
+            if name == "golden-0.8.35-schema40.sqlite" {
+                // Verify all 4 attr states survived migration into _fathomdb_vector_chunk_attrs.
+                assert!(
+                    pre_rows.iter().any(|r| r.10.iter().any(|(k, v)| k == "tag" && v == "\u{1}")),
+                    "expected present empty String(\"\") attr in golden-40"
+                );
+                assert!(
+                    pre_rows
+                        .iter()
+                        .any(|r| r.10.iter().any(|(k, v)| k == "flag" && v == "\u{2}b:0")),
+                    "expected Bool(false) attr in golden-40"
+                );
+                assert!(
+                    pre_rows.iter().any(|r| r.10.iter().all(|(k, _)| k != "tag")),
+                    "expected absent tag row in golden-40"
+                );
+            }
+        }
+
+        // Secure-delete canary test: DELETE FROM vector_default + DROP TABLE under PRAGMA secure_delete = ON
+        // must zero vec0 shadow pages so only the single live Path A copy exists before VACUUM, and 0 after delete.
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = dir.path().join("secure_del.sqlite");
+        std::fs::copy(repo_root.join("dev/fixtures/golden-0.8.35-schema40.sqlite"), &db).unwrap();
+        let canary = "VEC0_SHADOW_SECURE_DELETE_CANARY_9917";
+        {
+            let mut conn = Connection::open(&db).unwrap();
+            conn.execute_batch("PRAGMA secure_delete = ON; PRAGMA journal_mode = WAL;").unwrap();
+            let target_rowid: i64 = conn
+                .query_row("SELECT rowid FROM vector_default ORDER BY rowid ASC LIMIT 1", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            conn.execute(
+                "UPDATE vector_default SET attr_746167 = ?1 WHERE rowid = ?2",
+                rusqlite::params![format!("\u{1}{canary}"), target_rowid],
+            )
+            .unwrap();
+            let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+
+            let migrated = run_staged_40_to_41_migration(&mut conn, false).unwrap();
+            assert!(migrated >= 7);
+            let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+            // Before VACUUM, raw DB bytes must contain AT MOST 1 occurrence (the live Path A chunk attr;
+            // zero zombie copies in freed vec0 shadow pages).
+            let raw_before_vacuum = std::fs::read(&db).unwrap();
+            let occurrences_before =
+                raw_before_vacuum.windows(canary.len()).filter(|w| *w == canary.as_bytes()).count();
+            assert_eq!(
+                occurrences_before, 1,
+                "expected exactly 1 live Path A copy (0 zombie vec0 shadow copies) under secure_delete=ON"
+            );
+            // Delete the migrated row from Path A + VACUUM -> 0 bytes anywhere on disk.
+            {
+                let mut tx = conn.transaction().unwrap();
+                crate::packed_vector::PackedVectorStore::delete_rowid(&mut tx, target_rowid)
+                    .unwrap();
+                tx.commit().unwrap();
+            }
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;").unwrap();
+        }
+        let raw_after = std::fs::read(&db).unwrap();
+        assert!(
+            !raw_after.windows(canary.len()).any(|w| w == canary.as_bytes()),
+            "canary survived after Path A deletion + VACUUM"
+        );
+    }
+
+    #[test]
+    fn staged_40_to_41_migrates_multi_vector_rowid_per_write_cursor_losslessly() {
+        crate::configure_runtime(crate::RuntimeSqliteMode::Performance).unwrap();
+        register_sqlite_vec_extension();
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = dir.path().join("multi_span.sqlite");
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        std::fs::copy(repo_root.join("dev/fixtures/golden-0.8.35-schema40.sqlite"), &db).unwrap();
+
+        let mut conn = Connection::open(&db).unwrap();
+        let shared_cursor: i64 = conn
+            .query_row("SELECT write_cursor FROM _fathomdb_vector_rows LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        let emb: Vec<u8> = conn
+            .query_row("SELECT embedding FROM vector_default LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        // Add a second vector_rowid sharing the exact same write_cursor (forward-compat N:1).
+        conn.execute(
+            "INSERT INTO _fathomdb_vector_rows(rowid, kind, write_cursor) VALUES (90001, 'note', ?1)",
+            [shared_cursor],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO vector_default(rowid, embedding, embedding_bin, source_type, kind, created_at, status, lifecycle, valid_from, valid_until, scope, attr_666c6167, attr_7072696f72697479, attr_746167)
+             VALUES (90001, ?1, vec_quantize_binary(?1), 'note', 'note', 1700000000, '', 0, -9223372036854775808, 9223372036854775807, '', '', '', '\u{1}span-2')",
+            [emb.as_slice()],
+        )
+        .unwrap();
+
+        let migrated = run_staged_40_to_41_migration(&mut conn, false)
+            .expect("N:1 write_cursor vectors must migrate losslessly");
+        assert!(migrated >= 8);
+        let count_for_cursor: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM _fathomdb_vector_rows r
+                 JOIN _fathomdb_vector_row_loc l ON l.rowid = r.rowid
+                 JOIN _fathomdb_vector_f32 f ON f.rowid = r.rowid
+                 WHERE r.write_cursor = ?1",
+                [shared_cursor],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count_for_cursor, 2, "both vector_rowids for shared write_cursor must survive");
+    }
+
+    #[test]
+    fn staged_40_to_41_injected_fault_rolls_back_atomically() {
+        crate::configure_runtime(crate::RuntimeSqliteMode::Performance).unwrap();
+        register_sqlite_vec_extension();
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = dir.path().join("fault_rollback.sqlite");
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        std::fs::copy(repo_root.join("dev/fixtures/golden-0.8.35-schema40.sqlite"), &db).unwrap();
+
+        let mut conn = Connection::open(&db).unwrap();
+        let pre_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM vector_default", [], |r| r.get(0)).unwrap();
+        let err = run_staged_40_to_41_migration(&mut conn, true)
+            .expect_err("injected fault must fail migration");
+        assert_eq!(err.code, MigrateErrorCode::RollbackFailedOrDdlAborted);
+
+        let uv: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(uv, 40, "rolled-back migration must keep user_version == 40");
+        for tbl in fathomdb_schema::PATH_A_TABLE_MANIFEST {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [tbl.name],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(exists, 0, "rolled-back migration must not leave {}", tbl.name);
+        }
+        let post_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM vector_default", [], |r| r.get(0)).unwrap();
+        assert_eq!(post_count, pre_count, "vector_default must remain intact after rollback");
+    }
+
+    #[test]
+    fn staged_40_to_41_migrates_embedder_none_store_cleanly() {
+        crate::configure_runtime(crate::RuntimeSqliteMode::Performance).unwrap();
+        register_sqlite_vec_extension();
+
+        // Case A: Engine::open_with_choice(EmbedderChoice::None) (0-row vector_default + 'default' profile).
+        {
+            let dir = tempfile::TempDir::new().unwrap();
+            let db = dir.path().join("embedder_none_empty_vec0.sqlite");
+            let opened = crate::Engine::open_with_choice(&db, crate::EmbedderChoice::None).unwrap();
+            opened.engine.close().unwrap();
+
+            let mut conn = Connection::open(&db).unwrap();
+            let migrated = run_staged_40_to_41_migration(&mut conn, false)
+                .expect("embedder=None store with empty vector_default must migrate cleanly to 41");
+            assert_eq!(migrated, 0);
+            let uv: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+            assert_eq!(uv, 41);
+        }
+
+        // Case B: Thin Schema-40 store with NO vector_default table and NO 'default' embedder profile.
+        {
+            let dir = tempfile::TempDir::new().unwrap();
+            let db = dir.path().join("embedder_none_no_vec0.sqlite");
+            let opened = crate::Engine::open_with_choice(&db, crate::EmbedderChoice::None).unwrap();
+            opened.engine.close().unwrap();
+
+            let mut conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "DROP TABLE IF EXISTS vector_default;
+                 DELETE FROM _fathomdb_embedder_profiles;",
+            )
+            .unwrap();
+            let vec_exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='vector_default')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(!vec_exists);
+            let migrated = run_staged_40_to_41_migration(&mut conn, false)
+                .expect("thin store without vector_default or profile must migrate cleanly to 41");
+            assert_eq!(migrated, 0);
+            let uv: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+            assert_eq!(uv, 41);
+        }
+    }
+
+    #[test]
+    fn staged_40_to_41_fail_closed_negative_invariants() {
+        crate::configure_runtime(crate::RuntimeSqliteMode::Performance).unwrap();
+        register_sqlite_vec_extension();
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+
+        // 1. Missing 'default' profile when vector_default exists -> fail closed.
+        {
+            let dir = tempfile::TempDir::new().unwrap();
+            let db = dir.path().join("missing_profile.sqlite");
+            std::fs::copy(repo_root.join("dev/fixtures/golden-0.8.35-schema40.sqlite"), &db)
+                .unwrap();
+            let mut conn = Connection::open(&db).unwrap();
+            conn.execute("DELETE FROM _fathomdb_embedder_profiles WHERE profile='default'", [])
+                .unwrap();
+            let err = run_staged_40_to_41_migration(&mut conn, false)
+                .expect_err("missing default profile with vector_default must fail closed");
+            assert_eq!(err.code, MigrateErrorCode::RollbackFailedOrDdlAborted);
+        }
+
+        // 2. Dimension mismatch -> fail closed.
+        {
+            let dir = tempfile::TempDir::new().unwrap();
+            let db = dir.path().join("dim_mismatch.sqlite");
+            std::fs::copy(repo_root.join("dev/fixtures/golden-0.8.35-schema40.sqlite"), &db)
+                .unwrap();
+            let mut conn = Connection::open(&db).unwrap();
+            conn.execute(
+                "UPDATE _fathomdb_embedder_profiles SET dimension = 128 WHERE profile='default'",
+                [],
+            )
+            .unwrap();
+            let err = run_staged_40_to_41_migration(&mut conn, false)
+                .expect_err("dimension mismatch must fail closed");
+            assert_eq!(err.code, MigrateErrorCode::RollbackFailedOrDdlAborted);
+        }
+
+        // 3. Corrupt attr_<hex> value lacking valid \u{1} or \u{2}b:{0,1} prefix -> fail closed.
+        {
+            let dir = tempfile::TempDir::new().unwrap();
+            let db = dir.path().join("bad_attr_tag.sqlite");
+            std::fs::copy(repo_root.join("dev/fixtures/golden-0.8.35-schema40.sqlite"), &db)
+                .unwrap();
+            let mut conn = Connection::open(&db).unwrap();
+            let rowid: i64 = conn
+                .query_row("SELECT rowid FROM vector_default LIMIT 1", [], |r| r.get(0))
+                .unwrap();
+            conn.execute(
+                "UPDATE vector_default SET attr_746167 = 'untagged_corrupt_value' WHERE rowid = ?1",
+                [rowid],
+            )
+            .unwrap();
+            let err = run_staged_40_to_41_migration(&mut conn, false)
+                .expect_err("untagged non-empty attr_<hex> value must fail closed");
+            assert_eq!(err.code, MigrateErrorCode::RollbackFailedOrDdlAborted);
+        }
+
+        // 4. Disjoint vector_rowid set (same COUNT(*), mismatched rowids) -> verify_41_post anti-join fails closed.
+        {
+            let dir = tempfile::TempDir::new().unwrap();
+            let db = dir.path().join("disjoint_rowid.sqlite");
+            std::fs::copy(repo_root.join("dev/fixtures/golden-0.8.35-schema40.sqlite"), &db)
+                .unwrap();
+            let mut conn = Connection::open(&db).unwrap();
+            run_staged_40_to_41_migration(&mut conn, false).unwrap();
+            let first_rowid: i64 = conn
+                .query_row(
+                    "SELECT rowid FROM _fathomdb_vector_rows ORDER BY rowid ASC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            // Shift one rowid in _fathomdb_vector_rows so COUNT(*) stays equal but rowid sets diverge.
+            conn.execute(
+                "UPDATE _fathomdb_vector_rows SET rowid = 999999 WHERE rowid = ?1",
+                [first_rowid],
+            )
+            .unwrap();
+            let err = verify_41_post(&conn)
+                .expect_err("verify_41_post must reject disjoint vector_rowid bijection");
+            assert!(
+                err.contains("bijection") || err.contains("mismatch"),
+                "expected bijection error, got: {err}"
+            );
+        }
     }
 }

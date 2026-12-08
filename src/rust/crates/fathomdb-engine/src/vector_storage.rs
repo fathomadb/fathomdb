@@ -203,7 +203,9 @@ pub(crate) fn desired_vector_attr_columns(conn: &Connection) -> rusqlite::Result
         .collect())
 }
 
-fn vector_partition_column_tokens(conn: &Connection) -> rusqlite::Result<Option<Vec<String>>> {
+pub(crate) fn vector_partition_column_tokens(
+    conn: &Connection,
+) -> rusqlite::Result<Option<Vec<String>>> {
     let sql: Option<String> = conn
         .prepare_cached("SELECT sql FROM sqlite_master WHERE type='table' AND name=?1")
         .and_then(|mut statement| {

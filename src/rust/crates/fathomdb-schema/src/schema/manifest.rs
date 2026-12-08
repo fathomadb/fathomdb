@@ -616,3 +616,78 @@ const CANONICAL_TABLES_STORAGE: [&str; CANONICAL_TABLE_COUNT] = {
 /// `doctor dump-row-counts` enumerates this set; `doctor dump-schema`
 /// uses it to order canonical tables ahead of derived/internal ones.
 pub const CANONICAL_TABLES: &[&str] = &CANONICAL_TABLES_STORAGE;
+
+/// Path A `OptInVector` manifest entries staged for Schema `41` (`ADR-0.8.36`).
+///
+/// Replaces `vector_default` in [`TABLE_MANIFEST`] when Slice 50 cuts over
+/// `SCHEMA_VERSION` from `40` to `41` (`36 - 1 + 5 = 40` tables total). All five
+/// tables key by `chunk_id` or `vector_rowid` (`_fathomdb_vector_rows.rowid`)
+/// rather than a unique `write_cursor` column (`row_owned_cursor_column: None`),
+/// keeping Schema `41` forward-compatible with multi-span N:1 chunking.
+pub const PATH_A_TABLE_MANIFEST: &[TableManifestEntry] = &[
+    TableManifestEntry {
+        name: "_fathomdb_vector_chunks",
+        is_canonical: false,
+        visibility_trigger_prefix: None,
+        visibility_trigger_min_version: None,
+        visibility_trigger_class: None,
+        row_owned_cursor_column: None,
+        has_non_projection_write_cursor: false,
+        export_class: TableExportClass::OptInVector,
+        guard_canonical_custom_triggers: true,
+        guard_projection_custom_triggers: true,
+        physical_erasure_metadata: false,
+    },
+    TableManifestEntry {
+        name: "_fathomdb_vector_chunk_sq8",
+        is_canonical: false,
+        visibility_trigger_prefix: None,
+        visibility_trigger_min_version: None,
+        visibility_trigger_class: None,
+        row_owned_cursor_column: None,
+        has_non_projection_write_cursor: false,
+        export_class: TableExportClass::OptInVector,
+        guard_canonical_custom_triggers: true,
+        guard_projection_custom_triggers: true,
+        physical_erasure_metadata: false,
+    },
+    TableManifestEntry {
+        name: "_fathomdb_vector_chunk_attrs",
+        is_canonical: false,
+        visibility_trigger_prefix: None,
+        visibility_trigger_min_version: None,
+        visibility_trigger_class: None,
+        row_owned_cursor_column: None,
+        has_non_projection_write_cursor: false,
+        export_class: TableExportClass::OptInVector,
+        guard_canonical_custom_triggers: true,
+        guard_projection_custom_triggers: true,
+        physical_erasure_metadata: false,
+    },
+    TableManifestEntry {
+        name: "_fathomdb_vector_row_loc",
+        is_canonical: false,
+        visibility_trigger_prefix: None,
+        visibility_trigger_min_version: None,
+        visibility_trigger_class: None,
+        row_owned_cursor_column: None,
+        has_non_projection_write_cursor: false,
+        export_class: TableExportClass::OptInVector,
+        guard_canonical_custom_triggers: true,
+        guard_projection_custom_triggers: true,
+        physical_erasure_metadata: false,
+    },
+    TableManifestEntry {
+        name: "_fathomdb_vector_f32",
+        is_canonical: false,
+        visibility_trigger_prefix: None,
+        visibility_trigger_min_version: None,
+        visibility_trigger_class: None,
+        row_owned_cursor_column: None,
+        has_non_projection_write_cursor: false,
+        export_class: TableExportClass::OptInVector,
+        guard_canonical_custom_triggers: true,
+        guard_projection_custom_triggers: true,
+        physical_erasure_metadata: false,
+    },
+];

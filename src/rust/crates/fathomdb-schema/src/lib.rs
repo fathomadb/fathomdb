@@ -521,4 +521,139 @@ mod tests {
         assert_eq!(watermark(&conn, "ovf_iso", "node:iso").0, 2);
         assert_eq!(watermark(&conn, "ovf_iso", "node:iso").2, i64::MAX);
     }
+
+    #[test]
+    fn step41_sql_passes_migration_lint_and_schema_41_manifest_invariants() {
+        use std::collections::BTreeSet;
+
+        use super::{
+            MigrationTier, TableExportClass, PATH_A_TABLE_MANIFEST, PATH_A_VECTOR_TABLES_SQL,
+            STEP_41_ID, STEP_41_METADATA, STEP_41_RUST_TAG, STEP_41_SQL,
+        };
+
+        assert_eq!(STEP_41_ID, "S41-PATH-A-VECTOR");
+        assert_eq!(STEP_41_RUST_TAG, "engine-s41-v1");
+        assert_eq!(STEP_41_METADATA.from_version, 40);
+        assert_eq!(STEP_41_METADATA.to_version, 41);
+        assert_eq!(STEP_41_METADATA.id, STEP_41_ID);
+        assert_eq!(STEP_41_METADATA.tier, MigrationTier::TierB);
+        assert_eq!(STEP_41_METADATA.sql, STEP_41_SQL);
+        assert_eq!(STEP_41_METADATA.rust_apply_version_tag, STEP_41_RUST_TAG);
+        const {
+            assert!(!STEP_41_METADATA.needs_projection_rebuild);
+        }
+        assert!(STEP_41_SQL.contains(PATH_A_VECTOR_TABLES_SQL));
+        assert_eq!(
+            STEP_41_METADATA.step_checksum_sha256,
+            compute_step_checksum_sha256(
+                STEP_41_METADATA.id,
+                STEP_41_METADATA.sql,
+                STEP_41_METADATA.rust_apply_version_tag,
+            ),
+            "STEP_41_METADATA checksum must match canonical SHA-256"
+        );
+
+        check_migration_accretion("step_41", STEP_41_SQL).unwrap();
+        check_migration_logical_id_pin("step_41", STEP_41_SQL).unwrap();
+        assert!(
+            !super::schema::migrations::sql_has_unallowlisted_insert_select(STEP_41_SQL),
+            "STEP_41_SQL must not contain unallowlisted INSERT...SELECT"
+        );
+
+        // Manifest invariants: 5 OptInVector tables replacing vector_default (36 - 1 + 5 == 40).
+        assert_eq!(PATH_A_TABLE_MANIFEST.len(), 5);
+        assert_eq!(TABLE_MANIFEST.len() - 1 + PATH_A_TABLE_MANIFEST.len(), 40);
+        let existing: BTreeSet<&str> = TABLE_MANIFEST.iter().map(|e| e.name).collect();
+        assert!(existing.contains("vector_default"));
+        let mut seen_new = BTreeSet::new();
+        for entry in PATH_A_TABLE_MANIFEST {
+            assert!(
+                seen_new.insert(entry.name),
+                "duplicate PATH_A_TABLE_MANIFEST entry {}",
+                entry.name
+            );
+            assert!(
+                !existing.contains(entry.name),
+                "unexpected collision with TABLE_MANIFEST: {}",
+                entry.name
+            );
+            assert!(!entry.is_canonical);
+            assert_eq!(entry.export_class, TableExportClass::OptInVector);
+            assert_eq!(entry.row_owned_cursor_column, None);
+            assert_eq!(entry.visibility_trigger_prefix, None);
+            assert_eq!(entry.visibility_trigger_min_version, None);
+            assert_eq!(entry.visibility_trigger_class, None);
+            assert!(!entry.has_non_projection_write_cursor);
+            assert!(entry.guard_canonical_custom_triggers);
+            assert!(entry.guard_projection_custom_triggers);
+            assert!(!entry.physical_erasure_metadata);
+        }
+
+        // Live SQLite execution of STEP_41_SQL on top of Schema 40.
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        conn.execute_batch(STEP_41_SQL).expect("STEP_41_SQL must apply cleanly atop Schema 40");
+
+        let fk_errors: i64 = conn
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .query_map([], |_| Ok(()))
+            .unwrap()
+            .count() as i64;
+        assert_eq!(fk_errors, 0, "PRAGMA foreign_key_check must pass after STEP_41_SQL");
+
+        for entry in PATH_A_TABLE_MANIFEST {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [entry.name],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(exists, 1, "expected table {} after STEP_41_SQL", entry.name);
+        }
+        for idx in ["_fathomdb_vector_chunks_filter_idx", "_fathomdb_vector_chunks_st_idx"] {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type='index' AND name=?1",
+                    [idx],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(exists, 1, "expected index {idx} after STEP_41_SQL");
+        }
+
+        // Verify additive _fathomdb_embedder_profiles defaults.
+        conn.execute(
+            "INSERT INTO _fathomdb_embedder_profiles(profile, name, revision, dimension) \
+             VALUES ('default', 'test-emb', 'rev-1', 384)",
+            [],
+        )
+        .unwrap();
+        let (chunk_rows, quant_mode, model_blob): (i64, String, Option<Vec<u8>>) = conn
+            .query_row(
+                "SELECT chunk_rows, quant_mode, model_blob FROM _fathomdb_embedder_profiles WHERE profile='default'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(chunk_rows, 256);
+        assert_eq!(quant_mode, "bin1_f32");
+        assert_eq!(model_blob, None);
+
+        // Verify neither _fathomdb_vector_row_loc nor _fathomdb_vector_f32 has a UNIQUE(write_cursor) constraint.
+        for tbl in ["_fathomdb_vector_row_loc", "_fathomdb_vector_f32"] {
+            let sql: String = conn
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name=?1",
+                    [tbl],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(
+                !sql.to_ascii_lowercase().contains("write_cursor"),
+                "{tbl} must key purely by vector rowid with no UNIQUE(write_cursor): {sql}"
+            );
+        }
+    }
 }

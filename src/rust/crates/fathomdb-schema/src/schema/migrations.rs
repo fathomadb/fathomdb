@@ -506,6 +506,80 @@ UPDATE _fathomdb_projection_terminal
    );
 ";
 
+macro_rules! path_a_vector_tables_sql {
+    () => {
+        "CREATE TABLE IF NOT EXISTS _fathomdb_vector_chunks (
+    chunk_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    source_type TEXT NOT NULL,
+    row_count INTEGER NOT NULL,
+    live_count INTEGER NOT NULL,
+    min_valid_from INTEGER NOT NULL,
+    max_valid_until INTEGER NOT NULL,
+    min_created_at INTEGER NOT NULL,
+    max_created_at INTEGER NOT NULL,
+    rowids_blob BLOB NOT NULL,
+    bin_blob BLOB NOT NULL,
+    active_mask BLOB NOT NULL,
+    lifecycle_blob BLOB NOT NULL,
+    valid_from_blob BLOB NOT NULL,
+    valid_until_blob BLOB NOT NULL,
+    created_at_blob BLOB NOT NULL,
+    statuses_blob BLOB NOT NULL,
+    quant_factors_blob BLOB
+);
+CREATE INDEX IF NOT EXISTS _fathomdb_vector_chunks_filter_idx
+    ON _fathomdb_vector_chunks(scope, kind, live_count);
+CREATE INDEX IF NOT EXISTS _fathomdb_vector_chunks_st_idx
+    ON _fathomdb_vector_chunks(source_type, scope, live_count);
+CREATE TABLE IF NOT EXISTS _fathomdb_vector_chunk_sq8 (
+    chunk_id INTEGER PRIMARY KEY,
+    sq8_blob BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS _fathomdb_vector_chunk_attrs (
+    chunk_id INTEGER NOT NULL,
+    attr_key TEXT NOT NULL,
+    values_blob BLOB NOT NULL,
+    PRIMARY KEY (chunk_id, attr_key)
+);
+CREATE TABLE IF NOT EXISTS _fathomdb_vector_row_loc (
+    rowid INTEGER PRIMARY KEY,
+    chunk_id INTEGER NOT NULL,
+    slot INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS _fathomdb_vector_f32 (
+    rowid INTEGER PRIMARY KEY,
+    embedding BLOB NOT NULL
+);"
+    };
+}
+
+/// Single-sourced Path A packed-BLOB vector tables and chunk indexes DDL
+/// (`ADR-0.8.36`). Reused directly by [`STEP_41_SQL`] and
+/// `fathomdb-engine::packed_vector` (and spliced into fresh bootstrap in Slice 50).
+pub const PATH_A_VECTOR_TABLES_SQL: &str = path_a_vector_tables_sql!();
+
+/// Stable step identifier for the Schema `40 -> 41` Path A vector migration.
+pub const STEP_41_ID: &str = "S41-PATH-A-VECTOR";
+
+/// Rust pre/post-stamp hook tag for the Schema `40 -> 41` Path A vector migration.
+pub const STEP_41_RUST_TAG: &str = "engine-s41-v1";
+
+/// Schema step 41 SQL DDL (`S41-PATH-A-VECTOR`): additive Path A columns on
+/// `_fathomdb_embedder_profiles` and the five Path A `OptInVector` tables
+/// replacing `vector_default` (`ADR-0.8.36`).
+pub const STEP_41_SQL: &str = concat!(
+    "-- MIGRATION-ACCRETION-EXEMPTION: Schema 41 (S41-PATH-A-VECTOR) replaces vec0 virtual table vector_default (dropped by engine apply_41_pre_stamp after packed verification) with five OptInVector packed-BLOB tables and additive _fathomdb_embedder_profiles columns per ADR-0.8.36.\n",
+    "ALTER TABLE _fathomdb_embedder_profiles ADD COLUMN chunk_rows INTEGER NOT NULL DEFAULT 256;\n",
+    "ALTER TABLE _fathomdb_embedder_profiles ADD COLUMN quant_mode TEXT NOT NULL DEFAULT 'bin1_f32';\n",
+    "ALTER TABLE _fathomdb_embedder_profiles ADD COLUMN model_blob BLOB;\n",
+    path_a_vector_tables_sql!(),
+    "\n",
+);
+
 /// Three-tier schema change classification for declarative upgrade steps.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MigrationTier {
@@ -589,6 +663,19 @@ pub const UPGRADE_STEPS: &[StepMetadata] = &[
         needs_projection_rebuild: false,
     },
 ];
+
+/// Staged [`StepMetadata`] for Schema `40 -> 41` (`S41-PATH-A-VECTOR`).
+/// Wired into [`UPGRADE_STEPS`] when Slice 50 flips `SCHEMA_VERSION = 41`.
+pub const STEP_41_METADATA: StepMetadata = StepMetadata {
+    from_version: 40,
+    to_version: 41,
+    id: STEP_41_ID,
+    tier: MigrationTier::TierB,
+    sql: STEP_41_SQL,
+    rust_apply_version_tag: STEP_41_RUST_TAG,
+    step_checksum_sha256: "4b7748fc3ca73bc8488bad477e3c1969d5f448cb1d30c003825570193917d1da",
+    needs_projection_rebuild: false,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MigrationStepReport {
@@ -2771,7 +2858,33 @@ fn contains_sql_keyword(stmt: &str, keyword: &str) -> bool {
     false
 }
 
-fn sql_has_unallowlisted_insert_select(sql: &str) -> bool {
+/// Validate a single migration SQL body against all static migration invariants
+/// (`TC-11` `logical_id` pin, accretion/exemption discipline on steps `>= 38`,
+/// and `-- MIGRATION-INSERT-SELECT-ALLOW:` on steps `> 39`).
+pub fn check_migration_sql(step_id: u32, sql: &str) -> Result<(), Vec<String>> {
+    let mut errors = Vec::new();
+    let label = format!("step_{step_id}");
+    if let Err(err) = check_migration_logical_id_pin(&label, sql) {
+        errors.push(format!("{label}: {err}"));
+    }
+    if step_id >= ACCRETION_GUARD_START_STEP {
+        if let Err(err) = check_migration_accretion(&label, sql) {
+            errors.push(format!("{label}: {err}"));
+        }
+    }
+    if step_id > INSERT_SELECT_GRANDFATHER_MAX_STEP && sql_has_unallowlisted_insert_select(sql) {
+        errors.push(format!(
+            "{label}: INSERT...SELECT in step > {INSERT_SELECT_GRANDFATHER_MAX_STEP} requires explicit `-- MIGRATION-INSERT-SELECT-ALLOW:` annotation"
+        ));
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+pub(crate) fn sql_has_unallowlisted_insert_select(sql: &str) -> bool {
     for raw_stmt in split_raw_sql_statements(sql) {
         if raw_stmt.contains("-- MIGRATION-INSERT-SELECT-ALLOW:") {
             continue;

@@ -4,14 +4,29 @@
 //! macro-expanded `MIGRATIONS` and `UPGRADE_STEPS` arrays in `fathomdb-schema`.
 
 use fathomdb_schema::{
-    compute_step_checksum_sha256, lint_migrations, Migration, MigrationTier, StepMetadata,
-    MIGRATIONS, SCHEMA_VERSION, UPGRADE_STEPS,
+    check_migration_sql, compute_step_checksum_sha256, lint_migrations, Migration, MigrationTier,
+    StepMetadata, MIGRATIONS, SCHEMA_VERSION, STEP_41_METADATA, STEP_41_SQL, UPGRADE_STEPS,
 };
 
 #[test]
 fn live_migrations_and_upgrade_steps_pass_all_lint_invariants() {
     lint_migrations(MIGRATIONS, UPGRADE_STEPS)
         .unwrap_or_else(|errs| panic!("migration lint failed:\n{}", errs.join("\n")));
+}
+
+#[test]
+fn staged_step41_sql_and_metadata_pass_all_lint_invariants() {
+    check_migration_sql(41, STEP_41_SQL)
+        .unwrap_or_else(|errs| panic!("step 41 SQL lint failed:\n{}", errs.join("\n")));
+    assert_eq!(STEP_41_METADATA.sql, STEP_41_SQL);
+    assert_eq!(
+        STEP_41_METADATA.step_checksum_sha256,
+        compute_step_checksum_sha256(
+            STEP_41_METADATA.id,
+            STEP_41_METADATA.sql,
+            STEP_41_METADATA.rust_apply_version_tag,
+        )
+    );
 }
 
 #[test]

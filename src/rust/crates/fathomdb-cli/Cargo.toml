@@ -30,7 +30,7 @@ clap = { version = "4.5", features = ["derive"] }
 # The CLI IS the operator substrate (`recover`/`doctor`), so it enables the
 # `operator` feature to reach the recovery/operator seam that Slice 27 fix-1
 # gates off the default `fathomdb` facade.
-fathomdb = { workspace = true, features = ["operator"] }
+fathomdb = { workspace = true, features = ["operator", "legacy-vec0-migrate"] }
 fathomdb-embedder.workspace = true
 fathomdb-embedder-api.workspace = true
 serde = { version = "1", features = ["derive"] }

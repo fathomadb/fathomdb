@@ -370,7 +370,7 @@ fn probe_verification_fingerprint(
 /// re-baselining `_fathomdb_embed_probe`'s `reference_vec` blobs to their drifted
 /// backend's own output — the probe then runs in full and verifies the drifted
 /// backend against itself. Measured by
-/// `tests/tc68_probe_fingerprint_cache.rs::a_forged_stored_baseline_defeats_the_probe_even_when_it_fully_runs`
+/// `tests/test_hooks_search_eval/tc68_probe_fingerprint_cache.rs::a_forged_stored_baseline_defeats_the_probe_even_when_it_fully_runs`
 /// (marker deleted, all 45 embeds performed, dense still enabled), with the
 /// un-forged control caught.
 ///

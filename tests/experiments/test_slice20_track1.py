@@ -485,3 +485,69 @@ def test_track1_vector_adapters_default_384d_and_parity_metadata():
         "embed_mode": "none",
         "embed_dim": None,
     }
+
+
+def test_track1_vector_embed_mode_and_dim_validation():
+    """Phase 1 review fix: mixed/query-unembedded detection and uniform precomputed dimension validation."""
+    from experiments.adapters import sqlite_fts5
+
+    # All precomputed (docs + vector queries)
+    assert (
+        sqlite_fts5.resolve_vector_embed_mode(
+            corpus_has_precomputed=2,
+            corpus_total=2,
+            query_has_precomputed=3,
+            query_total=3,
+            search_mode="hybrid",
+        )
+        == "precomputed"
+    )
+    # Precomputed docs + unembedded vector queries => mixed (not falsely "precomputed")
+    assert (
+        sqlite_fts5.resolve_vector_embed_mode(
+            corpus_has_precomputed=2,
+            corpus_total=2,
+            query_has_precomputed=0,
+            query_total=3,
+            search_mode="hybrid",
+        )
+        == "mixed"
+    )
+    # Partially precomputed corpus => mixed
+    assert (
+        sqlite_fts5.resolve_vector_embed_mode(
+            corpus_has_precomputed=1,
+            corpus_total=2,
+            query_has_precomputed=0,
+            query_total=1,
+            search_mode="vector",
+        )
+        == "mixed"
+    )
+    # Unembedded docs + unembedded queries => deterministic_hash
+    assert (
+        sqlite_fts5.resolve_vector_embed_mode(
+            corpus_has_precomputed=0,
+            corpus_total=2,
+            query_has_precomputed=0,
+            query_total=2,
+            search_mode="hybrid",
+        )
+        == "deterministic_hash"
+    )
+    # FTS mode ignores query vector absence when all docs are precomputed
+    assert (
+        sqlite_fts5.resolve_vector_embed_mode(
+            corpus_has_precomputed=2,
+            corpus_total=2,
+            query_has_precomputed=0,
+            query_total=2,
+            search_mode="fts",
+        )
+        == "precomputed"
+    )
+    # Non-uniform precomputed dimensions raise ValueError
+    with pytest.raises(ValueError, match="embedding dimension"):
+        sqlite_fts5.validate_embedding_dim([{"embedding": [0.1, 0.2]}, {"embedding": [0.1, 0.2, 0.3]}], default_dim=384)
+    assert sqlite_fts5.validate_embedding_dim([{"embedding": [0.1, 0.2]}, {"embedding": None}], default_dim=384) == 2
+    assert sqlite_fts5.validate_embedding_dim([{"embedding": None}], default_dim=384) == 384

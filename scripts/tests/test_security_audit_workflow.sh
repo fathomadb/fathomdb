@@ -7,12 +7,15 @@ WORKFLOW="$REPO_ROOT/.github/workflows/security-audit.yml"
 
 python3 - "$WORKFLOW" <<'PY'
 import pathlib
+import re
 import sys
 import yaml
 
 path = pathlib.Path(sys.argv[1])
 doc = yaml.safe_load(path.read_text(encoding="utf-8"))
 assert isinstance(doc, dict), "workflow must parse as a mapping"
+
+PINNED_USES_RE = re.compile(r"^[^@]+@[0-9a-f]{40}$")
 
 on_block = doc.get("on", doc.get(True, {}))
 pr_paths = set((on_block.get("pull_request") or {}).get("paths") or [])
@@ -79,6 +82,15 @@ for manifest in (
     "src/python-mcp/pyproject.toml",
 ):
     assert manifest in pip_runs, f"pip-audit must check {manifest}"
+
+# 5. Every action uses: across all jobs must be pinned to a full 40-hex commit SHA.
+for job_name, job_cfg in jobs.items():
+    for step_idx, step in enumerate(job_cfg.get("steps") or []):
+        uses = step.get("uses")
+        if uses is not None:
+            assert PINNED_USES_RE.fullmatch(str(uses).strip()), (
+                f"job {job_name} step[{step_idx}] uses non-40-hex pin: {uses!r}"
+            )
 
 print("PASS test_security_audit_workflow")
 PY

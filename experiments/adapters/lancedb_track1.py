@@ -42,7 +42,10 @@ def run(
         raise ValueError(f"lancedb_track1 unsupported search_mode: {search_mode!r}")
 
     embed_dim = int(settings.get("embed_dim", DEFAULT_EMBED_DIM))
-    embed_mode = "deterministic_hash"
+    corpus_precomputed = 0
+    corpus_total = 0
+    query_precomputed = 0
+    query_total = 0
     artifact_root = Path(artifact_root)
     db_dir = artifact_root / "lancedb_data"
     db_dir.mkdir(parents=True, exist_ok=True)
@@ -50,18 +53,10 @@ def run(
     table_holder: dict[str, Any] = {"table": None}
 
     def _ingest(corpus: list[dict[str, Any]]) -> float:
-        nonlocal embed_dim, embed_mode
-        first_dim = next(
-            (len(d["embedding"]) for d in corpus if d.get("embedding") is not None),
-            None,
-        )
-        if first_dim is not None:
-            embed_dim = first_dim
-        embed_mode = (
-            "precomputed"
-            if corpus and all(d.get("embedding") is not None for d in corpus)
-            else "deterministic_hash"
-        )
+        nonlocal embed_dim, corpus_precomputed, corpus_total
+        embed_dim = sqlite_fts5.validate_embedding_dim(corpus, default_dim=embed_dim)
+        corpus_total = len(corpus)
+        corpus_precomputed = sum(1 for d in corpus if d.get("embedding") is not None)
 
         vectors = [
             (
@@ -102,20 +97,28 @@ def run(
         return time.perf_counter() - t0
 
     def _search(query: dict[str, Any], top_k: int) -> list[dict[str, Any]]:
+        nonlocal query_precomputed, query_total
         table = table_holder["table"]
         if table is None:
             return []
-        q_vec = (
-            query["embedding"]
-            if query.get("embedding") is not None
-            else sqlite_fts5.deterministic_embedding(query["text"], dim=embed_dim)
-        )
         if search_mode == "fts":
             builder = table.search(query["text"], query_type="fts")
-        elif search_mode == "vector":
-            builder = table.search(q_vec, query_type="vector")
         else:
-            builder = table.search(query_type="hybrid").vector(q_vec).text(query["text"])
+            query_total += 1
+            raw_emb = query.get("embedding")
+            if raw_emb is not None:
+                if len(raw_emb) != embed_dim:
+                    raise ValueError(
+                        f"query {query.get('id')!r} embedding dimension {len(raw_emb)} != {embed_dim}"
+                    )
+                query_precomputed += 1
+                q_vec = raw_emb
+            else:
+                q_vec = sqlite_fts5.deterministic_embedding(query["text"], dim=embed_dim)
+            if search_mode == "vector":
+                builder = table.search(q_vec, query_type="vector")
+            else:
+                builder = table.search(query_type="hybrid").vector(q_vec).text(query["text"])
 
         where_clause = _build_where_clause(query)
         if where_clause is not None:
@@ -155,7 +158,13 @@ def run(
         extra_summary=lambda: {
             "lancedb_version": getattr(lancedb, "__version__", "unknown"),
             "pyarrow_version": getattr(pa, "__version__", "unknown"),
-            "embed_mode": embed_mode,
+            "embed_mode": sqlite_fts5.resolve_vector_embed_mode(
+                corpus_has_precomputed=corpus_precomputed,
+                corpus_total=corpus_total,
+                query_has_precomputed=query_precomputed,
+                query_total=query_total,
+                search_mode=search_mode,
+            ),
             "embed_dim": embed_dim,
         },
     )

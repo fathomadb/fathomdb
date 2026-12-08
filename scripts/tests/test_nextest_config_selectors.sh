@@ -31,7 +31,7 @@ TEST_ATTR_RE = re.compile(r"#\[\s*(?:[A-Za-z0-9_]+::)*test(?:\s*\([^]]*\))?\s*\]
 
 
 def strip_rust_comments(text: str) -> str:
-    """Remove // and /* */ comments while preserving string/raw-string literals."""
+    """Strip comments and blank out string/char literal interiors while preserving newlines."""
     out: list[str] = []
     i = 0
     n = len(text)
@@ -59,38 +59,67 @@ def strip_rust_comments(text: str) -> str:
                         out.append("\n")
                     i += 1
             continue
-        # Raw string r#"..."#
-        if ch == "r" and i + 1 < n and text[i + 1] in ('"', "#"):
-            j = i + 1
+        # Raw string: r"...", r#"..."#, br#"..."#, cr#"..."#
+        raw_r = -1
+        if ch == "r" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            raw_r = i
+        elif (
+            ch in ("b", "c")
+            and i + 1 < n
+            and text[i + 1] == "r"
+            and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_"))
+        ):
+            raw_r = i + 1
+        if raw_r != -1 and raw_r + 1 < n and text[raw_r + 1] in ('"', "#"):
+            j = raw_r + 1
             hashes = 0
             while j < n and text[j] == "#":
                 hashes += 1
                 j += 1
             if j < n and text[j] == '"':
-                out.append(text[i : j + 1])
+                out.append('""')
                 i = j + 1
                 end_seq = '"' + ("#" * hashes)
                 end_idx = text.find(end_seq, i)
                 if end_idx == -1:
-                    out.append(text[i:])
+                    out.append("\n" * text[i:].count("\n"))
                     break
-                out.append(text[i : end_idx + len(end_seq)])
+                out.append("\n" * text[i:end_idx].count("\n"))
                 i = end_idx + len(end_seq)
                 continue
-        # Normal string literal
+        # Normal / byte / C string literal
         if ch == '"':
-            out.append(ch)
+            out.append('""')
             i += 1
             while i < n:
                 c = text[i]
-                out.append(c)
                 i += 1
                 if c == "\\" and i < n:
-                    out.append(text[i])
+                    if text[i] == "\n":
+                        out.append("\n")
                     i += 1
+                elif c == "\n":
+                    out.append("\n")
                 elif c == '"':
                     break
             continue
+        # Char / byte-char literal ('x', '\n', '\x7f', '\u{1234}'); do not match lifetimes ('a)
+        if ch == "'":
+            if i + 2 < n and text[i + 1] == "\\":
+                # Escaped char literal ends at closing quote on same line
+                j = i + 2
+                if j < n:
+                    j += 1
+                while j < n and text[j] not in ("'", "\n"):
+                    j += 1
+                if j < n and text[j] == "'":
+                    out.append("''")
+                    i = j + 1
+                    continue
+            elif i + 2 < n and text[i + 1] not in ("'", "\n") and text[i + 2] == "'":
+                out.append("''")
+                i += 3
+                continue
         out.append(ch)
         i += 1
     return "".join(out)
@@ -223,7 +252,43 @@ def check_nextest_config(
 
 binaries, test_paths = collect_workspace_inventory(repo_root)
 
-# 1. Negative self-test: dead selectors MUST fail closed.
+# 1. Self-tests: lexer handles char/string literals without skewing brace_depth or synthesizing phantom tests,
+# and dead selectors fail closed.
+sample_src = """
+mod real_mod {
+    const QUOTE: char = '"';
+    const LBRACE: char = '{';
+    const RBRACE: char = '}';
+    const RAW: &str = r#"
+        #[test]
+        fn phantom_inside_raw_string() {}
+        }}}
+    "#;
+    fn helper<'a>(_s: &'a str) -> &'a str { "}}}" }
+
+    #[test]
+    fn real_test_after_literals() {}
+}
+"""
+cleaned_sample = strip_rust_comments(sample_src)
+sample_depth = cleaned_sample.count("{") - cleaned_sample.count("}")
+assert sample_depth == 0, f"lexer brace_depth skewed on literals: {sample_depth}"
+assert "phantom_inside_raw_string" not in cleaned_sample, "raw string interior leaked into cleaned source"
+assert "'a" in cleaned_sample, "lifetime token was corrupted by char-literal handling"
+
+# Check brace balance across every scanned workspace Rust file
+for crate in test_targets.read_workspace(repo_root):
+    for subdir in ("src", "tests"):
+        base_dir = crate.directory / subdir
+        if not base_dir.is_dir():
+            continue
+        for rs_path in sorted(base_dir.rglob("*.rs")):
+            cleaned = strip_rust_comments(rs_path.read_text(encoding="utf-8", errors="replace"))
+            depth = cleaned.count("{") - cleaned.count("}")
+            assert depth == 0, (
+                f"unbalanced cleaned brace_depth={depth} in {rs_path.relative_to(repo_root)}"
+            )
+
 bad_doc = tomllib.loads(
     """
 [[profile.default.overrides]]

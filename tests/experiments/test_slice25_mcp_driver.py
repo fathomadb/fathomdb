@@ -239,6 +239,8 @@ cfg_path = sys.argv[sys.argv.index("--config") + 1]
 cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
 db_path = cfg["stores"]["default"]["path"]
 scope = cfg["stores"]["default"].get("scope")
+assert cfg["stores"]["default"]["eager"] is True
+ready_polled = False
 
 for line in sys.stdin:
     msg = json.loads(line)
@@ -246,7 +248,24 @@ for line in sys.stdin:
     if method == "initialize":
         print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{}}}}), flush=True)
     elif method == "tools/call":
+        name = msg["params"]["name"]
         args = msg["params"]["arguments"]
+        if name == "list_stores":
+            ready_polled = True
+            print(
+                json.dumps({{
+                    "jsonrpc": "2.0",
+                    "id": msg["id"],
+                    "result": {{
+                        "structuredContent": {{
+                            "stores": [{{"name": "default", "readiness": "ready"}}]
+                        }}
+                    }},
+                }}),
+                flush=True,
+            )
+            continue
+        assert ready_polled, "actuate called before untimed list_stores readiness check"
         with Path({str(log_file)!r}).open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({{"db": db_path, "scope": scope, "args": args}}) + "\\n")
         print(

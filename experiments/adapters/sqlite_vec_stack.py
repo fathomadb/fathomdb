@@ -30,7 +30,10 @@ def run(
 
     rrf_k = int(settings.get("rrf_k", 60))
     embed_dim = int(settings.get("embed_dim", DEFAULT_EMBED_DIM))
-    embed_mode = "deterministic_hash"
+    corpus_precomputed = 0
+    corpus_total = 0
+    query_precomputed = 0
+    query_total = 0
 
     artifact_root = Path(artifact_root)
     artifact_root.mkdir(parents=True, exist_ok=True)
@@ -85,18 +88,10 @@ def run(
                 vec_table_created = True
 
         def _ingest(corpus: list[dict[str, Any]]) -> float:
-            nonlocal embed_dim, embed_mode
-            first_dim = next(
-                (len(d["embedding"]) for d in corpus if d.get("embedding") is not None),
-                None,
-            )
-            if first_dim is not None:
-                embed_dim = first_dim
-            embed_mode = (
-                "precomputed"
-                if corpus and all(d.get("embedding") is not None for d in corpus)
-                else "deterministic_hash"
-            )
+            nonlocal embed_dim, corpus_precomputed, corpus_total
+            embed_dim = sqlite_fts5.validate_embedding_dim(corpus, default_dim=embed_dim)
+            corpus_total = len(corpus)
+            corpus_precomputed = sum(1 for d in corpus if d.get("embedding") is not None)
             _ensure_vec_table(embed_dim)
 
             t0 = time.perf_counter()
@@ -190,11 +185,18 @@ def run(
             ]
 
         def _vec_hits(query: dict[str, Any], limit: int) -> list[dict[str, Any]]:
-            q_vec = (
-                query["embedding"]
-                if query.get("embedding") is not None
-                else sqlite_fts5.deterministic_embedding(query["text"], dim=embed_dim)
-            )
+            nonlocal query_precomputed, query_total
+            query_total += 1
+            raw_emb = query.get("embedding")
+            if raw_emb is not None:
+                if len(raw_emb) != embed_dim:
+                    raise ValueError(
+                        f"query {query.get('id')!r} embedding dimension {len(raw_emb)} != {embed_dim}"
+                    )
+                query_precomputed += 1
+                q_vec = raw_emb
+            else:
+                q_vec = sqlite_fts5.deterministic_embedding(query["text"], dim=embed_dim)
             pool_k = max(limit * 5, 50)
             vec_rows = conn.execute(
                 """
@@ -288,7 +290,13 @@ def run(
                 "sqlite_version": sqlite3.sqlite_version,
                 "sqlite_vec_version": getattr(sqlite_vec, "__version__", "unknown"),
                 "rrf_k": rrf_k,
-                "embed_mode": embed_mode,
+                "embed_mode": sqlite_fts5.resolve_vector_embed_mode(
+                    corpus_has_precomputed=corpus_precomputed,
+                    corpus_total=corpus_total,
+                    query_has_precomputed=query_precomputed,
+                    query_total=query_total,
+                    search_mode=search_mode,
+                ),
                 "embed_dim": embed_dim,
             },
         )

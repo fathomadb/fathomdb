@@ -809,10 +809,13 @@ def _run_actuate_isolated_sessions(
                 timeout_ms=timeout_ms,
             )
             try:
+                w_req_id = _wait_for_store_ready(
+                    send_fn, 2, store_name="default", timeout_ms=timeout_ms
+                )
                 send_fn(
                     {
                         "jsonrpc": "2.0",
-                        "id": 2,
+                        "id": w_req_id,
                         "method": "tools/call",
                         "params": {"name": "actuate", "arguments": w_args},
                     }
@@ -834,22 +837,26 @@ def _run_actuate_isolated_sessions(
             timeout_ms=timeout_ms,
         )
         try:
+            q_req_id = _wait_for_store_ready(
+                send_fn, 2, store_name="default", timeout_ms=timeout_ms
+            )
             if not w_paths and warmup_per_query > 0:
                 for w_idx in range(warmup_per_query):
                     wu_args = _translate_actuation_args(query, call_tag=f"wu{w_idx}")
                     send_fn(
                         {
                             "jsonrpc": "2.0",
-                            "id": 2 + w_idx,
+                            "id": q_req_id,
                             "method": "tools/call",
                             "params": {"name": "actuate", "arguments": wu_args},
                         }
                     )
+                    q_req_id += 1
             started = time.perf_counter_ns()
             reply = send_fn(
                 {
                     "jsonrpc": "2.0",
-                    "id": 2 + warmup_per_query,
+                    "id": q_req_id,
                     "method": "tools/call",
                     "params": {"name": "actuate", "arguments": t_args},
                 }

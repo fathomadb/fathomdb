@@ -91,6 +91,49 @@ def deterministic_embedding(text: str, dim: int = 64) -> list[float]:
     return [v / norm for v in vec]
 
 
+def validate_embedding_dim(items: Sequence[dict[str, Any]], *, default_dim: int) -> int:
+    """Validate uniform positive length across any precomputed embeddings, else return ``default_dim``."""
+    resolved: int | None = None
+    for idx, item in enumerate(items):
+        emb = item.get("embedding")
+        if emb is None:
+            continue
+        dim = len(emb)
+        if dim <= 0:
+            raise ValueError(f"item[{idx}] has empty embedding dimension")
+        if resolved is None:
+            resolved = dim
+        elif dim != resolved:
+            raise ValueError(
+                f"inconsistent embedding dimension at item[{idx}]: expected {resolved}, got {dim}"
+            )
+    return resolved if resolved is not None else default_dim
+
+
+def resolve_vector_embed_mode(
+    *,
+    corpus_has_precomputed: int,
+    corpus_total: int,
+    query_has_precomputed: int,
+    query_total: int,
+    search_mode: str,
+) -> str:
+    """Summarize whether vector embeddings were precomputed, deterministic_hash, or mixed."""
+    if search_mode == "fts":
+        if corpus_total > 0 and corpus_has_precomputed == corpus_total:
+            return "precomputed"
+        if corpus_has_precomputed == 0:
+            return "deterministic_hash"
+        return "mixed"
+    total = corpus_total + query_total
+    pre = corpus_has_precomputed + query_has_precomputed
+    if total > 0 and pre == total:
+        return "precomputed"
+    if pre == 0:
+        return "deterministic_hash"
+    return "mixed"
+
+
 def normalize_corpus(raw: object, expected_items: int) -> list[dict[str, Any]]:
     """Validate and normalize Track 1 corpus items with revision_id and source_offset."""
     if not isinstance(raw, list) or len(raw) != expected_items:

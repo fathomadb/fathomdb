@@ -325,7 +325,7 @@ done
 
 # 12) [WF-FIX-2] Leaf crate + --dry-run still forwards to cargo (regression
 #     guard — leaves remain dry-run-publishable; only dependents are skipped).
-for leaf_crate in fathomdb-embedder-api fathomdb-schema fathomdb-query; do
+for leaf_crate in fathomdb-embedder-api fathomdb-schema fathomdb-query fathomdb-vector-simd; do
   reset_shim_log
   if out="$(CARGO_PUBLISH_IF_NEW_LOCAL_VERSION=0.6.1 \
               run_helper --dry-run "$leaf_crate" 2>&1)"; then

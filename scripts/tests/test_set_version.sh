@@ -250,7 +250,7 @@ surface_bad=0
 for observed in "$(python_runtime_version)" "$(npm_lock_top_version)" "$(npm_lock_root_version)"; do
   [ "$observed" = "9.9.8" ] || surface_bad=1
 done
-for package in fathomdb fathomdb-cli fathomdb-embedder fathomdb-engine fathomdb-mcp fathomdb-napi fathomdb-py fathomdb-query fathomdb-schema fathomdb-sdk fathomdb-tc5-benchmark; do
+for package in fathomdb fathomdb-cli fathomdb-embedder fathomdb-engine fathomdb-mcp fathomdb-napi fathomdb-py fathomdb-query fathomdb-schema fathomdb-sdk fathomdb-tc5-benchmark fathomdb-vector-simd; do
   [ "$(cargo_lock_package_version "$package")" = "9.9.8" ] || surface_bad=1
 done
 if [ "$surface_bad" -eq 0 ]; then
@@ -527,7 +527,7 @@ restore
 "$SV" --workspace 4.4.4 >/dev/null
 # Axis W pins must all be 4.4.4.
 bad=0
-for name in fathomdb fathomdb-embedder fathomdb-engine fathomdb-query fathomdb-schema; do
+for name in fathomdb fathomdb-embedder fathomdb-engine fathomdb-query fathomdb-schema fathomdb-vector-simd; do
   if ! grep -E "^${name}[[:space:]]*=.*version[[:space:]]*=[[:space:]]*\"4\.4\.4\"" "$CARGO" >/dev/null; then
     bad=1
     fail "workspace 4.4.4 did not propagate to workspace.dependencies pin for $name"

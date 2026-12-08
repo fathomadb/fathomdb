@@ -1,0 +1,15 @@
+[package]
+name = "fathomdb-vector-simd"
+description = "Pure-Rust SIMD Hamming, SQ8, L2, and cosine vector kernels for FathomDB."
+readme = "README.md"
+keywords = ["vector-search", "simd", "hamming", "quantization", "fathomdb"]
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+proptest = "1"

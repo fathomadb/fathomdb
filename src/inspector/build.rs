@@ -32,6 +32,7 @@ fn main() {
         "../rust/crates/fathomdb-query/src",
         "../rust/crates/fathomdb-embedder/src",
         "../rust/crates/fathomdb-embedder-api/src",
+        "../rust/crates/fathomdb-vector-simd/src",
     ] {
         let p = Path::new(path);
         if p.exists() {

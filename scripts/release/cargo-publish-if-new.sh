@@ -10,8 +10,8 @@
 #     "already published; skipping" and exit 0 (idempotent no-op).
 #   • otherwise → invoke `cargo publish -p <crate> --token "$CARGO_REGISTRY_TOKEN"`.
 #
-# With --dry-run, the registry check is bypassed. The three leaf crates forward
-# to `cargo publish --dry-run -p <crate>`; the four dependency-bearing crates
+# With --dry-run, the registry check is bypassed. The four leaf crates forward
+# to `cargo publish --dry-run -p <crate>`; the dependency-bearing crates
 # explicitly skip that command because their rewritten sibling dependencies
 # cannot resolve until the real preceding tiers reach the registry.
 #
@@ -50,7 +50,7 @@ Publishes <crate-name> to crates.io only if the local Cargo.toml
 version is not already on the registry.
 
 With --dry-run, leaf crates (`fathomdb-embedder-api`, `fathomdb-schema`,
-and `fathomdb-query`) run `cargo publish --dry-run`. Dependent crates
+`fathomdb-query`, and `fathomdb-vector-simd`) run `cargo publish --dry-run`. Dependent crates
 (`fathomdb-embedder`, `fathomdb-engine`, `fathomdb`, `fathomdb-sdk`,
 `fathomdb-cli`, and `fathomdb-mcp`)
 are skipped without invoking cargo because their sibling dependencies cannot

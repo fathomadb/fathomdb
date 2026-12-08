@@ -36,7 +36,7 @@ Bullet form, prescriptive, ≤300 lines. Link out, do not inline.
 
 ## 2. Repo shape
 
-- **Rust workspace** — 13 crates: 12 under `src/rust/crates/` (`fathomdb`, `fathomdb-sdk`, `fathomdb-cli`, `fathomdb-engine`, `fathomdb-query`, `fathomdb-schema`, `fathomdb-embedder`, `fathomdb-embedder-api`, `fathomdb-mcp` [MCP server], `fathomdb-napi`, `fathomdb-py`, `fathomdb-tc5-benchmark`) plus `fathomdb-inspector` under `src/inspector/`.
+- **Rust workspace** — 14 crates: 13 under `src/rust/crates/` (`fathomdb`, `fathomdb-sdk`, `fathomdb-cli`, `fathomdb-engine`, `fathomdb-query`, `fathomdb-schema`, `fathomdb-vector-simd`, `fathomdb-embedder`, `fathomdb-embedder-api`, `fathomdb-mcp` [MCP server], `fathomdb-napi`, `fathomdb-py`, `fathomdb-tc5-benchmark`) plus `fathomdb-inspector` under `src/inspector/`.
 - **Python bindings** under `src/python/` (package: `fathomdb`) plus lockstep binary wheels under `src/python-cli/` (`fathomdb-cli`) and `src/python-mcp/` (`fathomdb-mcp`).
 - **TypeScript bindings** under `src/ts/`.
 - **Public docs** under `docs/` (MkDocs-built).
@@ -106,7 +106,7 @@ Do not paraphrase, summarize, or shorten compiler diagnostics — pass them thro
 
 - **Failing test first.** Write the failing test, commit it (or stage it visible to the reviewer), then implement.
 - **Test files are read-only during fix-to-spec.** Do not edit a test to make a failing build pass; fix the code.
-- **Property-based tests required** for codec / projection / recovery / round-trip layers. Rust: `proptest` (dev-dep on `fathomdb-schema`, `fathomdb-engine`, `fathomdb-query`). Python: `hypothesis` (in `[dev]` and `[test]` optional deps; install via `scripts/setup-python-owned.sh --provision`). Scaffolds: `src/rust/crates/<crate>/tests/property_template.rs` and `src/python/tests/test_property_template.py` — replace the trivial property with real round-trip / invariant assertions when domain types land.
+- **Property-based tests required** for codec / projection / recovery / round-trip layers. Rust: `proptest` (dev-dep on `fathomdb-schema`, `fathomdb-engine`, `fathomdb-query`, `fathomdb-vector-simd`). Python: `hypothesis` (in `[dev]` and `[test]` optional deps; install via `scripts/setup-python-owned.sh --provision`). Scaffolds: `src/rust/crates/<crate>/tests/property_template.rs` and `src/python/tests/test_property_template.py` — replace the trivial property with real round-trip / invariant assertions when domain types land.
 - **No agent-generated oracles.** Tests must encode human intent; do not regenerate snapshot or golden tests autonomously.
 - **Retry budget.** If you hit the same failure mode twice, stop. Re-read the failing test, the relevant ADR, and the relevant memory entry (§ 1). Do not loop a third time without re-thinking; if necessary, `/clear` and reset.
 

@@ -1087,9 +1087,9 @@ jobs:
   # Pre-publish packaging verification for Rust crates:
   #   1. cargo build --release --workspace — compile check of every crate
   #      we are about to publish.
-  #   2. cargo package --no-verify for the three leaf crates with no
+  #   2. cargo package --no-verify for the four leaf crates with no
   #      in-workspace dependencies (fathomdb-embedder-api, fathomdb-schema,
-  #      fathomdb-query). Validates manifest/readme/license metadata
+  #      fathomdb-query, fathomdb-vector-simd). Validates manifest/readme/license metadata
   #      without invoking the registry.
   #
   # The dependent crates (fathomdb-engine, fathomdb-embedder, fathomdb,
@@ -1122,6 +1122,8 @@ jobs:
         run: cargo package --no-verify -p fathomdb-schema
       - name: Package fathomdb-query (leaf, no in-workspace deps)
         run: cargo package --no-verify -p fathomdb-query
+      - name: Package fathomdb-vector-simd (leaf, no in-workspace deps)
+        run: cargo package --no-verify -p fathomdb-vector-simd
 
   # Native Linux x86_64 Inspector release archive (D4 = B, Ubuntu 24.04 /
   # glibc 2.39, bundled SQLite + embedded Chromium UI, zero GTK/WebKit deps).
@@ -1401,10 +1403,41 @@ jobs:
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true }}
         run: bash scripts/release/wait-for-crate-version.sh fathomdb-embedder
 
-  publish-rust-t5-engine:
+  publish-rust-t4b-vector-simd:
     runs-on: ubuntu-latest
     if: ${{ always() && inputs.candidate_commit == '' && inputs.dry_run != true && needs.publish-rust-t4-embedder.result == 'success' }}
     needs: publish-rust-t4-embedder
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0, canonical release tag
+        with:
+          ref: ${{ env.RELEASE_CHECKOUT_REF }}
+      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # stable
+        with:
+          toolchain: "1.95.0"
+      - name: Authenticate with crates.io
+        id: crates_io_auth
+        if: ${{ inputs.dry_run != true }}
+        uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18 # v1.0.5
+      - name: cargo publish fathomdb-vector-simd
+        run: |
+          if [ "${DRY_RUN}" = "true" ]; then
+            bash scripts/release/cargo-publish-if-new.sh --dry-run fathomdb-vector-simd
+          else
+            bash scripts/release/cargo-publish-if-new.sh fathomdb-vector-simd
+          fi
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates_io_auth.outputs.token }}
+      - name: Wait for crates.io index propagation (poll, not sleep)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true }}
+        run: bash scripts/release/wait-for-crate-version.sh fathomdb-vector-simd
+
+  publish-rust-t5-engine:
+    runs-on: ubuntu-latest
+    if: ${{ always() && inputs.candidate_commit == '' && inputs.dry_run != true && needs.publish-rust-t4b-vector-simd.result == 'success' }}
+    needs: publish-rust-t4b-vector-simd
     permissions:
       contents: read
       id-token: write

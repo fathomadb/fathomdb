@@ -19,9 +19,10 @@ retry-safe completion of the multi-registry publish flow.
 version:
 
 - **Axis W (workspace).** Lockstep version for the runtime/binding/CLI
-  surface: `fathomdb`, `fathomdb-cli`, `fathomdb-engine`,
-  `fathomdb-query`, `fathomdb-schema`, `fathomdb-embedder`, plus the
-  Python (`src/python/`) and TypeScript (`src/ts/`) binding packages.
+  surface: `fathomdb`, `fathomdb-sdk`, `fathomdb-cli`, `fathomdb-engine`,
+  `fathomdb-query`, `fathomdb-schema`, `fathomdb-vector-simd`,
+  `fathomdb-embedder`, `fathomdb-mcp`, plus the
+  Python (`src/python/`, `src/python-cli/`, `src/python-mcp/`) and TypeScript (`src/ts/`) binding packages.
 - **Axis E (embedder-api).** Independent semver for
   `fathomdb-embedder-api` only. Tagged and published on every workspace
   release per REQ-048, but the embedder-api version bumps only when its
@@ -88,7 +89,8 @@ gates registry dependencies between tiers.
 | T2   | `fathomdb-schema`                                            | Leaf (no in-workspace deps beyond external crates).                                                                                                                 |
 | T3   | `fathomdb-query`                                             | Depends on `fathomdb-schema` (per ADR-0.6.0-crate-topology consequences) and `fathomdb-embedder-api` indirectly via retrieval glue.                                 |
 | T4   | `fathomdb-embedder`                                          | Depends on `fathomdb-embedder-api` (T1). Publishes **before** `fathomdb-engine` because engine has a normal dependency on it. (Order corrected 0.7.2 PR-4: engine→embedder edge was added in the 0.7.1 embedder-undefer work; the old T4-engine/T5-embedder order made engine's publish fail to resolve `fathomdb-embedder`.) |
-| T5   | `fathomdb-engine`                                            | Depends on T1+T2+T3+T4 (`fathomdb-embedder-api`, `fathomdb-schema`, `fathomdb-query`, `fathomdb-embedder`). Largest crate; publishes only after all its deps are resolvable on crates.io.                                                                      |
+| T4b  | `fathomdb-vector-simd`                                       | Leaf (no in-workspace deps). Pure-Rust SIMD vector kernels depended on by `fathomdb-engine` (T5); publishes before T5 (`publish-rust-t4b-vector-simd`). |
+| T5   | `fathomdb-engine`                                            | Depends on T1+T2+T3+T4+T4b (`fathomdb-embedder-api`, `fathomdb-schema`, `fathomdb-query`, `fathomdb-embedder`, `fathomdb-vector-simd`). Largest crate; publishes only after all its deps are resolvable on crates.io. |
 | T6   | `fathomdb`, `fathomdb-sdk`                                   | Facade and Rust application SDK. Both depend on `fathomdb-engine` (T5) and publish in the T6 job, facade first, using their configured trusted publishers. |
 | T7   | `fathomdb-cli`                                               | Depends on `fathomdb` facade (T6) per ADR-0.6.0-crate-topology amendment 2026-05-11.                                                                                |
 | T8   | Python wheel (`src/python/`); TypeScript package (`src/ts/`) | Both wrap `fathomdb-engine` directly (PyO3 / napi-rs); they can publish in parallel after T5 (engine) resolves on crates.io. PyPI / npm publishing is independent of T6..T7. |

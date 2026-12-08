@@ -148,7 +148,7 @@ DRIVERLESS_DEVICE_SELECTION_VARIABLES = (
 )
 PUBLISHING_JOBS = (
     "publish-rust-t1-embedder-api", "publish-rust-t2-schema", "publish-rust-t3-query",
-    "publish-rust-t4-embedder", "publish-rust-t5-engine", "publish-rust-t6-facade",
+    "publish-rust-t4-embedder", "publish-rust-t4b-vector-simd", "publish-rust-t5-engine", "publish-rust-t6-facade",
     "publish-rust-t7-cli", "publish-pypi", "publish-npm-platform-linux-x64-gnu",
     "publish-npm-platform-linux-arm64-gnu", "publish-npm-platform-darwin-x64",
     "publish-npm-platform-darwin-arm64", "publish-npm-platform-win32-x64-msvc", "publish-npm",

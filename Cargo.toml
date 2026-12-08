@@ -13,6 +13,7 @@ members = [
     "src/rust/crates/fathomdb-schema",
     "src/rust/crates/fathomdb-sdk",
     "src/rust/crates/fathomdb-tc5-benchmark",
+    "src/rust/crates/fathomdb-vector-simd",
 ]
 exclude = ["fuzz"]
 resolver = "2"
@@ -66,6 +67,7 @@ fathomdb-mcp          = { path = "src/rust/crates/fathomdb-mcp",          versio
 fathomdb-query        = { path = "src/rust/crates/fathomdb-query",        version = "0.8.35" }
 fathomdb-schema       = { path = "src/rust/crates/fathomdb-schema",       version = "0.8.35" }
 fathomdb-sdk          = { path = "src/rust/crates/fathomdb-sdk",          version = "0.8.35" }
+fathomdb-vector-simd  = { path = "src/rust/crates/fathomdb-vector-simd",  version = "0.8.35" }
 
 # Every entry here is governed by scripts/check-pinned-override-rot.py, which
 # authenticates its exact source; see scripts/pinned-override-rot.json.

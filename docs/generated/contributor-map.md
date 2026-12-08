@@ -26,6 +26,7 @@ see [Contributing](../contributing/index.md). Package versions are omitted.
 | `fathomdb-schema` | [src/rust/crates/fathomdb-schema/Cargo.toml](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/src/rust/crates/fathomdb-schema/Cargo.toml) |
 | `fathomdb-sdk` | [src/rust/crates/fathomdb-sdk/Cargo.toml](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/src/rust/crates/fathomdb-sdk/Cargo.toml) |
 | `fathomdb-tc5-benchmark` | [src/rust/crates/fathomdb-tc5-benchmark/Cargo.toml](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/src/rust/crates/fathomdb-tc5-benchmark/Cargo.toml) |
+| `fathomdb-vector-simd` | [src/rust/crates/fathomdb-vector-simd/Cargo.toml](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/src/rust/crates/fathomdb-vector-simd/Cargo.toml) |
 
 ## Python and TypeScript packages
 

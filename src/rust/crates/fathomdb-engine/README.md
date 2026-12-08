@@ -80,6 +80,7 @@ network access.
 | [`fathomdb-query`](https://crates.io/crates/fathomdb-query) | Query compilation and the JSON filter AST |
 | [`fathomdb-embedder`](https://crates.io/crates/fathomdb-embedder) | Built-in embedder runtimes |
 | [`fathomdb-embedder-api`](https://crates.io/crates/fathomdb-embedder-api) | The `Embedder` trait contract |
+| [`fathomdb-vector-simd`](https://crates.io/crates/fathomdb-vector-simd) | Pure-Rust SIMD Hamming, SQ8, L2, and cosine kernels |
 
 ## License
 

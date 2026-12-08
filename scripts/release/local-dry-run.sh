@@ -14,10 +14,10 @@
 #                                          prevents the v0.8.9 partial publish;
 #                                          mirrors the release.yml preflight)
 #   3. cargo build --release --workspace  (matches build-rust step 1)
-#   4. cargo package --no-verify on the three leaf crates
-#                                         (matches build-rust steps 2-4)
-#   5. cargo publish --dry-run --no-verify on the three leaf crates
-#                                         (matches T1-T3 dry-run path)
+#   4. cargo package --no-verify on the four leaf crates
+#                                         (matches build-rust steps 2-5)
+#   5. cargo publish --dry-run --no-verify on the four leaf crates
+#                                         (matches T1-T3 + T4b dry-run path)
 #
 # What this script does NOT validate (matches CI dry-run, which is also
 # structurally unable to validate these without a real publish):
@@ -35,7 +35,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
-LEAVES=(fathomdb-embedder-api fathomdb-schema fathomdb-query)
+LEAVES=(fathomdb-embedder-api fathomdb-schema fathomdb-query fathomdb-vector-simd)
 
 log() { printf '\n=== %s ===\n' "$*"; }
 

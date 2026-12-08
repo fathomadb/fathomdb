@@ -109,6 +109,8 @@ mod maintenance_admission;
 mod mean;
 mod open;
 mod operator;
+#[allow(dead_code)]
+mod packed_vector;
 mod pagination;
 mod physical_erasure;
 mod physical_maintenance;

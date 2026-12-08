@@ -127,6 +127,7 @@ axis_w_packages=(
   fathomdb-schema
   fathomdb-sdk
   fathomdb-tc5-benchmark
+  fathomdb-vector-simd
 )
 
 for package in "${axis_w_packages[@]}"; do

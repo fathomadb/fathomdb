@@ -42,7 +42,7 @@
 #
 #   | unit                              | how (default run)                    |
 #   |-----------------------------------|--------------------------------------|
-#   | 8 publishable crates              | REAL `cargo package --list`          |
+#   | 10 publishable crates             | REAL `cargo package --list`          |
 #   | npm `fathomdb`                    | REAL `npm pack --dry-run --json`     |
 #   | npm `fathomdb-<triple>` | REAL `npm pack --dry-run --json`     |
 #   | the PyPI wheel                    | MECHANISM PROXY (see below)          |

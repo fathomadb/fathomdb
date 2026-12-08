@@ -9,7 +9,7 @@ approval_status: APPROVED
 approved_by: 0.8.25 Slice 6 HITL seq-272..274
 activation_gate: 0.8.25 Slice 7 S7-07 GREEN
 activated_on: 2026-09-02
-last_reconciled: 2026-11-26 0.8.32 workspace profile (13 members including publishable fathomdb-mcp and fathomdb-inspector; Slice 41 ADR #103)
+last_reconciled: 2026-12-08 0.8.36 Slice 30 workspace profile (14 members including publishable fathomdb-vector-simd, fathomdb-mcp, and fathomdb-inspector)
 ---
 
 # FathomDB data-plane architecture v2
@@ -40,9 +40,9 @@ duplicated liveness rules, or manual projection cleanup.
 
 ### Workspace and application SDK ownership
 
-The current Rust workspace has **thirteen** members: `fathomdb`, `fathomdb-sdk`,
+The current Rust workspace has **fourteen** members: `fathomdb`, `fathomdb-sdk`,
 `fathomdb-engine`, `fathomdb-cli`, `fathomdb-query`, `fathomdb-schema`,
-`fathomdb-embedder-api`, `fathomdb-embedder`, `fathomdb-py`, `fathomdb-napi`,
+`fathomdb-vector-simd`, `fathomdb-embedder-api`, `fathomdb-embedder`, `fathomdb-py`, `fathomdb-napi`,
 the publishable `fathomdb-mcp` binary, the internal `fathomdb-tc5-benchmark`, and
 `fathomdb-inspector` (`src/inspector/`). The dedicated
 Rust application SDK is a peer of the Python and TypeScript SDKs, with the

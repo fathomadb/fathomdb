@@ -191,8 +191,16 @@ canonical_ok = (
 )
 print("CANONICAL", canonical_ok)
 
-tiers = [f"publish-rust-t{i}-{s}" for i, s in enumerate(
-    ["embedder-api", "schema", "query", "embedder", "engine", "facade", "cli"], start=1)]
+tiers = [
+    "publish-rust-t1-embedder-api",
+    "publish-rust-t2-schema",
+    "publish-rust-t3-query",
+    "publish-rust-t4-embedder",
+    "publish-rust-t4b-vector-simd",
+    "publish-rust-t5-engine",
+    "publish-rust-t6-facade",
+    "publish-rust-t7-cli",
+]
 # t1 gated on all-builds-passed; each subsequent tier gated on its predecessor.
 # publish-rust-t7-mcp runs in parallel with publish-rust-t7-cli after t6-facade.
 chain_ok = "all-builds-passed" in needs(tiers[0]) and "publish-rust-t6-facade" in needs("publish-rust-t7-mcp")

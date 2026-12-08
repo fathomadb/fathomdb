@@ -163,7 +163,7 @@ matching governed names across the three languages.
 - [Agent/contributor instructions](AGENTS.md): setup, TDD, isolated worktrees,
   and required verification. Find the live release with
   `python3 scripts/release-current.py`.
-- Implementation: 13 Rust workspace members ([core crates](src/rust/crates/) and
+- Implementation: 14 Rust workspace members ([core crates](src/rust/crates/) and
   [inspector](src/inspector/)), [Python SDK](src/python/),
   [TypeScript SDK](src/ts/). [Corpus and experiment tests](tests/) complement
   package-local tests.

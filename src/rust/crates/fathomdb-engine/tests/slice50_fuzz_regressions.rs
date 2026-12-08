@@ -198,6 +198,7 @@ fn ac32_fuzz_01_shipping_crates_have_zero_fuzz_dependencies() {
         "fathomdb-engine",
         "fathomdb-query",
         "fathomdb-schema",
+        "fathomdb-vector-simd",
         "fathomdb-cli",
         "fathomdb-embedder",
         "fathomdb-embedder-api",

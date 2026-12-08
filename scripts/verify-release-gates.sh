@@ -199,6 +199,7 @@ PUBLISHABLE_CRATES=(
   fathomdb-query
   fathomdb-schema
   fathomdb-sdk
+  fathomdb-vector-simd
 )
 
 # Read the [package] block until next [section] and check field presence.

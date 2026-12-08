@@ -16,6 +16,7 @@ fathomdb-embedder.workspace = true
 fathomdb-embedder-api.workspace = true
 fathomdb-query.workspace = true
 fathomdb-schema.workspace = true
+fathomdb-vector-simd.workspace = true
 rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 jsonschema = { version = "0.18", default-features = false }
 serde_json = { version = "1", features = ["float_roundtrip"] }

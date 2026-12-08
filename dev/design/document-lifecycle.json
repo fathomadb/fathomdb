@@ -236,6 +236,24 @@
       "successor": null
     },
     {
+      "path": "dev/design/rust-vec-path-a-design.md",
+      "class": "proposal",
+      "topic": "vector-path-a",
+      "role": "design",
+      "owner": "dev/design/rust-vec-path-a-design.md",
+      "release": "future:0.8.36",
+      "successor": null
+    },
+    {
+      "path": "dev/design/rust-vec-path-a-verification-plan.md",
+      "class": "proposal",
+      "topic": "vector-path-a",
+      "role": "verification",
+      "owner": "dev/design/rust-vec-path-a-design.md",
+      "release": "future:0.8.36",
+      "successor": null
+    },
+    {
       "path": "dev/design/scheduler.md",
       "class": "maintained",
       "topic": "scheduler",

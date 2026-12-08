@@ -135,6 +135,7 @@ for tier_and_crate in \
   't2-schema:fathomdb-schema' \
   't3-query:fathomdb-query' \
   't4-embedder:fathomdb-embedder' \
+  't4b-vector-simd:fathomdb-vector-simd' \
   't5-engine:fathomdb-engine' \
   't6-facade:fathomdb' \
   't7-cli:fathomdb-cli' \
@@ -191,6 +192,7 @@ for tier in \
   publish-rust-t2-schema \
   publish-rust-t3-query \
   publish-rust-t4-embedder \
+  publish-rust-t4b-vector-simd \
   publish-rust-t5-engine \
   publish-rust-t6-facade \
   publish-rust-t7-cli \

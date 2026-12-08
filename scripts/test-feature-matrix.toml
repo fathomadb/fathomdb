@@ -136,6 +136,10 @@ features = ["cuda-pool-observer", "embed-cuda", "rerank-cuda"]
 crate = "fathomdb-sdk"
 features = ["embed-cuda"]
 
+[[entry]]
+crate = "fathomdb-vector-simd"
+features = []
+
 [[extra]]
 crate = "fathomdb-cli"
 features = ["default-embedder"]

@@ -1,0 +1,1510 @@
+//! Path A Packed Vector Storage Acceptance & Property Tests (`PA-AC-01` .. `PA-AC-09`).
+
+use super::*;
+use crate::connection_runtime::register_sqlite_vec_extension;
+use fathomdb_vector_simd::{
+    cosine_distance_f32_le_bytes, hamming_distance, hamming_distance_portable, l2_distance_f32,
+    l2_distance_f32_le_bytes, l2_distance_sq8_blob, quantize_binary_f32, quantize_sq8,
+};
+use proptest::prelude::*;
+use rusqlite::{Connection, OpenFlags};
+use std::collections::{BTreeMap, HashSet};
+use tempfile::TempDir;
+
+fn vec_to_le_bytes(v: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(v.len() * 4);
+    for &x in v {
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+    out
+}
+
+struct SplitMix64(u64);
+impl SplitMix64 {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn next_unit_vec(&mut self, dim: usize) -> Vec<f32> {
+        let mut v: Vec<f32> = (0..dim)
+            .map(|_| {
+                let f = (self.next_u64() >> 40) as f32 / (1u64 << 24) as f32;
+                f * 2.0 - 1.0
+            })
+            .collect();
+        let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-8);
+        for x in &mut v {
+            *x /= norm;
+        }
+        v
+    }
+}
+
+#[test]
+fn pa_ac_01_simd_and_sqlite_vec_parity() {
+    register_sqlite_vec_extension();
+    let conn = Connection::open_in_memory().unwrap();
+
+    for dim in [8usize, 16, 24, 64, 128, 384, 768] {
+        let a: Vec<f32> = (0..dim)
+            .map(|i| match i % 4 {
+                0 => 0.0,
+                1 => -0.0,
+                2 => 0.42,
+                _ => -0.37,
+            })
+            .collect();
+        let b: Vec<f32> = (0..dim).map(|i| if i % 5 == 0 { 0.8 } else { -0.2 }).collect();
+
+        let mut a_bin = vec![0u8; dim.div_ceil(8)];
+        let mut b_bin = vec![0u8; dim.div_ceil(8)];
+        quantize_binary_f32(&a, &mut a_bin);
+        quantize_binary_f32(&b, &mut b_bin);
+
+        let a_bytes = vec_to_le_bytes(&a);
+        let b_bytes = vec_to_le_bytes(&b);
+
+        let (sql_bin_a, sql_bin_b, sql_ham, sql_l2, sql_cos): (Vec<u8>, Vec<u8>, f64, f64, f64) =
+            conn.query_row(
+                "SELECT vec_quantize_binary(?1),
+                        vec_quantize_binary(?2),
+                        vec_distance_hamming(vec_quantize_binary(?1), vec_quantize_binary(?2)),
+                        vec_distance_l2(?1, ?2),
+                        vec_distance_cosine(?1, ?2)",
+                rusqlite::params![a_bytes, b_bytes],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+
+        assert_eq!(a_bin, sql_bin_a, "dim={dim} bin_a mismatch");
+        assert_eq!(b_bin, sql_bin_b, "dim={dim} bin_b mismatch");
+        assert_eq!(hamming_distance_portable(&a_bin, &b_bin), sql_ham as u32);
+        assert_eq!(hamming_distance(&a_bin, &b_bin), sql_ham as u32);
+
+        let l2 = l2_distance_f32(&a, &b);
+        let l2_le = l2_distance_f32_le_bytes(&a_bytes, &b);
+        assert!((l2 as f64 - sql_l2).abs() < 1e-4, "dim={dim}");
+        assert!((l2_le as f64 - sql_l2).abs() < 1e-4, "dim={dim}");
+        let cos = cosine_distance_f32_le_bytes(&a_bytes, &b).unwrap();
+        assert!((cos - sql_cos).abs() < 1e-6, "dim={dim}");
+    }
+}
+
+#[test]
+fn pa_ac_02_rejects_nan_inf_duplicates_invalid_attrs_and_dim_mismatch() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    assert!(matches!(
+        PackedVectorStore::init_test_schema(&conn, 0, 64, QuantMode::Bin1F32),
+        Err(PackedVecError::InvalidDimension(0))
+    ));
+    PackedVectorStore::init_test_schema(&conn, 8, 64, QuantMode::Bin1F32).unwrap();
+
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut tx = conn.transaction().unwrap();
+        let mut v = vec![0.1f32; 8];
+        v[4] = bad;
+        let err = PackedVectorStore::upsert_batch(
+            &mut tx,
+            "default",
+            "doc",
+            &[PackedVecItem::active(1, &v)],
+        )
+        .unwrap_err();
+        assert!(matches!(err, PackedVecError::NonFiniteInput { index: 4, .. }));
+
+        let q_err = PackedVectorStore::search_filtered_with_explain(
+            &tx,
+            &PackedSearchFilter::default(),
+            &v,
+            10,
+            5,
+            false,
+        )
+        .unwrap_err();
+        assert!(matches!(q_err, PackedVecError::NonFiniteInput { index: 4, .. }));
+    }
+
+    {
+        let mut tx = conn.transaction().unwrap();
+        let ok_v = vec![0.2f32; 8];
+        PackedVectorStore::upsert_batch(
+            &mut tx,
+            "default",
+            "doc",
+            &[PackedVecItem::active(1, &ok_v)],
+        )
+        .unwrap();
+
+        // Duplicate rowid in batch
+        let err = PackedVectorStore::upsert_batch(
+            &mut tx,
+            "default",
+            "doc",
+            &[
+                PackedVecItem::active(1, &ok_v),
+                PackedVecItem::active(2, &ok_v),
+                PackedVecItem::active(2, &ok_v),
+            ],
+        )
+        .unwrap_err();
+        assert!(matches!(err, PackedVecError::DuplicateRowId(2)));
+
+        // Duplicate attr_key within one item
+        let mut dup_attr = PackedVecItem::active(3, &ok_v);
+        dup_attr.attrs = &[("k", "a"), ("k", "b")];
+        assert!(matches!(
+            PackedVectorStore::upsert_batch(&mut tx, "default", "doc", &[dup_attr]),
+            Err(PackedVecError::InvalidInput(_))
+        ));
+
+        // Empty attr_key
+        let mut empty_key = PackedVecItem::active(3, &ok_v);
+        empty_key.attrs = &[("", "v")];
+        assert!(matches!(
+            PackedVectorStore::upsert_batch(&mut tx, "default", "doc", &[empty_key]),
+            Err(PackedVecError::InvalidInput(_))
+        ));
+
+        // Oversized attr value (> u16::MAX)
+        let huge = "x".repeat(u16::MAX as usize + 1);
+        let huge_attrs = [("k", huge.as_str())];
+        let mut huge_attr = PackedVecItem::active(3, &ok_v);
+        huge_attr.attrs = &huge_attrs;
+        assert!(matches!(
+            PackedVectorStore::upsert_batch(&mut tx, "default", "doc", &[huge_attr]),
+            Err(PackedVecError::InvalidInput(_))
+        ));
+
+        // Oversized status (> u16::MAX)
+        let mut huge_status = PackedVecItem::active(3, &ok_v);
+        huge_status.status = huge.as_str();
+        assert!(matches!(
+            PackedVectorStore::upsert_batch(&mut tx, "default", "doc", &[huge_status]),
+            Err(PackedVecError::InvalidInput(_))
+        ));
+
+        assert_eq!(PackedVectorStore::verify_integrity(&tx).unwrap().live_rows, 1);
+        tx.commit().unwrap();
+    }
+
+    let mut tx = conn.transaction().unwrap();
+    let short = vec![0.1f32; 4];
+    assert!(matches!(
+        PackedVectorStore::upsert_batch(
+            &mut tx,
+            "default",
+            "doc",
+            &[PackedVecItem::active(1, &short)]
+        ),
+        Err(PackedVecError::DimensionMismatch { expected: 8, actual: 4 })
+    ));
+    assert!(matches!(
+        PackedVectorStore::search_filtered_with_explain(
+            &tx,
+            &PackedSearchFilter::default(),
+            &short,
+            10,
+            5,
+            false
+        ),
+        Err(PackedVecError::DimensionMismatch { expected: 8, actual: 4 })
+    ));
+}
+
+#[test]
+fn pa_ac_03_differential_oracle_vs_vec0_with_10k_corpus_filters_mean_and_edges() {
+    register_sqlite_vec_extension();
+    let mut vec0_conn = Connection::open_in_memory().unwrap();
+    vec0_conn
+        .execute_batch(
+            "CREATE VIRTUAL TABLE vector_default USING vec0(
+                embedding float[64],
+                embedding_bin bit[64],
+                source_type TEXT partition key,
+                kind TEXT,
+                created_at INTEGER,
+                status TEXT,
+                lifecycle INTEGER,
+                valid_from INTEGER,
+                valid_until INTEGER,
+                scope TEXT,
+                chunk_size=64
+             );",
+        )
+        .unwrap();
+
+    let mut path_a_conn = Connection::open_in_memory().unwrap();
+    PackedVectorStore::init_test_schema(&path_a_conn, 64, DEFAULT_CHUNK_ROWS, QuantMode::Bin1F32)
+        .unwrap();
+
+    let mut rng = SplitMix64(0x1234_5678_9abc_def0);
+    let offset: Vec<f32> = (0..64).map(|i| if i % 2 == 0 { 0.45 } else { -0.35 }).collect();
+    let scopes = ["default", "work", "personal"];
+    let kinds = ["doc", "note", "edge_fact"];
+
+    type SeedRow = (i64, Vec<f32>, u8, i64, i64, i64, &'static str);
+    let mut items_by_sk: BTreeMap<(&str, &str), Vec<SeedRow>> = BTreeMap::new();
+    let mut mean_acc = vec![0.0f64; 64];
+    const TOTAL_ROWS: i64 = 10_000;
+
+    let mut raw_vecs = Vec::with_capacity(TOTAL_ROWS as usize);
+    for _ in 0..TOTAL_ROWS {
+        let mut v = rng.next_unit_vec(64);
+        for (j, x) in v.iter_mut().enumerate() {
+            *x = (*x * 0.25) + offset[j];
+            mean_acc[j] += *x as f64;
+        }
+        raw_vecs.push(v);
+    }
+    let mean_vec: Vec<f32> = mean_acc.iter().map(|s| (*s / TOTAL_ROWS as f64) as f32).collect();
+    let mean_bytes = vec_to_le_bytes(&mean_vec);
+
+    {
+        let vtx = vec0_conn.transaction().unwrap();
+        let mut stmt = vtx
+            .prepare(
+                "INSERT INTO vector_default(
+                    rowid, embedding, embedding_bin, source_type, kind,
+                    created_at, status, lifecycle, valid_from, valid_until, scope
+                 ) VALUES (?1, ?2, vec_quantize_binary(vec_sub(?2, ?10)), ?3, ?4, ?5, ?11, ?6, ?7, ?8, ?9)",
+            )
+            .unwrap();
+
+        for (idx, vec) in raw_vecs.into_iter().enumerate() {
+            let i = (idx + 1) as i64;
+            let scope = scopes[(i as usize) % scopes.len()];
+            let kind = kinds[((i as usize) / 3) % kinds.len()];
+            let source_type = if kind == "edge_fact" { "edge_fact" } else { "article" };
+            let status = if i % 13 == 0 { "pinned" } else { "" };
+            let lifecycle = match i % 20 {
+                0 => 1u8,
+                1 => 2u8,
+                2 => 3u8,
+                _ => 0u8,
+            };
+            let (vf, vu) = if i % 7 == 0 {
+                vector_validity_bounds(Some(500), None)
+            } else if i % 11 == 0 {
+                vector_validity_bounds(None, Some(201))
+            } else {
+                vector_validity_bounds(None, Some(1_001))
+            };
+            let created_at = i;
+            stmt.execute(rusqlite::params![
+                i,
+                vec_to_le_bytes(&vec),
+                source_type,
+                kind,
+                created_at,
+                lifecycle as i64,
+                vf,
+                vu,
+                scope,
+                mean_bytes.as_slice(),
+                status
+            ])
+            .unwrap();
+            items_by_sk
+                .entry((scope, kind))
+                .or_default()
+                .push((i, vec, lifecycle, vf, vu, created_at, status));
+        }
+        drop(stmt);
+        vtx.commit().unwrap();
+    }
+
+    {
+        let mut ptx = path_a_conn.transaction().unwrap();
+        for ((scope, kind), rows) in &items_by_sk {
+            let items: Vec<PackedVecItem<'_>> = rows
+                .iter()
+                .map(|(id, v, lc, vf, vu, ca, st)| PackedVecItem {
+                    rowid: *id,
+                    vector: v.as_slice(),
+                    lifecycle: *lc,
+                    valid_from: *vf,
+                    valid_until: *vu,
+                    created_at: *ca,
+                    status: st,
+                    attrs: &[],
+                })
+                .collect();
+            PackedVectorStore::upsert_batch(&mut ptx, scope, kind, &items).unwrap();
+        }
+        PackedVectorStore::set_mean_and_requantize(&mut ptx, Some(&mean_vec)).unwrap();
+        let rep = PackedVectorStore::verify_integrity(&ptx).unwrap();
+        assert_eq!(rep.live_rows, TOTAL_ROWS as usize);
+        assert_eq!(rep.dead_slots, 0);
+        assert_eq!(
+            PackedVectorStore::get_point_metadata(&ptx, 13).unwrap(),
+            Some((13, "pinned".to_string()))
+        );
+        ptx.commit().unwrap();
+    }
+
+    for qi in 0..70 {
+        let mut q = rng.next_unit_vec(64);
+        for (j, x) in q.iter_mut().enumerate() {
+            *x = (*x * 0.25) + offset[j];
+        }
+        let q_bytes = vec_to_le_bytes(&q);
+        let q_centered: Vec<f32> = q.iter().zip(mean_vec.iter()).map(|(a, m)| a - m).collect();
+        let q_centered_bytes = vec_to_le_bytes(&q_centered);
+
+        let (
+            scopes_opt,
+            kind_opt,
+            status_opt,
+            edge_now,
+            out_of_win,
+            inc_inact,
+            inc_sup,
+            created_after,
+        ) = match qi % 7 {
+            0 => (None, None, None, 300i64, false, false, false, None),
+            1 => {
+                (Some(&["work"][..]), Some("note"), None, 300i64, false, false, false, Some(5_000))
+            }
+            2 => (Some(&["personal"][..]), None, None, 600i64, false, true, false, None),
+            3 => (None, Some("edge_fact"), None, 400i64, true, false, true, None),
+            4 => {
+                (Some(&["default", "work"][..]), None, None, 300i64, true, true, true, Some(9_000))
+            }
+            5 => (None, None, Some("pinned"), 300i64, false, false, false, None),
+            _ => (Some(&["work"][..]), Some("doc"), None, 150i64, false, true, true, None),
+        };
+
+        let mut where_parts = Vec::new();
+        if let Some(slist) = scopes_opt {
+            let quoted: Vec<String> = slist.iter().map(|s| format!("'{s}'")).collect();
+            where_parts.push(format!("scope IN ({})", quoted.join(",")));
+        }
+        if let Some(k) = kind_opt {
+            where_parts.push(format!("kind='{k}'"));
+        }
+        if let Some(st) = status_opt {
+            where_parts.push(format!("status='{st}'"));
+        }
+        if let Some(ca) = created_after {
+            where_parts.push(format!("created_at>={ca}"));
+        }
+        match (inc_sup, inc_inact) {
+            (false, false) => where_parts.push("lifecycle=0".into()),
+            (false, true) => where_parts.push("lifecycle IN (0,1)".into()),
+            (true, false) => where_parts.push("lifecycle IN (0,2)".into()),
+            (true, true) => where_parts.push("lifecycle IN (0,1,2,3)".into()),
+        }
+        let base_filter = where_parts.join(" AND ");
+        let temporal = format!("valid_from<={edge_now} AND valid_until>={edge_now}");
+        let knn = |extra: &str| {
+            format!(
+                "SELECT rowid, distance FROM vector_default
+                 WHERE embedding_bin MATCH vec_quantize_binary(?1) AND {base_filter}{extra}
+                 ORDER BY distance LIMIT 192"
+            )
+        };
+        let candidates = if out_of_win {
+            let nodes = knn(" AND kind!='edge_fact'");
+            let edges = knn(&format!(" AND kind='edge_fact' AND {temporal}"));
+            format!(
+                "SELECT rowid FROM (SELECT * FROM ({nodes}) UNION ALL SELECT * FROM ({edges})) \
+                 ORDER BY distance LIMIT 192"
+            )
+        } else {
+            knn(&format!(" AND {temporal}"))
+        };
+        let sql = format!(
+            "WITH candidates AS ({candidates})
+             SELECT c.rowid, vec_distance_l2(v.embedding, ?2) AS l2, vec_distance_cosine(v.embedding, ?2) AS cos
+             FROM candidates c JOIN vector_default v ON v.rowid=c.rowid
+             ORDER BY l2, c.rowid LIMIT 10"
+        );
+
+        let v_hits: Vec<(i64, f64, f64)> = {
+            let mut stmt = vec0_conn.prepare(&sql).unwrap();
+            stmt.query_map(
+                rusqlite::params![q_centered_bytes.as_slice(), q_bytes.as_slice()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+        };
+
+        let ptx = path_a_conn.transaction().unwrap();
+        let p_hits = PackedVectorStore::search_filtered_with_explain(
+            &ptx,
+            &PackedSearchFilter {
+                scopes: scopes_opt,
+                kind: kind_opt,
+                source_type: None,
+                status: status_opt,
+                attr_equals: &[],
+                edge_now,
+                include_out_of_window: out_of_win,
+                include_inactive: inc_inact,
+                include_superseded: inc_sup,
+                created_after,
+            },
+            &q,
+            192,
+            10,
+            true,
+        )
+        .unwrap();
+        ptx.commit().unwrap();
+
+        let v_ids: Vec<i64> = v_hits.iter().map(|(id, _, _)| *id).collect();
+        let p_ids: Vec<i64> = p_hits.iter().map(|h| h.rowid).collect();
+        if p_ids != v_ids {
+            let max_v_ham: f64 = vec0_conn
+                .query_row(
+                    &format!(
+                        "WITH c AS ({candidates})
+                         SELECT MAX(vec_distance_hamming(v.embedding_bin, vec_quantize_binary(?1)))
+                         FROM c JOIN vector_default v ON v.rowid = c.rowid"
+                    ),
+                    [q_centered_bytes.as_slice()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let v_set: HashSet<i64> = v_ids.iter().copied().collect();
+            for ph in &p_hits {
+                if !v_set.contains(&ph.rowid) {
+                    let h: f64 = vec0_conn
+                        .query_row(
+                            "SELECT vec_distance_hamming(embedding_bin, vec_quantize_binary(?1))
+                             FROM vector_default WHERE rowid = ?2",
+                            rusqlite::params![q_centered_bytes.as_slice(), ph.rowid],
+                            |r| r.get(0),
+                        )
+                        .unwrap();
+                    assert!(
+                        (h - max_v_ham).abs() < 1e-9,
+                        "query {qi}: rowid {} not in vec0 top-10 and hamming {h} != boundary {max_v_ham}",
+                        ph.rowid
+                    );
+                }
+            }
+        } else {
+            for ((_, vd, vcos), ph) in v_hits.iter().zip(p_hits.iter()) {
+                assert!((ph.l2_distance as f64 - *vd).abs() < 1e-4);
+                assert!((ph.cosine_distance.unwrap() - *vcos).abs() < 1e-5);
+            }
+        }
+    }
+
+    let q = rng.next_unit_vec(64);
+    let ptx = path_a_conn.transaction().unwrap();
+    assert!(PackedVectorStore::search_filtered_with_explain(
+        &ptx,
+        &PackedSearchFilter::default(),
+        &q,
+        192,
+        0,
+        false
+    )
+    .unwrap()
+    .is_empty());
+}
+
+#[test]
+fn pa_ac_04_tail_append_eligibility_bounded_compaction_gdpr_canary_and_rollback() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("pa_ac_04.sqlite");
+    let mut conn = Connection::open(&db_path).unwrap();
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON;").unwrap();
+    PackedVectorStore::init_test_schema(&conn, 16, DEFAULT_CHUNK_ROWS, QuantMode::Bin1F32).unwrap();
+
+    let mut rng = SplitMix64(0xaaaa_bbbb);
+    for id in 1..=100i64 {
+        let v = rng.next_unit_vec(16);
+        let mut tx = conn.transaction().unwrap();
+        PackedVectorStore::upsert_batch(
+            &mut tx,
+            "default",
+            "doc",
+            &[PackedVecItem::active(id, &v)],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    let chunk_count: i64 =
+        conn.query_row("SELECT count(*) FROM _fathomdb_vector_chunks", [], |r| r.get(0)).unwrap();
+    assert_eq!(chunk_count, 1, "single-row writes must tail-append into open 256-row chunk");
+
+    // Rolled-back transaction leaves zero trace.
+    {
+        let mut tx = conn.transaction().unwrap();
+        let v = vec![1.0f32; 16];
+        PackedVectorStore::upsert_batch(
+            &mut tx,
+            "default",
+            "doc",
+            &[PackedVecItem::active(101, &v)],
+        )
+        .unwrap();
+        tx.rollback().unwrap();
+    }
+
+    // GDPR canary in both f32 payload and status string.
+    let canary_val: f32 = 123.456_79;
+    let canary_vec = vec![canary_val; 16];
+    let canary_bytes = canary_val.to_le_bytes();
+    let canary_status = "GDPR_STATUS_CANARY_9911";
+    {
+        let mut tx = conn.transaction().unwrap();
+        let mut item = PackedVecItem::active(50, &canary_vec);
+        item.status = canary_status;
+        PackedVectorStore::upsert_batch(&mut tx, "default", "doc", &[item]).unwrap();
+
+        let hits = PackedVectorStore::search_filtered_with_explain(
+            &tx,
+            &PackedSearchFilter {
+                scopes: Some(&["default"]),
+                kind: Some("doc"),
+                include_out_of_window: true,
+                include_inactive: true,
+                include_superseded: true,
+                ..Default::default()
+            },
+            &canary_vec,
+            50,
+            5,
+            false,
+        )
+        .unwrap();
+        assert_eq!(hits[0].rowid, 50);
+
+        PackedVectorStore::update_eligibility_for_rowid(&mut tx, 50, 2, i64::MIN, i64::MAX)
+            .unwrap();
+        let active_hits = PackedVectorStore::search_filtered_with_explain(
+            &tx,
+            &PackedSearchFilter { scopes: Some(&["default"]), ..Default::default() },
+            &canary_vec,
+            50,
+            10,
+            false,
+        )
+        .unwrap();
+        assert!(active_hits.iter().all(|h| h.rowid != 50));
+        tx.commit().unwrap();
+    }
+
+    // Add a second scope chunk to test bounded compaction (`max_chunks = Some(1)`).
+    {
+        let mut tx = conn.transaction().unwrap();
+        for id in 201..=210i64 {
+            let v = rng.next_unit_vec(16);
+            PackedVectorStore::upsert_batch(
+                &mut tx,
+                "other",
+                "doc",
+                &[PackedVecItem::active(id, &v)],
+            )
+            .unwrap();
+        }
+        for id in 201..=205i64 {
+            assert!(PackedVectorStore::delete_rowid(&mut tx, id).unwrap());
+        }
+        assert!(PackedVectorStore::delete_rowid(&mut tx, 50).unwrap());
+        for id in 1..=49i64 {
+            assert!(PackedVectorStore::delete_rowid(&mut tx, id).unwrap());
+        }
+        // Bounded to 1 chunk first, then compact remaining.
+        let r1 = PackedVectorStore::compact_dead_chunks(&mut tx, 1, 4, Some(1)).unwrap();
+        assert_eq!(r1, 1);
+        let r2 = PackedVectorStore::compact_dead_chunks(&mut tx, 1, 4, None).unwrap();
+        assert_eq!(r2, 1);
+        let rep = PackedVectorStore::verify_integrity(&tx).unwrap();
+        assert_eq!(rep, IntegrityReport { chunk_count: 2, live_rows: 55, dead_slots: 0 });
+        tx.commit().unwrap();
+    }
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;").unwrap();
+    drop(conn);
+
+    let main_bytes = std::fs::read(&db_path).unwrap();
+    assert!(
+        !main_bytes.windows(4).any(|w| w == canary_bytes.as_slice()),
+        "GDPR f32 canary bytes survived deletion + wal_checkpoint(TRUNCATE) + VACUUM"
+    );
+    assert!(
+        !main_bytes.windows(canary_status.len()).any(|w| w == canary_status.as_bytes()),
+        "GDPR status canary survived deletion + wal_checkpoint(TRUNCATE) + VACUUM"
+    );
+}
+
+#[test]
+fn pa_ac_05_corruption_fail_closed_and_chunked_integrity_check() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    PackedVectorStore::init_test_schema(&conn, 16, 4, QuantMode::Bin1F32).unwrap();
+
+    let mut rng = SplitMix64(0x4242);
+    {
+        let mut tx = conn.transaction().unwrap();
+        let vecs: Vec<(i64, Vec<f32>)> =
+            (1..=10i64).map(|id| (id, rng.next_unit_vec(16))).collect();
+        let items: Vec<PackedVecItem<'_>> =
+            vecs.iter().map(|(id, v)| PackedVecItem::active(*id, v.as_slice())).collect();
+        PackedVectorStore::upsert_batch(&mut tx, "default", "doc", &items).unwrap();
+        tx.commit().unwrap();
+    }
+    let q = rng.next_unit_vec(16);
+
+    // Resumable bounded verify_integrity_chunked pagination from None (`i64::MIN`).
+    {
+        let tx = conn.transaction().unwrap();
+        let p1 = PackedVectorStore::verify_integrity_chunked(&tx, None, 4).unwrap();
+        assert!(p1.next_after_chunk_id.is_some());
+        let p2 =
+            PackedVectorStore::verify_integrity_chunked(&tx, p1.next_after_chunk_id, 4).unwrap();
+        assert!(p2.next_after_chunk_id.is_some());
+        let p3 =
+            PackedVectorStore::verify_integrity_chunked(&tx, p2.next_after_chunk_id, 4).unwrap();
+        assert!(p3.next_after_chunk_id.is_none());
+        assert_eq!(p1.report.live_rows + p2.report.live_rows + p3.report.live_rows, 10);
+    }
+
+    // Stray _fathomdb_vector_chunk_sq8 row under Bin1F32 rejected by verify_integrity.
+    {
+        let tx = conn.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO _fathomdb_vector_chunk_sq8(chunk_id, sq8_blob) VALUES (1, zeroblob(96))",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            PackedVectorStore::verify_integrity(&tx),
+            Err(PackedVecError::CorruptMeta(_))
+        ));
+        tx.rollback().unwrap();
+    }
+
+    // Corrupt chunk_id <= 0 (e.g. chunk_id = -5) is still scanned & validated when starting at None.
+    {
+        let tx = conn.transaction().unwrap();
+        tx.execute(
+            "UPDATE _fathomdb_vector_chunks SET chunk_id = -5, live_count = 0 WHERE chunk_id = 1",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            PackedVectorStore::verify_integrity(&tx),
+            Err(PackedVecError::CorruptChunk { chunk_id: -5, .. })
+        ));
+        tx.rollback().unwrap();
+    }
+
+    // Corrupt row_count = i64::MAX / -1 / 0 / 5.
+    for bad_rc in [i64::MAX, -1, 0, 5] {
+        let tx = conn.transaction().unwrap();
+        tx.execute(
+            "UPDATE _fathomdb_vector_chunks SET row_count = ?1 WHERE chunk_id = 1",
+            [bad_rc],
+        )
+        .unwrap();
+        assert!(matches!(
+            PackedVectorStore::search_filtered_with_explain(
+                &tx,
+                &PackedSearchFilter {
+                    include_out_of_window: true,
+                    include_inactive: true,
+                    include_superseded: true,
+                    ..Default::default()
+                },
+                &q,
+                10,
+                5,
+                false
+            ),
+            Err(PackedVecError::CorruptChunk { .. })
+        ));
+        assert!(matches!(
+            PackedVectorStore::verify_integrity(&tx),
+            Err(PackedVecError::CorruptChunk { .. })
+        ));
+        tx.rollback().unwrap();
+    }
+
+    // Widened zone map caught by tight zone-map equality.
+    {
+        let mut tx = conn.transaction().unwrap();
+        for id in 1..=4i64 {
+            PackedVectorStore::update_eligibility_for_rowid(&mut tx, id, 0, 100, 200).unwrap();
+        }
+        tx.execute(
+            "UPDATE _fathomdb_vector_chunks SET max_valid_until = ?1 WHERE chunk_id = 1",
+            [i64::MAX],
+        )
+        .unwrap();
+        assert!(matches!(
+            PackedVectorStore::verify_integrity(&tx),
+            Err(PackedVecError::CorruptChunk { chunk_id: 1, .. })
+        ));
+        tx.rollback().unwrap();
+    }
+
+    // Missing _fathomdb_vector_row_loc fails closed and rolls back compact_dead_chunks SAVEPOINT.
+    {
+        let mut tx = conn.transaction().unwrap();
+        PackedVectorStore::delete_rowid(&mut tx, 1).unwrap();
+        tx.execute("DELETE FROM _fathomdb_vector_row_loc WHERE rowid = 2", []).unwrap();
+        assert!(matches!(
+            PackedVectorStore::compact_dead_chunks(&mut tx, 1, 4, None),
+            Err(PackedVecError::CorruptChunk { chunk_id: 1, .. })
+        ));
+        tx.rollback().unwrap();
+    }
+
+    // Non-zeroed dead slot caught by verify_integrity.
+    {
+        let mut tx = conn.transaction().unwrap();
+        PackedVectorStore::delete_rowid(&mut tx, 1).unwrap();
+        tx.commit().unwrap();
+    }
+    // Corrupt _fathomdb_vector_row_loc pointing rowid 2 to another rowid's slot (or dead slot)
+    // must fail closed without clobbering the target slot.
+    {
+        let mut tx = conn.transaction().unwrap();
+        // Point rowid 2 at slot 2 (which holds rowid 3).
+        tx.execute("UPDATE _fathomdb_vector_row_loc SET slot = 2 WHERE rowid = 2", []).unwrap();
+        assert!(matches!(
+            PackedVectorStore::delete_rowid(&mut tx, 2),
+            Err(PackedVecError::CorruptChunk { chunk_id: 1, .. })
+        ));
+        assert!(matches!(
+            PackedVectorStore::update_eligibility_for_rowid(&mut tx, 2, 1, 0, 10),
+            Err(PackedVecError::CorruptChunk { chunk_id: 1, .. })
+        ));
+        assert!(matches!(
+            PackedVectorStore::update_attrs_for_rowid(&mut tx, 2, &[("k", "v")]),
+            Err(PackedVecError::CorruptChunk { chunk_id: 1, .. })
+        ));
+        // Point rowid 2 at dead slot 0 (inactive) -> delete must also fail closed.
+        tx.execute("UPDATE _fathomdb_vector_row_loc SET slot = 0 WHERE rowid = 2", []).unwrap();
+        assert!(matches!(
+            PackedVectorStore::delete_rowid(&mut tx, 2),
+            Err(PackedVecError::CorruptChunk { chunk_id: 1, .. })
+        ));
+        tx.rollback().unwrap();
+    }
+    // Huge top_k_bit / final_limit must not panic or overflow capacity/arithmetic.
+    {
+        let tx = conn.transaction().unwrap();
+        let hits = PackedVectorStore::search_filtered_with_explain(
+            &tx,
+            &PackedSearchFilter {
+                include_out_of_window: true,
+                include_inactive: true,
+                include_superseded: true,
+                ..Default::default()
+            },
+            &q,
+            usize::MAX,
+            usize::MAX,
+            false,
+        )
+        .unwrap();
+        assert_eq!(hits.len(), 9);
+    }
+    {
+        let tx = conn.transaction().unwrap();
+        let mut blob: Vec<u8> = tx
+            .query_row("SELECT bin_blob FROM _fathomdb_vector_chunks WHERE chunk_id = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        blob[0] = 0xff;
+        tx.execute(
+            "UPDATE _fathomdb_vector_chunks SET bin_blob = ?1 WHERE chunk_id = 1",
+            [blob.as_slice()],
+        )
+        .unwrap();
+        assert!(matches!(
+            PackedVectorStore::verify_integrity(&tx),
+            Err(PackedVecError::CorruptChunk { .. })
+        ));
+        tx.rollback().unwrap();
+    }
+}
+
+#[test]
+fn pa_ac_06_readonly_open_mvcc_snapshot_and_vacuum_into() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("pa_ac_06.sqlite");
+    let backup_path = dir.path().join("pa_ac_06_backup.sqlite");
+
+    let mut writer = Connection::open(&db_path).unwrap();
+    writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;").unwrap();
+    PackedVectorStore::init_test_schema(&writer, 32, 64, QuantMode::Bin1F32).unwrap();
+
+    let mut rng = SplitMix64(0x7777);
+    {
+        let mut tx = writer.transaction().unwrap();
+        let vecs: Vec<(i64, Vec<f32>)> =
+            (1..=50i64).map(|id| (id, rng.next_unit_vec(32))).collect();
+        let items: Vec<PackedVecItem<'_>> =
+            vecs.iter().map(|(id, v)| PackedVecItem::active(*id, v.as_slice())).collect();
+        PackedVectorStore::upsert_batch(&mut tx, "default", "doc", &items).unwrap();
+        tx.commit().unwrap();
+    }
+
+    let mut reader =
+        Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    reader.execute_batch("PRAGMA query_only = ON;").unwrap();
+    let rtx = reader.transaction().unwrap();
+    let q = rng.next_unit_vec(32);
+    let open_filter = PackedSearchFilter {
+        include_out_of_window: true,
+        include_inactive: true,
+        include_superseded: true,
+        ..Default::default()
+    };
+    let before =
+        PackedVectorStore::search_filtered_with_explain(&rtx, &open_filter, &q, 100, 10, false)
+            .unwrap();
+
+    {
+        let mut wtx = writer.transaction().unwrap();
+        let vecs: Vec<(i64, Vec<f32>)> =
+            (51..=100i64).map(|id| (id, rng.next_unit_vec(32))).collect();
+        let items: Vec<PackedVecItem<'_>> =
+            vecs.iter().map(|(id, v)| PackedVecItem::active(*id, v.as_slice())).collect();
+        PackedVectorStore::upsert_batch(&mut wtx, "default", "doc", &items).unwrap();
+        wtx.commit().unwrap();
+    }
+
+    let during =
+        PackedVectorStore::search_filtered_with_explain(&rtx, &open_filter, &q, 100, 10, false)
+            .unwrap();
+    assert_eq!(before, during);
+    assert!(during.iter().all(|h| h.rowid <= 50));
+    rtx.commit().unwrap();
+
+    writer.execute("VACUUM INTO ?1", [backup_path.to_str().unwrap()]).unwrap();
+    let mut backup = Connection::open(&backup_path).unwrap();
+    let btx = backup.transaction().unwrap();
+    assert_eq!(PackedVectorStore::verify_integrity(&btx).unwrap().live_rows, 100);
+}
+
+#[test]
+fn pa_ac_07_sibling_chunk_sq8_rerank_compaction_gdpr_and_integrity() {
+    // 1. Default Bin1F32 leaves _fathomdb_vector_chunk_sq8 strictly empty.
+    {
+        let mut conn = Connection::open_in_memory().unwrap();
+        PackedVectorStore::init_test_schema(&conn, 16, 4, QuantMode::Bin1F32).unwrap();
+        let mut tx = conn.transaction().unwrap();
+        let v = vec![0.5f32; 16];
+        PackedVectorStore::upsert_batch(&mut tx, "default", "doc", &[PackedVecItem::active(1, &v)])
+            .unwrap();
+        let sq8_rows: i64 = tx
+            .query_row("SELECT count(*) FROM _fathomdb_vector_chunk_sq8", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sq8_rows, 0);
+        assert_eq!(PackedVectorStore::verify_integrity(&tx).unwrap().live_rows, 1);
+    }
+
+    // 2. Opt-in Bin1Sq8F32 packs SQ8 into sibling _fathomdb_vector_chunk_sq8.
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("pa_ac_07_sq8.sqlite");
+    let mut conn = Connection::open(&db_path).unwrap();
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON;").unwrap();
+    let dim = 32usize;
+    let chunk_rows = 4usize;
+    PackedVectorStore::init_test_schema(&conn, dim, chunk_rows, QuantMode::Bin1Sq8F32).unwrap();
+
+    let mut rng = SplitMix64(0x9001);
+    let mut stored_vecs: BTreeMap<i64, Vec<f32>> = BTreeMap::new();
+    // Insert via mixed tail-append and multi-chunk batch (10 rows -> 3 chunks: 4, 4, 2).
+    {
+        let mut tx = conn.transaction().unwrap();
+        for id in 1..=3i64 {
+            let v = rng.next_unit_vec(dim);
+            PackedVectorStore::upsert_batch(
+                &mut tx,
+                "default",
+                "doc",
+                &[PackedVecItem::active(id, &v)],
+            )
+            .unwrap();
+            stored_vecs.insert(id, v);
+        }
+        let batch_vecs: Vec<(i64, Vec<f32>)> =
+            (4..=10i64).map(|id| (id, rng.next_unit_vec(dim))).collect();
+        let batch_items: Vec<PackedVecItem<'_>> =
+            batch_vecs.iter().map(|(id, v)| PackedVecItem::active(*id, v.as_slice())).collect();
+        PackedVectorStore::upsert_batch(&mut tx, "default", "doc", &batch_items).unwrap();
+        for (id, v) in batch_vecs {
+            stored_vecs.insert(id, v);
+        }
+
+        let sq8_chunks: i64 = tx
+            .query_row("SELECT count(*) FROM _fathomdb_vector_chunk_sq8", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sq8_chunks, 3);
+        assert_eq!(PackedVectorStore::verify_integrity(&tx).unwrap().live_rows, 10);
+
+        // set_mean_and_requantize rewrites bin_blob only; SQ8 stays uncentered & passes integrity.
+        let mean = rng.next_unit_vec(dim);
+        PackedVectorStore::set_mean_and_requantize(&mut tx, Some(&mean)).unwrap();
+        assert_eq!(PackedVectorStore::verify_integrity(&tx).unwrap().live_rows, 10);
+
+        // Search via chunk-grouped SQ8 rerank and verify exact match vs per-row SQ8 + f32 oracle.
+        let q = rng.next_unit_vec(dim);
+        let filter = PackedSearchFilter {
+            include_out_of_window: true,
+            include_inactive: true,
+            include_superseded: true,
+            ..Default::default()
+        };
+        let hits =
+            PackedVectorStore::search_filtered_with_explain(&tx, &filter, &q, 10, 5, true).unwrap();
+        assert_eq!(hits.len(), 5);
+
+        let mut oracle_sq8: Vec<(i64, f32)> = stored_vecs
+            .iter()
+            .map(|(&id, v)| {
+                let mut blob = Vec::new();
+                quantize_sq8(v, &mut blob);
+                (id, l2_distance_sq8_blob(&blob, &q).unwrap())
+            })
+            .collect();
+        oracle_sq8.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        let mut oracle_f32: Vec<(i64, f32)> = oracle_sq8
+            .into_iter()
+            .map(|(id, _)| (id, l2_distance_f32(&stored_vecs[&id], &q)))
+            .collect();
+        oracle_f32.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        oracle_f32.truncate(5);
+        let expected_ids: Vec<i64> = oracle_f32.iter().map(|(id, _)| *id).collect();
+        let actual_ids: Vec<i64> = hits.iter().map(|h| h.rowid).collect();
+        assert_eq!(actual_ids, expected_ids);
+        assert!(hits.iter().all(|h| h.cosine_distance.is_some()));
+
+        // Search with usize::MAX top_k_bit / final_limit under Bin1Sq8F32 must not overflow.
+        let all_sq8 = PackedVectorStore::search_filtered_with_explain(
+            &tx,
+            &filter,
+            &q,
+            usize::MAX,
+            usize::MAX,
+            false,
+        )
+        .unwrap();
+        assert_eq!(all_sq8.len(), 10);
+
+        // score_preselected_rowids parity
+        let pre =
+            PackedVectorStore::score_preselected_rowids(&tx, &[2, 5, 9], &q, 2, true).unwrap();
+        assert_eq!(pre.len(), 2);
+        assert!(pre[0].l2_distance <= pre[1].l2_distance);
+        assert!(pre.iter().all(|h| h.cosine_distance.is_some()));
+
+        tx.commit().unwrap();
+    }
+
+    // Corruption detection for _fathomdb_vector_chunk_sq8.
+    let q = rng.next_unit_vec(dim);
+    let open_filter = PackedSearchFilter {
+        include_out_of_window: true,
+        include_inactive: true,
+        include_superseded: true,
+        ..Default::default()
+    };
+    {
+        // Truncated sq8_blob
+        let tx = conn.transaction().unwrap();
+        tx.execute(
+            "UPDATE _fathomdb_vector_chunk_sq8 SET sq8_blob = zeroblob(3) WHERE chunk_id = 1",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            PackedVectorStore::search_filtered_with_explain(&tx, &open_filter, &q, 10, 5, false),
+            Err(PackedVecError::CorruptChunk { chunk_id: 1, .. })
+        ));
+        assert!(matches!(
+            PackedVectorStore::verify_integrity(&tx),
+            Err(PackedVecError::CorruptChunk { chunk_id: 1, .. })
+        ));
+        tx.rollback().unwrap();
+    }
+    {
+        // Missing chunk_sq8 row
+        let tx = conn.transaction().unwrap();
+        tx.execute("DELETE FROM _fathomdb_vector_chunk_sq8 WHERE chunk_id = 1", []).unwrap();
+        assert!(matches!(
+            PackedVectorStore::search_filtered_with_explain(&tx, &open_filter, &q, 10, 5, false),
+            Err(PackedVecError::CorruptChunk { chunk_id: 1, .. })
+        ));
+        assert!(matches!(
+            PackedVectorStore::verify_integrity(&tx),
+            Err(PackedVecError::CorruptChunk { chunk_id: 1, .. })
+        ));
+        tx.rollback().unwrap();
+    }
+    {
+        // Orphan extra chunk_sq8 row
+        let tx = conn.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO _fathomdb_vector_chunk_sq8(chunk_id, sq8_blob) VALUES (999, zeroblob(40))",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            PackedVectorStore::verify_integrity(&tx),
+            Err(PackedVecError::CorruptMeta(_))
+        ));
+        tx.rollback().unwrap();
+    }
+
+    // GDPR canary in SQ8 header + compaction cleanup of retired _fathomdb_vector_chunk_sq8 rows.
+    let canary_min: f32 = 987.654_3;
+    let canary_vec = vec![canary_min; dim];
+    let canary_bytes = canary_min.to_le_bytes();
+    {
+        let mut tx = conn.transaction().unwrap();
+        PackedVectorStore::upsert_batch(
+            &mut tx,
+            "default",
+            "doc",
+            &[PackedVecItem::active(1, &canary_vec)],
+        )
+        .unwrap();
+        assert!(PackedVectorStore::delete_rowid(&mut tx, 1).unwrap());
+        assert!(PackedVectorStore::delete_rowid(&mut tx, 2).unwrap());
+        // Verify non-zeroed dead SQ8 slot is caught if tampered.
+        {
+            let sp = tx.savepoint().unwrap();
+            let mut sq8_blob: Vec<u8> = sp
+                .query_row(
+                    "SELECT sq8_blob FROM _fathomdb_vector_chunk_sq8 WHERE chunk_id = 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            sq8_blob[0] = 0x7f;
+            sp.execute(
+                "UPDATE _fathomdb_vector_chunk_sq8 SET sq8_blob = ?1 WHERE chunk_id = 1",
+                [sq8_blob.as_slice()],
+            )
+            .unwrap();
+            assert!(matches!(
+                PackedVectorStore::verify_integrity(&sp),
+                Err(PackedVecError::CorruptChunk { chunk_id: 1, .. })
+            ));
+            // Savepoint rolls back on drop.
+        }
+        let retired = PackedVectorStore::compact_dead_chunks(&mut tx, 1, 4, None).unwrap();
+        assert!(retired >= 1);
+        let rep = PackedVectorStore::verify_integrity(&tx).unwrap();
+        assert_eq!(rep.live_rows, 8);
+        assert_eq!(rep.dead_slots, 0);
+        tx.commit().unwrap();
+    }
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;").unwrap();
+    drop(conn);
+    let main_bytes = std::fs::read(&db_path).unwrap();
+    assert!(
+        !main_bytes.windows(4).any(|w| w == canary_bytes.as_slice()),
+        "GDPR SQ8 canary bytes survived delete + compaction + vacuum"
+    );
+}
+
+#[test]
+fn pa_ac_08_dynamic_chunk_attrs_over_8_sparse_invariants_gdpr_and_integrity() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("pa_ac_08_attrs.sqlite");
+    let mut conn = Connection::open(&db_path).unwrap();
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON;").unwrap();
+    PackedVectorStore::init_test_schema(&conn, 16, 16, QuantMode::Bin1F32).unwrap();
+
+    let mut rng = SplitMix64(0x1357_2468);
+    let keys: Vec<String> = (0..12).map(|i| format!("attr_{i:02}")).collect();
+
+    // 1. Insert 8 rows with 12 concurrent Filterable attributes (> 8 vec0 limit),
+    //    leaving row 8 with explicit present empty `""` on attr_00 and omitting `late_label`.
+    let q = rng.next_unit_vec(16);
+    {
+        let mut tx = conn.transaction().unwrap();
+        for id in 1..=8i64 {
+            let v = rng.next_unit_vec(16);
+            let mut pairs: Vec<(&str, String)> = Vec::new();
+            for (k_idx, k) in keys.iter().enumerate() {
+                if id == 8 && k_idx == 0 {
+                    // Explicit present empty string "".
+                    pairs.push((k.as_str(), String::new()));
+                } else if id == 7 && k_idx == 0 {
+                    // Strictly absent attr_00 on row 7!
+                    continue;
+                } else {
+                    pairs.push((k.as_str(), format!("v{k_idx}_{}", id % 2)));
+                }
+            }
+            let attr_refs: Vec<(&str, &str)> =
+                pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let mut item = PackedVecItem::active(id, &v);
+            item.attrs = &attr_refs;
+            PackedVectorStore::upsert_batch(&mut tx, "default", "doc", &[item]).unwrap();
+        }
+        assert_eq!(PackedVectorStore::verify_integrity(&tx).unwrap().live_rows, 8);
+
+        // 2. Tail-append row 9 crossing the 8 -> 9 mask-byte boundary!
+        //    Row 9 introduces `late_label` (not present in rows 1..=8) AND omits `attr_01..attr_11`
+        //    (verifying BOTH late-key backfill AND omitted existing-key extension across mask byte!).
+        let v9 = rng.next_unit_vec(16);
+        let mut item9 = PackedVecItem::active(9, &v9);
+        item9.attrs = &[("late_label", "erasure_canary_value"), ("attr_00", "only_nine")];
+        PackedVectorStore::upsert_batch(&mut tx, "default", "doc", &[item9]).unwrap();
+        assert_eq!(PackedVectorStore::verify_integrity(&tx).unwrap().live_rows, 9);
+
+        // Verify > 8 multi-attr conjunction (attr_00 + attr_09 + attr_11).
+        let hits = PackedVectorStore::search_filtered_with_explain(
+            &tx,
+            &PackedSearchFilter {
+                scopes: Some(&["default"]),
+                attr_equals: &[("attr_00", "v0_0"), ("attr_09", "v9_0"), ("attr_11", "v11_0")],
+                ..Default::default()
+            },
+            &q,
+            20,
+            20,
+            false,
+        )
+        .unwrap();
+        let hit_ids: HashSet<i64> = hits.iter().map(|h| h.rowid).collect();
+        assert_eq!(hit_ids, HashSet::from([2, 4, 6]));
+
+        // Verify strict "" (present empty) vs absent distinction:
+        // row 8 has attr_00 = Some(""), row 7 has attr_00 = None.
+        let empty_hits = PackedVectorStore::search_filtered_with_explain(
+            &tx,
+            &PackedSearchFilter {
+                scopes: Some(&["default"]),
+                attr_equals: &[("attr_00", "")],
+                ..Default::default()
+            },
+            &q,
+            20,
+            20,
+            false,
+        )
+        .unwrap();
+        assert_eq!(empty_hits.iter().map(|h| h.rowid).collect::<Vec<_>>(), vec![8]);
+
+        // Verify late_label matches ONLY row 9.
+        let late_hits = PackedVectorStore::search_filtered_with_explain(
+            &tx,
+            &PackedSearchFilter {
+                scopes: Some(&["default"]),
+                attr_equals: &[("late_label", "erasure_canary_value")],
+                ..Default::default()
+            },
+            &q,
+            20,
+            20,
+            false,
+        )
+        .unwrap();
+        assert_eq!(late_hits.iter().map(|h| h.rowid).collect::<Vec<_>>(), vec![9]);
+
+        // 3. update_attrs_for_rowid: introduce `late_update_key` on row 2, clear old keys on row 2.
+        PackedVectorStore::update_attrs_for_rowid(
+            &mut tx,
+            2,
+            &[("late_update_key", "updated_val"), ("attr_00", "v0_0")],
+        )
+        .unwrap();
+        assert_eq!(PackedVectorStore::verify_integrity(&tx).unwrap().live_rows, 9);
+        let upd_hits = PackedVectorStore::search_filtered_with_explain(
+            &tx,
+            &PackedSearchFilter {
+                scopes: Some(&["default"]),
+                attr_equals: &[("late_update_key", "updated_val")],
+                ..Default::default()
+            },
+            &q,
+            20,
+            20,
+            false,
+        )
+        .unwrap();
+        assert_eq!(upd_hits.iter().map(|h| h.rowid).collect::<Vec<_>>(), vec![2]);
+
+        // 4. Corruption checks on _fathomdb_vector_chunk_attrs.
+        {
+            // Orphan attr row
+            let sp = tx.savepoint().unwrap();
+            sp.execute(
+                "INSERT INTO _fathomdb_vector_chunk_attrs(chunk_id, attr_key, values_blob)
+                 VALUES (999, 'orphan', zeroblob(3))",
+                [],
+            )
+            .unwrap();
+            assert!(matches!(
+                PackedVectorStore::verify_integrity(&sp),
+                Err(PackedVecError::CorruptChunk { chunk_id: 999, .. })
+            ));
+        }
+        {
+            // Non-zero trailing padding bit in presence_mask (9 rows -> byte 1 bits 1..7 must be 0)
+            let sp = tx.savepoint().unwrap();
+            let mut blob: Vec<u8> = sp
+                .query_row(
+                    "SELECT values_blob FROM _fathomdb_vector_chunk_attrs
+                     WHERE chunk_id = 1 AND attr_key = 'late_label'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            blob[1] |= 0b0000_0010;
+            sp.execute(
+                "UPDATE _fathomdb_vector_chunk_attrs SET values_blob = ?1
+                 WHERE chunk_id = 1 AND attr_key = 'late_label'",
+                [blob.as_slice()],
+            )
+            .unwrap();
+            assert!(matches!(
+                PackedVectorStore::verify_integrity(&sp),
+                Err(PackedVecError::CorruptChunk { chunk_id: 1, .. })
+            ));
+        }
+        {
+            // Absent slot (bit 0) with non-zero length
+            let sp = tx.savepoint().unwrap();
+            let mut blob = vec![0u8; 2]; // 9 slots -> 2-byte mask, all bits 0
+                                         // Slot 0 has len=1 ('a'), slots 1..9 have len=0
+            blob.extend_from_slice(&1u16.to_le_bytes());
+            blob.push(b'a');
+            for _ in 1..9 {
+                blob.extend_from_slice(&0u16.to_le_bytes());
+            }
+            sp.execute(
+                "UPDATE _fathomdb_vector_chunk_attrs SET values_blob = ?1
+                 WHERE chunk_id = 1 AND attr_key = 'late_label'",
+                [blob.as_slice()],
+            )
+            .unwrap();
+            assert!(matches!(
+                PackedVectorStore::verify_integrity(&sp),
+                Err(PackedVecError::CorruptChunk { chunk_id: 1, .. })
+            ));
+        }
+        {
+            // Non-UTF8 payload
+            let sp = tx.savepoint().unwrap();
+            let mut blob = vec![0x01u8, 0x00u8]; // slot 0 present
+            blob.extend_from_slice(&1u16.to_le_bytes());
+            blob.push(0xff);
+            for _ in 1..9 {
+                blob.extend_from_slice(&0u16.to_le_bytes());
+            }
+            sp.execute(
+                "UPDATE _fathomdb_vector_chunk_attrs SET values_blob = ?1
+                 WHERE chunk_id = 1 AND attr_key = 'late_label'",
+                [blob.as_slice()],
+            )
+            .unwrap();
+            assert!(matches!(
+                PackedVectorStore::verify_integrity(&sp),
+                Err(PackedVecError::CorruptChunk { chunk_id: 1, .. })
+            ));
+        }
+
+        {
+            // All-absent (unpruned empty) attr row must fail closed in verify_integrity.
+            let sp = tx.savepoint().unwrap();
+            let mut blob = vec![0u8; 2]; // 9 slots, all bits 0
+            for _ in 0..9 {
+                blob.extend_from_slice(&0u16.to_le_bytes());
+            }
+            sp.execute(
+                "INSERT INTO _fathomdb_vector_chunk_attrs(chunk_id, attr_key, values_blob)
+                 VALUES (1, 'unpruned_empty', ?1)",
+                [blob.as_slice()],
+            )
+            .unwrap();
+            assert!(matches!(
+                PackedVectorStore::verify_integrity(&sp),
+                Err(PackedVecError::CorruptChunk { chunk_id: 1, .. })
+            ));
+        }
+
+        // 5. Delete row 9 (zeroing PII canary), delete rows 1, 3, 5, compact chunk,
+        //    and verify `late_label` is pruned completely after compaction!
+        assert!(PackedVectorStore::delete_rowid(&mut tx, 9).unwrap());
+        assert!(PackedVectorStore::delete_rowid(&mut tx, 1).unwrap());
+        assert!(PackedVectorStore::delete_rowid(&mut tx, 3).unwrap());
+        assert!(PackedVectorStore::delete_rowid(&mut tx, 5).unwrap());
+        assert_eq!(PackedVectorStore::verify_integrity(&tx).unwrap().dead_slots, 4);
+
+        let retired = PackedVectorStore::compact_dead_chunks(&mut tx, 1, 4, None).unwrap();
+        assert_eq!(retired, 1);
+        let late_label_rows: i64 = tx
+            .query_row(
+                "SELECT count(*) FROM _fathomdb_vector_chunk_attrs WHERE attr_key = 'late_label'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(late_label_rows, 0, "empty attr key should be pruned on compaction");
+        assert_eq!(PackedVectorStore::verify_integrity(&tx).unwrap().live_rows, 5);
+        tx.commit().unwrap();
+    }
+
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;").unwrap();
+    drop(conn);
+    let main_bytes = std::fs::read(&db_path).unwrap();
+    assert!(
+        !main_bytes.windows("erasure_canary_value".len()).any(|w| w == b"erasure_canary_value"),
+        "GDPR attr PII canary survived delete + compaction + vacuum"
+    );
+}
+
+#[derive(Clone, Debug)]
+enum StateOp {
+    Upsert { id: i64, seed: u64, lc: u8, tag: Option<u8>, extra_key: bool },
+    UpdateElig { id: i64, lc: u8, vf: i64, vu: i64 },
+    UpdateAttrs { id: i64, tag: Option<u8>, extra_key: bool },
+    Delete { id: i64 },
+    Compact,
+}
+
+fn op_strategy() -> impl Strategy<Value = StateOp> {
+    prop_oneof![
+        (1i64..=16, any::<u64>(), 0u8..=3, prop::option::of(0u8..=2), any::<bool>()).prop_map(
+            |(id, seed, lc, tag, extra_key)| StateOp::Upsert { id, seed, lc, tag, extra_key }
+        ),
+        (1i64..=16, 0u8..=3, -50i64..=50, 50i64..=150)
+            .prop_map(|(id, lc, vf, vu)| StateOp::UpdateElig { id, lc, vf, vu }),
+        (1i64..=16, prop::option::of(0u8..=2), any::<bool>())
+            .prop_map(|(id, tag, extra_key)| StateOp::UpdateAttrs { id, tag, extra_key }),
+        (1i64..=16).prop_map(|id| StateOp::Delete { id }),
+        Just(StateOp::Compact),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+
+    #[test]
+    fn pa_ac_09_proptest_stateful_round_trip(
+        use_sq8 in any::<bool>(),
+        chunk_rows in 2usize..=10usize,
+        ops in prop::collection::vec(op_strategy(), 1..40),
+    ) {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let qm = if use_sq8 { QuantMode::Bin1Sq8F32 } else { QuantMode::Bin1F32 };
+        PackedVectorStore::init_test_schema(&conn, 16, chunk_rows, qm).unwrap();
+
+        #[derive(Clone)]
+        struct ModelRow {
+            lc: u8,
+            vf: i64,
+            vu: i64,
+            tag: Option<String>,
+        }
+        let mut model: BTreeMap<i64, ModelRow> = BTreeMap::new();
+
+        let mut tx = conn.transaction().unwrap();
+        for op in ops {
+            match op {
+                StateOp::Upsert { id, seed, lc, tag, extra_key } => {
+                    let mut rng = SplitMix64(seed ^ (id as u64));
+                    let v = rng.next_unit_vec(16);
+                    let tag_s = tag.map(|t| if t == 0 { String::new() } else { format!("t{t}") });
+                    let mut attrs: Vec<(&str, &str)> = Vec::new();
+                    if let Some(ref ts) = tag_s {
+                        attrs.push(("tag", ts.as_str()));
+                    }
+                    if extra_key {
+                        attrs.push(("extra", "yes"));
+                    }
+                    let item = PackedVecItem {
+                        rowid: id,
+                        vector: &v,
+                        lifecycle: lc,
+                        valid_from: i64::MIN,
+                        valid_until: i64::MAX,
+                        created_at: id,
+                        status: "",
+                        attrs: &attrs,
+                    };
+                    PackedVectorStore::upsert_batch(&mut tx, "default", "doc", &[item]).unwrap();
+                    model.insert(id, ModelRow { lc, vf: i64::MIN, vu: i64::MAX, tag: tag_s });
+                }
+                StateOp::UpdateElig { id, lc, vf, vu } => {
+                    let res = PackedVectorStore::update_eligibility_for_rowid(&mut tx, id, lc, vf, vu);
+                    if let Some(m) = model.get_mut(&id) {
+                        res.unwrap();
+                        m.lc = lc;
+                        m.vf = vf;
+                        m.vu = vu;
+                    } else {
+                        prop_assert!(matches!(res, Err(PackedVecError::NotFound(_))));
+                    }
+                }
+                StateOp::UpdateAttrs { id, tag, extra_key } => {
+                    let tag_s = tag.map(|t| if t == 0 { String::new() } else { format!("t{t}") });
+                    let mut attrs: Vec<(&str, &str)> = Vec::new();
+                    if let Some(ref ts) = tag_s {
+                        attrs.push(("tag", ts.as_str()));
+                    }
+                    if extra_key {
+                        attrs.push(("extra", "yes"));
+                    }
+                    let res = PackedVectorStore::update_attrs_for_rowid(&mut tx, id, &attrs);
+                    if let Some(m) = model.get_mut(&id) {
+                        res.unwrap();
+                        m.tag = tag_s;
+                    } else {
+                        prop_assert!(matches!(res, Err(PackedVecError::NotFound(_))));
+                    }
+                }
+                StateOp::Delete { id } => {
+                    let deleted = PackedVectorStore::delete_rowid(&mut tx, id).unwrap();
+                    prop_assert_eq!(deleted, model.remove(&id).is_some());
+                }
+                StateOp::Compact => {
+                    let _ = PackedVectorStore::compact_dead_chunks(&mut tx, 1, 2, None).unwrap();
+                }
+            }
+        }
+
+        let rep = PackedVectorStore::verify_integrity(&tx).unwrap();
+        prop_assert_eq!(rep.live_rows, model.len());
+
+        // Verify filtered search returns exact set of eligible rowids with tag == Some("").
+        let q = vec![0.25f32; 16];
+        let hits = PackedVectorStore::search_filtered_with_explain(
+            &tx,
+            &PackedSearchFilter {
+                scopes: Some(&["default"]),
+                attr_equals: &[("tag", "")],
+                edge_now: 60,
+                include_out_of_window: false,
+                include_inactive: false,
+                include_superseded: false,
+                ..Default::default()
+            },
+            &q,
+            64,
+            64,
+            false,
+        )
+        .unwrap();
+        let actual: HashSet<i64> = hits.into_iter().map(|h| h.rowid).collect();
+        let expected: HashSet<i64> = model
+            .iter()
+            .filter(|(_, m)| {
+                m.lc == 0 && m.vf <= 60 && m.vu >= 60 && m.tag.as_deref() == Some("")
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        prop_assert_eq!(actual, expected);
+    }
+}

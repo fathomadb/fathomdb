@@ -2242,6 +2242,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cargo test --locked -p fathomdb-vector-simd
           cargo test --locked -p fathomdb-sdk --test slice55_shared_behavior -- --nocapture
           cargo build --locked -p fathomdb-cli --bin fathomdb
       - name: Execute candidate CLI diagnostics

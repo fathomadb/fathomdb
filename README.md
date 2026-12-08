@@ -8,7 +8,7 @@ the Python, TypeScript, or Rust application SDK.
 ## Release 0.8.35
 
 FathomDB is pre-1.0 beta; public contracts can change between micro releases.
-**0.8.35** is the current release target (newest published release: `0.8.34`).
+**0.8.35** is the current release target (newest published release: `0.8.35`).
 Store format **40** (introduced in `0.8.34`) supports
 standing multi-version migration (`37 -> 38 -> 39 -> 40`) via explicit offline
 CLI `fathomdb migrate` and opt-in SDK `Engine.open(..., migrate=True,

@@ -15,19 +15,18 @@ If you are writing a Rust application against FathomDB, depend on this crate.
 
 ## Status: pre-1.0, beta
 
-Release **0.8.35** is the current release candidate (publication pending; newest
-published release: `0.8.34`). It introduces store format **40** (`PRAGMA
-auto_vacuum = INCREMENTAL` on fresh databases), standing multi-version
-migration (`37 -> 38 -> 39 -> 40`) via explicit offline `fathomdb migrate` and
-opt-in `OpenOptions::with_migrate`, governed Day-2 maintenance
-(`Engine::backup` and `Engine::compact`), typed `MigrationError` attributes
-(`schema_version_before`, `schema_version_current`, `step_id`), `.lock`
-symlink/reparse hardening, and carries forward Schema 39 opt-in `ScopePolicy`
-caller isolation (single-scope default), `SyncMode::{Normal, Full}` WAL
-durability, `write_with_options`, `read::visibility_state`,
-`OpenOptions.create_if_missing`, `ActuationOperationV1::PutLatestState`, and
-partitioned frozen-read additive stability (`ADR #103`). Public contracts may
-change between micro releases.
+Release **0.8.35** is the newest published release (published `2026-12-08`,
+commit `48bd26010`). It ships store format **40** (`PRAGMA auto_vacuum =
+INCREMENTAL` on fresh databases), standing multi-version migration (`37 -> 38
+-> 39 -> 40`) via explicit offline `fathomdb migrate` and opt-in
+`OpenOptions::with_migrate`, governed Day-2 maintenance (`Engine::backup` and
+`Engine::compact`), typed `MigrationError` attributes (`schema_version_before`,
+`schema_version_current`, `step_id`), `.lock` symlink/reparse hardening, and
+carries forward Schema 39 opt-in `ScopePolicy` caller isolation (single-scope
+default), `SyncMode::{Normal, Full}` WAL durability, `write_with_options`,
+`read::visibility_state`, `OpenOptions.create_if_missing`,
+`ActuationOperationV1::PutLatestState`, and partitioned frozen-read additive
+stability (`ADR #103`). Public contracts may change between micro releases.
 
 ## Install
 

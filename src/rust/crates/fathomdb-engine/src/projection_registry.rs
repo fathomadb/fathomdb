@@ -1608,26 +1608,27 @@ fn project_one_attribute(
 /// projection) and `canonical_attributes.attr_value` keep the RAW value — the FTS
 /// arm distinguishes absent from present-empty by canonical_attributes row
 /// EXISTENCE instead (see [`hit_attributes_pass_filter`]).
-const ATTR_VEC0_PRESENT_MARKER: char = '\u{1}';
+const ATTR_PRESENT_MARKER: char = '\u{1}';
 
-/// 0.8.20 Slice 15e fix-3 — encode a PRESENT scalar value for the vec0 filter
-/// column / filter-value lowering (see [`ATTR_VEC0_PRESENT_MARKER`]). ABSENT is
-/// NOT encoded (it stays the bare `''` sentinel), so this is only ever called on a
+/// Encode a PRESENT scalar string value for Path A `_fathomdb_vector_chunk_attrs`
+/// filter storage / lowering (see [`ATTR_PRESENT_MARKER`]). ABSENT is NOT
+/// encoded (it stays the bare `''` sentinel), so this is only ever called on a
 /// value known to be present.
-pub(crate) fn encode_attr_vec0_present(value: &str) -> String {
+pub(crate) fn encode_vector_attr_present(value: &str) -> String {
     let mut s = String::with_capacity(value.len() + 1);
-    s.push(ATTR_VEC0_PRESENT_MARKER);
+    s.push(ATTR_PRESENT_MARKER);
     s.push_str(value);
     s
 }
 
-/// Encode a typed scalar property into the `vec0` TEXT metadata slot:
-/// - `String(s)` -> `"\u{1}" + s` (matching legacy present-string prefix)
+/// Encode a typed scalar property into the Path A `_fathomdb_vector_chunk_attrs`
+/// UTF-8 slot:
+/// - `String(s)` -> `"\u{1}" + s` (matching present-string prefix)
 /// - `Bool(true)` -> `"\u{2}b:1"`, `Bool(false)` -> `"\u{2}b:0"` (disjoint from String)
 /// - `Int` / `Float` / absent -> `""` sentinel (numeric filtering runs via `canonical_property_values`)
-pub(crate) fn encode_property_vec0_metadata(value: Option<&PropertyValue>) -> String {
+pub(crate) fn encode_vector_property_attr(value: Option<&PropertyValue>) -> String {
     match value {
-        Some(PropertyValue::String(s)) => encode_attr_vec0_present(s),
+        Some(PropertyValue::String(s)) => encode_vector_attr_present(s),
         Some(PropertyValue::Bool(true)) => "\u{2}b:1".to_string(),
         Some(PropertyValue::Bool(false)) => "\u{2}b:0".to_string(),
         Some(PropertyValue::Int(_)) | Some(PropertyValue::Float(_)) | None => String::new(),
@@ -1690,7 +1691,7 @@ pub(crate) fn extract_vector_attrs_for_node_with_registry(
             stored,
             &mut parsed_body,
         );
-        let value = encode_property_vec0_metadata(typed.as_ref());
+        let value = encode_vector_property_attr(typed.as_ref());
         if !value.is_empty() {
             attrs.push((name.clone(), value));
         }

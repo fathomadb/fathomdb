@@ -1794,11 +1794,30 @@ fn check_path_a_chunks_and_siblings(
         DataPlaneIntegrityFindingCodeV1::DenseProjectionOwnerMissing
     };
 
-    // Sub-pass A (base_sp): keyset scan over `_fathomdb_vector_chunks`.
+    // Sub-pass A (base_sp): validate default profile metadata (even on 0-chunk stores)
+    // and keyset scan over `_fathomdb_vector_chunks`.
     let sp_chunks = base_sp;
     if start_sp <= sp_chunks {
         let mut after_id = resume_li(sp_chunks, FIRST_SQLITE_ROWID);
         let mut has_id = resume_pos.is_some_and(|p| p.sp == sp_chunks && p.si > 0);
+        if !has_id {
+            let has_default_profile: bool = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM _fathomdb_embedder_profiles WHERE profile = 'default')",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|_| EngineError::Storage)?;
+            if has_default_profile
+                && crate::packed_vector::PackedVectorStore::load_meta(connection).is_err()
+            {
+                let mut item = finding(corrupt_code, DataPlaneIntegritySeverityV1::Critical);
+                if let Some(gen_id) = generation_id {
+                    item.projection_generation_id = Some(gen_id.to_string());
+                }
+                push_step_finding(findings, item, max_findings)?;
+            }
+        }
         loop {
             let sql = if has_id {
                 "SELECT chunk_id FROM _fathomdb_vector_chunks WHERE chunk_id > ?1 ORDER BY chunk_id ASC LIMIT 1"

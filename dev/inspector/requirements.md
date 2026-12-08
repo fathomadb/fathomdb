@@ -3,18 +3,18 @@ title: Inspector requirements
 date: 2026-12-08
 product: FathomDB Inspector
 target_release: 0.3.0
-desc: Product requirements and adopted scope through FathomDB 0.8.35 / Schema 40
+desc: Product requirements and adopted scope through FathomDB 0.8.36 / Schema 41
 status: ACTIVE
 ---
 
 # Inspector requirements
 
-Current delivery scope targets FathomDB `0.8.34`/`0.8.35` (Schema `40`,
-`TABLE_MANIFEST`-backed admission including `_fathomdb_schema_migrations` and
-refusing Schema `39` and older; staged Schema `41` Path A cutover lands in
-`0.8.36` Slice 50), building on `0.8.32` (Schema `39` / `R32-06`), Inspector
-`0.3.0` (`R31-08` / `AC31-60-01`..`AC31-60-09`), and the completed
-owner-adopted `0.2.0` and `0.2.1` baselines. Functional INS/V01/X, T-01–T-05,
+Current delivery scope targets FathomDB `0.8.36` (Schema `41`, `40`-table
+`TABLE_MANIFEST`-backed Path A admission without `sqlite-vec` and refusing
+Schema `40` and older), building on `0.8.34`/`0.8.35` (Schema `40`), `0.8.32`
+(Schema `39` / `R32-06`), Inspector `0.3.0` (`R31-08` /
+`AC31-60-01`..`AC31-60-09`), and the completed owner-adopted `0.2.0` and `0.2.1`
+baselines. Functional INS/V01/X, T-01–T-05,
 High investigation goals, `AC31-60-*`, `R32-06`, and `0.8.34` whole-DB backup /
 `logical-export/v2` requirements remain required; repo-level
 `dev/acceptance.md` stays locked. The five-person study remains removed by
@@ -208,14 +208,15 @@ exact-origin/policy reads have their own scope, never an invented query snapshot
 Native allocation and relaxed scratch amplification require bounded admission;
 resource refusal is explicit and does not waive positive lexical functionality.
 
-### FathomDB 0.8.34 / 0.8.35 contract additions (Schema 40 & whole-DB backup / `logical-export/v2`)
+### FathomDB 0.8.36 contract additions (Schema 41 Path A & whole-DB backup / `logical-export/v2`)
 
-FathomDB `0.8.34` (`ADR-0.8.34 #104`) upgrades Inspector onto Schema `40`
-(`compiled_schema = 40`, validated via `fathomdb_schema::TABLE_MANIFEST`
-including `_fathomdb_schema_migrations`, refusing Schema `39` and older;
-`0.8.36` Slice 50 will cut Inspector over to Schema `41` Path A without
-`sqlite-vec`) while adding two bounded whole-database Day-2 maintenance actions
-distinct from deferred arbitrary query-result sharing:
+FathomDB `0.8.36` (`ADR-0.8.36 #105`) upgrades Inspector onto Schema `41`
+(`compiled_schema = 41`, validated via the `40`-table
+`fathomdb_schema::TABLE_MANIFEST` including Path A `_fathomdb_vector_*` tables
+and `_fathomdb_schema_migrations`, refusing Schema `40` and older as well as
+rogue `vector_default*` tables, with zero `sqlite-vec` linkage) while retaining
+the two bounded whole-database Day-2 maintenance actions added in `0.8.34`
+(`ADR-0.8.34 #104`), distinct from deferred arbitrary query-result sharing:
 
 - **Whole-database hot backup (`VACUUM INTO`):** Expose a local backup trigger
   delegating to `Engine::backup` on a pooled `query_only=ON` reader connection

@@ -12,7 +12,7 @@ status: ACTIVE
 This file owns how current retrieval mechanisms compose. Public request,
 response, and error spellings remain in `dev/interfaces/`; exact result-limit
 rules are defined in [Result limits](#result-limits) below; the
-shared vector representation remains owned by [`vector.md`](vector.md).
+shared vector representation is owned by [`rust-vec-path-a-design.md`](rust-vec-path-a-design.md).
 
 ## Proposed current/history isolation
 
@@ -59,8 +59,9 @@ available attributes work without a provider.
 Independent include_superseded/include_inactive flags widen lifecycle visibility
 without weakening validity, dependency or mandatory edge-expiry rules. Historical
 property predicates use canonical rows; incomplete historical dense coverage
-uses lexical fallback. Dense direct lifecycle/validity eligibility is compiled
-inside vec0 before its cap, replacing the old whole-store eligibility scan.
+uses lexical fallback. Dense direct lifecycle/validity and dynamic `Filterable`
+eligibility are evaluated pre-KNN inside the Path A packed-BLOB chunk scanner
+before its shortlist cap, replacing the old whole-store eligibility scan.
 
 Query stop words are fixed at open, matched exactly before stemming, and
 identified by their effective hash. Context pack is a stateless SDK renderer;
@@ -116,10 +117,14 @@ partial result. The optimization does not change public ordering.
 
 ### Vector collection and fusion
 
-Vector retrieval uses the one schema-owned `vector_default` virtual table plus
-its authority sidecars. Phase 1 uses the binary shortlist; phase 2 exact-f32
-distance reranks that shortlist. Kind and declared filter attributes constrain
-the candidate statement before its limit.
+Vector retrieval uses the Schema `41` Path A packed-BLOB vector tables
+(`_fathomdb_vector_{chunks,chunk_sq8,chunk_attrs,row_loc,f32}`) plus their
+authority sidecars (`_fathomdb_vector_rows`, `_fathomdb_vector_spans`) via the
+`fathomdb-vector-simd` exact SIMD kernel. Phase 1 evaluates scope, kind,
+lifecycle/validity, and dynamic `Filterable` predicates pre-KNN while scanning
+packed 1-bit chunks (or optional `Bin1Sq8F32` SQ8 chunks) to form the shortlist;
+phase 2 exact-`f32` cosine rescoring reranks that shortlist. Kind and declared
+filter attributes constrain candidate eligibility before the shortlist cap.
 
 Contributing lexical, vector, and optional graph arms are combined by weighted
 reciprocal-rank fusion. There is no public `fusion_mode` switch. Vector-first

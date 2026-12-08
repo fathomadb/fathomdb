@@ -22,6 +22,7 @@
     "src/conformance/governed-surface-allowlist.json",
     "dev/fixtures/golden-0.8.30-schema37.sqlite",
     "dev/fixtures/golden-0.8.32-schema39.sqlite",
+    "dev/fixtures/golden-0.8.35-schema40.sqlite",
     "dev/fixtures/slice20-dependency-conformance-v1.json",
     "dev/fixtures/slice25-actuation-conformance-v1.json",
     "dev/fixtures/slice60-graph-expand-conformance-v1.json"

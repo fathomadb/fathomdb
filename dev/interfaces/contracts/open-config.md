@@ -1,7 +1,7 @@
 ---
 title: Open, Configuration & Runtime Admission Contract
-date: 2026-12-01
-target_release: 0.8.34
+date: 2026-12-08
+target_release: 0.8.36
 desc: Cross-language open boundary, EngineConfig, ScopePolicy, SyncMode, embedder/CUDA admission, OpenReport, and visibility state
 blast_radius: fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-mcp
 status: locked
@@ -15,24 +15,34 @@ Cross-language contract for `engine.open`, `engine.close`, `EngineConfig`,
 in [`rust.md`](../rust.md), [`rust-sdk.md`](../rust-sdk.md),
 [`python.md`](../python.md), and [`typescript.md`](../typescript.md).
 
-## 1. Fresh-database open boundary (Schema 40)
+## 1. Fresh-database open boundary (Schema 41)
 
-- Missing or zero-length paths bootstrap directly to **Schema `40`** with
-  `PRAGMA auto_vacuum = INCREMENTAL` when `create_if_missing = true` (default),
-  recording a `mode = 'bootstrap'` row in `_fathomdb_schema_migrations`.
+- Missing or zero-length paths bootstrap directly to **Schema `41`** with
+  `PRAGMA auto_vacuum = INCREMENTAL` and Path A packed-BLOB vector tables
+  (`_fathomdb_vector_{chunks,chunk_sq8,chunk_attrs,row_loc,f32}`) when
+  `create_if_missing = true` (default), recording a `mode = 'bootstrap'` row in
+  `_fathomdb_schema_migrations`.
 - `create_if_missing = false` (`EP-07`, `OpenOptions.with_create_if_missing`)
   refuses a missing or zero-length path with `DatabaseNotFound` before embedder
   or CUDA initialization and without creating database or `.lock` files.
 - Non-empty databases open by default **only** when effective committed
-  `PRAGMA user_version == 40`. Older schemas (`<= 39`), future schemas (`>= 41`),
+  `PRAGMA user_version == 41`. Older schemas (`<= 40`), future schemas (`>= 42`),
   or non-empty version-`0` files fail closed with `IncompatibleSchemaVersion`
-  before product mutation (cleaning up any newly created `.lock`).
-- **Opt-in migration (`HITL-1`, [`ADR-0.8.34 #104`](../../adr/ADR-0.8.34-standing-migration-and-day2-maintenance.md)):**
+  before product mutation (cleaning up any newly created `.lock`). Any Schema
+  `41` store still containing a rogue legacy `vector_default*` table fails
+  closed at open with a storage/corruption error.
+- **Opt-in migration (`HITL-1`, [`ADR-0.8.34 #104`](../../adr/ADR-0.8.34-standing-migration-and-day2-maintenance.md), [`ADR-0.8.36 #105`](../../adr/ADR-0.8.36-path-a-vector-storage.md) `H2` carve-out):**
   Callers may opt in on `OpenOptions` / top-level `Engine.open` via
   `migrate = true` + an explicit `migrate_backup_dir` (never on `EngineConfig`;
   fails closed if `migrate_backup_dir` is omitted or collides with the live DB's
-  parent directory). Offline CLI upgrades run via `fathomdb migrate`
-  ([`cli.md`](../cli.md)). `fathomdb-mcp` stays strictly `CurrentOnly`.
+  parent directory). Because `sqlite-vec` is strictly CLI-only (`legacy-vec0-migrate`)
+  starting in Schema `41`, SDK `migrate = true` opens on pre-`41` (`37..=40`)
+  stores fail closed with `IncompatibleSchemaVersion` directing callers to run
+  offline `fathomdb migrate --backup-dir <dir> <db>` (without mutating the
+  store or creating a backup), while remaining a no-op on already-current
+  Schema `41` stores and ready for future `41 -> 42+` upgrades. Offline CLI
+  upgrades run via `fathomdb migrate` ([`cli.md`](../cli.md)). `fathomdb-mcp`
+  stays strictly `CurrentOnly`.
 - Open validates file header/schema/WAL integrity, acquires `<db>.lock`, verifies
   stored embedder compatibility, and starts readers (`8` dedicated workers) and
   projection workers. See [`engine.md`](../../design/engine.md) and

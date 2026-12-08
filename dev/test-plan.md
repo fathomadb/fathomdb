@@ -17,19 +17,22 @@ are owned by accepted [ADRs](adr/ADR-0.6.0-decision-index.md), maintained
 [interfaces](interfaces/README.md) (shared capability contracts under
 `interfaces/contracts/` and thin deltas including [rust.md](interfaces/rust.md)),
 and the [active architecture](design/fathomdb-data-plane-architecture-v2.md).
-Release `0.8.34` admits Schema `40` (with offline `fathomdb migrate` and opt-in
-`Engine.open(..., migrate=True, migrate_backup_dir=...)` for explicitly
-supported prior versions, amended by `ADR-0.8.36 #105` so `< 41 -> >= 41`
-upgrades are CLI-only via `legacy-vec0-migrate`), `logical_id`-alone active
-identity, engine-enforced caller `scope`, built-in-provider-or-none admission,
-hot `Engine.backup()`, bounded `Engine.compact()`, streaming
-`fathomdb.logical-export/v2`, and explicit maintenance as documented there. Release `0.8.35` adds audited
-cross-platform competitive and SDK/MCP benchmark suites (`experiments/`,
-`tests/experiments/`), and `0.8.36` executes Phase 1 repo/security/benchmark
-fixes and engine integration-test consolidation (`Slices 10–20`) followed by
-Phase 2 Path A Rust vector storage and SIMD equivalence/verification
-(`Schema 40 -> 41`, `Slices 30–70`). Current release-local needs and
-requirements live in the [0.8.36 release plan](plans/0.8.36/plan.md).
+The current `0.8.36` workspace admits Schema `41` (Path A packed-BLOB vectors,
+`40`-table `TABLE_MANIFEST`; published `0.8.35` ships Schema `40`) with offline
+`fathomdb migrate` (`37..=40 -> 41`, CLI-only `legacy-vec0-migrate`) and opt-in
+`Engine.open(..., migrate=True, migrate_backup_dir=...)` (`ADR-0.8.34 #104`,
+amended by `ADR-0.8.36 #105` so `< 41 -> >= 41` upgrades are CLI-only),
+`logical_id`-alone active identity, engine-enforced caller `scope`,
+built-in-provider-or-none admission, hot `Engine.backup()`, bounded
+`Engine.compact()`, streaming `fathomdb.logical-export/v2`, and explicit
+maintenance as documented there. Release `0.8.35` (published `2026-12-08`,
+`48bd26010`) shipped audited cross-platform competitive and SDK/MCP benchmark
+suites (`experiments/`, `tests/experiments/`), and `0.8.36` executes Phase 1
+repo/security/benchmark fixes and engine integration-test consolidation
+(`Slices 10–20`) followed by Phase 2 Path A Rust vector storage and SIMD
+equivalence/verification (`Schema 40 -> 41`, `Slices 30–70`). Current
+release-local needs and requirements live in the
+[0.8.36 release plan](plans/0.8.36/plan.md).
 Historical migration fixtures do not establish a general public upgrade path;
 global acceptance IDs and thresholds are unchanged.
 
@@ -261,15 +264,15 @@ The existing 0.6.0 scaffold crates (`fathomdb-cli`, `fathomdb-embedder-api`,
 `fathomdb-embedder`, and `src/ts`) should be shaped in place rather than
 created from scratch.
 
-## 0.8.34 Operational Test Architecture & Coverage Matrix
+## 0.8.36 Operational Test Architecture & Coverage Matrix
 
 The table below documents **what gets tested** and **how it gets tested** across
-the `0.8.34` (Schema `40`) workspace, release artifacts, external-database exit
-path, and `fathomdb-inspector`.
+the `0.8.36` (Schema `41` Path A) workspace, release artifacts,
+external-database exit path, and `fathomdb-inspector`.
 
 | Surface / Layer | What gets tested | How it gets tested (canonical commands & suites) | Execution tier |
 | --- | --- | --- | --- |
-| Rust engine, schema, CLI, SDK, MCP | Schema 37/38/39 -> 40 migrations (`dev/fixtures/golden-0.8.30-schema37.sqlite`, `golden-0.8.31-schema38.sqlite`, `golden-0.8.32-schema39.sqlite`), frozen Schema-40 fixture & staged `40 -> 41` Path A migration (`dev/fixtures/golden-0.8.35-schema40.sqlite`), `fathomdb-vector-simd` SIMD/portable/proptest kernels, `packed_vector` `PA-AC-01`..`09` + `SAVEPOINT` upserts, `.config/nextest.toml` selector gate, hot `Engine::backup()`, bounded `Engine::compact()`, `fathomdb.logical-export/v2` export/import, multi-DB combine safety invariants, retrieval/graph/provenance/erasure/MCP contracts, module boundaries, clippy, rustfmt, ruff, pyright, tsc, markdown/docs | `./scripts/agent-verify.sh` (fast local loop); `AGENT_LONG=1 ./scripts/check.sh` (full evidence gate adding AC-021 60 s window, AC-059b ~1000-iteration cursor race, AC-081a/b absolute read comparison, and `mkdocs build --strict`) | Local dev + `.github/workflows/ci.yml` |
+| Rust engine, schema, CLI, SDK, MCP | Schema `37/38/39/40 -> 41` Path A migrations (`dev/fixtures/golden-0.8.30-schema37.sqlite`, `golden-0.8.31-schema38.sqlite`, `golden-0.8.32-schema39.sqlite`, `golden-0.8.35-schema40.sqlite`), `fathomdb-vector-simd` SIMD/portable/proptest kernels, `packed_vector` `PA-AC-01`..`09` + `SAVEPOINT` upserts, `.config/nextest.toml` selector gate, hot `Engine::backup()`, bounded `Engine::compact()`, `fathomdb.logical-export/v2` export/import, multi-DB combine safety invariants, retrieval/graph/provenance/erasure/MCP contracts, module boundaries, clippy, rustfmt, ruff, pyright, tsc, markdown/docs | `./scripts/agent-verify.sh` (fast local loop); `AGENT_LONG=1 ./scripts/check.sh` (full evidence gate adding AC-021 60 s window, AC-059b ~1000-iteration cursor race, AC-081a/b absolute read comparison, and `mkdocs build --strict`) | Local dev + `.github/workflows/ci.yml` |
 | Concurrency & crash durability | Constrained-CPU / 2-core lock and reader contention; power-cut crash recovery under write/WAL/checkpoint load | `scripts/check-low-core-concurrency.sh`; `dm-flakey` KVM power-cut durability campaign | Local hardware / KVM release gate |
 | Python & TypeScript bindings + installed-package consumer smokes | Real installed wheel/npm/crate consumer lifecycles: version pinning, native binary identity, Linux glibc floor, CLI co-install, two-process `write`/`reopen`, trace/explain/refusals, `Engine.backup()` (`.sha256` receipt + snapshot reopen), `Engine.compact(64)`, and conditional Schema 39 -> 40 `migrate=True` upgrade | `scripts/release/smoke/smoke-pypi-wheel.{sh,ps1}` (`registry-python.py` + `src/python/tests/smoke_slice55_installed.py`), `scripts/release/smoke/smoke-npm-package.{sh,ps1}` (`registry-node.mjs`), `scripts/release/smoke/smoke-crates-sdk.sh` (`registry-sdk.rs`), `scripts/release/smoke/smoke-cli-wheel-migrate.{sh,ps1}`; structural & compile checks via `scripts/tests/test_smoke_scripts.sh`, `scripts/tests/test_pypi_smoke_shell.sh`, `scripts/check-release-smoke-sdk-compile.sh`, `scripts/check-release-contract-truth.py`, `scripts/agent-lint-shell.sh` | Local pre-tag + `.github/workflows/release.yml` post-publish |
 | Live PostgreSQL + `pgvector` exit parity | End-to-end `fathomdb export --include-vectors` -> manifest SHA-256 verification -> live PostgreSQL + `pgvector` load using the exact DDL and streaming NDJSON + `vectors.f32.bin` (`:.9g`) recipe from `docs/operations/postgres-exit-and-combine.md`; asserts exact parity on active/total counts, named & anonymous (`IS NULL`) lookups, typed JSONB `properties` predicates, and cosine `<=>` top-k vector ordering | `.venv/bin/python scripts/tests/test_postgres_pgvector_parity.py` (supports `FATHOMDB_TEST_PG_DSN` in an isolated temp schema or ephemeral rootless `podman`/`docker` `pgvector/pgvector:pg16` container); offline streaming & multi-DB combine suite in `src/python/tests/test_slice50_postgres_exit_and_combine.py` | Local container / DSN pre-tag gate + `pytest` |

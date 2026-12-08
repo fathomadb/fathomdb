@@ -47,17 +47,20 @@ def test_old_root_decoy_does_not_satisfy_moved_projector_owner(tmp_path: Path) -
 
 
 def test_vector_writer_mutation_is_owned_by_vector_storage(tmp_path: Path) -> None:
-    site = audit.MutationSite("vector_storage.rs", "write_vector_for_test", "INSERT INTO", "vector_default")
-    assert site in audit.PRODUCTION_INVENTORY
-    assert audit.MutationSite("lib.rs", "write_vector_for_test", "INSERT INTO", "vector_default") not in audit.PRODUCTION_INVENTORY
+    assert "vector_default" not in audit.SERVING_VIRTUAL_TABLES
+    assert audit.PRODUCTION_HELPER_CALLERS["delete_vector_partition_row"][
+        "vector_storage.rs", "delete_vector_record_rows"
+    ] == 1
+    assert audit.PRODUCTION_HELPER_CALLERS["delete_vector_partition_row"][
+        "open.rs", "prune_orphaned_edge_vectors"
+    ] == 1
     (tmp_path / "lib.rs").write_text(
-        'fn write_vector_for_test() { let _ = "INSERT INTO vector_default("; }', encoding="utf-8"
+        "fn leak(tx: &Db) { delete_vector_partition_row(tx, 1); }", encoding="utf-8"
     )
-    (tmp_path / "vector_storage.rs").write_text("fn write_vector_for_test() {}", encoding="utf-8")
     with pytest.raises(audit.VirtualMutationAuditError, match="unclassified"):
         audit.validate_engine_tree(
             tmp_path,
-            inventory=[site],
+            inventory=[],
             helper_callers={helper: Counter() for helper in audit.HELPERS},
         )
 
@@ -66,7 +69,7 @@ def test_vector_writer_mutation_is_owned_by_vector_storage(tmp_path: Path) -> No
     ("relative_path", "source"),
     [
         ("new_module.rs", 'fn leak(tx: &Db) { tx.execute("DELETE FROM search_index", []); }'),
-        ("raw.rs", 'fn leak(tx: &Db) { tx.execute(r#"UPDATE vector_default SET status = \'x\'"#, []); }'),
+        ("raw.rs", 'fn leak(tx: &Db) { tx.execute(r#"UPDATE search_index_v2 SET body = \'x\'"#, []); }'),
         ("ddl.rs", 'fn leak(tx: &Db) { tx.execute("DROP TABLE property_search_index", []); }'),
         ("caller.rs", "fn leak(tx: &Db) { delete_vector_partition_row(tx, 1); }"),
         (

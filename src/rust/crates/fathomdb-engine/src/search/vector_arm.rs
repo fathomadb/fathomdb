@@ -7,7 +7,7 @@ use crate::packed_vector::{PackedSearchFilter, PackedVecError, PackedVectorStore
 use crate::projection_commit::projection_physical_tuple_is_empty;
 use crate::projection_generation::{member_completion, Completion, ProjectionRuntimeStateV1};
 use crate::projection_registry::vector_projection_declared;
-use crate::projection_registry::{encode_attr_vec0_present, encode_property_vec0_metadata};
+use crate::projection_registry::{encode_vector_attr_present, encode_vector_property_attr};
 use crate::properties::decode_properties_row_col;
 use crate::search_types::{
     SearchHit, SoftFallback, SoftFallbackBranch, TOP_K_BIT_CANDIDATES, VECTOR_FUSION_POOL,
@@ -166,11 +166,11 @@ pub(super) fn execute_vector_arm(
             let mut attr_owned: Vec<(String, String)> = Vec::new();
             if let Some(f) = filter {
                 for (name, value) in &f.attributes {
-                    attr_owned.push((name.clone(), encode_attr_vec0_present(value)));
+                    attr_owned.push((name.clone(), encode_vector_attr_present(value)));
                 }
                 for pred in &f.property_predicates {
                     attr_owned
-                        .push((pred.key.clone(), encode_property_vec0_metadata(Some(&pred.value))));
+                        .push((pred.key.clone(), encode_vector_property_attr(Some(&pred.value))));
                 }
             }
             let attr_refs: Vec<(&str, &str)> =
@@ -191,7 +191,7 @@ pub(super) fn execute_vector_arm(
                 tx,
                 &packed_filter,
                 query_vector,
-                TOP_K_BIT_CANDIDATES,
+                candidate_limit,
                 candidate_limit,
                 explain,
             )
@@ -470,4 +470,81 @@ fn cosine_similarity_from_distance_contract_and_sqlite_vec_truth_table() {
     assert_eq!(query_cos(&[0.0; 8], &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), None);
     assert_eq!(query_cos(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], &[0.0; 8]), None);
     assert_eq!(query_cos(&[0.0; 8], &[0.0; 8]), None);
+}
+
+#[test]
+fn vector_arm_phase1_respects_candidate_limit_above_top_k_bit_candidates() {
+    use crate::packed_vector::PackedVecItem;
+    use crate::scope::ScopePredicate;
+    use crate::temporal::ReadView;
+
+    let mut conn = Connection::open_in_memory().unwrap();
+    fathomdb_schema::migrate(&conn).unwrap();
+    conn.execute(
+        "INSERT INTO _fathomdb_embedder_profiles(profile, name, revision, dimension, mean_vec, chunk_rows, quant_mode, model_blob)
+         VALUES('default', 'test-embed', 'rev1', 4, NULL, 256, 'bin1_f32', NULL)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO _fathomdb_vector_kinds(kind, profile, created_at) VALUES('note', 'default', 1000)",
+        [],
+    )
+    .unwrap();
+
+    let count = TOP_K_BIT_CANDIDATES + 28; // 220 > 192
+    let mut vecs: Vec<[f32; 4]> = Vec::with_capacity(count);
+    for i in 0..count {
+        let cursor = (i + 1) as i64;
+        conn.execute(
+            "INSERT INTO canonical_nodes(write_cursor, scope, kind, row_kind, logical_id, body, state)
+             VALUES(?1, '', 'note', 'leaf', ?2, ?3, 'active')",
+            rusqlite::params![cursor, format!("n-{cursor}"), format!("body {cursor}")],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO _fathomdb_vector_rows(rowid, kind, write_cursor) VALUES(?1, 'note', ?1)",
+            [cursor],
+        )
+        .unwrap();
+        vecs.push([1.0, (i as f32) * 0.001, 0.0, 0.0]);
+    }
+    let items: Vec<PackedVecItem<'_>> = (0..count)
+        .map(|i| PackedVecItem {
+            rowid: (i + 1) as i64,
+            vector: &vecs[i],
+            lifecycle: 0,
+            valid_from: i64::MIN,
+            valid_until: i64::MAX,
+            created_at: 1000,
+            status: "",
+            attrs: &[],
+        })
+        .collect();
+    PackedVectorStore::upsert_batch_with_source_type_on_conn(&conn, "", "note", "article", &items)
+        .unwrap();
+
+    let tx = conn.transaction().unwrap();
+    let out = match execute_vector_arm(
+        &tx,
+        Some(&[1.0, 0.0, 0.0, 0.0]),
+        false,
+        count,
+        count,
+        None,
+        FrozenView { view: ReadView::default(), now: Some(1000), edge_now: 1000 },
+        Some(1000),
+        &ScopePredicate::unscoped(),
+        true,
+        &|_, _| String::new(),
+        false,
+    ) {
+        Ok(out) => out,
+        Err(_) => panic!("execute_vector_arm failed"),
+    };
+    assert_eq!(
+        out.hits.len(),
+        count,
+        "Phase-1 shortlist must honor candidate_limit ({count}) > TOP_K_BIT_CANDIDATES ({TOP_K_BIT_CANDIDATES})"
+    );
 }

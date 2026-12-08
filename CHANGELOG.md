@@ -22,8 +22,24 @@ AC-050c) gates merges against this invariant.
   SDK/facade/MCP/Inspector builds, and adds offline `S41-PATH-A-VECTOR`
   `37..=40 -> 41` migration in `fathomdb migrate` (behind CLI-only
   `legacy-vec0-migrate`).
+- **Published `fathomdb-vector-simd` Crate (`H2`):** Promoted the zero-dependency
+  AVX2+FMA / NEON / portable exact SIMD kernel crate (`fathomdb-vector-simd`,
+  `publish = true`) for Hamming/SQ8/cosine rescoring and 1-bit/SQ8 packing.
 - **Operator Vector Rebuild (`H4`):** Added `Engine::rebuild_vectors`,
   `RebuildKind::Vectors`, and `fathomdb recover --accept-data-loss --rebuild-vectors`.
+- **Cross-Language `FilterTerm::Property` & `read.list` Parity (`Slice 51`, `F4`):**
+  Exposed `fathomdb.filter.Property` in Python and `{ term: "property",
+  predicate }` in TypeScript across `search`, `read.list`, and `SearchFilter`
+  round-trip conversion helpers, plus `read.list` `filter`/`view` parity across
+  Rust, Python, and TypeScript.
+
+### Changed
+
+- **Indexed Property-Filtered Pagination (`Slice 51`, `F1`):** Updated
+  `read.canonical_page` and `read.list` equality/range property filters to drive
+  from `canonical_property_values_*_idx` covering indexes with `ORDER BY
+  write_cursor ASC` parity and unary `+write_cursor` anti-transitive planning
+  guards.
 
 ### Removed
 
@@ -37,13 +53,13 @@ AC-050c) gates merges against this invariant.
   `fathomdb-py`, `fathomdb-napi`, `fathomdb-mcp`, and `fathomdb-inspector`
   builds do not link or initialize `sqlite-vec`.
 
-## 0.8.35 — 2026-12-07
+## 0.8.35 — 2026-12-08
 
-Prepared on `dev/0.8.35` (registry publication on `crates.io`, PyPI, npm, GitHub
-Releases, and Jetson Tegra Pages remains pending `v0.8.35` tag). Keeps Schema
-**40** frozen from `0.8.34` and delivers publishable cross-platform
-benchmarking (`docs/benchmarks/index.md`), runner/driver parity upgrades, and
-six pre-1.0 verification hardening harnesses.
+Published `2026-12-08` (`v0.8.35`, commit `48bd26010`) across `crates.io`, PyPI
+(`fathomdb`, `fathomdb-cli`, `fathomdb-mcp`), npm (`latest`), GitHub Releases,
+and Jetson Tegra Pages. Keeps Schema **40** frozen from `0.8.34` and delivers
+publishable cross-platform benchmarking (`docs/benchmarks/index.md`),
+runner/driver parity upgrades, and six pre-1.0 verification hardening harnesses.
 
 ### Added
 
@@ -70,8 +86,8 @@ six pre-1.0 verification hardening harnesses.
 
 - **Version & Documentation Lockstep:** Bumped workspace version from `0.8.34`
   to `0.8.35` across crates, Python/TypeScript bindings, generated-doc
-  templates, and public/package documentation (retaining `Newest published
-  release: 0.8.34` until `v0.8.35` publication).
+  templates, and public/package documentation (published `2026-12-08` at
+  `48bd26010`).
 
 ## 0.8.34 — 2026-12-04
 

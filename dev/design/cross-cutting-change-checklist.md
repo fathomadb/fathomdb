@@ -31,10 +31,10 @@ Every shared cross-language contract lives under `dev/interfaces/contracts/`
 Whenever adding, renaming, or retiring a SQLite table, virtual table, trigger,
 or schema version:
 
-1. Update the schema DDL, `SCHEMA_VERSION` (`40`), `MIGRATIONS`,
+1. Update the schema DDL, `SCHEMA_VERSION` (`41`), `MIGRATIONS`,
    `UPGRADE_STEPS`, `FTS5_VIRTUAL_TABLES`, `BUILTIN_NON_VISIBILITY_TRIGGERS`,
-   and single-source `TABLE_MANIFEST` (`36` tables: `31` regular + `5` virtual; `20`
-   visibility-trigger tables / `60` triggers) in
+   and single-source `TABLE_MANIFEST` (`40` tables: `36` regular + `4` FTS5
+   virtual; `20` visibility-trigger tables / `60` triggers) in
    `src/rust/crates/fathomdb-schema/src/lib.rs` and
    `src/rust/crates/fathomdb-schema/src/schema/{manifest,migrations,triggers}.rs`
    (additive-only when staying on
@@ -53,7 +53,7 @@ or schema version:
    and `sqlite_master` audit tests
    (`src/rust/crates/fathomdb-engine/tests/op_hooks_suite/slice38_erasure_and_audit.rs`) cover
    every object with zero uncategorized tables.
-3. Keep Schema 40 / `ADR #103` & `ADR #104` visibility, CLI migration, and Inspector
+3. Keep Schema 41 / `ADR #103`, `ADR #104`, & `ADR #105` visibility, CLI migration, and Inspector
    admission touchpoints synchronized across crates:
    - `_fathomdb_scope_visibility_watermarks` (`WITHOUT ROWID`) and
      `_fathomdb_read_visibility_state.{global_struct_gen, global_struct_nonce}`;

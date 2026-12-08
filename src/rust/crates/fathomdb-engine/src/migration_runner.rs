@@ -451,7 +451,7 @@ fn verify_40_post(conn: &Connection) -> Result<(), String> {
 }
 
 /// Validate a non-empty `vec0` `attr_<hex>` value matches the canonical
-/// `encode_property_vec0_metadata` prefix contract (`\u{1}...` for `String`,
+/// `encode_vector_property_attr` prefix contract (`\u{1}...` for `String`,
 /// `\u{2}b:0` / `\u{2}b:1` for `Bool`).
 #[cfg(feature = "legacy-vec0-migrate")]
 fn is_valid_tagged_vector_attr_value(val: &str) -> bool {
@@ -492,11 +492,12 @@ pub(crate) fn apply_41_pre_stamp(conn: &Connection) -> Result<usize, String> {
         mean_vec: Option<Vec<u8>>,
         chunk_rows: i64,
         quant_mode: String,
+        model_blob: Option<Vec<u8>>,
     }
 
     let profile: Option<DefaultEmbedderProfileRow> = conn
         .query_row(
-            "SELECT name, revision, dimension, mean_vec, chunk_rows, quant_mode
+            "SELECT name, revision, dimension, mean_vec, chunk_rows, quant_mode, model_blob
              FROM _fathomdb_embedder_profiles WHERE profile = 'default'",
             [],
             |row| {
@@ -507,6 +508,7 @@ pub(crate) fn apply_41_pre_stamp(conn: &Connection) -> Result<usize, String> {
                     mean_vec: row.get(3)?,
                     chunk_rows: row.get(4)?,
                     quant_mode: row.get(5)?,
+                    model_blob: row.get(6)?,
                 })
             },
         )
@@ -514,7 +516,8 @@ pub(crate) fn apply_41_pre_stamp(conn: &Connection) -> Result<usize, String> {
         .map_err(|err| format!("failed to query _fathomdb_embedder_profiles: {err}"))?;
 
     // Validate default embedder profile whenever present (including embedder=None stores
-    // that previously initialized a profile row).
+    // that previously initialized a profile row) with the same bounds enforced by
+    // `PackedVectorStore::load_meta` and `open::check_embedder_profile`.
     let validated_profile: Option<(usize, usize)> = if let Some(DefaultEmbedderProfileRow {
         ref name,
         ref revision,
@@ -522,21 +525,31 @@ pub(crate) fn apply_41_pre_stamp(conn: &Connection) -> Result<usize, String> {
         ref mean_vec,
         chunk_rows,
         ref quant_mode,
+        ref model_blob,
     }) = profile
     {
-        if dim_i64 <= 0 {
+        if dim_i64 <= 0 || dim_i64 > crate::packed_vector::MAX_PROFILE_DIMENSION as i64 {
             return Err(format!(
                 "invalid _fathomdb_embedder_profiles.dimension={dim_i64} for 'default' profile"
             ));
         }
-        if chunk_rows <= 0 {
+        if chunk_rows <= 0 || chunk_rows > crate::packed_vector::MAX_CHUNK_ROWS as i64 {
             return Err(format!(
                 "invalid _fathomdb_embedder_profiles.chunk_rows={chunk_rows} for 'default' profile"
             ));
         }
-        QuantMode::parse(quant_mode).map_err(|err| {
+        let parsed_mode = QuantMode::parse(quant_mode).map_err(|err| {
             format!("invalid _fathomdb_embedder_profiles.quant_mode {quant_mode:?}: {err}")
         })?;
+        match parsed_mode {
+            QuantMode::Bin1F32 | QuantMode::Bin1Sq8F32 => {
+                if model_blob.is_some() {
+                    return Err(format!(
+                        "unexpected non-null _fathomdb_embedder_profiles.model_blob under quant_mode={quant_mode:?}"
+                    ));
+                }
+            }
+        }
         let dim = usize::try_from(dim_i64).map_err(|_| format!("dimension overflow: {dim_i64}"))?;
         let dim_u32 =
             u32::try_from(dim_i64).map_err(|_| format!("dimension u32 overflow: {dim_i64}"))?;
@@ -581,6 +594,9 @@ pub(crate) fn apply_41_pre_stamp(conn: &Connection) -> Result<usize, String> {
                 "refusing Schema 41 migration: vector_default is absent but _fathomdb_vector_rows has {orphan_rows} row(s)"
             ));
         }
+        crate::vector_storage::record_vector_attr_digest(conn).map_err(|err| {
+            format!("failed to record Path A vector attr digest during 40->41: {err}")
+        })?;
         guard.finish()?;
         return Ok(0);
     }
@@ -872,6 +888,20 @@ pub(crate) fn apply_41_pre_stamp(conn: &Connection) -> Result<usize, String> {
             .map_err(|err| format!("failed to zero vector_default rows before drop: {err}"))?;
         conn.execute("DROP TABLE vector_default", [])
             .map_err(|err| format!("failed to drop vector_default virtual table: {err}"))?;
+
+        let desired_attrs = crate::vector_storage::desired_vector_attr_names(conn)
+            .map_err(|err| format!("failed to read Filterable projections during 40->41: {err}"))?;
+        if desired_attrs.len() > attr_cols.len() {
+            // Schema-40 vec0 held at most 8 Filterable attr columns; backfill any 9th+ keys
+            // into Path A `_fathomdb_vector_chunk_attrs` and record the durable spec digest.
+            crate::vector_storage::reconcile_vector_attr_columns(conn, dim as u32).map_err(
+                |err| format!("failed to reconcile Path A vector attrs during 40->41: {err}"),
+            )?;
+        } else {
+            crate::vector_storage::record_vector_attr_digest(conn).map_err(|err| {
+                format!("failed to record Path A vector attr digest during 40->41: {err}")
+            })?;
+        }
 
         guard.finish()?;
         Ok(scanned_count)

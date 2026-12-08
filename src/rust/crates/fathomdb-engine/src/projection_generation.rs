@@ -1318,6 +1318,15 @@ pub(crate) fn member_completion(
         )
         .optional()
         .map_err(|_| EngineError::Storage)?;
+    let has_any_physical: bool = physical.is_some()
+        || connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc WHERE rowid = ?1)
+                     OR EXISTS(SELECT 1 FROM _fathomdb_vector_f32 WHERE rowid = ?1)",
+                [cursor],
+                |row| row.get(0),
+            )
+            .map_err(|_| EngineError::Storage)?;
     let enrolled: bool = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_kinds WHERE kind=?1)",
@@ -1335,6 +1344,7 @@ pub(crate) fn member_completion(
         terminal.as_deref(),
         sidecar.as_ref().map(|(rowid, kind)| (kind.as_str(), *rowid == cursor)),
         physical.as_ref().map(|(source_type, kind)| (source_type.as_str(), kind.as_str())),
+        has_any_physical,
         (expected_kind, expected_source_type.as_ref()),
         is_edge,
         enrolled,
@@ -1342,10 +1352,12 @@ pub(crate) fn member_completion(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn classify_completion(
     terminal: Option<&str>,
     sidecar: Option<(&str, bool)>,
     physical: Option<(&str, &str)>,
+    has_any_physical: bool,
     (expected_kind, expected_source_type): (&str, &str),
     is_edge: bool,
     enrolled: bool,
@@ -1360,16 +1372,16 @@ fn classify_completion(
     {
         return Ok(Completion::Complete);
     }
-    if terminal == Some("failed") && sidecar.is_none() && physical.is_none() {
+    if terminal == Some("failed") && sidecar.is_none() && !has_any_physical {
         return Ok(Completion::Failed);
     }
-    if terminal.is_none() && sidecar.is_none() && physical.is_none() && enrolled {
+    if terminal.is_none() && sidecar.is_none() && !has_any_physical && enrolled {
         return Ok(Completion::Pending);
     }
     if !is_edge
         && terminal == Some("up_to_date")
         && sidecar.is_none()
-        && physical.is_none()
+        && !has_any_physical
         && !enrolled
         && runtime_state != ProjectionRuntimeStateV1::Usable
     {
@@ -1555,6 +1567,7 @@ fn unregistered_node_completion_sql(scope: &crate::scope::ScopePredicate) -> Str
                pt.state AS terminal,vr.rowid AS sidecar_rowid,vr.kind AS sidecar_kind,
                CASE WHEN vf.rowid IS NOT NULL THEN vc.source_type END AS physical_source_type,
                CASE WHEN vf.rowid IS NOT NULL THEN vc.kind END AS physical_kind,
+               (vrl.rowid IS NOT NULL OR vf_any.rowid IS NOT NULL) AS has_any_physical,
                (vk.kind IS NOT NULL) AS enrolled
         FROM canonical_nodes n
         LEFT JOIN _fathomdb_projection_terminal pt ON pt.write_cursor=n.write_cursor
@@ -1562,6 +1575,7 @@ fn unregistered_node_completion_sql(scope: &crate::scope::ScopePredicate) -> Str
         LEFT JOIN _fathomdb_vector_row_loc vrl ON vrl.rowid=n.write_cursor
         LEFT JOIN _fathomdb_vector_chunks vc ON vc.chunk_id=vrl.chunk_id
         LEFT JOIN _fathomdb_vector_f32 vf ON vf.rowid=vrl.rowid
+        LEFT JOIN _fathomdb_vector_f32 vf_any ON vf_any.rowid=n.write_cursor
         LEFT JOIN _fathomdb_vector_kinds vk ON vk.kind=n.kind AND vk.kind<>'edge_fact'
         WHERE ({scope_sql})
           AND n.row_kind IN ('leaf','coverage')
@@ -1580,11 +1594,11 @@ fn unregistered_node_completion_sql(scope: &crate::scope::ScopePredicate) -> Str
             AND physical_source_type=expected_source_type
             AND physical_kind=expected_kind,0) AS complete,
           COALESCE(terminal='failed' AND sidecar_rowid IS NULL
-            AND physical_source_type IS NULL,0) AS failed,
+            AND NOT has_any_physical,0) AS failed,
           COALESCE(((terminal IS NULL AND sidecar_rowid IS NULL
-              AND physical_source_type IS NULL AND enrolled)
+              AND NOT has_any_physical AND enrolled)
             OR (terminal='up_to_date' AND sidecar_rowid IS NULL
-              AND physical_source_type IS NULL AND NOT enrolled AND ?2=0)),0) AS pending
+              AND NOT has_any_physical AND NOT enrolled AND ?2=0)),0) AS pending
         FROM members
       )
       SELECT COALESCE(SUM(pending),0),COALESCE(SUM(failed),0),
@@ -1619,6 +1633,7 @@ fn unregistered_edge_completion_sql(scope: &crate::scope::ScopePredicate) -> Str
                vr.rowid AS sidecar_rowid,vr.kind AS sidecar_kind,
                CASE WHEN vf.rowid IS NOT NULL THEN vc.source_type END AS physical_source_type,
                CASE WHEN vf.rowid IS NOT NULL THEN vc.kind END AS physical_kind,
+               (vrl.rowid IS NOT NULL OR vf_any.rowid IS NOT NULL) AS has_any_physical,
                (vk.kind IS NOT NULL) AS enrolled
         FROM canonical_edges e
         LEFT JOIN _fathomdb_projection_terminal pt ON pt.write_cursor=e.write_cursor
@@ -1626,6 +1641,7 @@ fn unregistered_edge_completion_sql(scope: &crate::scope::ScopePredicate) -> Str
         LEFT JOIN _fathomdb_vector_row_loc vrl ON vrl.rowid=e.write_cursor
         LEFT JOIN _fathomdb_vector_chunks vc ON vc.chunk_id=vrl.chunk_id
         LEFT JOIN _fathomdb_vector_f32 vf ON vf.rowid=vrl.rowid
+        LEFT JOIN _fathomdb_vector_f32 vf_any ON vf_any.rowid=e.write_cursor
         LEFT JOIN _fathomdb_vector_kinds vk ON vk.kind='edge_fact'
         WHERE ({scope_sql})
           AND e.body IS NOT NULL
@@ -1642,9 +1658,9 @@ fn unregistered_edge_completion_sql(scope: &crate::scope::ScopePredicate) -> Str
             AND sidecar_kind='edge_fact' AND physical_source_type='edge_fact'
             AND physical_kind='edge_fact' AND enrolled,0) AS complete,
           COALESCE(terminal='failed' AND sidecar_rowid IS NULL
-            AND physical_source_type IS NULL,0) AS failed,
+            AND NOT has_any_physical,0) AS failed,
           COALESCE(terminal IS NULL AND sidecar_rowid IS NULL
-            AND physical_source_type IS NULL AND enrolled,0) AS pending
+            AND NOT has_any_physical AND enrolled,0) AS pending
         FROM members
       )
       SELECT COALESCE(SUM(pending),0),COALESCE(SUM(failed),0),
@@ -1718,7 +1734,13 @@ fn empty_physical_fast_path(
         .query_row("SELECT COUNT(*) FROM _fathomdb_vector_rows", [], |row| row.get(0))
         .map_err(|_| EngineError::Storage)?;
     let physical_rows: u64 = connection
-        .query_row("SELECT COUNT(*) FROM _fathomdb_vector_row_loc", [], |row| row.get(0))
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM _fathomdb_vector_row_loc)
+                  + (SELECT COUNT(*) FROM _fathomdb_vector_f32)
+                  + (SELECT COUNT(*) FROM _fathomdb_vector_chunks)",
+            [],
+            |row| row.get(0),
+        )
         .map_err(|_| EngineError::Storage)?;
     if terminal_rows != 0 || sidecar_rows != 0 || physical_rows != 0 {
         return Ok(None);
@@ -2685,11 +2707,32 @@ mod tests {
                                     terminal,
                                     sidecar,
                                     physical,
+                                    physical.is_some(),
                                     ("doc", "article"),
                                     is_edge,
                                     enrolled,
                                     runtime,
                                 );
+                                if physical.is_none() {
+                                    // Torn physical residue (e.g. `_fathomdb_vector_f32` without
+                                    // `_fathomdb_vector_row_loc`, or vice versa) must always fail
+                                    // closed as corruption.
+                                    assert!(matches!(
+                                        classify_completion(
+                                            terminal,
+                                            sidecar,
+                                            None,
+                                            true,
+                                            ("doc", "article"),
+                                            is_edge,
+                                            enrolled,
+                                            runtime,
+                                        ),
+                                        Err(EngineError::ProjectionGeneration(ref error))
+                                            if error.reason
+                                                == ProjectionGenerationErrorReason::ProjectionGenerationCorrupt
+                                    ));
+                                }
                                 match expected {
                                     Some(expected) => match actual {
                                         Ok(actual) => assert_eq!(actual, expected),

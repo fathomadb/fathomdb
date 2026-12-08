@@ -16,11 +16,11 @@ for public automatic migration or superseded identity/provider behavior. Current
 contracts are owned by accepted [ADRs](adr/ADR-0.6.0-decision-index.md), maintained
 [interfaces](interfaces/rust.md) and the
 [active architecture](design/fathomdb-data-plane-architecture-v2.md).
-The current integrated tree admits fresh/current schema 40 by default on
-`Engine::open` (`CurrentOnly`), with logical_id-alone active identity within
-the caller's authorized scope (single-scope default `scope = ""` with opt-in
-`ScopePolicy` per
-[`ADR-0.8.32-caller-scope-isolation.md`](adr/ADR-0.8.32-caller-scope-isolation.md)),
+The current integrated tree admits fresh/current schema 41 (Path A packed-BLOB
+vectors, `40`-table `TABLE_MANIFEST`) by default on `Engine::open`
+(`CurrentOnly`), with logical_id-alone active identity within the caller's
+authorized scope (single-scope default `scope = ""` with opt-in `ScopePolicy`
+per [`ADR-0.8.32-caller-scope-isolation.md`](adr/ADR-0.8.32-caller-scope-isolation.md)),
 built-in-provider-or-none admission, and explicit maintenance as documented there.
 Per
 [`ADR-0.8.31-cli-pypi-wheel-and-37-to-38-upgrade.md`](adr/ADR-0.8.31-cli-pypi-wheel-and-37-to-38-upgrade.md),
@@ -31,7 +31,7 @@ and
 [`ADR-0.8.36-path-a-vector-storage.md`](adr/ADR-0.8.36-path-a-vector-storage.md)
 (`#105`), `REQ-036`/`REQ-045` support the five-root operator CLI (`doctor`
 including `compact`/`recompute-mean`/`migration-history`/`verify-export`,
-`recover`, `migrate` [`37 -> 38 -> 39 -> 40`, staging `40 -> 41`], `export`,
+`recover`, `migrate` [`37 -> 38 -> 39 -> 40 -> 41`], `export`,
 `import`), governed SDK Day-2 `Engine::backup` and `Engine::compact`, and
 opt-in SDK `Engine::open(..., migrate=True, migrate_backup_dir=...)` (with the
 `ADR-0.8.36 #105` `< 41 -> >= 41` CLI-only `legacy-vec0-migrate` carve-out),

@@ -178,7 +178,7 @@ features = ["cuda-pool-observer"]
 
 [[extra]]
 crate = "fathomdb-engine"
-features = ["cuda-pool-observer", "default-embedder", "default-reranker", "embed-cuda", "migration-test-hooks", "operator", "rerank-cuda", "slice30-observer", "slice50-measurement", "slice72-gpu-tests", "slice72-test-hooks", "tc5-benchmark", "tegra-pool", "test-hooks"]
+features = ["cuda-pool-observer", "default-embedder", "default-reranker", "embed-cuda", "legacy-vec0-migrate", "logical-export-v2", "migration-test-hooks", "operator", "rerank-cuda", "slice30-observer", "slice50-measurement", "slice72-gpu-tests", "slice72-test-hooks", "tc5-benchmark", "tegra-pool", "test-hooks"]
 
 [[extra]]
 crate = "fathomdb-engine"

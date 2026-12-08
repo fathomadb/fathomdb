@@ -958,6 +958,39 @@ def test_extra_sets(tt: ModuleType) -> None:
         )
         assert len(failures) == 1 and "extra set" in failures[0], (bad, failures)
 
+    # A multi-feature extra set that lags the host-buildable union is stale (VER-1).
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "Cargo.toml").write_text('[workspace]\nmembers = ["u"]\n')
+        (root / "u").mkdir()
+        (root / "u/src").mkdir()
+        (root / "u/src/lib.rs").write_text("")
+        (root / "u/Cargo.toml").write_text(
+            '[package]\nname = "u"\nversion = "0.1.0"\n\n[features]\n'
+            'a = []\nb = []\nc = []\n'
+        )
+        u_crates = tt.read_workspace(root)
+        u_complete = tt.derive_matrix(u_crates)
+        u_workspace = {"u": frozenset()}
+        failures, _ = tt.check_coverage(
+            u_crates,
+            u_workspace,
+            u_complete,
+            [],
+            HOST,
+            extras=[("u", ("a", "b"))],
+        )
+        assert len(failures) == 1 and "host-buildable union" in failures[0], failures
+        failures, _ = tt.check_coverage(
+            u_crates,
+            u_workspace,
+            u_complete,
+            [],
+            HOST,
+            extras=[("u", ("a", "b", "c"))],
+        )
+        assert failures == [], failures
+
 
 def test_derive_extra_sets(fc: ModuleType, tt: ModuleType) -> None:
     """A test present under the union of host-buildable features but under

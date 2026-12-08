@@ -3,19 +3,19 @@ title: Inspector acceptance criteria
 date: 2026-12-08
 product: FathomDB Inspector
 target_release: 0.3.0
-desc: Stable Inspector criteria, fixtures, and active delivery signals through FathomDB 0.8.35 / Schema 40
+desc: Stable Inspector criteria, fixtures, and active delivery signals through FathomDB 0.8.36 / Schema 41
 status: ACTIVE
 ---
 
 # Inspector acceptance criteria
 
-Current delivery scope targets FathomDB `0.8.34`/`0.8.35` (Schema `40`,
-`TABLE_MANIFEST`-backed admission including `_fathomdb_schema_migrations`,
-active-`scope` UI, whole-database hot backup + `fathomdb.logical-export/v2`
-archive export, hosted `inspector-browser-smoke` CI, and GitHub Release
-`build-inspector` artifact delivery; staged Schema `41` Path A cutover lands in
-`0.8.36` Slice 50), building on the `0.8.32` (`R32-06`), `0.3.0` (`R31-08`),
-`0.2.1`, and owner-adopted `0.2.0` (`INS-020-LOCAL-RELEASE`) baselines.
+Current delivery scope targets FathomDB `0.8.36` (Schema `41`, `40`-table
+`TABLE_MANIFEST`-backed Path A admission without `sqlite-vec`, active-`scope`
+UI, whole-database hot backup + `fathomdb.logical-export/v2` archive export,
+hosted `inspector-browser-smoke` CI, and GitHub Release `build-inspector`
+artifact delivery), building on the `0.8.34`/`0.8.35` (Schema `40`), `0.8.32`
+(`R32-06`), `0.3.0` (`R31-08`), `0.2.1`, and owner-adopted `0.2.0`
+(`INS-020-LOCAL-RELEASE`) baselines.
 Functional INS/V01/X, T-01–T-05, High investigation goals, `AC31-60-*`,
 `R32-06`, and `0.8.34` backup/export checks (`tests/integration/backup_export.rs`,
 `tests/browser/backup-export.mjs`) remain required. The five-person study was

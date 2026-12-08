@@ -130,6 +130,15 @@ pub(crate) fn restore_registered_derived_projections(
         )
         .optional()
         .map_err(|_| EngineError::Storage)?;
+    let has_any_physical: bool = physical.is_some()
+        || tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc WHERE rowid = ?1)
+                     OR EXISTS(SELECT 1 FROM _fathomdb_vector_f32 WHERE rowid = ?1)",
+                [cursor],
+                |row| row.get(0),
+            )
+            .map_err(|_| EngineError::Storage)?;
     let expected_source_type = resolve_source_type_on(tx, kind)?;
     if terminal.as_deref() == Some("up_to_date")
         && sidecar.as_deref() == Some(kind)
@@ -141,7 +150,7 @@ pub(crate) fn restore_registered_derived_projections(
     }
     if !matches!(terminal.as_deref(), None | Some("up_to_date"))
         || sidecar.is_some()
-        || physical.is_some()
+        || has_any_physical
     {
         return Err(projection_generation::corruption_error());
     }

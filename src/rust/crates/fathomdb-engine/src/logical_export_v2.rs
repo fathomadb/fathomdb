@@ -1,4 +1,4 @@
-//! Streaming Schema-40 logical export & import (`fathomdb.logical-export/v2`, `PR-01`).
+//! Streaming logical export & import (`fathomdb.logical-export/v2`, `PR-01`, Schema `39..=41`).
 //!
 //! Gated behind `#[cfg(any(test, feature = "test-hooks", feature = "operator", feature = "logical-export-v2"))]`
 //! in `fathomdb-engine` and `#[cfg(feature = "operator")]` on the `fathomdb` facade.
@@ -3178,6 +3178,8 @@ fn build_and_verify_staged_db(
         //    required Inspector markers, omitting `vector_equivalence_verified_fingerprint`).
         let effective_max_closure = manifest.max_closure_sequence.max(max_imported_closure);
         synchronize_open_state_v2(&tx, manifest, effective_max_closure)?;
+        crate::vector_storage::record_vector_attr_digest(&tx)
+            .map_err(|err| LogicalExportV2Error::storage("record vector attr digest", err))?;
 
         // 7. Recompute projection cursor watermark across any erased/purged cursor gaps:
         //    every non-pending cursor below the first live canonical node lacking a terminal

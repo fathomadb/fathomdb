@@ -43,7 +43,7 @@ At `SCHEMA_VERSION = 41` (`40` `TABLE_MANIFEST` tables per `H3`), vector metadat
 - `mean_vec BLOB` (nullable `[f32 LE; dimension]`; when pinned, Phase-1 binary quantization uses `embedding - mean_vec` and query Phase 1 uses `query - mean_vec`, while Phase-2 `SQ8`/`f32` rerank stays **uncentered**)
 - `chunk_rows INTEGER NOT NULL DEFAULT 256` (`> 0`; default `256` per `H5` for low single-row WAL write amplification)
 - `quant_mode TEXT NOT NULL DEFAULT 'bin1_f32'` (`'bin1_f32'` default per `H1`, `'bin1_sq8_f32'`, or future `'rabitq_f32'`)
-- `model_blob BLOB` (nullable reserved field for future RaBitQ rotation/WHT parameters)
+- `model_blob BLOB` (nullable reserved field for future RaBitQ rotation/WHT parameters; MUST be `NULL` under `bin1_f32` and `bin1_sq8_f32` — fail-closed otherwise)
 
 ### 2.2 `_fathomdb_vector_chunks` (Packed Phase-1 Scan Units + Zone Maps)
 
@@ -61,7 +61,7 @@ Each row packs up to `chunk_rows` vectors sharing `(scope, kind, source_type)`:
   - `lifecycle_blob BLOB` — `[u8; row_count]` (**2-bit bitmask `0..=3`**: `0`=active, `1`=inactive, `2`=superseded, `3`=inactive+superseded)
   - `valid_from_blob BLOB`, `valid_until_blob BLOB`, `created_at_blob BLOB` — `[i64 LE; row_count]` each (normalized closed `[lower, upper]` bounds via `vector_validity_bounds`)
   - `statuses_blob BLOB` — packed `[u16 LE len, utf8 bytes]` per slot (`2 B/slot` for default empty `""`; zeroed on delete)
-  - `quant_factors_blob BLOB` — nullable reserved column (`[f32; 2]` per slot = `row_count * 8` bytes) for future RaBitQ norm/dot correction factors
+  - `quant_factors_blob BLOB` — nullable reserved column (`[f32; 2]` per slot = `row_count * 8` bytes) for future RaBitQ norm/dot correction factors; MUST be `NULL` under `bin1_f32` and `bin1_sq8_f32` (fail-closed otherwise)
 - Indexes (canonical names single-sourced in `fathomdb_schema::PATH_A_VECTOR_TABLES_SQL`):
   - `_fathomdb_vector_chunks_filter_idx` on `_fathomdb_vector_chunks(scope, kind, live_count)`
   - `_fathomdb_vector_chunks_st_idx` on `_fathomdb_vector_chunks(source_type, scope, live_count)`
@@ -77,13 +77,13 @@ Each row packs up to `chunk_rows` vectors sharing `(scope, kind, source_type)`:
 ### 2.4 `_fathomdb_vector_chunk_attrs` (Opt-In Pre-KNN `Filterable` Properties, `> 8` Supported)
 
 - `chunk_id INTEGER NOT NULL`, `attr_key TEXT NOT NULL`, `values_blob BLOB NOT NULL`, `PRIMARY KEY (chunk_id, attr_key)`
-- Layout: `[presence_mask: row_count.div_ceil(8) bytes] + row_count * [u16 LE len, utf8 bytes]`.
+- Layout: `[presence_mask: row_count.div_ceil(8) bytes] + row_count * [u32 LE len, utf8 bytes]`.
 - Sparse-key invariants & FathomDB typed-value encoding contract:
   1. Late-appearing `attr_key` on tail-append or `update_attrs_for_rowid` backfills all prior slots as absent (`bit = 0`, `len = 0`).
   2. Omitted existing `attr_key` on tail-append extends with absent slots, resizing `presence_mask` across `8`-slot byte boundaries.
   3. At the low-level `PackedVectorStore` UTF-8 container codec layer, a present empty payload (`bit = 1, len = 0`) is strictly distinct from absent/deleted (`bit = 0, len = 0`), and trailing padding bits in `presence_mask` MUST be `0`.
-  4. **FathomDB Engine typed-tag contract (shared identically across `apply_41_pre_stamp`, Slice 50 `index_projector`, and `filter.rs`):** FathomDB stores `encode_property_vec0_metadata`-tagged UTF-8 strings in `_fathomdb_vector_chunk_attrs` so `String` and `Bool` domains never collide: `PropertyValue::String(s)` encodes as `"\u{1}" + s` (thus present empty `PropertyValue::String("")` stores `"\u{1}"` with `bit = 1, len = 1`, byte `0x01`), `PropertyValue::Bool(false)` encodes as `"\u{2}b:0"`, `PropertyValue::Bool(true)` encodes as `"\u{2}b:1"`, and absent/`Int`/`Float`/`None` omits the slot (`bit = 0, len = 0`).
-  5. Duplicate `attr_key`, empty `attr_key`, or `value.len() > u16::MAX` fails closed before mutating SQLite; dead slots are cleared and keys with zero surviving present slots are pruned on update/delete/compaction.
+  4. **FathomDB Engine typed-tag contract (shared identically across `apply_41_pre_stamp`, Slice 50 `index_projector`, and `filter.rs`):** FathomDB stores `encode_vector_property_attr`-tagged UTF-8 strings in `_fathomdb_vector_chunk_attrs` so `String` and `Bool` domains never collide: `PropertyValue::String(s)` encodes as `"\u{1}" + s` (thus present empty `PropertyValue::String("")` stores `"\u{1}"` with `bit = 1, len = 1`, byte `0x01`), `PropertyValue::Bool(false)` encodes as `"\u{2}b:0"`, `PropertyValue::Bool(true)` encodes as `"\u{2}b:1"`, and absent/`Int`/`Float`/`None` omits the slot (`bit = 0, len = 0`).
+  5. Duplicate `attr_key`, empty `attr_key`, or `value.len() > u32::MAX` fails closed before mutating SQLite; dead slots are cleared and keys with zero surviving present slots are pruned on update/delete/compaction.
 
 ### 2.5 `_fathomdb_vector_row_loc` & `_fathomdb_vector_f32`
 
@@ -119,7 +119,7 @@ Each row packs up to `chunk_rows` vectors sharing `(scope, kind, source_type)`:
 ### 4.2 `fathomdb.logical-export/v2` Vector Round-Trip (`SM-REQ-11`, `SM-AC-12`, `SM-AC-13`, Slice 50)
 
 - **`fathomdb export --include-vectors`:** Streams uncentered `f32` payloads (`vectors.f32.bin`) and `_fathomdb_vector_spans` by joining `_fathomdb_vector_rows.rowid` → `_fathomdb_vector_row_loc.rowid` → `_fathomdb_vector_f32.embedding` (never exporting derived `bin_blob`, `sq8_blob`, or `mean_vec`), preserving full archive compatibility between `0.8.34`/`0.8.35` (`vec0`) and `0.8.36` (Path A).
-- **`fathomdb import --reuse-vectors`:** Validates `EmbedderIdentity` and 45-probe `_fathomdb_embed_probe` equivalence, pins `mean_vec` iff `identity_requires_mean_centering && vector_count >= 256`, and packs imported uncentered `f32` vectors directly into Path A tables via `PackedVectorStore::upsert_batch_with_source_type_on_conn` (deriving `bin_blob`, optional sibling `sq8_blob`, and `encode_property_vec0_metadata`-tagged `_fathomdb_vector_chunk_attrs`) without re-embedding.
+- **`fathomdb import --reuse-vectors`:** Validates `EmbedderIdentity` and 45-probe `_fathomdb_embed_probe` equivalence, pins `mean_vec` iff `identity_requires_mean_centering && vector_count >= 256`, and packs imported uncentered `f32` vectors directly into Path A tables via `PackedVectorStore::upsert_batch_with_source_type_on_conn` (deriving `bin_blob`, optional sibling `sq8_blob`, and `encode_vector_property_attr`-tagged `_fathomdb_vector_chunk_attrs`) without re-embedding.
 
 ### 4.3 `--rebuild-vectors` & `CorruptionLocator::TableRow` Recovery/Integrity (`REQ-028b/c`, `AC-027c/d`, `AC-050c`, `AC-080`, `D2-REQ-03`, Slice 50)
 

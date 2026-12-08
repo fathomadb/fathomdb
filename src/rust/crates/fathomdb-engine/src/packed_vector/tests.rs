@@ -173,17 +173,8 @@ fn pa_ac_02_rejects_nan_inf_duplicates_invalid_attrs_and_dim_mismatch() {
             Err(PackedVecError::InvalidInput(_))
         ));
 
-        // Oversized attr value (> u16::MAX)
+        // Oversized status (> u16::MAX; note attr values use u32 LE lengths and are tested in code2_*)
         let huge = "x".repeat(u16::MAX as usize + 1);
-        let huge_attrs = [("k", huge.as_str())];
-        let mut huge_attr = PackedVecItem::active(3, &ok_v);
-        huge_attr.attrs = &huge_attrs;
-        assert!(matches!(
-            PackedVectorStore::upsert_batch(&mut tx, "default", "doc", &[huge_attr]),
-            Err(PackedVecError::InvalidInput(_))
-        ));
-
-        // Oversized status (> u16::MAX)
         let mut huge_status = PackedVecItem::active(3, &ok_v);
         huge_status.status = huge.as_str();
         assert!(matches!(
@@ -1436,10 +1427,10 @@ fn pa_ac_08_dynamic_chunk_attrs_over_8_sparse_invariants_gdpr_and_integrity() {
             let sp = tx.savepoint().unwrap();
             let mut blob = vec![0u8; 2]; // 9 slots -> 2-byte mask, all bits 0
                                          // Slot 0 has len=1 ('a'), slots 1..9 have len=0
-            blob.extend_from_slice(&1u16.to_le_bytes());
+            blob.extend_from_slice(&1u32.to_le_bytes());
             blob.push(b'a');
             for _ in 1..9 {
-                blob.extend_from_slice(&0u16.to_le_bytes());
+                blob.extend_from_slice(&0u32.to_le_bytes());
             }
             sp.execute(
                 "UPDATE _fathomdb_vector_chunk_attrs SET values_blob = ?1
@@ -1456,10 +1447,10 @@ fn pa_ac_08_dynamic_chunk_attrs_over_8_sparse_invariants_gdpr_and_integrity() {
             // Non-UTF8 payload
             let sp = tx.savepoint().unwrap();
             let mut blob = vec![0x01u8, 0x00u8]; // slot 0 present
-            blob.extend_from_slice(&1u16.to_le_bytes());
+            blob.extend_from_slice(&1u32.to_le_bytes());
             blob.push(0xff);
             for _ in 1..9 {
-                blob.extend_from_slice(&0u16.to_le_bytes());
+                blob.extend_from_slice(&0u32.to_le_bytes());
             }
             sp.execute(
                 "UPDATE _fathomdb_vector_chunk_attrs SET values_blob = ?1
@@ -1478,7 +1469,7 @@ fn pa_ac_08_dynamic_chunk_attrs_over_8_sparse_invariants_gdpr_and_integrity() {
             let sp = tx.savepoint().unwrap();
             let mut blob = vec![0u8; 2]; // 9 slots, all bits 0
             for _ in 0..9 {
-                blob.extend_from_slice(&0u16.to_le_bytes());
+                blob.extend_from_slice(&0u32.to_le_bytes());
             }
             sp.execute(
                 "INSERT INTO _fathomdb_vector_chunk_attrs(chunk_id, attr_key, values_blob)
@@ -1664,5 +1655,102 @@ proptest! {
             .map(|(&id, _)| id)
             .collect();
         prop_assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn code2_long_filterable_attr_exceeding_u16_max_round_trips() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    PackedVectorStore::init_test_schema(&conn, 16, 4, QuantMode::Bin1F32).unwrap();
+    let mut tx = conn.transaction().unwrap();
+    let long_val = format!("\u{1}{}", "x".repeat(70_000));
+    let emb = vec![0.25f32; 16];
+    PackedVectorStore::upsert_batch(
+        &mut tx,
+        "default",
+        "note",
+        &[PackedVecItem {
+            rowid: 1,
+            lifecycle: 0,
+            valid_from: i64::MIN,
+            valid_until: i64::MAX,
+            created_at: 100,
+            status: "active",
+            vector: &emb,
+            attrs: &[("long_key", long_val.as_str())],
+        }],
+    )
+    .expect("u32 values_blob accepts >64KiB Filterable strings");
+    let rep = PackedVectorStore::verify_integrity(&tx).expect("integrity clean");
+    assert_eq!(rep.live_rows, 1);
+
+    let hits = PackedVectorStore::search_filtered_with_explain(
+        &tx,
+        &PackedSearchFilter {
+            scopes: Some(&["default"]),
+            attr_equals: &[("long_key", long_val.as_str())],
+            ..Default::default()
+        },
+        &emb,
+        10,
+        10,
+        false,
+    )
+    .expect("search matches >64KiB attr");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].rowid, 1);
+}
+
+#[test]
+fn code3_load_meta_and_verify_reject_malformed_profile_without_oom() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    PackedVectorStore::init_test_schema(&conn, 16, 4, QuantMode::Bin1F32).unwrap();
+    let mut tx = conn.transaction().unwrap();
+
+    // 1. dimension = i64::MAX must fail with CorruptMeta (never OOM in vec![0.0; dim]).
+    {
+        let sp = tx.savepoint().unwrap();
+        sp.execute(
+            "UPDATE _fathomdb_embedder_profiles SET dimension = ?1, mean_vec = NULL WHERE profile = 'default'",
+            [i64::MAX],
+        )
+        .unwrap();
+        assert!(matches!(PackedVectorStore::load_meta(&sp), Err(PackedVecError::CorruptMeta(_))));
+        assert!(matches!(
+            PackedVectorStore::verify_integrity(&sp),
+            Err(PackedVecError::CorruptMeta(_))
+        ));
+    }
+    // 2. chunk_rows > MAX_CHUNK_ROWS (4096) rejected.
+    {
+        let sp = tx.savepoint().unwrap();
+        sp.execute(
+            "UPDATE _fathomdb_embedder_profiles SET chunk_rows = 4097 WHERE profile = 'default'",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(PackedVectorStore::load_meta(&sp), Err(PackedVecError::CorruptMeta(_))));
+    }
+    // 3. non-NULL model_blob under bin1_f32 rejected.
+    {
+        let sp = tx.savepoint().unwrap();
+        sp.execute(
+            "UPDATE _fathomdb_embedder_profiles SET model_blob = X'0102' WHERE profile = 'default'",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(PackedVectorStore::load_meta(&sp), Err(PackedVecError::CorruptMeta(_))));
+    }
+    // 4. non-finite mean_vec rejected.
+    {
+        let sp = tx.savepoint().unwrap();
+        let mut bad_mean = vec![0u8; 16 * 4];
+        bad_mean[0..4].copy_from_slice(&f32::NAN.to_le_bytes());
+        sp.execute(
+            "UPDATE _fathomdb_embedder_profiles SET mean_vec = ?1 WHERE profile = 'default'",
+            [bad_mean.as_slice()],
+        )
+        .unwrap();
+        assert!(matches!(PackedVectorStore::load_meta(&sp), Err(PackedVecError::CorruptMeta(_))));
     }
 }

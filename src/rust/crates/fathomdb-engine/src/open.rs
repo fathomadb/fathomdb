@@ -1710,7 +1710,7 @@ impl Engine {
         let stored_identity = if provider_attached {
             None
         } else {
-            connection
+            let fetched = connection
                 .query_row(
                     "SELECT name, revision, dimension FROM _fathomdb_embedder_profiles WHERE profile = 'default'",
                     [],
@@ -1735,7 +1735,26 @@ impl Engine {
                         })
                     }
                     other => map_open_sqlite_error(other, OpenStage::EmbedderIdentity),
-                })?
+                })?;
+            if let Some(ref id) = fetched {
+                if id.dimension == 0
+                    || (id.dimension as usize) > crate::packed_vector::MAX_PROFILE_DIMENSION
+                {
+                    return Err(EngineOpenError::Corruption(CorruptionDetail {
+                        kind: CorruptionKind::EmbedderIdentityDrift,
+                        stage: OpenStage::EmbedderIdentity,
+                        locator: CorruptionLocator::TableRow {
+                            table: "_fathomdb_embedder_profiles",
+                            rowid: 0,
+                        },
+                        recovery_hint: RecoveryHint {
+                            code: "E_CORRUPT_EMBEDDER_IDENTITY",
+                            doc_anchor: "design/recovery.md#embedder-identity-drift",
+                        },
+                    }));
+                }
+            }
+            fetched
         };
         let embedder_identity = stored_identity.as_ref().unwrap_or(embedder_identity);
         let (mut embedder_mean_vec_pinned, coverage_seed) = {
@@ -2028,23 +2047,16 @@ fn edge_vector_prune_complete(connection: &Connection) -> rusqlite::Result<bool>
     }
 }
 
-/// 0.8.20 Slice 15c (TC-33) fix-6 — delete every `vector_default` (vec0) row that
-/// has NO `_fathomdb_vector_rows` sidecar entry, then record the durable
-/// completion marker, all in one `BEGIN IMMEDIATE` transaction (crash-retryable:
-/// a crash before COMMIT leaves no marker and the next open re-runs).
+/// Prune any Path A packed vector row (`_fathomdb_vector_row_loc`) that has NO
+/// `_fathomdb_vector_rows` sidecar entry, then record the durable completion
+/// marker, all in one `BEGIN IMMEDIATE` transaction (crash-retryable: a crash
+/// before COMMIT leaves no marker and the next open re-runs).
 ///
-/// A vec0 row and its sidecar row are written and deleted TOGETHER (same
-/// transaction) on every steady-state path, so a sidecar-less vec0 row is ONLY
-/// ever produced by the step-23 recreate, which drops the edge rows and their
-/// sidecar entries but cannot reach the engine-created vec0 table. So this
-/// targets exactly the dropped edges' orphans and touches NOTHING on a healthy
-/// corpus. Node vec0 rows keep their sidecar entry, so they are never pruned —
-/// node recall is unaffected.
-///
-/// The orphans are gathered with plain scans (both proven vec0 forms — a full
-/// `SELECT rowid FROM vector_default` and per-`rowid` `DELETE`) and diffed in
-/// Rust, rather than relying on a compound `DELETE ... WHERE rowid NOT IN (...)`
-/// over the virtual table.
+/// A packed vector row and its `_fathomdb_vector_rows` sidecar are written and
+/// deleted together in the same transaction on every steady-state path, so this
+/// targets only historical orphaned edge vectors and touches nothing on a
+/// healthy corpus. Node vector rows retain their sidecar entry and are never
+/// pruned.
 fn prune_orphaned_edge_vectors(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch("BEGIN IMMEDIATE")?;
     let result = (|| {
@@ -2070,9 +2082,8 @@ fn prune_orphaned_edge_vectors(connection: &Connection) -> rusqlite::Result<()> 
         };
         for rowid in vec_rowids {
             if !sidecar.contains(&rowid) {
-                // vec0 rowid IS the canonical write_cursor; delete by rowid (the
-                // proven vec0 delete form, as `prune_edge_projection_shadows`),
-                // through the one TC-76-safe vec0-delete primitive.
+                // Delete orphaned Path A packed vector row by `rowid` through
+                // the single shared vector-row delete primitive.
                 delete_vector_partition_row(connection, rowid)?;
             }
         }
@@ -2774,19 +2785,45 @@ fn check_embedder_profile(
             },
         })
     })?;
+    if dimension == 0 || (dimension as usize) > crate::packed_vector::MAX_PROFILE_DIMENSION {
+        return Err(EngineOpenError::Corruption(CorruptionDetail {
+            kind: CorruptionKind::EmbedderIdentityDrift,
+            stage: OpenStage::EmbedderIdentity,
+            locator: CorruptionLocator::TableRow { table: "_fathomdb_embedder_profiles", rowid: 0 },
+            recovery_hint: RecoveryHint {
+                code: "E_CORRUPT_EMBEDDER_IDENTITY",
+                doc_anchor: "design/recovery.md#embedder-identity-drift",
+            },
+        }));
+    }
     let pinned = match mean_vec {
         Some(bytes) => {
             let expected_len = (dimension as usize).saturating_mul(4);
             // `dev/design/embedder.md` §0.2 invariant: when populated,
-            // `mean_vec` byte length MUST equal `4 * dimension`. Fail
-            // closed via the existing identity-drift channel in both
-            // debug and release builds — tests deliberately poke
-            // malformed values to exercise this branch.
+            // `mean_vec` byte length MUST equal `4 * dimension` and every
+            // stored `f32` must be finite.
             if bytes.len() != expected_len {
                 return Err(EngineOpenError::EmbedderIdentityMismatch {
                     stored,
                     supplied: supplied.clone(),
                 });
+            }
+            for chunk in bytes.chunks_exact(4) {
+                let v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                if !v.is_finite() {
+                    return Err(EngineOpenError::Corruption(CorruptionDetail {
+                        kind: CorruptionKind::EmbedderIdentityDrift,
+                        stage: OpenStage::EmbedderIdentity,
+                        locator: CorruptionLocator::TableRow {
+                            table: "_fathomdb_embedder_profiles",
+                            rowid: 0,
+                        },
+                        recovery_hint: RecoveryHint {
+                            code: "E_CORRUPT_EMBEDDER_IDENTITY",
+                            doc_anchor: "design/recovery.md#embedder-identity-drift",
+                        },
+                    }));
+                }
             }
             true
         }
@@ -2837,7 +2874,7 @@ fn check_embedder_profile(
             },
         })
     })?;
-    if chunk_rows <= 0 || chunk_rows > 4096 {
+    if chunk_rows <= 0 || chunk_rows > crate::packed_vector::MAX_CHUNK_ROWS as i64 {
         return Err(EngineOpenError::Corruption(CorruptionDetail {
             kind: CorruptionKind::EmbedderIdentityDrift,
             stage: OpenStage::EmbedderIdentity,

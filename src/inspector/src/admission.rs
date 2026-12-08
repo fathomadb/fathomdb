@@ -205,8 +205,50 @@ fn validate_layout(c: &Connection) -> Result<(), &'static str> {
     if valid != 1 {
         return Err("invalid_generation");
     }
-    let (name, revision, dimension, mean): (String, String, u32, Option<i64>) = c.query_row("SELECT name,revision,dimension,length(mean_vec) FROM _fathomdb_embedder_profiles WHERE profile='default'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_| "missing_profile")?;
-    if dimension == 0 || mean.is_some_and(|n| n != i64::from(dimension) * 4) {
+    struct DefaultProfileRow {
+        name: String,
+        revision: String,
+        dimension: u32,
+        mean_vec: Option<Vec<u8>>,
+        chunk_rows: i64,
+        quant_mode: String,
+        model_blob: Option<Vec<u8>>,
+    }
+    let profile = c
+        .query_row(
+            "SELECT name,revision,dimension,mean_vec,chunk_rows,quant_mode,model_blob FROM _fathomdb_embedder_profiles WHERE profile='default'",
+            [],
+            |r| {
+                Ok(DefaultProfileRow {
+                    name: r.get(0)?,
+                    revision: r.get(1)?,
+                    dimension: r.get(2)?,
+                    mean_vec: r.get(3)?,
+                    chunk_rows: r.get(4)?,
+                    quant_mode: r.get(5)?,
+                    model_blob: r.get(6)?,
+                })
+            },
+        )
+        .map_err(|_| "missing_profile")?;
+    let DefaultProfileRow {
+        name,
+        revision,
+        dimension,
+        mean_vec,
+        chunk_rows,
+        quant_mode,
+        model_blob,
+    } = profile;
+    if dimension == 0
+        || dimension > 65_536
+        || mean_vec.as_ref().is_some_and(|bytes| {
+            bytes.len() != (dimension as usize).saturating_mul(4)
+                || bytes
+                    .chunks_exact(4)
+                    .any(|ch| !f32::from_le_bytes([ch[0], ch[1], ch[2], ch[3]]).is_finite())
+        })
+    {
         return Err("invalid_profile");
     }
     if name != env!("INSPECTOR_DEFAULT_NAME")
@@ -217,7 +259,7 @@ fn validate_layout(c: &Connection) -> Result<(), &'static str> {
     }
     let rogue_vec0: i64 = c
         .query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type='table' AND (name='vector_default' OR name LIKE 'vector_default\\_%' ESCAPE '\\')",
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND (name='vector_default' OR name LIKE 'vector\\_default\\_%' ESCAPE '\\')",
             [],
             |r| r.get(0),
         )
@@ -225,17 +267,14 @@ fn validate_layout(c: &Connection) -> Result<(), &'static str> {
     if rogue_vec0 > 0 {
         return Err("malformed_vector_shape");
     }
-    let (chunk_rows, quant_mode): (i64, String) = c
-        .query_row(
-            "SELECT chunk_rows, quant_mode FROM _fathomdb_embedder_profiles WHERE profile='default'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(|_| "malformed_vector_shape")?;
-    if chunk_rows <= 0 || !matches!(quant_mode.as_str(), "bin1_f32" | "bin1_sq8_f32") {
+    if chunk_rows <= 0
+        || chunk_rows > 4_096
+        || !matches!(quant_mode.as_str(), "bin1_f32" | "bin1_sq8_f32")
+        || model_blob.is_some()
+    {
         return Err("malformed_vector_shape");
     }
-    if name == env!("INSPECTOR_MEAN_NAME") && mean.is_none() {
+    if name == env!("INSPECTOR_MEAN_NAME") && mean_vec.is_none() {
         let count: u64 = c
             .query_row(
                 "SELECT count(*) FROM (SELECT rowid FROM _fathomdb_vector_f32 LIMIT ?1)",

@@ -1729,7 +1729,7 @@ fn verify_migrate_cut(args: &VerifyArgs) -> Result<VerifySummary, String> {
             }
             let vec0_leftovers: i64 = conn
                 .query_row(
-                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND (name='vector_default' OR name LIKE 'vector_default\\_%' ESCAPE '\\')",
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND (name='vector_default' OR name LIKE 'vector\\_default\\_%' ESCAPE '\\')",
                     [],
                     |row| row.get(0),
                 )
@@ -1842,7 +1842,7 @@ fn verify_migrate_cut(args: &VerifyArgs) -> Result<VerifySummary, String> {
         }
         let final_vec0_leftovers: i64 = conn
             .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND (name='vector_default' OR name LIKE 'vector_default\\_%' ESCAPE '\\')",
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND (name='vector_default' OR name LIKE 'vector\\_default\\_%' ESCAPE '\\')",
                 [],
                 |row| row.get(0),
             )

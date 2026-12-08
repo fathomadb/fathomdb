@@ -161,8 +161,8 @@ pub(crate) fn run_requantize_pass(
 }
 
 /// EU-5f — open-time recovery pin (`dev/design/embedder.md` §0.3, Hazard 4).
-/// Derives the corpus mean from the existing un-centered `vector_default`
-/// rows, pins it, and re-quantizes every row, all in one transaction on the
+/// Derives the corpus mean from the existing un-centered `_fathomdb_vector_f32`
+/// rows, pins it, and re-quantizes every chunk, all in one transaction on the
 /// single-threaded open connection (no workers running yet, so no gate is
 /// needed). Called only when MC is required, no mean is pinned, and the row
 /// count already meets the threshold.
@@ -181,8 +181,8 @@ pub(crate) fn recover_mean_vec_pin(
 
 /// 0.7.2 PR-2b — shared mean (re)compute core, run INSIDE the caller's
 /// transaction. Derives the FULL-corpus mean from the un-centered
-/// `vector_default.embedding` BLOBs, writes `mean_vec`, and re-quantizes
-/// EVERY row via the existing [`run_pin_and_requantize_pass`] so no row is
+/// `_fathomdb_vector_f32.embedding` BLOBs, writes `mean_vec`, and re-quantizes
+/// EVERY row via [`run_pin_and_requantize_pass`] so no chunk is
 /// left under a stale centering.
 ///
 /// This generalizes the EU-5f open-time recovery pin: it has NO "no mean

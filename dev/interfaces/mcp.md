@@ -92,7 +92,7 @@ Enforced identically by `--check-config`, `Config::{load,from_json_str,validate}
 - Standalone read-only continuations are exact within an epoch; embedded
   continuations are best-effort and emit `continuation_exact: false`.
 - **Frozen contexts (`ADR-0.8.32 #103`):** Drift authority delegates exclusively
-  to Schema 40 partitioned watermark validation (surviving idle close/reopen
+  to Schema 41 partitioned watermark validation (surviving idle close/reopen
   epoch bumps and unrelated additive/cross-scope writes). Partitioned drift
   fails closed with `conflict/state_drift` (remedy: re-run `search` with
   `freeze: true`).

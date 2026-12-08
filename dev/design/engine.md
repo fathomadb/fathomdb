@@ -17,15 +17,19 @@ Public language spelling remains in `dev/interfaces/`; error variants remain in
 
 ## Open path
 
-Public 0.8.32 open is fresh-only (with opt-in `OpenOptions::create_if_missing`
-defaulting to `true`; setting `false` refuses missing or zero-length paths with
-`DatabaseNotFound` before embedder/CUDA initialization and without creating
-lock/database files). A missing or zero-length path (when `create_if_missing`
-is `true`) is bootstrapped directly to schema 39. A nonempty database is
-accepted only when its `PRAGMA user_version` is exactly 39; every other version
-returns `IncompatibleSchemaVersion` before product mutation. Public open does
-not run an in-place migration ladder (offline Schema 38 → 39 upgrades run via
-`fathomdb migrate`).
+Public 0.8.36 open is `CurrentOnly` by default (with opt-in
+`OpenOptions::create_if_missing` defaulting to `true`; setting `false` refuses
+missing or zero-length paths with `DatabaseNotFound` before embedder/CUDA
+initialization and without creating lock/database files). A missing or
+zero-length path (when `create_if_missing` is `true`) is bootstrapped directly
+to Schema `41` (`PRAGMA auto_vacuum = INCREMENTAL`, Path A packed-BLOB vector
+tables). A nonempty database is accepted by default only when its `PRAGMA
+user_version` is exactly `41` (and contains no rogue legacy `vector_default*`
+tables); every other version returns `IncompatibleSchemaVersion` before product
+mutation. Standing upgrades from `37..=40 -> 41` run offline via `fathomdb
+migrate` (`legacy-vec0-migrate`, `ADR #104` + `ADR #105` `H2` carve-out);
+in-process SDK opt-in `migrate = true` refuses `< 41` stores with
+`IncompatibleSchemaVersion` directing callers to `fathomdb migrate`.
 
 Admission canonicalizes the database namespace, acquires the persistent
 sidecar lock, configures SQLite for WAL operation without
@@ -155,13 +159,16 @@ Dense projection is asynchronous: committed source state becomes vector-ready
 only when the owning projection generation records a successful current
 outcome. Failed or stale work is explicit state, not silent eligibility.
 
-Dense rows share the engine-created runtime-dimension `vector_default` vec0
-table with 64-row chunks and native `scope`, lifecycle, and validity metadata. Authority and
-recovery metadata live in `_fathomdb_vector_rows`, the projection registry, and
-generation tables. `_fathomdb_vector_spans` records UTF-8 head coverage per
-vector row; vector IDs need not equal canonical cursors. The current design does not create one vector table per
-kind; `scope`, `source_type`, and `kind` distinguish governed rows inside the shared
-projection.
+Dense rows are stored in the Schema `41` Path A packed-BLOB SQLite tables
+(`_fathomdb_vector_{chunks,chunk_sq8,chunk_attrs,row_loc,f32}`) with `256`-row
+packed chunks partitioned by `(scope, kind, source_type)`, native lifecycle and
+validity metadata, and dynamic opt-in `Filterable` attribute columns (`> 8`
+supported). Authority and recovery metadata live in `_fathomdb_vector_rows`,
+`_fathomdb_embedder_profiles`, the projection registry, and generation tables.
+`_fathomdb_vector_spans` records UTF-8 head coverage per vector row; vector IDs
+need not equal canonical cursors. The current design does not create one vector
+table per kind; `(scope, kind, source_type)` partitions governed rows inside
+the shared Path A chunk tables.
 
 Projection workers may compute concurrently, but their commits are ordered by
 `commit_gate`. Mean pinning and manual mean recomputation use that same gate so
@@ -308,7 +315,7 @@ terminal cursors and `advance_projection_cursor` without deadlocks), plus
 (gated on `canonical_batch_has_no_custom_triggers` /
 `guard_canonical_custom_triggers`), alongside `projection_commit` (gated on
 `projection_batch_has_no_custom_triggers` / `guard_projection_custom_triggers`,
-which additionally guards `vector_default`) — arms the persisted integer marker
+which additionally guards Path A `_fathomdb_vector_*` tables) — arms the persisted integer marker
 (`coalescing = 1`), retains fresh fence reads and mapping cleanup, explicitly
 upserts only the touched `(scope, partition_kind)` rows in
 `_fathomdb_scope_visibility_watermarks` (and `(global_struct_gen, global_struct_nonce)`

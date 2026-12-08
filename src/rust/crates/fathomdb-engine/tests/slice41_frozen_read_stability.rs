@@ -1465,8 +1465,11 @@ fn wire_token_size_legacy_compat_and_validate_latency_budget() {
                 )
                 .unwrap();
             // Step 41 updates `_fathomdb_embedder_profiles`, bumping `global_struct_gen` via the
-            // Schema 39+ structural visibility trigger (`>= 0`).
-            assert!(gs_gen >= 0, "expected non-negative global_struct_gen, got {gs_gen}");
+            // Schema 39+ structural visibility trigger (`>= 1`).
+            assert!(
+                gs_gen >= 1,
+                "expected Step 41 structural visibility bump (global_struct_gen >= 1), got {gs_gen}"
+            );
             assert_eq!(gs_nonce.len(), 64);
             assert!(gs_nonce.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
             let wm_exists: i64 = conn

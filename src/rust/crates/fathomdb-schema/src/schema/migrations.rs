@@ -560,8 +560,8 @@ CREATE TABLE IF NOT EXISTS _fathomdb_vector_f32 (
 }
 
 /// Single-sourced Path A packed-BLOB vector tables and chunk indexes DDL
-/// (`ADR-0.8.36`). Reused directly by [`STEP_41_SQL`] and
-/// `fathomdb-engine::packed_vector` (and spliced into fresh bootstrap in Slice 50).
+/// (`ADR-0.8.36`). Reused directly by [`STEP_41_SQL`], fresh Schema `41`
+/// bootstrap, and `fathomdb-engine::packed_vector`.
 pub const PATH_A_VECTOR_TABLES_SQL: &str = path_a_vector_tables_sql!();
 
 /// Stable step identifier for the Schema `40 -> 41` Path A vector migration.

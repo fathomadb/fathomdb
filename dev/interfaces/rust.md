@@ -1,8 +1,8 @@
 ---
 title: Rust Facade Interface (fathomdb)
-date: 2026-12-01
-target_release: 0.8.34
-desc: Public contract of the lower-level fathomdb Rust facade crate (governed allowlist, operator feature gate, and Rust-specific deltas)
+date: 2026-12-08
+target_release: 0.8.36
+desc: Public contract of the lower-level fathomdb Rust facade crate (governed allowlist, operator/legacy-vec0-migrate feature gates, and Rust-specific deltas)
 blast_radius: src/rust/crates/fathomdb/**; dev/design/bindings.md; dev/design/lifecycle.md; dev/design/retrieval.md
 status: locked
 ---
@@ -101,9 +101,11 @@ byte-frozen `tests/no_recovery_surface.rs`):
   `record_feedback(...)`, `counters()`, `set_profiling(bool)`,
   `set_slow_threshold_ms(u64)`, `attach_subscriber(Arc<dyn Subscriber>)`.
 - **Facade Cargo features (`src/rust/crates/fathomdb/Cargo.toml`):** `default = []`,
-  `operator`, `default-embedder`, `embed-cuda`, `tegra-pool`,
-  `default-reranker`, `rerank-cuda`. Non-default private qualification/test
-  seams (`slice30-observer`, `slice50-measurement`, `cuda-pool-observer`,
+  `operator`, `legacy-vec0-migrate` (CLI-only `sqlite-vec` bridge for pre-`41`
+  `fathomdb migrate` upgrades — must **not** be enabled by SDK/application
+  callers), `default-embedder`, `embed-cuda`, `tegra-pool`, `default-reranker`,
+  `rerank-cuda`. Non-default private qualification/test seams
+  (`slice30-observer`, `slice50-measurement`, `cuda-pool-observer`,
   `test-hooks`) live on `fathomdb-engine` / `fathomdb-sdk`, never on `fathomdb`
   default builds or published packages.
 - **Stored mapped-head coverage (`0.8.29`):** Computed strictly over retained

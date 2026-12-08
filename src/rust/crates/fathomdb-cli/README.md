@@ -16,8 +16,8 @@ releases.
 
 ## Install
 
-Use the exact-version commands below after `0.8.35` publication completes (newest
-published release: `0.8.34`):
+Install the newest published release (`0.8.35`, published `2026-12-08`, commit
+`48bd26010`; Schema `40`):
 
 ```bash
 cargo install fathomdb-cli --version '=0.8.35' --locked
@@ -28,12 +28,18 @@ That installs a binary named `fathomdb`. `fathomdb-cli` is also packaged as a
 lockstep PyPI binary wheel installable via `pip install 'fathomdb[cli]==0.8.35'`
 while keeping the base `fathomdb` SDK wheel free of console scripts.
 
+> **Workspace `0.8.36` development note:** The source tree on `dev/0.8.36`
+> targets Schema **`41`** (Path A packed-BLOB vectors), upgrading `37..=40 ->
+> 41` via `fathomdb migrate` and using `--rebuild-vectors` (replacing `0.8.35`'s
+> Schema `40` and `--rebuild-vec0`). Package version pins flip to `0.8.36` at
+> release lockstep.
+
 ## Five roots
 
 ```text
 fathomdb doctor <verb> [--json] [<db-path>]                              # diagnostics / maintenance / verification
 fathomdb recover --accept-data-loss [flags] <db-path>                    # lossy repair
-fathomdb migrate --backup-dir <dir> [--allow-current] [--json] <db-path>                                           # offline Schema 37 -> 38 -> 39 -> 40 upgrade
+fathomdb migrate --backup-dir <dir> [--allow-current] [--json] <db-path>                                           # offline Schema 37..=40 -> 41 upgrade
 fathomdb migrate --plan | --dry-run [--allow-current] [--json] <db-path>                                           # read-only migration plan
 fathomdb migrate --restore <backup> [--json] <db-path>                                                             # restore a verified migration backup
 fathomdb export --out <dir-or-tar> [--include-vectors] [--include-audit] [--json] <db-path>                         # streaming logical-export/v2
@@ -48,22 +54,24 @@ every invocation requires an explicit `--accept-data-loss` acknowledgement:
 without it the command refuses with `E_RECOVER_REQUIRES_ACCEPT_DATA_LOSS` and
 exits 70. There is no way to run a lossy workflow by accident.
 
-`migrate` performs an explicit offline Schema `37 -> 38 -> 39 -> 40` upgrade
-via the standing `MigrationChainRunner` for a quiescent committed Schema 37,
-38, or 39 store (recording steps in `_fathomdb_schema_migrations`): it preserves
-`phase='queued'` erasure requests while failing closed on active/incomplete
-erasure debt or `dangling_edge_endpoints > 0`, writes a SHA-256-verified backup
-under `--backup-dir`, executes the upgrade, and runs post-upgrade
-`check-integrity --full`. (`--plan` / `--dry-run` inspects the pending chain
-without mutating the store; `--restore` restores a verified backup.) Note that
-in-place migrated legacy stores retain their prior `PRAGMA auto_vacuum = NONE`
-mode until rebuilt via `fathomdb export` and `fathomdb import`.
+`migrate` performs an explicit offline Schema `37 -> 38 -> 39 -> 40 -> 41`
+upgrade via the standing `MigrationChainRunner` for a quiescent committed
+Schema 37, 38, 39, or 40 store (recording steps in `_fathomdb_schema_migrations`):
+it preserves `phase='queued'` erasure requests while failing closed on
+active/incomplete erasure debt or `dangling_edge_endpoints > 0`, writes a
+SHA-256-verified backup under `--backup-dir`, executes the upgrade (converting
+legacy `vec0` rows to Path A packed-BLOB vector tables on `40 -> 41`), and runs
+post-upgrade `check-integrity --full`. (`--plan` / `--dry-run` inspects the
+pending chain without mutating the store; `--restore` restores a verified
+backup.) Note that in-place migrated legacy stores retain their prior `PRAGMA
+auto_vacuum = NONE` mode until rebuilt via `fathomdb export` and `fathomdb
+import`.
 
 `export` and `import` stream canonical tables into a checksummed
 `fathomdb.logical-export/v2` directory or POSIX USTAR `.tar` archive (`export`
 fails closed on `phase='queued'` erasure requests; `.tar` enforces the 8 GiB - 1
 byte USTAR per-member limit, so larger stores must use directory mode; `import`
-validates embedder probes before ingesting into a fresh Schema 40 store and
+validates embedder probes before ingesting into a fresh Schema 41 store and
 defaults to `--auto-vacuum incremental`).
 
 Most `doctor` verbs take a database path. `gpu`, `reranker-gpu`, `platform`,

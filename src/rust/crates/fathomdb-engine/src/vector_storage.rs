@@ -252,40 +252,125 @@ pub(crate) fn reconcile_legacy_vec0_attr_columns(
     Ok(true)
 }
 
+/// Durable `_fathomdb_open_state` key recording the SHA-256 digest of the
+/// reconciled `Node + Filterable` `(name, source)` projection specification.
+pub(crate) const VECTOR_ATTR_DIGEST_KEY: &str = "_fathomdb_vector_attr_digest";
+
+/// Compute the sorted `Node + Filterable` property names alongside a canonical
+/// SHA-256 hex digest over `(name, source)` pairs so clean reopens can skip
+/// Path A chunk-attr backfills with zero writes (including under Inspector's
+/// `deny_dense_writes()` authorizer when numeric or unpopulated `Filterable`
+/// keys exist).
+fn desired_vector_attr_digest(conn: &Connection) -> rusqlite::Result<(Vec<String>, String)> {
+    use sha2::{Digest as _, Sha256};
+
+    let registry = load_projection_registry(conn)?;
+    let mut names = Vec::new();
+    let mut hasher = Sha256::new();
+    hasher.update(b"fathomdb-vector-attr-spec-v1\0");
+    for ((entity_class, name), stored) in &registry {
+        if *entity_class != PropertyEntityClass::Node
+            || !stored.roles.contains(&ProjectionRole::Filterable)
+        {
+            continue;
+        }
+        names.push(name.clone());
+        hasher.update((name.len() as u64).to_le_bytes());
+        hasher.update(name.as_bytes());
+        match &stored.source {
+            Some(path) => {
+                hasher.update([1u8]);
+                hasher.update((path.len() as u64).to_le_bytes());
+                for seg in path {
+                    hasher.update((seg.len() as u64).to_le_bytes());
+                    hasher.update(seg.as_bytes());
+                }
+            }
+            None => hasher.update([0u8]),
+        }
+    }
+    names.sort();
+    let digest = crate::identity::hex_encode(&hasher.finalize());
+    Ok((names, digest))
+}
+
+/// Persist the current `Node + Filterable` `(name, source)` digest in
+/// `_fathomdb_open_state` so subsequent clean opens perform zero writes.
+pub(crate) fn record_vector_attr_digest(conn: &Connection) -> rusqlite::Result<()> {
+    let (_desired, digest) = desired_vector_attr_digest(conn)?;
+    write_vector_attr_digest(conn, &digest)
+}
+
+fn write_vector_attr_digest(conn: &Connection, digest: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO _fathomdb_open_state(key, value) VALUES(?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        rusqlite::params![VECTOR_ATTR_DIGEST_KEY, digest],
+    )?;
+    Ok(())
+}
+
 /// Reconcile Path A `_fathomdb_vector_chunk_attrs` with the durable projection
 /// registry's `Filterable` node properties (pruning dropped keys and backfilling
 /// newly declared keys across live node vectors without DDL reshape).
+///
+/// Uses the durable `VECTOR_ATTR_DIGEST_KEY` in `_fathomdb_open_state` so clean
+/// reopens with an unchanged spec and zero unregistered `_fathomdb_vector_chunk_attrs`
+/// keys perform zero writes (even when numeric or unpopulated `Filterable` keys
+/// are declared).
 pub(crate) fn reconcile_vector_attr_columns(
     conn: &Connection,
     _dimension: u32,
 ) -> rusqlite::Result<bool> {
-    let desired = desired_vector_attr_names(conn)?;
-    let pruned = crate::packed_vector::PackedVectorStore::prune_unregistered_chunk_attrs_on_conn(
-        conn, &desired,
-    )
-    .map_err(map_packed_err_to_sqlite)?;
+    let (desired, desired_digest) = desired_vector_attr_digest(conn)?;
+    let stored_digest: Option<String> = conn
+        .query_row(
+            "SELECT value FROM _fathomdb_open_state WHERE key = ?1",
+            [VECTOR_ATTR_DIGEST_KEY],
+            |r| r.get(0),
+        )
+        .optional()?;
+
+    let desired_set: std::collections::BTreeSet<&str> =
+        desired.iter().map(String::as_str).collect();
+    let has_unregistered: bool = {
+        let mut stmt =
+            conn.prepare("SELECT DISTINCT attr_key FROM _fathomdb_vector_chunk_attrs")?;
+        let mut rows = stmt.query([])?;
+        let mut found = false;
+        while let Some(row) = rows.next()? {
+            let key: String = row.get(0)?;
+            if !desired_set.contains(key.as_str()) {
+                found = true;
+                break;
+            }
+        }
+        found
+    };
+
+    if !has_unregistered && stored_digest.as_deref() == Some(desired_digest.as_str()) {
+        return Ok(false);
+    }
+
+    let pruned = if has_unregistered {
+        crate::packed_vector::PackedVectorStore::prune_unregistered_chunk_attrs_on_conn(
+            conn, &desired,
+        )
+        .map_err(map_packed_err_to_sqlite)?
+    } else {
+        0
+    };
 
     let has_rows: bool =
         conn.query_row("SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc LIMIT 1)", [], |r| {
             r.get(0)
         })?;
-    if !has_rows || desired.is_empty() {
-        return Ok(pruned > 0);
-    }
-
-    let actual_keys: std::collections::BTreeSet<String> = {
-        let mut stmt =
-            conn.prepare("SELECT DISTINCT attr_key FROM _fathomdb_vector_chunk_attrs")?;
-        let rows = stmt
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
-        rows
+    let updated = if has_rows && stored_digest.as_deref() != Some(desired_digest.as_str()) {
+        backfill_node_vector_attrs(conn, false)?
+    } else {
+        0
     };
-    if desired.iter().all(|k| actual_keys.contains(k)) {
-        return Ok(pruned > 0);
-    }
-
-    let updated = backfill_node_vector_attrs(conn, false)?;
+    write_vector_attr_digest(conn, &desired_digest)?;
     Ok(pruned > 0 || updated > 0)
 }
 
@@ -296,53 +381,78 @@ pub(crate) fn refresh_vector_attr_values(
     conn: &Connection,
     _dimension: u32,
 ) -> rusqlite::Result<()> {
-    let desired = desired_vector_attr_names(conn)?;
+    let (desired, desired_digest) = desired_vector_attr_digest(conn)?;
     crate::packed_vector::PackedVectorStore::prune_unregistered_chunk_attrs_on_conn(conn, &desired)
         .map_err(map_packed_err_to_sqlite)?;
     let has_rows: bool =
         conn.query_row("SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc LIMIT 1)", [], |r| {
             r.get(0)
         })?;
-    if !has_rows {
-        return Ok(());
+    if has_rows {
+        let _ = backfill_node_vector_attrs(conn, true)?;
     }
-    let _ = backfill_node_vector_attrs(conn, true)?;
+    write_vector_attr_digest(conn, &desired_digest)?;
     Ok(())
 }
 
 fn backfill_node_vector_attrs(conn: &Connection, always_write: bool) -> rusqlite::Result<usize> {
+    const STREAM_BATCH_ROWS: i64 = 256;
     let registry = load_projection_registry(conn)?;
-    let rows_to_update: Vec<(i64, String, Option<PropertyMap>)> = {
-        let mut stmt = conn.prepare(
-            "SELECT vrl.rowid, cn.body, cn.properties
-             FROM _fathomdb_vector_row_loc vrl
-             JOIN _fathomdb_vector_rows vr ON vr.rowid = vrl.rowid
-             JOIN canonical_nodes cn ON cn.write_cursor = vr.write_cursor
-             ORDER BY vrl.rowid ASC",
-        )?;
-        let mapped = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                crate::properties::decode_properties_row_col(row, 2)?,
-            ))
-        })?;
-        mapped.collect::<rusqlite::Result<Vec<_>>>()?
-    };
     let mut updated = 0usize;
-    for (rowid, body, props) in rows_to_update {
-        let owned = crate::projection_registry::extract_vector_attrs_for_node_with_registry(
-            &registry,
-            &body,
-            props.as_ref(),
-        );
-        if !always_write && owned.is_empty() {
-            continue;
+    let mut after_rowid = i64::MIN;
+    let mut has_cursor = false;
+    loop {
+        let batch: Vec<(i64, String, Option<PropertyMap>)> = {
+            let sql = if has_cursor {
+                "SELECT vrl.rowid, cn.body, cn.properties
+                 FROM _fathomdb_vector_row_loc vrl
+                 JOIN _fathomdb_vector_rows vr ON vr.rowid = vrl.rowid
+                 JOIN canonical_nodes cn ON cn.write_cursor = vr.write_cursor
+                 WHERE vrl.rowid > ?1
+                 ORDER BY vrl.rowid ASC
+                 LIMIT ?2"
+            } else {
+                "SELECT vrl.rowid, cn.body, cn.properties
+                 FROM _fathomdb_vector_row_loc vrl
+                 JOIN _fathomdb_vector_rows vr ON vr.rowid = vrl.rowid
+                 JOIN canonical_nodes cn ON cn.write_cursor = vr.write_cursor
+                 WHERE vrl.rowid >= ?1
+                 ORDER BY vrl.rowid ASC
+                 LIMIT ?2"
+            };
+            let mut stmt = conn.prepare_cached(sql)?;
+            let mapped =
+                stmt.query_map(rusqlite::params![after_rowid, STREAM_BATCH_ROWS], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        crate::properties::decode_properties_row_col(row, 2)?,
+                    ))
+                })?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if batch.is_empty() {
+            break;
         }
-        let refs: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        crate::packed_vector::PackedVectorStore::update_attrs_for_rowid_on_conn(conn, rowid, &refs)
+        for (rowid, body, props) in batch {
+            after_rowid = rowid;
+            has_cursor = true;
+            let owned = crate::projection_registry::extract_vector_attrs_for_node_with_registry(
+                &registry,
+                &body,
+                props.as_ref(),
+            );
+            if !always_write && owned.is_empty() {
+                continue;
+            }
+            let refs: Vec<(&str, &str)> =
+                owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            crate::packed_vector::PackedVectorStore::update_attrs_for_rowid_on_conn(
+                conn, rowid, &refs,
+            )
             .map_err(map_packed_err_to_sqlite)?;
-        updated += 1;
+            updated += 1;
+        }
     }
     Ok(updated)
 }
@@ -520,7 +630,7 @@ fn reshape_vector_partition_nondestructive(
                         stored,
                     )?;
                     binds.push(rusqlite::types::Value::Text(
-                        crate::projection_registry::encode_property_vec0_metadata(typed.as_ref()),
+                        crate::projection_registry::encode_vector_property_attr(typed.as_ref()),
                     ));
                 } else {
                     binds.push(rusqlite::types::Value::Text(String::new()));
@@ -1113,4 +1223,64 @@ fn slice70_erasure_does_not_delete_another_records_vector_id() {
         .collect::<rusqlite::Result<Vec<_>>>()
         .unwrap();
     assert_eq!(ids, [101]);
+}
+
+#[cfg(test)]
+#[test]
+fn code1_reconcile_is_zero_write_noop_with_numeric_and_unpopulated_filterable_keys() {
+    let mut conn = slice70_mapping_fixture(false);
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS _fathomdb_open_state(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO _fathomdb_projection_registry(name,roles,entity_class) VALUES('parent_id','filterable','node')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO _fathomdb_projection_registry(name,roles,entity_class) VALUES('seq','filterable','node')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO _fathomdb_projection_registry(name,roles,entity_class) VALUES('unused_tag','filterable','node')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO canonical_nodes(write_cursor,kind,body,state,properties) VALUES(10,'doc','body','active','{\"parent_id\":\"doc-1\",\"seq\":42}')",
+        [],
+    )
+    .unwrap();
+
+    // Initial reconcile backfills `parent_id` (skipping numeric `seq` and unpopulated `unused_tag`)
+    // and persists the durable spec digest.
+    assert!(reconcile_vector_attr_columns(&conn, 8).unwrap());
+    let stored_digest: String = conn
+        .query_row(
+            "SELECT value FROM _fathomdb_open_state WHERE key = ?1",
+            [VECTOR_ATTR_DIGEST_KEY],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_digest.len(), 64);
+
+    // Install an Inspector-equivalent authorizer denying all writes to `_fathomdb_vector_*`:
+    // subsequent reconcile MUST return Ok(false) with zero vector writes.
+    let _ = conn.authorizer(Some(|ctx: rusqlite::hooks::AuthContext<'_>| {
+        let denied = matches!(
+            ctx.action,
+            rusqlite::hooks::AuthAction::Insert { table_name }
+                | rusqlite::hooks::AuthAction::Update { table_name, .. }
+                | rusqlite::hooks::AuthAction::Delete { table_name }
+                if table_name.starts_with("_fathomdb_vector_")
+        );
+        if denied {
+            rusqlite::hooks::Authorization::Deny
+        } else {
+            rusqlite::hooks::Authorization::Allow
+        }
+    }));
+    assert!(!reconcile_vector_attr_columns(&conn, 8).unwrap());
 }

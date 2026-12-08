@@ -1,4 +1,4 @@
-"""Closed source audit for serving virtual-table mutations in Slice 35."""
+"""Closed source audit for serving virtual-table mutations (Schema 41 Path A)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ SERVING_VIRTUAL_TABLES = {
     "search_index_v2",
     "search_index_edges",
     "property_search_index",
-    "vector_default",
 }
 MUTATION_PATTERN = re.compile(
     r"\b(INSERT(?:\s+OR\s+IGNORE)?\s+INTO|UPDATE|DELETE\s+FROM|"
@@ -152,17 +151,22 @@ def _enclosing_function(source: str, offset: int) -> str:
 
 def _canonical_table(token: str) -> str | None:
     value = token.lower()
-    if value.endswith("{default_vector_partition}"):
-        return "vector_default"
     if value in {"{}", "{table}"}:
         return "<allowlisted>"
     return value if value in SERVING_VIRTUAL_TABLES else None
+
+
+def _is_test_only_source(path: Path, root: Path) -> bool:
+    rel_parts = path.relative_to(root).parts
+    return "unit_tests" in rel_parts or path.name == "tests.rs"
 
 
 def scan_mutations(root: Path) -> list[MutationSite]:
     """Return every serving-table DML/DDL mutation in production Engine Rust."""
     sites: list[MutationSite] = []
     for path in sorted(root.rglob("*.rs")):
+        if _is_test_only_source(path, root):
+            continue
         source = path.read_text(encoding="utf-8")
         for offset, literal in _string_literals(source):
             normalized = " ".join(literal.split())
@@ -249,6 +253,8 @@ def scan_helper_callers(root: Path) -> dict[str, Counter[tuple[str, str]]]:
     """Return exact immediate caller counts for inventoried mutation helpers."""
     observed = {helper: Counter() for helper in HELPERS}
     for path in sorted(root.rglob("*.rs")):
+        if _is_test_only_source(path, root):
+            continue
         raw = path.read_text(encoding="utf-8")
         source = _code_without_comments_or_strings(raw)
         for helper in HELPERS:
@@ -289,52 +295,26 @@ PRODUCTION_INVENTORY = [
         ("project_canonical_node_row", "INSERT INTO", "search_index_v2"),
     ]
 ] + [
+    MutationSite("physical_erasure.rs", "sanitize_unit", "INSERT INTO", "<allowlisted>"),
     MutationSite(
-        "consolidation.rs", "prune_edge_projection_shadows", "DELETE FROM", "search_index_edges"
-    )
-] + [
-    MutationSite("vector_storage.rs", function, verb, table)
-    for function, verb, table in [
-        ("write_vector_for_test", "INSERT INTO", "vector_default"),
-        ("delete_vector_partition_row", "DELETE FROM", "vector_default"),
-        ("migrate_vector_partition_pack1_to_pack2", "DROP TABLE", "vector_default"),
-        ("migrate_vector_partition_pack1_to_pack2", "INSERT INTO", "vector_default"),
-        ("migrate_vector_partition_to_pack1", "DROP TABLE", "vector_default"),
-        ("migrate_vector_partition_to_pack1", "INSERT INTO", "vector_default"),
-        ("refresh_vector_attr_values_for_row", "UPDATE", "vector_default"),
-        ("reshape_vector_partition_nondestructive", "DROP TABLE", "vector_default"),
-        ("reshape_vector_partition_nondestructive", "INSERT INTO", "vector_default"),
-        ("vector_partition_create_sql", "CREATE VIRTUAL TABLE", "vector_default"),
-    ]
-] + [
-    MutationSite("mean.rs", function, verb, table)
-    for function, verb, table in [
-        ("run_pin_and_requantize_pass", "INSERT INTO", "vector_default"),
-    ]
+        "physical_erasure/admission.rs", "set_prospective_policy", "INSERT INTO", "<allowlisted>"
+    ),
 ] + [
     MutationSite("projection_registry.rs", function, verb, table)
     for function, verb, table in [
         ("clear_attribute_projection", "DELETE FROM", "property_search_index"),
         ("delete_row_owned_projection", "DELETE FROM", "<allowlisted>"),
         ("project_one_attribute", "INSERT INTO", "property_search_index"),
+        ("reconcile_edge_history_on_boot", "INSERT INTO", "search_index_edges"),
         ("truncate_row_projections_in", "DELETE FROM", "<allowlisted>"),
-    ]
-] + [
-    MutationSite("projection_commit.rs", function, verb, table)
-    for function, verb, table in [
-        ("commit_projection_outcomes", "INSERT INTO", "vector_default"),
-        ("commit_projection_outcomes", "INSERT INTO", "vector_default"),
     ]
 ]
 
 PRODUCTION_HELPER_CALLERS = {
     "delete_vector_partition_row": Counter(
         {
-            ("write_commit.rs", "apply_batch_in_transaction"): 2,
-            ("consolidation.rs", "prune_edge_projection_shadows"): 1,
-            ("mean.rs", "run_pin_and_requantize_pass"): 1,
             ("open.rs", "prune_orphaned_edge_vectors"): 1,
-            ("projection_registry.rs", "delete_row_owned_projection"): 1,
+            ("vector_storage.rs", "delete_vector_record_rows"): 1,
         }
     ),
     "delete_row_owned_projection": Counter(

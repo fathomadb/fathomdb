@@ -9,7 +9,7 @@ approval_status: APPROVED
 approved_by: 0.8.25 Slice 6 HITL seq-272..274
 activation_gate: 0.8.25 Slice 7 S7-07 GREEN
 activated_on: 2026-09-02
-last_reconciled: 2026-12-08 0.8.36 pre-Slice-50 reconciliation (14 workspace members, Schema 40 live / Schema 41 staged, 60 governed ops, standing migration + Day-2 maintenance)
+last_reconciled: 2026-12-08 0.8.36 post-Slice-51 reconciliation (14 workspace members, Schema 41 Path A live, 40 TABLE_MANIFEST tables, 60 governed ops, standing migration + Day-2 maintenance)
 ---
 
 # FathomDB data-plane architecture v2
@@ -157,18 +157,20 @@ An actual future engine heartbeat event can still be forwarded.
 
 `Engine::open` configures the process SQLite runtime before admission. A
 missing or zero-length path bootstraps directly at the current `SCHEMA_VERSION`
-(`40` today, with `PRAGMA auto_vacuum = INCREMENTAL` set before `WAL` and DDL;
-staged `SCHEMA_VERSION = 41` Path A cutover lands in `0.8.36` Slice 50). Default
-`Engine::open` (`CurrentOnly`) and `fathomdb-mcp` admit a nonempty database only
-when its committed schema and required shape match current `SCHEMA_VERSION`;
-otherwise they fail closed under the persistent admission lock before product
-mutation. Standing forward upgrades from `SCHEMA_VERSION = 37` (`0.8.30`) are
+(`41` today, with `PRAGMA auto_vacuum = INCREMENTAL` set before `WAL` and Path A
+DDL). Default `Engine::open` (`CurrentOnly`) and `fathomdb-mcp` admit a nonempty
+database only when its committed schema and required shape match current
+`SCHEMA_VERSION`; otherwise they fail closed under the persistent admission lock
+before product mutation (also refusing any Schema `41` store carrying rogue
+legacy `vector_default*` tables). Standing forward upgrades from
+`SCHEMA_VERSION = 37` (`0.8.30`) through `40` (`0.8.35`) to `41` (`0.8.36`) are
 supported via explicit offline CLI `fathomdb migrate` (atomic single pre-chain
-backup, `--plan`, `--allow-current`, `--restore`) and opt-in SDK
-`OpenOptions { migrate: true, migrate_backup_dir }` (`ADR-0.8.34 #104`,
-`HITL-1`; with the `ADR-0.8.36 #105` `H2` carve-out refusing `< 41 -> >= 41`
-in-process SDK upgrades in favor of offline CLI `fathomdb migrate` built with
-`legacy-vec0-migrate`).
+backup, `--plan`, `--allow-current`, `--restore`, built with CLI-only
+`legacy-vec0-migrate`) and opt-in SDK `OpenOptions { migrate: true,
+migrate_backup_dir }` (`ADR-0.8.34 #104`, `HITL-1`; with the `ADR-0.8.36 #105`
+`H2` carve-out refusing `< 41 -> >= 41` in-process SDK upgrades in favor of
+offline CLI `fathomdb migrate` while staying ready for future `41 -> 42+`
+upgrades).
 
 Canonical records, provenance, dependencies, operational state, actuation
 receipts, projection state, FTS, and vector state remain in one SQLite product
@@ -190,27 +192,30 @@ on the primary writer connection.
 
 ### Current storage, retrieval and maintenance boundaries
 
-Current live format `40` (`S40-LEDGER`, `0.8.34`/`0.8.35`) builds on format
-`39`'s (`S39-COMPOSITE`) composite `(scope, ...)` keys/indexes and single-source
+Current live format `41` (`S41-PATH-A-VECTOR`, `0.8.36`) replaces the legacy
+`sqlite-vec` `vec0` virtual table (`vector_default`) with `5` Path A normal
+SQLite packed-`BLOB` vector tables (`_fathomdb_vector_{chunks,chunk_sq8,chunk_attrs,row_loc,f32}`)
+and unified `_fathomdb_embedder_profiles` (`40` `TABLE_MANIFEST` tables total,
+`4` FTS5 virtual tables) scanned by the zero-dependency Rust AVX2/NEON/portable
+`fathomdb-vector-simd` crate (`ADR-0.8.36 #105`), lifting the 8-attribute
+`Filterable` cap via dynamic `_fathomdb_vector_chunk_attrs` storage. It builds
+on format `40`'s (`S40-LEDGER`, `0.8.34`/`0.8.35`) `_fathomdb_schema_migrations`
+ledger and `PRAGMA auto_vacuum = INCREMENTAL` bootstrap, format `39`'s
+(`S39-COMPOSITE`) composite `(scope, ...)` keys/indexes and single-source
 `TABLE_MANIFEST` contract, format `38`'s commit-timestamp index, and format
 `37`'s maintenance policy/queue/fence metadata and
 [transaction-owned visibility coalescing](../adr/ADR-0.8.28-transactional-visibility-coalescing.md),
-replacing legacy `_fathomdb_migrations` with `_fathomdb_schema_migrations` and
-bootstrapping fresh stores with `PRAGMA auto_vacuum = INCREMENTAL`, while the
-`0.8.28+` SQLite registry dependencies continue providing per-connection page
-caches. Canonical/projection batches retain one checked generation/nonce
-advance; vector cleanup stays active, and outer writer admissions validate clean
-state under the SQLite write lock. Default runtime opens (`CurrentOnly`) refuse
-older formats until upgraded via offline `fathomdb migrate` or opt-in SDK
-`OpenOptions { migrate: true, migrate_backup_dir }` (`37 -> ... -> current`,
-subject to the `ADR-0.8.36 #105` `< 41 -> >= 41` CLI-only carve-out; stores
-`< 37` remain unsupported). Today's live runtime still uses the 8-column `vec0`
-index with pre-KNN lifecycle/validity eligibility while `0.8.36` Slices 30–40
-stage `fathomdb-vector-simd`, Path A packed-BLOB storage (`STEP_41_SQL`,
-`PATH_A_TABLE_MANIFEST`, `apply_41_pre_stamp`, `verify_41_post`), and
-`legacy-vec0-migrate` ahead of the atomic Schema `41` cutover in Slice 50;
-historical-view fallback and direct filtered body FTS share the maintained
-[retrieval owner](retrieval.md).
+while the `0.8.28+` SQLite registry dependencies continue providing
+per-connection page caches. Canonical/projection batches retain one checked
+generation/nonce advance; vector cleanup stays active, and outer writer
+admissions validate clean state under the SQLite write lock. Default runtime
+opens (`CurrentOnly`) refuse older formats until upgraded via offline
+`fathomdb migrate` or opt-in SDK `OpenOptions { migrate: true,
+migrate_backup_dir }` (`37..=40 -> 41`, subject to the `ADR-0.8.36 #105`
+`< 41 -> >= 41` CLI-only carve-out; stores `< 37` remain unsupported). Path A
+vector search (`rust-vec-path-a-design.md`) uses pre-KNN lifecycle/validity and
+dynamic `Filterable` eligibility; historical-view fallback and direct filtered
+body FTS share the maintained [retrieval owner](retrieval.md).
 
 Production provider admission selects built-in default or none. Numerical
 mismatch/verification failure returns no Engine; persistent acceptance cache
@@ -564,9 +569,9 @@ reuses, amends, or supersedes them.
 Run `python3 scripts/release-current.py` to find the current release state
 and its allocation. The [engineering index](../README.md#where-the-live-work-is)
 links the plan and board conventions. Accepted ADRs and maintained interface
-contracts define semantics. The [.34 release notes](../../docs/release-notes/0.8.34.md)
-describe the latest published registry and Tegra Pages delivery, with
-[.35](../../docs/release-notes/0.8.35.md) as the active release target selected
-by `scripts/release-current.py`. Historical release notes retain their original
-scope; historical allocations and activation evidence remain in their release
-plans and Git history.
+contracts define semantics. The [.35 release notes](../../docs/release-notes/0.8.35.md)
+describe the latest published registry and Tegra Pages delivery (`v0.8.35`,
+published `2026-12-08`, commit `48bd26010`), while `dev/0.8.36` develops Schema
+`41` Path A ahead of `0.8.36` release-state activation. Historical release notes
+retain their original scope; historical allocations and activation evidence
+remain in their release plans and Git history.

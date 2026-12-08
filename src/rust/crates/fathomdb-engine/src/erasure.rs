@@ -790,8 +790,9 @@ impl Engine {
     ///
     /// In ONE transaction, physically erases every ROW-OWNED target for the node
     /// (design §3 / gap-3): all `canonical_nodes` versions; its `search_index`,
-    /// `search_index_edges`, `search_index_v2` FTS rows; its `vector_default`
-    /// (vec0) + `_fathomdb_vector_rows` vectors; its `_fathomdb_projection_terminal`
+    /// `search_index_edges`, `search_index_v2` FTS rows; its Path A packed
+    /// vector rows (`_fathomdb_vector_*`) + `_fathomdb_vector_rows` sidecars;
+    /// its `_fathomdb_projection_terminal`
     /// bookkeeping; and — CASCADE-REMOVE, no content-free stubs — every
     /// `canonical_edges` row touching it (`from_id`/`to_id`) plus those edges'
     /// projection shadows. The global/kind-level registries

@@ -189,7 +189,7 @@ fn main() {
         "_fathomdb_projection_generations",
         "_fathomdb_projection_terminal",
         "_fathomdb_vector_rows",
-        "vector_default",
+        "_fathomdb_vector_row_loc",
     ]
     .into_iter()
     .map(|table| (table.to_string(), json!(table_rows(&settled_connection, table))))

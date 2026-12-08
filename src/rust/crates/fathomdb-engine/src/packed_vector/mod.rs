@@ -233,15 +233,20 @@ pub(crate) fn validate_vector_f32(vec: &[f32], expected_dim: usize) -> Result<()
     Ok(())
 }
 
+/// Maximum accepted vector dimension in `_fathomdb_embedder_profiles` (matches `LOGICAL_EXPORT_MAX_VECTOR_DIM`).
+pub(crate) const MAX_PROFILE_DIMENSION: usize = 65_536;
+/// Maximum accepted `chunk_rows` in `_fathomdb_embedder_profiles`.
+pub(crate) const MAX_CHUNK_ROWS: usize = 4_096;
+
 fn validate_attrs_input(attrs: &[(&str, &str)]) -> Result<(), PackedVecError> {
     let mut seen = HashSet::with_capacity(attrs.len());
     for &(key, val) in attrs {
         if key.is_empty() {
             return Err(PackedVecError::InvalidInput("attr_key cannot be empty".into()));
         }
-        if val.len() > u16::MAX as usize {
+        if u32::try_from(val.len()).is_err() {
             return Err(PackedVecError::InvalidInput(format!(
-                "attr {key:?} value exceeds u16::MAX bytes: {}",
+                "attr {key:?} value exceeds u32::MAX bytes: {}",
                 val.len()
             )));
         }
@@ -339,8 +344,22 @@ fn parse_status_ranges(
     Ok(ranges)
 }
 
+fn append_u32_len_prefixed_str(
+    buf: &mut Vec<u8>,
+    value: &str,
+    label: &str,
+) -> Result<(), PackedVecError> {
+    let bytes = value.as_bytes();
+    let len = u32::try_from(bytes.len()).map_err(|_| {
+        PackedVecError::InvalidInput(format!("{label} exceeds u32::MAX bytes: {}", bytes.len()))
+    })?;
+    buf.extend_from_slice(&len.to_le_bytes());
+    buf.extend_from_slice(bytes);
+    Ok(())
+}
+
 /// Parse `_fathomdb_vector_chunk_attrs.values_blob`:
-/// `[presence_mask: row_count.div_ceil(8) bytes] + row_count * [u16 LE len, utf8 bytes]`.
+/// `[presence_mask: row_count.div_ceil(8) bytes] + row_count * [u32 LE len, utf8 bytes]`.
 fn parse_attr_values_blob(
     chunk_id: i64,
     attr_key: &str,
@@ -364,15 +383,22 @@ fn parse_attr_values_blob(
     let mut out = Vec::with_capacity(row_count);
     let mut off = mask_len;
     for slot in 0..row_count {
-        if off + 2 > blob.len() {
+        if off.checked_add(4).is_none_or(|end| end > blob.len()) {
             return Err(PackedVecError::CorruptChunk {
                 chunk_id,
                 reason: format!("attr {attr_key:?} truncated at header for slot {slot}"),
             });
         }
-        let len = u16::from_le_bytes([blob[off], blob[off + 1]]) as usize;
-        off += 2;
-        if off + len > blob.len() {
+        let len =
+            u32::from_le_bytes([blob[off], blob[off + 1], blob[off + 2], blob[off + 3]]) as usize;
+        off += 4;
+        let Some(end) = off.checked_add(len) else {
+            return Err(PackedVecError::CorruptChunk {
+                chunk_id,
+                reason: format!("attr {attr_key:?} payload offset overflow at slot {slot}"),
+            });
+        };
+        if end > blob.len() {
             return Err(PackedVecError::CorruptChunk {
                 chunk_id,
                 reason: format!("attr {attr_key:?} truncated at payload for slot {slot}"),
@@ -388,14 +414,14 @@ fn parse_attr_values_blob(
             }
             out.push(None);
         } else {
-            if std::str::from_utf8(&blob[off..off + len]).is_err() {
+            if std::str::from_utf8(&blob[off..end]).is_err() {
                 return Err(PackedVecError::CorruptChunk {
                     chunk_id,
                     reason: format!("attr {attr_key:?} non-UTF8 payload at slot {slot}"),
                 });
             }
-            out.push(Some((off, off + len)));
-            off += len;
+            out.push(Some((off, end)));
+            off = end;
         }
     }
     if off != blob.len() {
@@ -432,10 +458,10 @@ fn encode_attr_slots<S: AsRef<str>>(slots: &[Option<S>]) -> Result<Vec<u8>, Pack
         match val {
             Some(s) => {
                 out[slot >> 3] |= 1u8 << (slot & 7);
-                append_len_prefixed_str(&mut out, s.as_ref(), "attr value")?;
+                append_u32_len_prefixed_str(&mut out, s.as_ref(), "attr value")?;
             }
             None => {
-                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&0u32.to_le_bytes());
             }
         }
     }
@@ -662,7 +688,7 @@ fn quantize_with_optional_mean(vec: &[f32], mean: Option<&[f32]>, out: &mut [u8]
     }
 }
 
-struct MetaConfig {
+pub(crate) struct MetaConfig {
     dim: usize,
     chunk_rows: usize,
     quant_mode: QuantMode,
@@ -710,7 +736,7 @@ pub(crate) struct PackedVectorStore;
 impl PackedVectorStore {
     /// Test-only Schema-41 bootstrap helper creating `_fathomdb_embedder_profiles`
     /// with Path A columns + all 5 `_fathomdb_vector_*` tables in standalone
-    /// test connections while `fathomdb-schema` remains at Schema 40 during Slice 30.
+    /// in-memory test connections.
     #[cfg(test)]
     pub(crate) fn init_test_schema(
         conn: &Connection,
@@ -777,10 +803,10 @@ impl PackedVectorStore {
         Ok(())
     }
 
-    fn load_meta(conn: &Connection) -> Result<MetaConfig, PackedVecError> {
+    pub(crate) fn load_meta(conn: &Connection) -> Result<MetaConfig, PackedVecError> {
         let row = conn
             .query_row(
-                "SELECT dimension, chunk_rows, quant_mode, mean_vec
+                "SELECT dimension, chunk_rows, quant_mode, mean_vec, model_blob
                  FROM _fathomdb_embedder_profiles WHERE profile = 'default'",
                 [],
                 |r| {
@@ -789,12 +815,17 @@ impl PackedVectorStore {
                         r.get::<_, i64>(1)?,
                         r.get::<_, String>(2)?,
                         r.get::<_, Option<Vec<u8>>>(3)?,
+                        r.get::<_, Option<Vec<u8>>>(4)?,
                     ))
                 },
             )
             .optional()?
             .ok_or_else(|| PackedVecError::CorruptMeta("missing default vector profile".into()))?;
-        if row.0 <= 0 || row.1 <= 0 {
+        if row.0 <= 0
+            || row.0 > MAX_PROFILE_DIMENSION as i64
+            || row.1 <= 0
+            || row.1 > MAX_CHUNK_ROWS as i64
+        {
             return Err(PackedVecError::CorruptMeta(format!(
                 "invalid meta dimension={} chunk_rows={}",
                 row.0, row.1
@@ -803,6 +834,16 @@ impl PackedVectorStore {
         let dim = row.0 as usize;
         let chunk_rows = row.1 as usize;
         let quant_mode = QuantMode::parse(&row.2)?;
+        match quant_mode {
+            QuantMode::Bin1F32 | QuantMode::Bin1Sq8F32 => {
+                if row.4.is_some() {
+                    return Err(PackedVecError::CorruptMeta(format!(
+                        "unexpected non-null model_blob under quant_mode={:?}",
+                        quant_mode.as_str()
+                    )));
+                }
+            }
+        }
         let mean_vec = if let Some(bytes) = row.3 {
             let expected = dim
                 .checked_mul(4)
@@ -1721,7 +1762,9 @@ impl PackedVectorStore {
             |r| r.get(0),
         )?;
         if !loc_exists {
-            return Ok(false);
+            let stray =
+                conn.execute("DELETE FROM _fathomdb_vector_f32 WHERE rowid = ?1", [rowid])?;
+            return Ok(stray > 0);
         }
         let meta = Self::load_meta(conn)?;
         Self::with_savepoint(conn, "fathomdb_packed_delete", |sp| {

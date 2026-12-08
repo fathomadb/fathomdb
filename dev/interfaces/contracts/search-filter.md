@@ -1,7 +1,7 @@
 ---
 title: Search, Filtering, Read Namespace & Context Contract
-date: 2026-11-29
-target_release: 0.8.34
+date: 2026-12-08
+target_release: 0.8.36
 desc: Cross-language contract for search, search_text_only, Filter/Predicate, read.*, ReadView, limits, snippets, stop words, pack_context, stored-head coverage, and hints
 blast_radius: fathomdb-query; fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-mcp
 status: locked
@@ -14,7 +14,7 @@ Cross-language contract for `engine.search`, `engine.search_text_only`,
 and stateless helpers (`rerank`, `pack_context`, `encode_round_body`,
 `decode_round_body`, `context_item_from_hit`, `snippet_for`, `search_hints`).
 Design authority: [`retrieval.md`](../../design/retrieval.md) and
-[`vector.md`](../../design/vector.md).
+[`rust-vec-path-a-design.md`](../../design/rust-vec-path-a-design.md).
 
 ## 1. Ranked search & result limits
 

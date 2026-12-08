@@ -7,11 +7,11 @@ date: 2026-12-07
 
 # FathomDB `0.8.36` Release Plan (Draft)
 
-> **Status: DRAFT (Phase A Prework `Slices 0–9` complete; HITL Gate 1 ratified `2026-12-07`; rebased onto `origin/main` `5e9eb7359`; Slice 10 updated with `0.8.35` benchmark follow-ups).**
-> Based on `origin/main` (`5e9eb7359`, where `0.8.35` merged pending `v0.8.35`
-> publication receipt). Tracked `dev/plans/release-state-0.8.36.json` and
-> `dev/plans/runs/STATUS-0.8.36.md` remain intentionally deferred until
-> `v0.8.35`'s publication receipt lands on `origin/main` so
+> **Status: DRAFT (Phase A Prework `Slices 0–9` complete; HITL Gate 1 ratified `2026-12-07`; rebased onto `origin/main` `5e9eb7359`; Slice 10 updated with `0.8.35` benchmark follow-ups; `v0.8.35` published `2026-12-08` at `48bd26010`).**
+> `dev/0.8.36` branched from `origin/main` (`5e9eb7359`) before `v0.8.35`'s
+> publication receipt (`48bd26010`) landed on `main`. Tracked
+> `dev/plans/release-state-0.8.36.json` and `dev/plans/runs/STATUS-0.8.36.md`
+> remain deferred until Slice 70 syncs `dev/0.8.36` with `origin/main` so
 > `scripts/release-current.py` never observes two live releases in one
 > checkout. Publication of `v0.8.36` always requires separate explicit HITL
 > authorization.
@@ -112,4 +112,4 @@ Ship `0.8.36` in two ordered phases:
 | 50 | Phase 2 | Atomic `SCHEMA_VERSION = 41` cutover, projector, search arm (`&[f32]` seam), dynamic `attr_<hex>` properties, bounded `compact_dead_chunks`, `logical-export/v2`, Inspector, `--rebuild-vectors` & flakey harness | R36-04, R36-06 | 40 | Complete: [slice-50/plan.md](slice-50/plan.md), [slice-50/status.md](slice-50/status.md) (`SCHEMA_VERSION = 41`, `40`-table `TABLE_MANIFEST`, `sqlite-vec` gated behind CLI-only `legacy-vec0-migrate`, `&[f32]` search seam, `> 8` dynamic `Filterable` attrs, bounded `compact_dead_chunks`, `10_000`-unit resumable Path A chunk/sibling DPI, `39..=41` `logical-export/v2` `--reuse-vectors`, Inspector Path A cutover, `--rebuild-vectors` / `CorruptionLocator::TableRow`, atomic `vector.md` -> `rust-vec-path-a-design.md` lifecycle swap, and 3-way `dm-flakey` harness). |
 | 51 | Phase 2 | Triage & review of downstream `0.8.32` retrieval/query verification findings & roadmap/ledger disposition | R36-02, R36-06 | 50 | Complete: [slice-51/status.md](slice-51/status.md) (fixed `F1` index-driven `read.canonical_page` + `read.list` on `canonical_property_values_*_idx` with `ORDER BY` parity and `+write_cursor` anti-transitive safeguard; landed `F4` Python + TypeScript `FilterTerm::Property` parity; documented `F2` `1–128` `actuate` and `F4` `50`-result `graph.neighbors` caps; closed `T1` overflow chunking via `TC-2a9f89fa` `seq 390`; recorded `0.8.35` published status and discoverable `0.8.38` / backlog entries `O1`/`F3`/`O4`/`O8`/`F2`/`F4` across `0.8.20-0.9.0-PROGRAM-SEQUENCING.md`, `ROADMAP.md`, `0.8.38/scope.md`, `low-latency-observability.md`, `vector-scaling-chunking-and-index-hold-note.md`, and `todos-and-considerations-ledger.jsonl` `seq 391..395`). |
 | 60 | Phase 2 | Harvested V&V + HDF5 equivalence + `10k` DB+WAL footprint check + SDK/docs lockstep | R36-04, R36-06, R36-07 | 50, 51 | Harvested `sqlite-vec`/`vec1` + cached HDF5 (`MEAN_VEC_PIN_THRESHOLD = 256`) verification, `10k` DB+WAL size check against `0.8.35` (`179.79 MiB` Track 1 / `30.92 MiB` Track 4) + fair Track 1 Path A vs. LanceDB/`vec0` re-run, `cli_wheel_migrate_smoke.py` (`41`/`42`) + `registry-*` smoke updates, and full interface/public docs lockstep. |
-| 70 | Phase 2 | Release-state activation, cross-platform `Full` qualification, Trusted Publisher preflight & HITL-gated `v0.8.36` publish | R36-07 | 60 + `v0.8.35` receipt on `origin/main` | Syncs onto `origin/main` once `v0.8.35` publication receipt lands, activates `release-state-0.8.36.json` + `STATUS-0.8.36.md`, bumps versions to `0.8.36`, completes `fathomdb-vector-simd` `0.0.0-reserve` + OIDC & `promote-npm-latest` audit, passes full cross-OS/Tegra/CUDA qualification, and publishes after explicit HITL sign-off. |
+| 70 | Phase 2 | Release-state activation, cross-platform `Full` qualification, Trusted Publisher preflight & HITL-gated `v0.8.36` publish | R36-07 | 60 | Syncs onto `origin/main` (picking up published `v0.8.35` receipt `48bd26010`), activates `release-state-0.8.36.json` + `STATUS-0.8.36.md`, bumps versions to `0.8.36`, completes `fathomdb-vector-simd` `0.0.0-reserve` + OIDC & `promote-npm-latest` audit, passes full cross-OS/Tegra/CUDA qualification, and publishes after explicit HITL sign-off. |

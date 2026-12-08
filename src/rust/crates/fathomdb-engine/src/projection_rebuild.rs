@@ -63,10 +63,10 @@ impl Engine {
         self.projection_runtime.set_frozen(true);
         // Drain MUST succeed: rebuild_shadow_state truncates shadow rows,
         // and SQLite-WAL allows a worker that already dequeued a job to
-        // commit its `INSERT OR IGNORE INTO _fathomdb_vector_rows / vec0`
-        // after our truncate releases the writer lock, leaving stale
-        // rows. Surfacing the timeout (instead of swallowing it) lets the
-        // operator retry rather than silently corrupt the rebuild.
+        // commit its `INSERT OR IGNORE INTO _fathomdb_vector_rows` / Path A
+        // packed vector upsert after our truncate releases the writer lock,
+        // leaving stale rows. Surfacing the timeout (instead of swallowing it)
+        // lets the operator retry rather than silently corrupt the rebuild.
         let drain_result = self.drain(REBUILD_DRAIN_TIMEOUT_MS);
         let result = drain_result.and_then(|()| self.rebuild_shadow_state(include_fts, kind));
         self.projection_runtime.set_frozen(false);
@@ -204,6 +204,7 @@ impl Engine {
             }
         }
         projection_generation::transition(&tx, ProjectionGenerationOriginV1::Rebuild)?;
+        crate::vector_storage::record_vector_attr_digest(&tx).map_err(|_| EngineError::Storage)?;
         let projection_cursor_after =
             load_projection_cursor(&tx).map_err(|_| EngineError::Storage)?;
         tx.commit().map_err(|_| EngineError::Storage)?;

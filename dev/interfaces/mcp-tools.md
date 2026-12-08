@@ -147,7 +147,8 @@ read-only profiles/stores fails with `invalid_request/writes_disabled` and zero
 mutation:
 
 1. **`actuate(store?, operation_id, expected_write_boundary?, operations, hints?)`:**
-   Strict-only bounded `ActuationBatchV1` supporting `PutCanonicalNode`,
+   Strict-only bounded `ActuationBatchV1` (`1..=128` operations per batch,
+   matching the engine `actuate` contract) supporting `PutCanonicalNode`,
    `PutDerivedNode`, `PutDerivedEdge`, `RegisterSourceDependency`,
    `TransitionLifecycle`, and `PutLatestState`. Enforces `allowed_*` metadata,
    per-canonical-path write serialization (`AC32-MCP-SAFETY-01`), idempotent

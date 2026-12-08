@@ -70,12 +70,13 @@ mismatch, invalid bound, and integrity states with its typed envelope and emits
 no partial report.
 
 `recompute-mean` runs normal engine admission and shared pre-writer maintenance
-first. Its command-owned transaction reads `vector_default.embedding`, updates
-`_fathomdb_embedder_profiles.mean_vec`, and recreates/requantizes
-`vector_default` while preserving governed row metadata. Projection-worker
-commits are excluded by the shared `commit_gate`; injected failure rolls the
-transaction back. Shared dependency-closure maintenance remains owned by its
-own design and is not new doctor mutation authority.
+first. Its command-owned transaction reads `_fathomdb_vector_f32` exact vectors,
+updates `_fathomdb_embedder_profiles.mean_vec`, and repacks/requantizes the
+Path A `_fathomdb_vector_chunks` (and optional `_fathomdb_vector_chunk_sq8`)
+chunks while preserving governed row metadata and dynamic `Filterable` attrs.
+Projection-worker commits are excluded by the shared `commit_gate`; injected
+failure rolls the transaction back. Shared dependency-closure maintenance
+remains owned by its own design and is not new doctor mutation authority.
 
 Current explicit-policy ticket/fence admission and offline receipt reconciliation
 are owned by the [maintenance contract](explicit-maintenance-erasure/contract.md)
@@ -93,7 +94,7 @@ The recovery parser exposes six actions:
 | --- | --- | --- |
 | `--truncate-wal` | WAL truncate/checkpoint recovery | Physical recovery state. |
 | `--complete-erasures` | Validate and complete owed physical dependency closures offline | Already-admitted `purged` and `source_erased` closures. |
-| `--rebuild-vec0` | Rebuild vector storage | Derived vector projection. |
+| `--rebuild-vectors` | Rebuild vector storage | Derived vector projection. |
 | `--rebuild-projections` | Rebuild projection materializations | Derived serving state. |
 | `--excise-source <id>` | Excise every reachable row for one source | Canonical/provenance erasure, including reserved operator namespaces. |
 | `--excise-collection <name> --excise-record-key <key>` | Excise all versions and current state for one op-store record | Operational record erasure; both flags are required together. |
@@ -118,7 +119,7 @@ open-time heal and not a separate `regenerate` root.
      selects one action):
      `fathomdb recover --accept-data-loss --rebuild-projections --json <restored.sqlite>`
      and
-     `fathomdb recover --accept-data-loss --rebuild-vec0 --json <restored.sqlite>`
+     `fathomdb recover --accept-data-loss --rebuild-vectors --json <restored.sqlite>`
      (each exiting `64`).
   4. Reopen a dense store with its matching embedder and call `drain()` to
      re-materialize vector rows, discharging any remaining FTS sanitation
@@ -131,7 +132,7 @@ open-time heal and not a separate `regenerate` root.
   Strictly feature-gated behind
   `#[cfg(any(test, feature = "test-hooks", feature = "operator"))]` and absent
   from default public SDK APIs (`fathomdb-sdk`, Python, TypeScript). Covers all
-  `36` `fathomdb_schema::TABLE_MANIFEST` tables, preserves exact `write_cursor`
+  `40` `fathomdb_schema::TABLE_MANIFEST` tables, preserves exact `write_cursor`
   values and orphaned `non_canonical` `_fathomdb_projection_terminal` cursors,
   refuses export atomically inside the snapshot transaction when any pending
   erasure exists, never emits derived vector/probe payloads (`embedding_bin`,
@@ -143,7 +144,7 @@ open-time heal and not a separate `regenerate` root.
 Most database-bearing commands use operator-enabled Engine methods and inherit
 the engine's admission lock, primary writer, reader, projection, and close
 rules. Readout does not imply that `Engine::open` itself is immutable: public
-0.8.34 admission accepts only a current schema-40 database or a fresh path (unless explicit opt-in `migrate=true` + `migrate_backup_dir` is requested).
+0.8.36 admission accepts only a current schema-41 database or a fresh path (unless explicit opt-in `migrate=true` + `migrate_backup_dir` is requested, subject to the `ADR #105` `< 41` CLI-only carve-out).
 
 `data-plane-integrity` is the deliberate exception. It does not call
 `Engine::open`, does not start workers, and does not migrate, repair, rebuild,
@@ -162,7 +163,7 @@ requires an existing nonempty regular database, acquires the canonical product
 lock, rechecks those facts, and refuses a nonempty rollback journal. It probes
 the main file through immutable/read-only/query-only SQLite before classifying
 the fixed 32-byte WAL header under the lock. A malformed WAL may be discarded
-only when the standalone main file is schema 40 and satisfies current Fathom
+only when the standalone main file is schema 41 and satisfies current Fathom
 schema invariants; a valid WAL is checked through SQLite's effective
 main-plus-WAL view because it may carry pending schema state. The effective-view
 probe snapshots transient SHM state and restores it when validation refuses.

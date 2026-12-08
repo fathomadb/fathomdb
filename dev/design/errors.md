@@ -67,7 +67,7 @@ different remediation or cross-doc ownership.
 | `StorageError`                  | canonical SQLite read/write path                   | `EngineError`     | `design/engine.md`      | physical storage / transaction failures are not projection or op-store failures |
 | `ProjectionError`               | projection-row commit / terminal-state accounting  | `EngineError`     | `design/projections.md` | projection freshness and failure-state rules are distinct from canonical writes |
 | `ProjectionGenerationError`     | projection generation and receipt-keyed readiness  | `EngineError`     | `design/projections.md` | closed reason and field path for generation authority |
-| `VectorError`                   | `sqlite-vec` encode/load/query path                | `EngineError`     | `design/vector.md`      | vector capability / encoding failures have vector-specific recovery             |
+| `VectorError`                   | Path A packed-BLOB vector encode/load/query path   | `EngineError`     | `design/rust-vec-path-a-design.md` | vector capability / encoding failures have vector-specific recovery             |
 | `EmbedderError`                 | embedder dispatch, timeout, invalid vector return  | `EngineError`     | `design/embedder.md`    | caller remediation is "fix or replace embedder," not "retry generic write"      |
 | `EmbedderRequired`              | pending embedding work with no configured runtime  | `EngineError`     | `design/embedder.md`    | immediate typed configuration feedback; equivalence refusal and worker failure remain operational outcomes |
 | `SchedulerError`                | scheduler startup/shutdown / queue orchestration   | `EngineError`     | `design/scheduler.md`   | queue and shutdown failures are not vector math or write-shape failures         |
@@ -430,8 +430,7 @@ uses only a subset of variants today. Every variant remains justified:
 | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `FileOffset { offset: u64 }`                            | Header/page-byte diagnosis needs a byte-position locator that survives even when no logical row can be decoded.                           |
 | `PageId { page: u32 }`                                  | WAL replay and page-level diagnosis still produce page ids; this remains justified even after integrity-check removal from the open path. |
-| `TableRow { table: &'static str, rowid: i64 }`          | Schema and embedder-profile failures may be row-addressable even when the file is otherwise readable.                                     |
-| `Vec0ShadowRow { partition: &'static str, rowid: i64 }` | Doctor / recovery diagnostics may need to point at sqlite-vec shadow rows, which are not user-named tables.                               |
+| `TableRow { table: &'static str, rowid: i64 }`          | Schema, embedder-profile, and Path A packed-vector row failures (`_fathomdb_vector_*`) are row-addressable even when the file is otherwise readable (replaces removed `Vec0ShadowRow` in `0.8.36` `H4`). |
 | `MigrationStep { from: u32, to: u32 }`                  | Some failures are best localized to a migration edge rather than a page or row.                                                           |
 | `OpaqueSqliteError { sqlite_extended_code: i32 }`       | Required fallback when SQLite surfaces corruption without a usable structured locator; replaces any forbidden `Unspecified` escape hatch. |
 

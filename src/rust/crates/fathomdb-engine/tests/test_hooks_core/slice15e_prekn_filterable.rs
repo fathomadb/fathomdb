@@ -165,8 +165,9 @@ fn read_packed_attr(conn: &Connection, rowid: i64, attr_key: &str) -> Option<Str
     }
     let mut off = mask_len;
     for s in 0..=slot {
-        let len = u16::from_le_bytes([blob[off], blob[off + 1]]) as usize;
-        off += 2;
+        let len =
+            u32::from_le_bytes([blob[off], blob[off + 1], blob[off + 2], blob[off + 3]]) as usize;
+        off += 4;
         if s == slot {
             return Some(String::from_utf8(blob[off..off + len].to_vec()).unwrap());
         }

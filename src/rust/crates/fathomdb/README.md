@@ -91,6 +91,7 @@ The default build is deliberately free of recovery-named and raw-SQL methods.
 | Feature | Effect |
 | --- | --- |
 | `operator` | Adds the operator / migration / export-import / recovery seam (`rebuild_*`, `excise_source`, `dump_*`, `trace_source_ref`, `truncate_wal`, `verify_embedder`, `check_integrity`, `safe_export`, `verify_export_file`, `compact_offline`, `export_logical_archive_v2`, `import_logical_archive_v2`, `migrate_to_current`, `plan_migration_chain`, `read_migration_history`, `restore_migration_backup`, `recompute_mean`, `inspect_data_plane_integrity`) and its report types. This is a gate, not a behaviour switch — the engine behaves identically either way. [`fathomdb-cli`](https://crates.io/crates/fathomdb-cli) enables it; applications normally should not. |
+| `legacy-vec0-migrate` | CLI-only feature forwarding `fathomdb-engine/legacy-vec0-migrate` so `fathomdb migrate` can read legacy pre-Schema-`41` `vec0` (`sqlite-vec`) stores during `37..=40 -> 41` offline upgrades. **Must not** be enabled by SDK/application callers; default `fathomdb`, `fathomdb-sdk`, Python, TypeScript, MCP, and Inspector builds never link `sqlite-vec`. |
 
 The facade forwards `default-embedder`, `embed-cuda`, `default-reranker`, and
 `rerank-cuda` to the engine. CUDA builds retain the CPU path; device policy is

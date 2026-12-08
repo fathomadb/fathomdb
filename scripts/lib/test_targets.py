@@ -737,6 +737,13 @@ def check_coverage(
             failures.append(
                 f"redundant extra set {crate_name} {list(features)}: a target requires it"
             )
+        elif len(features) > 1:
+            expected_union = host_buildable_features(crates, crate_name, host)
+            if tuple(features) != expected_union:
+                failures.append(
+                    f"stale extra set {crate_name} {list(features)}: "
+                    f"multi-feature extra must equal host-buildable union {list(expected_union)}"
+                )
     targets = _index(crates)
     excluded: set[str] = set()
     applies: dict[int, bool] = {}

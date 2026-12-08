@@ -669,13 +669,12 @@ const CANONICAL_TABLES_STORAGE: [&str; CANONICAL_TABLE_COUNT] = {
 /// uses it to order canonical tables ahead of derived/internal ones.
 pub const CANONICAL_TABLES: &[&str] = &CANONICAL_TABLES_STORAGE;
 
-/// Path A `OptInVector` manifest entries staged for Schema `41` (`ADR-0.8.36`).
+/// Path A `OptInVector` manifest entries for Schema `41` (`ADR-0.8.36`).
 ///
-/// Replaces `vector_default` in [`TABLE_MANIFEST`] when Slice 50 cuts over
-/// `SCHEMA_VERSION` from `40` to `41` (`36 - 1 + 5 = 40` tables total). All five
-/// tables key by `chunk_id` or `vector_rowid` (`_fathomdb_vector_rows.rowid`)
-/// rather than a unique `write_cursor` column (`row_owned_cursor_column: None`),
-/// keeping Schema `41` forward-compatible with multi-span N:1 chunking.
+/// Included in [`TABLE_MANIFEST`] (`40` tables total, replacing `vector_default`).
+/// All five tables key by `chunk_id` or `vector_rowid`
+/// (`_fathomdb_vector_rows.rowid`) rather than a unique `write_cursor` column
+/// (`row_owned_cursor_column: None`).
 pub const PATH_A_TABLE_MANIFEST: &[TableManifestEntry] = &[
     TableManifestEntry {
         name: "_fathomdb_vector_chunks",

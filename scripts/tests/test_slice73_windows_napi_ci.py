@@ -41,6 +41,7 @@ EXPECTED_FIXTURES = [
     "src/conformance/governed-surface-allowlist.json",
     "dev/fixtures/golden-0.8.30-schema37.sqlite",
     "dev/fixtures/golden-0.8.32-schema39.sqlite",
+    "dev/fixtures/golden-0.8.35-schema40.sqlite",
     "dev/fixtures/slice20-dependency-conformance-v1.json",
     "dev/fixtures/slice25-actuation-conformance-v1.json",
     "dev/fixtures/slice60-graph-expand-conformance-v1.json",
@@ -75,6 +76,33 @@ class Slice73WindowsNapiContract(unittest.TestCase):
             self.assertEqual(hook_check.returncode, 0, hook_check.stdout + hook_check.stderr)
         for fixture in EXPECTED_FIXTURES:
             self.assertTrue((ROOT / fixture).is_file(), f"missing selected fixture: {fixture}")
+
+    def test_retained_modules_manifest_every_referenced_fixture(self) -> None:
+        fixture_by_name: dict[str, str] = {}
+        for base in ("dev/fixtures", "src/conformance"):
+            base_dir = ROOT / base
+            if not base_dir.is_dir():
+                continue
+            for entry in sorted(base_dir.iterdir()):
+                if entry.is_file():
+                    fixture_by_name[entry.name] = f"{base}/{entry.name}"
+
+        manifested = set(EXPECTED_FIXTURES)
+        missing: list[tuple[str, str]] = []
+        for module in EXPECTED_MODULES:
+            source = (ROOT / "src/ts/tests" / module.replace(".js", ".ts")).read_text(
+                encoding="utf-8"
+            )
+            for name, rel_path in fixture_by_name.items():
+                if (f'"{name}"' in source or f"'{name}'" in source or rel_path in source) and (
+                    rel_path not in manifested
+                ):
+                    missing.append((module, rel_path))
+        self.assertEqual(
+            missing,
+            [],
+            f"retained Windows N-API modules reference unmanifested fixtures: {missing}",
+        )
 
     def test_private_hook_guard_is_scoped_to_executable_member_accesses(self) -> None:
         if not TYPESCRIPT.is_file():

@@ -1,6 +1,6 @@
 #![cfg(feature = "test-hooks")]
 
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 
 use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 use fathomdb_engine::lifecycle::ProjectionStatus;
@@ -63,22 +63,9 @@ fn node(logical_id: &str, body: &str, state: InitialState) -> PreparedWrite {
     }
 }
 
-fn register_sqlite_vec_once() {
-    static REGISTER: Once = Once::new();
-    REGISTER.call_once(|| unsafe {
-        let entrypoint: unsafe extern "C" fn(
-            *mut rusqlite::ffi::sqlite3,
-            *mut *mut std::os::raw::c_char,
-            *const rusqlite::ffi::sqlite3_api_routines,
-        ) -> std::os::raw::c_int = std::mem::transmute(sqlite_vec::sqlite3_vec_init as *const ());
-        rusqlite::ffi::sqlite3_auto_extension(Some(entrypoint));
-    });
-}
-
 fn seed_schema26(path: &std::path::Path) -> Vec<(i64, String, String, String)> {
     configure_runtime(RuntimeSqliteMode::Performance)
         .expect("configure application SQLite runtime");
-    register_sqlite_vec_once();
     let mut connection = Connection::open(path).expect("create schema-26 fixture");
     let report = migrate_with_steps(&connection, SCHEMA_26_MIGRATIONS)
         .expect("migrate fixture through schema 26");

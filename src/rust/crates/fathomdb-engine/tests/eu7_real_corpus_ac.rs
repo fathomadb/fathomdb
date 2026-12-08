@@ -823,7 +823,7 @@ fn eu7_real_corpus_ac_validation() {
         seeded = actual_n;
         // Confirm every row is indexed before measuring.
         let rows = engine.vector_row_count_for_test().expect("row count");
-        assert_eq!(rows as usize, actual_n, "vector_default rows must equal seeded docs");
+        assert_eq!(rows as usize, actual_n, "Path A vector rows must equal seeded docs");
         eprintln!("EU7_PHASE n={actual_n} seed_done seed_ms={}", seed.as_millis());
 
         // 0.7.2 PR-2c DIAGNOSTIC seam (not production): force the FULL-corpus

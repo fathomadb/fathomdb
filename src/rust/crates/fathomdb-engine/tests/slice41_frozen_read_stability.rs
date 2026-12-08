@@ -9,10 +9,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
+#[cfg(feature = "legacy-vec0-migrate")]
+use fathomdb_engine::migrate_to_current;
 use fathomdb_engine::{
-    migrate_to_current, ActuationBatchV1, ActuationOperationV1, ArtifactRevisionId, CanonicalHash,
-    CleanupResult, DependencyTraceDirectionV1, DependencyTraceRequestV1, EmbedderChoice, Engine,
-    EngineConfig, EngineError, EvidenceErrorReasonV1, EvidenceRefV1, EvidenceResolveManyItemV1,
+    ActuationBatchV1, ActuationOperationV1, ArtifactRevisionId, CanonicalHash, CleanupResult,
+    DependencyTraceDirectionV1, DependencyTraceRequestV1, EmbedderChoice, Engine, EngineConfig,
+    EngineError, EvidenceErrorReasonV1, EvidenceRefV1, EvidenceResolveManyItemV1,
     EvidenceResolveManyRequestV1, EvidenceResolveRequestV1, EvidenceSearchRequestV1,
     FrozenReadErrorReason, GraphEvidenceResolveRequestV1, GraphExpandRequestV1, GraphReadContextV1,
     GraphSeedV1, IdSpace, InitialState, LatestStateActuationV1, LifecycleState, PageRequestV1,
@@ -1441,48 +1443,53 @@ fn wire_token_size_legacy_compat_and_validate_latency_budget() {
     assert!(f_s.token.len() <= 1024);
     eng_s.close().unwrap();
 
-    // 2. Verify golden 0.8.31 Schema 38 -> 39 migration creates _fathomdb_scope_visibility_watermarks
+    // 2. Verify golden 0.8.31 Schema 38 -> current migration creates _fathomdb_scope_visibility_watermarks
     //    and 64-char lowercase hex global_struct_nonce, and opens cleanly.
-    let golden_src = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../../dev/fixtures/golden-0.8.31-schema38.sqlite");
-    let migrated_db = dir.path().join("migrated-38-to-39.sqlite");
-    std::fs::copy(&golden_src, &migrated_db).unwrap();
-    let backup_dir = dir.path().join("backups");
-    let report = migrate_to_current(&migrated_db, &backup_dir, false).unwrap();
-    assert_eq!(report.from_version, 38);
-    assert_eq!(report.to_version, 40);
+    #[cfg(feature = "legacy-vec0-migrate")]
     {
-        let conn = Connection::open(&migrated_db).unwrap();
-        let (gs_gen, gs_nonce): (i64, String) = conn
-            .query_row(
-                "SELECT global_struct_gen, global_struct_nonce FROM _fathomdb_read_visibility_state WHERE singleton = 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(gs_gen, 0);
-        assert_eq!(gs_nonce.len(), 64);
-        assert!(gs_nonce.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
-        let wm_exists: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='_fathomdb_scope_visibility_watermarks'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(wm_exists, 1);
+        let golden_src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../dev/fixtures/golden-0.8.31-schema38.sqlite");
+        let migrated_db = dir.path().join("migrated-38-to-39.sqlite");
+        std::fs::copy(&golden_src, &migrated_db).unwrap();
+        let backup_dir = dir.path().join("backups");
+        let report = migrate_to_current(&migrated_db, &backup_dir, false).unwrap();
+        assert_eq!(report.from_version, 38);
+        assert_eq!(report.to_version, fathomdb_schema::SCHEMA_VERSION);
+        {
+            let conn = Connection::open(&migrated_db).unwrap();
+            let (gs_gen, gs_nonce): (i64, String) = conn
+                .query_row(
+                    "SELECT global_struct_gen, global_struct_nonce FROM _fathomdb_read_visibility_state WHERE singleton = 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            // Step 41 updates `_fathomdb_embedder_profiles`, bumping `global_struct_gen` via the
+            // Schema 39+ structural visibility trigger (`>= 0`).
+            assert!(gs_gen >= 0, "expected non-negative global_struct_gen, got {gs_gen}");
+            assert_eq!(gs_nonce.len(), 64);
+            assert!(gs_nonce.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+            let wm_exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='_fathomdb_scope_visibility_watermarks'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(wm_exists, 1);
+        }
+        let opened = Engine::open_with_choice_and_config(
+            &migrated_db,
+            EmbedderChoice::None,
+            EngineConfig::default(),
+        )
+        .unwrap();
+        let started = Instant::now();
+        let f_m = opened.engine.freeze_read_context(&default_context()).unwrap();
+        assert_eq!(f_m.token.len(), 492);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        opened.engine.close().unwrap();
     }
-    let opened = Engine::open_with_choice_and_config(
-        &migrated_db,
-        EmbedderChoice::None,
-        EngineConfig::default(),
-    )
-    .unwrap();
-    let started = Instant::now();
-    let f_m = opened.engine.freeze_read_context(&default_context()).unwrap();
-    assert_eq!(f_m.token.len(), 492);
-    assert!(started.elapsed() < Duration::from_secs(5));
-    opened.engine.close().unwrap();
 }
 
 #[test]

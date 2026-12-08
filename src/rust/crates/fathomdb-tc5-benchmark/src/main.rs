@@ -951,7 +951,7 @@ mod tests {
             allowed_top_k: vec![10],
             fixture_digest: "0".repeat(64),
             index_digest: "1".repeat(64),
-            index_construction_device: "cpu/sqlite-vec".into(),
+            index_construction_device: "cpu/fathomdb-vector-simd".into(),
             query_digest: digest_text("qualified query"),
             seed_digest: "3".repeat(64),
             runtime_identity: "tc5-runtime-v1".into(),
@@ -1108,7 +1108,7 @@ mod tests {
             allowed_top_k: vec![10],
             fixture_digest: "0".repeat(64),
             index_digest: "0".repeat(64),
-            index_construction_device: "cpu/sqlite-vec".into(),
+            index_construction_device: "cpu/fathomdb-vector-simd".into(),
             query_digest: "0".repeat(64),
             seed_digest: "invalid".into(),
             runtime_identity: "tc5-runtime-v1".into(),
@@ -1271,8 +1271,8 @@ mod tests {
             candidate_elapsed_ns: 0,
             rerank_elapsed_ns: 0,
             ground_truth_elapsed_ns: 0,
-            candidate_execution: "cpu/sqlite-vec",
-            rerank_execution: "cpu/sqlite-vec",
+            candidate_execution: "cpu/fathomdb-vector-simd",
+            rerank_execution: "cpu/fathomdb-vector-simd",
             routes: fathomdb_engine::tc5_benchmark::RouteAttestation {
                 vector_stage: 1,
                 ..Default::default()
@@ -1286,7 +1286,7 @@ mod tests {
         assert!(output.contains("index_construction_device"));
         assert!(output.contains("runtime_identity"));
         assert!(output.contains("build_identity"));
-        assert!(output.contains("\"index_construction_device\":\"cpu/sqlite-vec\""));
+        assert!(output.contains("\"index_construction_device\":\"cpu/fathomdb-vector-simd\""));
         assert!(output.contains("\"runtime_identity\":\"tc5-runtime-v1\""));
         assert!(output.contains("\"build_identity\":\"tc5-build-v1\""));
         assert!(output.contains("\"cuda_uuid\":null"));

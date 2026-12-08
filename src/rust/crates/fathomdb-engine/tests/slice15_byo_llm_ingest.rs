@@ -420,15 +420,19 @@ fn edge_vector_searchable() {
     assert!(edge_vec_count > 0, "edge body must produce a vector entry in _fathomdb_vector_rows");
 
     // KNN search must return the edge entry, distinguishable by source_type.
-    // We query vector_default directly to check partition correctness.
+    // Query Path A chunks/row_loc directly to check partition correctness.
     let edge_vec_in_default: u64 = conn
-        .query_row("SELECT COUNT(*) FROM vector_default WHERE source_type = 'edge_fact'", [], |r| {
-            r.get(0)
-        })
-        .expect("vector_default query");
+        .query_row(
+            "SELECT COUNT(*) FROM _fathomdb_vector_row_loc l
+             JOIN _fathomdb_vector_chunks ch ON ch.chunk_id = l.chunk_id
+             WHERE ch.source_type = 'edge_fact'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("packed vector query");
     assert!(
         edge_vec_in_default > 0,
-        "edge body must be in vector_default with source_type='edge_fact'"
+        "edge body must be in Path A vector store with source_type='edge_fact'"
     );
 }
 

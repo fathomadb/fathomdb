@@ -139,7 +139,8 @@ fn digest(connection: &Connection) -> String {
     // and dangling mappings. Only nondeterministic created_at is excluded.
     for sql in [
         "SELECT rowid,write_cursor,kind FROM _fathomdb_vector_rows ORDER BY rowid",
-        "SELECT rowid,source_type,kind,status,embedding,embedding_bin FROM vector_default ORDER BY rowid",
+        "SELECT l.rowid,ch.source_type,ch.kind,l.status,f.embedding FROM _fathomdb_vector_row_loc l JOIN _fathomdb_vector_chunks ch ON ch.chunk_id=l.chunk_id JOIN _fathomdb_vector_f32 f ON f.rowid=l.rowid ORDER BY l.rowid",
+        "SELECT rowid,embedding FROM _fathomdb_vector_f32 ORDER BY rowid",
         "SELECT write_cursor,state FROM _fathomdb_projection_terminal ORDER BY write_cursor",
         "SELECT key,value FROM _fathomdb_open_state WHERE key='projection_cursor'",
     ] {
@@ -248,8 +249,9 @@ fn digest_detects_orphan_vector_row() {
         .into_iter()
         .flat_map(f32::to_le_bytes)
         .collect();
-    raw.execute("INSERT INTO vector_default(rowid,embedding,embedding_bin,source_type,kind,created_at,status,lifecycle,valid_from,valid_until,scope) VALUES(1000,?1,vec_quantize_binary(?1),'document','doc',0,'',0,-9223372036854775808,9223372036854775807,'')",[vector]).unwrap();
-    assert_ne!(digest(&raw), before, "unregistered vec0 row must affect whole-store digest");
+    raw.execute("INSERT INTO _fathomdb_vector_f32(rowid,embedding) VALUES(1000,?1)", [vector])
+        .unwrap();
+    assert_ne!(digest(&raw), before, "unregistered packed f32 row must affect whole-store digest");
 }
 
 #[test]

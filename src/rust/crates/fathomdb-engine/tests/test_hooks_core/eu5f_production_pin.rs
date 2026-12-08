@@ -159,18 +159,46 @@ fn read_mean_vec(path: &std::path::Path) -> Option<Vec<u8>> {
 }
 
 fn first_rowid(conn: &Connection) -> i64 {
-    conn.query_row("SELECT rowid FROM vector_default ORDER BY rowid LIMIT 1", [], |r| r.get(0))
-        .expect("first rowid")
+    conn.query_row("SELECT rowid FROM _fathomdb_vector_row_loc ORDER BY rowid LIMIT 1", [], |r| {
+        r.get(0)
+    })
+    .expect("first rowid")
 }
 
-/// The canonical sign-bit packing sqlite-vec produces for `vec`, obtained
-/// from the process-global `vec_quantize_binary` itself (no host-side
-/// packing assumptions). sqlite-vec is loaded process-globally after any
-/// `Engine::open`, so a bare rusqlite connection can call it.
-fn quantize_binary(conn: &Connection, vec: &[f32]) -> Vec<u8> {
-    let json = serde_json::to_string(vec).expect("json");
-    conn.query_row("SELECT vec_quantize_binary(vec_f32(?1))", [json], |r| r.get::<_, Vec<u8>>(0))
-        .expect("vec_quantize_binary")
+fn read_packed_row(conn: &Connection, rowid: i64) -> (Vec<u8>, Vec<u8>) {
+    let emb: Vec<u8> = conn
+        .query_row("SELECT embedding FROM _fathomdb_vector_f32 WHERE rowid=?1", [rowid], |r| {
+            r.get(0)
+        })
+        .expect("embedding");
+    let (chunk_id, slot): (i64, usize) = conn
+        .query_row(
+            "SELECT chunk_id, slot FROM _fathomdb_vector_row_loc WHERE rowid=?1",
+            [rowid],
+            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as usize)),
+        )
+        .expect("row_loc");
+    let bin_blob: Vec<u8> = conn
+        .query_row(
+            "SELECT bin_blob FROM _fathomdb_vector_chunks WHERE chunk_id=?1",
+            [chunk_id],
+            |r| r.get(0),
+        )
+        .expect("bin_blob");
+    let bin_bytes = (emb.len() / 4).div_ceil(8);
+    let bin = bin_blob[slot * bin_bytes..(slot + 1) * bin_bytes].to_vec();
+    (emb, bin)
+}
+
+/// Canonical Path A 1-bit sign quantization (LSB-first `x > 0.0`).
+fn quantize_binary(_conn: &Connection, vec: &[f32]) -> Vec<u8> {
+    let mut out = vec![0u8; vec.len().div_ceil(8)];
+    for (i, &x) in vec.iter().enumerate() {
+        if x > 0.0 {
+            out[i >> 3] |= 1u8 << (i & 7);
+        }
+    }
+    out
 }
 
 fn decode_f32(blob: &[u8]) -> Vec<f32> {
@@ -230,18 +258,8 @@ fn prepin_rows_requantized() {
     let conn = Connection::open(&path).expect("reopen");
     let mean = decode_mean(&read_mean_vec(&path).expect("mean pinned"));
     let rid = first_rowid(&conn);
-    let embedding = decode_f32(
-        &conn
-            .query_row("SELECT embedding FROM vector_default WHERE rowid=?1", [rid], |r| {
-                r.get::<_, Vec<u8>>(0)
-            })
-            .expect("embedding"),
-    );
-    let stored_bin: Vec<u8> = conn
-        .query_row("SELECT embedding_bin FROM vector_default WHERE rowid=?1", [rid], |r| {
-            r.get::<_, Vec<u8>>(0)
-        })
-        .expect("embedding_bin");
+    let (emb_blob, stored_bin) = read_packed_row(&conn, rid);
+    let embedding = decode_f32(&emb_blob);
 
     let want_centered = quantize_binary(&conn, &subtract(&embedding, &mean));
     let uncentered = quantize_binary(&conn, &embedding);
@@ -267,20 +285,14 @@ fn postpin_rows_centered() {
     let conn = Connection::open(&path).expect("reopen");
     let mean = decode_mean(&read_mean_vec(&path).expect("mean pinned"));
     let last_rid: i64 = conn
-        .query_row("SELECT rowid FROM vector_default ORDER BY rowid DESC LIMIT 1", [], |r| r.get(0))
+        .query_row(
+            "SELECT rowid FROM _fathomdb_vector_row_loc ORDER BY rowid DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
         .expect("last rowid");
-    let embedding = decode_f32(
-        &conn
-            .query_row("SELECT embedding FROM vector_default WHERE rowid=?1", [last_rid], |r| {
-                r.get::<_, Vec<u8>>(0)
-            })
-            .expect("embedding"),
-    );
-    let stored_bin: Vec<u8> = conn
-        .query_row("SELECT embedding_bin FROM vector_default WHERE rowid=?1", [last_rid], |r| {
-            r.get::<_, Vec<u8>>(0)
-        })
-        .expect("embedding_bin");
+    let (emb_blob, stored_bin) = read_packed_row(&conn, last_rid);
+    let embedding = decode_f32(&emb_blob);
     assert_eq!(
         stored_bin,
         quantize_binary(&conn, &subtract(&embedding, &mean)),
@@ -308,16 +320,14 @@ fn pin_once_no_uncentered_survivors() {
     let conn = Connection::open(&path).expect("reopen");
     let mean = decode_mean(&read_mean_vec(&path).expect("mean pinned"));
     let mut stmt =
-        conn.prepare("SELECT rowid, embedding, embedding_bin FROM vector_default").expect("prep");
-    let rows: Vec<(i64, Vec<u8>, Vec<u8>)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .expect("query")
-        .filter_map(Result::ok)
-        .collect();
-    assert!(rows.len() >= 600, "all docs indexed");
-    for (rid, emb, bin) in &rows {
-        let want = quantize_binary(&conn, &subtract(&decode_f32(emb), &mean));
-        assert_eq!(bin, &want, "row {rid} must be centered (no uncentered survivor)");
+        conn.prepare("SELECT rowid FROM _fathomdb_vector_row_loc ORDER BY rowid").expect("prep");
+    let rowids: Vec<i64> =
+        stmt.query_map([], |r| r.get(0)).expect("query").filter_map(Result::ok).collect();
+    assert!(rowids.len() >= 600, "all docs indexed");
+    for rid in rowids {
+        let (emb, bin) = read_packed_row(&conn, rid);
+        let want = quantize_binary(&conn, &subtract(&decode_f32(&emb), &mean));
+        assert_eq!(bin, want, "row {rid} must be centered (no uncentered survivor)");
     }
 }
 

@@ -780,13 +780,13 @@ fn t_027d_recovery_preserves_vector_top_k_rank_correlation() {
 
     let vec_count = |path: &std::path::Path| -> i64 {
         let conn = rusqlite::Connection::open(path).expect("open sqlite");
-        conn.query_row("SELECT COUNT(*) FROM vector_default", [], |r| r.get(0))
-            .expect("count vector_default")
+        conn.query_row("SELECT COUNT(*) FROM _fathomdb_vector_row_loc", [], |r| r.get(0))
+            .expect("count _fathomdb_vector_row_loc")
     };
     assert_eq!(
         vec_count(&db),
         3,
-        "precondition: vector_default must hold 3 vectors before recovery"
+        "precondition: Path A vector store must hold 3 vectors before recovery"
     );
 
     let before: Vec<String> = {
@@ -826,7 +826,11 @@ fn t_027d_recovery_preserves_vector_top_k_rank_correlation() {
         engine.close().expect("close");
         ids
     };
-    assert_eq!(vec_count(&db), 3, "vector_default must be repopulated to 3 vectors after recovery");
+    assert_eq!(
+        vec_count(&db),
+        3,
+        "Path A vector store must be repopulated to 3 vectors after recovery"
+    );
     assert_eq!(before, after, "vector top-k ranking must be identical after projection rebuild");
     drop(dir);
 }

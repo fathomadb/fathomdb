@@ -1,5 +1,4 @@
 use super::*;
-use crate::vector_storage::DEFAULT_VECTOR_PARTITION;
 use serde::{Deserialize, Serialize};
 
 mod admission;
@@ -325,12 +324,8 @@ fn validate_zero(c: &Connection, debt: &RootDebt) -> Result<(), EngineError> {
         ("_fathomdb_artifact_revisions", "write_cursor"),
     ]
     .into_iter()
-    .chain(
-        ROW_OWNED_PROJECTIONS
-            .iter()
-            .filter(|p| p.table != DEFAULT_VECTOR_PARTITION)
-            .map(|p| (p.table, p.cursor_column)),
-    ) {
+    .chain(ROW_OWNED_PROJECTIONS.iter().map(|p| (p.table, p.cursor_column)))
+    {
         let count: i64 = c.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE {column} IN (SELECT value FROM json_each(?1))"), [&cursors], |r| r.get(0)).map_err(|_| EngineError::Storage)?;
         if count != 0 {
             return Err(EngineError::Storage);
@@ -340,7 +335,10 @@ fn validate_zero(c: &Connection, debt: &RootDebt) -> Result<(), EngineError> {
     let _vectors = physical_metrics::stage("zero_mapped_vectors");
     if !debt.vectors.is_empty() {
         let mut probe = c
-            .prepare_cached("SELECT EXISTS(SELECT 1 FROM vector_default WHERE rowid=?1)")
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc WHERE rowid=?1) \
+                 OR EXISTS(SELECT 1 FROM _fathomdb_vector_f32 WHERE rowid=?1)",
+            )
             .map_err(|_| EngineError::Storage)?;
         for id in &debt.vectors {
             let exists: bool =
@@ -767,7 +765,6 @@ mod tests {
     #[test]
     fn failed_commit_rolls_back_and_leaves_writer_retryable() {
         crate::configure_runtime(crate::RuntimeSqliteMode::Performance).unwrap();
-        crate::register_sqlite_vec_extension();
         let c = Connection::open_in_memory().unwrap();
         fathomdb_schema::migrate(&c).unwrap();
         c.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE parent(id INTEGER PRIMARY KEY); CREATE TABLE child(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);").unwrap();
@@ -803,7 +800,10 @@ mod tests {
         let prepared_reads = Arc::new(AtomicUsize::new(0));
         let observed = Arc::clone(&prepared_reads);
         c.authorizer(Some(move |context: AuthContext<'_>| {
-            if matches!(context.action, AuthAction::Read { table_name: "vector_default", .. }) {
+            if matches!(
+                context.action,
+                AuthAction::Read { table_name: "_fathomdb_vector_row_loc", .. }
+            ) {
                 observed.fetch_add(1, Ordering::Relaxed);
             }
             Authorization::Allow
@@ -823,13 +823,29 @@ mod tests {
         erase_row_projections(&c, &[10_i64][..]).unwrap();
         admit(&c, debt, Some(""), "purge", "subject", &[]).unwrap();
         validate_pending(&c, &[]).unwrap();
-        let blob = vector_storage::encode_vector_blob(&[1.; 8]);
-        c.execute("INSERT INTO vector_default(rowid,embedding,embedding_bin,source_type,kind,created_at,status,lifecycle,valid_from,valid_until,scope) VALUES(102,?1,vec_quantize_binary(?1),'article','doc',0,'',0,-9223372036854775808,9223372036854775807,'')", [blob]).unwrap();
+        let vec_data = [1.0f32; 8];
+        crate::packed_vector::PackedVectorStore::upsert_batch_with_source_type_on_conn(
+            &c,
+            "",
+            "doc",
+            "article",
+            &[crate::packed_vector::PackedVecItem {
+                rowid: 102,
+                vector: &vec_data,
+                lifecycle: 0,
+                valid_from: i64::MIN,
+                valid_until: i64::MAX,
+                created_at: 0,
+                status: "",
+                attrs: &[],
+            }],
+        )
+        .unwrap();
         assert!(
             validate_pending(&c, &[]).is_err(),
             "late non-head vector residue cannot satisfy a replay proof"
         );
-        c.execute("DELETE FROM vector_default WHERE rowid=102", []).unwrap();
+        crate::packed_vector::PackedVectorStore::delete_rowid_by_conn(&c, 102).unwrap();
         sanitize(&c).unwrap();
         finalize(&c, &[]).unwrap();
         assert!(root(&c).unwrap().is_none());

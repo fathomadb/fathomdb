@@ -1,9 +1,9 @@
 ---
 title: Wire Format & On-Disk Layout
-date: 2026-12-01
-target_release: 0.8.34
-desc: On-disk Schema 40 file layout, TABLE_MANIFEST, migrate boundary, frozen-read 0x53 0x39 trailers, and V1 wire token/envelope grammars
-blast_radius: dev/design/fathomdb-data-plane-architecture-v2.md; dev/design/engine.md; dev/design/migrations.md
+date: 2026-12-08
+target_release: 0.8.36
+desc: On-disk Schema 41 Path A file layout, TABLE_MANIFEST, migrate boundary, frozen-read 0x53 0x39 trailers, and V1 wire token/envelope grammars
+blast_radius: dev/design/fathomdb-data-plane-architecture-v2.md; dev/design/engine.md; dev/design/migrations.md; dev/design/rust-vec-path-a-design.md
 status: locked
 ---
 
@@ -11,36 +11,41 @@ status: locked
 
 FathomDB has no standalone IPC protocol; the public wire surface consists of the
 on-disk SQLite file set, `PRAGMA user_version`, and the cross-SDK V1 JSON/token
-envelopes. Layout and admission owners: [`engine.md`](../design/engine.md) and
-[`migrations.md`](../design/migrations.md).
+envelopes. Layout and admission owners: [`engine.md`](../design/engine.md),
+[`migrations.md`](../design/migrations.md), and
+[`rust-vec-path-a-design.md`](../design/rust-vec-path-a-design.md).
 
-## 1. File set & Schema `40` compatibility boundary
+## 1. File set & Schema `41` compatibility boundary
 
 On-disk files: `<db>.sqlite`, `<db>.sqlite-wal`, `<db>.sqlite.lock`, and
 optional `<db>.sqlite-journal`. No secondary version manifest exists.
 
-- **Sentinel:** SQLite `PRAGMA user_version` (`fathomdb_schema::SCHEMA_VERSION = 40`).
+- **Sentinel:** SQLite `PRAGMA user_version` (`fathomdb_schema::SCHEMA_VERSION = 41`).
 - **Fresh open:** Missing or zero-length path with `create_if_missing = true`
-  bootstraps directly to Schema `40` with `PRAGMA auto_vacuum = INCREMENTAL`
+  bootstraps directly to Schema `41` with `PRAGMA auto_vacuum = INCREMENTAL`
   and records a `mode = 'bootstrap'` row in `_fathomdb_schema_migrations`.
 - **Existing open:** Non-empty databases open by default **only** at effective
-  committed `user_version == 40`; `<= 39`, `>= 41`, and non-empty version `0`
-  fail closed with `IncompatibleSchemaVersion` before mutation.
-- **Standing upgrade:** `fathomdb migrate` ([`cli.md`](cli.md)) and opt-in SDK
-  `OpenOptions` / `Engine.open(..., migrate=true, migrate_backup_dir=...)`
-  ([`ADR-0.8.34 #104`](../adr/ADR-0.8.34-standing-migration-and-day2-maintenance.md))
-  upgrade quiescent committed Schema `37..=39` stores to Schema `40` in a single
-  verified pre-chain backup.
+  committed `user_version == 41`; `<= 40`, `>= 42`, and non-empty version `0`
+  fail closed with `IncompatibleSchemaVersion` before mutation. Any rogue
+  `vector_default` / `vector_default_*` table in a Schema `41` store is refused
+  fail-closed at open before WAL/DB mutation.
+- **Standing upgrade:** `fathomdb migrate` ([`cli.md`](cli.md)) upgrades
+  quiescent committed Schema `37..=40` stores offline to Schema `41`
+  (`S41-PATH-A-VECTOR`, via CLI-only `legacy-vec0-migrate`) in a single
+  verified pre-chain backup. Under [`ADR-0.8.36 #105`](../adr/ADR-0.8.36-path-a-vector-storage.md)
+  (`H2`), SDK `OpenOptions` / `Engine.open(..., migrate=true, migrate_backup_dir=...)`
+  refuses `< 41` legacy `vec0` stores fail-closed (directing callers to
+  `fathomdb migrate`), acts as a clean no-op on Schema `41`, and remains
+  standing for future `>= 41` hops.
 
-## 2. Schema `40` (`S40-LEDGER`) & `TABLE_MANIFEST`
+## 2. Schema `41` (`S41-PATH-A-VECTOR`) & `TABLE_MANIFEST`
 
-`fathomdb_schema::TABLE_MANIFEST` is the single declarative registry of **`36`
-tables** (`31` regular + `5` virtual, classified by `TableExportClass`), paired
-with `FTS5_SHADOW_SUFFIXES`, `VEC0_NAMED_SHADOW_SUFFIXES`,
-`VEC0_NUMBERED_SHADOW_PREFIXES`, and `BUILTIN_NON_VISIBILITY_TRIGGERS`
-(replacing `_fathomdb_migrations` with `WITHOUT ROWID`
-`_fathomdb_schema_migrations` recording `bootstrap` and `offline_migrate`
-transition lineage):
+`fathomdb_schema::TABLE_MANIFEST` is the single declarative registry of **`40`
+tables** (`36` regular including the `5` Path A packed-vector tables + `4` FTS5
+virtual, classified by `TableExportClass`), paired with `FTS5_SHADOW_SUFFIXES`
+and `BUILTIN_NON_VISIBILITY_TRIGGERS` (plus legacy `VEC0_NAMED_SHADOW_SUFFIXES`
+/ `VEC0_NUMBERED_SHADOW_PREFIXES` retained solely for pre-`41` migration and
+rogue-table guards):
 
 - **Scope-leading composite keys (`ADR-0.8.32 #100`):** Canonical
   (`canonical_nodes`, `canonical_edges`, `canonical_property_values`),
@@ -51,10 +56,19 @@ transition lineage):
   `_fathomdb_erasure_pending_redactions`), and projection (`projection_mapping`,
   `_fathomdb_projection_pending`) tables key on `(scope, ...)`, defaulting
   single-scope stores to `scope = ""`.
-- **8-column `vec0` & vector spans:** Shared `vector_default` uses 64-row chunks
-  and 8 metadata/auxiliary columns including `scope TEXT`; `_fathomdb_vector_spans`
-  records per-vector UTF-8 head coverage (`NULL` = unknown); `_fathomdb_vector_kinds`
-  holds opt-in custom node vector-kind enrollment.
+- **Path A packed-BLOB vector storage & spans (`ADR-0.8.36 #105`):** Replaces
+  `vec0` `vector_default` with `5` normal SQLite `OptInVector` tables:
+  `_fathomdb_vector_chunks` (256-row default chunks configured via
+  `_fathomdb_embedder_profiles.chunk_rows`, keyed by `(scope, kind, source_type)`,
+  packed `rowids_blob`, 1-bit `bin_blob`, `active_mask`, lifecycle/validity/status
+  columns), `_fathomdb_vector_chunk_sq8` (opt-in sibling SQ8 codes),
+  `_fathomdb_vector_chunk_attrs` (unbounded dynamic `Filterable` attributes),
+  `_fathomdb_vector_row_loc`, and `_fathomdb_vector_f32` (uncentered `f32`
+  payloads). `_fathomdb_embedder_profiles` adds `chunk_rows`, `quant_mode`
+  (`'bin1_f32'` default | `'bin1_sq8_f32'`), and `model_blob`.
+  `_fathomdb_vector_spans` records per-vector UTF-8 head coverage (`NULL` =
+  unknown); `_fathomdb_vector_kinds` holds opt-in custom node vector-kind
+  enrollment.
 - **Typed inline properties & operational store:** Nullable `properties` columns
   store sorted-key flat primitive JSON (`Str | Int(i64) | finite Float | Bool`;
   `-0.0 -> 0.0`, `NULL` when omitted/empty) indexed in `WITHOUT ROWID`

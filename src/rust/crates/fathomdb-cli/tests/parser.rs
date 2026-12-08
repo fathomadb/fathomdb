@@ -26,7 +26,7 @@ fn recover_accepts_all_six_subflags() {
         "recover",
         "--accept-data-loss",
         "--truncate-wal",
-        "--rebuild-vec0",
+        "--rebuild-vectors",
         "--rebuild-projections",
         "--excise-source",
         "src-1",
@@ -36,7 +36,7 @@ fn recover_accepts_all_six_subflags() {
     let Command::Recover(args) = cli.command else { panic!("expected recover variant") };
     assert!(args.accept_data_loss);
     assert!(args.truncate_wal);
-    assert!(args.rebuild_vec0);
+    assert!(args.rebuild_vectors);
     assert!(args.rebuild_projections);
     assert_eq!(args.excise_source.as_deref(), Some("src-1"));
 }

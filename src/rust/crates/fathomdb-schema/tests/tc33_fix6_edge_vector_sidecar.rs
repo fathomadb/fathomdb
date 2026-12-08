@@ -28,21 +28,6 @@
 
 use fathomdb_schema::{migrate_with_steps, MIGRATIONS};
 use rusqlite::Connection;
-use std::sync::Once;
-
-// Step 9 references a vec0 virtual table's extension; register sqlite-vec once so
-// the migration steps that touch vec0-adjacent state parse.
-fn register_sqlite_vec_once() {
-    static REGISTER: Once = Once::new();
-    REGISTER.call_once(|| unsafe {
-        let entrypoint: unsafe extern "C" fn(
-            *mut rusqlite::ffi::sqlite3,
-            *mut *mut std::os::raw::c_char,
-            *const rusqlite::ffi::sqlite3_api_routines,
-        ) -> std::os::raw::c_int = std::mem::transmute(sqlite_vec::sqlite3_vec_init as *const ());
-        rusqlite::ffi::sqlite3_auto_extension(Some(entrypoint));
-    });
-}
 
 fn user_version(conn: &Connection) -> u32 {
     conn.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0)).unwrap()
@@ -71,7 +56,6 @@ fn sidecar_has(conn: &Connection, write_cursor: u64) -> bool {
 /// cursor 6 (kind `doc`). Both cursors are disjoint values of the single shared
 /// `write_cursor` sequence.
 fn seed_v22_with_vector_projected_edge() -> Connection {
-    register_sqlite_vec_once();
     let conn = Connection::open_in_memory().unwrap();
     set_user_version(&conn, 1);
     migrate_with_steps(&conn, &steps_through(22)).expect("migrate to v22");

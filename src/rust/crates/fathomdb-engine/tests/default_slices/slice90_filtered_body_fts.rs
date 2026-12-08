@@ -257,7 +257,9 @@ fn metadata_keeps_projected_sentinel_time_and_missing_row_semantics() {
     engine.drain(10_000).unwrap();
     let conn = rusqlite::Connection::open(&path).unwrap();
     let timestamp: i64 = conn
-        .query_row("SELECT created_at FROM vector_default WHERE rowid = 1", [], |r| r.get(0))
+        .query_row("SELECT created_at FROM _fathomdb_vector_row_loc WHERE rowid = 1", [], |r| {
+            r.get(0)
+        })
         .unwrap();
     let mut f = SearchFilter::default();
     f.created_after = Some(timestamp);

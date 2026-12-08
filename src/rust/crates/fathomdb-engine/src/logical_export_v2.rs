@@ -20,7 +20,6 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::connection_runtime::register_sqlite_vec_extension;
 use crate::dependency::load_dependency_generation;
 use crate::dependency_closure;
 use crate::erasure::ERASURE_PENDING_REDACTION_COLLECTION;
@@ -36,14 +35,13 @@ use crate::logical_export::{
     SourceLinkExportRowV1, SourceVersionExportRowV1, VectorKindExportRowV1,
     LOGICAL_EXPORT_MAX_VECTOR_DIM,
 };
-use crate::mean::{
-    identity_requires_mean_centering, subtract_mean, MeanAccumulator, MEAN_VEC_PIN_THRESHOLD,
-};
+use crate::mean::{identity_requires_mean_centering, MeanAccumulator, MEAN_VEC_PIN_THRESHOLD};
 use crate::open::{
     acquire_lock_without_metadata_mutation, canonical_database_path, classify_wal_sidecar,
     default_embedder_identity, lock_path, open_regular_file_nofollow, read_only_sqlite_uri,
     sqlite_uri, PendingDatabaseLock, ShmSnapshot, WalSidecarHeader,
 };
+use crate::packed_vector::{PackedVecItem, PackedVectorStore};
 use crate::physical_erasure;
 use crate::projection_commit::{
     advance_projection_cursor, record_projection_terminal, store_projection_cursor,
@@ -51,16 +49,15 @@ use crate::projection_commit::{
 };
 use crate::projection_generation;
 use crate::projection_registry::{
-    load_projection_registry, vector_attr_insert_fragments, ProjectionPass,
+    extract_vector_attrs_for_node_with_registry, load_projection_registry, ProjectionPass,
 };
 use crate::projection_worker::connection_has_pending_projection_work;
 use crate::properties::decode_properties_row_col;
 use crate::temporal::current_epoch_seconds;
 use crate::vector_spans;
 use crate::vector_storage::{
-    decode_vector_blob, encode_vector_blob, ensure_vector_partition, reconcile_vector_attr_columns,
-    resolve_source_type_on, vector_eligibility_and_scope_for_cursor, vector_partition_dimension,
-    DEFAULT_VECTOR_PARTITION, DEFAULT_VECTOR_PROFILE,
+    decode_vector_blob, encode_vector_blob, reconcile_vector_attr_columns, resolve_source_type_on,
+    vector_eligibility_and_scope_for_cursor, DEFAULT_VECTOR_PROFILE,
 };
 use crate::{PropertyMap, RowKind};
 
@@ -532,11 +529,11 @@ fn validate_manifest_v2(m: &ManifestV2) -> Result<(), LogicalExportV2Error> {
             format!("expected format '{}', found '{}'", LOGICAL_EXPORT_FORMAT_V2, m.format),
         ));
     }
-    if m.source_schema_version != SCHEMA_VERSION {
+    if !(39..=SCHEMA_VERSION).contains(&m.source_schema_version) {
         return Err(LogicalExportV2Error::new(
             LogicalExportV2ErrorCode::UnsupportedSchemaVersion,
             format!(
-                "expected source_schema_version {SCHEMA_VERSION}, found {}",
+                "expected source_schema_version in 39..={SCHEMA_VERSION}, found {}",
                 m.source_schema_version
             ),
         ));
@@ -1984,8 +1981,6 @@ fn export_under_lock(
     wal_nonempty: bool,
     options: LogicalExportV2Options,
 ) -> Result<LogicalExportV2Report, LogicalExportV2Error> {
-    register_sqlite_vec_extension();
-
     let mut conn = if wal_nonempty {
         Connection::open_with_flags(
             read_only_sqlite_uri(canonical_db),
@@ -2680,146 +2675,121 @@ fn stream_export_vectors(
     let mut rows_writer = HashingBufWriter::create_new(&stage_dir.join(FILE_VECTOR_ROWS))?;
     let mut spans_writer = HashingBufWriter::create_new(&stage_dir.join(FILE_VECTOR_SPANS))?;
 
-    let vec_exists: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-            [DEFAULT_VECTOR_PARTITION],
-            |row| row.get(0),
-        )
-        .map_err(|err| LogicalExportV2Error::storage("check vector_default existence", err))?;
-
     let mut vector_count: u64 = 0;
     let mut exported_dim: Option<u32> = None;
 
-    if !vec_exists {
-        let vr_count: i64 = tx
-            .query_row("SELECT COUNT(*) FROM _fathomdb_vector_rows", [], |r| r.get(0))
-            .map_err(|err| LogicalExportV2Error::storage("count _fathomdb_vector_rows", err))?;
-        let vs_count: i64 = tx
-            .query_row("SELECT COUNT(*) FROM _fathomdb_vector_spans", [], |r| r.get(0))
-            .map_err(|err| LogicalExportV2Error::storage("count _fathomdb_vector_spans", err))?;
-        if vr_count != 0 || vs_count != 0 {
-            return Err(LogicalExportV2Error::new(
-                LogicalExportV2ErrorCode::DatabaseInvalid,
-                format!(
-                    "vector_default is absent while vector sidecars are non-empty (rows={vr_count}, spans={vs_count})"
-                ),
-            ));
-        }
-    } else {
-        let vr_count: i64 = tx
-            .query_row("SELECT COUNT(*) FROM _fathomdb_vector_rows", [], |r| r.get(0))
-            .map_err(|err| LogicalExportV2Error::storage("count _fathomdb_vector_rows", err))?;
-        let vs_count: i64 = tx
-            .query_row("SELECT COUNT(*) FROM _fathomdb_vector_spans", [], |r| r.get(0))
-            .map_err(|err| LogicalExportV2Error::storage("count _fathomdb_vector_spans", err))?;
-        let vd_count: i64 = tx
-            .query_row(&format!("SELECT COUNT(*) FROM {DEFAULT_VECTOR_PARTITION}"), [], |r| {
-                r.get(0)
-            })
-            .map_err(|err| LogicalExportV2Error::storage("count vector_default", err))?;
-        if vr_count != vs_count || vr_count != vd_count {
-            return Err(LogicalExportV2Error::new(
-                LogicalExportV2ErrorCode::DatabaseInvalid,
-                format!(
-                    "inconsistent vector tuple counts (rows={vr_count}, spans={vs_count}, vec0={vd_count})"
-                ),
-            ));
-        }
+    let vr_count: i64 = tx
+        .query_row("SELECT COUNT(*) FROM _fathomdb_vector_rows", [], |r| r.get(0))
+        .map_err(|err| LogicalExportV2Error::storage("count _fathomdb_vector_rows", err))?;
+    let vs_count: i64 = tx
+        .query_row("SELECT COUNT(*) FROM _fathomdb_vector_spans", [], |r| r.get(0))
+        .map_err(|err| LogicalExportV2Error::storage("count _fathomdb_vector_spans", err))?;
+    let loc_count: i64 = tx
+        .query_row("SELECT COUNT(*) FROM _fathomdb_vector_row_loc", [], |r| r.get(0))
+        .map_err(|err| LogicalExportV2Error::storage("count _fathomdb_vector_row_loc", err))?;
+    let f32_count: i64 = tx
+        .query_row("SELECT COUNT(*) FROM _fathomdb_vector_f32", [], |r| r.get(0))
+        .map_err(|err| LogicalExportV2Error::storage("count _fathomdb_vector_f32", err))?;
+    if vr_count != vs_count || vr_count != loc_count || vr_count != f32_count {
+        return Err(LogicalExportV2Error::new(
+            LogicalExportV2ErrorCode::DatabaseInvalid,
+            format!(
+                "inconsistent vector tuple counts (rows={vr_count}, spans={vs_count}, loc={loc_count}, f32={f32_count})"
+            ),
+        ));
+    }
 
-        if vr_count > 0 {
-            let dim = embedder.map(|e| e.dimension).ok_or_else(|| {
-                LogicalExportV2Error::new(
-                    LogicalExportV2ErrorCode::DatabaseInvalid,
-                    "vectors exist without default _fathomdb_embedder_profiles row",
-                )
-            })?;
-            let expected_blob_len = (dim as usize).saturating_mul(4);
-            exported_dim = Some(dim);
+    if vr_count > 0 {
+        let dim = embedder.map(|e| e.dimension).ok_or_else(|| {
+            LogicalExportV2Error::new(
+                LogicalExportV2ErrorCode::DatabaseInvalid,
+                "vectors exist without default _fathomdb_embedder_profiles row",
+            )
+        })?;
+        let expected_blob_len = (dim as usize).saturating_mul(4);
+        exported_dim = Some(dim);
 
-            let mut stmt = tx
-                .prepare(&format!(
-                    "SELECT vr.rowid, vr.write_cursor, vr.kind, vd.created_at, \
-                            vs.window_number, vs.byte_start, vs.byte_end, vs.body_length, vd.embedding \
-                     FROM _fathomdb_vector_rows vr \
-                     JOIN _fathomdb_vector_spans vs ON vs.vector_rowid = vr.rowid AND vs.write_cursor = vr.write_cursor \
-                     JOIN {DEFAULT_VECTOR_PARTITION} vd ON vd.rowid = vr.rowid \
-                     ORDER BY vr.rowid ASC"
-                ))
-                .map_err(|err| LogicalExportV2Error::storage("prepare export vectors join", err))?;
-            let mut rows = stmt
-                .query([])
-                .map_err(|err| LogicalExportV2Error::storage("query export vectors", err))?;
-            while let Some(row) = rows
-                .next()
-                .map_err(|err| LogicalExportV2Error::storage("step export vectors", err))?
-            {
-                let rowid: i64 = row
-                    .get(0)
-                    .map_err(|err| LogicalExportV2Error::storage("read vector rowid", err))?;
-                let write_cursor: u64 = row.get(1).map_err(|err| {
-                    LogicalExportV2Error::storage("read vector write_cursor", err)
-                })?;
-                let kind: String = row
-                    .get(2)
-                    .map_err(|err| LogicalExportV2Error::storage("read vector kind", err))?;
-                let created_at: i64 = row
-                    .get(3)
-                    .map_err(|err| LogicalExportV2Error::storage("read vector created_at", err))?;
-                let window_number: i64 = row.get(4).map_err(|err| {
-                    LogicalExportV2Error::storage("read vector window_number", err)
-                })?;
-                let byte_start: i64 = row
-                    .get(5)
-                    .map_err(|err| LogicalExportV2Error::storage("read vector byte_start", err))?;
-                let byte_end: Option<i64> = row
-                    .get(6)
-                    .map_err(|err| LogicalExportV2Error::storage("read vector byte_end", err))?;
-                let body_length: i64 = row
-                    .get(7)
-                    .map_err(|err| LogicalExportV2Error::storage("read vector body_length", err))?;
-                let blob: Vec<u8> = row.get(8).map_err(|err| {
-                    LogicalExportV2Error::storage("read vector embedding blob", err)
-                })?;
-                if blob.len() != expected_blob_len {
-                    return Err(LogicalExportV2Error::new(
-                        LogicalExportV2ErrorCode::DatabaseInvalid,
-                        format!(
-                            "vector rowid {rowid} blob length {} != expected {expected_blob_len}",
-                            blob.len()
-                        ),
-                    ));
-                }
-                let floats = decode_vector_blob(&blob);
-                if floats.iter().any(|v| !v.is_finite()) {
-                    return Err(LogicalExportV2Error::new(
-                        LogicalExportV2ErrorCode::DatabaseInvalid,
-                        format!("vector rowid {rowid} contains non-finite float"),
-                    ));
-                }
-                bin_writer.write_all_bytes(&blob)?;
-                rows_writer.write_json_line(&VectorRowExportV2 {
-                    rowid,
-                    kind,
-                    write_cursor,
-                    created_at,
-                })?;
-                spans_writer.write_json_line(&VectorSpanExportV2 {
-                    vector_rowid: rowid,
-                    write_cursor,
-                    window_number,
-                    byte_start,
-                    byte_end,
-                    body_length,
-                })?;
-                vector_count = vector_count.saturating_add(1);
-            }
-            if vector_count as i64 != vr_count {
+        let mut stmt = tx
+            .prepare(
+                "SELECT vr.rowid, vr.write_cursor, vr.kind, vl.created_at, \
+                        vs.window_number, vs.byte_start, vs.byte_end, vs.body_length, vf.embedding \
+                 FROM _fathomdb_vector_rows vr \
+                 JOIN _fathomdb_vector_spans vs ON vs.vector_rowid = vr.rowid AND vs.write_cursor = vr.write_cursor \
+                 JOIN _fathomdb_vector_row_loc vl ON vl.rowid = vr.rowid \
+                 JOIN _fathomdb_vector_f32 vf ON vf.rowid = vr.rowid \
+                 ORDER BY vr.rowid ASC",
+            )
+            .map_err(|err| LogicalExportV2Error::storage("prepare export vectors join", err))?;
+        let mut rows = stmt
+            .query([])
+            .map_err(|err| LogicalExportV2Error::storage("query export vectors", err))?;
+        while let Some(row) =
+            rows.next().map_err(|err| LogicalExportV2Error::storage("step export vectors", err))?
+        {
+            let rowid: i64 = row
+                .get(0)
+                .map_err(|err| LogicalExportV2Error::storage("read vector rowid", err))?;
+            let write_cursor: u64 = row
+                .get(1)
+                .map_err(|err| LogicalExportV2Error::storage("read vector write_cursor", err))?;
+            let kind: String =
+                row.get(2).map_err(|err| LogicalExportV2Error::storage("read vector kind", err))?;
+            let created_at: i64 = row
+                .get(3)
+                .map_err(|err| LogicalExportV2Error::storage("read vector created_at", err))?;
+            let window_number: i64 = row
+                .get(4)
+                .map_err(|err| LogicalExportV2Error::storage("read vector window_number", err))?;
+            let byte_start: i64 = row
+                .get(5)
+                .map_err(|err| LogicalExportV2Error::storage("read vector byte_start", err))?;
+            let byte_end: Option<i64> = row
+                .get(6)
+                .map_err(|err| LogicalExportV2Error::storage("read vector byte_end", err))?;
+            let body_length: i64 = row
+                .get(7)
+                .map_err(|err| LogicalExportV2Error::storage("read vector body_length", err))?;
+            let blob: Vec<u8> = row
+                .get(8)
+                .map_err(|err| LogicalExportV2Error::storage("read vector embedding blob", err))?;
+            if blob.len() != expected_blob_len {
                 return Err(LogicalExportV2Error::new(
                     LogicalExportV2ErrorCode::DatabaseInvalid,
-                    format!("vector join returned {vector_count} rows, expected {vr_count}"),
+                    format!(
+                        "vector rowid {rowid} blob length {} != expected {expected_blob_len}",
+                        blob.len()
+                    ),
                 ));
             }
+            let floats = decode_vector_blob(&blob);
+            if floats.iter().any(|v| !v.is_finite()) {
+                return Err(LogicalExportV2Error::new(
+                    LogicalExportV2ErrorCode::DatabaseInvalid,
+                    format!("vector rowid {rowid} contains non-finite float"),
+                ));
+            }
+            bin_writer.write_all_bytes(&blob)?;
+            rows_writer.write_json_line(&VectorRowExportV2 {
+                rowid,
+                kind,
+                write_cursor,
+                created_at,
+            })?;
+            spans_writer.write_json_line(&VectorSpanExportV2 {
+                vector_rowid: rowid,
+                write_cursor,
+                window_number,
+                byte_start,
+                byte_end,
+                body_length,
+            })?;
+            vector_count = vector_count.saturating_add(1);
+        }
+        if vector_count as i64 != vr_count {
+            return Err(LogicalExportV2Error::new(
+                LogicalExportV2ErrorCode::DatabaseInvalid,
+                format!("vector join returned {vector_count} rows, expected {vr_count}"),
+            ));
         }
     }
 
@@ -3086,8 +3056,6 @@ fn build_and_verify_staged_db(
     part_path: &Path,
     options: &LogicalImportV2Options,
 ) -> Result<(u64, bool, bool), LogicalExportV2Error> {
-    register_sqlite_vec_extension();
-
     // Create 0-byte staging file with O_NOFOLLOW | create_new.
     let created_part = open_regular_file_nofollow(part_path, true, true).map_err(|err| {
         LogicalExportV2Error::io(&format!("create staging file '{}'", part_path.display()), err)
@@ -4410,7 +4378,7 @@ fn import_vectors_streaming(
 
     let manifest = container.manifest();
 
-    // Case 1: default (no `--reuse-vectors`). Seed default embedder profile & empty vector_default.
+    // Case 1: default (no `--reuse-vectors`). Seed default embedder profile.
     if !options.reuse_vectors {
         let def = default_embedder_identity();
         tx.execute(
@@ -4419,8 +4387,6 @@ fn import_vectors_streaming(
             params![DEFAULT_VECTOR_PROFILE, def.name, def.revision, def.dimension],
         )
         .map_err(|err| LogicalExportV2Error::storage("seed default embedder profile", err))?;
-        ensure_vector_partition(tx, def.dimension)
-            .map_err(|err| LogicalExportV2Error::storage("ensure vector_default", err))?;
         reconcile_vector_attr_columns(tx, def.dimension)
             .map_err(|err| LogicalExportV2Error::storage("reconcile vector attr columns", err))?;
         return Ok((0, false));
@@ -4443,8 +4409,6 @@ fn import_vectors_streaming(
             params![DEFAULT_VECTOR_PROFILE, identity.name, identity.revision, identity.dimension],
         )
         .map_err(|err| LogicalExportV2Error::storage("seed empty-vector embedder profile", err))?;
-        ensure_vector_partition(tx, identity.dimension)
-            .map_err(|err| LogicalExportV2Error::storage("ensure vector_default", err))?;
         reconcile_vector_attr_columns(tx, identity.dimension)
             .map_err(|err| LogicalExportV2Error::storage("reconcile vector attr columns", err))?;
         if probe_count > 0 {
@@ -4500,19 +4464,64 @@ fn import_vectors_streaming(
     )
     .map_err(|err| LogicalExportV2Error::storage("write _fathomdb_embedder_profiles", err))?;
 
-    if let Some(existing_dim) = vector_partition_dimension(tx)
-        .map_err(|err| LogicalExportV2Error::storage("inspect vector_default dim", err))?
-    {
-        if existing_dim != identity.dimension {
-            tx.execute_batch(&format!("DROP TABLE {DEFAULT_VECTOR_PARTITION};")).map_err(
-                |err| LogicalExportV2Error::storage("drop mismatched vector_default", err),
-            )?;
-        }
+    let registry = load_projection_registry(tx)
+        .map_err(|err| LogicalExportV2Error::storage("load projection registry", err))?;
+
+    struct BufferedVectorV2 {
+        rowid: i64,
+        embedding: Vec<f32>,
+        lifecycle: u8,
+        valid_from: i64,
+        valid_until: i64,
+        created_at: i64,
+        attrs: Vec<(String, String)>,
     }
-    ensure_vector_partition(tx, identity.dimension)
-        .map_err(|err| LogicalExportV2Error::storage("ensure vector_default", err))?;
-    reconcile_vector_attr_columns(tx, identity.dimension)
-        .map_err(|err| LogicalExportV2Error::storage("reconcile vector attr columns", err))?;
+
+    let flush_partition = |scope: &str,
+                           kind: &str,
+                           source_type: &str,
+                           buf: &mut Vec<BufferedVectorV2>|
+     -> Result<(), LogicalExportV2Error> {
+        if buf.is_empty() {
+            return Ok(());
+        }
+        let attr_slices: Vec<Vec<(&str, &str)>> = buf
+            .iter()
+            .map(|b| b.attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect())
+            .collect();
+        let items: Vec<PackedVecItem<'_>> = buf
+            .iter()
+            .zip(attr_slices.iter())
+            .map(|(b, attrs)| PackedVecItem {
+                rowid: b.rowid,
+                vector: &b.embedding,
+                lifecycle: b.lifecycle,
+                valid_from: b.valid_from,
+                valid_until: b.valid_until,
+                created_at: b.created_at,
+                status: "",
+                attrs: attrs.as_slice(),
+            })
+            .collect();
+        PackedVectorStore::upsert_batch_with_source_type_on_conn(
+            tx,
+            scope,
+            kind,
+            source_type,
+            &items,
+        )
+        .map_err(|err| {
+            LogicalExportV2Error::new(
+                LogicalExportV2ErrorCode::Storage,
+                format!("pack imported vectors failed: {err}"),
+            )
+        })?;
+        buf.clear();
+        Ok(())
+    };
+
+    let mut partition_bufs: BTreeMap<(String, String, String), Vec<BufferedVectorV2>> =
+        BTreeMap::new();
 
     // Pass B: lockstep stream of vectors.f32.bin + vector_rows.ndjson + vector_spans.ndjson.
     let mut bin_reader = container.open_stream(FILE_VECTORS_BIN)?;
@@ -4685,16 +4694,16 @@ fn import_vectors_streaming(
         let (lifecycle, valid_from, valid_until, scope) =
             vector_eligibility_and_scope_for_cursor(tx, vr.write_cursor as i64)
                 .map_err(|err| LogicalExportV2Error::storage("compute vector eligibility", err))?;
-        let (cols_sql, ph_sql, attr_vals) =
-            vector_attr_insert_fragments(tx, &owner_body, owner_props.as_ref(), 11).map_err(
-                |err| LogicalExportV2Error::storage("extract vector attr fragments", err),
-            )?;
-
-        let floats = decode_vector_blob(&vec_buf);
-        let bin_input_blob = match &derived_mean {
-            Some(mean) => encode_vector_blob(&subtract_mean(&floats, mean)),
-            None => vec_buf.clone(),
+        let attrs = if vr.kind == "edge_fact" {
+            Vec::new()
+        } else {
+            extract_vector_attrs_for_node_with_registry(
+                &registry,
+                &owner_body,
+                owner_props.as_ref(),
+            )
         };
+        let floats = decode_vector_blob(&vec_buf);
 
         tx.execute(
             "INSERT INTO _fathomdb_vector_rows(rowid, kind, write_cursor) VALUES(?1, ?2, ?3)",
@@ -4716,26 +4725,20 @@ fn import_vectors_streaming(
         )
         .map_err(|err| LogicalExportV2Error::import_sqlite("insert _fathomdb_vector_spans", err))?;
 
-        let sql = format!(
-            "INSERT INTO {DEFAULT_VECTOR_PARTITION}(\
-                rowid, embedding, embedding_bin, source_type, kind, created_at, status, lifecycle, valid_from, valid_until, scope{cols_sql}\
-             ) VALUES(?1, ?2, vec_quantize_binary(?3), ?4, ?5, ?6, '', ?7, ?8, ?9, ?10{ph_sql})"
-        );
-        let mut binds: Vec<rusqlite::types::Value> = vec![
-            rusqlite::types::Value::Integer(vr.rowid),
-            rusqlite::types::Value::Blob(vec_buf.clone()),
-            rusqlite::types::Value::Blob(bin_input_blob),
-            rusqlite::types::Value::Text(source_type.to_string()),
-            rusqlite::types::Value::Text(vr.kind.clone()),
-            rusqlite::types::Value::Integer(vr.created_at),
-            rusqlite::types::Value::Integer(lifecycle),
-            rusqlite::types::Value::Integer(valid_from),
-            rusqlite::types::Value::Integer(valid_until),
-            rusqlite::types::Value::Text(scope),
-        ];
-        binds.extend(attr_vals);
-        tx.execute(&sql, rusqlite::params_from_iter(binds.iter()))
-            .map_err(|err| LogicalExportV2Error::import_sqlite("insert vector_default", err))?;
+        let key = (scope, vr.kind.clone(), source_type.to_string());
+        let entry = partition_bufs.entry(key.clone()).or_default();
+        entry.push(BufferedVectorV2 {
+            rowid: vr.rowid,
+            embedding: floats,
+            lifecycle: u8::try_from(lifecycle).unwrap_or(0),
+            valid_from,
+            valid_until,
+            created_at: vr.created_at,
+            attrs,
+        });
+        if entry.len() >= 256 {
+            flush_partition(&key.0, &key.1, &key.2, entry)?;
+        }
 
         record_projection_terminal(
             tx,
@@ -4752,6 +4755,10 @@ fn import_vectors_streaming(
             params![vr.kind, vr.write_cursor],
         )
         .map_err(|err| LogicalExportV2Error::storage("update _fathomdb_projection_state", err))?;
+    }
+
+    for ((scope, kind, source_type), mut buf) in partition_bufs {
+        flush_partition(&scope, &kind, &source_type, &mut buf)?;
     }
 
     // Import validated `_fathomdb_embed_probe` rows (0 or 45 contiguous rows matching identity).

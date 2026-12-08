@@ -120,8 +120,8 @@ fn current_opener_holds_lock_before_admission_classification() {
     assert!(!older_installed_schema, "the losing older opener must not install schema 33");
     let opened = current.join().expect("current opener thread").expect("current open");
     assert_eq!(opened.report.schema_version_before, 0);
-    assert_eq!(opened.report.schema_version_after, 40);
-    assert_eq!(opened.report.migration_steps.last().map(|step| step.step_id), Some(40));
+    assert_eq!(opened.report.schema_version_after, 41);
+    assert_eq!(opened.report.migration_steps.last().map(|step| step.step_id), Some(41));
     opened.engine.close().expect("close current engine");
 }
 
@@ -462,8 +462,8 @@ fn fresh_schema40_engine_open_sets_incremental_auto_vacuum() {
     let conn = Connection::open(&db_path).expect("reopen with sqlite3");
     let uv: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).expect("uv");
     let av: i64 = conn.query_row("PRAGMA auto_vacuum", [], |r| r.get(0)).expect("av");
-    assert_eq!(uv, 40);
-    assert_eq!(av, 2, "fresh Schema-40 Engine::open must set PRAGMA auto_vacuum = INCREMENTAL (2)");
+    assert_eq!(uv, 41);
+    assert_eq!(av, 2, "fresh Schema-41 Engine::open must set PRAGMA auto_vacuum = INCREMENTAL (2)");
     let (from_v, to_v, step_id, mode, backup_sha): (u32, u32, String, String, Option<String>) =
         conn.query_row(
             "SELECT from_version, to_version, step_id, mode, backup_sha256
@@ -471,9 +471,9 @@ fn fresh_schema40_engine_open_sets_incremental_auto_vacuum() {
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
-        .expect("fresh Schema-40 on-disk DB must have atomic bootstrap ledger row");
+        .expect("fresh Schema-41 on-disk DB must have atomic bootstrap ledger row");
     assert_eq!(
         (from_v, to_v, step_id.as_str(), mode.as_str(), backup_sha),
-        (0, 40, "BOOTSTRAP", "bootstrap", None)
+        (0, 41, "BOOTSTRAP", "bootstrap", None)
     );
 }

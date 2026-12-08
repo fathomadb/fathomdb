@@ -237,11 +237,11 @@
     },
     {
       "path": "dev/design/rust-vec-path-a-design.md",
-      "class": "proposal",
-      "topic": "vector-path-a",
+      "class": "maintained",
+      "topic": "vector",
       "role": "design",
       "owner": "dev/design/rust-vec-path-a-design.md",
-      "release": "future:0.8.36",
+      "release": "current:0.8.36",
       "successor": null
     },
     {
@@ -282,12 +282,12 @@
     },
     {
       "path": "dev/design/vector.md",
-      "class": "maintained",
+      "class": "superseded",
       "topic": "vector",
       "role": "design",
-      "owner": "dev/design/vector.md",
+      "owner": "dev/design/rust-vec-path-a-design.md",
       "release": "cross-release",
-      "successor": null
+      "successor": "dev/design/rust-vec-path-a-design.md"
     },
     {
       "path": "dev/design/worktree-branch-consolidation.md",

@@ -272,7 +272,7 @@ fn rows_for_cursors(c: &Connection, cursors: &[i64]) -> Vec<(String, Vec<Value>)
     }
     let vectors = integers(c, "SELECT rowid FROM _fathomdb_vector_rows WHERE write_cursor IN (SELECT value FROM json_each(?1)) ORDER BY rowid", &encoded);
     if !vectors.is_empty() {
-        result.push(("vector_default".into(), rows(c, "SELECT rowid,* FROM vector_default WHERE rowid IN (SELECT value FROM json_each(?1)) ORDER BY rowid", &serde_json::to_string(&vectors).unwrap())));
+        result.push(("_fathomdb_vector_f32".into(), rows(c, "SELECT rowid,* FROM _fathomdb_vector_f32 WHERE rowid IN (SELECT value FROM json_each(?1)) ORDER BY rowid", &serde_json::to_string(&vectors).unwrap())));
     }
     result
 }
@@ -417,7 +417,9 @@ pub(super) fn assert_target_partition(c: &Connection, pre: &Preimage, present: b
             assert_eq!(n, 0, "target cursor zero in {table}");
         }
         if pre.rich {
-            for table in ["vector_default", "_fathomdb_vector_rows"] {
+            for table in
+                ["_fathomdb_vector_row_loc", "_fathomdb_vector_f32", "_fathomdb_vector_rows"]
+            {
                 let n: i64 = c.query_row(&format!("SELECT count(*) FROM {table} WHERE rowid IN (SELECT value FROM json_each(?1))"), [serde_json::to_string(&pre.vectors).unwrap()], |r| r.get(0)).unwrap();
                 assert_eq!(n, 0, "captured target vector IDs in {table}");
             }
@@ -550,5 +552,62 @@ pub(super) fn reopen(path: &Path, rich: bool) -> Arc<Engine> {
 pub(super) fn inject_non_head(path: &Path) {
     let c = Connection::open(path).unwrap();
     let head: i64 = c.query_row("SELECT v.rowid FROM _fathomdb_vector_rows v JOIN canonical_nodes n ON n.write_cursor=v.write_cursor WHERE n.source_id='target' ORDER BY v.rowid LIMIT 1", [], |r| r.get(0)).unwrap();
-    c.execute_batch(&format!("CREATE TEMP TABLE scope_vector_copy AS SELECT * FROM vector_default WHERE rowid={head}; INSERT INTO vector_default(rowid,embedding,embedding_bin,source_type,kind,created_at,status,lifecycle,valid_from,valid_until,scope) SELECT 900000,embedding,vec_bit(embedding_bin),source_type,kind,created_at,status,lifecycle,valid_from,valid_until,scope FROM scope_vector_copy; DROP TABLE scope_vector_copy; INSERT INTO _fathomdb_vector_rows(rowid,kind,write_cursor) SELECT 900000,kind,write_cursor FROM _fathomdb_vector_rows WHERE rowid={head}; INSERT INTO _fathomdb_vector_spans(vector_rowid,write_cursor,window_number,byte_start,byte_end,body_length) SELECT 900000,write_cursor,(SELECT COALESCE(MAX(window_number),0)+1 FROM _fathomdb_vector_spans v WHERE v.write_cursor=s.write_cursor),byte_start,byte_end,body_length FROM _fathomdb_vector_spans s WHERE vector_rowid={head};")).unwrap();
+    let (src_chunk, src_slot, created_at, status): (i64, usize, i64, String) = c
+        .query_row(
+            "SELECT chunk_id, slot, created_at, status FROM _fathomdb_vector_row_loc WHERE rowid=?1",
+            [head],
+            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as usize, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    let (scope, kind, source_type, bin_blob): (String, String, String, Vec<u8>) = c
+        .query_row(
+            "SELECT scope, kind, source_type, bin_blob FROM _fathomdb_vector_chunks WHERE chunk_id=?1",
+            [src_chunk],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    let emb: Vec<u8> = c
+        .query_row("SELECT embedding FROM _fathomdb_vector_f32 WHERE rowid=?1", [head], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let bin_bytes = (emb.len() / 4).div_ceil(8);
+    let one_bin = bin_blob[src_slot * bin_bytes..(src_slot + 1) * bin_bytes].to_vec();
+    let st_bytes = status.as_bytes();
+    let mut st_blob = Vec::with_capacity(2 + st_bytes.len());
+    st_blob.extend_from_slice(&(st_bytes.len() as u16).to_le_bytes());
+    st_blob.extend_from_slice(st_bytes);
+    c.execute(
+        "INSERT INTO _fathomdb_vector_chunks(chunk_id,scope,kind,source_type,row_count,live_count,min_valid_from,max_valid_until,min_created_at,max_created_at,rowids_blob,bin_blob,active_mask,lifecycle_blob,valid_from_blob,valid_until_blob,created_at_blob,statuses_blob)
+         VALUES(900000,?1,?2,?3,1,1,?4,?5,?6,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+        rusqlite::params![
+            scope,
+            kind,
+            source_type,
+            i64::MIN,
+            i64::MAX,
+            created_at,
+            900000i64.to_le_bytes().as_slice(),
+            one_bin,
+            [1u8].as_slice(),
+            [0u8].as_slice(),
+            i64::MIN.to_le_bytes().as_slice(),
+            i64::MAX.to_le_bytes().as_slice(),
+            created_at.to_le_bytes().as_slice(),
+            st_blob,
+        ],
+    )
+    .unwrap();
+    c.execute("INSERT INTO _fathomdb_vector_f32(rowid,embedding) VALUES(900000,?1)", [emb])
+        .unwrap();
+    c.execute(
+        "INSERT INTO _fathomdb_vector_row_loc(rowid,chunk_id,slot,created_at,status) VALUES(900000,900000,0,?1,?2)",
+        rusqlite::params![created_at, status],
+    )
+    .unwrap();
+    c.execute_batch(&format!(
+        "INSERT INTO _fathomdb_vector_rows(rowid,kind,write_cursor) SELECT 900000,kind,write_cursor FROM _fathomdb_vector_rows WHERE rowid={head};
+         INSERT INTO _fathomdb_vector_spans(vector_rowid,write_cursor,window_number,byte_start,byte_end,body_length) SELECT 900000,write_cursor,(SELECT COALESCE(MAX(window_number),0)+1 FROM _fathomdb_vector_spans v WHERE v.write_cursor=s.write_cursor),byte_start,byte_end,body_length FROM _fathomdb_vector_spans s WHERE vector_rowid={head};"
+    ))
+    .unwrap();
 }

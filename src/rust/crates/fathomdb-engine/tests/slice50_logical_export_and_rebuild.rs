@@ -609,13 +609,27 @@ fn logical_export_round_trip_pinned_mean_at_or_above_256_vectors() {
         .unwrap()
         .expect("source must have pinned mean_vec at 256 vectors");
     assert_eq!(src_mean.len(), (DIM as usize) * 4);
-    let src_bins: Vec<(i64, Vec<u8>)> = src_conn
-        .prepare("SELECT rowid, embedding_bin FROM vector_default ORDER BY rowid")
+    let read_all_bins = |conn: &Connection| -> Vec<(i64, Vec<u8>)> {
+        let dim = DIM as usize;
+        let bin_bytes = dim.div_ceil(8);
+        conn.prepare(
+            "SELECT l.rowid, l.slot, ch.bin_blob
+             FROM _fathomdb_vector_row_loc l
+             JOIN _fathomdb_vector_chunks ch ON ch.chunk_id = l.chunk_id
+             ORDER BY l.rowid",
+        )
         .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_map([], |r| {
+            let rid: i64 = r.get(0)?;
+            let slot = r.get::<_, i64>(1)? as usize;
+            let blob: Vec<u8> = r.get(2)?;
+            Ok((rid, blob[slot * bin_bytes..(slot + 1) * bin_bytes].to_vec()))
+        })
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
-        .unwrap();
+        .unwrap()
+    };
+    let src_bins = read_all_bins(&src_conn);
     assert_eq!(src_bins.len() as u64, count);
 
     let archive = export_logical_archive_v1(
@@ -646,14 +660,8 @@ fn logical_export_round_trip_pinned_mean_at_or_above_256_vectors() {
         .expect("restored must have pinned mean_vec");
     assert_eq!(dst_mean, src_mean, "derived mean_vec must match pinned mean bit-for-bit");
 
-    let dst_bins: Vec<(i64, Vec<u8>)> = dst_conn
-        .prepare("SELECT rowid, embedding_bin FROM vector_default ORDER BY rowid")
-        .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    assert_eq!(dst_bins, src_bins, "bit-exact embedding_bin parity on identical 256-vector set");
+    let dst_bins = read_all_bins(&dst_conn);
+    assert_eq!(dst_bins, src_bins, "bit-exact packed 1-bit parity on identical 256-vector set");
     drop(dst_conn);
 
     let eng_dst = open_bge_scoped(&dst_path, ScopePolicy::default());
@@ -666,13 +674,13 @@ fn logical_export_round_trip_pinned_mean_at_or_above_256_vectors() {
 #[test]
 fn logical_export_fails_closed_on_all_four_pending_erasure_conditions_and_manifest_coverage() {
     let _shared = RESOURCE_GATE.read().unwrap_or_else(|e| e.into_inner());
-    // Verify complete TableExportClass coverage across all 36 TABLE_MANIFEST tables.
-    assert_eq!(TABLE_MANIFEST.len(), 36);
+    // Verify complete TableExportClass coverage across all 40 TABLE_MANIFEST tables.
+    assert_eq!(TABLE_MANIFEST.len(), 40);
     let count_class =
         |c: ExportClass| TABLE_MANIFEST.iter().filter(|e| e.export_class == c).count();
     assert_eq!(count_class(ExportClass::DurableAuthority), 12);
     assert_eq!(count_class(ExportClass::OptInAudit), 3);
-    assert_eq!(count_class(ExportClass::OptInVector), 5);
+    assert_eq!(count_class(ExportClass::OptInVector), 9);
     assert_eq!(count_class(ExportClass::DerivedProjection), 6);
     assert_eq!(count_class(ExportClass::InternalRuntime), 10);
 
@@ -1224,4 +1232,156 @@ fn logical_export_preserves_orphaned_non_canonical_terminal_cursors_without_curs
     let eng_dst = open_bge_scoped(&dst_path, ScopePolicy::default());
     assert_integrity_clean(&eng_dst);
     eng_dst.close().expect("close restored engine");
+}
+
+#[test]
+fn slice50_logical_export_v2_imports_schema_40_archive_with_reuse_vectors_into_schema_41() {
+    use fathomdb_engine::{
+        export_logical_archive_v2, import_logical_archive_v2, LogicalExportV2Options,
+        LogicalImportV2Options,
+    };
+
+    let _shared = RESOURCE_GATE.read().unwrap_or_else(|e| e.into_inner());
+    let dir = TempDir::new().unwrap();
+    let src_path = dir.path().join("src-s41.sqlite");
+    let archive_dir = dir.path().join("archive-s40-v2");
+    let dst_path = dir.path().join("dst-s41.sqlite");
+
+    // Seed a Schema-41 DB with vectors and export to logical-export/v2 directory container.
+    let eng_src = open_bge_scoped(&src_path, ScopePolicy::default());
+    eng_src.configure_vector_kind_for_test("doc").unwrap();
+    eng_src
+        .write(&[
+            PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                logical_id: Some("doc-a".into()),
+                kind: "doc".into(),
+                body: "Schema 40 cross-version logical-export v2 vector reuse alpha".into(),
+                source_id: SourceId::new("src-s40-a").unwrap(),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: Some(1_000),
+                valid_until: None,
+                provenance: WriteProvenanceV1::canonical(
+                    ArtifactRevisionId::new("rev-s40-a").unwrap(),
+                    SourceVersionId::new("sv-s40-a").unwrap(),
+                ),
+                properties: None,
+            }),
+            PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                logical_id: Some("doc-b".into()),
+                kind: "doc".into(),
+                body: "Schema 40 cross-version logical-export v2 vector reuse beta".into(),
+                source_id: SourceId::new("src-s40-b").unwrap(),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: Some(1_000),
+                valid_until: None,
+                provenance: WriteProvenanceV1::canonical(
+                    ArtifactRevisionId::new("rev-s40-b").unwrap(),
+                    SourceVersionId::new("sv-s40-b").unwrap(),
+                ),
+                properties: None,
+            }),
+        ])
+        .unwrap();
+    eng_src.drain(10_000).unwrap();
+    eng_src.close().unwrap();
+
+    let exp = export_logical_archive_v2(
+        &src_path,
+        &archive_dir,
+        LogicalExportV2Options { include_audit: false, include_vectors: true },
+    )
+    .expect("export v2");
+    assert!(exp.include_vectors);
+
+    // Patch manifest.json's `source_schema_version` to 40 (simulating a Schema-40 archive from 0.8.35).
+    let manifest_path = archive_dir.join("manifest.json");
+    let mut manifest_val: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    manifest_val["source_schema_version"] = serde_json::json!(40);
+    std::fs::write(&manifest_path, serde_json::to_string_pretty(&manifest_val).unwrap()).unwrap();
+
+    // Import into a fresh Schema-41 DB with `reuse_vectors: true`.
+    let imp = import_logical_archive_v2(
+        &archive_dir,
+        &dst_path,
+        LogicalImportV2Options { reuse_vectors: true, ..Default::default() },
+    )
+    .expect("Schema-40 logical-export/v2 archive must import cleanly into Schema 41 with --reuse-vectors");
+    assert_eq!(imp.target_schema_version, SCHEMA_VERSION);
+    assert!(imp.reused_vectors);
+    assert!(imp.vector_count >= 2);
+
+    let eng_dst = open_bge_scoped(&dst_path, ScopePolicy::default());
+    assert_integrity_clean(&eng_dst);
+    let hits = eng_dst.search("cross-version logical-export v2 vector reuse alpha").unwrap();
+    assert!(!hits.results.is_empty());
+    eng_dst.close().unwrap();
+}
+
+#[test]
+fn slice50_engine_compact_reclaims_dead_path_a_vector_chunks() {
+    let _shared = RESOURCE_GATE.read().unwrap_or_else(|e| e.into_inner());
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("compact-path-a.sqlite");
+    let eng = open_bge_scoped(&db_path, ScopePolicy::default());
+    eng.configure_vector_kind_for_test("doc").unwrap();
+
+    // Insert 20 vector docs across two sources, then physically erase 15 (>50% dead).
+    let mut writes = Vec::new();
+    for i in 0..20usize {
+        let src = if i < 15 { "src-erase-me" } else { "src-keep-me" };
+        writes.push(PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+            logical_id: Some(format!("doc-{i}")),
+            kind: "doc".into(),
+            body: format!("Path A compact dead chunk telemetry payload number {i}"),
+            source_id: SourceId::new(src).unwrap(),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: Some(1_000),
+            valid_until: None,
+            provenance: WriteProvenanceV1::canonical(
+                ArtifactRevisionId::new(format!("rev-c-{i}")).unwrap(),
+                SourceVersionId::new(format!("sv-c-{i}")).unwrap(),
+            ),
+            properties: None,
+        }));
+    }
+    eng.write(&writes).unwrap();
+    eng.drain(10_000).unwrap();
+    eng.erase_source("src-erase-me").unwrap();
+
+    // Before compact: dead slots (row_count - live_count) >= 15 in `_fathomdb_vector_chunks`.
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        let dead: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(row_count - live_count), 0) FROM _fathomdb_vector_chunks",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(dead >= 15, "expected >= 15 dead Path A slots before compact, got {dead}");
+    }
+
+    let _rep = eng.compact(64).unwrap();
+
+    // After compact: dead slots must be 0 and live 5 rows still searchable and clean.
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        let (dead, live): (i64, i64) = conn
+            .query_row(
+                "SELECT COALESCE(SUM(row_count - live_count), 0), COALESCE(SUM(live_count), 0) FROM _fathomdb_vector_chunks",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(dead, 0, "compact must reclaim dead Path A slots");
+        assert_eq!(live, 5, "compact must preserve all 5 live Path A rows");
+    }
+    assert_integrity_clean(&eng);
+    let hits = eng.search("telemetry payload number 17").unwrap();
+    assert!(!hits.results.is_empty());
+    eng.close().unwrap();
 }

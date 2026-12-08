@@ -94,7 +94,6 @@ fn open_recovery_connection(
     }
 
     configure_runtime_for_open().map_err(EngineOpenError::RuntimeConfiguration)?;
-    register_sqlite_vec_extension();
 
     let validation = Connection::open_with_flags(
         immutable_sqlite_uri(&canonical_path),
@@ -329,18 +328,32 @@ fn validate_recovery_schema_invariants(
     dependency_closure::validate_closure_state_on_open(connection, schema_version)?;
     physical_erasure::validate_state(connection)
         .map_err(|_| recovery_schema_corruption("_fathomdb_open_state"))?;
-    if schema_version >= 39 {
+    if (39..41).contains(&schema_version) {
+        #[cfg(feature = "legacy-vec0-migrate")]
+        {
+            let vec_exists: bool = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='vector_default')",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|_| recovery_schema_corruption("vector_default"))?;
+            if vec_exists
+                && !crate::vector_storage::vector_partition_has_scope_column(connection)
+                    .map_err(|_| recovery_schema_corruption("vector_default"))?
+            {
+                return Err(recovery_schema_corruption("vector_default"));
+            }
+        }
+    } else if schema_version >= 41 {
         let vec_exists: bool = connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='vector_default')",
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND (name='vector_default' OR name LIKE 'vector\\_default\\_%' ESCAPE '\\'))",
                 [],
                 |row| row.get(0),
             )
             .map_err(|_| recovery_schema_corruption("vector_default"))?;
-        if vec_exists
-            && !crate::vector_storage::vector_partition_has_scope_column(connection)
-                .map_err(|_| recovery_schema_corruption("vector_default"))?
-        {
+        if vec_exists {
             return Err(recovery_schema_corruption("vector_default"));
         }
     }
@@ -504,7 +517,6 @@ pub fn inspect_data_plane_integrity(
             "/runtimeConfiguration",
         )
     })?;
-    register_sqlite_vec_extension();
 
     let shm_snapshot = if wal_nonempty {
         Some(ShmSnapshot::capture(&canonical_path).map_err(|_| {

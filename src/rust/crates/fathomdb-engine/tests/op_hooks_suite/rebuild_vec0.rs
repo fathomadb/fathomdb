@@ -83,7 +83,7 @@ fn rebuild_vec0_resets_vector_rows_and_preserves_fts() {
     };
     assert!(fts_count_before >= 1);
 
-    opened.engine.rebuild_vec0().expect("rebuild_vec0");
+    opened.engine.rebuild_vectors().expect("rebuild_vectors");
     assert!(wait_until(
         || opened
             .engine

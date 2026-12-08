@@ -164,8 +164,33 @@ fn reopen_repairs_legacy_skipped_edge_history_and_rebuild_preserves_it() {
     opened.engine.close().unwrap();
     drop(opened);
     let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute("DELETE FROM vector_default WHERE rowid=3", []).unwrap();
+    // Cleanly remove Path A physical row for cursor 3 (simulating legacy skipped edge).
+    {
+        let (chunk_id, slot): (i64, usize) = conn
+            .query_row(
+                "SELECT chunk_id, slot FROM _fathomdb_vector_row_loc WHERE rowid=3",
+                [],
+                |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as usize)),
+            )
+            .unwrap();
+        let (mut mask, live): (Vec<u8>, i64) = conn
+            .query_row(
+                "SELECT active_mask, live_count FROM _fathomdb_vector_chunks WHERE chunk_id=?1",
+                [chunk_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        mask[slot / 8] &= !(1u8 << (slot % 8));
+        conn.execute(
+            "UPDATE _fathomdb_vector_chunks SET active_mask=?1, live_count=?2 WHERE chunk_id=?3",
+            rusqlite::params![mask, live - 1, chunk_id],
+        )
+        .unwrap();
+    }
+    conn.execute("DELETE FROM _fathomdb_vector_row_loc WHERE rowid=3", []).unwrap();
+    conn.execute("DELETE FROM _fathomdb_vector_f32 WHERE rowid=3", []).unwrap();
     conn.execute("DELETE FROM _fathomdb_vector_rows WHERE write_cursor=3", []).unwrap();
+    conn.execute("DELETE FROM _fathomdb_vector_spans WHERE write_cursor=3", []).unwrap();
     conn.execute("DELETE FROM search_index_edges WHERE write_cursor=3", []).unwrap();
     drop(conn);
     let opened = Engine::open_with_embedder_for_test(&path, Arc::new(Provider)).unwrap();
@@ -427,7 +452,7 @@ fn reopen_refuses_partial_historical_vector_tuple() {
     opened.engine.close().unwrap();
     drop(opened);
     let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute("DELETE FROM vector_default WHERE rowid=3", []).unwrap();
+    conn.execute("DELETE FROM _fathomdb_vector_row_loc WHERE rowid=3", []).unwrap();
     conn.execute("DELETE FROM search_index_edges WHERE write_cursor=3", []).unwrap();
     let generation: i64 = conn
         .query_row("SELECT generation FROM _fathomdb_read_visibility_state", [], |r| r.get(0))
@@ -493,7 +518,11 @@ fn pending_history_cannot_mask_a_later_corrupt_tuple() {
     opened.engine.drain(10_000).unwrap();
     opened.engine.set_projection_scheduler_frozen_for_test(true);
     let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute("DELETE FROM vector_default WHERE rowid IN (1,2)", []).unwrap();
+    conn.execute("DELETE FROM _fathomdb_vector_row_loc WHERE rowid IN (1,2)", []).unwrap();
+    conn.execute("DELETE FROM _fathomdb_vector_f32 WHERE rowid IN (1,2)", []).unwrap();
+    conn.execute("DELETE FROM _fathomdb_vector_chunks", []).unwrap();
+    conn.execute("DELETE FROM _fathomdb_vector_chunk_sq8", []).unwrap();
+    conn.execute("DELETE FROM _fathomdb_vector_chunk_attrs", []).unwrap();
     conn.execute("DELETE FROM _fathomdb_vector_rows WHERE write_cursor=1", []).unwrap();
     conn.execute("DELETE FROM _fathomdb_projection_terminal WHERE write_cursor=1", []).unwrap();
     let result = opened.engine.search_view("unmatched", &view(true, false));
@@ -658,12 +687,21 @@ fn in_flight_historical_edge_commits_current_supersession_metadata() {
         replacement.unwrap();
         opened.engine.drain(10_000).unwrap();
         let conn = rusqlite::Connection::open(&path).unwrap();
-        assert_eq!(
-            conn.query_row("SELECT lifecycle FROM vector_default WHERE rowid=3", [], |r| r
-                .get::<_, i64>(0))
-                .unwrap(),
-            2
-        );
+        let (chunk_id, slot): (i64, usize) = conn
+            .query_row(
+                "SELECT chunk_id, slot FROM _fathomdb_vector_row_loc WHERE rowid=3",
+                [],
+                |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as usize)),
+            )
+            .unwrap();
+        let lc_blob: Vec<u8> = conn
+            .query_row(
+                "SELECT lifecycle_blob FROM _fathomdb_vector_chunks WHERE chunk_id=?1",
+                [chunk_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(i64::from(lc_blob[slot]), 2);
         assert_eq!(
             conn.query_row(
                 "SELECT count(*) FROM _fathomdb_vector_spans WHERE write_cursor=3",

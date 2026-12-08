@@ -820,7 +820,7 @@ impl Engine {
         // mean_vec must be pinned. NoopEmbedder collapses to
         // `query_vector_bin == query_vector` until EU-5b.
         let mut degradations = Vec::new();
-        let raw_query_vector = if is_frozen {
+        let query_vector = if is_frozen {
             None
         } else {
             #[cfg(any(test, feature = "slice30-observer"))]
@@ -829,33 +829,6 @@ impl Engine {
             #[cfg(any(test, feature = "slice30-observer"))]
             phase.success();
             vector
-        };
-        let (query_vector_bin, query_vector) = {
-            #[cfg(any(test, feature = "slice30-observer"))]
-            let phase = crate::slice30_observer::span("query_mean_serialization");
-            let query_vector_bin = match raw_query_vector.as_ref() {
-                Some(vector)
-                    if identity_requires_mean_centering(&self.runtime_embedder_identity) =>
-                {
-                    let pinned = {
-                        let connection =
-                            self.connection.lock().map_err(|_| EngineError::Storage)?;
-                        let connection = connection.as_ref().ok_or(EngineError::Closing)?;
-                        read_pinned_mean_vec(connection, self.runtime_embedder_identity.dimension)?
-                    };
-                    match pinned {
-                        Some(mean) => serde_json::to_string(&subtract_mean(vector, &mean)).ok(),
-                        None => serde_json::to_string(vector).ok(),
-                    }
-                }
-                Some(vector) => serde_json::to_string(vector).ok(),
-                None => None,
-            };
-            let query_vector =
-                raw_query_vector.and_then(|vector| serde_json::to_string(&vector).ok());
-            #[cfg(any(test, feature = "slice30-observer"))]
-            phase.success();
-            (query_vector_bin, query_vector)
         };
         let frozen_query_runtime = is_frozen.then(|| {
             Box::new(FrozenQueryRuntime::new(
@@ -889,7 +862,6 @@ impl Engine {
             SearchReaderWork::hybrid(
                 compiled,
                 query_vector,
-                query_vector_bin,
                 result_limit,
                 candidate_limit,
                 filter,
@@ -1916,7 +1888,6 @@ use crate::frozen_read::{
 use crate::graph_expand::{self, SearchExpandResult};
 use crate::identity::{ArtifactRevisionId, CanonicalHash, SourceRevisionId};
 use crate::lifecycle;
-use crate::mean::{identity_requires_mean_centering, read_pinned_mean_vec, subtract_mean};
 use crate::projection_generation::ProjectionRuntimeStateV1;
 use crate::reader_pool::{EvidenceReaderResponse, ReaderRequest, ReaderResponse};
 use crate::record_lifecycle::LifecycleState;
@@ -2078,16 +2049,13 @@ impl Engine {
             false,
         )
         .map_err(|_| EngineError::Storage)?;
-        let mut all_params = vec![
-            rusqlite::types::Value::Text("[1,0,0,0,0,0,0,0]".to_string()),
-            rusqlite::types::Value::Text("[1,0,0,0,0,0,0,0]".to_string()),
-        ];
-        all_params.extend(tail_params);
         let mut stmt = connection
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
             .map_err(|_| EngineError::Storage)?;
         let rows = stmt
-            .query_map(rusqlite::params_from_iter(all_params.iter()), |row| row.get::<_, String>(3))
+            .query_map(rusqlite::params_from_iter(tail_params.iter()), |row| {
+                row.get::<_, String>(3)
+            })
             .map_err(|_| EngineError::Storage)?;
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| EngineError::Storage)
     }

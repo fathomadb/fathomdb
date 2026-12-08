@@ -1,5 +1,7 @@
 use super::*;
+#[cfg(feature = "legacy-vec0-migrate")]
 use sqlite_vec::sqlite3_vec_init;
+#[cfg(feature = "legacy-vec0-migrate")]
 use std::sync::Once;
 
 /// Per-reader-connection lookaside slot size, in bytes. Pack 6.G G.1.
@@ -229,8 +231,9 @@ pub(crate) fn open_runtime_connection(
 }
 
 /// Registers the bundled `sqlite-vec` extension as a SQLite auto-extension
-/// once per process so raw `rusqlite::Connection` handles opened by operator
-/// harnesses can inspect `vec0` virtual tables before `Engine::open`.
+/// once per process so CLI migration harnesses can read legacy pre-41 `vec0`
+/// virtual tables during `37..=40 -> 41` upgrades (`ADR-0.8.36`, `H2`).
+#[cfg(feature = "legacy-vec0-migrate")]
 pub fn register_sqlite_vec_extension() {
     static REGISTER: Once = Once::new();
     REGISTER.call_once(|| unsafe {

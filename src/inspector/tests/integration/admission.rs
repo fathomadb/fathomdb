@@ -50,7 +50,7 @@ fn current_existing_admission_and_refusals_preserve_product() {
 
 #[test]
 fn schema_39_admission_rejects_missing_schema_39_tables_and_columns() {
-    assert_eq!(fathomdb_schema::SCHEMA_VERSION, 40);
+    assert_eq!(fathomdb_schema::SCHEMA_VERSION, 41);
     let dir = tempfile::tempdir().unwrap();
     let base = database(dir.path());
     let clone = |name: &str| {
@@ -358,19 +358,19 @@ fn slice50_probe_6a_hot_backup_with_vectors_and_concurrent_erasure_passes_inspec
         engine.write(&batch).unwrap();
         engine.drain(30_000).unwrap();
 
-        // Real-data precondition: verify vector_default has >= 16 indexed rows before backup.
+        // Real-data precondition: verify Path A vector store has >= 16 indexed rows before backup.
         {
-            fathomdb_engine::register_sqlite_vec_extension();
             let conn = rusqlite::Connection::open_with_flags(
                 &live_db,
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
             )
             .unwrap();
-            let vec_count: i64 =
-                conn.query_row("SELECT count(*) FROM vector_default", [], |r| r.get(0)).unwrap();
+            let vec_count: i64 = conn
+                .query_row("SELECT count(*) FROM _fathomdb_vector_row_loc", [], |r| r.get(0))
+                .unwrap();
             assert!(
                 vec_count >= 16,
-                "precondition: expected >= 16 vector_default rows, got {vec_count}"
+                "precondition: expected >= 16 Path A vector rows, got {vec_count}"
             );
         }
 
@@ -423,11 +423,12 @@ fn slice50_probe_6a_hot_backup_with_vectors_and_concurrent_erasure_passes_inspec
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .unwrap();
-        let restored_vecs: i64 =
-            conn.query_row("SELECT count(*) FROM vector_default", [], |r| r.get(0)).unwrap();
+        let restored_vecs: i64 = conn
+            .query_row("SELECT count(*) FROM _fathomdb_vector_row_loc", [], |r| r.get(0))
+            .unwrap();
         assert!(
             restored_vecs >= 16,
-            "restored Probe 6A snapshot must retain vector_default rows (got {restored_vecs})"
+            "restored Probe 6A snapshot must retain Path A vector rows (got {restored_vecs})"
         );
     }
     fs::write(format!("{}.lock", restored.display()), b"").unwrap();

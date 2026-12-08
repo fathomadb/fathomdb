@@ -923,7 +923,7 @@ fn slice55_integrity_plan_hook_covers_dense_generation_and_receipts() {
     for authority in [
         "_fathomdb_projection_terminal",
         "_fathomdb_vector_rows",
-        "vector_default",
+        "_fathomdb_vector_row_loc",
         "_fathomdb_projection_generations",
         "_fathomdb_actuation_receipts",
     ] {
@@ -2579,4 +2579,189 @@ fn h3_long_attr_name_resumes_cleanly_within_cursor_bound() {
             Some(next) => cursor = Some(next),
         }
     }
+}
+
+#[derive(Clone, Debug)]
+struct Slice50DpiEmbedder;
+
+impl fathomdb_embedder_api::Embedder for Slice50DpiEmbedder {
+    fn identity(&self) -> fathomdb_embedder_api::EmbedderIdentity {
+        fathomdb_embedder_api::EmbedderIdentity::new("slice50-dpi-test", "v1", 8)
+    }
+
+    fn embed(
+        &self,
+        input: &str,
+    ) -> Result<fathomdb_embedder_api::Vector, fathomdb_embedder_api::EmbedderError> {
+        let mut seed = 0x9e37_79b9_u32;
+        for b in input.bytes() {
+            seed = seed.wrapping_mul(31).wrapping_add(u32::from(b));
+        }
+        let mut v = vec![0.0_f32; 8];
+        for (i, slot) in v.iter_mut().enumerate() {
+            let mixed = seed.wrapping_add(i as u32).wrapping_mul(2_654_435_761);
+            *slot = ((mixed >> 8) as f32) / (u32::MAX as f32) - 0.5;
+        }
+        Ok(v)
+    }
+}
+
+#[test]
+fn slice50_dpi_detects_active_chunk_slot_missing_row_loc_and_orphan_siblings() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join(format!("path_a_chunk_orphan{SQLITE_SUFFIX}"));
+    let opened =
+        Engine::open_with_embedder_for_test(&db, std::sync::Arc::new(Slice50DpiEmbedder)).unwrap();
+    opened.engine.configure_vector_kind_for_test("doc").unwrap();
+    opened
+        .engine
+        .write(&[
+            canonical("rev-pa-1", "log-pa-1", "Path A chunk orphan detection alpha"),
+            canonical("rev-pa-2", "log-pa-2", "Path A chunk orphan detection beta"),
+        ])
+        .unwrap();
+    opened.engine.drain(10_000).unwrap();
+    opened.engine.close().unwrap();
+
+    // Baseline: clean under resumable max_work = 1 scan.
+    let run_full_resumable = |path: &std::path::Path, check: DataPlaneIntegrityCheckV1| {
+        let mut cursor: Option<String> = None;
+        let mut findings = Vec::new();
+        let mut rounds = 0usize;
+        loop {
+            rounds += 1;
+            assert!(rounds <= 400, "resumable scan failed to terminate");
+            let mut req = request(check, 1);
+            if let Some(tok) = cursor.take() {
+                req = req.with_resume_cursor(tok);
+            }
+            let report = fathomdb_engine::inspect_data_plane_integrity(path, req).unwrap();
+            findings.extend(report.findings);
+            match report.next_cursor {
+                None => break,
+                Some(next) => cursor = Some(next),
+            }
+        }
+        findings
+    };
+    assert!(run_full_resumable(&db, DataPlaneIntegrityCheckV1::ActiveSearchableOrphans).is_empty());
+    assert!(run_full_resumable(&db, DataPlaneIntegrityCheckV1::ProjectionGeneration).is_empty());
+
+    let clone_with_lock = |name: &str| {
+        let dst = dir.path().join(format!("{name}{SQLITE_SUFFIX}"));
+        std::fs::copy(&db, &dst).unwrap();
+        std::fs::copy(format!("{}.lock", db.display()), format!("{}.lock", dst.display())).unwrap();
+        dst
+    };
+
+    // Case A: Delete row_loc + vector_rows + f32 + span + terminal for one doc while leaving
+    // its active slot intact in `_fathomdb_vector_chunks` (simulating active searchable orphan chunk slot).
+    let case_a = clone_with_lock("case_a");
+    {
+        let conn = rusqlite::Connection::open(&case_a).unwrap();
+        let rowid: i64 = conn
+            .query_row("SELECT MIN(rowid) FROM _fathomdb_vector_row_loc", [], |r| r.get(0))
+            .unwrap();
+        conn.execute("DELETE FROM _fathomdb_vector_row_loc WHERE rowid = ?1", [rowid]).unwrap();
+        conn.execute("DELETE FROM _fathomdb_vector_f32 WHERE rowid = ?1", [rowid]).unwrap();
+        conn.execute("DELETE FROM _fathomdb_vector_rows WHERE rowid = ?1", [rowid]).unwrap();
+        conn.execute("DELETE FROM _fathomdb_vector_spans WHERE vector_rowid = ?1", [rowid])
+            .unwrap();
+        conn.execute("DELETE FROM _fathomdb_projection_terminal WHERE write_cursor = ?1", [rowid])
+            .unwrap();
+    }
+    let f_a_orph = run_full_resumable(&case_a, DataPlaneIntegrityCheckV1::ActiveSearchableOrphans);
+    assert!(
+        !f_a_orph.is_empty(),
+        "ActiveSearchableOrphans must detect active chunk slot missing row_loc"
+    );
+    let f_a_gen = run_full_resumable(&case_a, DataPlaneIntegrityCheckV1::ProjectionGeneration);
+    assert!(
+        !f_a_gen.is_empty(),
+        "ProjectionGeneration must detect active chunk slot missing row_loc"
+    );
+
+    // Case B: Orphan `_fathomdb_vector_chunk_attrs` row pointing to nonexistent chunk_id.
+    let case_b = clone_with_lock("case_b");
+    {
+        let conn = rusqlite::Connection::open(&case_b).unwrap();
+        conn.execute(
+            "INSERT INTO _fathomdb_vector_chunk_attrs(chunk_id, attr_key, values_blob) VALUES (99999, 'tag', X'00')",
+            [],
+        )
+        .unwrap();
+    }
+    assert!(
+        !run_full_resumable(&case_b, DataPlaneIntegrityCheckV1::ActiveSearchableOrphans).is_empty(),
+        "ActiveSearchableOrphans must detect orphan _fathomdb_vector_chunk_attrs"
+    );
+    assert!(
+        !run_full_resumable(&case_b, DataPlaneIntegrityCheckV1::ProjectionGeneration).is_empty(),
+        "ProjectionGeneration must detect orphan _fathomdb_vector_chunk_attrs"
+    );
+
+    // Case C: Unexpected `_fathomdb_vector_chunk_sq8` row under default `bin1_f32` quant_mode.
+    let case_c = clone_with_lock("case_c");
+    {
+        let conn = rusqlite::Connection::open(&case_c).unwrap();
+        let cid: i64 = conn
+            .query_row("SELECT MIN(chunk_id) FROM _fathomdb_vector_chunks", [], |r| r.get(0))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO _fathomdb_vector_chunk_sq8(chunk_id, sq8_blob) VALUES (?1, X'00')",
+            [cid],
+        )
+        .unwrap();
+    }
+    assert!(
+        !run_full_resumable(&case_c, DataPlaneIntegrityCheckV1::ActiveSearchableOrphans).is_empty(),
+        "ActiveSearchableOrphans must detect rogue _fathomdb_vector_chunk_sq8 under bin1_f32"
+    );
+    assert!(
+        !run_full_resumable(&case_c, DataPlaneIntegrityCheckV1::ProjectionGeneration).is_empty(),
+        "ProjectionGeneration must detect rogue _fathomdb_vector_chunk_sq8 under bin1_f32"
+    );
+}
+
+#[test]
+fn slice50_dpi_detects_row_loc_pointing_to_dead_chunk_slot() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join(format!("path_a_dead_slot{SQLITE_SUFFIX}"));
+    let opened =
+        Engine::open_with_embedder_for_test(&db, std::sync::Arc::new(Slice50DpiEmbedder)).unwrap();
+    opened.engine.configure_vector_kind_for_test("doc").unwrap();
+    opened
+        .engine
+        .write(&[canonical("rev-dead-1", "log-dead-1", "Path A dead slot row_loc check")])
+        .unwrap();
+    opened.engine.drain(10_000).unwrap();
+    opened.engine.close().unwrap();
+
+    // Mark slot 0 dead in `_fathomdb_vector_chunks` (active_mask = 0x00, live_count = 0)
+    // while keeping `_fathomdb_vector_row_loc`, `_fathomdb_vector_rows`, and `_fathomdb_vector_f32` intact.
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute("UPDATE _fathomdb_vector_chunks SET active_mask = X'00', live_count = 0", [])
+            .unwrap();
+    }
+
+    let report_orph = fathomdb_engine::inspect_data_plane_integrity(
+        &db,
+        request(DataPlaneIntegrityCheckV1::ActiveSearchableOrphans, 10_000),
+    )
+    .unwrap();
+    assert!(
+        !report_orph.findings.is_empty(),
+        "ActiveSearchableOrphans must reject row_loc pointing to dead chunk slot"
+    );
+
+    let report_gen = fathomdb_engine::inspect_data_plane_integrity(
+        &db,
+        request(DataPlaneIntegrityCheckV1::ProjectionGeneration, 10_000),
+    )
+    .unwrap();
+    assert!(
+        !report_gen.findings.is_empty(),
+        "ProjectionGeneration must reject row_loc pointing to dead chunk slot"
+    );
 }

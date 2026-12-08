@@ -51,9 +51,11 @@ impl Reader {
             let rowid: i64 = row.get(0).map_err(|_| "storage")?;
             let dimension: Option<usize> = row.get(5).map_err(|_| "storage")?;
             let blob: Option<Vec<u8>> = c
-                .query_row("SELECT embedding FROM vector_default WHERE rowid=?1", [rowid], |r| {
-                    r.get(0)
-                })
+                .query_row(
+                    "SELECT embedding FROM _fathomdb_vector_f32 WHERE rowid=?1",
+                    [rowid],
+                    |r| r.get(0),
+                )
                 .optional()
                 .map_err(|_| "storage")?;
             let values = match (&blob, dimension) {
@@ -188,7 +190,37 @@ impl Ord for Neighbor {
     }
 }
 fn blob(c: &rusqlite::Connection, rowid: i64) -> Result<Option<(Vec<u8>, String)>, &'static str> {
-    c.query_row("SELECT CASE WHEN octet_length(embedding)<=262144 THEN embedding END,source_type FROM vector_default WHERE rowid=?1",[rowid],|r|Ok((r.get::<_,Option<Vec<u8>>>(0)?,r.get::<_,String>(1)?))).optional().map_err(|_|"storage")?.map(|(v,s)|v.map(|v|(v,s)).ok_or("unsupported_value_encoding")).transpose()
+    c.query_row(
+        "SELECT CASE WHEN octet_length(f.embedding)<=262144 THEN f.embedding END, ch.source_type \
+         FROM _fathomdb_vector_f32 f \
+         JOIN _fathomdb_vector_row_loc loc ON loc.rowid = f.rowid \
+         JOIN _fathomdb_vector_chunks ch ON ch.chunk_id = loc.chunk_id \
+         WHERE f.rowid = ?1",
+        [rowid],
+        |r| Ok((r.get::<_, Option<Vec<u8>>>(0)?, r.get::<_, String>(1)?)),
+    )
+    .optional()
+    .map_err(|_| "storage")?
+    .map(|(v, s)| v.map(|v| (v, s)).ok_or("unsupported_value_encoding"))
+    .transpose()
+}
+
+fn l2_distance_f32_le(a: &[u8], b: &[u8]) -> Result<f64, &'static str> {
+    if a.len() != b.len() || !a.len().is_multiple_of(4) {
+        return Err("unsupported_value_encoding");
+    }
+    let mut sum = 0.0_f32;
+    for (ca, cb) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+        let va = f32::from_le_bytes(ca.try_into().unwrap());
+        let vb = f32::from_le_bytes(cb.try_into().unwrap());
+        let diff = va - vb;
+        sum += diff * diff;
+    }
+    let distance = f64::from(sum.sqrt());
+    if !distance.is_finite() || distance < 0.0 {
+        return Err("unsupported_value_encoding");
+    }
+    Ok(distance)
 }
 impl Reader {
     pub(crate) fn neighborhood(
@@ -304,12 +336,7 @@ impl Reader {
             }
             visible += 1;
             components(&vector, dimension)?;
-            let distance: f64 = c
-                .query_row("SELECT vec_distance_l2(?1,?2)", params![seed, vector], |r| r.get(0))
-                .map_err(|_| "unsupported_value_encoding")?;
-            if !distance.is_finite() || distance < 0.0 {
-                return Err("unsupported_value_encoding");
-            }
+            let distance = l2_distance_f32_le(&seed, &vector)?;
             eligible += 1;
             let item = Neighbor { distance, rowid: candidate, cursor, origins };
             if heap.len() < limit {
@@ -336,7 +363,7 @@ impl Reader {
             items.push(json!({"rank":(rank+1).to_string(),"distance":item.distance.to_string(),"vector_rowid":item.rowid.to_string(),"source_cursor":item.cursor.to_string(),"profile":profile,"origin":{"state":if origins.len()==1{"exact"}else{"choices"},"targets":origins}}));
         }
         Self::lexical_bounded(
-            json!({"status":if partial{"partial"}else{"complete"},"items":items,"request":{"handle":handle,"vector_rowid":rowid.to_string(),"after":after.to_string(),"limit":limit},"seed":{"vector_rowid":rowid.to_string(),"source_cursor":locator.cursor.to_string(),"profile":profile,"source_type":source_type,"dimension":dimension,"origin":{"handle":handle,"record":seed_record}},"context":Self::finished(context),"scope":{"metric":"uncentered_f32_euclidean_l2","direction":"lower_nearer","numeric":"sqlite_vec_f32_accumulation_sqrt","serving_eligibility":"not_evaluated","population":"compatible_profile_policy_visible_stored_vectors_in_compared_rowid_window","source_types":"all","kinds":"all","examined":examined,"source_rows_examined":source_rows,"representation_reads":representations,"work":work,"work_cap":100000,"visible":visible,"eligible_compared":eligible,"returned":items.len(),"rowid_after":after.to_string(),"rowid_end":last.to_string(),"continuation":if partial{Some(last.to_string())}else{None},"partial":partial,"nearest_scope":"compared_population_only","policy":self.session.policy,"response_byte_cap":RESPONSE,"deadline_millis":WORK_TIME.as_millis()}}),
+            json!({"status":if partial{"partial"}else{"complete"},"items":items,"request":{"handle":handle,"vector_rowid":rowid.to_string(),"after":after.to_string(),"limit":limit},"seed":{"vector_rowid":rowid.to_string(),"source_cursor":locator.cursor.to_string(),"profile":profile,"source_type":source_type,"dimension":dimension,"origin":{"handle":handle,"record":seed_record}},"context":Self::finished(context),"scope":{"metric":"uncentered_f32_euclidean_l2","direction":"lower_nearer","numeric":"f32_accumulation_sqrt","serving_eligibility":"not_evaluated","population":"compatible_profile_policy_visible_stored_vectors_in_compared_rowid_window","source_types":"all","kinds":"all","examined":examined,"source_rows_examined":source_rows,"representation_reads":representations,"work":work,"work_cap":100000,"visible":visible,"eligible_compared":eligible,"returned":items.len(),"rowid_after":after.to_string(),"rowid_end":last.to_string(),"continuation":if partial{Some(last.to_string())}else{None},"partial":partial,"nearest_scope":"compared_population_only","policy":self.session.policy,"response_byte_cap":RESPONSE,"deadline_millis":WORK_TIME.as_millis()}}),
         )
     }
 }

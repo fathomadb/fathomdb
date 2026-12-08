@@ -72,7 +72,7 @@ fn assert_ordinary_calls(report: &Value, provider: &CountingProvider, queries: &
 fn assert_closed_rows(path: &Path, bodies: &[String], report: &Value) {
     let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let counts: (usize, usize, usize, usize, usize, usize) = connection.query_row(
-        "SELECT (SELECT COUNT(*) FROM canonical_nodes WHERE kind='doc' AND state='active' AND superseded_at IS NULL), (SELECT COUNT(*) FROM vector_default), (SELECT COUNT(*) FROM _fathomdb_vector_rows), (SELECT COUNT(*) FROM _fathomdb_vector_spans), (SELECT COUNT(*) FROM _fathomdb_projection_terminal WHERE state='up_to_date'), (SELECT COUNT(*) FROM _fathomdb_projection_terminal WHERE state='failed')",
+        "SELECT (SELECT COUNT(*) FROM canonical_nodes WHERE kind='doc' AND state='active' AND superseded_at IS NULL), (SELECT COUNT(*) FROM _fathomdb_vector_row_loc), (SELECT COUNT(*) FROM _fathomdb_vector_rows), (SELECT COUNT(*) FROM _fathomdb_vector_spans), (SELECT COUNT(*) FROM _fathomdb_projection_terminal WHERE state='up_to_date'), (SELECT COUNT(*) FROM _fathomdb_projection_terminal WHERE state='failed')",
         [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
     ).unwrap();
     let n = bodies.len();

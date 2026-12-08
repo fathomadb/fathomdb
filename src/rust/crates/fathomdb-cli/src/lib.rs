@@ -16,11 +16,11 @@
 //!   `reranker-gpu`, `safe-export`, `trace`, `verify-embedder`,
 //!   `verify-export`, `warm-cache`.
 //! - `fathomdb recover --accept-data-loss <flag>` — the only lossy,
-//!   non-bit-preserving root: `--truncate-wal`, `--rebuild-vec0`,
+//!   non-bit-preserving root: `--truncate-wal`, `--rebuild-vectors`,
 //!   `--rebuild-projections`, `--excise-source`, and the
 //!   `--excise-collection` / `--excise-record-key` pair.
 //! - `fathomdb migrate --backup-dir <dir> [--json] <db_path>` — explicit
-//!   offline Schema 37..=39 -> 40 database upgrade (plus `--plan` / `--dry-run`,
+//!   offline Schema 37..=40 -> 41 database upgrade (plus `--plan` / `--dry-run`,
 //!   `--allow-current`, and `--restore`) with SHA-256-verified backup and
 //!   post-upgrade full integrity verification.
 //!

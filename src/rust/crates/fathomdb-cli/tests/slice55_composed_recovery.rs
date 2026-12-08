@@ -155,7 +155,7 @@ mod wal_only {
                 .unwrap(),
             2
         );
-        let rows=conn.prepare("SELECT n.logical_id,n.write_cursor,m.rowid,m.write_cursor,v.embedding FROM canonical_nodes n JOIN _fathomdb_vector_rows m ON m.write_cursor=n.write_cursor JOIN vector_default v ON v.rowid=m.rowid ORDER BY n.write_cursor").unwrap().query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?,r.get::<_,Vec<u8>>(4)?))).unwrap().collect::<Result<Vec<_>,_>>().unwrap();
+        let rows=conn.prepare("SELECT n.logical_id,n.write_cursor,m.rowid,m.write_cursor,v.embedding FROM canonical_nodes n JOIN _fathomdb_vector_rows m ON m.write_cursor=n.write_cursor JOIN _fathomdb_vector_f32 v ON v.rowid=m.rowid ORDER BY n.write_cursor").unwrap().query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?,r.get::<_,Vec<u8>>(4)?))).unwrap().collect::<Result<Vec<_>,_>>().unwrap();
         let control = [1_f32, 0., 0., 0., 0., 0., 0., 0.]
             .into_iter()
             .flat_map(f32::to_le_bytes)
@@ -266,7 +266,7 @@ mod wal_only {
             assert_eq!(rows.iter().find(|r| r["name"] == "canonical_edges").unwrap()["rows"], 0);
             let (code, schema) = cli(&["doctor", "dump-schema", "--json", out.to_str().unwrap()]);
             assert_eq!(code, 0);
-            assert_eq!(schema["user_version"], 40);
+            assert_eq!(schema["user_version"], 41);
             let tables = schema["tables"].as_array().unwrap();
             assert!(tables.iter().any(|t| t["name"] == "canonical_nodes"));
             assert!(tables.iter().any(|t| t["name"] == "canonical_edges"));

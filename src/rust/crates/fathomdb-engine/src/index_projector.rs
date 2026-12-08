@@ -119,9 +119,15 @@ pub(crate) fn restore_registered_derived_projections(
         .optional()
         .map_err(|_| EngineError::Storage)?;
     let physical: Option<(String, String)> = tx
-        .query_row("SELECT source_type,kind FROM vector_default WHERE rowid=?1", [cursor], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
+        .query_row(
+            "SELECT vc.source_type, vc.kind
+             FROM _fathomdb_vector_row_loc vrl
+             JOIN _fathomdb_vector_chunks vc ON vc.chunk_id = vrl.chunk_id
+             JOIN _fathomdb_vector_f32 vf ON vf.rowid = vrl.rowid
+             WHERE vrl.rowid = ?1",
+            [cursor],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
         .optional()
         .map_err(|_| EngineError::Storage)?;
     let expected_source_type = resolve_source_type_on(tx, kind)?;

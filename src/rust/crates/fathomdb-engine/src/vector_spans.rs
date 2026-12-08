@@ -143,7 +143,7 @@ pub(crate) const SCORED_EXTENT_SQL: &str = "
     SELECT 3,e.write_cursor,e.body IS NOT NULL,COALESCE(CAST(e.body AS BLOB)=CAST(?2 AS BLOB),0),NULL,NULL,NULL
       FROM canonical_edges e WHERE e.write_cursor=?1
     UNION ALL
-    SELECT 4,rowid,NULL,NULL,NULL,NULL,NULL FROM vector_default WHERE rowid=?1";
+    SELECT 4,rowid,NULL,NULL,NULL,NULL,NULL FROM _fathomdb_vector_row_loc WHERE rowid=?1";
 
 pub(crate) fn scored_extent(
     connection: &Connection,

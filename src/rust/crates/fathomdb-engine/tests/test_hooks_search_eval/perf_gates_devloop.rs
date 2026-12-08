@@ -341,16 +341,24 @@ fn ac_013b_devloop() {
         let vector_json = serde_json::to_string(&vector).expect("json");
 
         let mut gt_rowid_stmt = conn
-            .prepare(
-                "SELECT rowid FROM vector_default WHERE embedding MATCH vec_f32(?1) \
-                 ORDER BY distance LIMIT 10",
-            )
+            .prepare("SELECT rowid, embedding FROM _fathomdb_vector_f32")
             .expect("prepare gt rowid");
-        let gt_rowids: Vec<i64> = gt_rowid_stmt
-            .query_map([&vector_json], |row| row.get::<_, i64>(0))
+        let mut gt_scored: Vec<(f32, i64)> = gt_rowid_stmt
+            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)))
             .expect("gt rowid query")
             .filter_map(Result::ok)
+            .map(|(id, blob)| {
+                let mut sum = 0.0f32;
+                for (c, &qv) in blob.chunks_exact(4).zip(vector.iter()) {
+                    let d = f32::from_le_bytes([c[0], c[1], c[2], c[3]]) - qv;
+                    sum += d * d;
+                }
+                (sum.sqrt(), id)
+            })
             .collect();
+        gt_scored.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let gt_rowids: Vec<i64> = gt_scored.into_iter().take(10).map(|(_, id)| id).collect();
+        let _ = vector_json;
 
         let mut body_stmt = conn
             .prepare("SELECT body FROM canonical_nodes WHERE write_cursor = ?1 LIMIT 1")

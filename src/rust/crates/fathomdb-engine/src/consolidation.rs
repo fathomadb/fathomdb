@@ -413,9 +413,25 @@ fn slice70_future_invalidation_refreshes_native_edge_deadline() {
         .unwrap();
     let conn = Connection::open(&path).unwrap();
     let dim = default_profile_dimension(&conn).unwrap();
-    let vector = serde_json::to_string(&vec![1.0f32; dim as usize]).unwrap();
+    let vec_data = vec![1.0f32; dim as usize];
     conn.execute("INSERT INTO _fathomdb_vector_rows VALUES(3,'edge_fact',3)", []).unwrap();
-    conn.execute("INSERT INTO vector_default(rowid,embedding,embedding_bin,source_type,kind,created_at,status,lifecycle,valid_from,valid_until,scope) VALUES(3,vec_f32(?1),vec_quantize_binary(vec_f32(?1)),'edge_fact','edge_fact',0,'',0,-9223372036854775808,9223372036854775807,'')",[vector]).unwrap();
+    crate::packed_vector::PackedVectorStore::upsert_batch_with_source_type_on_conn(
+        &conn,
+        "",
+        "edge_fact",
+        "edge_fact",
+        &[crate::packed_vector::PackedVecItem {
+            rowid: 3,
+            vector: &vec_data,
+            lifecycle: 0,
+            valid_from: i64::MIN,
+            valid_until: i64::MAX,
+            created_at: 0,
+            status: "",
+            attrs: &[],
+        }],
+    )
+    .unwrap();
     let cluster = [ConsolidateCandidateEdge {
         edge_ref: "edge".into(),
         body: Some("edge body".into()),
@@ -431,10 +447,15 @@ fn slice70_future_invalidation_refreshes_native_edge_deadline() {
             r.get::<_, i64>(0)
         })
         .unwrap();
-    assert_eq!(
-        conn.query_row("SELECT valid_until FROM vector_default WHERE rowid=3", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
-        end - 1
-    );
+    let max_vu: i64 = conn
+        .query_row(
+            "SELECT vc.max_valid_until
+             FROM _fathomdb_vector_row_loc vrl
+             JOIN _fathomdb_vector_chunks vc ON vc.chunk_id = vrl.chunk_id
+             WHERE vrl.rowid = 3",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(max_vu, end - 1);
 }

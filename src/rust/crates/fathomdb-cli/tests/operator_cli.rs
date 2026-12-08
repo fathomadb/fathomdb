@@ -48,7 +48,7 @@ const DOCTOR_VERBS: &[&str] = &[
 
 const RECOVER_FLAGS: &[&str] = &[
     "--truncate-wal",
-    "--rebuild-vec0",
+    "--rebuild-vectors",
     "--rebuild-projections",
     "--excise-source",
     "--accept-data-loss",

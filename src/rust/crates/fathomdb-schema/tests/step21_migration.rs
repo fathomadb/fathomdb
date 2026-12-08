@@ -23,23 +23,9 @@
 
 use fathomdb_schema::{check_migration_accretion, migrate_with_steps, MIGRATIONS, SCHEMA_VERSION};
 use rusqlite::Connection;
-use std::sync::Once;
 
 /// The reserved provenance step-21 stamps onto legacy **ungoverned** rows.
 const LEGACY_SOURCE_ID: &str = "_legacy:pre-0.8.20";
-
-// Step 9 creates a vec0 virtual table; register sqlite-vec once per binary.
-fn register_sqlite_vec_once() {
-    static REGISTER: Once = Once::new();
-    REGISTER.call_once(|| unsafe {
-        let entrypoint: unsafe extern "C" fn(
-            *mut rusqlite::ffi::sqlite3,
-            *mut *mut std::os::raw::c_char,
-            *const rusqlite::ffi::sqlite3_api_routines,
-        ) -> std::os::raw::c_int = std::mem::transmute(sqlite_vec::sqlite3_vec_init as *const ());
-        rusqlite::ffi::sqlite3_auto_extension(Some(entrypoint));
-    });
-}
 
 fn user_version(conn: &Connection) -> u32 {
     conn.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0)).unwrap()
@@ -71,7 +57,6 @@ fn logical_id_of(conn: &Connection, table: &str, cursor: i64) -> Option<String> 
 /// (ungoverned | governed) × (NULL provenance | already provenanced), on BOTH
 /// `canonical_nodes` and `canonical_edges`.
 fn seed_v20_matrix() -> Connection {
-    register_sqlite_vec_once();
     let conn = Connection::open_in_memory().unwrap();
     set_user_version(&conn, 1);
     let steps_to_20: Vec<_> = MIGRATIONS.iter().filter(|m| m.step_id <= 20).cloned().collect();
@@ -274,7 +259,6 @@ fn s21_backfill_populates_no_logical_id() {
 /// ADR §6 — step 21 remains in the contiguous migration ladder at current head.
 #[test]
 fn s21_remains_in_registry_at_current_head() {
-    register_sqlite_vec_once();
     let conn = Connection::open_in_memory().unwrap();
     set_user_version(&conn, 1);
     migrate_with_steps(&conn, MIGRATIONS).expect("migration must succeed");

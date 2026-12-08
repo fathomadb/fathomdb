@@ -14,9 +14,12 @@ fn compiled_profile_vector_shape_markers_and_mean_recovery_refuse_before_open() 
     let c = rusqlite::Connection::open(&mean).unwrap();
     let mut vector = vec![0_u8; 384 * 4];
     vector[..4].copy_from_slice(&1_f32.to_le_bytes());
-    let binary = vec![0_u8; 384 / 8];
     for id in 1..=fathomdb_engine::MEAN_VEC_PIN_THRESHOLD {
-        c.execute("INSERT INTO vector_default(rowid,embedding,embedding_bin,source_type,kind,created_at,status,lifecycle,valid_from,valid_until,scope) VALUES(?1,?2,vec_bit(?3),'canonical','document',0,'',0,-9223372036854775808,9223372036854775807,'')",rusqlite::params![id,vector,binary]).unwrap();
+        c.execute(
+            "INSERT INTO _fathomdb_vector_f32(rowid, embedding) VALUES (?1, ?2)",
+            rusqlite::params![id, vector],
+        )
+        .unwrap();
     }
     drop(c);
     let before = fs::read(&mean).unwrap();
@@ -35,11 +38,22 @@ fn compiled_profile_vector_shape_markers_and_mean_recovery_refuse_before_open() 
     assert_eq!(fs::read(&profile).unwrap(), before);
     let shape = clone_store(&base, dir.path(), "shape");
     let c = rusqlite::Connection::open(&shape).unwrap();
-    c.execute_batch("DROP TABLE vector_default; CREATE TABLE vector_default(embedding BLOB,embedding_bin BLOB,source_type TEXT,kind TEXT,created_at INTEGER,status TEXT)").unwrap();
+    c.execute_batch("CREATE TABLE vector_default(embedding BLOB,embedding_bin BLOB,source_type TEXT,kind TEXT,created_at INTEGER,status TEXT)").unwrap();
     drop(c);
     let before = fs::read(&shape).unwrap();
     assert_eq!(preflight(&shape).unwrap_err(), "malformed_vector_shape");
     assert_eq!(fs::read(&shape).unwrap(), before);
+    let bad_quant = clone_store(&base, dir.path(), "bad-quant");
+    let c = rusqlite::Connection::open(&bad_quant).unwrap();
+    c.execute(
+        "UPDATE _fathomdb_embedder_profiles SET quant_mode='bogus' WHERE profile='default'",
+        [],
+    )
+    .unwrap();
+    drop(c);
+    let before = fs::read(&bad_quant).unwrap();
+    assert_eq!(preflight(&bad_quant).unwrap_err(), "malformed_vector_shape");
+    assert_eq!(fs::read(&bad_quant).unwrap(), before);
     for key in ["search_index_tokenizer_reproject_complete", "tc33_edge_vector_prune_complete"] {
         let path = clone_store(&base, dir.path(), key);
         let c = rusqlite::Connection::open(&path).unwrap();

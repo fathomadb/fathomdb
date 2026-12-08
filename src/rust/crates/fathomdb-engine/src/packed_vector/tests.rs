@@ -1,11 +1,14 @@
 //! Path A Packed Vector Storage Acceptance & Property Tests (`PA-AC-01` .. `PA-AC-09`).
 
 use super::*;
+#[cfg(feature = "legacy-vec0-migrate")]
 use crate::connection_runtime::register_sqlite_vec_extension;
+#[cfg(feature = "legacy-vec0-migrate")]
 use fathomdb_vector_simd::{
-    cosine_distance_f32_le_bytes, hamming_distance, hamming_distance_portable, l2_distance_f32,
-    l2_distance_f32_le_bytes, l2_distance_sq8_blob, quantize_binary_f32, quantize_sq8,
+    cosine_distance_f32_le_bytes, hamming_distance, hamming_distance_portable,
+    l2_distance_f32_le_bytes, quantize_binary_f32,
 };
+use fathomdb_vector_simd::{l2_distance_f32, l2_distance_sq8_blob, quantize_sq8};
 use proptest::prelude::*;
 use rusqlite::{Connection, OpenFlags};
 use std::collections::{BTreeMap, HashSet};
@@ -44,6 +47,7 @@ impl SplitMix64 {
     }
 }
 
+#[cfg(feature = "legacy-vec0-migrate")]
 #[test]
 fn pa_ac_01_simd_and_sqlite_vec_parity() {
     register_sqlite_vec_extension();
@@ -215,6 +219,7 @@ fn pa_ac_02_rejects_nan_inf_duplicates_invalid_attrs_and_dim_mismatch() {
     ));
 }
 
+#[cfg(feature = "legacy-vec0-migrate")]
 #[test]
 fn pa_ac_03_differential_oracle_vs_vec0_with_10k_corpus_filters_mean_and_edges() {
     register_sqlite_vec_extension();

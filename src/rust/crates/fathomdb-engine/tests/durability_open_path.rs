@@ -241,7 +241,6 @@ fn assert_shape(detail: &CorruptionDetail, expected: &Expected) {
         | CorruptionLocator::FileOffset { .. }
         | CorruptionLocator::PageId { .. }
         | CorruptionLocator::TableRow { .. }
-        | CorruptionLocator::Vec0ShadowRow { .. }
         | CorruptionLocator::MigrationStep { .. } => {}
     }
     assert_eq!(

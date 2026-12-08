@@ -42,9 +42,9 @@ const TO_SOURCE_CANDIDATE_QUERY: &str = "SELECT d.rowid,d.derived_revision_id \
             WHEN 'article' THEN 'article' WHEN 'paper' THEN 'paper' \
             WHEN 'meeting' THEN 'meeting' WHEN 'note' THEN 'note' \
             WHEN 'todo' THEN 'todo' WHEN 'doc' THEN 'article' END=?8) \
-       AND (?9 IS NULL OR EXISTS(SELECT 1 FROM vector_default vm \
+       AND (?9 IS NULL OR EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc vm \
             WHERE vm.rowid=sn.write_cursor AND vm.created_at>=?9)) \
-       AND (?10 IS NULL OR EXISTS(SELECT 1 FROM vector_default vm \
+       AND (?10 IS NULL OR EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc vm \
             WHERE vm.rowid=sn.write_cursor AND vm.status=?10)) \
        AND NOT EXISTS(SELECT 1 FROM json_each(?11) f WHERE NOT EXISTS(\
             SELECT 1 FROM canonical_attributes ca WHERE ca.write_cursor=sn.write_cursor \
@@ -73,9 +73,9 @@ const TO_DEPENDENTS_CANDIDATE_QUERY: &str = "SELECT d.rowid,l.artifact_revision_
                WHEN 'article' THEN 'article' WHEN 'paper' THEN 'paper' \
                WHEN 'meeting' THEN 'meeting' WHEN 'note' THEN 'note' \
                WHEN 'todo' THEN 'todo' WHEN 'doc' THEN 'article' END=?9) \
-          AND (?10 IS NULL OR EXISTS(SELECT 1 FROM vector_default vm \
+          AND (?10 IS NULL OR EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc vm \
                WHERE vm.rowid=dn.write_cursor AND vm.created_at>=?10)) \
-          AND (?11 IS NULL OR EXISTS(SELECT 1 FROM vector_default vm \
+          AND (?11 IS NULL OR EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc vm \
                WHERE vm.rowid=dn.write_cursor AND vm.status=?11)) \
           AND NOT EXISTS(SELECT 1 FROM json_each(?12) f WHERE NOT EXISTS(\
                SELECT 1 FROM canonical_attributes ca WHERE ca.write_cursor=dn.write_cursor \
@@ -85,9 +85,9 @@ const TO_DEPENDENTS_CANDIDATE_QUERY: &str = "SELECT d.rowid,l.artifact_revision_
           AND (?6 OR ((de.t_valid IS NULL OR de.t_valid<=?7) \
                       AND (de.t_invalid IS NULL OR de.t_invalid>?7))) \
           AND (?8 IS NULL OR de.kind=?8) AND (?9 IS NULL OR ?9='edge_fact') \
-          AND (?10 IS NULL OR EXISTS(SELECT 1 FROM vector_default vm \
+          AND (?10 IS NULL OR EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc vm \
                WHERE vm.rowid=de.write_cursor AND vm.created_at>=?10)) \
-          AND (?11 IS NULL OR EXISTS(SELECT 1 FROM vector_default vm \
+          AND (?11 IS NULL OR EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc vm \
                WHERE vm.rowid=de.write_cursor AND vm.status=?11)) \
           AND NOT EXISTS(SELECT 1 FROM json_each(?12) f WHERE NOT EXISTS(\
                SELECT 1 FROM canonical_attributes ca WHERE ca.write_cursor=de.write_cursor \

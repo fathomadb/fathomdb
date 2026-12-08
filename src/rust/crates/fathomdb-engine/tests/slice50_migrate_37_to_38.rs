@@ -60,8 +60,8 @@ fn engine_open_still_refuses_schema_37() {
     let db = copy_golden(&dir, "refuse37.sqlite");
     let err = Engine::open(&db).unwrap_err();
     assert!(
-        matches!(err, EngineOpenError::IncompatibleSchemaVersion { seen: 37, supported: 40 }),
-        "expected IncompatibleSchemaVersion 37/40, got {err:?}"
+        matches!(err, EngineOpenError::IncompatibleSchemaVersion { seen: 37, supported: 41 }),
+        "expected IncompatibleSchemaVersion 37/41, got {err:?}"
     );
     assert_eq!(sha256_file(&db), GOLDEN_SCHEMA_37_SHA256, "open refusal must not mutate db");
 }
@@ -515,16 +515,16 @@ fn golden_schema_37_upgrade_end_to_end() {
         report.integrity
     );
 
-    let report40 = fathomdb_engine::migrate_to_current(&db, &backup_dir, false)
-        .expect("chain 38 -> 40 before Schema 40 Engine::open");
-    assert_eq!(report40.from_version, 38);
-    assert_eq!(report40.to_version, 40);
-    assert!(report40.integrity_clean());
+    let report41 = fathomdb_engine::migrate_to_current(&db, &backup_dir, false)
+        .expect("chain 38 -> 41 before Schema 41 Engine::open");
+    assert_eq!(report41.from_version, 38);
+    assert_eq!(report41.to_version, fathomdb_schema::SCHEMA_VERSION);
+    assert!(report41.integrity_clean());
 
-    // Open migrated DB with Engine::open (Schema 40 head)
-    let opened = Engine::open(&db).expect("Engine::open must succeed on migrated Schema 40 DB");
-    assert_eq!(opened.report.schema_version_before, 40);
-    assert_eq!(opened.report.schema_version_after, 40);
+    // Open migrated DB with Engine::open (Schema 41 head)
+    let opened = Engine::open(&db).expect("Engine::open must succeed on migrated Schema 41 DB");
+    assert_eq!(opened.report.schema_version_before, fathomdb_schema::SCHEMA_VERSION);
+    assert_eq!(opened.report.schema_version_after, fathomdb_schema::SCHEMA_VERSION);
 
     // Existing live nodes present with default empty properties
     let req1 =

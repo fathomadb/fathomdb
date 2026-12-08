@@ -653,21 +653,24 @@ fn probe_check_stored_baseline(
         }
 
         // (P1) mean-centered Phase-1 flip count — same
-        // `vec_quantize_binary(sign(x − mean_vec))` path as build_vector_phase1_sql.
-        let (ref_c, reembed_c) = match &mean_vec {
-            Some(mean) => (subtract_mean(&reference, mean), subtract_mean(&reembed, mean)),
-            None => (reference.clone(), reembed.clone()),
-        };
-        let ref_bits = quantize_binary_via_sql(connection, &ref_c).ok_or_else(|| {
-            probe_storage(format!(
-                "vec_quantize_binary SQL failed for probe {ordinal}; cannot verify P1"
-            ))
-        })?;
-        let reembed_bits = quantize_binary_via_sql(connection, &reembed_c).ok_or_else(|| {
-            probe_storage(format!(
-                "vec_quantize_binary SQL failed for probe {ordinal}; cannot verify P1"
-            ))
-        })?;
+        // 1-bit sign quantization path as Path A `PackedVectorStore`.
+        let bin_bytes = dimension.div_ceil(8);
+        let mut ref_bits = vec![0u8; bin_bytes];
+        let mut reembed_bits = vec![0u8; bin_bytes];
+        match &mean_vec {
+            Some(mean) => {
+                fathomdb_vector_simd::quantize_binary_centered_f32(&reference, mean, &mut ref_bits);
+                fathomdb_vector_simd::quantize_binary_centered_f32(
+                    &reembed,
+                    mean,
+                    &mut reembed_bits,
+                );
+            }
+            None => {
+                fathomdb_vector_simd::quantize_binary_f32(&reference, &mut ref_bits);
+                fathomdb_vector_simd::quantize_binary_f32(&reembed, &mut reembed_bits);
+            }
+        }
         total_flips = total_flips.saturating_add(hamming_bytes(&ref_bits, &reembed_bits));
     }
 

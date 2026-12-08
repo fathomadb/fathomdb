@@ -389,8 +389,8 @@ impl CorpusFixture {
         engine.drain(15_000).expect("drain before vec0 count");
         let conn = open_readonly(engine.path());
         let vec_count: i64 = conn
-            .query_row("SELECT count(*) FROM vector_default", [], |row| row.get(0))
-            .expect("count vector_default");
+            .query_row("SELECT count(*) FROM _fathomdb_vector_row_loc", [], |row| row.get(0))
+            .expect("count _fathomdb_vector_row_loc");
         let expected = self.docs.iter().filter(|d| !d.body.trim().is_empty()).count() as i64;
         assert!(
             vec_count >= expected,

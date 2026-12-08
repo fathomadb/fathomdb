@@ -1,5 +1,5 @@
 use super::*;
-use crate::vector_storage::{DEFAULT_VECTOR_PARTITION, DEFAULT_VECTOR_PROFILE};
+use crate::vector_storage::DEFAULT_VECTOR_PROFILE;
 
 /// 0.8.20 Slice 15d (R-20-PR, C-1) — one member of a [`ProjectionSpec`]'s role
 /// set. **Exactly three members** (HITL-ratified S8, `api-surface.md:87`):
@@ -322,8 +322,7 @@ const fn projection_class_for_table(table: &str) -> ProjectionClass {
         ProjectionClass::NodeFts
     } else if manifest_str_eq(table, "search_index_edges") {
         ProjectionClass::EdgeFts
-    } else if manifest_str_eq(table, "vector_default")
-        || manifest_str_eq(table, "_fathomdb_vector_spans")
+    } else if manifest_str_eq(table, "_fathomdb_vector_spans")
         || manifest_str_eq(table, "_fathomdb_vector_rows")
     {
         ProjectionClass::Vector
@@ -429,17 +428,16 @@ fn delete_row_owned_projection(
     if projection.is_fts() {
         physical_erasure::mark_dirty(tx)?;
     }
-    if projection.table == DEFAULT_VECTOR_PARTITION {
+    let mut extra_deleted = 0_usize;
+    if projection.table == "_fathomdb_vector_rows" {
         let cursors = match targets {
             EraseTargets::One(cursor) => std::slice::from_ref(cursor),
             EraseTargets::Many(cursors) => cursors.as_slice(),
         };
-        let mut deleted = 0_usize;
         for cursor in cursors {
-            deleted =
-                deleted.saturating_add(vector_storage::delete_vector_record_rows(tx, *cursor)?);
+            extra_deleted = extra_deleted
+                .saturating_add(vector_storage::delete_vector_record_rows(tx, *cursor)?);
         }
-        return Ok(deleted);
     }
     if projection.table == "canonical_property_values" {
         // `canonical_property_values` is `WITHOUT ROWID` with clustered PK
@@ -484,7 +482,7 @@ fn delete_row_owned_projection(
         }
     };
     let sql = format!("DELETE FROM {} WHERE {} {predicate}", projection.table, column);
-    tx.execute(&sql, [parameter])
+    Ok(extra_deleted.saturating_add(tx.execute(&sql, [parameter])?))
 }
 
 fn saturating_add_u64(acc: u64, n: usize) -> u64 {
@@ -522,6 +520,16 @@ pub(crate) fn truncate_row_projections_in(
     classes: &[ProjectionClass],
 ) -> rusqlite::Result<u64> {
     let mut deleted: u64 = 0;
+    if classes.contains(&ProjectionClass::Vector) {
+        // Count only `_fathomdb_vector_row_loc` (1 row per vector) so `rows_invalidated`
+        // preserves exact per-vector parity rather than summing all 5 Path A tables.
+        let loc_deleted = tx.execute("DELETE FROM _fathomdb_vector_row_loc", [])? as u64;
+        tx.execute("DELETE FROM _fathomdb_vector_f32", [])?;
+        tx.execute("DELETE FROM _fathomdb_vector_chunks", [])?;
+        tx.execute("DELETE FROM _fathomdb_vector_chunk_sq8", [])?;
+        tx.execute("DELETE FROM _fathomdb_vector_chunk_attrs", [])?;
+        deleted = deleted.saturating_add(loc_deleted);
+    }
     for projection in ROW_OWNED_PROJECTIONS.iter().filter(|p| classes.contains(&p.class)) {
         if projection.is_fts() {
             physical_erasure::mark_dirty(tx)?;
@@ -1659,38 +1667,44 @@ pub(crate) fn extract_scalar_attribute_with_properties(
     Ok(value)
 }
 
-pub(crate) fn vector_attr_insert_fragments(
+/// Extract all declared `Node + Filterable` attributes for a single node using
+/// canonical tagged values (`\u{1}` for `String`, `\u{2}b:0`/`\u{2}b:1` for `Bool`,
+/// omitting absent/`Int`/`Float`), with no 8-slot cap (`ADR-0.8.36`, `H3`).
+pub(crate) fn extract_vector_attrs_for_node_with_registry(
+    registry: &BTreeMap<(PropertyEntityClass, String), StoredProjection>,
+    body: &str,
+    properties: Option<&PropertyMap>,
+) -> Vec<(String, String)> {
+    let mut attrs = Vec::new();
+    let mut parsed_body = None;
+    for ((entity_class, name), stored) in registry {
+        if *entity_class != PropertyEntityClass::Node
+            || !stored.roles.contains(&ProjectionRole::Filterable)
+        {
+            continue;
+        }
+        let typed = extract_typed_node_property_with_cache(
+            body,
+            properties,
+            name,
+            stored,
+            &mut parsed_body,
+        );
+        let value = encode_property_vec0_metadata(typed.as_ref());
+        if !value.is_empty() {
+            attrs.push((name.clone(), value));
+        }
+    }
+    attrs
+}
+
+pub(crate) fn extract_vector_attrs_for_node(
     conn: &Connection,
     body: &str,
     properties: Option<&PropertyMap>,
-    start_idx: usize,
-) -> rusqlite::Result<(String, String, Vec<rusqlite::types::Value>)> {
-    let cols = actual_vector_attr_columns(conn)?;
+) -> rusqlite::Result<Vec<(String, String)>> {
     let registry = load_projection_registry(conn)?;
-    let mut col_sql = String::new();
-    let mut ph_sql = String::new();
-    let mut values: Vec<rusqlite::types::Value> = Vec::new();
-    let mut parsed_body = None;
-    for (i, col) in cols.iter().enumerate() {
-        let name = decode_attr_vec0_column(col).unwrap_or_default();
-        let typed = match registry.get(&(PropertyEntityClass::Node, name.clone())) {
-            Some(stored) if stored.roles.contains(&ProjectionRole::Filterable) => {
-                extract_typed_node_property_with_cache(
-                    body,
-                    properties,
-                    &name,
-                    stored,
-                    &mut parsed_body,
-                )
-            }
-            _ => None,
-        };
-        let value = encode_property_vec0_metadata(typed.as_ref());
-        col_sql.push_str(&format!(", {col}"));
-        ph_sql.push_str(&format!(", ?{}", start_idx + i));
-        values.push(rusqlite::types::Value::Text(value));
-    }
-    Ok((col_sql, ph_sql, values))
+    Ok(extract_vector_attrs_for_node_with_registry(&registry, body, properties))
 }
 
 pub(crate) fn project_node_attributes(
@@ -2502,15 +2516,8 @@ fn prune_dense_rows_for_custom_kind(tx: &Connection, kind: &str) -> rusqlite::Re
         return Ok(());
     }
     physical_erasure::mark_dirty(tx)?;
-    let has_vector_default: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vector_default')",
-        [],
-        |row| row.get(0),
-    )?;
     for cursor in cursors {
-        if has_vector_default {
-            vector_storage::delete_vector_partition_row(tx, cursor)?;
-        }
+        vector_storage::delete_vector_record_rows(tx, cursor)?;
         tx.prepare_cached("DELETE FROM _fathomdb_vector_rows WHERE write_cursor = ?1")?
             .execute([cursor])?;
         tx.prepare_cached(
@@ -3581,10 +3588,8 @@ mod span_erasure_tests {
     #[test]
     fn row_erasure_removes_orphan_span_without_mapping_trigger() {
         crate::configure_runtime_for_open().unwrap();
-        crate::register_sqlite_vec_extension();
         let mut connection = Connection::open_in_memory().unwrap();
         fathomdb_schema::migrate(&connection).unwrap();
-        ensure_vector_partition(&connection, 8).unwrap();
         connection
             .execute("INSERT INTO _fathomdb_vector_spans VALUES(42,42,0,0,NULL,0)", [])
             .unwrap();

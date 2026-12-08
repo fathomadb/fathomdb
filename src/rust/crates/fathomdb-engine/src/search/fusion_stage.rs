@@ -22,7 +22,6 @@ use crate::fusion::{
     FusionOwnership, RecordKey,
 };
 use crate::graph_expand::{search_expand_on_snapshot, SearchExpandResult};
-use crate::mean::{identity_requires_mean_centering, read_pinned_mean_vec, subtract_mean};
 use crate::projection_generation::{
     self, ProjectionGenerationOriginV1, ProjectionReadinessV1, ProjectionRuntimeStateV1,
 };
@@ -154,7 +153,6 @@ pub(crate) fn read_search_work_in_tx<C: SearchOriginCapture>(
         default_scope_cache,
         work.compiled.as_ref(),
         work.query_vector.as_deref(),
-        work.query_vector_bin.as_deref(),
         work.result_limit,
         work.candidate_limit,
         work.direct_text_candidate_limit,
@@ -190,8 +188,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
     reader: &mut Connection,
     default_scope_cache: &mut crate::scope::DefaultScopeCache,
     compiled: Option<&CompiledQuery>,
-    query_vector: Option<&str>,
-    query_vector_bin: Option<&str>,
+    query_vector: Option<&[f32]>,
     final_limit: usize,
     candidate_limit: usize,
     direct_text_candidate_limit: Option<usize>,
@@ -268,8 +265,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
     let mut degradations = Vec::new();
     let owned_compiled;
     let owned_query_vector;
-    let owned_query_vector_bin;
-    let (compiled, query_vector, query_vector_bin) = if let Some(runtime) = frozen_query_runtime {
+    let (compiled, query_vector) = if let Some(runtime) = frozen_query_runtime {
         validate_search_result_limit(final_limit)
             .map_err(|error| SearchReaderError::InvalidArgument(error.to_string()))?;
         if expand_depth.is_some_and(|depth| depth > 3) {
@@ -305,27 +301,14 @@ fn read_search_in_tx<C: SearchOriginCapture>(
             return Err(SearchReaderError::WriteValidation);
         }
         owned_compiled = compile_text_query_with(raw_query, stop_words);
-        let raw_vector = search_query_vector(&runtime.embed_dispatch, raw_query, &mut degradations)
-            .map_err(SearchReaderError::Evidence)?;
-        owned_query_vector_bin = match raw_vector.as_ref() {
-            Some(vector) if identity_requires_mean_centering(&runtime.embedder_identity) => {
-                let pinned = read_pinned_mean_vec(&tx, runtime.embedder_identity.dimension)
-                    .map_err(|_| SearchReaderError::Sqlite(rusqlite::Error::InvalidQuery))?;
-                match pinned {
-                    Some(mean) => serde_json::to_string(&subtract_mean(vector, &mean)).ok(),
-                    None => serde_json::to_string(vector).ok(),
-                }
-            }
-            Some(vector) => serde_json::to_string(vector).ok(),
-            None => None,
-        };
-        owned_query_vector = raw_vector.and_then(|vector| serde_json::to_string(&vector).ok());
-        (&owned_compiled, owned_query_vector.as_deref(), owned_query_vector_bin.as_deref())
+        owned_query_vector =
+            search_query_vector(&runtime.embed_dispatch, raw_query, &mut degradations)
+                .map_err(SearchReaderError::Evidence)?;
+        (&owned_compiled, owned_query_vector.as_deref())
     } else {
         (
             compiled.ok_or_else(|| SearchReaderError::Sqlite(rusqlite::Error::InvalidQuery))?,
             query_vector,
-            query_vector_bin,
         )
     };
     let cursor = load_projection_cursor_for_search(&tx)?;
@@ -395,7 +378,6 @@ fn read_search_in_tx<C: SearchOriginCapture>(
     let VectorArmOutput { hits: vector_results, cosines: vector_cosines } = execute_vector_arm(
         &tx,
         query_vector,
-        query_vector_bin,
         vector_eligibility_degraded,
         final_limit,
         candidate_limit,

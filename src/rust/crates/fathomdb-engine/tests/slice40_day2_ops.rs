@@ -468,17 +468,17 @@ fn slice50_probe_6a_hot_backup_concurrent_writes_vectors_erasure_and_verify() {
     engine.write(&seed_batch).unwrap();
     engine.drain(30_000).unwrap();
 
-    // Real-data precondition: vector_default must have > 0 indexed rows before hot backup.
-    fathomdb_engine::register_sqlite_vec_extension();
+    // Real-data precondition: Path A vector store must have > 0 indexed rows before hot backup.
     {
         let conn = rusqlite::Connection::open_with_flags(
             &db_path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .unwrap();
-        let vec_rows: i64 =
-            conn.query_row("SELECT count(*) FROM vector_default", [], |r| r.get(0)).unwrap();
-        assert!(vec_rows >= 64, "precondition: expected >= 64 vector_default rows, got {vec_rows}");
+        let vec_rows: i64 = conn
+            .query_row("SELECT count(*) FROM _fathomdb_vector_row_loc", [], |r| r.get(0))
+            .unwrap();
+        assert!(vec_rows >= 64, "precondition: expected >= 64 packed vector rows, got {vec_rows}");
     }
 
     // Spawn concurrent writer synchronized via Barrier so writes/drain/erase_source overlap backup.
@@ -528,7 +528,7 @@ fn slice50_probe_6a_hot_backup_concurrent_writes_vectors_erasure_and_verify() {
         .expect("verify_export_file must pass on Probe 6A hot backup snapshot");
     assert_eq!(verified.sha256, report.sha256);
 
-    // Open restored snapshot and verify vector_default > 0, full integrity, and unbounded DPI.
+    // Open restored snapshot and verify packed vectors > 0, full integrity, and unbounded DPI.
     let restore_dir = tempfile::tempdir().unwrap();
     let restored_db = restore_dir.path().join("restored-6a.sqlite");
     fs::copy(&snapshot_path, &restored_db).unwrap();
@@ -538,11 +538,12 @@ fn slice50_probe_6a_hot_backup_concurrent_writes_vectors_erasure_and_verify() {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .unwrap();
-        let restored_vecs: i64 =
-            conn.query_row("SELECT count(*) FROM vector_default", [], |r| r.get(0)).unwrap();
+        let restored_vecs: i64 = conn
+            .query_row("SELECT count(*) FROM _fathomdb_vector_row_loc", [], |r| r.get(0))
+            .unwrap();
         assert!(
             restored_vecs >= 64,
-            "restored Probe 6A snapshot must retain vector_default rows (got {restored_vecs})"
+            "restored Probe 6A snapshot must retain packed vector rows (got {restored_vecs})"
         );
     }
     let restored = Engine::open(&restored_db).unwrap().engine;
@@ -567,6 +568,7 @@ fn slice50_probe_6a_hot_backup_concurrent_writes_vectors_erasure_and_verify() {
     engine.close().unwrap();
 }
 
+#[cfg(feature = "legacy-vec0-migrate")]
 #[test]
 fn slice50_step40_backfill_handles_all_schema37_shapes_and_preserves_corruption() {
     fathomdb_engine::configure_runtime(fathomdb_engine::RuntimeSqliteMode::Performance).unwrap();

@@ -1,13 +1,13 @@
 use super::*;
 
 /// Which shadow-state surface a [`RebuildReport`] describes.
-/// `Projections` covers the full FTS5 + vec0 + projection-terminal
-/// rebuild emitted by `Engine::rebuild_projections`. `Vec0` covers
-/// the vec0-only path emitted by `Engine::rebuild_vec0`.
+/// `Projections` covers the full FTS5 + Path A vector + projection-terminal
+/// rebuild emitted by `Engine::rebuild_projections`. `Vectors` covers
+/// the vector-only path emitted by `Engine::rebuild_vectors`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RebuildKind {
     Projections,
-    Vec0,
+    Vectors,
 }
 
 /// Structured result of a rebuild operation. `rows_invalidated` is the
@@ -24,7 +24,7 @@ pub struct RebuildReport {
     pub projection_cursor_after: u64,
 }
 
-/// Default drain budget for `rebuild_projections` / `rebuild_vec0`. The
+/// Default drain budget for `rebuild_projections` / `rebuild_vectors`. The
 /// rebuild path freezes the scheduler before truncating shadow rows, so
 /// the only outstanding work is whatever workers were mid-flight when
 /// the call landed; 30 s is generous for normal job sizes and bounded
@@ -45,13 +45,13 @@ impl Engine {
         self.run_rebuild(true, RebuildKind::Projections)
     }
 
-    /// Vec0-only variant of [`Engine::rebuild_projections`]. Leaves
+    /// Vector-only variant of [`Engine::rebuild_projections`]. Leaves
     /// FTS5 shadow content untouched; per recovery design,
-    /// `recover --rebuild-vec0` is the surface for vec0-only repair.
+    /// `recover --rebuild-vectors` is the surface for vector-only repair.
     #[cfg(feature = "operator")]
-    pub fn rebuild_vec0(&self) -> Result<RebuildReport, EngineError> {
+    pub fn rebuild_vectors(&self) -> Result<RebuildReport, EngineError> {
         let _operation = self.ensure_open()?;
-        self.run_rebuild(false, RebuildKind::Vec0)
+        self.run_rebuild(false, RebuildKind::Vectors)
     }
 
     #[cfg(feature = "operator")]

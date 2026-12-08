@@ -15,20 +15,6 @@
 
 use fathomdb_schema::{check_migration_accretion, migrate_with_steps, MIGRATIONS, SCHEMA_VERSION};
 use rusqlite::Connection;
-use std::sync::Once;
-
-// Step 9 creates a vec0 virtual table; register sqlite-vec once per binary.
-fn register_sqlite_vec_once() {
-    static REGISTER: Once = Once::new();
-    REGISTER.call_once(|| unsafe {
-        let entrypoint: unsafe extern "C" fn(
-            *mut rusqlite::ffi::sqlite3,
-            *mut *mut std::os::raw::c_char,
-            *const rusqlite::ffi::sqlite3_api_routines,
-        ) -> std::os::raw::c_int = std::mem::transmute(sqlite_vec::sqlite3_vec_init as *const ());
-        rusqlite::ffi::sqlite3_auto_extension(Some(entrypoint));
-    });
-}
 
 fn user_version(conn: &Connection) -> u32 {
     conn.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0)).unwrap()
@@ -75,7 +61,6 @@ fn index_set(conn: &Connection, table: &str) -> Vec<(String, Option<String>)> {
 /// active-only partial index.
 #[test]
 fn s20_existence_columns_remain_present_at_current_head() {
-    register_sqlite_vec_once();
     let conn = Connection::open_in_memory().unwrap();
     set_user_version(&conn, 1);
     migrate_with_steps(&conn, MIGRATIONS).expect("migration must succeed");
@@ -113,8 +98,6 @@ fn s20_existence_columns_remain_present_at_current_head() {
 /// `canonical_nodes` `PRAGMA table_info` AND identical index set on BOTH paths.
 #[test]
 fn s20_fresh_equals_upgrade_from_19() {
-    register_sqlite_vec_once();
-
     // Path A — fresh create at 20. Bounded to steps <= 20 so this stays a
     // fresh-AT-20 vs upgrade-TO-20 comparison as the ladder grows past 20
     // (0.8.20 Slice 5c added step 21); migrating the full set would compare a

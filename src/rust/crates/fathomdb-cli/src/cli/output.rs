@@ -464,9 +464,6 @@ pub(crate) fn locator_json(loc: &CorruptionLocator) -> Value {
         CorruptionLocator::TableRow { table, rowid } => {
             json!({ "kind": "table_row", "table": table, "rowid": rowid })
         }
-        CorruptionLocator::Vec0ShadowRow { partition, rowid } => {
-            json!({ "kind": "vec0_shadow_row", "partition": partition, "rowid": rowid })
-        }
         CorruptionLocator::MigrationStep { from, to } => {
             json!({ "kind": "migration_step", "from": from, "to": to })
         }
@@ -503,7 +500,7 @@ pub(crate) fn trace_report_json(t: &TraceReport) -> Value {
 pub(crate) fn rebuild_report_json(verb: &'static str, r: &RebuildReport) -> Value {
     let kind = match r.kind {
         RebuildKind::Projections => "projections",
-        RebuildKind::Vec0 => "vec0",
+        RebuildKind::Vectors => "vectors",
     };
     json!({
         "verb": verb,

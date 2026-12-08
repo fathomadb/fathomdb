@@ -3,9 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use fathomdb_schema::{
-    is_fts5_shadow_table, is_vec0_shadow_table, TableExportClass, TABLE_MANIFEST,
-};
+use fathomdb_schema::{is_fts5_shadow_table, TableExportClass, TABLE_MANIFEST};
 use rusqlite::Connection;
 
 /// Classification of every non-`sqlite_%` table in a Schema-39 database for
@@ -13,18 +11,17 @@ use rusqlite::Connection;
 /// [`fathomdb_schema::TableExportClass`]).
 pub type ExportClass = TableExportClass;
 
-/// Classify a non-`sqlite_%` Schema-39 table into its authoritative [`ExportClass`].
+/// Classify a non-`sqlite_%` Schema-41 table into its authoritative [`ExportClass`].
 ///
 /// Returns `None` for any table not covered by [`TABLE_MANIFEST`] or documented
-/// FTS5/`vec0` shadow patterns so completeness audits fail closed on unclassified additions.
+/// FTS5 shadow patterns (rejecting retired `vector_default` and `vector_default_*`
+/// shadow tables so completeness audits fail closed on unclassified additions).
 pub fn classify_schema_39_table(name: &str) -> Option<ExportClass> {
     if let Some(entry) = TABLE_MANIFEST.iter().find(|entry| entry.name == name) {
         return Some(entry.export_class);
     }
     if is_fts5_shadow_table(name) {
         Some(ExportClass::DerivedProjection)
-    } else if is_vec0_shadow_table(name) {
-        Some(ExportClass::InternalRuntime)
     } else {
         None
     }

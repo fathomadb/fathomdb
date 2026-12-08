@@ -195,7 +195,7 @@ fn usable_runtime_cannot_leave_a_stranded_node_marker() {
     connection
         .execute("DELETE FROM _fathomdb_vector_rows WHERE write_cursor=?1", [cursor])
         .unwrap();
-    connection.execute("DELETE FROM vector_default WHERE rowid=?1", [cursor]).unwrap();
+    connection.execute("DELETE FROM _fathomdb_vector_row_loc WHERE rowid=?1", [cursor]).unwrap();
 
     assert_generation_corruption(opened.engine.read_projection_generation_status());
 }
@@ -215,7 +215,11 @@ fn missing_member_below_the_watermark_is_rediscovered_before_drain_returns() {
     connection
         .execute("DELETE FROM _fathomdb_vector_rows WHERE write_cursor=?1", [first_cursor])
         .unwrap();
-    connection.execute("DELETE FROM vector_default WHERE rowid=?1", [first_cursor]).unwrap();
+    connection
+        .execute("DELETE FROM _fathomdb_vector_row_loc WHERE rowid=?1", [first_cursor])
+        .unwrap();
+    connection.execute("DELETE FROM _fathomdb_vector_f32 WHERE rowid=?1", [first_cursor]).unwrap();
+    connection.execute("DELETE FROM _fathomdb_vector_chunks", []).unwrap();
     drop(connection);
 
     opened.engine.write(&[node("second")]).unwrap();
@@ -294,7 +298,7 @@ fn worker_publication_never_repairs_a_partial_projection_tuple() {
         .query_row(
             "SELECT \
                (SELECT COUNT(*) FROM _fathomdb_vector_rows WHERE rowid=1 AND write_cursor=1),\
-               (SELECT COUNT(*) FROM vector_default WHERE rowid=1),\
+               (SELECT COUNT(*) FROM _fathomdb_vector_row_loc WHERE rowid=1),\
                (SELECT COUNT(*) FROM _fathomdb_projection_terminal WHERE write_cursor=1)",
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -326,7 +330,7 @@ fn generation_status_cache_invalidates_on_worker_and_external_changes() {
 
     Connection::open(&path)
         .unwrap()
-        .execute("DELETE FROM vector_default WHERE rowid=?1", [cursor])
+        .execute("DELETE FROM _fathomdb_vector_row_loc WHERE rowid=?1", [cursor])
         .unwrap();
     assert_generation_corruption(opened.engine.read_projection_generation_status());
 }

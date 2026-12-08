@@ -79,8 +79,7 @@ pub(crate) struct SearchReaderWork {
     #[cfg(feature = "test-hooks")]
     pub(crate) d27_owner: Option<crate::embed_dispatch::d27_observation::Owner>,
     compiled: Option<fathomdb_query::CompiledQuery>,
-    query_vector: Option<String>,
-    query_vector_bin: Option<String>,
+    query_vector: Option<Vec<f32>>,
     result_limit: usize,
     candidate_limit: usize,
     direct_text_candidate_limit: Option<usize>,
@@ -119,8 +118,7 @@ impl SearchReaderWork {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn hybrid(
         compiled: Option<fathomdb_query::CompiledQuery>,
-        query_vector: Option<String>,
-        query_vector_bin: Option<String>,
+        query_vector: Option<Vec<f32>>,
         result_limit: usize,
         candidate_limit: usize,
         filter: Option<SearchFilter>,
@@ -146,7 +144,6 @@ impl SearchReaderWork {
             d27_owner: crate::embed_dispatch::d27_observation::current_owner(),
             compiled,
             query_vector,
-            query_vector_bin,
             result_limit,
             candidate_limit,
             direct_text_candidate_limit: None,
@@ -192,7 +189,6 @@ impl SearchReaderWork {
         Self::hybrid(
             None,
             None,
-            None,
             result_limit,
             candidate_limit,
             Some(filter),
@@ -228,7 +224,6 @@ impl SearchReaderWork {
             d27_owner: crate::embed_dispatch::d27_observation::current_owner(),
             compiled: Some(compiled),
             query_vector: None,
-            query_vector_bin: None,
             result_limit,
             candidate_limit,
             direct_text_candidate_limit: Some(MAX_SEARCH_RESULT_LIMIT),
@@ -255,6 +250,7 @@ impl SearchReaderWork {
 
 pub(crate) struct FrozenQueryRuntime {
     embed_dispatch: Arc<EmbedDispatcher>,
+    #[allow(dead_code)]
     embedder_identity: EmbedderIdentity,
     observed_generation: Arc<AtomicU64>,
     context: crate::frozen_read::ReadContextV1,

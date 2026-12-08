@@ -1686,10 +1686,22 @@ fn projection_generation_and_mean_recompute_preserve_scope() {
 
     let conn = Connection::open(&path).unwrap();
     let non_a: i64 = conn
-        .query_row("SELECT COUNT(*) FROM vector_default WHERE scope != 'agent-a'", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM _fathomdb_vector_row_loc l
+             JOIN _fathomdb_vector_chunks ch ON ch.chunk_id = l.chunk_id
+             WHERE ch.scope != 'agent-a'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     let a_cnt: i64 = conn
-        .query_row("SELECT COUNT(*) FROM vector_default WHERE scope = 'agent-a'", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM _fathomdb_vector_row_loc l
+             JOIN _fathomdb_vector_chunks ch ON ch.chunk_id = l.chunk_id
+             WHERE ch.scope = 'agent-a'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(non_a, 0);
     assert!(a_cnt >= MEAN_VEC_PIN_THRESHOLD as i64);
@@ -1722,8 +1734,8 @@ fn explain_query_plan_uses_search_only_for_unscoped_and_scoped_queries() {
             "{label} vector phase1 must never SCAN canonical tables: {vec_plan:?}"
         );
         assert!(
-            vec_plan.iter().any(|p| p.contains("VIRTUAL TABLE INDEX")),
-            "{label} vector phase1 must use vec0 virtual index: {vec_plan:?}"
+            vec_plan.iter().any(|p| p.contains("_fathomdb_vector_chunks")),
+            "{label} vector phase1 must query _fathomdb_vector_chunks: {vec_plan:?}"
         );
         let ge_plan = handle.explain_graph_expand_for_test(TraversalDirection::Outgoing).unwrap();
         assert!(
@@ -2378,17 +2390,55 @@ fn unscoped_vec0_fast_path_invalidates_on_scoped_node_and_edge_writes_without_to
         }
 
         // Cross-connection write (Engine writer connection != 8 reader worker connections)
-        // inserting 210 exact-match "team-a" node + vec0 rows while unscoped handle stays open.
+        // inserting 210 exact-match "team-a" node + Path A packed chunk rows while unscoped handle stays open.
         let mut batch = String::from("BEGIN;");
+        let mut rowids_hex = String::new();
+        let mut bin_hex = String::new();
+        let mut mask = vec![0u8; 210usize.div_ceil(8)];
+        let mut lc_hex = String::new();
+        let mut vf_hex = String::new();
+        let mut vu_hex = String::new();
+        let mut ca_hex = String::new();
+        let mut st_hex = String::new();
+        let emb_hex: String = [1.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .map(|b| format!("{b:02x}"))
+            .collect();
         for i in 0..210_i64 {
             let cursor = 10_000 + i;
+            let slot = i as usize;
+            mask[slot >> 3] |= 1u8 << (slot & 7);
+            for b in cursor.to_le_bytes() {
+                rowids_hex.push_str(&format!("{b:02x}"));
+            }
+            bin_hex.push_str("01");
+            lc_hex.push_str("00");
+            for b in i64::MIN.to_le_bytes() {
+                vf_hex.push_str(&format!("{b:02x}"));
+            }
+            for b in i64::MAX.to_le_bytes() {
+                vu_hex.push_str(&format!("{b:02x}"));
+            }
+            for b in 0i64.to_le_bytes() {
+                ca_hex.push_str(&format!("{b:02x}"));
+            }
+            st_hex.push_str("00000000");
             batch.push_str(&format!(
                 "INSERT INTO canonical_nodes(write_cursor, scope, logical_id, kind, body, source_id, state) \
                  VALUES ({cursor}, 'team-a', 'ta-live-{i}', 'doc', 'vec_c_exact team_a_live_{i}', 'src-team-a', 'active');\
-                 INSERT INTO vector_default(rowid, embedding, embedding_bin, source_type, kind, created_at, status, lifecycle, valid_from, valid_until, scope) \
-                 VALUES ({cursor}, vec_f32('[1,0,0,0,0,0,0,0]'), vec_quantize_binary(vec_f32('[1,0,0,0,0,0,0,0]')), 'article', 'doc', 0, '', 0, -9223372036854775808, 9223372036854775807, 'team-a');"
+                 INSERT INTO _fathomdb_vector_f32(rowid, embedding) VALUES ({cursor}, X'{emb_hex}');\
+                 INSERT INTO _fathomdb_vector_row_loc(rowid, chunk_id, slot, created_at, status) VALUES ({cursor}, 9001, {i}, 0, '');"
             ));
         }
+        let mask_hex: String = mask.iter().map(|b| format!("{b:02x}")).collect();
+        batch.push_str(&format!(
+            "INSERT INTO _fathomdb_vector_chunks(chunk_id, scope, kind, source_type, row_count, live_count, \
+             min_valid_from, max_valid_until, min_created_at, max_created_at, rowids_blob, bin_blob, active_mask, \
+             lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob, statuses_blob) \
+             VALUES (9001, 'team-a', 'doc', 'article', 210, 210, -9223372036854775808, 9223372036854775807, 0, 0, \
+             X'{rowids_hex}', X'{bin_hex}', X'{mask_hex}', X'{lc_hex}', X'{vf_hex}', X'{vu_hex}', X'{ca_hex}', X'{st_hex}');"
+        ));
         batch.push_str("COMMIT;");
         unscoped.execute_for_test(&batch).unwrap();
 
@@ -2437,17 +2487,55 @@ fn unscoped_vec0_fast_path_invalidates_on_scoped_node_and_edge_writes_without_to
         }
 
         // Insert ONLY canonical_edges with scope='team-a' (zero team-a rows in canonical_nodes)
-        // plus 210 exact-match team-a vectors in vector_default.
+        // plus 210 exact-match team-a vectors in Path A packed chunks.
         let mut batch = String::from("BEGIN;");
+        let mut rowids_hex = String::new();
+        let mut bin_hex = String::new();
+        let mut mask = vec![0u8; 210usize.div_ceil(8)];
+        let mut lc_hex = String::new();
+        let mut vf_hex = String::new();
+        let mut vu_hex = String::new();
+        let mut ca_hex = String::new();
+        let mut st_hex = String::new();
+        let emb_hex: String = [1.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .map(|b| format!("{b:02x}"))
+            .collect();
         for i in 0..210_i64 {
             let cursor = 20_000 + i;
+            let slot = i as usize;
+            mask[slot >> 3] |= 1u8 << (slot & 7);
+            for b in cursor.to_le_bytes() {
+                rowids_hex.push_str(&format!("{b:02x}"));
+            }
+            bin_hex.push_str("01");
+            lc_hex.push_str("00");
+            for b in i64::MIN.to_le_bytes() {
+                vf_hex.push_str(&format!("{b:02x}"));
+            }
+            for b in i64::MAX.to_le_bytes() {
+                vu_hex.push_str(&format!("{b:02x}"));
+            }
+            for b in 0i64.to_le_bytes() {
+                ca_hex.push_str(&format!("{b:02x}"));
+            }
+            st_hex.push_str("00000000");
             batch.push_str(&format!(
                 "INSERT INTO canonical_edges(write_cursor, scope, logical_id, kind, from_id, to_id, source_id, body) \
                  VALUES ({cursor}, 'team-a', 'ta-edge-{i}', 'rel', 'n1', 'n2', 'src-team-a', 'vec_c_exact team_a_edge_{i}');\
-                 INSERT INTO vector_default(rowid, embedding, embedding_bin, source_type, kind, created_at, status, lifecycle, valid_from, valid_until, scope) \
-                 VALUES ({cursor}, vec_f32('[1,0,0,0,0,0,0,0]'), vec_quantize_binary(vec_f32('[1,0,0,0,0,0,0,0]')), 'edge_fact', 'edge_fact', 0, '', 0, -9223372036854775808, 9223372036854775807, 'team-a');"
+                 INSERT INTO _fathomdb_vector_f32(rowid, embedding) VALUES ({cursor}, X'{emb_hex}');\
+                 INSERT INTO _fathomdb_vector_row_loc(rowid, chunk_id, slot, created_at, status) VALUES ({cursor}, 9002, {i}, 0, '');"
             ));
         }
+        let mask_hex: String = mask.iter().map(|b| format!("{b:02x}")).collect();
+        batch.push_str(&format!(
+            "INSERT INTO _fathomdb_vector_chunks(chunk_id, scope, kind, source_type, row_count, live_count, \
+             min_valid_from, max_valid_until, min_created_at, max_created_at, rowids_blob, bin_blob, active_mask, \
+             lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob, statuses_blob) \
+             VALUES (9002, 'team-a', 'edge_fact', 'edge_fact', 210, 210, -9223372036854775808, 9223372036854775807, 0, 0, \
+             X'{rowids_hex}', X'{bin_hex}', X'{mask_hex}', X'{lc_hex}', X'{vf_hex}', X'{vu_hex}', X'{ca_hex}', X'{st_hex}');"
+        ));
         batch.push_str("COMMIT;");
         unscoped.execute_for_test(&batch).unwrap();
 

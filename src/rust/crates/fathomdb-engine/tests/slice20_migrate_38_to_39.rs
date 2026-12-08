@@ -62,7 +62,7 @@ fn migrate_38_to_39_version_guards_lock_pending_erasure_and_rollback() {
     let before40 = sha256_file(&db40);
     let err = fathomdb_engine::migrate_to_current(&db40, &backup_dir, false).unwrap_err();
     assert_eq!(err.code, MigrateErrorCode::AlreadyCurrent);
-    assert_eq!(err.seen_version, Some(40));
+    assert_eq!(err.seen_version, Some(fathomdb_schema::SCHEMA_VERSION));
     assert_eq!(sha256_file(&db40), before40);
     assert!(!backup_dir.exists() || fs::read_dir(&backup_dir).unwrap().count() == 0);
 
@@ -152,9 +152,9 @@ fn migrate_38_to_39_engine_open_refuses_unmigrated_38_and_admits_after_migrate()
     let backup_dir = dir.path().join("backups");
     let report = fathomdb_engine::migrate_to_current(&db, &backup_dir, false).unwrap();
     assert_eq!(report.from_version, 38);
-    assert_eq!(report.to_version, 40);
+    assert_eq!(report.to_version, fathomdb_schema::SCHEMA_VERSION);
 
-    let opened = Engine::open(&db).expect("Schema 40 open must succeed after migrate_to_current");
+    let opened = Engine::open(&db).expect("Schema 41 open must succeed after migrate_to_current");
     let report = opened.engine.check_integrity(CheckIntegrityOpts { full: true }).unwrap();
     assert_eq!(report.physical, Section::Clean);
     assert_eq!(report.logical, Section::Clean);
@@ -240,9 +240,9 @@ fn migrate_golden_0_8_31_schema38_upgrades_to_8col_vec0_and_passes_integrity() {
         assert_eq!(vis_triggers, 60);
     }
 
-    // Upgrade 39 -> 40 before Schema-40 Engine::open.
-    let report40 = fathomdb_engine::migrate_to_current(&db, &backup_dir, false).unwrap();
-    assert_eq!(report40.to_version, 40);
+    // Upgrade 39 -> 41 before Schema-41 Engine::open.
+    let report41 = fathomdb_engine::migrate_to_current(&db, &backup_dir, false).unwrap();
+    assert_eq!(report41.to_version, fathomdb_schema::SCHEMA_VERSION);
 
     // Open with EmbedderChoice::None (no model inference required) & verify full data-plane integrity.
     let opened =
@@ -274,11 +274,15 @@ fn migrate_golden_0_8_31_schema38_upgrades_to_8col_vec0_and_passes_integrity() {
     .unwrap();
     assert!(dp.findings.is_empty(), "expected zero integrity findings across all 5 checks: {dp:?}");
 
-    // Engine::open registered sqlite-vec auto-extension globally; query vector_default directly.
+    // Query Path A chunks + row_loc directly to confirm scopes survived 38 -> 41.
     {
         let conn = Connection::open(&db).unwrap();
         let scopes: Vec<(i64, String)> = conn
-            .prepare("SELECT rowid, scope FROM vector_default ORDER BY rowid")
+            .prepare(
+                "SELECT l.rowid, c.scope FROM _fathomdb_vector_row_loc l \
+                 JOIN _fathomdb_vector_chunks c ON c.chunk_id = l.chunk_id \
+                 ORDER BY l.rowid",
+            )
             .unwrap()
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap()
@@ -363,8 +367,8 @@ fn migrate_38_to_39_reshapes_node_and_edge_vectors_preserving_nonzero_scope() {
     }
 
     let report = fathomdb_engine::migrate_to_current(&db, &backup_dir, false)
-        .expect("38 -> 40 with non-empty scopes");
-    assert_eq!(report.to_version, 40);
+        .expect("38 -> 41 with non-empty scopes");
+    assert_eq!(report.to_version, fathomdb_schema::SCHEMA_VERSION);
 
     // Verify with an Engine::open SQLite-vec enabled probe via sqlite-vec connection:
     let opened =
@@ -383,7 +387,11 @@ fn migrate_38_to_39_reshapes_node_and_edge_vectors_preserving_nonzero_scope() {
         .unwrap();
     assert_eq!(op_scope, "agent-gamma");
     let vec_scopes: BTreeMap<i64, String> = conn
-        .prepare("SELECT rowid, scope FROM vector_default ORDER BY rowid")
+        .prepare(
+            "SELECT l.rowid, c.scope FROM _fathomdb_vector_row_loc l \
+             JOIN _fathomdb_vector_chunks c ON c.chunk_id = l.chunk_id \
+             ORDER BY l.rowid",
+        )
         .unwrap()
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
         .unwrap()
@@ -434,22 +442,26 @@ fn migrate_37_to_40_step40_fault_rollback_preserves_seen_version_and_resumes_cle
         assert_eq!(integrity, "ok");
     }
 
-    // Resuming migrate_to_current finishes 39 -> 40 cleanly and Engine::open admits it,
+    // Resuming migrate_to_current finishes 39 -> 41 cleanly and Engine::open admits it,
     // with all pre-40 steps (38, 39) drained durably from _fathomdb_open_state into
-    // _fathomdb_schema_migrations alongside Step 40 (L1).
+    // _fathomdb_schema_migrations alongside Steps 40 and 41 (L1).
     let backup_dir_resume = dir.path().join("backups_resume");
     let report = fathomdb_engine::migrate_to_current(&db, &backup_dir_resume, false)
-        .expect("resumed 39 -> 40 migration must succeed");
+        .expect("resumed 39 -> 41 migration must succeed");
     assert_eq!(report.from_version, 39);
-    assert_eq!(report.to_version, 40);
+    assert_eq!(report.to_version, fathomdb_schema::SCHEMA_VERSION);
     {
         let (_schema_ver, entries) = fathomdb_engine::read_migration_history(&db)
             .expect("read_migration_history after resumed chain");
         let versions: Vec<u32> = entries.iter().map(|e| e.to_version).collect();
-        assert_eq!(versions, vec![38, 39, 40], "all pre-40 steps must be preserved in ledger");
+        assert_eq!(
+            versions,
+            vec![38, 39, 40, 41],
+            "all pre-40 + 40/41 steps must be preserved in ledger"
+        );
     }
-    let opened = Engine::open(&db).expect("resumed Schema-40 DB must open cleanly");
-    assert_eq!(opened.report.schema_version_after, 40);
+    let opened = Engine::open(&db).expect("resumed Schema-41 DB must open cleanly");
+    assert_eq!(opened.report.schema_version_after, fathomdb_schema::SCHEMA_VERSION);
     opened.engine.close().unwrap();
 }
 
@@ -501,25 +513,43 @@ fn h1_hot_journal_recovers_via_migrate_to_current_and_sdk_opt_in_open() {
     let report = fathomdb_engine::migrate_to_current(&db1, &backup1, false)
         .expect("migrate_to_current must recover from a real hot -journal");
     assert_eq!(report.from_version, 39);
-    assert_eq!(report.to_version, 40);
+    assert_eq!(report.to_version, fathomdb_schema::SCHEMA_VERSION);
     let opened1 = Engine::open(&db1).expect("migrated DB must open cleanly");
     opened1.engine.close().unwrap();
 
-    // 2. SDK opt-in Engine::open(..., migrate=true) recovers from a real non-empty hot -journal.
-    let db2 = dir.path().join("hot_journal_sdk.sqlite");
-    materialize_real_hot_journal_snapshot(&golden_v39, &db2);
+    // 2. Under 0.8.36 H2, SDK opt-in Engine::open(..., migrate=true) refuses < 41 vec0 stores
+    //    fail-closed (directing to `fathomdb migrate`), and on a Schema-41 store with a real
+    //    hot -journal recovers cleanly.
+    let db2_v39 = dir.path().join("hot_journal_sdk_v39.sqlite");
+    materialize_real_hot_journal_snapshot(&golden_v39, &db2_v39);
     let backup2 = dir.path().join("backups_sdk");
+    let err = Engine::open_with_choice_config_create_and_migrate(
+        &db2_v39,
+        fathomdb_engine::EmbedderChoice::None,
+        fathomdb_engine::EngineConfig::default(),
+        false,
+        true,
+        Some(backup2.clone()),
+    )
+    .expect_err("H2: SDK opt-in migrate must refuse < 41 vec0 DB");
+    assert!(matches!(
+        err,
+        fathomdb_engine::EngineOpenError::IncompatibleSchemaVersion { seen: 39, supported: 41 }
+    ));
+
+    let db2_v41 = dir.path().join("hot_journal_sdk_v41.sqlite");
+    materialize_real_hot_journal_snapshot(&db1, &db2_v41);
     let opened2 = Engine::open_with_choice_config_create_and_migrate(
-        &db2,
+        &db2_v41,
         fathomdb_engine::EmbedderChoice::None,
         fathomdb_engine::EngineConfig::default(),
         false,
         true,
         Some(backup2),
     )
-    .expect("Engine::open(..., migrate=true) must recover from a real hot -journal");
-    assert_eq!(opened2.report.schema_version_before, 39);
-    assert_eq!(opened2.report.schema_version_after, 40);
+    .expect("Engine::open(..., migrate=true) must recover a Schema-41 hot -journal");
+    assert_eq!(opened2.report.schema_version_before, fathomdb_schema::SCHEMA_VERSION);
+    assert_eq!(opened2.report.schema_version_after, fathomdb_schema::SCHEMA_VERSION);
     opened2.engine.close().unwrap();
 
     // 3. Symlink -journal is still refused fail-closed.

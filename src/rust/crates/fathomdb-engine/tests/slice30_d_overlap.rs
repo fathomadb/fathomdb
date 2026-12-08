@@ -127,7 +127,7 @@ fn actual_pending_bracket_inside_same_call_and_worker_requires_observed_overlap(
     )
     .unwrap();
     let counts: (u64, u64, u64) = physical.query_row(
-        "SELECT (SELECT COUNT(*) FROM vector_default), (SELECT COUNT(*) FROM _fathomdb_vector_rows), (SELECT COUNT(*) FROM _fathomdb_projection_terminal WHERE state='up_to_date')",
+        "SELECT (SELECT COUNT(*) FROM _fathomdb_vector_row_loc), (SELECT COUNT(*) FROM _fathomdb_vector_rows), (SELECT COUNT(*) FROM _fathomdb_projection_terminal WHERE state='up_to_date')",
         [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     ).unwrap();
     assert_eq!(counts, (2, 2, 2));

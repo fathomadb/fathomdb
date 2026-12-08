@@ -138,7 +138,7 @@ def main() -> None:
         assert backup_path.is_file() and sha_path.is_file()
         assert len(backup_report.sha256) == 64
         assert backup_report.bytes > 0
-        assert backup_report.schema_version == 40
+        assert backup_report.schema_version == 41
         assert sha_path.read_text(encoding="utf-8").strip().split()[0] == backup_report.sha256
         reopened_backup = fathomdb.Engine.open(str(backup_path), use_default_embedder=False)
         try:
@@ -153,33 +153,44 @@ def main() -> None:
         assert compact_report.pages_reclaimed >= 0
         success.close()
 
-        # 0.8.34 installed-wheel coverage: Engine.open(migrate=True, migrate_backup_dir=...)
-        # when running inside a repo checkout containing the Schema 39 golden fixture.
+        # 0.8.36 H2 installed-wheel coverage: Engine.open(migrate=True, migrate_backup_dir=...)
+        # refuses legacy < 41 vec0 stores fail-closed (directing to `fathomdb migrate`)
+        # and acts as a clean no-op on current Schema 41 stores.
         resolved = Path(__file__).resolve()
         if len(resolved.parents) > 3:
-            fixture = resolved.parents[3] / "dev" / "fixtures" / "golden-0.8.32-schema39.sqlite"
+            fixture = resolved.parents[3] / "dev" / "fixtures" / "golden-0.8.35-schema40.sqlite"
             if fixture.is_file():
                 mig_dir = root / "mig-db"
                 bak_dir = root / "mig-backups"
                 mig_dir.mkdir()
                 bak_dir.mkdir()
-                mig_db = mig_dir / "golden-schema39.sqlite"
+                mig_db = mig_dir / "golden-schema40.sqlite"
                 shutil.copy2(fixture, mig_db)
-                migrated = fathomdb.Engine.open(
-                    str(mig_db),
+                try:
+                    fathomdb.Engine.open(
+                        str(mig_db),
+                        use_default_embedder=False,
+                        migrate=True,
+                        migrate_backup_dir=str(bak_dir),
+                    )
+                except fathomdb.errors.IncompatibleSchemaVersionError as exc:
+                    assert "fathomdb migrate" in str(exc)
+                else:
+                    raise AssertionError("expected IncompatibleSchemaVersionError on Schema 40")
+                reopened_cur = fathomdb.Engine.open(
+                    str(backup_path),
                     use_default_embedder=False,
                     migrate=True,
                     migrate_backup_dir=str(bak_dir),
                 )
                 try:
-                    open_report = migrated.open_report()
-                    assert open_report.schema_version_before == 39
-                    assert open_report.schema_version_after == 40
+                    open_report = reopened_cur.open_report()
+                    assert open_report.schema_version_before == 41
+                    assert open_report.schema_version_after == 41
                 finally:
-                    migrated.close()
-                with closing(sqlite3.connect(mig_db)) as conn:
-                    assert conn.execute("PRAGMA user_version").fetchone()[0] == 40
-                assert list(bak_dir.glob("*.sha256"))
+                    reopened_cur.close()
+                with closing(sqlite3.connect(backup_path)) as conn:
+                    assert conn.execute("PRAGMA user_version").fetchone()[0] == 41
 
         corrupt_path = root / "corrupt.fathom"
         corrupt = fathomdb.Engine.open(str(corrupt_path), use_default_embedder=False)

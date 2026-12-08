@@ -65,13 +65,21 @@ fn binary_quant_roundtrip_popcount_384() {
     drop(opened);
 
     let conn = Connection::open(&path).expect("reopen raw");
-    let bin: Vec<u8> = conn
+    let (chunk_id, slot): (i64, usize) = conn
         .query_row(
-            "SELECT embedding_bin FROM vector_default WHERE rowid = ?1",
+            "SELECT chunk_id, slot FROM _fathomdb_vector_row_loc WHERE rowid = ?1",
             [receipt.cursor as i64],
+            |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as usize)),
+        )
+        .expect("read row_loc");
+    let bin_blob: Vec<u8> = conn
+        .query_row(
+            "SELECT bin_blob FROM _fathomdb_vector_chunks WHERE chunk_id = ?1",
+            [chunk_id],
             |row| row.get(0),
         )
-        .expect("read embedding_bin");
+        .expect("read bin_blob");
+    let bin = bin_blob[slot * 96..(slot + 1) * 96].to_vec();
     assert_eq!(bin.len(), 96, "768 bits packed into 96 bytes");
     assert_eq!(popcount(&bin), 384, "half-half vector must yield popcount 384");
 }
@@ -126,17 +134,17 @@ fn writer_double_write_populates_bin_column() {
 
     let conn = Connection::open(&path).expect("reopen raw");
     let total: i64 = conn
-        .query_row("SELECT COUNT(*) FROM vector_default", [], |row| row.get(0))
+        .query_row("SELECT COUNT(*) FROM _fathomdb_vector_row_loc", [], |row| row.get(0))
         .expect("count rows");
     let bin_set: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM vector_default WHERE embedding_bin IS NOT NULL",
+            "SELECT COALESCE(SUM(live_count), 0) FROM _fathomdb_vector_chunks WHERE length(bin_blob) > 0",
             [],
             |row| row.get(0),
         )
         .expect("count bin");
     assert_eq!(total, 2);
-    assert_eq!(bin_set, 2, "every row must have embedding_bin populated");
+    assert_eq!(bin_set, 2, "every row must have packed 1-bit codes populated");
 }
 
 #[test]
@@ -152,7 +160,9 @@ fn writer_populates_source_type_partition_key() {
     let conn = Connection::open(&path).expect("reopen raw");
     let source_type: String = conn
         .query_row(
-            "SELECT source_type FROM vector_default WHERE rowid = ?1",
+            "SELECT ch.source_type FROM _fathomdb_vector_row_loc l
+             JOIN _fathomdb_vector_chunks ch ON ch.chunk_id = l.chunk_id
+             WHERE l.rowid = ?1",
             params![receipt.cursor as i64],
             |row| row.get(0),
         )

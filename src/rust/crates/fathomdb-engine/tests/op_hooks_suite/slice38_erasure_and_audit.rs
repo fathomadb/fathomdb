@@ -203,20 +203,13 @@ fn slice38_sqlite_master_and_export_class_completeness_audit() {
     assert_eq!(manifest.get("canonical_edges"), Some(&ExportClass::DurableAuthority));
     assert_eq!(manifest.get("operational_collections"), Some(&ExportClass::DurableAuthority));
     assert_eq!(manifest.get("canonical_property_values"), Some(&ExportClass::DerivedProjection));
-    assert_eq!(manifest.get("vector_default"), Some(&ExportClass::OptInVector));
+    for tbl in fathomdb_schema::PATH_A_TABLE_MANIFEST {
+        assert_eq!(manifest.get(tbl.name), Some(&ExportClass::OptInVector));
+    }
+    assert!(!manifest.contains_key("vector_default"));
     assert_eq!(manifest.get("_fathomdb_actuation_receipts"), Some(&ExportClass::OptInAudit));
     assert_eq!(manifest.get("_fathomdb_erasure_requests"), Some(&ExportClass::InternalRuntime));
 
-    // Confirm dynamic sqlite-vec metadata shadows AND FTS5 shadows actually materialized.
-    assert!(
-        manifest.keys().any(|k| k.starts_with("vector_default_metadatachunks")),
-        "expected materialized sqlite-vec metadatachunks* table in manifest: {:?}",
-        manifest.keys().collect::<Vec<_>>()
-    );
-    assert!(
-        manifest.keys().any(|k| k.starts_with("vector_default_metadatatext")),
-        "expected materialized sqlite-vec metadatatext* table in manifest"
-    );
     assert!(
         manifest.keys().any(|k| k == "search_index_v2_data"),
         "expected materialized FTS5 shadow table in manifest"
@@ -377,7 +370,7 @@ fn slice38_properties_physical_erasure_autonomous_and_explicit() {
             "only survivor custom-kind vector row should remain"
         );
         assert_eq!(
-            engine.query_i64_col_for_test("SELECT COUNT(*) FROM vector_default").unwrap(),
+            engine.query_i64_col_for_test("SELECT COUNT(*) FROM _fathomdb_vector_row_loc").unwrap(),
             vec![1]
         );
 

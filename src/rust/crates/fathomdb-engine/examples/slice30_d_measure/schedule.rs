@@ -86,7 +86,7 @@ pub(super) fn boundary(engine: &Engine, cell: &OrdinaryCell<'_>) -> Result<Value
     let connection = Connection::open_with_flags(cell.path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|error| format!("{error:?}"))?;
     let counts: (u64, u64, u64, u64, u64, u64) = connection.query_row(
-        "SELECT (SELECT COUNT(*) FROM canonical_nodes WHERE kind='doc' AND state='active' AND superseded_at IS NULL), (SELECT COUNT(*) FROM vector_default), (SELECT COUNT(*) FROM _fathomdb_vector_rows), (SELECT COUNT(*) FROM _fathomdb_vector_spans), (SELECT COUNT(*) FROM _fathomdb_projection_terminal WHERE state='up_to_date'), (SELECT COUNT(*) FROM _fathomdb_projection_terminal WHERE state='failed')",
+        "SELECT (SELECT COUNT(*) FROM canonical_nodes WHERE kind='doc' AND state='active' AND superseded_at IS NULL), (SELECT COUNT(*) FROM _fathomdb_vector_row_loc), (SELECT COUNT(*) FROM _fathomdb_vector_rows), (SELECT COUNT(*) FROM _fathomdb_vector_spans), (SELECT COUNT(*) FROM _fathomdb_projection_terminal WHERE state='up_to_date'), (SELECT COUNT(*) FROM _fathomdb_projection_terminal WHERE state='failed')",
         [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
     ).map_err(|error| format!("{error:?}"))?;
     Ok(json!({"pending_count":ready.pending_count,"readiness":ready.state.as_str(),

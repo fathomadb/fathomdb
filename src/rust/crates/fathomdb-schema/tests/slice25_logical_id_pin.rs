@@ -45,24 +45,10 @@ use fathomdb_schema::{
 };
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
-use std::sync::Once;
 
 // ---------------------------------------------------------------------------
 // Fixtures
 // ---------------------------------------------------------------------------
-
-/// Step 9 creates a vec0 virtual table; register sqlite-vec once per binary.
-fn register_sqlite_vec_once() {
-    static REGISTER: Once = Once::new();
-    REGISTER.call_once(|| unsafe {
-        let entrypoint: unsafe extern "C" fn(
-            *mut rusqlite::ffi::sqlite3,
-            *mut *mut std::os::raw::c_char,
-            *const rusqlite::ffi::sqlite3_api_routines,
-        ) -> std::os::raw::c_int = std::mem::transmute(sqlite_vec::sqlite3_vec_init as *const ());
-        rusqlite::ffi::sqlite3_auto_extension(Some(entrypoint));
-    });
-}
 
 fn user_version(conn: &Connection) -> u32 {
     conn.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0)).unwrap()
@@ -646,7 +632,6 @@ fn pin_and_accretion_guard_are_independent() {
 ///    governed rows still `l:`.
 #[test]
 fn migrating_to_head_never_populates_logical_id_on_an_existing_node() {
-    register_sqlite_vec_once();
     let conn = Connection::open_in_memory().unwrap();
     set_user_version(&conn, 1);
     migrate_with_steps(&conn, &steps_through(12)).expect("migrate to step 12");
@@ -722,7 +707,6 @@ fn migrating_to_head_never_populates_logical_id_on_an_existing_node() {
 /// transitions" proves nothing about the assertion itself.
 #[test]
 fn the_transition_detector_catches_a_rogue_backfill() {
-    register_sqlite_vec_once();
     let conn = Connection::open_in_memory().unwrap();
     set_user_version(&conn, 1);
     migrate_with_steps(&conn, &steps_through(12)).expect("migrate to step 12");
@@ -765,7 +749,6 @@ fn the_transition_detector_catches_a_rogue_backfill() {
 /// The mirror control: the NOT NULL → NULL detector is not vacuous either.
 #[test]
 fn the_degovern_detector_catches_a_rogue_clear() {
-    register_sqlite_vec_once();
     let conn = Connection::open_in_memory().unwrap();
     set_user_version(&conn, 1);
     migrate_with_steps(&conn, &steps_through(12)).expect("migrate to step 12");
@@ -791,7 +774,6 @@ fn the_degovern_detector_catches_a_rogue_clear() {
 /// `logical_id` untouched.
 #[test]
 fn migrating_to_head_never_populates_logical_id_on_an_existing_edge() {
-    register_sqlite_vec_once();
     let conn = Connection::open_in_memory().unwrap();
     set_user_version(&conn, 1);
     migrate_with_steps(&conn, &steps_through(23)).expect("migrate to step 23");
@@ -828,7 +810,6 @@ fn migrating_to_head_never_populates_logical_id_on_an_existing_edge() {
 /// reading of the acceptance signal for edges.
 #[test]
 fn step_23_edge_recreate_drops_rows_rather_than_minting_ids() {
-    register_sqlite_vec_once();
     let conn = Connection::open_in_memory().unwrap();
     set_user_version(&conn, 1);
     migrate_with_steps(&conn, &steps_through(22)).expect("migrate to step 22");

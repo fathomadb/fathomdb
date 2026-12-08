@@ -22,6 +22,8 @@ use std::time::{Duration, SystemTime};
 use fathomdb_schema::SCHEMA_VERSION;
 
 #[cfg(feature = "operator")]
+use crate::configure_runtime_for_open;
+#[cfg(feature = "operator")]
 use crate::errors::{map_open_sqlite_error, EngineOpenError, OpenStage};
 #[cfg(feature = "operator")]
 use crate::open::{
@@ -29,8 +31,6 @@ use crate::open::{
     probe_database_header, probe_open_integrity, read_only_sqlite_uri, reject_legacy_shape,
     sqlite_uri, ShmSnapshot, WalSidecarHeader,
 };
-#[cfg(feature = "operator")]
-use crate::{configure_runtime_for_open, register_sqlite_vec_extension};
 
 const STREAM_HASH_BUF_BYTES: usize = 64 * 1024;
 const INCREMENTAL_VACUUM_CHUNK_PAGES: u32 = 256;
@@ -403,12 +403,30 @@ impl Engine {
         let (auto_vacuum_raw, page_count_before, freelist_before) = {
             let guard = self.physical_writer(false)?;
             let conn = guard.as_ref().ok_or(EngineError::Closing)?;
-            read_page_stats(conn)?
+            let stats_before = read_page_stats(conn)?;
+            if max_pages > 0 {
+                // Bounded Path A sparse-chunk compaction (repacks chunks >= 25% dead)
+                // so deleted vector slots convert into reclaimable SQLite freelist pages.
+                let chunk_cap = usize::try_from(max_pages).unwrap_or(64).clamp(1, 64);
+                let _ = crate::packed_vector::PackedVectorStore::compact_dead_chunks_on_conn(
+                    conn,
+                    1,
+                    4,
+                    Some(chunk_cap),
+                )
+                .map_err(|_| EngineError::Storage)?;
+            }
+            stats_before
         };
         let auto_vacuum_mode = auto_vacuum_mode_str(auto_vacuum_raw).to_string();
+        let freelist_after_chunk_compact = {
+            let guard = self.physical_writer(false)?;
+            let conn = guard.as_ref().ok_or(EngineError::Closing)?;
+            read_page_stats(conn)?.2
+        };
 
         let mut reclaimed_total: u64 = 0;
-        if auto_vacuum_raw == 2 && max_pages > 0 && freelist_before > 0 {
+        if auto_vacuum_raw == 2 && max_pages > 0 && freelist_after_chunk_compact > 0 {
             let mut remaining = max_pages;
             while remaining > 0 {
                 let chunk = remaining.min(INCREMENTAL_VACUUM_CHUNK_PAGES);
@@ -880,7 +898,6 @@ pub fn compact_offline(
     }
 
     configure_runtime_for_open().map_err(EngineOpenError::RuntimeConfiguration)?;
-    register_sqlite_vec_extension();
 
     // Read-only schema & integrity preflight with ShmSnapshot restore on refusal.
     let shm = ShmSnapshot::capture(&canonical_path)?;
@@ -934,9 +951,24 @@ pub fn compact_offline(
             message: "failed to read SQLite page statistics".to_string(),
         })?;
     let auto_vacuum_mode = auto_vacuum_mode_str(auto_vacuum_raw).to_string();
+    if max_pages > 0 {
+        let chunk_cap = usize::try_from(max_pages).unwrap_or(64).clamp(1, 64);
+        let _ = crate::packed_vector::PackedVectorStore::compact_dead_chunks_on_conn(
+            &conn,
+            1,
+            4,
+            Some(chunk_cap),
+        )
+        .map_err(|_| EngineOpenError::Io {
+            message: "failed to compact sparse Path A vector chunks".to_string(),
+        })?;
+    }
+    let (_, _, freelist_after_chunk_compact) = read_page_stats(&conn).map_err(|_| {
+        EngineOpenError::Io { message: "failed to read SQLite page statistics".to_string() }
+    })?;
 
     let mut reclaimed_total: u64 = 0;
-    if auto_vacuum_raw == 2 && max_pages > 0 && freelist_before > 0 {
+    if auto_vacuum_raw == 2 && max_pages > 0 && freelist_after_chunk_compact > 0 {
         let mut remaining = max_pages;
         while remaining > 0 {
             let chunk = remaining.min(INCREMENTAL_VACUUM_CHUNK_PAGES);

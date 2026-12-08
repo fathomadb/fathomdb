@@ -741,13 +741,36 @@ fn bootstrap_is_fresh(connection: &Connection, schema_version: u32) -> Result<bo
         "search_index_v2",
         "search_index_edges",
         "property_search_index",
-        "vector_default",
     ] {
         if table == "_fathomdb_vector_spans" && schema_version < 35 {
             continue;
         }
         if count(connection, table)? != 0 {
             return Ok(false);
+        }
+    }
+    if schema_version < 41 {
+        let vec_exists: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='vector_default')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|_| EngineError::Storage)?;
+        if vec_exists && count(connection, "vector_default")? != 0 {
+            return Ok(false);
+        }
+    } else {
+        for table in [
+            "_fathomdb_vector_chunks",
+            "_fathomdb_vector_chunk_sq8",
+            "_fathomdb_vector_chunk_attrs",
+            "_fathomdb_vector_row_loc",
+            "_fathomdb_vector_f32",
+        ] {
+            if count(connection, table)? != 0 {
+                return Ok(false);
+            }
         }
     }
 
@@ -1284,9 +1307,15 @@ pub(crate) fn member_completion(
         .optional()
         .map_err(|_| EngineError::Storage)?;
     let physical: Option<(String, String)> = connection
-        .query_row("SELECT source_type,kind FROM vector_default WHERE rowid=?1", [cursor], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
+        .query_row(
+            "SELECT vc.source_type, vc.kind
+             FROM _fathomdb_vector_row_loc vrl
+             JOIN _fathomdb_vector_chunks vc ON vc.chunk_id = vrl.chunk_id
+             JOIN _fathomdb_vector_f32 vf ON vf.rowid = vrl.rowid
+             WHERE vrl.rowid = ?1",
+            [cursor],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
         .optional()
         .map_err(|_| EngineError::Storage)?;
     let enrolled: bool = connection
@@ -1524,12 +1553,15 @@ fn unregistered_node_completion_sql(scope: &crate::scope::ScopePredicate) -> Str
                n.kind AS expected_kind,
                CASE n.kind {remapped_cases} ELSE n.kind END AS expected_source_type,
                pt.state AS terminal,vr.rowid AS sidecar_rowid,vr.kind AS sidecar_kind,
-               vd.source_type AS physical_source_type,vd.kind AS physical_kind,
+               CASE WHEN vf.rowid IS NOT NULL THEN vc.source_type END AS physical_source_type,
+               CASE WHEN vf.rowid IS NOT NULL THEN vc.kind END AS physical_kind,
                (vk.kind IS NOT NULL) AS enrolled
         FROM canonical_nodes n
         LEFT JOIN _fathomdb_projection_terminal pt ON pt.write_cursor=n.write_cursor
         LEFT JOIN _fathomdb_vector_rows vr ON vr.write_cursor=n.write_cursor
-        LEFT JOIN vector_default vd ON vd.rowid=n.write_cursor
+        LEFT JOIN _fathomdb_vector_row_loc vrl ON vrl.rowid=n.write_cursor
+        LEFT JOIN _fathomdb_vector_chunks vc ON vc.chunk_id=vrl.chunk_id
+        LEFT JOIN _fathomdb_vector_f32 vf ON vf.rowid=vrl.rowid
         LEFT JOIN _fathomdb_vector_kinds vk ON vk.kind=n.kind AND vk.kind<>'edge_fact'
         WHERE ({scope_sql})
           AND n.row_kind IN ('leaf','coverage')
@@ -1585,12 +1617,15 @@ fn unregistered_edge_completion_sql(scope: &crate::scope::ScopePredicate) -> Str
         "WITH members AS (
         SELECT e.write_cursor AS cursor,pt.state AS terminal,
                vr.rowid AS sidecar_rowid,vr.kind AS sidecar_kind,
-               vd.source_type AS physical_source_type,vd.kind AS physical_kind,
+               CASE WHEN vf.rowid IS NOT NULL THEN vc.source_type END AS physical_source_type,
+               CASE WHEN vf.rowid IS NOT NULL THEN vc.kind END AS physical_kind,
                (vk.kind IS NOT NULL) AS enrolled
         FROM canonical_edges e
         LEFT JOIN _fathomdb_projection_terminal pt ON pt.write_cursor=e.write_cursor
         LEFT JOIN _fathomdb_vector_rows vr ON vr.write_cursor=e.write_cursor
-        LEFT JOIN vector_default vd ON vd.rowid=e.write_cursor
+        LEFT JOIN _fathomdb_vector_row_loc vrl ON vrl.rowid=e.write_cursor
+        LEFT JOIN _fathomdb_vector_chunks vc ON vc.chunk_id=vrl.chunk_id
+        LEFT JOIN _fathomdb_vector_f32 vf ON vf.rowid=vrl.rowid
         LEFT JOIN _fathomdb_vector_kinds vk ON vk.kind='edge_fact'
         WHERE ({scope_sql})
           AND e.body IS NOT NULL
@@ -1683,7 +1718,7 @@ fn empty_physical_fast_path(
         .query_row("SELECT COUNT(*) FROM _fathomdb_vector_rows", [], |row| row.get(0))
         .map_err(|_| EngineError::Storage)?;
     let physical_rows: u64 = connection
-        .query_row("SELECT COUNT(*) FROM vector_default", [], |row| row.get(0))
+        .query_row("SELECT COUNT(*) FROM _fathomdb_vector_row_loc", [], |row| row.get(0))
         .map_err(|_| EngineError::Storage)?;
     if terminal_rows != 0 || sidecar_rows != 0 || physical_rows != 0 {
         return Ok(None);
@@ -2911,7 +2946,7 @@ mod tests {
         barrier_pin.wait();
         // External vector_default tamper (no visibility bump).
         let ext = Connection::open(&path).unwrap();
-        ext.execute("DELETE FROM vector_default WHERE rowid=?1", [cursor]).unwrap();
+        ext.execute("DELETE FROM _fathomdb_vector_row_loc WHERE rowid=?1", [cursor]).unwrap();
         drop(ext);
 
         // Slot 1 observes post-tamper snapshot -> triggers Subcase A1 (bumps cache_epoch) and detects corruption.
@@ -3144,7 +3179,7 @@ mod tests {
 
         // External tamper on vector_default (same G1, no visibility bump).
         let ext3 = Connection::open(&path3).unwrap();
-        ext3.execute("DELETE FROM vector_default WHERE rowid=?1", [c3_cursor]).unwrap();
+        ext3.execute("DELETE FROM _fathomdb_vector_row_loc WHERE rowid=?1", [c3_cursor]).unwrap();
         drop(ext3);
 
         // c1 runs tx_post -> detects tamper (Subcase A1 bumps cache_epoch 0 -> 1) -> Corrupt.
@@ -3294,7 +3329,7 @@ mod tests {
             let conn = guard.as_mut().unwrap();
             let dv_before: u64 = conn.query_row("PRAGMA data_version", [], |r| r.get(0)).unwrap();
             let tc_before = conn.total_changes();
-            conn.execute("DELETE FROM vector_default WHERE rowid=?1", [cursor]).unwrap();
+            conn.execute("DELETE FROM _fathomdb_vector_row_loc WHERE rowid=?1", [cursor]).unwrap();
             let dv_after: u64 = conn.query_row("PRAGMA data_version", [], |r| r.get(0)).unwrap();
             let tc_after = conn.total_changes();
             assert_eq!(dv_before, dv_after, "same-connection write keeps data_version constant");

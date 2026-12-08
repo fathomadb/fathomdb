@@ -23,7 +23,7 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 serde = "1"
 getrandom = "0.3"
 sha2 = "0.11"
-sqlite-vec = "=0.1.9"
+sqlite-vec = { version = "=0.1.9", optional = true }
 unicode-segmentation = "1.13"
 
 [target.'cfg(unix)'.dependencies]
@@ -50,10 +50,10 @@ test-hooks = ["rusqlite/hooks", "rusqlite/trace"]
 # this is deliberately not forwarded by the facade or any language binding.
 migration-test-hooks = []
 # ADR-0.8.36 (H2): CLI-only feature enabling pre-41 vec0 -> Schema 41 Path A
-# upgrades (sqlite-vec becomes optional behind this feature in Slice 50).
+# upgrades (`sqlite-vec` is strictly optional behind this feature).
 # Intentionally NOT forwarded by fathomdb-sdk, fathomdb-py, fathomdb-napi,
 # fathomdb-mcp, or fathomdb-inspector.
-legacy-vec0-migrate = []
+legacy-vec0-migrate = ["dep:sqlite-vec"]
 # Slice 27 fix-1 (Q5=BIND-RUST, AC-074): the operator/recovery seam
 # (rebuild_*, excise_source, dump_*, trace_source_ref, truncate_wal,
 # verify_embedder, check_integrity, safe_export, recompute_mean + their
@@ -245,7 +245,7 @@ required-features = ["test-hooks"]
 
 [[test]]
 name = "tc76_vec0_long_metadata_delete"
-required-features = ["test-hooks"]
+required-features = ["test-hooks", "legacy-vec0-migrate"]
 
 [[test]]
 name = "slice15b_search_validity_recall"
@@ -324,13 +324,17 @@ required-features = ["test-hooks"]
 [[test]]
 name = "slice50_open_report_capabilities"
 
+[[example]]
+name = "slice60_vec0_scale"
+required-features = ["legacy-vec0-migrate"]
+
 [[test]]
 name = "slice50_migrate_37_to_38"
-required-features = ["operator", "migration-test-hooks", "test-hooks"]
+required-features = ["operator", "migration-test-hooks", "test-hooks", "legacy-vec0-migrate"]
 
 [[test]]
 name = "slice20_migrate_38_to_39"
-required-features = ["operator", "migration-test-hooks", "test-hooks"]
+required-features = ["operator", "migration-test-hooks", "test-hooks", "legacy-vec0-migrate"]
 
 [[test]]
 name = "slice40_status_cache"

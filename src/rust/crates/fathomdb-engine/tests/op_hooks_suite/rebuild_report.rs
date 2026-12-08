@@ -105,9 +105,9 @@ fn rebuild_vec0_returns_structured_report() {
     }
     opened.engine.drain(10_000).expect("drain");
 
-    let report = opened.engine.rebuild_vec0().expect("rebuild_vec0");
+    let report = opened.engine.rebuild_vectors().expect("rebuild_vectors");
 
-    assert_eq!(report.kind, RebuildKind::Vec0);
+    assert_eq!(report.kind, RebuildKind::Vectors);
     assert!(
         report.rows_invalidated > 0,
         "rows_invalidated should be > 0 (was {})",

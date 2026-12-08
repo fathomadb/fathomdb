@@ -1,11 +1,13 @@
 use super::fts_fast_path::{prepare_search_statement, search_body_from_row};
 use super::SearchReaderError;
-use crate::filter::{build_vector_phase1_plan, SearchFilter};
+use crate::filter::{build_vector_preselection_sql, filter_needs_preselection, SearchFilter};
 use crate::fusion::{FusionHit, FusionOwnership, RecordKey};
 use crate::identity::derive_stable_id;
+use crate::packed_vector::{PackedSearchFilter, PackedVecError, PackedVectorStore};
 use crate::projection_commit::projection_physical_tuple_is_empty;
 use crate::projection_generation::{member_completion, Completion, ProjectionRuntimeStateV1};
 use crate::projection_registry::vector_projection_declared;
+use crate::projection_registry::{encode_attr_vec0_present, encode_property_vec0_metadata};
 use crate::properties::decode_properties_row_col;
 use crate::search_types::{
     SearchHit, SoftFallback, SoftFallbackBranch, TOP_K_BIT_CANDIDATES, VECTOR_FUSION_POOL,
@@ -87,8 +89,7 @@ pub(super) fn historical_dense_incomplete(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute_vector_arm(
     tx: &rusqlite::Transaction<'_>,
-    query_vector: Option<&str>,
-    query_vector_bin: Option<&str>,
+    query_vector: Option<&[f32]>,
     vector_eligibility_degraded: bool,
     final_limit: usize,
     candidate_limit: usize,
@@ -109,51 +110,97 @@ pub(super) fn execute_vector_arm(
     let rank_probe = crate::slice30_observer::rank_probe_route();
     #[cfg(any(test, feature = "slice30-observer"))]
     let vector_observation = crate::slice30_observer::span("vector_retrieval");
-    let mut rowids: Vec<(i64, f64, Option<f64>)> = Vec::new();
-    let bin_vector = query_vector_bin.unwrap_or(query_vector);
+    let rowids: Vec<(i64, f64, Option<f64>)>;
     {
         #[cfg(any(test, feature = "slice30-observer"))]
         let sql_observation = crate::slice30_observer::span("vector_phase1_f32_sql");
         let candidate_limit = candidate_limit.max(final_limit).max(TOP_K_BIT_CANDIDATES);
-        let run_phase1_for = |phase_scope: &crate::scope::ScopePredicate| -> Result<Vec<(i64, f64, Option<f64>)>, rusqlite::Error> {
-            let (sql, tail_params) = build_vector_phase1_plan(
-                Some(tx),
-                filter,
-                candidate_limit,
-                &view.view,
-                view.edge_now(),
-                phase_scope,
-                explain,
-                store_only_default_scope && phase_scope.is_unscoped(),
-            )?;
-            let mut bound_params: Vec<&dyn rusqlite::ToSql> =
-                Vec::with_capacity(2 + tail_params.len());
-            bound_params.push(&bin_vector);
-            bound_params.push(&query_vector);
-            for param in &tail_params {
-                bound_params.push(param);
-            }
-            let mut statement = prepare_search_statement(tx, &sql)?;
-            let rows = statement.query_map(bound_params.as_slice(), |row| {
-                let cos_dist = if explain { row.get::<_, Option<f64>>(2)? } else { None };
-                Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?, cos_dist))
-            })?;
-            rows.collect()
+        let map_packed_err = |err: PackedVecError| match err {
+            PackedVecError::Sqlite(e) => SearchReaderError::Sqlite(e),
+            _ => SearchReaderError::Sqlite(rusqlite::Error::InvalidQuery),
         };
-        if scope.read_scopes().len() > 1
-            && !crate::filter::filter_needs_preselection(Some(tx), filter, &view.view)?
-        {
-            for single in scope.read_scopes() {
-                let single_scope = crate::scope::ScopePredicate::single_for_query(single);
-                rowids.extend(run_phase1_for(&single_scope)?);
-            }
-            rowids.sort_by(|left, right| {
-                left.1.total_cmp(&right.1).then_with(|| left.0.cmp(&right.0))
-            });
-            rowids.truncate(candidate_limit);
+        let needs_preselection = filter_needs_preselection(Some(tx), filter, &view.view)?;
+        let scope_owned: Vec<&str> = if store_only_default_scope && scope.is_unscoped() {
+            Vec::new()
         } else {
-            rowids = run_phase1_for(scope)?;
-        }
+            scope.read_scopes().iter().map(String::as_str).collect()
+        };
+        let scopes_slice = if store_only_default_scope && scope.is_unscoped() {
+            None
+        } else {
+            Some(scope_owned.as_slice())
+        };
+
+        let hits = if needs_preselection {
+            let filter_ref = filter.expect("needs_preselection guarantees Some(filter)");
+            let (pre_sql, pre_params) =
+                build_vector_preselection_sql(Some(tx), filter_ref, &view.view, scope)?;
+            let mut stmt = prepare_search_statement(tx, &pre_sql)?;
+            let pre_rowids: Vec<i64> = stmt
+                .query_map(rusqlite::params_from_iter(pre_params.iter()), |row| {
+                    row.get::<_, i64>(0)
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let packed_filter = PackedSearchFilter {
+                scopes: scopes_slice,
+                kind: filter_ref.kind.as_deref(),
+                source_type: filter_ref.source_type.as_deref(),
+                created_after: filter_ref.created_after,
+                status: filter_ref.status.as_deref(),
+                include_superseded: view.view.include_superseded,
+                include_inactive: view.view.include_inactive,
+                include_out_of_window: view.view.include_out_of_window,
+                edge_now: view.edge_now(),
+                attr_equals: &[],
+            };
+            PackedVectorStore::score_preselected_rowids_filtered(
+                tx,
+                &pre_rowids,
+                &packed_filter,
+                query_vector,
+                candidate_limit,
+                explain,
+            )
+            .map_err(map_packed_err)?
+        } else {
+            let mut attr_owned: Vec<(String, String)> = Vec::new();
+            if let Some(f) = filter {
+                for (name, value) in &f.attributes {
+                    attr_owned.push((name.clone(), encode_attr_vec0_present(value)));
+                }
+                for pred in &f.property_predicates {
+                    attr_owned
+                        .push((pred.key.clone(), encode_property_vec0_metadata(Some(&pred.value))));
+                }
+            }
+            let attr_refs: Vec<(&str, &str)> =
+                attr_owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            let packed_filter = PackedSearchFilter {
+                scopes: scopes_slice,
+                kind: filter.and_then(|f| f.kind.as_deref()),
+                source_type: filter.and_then(|f| f.source_type.as_deref()),
+                created_after: filter.and_then(|f| f.created_after),
+                status: filter.and_then(|f| f.status.as_deref()),
+                include_superseded: view.view.include_superseded,
+                include_inactive: view.view.include_inactive,
+                include_out_of_window: view.view.include_out_of_window,
+                edge_now: view.edge_now(),
+                attr_equals: attr_refs.as_slice(),
+            };
+            PackedVectorStore::search_filtered_with_explain(
+                tx,
+                &packed_filter,
+                query_vector,
+                TOP_K_BIT_CANDIDATES,
+                candidate_limit,
+                explain,
+            )
+            .map_err(map_packed_err)?
+        };
+        rowids = hits
+            .into_iter()
+            .map(|h| (h.rowid, f64::from(h.l2_distance), h.cosine_distance))
+            .collect();
         #[cfg(test)]
         if rank_probe.is_some() {
             let candidates: Vec<_> =
@@ -317,7 +364,7 @@ pub(super) fn execute_vector_arm(
 pub(super) fn detect_vector_soft_fallback(
     tx: &Connection,
     compiled: &CompiledQuery,
-    query_vector: Option<&str>,
+    query_vector: Option<&[f32]>,
     vector_eligibility_degraded: bool,
     vector_rows_visible: bool,
     has_vector_kinds: bool,
@@ -377,40 +424,50 @@ fn cosine_similarity_from_distance_contract_and_sqlite_vec_truth_table() {
     assert_eq!(cosine_similarity_from_distance(Some(f64::INFINITY)), None);
     assert_eq!(cosine_similarity_from_distance(Some(f64::NEG_INFINITY)), None);
 
-    // 2. Direct sqlite-vec = "=0.1.9" vec_distance_cosine truth table
-    let conn = crate::vector_storage::slice70_mapping_fixture(false);
-    let query_cos = |a: &str, b: &str| -> Option<f64> {
-        let raw: Option<f64> = conn
-            .query_row(
-                "SELECT vec_distance_cosine(vec_f32(?1), vec_f32(?2))",
-                rusqlite::params![a, b],
-                |row| row.get(0),
-            )
-            .unwrap();
+    // 2. Direct fathomdb-vector-simd cosine_distance_f32_le_bytes truth table
+    let query_cos = |a: &[f32], b: &[f32]| -> Option<f64> {
+        let a_bytes = crate::vector_storage::encode_vector_blob(a);
+        let raw = fathomdb_vector_simd::cosine_distance_f32_le_bytes(&a_bytes, b);
         cosine_similarity_from_distance(raw)
     };
 
     // Identical unit vectors -> ~1.0
-    let ident = query_cos("[1,0,0,0,0,0,0,0]", "[1,0,0,0,0,0,0,0]").unwrap();
+    let ident = query_cos(
+        &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    )
+    .unwrap();
     assert!((ident - 1.0).abs() < 1e-6, "identical: {ident}");
 
     // Orthogonal vectors -> +0.0 (never -0.0)
-    let ortho = query_cos("[1,0,0,0,0,0,0,0]", "[0,1,0,0,0,0,0,0]").unwrap();
+    let ortho = query_cos(
+        &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        &[0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    )
+    .unwrap();
     assert!(ortho.abs() < 1e-6, "orthogonal: {ortho}");
     if ortho == 0.0 {
         assert!(!ortho.is_sign_negative(), "orthogonal zero must be +0.0");
     }
 
     // Opposite vectors -> ~-1.0
-    let opp = query_cos("[1,0,0,0,0,0,0,0]", "[-1,0,0,0,0,0,0,0]").unwrap();
+    let opp = query_cos(
+        &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        &[-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    )
+    .unwrap();
     assert!((opp + 1.0).abs() < 1e-6, "opposite: {opp}");
 
     // Non-unit-norm scaled vectors -> ~1.0
-    let scaled = query_cos("[3,4,0,0,0,0,0,0]", "[6,8,0,0,0,0,0,0]").unwrap();
+    let scaled = query_cos(
+        &[3.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        &[6.0, 8.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    )
+    .unwrap();
     assert!((scaled - 1.0).abs() < 1e-6, "scaled non-unit: {scaled}");
 
     // Zero-norm stored or query vector -> None (never NaN, never 0.0)
-    assert_eq!(query_cos("[0,0,0,0,0,0,0,0]", "[1,0,0,0,0,0,0,0]"), None);
-    assert_eq!(query_cos("[1,0,0,0,0,0,0,0]", "[0,0,0,0,0,0,0,0]"), None);
-    assert_eq!(query_cos("[0,0,0,0,0,0,0,0]", "[0,0,0,0,0,0,0,0]"), None);
+    assert_eq!(query_cos(&[0.0; 8], &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), None);
+    assert_eq!(query_cos(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], &[0.0; 8]), None);
+    assert_eq!(query_cos(&[0.0; 8], &[0.0; 8]), None);
 }

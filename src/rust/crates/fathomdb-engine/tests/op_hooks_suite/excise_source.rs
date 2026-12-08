@@ -262,7 +262,7 @@ fn excise_source_clears_vec0_rows_for_excised_source_only() {
     // Sanity: vec0 actually got rows for both sources before excise.
     let pre_total: i64 = {
         let conn = Connection::open(&path).expect("open sqlite ro");
-        conn.query_row("SELECT COUNT(*) FROM vector_default", [], |row| row.get(0))
+        conn.query_row("SELECT COUNT(*) FROM _fathomdb_vector_row_loc", [], |row| row.get(0))
             .expect("count vec0 pre")
     };
     assert!(pre_total >= 3, "expected at least 3 vec0 rows from S1+S2 writes, got {pre_total}");
@@ -278,7 +278,7 @@ fn excise_source_clears_vec0_rows_for_excised_source_only() {
             };
             let s2_present: i64 = conn
                 .query_row(
-                    "SELECT COUNT(*) FROM vector_default WHERE rowid = ?1",
+                    "SELECT COUNT(*) FROM _fathomdb_vector_row_loc WHERE rowid = ?1",
                     [s2_a as i64],
                     |row| row.get(0),
                 )
@@ -294,7 +294,7 @@ fn excise_source_clears_vec0_rows_for_excised_source_only() {
     for cursor in [s1_a, s1_b] {
         let in_vec0: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM vector_default WHERE rowid = ?1",
+                "SELECT COUNT(*) FROM _fathomdb_vector_row_loc WHERE rowid = ?1",
                 [cursor as i64],
                 |row| row.get(0),
             )
@@ -302,9 +302,11 @@ fn excise_source_clears_vec0_rows_for_excised_source_only() {
         assert_eq!(in_vec0, 0, "vec0 residue for excised cursor {cursor}");
     }
     let s2_in_vec0: i64 = conn
-        .query_row("SELECT COUNT(*) FROM vector_default WHERE rowid = ?1", [s2_a as i64], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT COUNT(*) FROM _fathomdb_vector_row_loc WHERE rowid = ?1",
+            [s2_a as i64],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(s2_in_vec0, 1, "S2's vec0 row must survive S1 excise");
 }

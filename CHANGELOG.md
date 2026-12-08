@@ -10,6 +10,33 @@ AC-050c) gates merges against this invariant.
 
 ## Unreleased
 
+### Added
+
+- **Schema `41` Path A Packed-BLOB Rust SIMD Vector Engine (`ADR #105`):**
+  Replaced `sqlite-vec` (`vec0` virtual table `vector_default`) with the
+  in-house Rust SIMD packed-BLOB vector store (`_fathomdb_vector_chunks`,
+  `_fathomdb_vector_chunk_sq8`, `_fathomdb_vector_chunk_attrs`,
+  `_fathomdb_vector_row_loc`, `_fathomdb_vector_f32`) powered by
+  `fathomdb-vector-simd`. Lifts the 8-attribute `Filterable` cap via dynamic
+  `_fathomdb_vector_chunk_attrs` storage, removes `sqlite-vec` from all default
+  SDK/facade/MCP/Inspector builds, and adds offline `S41-PATH-A-VECTOR`
+  `37..=40 -> 41` migration in `fathomdb migrate` (behind CLI-only
+  `legacy-vec0-migrate`).
+- **Operator Vector Rebuild (`H4`):** Added `Engine::rebuild_vectors`,
+  `RebuildKind::Vectors`, and `fathomdb recover --accept-data-loss --rebuild-vectors`.
+
+### Removed
+
+- **`Engine::rebuild_vec0`**, **`RebuildKind::Vec0`**,
+  **`CorruptionLocator::Vec0ShadowRow`**, and **`--rebuild-vec0`**: Replaced
+  by `Engine::rebuild_vectors`, `RebuildKind::Vectors`,
+  `CorruptionLocator::TableRow`, and `--rebuild-vectors` as part of the Schema
+  `41` Path A vector engine cutover (`ADR #105`, `H4`).
+- **`register_sqlite_vec_extension`** (default build): Gated behind the
+  CLI-only `legacy-vec0-migrate` feature so default `fathomdb`, `fathomdb-sdk`,
+  `fathomdb-py`, `fathomdb-napi`, `fathomdb-mcp`, and `fathomdb-inspector`
+  builds do not link or initialize `sqlite-vec`.
+
 ## 0.8.35 — 2026-12-07
 
 Prepared on `dev/0.8.35` (registry publication on `crates.io`, PyPI, npm, GitHub

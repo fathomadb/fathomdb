@@ -784,12 +784,16 @@ fn run_migrate_cut(args: &RunArgs, oracle: &mut OracleWriter) -> Result<(), Stri
         if nodes == 0 {
             return Err("migrate_cut precondition failed: canonical_nodes count == 0".to_string());
         }
-        let vecs: u64 = conn
-            .query_row("SELECT count(*) FROM vector_default", [], |row| row.get(0))
-            .map_err(|e| format!("read vector_default count: {e}"))?;
+        let vecs: u64 = if uv < 41 {
+            conn.query_row("SELECT count(*) FROM vector_default", [], |row| row.get(0))
+                .map_err(|e| format!("read vector_default count: {e}"))?
+        } else {
+            conn.query_row("SELECT count(*) FROM _fathomdb_vector_row_loc", [], |row| row.get(0))
+                .map_err(|e| format!("read _fathomdb_vector_row_loc count: {e}"))?
+        };
         if uv >= 38 && vecs == 0 {
             return Err(format!(
-                "migrate_cut precondition failed: v{uv} fixture expected vector_default > 0, got 0"
+                "migrate_cut precondition failed: v{uv} fixture expected vector rows > 0, got 0"
             ));
         }
         (uv, vecs)
@@ -1626,8 +1630,8 @@ fn verify_migrate_cut(args: &VerifyArgs) -> Result<VerifySummary, String> {
                 .ok()
             })
             .unwrap_or(0) as usize;
-        if uv < SCHEMA_VERSION {
-            // Outcome A (Rollback or intermediate committed hop): zero partial Schema-40 ledger.
+        if uv < 40 {
+            // Outcome A (Rollback or intermediate committed hop < 40): zero partial Schema-40 ledger.
             let ledger_exists: i64 = conn
                 .query_row(
                     "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = '_fathomdb_schema_migrations'",
@@ -1652,8 +1656,59 @@ fn verify_migrate_cut(args: &VerifyArgs) -> Result<VerifySummary, String> {
                     start_info.initial_vec_count
                 ));
             }
+        } else if uv == 40 {
+            // Outcome A intermediate committed hop at Schema 40 (before Step 41 Path A cutover):
+            // ledger exists for steps up to 40, vec0 is still intact, and Path A tables are not yet committed.
+            let mut stmt = conn
+                .prepare(
+                    "SELECT to_version FROM _fathomdb_schema_migrations ORDER BY to_version ASC",
+                )
+                .map_err(|e| format!("prepare _fathomdb_schema_migrations check at v40: {e}"))?;
+            let recorded: Vec<u32> = stmt
+                .query_map([], |row| row.get(0))
+                .map_err(|e| format!("query _fathomdb_schema_migrations at v40: {e}"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("read _fathomdb_schema_migrations row at v40: {e}"))?;
+            for step_v in (start_info.from_version + 1)..=40 {
+                if !recorded.contains(&step_v) {
+                    return Err(format!(
+                        "Outcome A v40 intermediate hop missing ledger step {step_v}: got {recorded:?}"
+                    ));
+                }
+            }
+            if !recorded.iter().all(|&v| v <= 40) {
+                return Err(format!(
+                    "Outcome A v40 intermediate hop has partial >= 41 ledger row(s): {recorded:?}"
+                ));
+            }
+            for path_a_tbl in fathomdb_schema::PATH_A_TABLE_MANIFEST {
+                let exists: i64 = conn
+                    .query_row(
+                        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                        [path_a_tbl.name],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| format!("check absence of {}: {e}", path_a_tbl.name))?;
+                if exists != 0 {
+                    return Err(format!(
+                        "Outcome A v40 intermediate hop left partial Path A table {}",
+                        path_a_tbl.name
+                    ));
+                }
+            }
+            let vec_count: u64 = conn
+                .query_row("SELECT count(*) FROM vector_default", [], |row| row.get(0))
+                .map_err(|e| format!("Outcome A v40 vector_default health check failed: {e}"))?;
+            if vec_count < start_info.initial_vec_count
+                || (start_info.from_version >= 38 && vec_count == 0)
+            {
+                return Err(format!(
+                    "Outcome A v40 vector_default count regressed: got {vec_count}, expected >= {}",
+                    start_info.initial_vec_count
+                ));
+            }
         } else {
-            // Outcome B (Atomic Commit): verify _fathomdb_schema_migrations ledger entries.
+            // Outcome B (Atomic Commit at Schema 41): verify full ledger, Path A vectors, and vec0 absence.
             let mut stmt = conn
                 .prepare(
                     "SELECT to_version FROM _fathomdb_schema_migrations ORDER BY to_version ASC",
@@ -1671,6 +1726,34 @@ fn verify_migrate_cut(args: &VerifyArgs) -> Result<VerifySummary, String> {
                         "Outcome B _fathomdb_schema_migrations missing target step {step_v}: got {recorded:?}"
                     ));
                 }
+            }
+            let vec0_leftovers: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND (name='vector_default' OR name LIKE 'vector_default\\_%' ESCAPE '\\')",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| format!("check vec0 absence at v41: {e}"))?;
+            if vec0_leftovers != 0 {
+                return Err(format!(
+                    "Outcome B v41 left {vec0_leftovers} vector_default* table(s) behind"
+                ));
+            }
+            let path_a_loc: u64 = conn
+                .query_row("SELECT count(*) FROM _fathomdb_vector_row_loc", [], |row| row.get(0))
+                .map_err(|e| format!("Outcome B Path A row_loc count check failed: {e}"))?;
+            let path_a_f32: u64 = conn
+                .query_row("SELECT count(*) FROM _fathomdb_vector_f32", [], |row| row.get(0))
+                .map_err(|e| format!("Outcome B Path A f32 count check failed: {e}"))?;
+            if path_a_loc < start_info.initial_vec_count
+                || path_a_f32 < start_info.initial_vec_count
+                || path_a_loc != path_a_f32
+                || (start_info.from_version >= 38 && path_a_loc == 0)
+            {
+                return Err(format!(
+                    "Outcome B Path A vector count regressed: row_loc={path_a_loc}, f32={path_a_f32}, expected >= {}",
+                    start_info.initial_vec_count
+                ));
             }
         }
         (uv, active_pending)
@@ -1756,6 +1839,34 @@ fn verify_migrate_cut(args: &VerifyArgs) -> Result<VerifySummary, String> {
                     "post-recovery _fathomdb_schema_migrations missing target step {step_v}: got {recorded:?}"
                 ));
             }
+        }
+        let final_vec0_leftovers: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND (name='vector_default' OR name LIKE 'vector_default\\_%' ESCAPE '\\')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("post-recovery vec0 absence check failed: {e}"))?;
+        if final_vec0_leftovers != 0 {
+            return Err(format!(
+                "post-recovery v41 left {final_vec0_leftovers} vector_default* table(s) behind"
+            ));
+        }
+        let final_loc: u64 = conn
+            .query_row("SELECT count(*) FROM _fathomdb_vector_row_loc", [], |row| row.get(0))
+            .map_err(|e| format!("post-recovery Path A row_loc count check failed: {e}"))?;
+        let final_f32: u64 = conn
+            .query_row("SELECT count(*) FROM _fathomdb_vector_f32", [], |row| row.get(0))
+            .map_err(|e| format!("post-recovery Path A f32 count check failed: {e}"))?;
+        if final_loc < start_info.initial_vec_count
+            || final_f32 < start_info.initial_vec_count
+            || final_loc != final_f32
+            || (start_info.from_version >= 38 && final_loc == 0)
+        {
+            return Err(format!(
+                "post-recovery Path A vector count regressed: row_loc={final_loc}, f32={final_f32}, expected >= {}",
+                start_info.initial_vec_count
+            ));
         }
         let mut fk_stmt = conn
             .prepare("PRAGMA foreign_key_check")

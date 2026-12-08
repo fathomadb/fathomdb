@@ -4,10 +4,16 @@ date: 2026-04-30
 target_release: 0.6.0
 desc: vec0 storage, BLOB encoding boundary, and vector recovery semantics
 blast_radius: sqlite-vec integration; REQ-011, REQ-025c, REQ-040, REQ-044, REQ-051
-status: locked
+status: SUPERSEDED
+superseded_by: dev/design/rust-vec-path-a-design.md
 ---
 
 # Vector Design
+
+> **Superseded at `0.8.36` Phase 2 (Slice 50):** Replaced by
+> [`rust-vec-path-a-design.md`](rust-vec-path-a-design.md) and
+> [`ADR-0.8.36-path-a-vector-storage.md`](../adr/ADR-0.8.36-path-a-vector-storage.md)
+> (`#105`). Preserved for historical `vec0` (`Schema <= 40`) reference only.
 
 This file owns the current vec0 storage boundary, encoding invariants, profile
 metadata relationship, query snapshot, erasure, and rebuild-from-canonical

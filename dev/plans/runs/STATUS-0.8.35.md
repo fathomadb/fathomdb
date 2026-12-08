@@ -1,12 +1,12 @@
 # FathomDB 0.8.35 release status
 
-**AWAITING HITL AUTHORIZATION — All slices (10–50) `LANDED` on `dev/0.8.35`.**
+**PUBLISHED — CLOSED (`v0.8.35` published `2026-12-08` at `48bd26010`; Slices 10–50 `LANDED`).**
 The [state](../release-state-0.8.35.json) owns structured status, decisions, and delivery receipts.
 The [master plan](../0.8.35/plan.md), [scope](../0.8.35/scope.md), and [Slice 9 triage](../0.8.35/prework/slice-9-triage.md) own settled HITL decisions, requirements, and execution contracts.
 
 ## Current state
 
-**All slices (10–50) landed on local `dev/0.8.35`:** 10 (`5c4a69c02`) · 20 (`5495c79dd`) · 25 (`02c6be4ca`) · 30 (`433984a3a`) · 40 (`eadc7fc0d`) · 45 (`5c7621ed8`) · 50 (`2cc1f8a80`) — state-owned, pending HITL `main` merge and `v0.8.35` tag.
+**Published (`v0.8.35`, `2026-12-08`, commit `48bd26010`, release run `47935494216`).** Completed on `origin/main` and `origin/release/0.8.35`: 10 (`5c4a69c02`) · 20 (`5495c79dd`) · 25 (`02c6be4ca`) · 30 (`433984a3a`) · 40 (`eadc7fc0d`) · 45 (`5c7621ed8`) · 50 (`2cc1f8a80`). Remaining ladder: none.
 
 ## Slice ladder
 
@@ -22,4 +22,4 @@ The [master plan](../0.8.35/plan.md), [scope](../0.8.35/scope.md), and [Slice 9 
 
 ## Next action
 
-**Awaiting HITL publication authorization:** Merge `dev/0.8.35` → `main`, wait for cross-OS `ci.yml` on `main`, and push `v0.8.35` (followed by post-tag closeout). **Remaining ladder:** none.
+**Closed — historical record:** `v0.8.35` published `2026-12-08` (commit `48bd26010`, release run `47935494216`). **Remaining ladder:** none.

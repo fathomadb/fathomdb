@@ -380,8 +380,11 @@ fn purge_erases_all_row_owned_targets_and_cascades_edges() {
         "precondition: node A must have a search_index row before purge"
     );
     assert!(
-        count(&conn, &format!("SELECT COUNT(*) FROM vector_default WHERE rowid = {cursor_a}")) > 0,
-        "precondition: node A must have a vector_default row before purge"
+        count(
+            &conn,
+            &format!("SELECT COUNT(*) FROM _fathomdb_vector_row_loc WHERE rowid = {cursor_a}")
+        ) > 0,
+        "precondition: node A must have a packed vector row before purge"
     );
     let vector_kinds_before = count(&conn, "SELECT COUNT(*) FROM _fathomdb_vector_kinds");
     let projection_state_before = count(&conn, "SELECT COUNT(*) FROM _fathomdb_projection_state");
@@ -415,9 +418,12 @@ fn purge_erases_all_row_owned_targets_and_cascades_edges() {
             );
         }
         assert_eq!(
-            count(&conn, &format!("SELECT COUNT(*) FROM vector_default WHERE rowid = {cursor}")),
+            count(
+                &conn,
+                &format!("SELECT COUNT(*) FROM _fathomdb_vector_row_loc WHERE rowid = {cursor}")
+            ),
             0,
-            "vector_default must have no row for cursor {cursor} after purge"
+            "_fathomdb_vector_row_loc must have no row for cursor {cursor} after purge"
         );
         assert_eq!(
             count(
@@ -442,7 +448,10 @@ fn purge_erases_all_row_owned_targets_and_cascades_edges() {
     // The survivor B is fully intact.
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM canonical_nodes WHERE logical_id = 'b'"), 1);
     assert!(
-        count(&conn, &format!("SELECT COUNT(*) FROM vector_default WHERE rowid = {cursor_b}")) > 0,
+        count(
+            &conn,
+            &format!("SELECT COUNT(*) FROM _fathomdb_vector_row_loc WHERE rowid = {cursor_b}")
+        ) > 0,
         "the survivor node's vector row is untouched"
     );
 

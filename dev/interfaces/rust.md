@@ -57,7 +57,7 @@ byte-frozen `tests/no_recovery_surface.rs`):
    `release_surface_raw_sql_absence_proof`).
 3. **`operator` feature gate (CLI-only operator seam):** Enabling
    `features = ["operator"]` (used by `fathomdb-cli`) un-gates the operator and
-   recovery methods (`rebuild_projections`, `rebuild_vec0`, `excise_source`,
+   recovery methods (`rebuild_projections`, `rebuild_vectors`, `excise_source`,
    `excise_collection_record`, `dump_*`, `trace_source_ref`, `truncate_wal`,
    `verify_embedder`, `check_integrity`, `pending_erasures`, `safe_export`,
    `recompute_mean`, `export_logical_archive_v2`, `import_logical_archive_v2`) and the operator-only report types/functions in

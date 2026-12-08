@@ -664,10 +664,10 @@ pub const UPGRADE_STEPS: &[StepMetadata] = &[
         step_checksum_sha256: "1914446b832334dd9ee8169876e6ea8d44041d1901db3686df9d429d0188d93d",
         needs_projection_rebuild: false,
     },
+    STEP_41_METADATA,
 ];
 
-/// Staged [`StepMetadata`] for Schema `40 -> 41` (`S41-PATH-A-VECTOR`).
-/// Wired into [`UPGRADE_STEPS`] when Slice 50 flips `SCHEMA_VERSION = 41`.
+/// [`StepMetadata`] for Schema `40 -> 41` (`S41-PATH-A-VECTOR`, `ADR-0.8.36`).
 pub const STEP_41_METADATA: StepMetadata = StepMetadata {
     from_version: 40,
     to_version: 41,
@@ -1934,6 +1934,7 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration { step_id: 38, sql: STEP_38_SQL },
     Migration { step_id: 39, sql: STEP_39_SQL },
     Migration { step_id: 40, sql: STEP_40_SQL },
+    Migration { step_id: 41, sql: STEP_41_SQL },
 ];
 
 /// `_fathomdb_open_state` key under which step 23 reserved the pre-TC-33

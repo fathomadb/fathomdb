@@ -139,7 +139,7 @@ fn vector_row_count(path: &std::path::Path) -> i64 {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
     )
     .expect("open read-only");
-    conn.query_row("SELECT count(*) FROM vector_default", [], |r| r.get::<_, i64>(0))
+    conn.query_row("SELECT count(*) FROM _fathomdb_vector_row_loc", [], |r| r.get::<_, i64>(0))
         .expect("count vector rows")
 }
 

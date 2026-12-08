@@ -419,7 +419,7 @@ pub(super) struct NodeFtsOutcome {
 pub(super) fn collect_node_fts_candidates(
     tx: &rusqlite::Transaction<'_>,
     compiled: &CompiledQuery,
-    query_vector: Option<&str>,
+    query_vector: Option<&[f32]>,
     final_limit: usize,
     direct_text_candidate_limit: Option<usize>,
     filter: Option<&SearchFilter>,

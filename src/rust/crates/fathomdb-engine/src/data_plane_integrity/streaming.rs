@@ -333,36 +333,19 @@ fn check_body_fts_canonical_to_physical(
                     )
                     .is_err()
                 {
-                    let (terminal, sidecar, physical, span): (bool, bool, bool, bool) =
-                        if vector_default_table_exists(connection)? {
-                            connection
-                                .prepare_cached(
-                                    "SELECT \
-                                       EXISTS(SELECT 1 FROM _fathomdb_projection_terminal WHERE write_cursor=?1),\
-                                       EXISTS(SELECT 1 FROM _fathomdb_vector_rows WHERE write_cursor=?1),\
-                                       EXISTS(SELECT 1 FROM vector_default WHERE rowid=?1),\
-                                       EXISTS(SELECT 1 FROM _fathomdb_vector_spans WHERE vector_rowid=?1 OR write_cursor=?1)",
-                                )
-                                .map_err(|_| EngineError::Storage)?
-                                .query_row([cursor], |row| {
-                                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                                })
-                                .map_err(|_| EngineError::Storage)?
-                        } else {
-                            connection
-                                .prepare_cached(
-                                    "SELECT \
-                                       EXISTS(SELECT 1 FROM _fathomdb_projection_terminal WHERE write_cursor=?1),\
-                                       EXISTS(SELECT 1 FROM _fathomdb_vector_rows WHERE write_cursor=?1),\
-                                       0,\
-                                       EXISTS(SELECT 1 FROM _fathomdb_vector_spans WHERE vector_rowid=?1 OR write_cursor=?1)",
-                                )
-                                .map_err(|_| EngineError::Storage)?
-                                .query_row([cursor], |row| {
-                                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                                })
-                                .map_err(|_| EngineError::Storage)?
-                        };
+                    let (terminal, sidecar, physical, span): (bool, bool, bool, bool) = connection
+                        .prepare_cached(
+                            "SELECT \
+                               EXISTS(SELECT 1 FROM _fathomdb_projection_terminal WHERE write_cursor=?1),\
+                               EXISTS(SELECT 1 FROM _fathomdb_vector_rows WHERE write_cursor=?1),\
+                               EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc l JOIN _fathomdb_vector_f32 f ON f.rowid=l.rowid WHERE l.rowid=?1),\
+                               EXISTS(SELECT 1 FROM _fathomdb_vector_spans WHERE vector_rowid=?1 OR write_cursor=?1)",
+                        )
+                        .map_err(|_| EngineError::Storage)?
+                        .query_row([cursor], |row| {
+                            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                        })
+                        .map_err(|_| EngineError::Storage)?;
                     let present = u8::from(terminal)
                         + u8::from(sidecar)
                         + u8::from(physical)
@@ -546,15 +529,14 @@ fn check_dense_physical_table(
             "SELECT vector_rowid, write_cursor FROM _fathomdb_vector_spans WHERE vector_rowid >= ?1 ORDER BY vector_rowid LIMIT 1",
             "SELECT vector_rowid, write_cursor FROM _fathomdb_vector_spans WHERE vector_rowid > ?1 ORDER BY vector_rowid LIMIT 1",
         ),
-        _ => {
-            if !vector_default_table_exists(connection)? {
-                return Ok(());
-            }
-            (
-                "SELECT rowid, rowid FROM vector_default WHERE rowid >= ?1 ORDER BY rowid LIMIT 1",
-                "SELECT rowid, rowid FROM vector_default WHERE rowid > ?1 ORDER BY rowid LIMIT 1",
-            )
-        }
+        3 => (
+            "SELECT rowid, rowid FROM _fathomdb_vector_row_loc WHERE rowid >= ?1 ORDER BY rowid LIMIT 1",
+            "SELECT rowid, rowid FROM _fathomdb_vector_row_loc WHERE rowid > ?1 ORDER BY rowid LIMIT 1",
+        ),
+        _ => (
+            "SELECT rowid, rowid FROM _fathomdb_vector_f32 WHERE rowid >= ?1 ORDER BY rowid LIMIT 1",
+            "SELECT rowid, rowid FROM _fathomdb_vector_f32 WHERE rowid > ?1 ORDER BY rowid LIMIT 1",
+        ),
     };
 
     loop {
@@ -629,11 +611,21 @@ fn check_dense_physical_table(
                 .map_err(|_| EngineError::Storage)?
                 .query_row([cursor], |r| r.get::<_, bool>(0))
                 .map_err(|_| EngineError::Storage)?,
-            _ => connection
+            3 => connection
                 .prepare_cached(
                     "SELECT EXISTS(SELECT 1 FROM _fathomdb_projection_terminal WHERE write_cursor=?1) \
                      OR EXISTS(SELECT 1 FROM _fathomdb_vector_rows WHERE write_cursor=?1) \
                      OR EXISTS(SELECT 1 FROM _fathomdb_vector_spans WHERE write_cursor=?1)",
+                )
+                .map_err(|_| EngineError::Storage)?
+                .query_row([cursor], |r| r.get::<_, bool>(0))
+                .map_err(|_| EngineError::Storage)?,
+            _ => connection
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM _fathomdb_projection_terminal WHERE write_cursor=?1) \
+                     OR EXISTS(SELECT 1 FROM _fathomdb_vector_rows WHERE write_cursor=?1) \
+                     OR EXISTS(SELECT 1 FROM _fathomdb_vector_spans WHERE write_cursor=?1) \
+                     OR EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc WHERE rowid=?1)",
                 )
                 .map_err(|_| EngineError::Storage)?
                 .query_row([cursor], |r| r.get::<_, bool>(0))
@@ -1128,35 +1120,19 @@ fn run_active_searchable_orphans(
                         .is_err()
                     {
                         let (terminal, sidecar, physical, span): (bool, bool, bool, bool) =
-                            if vector_default_table_exists(connection)? {
-                                connection
+                            connection
                                 .prepare_cached(
                                     "SELECT \
                                        EXISTS(SELECT 1 FROM _fathomdb_projection_terminal WHERE write_cursor=?1),\
                                        EXISTS(SELECT 1 FROM _fathomdb_vector_rows WHERE write_cursor=?1),\
-                                       EXISTS(SELECT 1 FROM vector_default WHERE rowid=?1),\
+                                       EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc l JOIN _fathomdb_vector_f32 f ON f.rowid=l.rowid WHERE l.rowid=?1),\
                                        EXISTS(SELECT 1 FROM _fathomdb_vector_spans WHERE vector_rowid=?1 OR write_cursor=?1)",
                                 )
                                 .map_err(|_| EngineError::Storage)?
                                 .query_row([cursor], |row| {
                                     Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
                                 })
-                                .map_err(|_| EngineError::Storage)?
-                            } else {
-                                connection
-                                .prepare_cached(
-                                    "SELECT \
-                                       EXISTS(SELECT 1 FROM _fathomdb_projection_terminal WHERE write_cursor=?1),\
-                                       EXISTS(SELECT 1 FROM _fathomdb_vector_rows WHERE write_cursor=?1),\
-                                       0,\
-                                       EXISTS(SELECT 1 FROM _fathomdb_vector_spans WHERE vector_rowid=?1 OR write_cursor=?1)",
-                                )
-                                .map_err(|_| EngineError::Storage)?
-                                .query_row([cursor], |row| {
-                                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                                })
-                                .map_err(|_| EngineError::Storage)?
-                            };
+                                .map_err(|_| EngineError::Storage)?;
                         let present = u8::from(terminal)
                             + u8::from(sidecar)
                             + u8::from(physical)
@@ -1750,7 +1726,243 @@ fn run_active_searchable_orphans(
         }
     }
 
+    // sp = 16: incremental rowid-keyset scan over `_fathomdb_vector_f32` (catches orphan f32 rows in O(budget))
+    if start_sp <= 16 {
+        check_dense_physical_table(
+            connection,
+            ci,
+            16,
+            4,
+            effective_at_epoch_s,
+            resume_li(16, FIRST_SQLITE_ROWID),
+            resume_pos.is_some_and(|p| p.sp == 16 && p.si > 0),
+            false,
+            None,
+            max_findings,
+            budget,
+            findings,
+        )?;
+    }
+
+    // sp = 17..=19: incremental keyset scans over Path A `_fathomdb_vector_chunks`,
+    // `_fathomdb_vector_chunk_sq8`, and `_fathomdb_vector_chunk_attrs` (catches active
+    // orphan chunk slots, dead-slot GDPR residue, corrupt blobs/zone maps, and orphan siblings).
+    check_path_a_chunks_and_siblings(
+        connection,
+        ci,
+        17,
+        start_sp,
+        resume_pos,
+        false,
+        None,
+        max_findings,
+        budget,
+        findings,
+    )?;
+
     Ok(budget.checked.saturating_sub(start))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_path_a_chunks_and_siblings(
+    connection: &Connection,
+    ci: u32,
+    base_sp: u32,
+    start_sp: u32,
+    resume_pos: Option<&CursorPosition>,
+    for_generation_check: bool,
+    generation_id: Option<&str>,
+    max_findings: u32,
+    budget: &mut StepBudget,
+    findings: &mut Vec<DataPlaneIntegrityFindingV1>,
+) -> Result<(), StepAbort> {
+    let resume_li = |sp: u32, default: i64| -> i64 {
+        if resume_pos.is_some_and(|p| p.sp == sp) {
+            resume_pos.map_or(default, |p| p.li)
+        } else {
+            default
+        }
+    };
+    let corrupt_code = if for_generation_check {
+        DataPlaneIntegrityFindingCodeV1::ProjectionMemberCorrupt
+    } else {
+        DataPlaneIntegrityFindingCodeV1::DenseProjectionIdentityMismatch
+    };
+    let orphan_code = if for_generation_check {
+        DataPlaneIntegrityFindingCodeV1::ProjectionMemberCorrupt
+    } else {
+        DataPlaneIntegrityFindingCodeV1::DenseProjectionOwnerMissing
+    };
+
+    // Sub-pass A (base_sp): keyset scan over `_fathomdb_vector_chunks`.
+    let sp_chunks = base_sp;
+    if start_sp <= sp_chunks {
+        let mut after_id = resume_li(sp_chunks, FIRST_SQLITE_ROWID);
+        let mut has_id = resume_pos.is_some_and(|p| p.sp == sp_chunks && p.si > 0);
+        loop {
+            let sql = if has_id {
+                "SELECT chunk_id FROM _fathomdb_vector_chunks WHERE chunk_id > ?1 ORDER BY chunk_id ASC LIMIT 1"
+            } else {
+                "SELECT chunk_id FROM _fathomdb_vector_chunks WHERE chunk_id >= ?1 ORDER BY chunk_id ASC LIMIT 1"
+            };
+            let next_id: Option<i64> = connection
+                .prepare_cached(sql)
+                .map_err(|_| EngineError::Storage)?
+                .query_row([after_id], |row| row.get(0))
+                .optional()
+                .map_err(|_| EngineError::Storage)?;
+            let Some(chunk_id) = next_id else {
+                break;
+            };
+            budget.take(CursorPosition {
+                ci,
+                sp: sp_chunks,
+                li: after_id,
+                si: u32::from(has_id),
+                ..CursorPosition::default()
+            })?;
+            after_id = chunk_id;
+            has_id = true;
+
+            match crate::packed_vector::PackedVectorStore::verify_single_chunk_on_conn(
+                connection, chunk_id,
+            ) {
+                Ok(active_rowids) => {
+                    let mut sidecar_stmt = connection
+                        .prepare_cached(
+                            "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_rows WHERE rowid = ?1)",
+                        )
+                        .map_err(|_| EngineError::Storage)?;
+                    for slot_rowid in active_rowids {
+                        let has_sidecar: bool = sidecar_stmt
+                            .query_row([slot_rowid], |r| r.get(0))
+                            .map_err(|_| EngineError::Storage)?;
+                        if !has_sidecar {
+                            let mut item =
+                                finding(orphan_code, DataPlaneIntegritySeverityV1::Critical);
+                            item.write_cursor = u64::try_from(slot_rowid).ok();
+                            if let Some(gen_id) = generation_id {
+                                item.projection_generation_id = Some(gen_id.to_string());
+                            }
+                            push_step_finding(findings, item, max_findings)?;
+                        }
+                    }
+                }
+                Err(_) => {
+                    let mut item = finding(corrupt_code, DataPlaneIntegritySeverityV1::Critical);
+                    if let Some(gen_id) = generation_id {
+                        item.projection_generation_id = Some(gen_id.to_string());
+                    }
+                    push_step_finding(findings, item, max_findings)?;
+                }
+            }
+        }
+    }
+
+    // Sub-pass B (base_sp + 1): keyset scan over `_fathomdb_vector_chunk_sq8`.
+    let sp_sq8 = base_sp + 1;
+    if start_sp <= sp_sq8 {
+        let mut after_id = resume_li(sp_sq8, FIRST_SQLITE_ROWID);
+        let mut has_id = resume_pos.is_some_and(|p| p.sp == sp_sq8 && p.si > 0);
+        let sq8_mode_allowed: bool = connection
+            .query_row(
+                "SELECT quant_mode FROM _fathomdb_embedder_profiles WHERE profile = 'default'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|_| EngineError::Storage)?
+            .is_some_and(|m| m == "bin1_sq8_f32");
+        loop {
+            let sql = if has_id {
+                "SELECT chunk_id FROM _fathomdb_vector_chunk_sq8 WHERE chunk_id > ?1 ORDER BY chunk_id ASC LIMIT 1"
+            } else {
+                "SELECT chunk_id FROM _fathomdb_vector_chunk_sq8 WHERE chunk_id >= ?1 ORDER BY chunk_id ASC LIMIT 1"
+            };
+            let next_id: Option<i64> = connection
+                .prepare_cached(sql)
+                .map_err(|_| EngineError::Storage)?
+                .query_row([after_id], |row| row.get(0))
+                .optional()
+                .map_err(|_| EngineError::Storage)?;
+            let Some(chunk_id) = next_id else {
+                break;
+            };
+            budget.take(CursorPosition {
+                ci,
+                sp: sp_sq8,
+                li: after_id,
+                si: u32::from(has_id),
+                ..CursorPosition::default()
+            })?;
+            after_id = chunk_id;
+            has_id = true;
+
+            let parent_exists: bool = connection
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_chunks WHERE chunk_id = ?1)",
+                )
+                .map_err(|_| EngineError::Storage)?
+                .query_row([chunk_id], |r| r.get(0))
+                .map_err(|_| EngineError::Storage)?;
+            if !sq8_mode_allowed || !parent_exists {
+                let mut item = finding(corrupt_code, DataPlaneIntegritySeverityV1::Critical);
+                if let Some(gen_id) = generation_id {
+                    item.projection_generation_id = Some(gen_id.to_string());
+                }
+                push_step_finding(findings, item, max_findings)?;
+            }
+        }
+    }
+
+    // Sub-pass C (base_sp + 2): keyset scan over `_fathomdb_vector_chunk_attrs`.
+    let sp_attrs = base_sp + 2;
+    if start_sp <= sp_attrs {
+        let mut after_rowid = resume_li(sp_attrs, FIRST_SQLITE_ROWID);
+        let mut has_rowid = resume_pos.is_some_and(|p| p.sp == sp_attrs && p.si > 0);
+        loop {
+            let sql = if has_rowid {
+                "SELECT rowid, chunk_id FROM _fathomdb_vector_chunk_attrs WHERE rowid > ?1 ORDER BY rowid ASC LIMIT 1"
+            } else {
+                "SELECT rowid, chunk_id FROM _fathomdb_vector_chunk_attrs WHERE rowid >= ?1 ORDER BY rowid ASC LIMIT 1"
+            };
+            let next_row: Option<(i64, i64)> = connection
+                .prepare_cached(sql)
+                .map_err(|_| EngineError::Storage)?
+                .query_row([after_rowid], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+                .map_err(|_| EngineError::Storage)?;
+            let Some((attr_rowid, chunk_id)) = next_row else {
+                break;
+            };
+            budget.take(CursorPosition {
+                ci,
+                sp: sp_attrs,
+                li: after_rowid,
+                si: u32::from(has_rowid),
+                ..CursorPosition::default()
+            })?;
+            after_rowid = attr_rowid;
+            has_rowid = true;
+
+            let parent_exists: bool = connection
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_chunks WHERE chunk_id = ?1)",
+                )
+                .map_err(|_| EngineError::Storage)?
+                .query_row([chunk_id], |r| r.get(0))
+                .map_err(|_| EngineError::Storage)?;
+            if !parent_exists {
+                let mut item = finding(corrupt_code, DataPlaneIntegritySeverityV1::Critical);
+                if let Some(gen_id) = generation_id {
+                    item.projection_generation_id = Some(gen_id.to_string());
+                }
+                push_step_finding(findings, item, max_findings)?;
+            }
+        }
+    }
+
+    Ok(())
 }
 
 fn canonical_owner_expects_property_value(
@@ -2092,7 +2304,7 @@ fn run_projection_generation(
 
     if valid {
         let gen_id = current.as_deref().unwrap_or("");
-        for table_idx in 0..4u32 {
+        for table_idx in 0..5u32 {
             let sp = 1 + table_idx;
             if start_sp <= sp {
                 check_dense_physical_table(
@@ -2111,6 +2323,19 @@ fn run_projection_generation(
                 )?;
             }
         }
+        // sp = 6..=8: bounded keyset verification of Path A chunks & sibling tables.
+        check_path_a_chunks_and_siblings(
+            connection,
+            ci,
+            6,
+            start_sp,
+            resume_pos,
+            true,
+            Some(gen_id),
+            max_findings,
+            budget,
+            findings,
+        )?;
     }
     Ok((budget.checked.saturating_sub(start), current.unwrap_or_default()))
 }

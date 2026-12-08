@@ -14,20 +14,6 @@
 
 use fathomdb_schema::{check_migration_accretion, migrate_with_steps, MIGRATIONS, SCHEMA_VERSION};
 use rusqlite::Connection;
-use std::sync::Once;
-
-// Step 9 creates a vec0 virtual table; register sqlite-vec once per binary.
-fn register_sqlite_vec_once() {
-    static REGISTER: Once = Once::new();
-    REGISTER.call_once(|| unsafe {
-        let entrypoint: unsafe extern "C" fn(
-            *mut rusqlite::ffi::sqlite3,
-            *mut *mut std::os::raw::c_char,
-            *const rusqlite::ffi::sqlite3_api_routines,
-        ) -> std::os::raw::c_int = std::mem::transmute(sqlite_vec::sqlite3_vec_init as *const ());
-        rusqlite::ffi::sqlite3_auto_extension(Some(entrypoint));
-    });
-}
 
 fn user_version(conn: &Connection) -> u32 {
     conn.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0)).unwrap()
@@ -49,7 +35,6 @@ fn column_names(conn: &Connection, table: &str) -> Vec<String> {
 /// R-F9-1 — after the full migration set, `canonical_nodes` retains `importance`.
 #[test]
 fn s18_importance_column_remains_present_at_current_head() {
-    register_sqlite_vec_once();
     let conn = Connection::open_in_memory().unwrap();
     set_user_version(&conn, 1);
     migrate_with_steps(&conn, MIGRATIONS).expect("migration must succeed");
@@ -76,7 +61,6 @@ fn s18_importance_column_remains_present_at_current_head() {
 /// (eu7 no-op basis).
 #[test]
 fn s18_forward_only_from_v17_importance_null_and_no_vector_rewrite() {
-    register_sqlite_vec_once();
     let conn = Connection::open_in_memory().unwrap();
     set_user_version(&conn, 1);
 
@@ -134,7 +118,6 @@ fn s18_forward_only_from_v17_importance_null_and_no_vector_rewrite() {
 /// reads back exact: `NULL` (absent), `0.0` (floor), and an explicit `(0.0,1.0]`.
 #[test]
 fn s18_importance_three_way_sentinel_roundtrips() {
-    register_sqlite_vec_once();
     let conn = Connection::open_in_memory().unwrap();
     set_user_version(&conn, 1);
     migrate_with_steps(&conn, MIGRATIONS).expect("migrate to head");

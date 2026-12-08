@@ -77,7 +77,7 @@ fn cli_export_import_json_schemas_and_exit_codes() {
     assert_eq!(exp_json["status"], "ok");
     assert_eq!(exp_json["container_kind"], "tar");
     assert_eq!(exp_json["format"], "fathomdb.logical-export/v2");
-    assert_eq!(exp_json["source_schema_version"], 40);
+    assert_eq!(exp_json["source_schema_version"], 41);
     assert_eq!(exp_json["include_vectors"], false);
     assert_eq!(exp_json["include_audit"], false);
     assert!(exp_json["file_count"].as_u64().unwrap() >= 14);
@@ -107,7 +107,7 @@ fn cli_export_import_json_schemas_and_exit_codes() {
     assert_eq!(imp_json["status"], "ok");
     assert_eq!(imp_json["container_kind"], "tar");
     assert_eq!(imp_json["format"], "fathomdb.logical-export/v2");
-    assert_eq!(imp_json["target_schema_version"], 40);
+    assert_eq!(imp_json["target_schema_version"], 41);
     assert_eq!(imp_json["auto_vacuum"], "incremental");
     assert_eq!(imp_json["reused_vectors"], false);
     assert_eq!(imp_json["vector_count"], 0);

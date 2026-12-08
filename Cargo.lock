@@ -1041,7 +1041,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.0",
- "sqlite-vec",
  "tempfile",
 ]
 
@@ -1113,7 +1112,6 @@ dependencies = [
  "proptest",
  "rusqlite",
  "sha2 0.11.0",
- "sqlite-vec",
 ]
 
 [[package]]

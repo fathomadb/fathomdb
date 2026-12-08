@@ -268,8 +268,6 @@ pub(crate) fn read_vector_stage_in_tx(
     }
     let _route_traps = request.route_observer.activate_for_request()?;
     request.route_observer.observe_vector_stage()?;
-    let query = serde_json::to_string(&request.query_vector)
-        .map_err(|_| VectorStageError::InvalidRequest)?;
     let tx = reader
         .transaction_with_behavior(TransactionBehavior::Deferred)
         .map_err(|_| VectorStageError::Storage)?;
@@ -287,8 +285,9 @@ pub(crate) fn read_vector_stage_in_tx(
     };
     let observed: usize = tx
         .query_row(
-            "SELECT COUNT(*) FROM vector_default \
-             WHERE kind = ?1 AND (?2 IS NULL OR rowid != ?2)",
+            "SELECT COUNT(*) FROM _fathomdb_vector_row_loc l \
+             JOIN _fathomdb_vector_chunks ch ON ch.chunk_id = l.chunk_id \
+             WHERE ch.kind = ?1 AND (?2 IS NULL OR l.rowid != ?2)",
             params![request.scope.kind, excluded_row],
             |row| row.get(0),
         )
@@ -300,73 +299,138 @@ pub(crate) fn read_vector_stage_in_tx(
         });
     }
 
-    let candidate_started = Instant::now();
-    let candidate_limit = request.candidate_k + usize::from(excluded_row.is_some());
-    let mut candidate_stmt = tx
-        .prepare(
-            "WITH bit_candidates AS (\
-               SELECT rowid, distance FROM vector_default \
-               WHERE embedding_bin MATCH vec_quantize_binary(vec_f32(?1)) AND kind = ?2 \
-               ORDER BY distance LIMIT ?3\
-             ) SELECT rowid FROM bit_candidates \
-               WHERE (?4 IS NULL OR rowid != ?4) \
-               ORDER BY distance, rowid LIMIT ?5",
+    let dim = request.query_vector.len();
+    let bin_bytes = dim.div_ceil(8);
+    let mean_blob: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT mean_vec FROM _fathomdb_embedder_profiles WHERE profile = 'default'",
+            [],
+            |row| row.get(0),
         )
-        .map_err(|_| VectorStageError::Storage)?;
-    let candidates: Vec<u64> = candidate_stmt
-        .query_map(
-            params![
-                query,
-                request.scope.kind,
-                candidate_limit as i64,
-                excluded_row,
-                request.candidate_k as i64
-            ],
-            |row| row.get::<_, i64>(0).map(|id| id as u64),
-        )
+        .optional()
         .map_err(|_| VectorStageError::Storage)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| VectorStageError::Storage)?;
+        .flatten();
+    let mean_vec: Option<Vec<f32>> = match mean_blob {
+        Some(blob) if blob.len() == dim * 4 => Some(
+            blob.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
+        ),
+        Some(_) => return Err(VectorStageError::Storage),
+        None => None,
+    };
+    let mut query_bin = vec![0u8; bin_bytes];
+    match mean_vec.as_deref() {
+        Some(m) => fathomdb_vector_simd::quantize_binary_centered_f32(
+            &request.query_vector,
+            m,
+            &mut query_bin,
+        ),
+        None => fathomdb_vector_simd::quantize_binary_f32(&request.query_vector, &mut query_bin),
+    }
+
+    let candidate_started = Instant::now();
+    let mut scored_bits: Vec<(u32, u64)> = Vec::new();
+    {
+        let mut chunk_stmt = tx
+            .prepare(
+                "SELECT row_count, rowids_blob, bin_blob, active_mask \
+                 FROM _fathomdb_vector_chunks \
+                 WHERE kind = ?1 AND live_count > 0",
+            )
+            .map_err(|_| VectorStageError::Storage)?;
+        let mut rows =
+            chunk_stmt.query(params![request.scope.kind]).map_err(|_| VectorStageError::Storage)?;
+        while let Some(row) = rows.next().map_err(|_| VectorStageError::Storage)? {
+            let row_count =
+                usize::try_from(row.get::<_, i64>(0).map_err(|_| VectorStageError::Storage)?)
+                    .map_err(|_| VectorStageError::Storage)?;
+            let rowids_blob: Vec<u8> = row.get(1).map_err(|_| VectorStageError::Storage)?;
+            let bin_blob: Vec<u8> = row.get(2).map_err(|_| VectorStageError::Storage)?;
+            let active_mask: Vec<u8> = row.get(3).map_err(|_| VectorStageError::Storage)?;
+            if rowids_blob.len() < row_count * 8 || bin_blob.len() < row_count * bin_bytes {
+                return Err(VectorStageError::Storage);
+            }
+            for slot in 0..row_count {
+                if active_mask.get(slot >> 3).copied().unwrap_or(0) & (1u8 << (slot & 7)) == 0 {
+                    continue;
+                }
+                let rid = i64::from_le_bytes(
+                    rowids_blob[slot * 8..(slot + 1) * 8]
+                        .try_into()
+                        .map_err(|_| VectorStageError::Storage)?,
+                );
+                if excluded_row == Some(rid) {
+                    continue;
+                }
+                let code = &bin_blob[slot * bin_bytes..(slot + 1) * bin_bytes];
+                let dist = fathomdb_vector_simd::hamming_distance(&query_bin, code);
+                scored_bits.push((dist, rid as u64));
+            }
+        }
+    }
+    scored_bits.sort_unstable();
+    let candidates: Vec<u64> =
+        scored_bits.into_iter().take(request.candidate_k).map(|(_, id)| id).collect();
     let candidate_elapsed_ns = candidate_started.elapsed().as_nanos();
     if candidates.len() != request.candidate_k {
         return Err(VectorStageError::IncompleteResults);
     }
-    drop(candidate_stmt);
 
     let rerank_started = Instant::now();
     let list = candidates.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
-    let rerank_sql = format!(
-        "SELECT rowid FROM vector_default WHERE rowid IN ({list}) \
-         ORDER BY vec_distance_l2(embedding, vec_f32(?1)), rowid LIMIT ?2"
-    );
-    let rerank: Vec<u64> = tx
-        .prepare(&rerank_sql)
-        .map_err(|_| VectorStageError::Storage)?
-        .query_map(params![query, request.top_k as i64], |row| {
-            row.get::<_, i64>(0).map(|id| id as u64)
-        })
-        .map_err(|_| VectorStageError::Storage)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| VectorStageError::Storage)?;
+    let rerank_sql =
+        format!("SELECT rowid, embedding FROM _fathomdb_vector_f32 WHERE rowid IN ({list})");
+    let mut rerank_scored: Vec<(f32, u64)> = {
+        let mut stmt = tx.prepare(&rerank_sql).map_err(|_| VectorStageError::Storage)?;
+        let mut rows = stmt.query([]).map_err(|_| VectorStageError::Storage)?;
+        let mut out = Vec::with_capacity(candidates.len());
+        while let Some(row) = rows.next().map_err(|_| VectorStageError::Storage)? {
+            let id = row.get::<_, i64>(0).map_err(|_| VectorStageError::Storage)? as u64;
+            let blob: Vec<u8> = row.get(1).map_err(|_| VectorStageError::Storage)?;
+            if blob.len() != dim * 4 {
+                return Err(VectorStageError::Storage);
+            }
+            let d = fathomdb_vector_simd::l2_distance_f32_le_bytes(&blob, &request.query_vector);
+            out.push((d, id));
+        }
+        out
+    };
+    rerank_scored.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let rerank: Vec<u64> =
+        rerank_scored.into_iter().take(request.top_k).map(|(_, id)| id).collect();
     let rerank_elapsed_ns = rerank_started.elapsed().as_nanos();
     if rerank.len() != request.top_k {
         return Err(VectorStageError::IncompleteResults);
     }
 
     let truth_started = Instant::now();
-    let ground_truth: Vec<u64> = tx
-        .prepare(
-            "SELECT rowid FROM vector_default \
-             WHERE kind = ?1 AND (?2 IS NULL OR rowid != ?2) \
-             ORDER BY vec_distance_l2(embedding, vec_f32(?3)), rowid LIMIT ?4",
-        )
-        .map_err(|_| VectorStageError::Storage)?
-        .query_map(params![request.scope.kind, excluded_row, query, request.top_k as i64], |row| {
-            row.get::<_, i64>(0).map(|id| id as u64)
-        })
-        .map_err(|_| VectorStageError::Storage)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| VectorStageError::Storage)?;
+    let mut truth_scored: Vec<(f32, u64)> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT f.rowid, f.embedding \
+                 FROM _fathomdb_vector_row_loc l \
+                 JOIN _fathomdb_vector_chunks ch ON ch.chunk_id = l.chunk_id \
+                 JOIN _fathomdb_vector_f32 f ON f.rowid = l.rowid \
+                 WHERE ch.kind = ?1 AND (?2 IS NULL OR l.rowid != ?2)",
+            )
+            .map_err(|_| VectorStageError::Storage)?;
+        let mut rows = stmt
+            .query(params![request.scope.kind, excluded_row])
+            .map_err(|_| VectorStageError::Storage)?;
+        let mut out = Vec::with_capacity(observed);
+        while let Some(row) = rows.next().map_err(|_| VectorStageError::Storage)? {
+            let id = row.get::<_, i64>(0).map_err(|_| VectorStageError::Storage)? as u64;
+            let blob: Vec<u8> = row.get(1).map_err(|_| VectorStageError::Storage)?;
+            if blob.len() != dim * 4 {
+                return Err(VectorStageError::Storage);
+            }
+            let d = fathomdb_vector_simd::l2_distance_f32_le_bytes(&blob, &request.query_vector);
+            out.push((d, id));
+        }
+        out
+    };
+    truth_scored.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let ground_truth: Vec<u64> =
+        truth_scored.into_iter().take(request.top_k).map(|(_, id)| id).collect();
     let ground_truth_elapsed_ns = truth_started.elapsed().as_nanos();
     if ground_truth.len() != request.top_k {
         return Err(VectorStageError::IncompleteResults);
@@ -382,8 +446,8 @@ pub(crate) fn read_vector_stage_in_tx(
         candidate_elapsed_ns,
         rerank_elapsed_ns,
         ground_truth_elapsed_ns,
-        candidate_execution: "cpu/sqlite-vec",
-        rerank_execution: "cpu/sqlite-vec",
+        candidate_execution: "cpu/fathomdb-vector-simd",
+        rerank_execution: "cpu/fathomdb-vector-simd",
         routes: request.route_observer.attestation()?,
     })
 }

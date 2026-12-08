@@ -140,9 +140,9 @@ pub struct RecoverArgs {
     #[arg(long)]
     pub complete_erasures: bool,
 
-    /// Rebuild the `vec0` shadow tables from canonical state.
+    /// Rebuild the Path A packed vector tables from canonical state.
     #[arg(long)]
-    pub rebuild_vec0: bool,
+    pub rebuild_vectors: bool,
 
     /// Rebuild projection materializations.
     #[arg(long)]

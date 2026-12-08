@@ -261,7 +261,7 @@ fn projection_rebuilds_do_not_remint_dependency_identity_or_generation() {
         .unwrap();
 
     opened.engine.rebuild_projections().unwrap();
-    opened.engine.rebuild_vec0().unwrap();
+    opened.engine.rebuild_vectors().unwrap();
 
     assert_eq!(generation(&db), "1");
     assert_eq!(

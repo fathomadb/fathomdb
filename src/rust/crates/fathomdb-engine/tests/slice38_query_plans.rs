@@ -385,12 +385,44 @@ fn slice38_vector_preselection_uses_cpv_indexes_and_never_scans_canonical_nodes(
         }])
         .expect("write");
 
+    // Path A supports >8 Filterable String/Bool Eq predicates natively on `_fathomdb_vector_chunks`;
+    // non-Eq (`Ne`, ranges) still pre-select via `canonical_property_values` indexes.
+    for (label, pred) in [
+        (
+            "slot9_string_eq",
+            PropertyPredicate {
+                key: "z_text".into(),
+                op: PropertyComparisonOp::Eq,
+                value: PropertyValue::String("alpha".into()),
+            },
+        ),
+        (
+            "slot11_bool_eq",
+            PropertyPredicate {
+                key: "z_bool".into(),
+                op: PropertyComparisonOp::Eq,
+                value: PropertyValue::Bool(true),
+            },
+        ),
+    ] {
+        let mut filter = SearchFilter::default();
+        filter.property_predicates = vec![pred];
+        let plan = engine
+            .explain_vector_phase1_for_test(Some(&filter))
+            .unwrap_or_else(|e| panic!("explain vector phase1 ({label}) failed: {e:?}"));
+        assert!(
+            plan.iter().any(|line| line.contains("_fathomdb_vector_chunks")),
+            "Path A must handle >8 Filterable Eq natively ({label}):\n{}",
+            plan.join("\n")
+        );
+    }
+
     let cases: &[(&str, PropertyPredicate, &str)] = &[
         (
             "string",
             PropertyPredicate {
                 key: "z_text".into(),
-                op: PropertyComparisonOp::Eq,
+                op: PropertyComparisonOp::Ne,
                 value: PropertyValue::String("alpha".into()),
             },
             "canonical_property_values_text_idx",
@@ -408,7 +440,7 @@ fn slice38_vector_preselection_uses_cpv_indexes_and_never_scans_canonical_nodes(
             "boolean",
             PropertyPredicate {
                 key: "z_bool".into(),
-                op: PropertyComparisonOp::Eq,
+                op: PropertyComparisonOp::Ne,
                 value: PropertyValue::Bool(true),
             },
             "canonical_property_values_bool_idx",

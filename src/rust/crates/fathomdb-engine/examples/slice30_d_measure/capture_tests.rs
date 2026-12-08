@@ -68,7 +68,7 @@ fn characterized_held_cell_streams_own_preseed_observation_through_closed_dense_
         .unwrap();
     assert_eq!(expected.len(), 2);
     let physical: (u64, u64, u64) = connection.query_row(
-        "SELECT (SELECT COUNT(*) FROM vector_default), (SELECT COUNT(*) FROM _fathomdb_vector_spans), (SELECT COUNT(*) FROM _fathomdb_projection_terminal WHERE state='up_to_date')",
+        "SELECT (SELECT COUNT(*) FROM _fathomdb_vector_row_loc), (SELECT COUNT(*) FROM _fathomdb_vector_spans), (SELECT COUNT(*) FROM _fathomdb_projection_terminal WHERE state='up_to_date')",
         [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     ).unwrap();
     assert_eq!(physical, (2, 2, 2));

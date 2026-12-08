@@ -6,7 +6,7 @@
 //! the supported core API without depending on engine internals. For the
 //! Python/TypeScript peer application surface, use `fathomdb-sdk`.
 //!
-//! FathomDB embeds SQLite (FTS5 + `sqlite-vec`) in your process — there is no
+//! FathomDB embeds SQLite (FTS5 + Path A Rust SIMD vectors) in your process — there is no
 //! server and no sidecar. One `Engine` owns the writer thread, a reader pool,
 //! the projection scheduler and (optionally) the pinned built-in BGE/Mean provider.
 //! Production provider choice is Default or None; low-level trait implementations
@@ -276,10 +276,10 @@ pub use fathomdb_engine::{
 /// }
 /// ```
 ///
-/// `rebuild_vec0` does not resolve on the default facade:
+/// `rebuild_vectors` does not resolve on the default facade:
 /// ```compile_fail
-/// fn _no_rebuild_vec0(e: &fathomdb::Engine) {
-///     let _ = e.rebuild_vec0();
+/// fn _no_rebuild_vectors(e: &fathomdb::Engine) {
+///     let _ = e.rebuild_vectors();
 /// }
 /// ```
 ///

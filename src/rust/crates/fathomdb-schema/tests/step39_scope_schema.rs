@@ -87,8 +87,8 @@ fn visibility_state(conn: &Connection) -> (i64, String) {
 
 #[test]
 fn step39_schema_version_and_migration_lints() {
-    assert_eq!(SCHEMA_VERSION, 40);
-    assert_eq!(MIGRATIONS.len(), 40);
+    assert_eq!(SCHEMA_VERSION, 41);
+    assert_eq!(MIGRATIONS.len(), 41);
     let step39 = &MIGRATIONS[38];
     assert_eq!(step39.step_id, 39);
 
@@ -111,7 +111,7 @@ fn step39_table_manifest_completeness_and_shadow_helpers() {
     for entry in TABLE_MANIFEST {
         assert!(names.insert(entry.name), "duplicate TABLE_MANIFEST entry: {}", entry.name);
     }
-    assert_eq!(TABLE_MANIFEST.len(), 36, "31 regular + 5 virtual Schema-39 tables");
+    assert_eq!(TABLE_MANIFEST.len(), 40, "36 regular + 4 FTS5 virtual Schema-41 tables");
 
     let expected_canonical: Vec<&str> =
         TABLE_MANIFEST.iter().filter(|e| e.is_canonical).map(|e| e.name).collect();
@@ -176,9 +176,9 @@ fn step39_table_manifest_completeness_and_shadow_helpers() {
 fn step39_composite_indexes_and_keys_enforce_scope_isolation() {
     let conn = Connection::open_in_memory().unwrap();
     let report = migrate(&conn).unwrap();
-    assert_eq!(report.schema_version_after, 40);
+    assert_eq!(report.schema_version_after, 41);
     let user_version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
-    assert_eq!(user_version, 40);
+    assert_eq!(user_version, 41);
 
     // canonical_nodes indexes
     let cn_indexes = table_indexes(&conn, "canonical_nodes");
@@ -433,8 +433,8 @@ fn step39_upgrade_from_38_preserves_existing_rows_and_triggers() {
     ))
     .unwrap();
 
-    migrate_with_steps(&conn, &MIGRATIONS[38..]).expect("upgrade 38 -> 39 must succeed");
-    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0)).unwrap(), 40);
+    migrate_with_steps(&conn, &MIGRATIONS[38..]).expect("upgrade 38 -> 41 must succeed");
+    assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0)).unwrap(), 41);
 
     assert_eq!(
         conn.query_row("SELECT COUNT(*) FROM canonical_nodes WHERE scope=''", [], |r| r

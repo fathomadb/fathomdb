@@ -36,9 +36,9 @@ pub(crate) fn run_recover(args: RecoverArgs) -> i32 {
             e.rebuild_projections().map(|r| rebuild_report_json("rebuild-projections", &r))
         });
     }
-    if args.rebuild_vec0 {
-        return wire_recover(&args.db_path, "rebuild-vec0", |e| {
-            e.rebuild_vec0().map(|r| rebuild_report_json("rebuild-vec0", &r))
+    if args.rebuild_vectors {
+        return wire_recover(&args.db_path, "rebuild-vectors", |e| {
+            e.rebuild_vectors().map(|r| rebuild_report_json("rebuild-vectors", &r))
         });
     }
     if let Some(source_id) = args.excise_source.as_deref() {

@@ -25,10 +25,10 @@ sha256sum --check SHA256SUMS
 Omit the database path to select it in the local UI. Close the application before
 removing only its owned extraction folder/archive; preserve databases and caches.
 Stop all external writers before attach. Inspector builds against
-FathomDB `0.8.35` Engine source (compiled schema `40`, bundled SQLite,
-`TABLE_MANIFEST`-backed table/column admission and 8-column `vec0` `scope TEXT`
-shape validation) and admits closed Schema `40` databases; Schema `39`
-(`0.8.32`) and older or non-conforming layouts refuse cleanly without mutating
+FathomDB `0.8.36` Engine source (compiled schema `41`, bundled SQLite,
+`TABLE_MANIFEST`-backed table/column admission and Path A packed-vector
+shape validation) and admits closed Schema `41` databases; Schema `40`
+(`0.8.35`) and older or non-conforming layouts refuse cleanly without mutating
 the file. Normal owned Engine startup/background/shutdown can change files after
 admission.
 Missing/held lock, nonempty initial WAL/journal, unsupported schema/layout/encoding

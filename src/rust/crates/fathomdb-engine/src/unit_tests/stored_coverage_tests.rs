@@ -191,7 +191,8 @@ fn stored_coverage_attribution_exclusions_never_hide_original_corruption() {
         .row_cursors[0];
     opened.engine.close().unwrap();
     let connection = Connection::open(path).unwrap();
-    connection.execute("DELETE FROM vector_default", []).unwrap();
+    connection.execute("DELETE FROM _fathomdb_vector_row_loc", []).unwrap();
+    connection.execute("DELETE FROM _fathomdb_vector_f32", []).unwrap();
     assert_eq!(
         crate::vector_spans::capture(&connection).unwrap().records,
         1,
@@ -313,7 +314,7 @@ fn scored_extent_refuses_missing_misplaced_extra_and_malformed_tuples() {
     for sql in [
         "DELETE FROM _fathomdb_vector_rows",
         "DELETE FROM _fathomdb_vector_spans",
-        "DELETE FROM vector_default",
+        "DELETE FROM _fathomdb_vector_row_loc",
         "UPDATE _fathomdb_vector_spans SET vector_rowid=9999",
         "UPDATE _fathomdb_vector_spans SET write_cursor=9999",
         "UPDATE _fathomdb_vector_spans SET window_number=1",
@@ -332,7 +333,7 @@ fn scored_extent_refuses_missing_misplaced_extra_and_malformed_tuples() {
     }
     connection.execute("UPDATE _fathomdb_vector_spans SET byte_end=NULL", []).unwrap();
     assert_eq!(crate::vector_spans::scored_extent(connection, key, "abcdefghij").unwrap(), None);
-    connection.execute("DELETE FROM vector_default", []).unwrap();
+    connection.execute("DELETE FROM _fathomdb_vector_row_loc", []).unwrap();
     assert!(
         crate::vector_spans::scored_extent(connection, key, "abcdefghij").is_err(),
         "NULL cannot hide a missing physical vector"
@@ -752,7 +753,7 @@ fn stored_coverage_rebuild_and_erasure_invalidate_committed_facts() {
     let engine = &opened.engine;
     engine.read_projection_generation_status().unwrap();
     available(engine, 1);
-    engine.rebuild_vec0().unwrap();
+    engine.rebuild_vectors().unwrap();
     unavailable(engine, Reason::StateChanged);
     engine.read_projection_generation_status().unwrap();
     // The temporary test-only kind is absent from the persistent replay schema.

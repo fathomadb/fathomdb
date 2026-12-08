@@ -164,9 +164,10 @@ fn d2_index_targets_differ_by_row_kind() {
         conn.query_row("SELECT COUNT(*) FROM search_index", [], |r| r.get(0)).expect("fts count");
     assert_eq!(fts_count, 11, "all 11 rows (leaf+coverage+graph) must be FTS-indexed");
 
-    // Vector: leaf(6) + coverage(3) are embedded; graph(2) is not -> 9 vec0 rows.
-    let vec_count: i64 =
-        conn.query_row("SELECT COUNT(*) FROM vector_default", [], |r| r.get(0)).expect("vec count");
+    // Vector: leaf(6) + coverage(3) are embedded; graph(2) is not -> 9 packed vector rows.
+    let vec_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM _fathomdb_vector_row_loc", [], |r| r.get(0))
+        .expect("vec count");
     assert_eq!(vec_count, 9, "only leaf+coverage rows (9) must be vector-indexed, not graph");
 }
 
@@ -226,11 +227,15 @@ fn serialize_index_state(path: &Path) -> Vec<u8> {
         out.extend_from_slice(format!("{wc}|{kind}|{body}|{status}\n").as_bytes());
     }
 
-    // 2. vec0 rows: rowid, source_type, kind, and the quantized embedding BLOB.
-    out.extend_from_slice(b"# vector_default\n");
+    // 2. Packed vector rows: rowid, source_type, kind, and f32 embedding BLOB.
+    out.extend_from_slice(b"# packed_vectors\n");
     let mut stmt = conn
         .prepare(
-            "SELECT rowid, source_type, kind, embedding_bin FROM vector_default ORDER BY rowid",
+            "SELECT l.rowid, ch.source_type, ch.kind, f.embedding \
+             FROM _fathomdb_vector_row_loc l \
+             JOIN _fathomdb_vector_chunks ch ON ch.chunk_id = l.chunk_id \
+             JOIN _fathomdb_vector_f32 f ON f.rowid = l.rowid \
+             ORDER BY l.rowid",
         )
         .expect("prep vec");
     let rows = stmt

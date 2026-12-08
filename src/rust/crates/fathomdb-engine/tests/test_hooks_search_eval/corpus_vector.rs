@@ -97,8 +97,8 @@ fn corpus_pack4_vector_path_wired_end_to_end() {
 
     let conn = open_readonly(&db_path);
     let vec_count: i64 = conn
-        .query_row("SELECT count(*) FROM vector_default", [], |row| row.get(0))
-        .expect("count vector_default");
+        .query_row("SELECT count(*) FROM _fathomdb_vector_row_loc", [], |row| row.get(0))
+        .expect("count _fathomdb_vector_row_loc");
     assert!(
         vec_count >= nodes as i64,
         "vector_default has {vec_count} rows but {nodes} short-body docs were ingested; \

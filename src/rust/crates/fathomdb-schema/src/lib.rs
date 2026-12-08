@@ -19,7 +19,7 @@ mod schema;
 pub use schema::*;
 
 /// Exact admitted on-disk format; nonempty stores at another version are refused.
-pub const SCHEMA_VERSION: u32 = 40;
+pub const SCHEMA_VERSION: u32 = 41;
 
 /// SQLite `PRAGMA` name carrying the on-disk schema-version sentinel.
 ///
@@ -55,8 +55,8 @@ mod tests {
 
     use super::{
         check_migration_accretion, check_migration_logical_id_pin, compute_step_checksum_sha256,
-        expected_visibility_trigger_sql, migrate, MIGRATIONS, SCHEMA_VERSION, STEP_38_SQL,
-        STEP_39_SQL, STEP_40_SQL, TABLE_MANIFEST, UPGRADE_STEPS,
+        expected_visibility_trigger_sql, migrate, migrate_with_steps, MIGRATIONS, SCHEMA_VERSION,
+        STEP_38_SQL, STEP_39_SQL, STEP_40_SQL, STEP_41_SQL, TABLE_MANIFEST, UPGRADE_STEPS,
     };
 
     fn normalize(sql: &str) -> String {
@@ -71,16 +71,20 @@ mod tests {
 
     #[test]
     fn step39_sql_triggers_match_expected_visibility_trigger_sql_manifest() {
-        assert_eq!(SCHEMA_VERSION, 40);
+        assert_eq!(SCHEMA_VERSION, 41);
         assert_eq!(MIGRATIONS[38].step_id, 39);
         assert_eq!(MIGRATIONS[38].sql, STEP_39_SQL);
         assert_eq!(MIGRATIONS[39].step_id, 40);
         assert_eq!(MIGRATIONS[39].sql, STEP_40_SQL);
-        assert_eq!(TABLE_MANIFEST.len(), 36);
+        assert_eq!(MIGRATIONS[40].step_id, 41);
+        assert_eq!(MIGRATIONS[40].sql, STEP_41_SQL);
+        assert_eq!(TABLE_MANIFEST.len(), 40);
         check_migration_accretion("step_39", STEP_39_SQL).unwrap();
         check_migration_logical_id_pin("step_39", STEP_39_SQL).unwrap();
         check_migration_accretion("step_40", STEP_40_SQL).unwrap();
         check_migration_logical_id_pin("step_40", STEP_40_SQL).unwrap();
+        check_migration_accretion("step_41", STEP_41_SQL).unwrap();
+        check_migration_logical_id_pin("step_41", STEP_41_SQL).unwrap();
 
         let conn = Connection::open_in_memory().unwrap();
         migrate(&conn).unwrap();
@@ -119,12 +123,12 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         let report = migrate(&conn).unwrap();
         assert_eq!(report.schema_version_before, 0);
-        assert_eq!(report.schema_version_after, 40);
+        assert_eq!(report.schema_version_after, 41);
 
         let auto_vacuum: i64 = conn.query_row("PRAGMA auto_vacuum", [], |row| row.get(0)).unwrap();
         assert_eq!(
             auto_vacuum, 2,
-            "fresh Schema-40 DB must set PRAGMA auto_vacuum = INCREMENTAL (2)"
+            "fresh Schema-41 DB must set PRAGMA auto_vacuum = INCREMENTAL (2)"
         );
 
         let legacy_exists: i64 = conn
@@ -145,7 +149,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             (from_v, to_v, step_id.as_str(), mode.as_str(), backup_sha),
-            (0, 40, "BOOTSTRAP", "bootstrap", None)
+            (0, 41, "BOOTSTRAP", "bootstrap", None)
         );
 
         for step in UPGRADE_STEPS {
@@ -560,11 +564,11 @@ mod tests {
             "STEP_41_SQL must not contain unallowlisted INSERT...SELECT"
         );
 
-        // Manifest invariants: 5 OptInVector tables replacing vector_default (36 - 1 + 5 == 40).
+        // Manifest invariants: 5 OptInVector tables replaced vector_default (40 tables total).
         assert_eq!(PATH_A_TABLE_MANIFEST.len(), 5);
-        assert_eq!(TABLE_MANIFEST.len() - 1 + PATH_A_TABLE_MANIFEST.len(), 40);
+        assert_eq!(TABLE_MANIFEST.len(), 40);
         let existing: BTreeSet<&str> = TABLE_MANIFEST.iter().map(|e| e.name).collect();
-        assert!(existing.contains("vector_default"));
+        assert!(!existing.contains("vector_default"));
         let mut seen_new = BTreeSet::new();
         for entry in PATH_A_TABLE_MANIFEST {
             assert!(
@@ -573,8 +577,8 @@ mod tests {
                 entry.name
             );
             assert!(
-                !existing.contains(entry.name),
-                "unexpected collision with TABLE_MANIFEST: {}",
+                existing.contains(entry.name),
+                "PATH_A_TABLE_MANIFEST entry missing from TABLE_MANIFEST: {}",
                 entry.name
             );
             assert!(!entry.is_canonical);
@@ -591,7 +595,7 @@ mod tests {
 
         // Live SQLite execution of STEP_41_SQL on top of Schema 40.
         let conn = Connection::open_in_memory().unwrap();
-        migrate(&conn).unwrap();
+        migrate_with_steps(&conn, &MIGRATIONS[..40]).unwrap();
         conn.execute_batch(STEP_41_SQL).expect("STEP_41_SQL must apply cleanly atop Schema 40");
 
         let fk_errors: i64 = conn

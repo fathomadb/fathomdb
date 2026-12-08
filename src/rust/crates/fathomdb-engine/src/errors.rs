@@ -50,7 +50,6 @@ pub enum CorruptionLocator {
     FileOffset { offset: u64 },
     PageId { page: u32 },
     TableRow { table: &'static str, rowid: i64 },
-    Vec0ShadowRow { partition: &'static str, rowid: i64 },
     MigrationStep { from: u32, to: u32 },
     OpaqueSqliteError { sqlite_extended_code: i32 },
 }

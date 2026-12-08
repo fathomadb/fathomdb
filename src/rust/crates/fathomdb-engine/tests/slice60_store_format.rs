@@ -30,14 +30,17 @@ fn format35_fresh_and_rebuilt_vec0_use_64_row_chunks() {
     );
     for rebuild in [false, true] {
         if rebuild {
-            opened.engine.rebuild_vec0().unwrap();
+            opened.engine.rebuild_vectors().unwrap();
         }
-        let sql: String = conn
-            .query_row("SELECT sql FROM sqlite_master WHERE name='vector_default'", [], |r| {
-                r.get(0)
-            })
+        let (chunk_rows, quant_mode): (i64, String) = conn
+            .query_row(
+                "SELECT chunk_rows, quant_mode FROM _fathomdb_embedder_profiles WHERE profile='default'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
-        assert!(sql.contains("chunk_size=64"), "{sql}");
+        assert_eq!(chunk_rows, 256);
+        assert_eq!(quant_mode, "bin1_f32");
     }
 }
 
@@ -67,7 +70,8 @@ fn current_format_refuses_old_vec0_shape() {
     opened.engine.configure_vector_kind_for_test("doc").unwrap();
     drop(opened);
     let conn = Connection::open(&path).unwrap();
-    conn.execute_batch("DROP TABLE vector_default; CREATE VIRTUAL TABLE vector_default USING vec0(embedding float[8],embedding_bin bit[8],source_type TEXT partition key,kind TEXT,created_at INTEGER,status TEXT);").unwrap();
+    conn.execute_batch("CREATE TABLE vector_default(rowid INTEGER PRIMARY KEY, kind TEXT);")
+        .unwrap();
     drop(conn);
     assert!(Engine::open_with_embedder_for_test(&path, Arc::new(Provider)).is_err());
 }
@@ -126,7 +130,7 @@ fn projected_heads_store_unknown_coverage_and_rebuild_it() {
     let conn = Connection::open(&path).unwrap();
     for rebuild in [false, true] {
         if rebuild {
-            opened.engine.rebuild_vec0().unwrap();
+            opened.engine.rebuild_vectors().unwrap();
             opened.engine.drain(10_000).unwrap();
         }
         let rows: Vec<(i64,i64,i64,i64,Option<i64>,i64)> = conn.prepare("SELECT vector_rowid,write_cursor,window_number,byte_start,byte_end,body_length FROM _fathomdb_vector_spans ORDER BY write_cursor").unwrap().query_map([], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).unwrap().collect::<Result<_,_>>().unwrap();
@@ -359,15 +363,17 @@ fn edge_supersession_retains_spans_until_source_erasure() {
             .unwrap(),
             old_vector
         );
-        assert_eq!(
-            conn.query_row(
-                "SELECT lifecycle FROM vector_default WHERE rowid=?1",
+        let (slot, lc): (usize, Vec<u8>) = conn
+            .query_row(
+                "SELECT l.slot, ch.lifecycle_blob
+                 FROM _fathomdb_vector_row_loc l
+                 JOIN _fathomdb_vector_chunks ch ON ch.chunk_id = l.chunk_id
+                 WHERE l.rowid=?1",
                 [old_vector],
-                |r| r.get::<_, i64>(0)
+                |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?)),
             )
-            .unwrap(),
-            2
-        );
+            .unwrap();
+        assert_eq!(i64::from(lc[slot]), 2);
         assert!(opened.engine.search_text_only("old").unwrap().results.is_empty());
         let history = fathomdb_engine::ReadView { include_superseded: true, ..Default::default() };
         let hits = opened.engine.search_text_only_view("old", &history).unwrap();
@@ -423,7 +429,7 @@ fn automatic_mean_pin_and_manual_recenter_preserve_spans_and_f32() {
     opened.engine.drain(30_000).unwrap();
     let conn = Connection::open(&path).unwrap();
     let rows = || {
-        conn.prepare("SELECT s.write_cursor,s.byte_end,s.body_length,v.embedding FROM _fathomdb_vector_spans s JOIN vector_default v ON v.rowid=s.vector_rowid ORDER BY s.write_cursor").unwrap().query_map([],|r|Ok((r.get::<_,u64>(0)?,r.get::<_,u64>(1)?,r.get::<_,u64>(2)?,r.get::<_,Vec<u8>>(3)?))).unwrap().collect::<Result<Vec<_>,_>>().unwrap()
+        conn.prepare("SELECT s.write_cursor,s.byte_end,s.body_length,v.embedding FROM _fathomdb_vector_spans s JOIN _fathomdb_vector_f32 v ON v.rowid=s.vector_rowid ORDER BY s.write_cursor").unwrap().query_map([],|r|Ok((r.get::<_,u64>(0)?,r.get::<_,u64>(1)?,r.get::<_,u64>(2)?,r.get::<_,Vec<u8>>(3)?))).unwrap().collect::<Result<Vec<_>,_>>().unwrap()
     };
     let before = rows();
     assert_eq!(before.len() as u64, count);
@@ -542,7 +548,7 @@ fn span_insert_failure_rolls_back_the_entire_physical_tuple() {
     conn.execute_batch("CREATE TRIGGER reject_span BEFORE INSERT ON _fathomdb_vector_spans BEGIN SELECT RAISE(ABORT,'forced span insertion failure'); END;").unwrap();
     opened.engine.write(&[node("rollback body")]).unwrap();
     reported.wait();
-    let counts = conn.query_row("SELECT (SELECT COUNT(*) FROM _fathomdb_vector_rows),(SELECT COUNT(*) FROM vector_default),(SELECT COUNT(*) FROM _fathomdb_vector_spans),(SELECT COUNT(*) FROM _fathomdb_projection_terminal)",[],|r|Ok((r.get::<_,u64>(0)?,r.get::<_,u64>(1)?,r.get::<_,u64>(2)?,r.get::<_,u64>(3)?)));
+    let counts = conn.query_row("SELECT (SELECT COUNT(*) FROM _fathomdb_vector_rows),(SELECT COUNT(*) FROM _fathomdb_vector_row_loc),(SELECT COUNT(*) FROM _fathomdb_vector_spans),(SELECT COUNT(*) FROM _fathomdb_projection_terminal)",[],|r|Ok((r.get::<_,u64>(0)?,r.get::<_,u64>(1)?,r.get::<_,u64>(2)?,r.get::<_,u64>(3)?)));
     let dropped = conn.execute_batch("DROP TRIGGER reject_span;");
     release.wait();
     dropped.unwrap();

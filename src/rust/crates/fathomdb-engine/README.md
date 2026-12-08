@@ -15,7 +15,7 @@ and scale/stability guarantees are staged for 0.9.x and later.
 
 ## What it is
 
-A single-file SQLite database (bundled `rusqlite`, plus the `sqlite-vec` extension) with an engine
+A single-file SQLite database (bundled `rusqlite`, plus the Path A packed-BLOB Rust SIMD vector engine) with an engine
 process model layered on top:
 
 - **Canonical rows are the source of truth.** Callers write nodes and edges; the engine owns every
@@ -24,7 +24,7 @@ process model layered on top:
   declaration against the durable registry and backfills the difference. FTS5 and filterable
   projections build in the same transaction; vector and rankable targets are deferred to a
   background scheduler.
-- **Retrieval is hybrid.** FTS5 lexical search and `sqlite-vec` dense retrieval are fused, with
+- **Retrieval is hybrid.** FTS5 lexical search and Path A packed-BLOB SIMD dense retrieval are fused, with
   optional cross-encoder reranking, an optional graph-expansion arm, and a typed soft-fallback
   report when a branch cannot contribute.
 - **Provenance is mandatory.** Every canonical row carries a `SourceId`, which is what makes

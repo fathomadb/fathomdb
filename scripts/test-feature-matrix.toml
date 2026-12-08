@@ -78,6 +78,14 @@ features = ["embed-cuda", "operator"]
 
 [[entry]]
 crate = "fathomdb-engine"
+features = ["legacy-vec0-migrate", "migration-test-hooks", "operator", "test-hooks"]
+
+[[entry]]
+crate = "fathomdb-engine"
+features = ["legacy-vec0-migrate", "test-hooks"]
+
+[[entry]]
+crate = "fathomdb-engine"
 features = ["migration-test-hooks"]
 
 [[entry]]

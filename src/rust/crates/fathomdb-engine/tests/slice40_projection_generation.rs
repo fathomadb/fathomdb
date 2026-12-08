@@ -134,11 +134,11 @@ fn each_operator_rebuild_mints_a_distinct_generation() {
     let path = dir.path().join(format!("rebuild{SQLITE_SUFFIX}"));
     let opened = Engine::open(&path).unwrap();
     let initial = opened.engine.read_projection_generation_status().unwrap().generation_id;
-    opened.engine.rebuild_vec0().unwrap();
+    opened.engine.rebuild_vectors().unwrap();
     let first = opened.engine.read_projection_generation_status().unwrap();
     assert_ne!(first.generation_id, initial);
     assert_eq!(first.origin, ProjectionGenerationOriginV1::Rebuild);
-    opened.engine.rebuild_vec0().unwrap();
+    opened.engine.rebuild_vectors().unwrap();
     let second = opened.engine.read_projection_generation_status().unwrap();
     assert_ne!(second.generation_id, first.generation_id);
     assert_eq!(second.origin, ProjectionGenerationOriginV1::Rebuild);

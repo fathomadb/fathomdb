@@ -390,7 +390,7 @@ fn assert_durable(path: &Path, updated: bool, projected: bool) {
             [row.1],
             |r| r.get::<_, String>(0),
         );
-        let mut statement=conn.prepare("SELECT m.rowid,m.write_cursor,v.embedding FROM _fathomdb_vector_rows m JOIN vector_default v ON v.rowid=m.rowid WHERE m.write_cursor=?1").unwrap();
+        let mut statement=conn.prepare("SELECT m.rowid,m.write_cursor,v.embedding FROM _fathomdb_vector_rows m JOIN _fathomdb_vector_f32 v ON v.rowid=m.rowid WHERE m.write_cursor=?1").unwrap();
         let vectors = statement
             .query_map([row.1], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, Vec<u8>>(2)?))
@@ -410,7 +410,8 @@ fn assert_durable(path: &Path, updated: bool, projected: bool) {
         }
     }
     assert_eq!(
-        conn.query_row("SELECT count(*) FROM vector_default", [], |r| r.get::<_, i64>(0)).unwrap(),
+        conn.query_row("SELECT count(*) FROM _fathomdb_vector_row_loc", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
         if projected {
             if updated {
                 3

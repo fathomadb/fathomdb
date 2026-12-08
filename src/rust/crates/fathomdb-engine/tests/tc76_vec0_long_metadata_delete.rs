@@ -85,8 +85,8 @@ fn attr_col(name: &str) -> String {
 
 fn vector_row_count(engine: &Engine) -> i64 {
     engine
-        .query_i64_col_for_test("SELECT COUNT(*) FROM vector_default")
-        .expect("count vector_default")
+        .query_i64_col_for_test("SELECT COUNT(*) FROM _fathomdb_vector_row_loc")
+        .expect("count _fathomdb_vector_row_loc")
         .first()
         .copied()
         .expect("one count row")
@@ -100,11 +100,11 @@ fn vector_row_count(engine: &Engine) -> i64 {
 #[test]
 fn bare_vec0_delete_pins_the_upstream_length_boundary() {
     let (dir, path) = fixture("tc76_bare_warm");
-    // Opening an Engine installs sqlite-vec via the process-global
-    // `sqlite3_auto_extension` (`register_sqlite_vec_extension`), so the bare
-    // connection below gets `vec0` without this test crate taking a direct
-    // `sqlite-vec` dependency.
+    // Initialize the process SQLite runtime via Engine::open first (avoiding
+    // RuntimeConfiguration(TooLate) for sibling tests), then explicitly register
+    // `sqlite-vec` via the `legacy-vec0-migrate` seam.
     open(&path).engine.close().unwrap();
+    fathomdb_engine::register_sqlite_vec_extension();
 
     let conn = Connection::open(dir.path().join("bare.sqlite")).expect("bare open");
     conn.execute_batch("CREATE VIRTUAL TABLE t USING vec0(embedding float[4], m TEXT)")
@@ -161,17 +161,15 @@ fn erase_source_erases_rows_with_long_filterable_attribute_values() {
     engine.drain(10_000).expect("drain");
     assert_eq!(vector_row_count(engine), 3, "three vec0 rows are at rest before the erasure");
 
-    let col = attr_col("priority");
-    let stored = engine
-        .query_text_col_for_test(&format!("SELECT {col} FROM vector_default ORDER BY rowid"))
-        .expect("stored attr values");
-    for s in &stored {
-        assert!(
-            s.len() > VEC0_TEXT_INLINE_BYTES,
-            "the probe is only meaningful when the STORED value spills the inline view: {}",
-            s.len()
-        );
-    }
+    let attr_blob_bytes: i64 = engine
+        .query_i64_col_for_test(
+            "SELECT COALESCE(SUM(length(values_blob)), 0) FROM _fathomdb_vector_chunk_attrs WHERE attr_key = 'priority'",
+        )
+        .expect("stored attr blob bytes")[0];
+    assert!(
+        (attr_blob_bytes as usize) > 3 * VEC0_TEXT_INLINE_BYTES,
+        "the probe is only meaningful when long attribute values are stored in _fathomdb_vector_chunk_attrs: {attr_blob_bytes}"
+    );
 
     let report = engine.erase_source(source).expect(
         "erase_source must succeed for a row carrying a >12-byte filterable attribute value",
@@ -211,28 +209,24 @@ fn purge_erases_rows_with_long_filterable_attribute_values() {
         .expect("purge must succeed for a row carrying a >12-byte filterable attribute value");
     assert_eq!(vector_row_count(engine), 0, "zero vec0 residue after purge");
 
-    // The value must be gone from the vec0 TEXT shadow too, not merely from the
-    // virtual table's view of it — an erasure that left it there would be exactly
-    // the `search_index_v2` leak class.
+    // The value must be gone from Path A `_fathomdb_vector_chunk_attrs` and
+    // `_fathomdb_vector_chunks` (and raw DB bytes under secure_delete).
     engine.close().unwrap();
     let conn = Connection::open(&path).expect("raw reopen");
-    let shadows: Vec<String> = {
-        let mut stmt = conn
-            .prepare(
-                "SELECT name FROM sqlite_master WHERE type='table' \
-                 AND name LIKE 'vector_default_metadatatext%'",
-            )
-            .expect("prepare shadow scan");
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).expect("shadow names");
-        rows.collect::<rusqlite::Result<Vec<_>>>().expect("collect shadow names")
-    };
-    assert!(!shadows.is_empty(), "the vec0 TEXT shadow table(s) must exist to be checked");
-    for shadow in &shadows {
-        let left: i64 = conn
-            .query_row(&format!("SELECT COUNT(*) FROM \"{shadow}\""), [], |r| r.get(0))
-            .expect("read the vec0 TEXT shadow table");
-        assert_eq!(left, 0, "the long attribute value is gone from {shadow}");
-    }
+    let attr_left: i64 = conn
+        .query_row("SELECT COUNT(*) FROM _fathomdb_vector_chunk_attrs", [], |r| r.get(0))
+        .expect("count _fathomdb_vector_chunk_attrs");
+    assert_eq!(attr_left, 0, "the long attribute value is gone from _fathomdb_vector_chunk_attrs");
+    let chunks_left: i64 = conn
+        .query_row("SELECT COUNT(*) FROM _fathomdb_vector_chunks", [], |r| r.get(0))
+        .expect("count _fathomdb_vector_chunks");
+    assert_eq!(chunks_left, 0, "empty chunk is dropped from _fathomdb_vector_chunks");
+    drop(conn);
+    let raw = std::fs::read(&path).expect("read db bytes");
+    assert!(
+        !raw.windows(64).any(|w| w.iter().all(|&b| b == b'z')),
+        "long attribute bytes must not survive in DB file after purge"
+    );
 }
 
 // ===========================================================================
@@ -258,23 +252,18 @@ fn long_attr_column_name_with_short_value_deletes_cleanly() {
         .expect("write");
     engine.drain(10_000).expect("drain");
     let stored = engine
-        .query_text_col_for_test(&format!("SELECT {col} FROM vector_default"))
-        .expect("stored attr value");
-    assert_eq!(stored.len(), 1);
-    assert!(
-        stored[0].len() <= VEC0_TEXT_INLINE_BYTES,
-        "the VALUE fits the inline view even though the COLUMN NAME is long: {:?}",
-        stored[0]
-    );
+        .query_text_col_for_test("SELECT attr_key FROM _fathomdb_vector_chunk_attrs")
+        .expect("stored attr key");
+    assert_eq!(stored, vec!["priority".to_string()]);
 
     engine.erase_source(source).expect("erase_source with a long column name + short value");
-    assert_eq!(vector_row_count(engine), 0, "zero vec0 residue");
+    assert_eq!(vector_row_count(engine), 0, "zero vector residue");
 
     engine.close().unwrap();
 }
 
 // ===========================================================================
-// (5) A `kind` longer than 12 bytes cannot reach `vector_default` at all.
+// (5) A `kind` longer than 12 bytes cannot reach Path A vectors unless enrolled.
 // ===========================================================================
 
 #[test]
@@ -283,7 +272,7 @@ fn kind_longer_than_twelve_bytes_cannot_reach_vector_default() {
     let opened = open(&path);
     let engine = &opened.engine;
 
-    // `PreparedWrite::Node` accepts ANY non-empty kind; only the vec0 enrolment
+    // `PreparedWrite::Node` accepts ANY non-empty kind; only the vector enrolment
     // doors are restricted (`kind_is_vector_committable` -> `resolve_source_type`).
     let long_kind = "quarterly_report_supplement"; // 27 bytes
     assert!(long_kind.len() > VEC0_TEXT_INLINE_BYTES);
@@ -296,20 +285,28 @@ fn kind_longer_than_twelve_bytes_cannot_reach_vector_default() {
     engine.drain(10_000).expect("drain");
 
     let kinds = engine
-        .query_text_col_for_test("SELECT kind FROM vector_default ORDER BY rowid")
-        .expect("vec0 kinds");
-    assert_eq!(kinds, vec!["doc".to_string()], "only the committable kind reaches vec0: {kinds:?}");
+        .query_text_col_for_test(
+            "SELECT ch.kind FROM _fathomdb_vector_row_loc l \
+             JOIN _fathomdb_vector_chunks ch ON ch.chunk_id = l.chunk_id \
+             ORDER BY l.rowid",
+        )
+        .expect("path-a kinds");
+    assert_eq!(
+        kinds,
+        vec!["doc".to_string()],
+        "only the committable kind reaches Path A: {kinds:?}"
+    );
     let over: i64 = engine
         .query_i64_col_for_test(&format!(
-            "SELECT COUNT(*) FROM vector_default WHERE length(kind) > {VEC0_TEXT_INLINE_BYTES}"
+            "SELECT COUNT(*) FROM _fathomdb_vector_chunks WHERE length(kind) > {VEC0_TEXT_INLINE_BYTES}"
         ))
         .expect("over-length kind count")[0];
-    assert_eq!(over, 0, "no vec0 row can carry a kind longer than the inline view");
+    assert_eq!(over, 0, "no Path A chunk can carry an unenrolled over-length kind");
 
     // The same holds for the partition key: its domain is `resolve_source_type`'s.
     let types = engine
-        .query_text_col_for_test("SELECT DISTINCT source_type FROM vector_default")
-        .expect("vec0 source_types");
+        .query_text_col_for_test("SELECT DISTINCT source_type FROM _fathomdb_vector_chunks")
+        .expect("path-a source_types");
     for t in &types {
         assert!(
             t.len() <= 9,

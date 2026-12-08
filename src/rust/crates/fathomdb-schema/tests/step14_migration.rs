@@ -6,19 +6,6 @@
 
 use fathomdb_schema::{check_migration_accretion, migrate, SCHEMA_VERSION};
 use rusqlite::Connection;
-use std::sync::Once;
-
-fn register_sqlite_vec_once() {
-    static REGISTER: Once = Once::new();
-    REGISTER.call_once(|| unsafe {
-        let entrypoint: unsafe extern "C" fn(
-            *mut rusqlite::ffi::sqlite3,
-            *mut *mut std::os::raw::c_char,
-            *const rusqlite::ffi::sqlite3_api_routines,
-        ) -> std::os::raw::c_int = std::mem::transmute(sqlite_vec::sqlite3_vec_init as *const ());
-        rusqlite::ffi::sqlite3_auto_extension(Some(entrypoint));
-    });
-}
 
 fn user_version(conn: &Connection) -> u32 {
     conn.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0)).unwrap()
@@ -29,7 +16,6 @@ fn set_user_version(conn: &Connection, version: u32) {
 }
 
 fn migrate_fresh(conn: &Connection) {
-    register_sqlite_vec_once();
     set_user_version(conn, 1);
     migrate(conn).expect("migration must succeed");
 }
@@ -62,7 +48,6 @@ fn s14_g11_canonical_edges_has_all_five_columns() {
 #[test]
 fn s14_legacy_rows_null_safe_for_g11_columns() {
     let conn = Connection::open_in_memory().unwrap();
-    register_sqlite_vec_once();
     // Migrate only to step-13, insert a legacy edge, then apply remaining steps.
     set_user_version(&conn, 1);
     {

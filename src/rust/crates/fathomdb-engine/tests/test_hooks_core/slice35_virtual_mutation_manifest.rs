@@ -133,17 +133,17 @@ fn production_virtual_mutation_sites_remain_closed_and_owner_coupled() {
         ("\"INSERT INTO search_index_edges(", 2),
         ("\"INSERT INTO property_search_index(", 1),
         ("\"DELETE FROM property_search_index", 1),
-        // Four writer sites plus three cfg(test) fixture insertions.
-        ("\"INSERT INTO vector_default(", 7),
-        // One metadata writer plus four cfg(test) fixture updates.
-        ("\"UPDATE vector_default", 5),
+        // Path A cutover: zero production INSERT/UPDATE/DELETE against `vector_default`;
+        // legacy vec0 reshape DDL exists only behind `#[cfg(feature = "legacy-vec0-migrate")]`.
+        ("\"INSERT INTO vector_default(", 0),
+        ("\"UPDATE vector_default", 0),
         ("\"INSERT OR IGNORE INTO vector_default(", 0),
-        ("\"UPDATE {DEFAULT_VECTOR_PARTITION}", 1),
+        ("\"UPDATE {DEFAULT_VECTOR_PARTITION}", 0),
         ("\"INSERT INTO {DEFAULT_VECTOR_PARTITION}", 1),
         ("\"CREATE VIRTUAL TABLE {guard}{DEFAULT_VECTOR_PARTITION}", 1),
         ("DROP TABLE {DEFAULT_VECTOR_PARTITION}", 1),
         ("DROP TABLE vector_default", 0),
-        ("\"DELETE FROM {DEFAULT_VECTOR_PARTITION}", 1),
+        ("\"DELETE FROM {DEFAULT_VECTOR_PARTITION}", 0),
         ("\"DELETE FROM {} WHERE {}", 1),
         ("\"DELETE FROM {}\"", 1),
     ] {
@@ -200,44 +200,32 @@ fn production_virtual_mutation_sites_remain_closed_and_owner_coupled() {
         "write_vector_for_test",
         &[
             "INSERT INTO _fathomdb_vector_rows",
-            "INSERT INTO vector_default(",
-            "_fathomdb_embedder_profiles",
+            "PackedVectorStore::upsert_batch_with_source_type_on_conn",
         ],
     );
     contains_all(
         "run_pin_and_requantize_pass",
-        &["delete_vector_partition_row", "INSERT INTO vector_default("],
+        &["PackedVectorStore::requantize_bins_with_mean_on_conn"],
     );
     contains_all(
         "commit_projection_outcomes",
         &[
             "INSERT INTO _fathomdb_vector_rows",
-            "INSERT INTO vector_default(",
+            "PackedVectorStore::upsert_batch_with_source_type_on_conn",
             "record_projection_terminal",
         ],
     );
-    for owner in [
-        "slice70_mapping_fixture",
-        "slice70_future_invalidation_refreshes_native_edge_deadline",
-        "slice70_relaxed_node_windows_still_filter_expired_edges",
-    ] {
-        contains_all(owner, &["INSERT INTO vector_default("]);
-    }
     contains_all(
         "refresh_vector_eligibility_for_cursor",
-        &["vector_eligibility_for_cursor", "_fathomdb_vector_rows", "UPDATE vector_default"],
+        &[
+            "vector_eligibility_for_cursor",
+            "_fathomdb_vector_rows",
+            "PackedVectorStore::update_eligibility_for_rowid_on_conn",
+        ],
     );
     contains_all(
         "refresh_vector_attr_values_for_row",
-        &["UPDATE {DEFAULT_VECTOR_PARTITION}", "vector_attr_insert_fragments"],
-    );
-    contains_all(
-        "reshape_vector_partition_nondestructive",
-        &[
-            "DROP TABLE {DEFAULT_VECTOR_PARTITION}",
-            "vector_partition_create_sql",
-            "INSERT INTO {DEFAULT_VECTOR_PARTITION}",
-        ],
+        &["extract_vector_attrs_for_node", "PackedVectorStore::update_attrs_for_rowid_on_conn"],
     );
     contains_all(
         "erase_row_projections",

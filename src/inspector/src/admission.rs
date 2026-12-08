@@ -5,7 +5,6 @@ use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Once;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,16 +23,6 @@ pub(crate) fn fingerprint(path: &Path) -> Result<Fingerprint, &'static str> {
 }
 pub(crate) fn initialize() -> Result<(), &'static str> {
     configure_runtime(RuntimeSqliteMode::Diagnostics).map_err(|_| "runtime_configuration")?;
-    static REGISTER: Once = Once::new();
-    REGISTER.call_once(|| unsafe {
-        // The statically linked extension has SQLite's extension entry ABI.
-        let entry: unsafe extern "C" fn(
-            *mut rusqlite::ffi::sqlite3,
-            *mut *mut std::os::raw::c_char,
-            *const rusqlite::ffi::sqlite3_api_routines,
-        ) -> std::os::raw::c_int = std::mem::transmute(sqlite_vec::sqlite3_vec_init as *const ());
-        rusqlite::ffi::sqlite3_auto_extension(Some(entry));
-    });
     Ok(())
 }
 pub(crate) fn readonly(path: &Path, immutable: bool) -> Result<Connection, &'static str> {
@@ -176,7 +165,7 @@ fn manifest_columns(table: &str) -> &'static str {
         "_fathomdb_vector_rows" => "rowid,kind,write_cursor",
         "_fathomdb_vector_spans" => "vector_rowid,write_cursor,window_number,byte_start,byte_end,body_length",
         "_fathomdb_erasure_requests" => "ticket,idempotency_key,payload,phase,scope",
-        "_fathomdb_embedder_profiles" => "profile,name,revision,dimension,mean_vec",
+        "_fathomdb_embedder_profiles" => "profile,name,revision,dimension,mean_vec,chunk_rows,quant_mode,model_blob",
         "_fathomdb_embed_probe" => "probe_ordinal,probe_text,reference_vec,embedder_name,embedder_revision,dim",
         "_fathomdb_actuation_receipts" => "projection_generation_id,scope",
         "_fathomdb_actuation_receipt_source_refs" => "operation_id,ref_kind,ref_value,scope",
@@ -189,7 +178,11 @@ fn manifest_columns(table: &str) -> &'static str {
         "_fathomdb_projection_generation_current" => "singleton,generation_id",
         "search_index" | "search_index_v2" | "search_index_edges" => "body,kind,write_cursor",
         "property_search_index" => "attr_value,attr_name,write_cursor",
-        "vector_default" => "embedding,embedding_bin,source_type,kind,created_at,status",
+        "_fathomdb_vector_chunks" => "chunk_id,scope,kind,source_type,row_count,live_count,min_valid_from,max_valid_until,min_created_at,max_created_at,rowids_blob,bin_blob,active_mask,lifecycle_blob,valid_from_blob,valid_until_blob,created_at_blob,statuses_blob,quant_factors_blob",
+        "_fathomdb_vector_chunk_sq8" => "chunk_id,sq8_blob",
+        "_fathomdb_vector_chunk_attrs" => "chunk_id,attr_key,values_blob",
+        "_fathomdb_vector_row_loc" => "rowid,chunk_id,slot,created_at,status",
+        "_fathomdb_vector_f32" => "rowid,embedding",
         _ => "1",
     }
 }
@@ -222,27 +215,30 @@ fn validate_layout(c: &Connection) -> Result<(), &'static str> {
     {
         return Err("incompatible_profile");
     }
-    let sql: String = c
+    let rogue_vec0: i64 = c
         .query_row(
-            "SELECT sql FROM sqlite_master WHERE name='vector_default' AND type='table'",
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND (name='vector_default' OR name LIKE 'vector_default\\_%' ESCAPE '\\')",
             [],
             |r| r.get(0),
         )
         .map_err(|_| "malformed_vector_shape")?;
-    let sql = sql.chars().filter(|ch| !ch.is_whitespace()).collect::<String>().to_ascii_lowercase();
-    if !sql.starts_with("createvirtualtablevector_defaultusingvec0(")
-        || !sql.contains(&format!("embeddingfloat[{dimension}]"))
-        || !sql.contains(&format!("embedding_binbit[{dimension}]"))
-        || !sql.contains("source_typetextpartitionkey")
-        || !sql.contains("statustext")
-        || !sql.contains("scopetext")
-    {
+    if rogue_vec0 > 0 {
+        return Err("malformed_vector_shape");
+    }
+    let (chunk_rows, quant_mode): (i64, String) = c
+        .query_row(
+            "SELECT chunk_rows, quant_mode FROM _fathomdb_embedder_profiles WHERE profile='default'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| "malformed_vector_shape")?;
+    if chunk_rows <= 0 || !matches!(quant_mode.as_str(), "bin1_f32" | "bin1_sq8_f32") {
         return Err("malformed_vector_shape");
     }
     if name == env!("INSPECTOR_MEAN_NAME") && mean.is_none() {
         let count: u64 = c
             .query_row(
-                "SELECT count(*) FROM (SELECT rowid FROM vector_default LIMIT ?1)",
+                "SELECT count(*) FROM (SELECT rowid FROM _fathomdb_vector_f32 LIMIT ?1)",
                 [MEAN_VEC_PIN_THRESHOLD],
                 |r| r.get(0),
             )

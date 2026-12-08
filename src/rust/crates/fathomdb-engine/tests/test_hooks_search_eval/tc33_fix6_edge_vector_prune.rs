@@ -146,12 +146,20 @@ fn fix6_orphaned_edge_vector_is_pruned_on_open() {
     {
         let conn = Connection::open(&path).expect("open sqlite");
         assert_eq!(
-            count(&conn, "SELECT COUNT(*) FROM vector_default WHERE rowid = ?1", edge_cursor),
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM _fathomdb_vector_row_loc WHERE rowid = ?1",
+                edge_cursor
+            ),
             1,
             "seed: edge must have a vec0 row (cursor {edge_cursor})"
         );
         assert_eq!(
-            count(&conn, "SELECT COUNT(*) FROM vector_default WHERE rowid = ?1", node_cursor),
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM _fathomdb_vector_row_loc WHERE rowid = ?1",
+                node_cursor
+            ),
             1,
             "seed: node must have a vec0 row (cursor {node_cursor})"
         );
@@ -171,7 +179,11 @@ fn fix6_orphaned_edge_vector_is_pruned_on_open() {
             .expect("clear prune marker to re-arm");
         // Confirm the injection really left an orphan for the prune to find.
         assert_eq!(
-            count(&conn, "SELECT COUNT(*) FROM vector_default WHERE rowid = ?1", edge_cursor),
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM _fathomdb_vector_row_loc WHERE rowid = ?1",
+                edge_cursor
+            ),
             1,
             "injection: the orphaned edge vec0 row must still be present pre-prune"
         );
@@ -186,7 +198,7 @@ fn fix6_orphaned_edge_vector_is_pruned_on_open() {
 
     let conn = Connection::open(&path).expect("open sqlite");
     assert_eq!(
-        count(&conn, "SELECT COUNT(*) FROM vector_default WHERE rowid = ?1", edge_cursor),
+        count(&conn, "SELECT COUNT(*) FROM _fathomdb_vector_row_loc WHERE rowid = ?1", edge_cursor),
         0,
         "the orphaned edge vec0 row (cursor {edge_cursor}) must be pruned on open — an \
          orphan consumes a KNN candidate slot and is discarded at hydration"
@@ -194,7 +206,7 @@ fn fix6_orphaned_edge_vector_is_pruned_on_open() {
     // Guard against a vacuous "delete everything" prune: the node vector must
     // survive, in BOTH the vec0 table and its sidecar.
     assert_eq!(
-        count(&conn, "SELECT COUNT(*) FROM vector_default WHERE rowid = ?1", node_cursor),
+        count(&conn, "SELECT COUNT(*) FROM _fathomdb_vector_row_loc WHERE rowid = ?1", node_cursor),
         1,
         "the node's vec0 row (cursor {node_cursor}) must survive — the prune targets \
          only sidecar-less orphans, never node recall"
@@ -238,7 +250,7 @@ fn fix6_prune_is_a_noop_without_orphans() {
 
     let before = {
         let conn = Connection::open(&path).expect("open sqlite");
-        count(&conn, "SELECT COUNT(*) FROM vector_default WHERE rowid >= ?1", 0)
+        count(&conn, "SELECT COUNT(*) FROM _fathomdb_vector_row_loc WHERE rowid >= ?1", 0)
     };
 
     {
@@ -247,10 +259,10 @@ fn fix6_prune_is_a_noop_without_orphans() {
     }
 
     let conn = Connection::open(&path).expect("open sqlite");
-    let after = count(&conn, "SELECT COUNT(*) FROM vector_default WHERE rowid >= ?1", 0);
+    let after = count(&conn, "SELECT COUNT(*) FROM _fathomdb_vector_row_loc WHERE rowid >= ?1", 0);
     assert_eq!(before, after, "the prune must delete NOTHING when there are no orphans");
     assert_eq!(
-        count(&conn, "SELECT COUNT(*) FROM vector_default WHERE rowid = ?1", node_cursor),
+        count(&conn, "SELECT COUNT(*) FROM _fathomdb_vector_row_loc WHERE rowid = ?1", node_cursor),
         1,
         "the healthy node vec0 row must survive a re-armed prune (cursor {node_cursor})"
     );

@@ -1,19 +1,16 @@
 use crate::errors::EngineError;
 use crate::projection_registry::{
-    encode_attr_vec0_present, encode_property_vec0_metadata, extract_typed_node_property,
-    load_projection_registry, ProjectionRole, StoredProjection,
+    extract_typed_node_property, load_projection_registry, ProjectionRole, StoredProjection,
 };
 use crate::properties::{
     eval_property_value, normalize_finite_f64, validate_property_predicate, PropertyComparisonOp,
     PropertyEntityClass, PropertyPredicate, PropertyValue,
 };
-use crate::search_types::TOP_K_BIT_CANDIDATES;
 use crate::temporal::ReadView;
 #[cfg(any(test, feature = "test-hooks"))]
 use crate::vector_storage::resolve_builtin_source_type;
-use crate::vector_storage::{actual_vector_attr_columns, attr_vec0_column, resolve_source_type_on};
+use crate::vector_storage::resolve_source_type_on;
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::BTreeSet;
 
 // ===== G4 filter grammar types (Slice 35) ===============================
 
@@ -582,13 +579,6 @@ impl From<rusqlite::Error> for SnapshotFilterError {
     }
 }
 
-/// G10 — the `AND col=?n` predicate fragment appended to the phase-1 candidates
-/// `WHERE` for the present filter fields. Placeholders are numbered from `?3`
-/// (`?1` = sign-quant query, `?2` = f32 rerank query). Field order is canonical
-/// (`source_type`, `kind`, `created_after`, `status`), THEN the Slice-15e
-/// `filterable`-attribute predicates (`attr_<hex>=?n`) in `attributes` order, and
-/// is mirrored exactly by [`vector_filter_values`]. Empty for `None`/all-`None`
-/// (byte-identity path).
 fn property_comparison_sql_op(op: PropertyComparisonOp) -> &'static str {
     match op {
         PropertyComparisonOp::Eq => "=",
@@ -600,7 +590,7 @@ fn property_comparison_sql_op(op: PropertyComparisonOp) -> &'static str {
     }
 }
 
-fn is_vec0_pushable_property_predicate(pred: &PropertyPredicate) -> bool {
+fn is_packed_pushable_property_predicate(pred: &PropertyPredicate) -> bool {
     pred.op == PropertyComparisonOp::Eq
         && matches!(pred.value, PropertyValue::String(_) | PropertyValue::Bool(_))
 }
@@ -857,84 +847,8 @@ fn append_inline_attr_predicate(
     ));
 }
 
-fn vector_filter_clause(filter: Option<&SearchFilter>) -> String {
-    let Some(filter) = filter else {
-        return String::new();
-    };
-    if filter.is_unfiltered() {
-        return String::new();
-    }
-    // 0.8.20 Slice 15e — the attribute predicates encode the (arbitrary,
-    // possibly space/unicode-bearing) registry name into the byte-safe
-    // `attr_<hex>` column vec0 accepts (vec0 rejects quoted identifiers). Owned
-    // strings so they live past the closure; the shipped metadata columns are
-    // static `&str`.
-    let mut cols: Vec<(String, &str)> = Vec::new();
-    if filter.source_type.is_some() {
-        cols.push(("source_type".to_string(), "="));
-    }
-    if filter.kind.is_some() {
-        cols.push(("kind".to_string(), "="));
-    }
-    if filter.created_after.is_some() {
-        cols.push(("created_at".to_string(), ">="));
-    }
-    if filter.status.is_some() {
-        cols.push(("status".to_string(), "="));
-    }
-    for (name, _value) in &filter.attributes {
-        cols.push((attr_vec0_column(name), "="));
-    }
-    for pred in &filter.property_predicates {
-        cols.push((attr_vec0_column(&pred.key), "="));
-    }
-    let mut clause = String::new();
-    for (i, (col, op)) in cols.iter().enumerate() {
-        clause.push_str(&format!(" AND {col}{op}?{}", i + 3));
-    }
-    clause
-}
-
-/// G10 — the bound values for the present filter fields, in the SAME canonical
-/// order as [`vector_filter_clause`] so placeholder `?{n}` lines up with value
-/// `n-3`.
-pub(crate) fn vector_filter_values(filter: Option<&SearchFilter>) -> Vec<rusqlite::types::Value> {
-    use rusqlite::types::Value;
-    let mut out = Vec::new();
-    let Some(filter) = filter else {
-        return out;
-    };
-    if filter.is_unfiltered() {
-        return out;
-    }
-    if let Some(s) = &filter.source_type {
-        out.push(Value::Text(s.clone()));
-    }
-    if let Some(s) = &filter.kind {
-        out.push(Value::Text(s.clone()));
-    }
-    if let Some(c) = filter.created_after {
-        out.push(Value::Integer(c));
-    }
-    if let Some(s) = &filter.status {
-        out.push(Value::Text(s.clone()));
-    }
-    // 0.8.20 Slice 15e — attribute values, in the SAME order the clause appended
-    // the `attr_<hex>` columns (after the four metadata fields). fix-3 [P2] — the
-    // filter value is encoded `\x01 || V` to match the encoded PRESENT column
-    // value, so `attr_<hex> = enc("")` matches present-empty but NEVER the
-    // `''`-absent rows.
-    for (_name, value) in &filter.attributes {
-        out.push(Value::Text(encode_attr_vec0_present(value)));
-    }
-    for pred in &filter.property_predicates {
-        out.push(Value::Text(encode_property_vec0_metadata(Some(&pred.value))));
-    }
-    out
-}
-
 pub(crate) fn filter_needs_preselection(
-    conn: Option<&Connection>,
+    _conn: Option<&Connection>,
     filter: Option<&SearchFilter>,
     view: &ReadView,
 ) -> rusqlite::Result<bool> {
@@ -945,83 +859,33 @@ pub(crate) fn filter_needs_preselection(
     if relaxed && (!filter.attributes.is_empty() || !filter.property_predicates.is_empty()) {
         return Ok(true);
     }
-    if filter.property_predicates.iter().any(|pred| !is_vec0_pushable_property_predicate(pred)) {
+    if filter.property_predicates.iter().any(|pred| !is_packed_pushable_property_predicate(pred)) {
         return Ok(true);
-    }
-    if filter.attributes.is_empty() && filter.property_predicates.is_empty() {
-        return Ok(false);
-    }
-    let Some(conn) = conn else {
-        return Ok(false);
-    };
-    let live_cols: BTreeSet<String> = actual_vector_attr_columns(conn)?.into_iter().collect();
-    for (name, _) in &filter.attributes {
-        if !live_cols.contains(&attr_vec0_column(name)) {
-            return Ok(true);
-        }
-    }
-    for pred in &filter.property_predicates {
-        if !live_cols.contains(&attr_vec0_column(&pred.key)) {
-            return Ok(true);
-        }
     }
     Ok(false)
 }
 
-/// Build vector phase-1 SQL plus tail parameters starting at placeholder `?3`
-/// (`?1` = sign-quant query, `?2` = f32 rerank query).
+/// Build the relational preselection SQL returning candidate `write_cursor`s
+/// (`SELECT cn.write_cursor AS rowid ...`) for predicates that cannot be pushed
+/// directly into Path A chunk-attr scanning (`Ne`, ranges, numeric `Eq`, or
+/// relaxed `ReadView` inline evaluation).
 ///
-/// Unpredicated queries and `<=8`-slot `String`/`Bool` `Eq` predicates run directly
-/// inside `vec0` bit-KNN (`ORDER BY distance LIMIT TOP_K_BIT_CANDIDATES`). Non-pushable
-/// predicates (`Ne`, ranges, numeric `Eq`, slot `9+`, or relaxed `ReadView`) pre-select
-/// eligible `write_cursor`s via `canonical_property_values` (or inline `(body, properties)`)
-/// before exact L2 scoring for 100% recall beyond `TOP_K_BIT_CANDIDATES`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn build_vector_phase1_plan(
+/// Bind parameters start at `?1`.
+pub(crate) fn build_vector_preselection_sql(
     conn: Option<&Connection>,
-    filter: Option<&SearchFilter>,
-    final_limit: usize,
+    filter: &SearchFilter,
     view: &ReadView,
-    edge_now: i64,
     scope: &crate::scope::ScopePredicate,
-    include_cosine: bool,
-    elide_unscoped_vec0_filter: bool,
 ) -> rusqlite::Result<(String, Vec<rusqlite::types::Value>)> {
     use rusqlite::types::Value;
-    if !filter_needs_preselection(conn, filter, view)? {
-        // Safety invariant: `vec0` Phase-1 scope elision is strictly gated on
-        // `scope.is_unscoped()` AND caller-verified `store_only_default_scope`.
-        // Relational hydration ALWAYS retains `AND scope = ?` as defense-in-depth.
-        let omit_scope = elide_unscoped_vec0_filter && scope.is_unscoped();
-        let mut tail_params = vector_filter_values(filter);
-        let sql = build_vec0_fast_phase1_sql(
-            filter,
-            tail_params.len(),
-            final_limit,
-            view,
-            include_cosine,
-            omit_scope,
-        );
-        tail_params.push(Value::Integer(edge_now));
-        if !omit_scope {
-            let single_scope = scope.single_read_scope().unwrap_or("");
-            tail_params.push(Value::Text(single_scope.to_string()));
-        }
-        return Ok((sql, tail_params));
-    }
-
-    let filter = filter.expect("needs_preselection guarantees Some(filter)");
-    let mut tail_params: Vec<Value> = Vec::new();
-    let base_offset = 2usize; // ?1 = bin_vector, ?2 = query_vector
-    let mut scope_sql = String::new();
-    let (clause, _) = scope.sql_clause("cn.scope", base_offset + tail_params.len() + 1);
-    scope_sql.push_str(&clause);
-    scope.push_values(&mut tail_params);
+    let mut params_out: Vec<Value> = Vec::new();
+    let base_offset = 0usize;
+    let (scope_sql, _) = scope.sql_clause("cn.scope", base_offset + params_out.len() + 1);
+    scope.push_values(&mut params_out);
     let mut candidate_from = String::from("FROM canonical_nodes cn");
     let mut candidate_joins = String::new();
     let mut candidate_where = format!(
-        "WHERE (?1 IS NOT NULL OR ?1 IS NULL) \
-         AND {scope_sql} \
+        "WHERE {scope_sql} \
          AND EXISTS(SELECT 1 FROM _fathomdb_vector_rows vr WHERE vr.write_cursor = cn.write_cursor)"
     );
     let relaxed = view.include_superseded || view.include_inactive;
@@ -1035,7 +899,7 @@ pub(crate) fn build_vector_phase1_plan(
             if ordinal == 0 {
                 drove_from_cpv = true;
                 let cond =
-                    cpv_property_condition_sql(&cpv_alias, pred, base_offset, &mut tail_params);
+                    cpv_property_condition_sql(&cpv_alias, pred, base_offset, &mut params_out);
                 candidate_from = format!(
                     "FROM canonical_property_values {cpv_alias} \
                      CROSS JOIN canonical_nodes cn ON cn.write_cursor = {cpv_alias}.write_cursor"
@@ -1047,16 +911,16 @@ pub(crate) fn build_vector_phase1_plan(
                     &cpv_alias,
                     pred,
                     base_offset,
-                    &mut tail_params,
+                    &mut params_out,
                     &mut candidate_joins,
                 );
             }
         }
         for (ordinal, (name, value)) in filter.attributes.iter().enumerate() {
-            tail_params.push(Value::Text(name.clone()));
-            let name_index = base_offset + tail_params.len();
-            tail_params.push(Value::Text(value.clone()));
-            let value_index = base_offset + tail_params.len();
+            params_out.push(Value::Text(name.clone()));
+            let name_index = base_offset + params_out.len();
+            params_out.push(Value::Text(value.clone()));
+            let value_index = base_offset + params_out.len();
             let ca_alias = format!("ca_v{ordinal}");
             if ordinal == 0 && !drove_from_cpv {
                 candidate_from = format!(
@@ -1088,7 +952,7 @@ pub(crate) fn build_vector_phase1_plan(
                 value,
                 stored,
                 base_offset,
-                &mut tail_params,
+                &mut params_out,
                 &mut candidate_where,
             );
         }
@@ -1101,110 +965,84 @@ pub(crate) fn build_vector_phase1_plan(
                 pred,
                 stored,
                 base_offset,
-                &mut tail_params,
+                &mut params_out,
                 &mut candidate_where,
             );
         }
     }
 
-    let mut vec_where = String::from("WHERE 1=1");
-    let mut push_vec = |v: Value| {
-        tail_params.push(v);
-        base_offset + tail_params.len()
-    };
-    if let Some(s) = &filter.source_type {
-        let idx = push_vec(Value::Text(s.clone()));
-        vec_where.push_str(&format!(" AND v.source_type=?{idx}"));
-    }
-    if let Some(k) = &filter.kind {
-        let idx = push_vec(Value::Text(k.clone()));
-        vec_where.push_str(&format!(" AND v.kind=?{idx}"));
-    }
-    if let Some(c) = filter.created_after {
-        let idx = push_vec(Value::Integer(c));
-        vec_where.push_str(&format!(" AND v.created_at>=?{idx}"));
-    }
-    if let Some(s) = &filter.status {
-        let idx = push_vec(Value::Text(s.clone()));
-        vec_where.push_str(&format!(" AND v.status=?{idx}"));
-    }
-    vec_where.push_str(match (view.include_superseded, view.include_inactive) {
-        (false, false) => " AND v.lifecycle=0",
-        (false, true) => " AND v.lifecycle IN (0,1)",
-        (true, false) => " AND v.lifecycle IN (0,2)",
-        (true, true) => "",
-    });
-    if !view.include_out_of_window {
-        let now_idx = push_vec(Value::Integer(edge_now));
-        vec_where.push_str(&format!(" AND v.valid_from<=?{now_idx} AND v.valid_until>=?{now_idx}"));
-    }
-    let cosine_select = if include_cosine {
-        ", vec_distance_cosine(v.embedding, vec_f32(?2)) AS cos_dist"
-    } else {
-        ""
-    };
     let sql = format!(
-        "WITH candidates AS (\
-            SELECT cn.write_cursor AS rowid {candidate_from}{candidate_joins} {candidate_where}\
-         ) \
-         SELECT c.rowid, vec_distance_l2(v.embedding, vec_f32(?2)) AS l2{cosine_select} \
-         FROM candidates c JOIN vector_default v ON v.rowid=c.rowid \
-         {vec_where} \
-         ORDER BY l2 LIMIT {final_limit}"
+        "SELECT cn.write_cursor AS rowid {candidate_from}{candidate_joins} {candidate_where}"
     );
-    Ok((sql, tail_params))
+    Ok((sql, params_out))
 }
 
-fn build_vec0_fast_phase1_sql(
+/// Build the Phase-1 vector SQL + `?1`-based parameters for query-plan inspection.
+///
+/// Pushable queries (unfiltered, core metadata, and any number of declared `String`/`Bool` `Eq`
+/// predicates) scan `_fathomdb_vector_chunks` with partition/bounds pruning matching
+/// `PackedVectorStore::search_filtered_with_explain`. Non-pushable predicates (`Ne`, ranges,
+/// numeric `Eq`, or relaxed `ReadView`) return the relational preselection query from
+/// [`build_vector_preselection_sql`].
+#[cfg(any(test, feature = "test-hooks"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_vector_phase1_plan(
+    conn: Option<&Connection>,
     filter: Option<&SearchFilter>,
-    filter_value_count: usize,
-    final_limit: usize,
+    _final_limit: usize,
     view: &ReadView,
-    include_cosine: bool,
-    omit_scope: bool,
-) -> String {
-    let mut filter_clause = vector_filter_clause(filter);
-    filter_clause.push_str(match (view.include_superseded, view.include_inactive) {
-        (false, false) => " AND lifecycle=0",
-        (false, true) => " AND lifecycle IN (0,1)",
-        (true, false) => " AND lifecycle IN (0,2)",
-        (true, true) => "",
-    });
-    let index = filter_value_count + 3;
-    if !omit_scope {
-        let scope_index = index + 1;
-        filter_clause.push_str(&format!(" AND scope=?{scope_index}"));
+    edge_now: i64,
+    scope: &crate::scope::ScopePredicate,
+    _include_cosine: bool,
+    elide_unscoped_filter: bool,
+) -> rusqlite::Result<(String, Vec<rusqlite::types::Value>)> {
+    use rusqlite::types::Value;
+    if filter_needs_preselection(conn, filter, view)? {
+        let filter = filter.expect("needs_preselection guarantees Some(filter)");
+        return build_vector_preselection_sql(conn, filter, view, scope);
     }
-    let temporal = format!(" AND valid_from<=?{index} AND valid_until>=?{index}");
-    let knn = |extra: &str| {
-        format!(
-        "SELECT rowid,distance FROM vector_default WHERE embedding_bin MATCH vec_quantize_binary(vec_f32(?1)){filter_clause}{extra} ORDER BY distance LIMIT {TOP_K_BIT_CANDIDATES}"
-    )
-    };
-    let candidates = if view.include_out_of_window {
-        // Edge expiry remains mandatory when node windows are relaxed. Each
-        // disjoint arm contributes enough candidates for the same global cap.
-        let nodes = knn(" AND kind!='edge_fact'");
-        let edges = knn(&format!(" AND kind='edge_fact'{temporal}"));
-        format!("SELECT rowid FROM (SELECT * FROM ({nodes}) UNION ALL SELECT * FROM ({edges})) ORDER BY distance LIMIT {TOP_K_BIT_CANDIDATES}")
-    } else {
-        knn(&temporal)
-    };
-    let cosine_select = if include_cosine {
-        ", vec_distance_cosine(v.embedding, vec_f32(?2)) AS cos_dist"
-    } else {
-        ""
-    };
-    format!(
-        "WITH candidates AS ({candidates})
-         SELECT c.rowid, vec_distance_l2(v.embedding, vec_f32(?2)) AS l2{cosine_select}
-         FROM candidates c JOIN vector_default v ON v.rowid=c.rowid
-         ORDER BY l2 LIMIT {final_limit}"
-    )
+
+    let mut sql = String::from(
+        "SELECT chunk_id, kind, row_count, rowids_blob, bin_blob, active_mask, \
+                lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob, \
+                statuses_blob \
+         FROM _fathomdb_vector_chunks \
+         WHERE live_count > 0",
+    );
+    let mut params_out: Vec<Value> = Vec::new();
+    let omit_scope = elide_unscoped_filter && scope.is_unscoped();
+    if !omit_scope {
+        let (clause, _) = scope.sql_clause("scope", params_out.len() + 1);
+        scope.push_values(&mut params_out);
+        sql.push_str(&format!(" AND {clause}"));
+    }
+    if let Some(f) = filter {
+        if let Some(k) = &f.kind {
+            params_out.push(Value::Text(k.clone()));
+            sql.push_str(&format!(" AND kind = ?{}", params_out.len()));
+        }
+        if let Some(st) = &f.source_type {
+            params_out.push(Value::Text(st.clone()));
+            sql.push_str(&format!(" AND source_type = ?{}", params_out.len()));
+        }
+        if !view.include_out_of_window || f.kind.as_deref() == Some("edge_fact") {
+            params_out.push(Value::Integer(edge_now));
+            let idx = params_out.len();
+            sql.push_str(&format!(" AND min_valid_from <= ?{idx} AND max_valid_until >= ?{idx}"));
+        }
+        if let Some(ca) = f.created_after {
+            params_out.push(Value::Integer(ca));
+            sql.push_str(&format!(" AND max_created_at >= ?{}", params_out.len()));
+        }
+    } else if !view.include_out_of_window {
+        params_out.push(Value::Integer(edge_now));
+        let idx = params_out.len();
+        sql.push_str(&format!(" AND min_valid_from <= ?{idx} AND max_valid_until >= ?{idx}"));
+    }
+    Ok((sql, params_out))
 }
 
-/// Build native metadata eligibility inside phase-1 KNN before its candidate cap.
-/// Attribute/filter bindings retain their original positions; frozen time follows them.
+/// Build the Phase-1 vector SQL for test inspection.
 #[cfg(any(test, feature = "test-hooks"))]
 pub(crate) fn build_vector_phase1_sql(
     filter: Option<&SearchFilter>,
@@ -1214,16 +1052,7 @@ pub(crate) fn build_vector_phase1_sql(
     let scope = crate::scope::ScopePredicate::unscoped();
     build_vector_phase1_plan(None, filter, final_limit, view, 0, &scope, false, false)
         .map(|(sql, _)| sql)
-        .unwrap_or_else(|_| {
-            build_vec0_fast_phase1_sql(
-                filter,
-                vector_filter_values(filter).len(),
-                final_limit,
-                view,
-                false,
-                false,
-            )
-        })
+        .unwrap_or_default()
 }
 
 /// Compile node eligibility into SQL that executes before ranking or limits.
@@ -1260,14 +1089,14 @@ pub(crate) fn append_node_eligibility_sql(
     if let Some(value) = filter.created_after {
         let index = bind(Value::Integer(value));
         sql.push_str(&format!(
-            " AND EXISTS(SELECT 1 FROM vector_default vm WHERE vm.rowid = {alias}.write_cursor \
+            " AND EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc vm WHERE vm.rowid = {alias}.write_cursor \
              AND vm.created_at >= ?{index})"
         ));
     }
     if let Some(value) = &filter.status {
         let index = bind(Value::Text(value.clone()));
         sql.push_str(&format!(
-            " AND EXISTS(SELECT 1 FROM vector_default vm WHERE vm.rowid = {alias}.write_cursor \
+            " AND EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc vm WHERE vm.rowid = {alias}.write_cursor \
              AND vm.status = ?{index})"
         ));
     }
@@ -1377,14 +1206,14 @@ pub(crate) fn append_edge_eligibility_sql(
     if let Some(value) = filter.created_after {
         let index = bind(Value::Integer(value));
         sql.push_str(&format!(
-            " AND EXISTS(SELECT 1 FROM vector_default vm WHERE vm.rowid = {alias}.write_cursor \
+            " AND EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc vm WHERE vm.rowid = {alias}.write_cursor \
              AND vm.created_at >= ?{index})"
         ));
     }
     if let Some(value) = &filter.status {
         let index = bind(Value::Text(value.clone()));
         sql.push_str(&format!(
-            " AND EXISTS(SELECT 1 FROM vector_default vm WHERE vm.rowid = {alias}.write_cursor \
+            " AND EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc vm WHERE vm.rowid = {alias}.write_cursor \
              AND vm.status = ?{index})"
         ));
     }
@@ -1624,7 +1453,7 @@ pub(crate) fn text_hit_passes_filter(
     if filter.created_after.is_some() || filter.status.is_some() {
         let meta: Option<(i64, Option<String>)> = tx
             .query_row(
-                "SELECT created_at, status FROM vector_default WHERE rowid = ?1 LIMIT 1",
+                "SELECT created_at, status FROM _fathomdb_vector_row_loc WHERE rowid = ?1 LIMIT 1",
                 [id as i64],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?)),
             )
@@ -1834,7 +1663,7 @@ pub(crate) fn edge_fts_hit_passes_filter(
     if filter.created_after.is_some() || filter.status.is_some() {
         let meta: Option<(i64, Option<String>)> = tx
             .query_row(
-                "SELECT created_at, status FROM vector_default WHERE rowid = ?1 LIMIT 1",
+                "SELECT created_at, status FROM _fathomdb_vector_row_loc WHERE rowid = ?1 LIMIT 1",
                 [write_cursor as i64],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?)),
             )
@@ -1924,28 +1753,48 @@ mod slice85_boundary_tests {
 #[cfg(test)]
 #[test]
 fn slice70_relaxed_node_windows_still_filter_expired_edges() {
+    use crate::packed_vector::{PackedSearchFilter, PackedVecItem, PackedVectorStore};
     let conn = crate::vector_storage::slice70_mapping_fixture(false);
-    conn.execute("UPDATE vector_default SET valid_from=?1 WHERE rowid=101", [i64::MAX]).unwrap();
-    let vector = serde_json::to_string(&vec![1.0f32; 8]).unwrap();
-    for id in 1000..1201 {
-        conn.execute("INSERT INTO vector_default(rowid,embedding,embedding_bin,source_type,kind,created_at,status,lifecycle,valid_from,valid_until,scope) VALUES(?1,vec_f32(?2),vec_quantize_binary(vec_f32(?2)),'edge_fact','edge_fact',0,'',0,-9223372036854775808,0,'')",params![id,vector]).unwrap();
-    }
-    let view = ReadView { include_out_of_window: true, ..ReadView::default() };
-    let sql = build_vector_phase1_sql(None, 192, &view);
-    let mut stmt = conn.prepare(&sql).unwrap();
-    let mut values =
-        vec![rusqlite::types::Value::Text(vector.clone()), rusqlite::types::Value::Text(vector)];
-    if stmt.parameter_count() == 4 {
-        values.push(rusqlite::types::Value::Integer(1));
-        values.push(rusqlite::types::Value::Text(String::new()));
-    } else if stmt.parameter_count() == 3 {
-        values.push(rusqlite::types::Value::Integer(1));
-    }
-    let mut ids = stmt
-        .query_map(rusqlite::params_from_iter(values), |r| r.get::<_, i64>(0))
-        .unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>()
+    PackedVectorStore::update_eligibility_for_rowid_on_conn(&conn, 101, 0, i64::MAX, i64::MAX)
         .unwrap();
+    let vector = vec![1.0f32; 8];
+    let edge_items: Vec<PackedVecItem<'_>> = (1000..1201i64)
+        .map(|id| PackedVecItem {
+            rowid: id,
+            vector: &vector,
+            lifecycle: 0,
+            valid_from: i64::MIN,
+            valid_until: 0,
+            created_at: 0,
+            status: "",
+            attrs: &[],
+        })
+        .collect();
+    PackedVectorStore::upsert_batch_with_source_type_on_conn(
+        &conn,
+        "",
+        "edge_fact",
+        "edge_fact",
+        &edge_items,
+    )
+    .unwrap();
+    let default_scopes = [""];
+    let filter = PackedSearchFilter {
+        scopes: Some(&default_scopes),
+        kind: None,
+        source_type: None,
+        created_after: None,
+        status: None,
+        include_superseded: false,
+        include_inactive: false,
+        include_out_of_window: true,
+        edge_now: 1,
+        attr_equals: &[],
+    };
+    let hits =
+        PackedVectorStore::search_filtered_with_explain(&conn, &filter, &vector, 200, 192, false)
+            .unwrap();
+    let mut ids: Vec<i64> = hits.into_iter().map(|h| h.rowid).collect();
     ids.sort_unstable();
     assert_eq!(ids, [101, 102]);
 }
@@ -1953,109 +1802,100 @@ fn slice70_relaxed_node_windows_still_filter_expired_edges() {
 #[cfg(test)]
 #[test]
 fn slice70_native_view_matrix_and_endpoint_bounds() {
+    use crate::packed_vector::{PackedSearchFilter, PackedVectorStore};
     let conn = crate::vector_storage::slice70_mapping_fixture(false);
-    let vector = serde_json::to_string(&vec![1.0f32; 8]).unwrap();
-    for code in 0..4i64 {
-        for id in [101, 102] {
-            conn.execute(
-                "UPDATE vector_default SET lifecycle=?1 WHERE rowid=?2",
-                params![code, id],
+    let vector = vec![1.0f32; 8];
+    let default_scopes = [""];
+    for code in 0..4u8 {
+        for id in [101i64, 102] {
+            PackedVectorStore::update_eligibility_for_rowid_on_conn(
+                &conn,
+                id,
+                code,
+                i64::MIN,
+                i64::MAX,
             )
             .unwrap();
         }
         for superseded in [false, true] {
             for inactive in [false, true] {
-                let view = ReadView {
+                let filter = PackedSearchFilter {
+                    scopes: Some(&default_scopes),
+                    kind: Some("doc"),
+                    source_type: Some("article"),
+                    created_after: Some(0),
+                    status: Some(""),
                     include_superseded: superseded,
                     include_inactive: inactive,
                     include_out_of_window: superseded ^ inactive,
-                    ..ReadView::default()
+                    edge_now: 1,
+                    attr_equals: &[],
                 };
-                let filter = SearchFilter {
-                    kind: Some("doc".into()),
-                    source_type: Some("article".into()),
-                    created_after: Some(0),
-                    status: Some(String::new()),
-                    ..SearchFilter::default()
-                };
-                let sql = build_vector_phase1_sql(Some(&filter), 192, &view);
-                let mut values = vec![
-                    rusqlite::types::Value::Text(vector.clone()),
-                    rusqlite::types::Value::Text(vector.clone()),
-                ];
-                values.extend(vector_filter_values(Some(&filter)));
-                values.push(rusqlite::types::Value::Integer(1));
-                values.push(rusqlite::types::Value::Text(String::new()));
-                let ids = conn
-                    .prepare(&sql)
-                    .unwrap()
-                    .query_map(rusqlite::params_from_iter(values), |r| r.get::<_, i64>(0))
-                    .unwrap()
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .unwrap();
+                let hits = PackedVectorStore::search_filtered_with_explain(
+                    &conn, &filter, &vector, 200, 192, false,
+                )
+                .unwrap();
                 let expected = (superseded || code & 2 == 0) && (inactive || code & 1 == 0);
-                assert_eq!(ids.len(), if expected { 2 } else { 0 }, "code{code} {view:?}");
+                assert_eq!(
+                    hits.len(),
+                    if expected { 2 } else { 0 },
+                    "code={code} superseded={superseded} inactive={inactive}"
+                );
             }
         }
-    }
-    for id in [101, 102] {
-        conn.execute("UPDATE vector_default SET lifecycle=0 WHERE rowid=?1", [id]).unwrap();
     }
     for (from, until) in
         [(None, None), (None, Some(i64::MIN)), (None, Some(i64::MAX)), (Some(i64::MAX), None)]
     {
         let (lower, upper) = crate::vector_storage::vector_validity_bounds(from, until);
-        for id in [101, 102] {
-            conn.execute(
-                "UPDATE vector_default SET valid_from=?1,valid_until=?2 WHERE rowid=?3",
-                params![lower, upper, id],
-            )
-            .unwrap();
+        for id in [101i64, 102] {
+            PackedVectorStore::update_eligibility_for_rowid_on_conn(&conn, id, 0, lower, upper)
+                .unwrap();
         }
         for now in [i64::MIN, -1, 0, i64::MAX] {
-            let sql = build_vector_phase1_sql(None, 192, &ReadView::default());
-            let ids = conn
-                .prepare(&sql)
-                .unwrap()
-                .query_map(params![vector, vector, now, ""], |r| r.get::<_, i64>(0))
-                .unwrap()
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .unwrap();
+            let filter = PackedSearchFilter {
+                scopes: Some(&default_scopes),
+                kind: None,
+                source_type: None,
+                created_after: None,
+                status: None,
+                include_superseded: false,
+                include_inactive: false,
+                include_out_of_window: false,
+                edge_now: now,
+                attr_equals: &[],
+            };
+            let hits = PackedVectorStore::search_filtered_with_explain(
+                &conn, &filter, &vector, 200, 192, false,
+            )
+            .unwrap();
             let expected = from.is_none_or(|v| v <= now) && until.is_none_or(|v| v > now);
-            assert_eq!(ids.len(), if expected { 2 } else { 0 }, "{from:?} {until:?} at{now}");
+            assert_eq!(hits.len(), if expected { 2 } else { 0 }, "{from:?} {until:?} at{now}");
         }
     }
 }
 
 #[cfg(test)]
 #[test]
-fn wp40d_vector_phase1_plan_include_cosine_sql_invariance() {
+fn wp40d_vector_phase1_plan_path_a_fast_vs_preselection() {
     let scope = crate::scope::ScopePredicate::unscoped();
     let default_view = ReadView::default();
 
-    // 1. Fast path with include_cosine = false emits ZERO vec_distance_cosine
-    let (sql_off, _) =
+    // 1. Fast path scans `_fathomdb_vector_chunks` with zero `vector_default` / `vec0`.
+    let (sql_fast, _) =
         build_vector_phase1_plan(None, None, 10, &default_view, 0, &scope, false, false).unwrap();
-    assert!(!sql_off.contains("vec_distance_cosine"), "explain=false SQL must not eval cosine");
-    assert!(sql_off.contains("ORDER BY l2 LIMIT 10"));
+    assert!(sql_fast.contains("FROM _fathomdb_vector_chunks"));
+    assert!(!sql_fast.contains("vector_default"));
+    assert!(!sql_fast.contains("vec_distance_cosine"));
 
-    // 2. Fast path with include_cosine = true emits cos_dist and keeps ORDER BY l2
-    let (sql_on, _) =
-        build_vector_phase1_plan(None, None, 10, &default_view, 0, &scope, true, false).unwrap();
-    assert!(sql_on.contains("vec_distance_cosine(v.embedding, vec_f32(?2)) AS cos_dist"));
-    assert!(sql_on.contains("ORDER BY l2 LIMIT 10"));
+    // 2. Pushable Eq string/bool predicates (even >8) stay on the Path A fast path.
+    let many_attrs_filter = SearchFilter {
+        attributes: (0..12).map(|i| (format!("attr_{i}"), format!("v{i}"))).collect(),
+        ..SearchFilter::default()
+    };
+    assert!(!filter_needs_preselection(None, Some(&many_attrs_filter), &default_view).unwrap());
 
-    // 3. Fast path with include_out_of_window = true also emits cos_dist when true
-    let oow_view = ReadView { include_out_of_window: true, ..ReadView::default() };
-    let (oow_off, _) =
-        build_vector_phase1_plan(None, None, 10, &oow_view, 0, &scope, false, false).unwrap();
-    let (oow_on, _) =
-        build_vector_phase1_plan(None, None, 10, &oow_view, 0, &scope, true, false).unwrap();
-    assert!(!oow_off.contains("vec_distance_cosine"));
-    assert!(oow_on.contains("vec_distance_cosine(v.embedding, vec_f32(?2)) AS cos_dist"));
-    assert!(oow_on.contains("ORDER BY l2 LIMIT 10"));
-
-    // 4. Preselection path (Ne predicate) emits cos_dist ONLY when include_cosine = true
+    // 3. Preselection path (Ne predicate) uses `canonical_property_values` with zero `vector_default`.
     let preselect_filter = SearchFilter {
         property_predicates: vec![crate::properties::PropertyPredicate {
             key: "score".into(),
@@ -2064,7 +1904,8 @@ fn wp40d_vector_phase1_plan_include_cosine_sql_invariance() {
         }],
         ..SearchFilter::default()
     };
-    let (pre_off, _) = build_vector_phase1_plan(
+    assert!(filter_needs_preselection(None, Some(&preselect_filter), &default_view).unwrap());
+    let (pre_sql, _) = build_vector_phase1_plan(
         None,
         Some(&preselect_filter),
         10,
@@ -2075,64 +1916,52 @@ fn wp40d_vector_phase1_plan_include_cosine_sql_invariance() {
         false,
     )
     .unwrap();
-    let (pre_on, _) = build_vector_phase1_plan(
-        None,
-        Some(&preselect_filter),
-        10,
-        &default_view,
-        0,
-        &scope,
-        true,
-        false,
-    )
-    .unwrap();
-    assert!(!pre_off.contains("vec_distance_cosine"));
-    assert!(pre_on.contains("vec_distance_cosine(v.embedding, vec_f32(?2)) AS cos_dist"));
-    assert!(pre_on.contains("ORDER BY l2 LIMIT 10"));
+    assert!(pre_sql.contains("FROM canonical_property_values"));
+    assert!(!pre_sql.contains("vector_default"));
 }
 
 #[cfg(test)]
 #[test]
-fn vec0_phase1_scope_elision_is_strictly_gated_on_unscoped_policy() {
+fn path_a_phase1_scope_elision_is_strictly_gated_on_unscoped_policy() {
     let unscoped = crate::scope::ScopePredicate::unscoped();
     let scoped = crate::scope::ScopePredicate::single_for_query("team-a");
     let default_view = ReadView::default();
 
-    // Unscoped + elide=true omits `AND scope=?` and drops the scope bind param.
+    // Unscoped + elide=true omits `AND scope =` and drops the scope bind param.
     let (unscoped_elided_sql, unscoped_elided_params) =
         build_vector_phase1_plan(None, None, 10, &default_view, 42, &unscoped, false, true)
             .unwrap();
     assert!(
-        !unscoped_elided_sql.contains("AND scope="),
-        "elided unscoped SQL must omit vec0 scope filter: {unscoped_elided_sql}"
+        !unscoped_elided_sql.contains("AND scope"),
+        "elided unscoped SQL must omit scope filter: {unscoped_elided_sql}"
     );
     assert_eq!(unscoped_elided_params, vec![rusqlite::types::Value::Integer(42)]);
 
-    // Unscoped + elide=false retains `AND scope=?4` and binds `""`.
+    // Unscoped + elide=false retains `AND scope = ?1` and binds `""`.
     let (unscoped_kept_sql, unscoped_kept_params) =
         build_vector_phase1_plan(None, None, 10, &default_view, 42, &unscoped, false, false)
             .unwrap();
     assert!(
-        unscoped_kept_sql.contains("AND scope=?4"),
-        "non-elided unscoped SQL must keep vec0 scope filter: {unscoped_kept_sql}"
+        unscoped_kept_sql.contains("AND scope = ?1"),
+        "non-elided unscoped SQL must keep scope filter: {unscoped_kept_sql}"
     );
     assert_eq!(
         unscoped_kept_params,
-        vec![rusqlite::types::Value::Integer(42), rusqlite::types::Value::Text(String::new())]
+        vec![rusqlite::types::Value::Text(String::new()), rusqlite::types::Value::Integer(42)]
     );
 
-    // Scoped + elide=true MUST STILL fail closed and keep `AND scope=?4`!
+    // Scoped + elide=true MUST STILL fail closed and keep `AND scope = ?1`!
     let (scoped_sql, scoped_params) =
         build_vector_phase1_plan(None, None, 10, &default_view, 42, &scoped, false, true).unwrap();
     assert!(
-        scoped_sql.contains("AND scope=?4"),
-        "scoped policy must NEVER elide vec0 scope filter even when elide=true: {scoped_sql}"
+        scoped_sql.contains("AND scope = ?1"),
+        "scoped policy must NEVER elide scope filter even when elide=true: {scoped_sql}"
     );
     assert_eq!(
         scoped_params,
         vec![
-            rusqlite::types::Value::Integer(42),
             rusqlite::types::Value::Text("team-a".to_string()),
+            rusqlite::types::Value::Integer(42),
         ]
     );
 }

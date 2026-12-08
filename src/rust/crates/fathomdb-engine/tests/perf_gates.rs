@@ -884,19 +884,24 @@ fn ac_013b_recall_at_10_floor() {
         let vector_json = serde_json::to_string(&vector).expect("json");
 
         let mut gt_rowid_stmt = conn
-            .prepare(
-                "SELECT rowid
-                 FROM vector_default
-                 WHERE embedding MATCH vec_f32(?1)
-                 ORDER BY distance
-                 LIMIT 10",
-            )
+            .prepare("SELECT rowid, embedding FROM _fathomdb_vector_f32")
             .expect("prepare gt rowid");
-        let gt_rowids: Vec<i64> = gt_rowid_stmt
-            .query_map([&vector_json], |row| row.get::<_, i64>(0))
+        let mut gt_scored: Vec<(f32, i64)> = gt_rowid_stmt
+            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)))
             .expect("gt rowid query")
             .filter_map(|r| r.ok())
+            .map(|(id, blob)| {
+                let mut sum = 0.0f32;
+                for (c, &qv) in blob.chunks_exact(4).zip(vector.iter()) {
+                    let d = f32::from_le_bytes([c[0], c[1], c[2], c[3]]) - qv;
+                    sum += d * d;
+                }
+                (sum.sqrt(), id)
+            })
             .collect();
+        gt_scored.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let gt_rowids: Vec<i64> = gt_scored.into_iter().take(10).map(|(_, id)| id).collect();
+        let _ = vector_json;
 
         let mut body_stmt = conn
             .prepare("SELECT body FROM canonical_nodes WHERE write_cursor = ?1 LIMIT 1")
@@ -1775,9 +1780,9 @@ fn ac_a3_explain_query_plan() {
     // Use rusqlite::params! with one dummy value per ?1 slot.
     let statements: &[(&str, &str, &str)] = &[
         (
-            "vec0_match",
-            "SELECT rowid FROM vector_default WHERE embedding MATCH vec_f32(?1) ORDER BY distance LIMIT 10",
-            "SELECT rowid FROM vector_default WHERE embedding MATCH vec_f32('[1.0,0.0,0.0]') ORDER BY distance LIMIT 10",
+            "path_a_chunk_scan",
+            "SELECT chunk_id FROM _fathomdb_vector_chunks WHERE scope = ?1 AND live_count > 0",
+            "SELECT chunk_id FROM _fathomdb_vector_chunks WHERE scope = '' AND live_count > 0",
         ),
         (
             "canonical_lookup",
@@ -1828,7 +1833,10 @@ fn ac_a3_explain_query_plan() {
         for row in &rows {
             out.push_str(&format!("  {row}\n"));
             // Flag SCAN on canonical_nodes or search_index without SEARCH — potential regression.
-            if row.contains("SCAN") && !row.contains("vec0") && !row.contains("fts5") {
+            if row.contains("SCAN")
+                && !row.contains("_fathomdb_vector_chunks")
+                && !row.contains("fts5")
+            {
                 regression = true;
                 out.push_str("  *** REGRESSION CANDIDATE: unexpected SCAN ***\n");
             }

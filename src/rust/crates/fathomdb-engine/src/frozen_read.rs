@@ -1823,7 +1823,6 @@ mod tests {
             "../../../../../tests/fixtures/slice40_frozen_context_v2.json"
         ))
         .unwrap();
-        crate::register_sqlite_vec_extension();
         let mut connection = Connection::open_in_memory().unwrap();
         migrate_with_steps(&connection, &MIGRATIONS[..32]).unwrap();
         connection
@@ -1837,8 +1836,6 @@ mod tests {
                     crate::open::DEFAULT_EMBEDDER_DIMENSION
                 ],
             )
-            .unwrap();
-        crate::ensure_vector_partition(&connection, crate::open::DEFAULT_EMBEDDER_DIMENSION)
             .unwrap();
         crate::projection_generation::bootstrap(&mut connection, 32, false).unwrap();
         let (old_id, declaration): (String, String) = connection
@@ -1908,7 +1905,6 @@ mod tests {
     #[test]
     fn schema33_cutover_rejects_a_schema32_token_after_untracked_state_mutation() {
         crate::configure_runtime_for_open().unwrap();
-        crate::register_sqlite_vec_extension();
         let mut connection = Connection::open_in_memory().unwrap();
         migrate_with_steps(&connection, &MIGRATIONS[..32]).unwrap();
         connection
@@ -1922,8 +1918,6 @@ mod tests {
                     crate::open::DEFAULT_EMBEDDER_DIMENSION
                 ],
             )
-            .unwrap();
-        crate::ensure_vector_partition(&connection, crate::open::DEFAULT_EMBEDDER_DIMENSION)
             .unwrap();
         crate::projection_generation::bootstrap(&mut connection, 32, false).unwrap();
         connection

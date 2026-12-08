@@ -38,7 +38,7 @@
 //!
 //! **Slice 27 fix-1 (method level).** The codex [P1] found the type-only audit
 //! missed the inherent **methods** on the re-exported `fathomdb::Engine`
-//! (`rebuild_projections`/`rebuild_vec0` carried a recovery-denylist name;
+//! (`rebuild_projections`/`rebuild_vectors` carried a recovery-denylist name;
 //! `execute_for_test` was raw SQL). Per HITL Option B the operator/recovery seam
 //! is now feature-gated (`operator`), so the **default** facade `Engine` exposes
 //! no recovery-name method and no raw-SQL method. Method **absence** is pinned by
@@ -276,7 +276,7 @@ fn t_074_operator_seam_resolves_with_feature() {
 
     // The operator/recovery METHODS resolve (as fn-item paths; not called).
     let _ = fathomdb::Engine::rebuild_projections;
-    let _ = fathomdb::Engine::rebuild_vec0;
+    let _ = fathomdb::Engine::rebuild_vectors;
     let _ = fathomdb::Engine::excise_source;
     let _ = fathomdb::Engine::orphan_provenance;
     let _ = fathomdb::Engine::check_integrity;

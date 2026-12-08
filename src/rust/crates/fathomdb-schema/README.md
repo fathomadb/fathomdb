@@ -42,12 +42,13 @@ current public write surface.
 
 ## What it contains
 
-- `SCHEMA_VERSION` — **40** in `0.8.35` (**39** in published `0.8.32`), the
+- `SCHEMA_VERSION` — **41** on `dev/0.8.36` (**40** in published `0.8.34`/`0.8.35`), the
   current bootstrap version and exact nonempty-store version accepted by
   default `CurrentOnly` open.
-- `TABLE_MANIFEST` — the single-source table/shadow/trigger manifest (**36**
-  named tables — 31 regular including `_fathomdb_schema_migrations` and
-  `_fathomdb_scope_visibility_watermarks`, plus 5 FTS5/vec0 virtual tables — and
+- `TABLE_MANIFEST` — the single-source table/shadow/trigger manifest (**40**
+  named tables — 36 regular including `_fathomdb_schema_migrations`,
+  `_fathomdb_scope_visibility_watermarks`, and the 5 Path A `_fathomdb_vector_*`
+  packed-BLOB tables, plus 4 FTS5 virtual tables — and
   **20** visibility-trigger tables / **60** triggers).
 - `MIGRATIONS` — the ordered, append-only migration registry. Each entry is a named step; the
   registry is accretion-checked, so an already-released step cannot be edited in place.

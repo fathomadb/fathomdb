@@ -2,22 +2,9 @@
 
 use fathomdb_schema::{migrate, migrate_with_steps, Migration, MIGRATIONS, SCHEMA_VERSION};
 use rusqlite::Connection;
-use std::sync::Once;
 
 const NODE_CURSOR_INDEX: &str = "canonical_nodes_write_cursor_idx";
 const EDGE_CURSOR_INDEX: &str = "canonical_edges_write_cursor_idx";
-
-fn register_sqlite_vec_once() {
-    static REGISTER: Once = Once::new();
-    REGISTER.call_once(|| unsafe {
-        let entrypoint: unsafe extern "C" fn(
-            *mut rusqlite::ffi::sqlite3,
-            *mut *mut std::os::raw::c_char,
-            *const rusqlite::ffi::sqlite3_api_routines,
-        ) -> std::os::raw::c_int = std::mem::transmute(sqlite_vec::sqlite3_vec_init as *const ());
-        rusqlite::ffi::sqlite3_auto_extension(Some(entrypoint));
-    });
-}
 
 fn steps_through(limit: u32) -> Vec<Migration> {
     MIGRATIONS.iter().filter(|step| step.step_id <= limit).cloned().collect()
@@ -46,7 +33,6 @@ fn assert_join_indexes(connection: &Connection) {
 
 #[test]
 fn fresh_database_installs_both_unconditional_cursor_indexes() {
-    register_sqlite_vec_once();
     let connection = Connection::open_in_memory().unwrap();
 
     migrate(&connection).unwrap();
@@ -60,7 +46,6 @@ fn fresh_database_installs_both_unconditional_cursor_indexes() {
 
 #[test]
 fn schema_25_upgrade_installs_both_unconditional_cursor_indexes() {
-    register_sqlite_vec_once();
     let connection = Connection::open_in_memory().unwrap();
     migrate_with_steps(&connection, &steps_through(25)).unwrap();
     assert_eq!(

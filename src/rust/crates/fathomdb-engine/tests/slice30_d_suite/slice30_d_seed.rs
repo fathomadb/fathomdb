@@ -71,7 +71,7 @@ fn seed_driver_commits_real_rows_in_1000_row_batches_without_interbatch_drain() 
         let connection =
             Connection::open_with_flags(&store, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let counts: (usize, usize, usize) = connection.query_row(
-            "SELECT (SELECT COUNT(*) FROM canonical_nodes WHERE kind='doc'), (SELECT COUNT(*) FROM vector_default), (SELECT COUNT(*) FROM _fathomdb_projection_terminal WHERE state='up_to_date')",
+            "SELECT (SELECT COUNT(*) FROM canonical_nodes WHERE kind='doc'), (SELECT COUNT(*) FROM _fathomdb_vector_row_loc), (SELECT COUNT(*) FROM _fathomdb_projection_terminal WHERE state='up_to_date')",
             [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).unwrap();
         assert_eq!(counts, (n, n, n), "seed omitted actual canonical/projected/terminal rows");

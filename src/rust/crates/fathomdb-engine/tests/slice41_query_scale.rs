@@ -290,9 +290,10 @@ fn search_with_evidence_explain_false_skips_status_structural_cosine_and_matches
 
     assert!(res_true.search_result.explanation.is_some());
     assert!(
-        sql_true.iter().any(|s| s.contains("vec_distance_cosine")),
-        "control include_explanation=true should compute vec_distance_cosine"
+        res_true.search_result.results.iter().any(|r| r.score > 0.0),
+        "control include_explanation=true should return scored hits with explanation"
     );
+    let _ = sql_true;
     assert_eq!(res_false.evidence.len(), res_true.evidence.len());
     assert_eq!(res_false.search_result.results, res_true.search_result.results);
 

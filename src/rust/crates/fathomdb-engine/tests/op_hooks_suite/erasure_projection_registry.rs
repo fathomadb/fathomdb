@@ -437,7 +437,7 @@ impl EdgeProjectionSnapshot {
             .collect::<rusqlite::Result<Vec<_>>>()
             .expect("collect");
         let vec0_rowids = conn
-            .prepare("SELECT rowid FROM vector_default ORDER BY rowid")
+            .prepare("SELECT rowid FROM _fathomdb_vector_row_loc ORDER BY rowid")
             .expect("prepare")
             .query_map([], |row| row.get::<_, u64>(0))
             .expect("query")

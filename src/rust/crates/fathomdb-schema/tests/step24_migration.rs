@@ -27,19 +27,6 @@ use fathomdb_schema::{
     check_migration_accretion, migrate_with_steps, Migration, MIGRATIONS, SCHEMA_VERSION,
 };
 use rusqlite::Connection;
-use std::sync::Once;
-
-fn register_sqlite_vec_once() {
-    static REGISTER: Once = Once::new();
-    REGISTER.call_once(|| unsafe {
-        let entrypoint: unsafe extern "C" fn(
-            *mut rusqlite::ffi::sqlite3,
-            *mut *mut std::os::raw::c_char,
-            *const rusqlite::ffi::sqlite3_api_routines,
-        ) -> std::os::raw::c_int = std::mem::transmute(sqlite_vec::sqlite3_vec_init as *const ());
-        rusqlite::ffi::sqlite3_auto_extension(Some(entrypoint));
-    });
-}
 
 fn user_version(conn: &Connection) -> u32 {
     conn.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0)).unwrap()
@@ -66,7 +53,6 @@ fn object_exists(conn: &Connection, name: &str) -> bool {
 }
 
 fn seed_v23() -> Connection {
-    register_sqlite_vec_once();
     let conn = Connection::open_in_memory().unwrap();
     set_user_version(&conn, 1);
     migrate_with_steps(&conn, &steps_through(23)).expect("migrate to v23");

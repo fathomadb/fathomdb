@@ -2,7 +2,7 @@
 //! backup, restore, and rebuild proof:
 //! `fathomdb doctor safe-export` (`VACUUM INTO`) -> copy ->
 //! `fathomdb recover --accept-data-loss --rebuild-projections` (separate invocation) ->
-//! `fathomdb recover --accept-data-loss --rebuild-vec0` (separate invocation) ->
+//! `fathomdb recover --accept-data-loss --rebuild-vectors` (separate invocation) ->
 //! reopen dense store with embedder + `drain()` ->
 //! `fathomdb doctor check-integrity --full` + `fathomdb doctor data-plane-integrity --json`
 //! (`0` findings) + full semantic parity across scopes, revisions, evidence spans,
@@ -357,7 +357,7 @@ fn ac32_backup_rebuild_04_safe_export_recover_rebuild_and_full_parity() {
     assert_eq!(rebuild_proj["verb"], "rebuild-projections");
 
     // Reopen with embedder + drain() after `--rebuild-projections` so dense vectors
-    // are re-materialized before exercising the separate `--rebuild-vec0` pass.
+    // are re-materialized before exercising the separate `--rebuild-vectors` pass.
     {
         let eng = open_bge(&restored_path, ScopePolicy::default());
         eng.drain(30_000).unwrap();
@@ -365,16 +365,17 @@ fn ac32_backup_rebuild_04_safe_export_recover_rebuild_and_full_parity() {
         eng.close().unwrap();
     }
 
-    // 5. Separate CLI invocation: `fathomdb recover --accept-data-loss --rebuild-vec0`
-    let (code, rebuild_vec0) = cli(&[
+    // 5. Separate CLI invocation: `fathomdb recover --accept-data-loss --rebuild-vectors`
+    let (code, rebuild_vectors) = cli(&[
         "recover",
         "--accept-data-loss",
-        "--rebuild-vec0",
+        "--rebuild-vectors",
         "--json",
         restored_path.to_str().unwrap(),
     ]);
-    assert_eq!(code, 64, "{rebuild_vec0}");
-    assert_eq!(rebuild_vec0["verb"], "rebuild-vec0");
+    assert_eq!(code, 64, "{rebuild_vectors}");
+    assert_eq!(rebuild_vectors["verb"], "rebuild-vectors");
+    assert_eq!(rebuild_vectors["kind"], "vectors");
 
     // 6. Reopen dense store with embedder + `drain()` to re-materialize vectors,
     //    then discharge FTS sanitation certificate (`--complete-erasures`) so

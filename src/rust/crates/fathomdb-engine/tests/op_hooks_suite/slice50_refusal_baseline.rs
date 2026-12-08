@@ -153,7 +153,7 @@ fn invoke(engine: &Engine, operation: &str) -> Result<(), EngineError> {
         "erase_source" => engine.erase_source("baseline-source").map(|_| ()),
         "excise_source" => engine.excise_source("baseline-source").map(|_| ()),
         "rebuild_projections" => engine.rebuild_projections().map(|_| ()),
-        "rebuild_vec0" => engine.rebuild_vec0().map(|_| ()),
+        "rebuild_vec0" | "rebuild_vectors" => engine.rebuild_vectors().map(|_| ()),
         _ => panic!("unknown operation"),
     }
 }

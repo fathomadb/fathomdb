@@ -80,7 +80,7 @@ fn closed_dense_rows(path: &std::path::Path) -> (u64, u64, u64) {
     let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     connection
         .query_row(
-            "SELECT (SELECT COUNT(*) FROM vector_default), \
+            "SELECT (SELECT COUNT(*) FROM _fathomdb_vector_row_loc), \
              (SELECT COUNT(*) FROM _fathomdb_vector_rows), \
              (SELECT COUNT(*) FROM _fathomdb_projection_terminal WHERE state='up_to_date')",
             [],

@@ -143,8 +143,7 @@ fn corruption_kind_enum_is_exactly_five_members() {
 fn corruption_locator_carries_open_path_variants() {
     let _ = CorruptionLocator::FileOffset { offset: 0 };
     let _ = CorruptionLocator::PageId { page: 0 };
-    let _ = CorruptionLocator::TableRow { table: "fathomdb_schema_meta", rowid: 0 };
-    let _ = CorruptionLocator::Vec0ShadowRow { partition: "vector_default", rowid: 0 };
+    let _ = CorruptionLocator::TableRow { table: "_fathomdb_vector_chunks", rowid: 0 };
     let _ = CorruptionLocator::MigrationStep { from: 0, to: 1 };
     let _ = CorruptionLocator::OpaqueSqliteError { sqlite_extended_code: 0 };
 }

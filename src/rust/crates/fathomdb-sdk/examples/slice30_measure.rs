@@ -352,7 +352,7 @@ fn g_fixture_observation_after_replacements(
     let expected_vectors = natural.and_then(|n| n.checked_add(expected_replacements.unwrap_or(0)));
     let vectors = count("SELECT COUNT(*) FROM _fathomdb_vector_rows");
     let spans = count("SELECT COUNT(*) FROM _fathomdb_vector_spans");
-    let physical = count("SELECT COUNT(*) FROM vector_default");
+    let physical = count("SELECT COUNT(*) FROM _fathomdb_vector_row_loc");
     let format: Option<u32> =
         connection.pragma_query_value(None, "user_version", |row| row.get(0)).ok();
     let qualified = readiness.usable_embedder

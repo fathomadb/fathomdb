@@ -90,7 +90,7 @@ const DENSE_SIDECAR_MEMBER_QUERY: &str = "SELECT rowid,write_cursor FROM _fathom
 const DENSE_SPAN_MEMBER_QUERY: &str = "SELECT vector_rowid,write_cursor FROM _fathomdb_vector_spans WHERE vector_rowid>=?1 ORDER BY vector_rowid LIMIT ?2";
 #[cfg(all(feature = "operator", feature = "test-hooks"))]
 const DENSE_VECTOR_MEMBER_QUERY: &str =
-    "SELECT rowid,rowid FROM vector_default WHERE rowid>=?1 LIMIT ?2";
+    "SELECT rowid,rowid FROM _fathomdb_vector_row_loc WHERE rowid>=?1 ORDER BY rowid LIMIT ?2";
 #[cfg(feature = "operator")]
 const CURRENT_GENERATION_QUERY: &str =
     "SELECT c.generation_id,g.schema_version,g.role,g.retired_boundary,g.transition_boundary,\
@@ -1281,17 +1281,6 @@ struct DensePhysicalShape {
 }
 
 #[cfg(feature = "operator")]
-pub(super) fn vector_default_table_exists(connection: &Connection) -> Result<bool, EngineError> {
-    connection
-        .prepare_cached(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='vector_default')",
-        )
-        .map_err(|_| EngineError::Storage)?
-        .query_row([], |row| row.get(0))
-        .map_err(|_| EngineError::Storage)
-}
-
-#[cfg(feature = "operator")]
 fn dense_physical_shape(
     connection: &Connection,
     cursor: i64,
@@ -1313,24 +1302,94 @@ fn dense_physical_shape(
         )
         .optional()
         .map_err(|_| EngineError::Storage)?;
-    let vector = if vector_default_table_exists(connection)? {
-        connection
+    let dim_opt: Option<usize> = connection
+        .query_row(
+            "SELECT dimension FROM _fathomdb_embedder_profiles WHERE profile='default'",
+            [],
+            |row| {
+                Ok(integer_value(row, 0).and_then(|d| usize::try_from(d).ok()).filter(|&d| d > 0))
+            },
+        )
+        .optional()
+        .map_err(|_| EngineError::Storage)?
+        .flatten();
+    let vector = connection
+        .query_row(
+            "SELECT ch.source_type, ch.kind, l.slot, ch.row_count, ch.active_mask, ch.rowids_blob, f.embedding
+             FROM _fathomdb_vector_row_loc l
+             JOIN _fathomdb_vector_chunks ch ON ch.chunk_id = l.chunk_id
+             JOIN _fathomdb_vector_f32 f ON f.rowid = l.rowid
+             WHERE l.rowid = ?1",
+            [cursor],
+            |row| {
+                let source_type = text_value(row, 0);
+                let kind = text_value(row, 1);
+                let slot = integer_value(row, 2);
+                let row_count = integer_value(row, 3);
+                let active_mask = match row.get_ref(4).ok() {
+                    Some(ValueRef::Blob(b)) => Some(b.to_vec()),
+                    _ => None,
+                };
+                let rowids_blob = match row.get_ref(5).ok() {
+                    Some(ValueRef::Blob(b)) => Some(b.to_vec()),
+                    _ => None,
+                };
+                let embedding = match row.get_ref(6).ok() {
+                    Some(ValueRef::Blob(b)) => Some(b.to_vec()),
+                    _ => None,
+                };
+                Ok((source_type, kind, slot, row_count, active_mask, rowids_blob, embedding))
+            },
+        )
+        .optional()
+        .map_err(|_| EngineError::Storage)?
+        .and_then(|(source_type, kind, slot, row_count, active_mask, rowids_blob, embedding)| {
+            let slot = usize::try_from(slot?).ok()?;
+            let row_count = usize::try_from(row_count?).ok()?;
+            if slot >= row_count {
+                return None;
+            }
+            let mask = active_mask?;
+            if mask.len() != row_count.div_ceil(8) || ((mask[slot >> 3] >> (slot & 7)) & 1) == 0 {
+                return None;
+            }
+            let rowids = rowids_blob?;
+            if rowids.len() != row_count.checked_mul(8)? {
+                return None;
+            }
+            let slot_rowid =
+                i64::from_le_bytes(rowids[slot * 8..(slot + 1) * 8].try_into().ok()?);
+            if slot_rowid != cursor {
+                return None;
+            }
+            let dim = dim_opt?;
+            let emb = embedding?;
+            if emb.len() != dim.checked_mul(4)? {
+                return None;
+            }
+            if !emb
+                .chunks_exact(4)
+                .all(|ch| f32::from_le_bytes(ch.try_into().unwrap()).is_finite())
+            {
+                return None;
+            }
+            Some((source_type, kind))
+        });
+    let has_any_vector: bool = vector.is_some()
+        || connection
             .query_row(
-                "SELECT source_type,kind FROM vector_default WHERE rowid=?1",
+                "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc WHERE rowid=?1) \
+                 OR EXISTS(SELECT 1 FROM _fathomdb_vector_f32 WHERE rowid=?1)",
                 [cursor],
-                |row| Ok((text_value(row, 0), text_value(row, 1))),
+                |row| row.get(0),
             )
-            .optional()
-            .map_err(|_| EngineError::Storage)?
-    } else {
-        None
-    };
+            .map_err(|_| EngineError::Storage)?;
     let span_count = crate::vector_spans::count_for_cursor(connection, cursor as u64)
         .map_err(|_| EngineError::Storage)?;
     let span_valid = crate::vector_spans::validate(connection, Some(cursor as u64)).is_ok();
     let present_count = u8::from(terminal.is_some())
         + u8::from(sidecar.is_some())
-        + u8::from(vector.is_some())
+        + u8::from(has_any_vector)
         + u8::from(span_count != 0);
     let expected_source_type = crate::resolve_source_type_on(connection, expected_kind)?;
     let complete = span_count == 1
@@ -1348,7 +1407,7 @@ fn dense_physical_shape(
         complete,
         terminal_only: terminal.is_some()
             && sidecar.is_none()
-            && vector.is_none()
+            && !has_any_vector
             && span_count == 0,
     })
 }
@@ -1445,17 +1504,14 @@ fn node_is_legitimate_non_vector_terminal_only(
     if has_sidecar {
         return Ok(false);
     }
-    let has_vector: bool = if vector_default_table_exists(connection)? {
-        connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM vector_default WHERE rowid=?1)",
-                [cursor],
-                |row| row.get(0),
-            )
-            .map_err(|_| EngineError::Storage)?
-    } else {
-        false
-    };
+    let has_vector: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc WHERE rowid=?1) \
+             OR EXISTS(SELECT 1 FROM _fathomdb_vector_f32 WHERE rowid=?1)",
+            [cursor],
+            |row| row.get(0),
+        )
+        .map_err(|_| EngineError::Storage)?;
     if has_vector {
         return Ok(false);
     }
@@ -1493,17 +1549,14 @@ fn non_canonical_is_legitimate_terminal_only(
     if has_sidecar {
         return Ok(false);
     }
-    let has_vector: bool = if vector_default_table_exists(connection)? {
-        connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM vector_default WHERE rowid=?1)",
-                [cursor],
-                |row| row.get(0),
-            )
-            .map_err(|_| EngineError::Storage)?
-    } else {
-        false
-    };
+    let has_vector: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc WHERE rowid=?1) \
+             OR EXISTS(SELECT 1 FROM _fathomdb_vector_f32 WHERE rowid=?1)",
+            [cursor],
+            |row| row.get(0),
+        )
+        .map_err(|_| EngineError::Storage)?;
     if has_vector {
         return Ok(false);
     }

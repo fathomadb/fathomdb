@@ -282,40 +282,39 @@ fn requantize_pass_updates_prepin_rows() {
     // chance of a coincidence equality is astronomically small.)
     let connection = Connection::open(&path).expect("reopen");
 
-    let any_row: i64 = connection
-        .query_row("SELECT rowid FROM vector_default ORDER BY rowid LIMIT 1", [], |row| row.get(0))
+    let (any_row, chunk_id, slot): (i64, i64, usize) = connection
+        .query_row(
+            "SELECT rowid, chunk_id, slot FROM _fathomdb_vector_row_loc ORDER BY rowid LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? as usize)),
+        )
         .expect("at least one row exists");
 
     let embedding: Vec<u8> = connection
-        .query_row("SELECT embedding FROM vector_default WHERE rowid = ?1", [any_row], |row| {
-            row.get::<_, Vec<u8>>(0)
-        })
+        .query_row(
+            "SELECT embedding FROM _fathomdb_vector_f32 WHERE rowid = ?1",
+            [any_row],
+            |row| row.get::<_, Vec<u8>>(0),
+        )
         .expect("read embedding f32");
-    let embedding_bin: Vec<u8> = connection
-        .query_row("SELECT embedding_bin FROM vector_default WHERE rowid = ?1", [any_row], |row| {
-            row.get::<_, Vec<u8>>(0)
-        })
-        .expect("read embedding_bin");
+    let bin_blob: Vec<u8> = connection
+        .query_row(
+            "SELECT bin_blob FROM _fathomdb_vector_chunks WHERE chunk_id = ?1",
+            [chunk_id],
+            |row| row.get::<_, Vec<u8>>(0),
+        )
+        .expect("read chunk bin_blob");
+    let dim = embedding.len() / 4;
+    let bin_bytes = dim.div_ceil(8);
+    let embedding_bin = bin_blob[slot * bin_bytes..(slot + 1) * bin_bytes].to_vec();
 
-    // Recompute the un-centered sign-bit pattern host-side and compare.
-    // sqlite-vec packs little-endian, MSB-first per byte. We don't need
-    // to mirror the exact encoding — we just need at least one byte to
-    // disagree to prove the re-quantize touched the row.
-    let mut uncentered_bits = Vec::with_capacity(embedding.len() / 4 / 8 + 1);
-    let mut acc: u8 = 0;
-    let mut count = 0;
-    for chunk in embedding.chunks_exact(4) {
+    // Recompute the un-centered sign-bit pattern host-side (LSB-first `f > 0.0`) and compare.
+    let mut uncentered_bits = vec![0u8; bin_bytes];
+    for (i, chunk) in embedding.chunks_exact(4).enumerate() {
         let f = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        acc = (acc << 1) | (if f >= 0.0 { 1 } else { 0 });
-        count += 1;
-        if count == 8 {
-            uncentered_bits.push(acc);
-            acc = 0;
-            count = 0;
+        if f > 0.0 {
+            uncentered_bits[i >> 3] |= 1u8 << (i & 7);
         }
-    }
-    if count > 0 {
-        uncentered_bits.push(acc << (8 - count));
     }
 
     // Both buffers should be the same length (1 bit per dim, packed).

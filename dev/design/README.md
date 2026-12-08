@@ -46,7 +46,7 @@ All 27 maintained design documents in [`document-lifecycle.json`](document-lifec
 | Retrieval (`retrieval`) | `design` | [`retrieval.md`](retrieval.md) | Eligibility, frozen reads, ranked retrieval pipeline, and result-limit bounds |
 | Projections (`projections`) | `design` | [`projections.md`](projections.md) | Eager projection runtime, commit visibility, and nested-source projections |
 | Scheduler (`scheduler`) | `design` | [`scheduler.md`](scheduler.md) | Engine-owned projection orchestration and scheduling |
-| Vector (`vector`) | `design` | [`vector.md`](vector.md) | Same-file `vec0` storage and vector contracts |
+| Vector (`vector`) | `design` | [`rust-vec-path-a-design.md`](rust-vec-path-a-design.md) | Same-file Path A packed-BLOB SQLite vector storage and Rust SIMD exact scan (`Schema 41`) |
 | Embedder (`embedder`) | `design` | [`embedder.md`](embedder.md) | Embedder protocol, default embedder, and device policy |
 | Bindings (`bindings`) | `design` | [`bindings.md`](bindings.md) | Rust, Python, and TypeScript binding architecture and packaging |
 | Recovery (`recovery`) | `design` | [`recovery.md`](recovery.md) | CLI offline recovery and derived-maintenance boundaries |

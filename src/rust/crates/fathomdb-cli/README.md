@@ -103,7 +103,7 @@ unchanged.
 
 ### `recover` flags
 
-`--truncate-wal`, `--rebuild-vec0`, `--rebuild-projections`, `--complete-erasures`, `--excise-source <id>`, and
+`--truncate-wal`, `--rebuild-vectors`, `--rebuild-projections`, `--complete-erasures`, `--excise-source <id>`, and
 `--excise-collection <c> --excise-record-key <k>` (which must be given together).
 
 ## Machine-readable output

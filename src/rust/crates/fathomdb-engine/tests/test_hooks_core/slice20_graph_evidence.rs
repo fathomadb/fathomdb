@@ -798,13 +798,8 @@ fn source_status_and_created_after_require_vector_metadata_only_when_filtered() 
     let (_directory, engine, request) = fixture();
     engine
         .execute_for_test(
-            "DROP TABLE vector_default; \
-             CREATE TABLE vector_default( \
-               rowid INTEGER PRIMARY KEY, embedding BLOB, embedding_bin BLOB, \
-               source_type TEXT, kind TEXT, created_at INTEGER, status TEXT \
-             ); \
-             INSERT INTO vector_default(rowid,source_type,kind,created_at,status) \
-             SELECT write_cursor,'node_body',kind,20,'ready' FROM canonical_nodes \
+            "INSERT INTO _fathomdb_vector_row_loc(rowid,chunk_id,slot,created_at,status) \
+             SELECT write_cursor,1,write_cursor,20,'ready' FROM canonical_nodes \
              WHERE logical_id IN ('root','target');",
         )
         .unwrap();
@@ -824,8 +819,8 @@ fn source_status_and_created_after_require_vector_metadata_only_when_filtered() 
 
     engine
         .execute_for_test(
-            "INSERT INTO vector_default(rowid,source_type,kind,created_at,status) \
-             SELECT write_cursor,'node_body',kind,20,'ready' FROM canonical_nodes \
+            "INSERT INTO _fathomdb_vector_row_loc(rowid,chunk_id,slot,created_at,status) \
+             SELECT write_cursor,1,write_cursor,20,'ready' FROM canonical_nodes \
              WHERE logical_id='source';",
         )
         .unwrap();

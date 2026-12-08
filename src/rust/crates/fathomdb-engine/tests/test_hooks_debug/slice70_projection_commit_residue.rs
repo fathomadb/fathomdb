@@ -59,7 +59,7 @@ fn residue(path: &std::path::Path, cursor: u64) -> rusqlite::Result<(u64, u64, u
         "SELECT \
            (SELECT COUNT(*) FROM _fathomdb_projection_terminal WHERE write_cursor=?1),\
            (SELECT COUNT(*) FROM _fathomdb_vector_rows WHERE write_cursor=?1),\
-           (SELECT COUNT(*) FROM vector_default),\
+           (SELECT COUNT(*) FROM _fathomdb_vector_row_loc),\
            (SELECT COUNT(*) FROM operational_mutations \
               WHERE collection_name='projection_failures' AND record_key=CAST(?1 AS TEXT))",
         [cursor],

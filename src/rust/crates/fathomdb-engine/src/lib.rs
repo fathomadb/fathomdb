@@ -68,7 +68,7 @@ pub use data_plane_integrity_cursor::{
     forge_raw_integrity_cursor_v1_for_fuzz,
 };
 mod day2_ops;
-#[cfg(feature = "operator")]
+#[cfg(feature = "legacy-vec0-migrate")]
 pub use connection_runtime::register_sqlite_vec_extension;
 #[cfg(feature = "operator")]
 pub use day2_ops::{compact_offline, verify_export_file, VerifyExportError, VerifyExportReport};
@@ -323,8 +323,7 @@ pub use ingest::{ExtractDocument, IngestWithExtractorReceipt};
 #[doc(hidden)]
 pub use mean::mean_centering_internals_for_test;
 use mean::{
-    identity_requires_mean_centering, read_pinned_mean_vec, recover_mean_vec_pin,
-    run_pin_and_requantize_pass, subtract_mean, MeanAccumulator,
+    identity_requires_mean_centering, read_pinned_mean_vec, recover_mean_vec_pin, MeanAccumulator,
 };
 pub use mean::{MeanRecomputeReport, MEAN_VEC_PIN_THRESHOLD};
 #[cfg(feature = "operator")]
@@ -370,9 +369,8 @@ use projection_registry::{
     reconcile_inert_vector_enrolments_on_boot, rederive_projections_on_boot,
     reenqueue_stranded_vector_rows, register_vector_kind, truncate_row_projections_in,
     unsupported_vector_kinds, validate_nested_projection_sources_for_body,
-    validate_nested_projection_sources_for_write, vector_attr_insert_fragments,
-    vector_projection_declared, ProjectionClass, ProjectionPass, StoredProjection,
-    ROW_OWNED_PROJECTIONS,
+    validate_nested_projection_sources_for_write, vector_projection_declared, ProjectionClass,
+    ProjectionPass, StoredProjection, ROW_OWNED_PROJECTIONS,
 };
 #[cfg(feature = "operator")]
 use projection_registry::{
@@ -504,10 +502,9 @@ use vector_storage::load_default_profile;
 #[cfg(test)]
 use vector_storage::resolve_builtin_source_type;
 use vector_storage::{
-    actual_vector_attr_columns, decode_attr_vec0_column, decode_vector_blob,
-    default_profile_dimension, delete_vector_partition_row, encode_vector_blob,
-    ensure_vector_partition, hamming_bytes, kind_is_vector_committable_on, kind_is_vector_indexed,
-    quantize_binary_via_sql, reconcile_vector_attr_columns, refresh_vector_attr_values,
+    decode_vector_blob, default_profile_dimension, delete_vector_partition_row,
+    desired_vector_attr_names, encode_vector_blob, hamming_bytes, kind_is_vector_committable_on,
+    kind_is_vector_indexed, reconcile_vector_attr_columns, refresh_vector_attr_values,
     refresh_vector_attr_values_for_row, resolve_source_type_on,
     VECTOR_COMMITTABLE_NODE_KIND_SOURCE_TYPES,
 };
@@ -525,8 +522,6 @@ pub(crate) use write_validation::{
     prior_node_cursors_by_logical_id, validate_batch, validate_write, WritePlan,
 };
 
-#[cfg(not(feature = "operator"))]
-use connection_runtime::register_sqlite_vec_extension;
 #[cfg(test)]
 use connection_runtime::ProfileReleaseObserver;
 use connection_runtime::{

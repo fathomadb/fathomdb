@@ -32,10 +32,9 @@ use crate::export_manifest::audit_schema_39_sqlite_master;
 use crate::index_projector::{
     canonical_node_rows, project_canonical_edge_row, project_canonical_node_row,
 };
-use crate::mean::{
-    identity_requires_mean_centering, subtract_mean, MeanAccumulator, MEAN_VEC_PIN_THRESHOLD,
-};
+use crate::mean::{identity_requires_mean_centering, MeanAccumulator, MEAN_VEC_PIN_THRESHOLD};
 use crate::open::default_embedder_identity;
+use crate::packed_vector::{PackedVecItem, PackedVectorStore};
 use crate::physical_erasure;
 use crate::projection_commit::{
     advance_projection_cursor, record_projection_terminal, store_projection_cursor,
@@ -43,16 +42,15 @@ use crate::projection_commit::{
 };
 use crate::projection_generation;
 use crate::projection_registry::{
-    load_projection_registry, vector_attr_insert_fragments, ProjectionPass,
+    extract_vector_attrs_for_node_with_registry, load_projection_registry, ProjectionPass,
 };
 use crate::properties::decode_properties_row_col;
 use crate::temporal::current_epoch_seconds;
 use crate::vector_storage::{
-    decode_vector_blob, encode_vector_blob, ensure_vector_partition, reconcile_vector_attr_columns,
-    resolve_source_type_on, vector_eligibility_and_scope_for_cursor, vector_partition_dimension,
-    DEFAULT_VECTOR_PARTITION, DEFAULT_VECTOR_PROFILE,
+    decode_vector_blob, encode_vector_blob, reconcile_vector_attr_columns, resolve_source_type_on,
+    vector_eligibility_and_scope_for_cursor, DEFAULT_VECTOR_PROFILE,
 };
-use crate::{register_sqlite_vec_extension, PropertyMap};
+use crate::PropertyMap;
 
 /// Canonical format discriminator for `fathomdb.logical-export/v1` archives.
 pub const LOGICAL_EXPORT_FORMAT_V1: &str = "fathomdb.logical-export/v1";
@@ -694,7 +692,6 @@ pub fn export_logical_archive_v1(
     conn: &mut Connection,
     options: LogicalExportOptionsV1,
 ) -> Result<LogicalExportV1, LogicalExportError> {
-    register_sqlite_vec_extension();
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Deferred)
         .map_err(|err| LogicalExportError::storage("begin export snapshot", err))?;
@@ -777,7 +774,6 @@ pub fn restore_logical_archive_v1(
     archive: &LogicalExportV1,
 ) -> Result<LogicalExportRestoreReportV1, LogicalExportError> {
     validate_logical_export_v1(archive)?;
-    register_sqlite_vec_extension();
 
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1041,7 +1037,10 @@ fn ensure_target_database_empty(tx: &Connection) -> Result<(), LogicalExportErro
                 }
             }
             TableExportClass::OptInVector
-                if matches!(entry.name, "_fathomdb_vector_rows" | "_fathomdb_vector_spans") =>
+                if !matches!(
+                    entry.name,
+                    "_fathomdb_embedder_profiles" | "_fathomdb_embed_probe"
+                ) =>
             {
                 let count: i64 = tx
                     .query_row(&format!("SELECT COUNT(*) FROM {}", entry.name), [], |row| {
@@ -1060,26 +1059,6 @@ fn ensure_target_database_empty(tx: &Connection) -> Result<(), LogicalExportErro
             _ => {}
         }
     }
-    let vec_exists: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-            [DEFAULT_VECTOR_PARTITION],
-            |row| row.get(0),
-        )
-        .map_err(|err| LogicalExportError::storage("check vector_default existence", err))?;
-    if vec_exists {
-        let count: i64 = tx
-            .query_row(&format!("SELECT COUNT(*) FROM {DEFAULT_VECTOR_PARTITION}"), [], |row| {
-                row.get(0)
-            })
-            .map_err(|err| LogicalExportError::storage("check empty vector_default", err))?;
-        if count != 0 {
-            return Err(LogicalExportError::new(
-                LogicalExportErrorCode::TargetDatabaseNotEmpty,
-                format!("target '{DEFAULT_VECTOR_PARTITION}' already contains {count} row(s)"),
-            ));
-        }
-    }
     Ok(())
 }
 
@@ -1094,7 +1073,7 @@ fn restore_vectors_in_tx(
         .map_err(|err| LogicalExportError::storage("clear _fathomdb_embed_probe", err))?;
 
     let Some(vectors) = vectors else {
-        // Ensure a valid default embedder profile and empty vector_default exist.
+        // Ensure a valid default embedder profile exists.
         let profile_exists: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM _fathomdb_embedder_profiles WHERE profile = ?1)",
@@ -1119,8 +1098,6 @@ fn restore_vectors_in_tx(
             .map_err(|err| LogicalExportError::storage("seed default embedder profile", err))?;
             def.dimension
         };
-        ensure_vector_partition(tx, dim)
-            .map_err(|err| LogicalExportError::storage("ensure vector_default", err))?;
         reconcile_vector_attr_columns(tx, dim)
             .map_err(|err| LogicalExportError::storage("reconcile vector attr columns", err))?;
         return Ok((0, false));
@@ -1152,22 +1129,9 @@ fn restore_vectors_in_tx(
     )
     .map_err(|err| LogicalExportError::storage("write _fathomdb_embedder_profiles", err))?;
 
-    // If target DB had a pre-existing empty vector_default with a different dimension, drop it first.
-    if let Some(existing_dim) = vector_partition_dimension(tx)
-        .map_err(|err| LogicalExportError::storage("inspect target vector_default dim", err))?
-    {
-        if existing_dim != dim {
-            tx.execute_batch(&format!("DROP TABLE {DEFAULT_VECTOR_PARTITION};")).map_err(
-                |err| LogicalExportError::storage("drop empty mismatched vector_default", err),
-            )?;
-        }
-    }
-    ensure_vector_partition(tx, dim)
-        .map_err(|err| LogicalExportError::storage("create vector_default", err))?;
-    reconcile_vector_attr_columns(tx, dim)
-        .map_err(|err| LogicalExportError::storage("reconcile vector_default attr columns", err))?;
-
-    // Cache canonical node bodies + properties for attr_<hex> extraction.
+    // Cache canonical node bodies + properties and projection registry for dynamic attr extraction.
+    let registry = load_projection_registry(tx)
+        .map_err(|err| LogicalExportError::storage("load projection registry", err))?;
     let mut node_bodies: BTreeMap<u64, (String, Option<PropertyMap>)> = BTreeMap::new();
     {
         let mut stmt = tx
@@ -1190,6 +1154,61 @@ fn restore_vectors_in_tx(
         }
     }
 
+    struct BufferedVector {
+        rowid: i64,
+        embedding: Vec<f32>,
+        lifecycle: u8,
+        valid_from: i64,
+        valid_until: i64,
+        created_at: i64,
+        attrs: Vec<(String, String)>,
+    }
+
+    let flush_partition = |scope: &str,
+                           kind: &str,
+                           source_type: &str,
+                           buf: &mut Vec<BufferedVector>|
+     -> Result<(), LogicalExportError> {
+        if buf.is_empty() {
+            return Ok(());
+        }
+        let attr_slices: Vec<Vec<(&str, &str)>> = buf
+            .iter()
+            .map(|b| b.attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect())
+            .collect();
+        let items: Vec<PackedVecItem<'_>> = buf
+            .iter()
+            .zip(attr_slices.iter())
+            .map(|(b, attrs)| PackedVecItem {
+                rowid: b.rowid,
+                vector: &b.embedding,
+                lifecycle: b.lifecycle,
+                valid_from: b.valid_from,
+                valid_until: b.valid_until,
+                created_at: b.created_at,
+                status: "",
+                attrs: attrs.as_slice(),
+            })
+            .collect();
+        PackedVectorStore::upsert_batch_with_source_type_on_conn(
+            tx,
+            scope,
+            kind,
+            source_type,
+            &items,
+        )
+        .map_err(|err| {
+            LogicalExportError::new(
+                LogicalExportErrorCode::Storage,
+                format!("pack restored vectors failed: {err}"),
+            )
+        })?;
+        buf.clear();
+        Ok(())
+    };
+
+    let mut partition_bufs: BTreeMap<(String, String, String), Vec<BufferedVector>> =
+        BTreeMap::new();
     let mut restored: u64 = 0;
     for row in &vectors.rows {
         if !canonical_cursors.contains(&row.write_cursor) {
@@ -1213,18 +1232,11 @@ fn restore_vectors_in_tx(
         let (lifecycle, valid_from, valid_until, scope) =
             vector_eligibility_and_scope_for_cursor(tx, row.write_cursor as i64)
                 .map_err(|err| LogicalExportError::storage("compute vector eligibility", err))?;
-        let (owner_body, owner_props) = match node_bodies.get(&row.write_cursor) {
-            Some((body, props)) => (body.as_str(), props.as_ref()),
-            None => ("", None),
-        };
-        let (cols_sql, ph_sql, attr_vals) =
-            vector_attr_insert_fragments(tx, owner_body, owner_props, 11)
-                .map_err(|err| LogicalExportError::storage("extract vector attr fragments", err))?;
-
-        let raw_blob = encode_vector_blob(&row.embedding);
-        let bin_input_blob = match &derived_mean {
-            Some(mean) => encode_vector_blob(&subtract_mean(&row.embedding, mean)),
-            None => raw_blob.clone(),
+        let attrs = match node_bodies.get(&row.write_cursor) {
+            Some((body, props)) => {
+                extract_vector_attrs_for_node_with_registry(&registry, body, props.as_ref())
+            }
+            None => Vec::new(),
         };
 
         tx.execute(
@@ -1247,26 +1259,20 @@ fn restore_vectors_in_tx(
         )
         .map_err(|err| LogicalExportError::storage("insert _fathomdb_vector_spans", err))?;
 
-        let sql = format!(
-            "INSERT INTO {DEFAULT_VECTOR_PARTITION}(\
-                rowid, embedding, embedding_bin, source_type, kind, created_at, status, lifecycle, valid_from, valid_until, scope{cols_sql}\
-             ) VALUES(?1, ?2, vec_quantize_binary(?3), ?4, ?5, ?6, '', ?7, ?8, ?9, ?10{ph_sql})"
-        );
-        let mut binds: Vec<rusqlite::types::Value> = vec![
-            rusqlite::types::Value::Integer(row.rowid),
-            rusqlite::types::Value::Blob(raw_blob),
-            rusqlite::types::Value::Blob(bin_input_blob),
-            rusqlite::types::Value::Text(source_type.to_string()),
-            rusqlite::types::Value::Text(row.kind.clone()),
-            rusqlite::types::Value::Integer(row.created_at),
-            rusqlite::types::Value::Integer(lifecycle),
-            rusqlite::types::Value::Integer(valid_from),
-            rusqlite::types::Value::Integer(valid_until),
-            rusqlite::types::Value::Text(scope),
-        ];
-        binds.extend(attr_vals);
-        tx.execute(&sql, rusqlite::params_from_iter(binds.iter()))
-            .map_err(|err| LogicalExportError::storage("insert vector_default", err))?;
+        let key = (scope, row.kind.clone(), source_type.to_string());
+        let entry = partition_bufs.entry(key.clone()).or_default();
+        entry.push(BufferedVector {
+            rowid: row.rowid,
+            embedding: row.embedding.clone(),
+            lifecycle: u8::try_from(lifecycle).unwrap_or(0),
+            valid_from,
+            valid_until,
+            created_at: row.created_at,
+            attrs,
+        });
+        if entry.len() >= 256 {
+            flush_partition(&key.0, &key.1, &key.2, entry)?;
+        }
 
         record_projection_terminal(
             tx,
@@ -1285,6 +1291,10 @@ fn restore_vectors_in_tx(
         .map_err(|err| LogicalExportError::storage("update _fathomdb_projection_state", err))?;
 
         restored = restored.saturating_add(1);
+    }
+
+    for ((scope, kind, source_type), mut buf) in partition_bufs {
+        flush_partition(&scope, &kind, &source_type, &mut buf)?;
     }
 
     Ok((restored, should_pin_mean))
@@ -1771,55 +1781,38 @@ fn export_vectors(tx: &Connection) -> Result<LogicalExportVectorsV1, LogicalExpo
             }
         });
 
-    let vec_table_exists: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-            [DEFAULT_VECTOR_PARTITION],
-            |row| row.get(0),
-        )
-        .map_err(|err| LogicalExportError::storage("check vector_default existence", err))?;
-    if !vec_table_exists {
-        let sidecar_count: i64 = tx
-            .query_row("SELECT COUNT(*) FROM _fathomdb_vector_rows", [], |r| r.get(0))
-            .map_err(|err| LogicalExportError::storage("count _fathomdb_vector_rows", err))?;
-        if sidecar_count != 0 {
-            return Err(LogicalExportError::new(
-                LogicalExportErrorCode::Storage,
-                "vector_default is absent while _fathomdb_vector_rows is non-empty",
-            ));
-        }
-        return Ok(LogicalExportVectorsV1 { embedder, rows: Vec::new() });
-    }
-
     let vr_count: i64 = tx
         .query_row("SELECT COUNT(*) FROM _fathomdb_vector_rows", [], |r| r.get(0))
         .map_err(|err| LogicalExportError::storage("count _fathomdb_vector_rows", err))?;
     let vs_count: i64 = tx
         .query_row("SELECT COUNT(*) FROM _fathomdb_vector_spans", [], |r| r.get(0))
         .map_err(|err| LogicalExportError::storage("count _fathomdb_vector_spans", err))?;
-    let vd_count: i64 = tx
-        .query_row(&format!("SELECT COUNT(*) FROM {DEFAULT_VECTOR_PARTITION}"), [], |r| r.get(0))
-        .map_err(|err| LogicalExportError::storage("count vector_default", err))?;
-    if vr_count != vs_count || vr_count != vd_count {
+    let loc_count: i64 = tx
+        .query_row("SELECT COUNT(*) FROM _fathomdb_vector_row_loc", [], |r| r.get(0))
+        .map_err(|err| LogicalExportError::storage("count _fathomdb_vector_row_loc", err))?;
+    let f32_count: i64 = tx
+        .query_row("SELECT COUNT(*) FROM _fathomdb_vector_f32", [], |r| r.get(0))
+        .map_err(|err| LogicalExportError::storage("count _fathomdb_vector_f32", err))?;
+    if vr_count != vs_count || vr_count != loc_count || vr_count != f32_count {
         return Err(LogicalExportError::new(
             LogicalExportErrorCode::Storage,
             format!(
-                "inconsistent vector tuple counts (rows={vr_count}, spans={vs_count}, vec0={vd_count})"
+                "inconsistent vector tuple counts (rows={vr_count}, spans={vs_count}, loc={loc_count}, f32={f32_count})"
             ),
         ));
     }
 
     let expected_blob_len = (embedder.dimension as usize).saturating_mul(4);
-    // Strictly select uncentered f32 `vd.embedding` — NEVER `embedding_bin`!
     let mut stmt = tx
-        .prepare(&format!(
-            "SELECT vr.rowid, vr.write_cursor, vr.kind, vd.created_at, \
-                    vs.window_number, vs.byte_start, vs.byte_end, vs.body_length, vd.embedding \
+        .prepare(
+            "SELECT vr.rowid, vr.write_cursor, vr.kind, vl.created_at, \
+                    vs.window_number, vs.byte_start, vs.byte_end, vs.body_length, vf.embedding \
              FROM _fathomdb_vector_rows vr \
              JOIN _fathomdb_vector_spans vs ON vs.vector_rowid = vr.rowid AND vs.write_cursor = vr.write_cursor \
-             JOIN {DEFAULT_VECTOR_PARTITION} vd ON vd.rowid = vr.rowid \
-             ORDER BY vr.rowid ASC"
-        ))
+             JOIN _fathomdb_vector_row_loc vl ON vl.rowid = vr.rowid \
+             JOIN _fathomdb_vector_f32 vf ON vf.rowid = vr.rowid \
+             ORDER BY vr.rowid ASC",
+        )
         .map_err(|err| LogicalExportError::storage("prepare export vectors join", err))?;
     let mut rows = Vec::with_capacity(vr_count.max(0) as usize);
     let mapped = stmt

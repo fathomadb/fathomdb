@@ -226,9 +226,11 @@ fn vector_row_exists(conn: &rusqlite::Connection, cursor: i64) -> bool {
 /// Raw: the `vector_default` (vec0) rowid count for this cursor — the SECOND
 /// at-rest oracle, so the assertion cannot pass off the bookkeeping table alone.
 fn vec0_row_exists(conn: &rusqlite::Connection, cursor: i64) -> bool {
-    conn.query_row("SELECT COUNT(*) FROM vector_default WHERE rowid = ?1", [cursor], |r| {
-        r.get::<_, i64>(0)
-    })
+    conn.query_row(
+        "SELECT COUNT(*) FROM _fathomdb_vector_row_loc WHERE rowid = ?1",
+        [cursor],
+        |r| r.get::<_, i64>(0),
+    )
     .unwrap_or(0)
         > 0
 }

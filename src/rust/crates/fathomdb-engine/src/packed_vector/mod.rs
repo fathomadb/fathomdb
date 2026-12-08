@@ -1002,21 +1002,22 @@ impl PackedVectorStore {
     /// re-quantize every live chunk slot's `bin_blob` from `_fathomdb_vector_f32`
     /// inside a SAVEPOINT. Leaves `_fathomdb_vector_chunk_sq8` untouched because
     /// SQ8 reranking is uncentered.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn set_mean_and_requantize(
         tx: &mut Transaction<'_>,
         mean: Option<&[f32]>,
     ) -> Result<(), PackedVecError> {
-        let meta = Self::load_meta(tx)?;
+        Self::set_mean_and_requantize_on_conn(tx, mean).map(|_| ())
+    }
+
+    pub(crate) fn set_mean_and_requantize_on_conn(
+        conn: &Connection,
+        mean: Option<&[f32]>,
+    ) -> Result<usize, PackedVecError> {
+        let meta = Self::load_meta(conn)?;
         if let Some(m) = mean {
             validate_vector_f32(m, meta.dim)?;
         }
-        let expected_emb_bytes = meta
-            .dim
-            .checked_mul(4)
-            .ok_or_else(|| PackedVecError::CorruptMeta("dim * 4 overflow".into()))?;
-        let bin_bytes = meta.dim.div_ceil(8);
-        let sp = tx.savepoint()?;
-
         let mean_blob: Option<Vec<u8>> = mean.map(|m| {
             let mut b = Vec::with_capacity(m.len() * 4);
             for &v in m {
@@ -1024,10 +1025,41 @@ impl PackedVectorStore {
             }
             b
         });
-        sp.execute(
-            "UPDATE _fathomdb_embedder_profiles SET mean_vec = ?1 WHERE profile = 'default'",
-            [mean_blob],
-        )?;
+        Self::with_savepoint(conn, "fathomdb_packed_mean", |sp| {
+            sp.execute(
+                "UPDATE _fathomdb_embedder_profiles SET mean_vec = ?1 WHERE profile = 'default'",
+                [mean_blob],
+            )?;
+            Self::requantize_bins_inner(sp, &meta, mean)
+        })
+    }
+
+    /// Re-quantize every live chunk slot's `bin_blob` from `_fathomdb_vector_f32`
+    /// using `mean` inside a SAVEPOINT without modifying `_fathomdb_embedder_profiles`.
+    /// Returns the number of live vector rows re-quantized.
+    pub(crate) fn requantize_bins_with_mean_on_conn(
+        conn: &Connection,
+        mean: Option<&[f32]>,
+    ) -> Result<usize, PackedVecError> {
+        let meta = Self::load_meta(conn)?;
+        if let Some(m) = mean {
+            validate_vector_f32(m, meta.dim)?;
+        }
+        Self::with_savepoint(conn, "fathomdb_packed_requantize", |sp| {
+            Self::requantize_bins_inner(sp, &meta, mean)
+        })
+    }
+
+    fn requantize_bins_inner(
+        sp: &Connection,
+        meta: &MetaConfig,
+        mean: Option<&[f32]>,
+    ) -> Result<usize, PackedVecError> {
+        let expected_emb_bytes = meta
+            .dim
+            .checked_mul(4)
+            .ok_or_else(|| PackedVecError::CorruptMeta("dim * 4 overflow".into()))?;
+        let bin_bytes = meta.dim.div_ceil(8);
 
         let chunk_ids: Vec<i64> = {
             let mut stmt = sp.prepare("SELECT chunk_id FROM _fathomdb_vector_chunks")?;
@@ -1039,9 +1071,10 @@ impl PackedVectorStore {
             sp.prepare_cached("SELECT embedding FROM _fathomdb_vector_f32 WHERE rowid = ?1")?;
         let mut f32_vec = vec![0.0f32; meta.dim];
         let mut bin_one = vec![0u8; bin_bytes];
+        let mut requantized_rows = 0usize;
 
         for chunk_id in chunk_ids {
-            let mut c = Self::load_chunk_row(&sp, chunk_id, meta.chunk_rows, bin_bytes)?;
+            let mut c = Self::load_chunk_row(sp, chunk_id, meta.chunk_rows, bin_bytes)?;
             for slot in 0..c.row_count {
                 if (c.active_mask[slot >> 3] >> (slot & 7)) & 1 == 0 {
                     continue;
@@ -1072,15 +1105,14 @@ impl PackedVectorStore {
                 }
                 quantize_with_optional_mean(&f32_vec, mean, &mut bin_one);
                 c.bin_blob[slot * bin_bytes..(slot + 1) * bin_bytes].copy_from_slice(&bin_one);
+                requantized_rows += 1;
             }
             sp.execute(
                 "UPDATE _fathomdb_vector_chunks SET bin_blob = ?2 WHERE chunk_id = ?1",
                 rusqlite::params![chunk_id, c.bin_blob.as_slice()],
             )?;
         }
-        drop(f32_stmt);
-        sp.commit()?;
-        Ok(())
+        Ok(requantized_rows)
     }
 
     /// Execute `f` inside a named SQLite `SAVEPOINT` directly on `&Connection`
@@ -1514,8 +1546,19 @@ impl PackedVectorStore {
 
     /// O(1) in-place lifecycle & validity update without rewriting `f32` or `sq8`
     /// payloads or fragmenting chunks.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn update_eligibility_for_rowid(
         tx: &mut Transaction<'_>,
+        rowid: i64,
+        lifecycle: u8,
+        valid_from: i64,
+        valid_until: i64,
+    ) -> Result<(), PackedVecError> {
+        Self::update_eligibility_for_rowid_on_conn(tx, rowid, lifecycle, valid_from, valid_until)
+    }
+
+    pub(crate) fn update_eligibility_for_rowid_on_conn(
+        conn: &Connection,
         rowid: i64,
         lifecycle: u8,
         valid_from: i64,
@@ -1524,121 +1567,166 @@ impl PackedVectorStore {
         if lifecycle & !3 != 0 {
             return Err(PackedVecError::InvalidInput(format!("invalid lifecycle {lifecycle}")));
         }
-        let meta = Self::load_meta(tx)?;
+        let meta = Self::load_meta(conn)?;
         let bin_bytes = meta.dim.div_ceil(8);
-        let sp = tx.savepoint()?;
-        let loc: Option<(i64, i64)> = sp
-            .query_row(
-                "SELECT chunk_id, slot FROM _fathomdb_vector_row_loc WHERE rowid = ?1",
-                [rowid],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let Some((chunk_id, slot_i64)) = loc else {
-            return Err(PackedVecError::NotFound(rowid));
-        };
-        let mut c = Self::load_chunk_row(&sp, chunk_id, meta.chunk_rows, bin_bytes)?;
-        let slot = Self::validate_row_loc_slot(chunk_id, &c, slot_i64, rowid)?;
-        c.lc_blob[slot] = lifecycle;
-        c.vf_blob[slot * 8..(slot + 1) * 8].copy_from_slice(&valid_from.to_le_bytes());
-        c.vu_blob[slot * 8..(slot + 1) * 8].copy_from_slice(&valid_until.to_le_bytes());
-        let (min_vf, max_vu, min_ca, max_ca) = recompute_chunk_zone_maps(
-            c.row_count,
-            &c.active_mask,
-            &c.vf_blob,
-            &c.vu_blob,
-            &c.ca_blob,
-        );
-        sp.execute(
-            "UPDATE _fathomdb_vector_chunks
-             SET min_valid_from = ?2, max_valid_until = ?3,
-                 min_created_at = ?4, max_created_at = ?5,
-                 lifecycle_blob = ?6, valid_from_blob = ?7, valid_until_blob = ?8
-             WHERE chunk_id = ?1",
-            rusqlite::params![
-                chunk_id,
-                min_vf,
-                max_vu,
-                min_ca,
-                max_ca,
-                c.lc_blob.as_slice(),
-                c.vf_blob.as_slice(),
-                c.vu_blob.as_slice(),
-            ],
-        )?;
-        sp.commit()?;
-        Ok(())
+        Self::with_savepoint(conn, "fathomdb_packed_elig", |sp| {
+            let loc: Option<(i64, i64)> = sp
+                .query_row(
+                    "SELECT chunk_id, slot FROM _fathomdb_vector_row_loc WHERE rowid = ?1",
+                    [rowid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((chunk_id, slot_i64)) = loc else {
+                return Err(PackedVecError::NotFound(rowid));
+            };
+            let mut c = Self::load_chunk_row(sp, chunk_id, meta.chunk_rows, bin_bytes)?;
+            let slot = Self::validate_row_loc_slot(chunk_id, &c, slot_i64, rowid)?;
+            c.lc_blob[slot] = lifecycle;
+            c.vf_blob[slot * 8..(slot + 1) * 8].copy_from_slice(&valid_from.to_le_bytes());
+            c.vu_blob[slot * 8..(slot + 1) * 8].copy_from_slice(&valid_until.to_le_bytes());
+            let (min_vf, max_vu, min_ca, max_ca) = recompute_chunk_zone_maps(
+                c.row_count,
+                &c.active_mask,
+                &c.vf_blob,
+                &c.vu_blob,
+                &c.ca_blob,
+            );
+            sp.execute(
+                "UPDATE _fathomdb_vector_chunks
+                 SET min_valid_from = ?2, max_valid_until = ?3,
+                     min_created_at = ?4, max_created_at = ?5,
+                     lifecycle_blob = ?6, valid_from_blob = ?7, valid_until_blob = ?8
+                 WHERE chunk_id = ?1",
+                rusqlite::params![
+                    chunk_id,
+                    min_vf,
+                    max_vu,
+                    min_ca,
+                    max_ca,
+                    c.lc_blob.as_slice(),
+                    c.vf_blob.as_slice(),
+                    c.vu_blob.as_slice(),
+                ],
+            )?;
+            Ok(())
+        })
     }
 
     /// Replace one live row's `_fathomdb_vector_chunk_attrs` values in place
     /// (backfilling late-appearing keys across prior chunk slots and pruning keys
     /// that have zero remaining present slots in the chunk).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn update_attrs_for_rowid(
         tx: &mut Transaction<'_>,
         rowid: i64,
         attrs: &[(&str, &str)],
     ) -> Result<(), PackedVecError> {
+        Self::update_attrs_for_rowid_on_conn(tx, rowid, attrs)
+    }
+
+    pub(crate) fn update_attrs_for_rowid_on_conn(
+        conn: &Connection,
+        rowid: i64,
+        attrs: &[(&str, &str)],
+    ) -> Result<(), PackedVecError> {
         validate_attrs_input(attrs)?;
-        let meta = Self::load_meta(tx)?;
+        let meta = Self::load_meta(conn)?;
         let bin_bytes = meta.dim.div_ceil(8);
-        let sp = tx.savepoint()?;
-        let loc: Option<(i64, i64)> = sp
-            .query_row(
-                "SELECT chunk_id, slot FROM _fathomdb_vector_row_loc WHERE rowid = ?1",
-                [rowid],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let Some((chunk_id, slot_i64)) = loc else {
-            return Err(PackedVecError::NotFound(rowid));
+        Self::with_savepoint(conn, "fathomdb_packed_attrs", |sp| {
+            let loc: Option<(i64, i64)> = sp
+                .query_row(
+                    "SELECT chunk_id, slot FROM _fathomdb_vector_row_loc WHERE rowid = ?1",
+                    [rowid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((chunk_id, slot_i64)) = loc else {
+                return Err(PackedVecError::NotFound(rowid));
+            };
+            let c = Self::load_chunk_row(sp, chunk_id, meta.chunk_rows, bin_bytes)?;
+            let slot = Self::validate_row_loc_slot(chunk_id, &c, slot_i64, rowid)?;
+
+            let mut chunk_attrs = Self::load_all_chunk_attrs(sp, chunk_id, c.row_count)?;
+            let new_map: HashMap<&str, &str> = attrs.iter().copied().collect();
+            for &k in new_map.keys() {
+                // Late-appearing attr_key backfills all slots as absent first.
+                chunk_attrs.entry(k.to_string()).or_insert_with(|| vec![None; c.row_count]);
+            }
+
+            let mut upsert_stmt = sp.prepare_cached(
+                "INSERT INTO _fathomdb_vector_chunk_attrs(chunk_id, attr_key, values_blob)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(chunk_id, attr_key) DO UPDATE SET values_blob = excluded.values_blob",
+            )?;
+            let mut delete_stmt = sp.prepare_cached(
+                "DELETE FROM _fathomdb_vector_chunk_attrs WHERE chunk_id = ?1 AND attr_key = ?2",
+            )?;
+
+            for (k, mut slots) in chunk_attrs {
+                slots[slot] = new_map.get(k.as_str()).map(|v| (*v).to_string());
+                if slots.iter().any(Option::is_some) {
+                    let encoded = encode_attr_slots(&slots)?;
+                    upsert_stmt.execute(rusqlite::params![chunk_id, k, encoded.as_slice()])?;
+                } else {
+                    delete_stmt.execute(rusqlite::params![chunk_id, k])?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Delete any `_fathomdb_vector_chunk_attrs` rows whose `attr_key` is not in `active_keys`.
+    pub(crate) fn prune_unregistered_chunk_attrs_on_conn(
+        conn: &Connection,
+        active_keys: &[String],
+    ) -> Result<usize, PackedVecError> {
+        let keep: BTreeSet<&str> = active_keys.iter().map(String::as_str).collect();
+        let existing_keys: Vec<String> = {
+            let mut stmt =
+                conn.prepare("SELECT DISTINCT attr_key FROM _fathomdb_vector_chunk_attrs")?;
+            let rows = stmt.query_map([], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
+            rows
         };
-        let c = Self::load_chunk_row(&sp, chunk_id, meta.chunk_rows, bin_bytes)?;
-        let slot = Self::validate_row_loc_slot(chunk_id, &c, slot_i64, rowid)?;
-
-        let mut chunk_attrs = Self::load_all_chunk_attrs(&sp, chunk_id, c.row_count)?;
-        let new_map: HashMap<&str, &str> = attrs.iter().copied().collect();
-        for &k in new_map.keys() {
-            // Late-appearing attr_key backfills all slots as absent first.
-            chunk_attrs.entry(k.to_string()).or_insert_with(|| vec![None; c.row_count]);
-        }
-
-        let mut upsert_stmt = sp.prepare_cached(
-            "INSERT INTO _fathomdb_vector_chunk_attrs(chunk_id, attr_key, values_blob)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(chunk_id, attr_key) DO UPDATE SET values_blob = excluded.values_blob",
-        )?;
-        let mut delete_stmt = sp.prepare_cached(
-            "DELETE FROM _fathomdb_vector_chunk_attrs WHERE chunk_id = ?1 AND attr_key = ?2",
-        )?;
-
-        for (k, mut slots) in chunk_attrs {
-            slots[slot] = new_map.get(k.as_str()).map(|v| (*v).to_string());
-            if slots.iter().any(Option::is_some) {
-                let encoded = encode_attr_slots(&slots)?;
-                upsert_stmt.execute(rusqlite::params![chunk_id, k, encoded.as_slice()])?;
-            } else {
-                delete_stmt.execute(rusqlite::params![chunk_id, k])?;
+        let mut deleted = 0usize;
+        for key in existing_keys {
+            if !keep.contains(key.as_str()) {
+                deleted += conn.execute(
+                    "DELETE FROM _fathomdb_vector_chunk_attrs WHERE attr_key = ?1",
+                    [key.as_str()],
+                )?;
             }
         }
-        drop(upsert_stmt);
-        drop(delete_stmt);
-        sp.commit()?;
-        Ok(())
+        Ok(deleted)
     }
 
     /// Delete a vector by rowid inside a SAVEPOINT, zeroing its binary, metadata,
     /// status, sibling SQ8, and dynamic attr slots for GDPR erasure (`PRAGMA secure_delete = ON`),
     /// recomputing tight zone maps, and dropping empty chunks + sibling rows.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn delete_rowid(
         tx: &mut Transaction<'_>,
         rowid: i64,
     ) -> Result<bool, PackedVecError> {
-        let meta = Self::load_meta(tx)?;
-        let sp = tx.savepoint()?;
-        let deleted =
-            Self::delete_rowid_on_conn(&sp, rowid, meta.dim, meta.chunk_rows, meta.quant_mode)?;
-        sp.commit()?;
-        Ok(deleted)
+        Self::delete_rowid_by_conn(tx, rowid)
+    }
+
+    pub(crate) fn delete_rowid_by_conn(
+        conn: &Connection,
+        rowid: i64,
+    ) -> Result<bool, PackedVecError> {
+        let loc_exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc WHERE rowid = ?1)",
+            [rowid],
+            |r| r.get(0),
+        )?;
+        if !loc_exists {
+            return Ok(false);
+        }
+        let meta = Self::load_meta(conn)?;
+        Self::with_savepoint(conn, "fathomdb_packed_delete", |sp| {
+            Self::delete_rowid_on_conn(sp, rowid, meta.dim, meta.chunk_rows, meta.quant_mode)
+        })
     }
 
     fn delete_rowid_on_conn(
@@ -1757,8 +1845,18 @@ impl PackedVectorStore {
     /// Pass `max_chunks = Some(n)` to bound WAL churn per maintenance pass.
     /// Fails closed (rolling back the SAVEPOINT) if any live slot lacks a matching
     /// `_fathomdb_vector_row_loc` entry.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn compact_dead_chunks(
         tx: &mut Transaction<'_>,
+        min_dead_num: usize,
+        min_dead_den: usize,
+        max_chunks: Option<usize>,
+    ) -> Result<usize, PackedVecError> {
+        Self::compact_dead_chunks_on_conn(tx, min_dead_num, min_dead_den, max_chunks)
+    }
+
+    pub(crate) fn compact_dead_chunks_on_conn(
+        conn: &Connection,
         min_dead_num: usize,
         min_dead_den: usize,
         max_chunks: Option<usize>,
@@ -1769,247 +1867,258 @@ impl PackedVectorStore {
         if max_chunks == Some(0) {
             return Ok(0);
         }
-        let meta = Self::load_meta(tx)?;
+        let has_chunks: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_chunks LIMIT 1)",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_chunks {
+            return Ok(0);
+        }
+        let meta = Self::load_meta(conn)?;
         let bin_bytes = meta.dim.div_ceil(8);
         let sq8_stride = sq8_stride_for_dim(meta.dim)?;
-        let sp = tx.savepoint()?;
+        Self::with_savepoint(conn, "fathomdb_packed_compact", |sp| {
+            let candidates: Vec<(i64, String, String, String, i64, i64)> = {
+                let mut stmt = sp.prepare(
+                    "SELECT chunk_id, scope, kind, source_type, row_count, live_count
+                     FROM _fathomdb_vector_chunks
+                     ORDER BY chunk_id ASC",
+                )?;
+                let rows = stmt
+                    .query_map([], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                rows
+            };
 
-        let candidates: Vec<(i64, String, String, String, i64, i64)> = {
-            let mut stmt = sp.prepare(
-                "SELECT chunk_id, scope, kind, source_type, row_count, live_count
-                 FROM _fathomdb_vector_chunks
-                 ORDER BY chunk_id ASC",
-            )?;
-            let rows = stmt
-                .query_map([], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            rows
-        };
-
-        let mut sparse_by_group: BTreeMap<(String, String, String), Vec<i64>> = BTreeMap::new();
-        let mut selected = 0usize;
-        for (chunk_id, scope, kind, st, rc, lc) in candidates {
-            if rc <= 0 || lc <= 0 || lc > rc || rc as usize > meta.chunk_rows {
-                return Err(PackedVecError::CorruptChunk {
-                    chunk_id,
-                    reason: format!("invalid counts rc={rc} lc={lc}"),
-                });
-            }
-            let dead = (rc - lc) as usize;
-            if dead * min_dead_den >= (rc as usize) * min_dead_num {
-                if let Some(limit) = max_chunks {
-                    if selected >= limit {
-                        break;
-                    }
-                }
-                sparse_by_group.entry((scope, kind, st)).or_default().push(chunk_id);
-                selected += 1;
-            }
-        }
-
-        let mut retired = 0usize;
-        let mut loc_check = sp.prepare_cached(
-            "SELECT chunk_id, slot FROM _fathomdb_vector_row_loc WHERE rowid = ?1",
-        )?;
-        let mut chunk_ins = sp.prepare_cached(
-            "INSERT INTO _fathomdb_vector_chunks(
-                scope, kind, source_type, row_count, live_count,
-                min_valid_from, max_valid_until, min_created_at, max_created_at,
-                rowids_blob, bin_blob, active_mask,
-                lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob,
-                statuses_blob, quant_factors_blob
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, NULL)
-             RETURNING chunk_id",
-        )?;
-        let mut sq8_ins = sp.prepare_cached(
-            "INSERT INTO _fathomdb_vector_chunk_sq8(chunk_id, sq8_blob) VALUES (?1, ?2)",
-        )?;
-        let mut attr_ins = sp.prepare_cached(
-            "INSERT INTO _fathomdb_vector_chunk_attrs(chunk_id, attr_key, values_blob)
-             VALUES (?1, ?2, ?3)",
-        )?;
-        let mut loc_upd = sp.prepare_cached(
-            "UPDATE _fathomdb_vector_row_loc SET chunk_id = ?2, slot = ?3 WHERE rowid = ?1",
-        )?;
-
-        struct LiveSlot {
-            rowid: i64,
-            bin: Vec<u8>,
-            sq8: Option<Vec<u8>>,
-            lc: u8,
-            vf: i64,
-            vu: i64,
-            ca: i64,
-            status: String,
-            attrs: BTreeMap<String, String>,
-        }
-
-        for ((scope, kind, st), chunk_ids) in sparse_by_group {
-            let mut live_slots: Vec<LiveSlot> = Vec::new();
-            for &cid in &chunk_ids {
-                let c = Self::load_chunk_row(&sp, cid, meta.chunk_rows, bin_bytes)?;
-                let sq8_blob = if meta.quant_mode == QuantMode::Bin1Sq8F32 {
-                    Some(Self::load_chunk_sq8_blob(&sp, cid, c.row_count, sq8_stride)?)
-                } else {
-                    None
-                };
-                let chunk_attrs = Self::load_all_chunk_attrs(&sp, cid, c.row_count)?;
-                for slot in 0..c.row_count {
-                    if (c.active_mask[slot >> 3] >> (slot & 7)) & 1 == 0 {
-                        continue;
-                    }
-                    let rowid = i64::from_le_bytes(
-                        c.rowids_blob[slot * 8..(slot + 1) * 8].try_into().unwrap(),
-                    );
-                    let loc: Option<(i64, i64)> =
-                        loc_check.query_row([rowid], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-                    if loc != Some((cid, slot as i64)) {
-                        return Err(PackedVecError::CorruptChunk {
-                            chunk_id: cid,
-                            reason: format!(
-                                "missing or mismatched _fathomdb_vector_row_loc for rowid={rowid} during compaction"
-                            ),
-                        });
-                    }
-                    let (st_s, st_e) = c.status_ranges[slot];
-                    let status = std::str::from_utf8(&c.statuses_blob[st_s..st_e])
-                        .map_err(|_| PackedVecError::CorruptChunk {
-                            chunk_id: cid,
-                            reason: format!("invalid utf8 status at slot {slot}"),
-                        })?
-                        .to_string();
-                    let mut attrs = BTreeMap::new();
-                    for (k, slots) in &chunk_attrs {
-                        if let Some(ref val) = slots[slot] {
-                            attrs.insert(k.clone(), val.clone());
-                        }
-                    }
-                    live_slots.push(LiveSlot {
-                        rowid,
-                        bin: c.bin_blob[slot * bin_bytes..(slot + 1) * bin_bytes].to_vec(),
-                        sq8: sq8_blob
-                            .as_ref()
-                            .map(|b| b[slot * sq8_stride..(slot + 1) * sq8_stride].to_vec()),
-                        lc: c.lc_blob[slot],
-                        vf: i64::from_le_bytes(
-                            c.vf_blob[slot * 8..(slot + 1) * 8].try_into().unwrap(),
-                        ),
-                        vu: i64::from_le_bytes(
-                            c.vu_blob[slot * 8..(slot + 1) * 8].try_into().unwrap(),
-                        ),
-                        ca: i64::from_le_bytes(
-                            c.ca_blob[slot * 8..(slot + 1) * 8].try_into().unwrap(),
-                        ),
-                        status,
-                        attrs,
+            let mut sparse_by_group: BTreeMap<(String, String, String), Vec<i64>> = BTreeMap::new();
+            let mut selected = 0usize;
+            for (chunk_id, scope, kind, st, rc, lc) in candidates {
+                if rc <= 0 || lc <= 0 || lc > rc || rc as usize > meta.chunk_rows {
+                    return Err(PackedVecError::CorruptChunk {
+                        chunk_id,
+                        reason: format!("invalid counts rc={rc} lc={lc}"),
                     });
                 }
-                sp.execute("DELETE FROM _fathomdb_vector_chunks WHERE chunk_id = ?1", [cid])?;
-                sp.execute("DELETE FROM _fathomdb_vector_chunk_sq8 WHERE chunk_id = ?1", [cid])?;
-                sp.execute("DELETE FROM _fathomdb_vector_chunk_attrs WHERE chunk_id = ?1", [cid])?;
-                retired += 1;
+                let dead = (rc - lc) as usize;
+                if dead * min_dead_den >= (rc as usize) * min_dead_num {
+                    if let Some(limit) = max_chunks {
+                        if selected >= limit {
+                            break;
+                        }
+                    }
+                    sparse_by_group.entry((scope, kind, st)).or_default().push(chunk_id);
+                    selected += 1;
+                }
             }
 
-            for group in live_slots.chunks(meta.chunk_rows) {
-                let count = group.len();
-                let mut rowids_buf = Vec::with_capacity(count * 8);
-                let mut bin_buf = Vec::with_capacity(count * bin_bytes);
-                let mut sq8_buf = if meta.quant_mode == QuantMode::Bin1Sq8F32 {
-                    Vec::with_capacity(count * sq8_stride)
-                } else {
-                    Vec::new()
-                };
-                let mut lc_buf = Vec::with_capacity(count);
-                let mut vf_buf = Vec::with_capacity(count * 8);
-                let mut vu_buf = Vec::with_capacity(count * 8);
-                let mut ca_buf = Vec::with_capacity(count * 8);
-                let mut st_buf = Vec::with_capacity(count * 2);
-                let mask_len = count.div_ceil(8);
-                let mut mask = vec![0xffu8; mask_len];
-                let rem = count & 7;
-                if rem != 0 {
-                    mask[mask_len - 1] = (1u8 << rem) - 1;
-                }
-                let mut min_vf = i64::MAX;
-                let mut max_vu = i64::MIN;
-                let mut min_ca = i64::MAX;
-                let mut max_ca = i64::MIN;
-                let mut group_keys: BTreeSet<&str> = BTreeSet::new();
+            let mut retired = 0usize;
+            let mut loc_check = sp.prepare_cached(
+                "SELECT chunk_id, slot FROM _fathomdb_vector_row_loc WHERE rowid = ?1",
+            )?;
+            let mut chunk_ins = sp.prepare_cached(
+                "INSERT INTO _fathomdb_vector_chunks(
+                    scope, kind, source_type, row_count, live_count,
+                    min_valid_from, max_valid_until, min_created_at, max_created_at,
+                    rowids_blob, bin_blob, active_mask,
+                    lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob,
+                    statuses_blob, quant_factors_blob
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, NULL)
+                 RETURNING chunk_id",
+            )?;
+            let mut sq8_ins = sp.prepare_cached(
+                "INSERT INTO _fathomdb_vector_chunk_sq8(chunk_id, sq8_blob) VALUES (?1, ?2)",
+            )?;
+            let mut attr_ins = sp.prepare_cached(
+                "INSERT INTO _fathomdb_vector_chunk_attrs(chunk_id, attr_key, values_blob)
+                 VALUES (?1, ?2, ?3)",
+            )?;
+            let mut loc_upd = sp.prepare_cached(
+                "UPDATE _fathomdb_vector_row_loc SET chunk_id = ?2, slot = ?3 WHERE rowid = ?1",
+            )?;
 
-                for item in group {
-                    rowids_buf.extend_from_slice(&item.rowid.to_le_bytes());
-                    bin_buf.extend_from_slice(&item.bin);
-                    if let Some(ref sq8) = item.sq8 {
-                        sq8_buf.extend_from_slice(sq8);
-                    }
-                    lc_buf.push(item.lc);
-                    vf_buf.extend_from_slice(&item.vf.to_le_bytes());
-                    vu_buf.extend_from_slice(&item.vu.to_le_bytes());
-                    ca_buf.extend_from_slice(&item.ca.to_le_bytes());
-                    append_len_prefixed_str(&mut st_buf, &item.status, "status")?;
-                    min_vf = min_vf.min(item.vf);
-                    max_vu = max_vu.max(item.vu);
-                    min_ca = min_ca.min(item.ca);
-                    max_ca = max_ca.max(item.ca);
-                    for k in item.attrs.keys() {
-                        group_keys.insert(k.as_str());
-                    }
-                }
-                let new_cid: i64 = chunk_ins.query_row(
-                    rusqlite::params![
-                        scope,
-                        kind,
-                        st,
-                        count as i64,
-                        count as i64,
-                        min_vf,
-                        max_vu,
-                        min_ca,
-                        max_ca,
-                        rowids_buf.as_slice(),
-                        bin_buf.as_slice(),
-                        mask.as_slice(),
-                        lc_buf.as_slice(),
-                        vf_buf.as_slice(),
-                        vu_buf.as_slice(),
-                        ca_buf.as_slice(),
-                        st_buf.as_slice(),
-                    ],
-                    |r| r.get(0),
-                )?;
-                if meta.quant_mode == QuantMode::Bin1Sq8F32 {
-                    sq8_ins.execute(rusqlite::params![new_cid, sq8_buf.as_slice()])?;
-                }
-                for k in group_keys {
-                    let slots: Vec<Option<&str>> =
-                        group.iter().map(|item| item.attrs.get(k).map(String::as_str)).collect();
-                    let encoded = encode_attr_slots(&slots)?;
-                    attr_ins.execute(rusqlite::params![new_cid, k, encoded.as_slice()])?;
-                }
-                for (slot, item) in group.iter().enumerate() {
-                    let updated =
-                        loc_upd.execute(rusqlite::params![item.rowid, new_cid, slot as i64])?;
-                    if updated != 1 {
-                        return Err(PackedVecError::CorruptChunk {
-                            chunk_id: new_cid,
-                            reason: format!(
-                                "loc_upd affected {updated} rows for rowid={}",
-                                item.rowid
+            struct LiveSlot {
+                rowid: i64,
+                bin: Vec<u8>,
+                sq8: Option<Vec<u8>>,
+                lc: u8,
+                vf: i64,
+                vu: i64,
+                ca: i64,
+                status: String,
+                attrs: BTreeMap<String, String>,
+            }
+
+            for ((scope, kind, st), chunk_ids) in sparse_by_group {
+                let mut live_slots: Vec<LiveSlot> = Vec::new();
+                for &cid in &chunk_ids {
+                    let c = Self::load_chunk_row(sp, cid, meta.chunk_rows, bin_bytes)?;
+                    let sq8_blob = if meta.quant_mode == QuantMode::Bin1Sq8F32 {
+                        Some(Self::load_chunk_sq8_blob(sp, cid, c.row_count, sq8_stride)?)
+                    } else {
+                        None
+                    };
+                    let chunk_attrs = Self::load_all_chunk_attrs(sp, cid, c.row_count)?;
+                    for slot in 0..c.row_count {
+                        if (c.active_mask[slot >> 3] >> (slot & 7)) & 1 == 0 {
+                            continue;
+                        }
+                        let rowid = i64::from_le_bytes(
+                            c.rowids_blob[slot * 8..(slot + 1) * 8].try_into().unwrap(),
+                        );
+                        let loc: Option<(i64, i64)> = loc_check
+                            .query_row([rowid], |r| Ok((r.get(0)?, r.get(1)?)))
+                            .optional()?;
+                        if loc != Some((cid, slot as i64)) {
+                            return Err(PackedVecError::CorruptChunk {
+                                chunk_id: cid,
+                                reason: format!(
+                                    "missing or mismatched _fathomdb_vector_row_loc for rowid={rowid} during compaction"
+                                ),
+                            });
+                        }
+                        let (st_s, st_e) = c.status_ranges[slot];
+                        let status = std::str::from_utf8(&c.statuses_blob[st_s..st_e])
+                            .map_err(|_| PackedVecError::CorruptChunk {
+                                chunk_id: cid,
+                                reason: format!("invalid utf8 status at slot {slot}"),
+                            })?
+                            .to_string();
+                        let mut attrs = BTreeMap::new();
+                        for (k, slots) in &chunk_attrs {
+                            if let Some(ref val) = slots[slot] {
+                                attrs.insert(k.clone(), val.clone());
+                            }
+                        }
+                        live_slots.push(LiveSlot {
+                            rowid,
+                            bin: c.bin_blob[slot * bin_bytes..(slot + 1) * bin_bytes].to_vec(),
+                            sq8: sq8_blob
+                                .as_ref()
+                                .map(|b| b[slot * sq8_stride..(slot + 1) * sq8_stride].to_vec()),
+                            lc: c.lc_blob[slot],
+                            vf: i64::from_le_bytes(
+                                c.vf_blob[slot * 8..(slot + 1) * 8].try_into().unwrap(),
                             ),
+                            vu: i64::from_le_bytes(
+                                c.vu_blob[slot * 8..(slot + 1) * 8].try_into().unwrap(),
+                            ),
+                            ca: i64::from_le_bytes(
+                                c.ca_blob[slot * 8..(slot + 1) * 8].try_into().unwrap(),
+                            ),
+                            status,
+                            attrs,
                         });
                     }
+                    sp.execute("DELETE FROM _fathomdb_vector_chunks WHERE chunk_id = ?1", [cid])?;
+                    sp.execute(
+                        "DELETE FROM _fathomdb_vector_chunk_sq8 WHERE chunk_id = ?1",
+                        [cid],
+                    )?;
+                    sp.execute(
+                        "DELETE FROM _fathomdb_vector_chunk_attrs WHERE chunk_id = ?1",
+                        [cid],
+                    )?;
+                    retired += 1;
+                }
+
+                for group in live_slots.chunks(meta.chunk_rows) {
+                    let count = group.len();
+                    let mut rowids_buf = Vec::with_capacity(count * 8);
+                    let mut bin_buf = Vec::with_capacity(count * bin_bytes);
+                    let mut sq8_buf = if meta.quant_mode == QuantMode::Bin1Sq8F32 {
+                        Vec::with_capacity(count * sq8_stride)
+                    } else {
+                        Vec::new()
+                    };
+                    let mut lc_buf = Vec::with_capacity(count);
+                    let mut vf_buf = Vec::with_capacity(count * 8);
+                    let mut vu_buf = Vec::with_capacity(count * 8);
+                    let mut ca_buf = Vec::with_capacity(count * 8);
+                    let mut st_buf = Vec::with_capacity(count * 2);
+                    let mask_len = count.div_ceil(8);
+                    let mut mask = vec![0xffu8; mask_len];
+                    let rem = count & 7;
+                    if rem != 0 {
+                        mask[mask_len - 1] = (1u8 << rem) - 1;
+                    }
+                    let mut min_vf = i64::MAX;
+                    let mut max_vu = i64::MIN;
+                    let mut min_ca = i64::MAX;
+                    let mut max_ca = i64::MIN;
+                    let mut group_keys: BTreeSet<&str> = BTreeSet::new();
+
+                    for item in group {
+                        rowids_buf.extend_from_slice(&item.rowid.to_le_bytes());
+                        bin_buf.extend_from_slice(&item.bin);
+                        if let Some(ref sq8) = item.sq8 {
+                            sq8_buf.extend_from_slice(sq8);
+                        }
+                        lc_buf.push(item.lc);
+                        vf_buf.extend_from_slice(&item.vf.to_le_bytes());
+                        vu_buf.extend_from_slice(&item.vu.to_le_bytes());
+                        ca_buf.extend_from_slice(&item.ca.to_le_bytes());
+                        append_len_prefixed_str(&mut st_buf, &item.status, "status")?;
+                        min_vf = min_vf.min(item.vf);
+                        max_vu = max_vu.max(item.vu);
+                        min_ca = min_ca.min(item.ca);
+                        max_ca = max_ca.max(item.ca);
+                        for k in item.attrs.keys() {
+                            group_keys.insert(k.as_str());
+                        }
+                    }
+                    let new_cid: i64 = chunk_ins.query_row(
+                        rusqlite::params![
+                            scope,
+                            kind,
+                            st,
+                            count as i64,
+                            count as i64,
+                            min_vf,
+                            max_vu,
+                            min_ca,
+                            max_ca,
+                            rowids_buf.as_slice(),
+                            bin_buf.as_slice(),
+                            mask.as_slice(),
+                            lc_buf.as_slice(),
+                            vf_buf.as_slice(),
+                            vu_buf.as_slice(),
+                            ca_buf.as_slice(),
+                            st_buf.as_slice(),
+                        ],
+                        |r| r.get(0),
+                    )?;
+                    if meta.quant_mode == QuantMode::Bin1Sq8F32 {
+                        sq8_ins.execute(rusqlite::params![new_cid, sq8_buf.as_slice()])?;
+                    }
+                    for k in group_keys {
+                        let slots: Vec<Option<&str>> = group
+                            .iter()
+                            .map(|item| item.attrs.get(k).map(String::as_str))
+                            .collect();
+                        let encoded = encode_attr_slots(&slots)?;
+                        attr_ins.execute(rusqlite::params![new_cid, k, encoded.as_slice()])?;
+                    }
+                    for (slot, item) in group.iter().enumerate() {
+                        let updated =
+                            loc_upd.execute(rusqlite::params![item.rowid, new_cid, slot as i64])?;
+                        if updated != 1 {
+                            return Err(PackedVecError::CorruptChunk {
+                                chunk_id: new_cid,
+                                reason: format!(
+                                    "loc_upd affected {updated} rows for rowid={}",
+                                    item.rowid
+                                ),
+                            });
+                        }
+                    }
                 }
             }
-        }
-        drop(loc_check);
-        drop(chunk_ins);
-        drop(sq8_ins);
-        drop(attr_ins);
-        drop(loc_upd);
-        sp.commit()?;
-        Ok(retired)
+            Ok(retired)
+        })
     }
 
     /// Internal `&[f32]` vector query seam (`S8-P1`): reads vector metadata directly
@@ -2228,6 +2337,7 @@ impl PackedVectorStore {
     }
 
     /// Exact `f32` L2 (+ optional cosine) scoring over preselected `rowid`s.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn score_preselected_rowids(
         conn: &Connection,
         rowids: &[i64],
@@ -2241,6 +2351,172 @@ impl PackedVectorStore {
             return Ok(Vec::new());
         }
         Self::score_candidate_rowids(conn, &meta, rowids, query_f32, final_limit, explain_cosine)
+    }
+
+    /// Filter preselected `rowid`s against chunk metadata (`scope`, `kind`,
+    /// `source_type`, `lifecycle`, validity window, `created_after`, `status`,
+    /// and `attr_equals`) and score survivors with exact `f32` L2 (+ optional cosine).
+    pub(crate) fn score_preselected_rowids_filtered(
+        conn: &Connection,
+        rowids: &[i64],
+        filter: &PackedSearchFilter<'_>,
+        query_f32: &[f32],
+        final_limit: usize,
+        explain_cosine: bool,
+    ) -> Result<Vec<PackedSearchHit>, PackedVecError> {
+        let meta = Self::load_meta(conn)?;
+        validate_vector_f32(query_f32, meta.dim)?;
+        if final_limit == 0 || rowids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut required_attrs: Vec<(&str, &str)> = Vec::with_capacity(filter.attr_equals.len());
+        let mut attr_check: HashMap<&str, &str> = HashMap::with_capacity(filter.attr_equals.len());
+        for &(k, v) in filter.attr_equals {
+            if let Some(&prev) = attr_check.get(k) {
+                if prev != v {
+                    return Ok(Vec::new());
+                }
+            } else {
+                attr_check.insert(k, v);
+                required_attrs.push((k, v));
+            }
+        }
+        let bin_bytes = meta.dim.div_ceil(8);
+        let mut loc_stmt = conn.prepare_cached(
+            "SELECT chunk_id, slot FROM _fathomdb_vector_row_loc WHERE rowid = ?1",
+        )?;
+        let mut by_chunk: BTreeMap<i64, Vec<(i64, i64)>> = BTreeMap::new();
+        let mut seen = HashSet::with_capacity(rowids.len());
+        for &rowid in rowids {
+            if !seen.insert(rowid) {
+                continue;
+            }
+            if let Some((cid, slot)) =
+                loc_stmt.query_row([rowid], |r| Ok((r.get(0)?, r.get(1)?))).optional()?
+            {
+                by_chunk.entry(cid).or_default().push((rowid, slot));
+            }
+        }
+        let mut chunk_meta_stmt = conn.prepare_cached(
+            "SELECT scope, kind, source_type FROM _fathomdb_vector_chunks WHERE chunk_id = ?1",
+        )?;
+        let mut attr_stmt = conn.prepare_cached(
+            "SELECT values_blob FROM _fathomdb_vector_chunk_attrs WHERE chunk_id = ?1 AND attr_key = ?2",
+        )?;
+        let mut surviving = Vec::with_capacity(rowids.len());
+        let mut allowed_lc = 1u8;
+        if filter.include_inactive {
+            allowed_lc |= 1u8 << 1;
+        }
+        if filter.include_superseded {
+            allowed_lc |= 1u8 << 2;
+        }
+        if filter.include_inactive && filter.include_superseded {
+            allowed_lc |= 1u8 << 3;
+        }
+        'chunk: for (chunk_id, entries) in by_chunk {
+            let (scope, kind, source_type): (String, String, String) =
+                chunk_meta_stmt.query_row([chunk_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            if let Some(scopes) = filter.scopes {
+                if !scopes.contains(&scope.as_str()) {
+                    continue;
+                }
+            }
+            if let Some(k) = filter.kind {
+                if kind != k {
+                    continue;
+                }
+            }
+            if let Some(st) = filter.source_type {
+                if source_type != st {
+                    continue;
+                }
+            }
+            let c = Self::load_chunk_row(conn, chunk_id, meta.chunk_rows, bin_bytes)?;
+            let mut decoded_attrs: Vec<(Vec<Option<String>>, &str)> =
+                Vec::with_capacity(required_attrs.len());
+            for &(attr_key, expected_val) in &required_attrs {
+                let blob: Option<Vec<u8>> = attr_stmt
+                    .query_row(rusqlite::params![chunk_id, attr_key], |r| r.get(0))
+                    .optional()?;
+                let Some(blob) = blob else {
+                    continue 'chunk;
+                };
+                let slots = decode_attr_slots(chunk_id, attr_key, c.row_count, &blob)?;
+                decoded_attrs.push((slots, expected_val));
+            }
+            let enforce_window = !filter.include_out_of_window || kind == "edge_fact";
+            for (rowid, slot_i64) in entries {
+                let slot = Self::validate_row_loc_slot(chunk_id, &c, slot_i64, rowid)?;
+                let lc = c.lc_blob[slot];
+                if lc > 3 || (allowed_lc & (1u8 << lc)) == 0 {
+                    continue;
+                }
+                if enforce_window {
+                    let vf =
+                        i64::from_le_bytes(c.vf_blob[slot * 8..(slot + 1) * 8].try_into().unwrap());
+                    let vu =
+                        i64::from_le_bytes(c.vu_blob[slot * 8..(slot + 1) * 8].try_into().unwrap());
+                    if vf > filter.edge_now || vu < filter.edge_now {
+                        continue;
+                    }
+                }
+                if let Some(after) = filter.created_after {
+                    let ca =
+                        i64::from_le_bytes(c.ca_blob[slot * 8..(slot + 1) * 8].try_into().unwrap());
+                    if ca < after {
+                        continue;
+                    }
+                }
+                if let Some(expected_status) = filter.status {
+                    let (s, e) = c.status_ranges[slot];
+                    if &c.statuses_blob[s..e] != expected_status.as_bytes() {
+                        continue;
+                    }
+                }
+                if decoded_attrs
+                    .iter()
+                    .any(|(slots, expected)| slots[slot].as_deref() != Some(*expected))
+                {
+                    continue;
+                }
+                surviving.push(rowid);
+            }
+        }
+        if surviving.is_empty() {
+            return Ok(Vec::new());
+        }
+        Self::score_candidate_rowids(
+            conn,
+            &meta,
+            &surviving,
+            query_f32,
+            final_limit,
+            explain_cosine,
+        )
+    }
+
+    /// Read the 1-bit quantized `bin_blob` slice for one live `rowid` (test/verification seam).
+    #[cfg_attr(not(any(test, feature = "test-hooks")), allow(dead_code))]
+    pub(crate) fn read_bin_for_rowid(
+        conn: &Connection,
+        rowid: i64,
+    ) -> Result<Option<Vec<u8>>, PackedVecError> {
+        let loc: Option<(i64, i64)> = conn
+            .query_row(
+                "SELECT chunk_id, slot FROM _fathomdb_vector_row_loc WHERE rowid = ?1",
+                [rowid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((chunk_id, slot_i64)) = loc else {
+            return Ok(None);
+        };
+        let meta = Self::load_meta(conn)?;
+        let bin_bytes = meta.dim.div_ceil(8);
+        let c = Self::load_chunk_row(conn, chunk_id, meta.chunk_rows, bin_bytes)?;
+        let slot = Self::validate_row_loc_slot(chunk_id, &c, slot_i64, rowid)?;
+        Ok(Some(c.bin_blob[slot * bin_bytes..(slot + 1) * bin_bytes].to_vec()))
     }
 
     fn score_candidate_rowids(
@@ -2316,6 +2592,256 @@ impl PackedVectorStore {
 
     /// Bounded resumable integrity check (`<= 10_000` work units per call).
     /// Pass `after_chunk_id = None` to start from `i64::MIN` (never skips `chunk_id <= 0`).
+    /// Verify a single Path A chunk (`chunk_id`) in bounded O(chunk_rows) work
+    /// without running any full-table `COUNT(*)` tail. Validates chunk blob
+    /// shapes, tight zone maps, dead-slot GDPR zeroing, sibling SQ8/attr rows,
+    /// `bin_blob` / `sq8_blob` quantization parity, and active-slot parity with
+    /// `_fathomdb_vector_row_loc` + `_fathomdb_vector_f32`.
+    ///
+    /// Returns the active `slot_rowid`s found in the chunk so callers (e.g.
+    /// resumable `data_plane_integrity`) can verify canonical/sidecar ownership.
+    #[cfg(feature = "operator")]
+    pub(crate) fn verify_single_chunk_on_conn(
+        conn: &Connection,
+        chunk_id: i64,
+    ) -> Result<Vec<i64>, PackedVecError> {
+        let meta = Self::load_meta(conn)?;
+        let bin_bytes = meta.dim.div_ceil(8);
+        let sq8_stride = sq8_stride_for_dim(meta.dim)?;
+        let mut bin_expected = vec![0u8; bin_bytes];
+        let mut f32_vec = vec![0.0f32; meta.dim];
+        let mut sq8_expected = Vec::with_capacity(sq8_stride);
+        let mean_ref = meta.mean_vec.as_deref();
+
+        let mut loc_stmt = conn.prepare_cached(
+            "SELECT chunk_id, slot, created_at, status FROM _fathomdb_vector_row_loc WHERE rowid = ?1",
+        )?;
+        let mut f32_stmt =
+            conn.prepare_cached("SELECT embedding FROM _fathomdb_vector_f32 WHERE rowid = ?1")?;
+
+        let (raw, chunk_kind, chunk_source_type, quant_factors_blob): (
+            RawChunkTuple,
+            String,
+            String,
+            Option<Vec<u8>>,
+        ) = conn
+            .prepare_cached(
+                "SELECT row_count, live_count, min_valid_from, max_valid_until,
+                        min_created_at, max_created_at,
+                        rowids_blob, bin_blob, active_mask,
+                        lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob,
+                        statuses_blob, kind, source_type, quant_factors_blob
+                 FROM _fathomdb_vector_chunks
+                 WHERE chunk_id = ?1",
+            )?
+            .query_row([chunk_id], |row| {
+                Ok((
+                    (
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                        row.get(9)?,
+                        row.get(10)?,
+                        row.get(11)?,
+                        row.get(12)?,
+                        row.get(13)?,
+                    ),
+                    row.get(14)?,
+                    row.get(15)?,
+                    row.get(16)?,
+                ))
+            })?;
+
+        if chunk_kind.is_empty() || chunk_source_type.is_empty() {
+            return Err(PackedVecError::CorruptChunk {
+                chunk_id,
+                reason: format!(
+                    "empty chunk partition key: kind={chunk_kind:?} source_type={chunk_source_type:?}"
+                ),
+            });
+        }
+        match meta.quant_mode {
+            QuantMode::Bin1F32 | QuantMode::Bin1Sq8F32 => {
+                if quant_factors_blob.is_some() {
+                    return Err(PackedVecError::CorruptChunk {
+                        chunk_id,
+                        reason: format!(
+                            "unexpected non-NULL quant_factors_blob under {:?}",
+                            meta.quant_mode
+                        ),
+                    });
+                }
+            }
+        }
+        let c = Self::validate_raw_chunk(chunk_id, meta.chunk_rows, bin_bytes, raw)?;
+
+        let expected_zones = recompute_chunk_zone_maps(
+            c.row_count,
+            &c.active_mask,
+            &c.vf_blob,
+            &c.vu_blob,
+            &c.ca_blob,
+        );
+        if (c.min_vf, c.max_vu, c.min_ca, c.max_ca) != expected_zones {
+            return Err(PackedVecError::CorruptChunk {
+                chunk_id,
+                reason: format!(
+                    "zone-map mismatch: stored {:?} != tight {:?}",
+                    (c.min_vf, c.max_vu, c.min_ca, c.max_ca),
+                    expected_zones
+                ),
+            });
+        }
+
+        let sq8_blob = if meta.quant_mode == QuantMode::Bin1Sq8F32 {
+            Some(Self::load_chunk_sq8_blob(conn, chunk_id, c.row_count, sq8_stride)?)
+        } else {
+            None
+        };
+        let chunk_attrs = Self::load_all_chunk_attrs(conn, chunk_id, c.row_count)?;
+        for (attr_key, slots) in &chunk_attrs {
+            if slots.iter().all(Option::is_none) {
+                return Err(PackedVecError::CorruptChunk {
+                    chunk_id,
+                    reason: format!("unpruned all-absent attr row for {attr_key:?}"),
+                });
+            }
+        }
+
+        let mut active_rowids = Vec::with_capacity(c.live_count);
+        for slot in 0..c.row_count {
+            let is_live = (c.active_mask[slot >> 3] >> (slot & 7)) & 1 != 0;
+            let slot_bin = &c.bin_blob[slot * bin_bytes..(slot + 1) * bin_bytes];
+            let slot_rowid =
+                i64::from_le_bytes(c.rowids_blob[slot * 8..(slot + 1) * 8].try_into().unwrap());
+            let slot_lc = c.lc_blob[slot];
+            let slot_vf =
+                i64::from_le_bytes(c.vf_blob[slot * 8..(slot + 1) * 8].try_into().unwrap());
+            let slot_vu =
+                i64::from_le_bytes(c.vu_blob[slot * 8..(slot + 1) * 8].try_into().unwrap());
+            let slot_ca =
+                i64::from_le_bytes(c.ca_blob[slot * 8..(slot + 1) * 8].try_into().unwrap());
+            let (st_s, st_e) = c.status_ranges[slot];
+            let slot_status = std::str::from_utf8(&c.statuses_blob[st_s..st_e]).map_err(|_| {
+                PackedVecError::CorruptChunk {
+                    chunk_id,
+                    reason: format!("invalid utf8 status at slot {slot}"),
+                }
+            })?;
+
+            if !is_live {
+                if slot_rowid != 0
+                    || slot_bin.iter().any(|&b| b != 0)
+                    || slot_lc != 0
+                    || slot_vf != 0
+                    || slot_vu != 0
+                    || slot_ca != 0
+                    || !slot_status.is_empty()
+                {
+                    return Err(PackedVecError::CorruptChunk {
+                        chunk_id,
+                        reason: format!("dead slot {slot} not zeroed"),
+                    });
+                }
+                if let Some(ref sb) = sq8_blob {
+                    if sb[slot * sq8_stride..(slot + 1) * sq8_stride].iter().any(|&b| b != 0) {
+                        return Err(PackedVecError::CorruptChunk {
+                            chunk_id,
+                            reason: format!("dead sq8 slot {slot} not zeroed"),
+                        });
+                    }
+                }
+                for (attr_key, slots) in &chunk_attrs {
+                    if slots[slot].is_some() {
+                        return Err(PackedVecError::CorruptChunk {
+                            chunk_id,
+                            reason: format!("dead slot {slot} still present in attr {attr_key:?}"),
+                        });
+                    }
+                }
+                continue;
+            }
+            active_rowids.push(slot_rowid);
+
+            if slot_lc & !3 != 0 {
+                return Err(PackedVecError::CorruptChunk {
+                    chunk_id,
+                    reason: format!("invalid live lifecycle {slot_lc} at slot {slot}"),
+                });
+            }
+
+            let loc: Option<(i64, i64, i64, String)> = loc_stmt
+                .query_row([slot_rowid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .optional()?;
+            if loc.as_ref().map(|(cid, sl, ca, st)| (*cid, *sl, *ca, st.as_str()))
+                != Some((chunk_id, slot as i64, slot_ca, slot_status))
+            {
+                return Err(PackedVecError::CorruptChunk {
+                    chunk_id,
+                    reason: format!("row_loc mismatch for rowid={slot_rowid} slot={slot}"),
+                });
+            }
+
+            let mut f32_rows = f32_stmt.query([slot_rowid])?;
+            let f32_row = f32_rows.next()?.ok_or_else(|| PackedVecError::CorruptEmbedding {
+                rowid: slot_rowid,
+                reason: "missing _fathomdb_vector_f32 row".into(),
+            })?;
+            let emb = f32_row.get_ref(0)?.as_blob()?;
+            if emb.len() != meta.dim * 4 {
+                return Err(PackedVecError::CorruptEmbedding {
+                    rowid: slot_rowid,
+                    reason: format!("embedding len {} != {}", emb.len(), meta.dim * 4),
+                });
+            }
+            for (i, ch) in emb.chunks_exact(4).enumerate() {
+                let v = f32::from_le_bytes(ch.try_into().unwrap());
+                if !v.is_finite() {
+                    return Err(PackedVecError::CorruptEmbedding {
+                        rowid: slot_rowid,
+                        reason: format!("non-finite f32 at dim {i}"),
+                    });
+                }
+                f32_vec[i] = v;
+            }
+            quantize_with_optional_mean(&f32_vec, mean_ref, &mut bin_expected);
+            if slot_bin != bin_expected.as_slice() {
+                return Err(PackedVecError::CorruptChunk {
+                    chunk_id,
+                    reason: format!("bin_blob mismatch for rowid={slot_rowid} slot={slot}"),
+                });
+            }
+
+            if let Some(ref sb) = sq8_blob {
+                let slot_sq8 = &sb[slot * sq8_stride..(slot + 1) * sq8_stride];
+                quantize_sq8(&f32_vec, &mut sq8_expected);
+                if slot_sq8 != sq8_expected.as_slice() {
+                    return Err(PackedVecError::CorruptChunk {
+                        chunk_id,
+                        reason: format!("sq8_blob mismatch at slot {slot} (rowid={slot_rowid})"),
+                    });
+                }
+            }
+        }
+        if active_rowids.len() != c.live_count {
+            return Err(PackedVecError::CorruptChunk {
+                chunk_id,
+                reason: format!(
+                    "live_count {} != active popcount {}",
+                    c.live_count,
+                    active_rowids.len()
+                ),
+            });
+        }
+        Ok(active_rowids)
+    }
+
     pub(crate) fn verify_integrity_chunked(
         conn: &Connection,
         after_chunk_id: Option<i64>,

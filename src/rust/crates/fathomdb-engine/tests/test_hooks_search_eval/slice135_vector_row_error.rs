@@ -48,17 +48,13 @@ fn malformed_vector_rerank_value_must_fail_instead_of_omitting_a_hit() {
     drop(opened);
 
     let connection = Connection::open(&path).unwrap();
-    // Corrupt only the full-precision rerank chunk; binary KNN remains queryable.
+    // Corrupt only the full-precision rerank row; binary chunk remains queryable.
     assert_eq!(
-        connection
-            .execute("UPDATE vector_default_vector_chunks00 SET vectors = x'00'", [],)
-            .unwrap(),
+        connection.execute("UPDATE _fathomdb_vector_f32 SET embedding = x'00'", [],).unwrap(),
         1,
     );
     let physical: i64 = connection
-        .query_row("SELECT length(vectors) FROM vector_default_vector_chunks00", [], |row| {
-            row.get(0)
-        })
+        .query_row("SELECT length(embedding) FROM _fathomdb_vector_f32", [], |row| row.get(0))
         .unwrap();
     assert_eq!(physical, 1);
     drop(connection);

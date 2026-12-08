@@ -2,19 +2,6 @@
 
 use fathomdb_schema::{migrate_with_steps, Migration, MIGRATIONS};
 use rusqlite::Connection;
-use std::sync::Once;
-
-fn register_sqlite_vec_once() {
-    static REGISTER: Once = Once::new();
-    REGISTER.call_once(|| unsafe {
-        let entrypoint: unsafe extern "C" fn(
-            *mut rusqlite::ffi::sqlite3,
-            *mut *mut std::os::raw::c_char,
-            *const rusqlite::ffi::sqlite3_api_routines,
-        ) -> std::os::raw::c_int = std::mem::transmute(sqlite_vec::sqlite3_vec_init as *const ());
-        rusqlite::ffi::sqlite3_auto_extension(Some(entrypoint));
-    });
-}
 
 fn steps_through(limit: u32) -> Vec<Migration> {
     MIGRATIONS.iter().filter(|step| step.step_id <= limit).cloned().collect()
@@ -22,7 +9,6 @@ fn steps_through(limit: u32) -> Vec<Migration> {
 
 #[test]
 fn step27_adds_closed_versioned_registries_without_backfill() {
-    register_sqlite_vec_once();
     let connection = Connection::open_in_memory().unwrap();
     migrate_with_steps(&connection, &steps_through(26)).unwrap();
     connection
@@ -69,7 +55,6 @@ fn step27_adds_closed_versioned_registries_without_backfill() {
 
 #[test]
 fn step27_is_idempotent_and_persisted_versions_and_enums_fail_closed() {
-    register_sqlite_vec_once();
     let connection = Connection::open_in_memory().unwrap();
     migrate_with_steps(&connection, &steps_through(27)).unwrap();
 

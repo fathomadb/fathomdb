@@ -167,13 +167,17 @@ fn stored_vectors_obey_all_disclosure_combinations_and_fresh_queue_state() {
                     assert_eq!(vector["window"]["number"], 0);
                     assert_eq!(vector["window"]["byte_start"], "0");
                     let c = reader.session.connection().unwrap();
-                    let actual: Vec<u8> = c
+                    let (slot_idx, bin_blob): (usize, Vec<u8>) = c
                         .query_row(
-                            "SELECT embedding_bin FROM vector_default WHERE rowid=?1",
+                            "SELECT loc.slot, ch.bin_blob \
+                             FROM _fathomdb_vector_row_loc loc \
+                             JOIN _fathomdb_vector_chunks ch ON ch.chunk_id = loc.chunk_id \
+                             WHERE loc.rowid = ?1",
                             [vector["vector_rowid"].as_str().unwrap().parse::<i64>().unwrap()],
-                            |r| r.get(0),
+                            |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?)),
                         )
                         .unwrap();
+                    let actual = bin_blob[slot_idx * 48..(slot_idx + 1) * 48].to_vec();
                     let mean:Option<Vec<u8>>=c.query_row("SELECT mean_vec FROM _fathomdb_embedder_profiles WHERE profile='default'",[],|r|r.get(0)).unwrap();
                     assert!(mean.is_none());
                     let mut expected = vec![0u8; 48];
@@ -233,7 +237,7 @@ fn stored_vectors_obey_all_disclosure_combinations_and_fresh_queue_state() {
     assert_eq!(unknown["items"][0]["window"]["text"], serde_json::Value::Null);
     let c = rusqlite::Connection::open(&path).unwrap();
     let bytes = f32::MAX.to_le_bytes().repeat(384);
-    c.execute("UPDATE vector_default SET embedding=?1 WHERE rowid=2", [bytes]).unwrap();
+    c.execute("UPDATE _fathomdb_vector_f32 SET embedding=?1 WHERE rowid=2", [bytes]).unwrap();
     drop(c);
     assert_eq!(dispatch(&mut reader,json!({"op":"neighborhood","handle":handle,"vector_rowid":rowid.to_string(),"after":"0","limit":10})).unwrap_err(),"unsupported_value_encoding");
     reader.session.close().unwrap();
@@ -638,11 +642,11 @@ fn schema38_custom_enrolled_node_vector_kind_and_edge_fact_rejection() {
             }
             (bytes, bits)
         };
-        for (table, logical_id, kind, source_type, seed) in [
+        for (chunk_id, (table, logical_id, kind, source_type, seed)) in (1_i64..).zip([
             ("canonical_nodes", "domain-a", "domain_fact", "domain_fact", 1.0_f32),
             ("canonical_nodes", "domain-b", "domain_fact", "domain_fact", 0.9_f32),
             ("canonical_edges", "domain-edge", "edge_fact", "edge_fact", 0.5_f32),
-        ] {
+        ]) {
             let (cursor, body_len): (i64, i64) = c
                 .query_row(
                     &format!(
@@ -664,8 +668,31 @@ fn schema38_custom_enrolled_node_vector_kind_and_edge_fact_rejection() {
             )
             .unwrap();
             c.execute(
-                "INSERT INTO vector_default(rowid, embedding, embedding_bin, source_type, kind, created_at, status, lifecycle, valid_from, valid_until, scope) VALUES(?1, ?2, vec_bit(?3), ?4, ?5, 0, '', 0, -9223372036854775808, 9223372036854775807, '')",
-                rusqlite::params![cursor, emb, bin, source_type, kind],
+                "INSERT INTO _fathomdb_vector_chunks(chunk_id, scope, kind, source_type, row_count, live_count, min_valid_from, max_valid_until, min_created_at, max_created_at, rowids_blob, bin_blob, active_mask, lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob, statuses_blob) \
+                 VALUES(?1, '', ?2, ?3, 1, 1, -9223372036854775808, 9223372036854775807, 0, 0, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                rusqlite::params![
+                    chunk_id,
+                    kind,
+                    source_type,
+                    cursor.to_le_bytes().to_vec(),
+                    bin,
+                    vec![1_u8],
+                    vec![0_u8],
+                    i64::MIN.to_le_bytes().to_vec(),
+                    i64::MAX.to_le_bytes().to_vec(),
+                    0_i64.to_le_bytes().to_vec(),
+                    vec![0_u8],
+                ],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO _fathomdb_vector_row_loc(rowid, chunk_id, slot, created_at, status) VALUES(?1, ?2, 0, 0, '')",
+                rusqlite::params![cursor, chunk_id],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO _fathomdb_vector_f32(rowid, embedding) VALUES(?1, ?2)",
+                rusqlite::params![cursor, emb],
             )
             .unwrap();
             c.execute(
@@ -676,12 +703,14 @@ fn schema38_custom_enrolled_node_vector_kind_and_edge_fact_rejection() {
         }
     }
 
-    // Verify physical vector_default rows carry source_type='domain_fact' for the enrolled custom kind.
+    // Verify physical Path A vector chunks carry source_type='domain_fact' for the enrolled custom kind.
     {
         let c = rusqlite::Connection::open(&path).unwrap();
         let custom_rows: i64 = c
             .query_row(
-                "SELECT count(*) FROM vector_default WHERE source_type='domain_fact' AND kind='domain_fact'",
+                "SELECT count(*) FROM _fathomdb_vector_row_loc loc \
+                 JOIN _fathomdb_vector_chunks ch ON ch.chunk_id = loc.chunk_id \
+                 WHERE ch.source_type='domain_fact' AND ch.kind='domain_fact'",
                 [],
                 |r| r.get(0),
             )

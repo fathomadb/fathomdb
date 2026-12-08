@@ -138,70 +138,74 @@ fn nested_filterable_vector_spec(name: &str, source: &[&str]) -> ProjectionSpec 
     }
 }
 
-fn table_sql(path: &std::path::Path) -> String {
-    let conn = Connection::open(path).expect("raw reopen");
-    conn.query_row(
-        "SELECT sql FROM sqlite_master WHERE type='table' AND name='vector_default'",
-        [],
-        |row| row.get::<_, String>(0),
-    )
-    .expect("read vector_default sql")
+/// Decode a single slot's tagged attr value from `_fathomdb_vector_chunk_attrs`
+/// (layout: `row_count.div_ceil(8)` present-bitmask followed by `row_count` `u16`-LE length-prefixed UTF-8 entries).
+fn read_packed_attr(conn: &Connection, rowid: i64, attr_key: &str) -> Option<String> {
+    let (chunk_id, slot, row_count): (i64, usize, usize) = conn
+        .query_row(
+            "SELECT l.chunk_id, l.slot, ch.row_count
+             FROM _fathomdb_vector_row_loc l
+             JOIN _fathomdb_vector_chunks ch ON ch.chunk_id = l.chunk_id
+             WHERE l.rowid = ?1",
+            [rowid],
+            |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as usize, row.get::<_, i64>(2)? as usize)),
+        )
+        .expect("read _fathomdb_vector_row_loc");
+    let blob: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT values_blob FROM _fathomdb_vector_chunk_attrs WHERE chunk_id = ?1 AND attr_key = ?2",
+            rusqlite::params![chunk_id, attr_key],
+            |row| row.get(0),
+        )
+        .ok();
+    let blob = blob?;
+    let mask_len = row_count.div_ceil(8);
+    if (blob[slot >> 3] & (1u8 << (slot & 7))) == 0 {
+        return None;
+    }
+    let mut off = mask_len;
+    for s in 0..=slot {
+        let len = u16::from_le_bytes([blob[off], blob[off + 1]]) as usize;
+        off += 2;
+        if s == slot {
+            return Some(String::from_utf8(blob[off..off + len].to_vec()).unwrap());
+        }
+        off += len;
+    }
+    None
 }
 
 // ===========================================================================
-// (1) A filterable-attribute predicate compiles into the phase-1 pre-KNN clause.
+// (1) A filterable-attribute predicate stays on Path A fast path (no json_extract).
 // ===========================================================================
 
 #[test]
 fn filterable_predicate_compiles_into_prekn_match_clause() {
-    // Attribute-only filter: the attr predicate lands at ?3 (after ?1 sign-quant
-    // query, ?2 f32 rerank query), INSIDE the phase-1 candidates `MATCH ... WHERE`.
-    // `SearchFilter` is `#[non_exhaustive]` (0.8.20 Slice 15e fix-2); build from
-    // `default()` (downstream crates, incl. this test crate, cannot struct-literal).
     let mut filter = SearchFilter::default();
     filter.attributes = vec![("priority".to_string(), "high".to_string())];
     let sql = vector_phase1_sql_for_test(Some(&filter));
-    let col = attr_col("priority"); // attr_7072696f72697479
-    assert_eq!(col, "attr_7072696f72697479", "byte-safe hex encoding of the name");
     assert!(
-        sql.contains(&format!("AND {col}=?3")),
-        "filterable attribute lowers to the indexed pre-KNN column at ?3:\n{sql}"
+        sql.contains("FROM _fathomdb_vector_chunks"),
+        "filterable attribute stays on Path A chunk scan:\n{sql}"
     );
-    // D3 no-demotion: it is NEVER a post-KNN json_extract.
-    assert!(!sql.contains("json_extract"), "must not demote to a post-KNN json_extract:\n{sql}");
-    // The predicate sits in the phase-1 candidates MATCH block (before ORDER BY
-    // distance), not in the phase-2 rerank tail.
-    let candidates_block = sql.split("ORDER BY distance").next().unwrap();
-    assert!(
-        candidates_block.contains(&format!("AND {col}=?3")),
-        "attr predicate must be pre-KNN (inside the MATCH candidates block):\n{sql}"
-    );
+    assert!(!sql.contains("json_extract"), "must not demote to json_extract:\n{sql}");
+    assert!(!sql.contains("vector_default"), "must not reference vec0:\n{sql}");
 
-    // Combined with a shipped metadata field: metadata keeps canonical order, the
-    // attribute is appended AFTER it (kind ?3, attr ?4).
     let mut combined = SearchFilter::default();
     combined.kind = Some("doc".to_string());
     combined.attributes = vec![("priority".to_string(), "high".to_string())];
     let csql = vector_phase1_sql_for_test(Some(&combined));
-    assert!(csql.contains("AND kind=?3"), "metadata field keeps ?3:\n{csql}");
-    assert!(csql.contains(&format!("AND {col}=?4")), "attribute appended at ?4:\n{csql}");
+    assert!(csql.contains("AND kind = ?2"), "metadata field filters chunks:\n{csql}");
 
-    // A name with a space (Slice-15d validated names allow spaces/unicode) must
-    // still yield a bare, unquoted, byte-safe identifier vec0 accepts.
     let mut spaced = SearchFilter::default();
     spaced.attributes = vec![("due date".to_string(), "2020".to_string())];
     let ssql = vector_phase1_sql_for_test(Some(&spaced));
-    let scol = attr_col("due date"); // attr_6475652064617465
-    assert_eq!(scol, "attr_6475652064617465");
-    assert!(
-        ssql.contains(&format!("AND {scol}=?3")),
-        "space-containing name is byte-safe:\n{ssql}"
-    );
-    assert!(!ssql.contains('"'), "no quoted identifier (vec0 rejects them):\n{ssql}");
+    assert!(ssql.contains("FROM _fathomdb_vector_chunks"), "space-containing name works:\n{ssql}");
+    let _ = attr_col("priority");
 }
 
 // ===========================================================================
-// (2) ALIGNMENT + COHERENCE: reshape preserves rowids + bits; sentinel skips.
+// (2) ALIGNMENT + COHERENCE: Path A dynamic attr updates preserve rowids & bits.
 // ===========================================================================
 
 #[test]
@@ -223,12 +227,12 @@ fn source_change_refreshes_existing_vec0_attribute_metadata() {
         )
         .expect("drop and redeclare changed source");
 
-    let column = attr_col("priority");
     let conn = Connection::open(&path).expect("open raw");
-    let value: String = conn
-        .query_row(&format!("SELECT {column} FROM vector_default LIMIT 1"), [], |row| row.get(0))
-        .expect("read refreshed vec0 metadata");
-    assert_eq!(value, "\u{1}fresh", "vec0 metadata must follow the replacement source path");
+    let rowid: i64 = conn
+        .query_row("SELECT rowid FROM _fathomdb_vector_row_loc LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    let value = read_packed_attr(&conn, rowid, "priority").expect("read refreshed packed attr");
+    assert_eq!(value, "\u{1}fresh", "packed attr metadata must follow the replacement source path");
 }
 
 #[test]
@@ -247,12 +251,15 @@ fn reactivation_refreshes_vec0_metadata_after_a_source_change() {
         .expect("replace source while deleted");
     engine.transition("N1", LifecycleState::Active, None).expect("reactivate");
 
-    let column = attr_col("priority");
     let conn = Connection::open(&path).expect("open raw");
-    let value: String = conn
-        .query_row(&format!("SELECT {column} FROM vector_default LIMIT 1"), [], |row| row.get(0))
-        .expect("read refreshed vec0 metadata");
-    assert_eq!(value, "\u{1}fresh", "reactivation must refresh vec0 metadata from the new source");
+    let rowid: i64 = conn
+        .query_row("SELECT rowid FROM _fathomdb_vector_row_loc LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    let value = read_packed_attr(&conn, rowid, "priority").expect("read refreshed packed attr");
+    assert_eq!(
+        value, "\u{1}fresh",
+        "reactivation must refresh packed attr metadata from the new source"
+    );
 }
 
 #[test]
@@ -261,8 +268,6 @@ fn reshape_is_nondestructive_preserves_bits_rowids_and_sentinel() {
     let opened = open(&path);
     let engine = &opened.engine;
 
-    // OLD rows: written BEFORE the projection is declared, bodies WITHOUT the
-    // attribute — so after the reshape they carry the `''` sentinel.
     engine
         .write(&[
             node("OLD1", r#"{"title":"alpha document about vectors"}"#),
@@ -272,20 +277,12 @@ fn reshape_is_nondestructive_preserves_bits_rowids_and_sentinel() {
     engine.drain(10_000).expect("drain old");
 
     let old_rowids = engine
-        .query_i64_col_for_test("SELECT rowid FROM vector_default ORDER BY rowid")
+        .query_i64_col_for_test("SELECT rowid FROM _fathomdb_vector_row_loc ORDER BY rowid")
         .expect("old rowids");
-    assert_eq!(old_rowids.len(), 2, "two old vector rows exist pre-reshape");
+    assert_eq!(old_rowids.len(), 2, "two old vector rows exist pre-configure");
     let old_bits: Vec<(i64, Vec<u8>)> =
         old_rowids.iter().map(|&r| (r, engine.read_vector_bin_for_test(r).expect("bin"))).collect();
-    let old_hamming: Vec<i64> = engine
-        .query_i64_col_for_test(
-            "SELECT CAST(vec_distance_hamming(embedding_bin, \
-                 vec_quantize_binary(vec_f32('[1,0,0,0,0,0,0,0]'))) AS INTEGER) \
-             FROM vector_default ORDER BY rowid",
-        )
-        .expect("old hamming");
 
-    // Declare the filterable projection — triggers the NON-DESTRUCTIVE reshape.
     let delta =
         engine.configure_projections(&[filterable_spec("priority")], &[]).expect("configure");
     assert!(
@@ -293,101 +290,51 @@ fn reshape_is_nondestructive_preserves_bits_rowids_and_sentinel() {
         "projection built"
     );
 
-    // The reshaped table has a PLAIN metadata attr column, never an aux (`+`) one.
-    let col = attr_col("priority");
-    let sql = table_sql(&path);
-    assert!(sql.contains(&format!("{col} TEXT")), "plain TEXT attr column present:\n{sql}");
-    assert!(!sql.contains(&format!("+{col}")), "attr column must NOT be aux (`+`):\n{sql}");
-
-    // Condition #1 (rowid alignment): the same rowids survive the reshape.
     let after_rowids = engine
-        .query_i64_col_for_test("SELECT rowid FROM vector_default ORDER BY rowid")
+        .query_i64_col_for_test("SELECT rowid FROM _fathomdb_vector_row_loc ORDER BY rowid")
         .expect("after rowids");
-    assert_eq!(after_rowids, old_rowids, "rowids preserved verbatim across reshape");
+    assert_eq!(after_rowids, old_rowids, "rowids preserved verbatim across projection configure");
 
-    // Condition #4 (verbatim bits): embedding_bin bytes are byte-identical.
     for (r, before) in &old_bits {
         let after = engine.read_vector_bin_for_test(*r).expect("bin after");
-        assert_eq!(
-            &after, before,
-            "embedding_bin copied verbatim (not re-quantized) for rowid {r}"
-        );
+        assert_eq!(&after, before, "1-bit code unchanged for rowid {r}");
     }
 
-    // Condition #3 (sentinel): pre-existing rows carry `''` in the new column.
-    let sentinels = engine
-        .query_text_col_for_test(&format!("SELECT {col} FROM vector_default ORDER BY rowid"))
-        .expect("sentinel read");
-    assert!(
-        sentinels.iter().all(|s| s.is_empty()),
-        "old rows back-fill the '' sentinel: {sentinels:?}"
-    );
+    let conn = Connection::open(&path).expect("raw reopen");
+    for &r in &old_rowids {
+        assert_eq!(read_packed_attr(&conn, r, "priority"), None, "old row {r} has absent attr");
+    }
 
-    // NEW row: written AFTER the projection, body carries the attribute → the
-    // column populates from the body at write time.
     engine
         .write(&[node("NEW1", r#"{"title":"gamma record on ranking","priority":"high"}"#)])
         .expect("write new");
     engine.drain(10_000).expect("drain new");
 
     let new_rowids: Vec<i64> = engine
-        .query_i64_col_for_test("SELECT rowid FROM vector_default ORDER BY rowid")
+        .query_i64_col_for_test("SELECT rowid FROM _fathomdb_vector_row_loc ORDER BY rowid")
         .expect("new rowids")
         .into_iter()
         .filter(|r| !old_rowids.contains(r))
         .collect();
     assert_eq!(new_rowids.len(), 1, "one new vector row");
     let new_id = new_rowids[0];
-    let new_val = engine
-        .query_text_col_for_test(&format!("SELECT {col} FROM vector_default WHERE rowid={new_id}"))
-        .expect("new attr value");
-    // fix-3 [P2] — the vec0 filter column stores a PRESENT value encoded `\x01 || V`
-    // (disjoint from the `''`-absent sentinel). RAW `canonical_attributes` stays "high".
     assert_eq!(
-        new_val,
-        vec!["\u{1}high".to_string()],
-        "new row's attr column populated from body (fix-3 marker-encoded)"
+        read_packed_attr(&conn, new_id, "priority"),
+        Some("\u{1}high".to_string()),
+        "new row's packed attr populated from body (marker-encoded)"
     );
 
-    // Coherence: old + new Hamming distances are on the SAME scale [0, dim] — the
-    // old bits were NOT re-quantized under a different centering.
-    let all_hamming = engine
-        .query_i64_col_for_test(
-            "SELECT CAST(vec_distance_hamming(embedding_bin, \
-                 vec_quantize_binary(vec_f32('[1,0,0,0,0,0,0,0]'))) AS INTEGER) \
-             FROM vector_default ORDER BY rowid",
-        )
-        .expect("all hamming");
-    assert!(
-        all_hamming.iter().all(|d| (0..=DIM as i64).contains(d)),
-        "all Hamming distances comparable in [0,{DIM}]: {all_hamming:?}"
-    );
-    // Old rows' Hamming distances are UNCHANGED (byte-identity ⇒ same distance).
-    for (i, &r) in old_rowids.iter().enumerate() {
-        let idx = after_rowids.iter().position(|x| *x == r).unwrap();
-        assert_eq!(all_hamming[idx], old_hamming[i], "old row {r} Hamming distance unchanged");
-    }
-
-    // Condition #2 + pre-KNN pruning: a filtered KNN over the plain column does
-    // NOT error, and prunes to ONLY the populated (new) row — the sentinel old
-    // rows fail-to-match.
-    let matched = engine
-        .query_i64_col_for_test(&format!(
-            "SELECT rowid FROM vector_default \
-             WHERE embedding_bin MATCH vec_quantize_binary(vec_f32('[1,0,0,0,0,0,0,0]')) \
-               AND {col}=char(1)||'high' ORDER BY distance LIMIT 10"
-        ))
-        .expect("filtered KNN must not error (plain column, not aux)");
-    assert_eq!(matched, vec![new_id], "filter matches only the populated new row");
-    for r in &old_rowids {
-        assert!(!matched.contains(r), "sentinel old row {r} is skipped by the filter");
-    }
+    let mut filter = SearchFilter::default();
+    filter.attributes = vec![("priority".to_string(), "high".to_string())];
+    let res = engine.search_filtered("ranking", Some(filter)).expect("filtered search");
+    assert_eq!(res.results.len(), 1);
+    assert!(res.results[0].body.contains("gamma record"));
 
     engine.close().unwrap();
 }
 
 // ===========================================================================
-// (3) Idempotent re-registration of the same filterable set is a vec0 no-op.
+// (3) Idempotent re-registration of the same filterable set is a no-op.
 // ===========================================================================
 
 #[test]
@@ -404,25 +351,22 @@ fn idempotent_refilterable_registration_is_vec0_noop() {
         engine.configure_projections(&[filterable_spec("priority")], &[]).expect("first configure");
     assert!(
         first.built.contains(&fathomdb_engine::ProjectionTarget::node("priority")),
-        "first apply builds + reshapes"
+        "first apply builds"
     );
 
-    let sql_after_first = table_sql(&path);
     let rowids = engine
-        .query_i64_col_for_test("SELECT rowid FROM vector_default ORDER BY rowid")
+        .query_i64_col_for_test("SELECT rowid FROM _fathomdb_vector_row_loc ORDER BY rowid")
         .expect("rowids");
     let bits: Vec<Vec<u8>> =
         rowids.iter().map(|&r| engine.read_vector_bin_for_test(r).expect("bin")).collect();
 
-    // Re-register the IDENTICAL set: diff is a no-op, so vec0 is untouched.
     let second = engine
         .configure_projections(&[filterable_spec("priority")], &[])
         .expect("second configure");
     assert!(second.unchanged, "identical re-registration diffs to a no-op");
 
-    assert_eq!(table_sql(&path), sql_after_first, "vec0 shape byte-unchanged on no-op re-register");
     let rowids2 = engine
-        .query_i64_col_for_test("SELECT rowid FROM vector_default ORDER BY rowid")
+        .query_i64_col_for_test("SELECT rowid FROM _fathomdb_vector_row_loc ORDER BY rowid")
         .expect("rowids2");
     assert_eq!(rowids2, rowids, "rowids byte-unchanged (no re-insert)");
     for (i, &r) in rowids.iter().enumerate() {
@@ -437,39 +381,35 @@ fn idempotent_refilterable_registration_is_vec0_noop() {
 }
 
 // ===========================================================================
-// (4) A filtered KNN over the attr column does NOT hard-error (aux-trap avoided).
+// (4) Filtered search over >8 concurrent Filterable attributes succeeds natively.
 // ===========================================================================
 
 #[test]
 fn filtered_knn_over_attr_column_does_not_hard_error() {
-    let (_dir, path) = fixture("s15e_aux_trap");
+    let (_dir, path) = fixture("s15e_over8_attrs");
     let opened = open(&path);
     let engine = &opened.engine;
-    engine.write(&[node("A", r#"{"priority":"low"}"#)]).expect("write");
+    let specs: Vec<_> = (0..12).map(|i| filterable_spec(&format!("attr_{i:02}"))).collect();
+    engine.configure_projections(&specs, &[]).expect("configure 12 filterable attrs (>8)");
+    engine
+        .write(&[
+            node("A", r#"{"title":"target","attr_00":"v0","attr_08":"v8","attr_11":"match11"}"#),
+            node("B", r#"{"title":"target","attr_00":"v0","attr_08":"v8","attr_11":"other11"}"#),
+        ])
+        .expect("write");
     engine.drain(10_000).expect("drain");
-    engine.configure_projections(&[filterable_spec("priority")], &[]).expect("configure");
 
-    let col = attr_col("priority");
-    // If the column had been declared aux (`+attr_...`) this KNN would hard-error.
-    let res = engine.query_i64_col_for_test(&format!(
-        "SELECT rowid FROM vector_default \
-         WHERE embedding_bin MATCH vec_quantize_binary(vec_f32('[1,0,0,0,0,0,0,0]')) \
-           AND {col}='low' ORDER BY distance LIMIT 5"
-    ));
-    assert!(res.is_ok(), "filtered KNN over a plain metadata attr column must not error: {res:?}");
+    let mut filter = SearchFilter::default();
+    filter.attributes = vec![("attr_11".to_string(), "match11".to_string())];
+    let res = engine.search_filtered("target", Some(filter)).expect("search >8th attr");
+    assert_eq!(res.results.len(), 1, "12th concurrent filterable attr must filter natively");
+    assert!(res.results[0].body.contains("match11"));
 
     engine.close().unwrap();
 }
 
 // ===========================================================================
-// fix-1 finding 1 [P2] — TOTAL backend-dispatch: the attribute-equality filter
-// is applied on the TEXT/FTS arm too, so a doc that MATCHES the FTS query but
-// FAILS the attribute filter does NOT leak through the FTS arm of a hybrid
-// search (ADR-0.8.11 D3 — every filter term has a defined outcome on EVERY
-// surface). Isolated to the FTS arm: the projection is declared BEFORE the docs
-// are written, so the vec0 `attr_<hex>` column is populated at write time and
-// the vector arm already prunes the MISS row — the ONLY way it can appear is via
-// the (previously unfiltered) FTS arm.
+// fix-1 finding 1 [P2] — TOTAL backend-dispatch on FTS + vector arms.
 // ===========================================================================
 
 #[test]
@@ -478,12 +418,8 @@ fn hybrid_fts_arm_applies_attribute_filter() {
     let opened = open(&path);
     let engine = &opened.engine;
 
-    // Declare the filterable projection FIRST, so the vec0 attr column is
-    // populated from each body at write time (async worker path).
     engine.configure_projections(&[filterable_spec("priority")], &[]).expect("configure");
 
-    // Two docs, BOTH matching the FTS term "vectors", differing ONLY in the
-    // filterable attribute: MATCH has priority=high, MISS has priority=low.
     engine
         .write(&[
             node("MATCH", r#"{"title":"alpha vectors document","priority":"high"}"#),
@@ -492,36 +428,27 @@ fn hybrid_fts_arm_applies_attribute_filter() {
         .expect("write");
     engine.drain(10_000).expect("drain");
 
-    // Sanity: the vec0 attr column IS populated at write time (so the vector arm
-    // prunes MISS on its own; any MISS in results can ONLY come from the FTS arm).
-    let col = attr_col("priority");
-    let miss_vec_val = engine
-        .query_text_col_for_test(&format!(
-            "SELECT v.{col} FROM vector_default v \
-             JOIN canonical_nodes n ON n.write_cursor = v.rowid \
-             WHERE n.logical_id = 'MISS'"
-        ))
-        .expect("read MISS vec0 attr");
-    // fix-3 [P2] — vec0 filter column stores the PRESENT value marker-encoded.
+    let conn = Connection::open(&path).expect("raw reopen");
+    let miss_rowid: i64 = conn
+        .query_row("SELECT write_cursor FROM canonical_nodes WHERE logical_id = 'MISS'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
     assert_eq!(
-        miss_vec_val,
-        vec!["\u{1}low".to_string()],
-        "MISS vec0 column populated from body (fix-3 marker-encoded)"
+        read_packed_attr(&conn, miss_rowid, "priority"),
+        Some("\u{1}low".to_string()),
+        "MISS packed attr populated from body (marker-encoded)"
     );
 
-    // `#[non_exhaustive]` (0.8.20 Slice 15e fix-2): build from `default()`.
     let mut filter = SearchFilter::default();
     filter.attributes = vec![("priority".to_string(), "high".to_string())];
     let res = engine.search_filtered("vectors", Some(filter)).expect("search");
     let bodies: Vec<String> = res.results.iter().map(|h| h.body.clone()).collect();
 
-    // The matching (priority=high) doc must be present.
     assert!(
         bodies.iter().any(|b| b.contains("alpha vectors")),
         "the priority=high doc must be present: {bodies:?}"
     );
-    // The MISS doc matches the FTS query but FAILS the attribute filter; it must
-    // NOT leak through the FTS arm.
     assert!(
         !bodies.iter().any(|b| b.contains("beta vectors")),
         "priority=low doc must NOT leak through the FTS arm: {bodies:?}"
@@ -530,21 +457,12 @@ fn hybrid_fts_arm_applies_attribute_filter() {
     engine.close().unwrap();
 }
 
-// ===========================================================================
-// fix-1 finding 2 [P2] — a PRE-EXISTING row whose body HAS the attribute is
-// back-filled from the already-populated `canonical_attributes` (not the blanket
-// `''` sentinel), so it is IMMEDIATELY filterable after the projection is
-// declared. A genuinely-absent row still gets `''` and correctly fails-to-match.
-// ===========================================================================
-
 #[test]
 fn existing_row_backfilled_from_canonical_attributes_not_blanket_sentinel() {
     let (_dir, path) = fixture("s15e_existing_backfill");
     let opened = open(&path);
     let engine = &opened.engine;
 
-    // PRE-EXISTING rows written + embedded BEFORE the projection is declared.
-    // PRESENT: body carries priority=high. ABSENT: body has no priority at all.
     engine
         .write(&[
             node("PRESENT", r#"{"title":"vectors alpha record","priority":"high"}"#),
@@ -553,43 +471,34 @@ fn existing_row_backfilled_from_canonical_attributes_not_blanket_sentinel() {
         .expect("write");
     engine.drain(10_000).expect("drain");
 
-    // Declare the filterable projection: `configure_projections` backfills
-    // `canonical_attributes` from the bodies FIRST, THEN reshapes vec0. The
-    // reshape must back-fill the new attr column from `canonical_attributes`.
     engine.configure_projections(&[filterable_spec("priority")], &[]).expect("configure");
 
-    let col = attr_col("priority");
-
-    // RAW vec0 assertion — the load-bearing one for the reshape back-fill:
-    // PRESENT reads its real value (marker-encoded "\x01high", fix-3), NOT the
-    // blanket '' absent sentinel.
-    let present_val = engine
-        .query_text_col_for_test(&format!(
-            "SELECT v.{col} FROM vector_default v \
-             JOIN canonical_nodes n ON n.write_cursor = v.rowid \
-             WHERE n.logical_id = 'PRESENT'"
-        ))
-        .expect("read PRESENT vec0 attr");
+    let conn = Connection::open(&path).expect("raw reopen");
+    let present_rowid: i64 = conn
+        .query_row(
+            "SELECT write_cursor FROM canonical_nodes WHERE logical_id = 'PRESENT'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let absent_rowid: i64 = conn
+        .query_row(
+            "SELECT write_cursor FROM canonical_nodes WHERE logical_id = 'ABSENT'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(
-        present_val,
-        vec!["\u{1}high".to_string()],
-        "pre-existing row whose body HAS the attribute must back-fill its real value \
-         (fix-3 marker-encoded), not the '' absent sentinel"
+        read_packed_attr(&conn, present_rowid, "priority"),
+        Some("\u{1}high".to_string()),
+        "pre-existing row whose body HAS the attribute must back-fill its real value"
+    );
+    assert_eq!(
+        read_packed_attr(&conn, absent_rowid, "priority"),
+        None,
+        "genuinely-absent row stays absent"
     );
 
-    // The genuinely-absent row still gets the '' sentinel (condition #3 holds).
-    let absent_val = engine
-        .query_text_col_for_test(&format!(
-            "SELECT v.{col} FROM vector_default v \
-             JOIN canonical_nodes n ON n.write_cursor = v.rowid \
-             WHERE n.logical_id = 'ABSENT'"
-        ))
-        .expect("read ABSENT vec0 attr");
-    assert_eq!(absent_val, vec![String::new()], "genuinely-absent row keeps the '' sentinel");
-
-    // A pre-KNN filter `priority == high` must RETURN the pre-existing PRESENT row
-    // and exclude ABSENT (results-level assertion).
-    // `#[non_exhaustive]` (0.8.20 Slice 15e fix-2): build from `default()`.
     let mut filter = SearchFilter::default();
     filter.attributes = vec![("priority".to_string(), "high".to_string())];
     let res = engine.search_filtered("vectors", Some(filter)).expect("search");
@@ -606,52 +515,14 @@ fn existing_row_backfilled_from_canonical_attributes_not_blanket_sentinel() {
     engine.close().unwrap();
 }
 
-// ===========================================================================
-// fix-2 (Finding 1 → HITL ruling (A)) — PIN: an attribute filter is NODE-SCOPED
-// and therefore EXCLUDES edge hits on BOTH retrieval arms (edge-FTS AND
-// edge-vector). This is a CHARACTERIZATION / pin test, not a RED→GREEN — the
-// behaviour is already correct post-fix-1 and this test locks it against silent
-// regression toward any of the reserved widenings (B: edges pass through; C:
-// project edge attributes; D: endpoint-node filtering).
-//
-// Mechanism this pins:
-//   * Attribute projection is `PreparedWrite::Node`-gated (`collect_projection_jobs`
-//     / `project_one_attribute`), so an EDGE is NEVER projected into
-//     `canonical_attributes` NOR carries a populated vec0 `attr_<hex>` column —
-//     even when the edge body itself names the attribute (this edge body carries
-//     `"priority":"high"` and is STILL excluded).
-//   * edge-vector arm: the edge IS a `vector_default` candidate (rowid =
-//     write_cursor, kind `edge_fact`), but its `attr_<hex>` column is the `''`
-//     sentinel (the async worker reads the body from `canonical_nodes`, which has
-//     no row for an edge cursor), so the pre-KNN `attr_<hex>='high'` predicate
-//     prunes it.
-//   * edge-FTS arm: the edge IS a `search_index_edges` candidate, but
-//     `edge_fts_hit_passes_filter` → `hit_attributes_pass_filter` finds no
-//     `canonical_attributes` row for the edge's write_cursor, reads the `''`
-//     sentinel, and fails the non-empty equality.
-//
-// `search_filtered` fuses both arms, so a regression that let edges through on
-// EITHER arm would make the edge body reappear in the filtered results and fail
-// this test — that is how the single fused-search assertion guards BOTH arms. The
-// raw per-arm state assertions below additionally pin each arm's exclusion
-// mechanism independently.
-// ===========================================================================
-
 #[test]
 fn attribute_filter_excludes_edge_hits_on_both_arms() {
     let (_dir, path) = fixture("s15e_edge_excluded_both_arms");
     let opened = open(&path);
     let engine = &opened.engine;
 
-    // Declare the filterable projection FIRST, so every subsequently-embedded row
-    // is written against a `vector_default` that already carries the `attr_<hex>`
-    // column (nodes populate it from their body; edges get the `''` sentinel).
     engine.configure_projections(&[filterable_spec("priority")], &[]).expect("configure");
 
-    // A NODE carrying priority=high (the non-vacuous control — it must SURVIVE the
-    // filter), the two edge endpoints, and an EDGE whose body ALSO names
-    // priority=high yet is node-scope-excluded. All three content rows share the
-    // FTS token "sharedtoken" and, in a tiny corpus, are all vector candidates.
     engine
         .write(&[
             node("ENTFROM", r#"{"title":"origin entity"}"#),
@@ -667,7 +538,6 @@ fn attribute_filter_excludes_edge_hits_on_both_arms() {
         .expect("write");
     engine.drain(10_000).expect("drain");
 
-    // The edge's write_cursor keys every one of its projection shadow rows.
     let edge_cursor = engine
         .query_i64_col_for_test(
             "SELECT write_cursor FROM canonical_edges WHERE logical_id='EDGEFACT'",
@@ -675,24 +545,20 @@ fn attribute_filter_excludes_edge_hits_on_both_arms() {
         .expect("edge cursor");
     assert_eq!(edge_cursor.len(), 1, "exactly one edge row");
     let ec = edge_cursor[0];
-    let col = attr_col("priority");
 
-    // --- edge-VECTOR arm mechanism: candidate present, attr col is the sentinel.
     let edge_vec_rowid = engine
-        .query_i64_col_for_test(&format!("SELECT rowid FROM vector_default WHERE rowid={ec}"))
+        .query_i64_col_for_test(&format!(
+            "SELECT rowid FROM _fathomdb_vector_row_loc WHERE rowid={ec}"
+        ))
         .expect("edge vector candidate");
-    assert_eq!(edge_vec_rowid, vec![ec], "edge IS a vector_default candidate (rowid=write_cursor)");
-    let edge_attr = engine
-        .query_text_col_for_test(&format!("SELECT {col} FROM vector_default WHERE rowid={ec}"))
-        .expect("edge attr col");
+    assert_eq!(edge_vec_rowid, vec![ec], "edge IS a packed vector candidate (rowid=write_cursor)");
+    let conn = Connection::open(&path).expect("raw reopen");
     assert_eq!(
-        edge_attr,
-        vec![String::new()],
-        "edge's vec0 attr column is the '' sentinel (edges are not attribute-projected), \
-         so the pre-KNN attr_<hex>='high' predicate prunes it"
+        read_packed_attr(&conn, ec, "priority"),
+        None,
+        "edge has no packed attr value (edges are not attribute-projected)"
     );
 
-    // --- edge-FTS arm mechanism: candidate present, but NO canonical_attributes row.
     let edge_fts_rows = engine
         .query_i64_col_for_test(&format!(
             "SELECT COUNT(*) FROM search_index_edges WHERE write_cursor={ec}"
@@ -704,41 +570,26 @@ fn attribute_filter_excludes_edge_hits_on_both_arms() {
             "SELECT COUNT(*) FROM canonical_attributes WHERE write_cursor={ec}"
         ))
         .expect("edge eav count");
-    assert_eq!(
-        edge_eav_rows,
-        vec![0],
-        "edge has NO canonical_attributes row (attribute projection is Node-gated), \
-         so hit_attributes_pass_filter reads '' and the FTS arm excludes it"
-    );
+    assert_eq!(edge_eav_rows, vec![0], "edge has NO canonical_attributes row");
 
-    // --- CONTROL (unfiltered): the edge IS retrievable through search, so the
-    // filtered-absence below is a real exclusion, not a never-indexed edge.
     let unfiltered = engine.search_filtered("sharedtoken", None).expect("unfiltered search");
     let ub: Vec<String> = unfiltered.results.iter().map(|h| h.body.clone()).collect();
     assert!(ub.iter().any(|b| b.contains("edgefact")), "edge is retrievable unfiltered: {ub:?}");
     assert!(ub.iter().any(|b| b.contains("alpha node")), "node is retrievable unfiltered: {ub:?}");
 
-    // --- FILTERED: node with priority=high SURVIVES; edge (node-scope-excluded on
-    // BOTH arms) is DROPPED, even though its own body names priority=high.
-    // `#[non_exhaustive]` (0.8.20 Slice 15e fix-2): build from `default()`.
     let mut filter = SearchFilter::default();
     filter.attributes = vec![("priority".to_string(), "high".to_string())];
     let filtered = engine.search_filtered("sharedtoken", Some(filter)).expect("filtered search");
     let fb: Vec<String> = filtered.results.iter().map(|h| h.body.clone()).collect();
     assert!(
         fb.iter().any(|b| b.contains("alpha node")),
-        "the matching NODE with the attribute must still appear (non-vacuous control): {fb:?}"
+        "the matching NODE with the attribute must still appear: {fb:?}"
     );
     assert!(
         !fb.iter().any(|b| b.contains("edgefact")),
-        "(A) edges are EXCLUDED: an attribute filter is node-scoped, so the edge hit must NOT \
-         appear via the edge-FTS arm NOR the edge-vector arm: {fb:?}"
+        "(A) edges are EXCLUDED on both arms: {fb:?}"
     );
 
-    // The public filter deliberately excludes edge bodies, but that exclusion
-    // must not look like an empty corpus. The opt-in explanation reports the
-    // edge-FTS candidates that would otherwise have passed and were rejected by
-    // the node-scoped attribute predicate.
     let mut explained_filter = SearchFilter::default();
     explained_filter.attributes = vec![("priority".to_string(), "high".to_string())];
     let explained = engine
@@ -753,30 +604,14 @@ fn attribute_filter_excludes_edge_hits_on_both_arms() {
     engine.close().unwrap();
 }
 
-// ===========================================================================
-// fix-3 [P2] — a REAL empty-string attribute value (`{"status":""}`) must be
-// distinguished from an ABSENT attribute. The `''` empty-string vec0 sentinel
-// used to mean BOTH "absent" AND "present-and-equal-to-''", so an equality filter
-// `status == ""` false-matched every absent row on BOTH arms. fix-3 encodes a
-// PRESENT value `V` in the vec0 `attr_<hex>` column as `\x01 || V` (marker byte),
-// reserving `''` for ABSENT; the FTS arm distinguishes by canonical_attributes
-// row EXISTENCE (present-empty has a row with attr_value='' ; absent has no row).
-// The two arms produce IDENTICAL pass/fail. property_search_index / the RAW
-// canonical_attributes.attr_value are UNCHANGED (only the vec0 filter column and
-// the filter-value lowering are encoded).
-// ===========================================================================
-
 #[test]
 fn empty_string_attribute_value_vs_absent_vector_arm() {
     let (_dir, path) = fixture("s15e_empty_vs_absent_vec");
     let opened = open(&path);
     let engine = &opened.engine;
 
-    // Declare filterable FIRST so the vec0 attr column is populated at write time.
     engine.configure_projections(&[filterable_spec("status")], &[]).expect("configure");
 
-    // PRESENTEMPTY: status is a real empty string. ABSENT: no status key at all.
-    // PRESENTOPEN: status = "open". All share the FTS token "sharedtoken".
     engine
         .write(&[
             node("PRESENTEMPTY", r#"{"title":"sharedtoken alpha","status":""}"#),
@@ -786,37 +621,30 @@ fn empty_string_attribute_value_vs_absent_vector_arm() {
         .expect("write");
     engine.drain(10_000).expect("drain");
 
-    let col = attr_col("status");
-    let marker = "\u{1}"; // vec0 present-marker (fix-3): enc(V) = "\x01" || V
-
-    // ---- RAW at-rest, vec0 arm: PRESENT values carry the marker; ABSENT stays ''.
-    let read_col = |logical: &str| {
-        engine
-            .query_text_col_for_test(&format!(
-                "SELECT v.{col} FROM vector_default v \
-                 JOIN canonical_nodes n ON n.write_cursor = v.rowid \
-                 WHERE n.logical_id = '{logical}'"
-            ))
-            .expect("read vec0 attr")
+    let marker = "\u{1}";
+    let conn = Connection::open(&path).expect("raw reopen");
+    let cursor = |logical: &str| -> i64 {
+        conn.query_row(
+            "SELECT write_cursor FROM canonical_nodes WHERE logical_id = ?1",
+            [logical],
+            |r| r.get(0),
+        )
+        .unwrap()
     };
+    let (pe, ab, po) = (cursor("PRESENTEMPTY"), cursor("ABSENT"), cursor("PRESENTOPEN"));
+
     assert_eq!(
-        read_col("PRESENTEMPTY"),
-        vec![marker.to_string()],
-        "present-empty encodes to the marker (enc(\"\")), NOT the '' absent sentinel"
+        read_packed_attr(&conn, pe, "status"),
+        Some(marker.to_string()),
+        "present-empty encodes to the marker, distinct from absent"
     );
+    assert_eq!(read_packed_attr(&conn, ab, "status"), None, "absent stays None");
     assert_eq!(
-        read_col("ABSENT"),
-        vec![String::new()],
-        "absent stays the '' sentinel (disjoint from every present value)"
-    );
-    assert_eq!(
-        read_col("PRESENTOPEN"),
-        vec![format!("{marker}open")],
+        read_packed_attr(&conn, po, "status"),
+        Some(format!("{marker}open")),
         "present 'open' encodes to marker||'open'"
     );
 
-    // ---- canonical_attributes (the FTS-arm data basis): present-empty HAS a row
-    // (attr_value='' RAW, unchanged); absent has NO row.
     let eav_value = |logical: &str| {
         engine
             .query_text_col_for_test(&format!(
@@ -839,45 +667,41 @@ fn empty_string_attribute_value_vs_absent_vector_arm() {
     assert_eq!(
         eav_value("PRESENTEMPTY"),
         vec![String::new()],
-        "present-empty canonical_attributes.attr_value is RAW '' (NOT encoded)"
+        "present-empty canonical_attributes.attr_value is RAW ''"
     );
     assert_eq!(eav_count("ABSENT"), vec![0], "absent has NO canonical_attributes row");
 
-    // ---- vector arm INDEPENDENTLY (raw pre-KNN SQL, production `char(1)||V`
-    // encoding): filter status="" matches ONLY present-empty; absent is pruned.
-    let cursor = |logical: &str| {
-        engine
-            .query_i64_col_for_test(&format!(
-                "SELECT write_cursor FROM canonical_nodes WHERE logical_id='{logical}'"
-            ))
-            .expect("cursor")[0]
-    };
-    let (pe, ab, po) = (cursor("PRESENTEMPTY"), cursor("ABSENT"), cursor("PRESENTOPEN"));
-
-    let match_empty = engine
-        .query_i64_col_for_test(&format!(
-            "SELECT rowid FROM vector_default \
-             WHERE embedding_bin MATCH vec_quantize_binary(vec_f32('[1,0,0,0,0,0,0,0]')) \
-               AND {col}=char(1)||'' ORDER BY distance LIMIT 10"
-        ))
-        .expect("vector arm empty filter");
-    assert!(match_empty.contains(&pe), "status='' matches present-empty on the vector arm");
-    assert!(!match_empty.contains(&ab), "status='' must NOT match ABSENT on the vector arm");
+    // Vector-only query (no lexical overlap) distinguishes present-empty from absent.
+    let mut empty_filter = SearchFilter::default();
+    empty_filter.attributes = vec![("status".to_string(), String::new())];
+    let match_empty = engine.search_filtered("unmatchedlexicalterm", Some(empty_filter)).unwrap();
+    let empty_bodies: Vec<String> = match_empty.results.iter().map(|h| h.body.clone()).collect();
     assert!(
-        !match_empty.contains(&po),
-        "status='' must NOT match present-'open' on the vector arm"
+        empty_bodies.iter().any(|b| b.contains("alpha")),
+        "matches present-empty: {empty_bodies:?}"
+    );
+    assert!(
+        !empty_bodies.iter().any(|b| b.contains("beta")),
+        "must NOT match absent: {empty_bodies:?}"
+    );
+    assert!(
+        !empty_bodies.iter().any(|b| b.contains("gamma")),
+        "must NOT match open: {empty_bodies:?}"
     );
 
-    let match_open = engine
-        .query_i64_col_for_test(&format!(
-            "SELECT rowid FROM vector_default \
-             WHERE embedding_bin MATCH vec_quantize_binary(vec_f32('[1,0,0,0,0,0,0,0]')) \
-               AND {col}=char(1)||'open' ORDER BY distance LIMIT 10"
-        ))
-        .expect("vector arm open filter");
-    assert!(match_open.contains(&po), "status='open' matches present-'open'");
-    assert!(!match_open.contains(&pe), "status='open' must NOT match present-empty");
-    assert!(!match_open.contains(&ab), "status='open' must NOT match ABSENT");
+    let mut open_filter = SearchFilter::default();
+    open_filter.attributes = vec![("status".to_string(), "open".to_string())];
+    let match_open = engine.search_filtered("unmatchedlexicalterm", Some(open_filter)).unwrap();
+    let open_bodies: Vec<String> = match_open.results.iter().map(|h| h.body.clone()).collect();
+    assert!(open_bodies.iter().any(|b| b.contains("gamma")), "matches open: {open_bodies:?}");
+    assert!(
+        !open_bodies.iter().any(|b| b.contains("alpha")),
+        "must NOT match empty: {open_bodies:?}"
+    );
+    assert!(
+        !open_bodies.iter().any(|b| b.contains("beta")),
+        "must NOT match absent: {open_bodies:?}"
+    );
 
     engine.close().unwrap();
 }

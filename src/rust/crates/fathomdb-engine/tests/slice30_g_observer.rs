@@ -580,13 +580,7 @@ fn api_phases_attribute_actual_compile_dispatch_wait_and_response_per_route() {
         (
             901,
             "api_hybrid",
-            vec![
-                "query_compile",
-                "query_embedding_dispatch_wall",
-                "query_mean_serialization",
-                "reader_wait",
-                "final_response",
-            ],
+            vec!["query_compile", "query_embedding_dispatch_wall", "reader_wait", "final_response"],
         ),
         (902, "api_text", vec!["query_compile", "reader_wait", "final_response"]),
         (903, "api_embed", vec!["query_embedding_dispatch_wall"]),

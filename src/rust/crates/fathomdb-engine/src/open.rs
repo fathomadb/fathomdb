@@ -1563,7 +1563,6 @@ impl Engine {
                 Err(error) => error.kind() == std::io::ErrorKind::NotFound,
             }
         });
-        register_sqlite_vec_extension();
         let mut connection = open_managed_connection(
             &path,
             #[cfg(any(test, feature = "test-hooks"))]
@@ -1751,9 +1750,6 @@ impl Engine {
             let coverage_seed = coverage_seed.map_err(|_| EngineOpenError::Io {
                 message: "could not capture stored-head coverage token".into(),
             })?;
-            ensure_vector_partition(&tx, embedder_identity.dimension).map_err(|_| {
-                EngineOpenError::Io { message: "could not initialize vector partition".to_string() }
-            })?;
             tx.commit().map_err(|_| EngineOpenError::Io {
                 message: "could not commit vector storage initialization".into(),
             })?;
@@ -1886,7 +1882,7 @@ impl Engine {
             && !embedder_mean_vec_pinned
         {
             let row_count: u64 = connection
-                .query_row("SELECT COUNT(*) FROM vector_default", [], |row| row.get(0))
+                .query_row("SELECT COUNT(*) FROM _fathomdb_vector_row_loc", [], |row| row.get(0))
                 .unwrap_or(0);
             if row_count >= MEAN_VEC_PIN_THRESHOLD {
                 recover_mean_vec_pin(&mut connection, embedder_identity).map_err(|_| {
@@ -1922,7 +1918,7 @@ impl Engine {
             migration_steps: migration.migration_steps,
             embedder_warmup_ms: u64::try_from(warmup_started.elapsed().as_millis())
                 .unwrap_or(u64::MAX),
-            query_backend: "fathomdb-query + sqlite-vec",
+            query_backend: "fathomdb-query + fathomdb-vector-simd",
             default_embedder: embedder_identity.clone(),
             // TODO(EU-5b): surface `LoadedWeights.download_ms` from the
             // loader once the Default path materializes through it.
@@ -2064,7 +2060,7 @@ fn prune_orphaned_edge_vectors(connection: &Connection) -> rusqlite::Result<()> 
             set
         };
         let vec_rowids: Vec<i64> = {
-            let mut statement = connection.prepare("SELECT rowid FROM vector_default")?;
+            let mut statement = connection.prepare("SELECT rowid FROM _fathomdb_vector_row_loc")?;
             let rows = statement.query_map([], |row| row.get::<_, i64>(0))?;
             let mut out = Vec::new();
             for r in rows {
@@ -2103,8 +2099,35 @@ pub(crate) fn probe_open_integrity(connection: &Connection) -> Result<(), Engine
     // out of the file header) would miss.
     connection
         .query_row("SELECT COUNT(*) FROM sqlite_schema", [], |row| row.get::<_, i64>(0))
-        .map(|_| ())
-        .map_err(|err| map_open_sqlite_error(err, OpenStage::SchemaProbe))
+        .map_err(|err| map_open_sqlite_error(err, OpenStage::SchemaProbe))?;
+    let user_version: u32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(|err| map_open_sqlite_error(err, OpenStage::SchemaProbe))?;
+    if user_version == SCHEMA_VERSION {
+        let has_legacy_vec0: bool = connection
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM sqlite_schema
+                    WHERE type = 'table'
+                      AND (name = 'vector_default' OR name LIKE 'vector\\_default\\_%' ESCAPE '\\')
+                )",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|err| map_open_sqlite_error(err, OpenStage::SchemaProbe))?;
+        if has_legacy_vec0 {
+            return Err(EngineOpenError::Corruption(CorruptionDetail {
+                kind: CorruptionKind::SchemaInconsistent,
+                stage: OpenStage::SchemaProbe,
+                locator: CorruptionLocator::TableRow { table: "vector_default", rowid: 0 },
+                recovery_hint: RecoveryHint {
+                    code: "E_CORRUPT_SCHEMA",
+                    doc_anchor: "design/recovery.md#schema-inconsistent",
+                },
+            }));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn probe_database_header(connection: &Connection) -> Result<(), EngineOpenError> {
@@ -2640,7 +2663,8 @@ fn check_embedder_profile(
     // for the default profile (and its byte length matches `4 * dimension`
     // per `dev/design/embedder.md` §0.2). EU-5a2: column lands in step 10.
     let mut statement = match connection.prepare(
-        "SELECT name, revision, dimension, mean_vec FROM _fathomdb_embedder_profiles WHERE profile = 'default'",
+        "SELECT name, revision, dimension, mean_vec, chunk_rows, quant_mode, model_blob
+         FROM _fathomdb_embedder_profiles WHERE profile = 'default'",
     ) {
         Ok(statement) => statement,
         Err(_) => return Ok(false),
@@ -2768,6 +2792,80 @@ fn check_embedder_profile(
         }
         None => false,
     };
+
+    let chunk_rows = row.get::<_, i64>(4).map_err(|_| {
+        EngineOpenError::Corruption(CorruptionDetail {
+            kind: CorruptionKind::EmbedderIdentityDrift,
+            stage: OpenStage::EmbedderIdentity,
+            locator: CorruptionLocator::TableRow { table: "_fathomdb_embedder_profiles", rowid: 0 },
+            recovery_hint: RecoveryHint {
+                code: "E_CORRUPT_EMBEDDER_IDENTITY",
+                doc_anchor: "design/recovery.md#embedder-identity-drift",
+            },
+        })
+    })?;
+    let quant_mode = row.get::<_, String>(5).map_err(|_| {
+        EngineOpenError::Corruption(CorruptionDetail {
+            kind: CorruptionKind::EmbedderIdentityDrift,
+            stage: OpenStage::EmbedderIdentity,
+            locator: CorruptionLocator::TableRow { table: "_fathomdb_embedder_profiles", rowid: 0 },
+            recovery_hint: RecoveryHint {
+                code: "E_CORRUPT_EMBEDDER_IDENTITY",
+                doc_anchor: "design/recovery.md#embedder-identity-drift",
+            },
+        })
+    })?;
+    let model_blob = row.get::<_, Option<Vec<u8>>>(6).map_err(|_| {
+        EngineOpenError::Corruption(CorruptionDetail {
+            kind: CorruptionKind::EmbedderIdentityDrift,
+            stage: OpenStage::EmbedderIdentity,
+            locator: CorruptionLocator::TableRow { table: "_fathomdb_embedder_profiles", rowid: 0 },
+            recovery_hint: RecoveryHint {
+                code: "E_CORRUPT_EMBEDDER_IDENTITY",
+                doc_anchor: "design/recovery.md#embedder-identity-drift",
+            },
+        })
+    })?;
+    let parsed_mode = crate::packed_vector::QuantMode::parse(&quant_mode).map_err(|_| {
+        EngineOpenError::Corruption(CorruptionDetail {
+            kind: CorruptionKind::EmbedderIdentityDrift,
+            stage: OpenStage::EmbedderIdentity,
+            locator: CorruptionLocator::TableRow { table: "_fathomdb_embedder_profiles", rowid: 0 },
+            recovery_hint: RecoveryHint {
+                code: "E_CORRUPT_EMBEDDER_IDENTITY",
+                doc_anchor: "design/recovery.md#embedder-identity-drift",
+            },
+        })
+    })?;
+    if chunk_rows <= 0 || chunk_rows > 4096 {
+        return Err(EngineOpenError::Corruption(CorruptionDetail {
+            kind: CorruptionKind::EmbedderIdentityDrift,
+            stage: OpenStage::EmbedderIdentity,
+            locator: CorruptionLocator::TableRow { table: "_fathomdb_embedder_profiles", rowid: 0 },
+            recovery_hint: RecoveryHint {
+                code: "E_CORRUPT_EMBEDDER_IDENTITY",
+                doc_anchor: "design/recovery.md#embedder-identity-drift",
+            },
+        }));
+    }
+    match parsed_mode {
+        crate::packed_vector::QuantMode::Bin1F32 | crate::packed_vector::QuantMode::Bin1Sq8F32 => {
+            if model_blob.is_some() {
+                return Err(EngineOpenError::Corruption(CorruptionDetail {
+                    kind: CorruptionKind::EmbedderIdentityDrift,
+                    stage: OpenStage::EmbedderIdentity,
+                    locator: CorruptionLocator::TableRow {
+                        table: "_fathomdb_embedder_profiles",
+                        rowid: 0,
+                    },
+                    recovery_hint: RecoveryHint {
+                        code: "E_CORRUPT_EMBEDDER_IDENTITY",
+                        doc_anchor: "design/recovery.md#embedder-identity-drift",
+                    },
+                }));
+            }
+        }
+    }
 
     Ok(pinned)
 }
@@ -2981,10 +3079,27 @@ mod device_policy_open_error_tests {
 #[test]
 fn slice70_orphan_prune_compares_vector_identity() {
     let conn = crate::vector_storage::slice70_mapping_fixture(false);
-    conn.execute_batch("INSERT INTO vector_default(rowid,embedding,embedding_bin,source_type,kind,created_at,status,lifecycle,valid_from,valid_until,scope) VALUES(103,vec_f32('[1,1,1,1,1,1,1,1]'),vec_quantize_binary(vec_f32('[1,1,1,1,1,1,1,1]')),'article','doc',0,'',0,-9223372036854775808,9223372036854775807,'');").unwrap();
+    let vec_data = [1.0f32; 8];
+    crate::packed_vector::PackedVectorStore::upsert_batch_with_source_type_on_conn(
+        &conn,
+        "",
+        "doc",
+        "article",
+        &[crate::packed_vector::PackedVecItem {
+            rowid: 103,
+            vector: &vec_data,
+            lifecycle: 0,
+            valid_from: i64::MIN,
+            valid_until: i64::MAX,
+            created_at: 0,
+            status: "",
+            attrs: &[],
+        }],
+    )
+    .unwrap();
     prune_orphaned_edge_vectors(&conn).unwrap();
     let ids = conn
-        .prepare("SELECT rowid FROM vector_default ORDER BY rowid")
+        .prepare("SELECT rowid FROM _fathomdb_vector_row_loc ORDER BY rowid")
         .unwrap()
         .query_map([], |r| r.get::<_, i64>(0))
         .unwrap()

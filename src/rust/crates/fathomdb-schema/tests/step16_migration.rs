@@ -15,20 +15,6 @@ use fathomdb_schema::{
     SCHEMA_VERSION,
 };
 use rusqlite::Connection;
-use std::sync::Once;
-
-// Step 9 creates a vec0 virtual table; register sqlite-vec once per binary.
-fn register_sqlite_vec_once() {
-    static REGISTER: Once = Once::new();
-    REGISTER.call_once(|| unsafe {
-        let entrypoint: unsafe extern "C" fn(
-            *mut rusqlite::ffi::sqlite3,
-            *mut *mut std::os::raw::c_char,
-            *const rusqlite::ffi::sqlite3_api_routines,
-        ) -> std::os::raw::c_int = std::mem::transmute(sqlite_vec::sqlite3_vec_init as *const ());
-        rusqlite::ffi::sqlite3_auto_extension(Some(entrypoint));
-    });
-}
 
 fn user_version(conn: &Connection) -> u32 {
     conn.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0)).unwrap()
@@ -51,7 +37,6 @@ fn column_names(conn: &Connection, table: &str) -> Vec<String> {
 /// R-SUB-3 — the migration reaches the current `SCHEMA_VERSION`.
 #[test]
 fn s16_row_kind_remains_present_at_current_head() {
-    register_sqlite_vec_once();
     let conn = Connection::open_in_memory().unwrap();
     set_user_version(&conn, 1);
     migrate_with_steps(&conn, MIGRATIONS).expect("migration must succeed");
@@ -71,7 +56,6 @@ fn s16_row_kind_remains_present_at_current_head() {
 /// step was applied (no re-run of 2..15).
 #[test]
 fn s16_forward_only_from_v15_defaults_existing_rows_to_leaf() {
-    register_sqlite_vec_once();
     let conn = Connection::open_in_memory().unwrap();
     set_user_version(&conn, 1);
 

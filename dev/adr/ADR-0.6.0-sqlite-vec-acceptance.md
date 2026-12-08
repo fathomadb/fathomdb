@@ -4,12 +4,13 @@ date: 2026-04-25
 target_release: 0.6.0
 desc: Accept sqlite-vec sole-maintainer risk; no fallback plan; no vendored fork
 blast_radius: deps/sqlite-vec.md; vector index path in fathomdb-engine
-status: accepted
+status: SUPERSEDED
+superseded_by: dev/adr/ADR-0.8.36-path-a-vector-storage.md
 ---
 
 # ADR-0.6.0 — sqlite-vec acceptance (no fallback)
 
-**Status:** accepted (HITL 2026-04-25, decision-recording)
+**Status:** SUPERSEDED at `0.8.36` Phase 2 (Slice 50) by [ADR-0.8.36-path-a-vector-storage.md](ADR-0.8.36-path-a-vector-storage.md) (`#105`). `sqlite-vec` is removed from all default SDK, facade, MCP, and Inspector builds and retained only behind CLI-only `legacy-vec0-migrate` for offline `37..=40 -> 41` migration. Original decision (HITL 2026-04-25) preserved below.
 
 ## Context
 

@@ -185,7 +185,10 @@ pub(crate) fn projection_physical_tuple_is_empty(
         )?
         .query_row([cursor], |row| row.get(0))?;
     let vector_count: u64 = connection
-        .prepare_cached("SELECT COUNT(*) FROM vector_default WHERE rowid=?1")?
+        .prepare_cached(
+            "SELECT (SELECT COUNT(*) FROM _fathomdb_vector_row_loc WHERE rowid=?1)
+                  + (SELECT COUNT(*) FROM _fathomdb_vector_f32 WHERE rowid=?1)",
+        )?
         .query_row([cursor], |row| row.get(0))?;
     Ok(sidecar_count == 0
         && vector_count == 0
@@ -472,78 +475,63 @@ pub(crate) fn commit_projection_outcomes(
                         "INSERT INTO _fathomdb_vector_spans(vector_rowid,write_cursor,window_number,byte_start,byte_end,body_length) VALUES(?1,?1,0,0,?2,?3)",
                         params![cursor, byte_end, body_length],
                     )?;
-                    // EU-5a2/EU-5f — sign-quant input is the mean-subtracted
-                    // vector iff a mean is live (`current_mean`); otherwise the
-                    // un-centered `bin_blob`. A row inserted just before the
-                    // crossing is centered retroactively by the re-quantize
-                    // pass below.
-                    let centered_blob: Vec<u8> = match &current_mean {
-                        Some(mean) if mean.len() * 4 == bin_blob.len() => {
-                            encode_vector_blob(&subtract_mean(&decode_vector_blob(bin_blob), mean))
-                        }
-                        _ => bin_blob.clone(),
-                    };
-                    // Slice 10 / G10 — `status` ships the empty-string sentinel (vec0
-                    // TEXT metadata is NOT NULL-able); no real population source yet
-                    // (reserved-gap candidate 13).
-                    //
-                    // 0.8.20 Slice 15e — when the live `vector_default` carries
-                    // `filterable` `attr_<hex>` columns, EVERY column must be bound
-                    // (vec0 rejects a partial-column INSERT). Bind each from the node
-                    // body's scalar extraction (or the `''` sentinel). The body is not
-                    // carried on the embed job, so it is read from `canonical_nodes` by
-                    // `write_cursor` (== rowid) — but ONLY when attr columns exist, so
-                    // the common no-filterable hot path stays byte-identical and does
-                    // NO extra lookup.
+                    let _ = bin_blob;
                     let (lifecycle, valid_from, valid_until, scope) =
                         vector_storage::vector_eligibility_and_scope_for_cursor(
                             &tx,
                             *cursor as i64,
                         )?;
                     let committed_scope = scope.clone();
-                    if actual_vector_attr_columns(&tx)?.is_empty() {
-                        tx.execute(
-                            "INSERT INTO vector_default(
-                                rowid, embedding, embedding_bin, source_type, kind, created_at, status,lifecycle,valid_from,valid_until,scope
-                             ) VALUES(?1, ?2, vec_quantize_binary(?3), ?4, ?5, ?6, '',?7,?8,?9,?10)",
-                            params![cursor, blob, centered_blob, source_type, kind, now_unix,lifecycle,valid_from,valid_until,scope],
-                        )?;
+                    let attr_owned: Vec<(String, String)> = if desired_vector_attr_names(&tx)?
+                        .is_empty()
+                    {
+                        Vec::new()
                     } else {
                         let (body, props): (String, Option<crate::PropertyMap>) = tx
-                            .query_row(
-                                "SELECT body, properties FROM canonical_nodes WHERE write_cursor = ?1 LIMIT 1",
-                                [*cursor as i64],
-                                |row| {
-                                    Ok((
-                                        row.get(0)?,
-                                        crate::properties::decode_properties_row_col(row, 1)?,
-                                    ))
-                                },
-                            )
-                            .optional()?
-                            .unwrap_or_default();
-                        let (cols_sql, ph_sql, attr_vals) =
-                            vector_attr_insert_fragments(&tx, &body, props.as_ref(), 11)?;
-                        let sql = format!(
-                            "INSERT INTO vector_default(
-                                rowid, embedding, embedding_bin, source_type, kind, created_at, status,lifecycle,valid_from,valid_until,scope{cols_sql}
-                             ) VALUES(?1, ?2, vec_quantize_binary(?3), ?4, ?5, ?6, '',?7,?8,?9,?10{ph_sql})"
-                        );
-                        let mut pv: Vec<rusqlite::types::Value> = vec![
-                            rusqlite::types::Value::Integer(*cursor as i64),
-                            rusqlite::types::Value::Blob(blob.clone()),
-                            rusqlite::types::Value::Blob(centered_blob.clone()),
-                            rusqlite::types::Value::Text(source_type.to_string()),
-                            rusqlite::types::Value::Text(kind.to_string()),
-                            rusqlite::types::Value::Integer(now_unix),
-                            rusqlite::types::Value::Integer(lifecycle),
-                            rusqlite::types::Value::Integer(valid_from),
-                            rusqlite::types::Value::Integer(valid_until),
-                            rusqlite::types::Value::Text(scope),
-                        ];
-                        pv.extend(attr_vals);
-                        tx.execute(&sql, rusqlite::params_from_iter(pv.iter()))?;
-                    }
+                                .query_row(
+                                    "SELECT body, properties FROM canonical_nodes WHERE write_cursor = ?1 LIMIT 1",
+                                    [*cursor as i64],
+                                    |row| {
+                                        Ok((
+                                            row.get(0)?,
+                                            crate::properties::decode_properties_row_col(row, 1)?,
+                                        ))
+                                    },
+                                )
+                                .optional()?
+                                .unwrap_or_default();
+                        crate::projection_registry::extract_vector_attrs_for_node(
+                            &tx,
+                            &body,
+                            props.as_ref(),
+                        )?
+                    };
+                    let attr_refs: Vec<(&str, &str)> =
+                        attr_owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                    let vector_f32 = decode_vector_blob(blob);
+                    let lc_u8 =
+                        u8::try_from(lifecycle).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                    let item = crate::packed_vector::PackedVecItem {
+                        rowid: *cursor as i64,
+                        vector: &vector_f32,
+                        lifecycle: lc_u8,
+                        valid_from,
+                        valid_until,
+                        created_at: now_unix,
+                        status: "",
+                        attrs: attr_refs.as_slice(),
+                    };
+                    crate::packed_vector::PackedVectorStore::upsert_batch_with_source_type_on_conn(
+                        &tx,
+                        &scope,
+                        kind,
+                        &source_type,
+                        &[item],
+                    )
+                    .map_err(|err| match err {
+                        crate::packed_vector::PackedVecError::Sqlite(e) => e,
+                        _ => rusqlite::Error::InvalidQuery,
+                    })?;
                     record_projection_terminal(
                         &tx,
                         *cursor,
@@ -563,35 +551,20 @@ pub(crate) fn commit_projection_outcomes(
                     visibility_changed = true;
 
                     // EU-5f — this row crossed the threshold: pin the mean and
-                    // re-quantize every row written so far (incl. earlier rows
-                    // in this same tx, which are visible to the SELECT) within
-                    // the same transaction so the pin is atomic.
+                    // re-quantize every row written so far within the same tx.
                     if let Some(mean) = pin_mean {
-                        tx.execute(
-                            "UPDATE _fathomdb_embedder_profiles SET mean_vec = ?1 WHERE profile = 'default'",
-                            params![encode_vector_blob(&mean)],
-                        )?;
-                        visibility_delta.record_global_struct();
-                        let rows: Vec<(i64, Vec<u8>)> = {
-                            let mut statement = tx.prepare(
-                                "SELECT rowid, embedding FROM vector_default ORDER BY rowid",
-                            )?;
-                            let mapped = statement.query_map([], |row| {
-                                Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
-                            })?;
-                            let mut out = Vec::new();
-                            for r in mapped {
-                                out.push(r?);
-                            }
-                            out
-                        };
-                        let (doc_count, _) = run_pin_and_requantize_pass(&tx, &rows, &mean)
+                        let doc_count =
+                            crate::packed_vector::PackedVectorStore::set_mean_and_requantize_on_conn(
+                                &tx,
+                                Some(&mean),
+                            )
                             .map_err(|_| {
                                 rusqlite::Error::SqliteFailure(
                                     rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
                                     Some("mean-centering re-quantize pass failed".to_string()),
                                 )
-                            })?;
+                            })? as u64;
+                        visibility_delta.record_global_struct();
                         staged_events.push(EmbedderEvent::MeanVecPinned {
                             dim: u32::try_from(mean.len()).unwrap_or(u32::MAX),
                             doc_count,

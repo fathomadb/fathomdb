@@ -331,7 +331,7 @@ fn external_vector_default_tamper_detected_cold_warmed_and_cross_slot() {
                 |r| r.get(0),
             )
             .unwrap();
-        ext.execute("DELETE FROM vector_default WHERE rowid=?1", [cursors[0]]).unwrap();
+        ext.execute("DELETE FROM _fathomdb_vector_row_loc WHERE rowid=?1", [cursors[0]]).unwrap();
         let vis_after: i64 = ext
             .query_row(
                 "SELECT generation FROM _fathomdb_read_visibility_state WHERE singleton=1",
@@ -371,7 +371,7 @@ fn external_vector_default_tamper_detected_cold_warmed_and_cross_slot() {
         opened.engine.read_projection_generation_status().unwrap();
 
         let ext = Connection::open(&path).unwrap();
-        ext.execute("DELETE FROM vector_default WHERE rowid=?1", [cursors[0]]).unwrap();
+        ext.execute("DELETE FROM _fathomdb_vector_row_loc WHERE rowid=?1", [cursors[0]]).unwrap();
         drop(ext);
 
         for slot in 0..8 {
@@ -414,7 +414,7 @@ fn external_vector_default_tamper_detected_cold_warmed_and_cross_slot() {
 
         // External tamper on vector_default (no visibility_generation bump!).
         let ext = Connection::open(&path).unwrap();
-        ext.execute("DELETE FROM vector_default WHERE rowid=?1", [cursors[0]]).unwrap();
+        ext.execute("DELETE FROM _fathomdb_vector_row_loc WHERE rowid=?1", [cursors[0]]).unwrap();
         drop(ext);
 
         // W1..W7 AND W0 AND Primary MUST ALL detect the tamper!
@@ -679,7 +679,7 @@ fn primary_warmed_then_external_tamper_detected_by_cold_pooled_readers() {
 
     // External tamper on vector_default (no visibility_generation bump).
     let ext = Connection::open(&path).unwrap();
-    ext.execute("DELETE FROM vector_default WHERE rowid=?1", [cursors[0]]).unwrap();
+    ext.execute("DELETE FROM _fathomdb_vector_row_loc WHERE rowid=?1", [cursors[0]]).unwrap();
     drop(ext);
 
     // Every cold reader worker MUST detect the external tamper via PRAGMA data_version

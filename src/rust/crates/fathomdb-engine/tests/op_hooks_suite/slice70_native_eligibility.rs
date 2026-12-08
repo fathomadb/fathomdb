@@ -43,13 +43,28 @@ fn projected_metadata_survives_rebuild_and_reopen() {
     let conn = Connection::open(&path).unwrap();
     for rebuild in [false, true] {
         if rebuild {
-            opened.engine.rebuild_vec0().unwrap();
+            opened.engine.rebuild_vectors().unwrap();
             opened.engine.drain(10_000).unwrap();
         }
         let rows: Vec<(i64, i64, i64)> = conn
-            .prepare("SELECT lifecycle,valid_from,valid_until FROM vector_default ORDER BY rowid")
+            .prepare(
+                "SELECT l.rowid, l.slot, ch.lifecycle_blob, ch.valid_from_blob, ch.valid_until_blob
+                 FROM _fathomdb_vector_row_loc l
+                 JOIN _fathomdb_vector_chunks ch ON ch.chunk_id = l.chunk_id
+                 ORDER BY l.rowid",
+            )
             .unwrap()
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .query_map([], |r| {
+                let slot = r.get::<_, i64>(1)? as usize;
+                let lc: Vec<u8> = r.get(2)?;
+                let vf: Vec<u8> = r.get(3)?;
+                let vu: Vec<u8> = r.get(4)?;
+                Ok((
+                    i64::from(lc[slot]),
+                    i64::from_le_bytes(vf[slot * 8..(slot + 1) * 8].try_into().unwrap()),
+                    i64::from_le_bytes(vu[slot * 8..(slot + 1) * 8].try_into().unwrap()),
+                ))
+            })
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
@@ -71,10 +86,17 @@ fn lifecycle_metadata_tracks_delete_reactivation_and_supersession() {
     opened.engine.drain(10_000).unwrap();
     let conn = Connection::open(&path).unwrap();
     let state = || {
-        conn.query_row("SELECT lifecycle FROM vector_default WHERE rowid=1", [], |r| {
-            r.get::<_, i64>(0)
-        })
-        .unwrap()
+        let (slot, lc): (usize, Vec<u8>) = conn
+            .query_row(
+                "SELECT l.slot, ch.lifecycle_blob
+                 FROM _fathomdb_vector_row_loc l
+                 JOIN _fathomdb_vector_chunks ch ON ch.chunk_id = l.chunk_id
+                 WHERE l.rowid=1",
+                [],
+                |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?)),
+            )
+            .unwrap();
+        i64::from(lc[slot])
     };
     opened.engine.transition("l:item", LifecycleState::Deleted, Some("test".into())).unwrap();
     assert_eq!(state(), 1);
@@ -152,7 +174,8 @@ fn pre_extension_format35_shape_is_refused_without_rewrite() {
     let path = dir.path().join("old-shape.sqlite");
     Engine::open_with_embedder_for_test(&path, Arc::new(Provider)).unwrap().engine.close().unwrap();
     let conn = Connection::open(&path).unwrap();
-    conn.execute_batch("DROP TABLE vector_default; CREATE VIRTUAL TABLE vector_default USING vec0(embedding float[8],embedding_bin bit[8],source_type TEXT partition key,kind TEXT,created_at INTEGER,status TEXT,chunk_size=64);").unwrap();
+    conn.execute_batch("CREATE TABLE vector_default(rowid INTEGER PRIMARY KEY, kind TEXT);")
+        .unwrap();
     let sql: String = conn
         .query_row("SELECT sql FROM sqlite_master WHERE name='vector_default'", [], |r| r.get(0))
         .unwrap();
@@ -185,10 +208,8 @@ fn filterable_attribute_capacity_is_ten_and_overflow_is_atomic() {
         })
         .collect::<Vec<_>>();
     opened.engine.configure_projections(&specs[..10], &[]).unwrap();
-    // 0.8.31 ADR #73 contract: declaring 11 node filterable properties succeeds atomically,
-    // `_fathomdb_projection_registry` holds all 11 rows, and `vector_default` keeps at most
-    // 8 `attr_*` columns (`MAX_VEC0_NODE_PROPERTY_SLOTS = 8`) without overflowing SQLite's
-    // 16-column `vec0` limit.
+    // Path A (Schema 41) has no 8-slot vec0 column limit: all 11 node filterable properties
+    // register atomically and are stored dynamically in `_fathomdb_vector_chunk_attrs`.
     opened.engine.configure_projections(&specs, &[]).unwrap();
     let conn = Connection::open(&path).unwrap();
     assert_eq!(
@@ -197,14 +218,12 @@ fn filterable_attribute_capacity_is_ten_and_overflow_is_atomic() {
             .unwrap(),
         11
     );
-    let vec0_sql: String = conn
-        .query_row("SELECT sql FROM sqlite_master WHERE name='vector_default'", [], |r| r.get(0))
+    let legacy_vec0: i64 = conn
+        .query_row("SELECT count(*) FROM sqlite_master WHERE name='vector_default'", [], |r| {
+            r.get(0)
+        })
         .unwrap();
-    let attr_col_count = vec0_sql.matches("attr_").count();
-    assert!(
-        attr_col_count <= 8,
-        "vector_default must keep at most 8 attr_* columns (ADR #73), got {attr_col_count}: {vec0_sql}"
-    );
+    assert_eq!(legacy_vec0, 0, "Schema 41 must not create legacy vector_default");
 }
 
 #[test]
@@ -261,10 +280,17 @@ fn atomic_actuation_updates_native_lifecycle() {
         .unwrap();
     assert_eq!(result.outcome, ActuationOutcomeV1::Committed);
     let conn = Connection::open(&path).unwrap();
-    assert_eq!(
-        conn.query_row("SELECT lifecycle FROM vector_default", [], |r| r.get::<_, i64>(0)).unwrap(),
-        1
-    );
+    let (slot, lc): (usize, Vec<u8>) = conn
+        .query_row(
+            "SELECT l.slot, ch.lifecycle_blob
+             FROM _fathomdb_vector_row_loc l
+             JOIN _fathomdb_vector_chunks ch ON ch.chunk_id = l.chunk_id
+             LIMIT 1",
+            [],
+            |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(i64::from(lc[slot]), 1);
 }
 
 #[test]
@@ -290,7 +316,7 @@ fn purge_refuses_an_unmapped_head_without_deleting_canonical_state() {
         1
     );
     assert_eq!(
-        conn.query_row("SELECT count(*) FROM vector_default WHERE rowid=1", [], |r| r
+        conn.query_row("SELECT count(*) FROM _fathomdb_vector_row_loc WHERE rowid=1", [], |r| r
             .get::<_, i64>(0))
             .unwrap(),
         1

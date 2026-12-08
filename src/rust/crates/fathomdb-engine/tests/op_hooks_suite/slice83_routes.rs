@@ -257,7 +257,7 @@ fn owed_debt_routes_match_independent_survivor_only_stores_before_caps_and_stati
                     Err(EngineError::ErasureIncomplete { .. })
                 ));
                 assert!(matches!(
-                    candidate.rebuild_vec0(),
+                    candidate.rebuild_vectors(),
                     Err(EngineError::ErasureIncomplete { .. })
                 ));
                 Ok(())

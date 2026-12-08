@@ -254,6 +254,20 @@
       "evidence_only": []
     },
     {
+      "path": "dev/design/rust-vec-path-a-design.md",
+      "profile": "current",
+      "semantic_authority": [
+        "dev/adr/ADR-0.6.0-vector-index-location.md",
+        "dev/adr/ADR-0.8.36-path-a-vector-storage.md"
+      ],
+      "implementation_witness": [
+        "src/rust/crates/fathomdb-engine/src/packed_vector/mod.rs",
+        "src/rust/crates/fathomdb-engine/tests/test_hooks_search_eval/vector_contracts.rs",
+        "src/rust/crates/fathomdb-vector-simd/src/lib.rs"
+      ],
+      "evidence_only": []
+    },
+    {
       "path": "dev/design/scheduler.md",
       "profile": "current",
       "semantic_authority": ["dev/adr/ADR-0.6.0-scheduler-shape.md"],
@@ -287,13 +301,6 @@
         "src/rust/crates/fathomdb-cli/tests/export_import_cli.rs",
         "src/rust/crates/fathomdb-engine/tests/slice30_logical_export_v2.rs"
       ],
-      "evidence_only": []
-    },
-    {
-      "path": "dev/design/vector.md",
-      "profile": "current",
-      "semantic_authority": ["dev/adr/ADR-0.6.0-vector-index-location.md"],
-      "implementation_witness": ["src/rust/crates/fathomdb-engine/tests/test_hooks_search_eval/vector_contracts.rs"],
       "evidence_only": []
     }
   ]

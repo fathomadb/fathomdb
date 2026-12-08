@@ -31,20 +31,6 @@
 
 use fathomdb_schema::{migrate_with_steps, MIGRATIONS};
 use rusqlite::Connection;
-use std::sync::Once;
-
-// Step 9 creates a vec0 virtual table; register sqlite-vec once per binary.
-fn register_sqlite_vec_once() {
-    static REGISTER: Once = Once::new();
-    REGISTER.call_once(|| unsafe {
-        let entrypoint: unsafe extern "C" fn(
-            *mut rusqlite::ffi::sqlite3,
-            *mut *mut std::os::raw::c_char,
-            *const rusqlite::ffi::sqlite3_api_routines,
-        ) -> std::os::raw::c_int = std::mem::transmute(sqlite_vec::sqlite3_vec_init as *const ());
-        rusqlite::ffi::sqlite3_auto_extension(Some(entrypoint));
-    });
-}
 
 fn user_version(conn: &Connection) -> u32 {
     conn.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0)).unwrap()
@@ -100,7 +86,6 @@ fn advance_projection_cursor(conn: &Connection) -> u64 {
 /// Edge cursor 5 and node cursor 6 are DISJOINT values of the single shared
 /// `write_cursor` sequence — the shape the finding is about.
 fn seed_v22_with_pending_edge() -> Connection {
-    register_sqlite_vec_once();
     let conn = Connection::open_in_memory().unwrap();
     set_user_version(&conn, 1);
     migrate_with_steps(&conn, &steps_through(22)).expect("migrate to v22");
@@ -204,7 +189,6 @@ fn fix4_backfill_touches_only_edge_cursors_not_node_cursors() {
 /// fix must use.
 #[test]
 fn fix4_superseded_token_is_rejected_by_check_so_or_ignore_drops_it() {
-    register_sqlite_vec_once();
     let conn = Connection::open_in_memory().unwrap();
     set_user_version(&conn, 1);
     migrate_with_steps(&conn, MIGRATIONS).expect("migrate to head");

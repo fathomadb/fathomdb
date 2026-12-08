@@ -10,10 +10,7 @@
 use std::sync::Arc;
 
 use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
-use fathomdb_engine::{
-    vector_phase1_sql_for_test, Engine, PreparedWrite, SearchFilter, SEARCH_RERANK_LIMIT,
-    TOP_K_BIT_CANDIDATES,
-};
+use fathomdb_engine::{vector_phase1_sql_for_test, Engine, PreparedWrite, SearchFilter};
 use fathomdb_schema::SQLITE_SUFFIX;
 // Only used by `sentinel_refuses_simulated_pack1_without_mutation`, gated
 // `#[cfg(debug_assertions)]` below for its `Engine::execute_for_test` hook.
@@ -45,27 +42,21 @@ fn fixture(name: &str) -> (TempDir, std::path::PathBuf) {
 fn unfiltered_phase1_sql_applies_native_eligibility_before_cap() {
     let sql = vector_phase1_sql_for_test(None);
     assert_eq!(sql, vector_phase1_sql_for_test(Some(&SearchFilter::default())));
-    let cap = sql.find(&format!("LIMIT {TOP_K_BIT_CANDIDATES}")).unwrap();
-    for predicate in ["lifecycle=0", "valid_from<=?3", "valid_until>=?3"] {
-        assert!(sql.find(predicate).unwrap() < cap, "{predicate} must precede KNN cap: {sql}");
+    assert!(sql.contains("FROM _fathomdb_vector_chunks"), "Path A chunk scan: {sql}");
+    for predicate in ["live_count > 0", "min_valid_from <= ?2", "max_valid_until >= ?2"] {
+        assert!(sql.contains(predicate), "{predicate} must prune chunks in Phase 1: {sql}");
     }
-    assert!(sql.ends_with(&format!("LIMIT {SEARCH_RERANK_LIMIT}")));
+    assert!(!sql.contains("vector_default"), "Path A must not reference vector_default: {sql}");
 }
 
 #[test]
 fn filtered_phase1_sql_appends_present_predicates_only() {
-    // `SearchFilter` is `#[non_exhaustive]` (0.8.20 Slice 15e fix-2) — downstream
-    // crates (this test crate included) cannot use a struct literal; build from
-    // `default()` and assign the pub field.
     let mut filter = SearchFilter::default();
     filter.kind = Some("doc".to_string());
     let sql = vector_phase1_sql_for_test(Some(&filter));
-    assert!(sql.contains("AND kind=?3"), "present `kind` predicate appended at ?3:\n{sql}");
-    assert!(!sql.contains("source_type=?"), "absent fields must not appear");
-    assert!(!sql.contains("status=?"), "absent fields must not appear");
-    // KNN form preserved: ORDER BY distance LIMIT top_k, no `k=`.
-    assert!(sql.contains("ORDER BY distance"), "KNN order preserved");
-    assert!(!sql.contains("k="), "no `k=` parameter form");
+    assert!(sql.contains("AND kind = ?2"), "present `kind` predicate appended:\n{sql}");
+    assert!(!sql.contains("source_type = ?"), "absent fields must not appear");
+    assert!(!sql.contains("vector_default"), "Path A must not reference vector_default");
 }
 
 #[test]
@@ -166,9 +157,10 @@ fn status_filter_prunes_all_because_population_is_null_only() {
 /// (sqlite-vec hard-errors), so a filtered KNN over an aux `status` fails. A
 /// plain metadata `TEXT` column is constrainable under the `MATCH ... WHERE`.
 // Uses `Engine::execute_for_test`, a debug-build-only hook.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, feature = "legacy-vec0-migrate"))]
 #[test]
 fn aux_status_column_hard_errors_under_knn_where() {
+    fathomdb_engine::register_sqlite_vec_extension();
     let (_dir, path) = fixture("g10_aux_regression");
     let opened = Engine::open_with_embedder_for_test(&path, Arc::new(FixedEmbedder)).expect("open");
 
@@ -197,52 +189,32 @@ fn aux_status_column_hard_errors_under_knn_where() {
     opened.engine.close().unwrap();
 }
 
-/// 3-way shape-sentinel: an existing **Pack-1** `vector_default` (has
-/// `embedding_bin`, lacks `status`) must be staged + recreated + back-filled so
-/// `status` lands on reopen — the no-op-on-`embedding_bin` bug is fixed.
-// Uses `Engine::execute_for_test`, a debug-build-only hook.
+/// Schema 41 refuses a stray `vector_default` table without mutating the DB.
 #[cfg(debug_assertions)]
 #[test]
 fn sentinel_refuses_simulated_pack1_without_mutation() {
     let (_dir, path) = fixture("g10_pack1_sentinel");
 
-    // 1. Fresh open lands the Pack-2 shape (with status).
     {
         let opened =
             Engine::open_with_embedder_for_test(&path, Arc::new(FixedEmbedder)).expect("open");
-        // 2. Rewind to a simulated Pack-1 shape on the engine connection (which
-        //    has sqlite-vec loaded): drop + recreate WITHOUT status, seed a row.
         opened
             .engine
             .execute_for_test(
-                "DROP TABLE vector_default;
-                 CREATE VIRTUAL TABLE vector_default USING vec0(
-                     embedding float[8],
-                     embedding_bin bit[8],
-                     source_type TEXT partition key,
-                     kind TEXT,
-                     created_at INTEGER
+                "CREATE TABLE vector_default(
+                     rowid INTEGER PRIMARY KEY,
+                     kind TEXT
                  );
-                 INSERT INTO vector_default(rowid, embedding, embedding_bin, source_type, kind, created_at)
-                     VALUES(1, vec_f32('[1,0,0,0,0,0,0,0]'),
-                            vec_quantize_binary(vec_f32('[1,0,0,0,0,0,0,0]')),
-                            'article', 'doc', 0);",
+                 INSERT INTO vector_default(rowid, kind) VALUES(1, 'doc');",
             )
-            .expect("simulate pack-1 shape");
+            .expect("inject stray legacy vector_default table");
         opened.engine.close().unwrap();
     }
 
-    // Format 35 refuses an obsolete physical shape without changing its rows.
     let before = std::fs::read(&path).expect("read closed database");
     assert!(Engine::open_with_embedder_for_test(&path, Arc::new(FixedEmbedder)).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), before);
     let conn = Connection::open(&path).expect("raw reopen");
-    let table_sql: String = conn
-        .query_row("SELECT sql FROM sqlite_master WHERE name='vector_default'", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert!(!table_sql.contains("status"));
     let kind: String = conn
         .query_row("SELECT kind FROM vector_default WHERE rowid=1", [], |row| row.get(0))
         .unwrap();

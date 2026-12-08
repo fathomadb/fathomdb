@@ -19,14 +19,14 @@ use std::sync::Arc;
 
 #[test]
 fn table_manifest_drives_schema_39_admission_for_every_manifest_table() {
-    assert_eq!(fathomdb_schema::SCHEMA_VERSION, 40);
-    assert_eq!(fathomdb_schema::TABLE_MANIFEST.len(), 36);
+    assert_eq!(fathomdb_schema::SCHEMA_VERSION, 41);
+    assert_eq!(fathomdb_schema::TABLE_MANIFEST.len(), 40);
     let dir = tempfile::tempdir().unwrap();
     let base = database(dir.path());
     assert!(preflight(&base).is_ok());
 
     // Every single table declared in TABLE_MANIFEST must be required by admission.
-    // Drop a representative set including regular, internal, FTS5, and vec0 tables.
+    // Drop a representative set including regular, internal, FTS5, and Path A vector tables.
     for table in [
         "canonical_nodes",
         "canonical_edges",
@@ -37,7 +37,9 @@ fn table_manifest_drives_schema_39_admission_for_every_manifest_table() {
         "_fathomdb_scope_visibility_watermarks",
         "search_index_v2",
         "property_search_index",
-        "vector_default",
+        "_fathomdb_vector_chunks",
+        "_fathomdb_vector_row_loc",
+        "_fathomdb_vector_f32",
     ] {
         assert!(
             fathomdb_schema::TABLE_MANIFEST.iter().any(|entry| entry.name == table),
@@ -530,15 +532,40 @@ fn multi_scope_associations_investigate_graph_lexical_serving_and_vector_have_ze
         [],
     )
     .unwrap();
-    for (rowid, cursor, sc) in [(901_i64, alpha_cursor, "alpha"), (902_i64, beta_cursor, "beta")] {
+    for (chunk_id, (rowid, cursor, sc)) in
+        [(901_i64, alpha_cursor, "alpha"), (902_i64, beta_cursor, "beta")].into_iter().enumerate()
+    {
+        let cid = (chunk_id + 1) as i64;
         c.execute(
             "INSERT INTO _fathomdb_vector_rows(rowid, kind, write_cursor) VALUES (?1, 'document', ?2)",
             rusqlite::params![rowid, cursor],
         )
         .unwrap();
         c.execute(
-            "INSERT INTO vector_default(rowid, embedding, embedding_bin, source_type, kind, created_at, status, lifecycle, valid_from, valid_until, scope, attr_73756d6d617279) VALUES (?1, ?2, vec_bit(?3), 'canonical', 'document', 0, '', 0, -9223372036854775808, 9223372036854775807, ?4, '')",
-            rusqlite::params![rowid, vec_bytes, bin_bytes, sc],
+            "INSERT INTO _fathomdb_vector_chunks(chunk_id, scope, kind, source_type, row_count, live_count, min_valid_from, max_valid_until, min_created_at, max_created_at, rowids_blob, bin_blob, active_mask, lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob, statuses_blob) \
+             VALUES (?1, ?2, 'document', 'canonical', 1, 1, -9223372036854775808, 9223372036854775807, 0, 0, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            rusqlite::params![
+                cid,
+                sc,
+                rowid.to_le_bytes().to_vec(),
+                bin_bytes,
+                vec![0x01_u8],
+                vec![0x00_u8],
+                i64::MIN.to_le_bytes().to_vec(),
+                i64::MAX.to_le_bytes().to_vec(),
+                0_i64.to_le_bytes().to_vec(),
+                vec![0x00_u8],
+            ],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO _fathomdb_vector_row_loc(rowid, chunk_id, slot, created_at, status) VALUES (?1, ?2, 0, 0, '')",
+            rusqlite::params![rowid, cid],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO _fathomdb_vector_f32(rowid, embedding) VALUES (?1, ?2)",
+            rusqlite::params![rowid, vec_bytes],
         )
         .unwrap();
     }

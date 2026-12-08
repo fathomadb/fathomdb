@@ -9,7 +9,7 @@ status: accepted
 
 # ADR-0.6.0 — Vector index location
 
-**Status:** accepted (HITL 2026-04-27, decision-recording — lite batch).
+**Status:** accepted (HITL 2026-04-27, decision-recording — lite batch); `vec0` virtual-table mechanism superseded at `0.8.36` Phase 2 (Slice 50) by [ADR-0.8.36-path-a-vector-storage.md](ADR-0.8.36-path-a-vector-storage.md) (`#105`), which preserves the governing **same-SQLite-file placement** invariant using normal Path A packed-BLOB tables (`_fathomdb_vector_*`).
 
 Phase 2 #13 architecture ADR. Closure ADR — the substantive choice was
 already made when ADR-0.6.0-sqlite-vec-acceptance accepted `sqlite-vec`

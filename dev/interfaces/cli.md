@@ -214,7 +214,7 @@ selected_uuid=<UUID|null>
 
 ```text
 fathomdb recover --accept-data-loss
-  [--truncate-wal] [--complete-erasures] [--rebuild-vec0] [--rebuild-projections]
+  [--truncate-wal] [--complete-erasures] [--rebuild-vectors] [--rebuild-projections]
   [--excise-source <id>] [--excise-collection <name> --excise-record-key <key>]
   [--json] <db_path>
 ```
@@ -222,11 +222,13 @@ fathomdb recover --accept-data-loss
 Exit class `0 / 64 / 70 / 71`:
 
 - `--truncate-wal`: Path-scoped locked recovery (`mode=rw`, no create) for
-  Schema 40 stores; refuses rollback journals or non-current stores (`70`),
+  Schema 41 stores; refuses rollback journals or non-current stores (`70`),
   returns `status: "done"` (`64`) or `"busy"` (`71`, `discarded_corrupt_wal: false`).
 - `--complete-erasures`: Discharges pending physical closures and root/FTS debt
   (`status: "clean"` -> `0`, `"done"` -> `64`, `"busy"` -> `71`, owed telemetry
   sink obligation -> `70`).
+- `--rebuild-vectors`: Rebuilds Path A packed vector tables (`_fathomdb_vector_*`)
+  from canonical state (JSON `verb: "rebuild-vectors"`, `kind: "vectors"`).
 - `--rebuild-projections`: Canonical regenerate workflow (no separate
   `fathomdb regenerate` verb).
 - `--excise-source <id>` and `--excise-collection <name> --excise-record-key <key>`:
@@ -234,19 +236,22 @@ Exit class `0 / 64 / 70 / 71`:
   namespaces like `_legacy:pre-0.8.20`; SDKs ship `purge`/`erase_source` for
   normal caller scopes).
 
-## Migrate root (`37..=39 -> 40` standing multi-version chain)
+## Migrate root (`37..=40 -> 41` standing multi-version chain)
 
 `fathomdb migrate --backup-dir <dir> [--allow-current] [--json] <db_path>`
-upgrades quiescent committed Schema `37`, `38`, or `39` stores offline to
-Schema `40` (`S40-LEDGER`) in a single pre-chain backup (`Engine::open` stays
-`CurrentOnly` by default; opt-in SDK migration requires explicit
-`migrate=true` + `migrate_backup_dir` per [`ADR-0.8.34 #104`](../adr/ADR-0.8.34-standing-migration-and-day2-maintenance.md)):
+upgrades quiescent committed Schema `37`, `38`, `39`, or `40` stores offline to
+Schema `41` (`S41-PATH-A-VECTOR`, migrating legacy `vec0` rows into Path A
+packed-BLOB tables via CLI-only `legacy-vec0-migrate`) in a single pre-chain
+backup (`Engine::open` stays `CurrentOnly` by default; under `ADR-0.8.36 #105`
+`H2`, SDK `migrate=true` refuses `< 41` `vec0` stores fail-closed and directs
+callers to `fathomdb migrate`, while remaining a clean no-op on Schema `41` and
+supporting future `>= 41` hops):
 
 1. Acquire hardened exclusive `<db>.lock` (`O_NOFOLLOW | O_CLOEXEC` /
    `FILE_ATTRIBUTE_REPARSE_POINT` refusal; `71` if held, `70` on symlink/non-regular)
    without initializing `.lock` during read-only preflights; refuse symlinked/non-regular
    `-journal` files and replay any non-empty regular hot `-journal` under `.lock`.
-2. Admit `user_version` `37..=39` (`36-`, `41+`, or corrupt -> `70`; `40` ->
+2. Admit `user_version` `37..=40` (`36-`, `42+`, or corrupt -> `70`; `41` ->
    `E_MIGRATE_ALREADY_CURRENT` exit `70`, or exit `0` with `status: "already_current"`
    under `--allow-current`). `--plan` / `--dry-run` exits `0` after Stage 2 leaving
    DB and `.lock` untouched.
@@ -261,7 +266,7 @@ Schema `40` (`S40-LEDGER`) in a single pre-chain backup (`Engine::open` stays
    initialize `.lock`, configure `secure_delete=ON`/`synchronous=FULL`/`foreign_keys=OFF`,
    checkpoint WAL (`TRUNCATE`, `71` if busy), check post-truncate free space, and
    write one atomic `.part` SHA-256-verified backup + `.sha256` receipt before DDL.
-6. Apply each hop in `ENGINE_STEPS[seen..40]` inside its own atomic `BEGIN IMMEDIATE`
+6. Apply each hop in `ENGINE_STEPS[seen..41]` inside its own atomic `BEGIN IMMEDIATE`
    transaction, recording transition lineage in `_fathomdb_schema_migrations`.
 7. Checkpoint WAL, run `PRAGMA foreign_key_check`, verify `admit_current_database`,
    and run `check-integrity --full` (`0` clean, `65` post-upgrade findings with
@@ -277,7 +282,7 @@ JSON schemas by mode:
 
 - **Migrate (`--backup-dir`, `--allow-current`):** `verb: "migrate"`, `status`
   (`"ok" | "already_current" | "findings" | "error"`), `from_version`,
-  `to_version: 40`, `db_path`, `completed_steps`, `projections_pending`,
+  `to_version: 41`, `db_path`, `completed_steps`, `projections_pending`,
   `queued_erasure_requests`, plus `backup_path`, `backup_sha256_path`,
   `backup_sha256`, `preflight`, `integrity`, and `findings` on `"ok"` / `"findings"`
   (omitted on `"already_current"`). On `"error"`, emits `verb`, `status: "error"`,
@@ -285,7 +290,7 @@ JSON schemas by mode:
   `preflight`, `backup_path`, and `backup_sha256`.
 - **Plan (`--plan` / `--dry-run`):** `verb: "migrate"`, `mode: "plan"`,
   `status` (`"plan" | "already_current"`), `db_path`, `from_version`,
-  `to_version: 40`, `steps`, `projections_pending`, `estimated_backup_bytes`,
+  `to_version: 41`, `steps`, `projections_pending`, `estimated_backup_bytes`,
   `queued_erasure_requests`, and `preflight`.
 - **Restore (`--restore`):** `verb: "migrate"`, `mode: "restore"`,
   `status: "ok"`, `db_path`, `backup_path`, `backup_sha256`,
@@ -318,10 +323,10 @@ implement the streaming `fathomdb.logical-export/v2` Tier-C escape hatch (`SM-RE
   `70` (`UNRECOVERABLE` — active or `phase = 'queued'` erasure obligation, wrong schema
   version, corrupt DB / non-empty `-journal` / malformed `-wal` / symlink `.lock`),
   `71` (`LOCK_HELD` — `.lock` held or `wal_checkpoint(TRUNCATE)` `busy != 0`).
-- **`export --json` schema:** `{ verb: "export", status: "ok", db_path, out_path, container_kind: "dir"|"tar", format: "fathomdb.logical-export/v2", source_schema_version: 40, include_vectors, include_audit, file_count, total_bytes, manifest_sha256 }`
+- **`export --json` schema:** `{ verb: "export", status: "ok", db_path, out_path, container_kind: "dir"|"tar", format: "fathomdb.logical-export/v2", source_schema_version: 41, include_vectors, include_audit, file_count, total_bytes, manifest_sha256 }`
   (or `{ verb: "export", status: "error", code, message }`).
-- **`import --json` schema:** `{ verb: "import", status: "ok", in_path, db_path, container_kind: "dir"|"tar", format: "fathomdb.logical-export/v2", target_schema_version: 40, auto_vacuum: "incremental"|"none", reused_vectors, vector_count, mean_vec_pinned, projections_pending, manifest_sha256 }`
-  (or `{ verb: "import", status: "error", code, message }`).
+- **`import --json` schema:** `{ verb: "import", status: "ok", in_path, db_path, container_kind: "dir"|"tar", format: "fathomdb.logical-export/v2", target_schema_version: 41, auto_vacuum: "incremental"|"none", reused_vectors, vector_count, mean_vec_pinned, projections_pending, manifest_sha256 }`
+  (or `{ verb: "import", status: "error", code, message }`; imports archives with `source_schema_version` `39..=41`, including `--reuse-vectors` into Schema `41`).
 
 ## Python CLI distribution (`fathomdb-cli` / `fathomdb[cli]`)
 

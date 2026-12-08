@@ -1,6 +1,6 @@
 ---
 title: Path A Vector Layer — Packed SQLite BLOB + Rust SIMD Engine Design
-status: PROPOSED
+status: ACTIVE
 date: 2026-12-08
 target_release: 0.8.36
 blast_radius: fathomdb-vector-simd; fathomdb-schema; fathomdb-engine; fathomdb-cli; fathomdb-inspector; REQ-011, REQ-025c, REQ-028b, REQ-028c, REQ-040, REQ-044, REQ-051 (superseded by ADR #105), SM-REQ-02, SM-REQ-03, SM-REQ-07, SM-REQ-11, SM-REQ-12, D2-REQ-01, D2-REQ-02, D2-REQ-03, INS-04, INS-08.4, INS-09.3

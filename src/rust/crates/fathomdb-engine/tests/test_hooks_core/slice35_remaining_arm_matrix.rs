@@ -107,25 +107,10 @@ fn vector_knn_applies_native_eligibility_before_its_candidate_limit() {
         .map(|index| node(&format!("excluded-{index:03}"), "excluded", "vector decoy"))
         .collect::<Vec<_>>();
     writes.push(node("eligible", "target", "vector target"));
-    opened.engine.write(&writes).unwrap();
     opened.engine.configure_vector_kind_for_test("excluded").unwrap();
     opened.engine.configure_vector_kind_for_test("target").unwrap();
-    let vector_hex = format!("0000803f{}", "00000000".repeat(7));
-    let mut vector_rows = String::new();
-    for cursor in 1..=102 {
-        let kind = if cursor == 102 { "target" } else { "excluded" };
-        vector_rows.push_str(&format!(
-            "INSERT INTO _fathomdb_vector_rows(rowid,kind,write_cursor) \
-             VALUES({cursor},'{kind}',{cursor}); \
-             INSERT INTO vector_default( \
-               rowid,embedding,embedding_bin,source_type,kind,created_at,status,lifecycle,valid_from,valid_until,scope \
-             ) VALUES( \
-               {cursor},X'{vector_hex}',vec_quantize_binary(X'{vector_hex}'), \
-               'node_body','{kind}',0,'',0,-9223372036854775808,9223372036854775807,'' \
-             );"
-        ));
-    }
-    opened.engine.execute_for_test(&vector_rows).unwrap();
+    opened.engine.write(&writes).unwrap();
+    opened.engine.drain(10_000).unwrap();
     let frozen = opened.engine.freeze_read_context(&context("target")).unwrap();
 
     let result = opened

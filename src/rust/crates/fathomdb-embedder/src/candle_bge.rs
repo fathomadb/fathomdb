@@ -753,10 +753,19 @@ impl Embedder for CandleBgeEmbedder {
     }
 
     fn truncation_offset(&self, input: &str) -> Result<Option<usize>, EmbedderError> {
-        let encoding = self
+        let input_slice =
+            crate::bert_pretruncate::pretruncate_for_bert(input, MAX_SEQUENCE_TOKENS + 8);
+        let mut encoding = self
             .tokenizer
-            .encode(input, true)
+            .encode(input_slice, true)
             .map_err(|error| EmbedderError::Failed { message: format!("tokenize: {error}") })?;
+        if input_slice.len() < input.len() && encoding.get_overflowing().is_empty() {
+            // Defensive fallback: unreachable by construction, guarantees exactness.
+            encoding = self
+                .tokenizer
+                .encode(input, true)
+                .map_err(|error| EmbedderError::Failed { message: format!("tokenize: {error}") })?;
+        }
         if encoding.get_overflowing().is_empty() {
             return Ok(Some(input.len()));
         }
@@ -782,9 +791,11 @@ impl Embedder for CandleBgeEmbedder {
             // println/eprintln/dbg in this function. Errors travel up via
             // the return value only.
 
+            let input_slice =
+                crate::bert_pretruncate::pretruncate_for_bert(input, MAX_SEQUENCE_TOKENS + 8);
             let encoding = self
                 .tokenizer
-                .encode(input, true)
+                .encode_fast(input_slice, true)
                 .map_err(|e| EmbedderError::Failed { message: format!("tokenize: {e}") })?;
 
             let ids: Vec<u32> = encoding.get_ids().to_vec();
@@ -830,14 +841,16 @@ impl Embedder for CandleBgeEmbedder {
             // SAME per-row vectors as `embed()` (parity-locked in tests). On GPU this
             // turns minutes into seconds; on CPU it is a modest win.
 
-            let mut encodings = Vec::with_capacity(inputs.len());
-            for input in inputs {
-                let enc = self
-                    .tokenizer
-                    .encode(*input, true)
-                    .map_err(|e| EmbedderError::Failed { message: format!("tokenize: {e}") })?;
-                encodings.push(enc);
-            }
+            let sliced: Vec<&str> = inputs
+                .iter()
+                .map(|input| {
+                    crate::bert_pretruncate::pretruncate_for_bert(input, MAX_SEQUENCE_TOKENS + 8)
+                })
+                .collect();
+            let encodings = self
+                .tokenizer
+                .encode_batch_fast(sliced, true)
+                .map_err(|e| EmbedderError::Failed { message: format!("tokenize: {e}") })?;
             let batch = inputs.len();
             // tokenizer truncation pins each row <= MAX_SEQUENCE_TOKENS, so max_len <= 512.
             let max_len = encodings.iter().map(|e| e.get_ids().len()).max().unwrap_or(0).max(1);
@@ -886,9 +899,11 @@ impl CandleBgeEmbedder {
     pub fn embed_dual_for_test(&self, input: &str) -> Result<(Vector, Vector), EmbedderError> {
         let scope = crate::cuda_operation::CudaOperation::on(&self.device, "forward");
         scope.run(crate::cuda_operation::CudaOperationError::into_embedder_error, || {
+            let input_slice =
+                crate::bert_pretruncate::pretruncate_for_bert(input, MAX_SEQUENCE_TOKENS + 8);
             let encoding = self
                 .tokenizer
-                .encode(input, true)
+                .encode_fast(input_slice, true)
                 .map_err(|e| EmbedderError::Failed { message: format!("tokenize: {e}") })?;
             let ids: Vec<u32> = encoding.get_ids().to_vec();
             let attn: Vec<u32> = encoding.get_attention_mask().to_vec();

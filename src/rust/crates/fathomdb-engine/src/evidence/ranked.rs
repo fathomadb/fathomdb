@@ -1,4 +1,5 @@
 use rusqlite::{Connection, OptionalExtension};
+use std::collections::HashMap;
 
 use super::codec::{
     decode_token, encode_token, keyed, locator_bytes, protect_generation, random_nonce, slice,
@@ -58,7 +59,7 @@ pub(super) struct StoredEvidence {
     pub(super) source_revision_id: String,
     pub(super) locator: SourceLocator,
     pub(super) hash_digest: String,
-    pub(super) source_body: String,
+    pub(super) source_body: std::sync::Arc<String>,
     pub(super) source_cursor: u64,
     pub(super) source_kind: String,
     pub(super) source_state: String,
@@ -68,6 +69,45 @@ pub(super) struct StoredEvidence {
     pub(super) source_valid_from: Option<i64>,
     pub(super) source_valid_until: Option<i64>,
     artifact_properties: Option<PropertyMap>,
+}
+
+const MAX_SOURCE_CACHE_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Clone)]
+struct CachedSourceArtifact {
+    source_body: std::sync::Arc<String>,
+    source_state: String,
+    source_superseded_at: Option<i64>,
+    source_cursor: i64,
+    source_kind: String,
+    source_valid_from: Option<i64>,
+    source_valid_until: Option<i64>,
+    source_head_inactive: i64,
+    whole_body_sha256: Option<String>,
+}
+
+#[derive(Default)]
+struct BoundedSourceCache {
+    entries: HashMap<(String, String), CachedSourceArtifact>,
+    cached_bytes: usize,
+}
+
+impl BoundedSourceCache {
+    fn get(&self, key: &(String, String)) -> Option<&CachedSourceArtifact> {
+        self.entries.get(key)
+    }
+
+    fn get_mut(&mut self, key: &(String, String)) -> Option<&mut CachedSourceArtifact> {
+        self.entries.get_mut(key)
+    }
+
+    fn insert_if_fits(&mut self, key: (String, String), entry: CachedSourceArtifact) {
+        let len = entry.source_body.len();
+        if self.cached_bytes.saturating_add(len) <= MAX_SOURCE_CACHE_BYTES {
+            self.cached_bytes = self.cached_bytes.saturating_add(len);
+            self.entries.insert(key, entry);
+        }
+    }
 }
 
 type SourceLinkRow = (String, String, String, String, Option<i64>, Option<i64>, String);
@@ -122,6 +162,7 @@ pub(crate) fn build_search_result(
     let database_commitment = keyed(&key, DATABASE_DOMAIN, database_id.as_bytes());
     let context_commitment = keyed(&key, CONTEXT_DOMAIN, &context_bytes);
     let mut evidence = Vec::with_capacity(search_result.results.len());
+    let mut source_cache = BoundedSourceCache::default();
     for (index, (hit, contribution)) in search_result.results.iter().zip(contributions).enumerate()
     {
         if include_explanation
@@ -153,13 +194,14 @@ pub(crate) fn build_search_result(
         } else {
             None
         };
-        let stored = load_stored(
+        let stored = load_stored_with_cache(
             connection,
             scope,
             artifact_class,
             hit.write_cursor,
             frozen.effective_valid_at,
             frozen.context.view.include_out_of_window,
+            Some(&mut source_cache),
         )?;
         let graph_edge_commitment = match graph_origin.as_ref() {
             Some(CapturedGraphOrigin::EdgeSeed { edge_cursor })
@@ -207,12 +249,13 @@ pub(crate) fn build_search_result(
             )
             .into());
         }
-        let verified_sha256 = validate_source_bytes(&stored).map_err(|_| {
-            EngineError::Evidence(EvidenceErrorV1::new(
-                EvidenceErrorReasonV1::EvidenceCorrupt,
-                format!("/results/{index}/provenance"),
-            ))
-        })?;
+        let verified_sha256 = validate_source_bytes_cached(&stored, Some(&mut source_cache))
+            .map_err(|_| {
+                EngineError::Evidence(EvidenceErrorV1::new(
+                    EvidenceErrorReasonV1::EvidenceCorrupt,
+                    format!("/results/{index}/provenance"),
+                ))
+            })?;
         let verified =
             VerifiedSourceBody { body: &stored.source_body, sha256_hex: &verified_sha256 };
         validate_full_provenance(connection, &stored, &verified_sha256).map_err(|_| {
@@ -296,6 +339,7 @@ pub(crate) fn resolve(
         &request.context,
         expected_binding,
         scope,
+        None,
     )
 }
 
@@ -316,6 +360,7 @@ pub(crate) fn resolve_many_raw(
         &str,
         Result<ResolvedEvidenceV1, EvidenceErrorReasonV1>,
     > = std::collections::HashMap::with_capacity(raw_refs.len());
+    let mut source_cache = BoundedSourceCache::default();
     let mut out = Vec::with_capacity(raw_refs.len());
 
     for (index, &raw_ref) in raw_refs.iter().enumerate() {
@@ -332,6 +377,7 @@ pub(crate) fn resolve_many_raw(
                     context,
                     expected_binding,
                     scope,
+                    Some(&mut source_cache),
                 ) {
                     Ok(resolved) => Ok(resolved),
                     Err(EngineError::Evidence(error)) => {
@@ -374,6 +420,7 @@ fn resolve_single_ref(
     context: &FrozenReadContextV1,
     expected_binding: &frozen_read::FrozenReadBinding,
     scope: &crate::scope::ScopePredicate,
+    mut source_cache: Option<&mut BoundedSourceCache>,
 ) -> Result<ResolvedEvidenceV1, EngineError> {
     let payload = decode_token(key, raw_ref)?;
     if payload.database_commitment != *database_commitment
@@ -394,13 +441,14 @@ fn resolve_single_ref(
         )
         .map_err(|_| EngineError::Evidence(EvidenceErrorV1::unavailable()))?;
     }
-    let stored = load_stored(
+    let stored = load_stored_with_cache(
         connection,
         scope,
         payload.artifact_class,
         payload.write_cursor,
         payload.effective_valid_at,
         context.context.view.include_out_of_window,
+        source_cache.as_deref_mut(),
     )
     .map_err(|_| EngineError::Evidence(EvidenceErrorV1::unavailable()))?;
     if payload.artifact_commitment
@@ -525,14 +573,7 @@ fn resolve_single_ref(
         CanonicalHash::sha256(stored.hash_digest.clone()).map_err(|_| {
             EvidenceErrorV1::new(EvidenceErrorReasonV1::EvidenceCorrupt, "/canonicalSourceHash")
         })?;
-    let actual_hash = canonical_body_hash(&stored.source_body);
-    if actual_hash != stored.hash_digest {
-        return Err(EvidenceErrorV1::new(
-            EvidenceErrorReasonV1::EvidenceCorrupt,
-            "/canonicalSourceHash",
-        )
-        .into());
-    }
+    let actual_hash = validate_source_bytes_cached(&stored, source_cache)?;
     let evidence_text = slice(&stored.source_body, &stored.locator)?;
     let verified = VerifiedSourceBody { body: &stored.source_body, sha256_hex: &actual_hash };
     validate_full_provenance(connection, &stored, &actual_hash)?;
@@ -568,7 +609,7 @@ fn resolve_single_ref(
         source_version_id: stored.source_version_id,
         source_revision_id: stored.source_revision_id,
         locator: stored.locator,
-        canonical_source_body: stored.source_body,
+        canonical_source_body: std::sync::Arc::unwrap_or_clone(stored.source_body),
         evidence_text,
         canonical_source_hash,
         effective_valid_at: payload.effective_valid_at,
@@ -718,6 +759,18 @@ pub(super) fn load_stored(
     effective: i64,
     include_out_of_window: bool,
 ) -> Result<StoredEvidence, EngineError> {
+    load_stored_with_cache(connection, scope, class, cursor, effective, include_out_of_window, None)
+}
+
+fn load_stored_with_cache(
+    connection: &Connection,
+    scope: &crate::scope::ScopePredicate,
+    class: EvidenceArtifactClassV1,
+    cursor: u64,
+    effective: i64,
+    include_out_of_window: bool,
+    source_cache: Option<&mut BoundedSourceCache>,
+) -> Result<StoredEvidence, EngineError> {
     let cursor = i64::try_from(cursor).map_err(|_| EvidenceErrorV1::unavailable())?;
     let mut binds = vec![
         rusqlite::types::Value::Text(class.as_str().to_string()),
@@ -730,20 +783,24 @@ pub(super) fn load_stored(
          WHERE artifact_class=?1 AND write_cursor=?2 AND ({scope_sql})"
     );
     let artifact: Option<(String, String, String)> = connection
-        .query_row(&artifact_sql, rusqlite::params_from_iter(binds.iter()), |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        .prepare_cached(&artifact_sql)
+        .and_then(|mut stmt| {
+            stmt.query_row(rusqlite::params_from_iter(binds.iter()), |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .optional()
         })
-        .optional()
         .map_err(|_| EngineError::Storage)?;
     let (artifact_revision_id, completeness, row_scope) =
         artifact.ok_or_else(EvidenceErrorV1::unavailable)?;
     let link: Option<SourceLinkRow> = connection
-        .query_row(
+        .prepare_cached(
             "SELECT source_id,source_version_id,source_revision_id,locator_kind,\
                     start_byte,end_byte,hash_digest FROM _fathomdb_source_links \
              WHERE scope=?1 AND artifact_revision_id=?2",
-            rusqlite::params![&row_scope, &artifact_revision_id],
-            |row| {
+        )
+        .and_then(|mut stmt| {
+            stmt.query_row(rusqlite::params![&row_scope, &artifact_revision_id], |row| {
                 Ok((
                     row.get(0)?,
                     row.get(1)?,
@@ -753,9 +810,9 @@ pub(super) fn load_stored(
                     row.get(5)?,
                     row.get(6)?,
                 ))
-            },
-        )
-        .optional()
+            })
+            .optional()
+        })
         .map_err(|_| EngineError::Storage)?;
     let (source_id, source_version_id, source_revision_id, locator_kind, start, end, hash_digest) =
         link.ok_or_else(|| {
@@ -774,37 +831,42 @@ pub(super) fn load_stored(
             .into())
         }
     };
-    let source: Option<SourceArtifactRow> = connection
-        .query_row(
-            "SELECT n.body,n.state,n.superseded_at,n.write_cursor,n.kind,n.valid_from,n.valid_until,\
-                    CASE WHEN n.superseded_at IS NOT NULL AND n.logical_id IS NOT NULL \
-                         AND EXISTS(SELECT 1 FROM canonical_nodes cur \
-                                    WHERE cur.scope=n.scope \
-                                      AND cur.logical_id=n.logical_id \
-                                      AND cur.superseded_at IS NULL \
-                                      AND cur.state!='active') \
-                         THEN 1 ELSE 0 END \
-             FROM _fathomdb_artifact_revisions ar \
-             JOIN canonical_nodes n ON n.scope=ar.scope AND n.write_cursor=ar.write_cursor \
-             WHERE ar.scope=?1 AND ar.revision_id=?2 AND ar.artifact_class='node' \
-               AND ar.artifact_role='canonical_source'",
-            rusqlite::params![&row_scope, &source_revision_id],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(|_| EngineError::Storage)?;
-    let (
+    let cached_source = if let Some(cache) = source_cache {
+        let key = (row_scope.clone(), source_revision_id.clone());
+        if let Some(entry) = cache.get(&key) {
+            entry.clone()
+        } else {
+            let row =
+                load_canonical_source_artifact_row(connection, &row_scope, &source_revision_id)?;
+            let entry = CachedSourceArtifact {
+                source_body: std::sync::Arc::new(row.0),
+                source_state: row.1,
+                source_superseded_at: row.2,
+                source_cursor: row.3,
+                source_kind: row.4,
+                source_valid_from: row.5,
+                source_valid_until: row.6,
+                source_head_inactive: row.7,
+                whole_body_sha256: None,
+            };
+            cache.insert_if_fits(key, entry.clone());
+            entry
+        }
+    } else {
+        let row = load_canonical_source_artifact_row(connection, &row_scope, &source_revision_id)?;
+        CachedSourceArtifact {
+            source_body: std::sync::Arc::new(row.0),
+            source_state: row.1,
+            source_superseded_at: row.2,
+            source_cursor: row.3,
+            source_kind: row.4,
+            source_valid_from: row.5,
+            source_valid_until: row.6,
+            source_head_inactive: row.7,
+            whole_body_sha256: None,
+        }
+    };
+    let CachedSourceArtifact {
         source_body,
         source_state,
         source_superseded_at,
@@ -813,7 +875,8 @@ pub(super) fn load_stored(
         source_valid_from,
         source_valid_until,
         source_head_inactive,
-    ) = source.ok_or_else(EvidenceErrorV1::unavailable)?;
+        ..
+    } = cached_source;
     if !include_out_of_window
         && (source_valid_from.is_some_and(|start| start > effective)
             || source_valid_until.is_some_and(|end| end <= effective))
@@ -1050,10 +1113,71 @@ fn resolve_generation(
 }
 
 pub(super) fn validate_source_bytes(stored: &StoredEvidence) -> Result<String, EngineError> {
+    validate_source_bytes_cached(stored, None)
+}
+
+fn load_canonical_source_artifact_row(
+    connection: &Connection,
+    row_scope: &str,
+    source_revision_id: &str,
+) -> Result<SourceArtifactRow, EngineError> {
+    let source: Option<SourceArtifactRow> = connection
+        .prepare_cached(
+            "SELECT n.body,n.state,n.superseded_at,n.write_cursor,n.kind,n.valid_from,n.valid_until,\
+                    CASE WHEN n.superseded_at IS NOT NULL AND n.logical_id IS NOT NULL \
+                         AND EXISTS(SELECT 1 FROM canonical_nodes cur \
+                                    WHERE cur.scope=n.scope \
+                                      AND cur.logical_id=n.logical_id \
+                                      AND cur.superseded_at IS NULL \
+                                      AND cur.state!='active') \
+                         THEN 1 ELSE 0 END \
+             FROM _fathomdb_artifact_revisions ar \
+             JOIN canonical_nodes n ON n.scope=ar.scope AND n.write_cursor=ar.write_cursor \
+             WHERE ar.scope=?1 AND ar.revision_id=?2 AND ar.artifact_class='node' \
+               AND ar.artifact_role='canonical_source'",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_row(rusqlite::params![row_scope, source_revision_id], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                ))
+            })
+            .optional()
+        })
+        .map_err(|_| EngineError::Storage)?;
+    source.ok_or_else(|| EvidenceErrorV1::unavailable().into())
+}
+
+fn validate_source_bytes_cached(
+    stored: &StoredEvidence,
+    source_cache: Option<&mut BoundedSourceCache>,
+) -> Result<String, EngineError> {
     CanonicalHash::sha256(stored.hash_digest.clone()).map_err(|_| {
         EvidenceErrorV1::new(EvidenceErrorReasonV1::EvidenceCorrupt, "/canonicalSourceHash")
     })?;
-    let actual_hash = canonical_body_hash(&stored.source_body);
+    let actual_hash = if let Some(cache) = source_cache {
+        let key = (stored.scope.clone(), stored.source_revision_id.clone());
+        if let Some(entry) = cache.get_mut(&key) {
+            if let Some(cached_hash) = &entry.whole_body_sha256 {
+                cached_hash.clone()
+            } else {
+                let computed = canonical_body_hash(&stored.source_body);
+                entry.whole_body_sha256 = Some(computed.clone());
+                computed
+            }
+        } else {
+            canonical_body_hash(&stored.source_body)
+        }
+    } else {
+        canonical_body_hash(&stored.source_body)
+    };
     if actual_hash != stored.hash_digest {
         return Err(EvidenceErrorV1::new(
             EvidenceErrorReasonV1::EvidenceCorrupt,
@@ -1105,17 +1229,20 @@ pub(super) fn load_dependency(
     verified: Option<VerifiedSourceBody<'_>>,
 ) -> Result<Option<SourceDependencyV1>, EngineError> {
     let row: Option<(i64, String, i64, String)> = connection
-        .query_row(
+        .prepare_cached(
             "SELECT d.schema_version,d.dependency_id,d.registered_dependency_generation,\
                     l.source_revision_id \
              FROM _fathomdb_source_dependencies d \
              LEFT JOIN _fathomdb_source_links l \
                ON l.scope=d.scope AND l.artifact_revision_id=d.derived_revision_id \
              WHERE d.scope=?1 AND d.derived_revision_id=?2",
-            rusqlite::params![scope, artifact_revision_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
-        .optional()
+        .and_then(|mut stmt| {
+            stmt.query_row(rusqlite::params![scope, artifact_revision_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .optional()
+        })
         .map_err(|_| EngineError::Storage)?;
     let Some((schema, dependency_id, generation, source_revision_id)) = row else {
         return Ok(None);

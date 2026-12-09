@@ -26,7 +26,22 @@ AC-050c) gates merges against this invariant.
   AVX2+FMA / NEON / portable exact SIMD kernel crate (`fathomdb-vector-simd`,
   `publish = true`) for Hamming/SQ8/cosine rescoring and 1-bit/SQ8 packing.
 - **Operator Vector Rebuild (`H4`):** Added `Engine::rebuild_vectors`,
-  `RebuildKind::Vectors`, and `fathomdb recover --accept-data-loss --rebuild-vectors`.
+  `RebuildKind::Vectors`, `fathomdb::open_for_recovery` (`#[cfg(feature = "operator")]`),
+  `E_CORRUPT_VECTOR_SPANS` / `E_CORRUPT_VECTOR_PROJECTION` integrity checks,
+  `DataPlaneIntegrityRequestV1::new_unbounded`, and
+  `fathomdb recover --accept-data-loss --rebuild-vectors`.
+- **Governed Batch Source Erasure (`erase_sources` / `eraseSources`):**
+  Added the 61st governed SDK operation (`Engine::erase_sources(&[&str])` in
+  Rust, `engine.erase_sources(source_ids)` in Python,
+  `engine.eraseSources(sourceIds)` in TypeScript, reusing
+  `ExciseReport`/`EraseReport`) to retire multi-source cohorts (up to
+  `MAX_TARGET_CURSORS = 16,384` distinct `source_id`s and affected canonical
+  cursors per call) in one logical-delete transaction with chunk-grouped Path A
+  vector deletion (`PackedVectorStore::delete_rowids_batch_by_conn`), one
+  registered FTS5 sanitation pass, one telemetry redaction pass, and one
+  `wal_checkpoint(TRUNCATE)` — retiring `5,011` sources with vectors and FTS in
+  `~1.1 s` instead of hours of sequential per-source sanitation. Added
+  `"erase_sources"` to MCP `FORBIDDEN_TOOL_NAMES` (`AC32-MCP-SAFETY-09`).
 - **Cross-Language `FilterTerm::Property` & `read.list` Parity (`Slice 51`, `F4`):**
   Exposed `fathomdb.filter.Property` in Python and `{ term: "property",
   predicate }` in TypeScript across `search`, `read.list`, and `SearchFilter`
@@ -66,6 +81,32 @@ AC-050c) gates merges against this invariant.
   (`MAX_TARGET_CURSORS = 16,384`, incremental `64`-page FTS sanitation, and the
   `8 MiB` `_fathomdb_erasure_requests` queue budget) remain enforced with
   structured, payload-free `physical_admission` diagnostic details.
+- **Unbricked Vector Recovery, Path A `_fathomdb_vector_chunk_attrs` DPI Audit,
+  `O(N)` DPI Keyset & `--unbounded` Truncation, Dirty-FTS Offline Migration,
+  and Long-Body Rerank/Embed/Evidence Latency:**
+  - Wired `fathomdb doctor check-integrity`, `recover --rebuild-vectors`, and
+    `recover --rebuild-projections` through operator-gated
+    `fathomdb::open_for_recovery` so corrupt `_fathomdb_vector_spans` or Path A
+    tables are reported (`E_CORRUPT_VECTOR_SPANS` /
+    `E_CORRUPT_VECTOR_PROJECTION`) and repairable instead of bricking open.
+  - Extended Path A `data-plane-integrity` verification to audit
+    `_fathomdb_vector_chunk_attrs` completeness and per-slot parity against
+    canonical owners (`vr.rowid` joined through `_fathomdb_vector_rows`).
+  - Replaced the `O(N^2)` self-join in `dependency_findings_resumable` with a
+    composite primary-key keyset (`DEP_KEYSET_NEXT_SQL`) + `prepare_cached` +
+    bounded source-body cache, and made `fathomdb doctor data-plane-integrity
+    --unbounded` truncate cleanly at `max_findings` (`status: "findings"`,
+    `findingsTruncated: true`, `rc = 65`) instead of discarding findings with
+    `rc = 70`.
+  - Admitted normal-write `phase == "dirty"` FTS5 sanitation state (with zero
+    owed erasures) in offline `fathomdb migrate` and ran post-backup FTS5
+    sanitation before WAL truncation so migrated stores land `phase == "clean"`.
+  - Added exact zero-drift BERT prefix pre-truncation (`pretruncate_for_bert`)
+    and `encode_fast`/`encode_batch_fast` across `CandleTinyBertReranker`,
+    `CandleBgeEmbedder`, and `OrtBgeEmbedder` (~100×–170× faster tokenization on
+    `40 × 78 KB` passages with bit-identical token IDs), plus bounded (`16 MiB`)
+    per-transaction canonical-source caching in `search_with_evidence` and
+    `resolve_evidence_many`.
 
 ### Removed
 

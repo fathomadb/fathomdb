@@ -455,7 +455,10 @@ impl Embedder for OrtBgeEmbedder {
     }
 
     fn embed(&self, input: &str) -> Result<Vector, EmbedderError> {
-        let encoding = self.tokenizer.encode(input, true).map_err(|e| err("tokenize", e))?;
+        let input_slice =
+            crate::bert_pretruncate::pretruncate_for_bert(input, MAX_SEQUENCE_TOKENS + 8);
+        let encoding =
+            self.tokenizer.encode_fast(input_slice, true).map_err(|e| err("tokenize", e))?;
         let ids: Vec<i64> = encoding.get_ids().iter().map(|&x| i64::from(x)).collect();
         let mask: Vec<i64> = encoding.get_attention_mask().iter().map(|&x| i64::from(x)).collect();
         let len = ids.len();

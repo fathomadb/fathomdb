@@ -1148,7 +1148,7 @@ pub(crate) fn resolve_graph_evidence(
         artifact_class: payload.artifact_class,
         artifact_revision_id: stored.artifact_revision_id,
         logical_id: stored.logical_id,
-        canonical_source_body: stored.source_body,
+        canonical_source_body: std::sync::Arc::unwrap_or_clone(stored.source_body),
         evidence_text,
         artifact_kind: stored.artifact_kind,
         artifact_body,

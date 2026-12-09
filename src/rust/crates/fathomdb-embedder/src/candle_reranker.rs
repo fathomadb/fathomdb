@@ -575,6 +575,26 @@ impl CandleTinyBertReranker {
             .map(crate::cuda_pool_policy::CudaPoolFailure::into_reranker_policy_error)
     }
 
+    /// Exact per-passage pre-truncation budget for `query` under `LongestFirst`.
+    ///
+    /// Returns `Some(min_tokens)` when `query` fits within `MAX_SEQUENCE_TOKENS`
+    /// without overflowing (so `q_enc.len()` is exact); keeping at least
+    /// `max(MAX_SEQUENCE_TOKENS, q_len + 2) + 8` guaranteed BERT tokens in each
+    /// passage is bit-identical to tokenizing the full passage. When `query`
+    /// itself overflows 512 tokens, returns `None` so full passages are tokenized
+    /// unchanged.
+    fn passage_pretruncate_budget(&self, query: &str) -> Result<Option<usize>, candle_core::Error> {
+        let q_enc = self
+            .tokenizer
+            .encode_fast(query, false)
+            .map_err(|e| candle_core::Error::Msg(format!("tokenize query: {e}")))?;
+        if q_enc.get_overflowing().is_empty() {
+            Ok(Some(MAX_SEQUENCE_TOKENS.max(q_enc.len().saturating_add(2)).saturating_add(8)))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Score a `(query, passage)` pair → the raw cross-encoder relevance logit.
     ///
     /// Tokenizes the pair (`[CLS] query [SEP] passage [SEP]` with the model's
@@ -587,9 +607,13 @@ impl CandleTinyBertReranker {
     pub fn score(&self, query: &str, passage: &str) -> Result<f32, candle_core::Error> {
         let scope = crate::cuda_operation::CudaOperation::on(&self.device, "rerank forward");
         scope.run(crate::cuda_operation::CudaOperationError::into_candle_error, || {
+            let passage_slice = match self.passage_pretruncate_budget(query)? {
+                Some(budget) => crate::bert_pretruncate::pretruncate_for_bert(passage, budget),
+                None => passage,
+            };
             let enc = self
                 .tokenizer
-                .encode((query, passage), true)
+                .encode_fast((query, passage_slice), true)
                 .map_err(|e| candle_core::Error::Msg(format!("tokenize pair: {e}")))?;
             let ids: Vec<u32> = enc.get_ids().to_vec();
             let type_ids: Vec<u32> = enc.get_type_ids().to_vec();
@@ -671,15 +695,28 @@ impl CandleTinyBertReranker {
         scope.run(crate::cuda_operation::CudaOperationError::into_candle_error, || {
             // Tokenize each pair exactly as `score` does, retaining per-pair ids,
             // segment ids, and attention masks.
-            let mut all_ids: Vec<Vec<u32>> = Vec::with_capacity(passages.len());
-            let mut all_types: Vec<Vec<u32>> = Vec::with_capacity(passages.len());
-            let mut all_attn: Vec<Vec<u32>> = Vec::with_capacity(passages.len());
+            let budget = self.passage_pretruncate_budget(query)?;
+            let pairs: Vec<(&str, &str)> = passages
+                .iter()
+                .map(|passage| {
+                    let passage_slice = match budget {
+                        Some(min_tokens) => {
+                            crate::bert_pretruncate::pretruncate_for_bert(passage, min_tokens)
+                        }
+                        None => *passage,
+                    };
+                    (query, passage_slice)
+                })
+                .collect();
+            let encodings = self
+                .tokenizer
+                .encode_batch_fast(pairs, true)
+                .map_err(|e| candle_core::Error::Msg(format!("tokenize pair: {e}")))?;
+            let mut all_ids: Vec<Vec<u32>> = Vec::with_capacity(encodings.len());
+            let mut all_types: Vec<Vec<u32>> = Vec::with_capacity(encodings.len());
+            let mut all_attn: Vec<Vec<u32>> = Vec::with_capacity(encodings.len());
             let mut l_max = 0usize;
-            for passage in passages {
-                let enc = self
-                    .tokenizer
-                    .encode((query, *passage), true)
-                    .map_err(|e| candle_core::Error::Msg(format!("tokenize pair: {e}")))?;
+            for enc in encodings {
                 let ids = enc.get_ids().to_vec();
                 l_max = l_max.max(ids.len());
                 all_types.push(enc.get_type_ids().to_vec());

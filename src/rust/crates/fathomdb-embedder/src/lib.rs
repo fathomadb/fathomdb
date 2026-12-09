@@ -31,6 +31,13 @@ mod cuda_pool_observation;
 pub use cuda_pool_observation::{
     observe_cuda_pool_for_qualification, CudaPoolObservation, CudaPoolObservationError,
 };
+#[cfg(any(
+    test,
+    feature = "default-embedder",
+    feature = "default-reranker",
+    feature = "onnx-embedder"
+))]
+mod bert_pretruncate;
 #[cfg(any(feature = "embed-cuda", feature = "rerank-cuda"))]
 mod cuda_lifetime;
 #[cfg(any(feature = "default-embedder", feature = "default-reranker"))]

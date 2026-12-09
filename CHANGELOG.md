@@ -102,6 +102,15 @@ AC-050c) gates merges against this invariant.
     `legacy_unverified`, and superseded/non-active current-generation receipts
     (while continuing to audit canonical revision ownership and missing
     canonical rows).
+  - Replaced per-row `LIMIT 1` seeks in `--unbounded`
+    `ActiveSearchableOrphans` verification with single-cursor streaming scans
+    (`BodyFtsStream`, per-attribute `PropFtsAttrStream`, single-pass
+    `canonical_nodes` attribute verification with `BinaryHeap`-backed canonical
+    `(prop_idx, cursor, check_order)` finding ordering, and byte-bounded
+    `CanonicalOwnerCache` for both node and edge owners including `PropertyMap`
+    size), keeping `O(1)` RAM (`VmHWM <= 16 MiB`) while reducing multi-projection
+    `--unbounded` scan wall time by `~8.8x` with 1-to-1 finding parity against
+    bounded `--resume`.
   - Admitted normal-write `phase == "dirty"` FTS5 sanitation state (with zero
     owed erasures) in offline `fathomdb migrate` and ran post-backup FTS5
     sanitation before WAL truncation so migrated stores land `phase == "clean"`.

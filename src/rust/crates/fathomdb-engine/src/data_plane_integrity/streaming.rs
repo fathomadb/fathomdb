@@ -13,6 +13,491 @@ use crate::data_plane_integrity_cursor::{
     checks_bitmask, compute_snapshot_fingerprint, decode_and_verify_cursor, encode_cursor,
     load_cursor_auth_material, CursorPosition, DataPlaneIntegrityCursorV1, StepAbort, StepBudget,
 };
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, VecDeque};
+
+const OWNER_CACHE_MAX_ENTRIES: usize = 16;
+const OWNER_CACHE_MAX_BYTES: usize = 2 * 1024 * 1024;
+const OWNER_CACHE_MAX_SINGLE_ENTRY: usize = 512 * 1024;
+
+fn estimate_property_map_bytes(props: Option<&crate::PropertyMap>) -> usize {
+    let Some(map) = props else {
+        return 0;
+    };
+    map.iter()
+        .map(|(k, v)| {
+            let val_bytes = match v {
+                crate::PropertyValue::String(s) => s.len(),
+                crate::PropertyValue::Int(_)
+                | crate::PropertyValue::Float(_)
+                | crate::PropertyValue::Bool(_) => 16,
+            };
+            k.len().saturating_add(val_bytes).saturating_add(32)
+        })
+        .sum()
+}
+
+struct CachedNodeOwner {
+    cursor: i64,
+    active_eligible: bool,
+    body: String,
+    properties: Option<crate::PropertyMap>,
+    bytes: usize,
+}
+
+struct CachedEdgeOwner {
+    cursor: i64,
+    active_eligible: bool,
+    properties: Option<crate::PropertyMap>,
+    bytes: usize,
+}
+
+/// Strictly bounded-RAM FIFO cache of recently inspected canonical owners.
+/// Eliminates redundant `canonical_nodes` / `canonical_edges` reads and JSON
+/// property decodes when adjacent physical rows share the same `write_cursor`
+/// (e.g. `canonical_property_values`, `canonical_attributes`, `property_search_index`).
+#[derive(Default)]
+struct CanonicalOwnerCache {
+    nodes: VecDeque<CachedNodeOwner>,
+    node_bytes: usize,
+    edges: VecDeque<CachedEdgeOwner>,
+    edge_bytes: usize,
+}
+
+impl CanonicalOwnerCache {
+    fn get_or_load_node(
+        &mut self,
+        connection: &Connection,
+        cursor: i64,
+        effective_at_epoch_s: i64,
+        has_source_deps: bool,
+    ) -> Result<Option<(bool, String, Option<crate::PropertyMap>)>, EngineError> {
+        if let Some(entry) = self.nodes.iter().find(|e| e.cursor == cursor) {
+            return Ok(Some((entry.active_eligible, entry.body.clone(), entry.properties.clone())));
+        }
+        let Ok(cursor_u64) = u64::try_from(cursor) else {
+            return Ok(None);
+        };
+        let eligible = !has_source_deps
+            || crate::dependency_closure::projection_owner_is_eligible_at(
+                connection,
+                cursor_u64,
+                effective_at_epoch_s,
+            )?;
+        if !eligible {
+            self.insert_node(CachedNodeOwner {
+                cursor,
+                active_eligible: false,
+                body: String::new(),
+                properties: None,
+                bytes: 0,
+            });
+            return Ok(Some((false, String::new(), None)));
+        }
+        let row: Option<(String, Option<crate::PropertyMap>, String, Option<i64>)> = connection
+            .prepare_cached(
+                "SELECT CASE WHEN state='active' AND superseded_at IS NULL THEN body ELSE '' END, \
+                        CASE WHEN state='active' AND superseded_at IS NULL THEN properties ELSE NULL END, \
+                        state, superseded_at \
+                 FROM canonical_nodes WHERE write_cursor=?1",
+            )
+            .map_err(|_| EngineError::Storage)?
+            .query_row([cursor], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    crate::properties::decode_properties_row_col(r, 1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                ))
+            })
+            .optional()
+            .map_err(|_| EngineError::Storage)?;
+        let Some((body, props, state, sup)) = row else {
+            self.insert_node(CachedNodeOwner {
+                cursor,
+                active_eligible: false,
+                body: String::new(),
+                properties: None,
+                bytes: 0,
+            });
+            return Ok(Some((false, String::new(), None)));
+        };
+        let active_eligible = state == "active" && sup.is_none();
+        if !active_eligible {
+            self.insert_node(CachedNodeOwner {
+                cursor,
+                active_eligible: false,
+                body: String::new(),
+                properties: None,
+                bytes: 0,
+            });
+            return Ok(Some((false, String::new(), None)));
+        }
+        let entry_bytes = body.len().saturating_add(estimate_property_map_bytes(props.as_ref()));
+        if entry_bytes <= OWNER_CACHE_MAX_SINGLE_ENTRY {
+            self.insert_node(CachedNodeOwner {
+                cursor,
+                active_eligible: true,
+                body: body.clone(),
+                properties: props.clone(),
+                bytes: entry_bytes,
+            });
+        }
+        Ok(Some((true, body, props)))
+    }
+
+    fn insert_node(&mut self, entry: CachedNodeOwner) {
+        self.node_bytes = self.node_bytes.saturating_add(entry.bytes);
+        self.nodes.push_back(entry);
+        while self.nodes.len() > OWNER_CACHE_MAX_ENTRIES
+            || (self.node_bytes > OWNER_CACHE_MAX_BYTES && self.nodes.len() > 1)
+        {
+            if let Some(evicted) = self.nodes.pop_front() {
+                self.node_bytes = self.node_bytes.saturating_sub(evicted.bytes);
+            }
+        }
+    }
+
+    fn get_or_load_edge(
+        &mut self,
+        connection: &Connection,
+        cursor: i64,
+        effective_at_epoch_s: i64,
+        has_source_deps: bool,
+    ) -> Result<Option<(bool, Option<crate::PropertyMap>)>, EngineError> {
+        if let Some(entry) = self.edges.iter().find(|e| e.cursor == cursor) {
+            return Ok(Some((entry.active_eligible, entry.properties.clone())));
+        }
+        let Ok(cursor_u64) = u64::try_from(cursor) else {
+            return Ok(None);
+        };
+        let eligible = !has_source_deps
+            || crate::dependency_closure::projection_owner_is_eligible_at(
+                connection,
+                cursor_u64,
+                effective_at_epoch_s,
+            )?;
+        if !eligible {
+            self.insert_edge(CachedEdgeOwner {
+                cursor,
+                active_eligible: false,
+                properties: None,
+                bytes: 0,
+            });
+            return Ok(Some((false, None)));
+        }
+        let row: Option<(Option<i64>, Option<crate::PropertyMap>)> = connection
+            .prepare_cached(
+                "SELECT superseded_at, CASE WHEN superseded_at IS NULL THEN properties ELSE NULL END \
+                 FROM canonical_edges WHERE write_cursor=?1",
+            )
+            .map_err(|_| EngineError::Storage)?
+            .query_row([cursor], |r| {
+                Ok((r.get::<_, Option<i64>>(0)?, crate::properties::decode_properties_row_col(r, 1)?))
+            })
+            .optional()
+            .map_err(|_| EngineError::Storage)?;
+        let Some((sup, props)) = row else {
+            self.insert_edge(CachedEdgeOwner {
+                cursor,
+                active_eligible: false,
+                properties: None,
+                bytes: 0,
+            });
+            return Ok(Some((false, None)));
+        };
+        let active_eligible = sup.is_none();
+        let active_props = if active_eligible { props } else { None };
+        let entry_bytes = estimate_property_map_bytes(active_props.as_ref());
+        if !active_eligible || entry_bytes <= OWNER_CACHE_MAX_SINGLE_ENTRY {
+            self.insert_edge(CachedEdgeOwner {
+                cursor,
+                active_eligible,
+                properties: active_props.clone(),
+                bytes: entry_bytes,
+            });
+        }
+        Ok(Some((active_eligible, active_props)))
+    }
+
+    fn insert_edge(&mut self, entry: CachedEdgeOwner) {
+        self.edge_bytes = self.edge_bytes.saturating_add(entry.bytes);
+        self.edges.push_back(entry);
+        while self.edges.len() > OWNER_CACHE_MAX_ENTRIES
+            || (self.edge_bytes > OWNER_CACHE_MAX_BYTES && self.edges.len() > 1)
+        {
+            if let Some(evicted) = self.edges.pop_front() {
+                self.edge_bytes = self.edge_bytes.saturating_sub(evicted.bytes);
+            }
+        }
+    }
+}
+
+/// Fast-path body retention check for nodes using covering index
+/// `canonical_nodes_write_cursor_idx` when `has_source_deps` is already known.
+fn node_body_retention_fast(
+    connection: &Connection,
+    cursor: i64,
+    effective_at_epoch_s: i64,
+    has_source_deps: bool,
+) -> Result<OwnerRetention, EngineError> {
+    let exists: bool = connection
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM canonical_nodes WHERE write_cursor=?1)")
+        .map_err(|_| EngineError::Storage)?
+        .query_row([cursor], |r| r.get(0))
+        .map_err(|_| EngineError::Storage)?;
+    if !exists {
+        return Ok(OwnerRetention::CanonicalOwnerMissing);
+    }
+    if has_source_deps {
+        let cursor_u64 = u64::try_from(cursor).map_err(|_| EngineError::Storage)?;
+        if !crate::dependency_closure::projection_owner_is_eligible_at(
+            connection,
+            cursor_u64,
+            effective_at_epoch_s,
+        )? {
+            return Ok(OwnerRetention::GovernedPruningResidue);
+        }
+    }
+    Ok(OwnerRetention::RequiredMembership)
+}
+
+/// Bounded-RAM single-pass streaming reader for `search_index` / `search_index_v2`
+/// (`ORDER BY rowid`) used in `--unbounded` canonical-to-physical body checks.
+struct BodyFtsStream<'conn> {
+    rows: rusqlite::Rows<'conn>,
+    peeked: Option<(Option<i64>, Option<i64>, Option<String>, Option<String>)>,
+    eof: bool,
+}
+
+impl<'conn> BodyFtsStream<'conn> {
+    fn new(stmt: &'conn mut rusqlite::Statement<'_>) -> Result<Self, EngineError> {
+        let rows = stmt.query([]).map_err(|_| EngineError::Storage)?;
+        Ok(Self { rows, peeked: None, eof: false })
+    }
+
+    fn peek(
+        &mut self,
+    ) -> Result<Option<&(Option<i64>, Option<i64>, Option<String>, Option<String>)>, EngineError>
+    {
+        if self.peeked.is_none() && !self.eof {
+            match self.rows.next().map_err(|_| EngineError::Storage)? {
+                Some(row) => {
+                    self.peeked = Some((
+                        integer_value(row, 0),
+                        integer_value(row, 1),
+                        text_value(row, 2),
+                        text_value(row, 3),
+                    ));
+                }
+                None => self.eof = true,
+            }
+        }
+        Ok(self.peeked.as_ref())
+    }
+
+    fn take_rows_for_cursor(
+        &mut self,
+        connection: &Connection,
+        table_name: &str,
+        cursor: i64,
+    ) -> Result<Vec<(Option<String>, Option<String>)>, EngineError> {
+        let mut results = Vec::new();
+        let mut matched = false;
+        loop {
+            let action = match self.peek()? {
+                Some((Some(_), Some(wc), _, _)) if !matched && *wc < cursor => 1,
+                Some((Some(_), Some(wc), _, _)) if *wc == cursor => 2,
+                _ => 0,
+            };
+            match action {
+                1 => {
+                    self.peeked = None;
+                }
+                2 => {
+                    let (_, _, body, kind) = self.peeked.take().unwrap();
+                    matched = true;
+                    results.push((body, kind));
+                }
+                _ => break,
+            }
+        }
+        if matched {
+            return Ok(results);
+        }
+        if self.eof && self.peeked.is_none() {
+            return Ok(Vec::new());
+        }
+        let fallback_sql =
+            format!("SELECT body, kind FROM {table_name} WHERE write_cursor = ?1 LIMIT 2");
+        let mut stmt =
+            connection.prepare_cached(&fallback_sql).map_err(|_| EngineError::Storage)?;
+        let rows = stmt
+            .query_map([cursor], |r| Ok((text_value(r, 0), text_value(r, 1))))
+            .map_err(|_| EngineError::Storage)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| EngineError::Storage)?;
+        Ok(rows)
+    }
+}
+
+/// Bounded-RAM single-pass streaming reader for one `attr_name` slice of
+/// `property_search_index` (`WHERE attr_name=?1 ORDER BY rowid`) used in
+/// `--unbounded` single-pass `sp = 11` attribute verification.
+///
+/// One stream per `wants_property_fts()` attribute preserves `O(1)` RAM per
+/// attribute while matching `find_property_fts_rows` 1-to-1 across interleaved,
+/// backfilled, and per-attribute-adjacent duplicate rows.
+struct PropFtsAttrStream<'conn> {
+    attr_name: String,
+    rows: rusqlite::Rows<'conn>,
+    peeked: Option<(Option<i64>, Option<i64>, Option<String>)>,
+    eof: bool,
+}
+
+impl<'conn> PropFtsAttrStream<'conn> {
+    fn new(stmt: &'conn mut rusqlite::Statement<'_>, attr_name: &str) -> Result<Self, EngineError> {
+        let rows = stmt.query([attr_name]).map_err(|_| EngineError::Storage)?;
+        Ok(Self { attr_name: attr_name.to_string(), rows, peeked: None, eof: false })
+    }
+
+    fn peek(&mut self) -> Result<Option<&(Option<i64>, Option<i64>, Option<String>)>, EngineError> {
+        if self.peeked.is_none() && !self.eof {
+            match self.rows.next().map_err(|_| EngineError::Storage)? {
+                Some(row) => {
+                    self.peeked =
+                        Some((integer_value(row, 0), integer_value(row, 1), text_value(row, 2)));
+                }
+                None => self.eof = true,
+            }
+        }
+        Ok(self.peeked.as_ref())
+    }
+
+    fn take_rows_for_cursor(
+        &mut self,
+        connection: &Connection,
+        cursor: i64,
+    ) -> Result<Vec<Option<String>>, EngineError> {
+        let mut results = Vec::new();
+        let mut matched = false;
+        loop {
+            let action = match self.peek()? {
+                Some((Some(_), Some(wc), _)) if !matched && *wc < cursor => 1,
+                Some((Some(_), Some(wc), _)) if *wc == cursor => 2,
+                _ => 0,
+            };
+            match action {
+                1 => {
+                    self.peeked = None;
+                }
+                2 => {
+                    let (_, _, val_opt) = self.peeked.take().unwrap();
+                    matched = true;
+                    results.push(val_opt);
+                }
+                _ => break,
+            }
+        }
+        if matched {
+            return Ok(results);
+        }
+        if self.eof && self.peeked.is_none() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = connection
+            .prepare_cached(
+                "SELECT attr_value FROM property_search_index \
+                 WHERE write_cursor=?1 AND attr_name=?2 LIMIT 2",
+            )
+            .map_err(|_| EngineError::Storage)?;
+        let rows = stmt
+            .query_map(rusqlite::params![cursor, self.attr_name.as_str()], |r| Ok(text_value(r, 0)))
+            .map_err(|_| EngineError::Storage)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| EngineError::Storage)?;
+        Ok(rows)
+    }
+}
+
+struct Sp11HeapEntry {
+    key: (usize, i64, u8),
+    item: DataPlaneIntegrityFindingV1,
+}
+
+impl PartialEq for Sp11HeapEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+
+impl Eq for Sp11HeapEntry {}
+
+impl PartialOrd for Sp11HeapEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Sp11HeapEntry {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.key.cmp(&other.key)
+    }
+}
+
+/// Bounded finding collector for single-pass `--unbounded` `sp = 11` that preserves
+/// exact canonical `(prop_idx, cursor, check_order)` finding order and truncation
+/// semantics while using `O(max_findings)` RAM and `O(log max_findings)` overflow
+/// insertion.
+struct Sp11FindingCollector {
+    cap: usize,
+    heap: BinaryHeap<Sp11HeapEntry>,
+    truncated: bool,
+}
+
+impl Sp11FindingCollector {
+    fn new(cap: usize) -> Self {
+        Self { cap, heap: BinaryHeap::new(), truncated: false }
+    }
+
+    fn push(&mut self, key: (usize, i64, u8), item: DataPlaneIntegrityFindingV1) {
+        if self.cap == 0 {
+            self.truncated = true;
+            return;
+        }
+        if self.heap.len() < self.cap {
+            self.heap.push(Sp11HeapEntry { key, item });
+            return;
+        }
+        self.truncated = true;
+        if let Some(top) = self.heap.peek() {
+            if key < top.key {
+                self.heap.pop();
+                self.heap.push(Sp11HeapEntry { key, item });
+            }
+        }
+    }
+
+    fn flush_into(
+        self,
+        findings: &mut Vec<DataPlaneIntegrityFindingV1>,
+        max_findings: u32,
+    ) -> Result<(), StepAbort> {
+        for entry in self.heap.into_sorted_vec() {
+            push_step_finding(findings, entry.item, max_findings)?;
+        }
+        if self.truncated {
+            return Err(StepAbort::Error(
+                DataPlaneIntegrityErrorV1::new(
+                    DataPlaneIntegrityErrorReasonV1::IntegrityBoundExceeded,
+                    "/maxFindings",
+                )
+                .into(),
+            ));
+        }
+        Ok(())
+    }
+}
 
 fn push_step_finding(
     findings: &mut Vec<DataPlaneIntegrityFindingV1>,
@@ -201,7 +686,7 @@ fn find_property_fts_rows(
             continue;
         }
         match p_wc {
-            Some(wc) if wc < cursor => {
+            Some(wc) if !matched_cursor && wc < cursor => {
                 *hint_rowid = rid;
                 *hint_started = true;
                 continue;
@@ -254,6 +739,18 @@ fn check_body_fts_canonical_to_physical(
     budget: &mut StepBudget,
     findings: &mut Vec<DataPlaneIntegrityFindingV1>,
 ) -> Result<(), StepAbort> {
+    if budget.unbounded && start_cursor == 0 && !start_hint_started {
+        return check_body_fts_canonical_to_physical_unbounded(
+            connection,
+            table_name,
+            missing_code,
+            effective_at_epoch_s,
+            check_dense,
+            max_findings,
+            budget,
+            findings,
+        );
+    }
     let mut after_cursor = start_cursor;
     let mut hint_rowid = start_hint_rowid;
     let mut hint_started = start_hint_started;
@@ -388,6 +885,133 @@ fn check_body_fts_canonical_to_physical(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn check_body_fts_canonical_to_physical_unbounded(
+    connection: &Connection,
+    table_name: &str,
+    missing_code: DataPlaneIntegrityFindingCodeV1,
+    effective_at_epoch_s: i64,
+    check_dense: bool,
+    max_findings: u32,
+    budget: &mut StepBudget,
+    findings: &mut Vec<DataPlaneIntegrityFindingV1>,
+) -> Result<(), StepAbort> {
+    let has_source_deps = source_dependencies_present(connection)?;
+    let fts_sql =
+        format!("SELECT rowid, write_cursor, body, kind FROM {table_name} ORDER BY rowid");
+    let mut fts_stmt = connection.prepare(&fts_sql).map_err(|_| EngineError::Storage)?;
+    let mut fts_stream = BodyFtsStream::new(&mut fts_stmt)?;
+
+    let mut owner_stmt = connection
+        .prepare(
+            "SELECT n.write_cursor,r.revision_id,n.body,n.kind FROM canonical_nodes n \
+             INDEXED BY canonical_nodes_write_cursor_idx \
+             LEFT JOIN _fathomdb_artifact_revisions r \
+               ON r.scope=n.scope AND r.artifact_class='node' AND r.write_cursor=n.write_cursor \
+             WHERE n.write_cursor>0 ORDER BY n.write_cursor",
+        )
+        .map_err(|_| EngineError::Storage)?;
+    let mut owner_rows = owner_stmt.query([]).map_err(|_| EngineError::Storage)?;
+    while let Some(row) = owner_rows.next().map_err(|_| EngineError::Storage)? {
+        let cursor_opt = integer_value(row, 0);
+        let revision = text_value(row, 1);
+        let body = text_value(row, 2);
+        let kind = text_value(row, 3);
+        budget.checked = budget.checked.saturating_add(1);
+        let Some(cursor) = cursor_opt else {
+            let item = finding(
+                DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
+                DataPlaneIntegritySeverityV1::Error,
+            );
+            push_step_finding(findings, item, max_findings)?;
+            break;
+        };
+        let body_required = if !has_source_deps {
+            true
+        } else {
+            node_body_retention_fast(connection, cursor, effective_at_epoch_s, true)?
+                == OwnerRetention::RequiredMembership
+        };
+        if body_required {
+            let phys = fts_stream.take_rows_for_cursor(connection, table_name, cursor)?;
+            if phys.is_empty() {
+                let mut item = finding(missing_code, DataPlaneIntegritySeverityV1::Critical);
+                item.write_cursor = u64::try_from(cursor).ok();
+                item.artifact_revision_ids = revision.iter().cloned().collect();
+                push_step_finding(findings, item, max_findings)?;
+            } else if phys.len() != 1
+                || phys[0].0.as_ref() != body.as_ref()
+                || phys[0].1.as_ref() != kind.as_ref()
+                || body.is_none()
+                || kind.is_none()
+            {
+                let mut item = finding(
+                    DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
+                    DataPlaneIntegritySeverityV1::Error,
+                );
+                item.write_cursor = u64::try_from(cursor).ok();
+                item.artifact_revision_ids = revision.iter().cloned().collect();
+                push_step_finding(findings, item, max_findings)?;
+            }
+        }
+        if check_dense {
+            if let Ok(cursor_u64) = u64::try_from(cursor) {
+                if owner_retention_at(
+                    connection,
+                    "node",
+                    cursor,
+                    effective_at_epoch_s,
+                    RetentionPurpose::Dense { required: true },
+                )? == OwnerRetention::RequiredMembership
+                    && crate::projection_generation::dense_member_kind_at(
+                        connection,
+                        cursor_u64,
+                        effective_at_epoch_s,
+                    )?
+                    .is_some()
+                    && crate::projection_generation::physical_member_completion_at(
+                        connection,
+                        cursor_u64,
+                        effective_at_epoch_s,
+                        crate::ProjectionRuntimeStateV1::Absent,
+                    )
+                    .is_err()
+                {
+                    let (terminal, sidecar, physical, span): (bool, bool, bool, bool) = connection
+                        .prepare_cached(
+                            "SELECT \
+                               EXISTS(SELECT 1 FROM _fathomdb_projection_terminal WHERE write_cursor=?1),\
+                               EXISTS(SELECT 1 FROM _fathomdb_vector_rows WHERE write_cursor=?1),\
+                               EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc l JOIN _fathomdb_vector_f32 f ON f.rowid=l.rowid WHERE l.rowid=?1),\
+                               EXISTS(SELECT 1 FROM _fathomdb_vector_spans WHERE vector_rowid=?1 OR write_cursor=?1)",
+                        )
+                        .map_err(|_| EngineError::Storage)?
+                        .query_row([cursor], |r| {
+                            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                        })
+                        .map_err(|_| EngineError::Storage)?;
+                    let present = u8::from(terminal)
+                        + u8::from(sidecar)
+                        + u8::from(physical)
+                        + u8::from(span);
+                    let mut item = finding(
+                        if (1..4).contains(&present) {
+                            DataPlaneIntegrityFindingCodeV1::DenseProjectionPartial
+                        } else {
+                            DataPlaneIntegrityFindingCodeV1::DenseProjectionIdentityMismatch
+                        },
+                        DataPlaneIntegritySeverityV1::Error,
+                    );
+                    item.write_cursor = Some(cursor_u64);
+                    item.artifact_revision_ids = revision.into_iter().collect();
+                    push_step_finding(findings, item, max_findings)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn check_body_fts_physical_to_canonical(
     connection: &Connection,
     ci: u32,
@@ -402,6 +1026,85 @@ fn check_body_fts_physical_to_canonical(
     budget: &mut StepBudget,
     findings: &mut Vec<DataPlaneIntegrityFindingV1>,
 ) -> Result<(), StepAbort> {
+    if budget.unbounded && !start_has_rowid {
+        let has_source_deps = source_dependencies_present(connection)?;
+        let scan_sql =
+            format!("SELECT rowid, write_cursor, body, kind FROM {table_name} ORDER BY rowid");
+        let dup_check_sql = format!(
+            "SELECT EXISTS(SELECT 1 FROM {table_name} WHERE write_cursor = ?1 AND rowid < ?2)"
+        );
+        let mut stmt = connection.prepare(&scan_sql).map_err(|_| EngineError::Storage)?;
+        let mut rows = stmt.query([]).map_err(|_| EngineError::Storage)?;
+        let mut max_cursor: Option<i64> = None;
+        let mut prev_cursor: Option<i64> = None;
+        while let Some(row) = rows.next().map_err(|_| EngineError::Storage)? {
+            let rowid_opt = integer_value(row, 0);
+            let cursor_opt = integer_value(row, 1);
+            let body = text_value(row, 2);
+            let kind = text_value(row, 3);
+            budget.checked = budget.checked.saturating_add(1);
+            let Some(rowid) = rowid_opt else {
+                let item = finding(
+                    DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
+                    DataPlaneIntegritySeverityV1::Error,
+                );
+                push_step_finding(findings, item, max_findings)?;
+                break;
+            };
+            let Some(cursor) = cursor_opt.filter(|c| *c >= 0) else {
+                let item = finding(
+                    DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
+                    DataPlaneIntegritySeverityV1::Error,
+                );
+                push_step_finding(findings, item, max_findings)?;
+                continue;
+            };
+            let retention = if entity_class == "node" {
+                node_body_retention_fast(connection, cursor, effective_at_epoch_s, has_source_deps)?
+            } else {
+                owner_retention_at(
+                    connection,
+                    entity_class,
+                    cursor,
+                    effective_at_epoch_s,
+                    RetentionPurpose::Body,
+                )?
+            };
+            let out_of_order = max_cursor.is_some_and(|m| cursor <= m);
+            let is_adjacent_dup = prev_cursor == Some(cursor);
+            max_cursor = Some(max_cursor.map_or(cursor, |m| m.max(cursor)));
+            prev_cursor = Some(cursor);
+            if retention == OwnerRetention::RequiredMembership {
+                if out_of_order && !is_adjacent_dup {
+                    let has_earlier_dup: bool = connection
+                        .prepare_cached(&dup_check_sql)
+                        .map_err(|_| EngineError::Storage)?
+                        .query_row(rusqlite::params![cursor, rowid], |r| r.get::<_, bool>(0))
+                        .map_err(|_| EngineError::Storage)?;
+                    if has_earlier_dup {
+                        let mut item = finding(
+                            DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
+                            DataPlaneIntegritySeverityV1::Error,
+                        );
+                        item.write_cursor = u64::try_from(cursor).ok();
+                        push_step_finding(findings, item, max_findings)?;
+                    }
+                }
+                continue;
+            }
+            if let Some(item) = body_residue_finding(
+                connection,
+                entity_class,
+                cursor,
+                body.as_deref(),
+                kind.as_deref(),
+                effective_at_epoch_s,
+            )? {
+                push_step_finding(findings, item, max_findings)?;
+            }
+        }
+        return Ok(());
+    }
     let mut after_rowid = start_rowid;
     let mut has_rowid = start_has_rowid;
     let mut max_cursor: Option<i64> = start_max_cursor;
@@ -1229,153 +1932,82 @@ fn run_active_searchable_orphans(
         .collect();
 
     if start_sp <= 11 && !node_projs.is_empty() {
-        let has_source_deps = source_dependencies_present(connection)?;
-        let start_prop_idx = if resume_pos.is_some_and(|p| p.sp == 11) {
-            resume_pos.unwrap().si as usize
+        if budget.unbounded && resume_pos.is_none() {
+            check_node_attributes_unbounded(
+                connection,
+                &node_projs,
+                effective_at_epoch_s,
+                max_findings,
+                budget,
+                findings,
+            )?;
         } else {
-            0
-        };
-        for (prop_idx, (name, stored)) in node_projs.iter().enumerate().skip(start_prop_idx) {
-            let resumed_this_prop =
-                resume_pos.is_some_and(|p| p.sp == 11 && p.si as usize == prop_idx);
-            let mut after_cursor = if resumed_this_prop { resume_pos.unwrap().li } else { 0 };
-            let mut prop_fts_hint_rowid =
-                if resumed_this_prop { resume_pos.unwrap().li2 } else { FIRST_SQLITE_ROWID };
-            let mut prop_fts_hint_started = prop_fts_hint_rowid > FIRST_SQLITE_ROWID;
-            let mut prop_fts_eof_from_start = false;
-            let prop_fts_started_at_beginning = !resumed_this_prop && !prop_fts_hint_started;
-            loop {
-                let next_row: Option<(
-                    i64,
-                    Option<String>,
-                    String,
-                    Option<crate::PropertyMap>,
-                    String,
-                    Option<i64>,
-                )> = connection
-                    .prepare_cached(ATTRIBUTE_OWNER_QUERY)
-                    .map_err(|_| EngineError::Storage)?
-                    .query_row(rusqlite::params![after_cursor, 1_i64], |row| {
-                        Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, Option<String>>(1)?,
-                            row.get::<_, String>(2)?,
-                            crate::properties::decode_properties_row_col(row, 3)?,
-                            row.get::<_, String>(4)?,
-                            row.get::<_, Option<i64>>(5)?,
-                        ))
-                    })
-                    .optional()
-                    .map_err(|_| EngineError::Storage)?;
-                let Some((cursor, revision, body, properties, state, superseded_at)) = next_row
-                else {
-                    break;
-                };
-                budget.take(CursorPosition {
-                    ci,
-                    sp: 11,
-                    li: after_cursor,
-                    li2: prop_fts_hint_rowid,
-                    si: prop_idx as u32,
-                    ..CursorPosition::default()
-                })?;
-                after_cursor = cursor;
-                if state != "active" || superseded_at.is_some() {
-                    continue;
-                }
-                let cursor_u64 = u64::try_from(cursor).map_err(|_| EngineError::Storage)?;
-                if has_source_deps
-                    && !crate::dependency_closure::projection_owner_is_eligible_at(
-                        connection,
-                        cursor_u64,
-                        effective_at_epoch_s,
-                    )?
-                {
-                    continue;
-                }
-                let expected_scalar = if stored.wants_eav() || stored.wants_property_fts() {
-                    crate::extract_scalar_attribute_with_properties(
-                        connection,
-                        &body,
-                        properties.as_ref(),
-                        name,
-                        stored,
-                    )
-                    .map_err(|_| EngineError::Storage)?
-                } else {
-                    None
-                };
-                if stored.wants_eav() {
-                    if let Some(expected_val) = expected_scalar.as_ref() {
-                        let mut stmt = connection
-                            .prepare_cached(
-                                "SELECT attr_value FROM canonical_attributes \
-                                 WHERE write_cursor=?1 AND attr_name=?2",
-                            )
-                            .map_err(|_| EngineError::Storage)?;
-                        let actuals = stmt
-                            .query_map(rusqlite::params![cursor, name.as_str()], |r| {
-                                Ok(text_value(r, 0))
-                            })
-                            .map_err(|_| EngineError::Storage)?
-                            .collect::<rusqlite::Result<Vec<_>>>()
-                            .map_err(|_| EngineError::Storage)?;
-                        if actuals.is_empty() {
-                            let mut item = finding(
-                                DataPlaneIntegrityFindingCodeV1::CanonicalAttributeMissing,
-                                DataPlaneIntegritySeverityV1::Critical,
-                            );
-                            item.write_cursor = Some(cursor_u64);
-                            item.artifact_revision_ids = revision.iter().cloned().collect();
-                            push_step_finding(findings, item, max_findings)?;
-                        } else if actuals.len() != 1
-                            || actuals[0].as_deref() != Some(expected_val.as_str())
-                        {
-                            let mut item = finding(
-                                DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
-                                DataPlaneIntegritySeverityV1::Error,
-                            );
-                            item.write_cursor = Some(cursor_u64);
-                            item.artifact_revision_ids = revision.iter().cloned().collect();
-                            push_step_finding(findings, item, max_findings)?;
-                        }
+            let has_source_deps = source_dependencies_present(connection)?;
+            let start_prop_idx = if resume_pos.is_some_and(|p| p.sp == 11) {
+                resume_pos.unwrap().si as usize
+            } else {
+                0
+            };
+            for (prop_idx, (name, stored)) in node_projs.iter().enumerate().skip(start_prop_idx) {
+                let resumed_this_prop =
+                    resume_pos.is_some_and(|p| p.sp == 11 && p.si as usize == prop_idx);
+                let mut after_cursor = if resumed_this_prop { resume_pos.unwrap().li } else { 0 };
+                let mut prop_fts_hint_rowid =
+                    if resumed_this_prop { resume_pos.unwrap().li2 } else { FIRST_SQLITE_ROWID };
+                let mut prop_fts_hint_started = prop_fts_hint_rowid > FIRST_SQLITE_ROWID;
+                let mut prop_fts_eof_from_start = false;
+                let prop_fts_started_at_beginning = !resumed_this_prop && !prop_fts_hint_started;
+                loop {
+                    let next_row: Option<(
+                        i64,
+                        Option<String>,
+                        String,
+                        Option<crate::PropertyMap>,
+                        String,
+                        Option<i64>,
+                    )> = connection
+                        .prepare_cached(ATTRIBUTE_OWNER_QUERY)
+                        .map_err(|_| EngineError::Storage)?
+                        .query_row(rusqlite::params![after_cursor, 1_i64], |row| {
+                            Ok((
+                                row.get::<_, i64>(0)?,
+                                row.get::<_, Option<String>>(1)?,
+                                row.get::<_, String>(2)?,
+                                crate::properties::decode_properties_row_col(row, 3)?,
+                                row.get::<_, String>(4)?,
+                                row.get::<_, Option<i64>>(5)?,
+                            ))
+                        })
+                        .optional()
+                        .map_err(|_| EngineError::Storage)?;
+                    let Some((cursor, revision, body, properties, state, superseded_at)) = next_row
+                    else {
+                        break;
+                    };
+                    budget.take(CursorPosition {
+                        ci,
+                        sp: 11,
+                        li: after_cursor,
+                        li2: prop_fts_hint_rowid,
+                        si: prop_idx as u32,
+                        ..CursorPosition::default()
+                    })?;
+                    after_cursor = cursor;
+                    if state != "active" || superseded_at.is_some() {
+                        continue;
                     }
-                }
-                if stored.wants_property_fts() {
-                    if let Some(expected_val) = expected_scalar.as_ref() {
-                        let actuals = find_property_fts_rows(
+                    let cursor_u64 = u64::try_from(cursor).map_err(|_| EngineError::Storage)?;
+                    if has_source_deps
+                        && !crate::dependency_closure::projection_owner_is_eligible_at(
                             connection,
-                            cursor,
-                            name.as_str(),
-                            &mut prop_fts_hint_rowid,
-                            &mut prop_fts_hint_started,
-                            &mut prop_fts_eof_from_start,
-                            prop_fts_started_at_beginning,
-                        )?;
-                        if actuals.is_empty() {
-                            let mut item = finding(
-                                DataPlaneIntegrityFindingCodeV1::PropertyFtsMissing,
-                                DataPlaneIntegritySeverityV1::Critical,
-                            );
-                            item.write_cursor = Some(cursor_u64);
-                            item.artifact_revision_ids = revision.iter().cloned().collect();
-                            push_step_finding(findings, item, max_findings)?;
-                        } else if actuals.len() != 1
-                            || actuals[0].as_deref() != Some(expected_val.as_str())
-                        {
-                            let mut item = finding(
-                                DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
-                                DataPlaneIntegritySeverityV1::Error,
-                            );
-                            item.write_cursor = Some(cursor_u64);
-                            item.artifact_revision_ids = revision.iter().cloned().collect();
-                            push_step_finding(findings, item, max_findings)?;
-                        }
+                            cursor_u64,
+                            effective_at_epoch_s,
+                        )?
+                    {
+                        continue;
                     }
-                }
-                if stored.wants_property_value() {
-                    if let Some(expected_pv) =
-                        crate::projection_registry::extract_typed_node_property(
+                    let expected_scalar = if stored.wants_eav() || stored.wants_property_fts() {
+                        crate::extract_scalar_attribute_with_properties(
                             connection,
                             &body,
                             properties.as_ref(),
@@ -1383,31 +2015,25 @@ fn run_active_searchable_orphans(
                             stored,
                         )
                         .map_err(|_| EngineError::Storage)?
-                    {
-                        let phys: Option<(
-                            Option<String>,
-                            Option<String>,
-                            rusqlite::types::Value,
-                            Option<i64>,
-                        )> = connection
-                            .prepare_cached(
-                                "SELECT value_type, text_val, num_val, bool_val \
-                                 FROM canonical_property_values \
-                                 WHERE entity_class='node' AND write_cursor=?1 AND attr_name=?2",
-                            )
-                            .map_err(|_| EngineError::Storage)?
-                            .query_row(rusqlite::params![cursor, name.as_str()], |row| {
-                                Ok((
-                                    text_value(row, 0),
-                                    text_value(row, 1),
-                                    row.get::<_, rusqlite::types::Value>(2)?,
-                                    integer_value(row, 3),
-                                ))
-                            })
-                            .optional()
-                            .map_err(|_| EngineError::Storage)?;
-                        match phys {
-                            None => {
+                    } else {
+                        None
+                    };
+                    if stored.wants_eav() {
+                        if let Some(expected_val) = expected_scalar.as_ref() {
+                            let mut stmt = connection
+                                .prepare_cached(
+                                    "SELECT attr_value FROM canonical_attributes \
+                                     WHERE write_cursor=?1 AND attr_name=?2",
+                                )
+                                .map_err(|_| EngineError::Storage)?;
+                            let actuals = stmt
+                                .query_map(rusqlite::params![cursor, name.as_str()], |r| {
+                                    Ok(text_value(r, 0))
+                                })
+                                .map_err(|_| EngineError::Storage)?
+                                .collect::<rusqlite::Result<Vec<_>>>()
+                                .map_err(|_| EngineError::Storage)?;
+                            if actuals.is_empty() {
                                 let mut item = finding(
                                     DataPlaneIntegrityFindingCodeV1::CanonicalAttributeMissing,
                                     DataPlaneIntegritySeverityV1::Critical,
@@ -1415,23 +2041,112 @@ fn run_active_searchable_orphans(
                                 item.write_cursor = Some(cursor_u64);
                                 item.artifact_revision_ids = revision.iter().cloned().collect();
                                 push_step_finding(findings, item, max_findings)?;
-                            }
-                            Some((vt, tv, nv, bv)) => {
-                                let matched = property_value_row_matches(
-                                    &expected_pv,
-                                    vt.as_deref(),
-                                    tv.as_deref(),
-                                    &nv,
-                                    bv,
+                            } else if actuals.len() != 1
+                                || actuals[0].as_deref() != Some(expected_val.as_str())
+                            {
+                                let mut item = finding(
+                                    DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
+                                    DataPlaneIntegritySeverityV1::Error,
                                 );
-                                if !matched {
+                                item.write_cursor = Some(cursor_u64);
+                                item.artifact_revision_ids = revision.iter().cloned().collect();
+                                push_step_finding(findings, item, max_findings)?;
+                            }
+                        }
+                    }
+                    if stored.wants_property_fts() {
+                        if let Some(expected_val) = expected_scalar.as_ref() {
+                            let actuals = find_property_fts_rows(
+                                connection,
+                                cursor,
+                                name.as_str(),
+                                &mut prop_fts_hint_rowid,
+                                &mut prop_fts_hint_started,
+                                &mut prop_fts_eof_from_start,
+                                prop_fts_started_at_beginning,
+                            )?;
+                            if actuals.is_empty() {
+                                let mut item = finding(
+                                    DataPlaneIntegrityFindingCodeV1::PropertyFtsMissing,
+                                    DataPlaneIntegritySeverityV1::Critical,
+                                );
+                                item.write_cursor = Some(cursor_u64);
+                                item.artifact_revision_ids = revision.iter().cloned().collect();
+                                push_step_finding(findings, item, max_findings)?;
+                            } else if actuals.len() != 1
+                                || actuals[0].as_deref() != Some(expected_val.as_str())
+                            {
+                                let mut item = finding(
+                                    DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
+                                    DataPlaneIntegritySeverityV1::Error,
+                                );
+                                item.write_cursor = Some(cursor_u64);
+                                item.artifact_revision_ids = revision.iter().cloned().collect();
+                                push_step_finding(findings, item, max_findings)?;
+                            }
+                        }
+                    }
+                    if stored.wants_property_value() {
+                        if let Some(expected_pv) =
+                            crate::projection_registry::extract_typed_node_property(
+                                connection,
+                                &body,
+                                properties.as_ref(),
+                                name,
+                                stored,
+                            )
+                            .map_err(|_| EngineError::Storage)?
+                        {
+                            let phys: Option<(
+                                Option<String>,
+                                Option<String>,
+                                rusqlite::types::Value,
+                                Option<i64>,
+                            )> = connection
+                                .prepare_cached(
+                                    "SELECT value_type, text_val, num_val, bool_val \
+                                     FROM canonical_property_values \
+                                     WHERE entity_class='node' AND write_cursor=?1 AND attr_name=?2",
+                                )
+                                .map_err(|_| EngineError::Storage)?
+                                .query_row(rusqlite::params![cursor, name.as_str()], |row| {
+                                    Ok((
+                                        text_value(row, 0),
+                                        text_value(row, 1),
+                                        row.get::<_, rusqlite::types::Value>(2)?,
+                                        integer_value(row, 3),
+                                    ))
+                                })
+                                .optional()
+                                .map_err(|_| EngineError::Storage)?;
+                            match phys {
+                                None => {
                                     let mut item = finding(
-                                        DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
-                                        DataPlaneIntegritySeverityV1::Error,
+                                        DataPlaneIntegrityFindingCodeV1::CanonicalAttributeMissing,
+                                        DataPlaneIntegritySeverityV1::Critical,
                                     );
                                     item.write_cursor = Some(cursor_u64);
                                     item.artifact_revision_ids = revision.iter().cloned().collect();
                                     push_step_finding(findings, item, max_findings)?;
+                                }
+                                Some((vt, tv, nv, bv)) => {
+                                    let matched = property_value_row_matches(
+                                        &expected_pv,
+                                        vt.as_deref(),
+                                        tv.as_deref(),
+                                        &nv,
+                                        bv,
+                                    );
+                                    if !matched {
+                                        let mut item = finding(
+                                            DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
+                                            DataPlaneIntegritySeverityV1::Error,
+                                        );
+                                        item.write_cursor = Some(cursor_u64);
+                                        item.artifact_revision_ids =
+                                            revision.iter().cloned().collect();
+                                        push_step_finding(findings, item, max_findings)?;
+                                    }
                                 }
                             }
                         }
@@ -1592,152 +2307,266 @@ fn run_active_searchable_orphans(
 
     // sp = 15: canonical_property_values (WITHOUT ROWID) physical -> canonical orphan scan
     if start_sp <= 15 {
-        let mut last_ec = if resume_pos.is_some_and(|p| p.sp == 15) {
-            resume_pos.unwrap().ls1.clone()
-        } else {
-            String::new()
-        };
-        let mut last_wc = resume_li(15, i64::MIN);
-        let mut last_an = if resume_pos.is_some_and(|p| p.sp == 15) {
-            resume_pos.unwrap().ls2.clone()
-        } else {
-            String::new()
-        };
-        let mut has_key = resume_pos.is_some_and(|p| p.sp == 15 && p.si > 0);
-
-        loop {
-            let next_row: Option<(Option<String>, Option<i64>, Option<String>)> = if !has_key {
-                connection
-                    .prepare_cached(
-                        "SELECT entity_class, write_cursor, attr_name \
-                         FROM canonical_property_values \
-                         ORDER BY entity_class, write_cursor, attr_name LIMIT 1",
-                    )
-                    .map_err(|_| EngineError::Storage)?
-                    .query_row([], |row| {
-                        Ok((text_value(row, 0), integer_value(row, 1), text_value(row, 2)))
-                    })
-                    .optional()
-                    .map_err(|_| EngineError::Storage)?
-            } else {
-                connection
-                    .prepare_cached(CPV_KEYSET_NEXT_SQL)
-                    .map_err(|_| EngineError::Storage)?
-                    .query_row(rusqlite::params![&last_ec, last_wc, &last_an], |row| {
-                        Ok((text_value(row, 0), integer_value(row, 1), text_value(row, 2)))
-                    })
-                    .optional()
-                    .map_err(|_| EngineError::Storage)?
-            };
-            let Some((ec_opt, wc_opt, an_opt)) = next_row else {
-                break;
-            };
-            budget.take(CursorPosition {
-                ci,
-                sp: 15,
-                li: last_wc,
-                li2: 0,
-                ls1: last_ec.clone(),
-                ls2: last_an.clone(),
-                si: u32::from(has_key),
-            })?;
-            let Some(raw_wc) = wc_opt else {
-                push_step_finding(
-                    findings,
-                    finding(
-                        DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
-                        DataPlaneIntegritySeverityV1::Error,
-                    ),
-                    max_findings,
-                )?;
-                break;
-            };
-            last_ec = ec_opt.clone().unwrap_or_default();
-            last_wc = raw_wc;
-            last_an = an_opt.clone().unwrap_or_default();
-            has_key = true;
-
-            let Some(ec) = ec_opt.as_deref().and_then(crate::PropertyEntityClass::parse) else {
-                push_step_finding(
-                    findings,
-                    finding(
-                        DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
-                        DataPlaneIntegritySeverityV1::Error,
-                    ),
-                    max_findings,
-                )?;
-                continue;
-            };
-            if raw_wc < 0 {
-                push_step_finding(
-                    findings,
-                    finding(
-                        DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
-                        DataPlaneIntegritySeverityV1::Error,
-                    ),
-                    max_findings,
-                )?;
-                continue;
-            }
-            let cursor = raw_wc;
-            let Some(attr_name) = an_opt else {
-                push_step_finding(
-                    findings,
-                    finding(
-                        DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
-                        DataPlaneIntegritySeverityV1::Error,
-                    ),
-                    max_findings,
-                )?;
-                continue;
-            };
-
-            let owner_expected = match registry_snapshot.get(&(ec, attr_name.clone())) {
-                Some(stored) if stored.wants_property_value() => {
-                    canonical_owner_expects_property_value(
-                        connection,
-                        ec,
-                        cursor,
-                        &attr_name,
-                        stored,
-                        effective_at_epoch_s,
-                    )?
+        let has_source_deps = source_dependencies_present(connection)?;
+        let mut owner_cache = CanonicalOwnerCache::default();
+        if budget.unbounded && !resume_pos.is_some_and(|p| p.sp == 15 && p.si > 0) {
+            let mut stmt = connection
+                .prepare(
+                    "SELECT entity_class, write_cursor, attr_name \
+                     FROM canonical_property_values \
+                     ORDER BY entity_class, write_cursor, attr_name",
+                )
+                .map_err(|_| EngineError::Storage)?;
+            let mut rows = stmt.query([]).map_err(|_| EngineError::Storage)?;
+            while let Some(row) = rows.next().map_err(|_| EngineError::Storage)? {
+                let ec_opt = text_value(row, 0);
+                let wc_opt = integer_value(row, 1);
+                let an_opt = text_value(row, 2);
+                budget.checked = budget.checked.saturating_add(1);
+                let Some(raw_wc) = wc_opt else {
+                    push_step_finding(
+                        findings,
+                        finding(
+                            DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
+                            DataPlaneIntegritySeverityV1::Error,
+                        ),
+                        max_findings,
+                    )?;
+                    break;
+                };
+                let Some(ec) = ec_opt.as_deref().and_then(crate::PropertyEntityClass::parse) else {
+                    push_step_finding(
+                        findings,
+                        finding(
+                            DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
+                            DataPlaneIntegritySeverityV1::Error,
+                        ),
+                        max_findings,
+                    )?;
+                    continue;
+                };
+                if raw_wc < 0 {
+                    push_step_finding(
+                        findings,
+                        finding(
+                            DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
+                            DataPlaneIntegritySeverityV1::Error,
+                        ),
+                        max_findings,
+                    )?;
+                    continue;
                 }
-                _ => false,
-            };
-            if owner_expected {
-                continue;
-            }
-            let owner_exists: bool = match ec {
-                crate::PropertyEntityClass::Node => connection
-                    .prepare_cached(
-                        "SELECT EXISTS(SELECT 1 FROM canonical_nodes WHERE write_cursor=?1)",
-                    )
-                    .map_err(|_| EngineError::Storage)?
-                    .query_row([cursor], |r| r.get(0))
-                    .map_err(|_| EngineError::Storage)?,
-                crate::PropertyEntityClass::Edge => connection
-                    .prepare_cached(
-                        "SELECT EXISTS(SELECT 1 FROM canonical_edges WHERE write_cursor=?1)",
-                    )
-                    .map_err(|_| EngineError::Storage)?
-                    .query_row([cursor], |r| r.get(0))
-                    .map_err(|_| EngineError::Storage)?,
-            };
-            let mut item = finding(
+                let cursor = raw_wc;
+                let Some(attr_name) = an_opt else {
+                    push_step_finding(
+                        findings,
+                        finding(
+                            DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
+                            DataPlaneIntegritySeverityV1::Error,
+                        ),
+                        max_findings,
+                    )?;
+                    continue;
+                };
+                let owner_expected = match registry_snapshot.get(&(ec, attr_name.clone())) {
+                    Some(stored) if stored.wants_property_value() => {
+                        canonical_owner_expects_property_value_cached(
+                            connection,
+                            &mut owner_cache,
+                            ec,
+                            cursor,
+                            &attr_name,
+                            stored,
+                            effective_at_epoch_s,
+                            has_source_deps,
+                        )?
+                    }
+                    _ => false,
+                };
+                if owner_expected {
+                    continue;
+                }
+                let owner_exists: bool = match ec {
+                    crate::PropertyEntityClass::Node => connection
+                        .prepare_cached(
+                            "SELECT EXISTS(SELECT 1 FROM canonical_nodes WHERE write_cursor=?1)",
+                        )
+                        .map_err(|_| EngineError::Storage)?
+                        .query_row([cursor], |r| r.get(0))
+                        .map_err(|_| EngineError::Storage)?,
+                    crate::PropertyEntityClass::Edge => connection
+                        .prepare_cached(
+                            "SELECT EXISTS(SELECT 1 FROM canonical_edges WHERE write_cursor=?1)",
+                        )
+                        .map_err(|_| EngineError::Storage)?
+                        .query_row([cursor], |r| r.get(0))
+                        .map_err(|_| EngineError::Storage)?,
+                };
+                let mut item = finding(
+                    if owner_exists {
+                        DataPlaneIntegrityFindingCodeV1::SearchProjectionOutsideMembership
+                    } else {
+                        DataPlaneIntegrityFindingCodeV1::SearchProjectionOwnerMissing
+                    },
+                    DataPlaneIntegritySeverityV1::Critical,
+                );
+                item.write_cursor = u64::try_from(cursor).ok();
                 if owner_exists {
-                    DataPlaneIntegrityFindingCodeV1::SearchProjectionOutsideMembership
-                } else {
-                    DataPlaneIntegrityFindingCodeV1::SearchProjectionOwnerMissing
-                },
-                DataPlaneIntegritySeverityV1::Critical,
-            );
-            item.write_cursor = u64::try_from(cursor).ok();
-            if owner_exists {
-                let revision = revision_for_owner(connection, ec.as_str(), cursor)?;
-                item.artifact_revision_ids = revision.into_iter().collect();
+                    let revision = revision_for_owner(connection, ec.as_str(), cursor)?;
+                    item.artifact_revision_ids = revision.into_iter().collect();
+                }
+                push_step_finding(findings, item, max_findings)?;
             }
-            push_step_finding(findings, item, max_findings)?;
+        } else {
+            let mut last_ec = if resume_pos.is_some_and(|p| p.sp == 15) {
+                resume_pos.unwrap().ls1.clone()
+            } else {
+                String::new()
+            };
+            let mut last_wc = resume_li(15, i64::MIN);
+            let mut last_an = if resume_pos.is_some_and(|p| p.sp == 15) {
+                resume_pos.unwrap().ls2.clone()
+            } else {
+                String::new()
+            };
+            let mut has_key = resume_pos.is_some_and(|p| p.sp == 15 && p.si > 0);
+
+            loop {
+                let next_row: Option<(Option<String>, Option<i64>, Option<String>)> = if !has_key {
+                    connection
+                        .prepare_cached(
+                            "SELECT entity_class, write_cursor, attr_name \
+                             FROM canonical_property_values \
+                             ORDER BY entity_class, write_cursor, attr_name LIMIT 1",
+                        )
+                        .map_err(|_| EngineError::Storage)?
+                        .query_row([], |row| {
+                            Ok((text_value(row, 0), integer_value(row, 1), text_value(row, 2)))
+                        })
+                        .optional()
+                        .map_err(|_| EngineError::Storage)?
+                } else {
+                    connection
+                        .prepare_cached(CPV_KEYSET_NEXT_SQL)
+                        .map_err(|_| EngineError::Storage)?
+                        .query_row(rusqlite::params![&last_ec, last_wc, &last_an], |row| {
+                            Ok((text_value(row, 0), integer_value(row, 1), text_value(row, 2)))
+                        })
+                        .optional()
+                        .map_err(|_| EngineError::Storage)?
+                };
+                let Some((ec_opt, wc_opt, an_opt)) = next_row else {
+                    break;
+                };
+                budget.take(CursorPosition {
+                    ci,
+                    sp: 15,
+                    li: last_wc,
+                    li2: 0,
+                    ls1: last_ec.clone(),
+                    ls2: last_an.clone(),
+                    si: u32::from(has_key),
+                })?;
+                let Some(raw_wc) = wc_opt else {
+                    push_step_finding(
+                        findings,
+                        finding(
+                            DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
+                            DataPlaneIntegritySeverityV1::Error,
+                        ),
+                        max_findings,
+                    )?;
+                    break;
+                };
+                last_ec = ec_opt.clone().unwrap_or_default();
+                last_wc = raw_wc;
+                last_an = an_opt.clone().unwrap_or_default();
+                has_key = true;
+
+                let Some(ec) = ec_opt.as_deref().and_then(crate::PropertyEntityClass::parse) else {
+                    push_step_finding(
+                        findings,
+                        finding(
+                            DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
+                            DataPlaneIntegritySeverityV1::Error,
+                        ),
+                        max_findings,
+                    )?;
+                    continue;
+                };
+                if raw_wc < 0 {
+                    push_step_finding(
+                        findings,
+                        finding(
+                            DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
+                            DataPlaneIntegritySeverityV1::Error,
+                        ),
+                        max_findings,
+                    )?;
+                    continue;
+                }
+                let cursor = raw_wc;
+                let Some(attr_name) = an_opt else {
+                    push_step_finding(
+                        findings,
+                        finding(
+                            DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
+                            DataPlaneIntegritySeverityV1::Error,
+                        ),
+                        max_findings,
+                    )?;
+                    continue;
+                };
+
+                let owner_expected = match registry_snapshot.get(&(ec, attr_name.clone())) {
+                    Some(stored) if stored.wants_property_value() => {
+                        canonical_owner_expects_property_value_cached(
+                            connection,
+                            &mut owner_cache,
+                            ec,
+                            cursor,
+                            &attr_name,
+                            stored,
+                            effective_at_epoch_s,
+                            has_source_deps,
+                        )?
+                    }
+                    _ => false,
+                };
+                if owner_expected {
+                    continue;
+                }
+                let owner_exists: bool = match ec {
+                    crate::PropertyEntityClass::Node => connection
+                        .prepare_cached(
+                            "SELECT EXISTS(SELECT 1 FROM canonical_nodes WHERE write_cursor=?1)",
+                        )
+                        .map_err(|_| EngineError::Storage)?
+                        .query_row([cursor], |r| r.get(0))
+                        .map_err(|_| EngineError::Storage)?,
+                    crate::PropertyEntityClass::Edge => connection
+                        .prepare_cached(
+                            "SELECT EXISTS(SELECT 1 FROM canonical_edges WHERE write_cursor=?1)",
+                        )
+                        .map_err(|_| EngineError::Storage)?
+                        .query_row([cursor], |r| r.get(0))
+                        .map_err(|_| EngineError::Storage)?,
+                };
+                let mut item = finding(
+                    if owner_exists {
+                        DataPlaneIntegrityFindingCodeV1::SearchProjectionOutsideMembership
+                    } else {
+                        DataPlaneIntegrityFindingCodeV1::SearchProjectionOwnerMissing
+                    },
+                    DataPlaneIntegritySeverityV1::Critical,
+                );
+                item.write_cursor = u64::try_from(cursor).ok();
+                if owner_exists {
+                    let revision = revision_for_owner(connection, ec.as_str(), cursor)?;
+                    item.artifact_revision_ids = revision.into_iter().collect();
+                }
+                push_step_finding(findings, item, max_findings)?;
+            }
         }
     }
 
@@ -2111,46 +2940,280 @@ fn check_path_a_chunks_and_siblings(
     Ok(())
 }
 
-fn canonical_owner_expects_property_value(
+/// Single-pass `--unbounded` implementation of `sp = 11` (`canonical_nodes` ->
+/// `canonical_attributes`, `property_search_index`, `canonical_property_values`).
+///
+/// Streams `canonical_nodes` once (`O(1)` RAM — one row in memory at a time),
+/// decodes each node's `properties` once, loads all EAV / typed-property rows for
+/// that `write_cursor` in 1 PK query each, co-iterates `property_search_index`
+/// linearly (falling back to per-attribute `find_property_fts_rows` for
+/// backfilled/out-of-order layouts), and flushes findings in exact canonical
+/// `(prop_idx, write_cursor, check_order)` order.
+#[allow(clippy::too_many_arguments)]
+fn check_node_attributes_unbounded(
     connection: &Connection,
+    node_projs: &[(&String, &crate::StoredProjection)],
+    effective_at_epoch_s: i64,
+    max_findings: u32,
+    budget: &mut StepBudget,
+    findings: &mut Vec<DataPlaneIntegrityFindingV1>,
+) -> Result<(), StepAbort> {
+    let has_source_deps = source_dependencies_present(connection)?;
+    let any_eav = node_projs.iter().any(|(_, s)| s.wants_eav());
+    let any_prop_val = node_projs.iter().any(|(_, s)| s.wants_property_value());
+
+    // One streaming `property_search_index` cursor per `wants_property_fts()` attribute
+    // (O(1) RAM per attribute) so interleaved, backfilled, and per-attribute-adjacent
+    // duplicate rows behave identically to `find_property_fts_rows` in bounded `--resume`.
+    let mut prop_fts_stmts: Vec<Option<rusqlite::Statement<'_>>> =
+        Vec::with_capacity(node_projs.len());
+    for (_, stored) in node_projs {
+        if stored.wants_property_fts() {
+            prop_fts_stmts.push(Some(
+                connection
+                    .prepare(
+                        "SELECT rowid, write_cursor, attr_value \
+                         FROM property_search_index \
+                         WHERE attr_name=?1 ORDER BY rowid",
+                    )
+                    .map_err(|_| EngineError::Storage)?,
+            ));
+        } else {
+            prop_fts_stmts.push(None);
+        }
+    }
+    let mut prop_fts_streams: Vec<Option<PropFtsAttrStream<'_>>> =
+        Vec::with_capacity(node_projs.len());
+    for ((name, _), stmt_opt) in node_projs.iter().zip(prop_fts_stmts.iter_mut()) {
+        match stmt_opt.as_mut() {
+            Some(stmt) => prop_fts_streams.push(Some(PropFtsAttrStream::new(stmt, name.as_str())?)),
+            None => prop_fts_streams.push(None),
+        }
+    }
+
+    let remaining_cap = (max_findings as usize).saturating_sub(findings.len());
+    let mut collector = Sp11FindingCollector::new(remaining_cap);
+
+    let mut owner_stmt = connection
+        .prepare(
+            "SELECT n.write_cursor,r.revision_id,\
+                    CASE WHEN n.state='active' AND n.superseded_at IS NULL THEN n.body ELSE '' END,\
+                    CASE WHEN n.state='active' AND n.superseded_at IS NULL THEN n.properties ELSE NULL END,\
+                    n.state,n.superseded_at \
+             FROM canonical_nodes n \
+             INDEXED BY canonical_nodes_write_cursor_idx \
+             LEFT JOIN _fathomdb_artifact_revisions r \
+               ON r.scope=n.scope AND r.artifact_class='node' AND r.write_cursor=n.write_cursor \
+             WHERE n.write_cursor>0 ORDER BY n.write_cursor",
+        )
+        .map_err(|_| EngineError::Storage)?;
+    let mut owner_rows = owner_stmt.query([]).map_err(|_| EngineError::Storage)?;
+    let proj_count = u32::try_from(node_projs.len()).unwrap_or(u32::MAX);
+
+    while let Some(row) = owner_rows.next().map_err(|_| EngineError::Storage)? {
+        let cursor: i64 = row.get(0).map_err(|_| EngineError::Storage)?;
+        let revision: Option<String> = row.get(1).map_err(|_| EngineError::Storage)?;
+        let body: String = row.get(2).map_err(|_| EngineError::Storage)?;
+        let properties = crate::properties::decode_properties_row_col(row, 3)
+            .map_err(|_| EngineError::Storage)?;
+        let state: String = row.get(4).map_err(|_| EngineError::Storage)?;
+        let superseded_at: Option<i64> = row.get(5).map_err(|_| EngineError::Storage)?;
+
+        budget.checked = budget.checked.saturating_add(proj_count);
+        if state != "active" || superseded_at.is_some() {
+            continue;
+        }
+        let cursor_u64 = u64::try_from(cursor).map_err(|_| EngineError::Storage)?;
+        if has_source_deps
+            && !crate::dependency_closure::projection_owner_is_eligible_at(
+                connection,
+                cursor_u64,
+                effective_at_epoch_s,
+            )?
+        {
+            continue;
+        }
+
+        // Batch-load all EAV rows for this single node via 1 PK query.
+        let eav_map: BTreeMap<String, Vec<Option<String>>> = if any_eav {
+            let mut stmt = connection
+                .prepare_cached(
+                    "SELECT attr_name, attr_value FROM canonical_attributes WHERE write_cursor=?1",
+                )
+                .map_err(|_| EngineError::Storage)?;
+            let mut rows = stmt.query([cursor]).map_err(|_| EngineError::Storage)?;
+            let mut map: BTreeMap<String, Vec<Option<String>>> = BTreeMap::new();
+            while let Some(r) = rows.next().map_err(|_| EngineError::Storage)? {
+                if let Some(attr) = text_value(r, 0) {
+                    map.entry(attr).or_default().push(text_value(r, 1));
+                }
+            }
+            map
+        } else {
+            BTreeMap::new()
+        };
+
+        // Batch-load all typed property rows for this single node via 1 clustered-PK query.
+        let pv_map: BTreeMap<
+            String,
+            (Option<String>, Option<String>, rusqlite::types::Value, Option<i64>),
+        > = if any_prop_val {
+            let mut stmt = connection
+                .prepare_cached(
+                    "SELECT attr_name, value_type, text_val, num_val, bool_val \
+                     FROM canonical_property_values \
+                     WHERE entity_class='node' AND write_cursor=?1",
+                )
+                .map_err(|_| EngineError::Storage)?;
+            let mut rows = stmt.query([cursor]).map_err(|_| EngineError::Storage)?;
+            let mut map = BTreeMap::new();
+            while let Some(r) = rows.next().map_err(|_| EngineError::Storage)? {
+                if let Some(attr) = text_value(r, 0) {
+                    let vt = text_value(r, 1);
+                    let tv = text_value(r, 2);
+                    let nv: rusqlite::types::Value = r.get(3).map_err(|_| EngineError::Storage)?;
+                    let bv = integer_value(r, 4);
+                    map.insert(attr, (vt, tv, nv, bv));
+                }
+            }
+            map
+        } else {
+            BTreeMap::new()
+        };
+
+        for (prop_idx, (name, stored)) in node_projs.iter().enumerate() {
+            let expected_scalar = if stored.wants_eav() || stored.wants_property_fts() {
+                crate::extract_scalar_attribute_with_properties(
+                    connection,
+                    &body,
+                    properties.as_ref(),
+                    name,
+                    stored,
+                )
+                .map_err(|_| EngineError::Storage)?
+            } else {
+                None
+            };
+            if stored.wants_eav() {
+                if let Some(expected_val) = expected_scalar.as_ref() {
+                    let actuals = eav_map.get(name.as_str());
+                    if actuals.is_none_or(Vec::is_empty) {
+                        let mut item = finding(
+                            DataPlaneIntegrityFindingCodeV1::CanonicalAttributeMissing,
+                            DataPlaneIntegritySeverityV1::Critical,
+                        );
+                        item.write_cursor = Some(cursor_u64);
+                        item.artifact_revision_ids = revision.iter().cloned().collect();
+                        collector.push((prop_idx, cursor, 0), item);
+                    } else if let Some(vals) = actuals {
+                        if vals.len() != 1 || vals[0].as_deref() != Some(expected_val.as_str()) {
+                            let mut item = finding(
+                                DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
+                                DataPlaneIntegritySeverityV1::Error,
+                            );
+                            item.write_cursor = Some(cursor_u64);
+                            item.artifact_revision_ids = revision.iter().cloned().collect();
+                            collector.push((prop_idx, cursor, 0), item);
+                        }
+                    }
+                }
+            }
+            if stored.wants_property_fts() {
+                if let Some(expected_val) = expected_scalar.as_ref() {
+                    let actuals = prop_fts_streams[prop_idx]
+                        .as_mut()
+                        .expect("wants_property_fts stream initialized")
+                        .take_rows_for_cursor(connection, cursor)?;
+                    if actuals.is_empty() {
+                        let mut item = finding(
+                            DataPlaneIntegrityFindingCodeV1::PropertyFtsMissing,
+                            DataPlaneIntegritySeverityV1::Critical,
+                        );
+                        item.write_cursor = Some(cursor_u64);
+                        item.artifact_revision_ids = revision.iter().cloned().collect();
+                        collector.push((prop_idx, cursor, 1), item);
+                    } else if actuals.len() != 1
+                        || actuals[0].as_deref() != Some(expected_val.as_str())
+                    {
+                        let mut item = finding(
+                            DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
+                            DataPlaneIntegritySeverityV1::Error,
+                        );
+                        item.write_cursor = Some(cursor_u64);
+                        item.artifact_revision_ids = revision.iter().cloned().collect();
+                        collector.push((prop_idx, cursor, 1), item);
+                    }
+                }
+            }
+            if stored.wants_property_value() {
+                if let Some(expected_pv) = crate::projection_registry::extract_typed_node_property(
+                    connection,
+                    &body,
+                    properties.as_ref(),
+                    name,
+                    stored,
+                )
+                .map_err(|_| EngineError::Storage)?
+                {
+                    match pv_map.get(name.as_str()) {
+                        None => {
+                            let mut item = finding(
+                                DataPlaneIntegrityFindingCodeV1::CanonicalAttributeMissing,
+                                DataPlaneIntegritySeverityV1::Critical,
+                            );
+                            item.write_cursor = Some(cursor_u64);
+                            item.artifact_revision_ids = revision.iter().cloned().collect();
+                            collector.push((prop_idx, cursor, 2), item);
+                        }
+                        Some((vt, tv, nv, bv)) => {
+                            if !property_value_row_matches(
+                                &expected_pv,
+                                vt.as_deref(),
+                                tv.as_deref(),
+                                nv,
+                                *bv,
+                            ) {
+                                let mut item = finding(
+                                    DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch,
+                                    DataPlaneIntegritySeverityV1::Error,
+                                );
+                                item.write_cursor = Some(cursor_u64);
+                                item.artifact_revision_ids = revision.iter().cloned().collect();
+                                collector.push((prop_idx, cursor, 2), item);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    collector.flush_into(findings, max_findings)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn canonical_owner_expects_property_value_cached(
+    connection: &Connection,
+    cache: &mut CanonicalOwnerCache,
     ec: crate::PropertyEntityClass,
     cursor: i64,
     attr_name: &str,
     stored: &crate::StoredProjection,
     effective_at_epoch_s: i64,
+    has_source_deps: bool,
 ) -> Result<bool, EngineError> {
-    let Ok(cursor_u64) = u64::try_from(cursor) else {
-        return Ok(false);
-    };
-    if !crate::dependency_closure::projection_owner_is_eligible_at(
-        connection,
-        cursor_u64,
-        effective_at_epoch_s,
-    )? {
-        return Ok(false);
-    }
     match ec {
         crate::PropertyEntityClass::Node => {
-            let row: Option<(String, Option<crate::PropertyMap>, String, Option<i64>)> = connection
-                .prepare_cached(
-                    "SELECT body, properties, state, superseded_at \
-                     FROM canonical_nodes WHERE write_cursor=?1",
-                )
-                .map_err(|_| EngineError::Storage)?
-                .query_row([cursor], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        crate::properties::decode_properties_row_col(r, 1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, Option<i64>>(3)?,
-                    ))
-                })
-                .optional()
-                .map_err(|_| EngineError::Storage)?;
-            let Some((body, props, state, sup)) = row else {
+            let Some((active_eligible, body, props)) = cache.get_or_load_node(
+                connection,
+                cursor,
+                effective_at_epoch_s,
+                has_source_deps,
+            )?
+            else {
                 return Ok(false);
             };
-            if state != "active" || sup.is_some() {
+            if !active_eligible {
                 return Ok(false);
             }
             Ok(crate::projection_registry::extract_typed_node_property(
@@ -2164,24 +3227,16 @@ fn canonical_owner_expects_property_value(
             .is_some())
         }
         crate::PropertyEntityClass::Edge => {
-            let row: Option<(Option<i64>, Option<crate::PropertyMap>)> = connection
-                .prepare_cached(
-                    "SELECT superseded_at, properties \
-                     FROM canonical_edges WHERE write_cursor=?1",
-                )
-                .map_err(|_| EngineError::Storage)?
-                .query_row([cursor], |r| {
-                    Ok((
-                        r.get::<_, Option<i64>>(0)?,
-                        crate::properties::decode_properties_row_col(r, 1)?,
-                    ))
-                })
-                .optional()
-                .map_err(|_| EngineError::Storage)?;
-            let Some((sup, props)) = row else {
+            let Some((active_eligible, props)) = cache.get_or_load_edge(
+                connection,
+                cursor,
+                effective_at_epoch_s,
+                has_source_deps,
+            )?
+            else {
                 return Ok(false);
             };
-            if sup.is_some() {
+            if !active_eligible {
                 return Ok(false);
             }
             Ok(props.as_ref().and_then(|m| m.get(attr_name)).is_some())
@@ -2218,32 +3273,54 @@ fn scan_attribute_physical_orphans(
     let is_fts = table_name == "property_search_index";
     let has_source_deps = source_dependencies_present(connection)?;
     let resumed_mid_table = is_fts && start_has_rowid;
+    let mut owner_cache = CanonicalOwnerCache::default();
     // Per-`attr_name` monotonic cursor tracker `(max_cursor, last_cursor)` so
     // per-projection backfilled `property_search_index` tables (where `attr_b`
     // is appended after `attr_a` with lower `write_cursor`s) stay O(N) instead
     // of falling back to an O(N^2) FTS5 scan on every row.
     let mut per_attr_order: BTreeMap<String, (Option<i64>, Option<i64>)> = BTreeMap::new();
+    let mut unbounded_stmt = if budget.unbounded && !start_has_rowid {
+        let sql = format!("SELECT rowid, write_cursor, attr_name FROM {table_name} ORDER BY rowid");
+        Some(connection.prepare(&sql).map_err(|_| EngineError::Storage)?)
+    } else {
+        None
+    };
+    let mut unbounded_rows = match unbounded_stmt.as_mut() {
+        Some(stmt) => Some(stmt.query([]).map_err(|_| EngineError::Storage)?),
+        None => None,
+    };
     loop {
-        let scan_sql = if has_rowid { &scan_gt_sql } else { &scan_ge_sql };
-        let next_row: Option<(Option<i64>, Option<i64>, Option<String>)> = connection
-            .prepare_cached(scan_sql)
-            .map_err(|_| EngineError::Storage)?
-            .query_row([after_rowid], |row| {
-                Ok((integer_value(row, 0), integer_value(row, 1), text_value(row, 2)))
-            })
-            .optional()
-            .map_err(|_| EngineError::Storage)?;
+        let next_row: Option<(Option<i64>, Option<i64>, Option<String>)> =
+            if let Some(rows) = unbounded_rows.as_mut() {
+                rows.next()
+                    .map_err(|_| EngineError::Storage)?
+                    .map(|row| (integer_value(row, 0), integer_value(row, 1), text_value(row, 2)))
+            } else {
+                let scan_sql = if has_rowid { &scan_gt_sql } else { &scan_ge_sql };
+                connection
+                    .prepare_cached(scan_sql)
+                    .map_err(|_| EngineError::Storage)?
+                    .query_row([after_rowid], |row| {
+                        Ok((integer_value(row, 0), integer_value(row, 1), text_value(row, 2)))
+                    })
+                    .optional()
+                    .map_err(|_| EngineError::Storage)?
+            };
         let Some((rowid_opt, cursor_opt, name_opt)) = next_row else {
             break;
         };
-        budget.take(CursorPosition {
-            ci,
-            sp,
-            li: after_rowid,
-            li2: max_cursor.unwrap_or(FIRST_SQLITE_ROWID),
-            si: u32::from(has_rowid),
-            ..CursorPosition::default()
-        })?;
+        if unbounded_rows.is_some() {
+            budget.checked = budget.checked.saturating_add(1);
+        } else {
+            budget.take(CursorPosition {
+                ci,
+                sp,
+                li: after_rowid,
+                li2: max_cursor.unwrap_or(FIRST_SQLITE_ROWID),
+                si: u32::from(has_rowid),
+                ..CursorPosition::default()
+            })?;
+        }
         let Some(rowid) = rowid_opt else {
             push_step_finding(
                 findings,
@@ -2275,47 +3352,22 @@ fn scan_attribute_physical_orphans(
             Some(stored)
                 if (is_fts && stored.wants_property_fts()) || (!is_fts && stored.wants_eav()) =>
             {
-                let cursor_u64 = u64::try_from(cursor).map_err(|_| EngineError::Storage)?;
-                if has_source_deps
-                    && !crate::dependency_closure::projection_owner_is_eligible_at(
+                match owner_cache.get_or_load_node(
+                    connection,
+                    cursor,
+                    effective_at_epoch_s,
+                    has_source_deps,
+                )? {
+                    Some((true, body, props)) => crate::extract_scalar_attribute_with_properties(
                         connection,
-                        cursor_u64,
-                        effective_at_epoch_s,
-                    )?
-                {
-                    false
-                } else {
-                    let node: Option<(String, Option<crate::PropertyMap>, String, Option<i64>)> =
-                        connection
-                            .prepare_cached(
-                                "SELECT body, properties, state, superseded_at \
-                                 FROM canonical_nodes WHERE write_cursor=?1",
-                            )
-                            .map_err(|_| EngineError::Storage)?
-                            .query_row([cursor], |r| {
-                                Ok((
-                                    r.get::<_, String>(0)?,
-                                    crate::properties::decode_properties_row_col(r, 1)?,
-                                    r.get::<_, String>(2)?,
-                                    r.get::<_, Option<i64>>(3)?,
-                                ))
-                            })
-                            .optional()
-                            .map_err(|_| EngineError::Storage)?;
-                    match node {
-                        Some((body, props, state, None)) if state == "active" => {
-                            crate::extract_scalar_attribute_with_properties(
-                                connection,
-                                &body,
-                                props.as_ref(),
-                                &attr_name,
-                                stored,
-                            )
-                            .map_err(|_| EngineError::Storage)?
-                            .is_some()
-                        }
-                        _ => false,
-                    }
+                        &body,
+                        props.as_ref(),
+                        &attr_name,
+                        stored,
+                    )
+                    .map_err(|_| EngineError::Storage)?
+                    .is_some(),
+                    _ => false,
                 }
             }
             _ => false,
@@ -3687,4 +4739,152 @@ fn unbounded_dpi_truncates_findings_cleanly_instead_of_discarding_with_error() {
     let res_large = inspect_data_plane_integrity(&db_path, req_large).unwrap();
     assert_eq!(res_large.findings.len(), 12);
     assert!(res_large.complete);
+}
+
+#[cfg(test)]
+#[test]
+fn unbounded_and_resume_match_on_interleaved_prop_fts_and_non_adjacent_body_fts_duplicates() {
+    use crate::{
+        inspect_data_plane_integrity, DataPlaneIntegrityCheckV1, DataPlaneIntegrityFindingCodeV1,
+        DataPlaneIntegrityRequestV1, Engine, InitialState, PreparedWrite, ProjectionRole,
+        ProjectionSpec, PropertyEntityClass, PropertyValue, SourceId,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("interleaved-and-non-adjacent-dups.sqlite");
+    let engine = Engine::open(&db_path).unwrap().engine;
+    let searchable = |name: &str| ProjectionSpec {
+        name: name.into(),
+        roles: std::collections::BTreeSet::from([ProjectionRole::Searchable]),
+        source: None,
+        fts: Some(crate::ProjectionFts::default()),
+        vector: None,
+        entity_class: PropertyEntityClass::Node,
+    };
+    engine.configure_projections(&[searchable("attr_a"), searchable("attr_b")], &[]).unwrap();
+
+    let mut writes = Vec::new();
+    for i in 1..=2_u32 {
+        let mut props = std::collections::BTreeMap::new();
+        props.insert("attr_a".into(), PropertyValue::String(format!("alpha-{i}")));
+        props.insert("attr_b".into(), PropertyValue::String(format!("beta-{i}")));
+        writes.push(PreparedWrite::Node {
+            kind: "note".into(),
+            body: format!("body-{i}"),
+            source_id: SourceId::new("src-interleave").unwrap(),
+            logical_id: Some(format!("node-{i}")),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(props),
+        });
+    }
+    engine.write(&writes).unwrap();
+    engine.close().unwrap();
+
+    let (wc1, wc2): (i64, i64) = {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let w1: i64 = conn
+            .query_row(
+                "SELECT write_cursor FROM canonical_nodes WHERE logical_id = 'node-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let w2: i64 = conn
+            .query_row(
+                "SELECT write_cursor FROM canonical_nodes WHERE logical_id = 'node-2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+
+        // Case 1: Interleaved 5-row `property_search_index` duplicate where
+        // `(wc1, attr_b, TAMPERED-DUP)` sits AFTER `(wc2, attr_a)` so a single
+        // global stream would miss it while `sp = 14` treats it as per-attr adjacent.
+        conn.execute("DELETE FROM property_search_index", []).unwrap();
+        conn.execute(
+            "INSERT INTO property_search_index(rowid, write_cursor, attr_name, attr_value) VALUES \
+             (1, ?1, 'attr_a', 'alpha-1'), \
+             (2, ?1, 'attr_b', 'beta-1'), \
+             (3, ?2, 'attr_a', 'alpha-2'), \
+             (4, ?1, 'attr_b', 'TAMPERED-DUP'), \
+             (5, ?2, 'attr_b', 'beta-2')",
+            rusqlite::params![w1, w2],
+        )
+        .unwrap();
+
+        // Case 2: Non-adjacent out-of-order `search_index` duplicate
+        // `[(wc2), (wc1), (wc2)]` must be reported ONCE (not twice) in both modes.
+        conn.execute("DELETE FROM search_index", []).unwrap();
+        conn.execute(
+            "INSERT INTO search_index(rowid, body, kind, write_cursor) VALUES \
+             (1, 'body-2', 'note', ?2), \
+             (2, 'body-1', 'note', ?1), \
+             (3, 'body-2', 'note', ?2)",
+            rusqlite::params![w1, w2],
+        )
+        .unwrap();
+        (w1, w2)
+    };
+
+    let unb = inspect_data_plane_integrity(
+        &db_path,
+        DataPlaneIntegrityRequestV1::new_unbounded(
+            Some(vec![DataPlaneIntegrityCheckV1::ActiveSearchableOrphans]),
+            100,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(unb.complete);
+
+    let mut cursor: Option<String> = None;
+    let mut paged = Vec::new();
+    loop {
+        let mut req = DataPlaneIntegrityRequestV1::new(
+            vec![DataPlaneIntegrityCheckV1::ActiveSearchableOrphans],
+            2,
+            100,
+        )
+        .unwrap();
+        if let Some(tok) = cursor.take() {
+            req = req.with_resume_cursor(tok);
+        }
+        let res = inspect_data_plane_integrity(&db_path, req).unwrap();
+        paged.extend(res.findings);
+        if res.complete {
+            break;
+        }
+        cursor = res.next_cursor;
+    }
+
+    assert_eq!(unb.findings, paged, "unbounded and resumed findings must match 1-to-1");
+    let wc1_mismatches = unb
+        .findings
+        .iter()
+        .filter(|f| {
+            f.code == DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch
+                && f.write_cursor == Some(wc1 as u64)
+        })
+        .count();
+    let wc2_mismatches = unb
+        .findings
+        .iter()
+        .filter(|f| {
+            f.code == DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch
+                && f.write_cursor == Some(wc2 as u64)
+        })
+        .count();
+    assert_eq!(
+        wc1_mismatches, 1,
+        "interleaved TAMPERED-DUP for wc1 must emit exactly 1 SearchProjectionIdentityMismatch: {:?}",
+        unb.findings
+    );
+    assert_eq!(
+        wc2_mismatches, 1,
+        "non-adjacent search_index duplicate for wc2 must emit exactly 1 finding (no double-report): {:?}",
+        unb.findings
+    );
 }

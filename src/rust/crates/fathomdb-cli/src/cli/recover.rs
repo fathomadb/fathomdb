@@ -4,6 +4,7 @@ use super::args::RecoverArgs;
 use super::output::{
     complete_erasures_report_json, emit_engine_open_error, excise_record_report_json,
     excise_report_json, rebuild_report_json, truncate_wal_report_json, wire_recover,
+    wire_recover_for_rebuild,
 };
 use crate::exit_code;
 
@@ -32,12 +33,12 @@ pub(crate) fn run_recover(args: RecoverArgs) -> i32 {
     }
 
     if args.rebuild_projections {
-        return wire_recover(&args.db_path, "rebuild-projections", |e| {
+        return wire_recover_for_rebuild(&args.db_path, "rebuild-projections", |e| {
             e.rebuild_projections().map(|r| rebuild_report_json("rebuild-projections", &r))
         });
     }
     if args.rebuild_vectors {
-        return wire_recover(&args.db_path, "rebuild-vectors", |e| {
+        return wire_recover_for_rebuild(&args.db_path, "rebuild-vectors", |e| {
             e.rebuild_vectors().map(|r| rebuild_report_json("rebuild-vectors", &r))
         });
     }

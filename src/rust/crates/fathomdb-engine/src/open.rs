@@ -288,6 +288,7 @@ pub(crate) struct DatabaseOpenPlan {
     pub(crate) config: EngineConfig,
     pub(crate) create_if_missing: bool,
     pub(crate) pre_locked: Option<(PathBuf, PendingDatabaseLock)>,
+    pub(crate) operator_recovery_open: bool,
 }
 
 pub(crate) struct ShmSnapshot {
@@ -773,6 +774,7 @@ impl Engine {
                     config,
                     create_if_missing,
                     pre_locked: Some((canonical_path, pending_lock)),
+                    operator_recovery_open: false,
                 },
                 default_embedder_identity(),
                 None,
@@ -919,6 +921,7 @@ impl Engine {
                 config,
                 create_if_missing,
                 pre_locked,
+                operator_recovery_open: false,
             },
             identity,
             Some(embedder),
@@ -973,6 +976,7 @@ impl Engine {
                 config: EngineConfig::default(),
                 create_if_missing: true,
                 pre_locked: None,
+                operator_recovery_open: false,
             },
             default_embedder_identity(),
             None,
@@ -1066,12 +1070,35 @@ impl Engine {
                 config,
                 create_if_missing: true,
                 pre_locked: None,
+                operator_recovery_open: false,
             },
             embedder_identity,
             runtime_embedder,
             loader_info,
             emit_migration_event,
             initial_subscriber,
+        )
+    }
+
+    #[cfg(feature = "operator")]
+    pub(crate) fn open_for_operator_recovery(
+        path: impl Into<PathBuf>,
+    ) -> Result<OpenedEngine, EngineOpenError> {
+        Self::open_with_migrations(
+            path,
+            DatabaseOpenPlan {
+                migrations: MIGRATIONS,
+                admission: DatabaseAdmission::CurrentOnly,
+                config: EngineConfig::default(),
+                create_if_missing: true,
+                pre_locked: None,
+                operator_recovery_open: true,
+            },
+            default_embedder_identity(),
+            None,
+            None,
+            &mut |_| {},
+            None,
         )
     }
 
@@ -1084,8 +1111,14 @@ impl Engine {
         emit_migration_event: &mut impl FnMut(&MigrationStepReport),
         initial_subscriber: Option<Arc<dyn lifecycle::Subscriber>>,
     ) -> Result<OpenedEngine, EngineOpenError> {
-        let DatabaseOpenPlan { migrations, admission, config, create_if_missing, pre_locked } =
-            plan;
+        let DatabaseOpenPlan {
+            migrations,
+            admission,
+            config,
+            create_if_missing,
+            pre_locked,
+            operator_recovery_open,
+        } = plan;
         let report_preopen_error = |error| {
             if let Some(subscriber) = initial_subscriber.as_ref() {
                 emit_open_error_event(subscriber, &error);
@@ -1203,6 +1236,7 @@ impl Engine {
             canonical_path.clone(),
             migrations,
             allow_populated_legacy_projection_bootstrap,
+            operator_recovery_open,
             &embedder_identity,
             runtime_embedder.is_some(),
             query_stop_words.sha256(),
@@ -1282,18 +1316,20 @@ impl Engine {
                         ))
                         .expect("report visibility fault observation");
                 }
-                run_vector_equivalence_probe(
-                    startup.connection(),
-                    runtime_embedder.as_ref().map(|_| embed_dispatch.as_ref()),
-                    &embedder_identity,
-                    report.embedder_mean_vec_pinned,
-                    prospective_dense_arm,
-                )
-                .inspect_err(|error| {
-                    if let Some(subscriber) = initial_subscriber.as_ref() {
-                        emit_open_error_event(subscriber, error);
-                    }
-                })?;
+                if !operator_recovery_open {
+                    run_vector_equivalence_probe(
+                        startup.connection(),
+                        runtime_embedder.as_ref().map(|_| embed_dispatch.as_ref()),
+                        &embedder_identity,
+                        report.embedder_mean_vec_pinned,
+                        prospective_dense_arm,
+                    )
+                    .inspect_err(|error| {
+                        if let Some(subscriber) = initial_subscriber.as_ref() {
+                            emit_open_error_event(subscriber, error);
+                        }
+                    })?;
+                }
 
                 let physical_debt =
                     physical_erasure::active(startup.connection()).map_err(|_| {
@@ -1301,7 +1337,7 @@ impl Engine {
                             message: "physical erasure metadata is malformed".into(),
                         }
                     })?;
-                let edge_history_enqueued = if physical_debt {
+                let edge_history_enqueued = if physical_debt || operator_recovery_open {
                     false
                 } else {
                     crate::projection_registry::reconcile_edge_history_on_boot(startup.connection())
@@ -1310,16 +1346,17 @@ impl Engine {
                         })?
                 };
                 let dense_runtime_usable = runtime_embedder.is_some();
-                let boot_graft_enqueued = if dense_runtime_usable && !physical_debt {
-                    boot_graft_declared_vector_backfill(startup.connection()).map_err(|_| {
-                        EngineOpenError::Io {
-                            message: "could not graft declared vector projection on boot"
-                                .to_string(),
-                        }
-                    })?
-                } else {
-                    false
-                };
+                let boot_graft_enqueued =
+                    if dense_runtime_usable && !physical_debt && !operator_recovery_open {
+                        boot_graft_declared_vector_backfill(startup.connection()).map_err(|_| {
+                            EngineOpenError::Io {
+                                message: "could not graft declared vector projection on boot"
+                                    .to_string(),
+                            }
+                        })?
+                    } else {
+                        false
+                    };
 
                 let next_cursor = load_next_cursor(startup.connection());
                 #[cfg(test)]
@@ -1504,7 +1541,8 @@ impl Engine {
                 if let Some(subscriber) = initial_subscriber {
                     opened.engine.subscribers.attach_persistent(subscriber);
                 }
-                if dense_runtime_usable
+                if !operator_recovery_open
+                    && dense_runtime_usable
                     && !physical_debt
                     && (boot_graft_enqueued
                         || edge_history_enqueued
@@ -1518,7 +1556,9 @@ impl Engine {
                 {
                     opened.engine.projection_runtime.notify_new_work();
                 }
-                if opened.engine.physical_policy == PhysicalErasurePolicy::Autonomous {
+                if !operator_recovery_open
+                    && opened.engine.physical_policy == PhysicalErasurePolicy::Autonomous
+                {
                     opened.engine.physical_maintenance.start(&opened.engine).map_err(|_| {
                         EngineOpenError::Io {
                             message: "physical cleanup worker startup failed".into(),
@@ -1543,6 +1583,7 @@ impl Engine {
         path: PathBuf,
         migrations: &'static [fathomdb_schema::Migration],
         allow_populated_legacy_projection_bootstrap: bool,
+        operator_recovery_open: bool,
         embedder_identity: &EmbedderIdentity,
         provider_attached: bool,
         stop_words_sha256: &str,
@@ -1649,11 +1690,15 @@ impl Engine {
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)
                 .map_err(|err| map_open_sqlite_error(err, OpenStage::WalReplay))?;
             let seed = if migration.schema_version_after >= 35 {
-                let counts =
-                    crate::vector_spans::capture(&tx).map_err(|_| EngineOpenError::Io {
-                        message: "vector span tuple is partial or mismatched".to_string(),
-                    })?;
-                crate::stored_coverage::capture_with_counts(&tx, counts)
+                match crate::vector_spans::capture(&tx) {
+                    Ok(counts) => crate::stored_coverage::capture_with_counts(&tx, counts),
+                    Err(_) if operator_recovery_open => Ok(None),
+                    Err(_) => {
+                        return Err(EngineOpenError::Io {
+                            message: "vector span tuple is partial or mismatched".to_string(),
+                        });
+                    }
+                }
             } else {
                 Ok(None)
             };
@@ -1691,6 +1736,7 @@ impl Engine {
         // (written atomically with the reindex) instead: idempotent, and a
         // crash before the reindex commit simply re-runs on the next open.
         if !physical_debt
+            && !operator_recovery_open
             && migration.schema_version_after >= SEARCH_INDEX_TOKENIZER_SCHEMA_VERSION
             && !search_index_tokenizer_reproject_complete(&connection).map_err(|_| {
                 EngineOpenError::Io {
@@ -1813,6 +1859,7 @@ impl Engine {
         // healthy corpus (every vec0 row has a sidecar entry), so recall / eu7
         // fidelity are unchanged on a DB that never dropped edges.
         if !physical_debt
+            && !operator_recovery_open
             && migration.schema_version_after >= EDGE_TEMPORAL_EPOCH_SCHEMA_VERSION
             && !edge_vector_prune_complete(&connection).map_err(|_| EngineOpenError::Io {
                 message: "could not read edge-vector prune marker".to_string(),
@@ -1832,9 +1879,11 @@ impl Engine {
         // connection, single-threaded, before readers spawn — like the tokenizer
         // reproject above. Runs after the fix-6 edge-vector prune above; the two
         // are independent boot reconciliations.
-        if !physical_erasure::active(&connection).map_err(|_| EngineOpenError::Io {
-            message: "physical erasure metadata is malformed".into(),
-        })? {
+        if !operator_recovery_open
+            && !physical_erasure::active(&connection).map_err(|_| EngineOpenError::Io {
+                message: "physical erasure metadata is malformed".into(),
+            })?
+        {
             rederive_projections_on_boot(&connection).map_err(|_| EngineOpenError::Io {
                 message: "could not re-derive projection registry on boot".to_string(),
             })?;
@@ -1856,7 +1905,7 @@ impl Engine {
         // returns), so a database whose only enrolment was the inert one pays no
         // probe embeds on the healing open. Another boot reconciliation on the
         // writer connection, single-threaded, before readers spawn.
-        if !physical_debt {
+        if !physical_debt && !operator_recovery_open {
             reconcile_inert_vector_enrolments_on_boot(&connection).map_err(|_| {
                 EngineOpenError::Io {
                     message: "could not reconcile inert vector kind enrolments on boot".to_string(),
@@ -1873,7 +1922,7 @@ impl Engine {
         // registry (e.g. a restored registry row). A no-op when the table is
         // absent (no embedder). Runs on the writer connection, single-threaded,
         // before readers spawn — like the boot re-derive above.
-        if !physical_debt {
+        if !physical_debt && !operator_recovery_open {
             let tx = frozen_read::begin_visibility_writer(&connection).map_err(|_| {
                 EngineOpenError::Io {
                     message: "could not begin vector-attr reconcile on boot".to_string(),
@@ -1897,6 +1946,7 @@ impl Engine {
         // now, single-threaded, before the projection workers spawn. The
         // NULL guard makes this idempotent on subsequent opens.
         if !physical_debt
+            && !operator_recovery_open
             && identity_requires_mean_centering(embedder_identity)
             && !embedder_mean_vec_pinned
         {
@@ -3202,6 +3252,7 @@ fn reader_connections_defer_sqlite_schema_init() {
     let (_writer, readers, _report, _rcs, _seed) = Engine::open_locked(
         path,
         fathomdb_schema::MIGRATIONS,
+        false,
         false,
         &embedder_identity,
         false,

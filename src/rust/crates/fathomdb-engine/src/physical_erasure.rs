@@ -557,10 +557,49 @@ pub(crate) fn mark_clean_in_tx(c: &Connection) -> Result<(), EngineError> {
     )
 }
 
-pub(crate) fn count_physical_debt(c: &Connection) -> Result<usize, EngineError> {
+/// Count activated physical erasure debt that blocks offline schema migration.
+///
+/// Normal writes set `_fathomdb_fts_sanitation.phase = "dirty"` even when zero
+/// erasures are owed. When `root(c)` is `None` and the sanitation phase is
+/// `"dirty"` (not `"cleaning"` or `"finalizing"`), offline `migrate` admits
+/// the upgrade and completes FTS5 sanitation under its exclusive lock instead
+/// of blocking every normal-write store.
+pub(crate) fn count_active_physical_debt(c: &Connection) -> Result<usize, EngineError> {
     let root_debt = usize::from(root(c)?.is_some());
-    let fts_debt = usize::from(state(c)?.phase != "clean");
+    let fts_debt = usize::from(matches!(state(c)?.phase.as_str(), "cleaning" | "finalizing"));
     Ok(root_debt + fts_debt)
+}
+
+pub(crate) fn has_dirty_fts_only(c: &Connection) -> Result<bool, EngineError> {
+    Ok(root(c)?.is_none() && state(c)?.phase == "dirty")
+}
+
+/// Complete normal-write `phase == "dirty"` FTS5 sanitation inside an exclusive
+/// offline migration (after verified pre-migration backup, zero owed erasures).
+pub(crate) fn sanitize_dirty_fts_for_migration(c: &Connection) -> Result<(), EngineError> {
+    if !has_dirty_fts_only(c)? {
+        return Ok(());
+    }
+    c.pragma_update(None, "secure_delete", "ON").map_err(|_| EngineError::Storage)?;
+    loop {
+        let done = sanitize_unit(c)?;
+        faultpoint("after_sanitation_unit")?;
+        if done {
+            break;
+        }
+    }
+    transaction(c, || {
+        store(
+            c,
+            FTS_KEY,
+            &Sanitation {
+                version: 1,
+                phase: "clean".into(),
+                family: families().len(),
+                started: false,
+            },
+        )
+    })
 }
 
 #[cfg(feature = "operator")]

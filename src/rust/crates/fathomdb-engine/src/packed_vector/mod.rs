@@ -196,6 +196,13 @@ pub(crate) struct IntegrityReport {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(feature = "operator")]
+pub(crate) struct VerifiedChunkSlots {
+    pub(crate) source_type: String,
+    pub(crate) active_slots: Vec<(usize, i64)>,
+    pub(crate) chunk_attrs: std::collections::BTreeMap<String, Vec<Option<String>>>,
+}
+
 pub(crate) struct ChunkedIntegrityPage {
     pub(crate) report: IntegrityReport,
     pub(crate) next_after_chunk_id: Option<i64>,
@@ -2641,13 +2648,14 @@ impl PackedVectorStore {
     /// `bin_blob` / `sq8_blob` quantization parity, and active-slot parity with
     /// `_fathomdb_vector_row_loc` + `_fathomdb_vector_f32`.
     ///
-    /// Returns the active `slot_rowid`s found in the chunk so callers (e.g.
-    /// resumable `data_plane_integrity`) can verify canonical/sidecar ownership.
+    /// Returns the verified `(slot, rowid)` entries, `source_type`, and decoded
+    /// `_fathomdb_vector_chunk_attrs` so callers (e.g. resumable
+    /// `data_plane_integrity`) can verify canonical/sidecar ownership and attribute parity.
     #[cfg(feature = "operator")]
     pub(crate) fn verify_single_chunk_on_conn(
         conn: &Connection,
         chunk_id: i64,
-    ) -> Result<Vec<i64>, PackedVecError> {
+    ) -> Result<VerifiedChunkSlots, PackedVecError> {
         let meta = Self::load_meta(conn)?;
         let bin_bytes = meta.dim.div_ceil(8);
         let sq8_stride = sq8_stride_for_dim(meta.dim)?;
@@ -2757,7 +2765,7 @@ impl PackedVectorStore {
             }
         }
 
-        let mut active_rowids = Vec::with_capacity(c.live_count);
+        let mut active_slots = Vec::with_capacity(c.live_count);
         for slot in 0..c.row_count {
             let is_live = (c.active_mask[slot >> 3] >> (slot & 7)) & 1 != 0;
             let slot_bin = &c.bin_blob[slot * bin_bytes..(slot + 1) * bin_bytes];
@@ -2810,7 +2818,7 @@ impl PackedVectorStore {
                 }
                 continue;
             }
-            active_rowids.push(slot_rowid);
+            active_slots.push((slot, slot_rowid));
 
             if slot_lc & !3 != 0 {
                 return Err(PackedVecError::CorruptChunk {
@@ -2872,17 +2880,17 @@ impl PackedVectorStore {
                 }
             }
         }
-        if active_rowids.len() != c.live_count {
+        if active_slots.len() != c.live_count {
             return Err(PackedVecError::CorruptChunk {
                 chunk_id,
                 reason: format!(
                     "live_count {} != active popcount {}",
                     c.live_count,
-                    active_rowids.len()
+                    active_slots.len()
                 ),
             });
         }
-        Ok(active_rowids)
+        Ok(VerifiedChunkSlots { source_type: chunk_source_type, active_slots, chunk_attrs })
     }
 
     pub(crate) fn verify_integrity_chunked(

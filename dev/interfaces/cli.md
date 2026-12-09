@@ -183,12 +183,15 @@ selected_uuid=<UUID|null>
   hardened canonical lock + `immutable=1` without `Engine::open`. Supports
   bounded resumable paging via `--resume <cursor>` (emitting opaque
   `nextCursor` when truncated) and full offline streaming via `--unbounded`
-  (mutually exclusive with `--resume` and `--max-work`).
+  (mutually exclusive with `--resume` and `--max-work`, accepting
+  `--max-findings` `1..=10000` and truncating cleanly with `status: "findings"`,
+  `complete: false`, `nextCursor: null`, `findingsTruncated: true`, exit `65`
+  instead of discarding findings with `integrity_bound_exceeded`).
   Schema `fathomdb.doctor.data-plane-integrity.v1` (top-level `schemaVersion`,
   `status`, and nested `report`: `{ schemaVersion, readBoundary: { schemaVersion,
   effectiveAtEpochS, observedWriteBoundary, dependencyGeneration,
   projectionGenerationId }, checkCounts, checkedCount, findings, complete,
-  nextCursor? }`); errors use `FDB_DATA_PLANE_INTEGRITY`.
+  nextCursor?, findingsTruncated? }`); errors use `FDB_DATA_PLANE_INTEGRITY`.
   Exits `0` / `65` / `70` / `71`.
 - **`doctor verify-export <path> [--json]`:** Verifies a backup or `safe-export`
   artifact offline without opening an `Engine`. Rejects symlinks and non-regular

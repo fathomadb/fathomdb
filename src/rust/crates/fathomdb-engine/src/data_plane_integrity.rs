@@ -24,6 +24,20 @@ mod streaming;
 const SCHEMA_VERSION: u32 = 1;
 const MAX_WORK_UNITS: u32 = 10_000;
 const MAX_FINDINGS: u32 = 100;
+const MAX_UNBOUNDED_FINDINGS: u32 = 10_000;
+
+/// Composite row-value keyset query for `_fathomdb_source_dependencies`
+/// (`PRIMARY KEY(scope, dependency_id)` — both `NOT NULL` in valid schemas).
+/// Row-value comparison compiles to an `O(log N)` B-tree seek on
+/// `sqlite_autoindex__fathomdb_source_dependencies_1` instead of a self-JOIN
+/// full table scan + `USE TEMP B-TREE FOR ORDER BY`.
+#[cfg(feature = "operator")]
+const DEP_KEYSET_NEXT_SQL: &str = "\
+SELECT rowid,schema_version,dependency_id,derived_revision_id,\
+       registered_dependency_generation,scope \
+FROM _fathomdb_source_dependencies \
+WHERE (scope, dependency_id, rowid) > (?1, ?2, ?3) \
+ORDER BY scope, dependency_id, rowid LIMIT 1";
 #[cfg(feature = "operator")]
 const FIRST_SQLITE_ROWID: i64 = i64::MIN;
 
@@ -269,20 +283,20 @@ fn load_artifact_owner(
     revision_id: &str,
 ) -> Result<Option<StoredArtifactOwner>, EngineError> {
     connection
-        .query_row(
+        .prepare_cached(
             "SELECT schema_version,artifact_class,artifact_role,completeness,write_cursor \
              FROM _fathomdb_artifact_revisions WHERE scope=?1 AND revision_id=?2",
-            rusqlite::params![scope, revision_id],
-            |row| {
-                Ok(StoredArtifactOwner {
-                    schema: integer_value(row, 0),
-                    class: text_value(row, 1),
-                    role: text_value(row, 2),
-                    completeness: text_value(row, 3),
-                    cursor: integer_value(row, 4),
-                })
-            },
         )
+        .map_err(|_| EngineError::Storage)?
+        .query_row(rusqlite::params![scope, revision_id], |row| {
+            Ok(StoredArtifactOwner {
+                schema: integer_value(row, 0),
+                class: text_value(row, 1),
+                role: text_value(row, 2),
+                completeness: text_value(row, 3),
+                cursor: integer_value(row, 4),
+            })
+        })
         .optional()
         .map_err(|_| EngineError::Storage)
 }
@@ -294,13 +308,13 @@ fn load_canonical_node(
     cursor: i64,
 ) -> Result<Option<StoredCanonicalNode>, EngineError> {
     connection
-        .query_row(
+        .prepare_cached(
             "SELECT source_id,body FROM canonical_nodes WHERE write_cursor=?1 AND scope=?2",
-            rusqlite::params![cursor, scope],
-            |row| {
-                Ok(StoredCanonicalNode { source_id: text_value(row, 0), body: text_value(row, 1) })
-            },
         )
+        .map_err(|_| EngineError::Storage)?
+        .query_row(rusqlite::params![cursor, scope], |row| {
+            Ok(StoredCanonicalNode { source_id: text_value(row, 0), body: text_value(row, 1) })
+        })
         .optional()
         .map_err(|_| EngineError::Storage)
 }
@@ -312,18 +326,18 @@ fn load_canonical_self_link(
     source_revision: &str,
 ) -> Result<Option<[Option<String>; 4]>, EngineError> {
     connection
-        .query_row(
+        .prepare_cached(
             "SELECT source_id,source_version_id,hash_algorithm,hash_digest \
              FROM _fathomdb_source_links \
              WHERE scope=?1 AND artifact_revision_id=?2 AND source_revision_id=?2 \
              AND schema_version=1 \
              AND locator_kind='whole_body' AND start_byte IS NULL \
              AND end_byte IS NULL",
-            rusqlite::params![scope, source_revision],
-            |row| {
-                Ok([text_value(row, 0), text_value(row, 1), text_value(row, 2), text_value(row, 3)])
-            },
         )
+        .map_err(|_| EngineError::Storage)?
+        .query_row(rusqlite::params![scope, source_revision], |row| {
+            Ok([text_value(row, 0), text_value(row, 1), text_value(row, 2), text_value(row, 3)])
+        })
         .optional()
         .map_err(|_| EngineError::Storage)
 }
@@ -563,6 +577,52 @@ impl DataPlaneIntegrityRequestV1 {
         self.unbounded = unbounded;
         self
     }
+
+    /// Construct an offline `--unbounded` request accepting `1..=10_000` `max_findings`.
+    pub fn new_unbounded(
+        checks: Option<Vec<DataPlaneIntegrityCheckV1>>,
+        max_findings: u32,
+    ) -> Result<Self, DataPlaneIntegrityErrorV1> {
+        let mut checks = checks.unwrap_or_else(|| {
+            vec![
+                DataPlaneIntegrityCheckV1::DependencyChain,
+                DataPlaneIntegrityCheckV1::ActiveSearchableOrphans,
+                DataPlaneIntegrityCheckV1::ProjectionGeneration,
+                DataPlaneIntegrityCheckV1::MutationReadiness,
+                DataPlaneIntegrityCheckV1::EdgeEndpointIntegrity,
+            ]
+        });
+        if checks.is_empty() {
+            return Err(DataPlaneIntegrityErrorV1::new(
+                DataPlaneIntegrityErrorReasonV1::ChecksEmpty,
+                "/checks",
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        for (index, check) in checks.iter().copied().enumerate() {
+            if !seen.insert(check) {
+                return Err(DataPlaneIntegrityErrorV1::new(
+                    DataPlaneIntegrityErrorReasonV1::DuplicateCheck,
+                    format!("/checks/{index}"),
+                ));
+            }
+        }
+        if !(1..=MAX_UNBOUNDED_FINDINGS).contains(&max_findings) {
+            return Err(DataPlaneIntegrityErrorV1::new(
+                DataPlaneIntegrityErrorReasonV1::IntegrityLimitInvalid,
+                "/maxFindings",
+            ));
+        }
+        checks.sort_unstable();
+        Ok(Self {
+            schema_version: SCHEMA_VERSION,
+            checks,
+            max_work_units: MAX_WORK_UNITS,
+            max_findings,
+            resume_cursor: None,
+            unbounded: true,
+        })
+    }
 }
 
 /// Closed reason for a data-plane-integrity refusal.
@@ -730,10 +790,34 @@ fn dependency_findings_resumable(
     findings: &mut Vec<DataPlaneIntegrityFindingV1>,
 ) -> Result<u32, crate::data_plane_integrity_cursor::StepAbort> {
     use crate::data_plane_integrity_cursor::{CursorPosition, StepAbort};
+    const MAX_CACHED_SOURCE_BODY_BYTES: usize = 512 * 1024;
+    struct CachedSourceCheck {
+        scope: String,
+        source_revision: String,
+        owner: Option<StoredArtifactOwner>,
+        source_id: Option<String>,
+        body: Option<String>,
+        body_sha256: Option<String>,
+        self_link: Option<[Option<String>; 4]>,
+    }
+
     let start = budget.checked;
     let start_sp = resume_pos.map_or(0, |p| p.sp);
     let mut last_rowid = resume_pos.map_or(0_i64, |p| p.li);
     let mut has_cursor = resume_pos.is_some_and(|p| p.sp >= 1 && p.si > 0);
+    let mut last_key: Option<(Option<String>, Option<String>)> = if has_cursor {
+        connection
+            .prepare_cached(
+                "SELECT scope, dependency_id FROM _fathomdb_source_dependencies WHERE rowid = ?1",
+            )
+            .map_err(|_| EngineError::Storage)?
+            .query_row([last_rowid], |row| Ok((text_value(row, 0), text_value(row, 1))))
+            .optional()
+            .map_err(|_| EngineError::Storage)?
+    } else {
+        None
+    };
+    let mut cached_source: Option<CachedSourceCheck> = None;
 
     let generation = integrity_dependency_generation(connection)?;
     if start_sp == 0 {
@@ -775,7 +859,24 @@ fn dependency_findings_resumable(
                 })
                 .optional()
                 .map_err(|_| EngineError::Storage)?
+        } else if let Some((Some(prev_scope), Some(prev_dep_id))) = last_key.as_ref() {
+            connection
+                .prepare_cached(DEP_KEYSET_NEXT_SQL)
+                .map_err(|_| EngineError::Storage)?
+                .query_row(rusqlite::params![prev_scope, prev_dep_id, last_rowid], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        integer_value(row, 1),
+                        text_value(row, 2),
+                        text_value(row, 3),
+                        integer_value(row, 4),
+                        text_value(row, 5),
+                    ))
+                })
+                .optional()
+                .map_err(|_| EngineError::Storage)?
         } else {
+            // Corrupt-table fallback only when a previous row had NULL `scope` or `dependency_id`.
             connection
                 .prepare_cached(
                     "SELECT d.rowid,d.schema_version,d.dependency_id,d.derived_revision_id,\
@@ -816,6 +917,7 @@ fn dependency_findings_resumable(
             ..CursorPosition::default()
         })?;
         last_rowid = rowid;
+        last_key = Some((dep_scope.clone(), dep_id_raw.clone()));
         has_cursor = true;
 
         let dependency_id = dep_id_raw.filter(|value| crate::valid_caller_identity(value));
@@ -850,18 +952,18 @@ fn dependency_findings_resumable(
             let owner = derived_owner.as_ref().expect("owner presence checked");
             let owner_exists = match (owner.class.as_deref(), owner.cursor) {
                 (Some("node"), Some(cursor)) => connection
-                    .query_row(
+                    .prepare_cached(
                         "SELECT EXISTS(SELECT 1 FROM canonical_nodes WHERE write_cursor=?1 AND scope=?2)",
-                        rusqlite::params![cursor, &dep_scope],
-                        |row| row.get(0),
                     )
+                    .map_err(|_| EngineError::Storage)?
+                    .query_row(rusqlite::params![cursor, &dep_scope], |row| row.get(0))
                     .map_err(|_| EngineError::Storage)?,
                 (Some("edge"), Some(cursor)) => connection
-                    .query_row(
+                    .prepare_cached(
                         "SELECT EXISTS(SELECT 1 FROM canonical_edges WHERE write_cursor=?1 AND scope=?2)",
-                        rusqlite::params![cursor, &dep_scope],
-                        |row| row.get(0),
                     )
+                    .map_err(|_| EngineError::Storage)?
+                    .query_row(rusqlite::params![cursor, &dep_scope], |row| row.get(0))
                     .map_err(|_| EngineError::Storage)?,
                 _ => false,
             };
@@ -881,30 +983,30 @@ fn dependency_findings_resumable(
             }
         }
         let link: Option<StoredSourceLink> = connection
-                .query_row(
-                    "SELECT schema_version,source_id,source_version_id,source_revision_id,locator_kind,\
-                            start_byte,end_byte,hash_algorithm,hash_digest \
-                     FROM _fathomdb_source_links WHERE scope=?1 AND artifact_revision_id=?2",
-                    rusqlite::params![&dep_scope, &derived_revision],
-                    |row| {
-                        Ok(StoredSourceLink {
-                            schema: integer_value(row, 0),
-                            source_id: text_value(row, 1)
-                                .filter(|value| crate::valid_caller_identity(value)),
-                            version_id: text_value(row, 2)
-                                .filter(|value| crate::valid_caller_identity(value)),
-                            source_revision: text_value(row, 3)
-                                .filter(|value| crate::valid_caller_identity(value)),
-                            locator: text_value(row, 4),
-                            start: nullable_integer_value(row, 5),
-                            end: nullable_integer_value(row, 6),
-                            algorithm: text_value(row, 7),
-                            digest: text_value(row, 8),
-                        })
-                    },
-                )
-                .optional()
-                .map_err(|_| EngineError::Storage)?;
+            .prepare_cached(
+                "SELECT schema_version,source_id,source_version_id,source_revision_id,locator_kind,\
+                        start_byte,end_byte,hash_algorithm,hash_digest \
+                 FROM _fathomdb_source_links WHERE scope=?1 AND artifact_revision_id=?2",
+            )
+            .map_err(|_| EngineError::Storage)?
+            .query_row(rusqlite::params![&dep_scope, &derived_revision], |row| {
+                Ok(StoredSourceLink {
+                    schema: integer_value(row, 0),
+                    source_id: text_value(row, 1)
+                        .filter(|value| crate::valid_caller_identity(value)),
+                    version_id: text_value(row, 2)
+                        .filter(|value| crate::valid_caller_identity(value)),
+                    source_revision: text_value(row, 3)
+                        .filter(|value| crate::valid_caller_identity(value)),
+                    locator: text_value(row, 4),
+                    start: nullable_integer_value(row, 5),
+                    end: nullable_integer_value(row, 6),
+                    algorithm: text_value(row, 7),
+                    digest: text_value(row, 8),
+                })
+            })
+            .optional()
+            .map_err(|_| EngineError::Storage)?;
         if item.is_none() && link.is_none() {
             item = Some(finding(
                 DataPlaneIntegrityFindingCodeV1::DependencySourceLinkMissing,
@@ -965,15 +1067,51 @@ fn dependency_findings_resumable(
                     NullableValue::Null | NullableValue::Invalid => None,
                 };
                 let digest = link.digest.as_ref().expect("validated digest");
-                let source_owner = load_artifact_owner(connection, &dep_scope, source_revision)?;
-                if let Some(owner) = source_owner {
-                    let canonical_node = match (owner.class.as_deref(), owner.cursor) {
-                        (Some("node"), Some(cursor)) => {
-                            load_canonical_node(connection, &dep_scope, cursor)?
+                let cache_hit = cached_source.as_ref().is_some_and(|c| {
+                    c.scope == dep_scope
+                        && c.source_revision == *source_revision
+                        && (locator == "whole_body" || c.body.is_some())
+                });
+                if !cache_hit {
+                    let source_owner =
+                        load_artifact_owner(connection, &dep_scope, source_revision)?;
+                    let canonical_node =
+                        match source_owner.as_ref().map(|o| (o.class.as_deref(), o.cursor)) {
+                            Some((Some("node"), Some(cursor))) => {
+                                load_canonical_node(connection, &dep_scope, cursor)?
+                            }
+                            _ => None,
+                        };
+                    let (src_id, body_opt, sha_opt) = match canonical_node {
+                        Some(node) => {
+                            let sha = node.body.as_ref().map(|body| {
+                                Sha256::digest(body.as_bytes())
+                                    .iter()
+                                    .map(|byte| format!("{byte:02x}"))
+                                    .collect::<String>()
+                            });
+                            (node.source_id, node.body, sha)
                         }
-                        _ => None,
+                        None => (None, None, None),
                     };
-                    if let Some(canonical_node) = canonical_node {
+                    let self_link =
+                        load_canonical_self_link(connection, &dep_scope, source_revision)?;
+                    cached_source = Some(CachedSourceCheck {
+                        scope: dep_scope.clone(),
+                        source_revision: source_revision.clone(),
+                        owner: source_owner,
+                        source_id: src_id,
+                        body: body_opt,
+                        body_sha256: sha_opt,
+                        self_link,
+                    });
+                }
+                let src = cached_source.as_ref().expect("populated source cache");
+                if let Some(owner) = src.owner.as_ref() {
+                    let has_canonical_node = src.body.is_some()
+                        || src.source_id.is_some()
+                        || matches!((owner.class.as_deref(), owner.cursor), (Some("node"), Some(cursor)) if load_canonical_node(connection, &dep_scope, cursor)?.is_some());
+                    if has_canonical_node {
                         if owner.schema != Some(1)
                             || owner.role.as_deref() != Some("canonical_source")
                             || owner.completeness.as_deref() != Some("complete")
@@ -983,10 +1121,10 @@ fn dependency_findings_resumable(
                                 DataPlaneIntegritySeverityV1::Error,
                             ));
                         } else {
-                            let selected_digest = canonical_node.body.as_ref().and_then(|body| {
-                                let locator_valid = match (locator, start, end) {
-                                    ("whole_body", None, None) => true,
-                                    ("utf8_bytes", Some(start), Some(end)) => {
+                            let locator_valid = match (locator, start, end) {
+                                ("whole_body", None, None) => src.body_sha256.is_some(),
+                                ("utf8_bytes", Some(start), Some(end)) => {
+                                    src.body.as_deref().is_some_and(|body| {
                                         usize::try_from(start)
                                             .ok()
                                             .zip(usize::try_from(end).ok())
@@ -996,18 +1134,14 @@ fn dependency_findings_resumable(
                                                     && body.is_char_boundary(start)
                                                     && body.is_char_boundary(end)
                                             })
-                                    }
-                                    _ => false,
-                                };
-                                locator_valid.then(|| {
-                                    Sha256::digest(body.as_bytes())
-                                        .iter()
-                                        .map(|byte| format!("{byte:02x}"))
-                                        .collect::<String>()
-                                })
-                            });
-                            if canonical_node.source_id.as_deref() != Some(source_id)
-                                || selected_digest.as_deref() != Some(digest.as_str())
+                                    })
+                                }
+                                _ => false,
+                            };
+                            let selected_digest =
+                                locator_valid.then_some(src.body_sha256.as_deref()).flatten();
+                            if src.source_id.as_deref() != Some(source_id)
+                                || selected_digest != Some(digest.as_str())
                             {
                                 item = Some(finding(
                                     DataPlaneIntegrityFindingCodeV1::DependencySourceLinkMismatch,
@@ -1015,11 +1149,19 @@ fn dependency_findings_resumable(
                                 ));
                             }
                             let version_matches: bool = connection
-                                .query_row(
+                                .prepare_cached(
                                     "SELECT EXISTS(SELECT 1 FROM _fathomdb_source_versions \
                                      WHERE scope=?1 AND source_revision_id=?2 AND source_id=?3 AND source_version_id=?4 \
                                      AND schema_version=1)",
-                                    rusqlite::params![&dep_scope, source_revision, source_id, version_id],
+                                )
+                                .map_err(|_| EngineError::Storage)?
+                                .query_row(
+                                    rusqlite::params![
+                                        &dep_scope,
+                                        source_revision,
+                                        source_id,
+                                        version_id
+                                    ],
                                     |row| row.get(0),
                                 )
                                 .map_err(|_| EngineError::Storage)?;
@@ -1028,29 +1170,18 @@ fn dependency_findings_resumable(
                                     DataPlaneIntegrityFindingCodeV1::DependencySourceVersionMismatch,
                                     DataPlaneIntegritySeverityV1::Critical,
                                 ));
-                            } else if item.is_none() {
-                                let self_link = load_canonical_self_link(
-                                    connection,
-                                    &dep_scope,
-                                    source_revision,
-                                )?;
-                                let canonical_digest = canonical_node.body.as_ref().map(|body| {
-                                    Sha256::digest(body.as_bytes())
-                                        .iter()
-                                        .map(|byte| format!("{byte:02x}"))
-                                        .collect::<String>()
-                                });
-                                if !self_link.is_some_and(|values| {
+                            } else if item.is_none()
+                                && !src.self_link.as_ref().is_some_and(|values| {
                                     values[0].as_deref() == Some(source_id)
                                         && values[1].as_deref() == Some(version_id)
                                         && values[2].as_deref() == Some("sha256")
-                                        && values[3].as_ref() == canonical_digest.as_ref()
-                                }) {
-                                    item = Some(finding(
-                                        DataPlaneIntegrityFindingCodeV1::DependencySourceSelfLinkMismatch,
-                                        DataPlaneIntegritySeverityV1::Critical,
-                                    ));
-                                }
+                                        && values[3].as_ref() == src.body_sha256.as_ref()
+                                })
+                            {
+                                item = Some(finding(
+                                    DataPlaneIntegrityFindingCodeV1::DependencySourceSelfLinkMismatch,
+                                    DataPlaneIntegritySeverityV1::Critical,
+                                ));
                             }
                         }
                     } else {
@@ -1064,6 +1195,12 @@ fn dependency_findings_resumable(
                         DataPlaneIntegrityFindingCodeV1::DependencySourceOwnerMissing,
                         DataPlaneIntegritySeverityV1::Critical,
                     ));
+                }
+                // Keep RSS strictly O(1): never retain >512 KiB source bodies across iterations.
+                if let Some(c) = cached_source.as_mut() {
+                    if c.body.as_ref().is_some_and(|b| b.len() > MAX_CACHED_SOURCE_BODY_BYTES) {
+                        c.body = None;
+                    }
                 }
             }
         }
@@ -1804,7 +1941,8 @@ pub(crate) fn validate_request(request: &DataPlaneIntegrityRequestV1) -> Result<
         )
         .into());
     }
-    if !(1..=MAX_FINDINGS).contains(&request.max_findings) {
+    let max_findings_cap = if request.unbounded { MAX_UNBOUNDED_FINDINGS } else { MAX_FINDINGS };
+    if !(1..=max_findings_cap).contains(&request.max_findings) {
         return Err(DataPlaneIntegrityErrorV1::new(
             DataPlaneIntegrityErrorReasonV1::IntegrityLimitInvalid,
             "/maxFindings",

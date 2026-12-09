@@ -505,3 +505,87 @@ fn ac32_backup_rebuild_04_safe_export_recover_rebuild_and_full_parity() {
     );
     dst_b.close().unwrap();
 }
+
+#[test]
+fn corrupt_vector_spans_reported_by_check_integrity_and_repaired_by_rebuild_vectors() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join("corrupt-spans.sqlite");
+    {
+        let eng = open_bge(&db, ScopePolicy::default());
+        eng.configure_vector_kind_for_test("doc").unwrap();
+        let writes: Vec<PreparedWrite> = (0..10)
+            .map(|i| PreparedWrite::Node {
+                kind: "doc".into(),
+                body: format!("vector span recovery row {i}"),
+                source_id: SourceId::new("src-spans").unwrap(),
+                logical_id: Some(format!("span:{i}")),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            })
+            .collect();
+        eng.write(&writes).unwrap();
+        eng.drain(30_000).unwrap();
+        assert!(eng.vector_row_count_for_test().unwrap() >= 10);
+        eng.close().unwrap();
+    }
+
+    // Inject Finding 4 corruption: delete 1 row from `_fathomdb_vector_spans`.
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let deleted = conn
+            .execute(
+                "DELETE FROM _fathomdb_vector_spans \
+                 WHERE rowid = (SELECT MIN(rowid) FROM _fathomdb_vector_spans)",
+                [],
+            )
+            .unwrap();
+        assert_eq!(deleted, 1);
+    }
+
+    // 1. Ordinary Engine::open must still fail closed.
+    assert!(Engine::open(&db).is_err(), "ordinary Engine::open must still reject corrupt spans");
+
+    // 2. `doctor check-integrity --json` must exit 65 (`findings`) with E_CORRUPT_VECTOR_SPANS, NOT 70.
+    let (code, check_json) = cli(&["doctor", "check-integrity", "--json", db.to_str().unwrap()]);
+    assert_eq!(code, 65, "expected rc=65 findings, got {code}: {check_json}");
+    assert_eq!(check_json["semantic"]["status"], "findings", "{check_json}");
+    let sem_findings = check_json["semantic"]["findings"].as_array().unwrap();
+    assert!(
+        sem_findings.iter().any(|f| f["code"] == "E_CORRUPT_VECTOR_SPANS"),
+        "expected E_CORRUPT_VECTOR_SPANS in semantic findings: {check_json}"
+    );
+
+    // 3. `recover --accept-data-loss --rebuild-vectors --json` must succeed (rc=64), NOT rc=70!
+    let (code, rebuild_json) = cli(&[
+        "recover",
+        "--accept-data-loss",
+        "--rebuild-vectors",
+        "--json",
+        db.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 64, "expected rc=64 recovery success, got {code}: {rebuild_json}");
+    assert_eq!(rebuild_json["verb"], "rebuild-vectors");
+    assert_eq!(rebuild_json["kind"], "vectors");
+
+    // 4. Reopen with embedder, drain, and verify clean check-integrity + DPI.
+    {
+        let eng = open_bge(&db, ScopePolicy::default());
+        eng.drain(30_000).unwrap();
+        assert!(eng.vector_row_count_for_test().unwrap() >= 10);
+        eng.close().unwrap();
+    }
+    let (code, _) = cli(&[
+        "recover",
+        "--accept-data-loss",
+        "--complete-erasures",
+        "--json",
+        db.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 64);
+    let (code, clean_json) =
+        cli(&["doctor", "check-integrity", "--full", "--json", db.to_str().unwrap()]);
+    assert_eq!(code, 0, "expected clean integrity after rebuild: {clean_json}");
+}

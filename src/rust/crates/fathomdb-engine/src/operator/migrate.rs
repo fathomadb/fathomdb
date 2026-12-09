@@ -82,7 +82,7 @@ fn run_operator_migrate(
             let integrity = IntegrityReport {
                 physical: physical_section(connection, true),
                 logical: logical_section(connection),
-                semantic: semantic_section(connection),
+                semantic: semantic_section(connection, true),
             };
             let pending_erasures = collect_pending_erasures(connection).map_err(|err| {
                 MigrateError::simple(

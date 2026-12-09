@@ -249,6 +249,8 @@ actions:
 | `E_ERASURE_INCOMPLETE` | Stop the application, then run the finding's `recover --accept-data-loss --complete-erasures <db_path>` argv; if telemetry is owed, reattach the original sink and retry the originating erasure instead. |
 | `E_DANGLING_EDGE_ENDPOINT` | Active edge endpoint does not resolve to an active same-scope node; inspect and ingest missing nodes in the same scope before relying on graph completeness. |
 | `E_CROSS_SCOPE_EDGE_ENDPOINT` | Active edge endpoint resolves only in a distinct scope; quarantine and inspect the scope isolation anomaly before further reads or writes. |
+| `E_CORRUPT_VECTOR_SPANS` | `_fathomdb_vector_spans` tuple is partial or mismatched; run `fathomdb recover --accept-data-loss --rebuild-vectors <db_path>` and drain embeddings. |
+| `E_CORRUPT_VECTOR_PROJECTION` | Path A derived vector tables (`_fathomdb_vector_*`) disagree in row-count bijection or chunk integrity; run `fathomdb recover --accept-data-loss --rebuild-vectors <db_path>` and drain embeddings. |
 
 ### Erasure incomplete
 
@@ -326,6 +328,20 @@ canonical node in a distinct scope. Normal engine write paths refuse
 cross-scope endpoints atomically, so this finding indicates out-of-band storage
 corruption or bypass. Doctor performs read-only verification only and exits
 `65`.
+
+### Rebuild vectors
+
+`E_CORRUPT_VECTOR_SPANS` and `E_CORRUPT_VECTOR_PROJECTION` are emitted by
+`doctor check-integrity` (semantic section) when derived vector span tuples
+(`_fathomdb_vector_spans`) or Path A packed vector tables (`_fathomdb_vector_*`,
+checked by fast 4-way row-count bijection on default runs and full chunk
+verification under `--full`) are partial or corrupted. Ordinary `Engine::open`
+fails closed on corrupt vector spans; `doctor check-integrity` and
+`recover --accept-data-loss --rebuild-vectors` (and `--rebuild-projections`)
+open through operator recovery admission (`open_for_recovery`), which bypasses
+boot-time vector-span validation and derived-projection mutations without
+starting autonomous maintenance workers so the operator can diagnose (`rc=65`)
+and truncate/rebuild derived vector tables (`rc=64`).
 
 Historical 0.6.0 verb subsets, deferred purge/restore discussion, and progress-
 stream output are retained in Git history but are not current authority.

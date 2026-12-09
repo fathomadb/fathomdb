@@ -32,10 +32,12 @@ fathomdb doctor data-plane-integrity \
 Omit `--check` to run all five checks in canonical order. To narrow the run,
 repeat `--check` with `dependency_chain`, `active_searchable_orphans`,
 `projection_generation`, `mutation_readiness`, or `edge_endpoint_integrity`.
-Bounded runs accept `1–10,000` work units and `1–100` findings. Starting in
-`0.8.35`, operators on large stores can also resume across bounded batches via
-`--resume <CURSOR>` (continuing from `nextCursor` in the JSON report) or run an
-unbounded full-store scan via `--unbounded`.
+Bounded runs accept `1–10,000` work units and `1–100` findings. Operators on
+large stores can also resume across bounded batches via `--resume <CURSOR>`
+(continuing from `nextCursor` in the JSON report) or run an unbounded
+full-store scan via `--unbounded` (which accepts `1–10,000` for
+`--max-findings` and truncates cleanly with `findingsTruncated: true` and exit
+`65` instead of discarding findings).
 
 The inspection process validates the request first, takes the existing product
 lock without changing its contents, checks the sidecars, then opens SQLite with

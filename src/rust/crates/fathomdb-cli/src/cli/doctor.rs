@@ -14,8 +14,8 @@ use super::output::{
     dump_schema_report_json, emit_data_plane_integrity_error,
     emit_data_plane_integrity_error_fields, integrity_report_with_erasures,
     orphan_provenance_report_json, recompute_mean_report_json, run_doctor_verb,
-    run_doctor_verb_with_error_outcome, safe_export_json, trace_report_json,
-    verify_embedder_report_json,
+    run_doctor_verb_recovery, run_doctor_verb_with_error_outcome, safe_export_json,
+    trace_report_json, verify_embedder_report_json,
 };
 use crate::{exit_code, outcome_to_exit_code, CliOutcome};
 
@@ -28,7 +28,7 @@ pub(crate) fn run_doctor(cmd: DoctorCommand) -> i32 {
         DoctorCommand::CudaLibraries(args) => run_doctor_cuda_libraries(args),
         DoctorCommand::CheckIntegrity(args) => {
             let opts = CheckIntegrityOpts { full: args.full };
-            run_doctor_verb(&args.db_path, "check-integrity", |e| {
+            run_doctor_verb_recovery(&args.db_path, "check-integrity", |e| {
                 let report = e.check_integrity(opts)?;
                 let pending = e.pending_erasures()?;
                 Ok(integrity_report_with_erasures(&report, &pending, &args.db_path, e.path()))
@@ -62,11 +62,15 @@ pub(crate) fn run_doctor(cmd: DoctorCommand) -> i32 {
                 Some(parsed)
             };
             let max_work_units = args.max_work_units.unwrap_or(10_000);
-            let request_result = match checks {
-                Some(checks) => {
-                    DataPlaneIntegrityRequestV1::new(checks, max_work_units, args.max_findings)
+            let request_result = if args.unbounded {
+                DataPlaneIntegrityRequestV1::new_unbounded(checks, args.max_findings)
+            } else {
+                match checks {
+                    Some(checks) => {
+                        DataPlaneIntegrityRequestV1::new(checks, max_work_units, args.max_findings)
+                    }
+                    None => DataPlaneIntegrityRequestV1::all(max_work_units, args.max_findings),
                 }
-                None => DataPlaneIntegrityRequestV1::all(max_work_units, args.max_findings),
             };
             let mut request = match request_result {
                 Ok(request) => request,
@@ -80,9 +84,6 @@ pub(crate) fn run_doctor(cmd: DoctorCommand) -> i32 {
             };
             if let Some(cursor) = args.resume {
                 request = request.with_resume_cursor(cursor);
-            }
-            if args.unbounded {
-                request = request.with_unbounded(true);
             }
             match inspect_data_plane_integrity(&args.db_path, request) {
                 Ok(report) => {

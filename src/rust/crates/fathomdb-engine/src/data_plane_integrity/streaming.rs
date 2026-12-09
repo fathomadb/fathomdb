@@ -1812,6 +1812,21 @@ fn check_path_a_chunks_and_siblings(
     // Sub-pass A (base_sp): validate default profile metadata (even on 0-chunk stores)
     // and keyset scan over `_fathomdb_vector_chunks`.
     let sp_chunks = base_sp;
+    let sp_attrs = base_sp + 2;
+    let registry_snapshot =
+        if start_sp <= sp_attrs { Some(load_registry_snapshot(connection)?) } else { None };
+    let desired_node_filterables: BTreeSet<&str> = registry_snapshot
+        .as_ref()
+        .map(|reg| {
+            reg.iter()
+                .filter(|((ec, _), stored)| {
+                    *ec == crate::PropertyEntityClass::Node
+                        && stored.roles.contains(&crate::ProjectionRole::Filterable)
+                })
+                .map(|((_, name), _)| name.as_str())
+                .collect()
+        })
+        .unwrap_or_default();
     if start_sp <= sp_chunks {
         let mut after_id = resume_li(sp_chunks, FIRST_SQLITE_ROWID);
         let mut has_id = resume_pos.is_some_and(|p| p.sp == sp_chunks && p.si > 0);
@@ -1861,13 +1876,13 @@ fn check_path_a_chunks_and_siblings(
             match crate::packed_vector::PackedVectorStore::verify_single_chunk_on_conn(
                 connection, chunk_id,
             ) {
-                Ok(active_rowids) => {
+                Ok(verified) => {
                     let mut sidecar_stmt = connection
                         .prepare_cached(
                             "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_rows WHERE rowid = ?1)",
                         )
                         .map_err(|_| EngineError::Storage)?;
-                    for slot_rowid in active_rowids {
+                    for &(_, slot_rowid) in &verified.active_slots {
                         let has_sidecar: bool = sidecar_stmt
                             .query_row([slot_rowid], |r| r.get(0))
                             .map_err(|_| EngineError::Storage)?;
@@ -1880,6 +1895,104 @@ fn check_path_a_chunks_and_siblings(
                             }
                             push_step_finding(findings, item, max_findings)?;
                         }
+                    }
+                    // Finding 5: verify `_fathomdb_vector_chunk_attrs` completeness & value
+                    // parity for node chunks against declared `Node + Filterable` projections.
+                    if verified.source_type != "edge_fact" {
+                        let has_unregistered = verified
+                            .chunk_attrs
+                            .keys()
+                            .any(|k| !desired_node_filterables.contains(k.as_str()));
+                        if has_unregistered {
+                            let mut item =
+                                finding(corrupt_code, DataPlaneIntegritySeverityV1::Critical);
+                            if let Some(gen_id) = generation_id {
+                                item.projection_generation_id = Some(gen_id.to_string());
+                            }
+                            push_step_finding(findings, item, max_findings)?;
+                        }
+                        if !desired_node_filterables.is_empty() {
+                            if let Some(registry) = registry_snapshot.as_ref() {
+                                let mut node_stmt = connection
+                                    .prepare_cached(
+                                        "SELECT vr.write_cursor, cn.body, cn.properties \
+                                         FROM _fathomdb_vector_rows vr \
+                                         JOIN canonical_nodes cn ON cn.write_cursor = vr.write_cursor \
+                                         WHERE vr.rowid = ?1",
+                                    )
+                                    .map_err(|_| EngineError::Storage)?;
+                                for &(slot, slot_rowid) in &verified.active_slots {
+                                    let node_row: Option<(
+                                        i64,
+                                        String,
+                                        Option<crate::PropertyMap>,
+                                    )> = node_stmt
+                                        .query_row([slot_rowid], |r| {
+                                            Ok((
+                                                r.get::<_, i64>(0)?,
+                                                r.get::<_, String>(1)?,
+                                                crate::properties::decode_properties_row_col(r, 2)?,
+                                            ))
+                                        })
+                                        .optional()
+                                        .map_err(|_| EngineError::Storage)?;
+                                    let Some((owner_write_cursor, body, props)) = node_row else {
+                                        continue;
+                                    };
+                                    let expected = crate::projection_registry::extract_vector_attrs_for_node_with_registry(
+                                        registry,
+                                        &body,
+                                        props.as_ref(),
+                                    );
+                                    let mut mismatch = false;
+                                    for (k, expected_val) in &expected {
+                                        let actual = verified
+                                            .chunk_attrs
+                                            .get(k)
+                                            .and_then(|slots| slots.get(slot))
+                                            .and_then(|opt| opt.as_deref());
+                                        if actual != Some(expected_val.as_str()) {
+                                            mismatch = true;
+                                            break;
+                                        }
+                                    }
+                                    if !mismatch {
+                                        for (k, slots) in &verified.chunk_attrs {
+                                            if let Some(actual) =
+                                                slots.get(slot).and_then(|opt| opt.as_deref())
+                                            {
+                                                if !expected
+                                                    .iter()
+                                                    .any(|(ek, ev)| ek == k && ev == actual)
+                                                {
+                                                    mismatch = true;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if mismatch {
+                                        let mut item = finding(
+                                            corrupt_code,
+                                            DataPlaneIntegritySeverityV1::Critical,
+                                        );
+                                        item.write_cursor = u64::try_from(owner_write_cursor).ok();
+                                        if let Some(gen_id) = generation_id {
+                                            item.projection_generation_id =
+                                                Some(gen_id.to_string());
+                                        }
+                                        push_step_finding(findings, item, max_findings)?;
+                                    }
+                                }
+                            }
+                        }
+                    } else if !verified.chunk_attrs.is_empty() {
+                        let mut item =
+                            finding(corrupt_code, DataPlaneIntegritySeverityV1::Critical);
+                        if let Some(gen_id) = generation_id {
+                            item.projection_generation_id = Some(gen_id.to_string());
+                        }
+                        push_step_finding(findings, item, max_findings)?;
                     }
                 }
                 Err(_) => {
@@ -1950,7 +2063,6 @@ fn check_path_a_chunks_and_siblings(
     }
 
     // Sub-pass C (base_sp + 2): keyset scan over `_fathomdb_vector_chunk_attrs`.
-    let sp_attrs = base_sp + 2;
     if start_sp <= sp_attrs {
         let mut after_rowid = resume_li(sp_attrs, FIRST_SQLITE_ROWID);
         let mut has_rowid = resume_pos.is_some_and(|p| p.sp == sp_attrs && p.si > 0);
@@ -2876,6 +2988,7 @@ pub(super) fn execute_streaming(
     let mut check_counts = Vec::with_capacity(request.checks.len());
     let mut findings = Vec::new();
     let mut exhausted_pos: Option<CursorPosition> = None;
+    let mut findings_truncated = false;
 
     for (idx, check) in request.checks.iter().copied().enumerate() {
         let ci = idx as u32;
@@ -2966,6 +3079,21 @@ pub(super) fn execute_streaming(
                 exhausted_pos = Some(pos);
                 break;
             }
+            Err(StepAbort::Error(EngineError::DataPlaneIntegrity(ref e)))
+                if request.unbounded
+                    && e.reason == DataPlaneIntegrityErrorReasonV1::IntegrityBoundExceeded
+                    && e.field_path == "/maxFindings" =>
+            {
+                check_counts.push(DataPlaneIntegrityCheckCountV1 {
+                    schema_version: SCHEMA_VERSION,
+                    check,
+                    checked_count: budget.checked.saturating_sub(checked_start),
+                    finding_count: u32::try_from(findings.len() - finding_start)
+                        .map_err(|_| bound_error())?,
+                });
+                findings_truncated = true;
+                break;
+            }
             Err(StepAbort::Error(err)) => return Err(err),
         }
     }
@@ -2985,6 +3113,7 @@ pub(super) fn execute_streaming(
             )?;
             (false, Some(token))
         }
+        None if findings_truncated => (false, None),
         None => (true, None),
     };
 
@@ -3268,4 +3397,231 @@ fn backfilled_multi_projection_property_fts_streaming_and_resume_match_and_catch
         unb_edge.findings, paged_edge,
         "unbounded vs resumed findings diverged on edge cases"
     );
+}
+
+#[cfg(test)]
+#[test]
+fn dep_keyset_next_query_uses_primary_key_seek_without_temp_btree() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("dep-plan.sqlite");
+    let engine = crate::Engine::open(&db_path).unwrap().engine;
+    engine.close().unwrap();
+
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    let explain_sql = format!("EXPLAIN QUERY PLAN {}", super::DEP_KEYSET_NEXT_SQL);
+    let mut stmt = conn.prepare(&explain_sql).unwrap();
+    let details: Vec<String> = stmt
+        .query_map(rusqlite::params!["default", "dep-1", 1_i64], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    let joined = details.join(" | ");
+    assert!(
+        joined.contains("SEARCH _fathomdb_source_dependencies USING INDEX"),
+        "expected indexed seek on _fathomdb_source_dependencies, got: {joined}"
+    );
+    assert!(
+        !joined.contains("TEMP B-TREE") && !joined.contains("SCAN _fathomdb_source_dependencies"),
+        "unexpected O(N^2) temp B-tree or table scan plan: {joined}"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn path_a_missing_vector_chunk_attrs_row_is_detected_by_dpi() {
+    use crate::{
+        inspect_data_plane_integrity, DataPlaneIntegrityCheckV1, DataPlaneIntegrityRequestV1,
+        Engine, InitialState, PreparedWrite, ProjectionRole, ProjectionSpec, PropertyEntityClass,
+        PropertyValue, SourceId,
+    };
+    use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity};
+    use std::sync::Arc;
+
+    struct ConstEmbedder;
+    impl Embedder for ConstEmbedder {
+        fn identity(&self) -> EmbedderIdentity {
+            EmbedderIdentity::new("const-test-emb", "1", 8)
+        }
+        fn embed(&self, _text: &str) -> Result<Vec<f32>, EmbedderError> {
+            Ok(vec![0.35355338; 8])
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("chunk-attrs-missing.sqlite");
+    {
+        let opened =
+            Engine::open_with_embedder_for_test(&db_path, Arc::new(ConstEmbedder)).unwrap();
+        let engine = opened.engine;
+        engine.configure_vector_kind_for_test("doc").unwrap();
+        engine
+            .configure_projections(
+                &[ProjectionSpec {
+                    name: "topic".into(),
+                    roles: std::collections::BTreeSet::from([ProjectionRole::Filterable]),
+                    source: None,
+                    fts: None,
+                    vector: None,
+                    entity_class: PropertyEntityClass::Node,
+                }],
+                &[],
+            )
+            .unwrap();
+        let mut props = std::collections::BTreeMap::new();
+        props.insert("topic".into(), PropertyValue::String("alpha".into()));
+        engine
+            .write(&[PreparedWrite::Node {
+                kind: "doc".into(),
+                body: "path a chunk attr detection test".into(),
+                source_id: SourceId::new("src-attrs").unwrap(),
+                logical_id: Some("note:1".into()),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: Some(props),
+            }])
+            .unwrap();
+        engine.drain(30_000).unwrap();
+        engine.close().unwrap();
+    }
+
+    // Confirm clean before corruption and verify `_fathomdb_vector_chunk_attrs` is populated.
+    let clean = inspect_data_plane_integrity(
+        &db_path,
+        DataPlaneIntegrityRequestV1::new_unbounded(None, 100).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        clean.findings.is_empty(),
+        "expected clean store before deletion: {:?}",
+        clean.findings
+    );
+
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let deleted = conn.execute("DELETE FROM _fathomdb_vector_chunk_attrs", []).unwrap();
+        assert!(deleted >= 1, "precondition: expected >= 1 _fathomdb_vector_chunk_attrs row");
+    }
+
+    // Both ActiveSearchableOrphans and ProjectionGeneration must catch the missing attr row.
+    for check in [
+        DataPlaneIntegrityCheckV1::ActiveSearchableOrphans,
+        DataPlaneIntegrityCheckV1::ProjectionGeneration,
+    ] {
+        let res = inspect_data_plane_integrity(
+            &db_path,
+            DataPlaneIntegrityRequestV1::new_unbounded(Some(vec![check]), 100).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            !res.findings.is_empty(),
+            "expected finding for deleted _fathomdb_vector_chunk_attrs in {check:?}"
+        );
+    }
+
+    // Also verify `vr.rowid != vr.write_cursor`: remap vector rowid to an offset
+    // distinct from canonical `write_cursor` and verify the finding still fires
+    // and attributes the canonical `owner_write_cursor` (not the vector rowid).
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let (old_rowid, owner_wc): (i64, i64) = conn
+            .query_row("SELECT rowid, write_cursor FROM _fathomdb_vector_rows LIMIT 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        let shifted_rowid = old_rowid + 500;
+        let rowids_blob: Vec<u8> = conn
+            .query_row("SELECT rowids_blob FROM _fathomdb_vector_chunks LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        let mut patched = rowids_blob;
+        patched[0..8].copy_from_slice(&shifted_rowid.to_le_bytes());
+        conn.execute("UPDATE _fathomdb_vector_chunks SET rowids_blob = ?1", [&patched]).unwrap();
+        conn.execute(
+            "UPDATE _fathomdb_vector_row_loc SET rowid = ?1 WHERE rowid = ?2",
+            rusqlite::params![shifted_rowid, old_rowid],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE _fathomdb_vector_f32 SET rowid = ?1 WHERE rowid = ?2",
+            rusqlite::params![shifted_rowid, old_rowid],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE _fathomdb_vector_rows SET rowid = ?1 WHERE rowid = ?2",
+            rusqlite::params![shifted_rowid, old_rowid],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE _fathomdb_vector_spans SET vector_rowid = ?1 WHERE vector_rowid = ?2",
+            rusqlite::params![shifted_rowid, old_rowid],
+        )
+        .unwrap();
+        drop(conn);
+
+        let res = inspect_data_plane_integrity(
+            &db_path,
+            DataPlaneIntegrityRequestV1::new_unbounded(
+                Some(vec![DataPlaneIntegrityCheckV1::ActiveSearchableOrphans]),
+                100,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            res.findings.iter().any(|f| {
+                f.code == crate::DataPlaneIntegrityFindingCodeV1::DenseProjectionIdentityMismatch
+                    && f.write_cursor == Some(owner_wc as u64)
+            }),
+            "expected DenseProjectionIdentityMismatch attributed to owner_wc={owner_wc} (not shifted_rowid={shifted_rowid}), got: {:?}",
+            res.findings
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn unbounded_dpi_truncates_findings_cleanly_instead_of_discarding_with_error() {
+    use crate::{
+        inspect_data_plane_integrity, DataPlaneIntegrityCheckV1, DataPlaneIntegrityRequestV1,
+        Engine,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("unbounded-findings-trunc.sqlite");
+    {
+        let engine = Engine::open(&db_path).unwrap().engine;
+        engine.close().unwrap();
+    }
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        for i in 1..=12_i64 {
+            conn.execute(
+                "INSERT INTO search_index(rowid, body, kind, write_cursor) VALUES (?1, 'orphan', 'note', ?2)",
+                rusqlite::params![1000 + i, 9000 + i],
+            )
+            .unwrap();
+        }
+    }
+
+    let req = DataPlaneIntegrityRequestV1::new_unbounded(
+        Some(vec![DataPlaneIntegrityCheckV1::ActiveSearchableOrphans]),
+        5,
+    )
+    .unwrap();
+    let res = inspect_data_plane_integrity(&db_path, req)
+        .expect("unbounded DPI must return truncated findings instead of IntegrityBoundExceeded");
+    assert_eq!(res.findings.len(), 5);
+    assert!(!res.complete);
+    assert!(res.next_cursor.is_none());
+
+    // Also verify --unbounded accepts >100 max_findings (up to 10_000).
+    let req_large = DataPlaneIntegrityRequestV1::new_unbounded(
+        Some(vec![DataPlaneIntegrityCheckV1::ActiveSearchableOrphans]),
+        250,
+    )
+    .unwrap();
+    let res_large = inspect_data_plane_integrity(&db_path, req_large).unwrap();
+    assert_eq!(res_large.findings.len(), 12);
+    assert!(res_large.complete);
 }

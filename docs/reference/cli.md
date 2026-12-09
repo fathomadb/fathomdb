@@ -70,9 +70,13 @@ quiescent route below. `safe-export` includes committed WAL data via SQLite
 `VACUUM INTO`, then writes the export manifest; occupied output/export failure
 returns 66, while an earlier open refusal retains 70/71.
 
-`check-integrity --full` may emit doctor-only finding codes such as
-`E_CORRUPT_INTEGRITY_CHECK`, `E_DANGLING_EDGE_ENDPOINT`, and
-`E_CROSS_SCOPE_EDGE_ENDPOINT` (semantic read-only edge verification).
+`check-integrity` (and `check-integrity --full`) opens via operator recovery
+admission (bypassing corrupt derived vector spans without starting autonomous
+maintenance workers) and may emit doctor-only finding codes such as
+`E_CORRUPT_INTEGRITY_CHECK`, `E_CORRUPT_VECTOR_SPANS`,
+`E_CORRUPT_VECTOR_PROJECTION`, `E_DANGLING_EDGE_ENDPOINT`, and
+`E_CROSS_SCOPE_EDGE_ENDPOINT` (semantic read-only edge and Path A vector
+verification).
 
 ### Reranker device diagnostic
 
@@ -95,8 +99,12 @@ e.g. after incomplete `bulk_non_strict` ingestion) and cross-scope active edge
 anomalies (`cross_scope_edge_endpoint`, severity `critical`) read-only without
 repairing or mutating the database.
 `--max-work` accepts 1 through 10,000 and `--max-findings` accepts 1 through
-100; pass `--resume <CURSOR>` (from `nextCursor`) to continue across bounded
-batches or `--unbounded` for a full-store offline scan. A failure returns no
+100 in bounded mode (or 1 through 10,000 with `--unbounded`); pass
+`--resume <CURSOR>` (from `nextCursor`) to continue across bounded batches or
+`--unbounded` for a full-store offline scan. Under `--unbounded`, hitting
+`--max-findings` returns exit `65` (`status: "findings"`) with the collected
+findings, `complete: false`, `nextCursor: null`, and `findingsTruncated: true`
+rather than discarding findings. A refusal returns no
 partial report. Stop every FathomDB process using the
 store first. The command requires the existing product `.lock`, refuses a
 non-empty `-wal` or `-journal`, and permits an existing `-shm` without changing

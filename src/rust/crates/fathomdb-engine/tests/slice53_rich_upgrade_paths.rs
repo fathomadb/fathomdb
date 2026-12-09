@@ -3267,3 +3267,48 @@ fn day2_lifecycle_parity_on_upgraded_37_to_41_and_39_to_41_stores() {
         );
     }
 }
+
+#[test]
+fn dirty_normal_write_fts_sanitation_is_admitted_and_cleaned_by_migrate() {
+    let dir = TempDir::new().unwrap();
+    let db = copy_golden_to_temp(&dir, 39, "dirty-fts-39.sqlite");
+    // Simulate a normal-write 0.8.32 store: `_fathomdb_fts_sanitation.phase = "dirty"`,
+    // zero owed closures, zero root debt, zero active requests.
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO _fathomdb_open_state(key, value) \
+             VALUES ('_fathomdb_fts_sanitation', '{\"version\":1,\"phase\":\"dirty\",\"family\":0,\"started\":false}')",
+            [],
+        )
+        .unwrap();
+    }
+
+    // Preflight plan and offline migrate must both succeed without PendingErasure.
+    let plan = fathomdb_engine::plan_migration_chain(&db)
+        .expect("normal-write dirty FTS must pass preflight");
+    assert_eq!(plan.from_version, 39);
+    assert_eq!(plan.to_version, SCHEMA_VERSION);
+
+    let backup_dir = dir.path().join("backups");
+    let report = migrate_to_current(&db, &backup_dir, false)
+        .expect("normal-write dirty FTS must migrate cleanly");
+    assert_eq!(report.from_version, 39);
+    assert_eq!(report.to_version, SCHEMA_VERSION);
+
+    // Post-migrate FTS sanitation state must be clean (`phase == "clean"`).
+    let conn = Connection::open(&db).unwrap();
+    let fts_raw: String = conn
+        .query_row(
+            "SELECT value FROM _fathomdb_open_state WHERE key = '_fathomdb_fts_sanitation'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let fts_json: serde_json::Value = serde_json::from_str(&fts_raw).unwrap();
+    assert_eq!(
+        fts_json.get("phase").and_then(|v| v.as_str()),
+        Some("clean"),
+        "migrate must leave normal-write dirty FTS sanitized as clean: {fts_raw}"
+    );
+}

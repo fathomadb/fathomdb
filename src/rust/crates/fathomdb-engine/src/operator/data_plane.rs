@@ -2,6 +2,21 @@ use super::*;
 use crate::errors::map_open_sqlite_error;
 use crate::open::{read_only_sqlite_uri, sqlite_uri, PendingDatabaseLock};
 
+/// Open an engine for operator-only inspection (`doctor check-integrity`) or
+/// derived projection rebuilds (`recover --rebuild-vectors` /
+/// `--rebuild-projections`) without aborting on corrupt `_fathomdb_vector_spans`
+/// or running boot-time derived-projection mutations.
+///
+/// Ordinary [`Engine::open`] still fails closed on corrupt vector spans.
+///
+/// # Errors
+///
+/// Returns [`EngineOpenError`] for header, schema, lock, or storage errors.
+#[cfg(feature = "operator")]
+pub fn open_for_recovery(path: impl Into<PathBuf>) -> Result<OpenedEngine, EngineOpenError> {
+    Engine::open_for_operator_recovery(path)
+}
+
 #[cfg(feature = "operator")]
 fn data_plane_inspection_error(
     reason: DataPlaneIntegrityErrorReasonV1,

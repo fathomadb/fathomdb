@@ -326,8 +326,6 @@ use mean::{
     identity_requires_mean_centering, read_pinned_mean_vec, recover_mean_vec_pin, MeanAccumulator,
 };
 pub use mean::{MeanRecomputeReport, MEAN_VEC_PIN_THRESHOLD};
-#[cfg(feature = "operator")]
-pub use operator::recover_complete_erasures;
 #[cfg(all(feature = "operator", any(test, feature = "migration-test-hooks")))]
 pub use operator::{
     arm_migrate_37_to_38_before_version_stamp_hook_for_test,
@@ -343,6 +341,8 @@ pub use operator::{
     MigratePlanReport, MigratePlanStep, MigratePreflightReport, MigrateReport, MigrateStepRecord,
     MigrationHistoryRow, RestoreBackupReport,
 };
+#[cfg(feature = "operator")]
+pub use operator::{open_for_recovery, recover_complete_erasures};
 pub use operator::{
     CheckIntegrityOpts, DumpProfileReport, DumpRowCountsReport, DumpSchemaReport, Finding,
     IntegrityReport, OrphanProvenanceReport, OrphanProvenanceSource, SafeExportArtifact,

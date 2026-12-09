@@ -1291,48 +1291,42 @@ pub(crate) fn member_completion(
 ) -> Result<Completion, EngineError> {
     crate::vector_spans::validate(connection, Some(cursor))?;
     let terminal: Option<String> = connection
-        .query_row(
-            "SELECT state FROM _fathomdb_projection_terminal WHERE write_cursor=?1",
-            [cursor],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT state FROM _fathomdb_projection_terminal WHERE write_cursor=?1")
+        .map_err(|_| EngineError::Storage)?
+        .query_row([cursor], |row| row.get(0))
         .optional()
         .map_err(|_| EngineError::Storage)?;
     let sidecar: Option<(u64, String)> = connection
-        .query_row(
-            "SELECT rowid,kind FROM _fathomdb_vector_rows WHERE write_cursor=?1",
-            [cursor],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+        .prepare_cached("SELECT rowid,kind FROM _fathomdb_vector_rows WHERE write_cursor=?1")
+        .map_err(|_| EngineError::Storage)?
+        .query_row([cursor], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()
         .map_err(|_| EngineError::Storage)?;
     let physical: Option<(String, String)> = connection
-        .query_row(
+        .prepare_cached(
             "SELECT vc.source_type, vc.kind
              FROM _fathomdb_vector_row_loc vrl
              JOIN _fathomdb_vector_chunks vc ON vc.chunk_id = vrl.chunk_id
              JOIN _fathomdb_vector_f32 vf ON vf.rowid = vrl.rowid
              WHERE vrl.rowid = ?1",
-            [cursor],
-            |row| Ok((row.get(0)?, row.get(1)?)),
         )
+        .map_err(|_| EngineError::Storage)?
+        .query_row([cursor], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()
         .map_err(|_| EngineError::Storage)?;
     let has_any_physical: bool = physical.is_some()
         || connection
-            .query_row(
+            .prepare_cached(
                 "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc WHERE rowid = ?1)
                      OR EXISTS(SELECT 1 FROM _fathomdb_vector_f32 WHERE rowid = ?1)",
-                [cursor],
-                |row| row.get(0),
             )
+            .map_err(|_| EngineError::Storage)?
+            .query_row([cursor], |row| row.get(0))
             .map_err(|_| EngineError::Storage)?;
     let enrolled: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_kinds WHERE kind=?1)",
-            [expected_kind],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_kinds WHERE kind=?1)")
+        .map_err(|_| EngineError::Storage)?
+        .query_row([expected_kind], |row| row.get(0))
         .map_err(|_| EngineError::Storage)?;
 
     let expected_source_type = if is_edge {
@@ -1400,11 +1394,9 @@ pub(crate) fn physical_member_completion_at(
         return Ok(None);
     };
     let is_edge: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM canonical_edges WHERE write_cursor=?1)",
-            [cursor],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM canonical_edges WHERE write_cursor=?1)")
+        .map_err(|_| EngineError::Storage)?
+        .query_row([cursor], |row| row.get(0))
         .map_err(|_| EngineError::Storage)?;
     member_completion(connection, cursor, &kind, is_edge, runtime_state).map(Some)
 }

@@ -4,7 +4,7 @@ use std::{
 };
 
 use fathomdb::{
-    CompleteErasuresReport, CorruptionLocator, DataPlaneIntegrityErrorReasonV1,
+    open_for_recovery, CompleteErasuresReport, CorruptionLocator, DataPlaneIntegrityErrorReasonV1,
     DataPlaneIntegrityResultV1, DumpProfileReport, DumpRowCountsReport, DumpSchemaReport, Engine,
     EngineError, EngineOpenError, ExciseRecordReport, ExciseReport, Finding, IntegrityReport,
     MeanRecomputeReport, OrphanProvenanceReport, PendingErasure, RebuildKind, RebuildReport,
@@ -65,6 +65,23 @@ where
     }
 }
 
+pub(crate) fn run_doctor_verb_recovery<F>(db_path: &std::path::Path, verb: &str, f: F) -> i32
+where
+    F: FnOnce(&Engine) -> Result<(Value, CliOutcome), EngineError>,
+{
+    let opened = match open_for_recovery(db_path.to_path_buf()) {
+        Ok(o) => o,
+        Err(err) => return emit_engine_open_error(verb, &err),
+    };
+    match f(&opened.engine) {
+        Ok((value, outcome)) => {
+            println!("{value}");
+            outcome_to_exit_code(outcome)
+        }
+        Err(err) => emit_engine_error(verb, &err),
+    }
+}
+
 /// Open the engine for `recover`, invoke `f`, print the JSON, and map the
 /// outcome to `RECOVERY_ACCEPTED_LOSS` (64) on success.
 pub(crate) fn wire_recover<F>(db_path: &std::path::Path, sub_verb: &str, f: F) -> i32
@@ -72,6 +89,25 @@ where
     F: FnOnce(&Engine) -> Result<Value, EngineError>,
 {
     let opened = match Engine::open(db_path.to_path_buf()) {
+        Ok(o) => o,
+        Err(err) => return emit_engine_open_error(sub_verb, &err),
+    };
+    match f(&opened.engine) {
+        Ok(value) => {
+            println!("{value}");
+            outcome_to_exit_code(CliOutcome::RecoveryAcceptedLoss)
+        }
+        Err(err) => emit_engine_error(sub_verb, &err),
+    }
+}
+
+/// Open the engine using operator recovery admission (bypassing corrupt derived
+/// vector spans) for `recover --rebuild-vectors` / `--rebuild-projections`.
+pub(crate) fn wire_recover_for_rebuild<F>(db_path: &std::path::Path, sub_verb: &str, f: F) -> i32
+where
+    F: FnOnce(&Engine) -> Result<Value, EngineError>,
+{
+    let opened = match open_for_recovery(db_path.to_path_buf()) {
         Ok(o) => o,
         Err(err) => return emit_engine_open_error(sub_verb, &err),
     };
@@ -325,24 +361,29 @@ pub(crate) fn data_plane_integrity_outcome(
             })
         })
         .collect::<Vec<_>>();
+    let findings_truncated = !report.complete && report.next_cursor.is_none();
+    let mut report_obj = json!({
+        "schemaVersion": report.schema_version,
+        "readBoundary": {
+            "schemaVersion": report.read_boundary.schema_version,
+            "effectiveAtEpochS": report.read_boundary.effective_at_epoch_s,
+            "observedWriteBoundary": report.read_boundary.observed_write_boundary.to_string(),
+            "dependencyGeneration": report.read_boundary.dependency_generation.to_string(),
+            "projectionGenerationId": report.read_boundary.projection_generation_id,
+        },
+        "checkCounts": check_counts,
+        "checkedCount": report.checked_count,
+        "findings": findings,
+        "complete": report.complete,
+        "nextCursor": report.next_cursor,
+    });
+    if findings_truncated {
+        report_obj["findingsTruncated"] = json!(true);
+    }
     let body = json!({
         "schemaVersion": "fathomdb.doctor.data-plane-integrity.v1",
         "status": status,
-        "report": {
-            "schemaVersion": report.schema_version,
-            "readBoundary": {
-                "schemaVersion": report.read_boundary.schema_version,
-                "effectiveAtEpochS": report.read_boundary.effective_at_epoch_s,
-                "observedWriteBoundary": report.read_boundary.observed_write_boundary.to_string(),
-                "dependencyGeneration": report.read_boundary.dependency_generation.to_string(),
-                "projectionGenerationId": report.read_boundary.projection_generation_id,
-            },
-            "checkCounts": check_counts,
-            "checkedCount": report.checked_count,
-            "findings": findings,
-            "complete": report.complete,
-            "nextCursor": report.next_cursor,
-        },
+        "report": report_obj,
     });
     (body, if has_findings { CliOutcome::Findings } else { CliOutcome::Clean })
 }

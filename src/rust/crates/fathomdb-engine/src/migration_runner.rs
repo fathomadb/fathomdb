@@ -1705,6 +1705,35 @@ where
         }
     }
 
+    // Finding 8: when zero erasures are owed and the only residual FTS state is
+    // normal-write `phase == "dirty"` (`retained-terms`), sanitize FTS5 cleanly
+    // under the exclusive migration lock (post-backup) so upgraded stores land
+    // with `phase == "clean"` and pass `doctor check-integrity --full`.
+    if physical_erasure::has_dirty_fts_only(&connection).map_err(|_| MigrateError {
+        code: MigrateErrorCode::DatabaseInvalid,
+        message: "failed to inspect FTS sanitation state after schema upgrade".to_string(),
+        seen_version: Some(target_version),
+        preflight: Some(stage2.preflight),
+        backup_path: Some(backup_path.clone()),
+        backup_sha256: Some(backup_sha256.clone()),
+        completed_steps: completed_steps.clone(),
+        failed_step: None,
+    })? {
+        physical_erasure::sanitize_dirty_fts_for_migration(&connection).map_err(|_| {
+            MigrateError {
+                code: MigrateErrorCode::DatabaseInvalid,
+                message: "failed to sanitize dirty FTS5 retained terms during migration"
+                    .to_string(),
+                seen_version: Some(target_version),
+                preflight: Some(stage2.preflight),
+                backup_path: Some(backup_path.clone()),
+                backup_sha256: Some(backup_sha256.clone()),
+                completed_steps: completed_steps.clone(),
+                failed_step: None,
+            }
+        })?;
+    }
+
     // Stage 6: Post-chain WAL truncation, PRAGMA foreign_key_check, and schema invariants.
     if let Err(mut err) = checkpoint_truncate_quiescent(&connection, canonical_path, target_version)
     {
@@ -2446,7 +2475,7 @@ fn check_no_unfinished_erasures(conn: &Connection, from_version: u32) -> Result<
             "could not inspect pending physical dependency closures",
         )
     })?;
-    let physical_debt_count = physical_erasure::count_physical_debt(conn).map_err(|_| {
+    let physical_debt_count = physical_erasure::count_active_physical_debt(conn).map_err(|_| {
         MigrateError::simple(
             MigrateErrorCode::DatabaseInvalid,
             "could not inspect physical erasure diagnostics",

@@ -5,9 +5,9 @@ mod data_plane;
 #[cfg(feature = "operator")]
 mod migrate;
 #[cfg(feature = "operator")]
-pub use data_plane::recover_complete_erasures;
-#[cfg(feature = "operator")]
 pub use data_plane::{inspect_data_plane_integrity, recover_truncate_wal};
+#[cfg(feature = "operator")]
+pub use data_plane::{open_for_recovery, recover_complete_erasures};
 #[cfg(all(feature = "operator", any(test, feature = "migration-test-hooks")))]
 pub use migrate::{
     arm_migrate_37_to_38_before_version_stamp_hook_for_test,
@@ -230,7 +230,7 @@ impl Engine {
         Ok(IntegrityReport {
             physical: physical_section(connection, opts.full),
             logical: logical_section(connection),
-            semantic: semantic_section(connection),
+            semantic: semantic_section(connection, opts.full),
         })
     }
 
@@ -576,7 +576,7 @@ fn logical_section(connection: &Connection) -> Section {
 }
 
 #[cfg(feature = "operator")]
-fn semantic_section(connection: &Connection) -> Section {
+fn semantic_section(connection: &Connection, full: bool) -> Section {
     let mut findings = Vec::new();
     match load_default_profile(connection) {
         Ok(_) => {}
@@ -604,6 +604,80 @@ fn semantic_section(connection: &Connection) -> Section {
             doc_anchor: "design/recovery.md#schema-inconsistent",
             detail: format!("edge endpoint integrity probe failed: {err}"),
         }),
+    }
+    if crate::vector_spans::validate(connection, None).is_err() {
+        findings.push(Finding {
+            code: "E_CORRUPT_VECTOR_SPANS",
+            stage: "VectorSpans",
+            locator: CorruptionLocator::TableRow { table: "_fathomdb_vector_spans", rowid: 0 },
+            doc_anchor: "design/recovery.md#rebuild-vectors",
+            detail: "vector span tuple is partial or mismatched; run `fathomdb recover --accept-data-loss --rebuild-vectors`"
+                .to_string(),
+        });
+    }
+    let schema_ver =
+        connection.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0)).unwrap_or(0);
+    if schema_ver >= 41 {
+        match connection.query_row(
+            "SELECT
+                (SELECT COUNT(*) FROM _fathomdb_vector_rows),
+                (SELECT COUNT(*) FROM _fathomdb_vector_row_loc),
+                (SELECT COUNT(*) FROM _fathomdb_vector_f32),
+                (SELECT COALESCE(SUM(live_count), 0) FROM _fathomdb_vector_chunks)",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            },
+        ) {
+            Ok((vr, loc, f32_cnt, chunk_live))
+                if vr != loc || vr != f32_cnt || vr != chunk_live =>
+            {
+                findings.push(Finding {
+                    code: "E_CORRUPT_VECTOR_PROJECTION",
+                    stage: "VectorProjection",
+                    locator: CorruptionLocator::TableRow {
+                        table: "_fathomdb_vector_chunks",
+                        rowid: 0,
+                    },
+                    doc_anchor: "design/recovery.md#rebuild-vectors",
+                    detail: format!(
+                        "Path A vector table count mismatch (rows={vr}, row_loc={loc}, f32={f32_cnt}, chunk_live={chunk_live}); run `fathomdb recover --accept-data-loss --rebuild-vectors`"
+                    ),
+                });
+            }
+            Ok(_) => {
+                if full && load_default_profile(connection).is_ok() {
+                    if let Err(err) =
+                        crate::packed_vector::PackedVectorStore::verify_integrity(connection)
+                    {
+                        findings.push(Finding {
+                            code: "E_CORRUPT_VECTOR_PROJECTION",
+                            stage: "VectorProjection",
+                            locator: CorruptionLocator::TableRow {
+                                table: "_fathomdb_vector_chunks",
+                                rowid: 0,
+                            },
+                            doc_anchor: "design/recovery.md#rebuild-vectors",
+                            detail: format!(
+                                "Path A vector chunk integrity check failed ({err}); run `fathomdb recover --accept-data-loss --rebuild-vectors`"
+                            ),
+                        });
+                    }
+                }
+            }
+            Err(err) => findings.push(Finding {
+                code: "E_CORRUPT_VECTOR_PROJECTION",
+                stage: "VectorProjection",
+                locator: locator_from_rusqlite_error(&err),
+                doc_anchor: "design/recovery.md#rebuild-vectors",
+                detail: format!("Path A vector projection probe failed: {err}"),
+            }),
+        }
     }
     if findings.is_empty() {
         Section::Clean

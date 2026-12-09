@@ -2488,7 +2488,7 @@ fn check_no_unfinished_erasures(conn: &Connection, from_version: u32) -> Result<
         return Err(MigrateError {
             code: MigrateErrorCode::PendingErasure,
             message: format!(
-                "refusing upgrade with unfinished erasure obligations (pending_closures={}, physical_debt={}, active_requests={}, pending_redactions={}); complete physical debt using the source release's `fathomdb recover --accept-data-loss --complete-erasures` (or attach the original telemetry sink on the source Engine for redaction debt) before running `migrate`",
+                "refusing upgrade with unfinished erasure obligations (pending_closures={}, physical_debt={}, active_requests={}, pending_redactions={}); complete activated physical debt using the source release's `fathomdb recover --accept-data-loss --complete-erasures` (this recovery path bypasses `physical_admission` size ceilings, so it succeeds even on stores that previously hit pre-0.8.36 metadata/row caps; unadmitted `phase='queued'` requests are preserved automatically across `migrate`; attach the original telemetry sink on the source Engine for redaction debt) before running `migrate`",
                 pending_closures.len(),
                 physical_debt_count,
                 active_requests,

@@ -255,3 +255,16 @@ stores using their supported old product procedures. This API promises no
 immediate revocation, completion deadline, backup deletion or universal storage
 remanence. TypeScript uses camelCase methods and fields with the same outcome
 values; Rust exposes typed matching enums.
+
+### Upgrading stores with pending or queued erasures
+
+If `fathomdb migrate` fails closed with `E_MIGRATE_PENDING_ERASURE` while
+upgrading from a pre-`0.8.36` release (such as `0.8.32` Schema `39` on a store
+that previously hit the retired `64 MiB` metadata or `2 MiB` row
+`physical_admission` caps), **there is no catch-22**:
+
+| Erasure state on the legacy store | What `fathomdb migrate` does | Operator procedure |
+| --- | --- | --- |
+| Unadmitted `phase='queued'` request | **Preserves intact** across `37..=40 -> 41` (`HITL-3`). | Upgrade directly with `fathomdb migrate`, then complete the queued request on `0.8.36` (where whole-DB metadata/row ceilings are retired). |
+| Activated physical debt (`physical_debt > 0`, `pending_closures > 0`, or `executing`/`sanitizing`/`finalizing` request) | Fails closed (`E_MIGRATE_PENDING_ERASURE`) before backup or DDL. | Run the **source release's** `fathomdb recover --accept-data-loss --complete-erasures <db_path>` first, then re-run `fathomdb migrate`. Because deletion already committed, `--complete-erasures` **never runs `physical_admission` size checks** and succeeds even on stores with `> 64 MiB` metadata or `> 2 MiB` rows. |
+| Pending telemetry redaction (`pending_redactions > 0`) | Fails closed (`E_MIGRATE_PENDING_ERASURE`). | Restore access to the original telemetry sink and complete redaction on the source release before upgrading. |

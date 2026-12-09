@@ -1047,3 +1047,29 @@ fn migrate_refuses_deleted_node_with_active_historical_row_and_cross_scope_edges
     assert_eq!(body2["code"], "E_MIGRATE_DANGLING_EDGES");
     assert!(body2["preflight"]["dangling_edge_endpoints"].as_u64().unwrap_or(0) >= 2);
 }
+
+#[test]
+fn cli_help_advertises_schema_41_and_no_stale_schema_40_ranges() {
+    for args in [
+        &["--help"][..],
+        &["migrate", "--help"][..],
+        &["export", "--help"][..],
+        &["import", "--help"][..],
+    ] {
+        let (code, stdout, stderr) = run_cli_raw(args);
+        assert_eq!(code, 0, "args={args:?} stderr={stderr}");
+        assert!(
+            !stdout.contains("Schema 40")
+                && !stdout.contains("Schema-40")
+                && !stdout.contains("37..=39"),
+            "stale pre-0.8.36 schema version in `fathomdb {}`: {stdout}",
+            args.join(" ")
+        );
+    }
+    let (_, root_help, _) = run_cli_raw(&["--help"]);
+    assert!(root_help.contains("Schema-37..=40") && root_help.contains("Schema 41"), "{root_help}");
+    let (_, export_help, _) = run_cli_raw(&["export", "--help"]);
+    assert!(export_help.contains("Schema-41"), "{export_help}");
+    let (_, import_help, _) = run_cli_raw(&["import", "--help"]);
+    assert!(import_help.contains("Schema-41"), "{import_help}");
+}

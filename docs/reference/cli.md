@@ -302,10 +302,15 @@ plus its latest-state row.
 
 `fathomdb recover --accept-data-loss --complete-erasures --json ./store.sqlite`
 finishes owed activated cleanup; it does not activate arbitrary queued intent.
-It retains exact current-schema admission, original-sink reconciliation and WAL
-truncation prerequisites. Unavailable original sinks or pinned external readers
-remain incomplete outcomes, not success. Ordinary recovery exit classes below
-apply. See [erasure](../operations/erasure.md#schedule-an-explicit-maintenance-window).
+Because the native rows have already been deleted, `--complete-erasures`
+**bypasses `physical_admission` size ceilings** (so on pre-`0.8.36` releases it
+clears activated `physical_debt`, `pending_closures`, and
+`executing`/`sanitizing`/`finalizing` requests even on stores that previously
+hit `64 MiB` metadata or `2 MiB` row admission caps). It retains exact
+current-schema admission, original-sink reconciliation and WAL truncation
+prerequisites. Unavailable original sinks or pinned external readers remain
+incomplete outcomes, not success. Ordinary recovery exit classes below apply.
+See [erasure](../operations/erasure.md#schedule-an-explicit-maintenance-window).
 
 Projection/vector rebuild is not certified numerical compatibility repair. In
 particular, no-provider rebuild of previously dense state has a known limitation:
@@ -360,7 +365,15 @@ Execution guarantees:
 3. Fails closed (`exit 70`, `E_MIGRATE_PENDING_ERASURE`) before backup or DDL if
    any active/incomplete physical erasure closure, root/FTS sanitization debt,
    or pending telemetry redaction row exists; preserves `phase='queued'`
-   erasure requests across `migrate` (`HITL-3`).
+   erasure requests across `migrate` (`HITL-3`). When
+   `E_MIGRATE_PENDING_ERASURE` reports activated physical debt
+   (`physical_debt > 0`, `pending_closures > 0`, or `active_requests > 0`), run
+   the source release's
+   `fathomdb recover --accept-data-loss --complete-erasures <db_path>` first —
+   it completes post-delete WAL/sanitation debt without running
+   `physical_admission` size ceilings, even on stores that previously hit
+   pre-`0.8.36` metadata or row-size caps (see
+   [Upgrading stores with pending or queued erasures](../operations/erasure.md#upgrading-stores-with-pending-or-queued-erasures)).
 4. Runs read-only edge-endpoint preflight reporting both
    `dangling_edge_endpoints` and `superseded_edge_endpoints`, failing closed
    (`exit 70`, `E_MIGRATE_DANGLING_EDGES`) whenever `dangling_edge_endpoints > 0`
@@ -406,7 +419,7 @@ archive with bounded RSS and mandatory closures:
   symlink / non-regular file (`E_LOGICAL_EXPORT_DATABASE_INVALID`), and refuses
   pre-existing or symlinked `--out` paths (`exit 66`).
 - **Import flags:** `fathomdb import` validates every `manifest.json` SHA-256
-  and byte length, creates a fresh Schema `40` target store (refusing
+  and byte length, creates a fresh Schema `41` target store (refusing
   pre-existing `<new_db_path>` or companion files with `exit 66`), defaults to
   `--auto-vacuum incremental` (enabling online `compact`; pass `none` to keep
   `PRAGMA auto_vacuum = NONE`), and optionally reuses exported vectors via

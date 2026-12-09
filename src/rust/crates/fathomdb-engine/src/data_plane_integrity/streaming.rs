@@ -159,6 +159,8 @@ fn find_property_fts_rows(
     attr_name: &str,
     hint_rowid: &mut i64,
     hint_started: &mut bool,
+    eof_from_start: &mut bool,
+    started_at_beginning: bool,
 ) -> Result<Vec<Option<String>>, EngineError> {
     const NEXT_GE_SQL: &str = "SELECT rowid, write_cursor, attr_name, attr_value \
                                FROM property_search_index \
@@ -166,7 +168,13 @@ fn find_property_fts_rows(
     const NEXT_GT_SQL: &str = "SELECT rowid, write_cursor, attr_name, attr_value \
                                FROM property_search_index \
                                WHERE rowid > ?1 ORDER BY rowid LIMIT 1";
-    // Advance monotonic O(N) hint pointer while physical write_cursor < cursor.
+    if *eof_from_start {
+        return Ok(Vec::new());
+    }
+    // Advance monotonic O(N) hint pointer across `property_search_index`,
+    // skipping rows belonging to other `attr_name`s so both interleaved
+    // (`(wc, attr)`) and per-projection backfilled (`(attr, wc)`) tables stay
+    // strictly O(N) without falling back to full FTS5 table scans.
     let mut results = Vec::new();
     let mut matched_cursor = false;
     loop {
@@ -180,8 +188,18 @@ fn find_property_fts_rows(
             .optional()
             .map_err(|_| EngineError::Storage)?;
         let Some((Some(rid), p_wc, p_attr, p_val)) = row else {
+            if started_at_beginning && !matched_cursor && results.is_empty() {
+                // Reached EOF from the start of `property_search_index` without
+                // ever advancing past a greater cursor for `attr_name`.
+                *eof_from_start = true;
+            }
             break;
         };
+        if p_attr.as_deref() != Some(attr_name) {
+            *hint_rowid = rid;
+            *hint_started = true;
+            continue;
+        }
         match p_wc {
             Some(wc) if wc < cursor => {
                 *hint_rowid = rid;
@@ -192,9 +210,7 @@ fn find_property_fts_rows(
                 *hint_rowid = rid;
                 *hint_started = true;
                 matched_cursor = true;
-                if p_attr.as_deref() == Some(attr_name) {
-                    results.push(p_val);
-                }
+                results.push(p_val);
                 continue;
             }
             _ => {
@@ -204,6 +220,9 @@ fn find_property_fts_rows(
     }
     if matched_cursor && !results.is_empty() {
         return Ok(results);
+    }
+    if *eof_from_start {
+        return Ok(Vec::new());
     }
     let mut stmt = connection
         .prepare_cached(
@@ -1210,25 +1229,21 @@ fn run_active_searchable_orphans(
         .collect();
 
     if start_sp <= 11 && !node_projs.is_empty() {
+        let has_source_deps = source_dependencies_present(connection)?;
         let start_prop_idx = if resume_pos.is_some_and(|p| p.sp == 11) {
             resume_pos.unwrap().si as usize
         } else {
             0
         };
         for (prop_idx, (name, stored)) in node_projs.iter().enumerate().skip(start_prop_idx) {
-            let mut after_cursor =
-                if resume_pos.is_some_and(|p| p.sp == 11 && p.si as usize == prop_idx) {
-                    resume_pos.unwrap().li
-                } else {
-                    0
-                };
+            let resumed_this_prop =
+                resume_pos.is_some_and(|p| p.sp == 11 && p.si as usize == prop_idx);
+            let mut after_cursor = if resumed_this_prop { resume_pos.unwrap().li } else { 0 };
             let mut prop_fts_hint_rowid =
-                if resume_pos.is_some_and(|p| p.sp == 11 && p.si as usize == prop_idx) {
-                    resume_pos.unwrap().li2
-                } else {
-                    FIRST_SQLITE_ROWID
-                };
+                if resumed_this_prop { resume_pos.unwrap().li2 } else { FIRST_SQLITE_ROWID };
             let mut prop_fts_hint_started = prop_fts_hint_rowid > FIRST_SQLITE_ROWID;
+            let mut prop_fts_eof_from_start = false;
+            let prop_fts_started_at_beginning = !resumed_this_prop && !prop_fts_hint_started;
             loop {
                 let next_row: Option<(
                     i64,
@@ -1269,15 +1284,17 @@ fn run_active_searchable_orphans(
                     continue;
                 }
                 let cursor_u64 = u64::try_from(cursor).map_err(|_| EngineError::Storage)?;
-                if !crate::dependency_closure::projection_owner_is_eligible_at(
-                    connection,
-                    cursor_u64,
-                    effective_at_epoch_s,
-                )? {
+                if has_source_deps
+                    && !crate::dependency_closure::projection_owner_is_eligible_at(
+                        connection,
+                        cursor_u64,
+                        effective_at_epoch_s,
+                    )?
+                {
                     continue;
                 }
-                if stored.wants_eav() {
-                    if let Some(expected_val) = crate::extract_scalar_attribute_with_properties(
+                let expected_scalar = if stored.wants_eav() || stored.wants_property_fts() {
+                    crate::extract_scalar_attribute_with_properties(
                         connection,
                         &body,
                         properties.as_ref(),
@@ -1285,7 +1302,11 @@ fn run_active_searchable_orphans(
                         stored,
                     )
                     .map_err(|_| EngineError::Storage)?
-                    {
+                } else {
+                    None
+                };
+                if stored.wants_eav() {
+                    if let Some(expected_val) = expected_scalar.as_ref() {
                         let mut stmt = connection
                             .prepare_cached(
                                 "SELECT attr_value FROM canonical_attributes \
@@ -1321,21 +1342,15 @@ fn run_active_searchable_orphans(
                     }
                 }
                 if stored.wants_property_fts() {
-                    if let Some(expected_val) = crate::extract_scalar_attribute_with_properties(
-                        connection,
-                        &body,
-                        properties.as_ref(),
-                        name,
-                        stored,
-                    )
-                    .map_err(|_| EngineError::Storage)?
-                    {
+                    if let Some(expected_val) = expected_scalar.as_ref() {
                         let actuals = find_property_fts_rows(
                             connection,
                             cursor,
                             name.as_str(),
                             &mut prop_fts_hint_rowid,
                             &mut prop_fts_hint_started,
+                            &mut prop_fts_eof_from_start,
+                            prop_fts_started_at_beginning,
                         )?;
                         if actuals.is_empty() {
                             let mut item = finding(
@@ -2089,17 +2104,13 @@ fn scan_attribute_physical_orphans(
          WHERE rowid > ?1 ORDER BY rowid LIMIT 1"
     );
     let is_fts = table_name == "property_search_index";
-    let mut prev_cursor: Option<i64> = if is_fts && has_rowid {
-        connection
-            .prepare_cached("SELECT write_cursor FROM property_search_index WHERE rowid = ?1")
-            .map_err(|_| EngineError::Storage)?
-            .query_row([after_rowid], |row| Ok(integer_value(row, 0)))
-            .optional()
-            .map_err(|_| EngineError::Storage)?
-            .flatten()
-    } else {
-        None
-    };
+    let has_source_deps = source_dependencies_present(connection)?;
+    let resumed_mid_table = is_fts && start_has_rowid;
+    // Per-`attr_name` monotonic cursor tracker `(max_cursor, last_cursor)` so
+    // per-projection backfilled `property_search_index` tables (where `attr_b`
+    // is appended after `attr_a` with lower `write_cursor`s) stay O(N) instead
+    // of falling back to an O(N^2) FTS5 scan on every row.
+    let mut per_attr_order: BTreeMap<String, (Option<i64>, Option<i64>)> = BTreeMap::new();
     loop {
         let scan_sql = if has_rowid { &scan_gt_sql } else { &scan_ge_sql };
         let next_row: Option<(Option<i64>, Option<i64>, Option<String>)> = connection
@@ -2153,11 +2164,13 @@ fn scan_attribute_physical_orphans(
                 if (is_fts && stored.wants_property_fts()) || (!is_fts && stored.wants_eav()) =>
             {
                 let cursor_u64 = u64::try_from(cursor).map_err(|_| EngineError::Storage)?;
-                if !crate::dependency_closure::projection_owner_is_eligible_at(
-                    connection,
-                    cursor_u64,
-                    effective_at_epoch_s,
-                )? {
+                if has_source_deps
+                    && !crate::dependency_closure::projection_owner_is_eligible_at(
+                        connection,
+                        cursor_u64,
+                        effective_at_epoch_s,
+                    )?
+                {
                     false
                 } else {
                     let node: Option<(String, Option<crate::PropertyMap>, String, Option<i64>)> =
@@ -2195,12 +2208,47 @@ fn scan_attribute_physical_orphans(
             }
             _ => false,
         };
-        let out_of_order = is_fts && max_cursor.is_some_and(|m| cursor <= m);
-        let is_adjacent_same_cursor = is_fts && prev_cursor == Some(cursor);
-        if is_fts {
+        let (out_of_order, is_adjacent_same_cursor) = if is_fts {
             max_cursor = Some(max_cursor.map_or(cursor, |m| m.max(cursor)));
-            prev_cursor = Some(cursor);
-        }
+            let entry = if let Some(existing) = per_attr_order.get_mut(&attr_name) {
+                existing
+            } else {
+                // On a resumed page, initialize this `attr_name`'s exact prior
+                // `(MAX(write_cursor), last_valid_write_cursor)` over valid
+                // nonnegative integer cursors at most once per `attr_name` so
+                // resumed pages match `--unbounded` even across interleaved
+                // multi-attribute duplicates or earlier corrupt TEXT/BLOB rows.
+                let (prior_max, prior_prev) = if resumed_mid_table {
+                    connection
+                        .prepare_cached(
+                            "SELECT \
+                               MAX(write_cursor), \
+                               (SELECT write_cursor FROM property_search_index \
+                                WHERE attr_name=?1 AND rowid < ?2 \
+                                  AND typeof(write_cursor)='integer' AND write_cursor >= 0 \
+                                ORDER BY rowid DESC LIMIT 1) \
+                             FROM property_search_index \
+                             WHERE attr_name=?1 AND rowid < ?2 \
+                               AND typeof(write_cursor)='integer' AND write_cursor >= 0",
+                        )
+                        .map_err(|_| EngineError::Storage)?
+                        .query_row(rusqlite::params![&attr_name, rowid], |r| {
+                            Ok((integer_value(r, 0), integer_value(r, 1)))
+                        })
+                        .map_err(|_| EngineError::Storage)?
+                } else {
+                    (None, None)
+                };
+                per_attr_order.entry(attr_name.clone()).or_insert((prior_max, prior_prev))
+            };
+            let ooo = entry.0.is_some_and(|m| cursor <= m);
+            let adj = entry.1 == Some(cursor);
+            entry.0 = Some(entry.0.map_or(cursor, |m| m.max(cursor)));
+            entry.1 = Some(cursor);
+            (ooo, adj)
+        } else {
+            (false, false)
+        };
         if expected {
             // Active canonical owner expects `(cursor, attr_name)`. Adjacent
             // duplicates were already checked in `sp = 11`; check non-adjacent
@@ -2992,5 +3040,232 @@ fn cpv_keyset_next_query_uses_primary_key_seek_without_temp_btree() {
     assert!(
         !joined.contains("TEMP B-TREE") && !joined.contains("MULTI-INDEX OR"),
         "unexpected O(N^2) temp B-tree or MULTI-INDEX OR plan: {joined}"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn backfilled_multi_projection_property_fts_streaming_and_resume_match_and_catch_duplicates() {
+    use crate::{
+        inspect_data_plane_integrity, DataPlaneIntegrityCheckV1, DataPlaneIntegrityFindingCodeV1,
+        DataPlaneIntegrityRequestV1, Engine, InitialState, PreparedWrite, ProjectionRole,
+        ProjectionSpec, PropertyEntityClass, PropertyValue, SourceId,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("backfill-prop-fts.sqlite");
+    let engine = Engine::open(&db_path).unwrap().engine;
+    let searchable = |name: &str| ProjectionSpec {
+        name: name.into(),
+        roles: std::collections::BTreeSet::from([ProjectionRole::Searchable]),
+        source: None,
+        fts: Some(crate::ProjectionFts::default()),
+        vector: None,
+        entity_class: PropertyEntityClass::Node,
+    };
+    engine.configure_projections(&[searchable("attr_a")], &[]).unwrap();
+
+    let mut writes = Vec::new();
+    for i in 0..40_u32 {
+        let mut props = std::collections::BTreeMap::new();
+        props.insert("attr_a".into(), PropertyValue::String(format!("alpha-{i}")));
+        props.insert("attr_b".into(), PropertyValue::String(format!("beta-{i}")));
+        writes.push(PreparedWrite::Node {
+            kind: "note".into(),
+            body: format!("plain prose body {i} without json braces"),
+            source_id: SourceId::new("src-backfill").unwrap(),
+            logical_id: Some(format!("node-{i}")),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(props),
+        });
+    }
+    engine.write(&writes).unwrap();
+
+    // Register `attr_b` AFTER ingest so `property_search_index` backfills
+    // `attr_b` rows at higher rowids than `attr_a` (non-globally-monotonic
+    // `write_cursor` order across `attr_name`s).
+    engine.configure_projections(&[searchable("attr_a"), searchable("attr_b")], &[]).unwrap();
+    engine.close().unwrap();
+
+    // Confirm precondition: `property_search_index` actually has 80 rows with
+    // all backfilled `attr_b` rows at strictly higher rowids than `attr_a`.
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let total: i64 =
+            conn.query_row("SELECT COUNT(*) FROM property_search_index", [], |r| r.get(0)).unwrap();
+        let max_a: i64 = conn
+            .query_row(
+                "SELECT MAX(rowid) FROM property_search_index WHERE attr_name = 'attr_a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let min_b: i64 = conn
+            .query_row(
+                "SELECT MIN(rowid) FROM property_search_index WHERE attr_name = 'attr_b'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(total, 80);
+        assert!(
+            min_b > max_a,
+            "expected backfilled attr_b after attr_a: min_b={min_b} max_a={max_a}"
+        );
+    }
+
+    let run_paged = |path: &std::path::Path| {
+        let mut cursor: Option<String> = None;
+        let mut findings = Vec::new();
+        let mut pages = 0usize;
+        loop {
+            let mut req = DataPlaneIntegrityRequestV1::new(
+                vec![DataPlaneIntegrityCheckV1::ActiveSearchableOrphans],
+                15,
+                100,
+            )
+            .unwrap();
+            if let Some(token) = cursor.take() {
+                req = req.with_resume_cursor(token);
+            }
+            let res = inspect_data_plane_integrity(path, req).unwrap();
+            findings.extend(res.findings);
+            pages += 1;
+            if res.complete {
+                assert!(res.next_cursor.is_none());
+                break;
+            }
+            cursor = res.next_cursor;
+            assert!(cursor.is_some());
+        }
+        assert!(pages >= 4, "expected multi-page resume across backfilled FTS, got {pages}");
+        findings
+    };
+
+    let unb_req = || {
+        let mut req = DataPlaneIntegrityRequestV1::new(
+            vec![DataPlaneIntegrityCheckV1::ActiveSearchableOrphans],
+            10_000,
+            100,
+        )
+        .unwrap();
+        req.unbounded = true;
+        req
+    };
+
+    let unb_clean = inspect_data_plane_integrity(&db_path, unb_req()).unwrap();
+    assert!(unb_clean.complete && unb_clean.findings.is_empty(), "{unb_clean:?}");
+    assert!(run_paged(&db_path).is_empty());
+
+    // Inject a non-adjacent out-of-order duplicate for `attr_b` at the tail of
+    // `property_search_index` (separated by many rows across resume boundaries)
+    // and verify both `--unbounded` and `--resume` detect the exact same finding.
+    let dup_cursor: i64 = {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let wc: i64 = conn
+            .query_row(
+                "SELECT write_cursor FROM canonical_nodes WHERE logical_id = 'node-3'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO property_search_index(attr_name, attr_value, write_cursor) VALUES ('attr_b', 'beta-3', ?1)",
+            [wc],
+        )
+        .unwrap();
+        wc
+    };
+
+    let unb_dup = inspect_data_plane_integrity(&db_path, unb_req()).unwrap();
+    let paged_dup = run_paged(&db_path);
+    assert_eq!(unb_dup.findings, paged_dup);
+    assert!(
+        unb_dup.findings.iter().any(|f| {
+            f.code == DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch
+                && f.write_cursor == Some(dup_cursor as u64)
+        }),
+        "expected non-adjacent duplicate finding for cursor {dup_cursor}, got {:?}",
+        unb_dup.findings
+    );
+
+    // Also test BOTH resume-boundary hazards in one store:
+    // (a) an earlier corrupt TEXT `write_cursor` row for `attr_b` (must not
+    //     mask `prior_max` under SQLite's INTEGER < TEXT ordering), and
+    // (b) an interleaved multi-attribute duplicate `(wc, attr_a), (wc, attr_b),
+    //     (wc, attr_a)` split across a `--max-work 1` resume boundary.
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let wc_interleaved: i64 = conn
+            .query_row(
+                "SELECT write_cursor FROM canonical_nodes WHERE logical_id = 'node-39'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        // Earlier corrupt TEXT `write_cursor` before the resumed tail.
+        conn.execute(
+            "INSERT INTO property_search_index(rowid, attr_name, attr_value, write_cursor) \
+             VALUES (1000, 'attr_b', 'corrupt-text', 'not-an-integer')",
+            [],
+        )
+        .unwrap();
+        // Interleaved duplicate for `attr_a` separated by an `attr_b` row.
+        conn.execute(
+            "INSERT INTO property_search_index(rowid, attr_name, attr_value, write_cursor) \
+             VALUES (1001, 'attr_a', 'alpha-39', ?1)",
+            [wc_interleaved],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO property_search_index(rowid, attr_name, attr_value, write_cursor) \
+             VALUES (1002, 'attr_b', 'beta-39', ?1)",
+            [wc_interleaved],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO property_search_index(rowid, attr_name, attr_value, write_cursor) \
+             VALUES (1003, 'attr_a', 'alpha-39', ?1)",
+            [wc_interleaved],
+        )
+        .unwrap();
+        // Trailing non-adjacent duplicate for `attr_b` AFTER corrupt TEXT row 1000
+        // proving `prior_max` is not erased by SQLite's INTEGER < TEXT ordering.
+        conn.execute(
+            "INSERT INTO property_search_index(rowid, attr_name, attr_value, write_cursor) \
+             VALUES (1004, 'attr_b', 'beta-3', ?1)",
+            [dup_cursor],
+        )
+        .unwrap();
+    }
+
+    let unb_edge = inspect_data_plane_integrity(&db_path, unb_req()).unwrap();
+    // Use `max_work_units = 1` to deterministically force resume boundaries
+    // between every single row (`1000`, `1001`, `1002`, `1003`, `1004`).
+    let mut cursor: Option<String> = None;
+    let mut paged_edge = Vec::new();
+    loop {
+        let mut req = DataPlaneIntegrityRequestV1::new(
+            vec![DataPlaneIntegrityCheckV1::ActiveSearchableOrphans],
+            1,
+            100,
+        )
+        .unwrap();
+        if let Some(token) = cursor.take() {
+            req = req.with_resume_cursor(token);
+        }
+        let res = inspect_data_plane_integrity(&db_path, req).unwrap();
+        paged_edge.extend(res.findings);
+        if res.complete {
+            break;
+        }
+        cursor = res.next_cursor;
+    }
+    assert_eq!(
+        unb_edge.findings, paged_edge,
+        "unbounded vs resumed findings diverged on edge cases"
     );
 }

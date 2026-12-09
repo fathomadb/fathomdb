@@ -14,7 +14,7 @@ pub struct Cli {
 ///
 /// Five roots per `dev/interfaces/cli.md` § Roots: `recover` for lossy
 /// operator workflows, `doctor` for diagnostics, `migrate` for explicit
-/// offline Schema 37..=39 -> 40 upgrades, and `export`/`import` for streaming
+/// offline Schema 37..=40 -> 41 upgrades, and `export`/`import` for streaming
 /// `fathomdb.logical-export/v2` containers.
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -22,11 +22,11 @@ pub enum Command {
     Recover(RecoverArgs),
     /// Run an operator diagnostic verb.
     Doctor(DoctorArgs),
-    /// Upgrade a quiescent Schema-37..=39 database offline to Schema 40.
+    /// Upgrade a quiescent Schema-37..=40 database offline to Schema 41.
     Migrate(MigrateArgs),
-    /// Export a quiescent Schema-40 database to a streaming `fathomdb.logical-export/v2` container.
+    /// Export a quiescent Schema-41 database to a streaming `fathomdb.logical-export/v2` container.
     Export(ExportArgs),
-    /// Import a `fathomdb.logical-export/v2` container into a fresh Schema-40 database.
+    /// Import a `fathomdb.logical-export/v2` container into a fresh Schema-41 database.
     Import(ImportArgs),
 }
 
@@ -59,7 +59,7 @@ pub struct ExportArgs {
     #[arg(long)]
     pub json: bool,
 
-    /// Path to the quiescent Schema-40 database file to export.
+    /// Path to the quiescent Schema-41 database file to export.
     pub db_path: PathBuf,
 }
 
@@ -82,11 +82,11 @@ pub struct ImportArgs {
     #[arg(long)]
     pub json: bool,
 
-    /// Destination path for the fresh Schema-40 database (must not already exist).
+    /// Destination path for the fresh Schema-41 database (must not already exist).
     pub new_db_path: PathBuf,
 }
 
-/// Argument set for the `migrate` root command (`37..=39 -> 40` chained offline upgrade).
+/// Argument set for the `migrate` root command (`37..=40 -> 41` chained offline upgrade).
 #[derive(Debug, Args)]
 pub struct MigrateArgs {
     /// Directory where the pre-upgrade SHA-256-verified backup is written.

@@ -1644,6 +1644,9 @@ pub(crate) fn scalar_attribute_sql(body: &str, path: &str) -> String {
     )
 }
 
+static SCALAR_ATTR_EXTRACT_SQL: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("SELECT {}", scalar_attribute_sql("?1", "?2")));
+
 pub(crate) fn extract_scalar_attribute_with_properties(
     conn: &Connection,
     body: &str,
@@ -1657,13 +1660,13 @@ pub(crate) fn extract_scalar_attribute_with_properties(
     if let Some(prop_val) = properties.and_then(|map| map.get(name)) {
         return Ok(Some(property_value_to_eav_string(prop_val)));
     }
+    if !body.trim_start().starts_with('{') {
+        return Ok(None);
+    }
     let path = projection_json_path(name, stored);
     let value: Option<String> = conn
-        .query_row(
-            &format!("SELECT {}", scalar_attribute_sql("?1", "?2")),
-            params![body, path],
-            |row| row.get(0),
-        )
+        .prepare_cached(&SCALAR_ATTR_EXTRACT_SQL)?
+        .query_row(params![body, path], |row| row.get(0))
         .unwrap_or(None);
     Ok(value)
 }

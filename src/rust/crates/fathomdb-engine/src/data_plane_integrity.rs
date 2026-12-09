@@ -72,8 +72,10 @@ const PROPERTY_VALUE_MEMBER_QUERY: &str =
      FROM canonical_property_values WHERE entity_class>=?1 \
      ORDER BY entity_class,write_cursor,attr_name LIMIT ?2";
 #[cfg(feature = "operator")]
-const ATTRIBUTE_OWNER_QUERY: &str =
-    "SELECT n.write_cursor,r.revision_id,n.body,n.properties,n.state,n.superseded_at \
+const ATTRIBUTE_OWNER_QUERY: &str = "SELECT n.write_cursor,r.revision_id,\
+            CASE WHEN n.state='active' AND n.superseded_at IS NULL THEN n.body ELSE '' END,\
+            CASE WHEN n.state='active' AND n.superseded_at IS NULL THEN n.properties ELSE NULL END,\
+            n.state,n.superseded_at \
      FROM canonical_nodes n \
      INDEXED BY canonical_nodes_write_cursor_idx \
      LEFT JOIN _fathomdb_artifact_revisions r \
@@ -1143,6 +1145,15 @@ enum RetentionPurpose {
 }
 
 #[cfg(feature = "operator")]
+fn source_dependencies_present(connection: &Connection) -> Result<bool, EngineError> {
+    connection
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM _fathomdb_source_dependencies)")
+        .map_err(|_| EngineError::Storage)?
+        .query_row([], |row| row.get::<_, bool>(0))
+        .map_err(|_| EngineError::Storage)
+}
+
+#[cfg(feature = "operator")]
 fn owner_retention_at(
     connection: &Connection,
     artifact_class: &str,
@@ -1153,21 +1164,24 @@ fn owner_retention_at(
     let cursor_u64 = u64::try_from(cursor).map_err(|_| EngineError::Storage)?;
     if artifact_class == "node" {
         let owner = connection
-            .query_row(
+            .prepare_cached(
                 "SELECT kind,state,superseded_at FROM canonical_nodes WHERE write_cursor=?1",
-                [cursor],
-                |row| Ok((text_value(row, 0), text_value(row, 1), nullable_integer_value(row, 2))),
             )
+            .map_err(|_| EngineError::Storage)?
+            .query_row([cursor], |row| {
+                Ok((text_value(row, 0), text_value(row, 1), nullable_integer_value(row, 2)))
+            })
             .optional()
             .map_err(|_| EngineError::Storage)?;
         let Some((kind, state, superseded)) = owner else {
             return Ok(OwnerRetention::CanonicalOwnerMissing);
         };
-        let eligible = crate::dependency_closure::projection_owner_is_eligible_at(
-            connection,
-            cursor_u64,
-            effective_at_epoch_s,
-        )?;
+        let eligible = !source_dependencies_present(connection)?
+            || crate::dependency_closure::projection_owner_is_eligible_at(
+                connection,
+                cursor_u64,
+                effective_at_epoch_s,
+            )?;
         if !eligible {
             return Ok(OwnerRetention::GovernedPruningResidue);
         }
@@ -1198,27 +1212,28 @@ fn owner_retention_at(
         });
     }
     let owner = connection
-        .query_row(
+        .prepare_cached(
             "SELECT body,superseded_at,t_invalid FROM canonical_edges WHERE write_cursor=?1",
-            [cursor],
-            |row| {
-                Ok((
-                    nullable_text_value(row, 0),
-                    nullable_integer_value(row, 1),
-                    nullable_integer_value(row, 2),
-                ))
-            },
         )
+        .map_err(|_| EngineError::Storage)?
+        .query_row([cursor], |row| {
+            Ok((
+                nullable_text_value(row, 0),
+                nullable_integer_value(row, 1),
+                nullable_integer_value(row, 2),
+            ))
+        })
         .optional()
         .map_err(|_| EngineError::Storage)?;
     let Some((body, superseded, t_invalid)) = owner else {
         return Ok(OwnerRetention::CanonicalOwnerMissing);
     };
-    let eligible = crate::dependency_closure::projection_owner_is_eligible_at(
-        connection,
-        cursor_u64,
-        effective_at_epoch_s,
-    )?;
+    let eligible = !source_dependencies_present(connection)?
+        || crate::dependency_closure::projection_owner_is_eligible_at(
+            connection,
+            cursor_u64,
+            effective_at_epoch_s,
+        )?;
     if !eligible || !matches!(body, NullableValue::Value(_)) {
         return Ok(OwnerRetention::GovernedPruningResidue);
     }
@@ -1245,12 +1260,12 @@ fn revision_for_owner(
     cursor: i64,
 ) -> Result<Option<String>, EngineError> {
     connection
-        .query_row(
+        .prepare_cached(
             "SELECT revision_id FROM _fathomdb_artifact_revisions \
              WHERE artifact_class=?1 AND write_cursor=?2",
-            rusqlite::params![artifact_class, cursor],
-            |row| Ok(text_value(row, 0)),
         )
+        .map_err(|_| EngineError::Storage)?
+        .query_row(rusqlite::params![artifact_class, cursor], |row| Ok(text_value(row, 0)))
         .optional()
         .map(|value| value.flatten().filter(|value| crate::valid_caller_identity(value)))
         .map_err(|_| EngineError::Storage)
@@ -1262,12 +1277,12 @@ fn revision_for_cursor(
     cursor: i64,
 ) -> Result<Option<String>, EngineError> {
     connection
-        .query_row(
+        .prepare_cached(
             "SELECT revision_id FROM _fathomdb_artifact_revisions \
              WHERE write_cursor=?1 ORDER BY artifact_class LIMIT 1",
-            [cursor],
-            |row| Ok(text_value(row, 0)),
         )
+        .map_err(|_| EngineError::Storage)?
+        .query_row([cursor], |row| Ok(text_value(row, 0)))
         .optional()
         .map(|value| value.flatten().filter(|value| crate::valid_caller_identity(value)))
         .map_err(|_| EngineError::Storage)
@@ -1287,41 +1302,36 @@ fn dense_physical_shape(
     expected_kind: &str,
 ) -> Result<DensePhysicalShape, EngineError> {
     let terminal = connection
-        .query_row(
-            "SELECT state FROM _fathomdb_projection_terminal WHERE write_cursor=?1",
-            [cursor],
-            |row| Ok(text_value(row, 0)),
-        )
+        .prepare_cached("SELECT state FROM _fathomdb_projection_terminal WHERE write_cursor=?1")
+        .map_err(|_| EngineError::Storage)?
+        .query_row([cursor], |row| Ok(text_value(row, 0)))
         .optional()
         .map_err(|_| EngineError::Storage)?;
     let sidecar = connection
-        .query_row(
-            "SELECT rowid,kind FROM _fathomdb_vector_rows WHERE write_cursor=?1",
-            [cursor],
-            |row| Ok((integer_value(row, 0), text_value(row, 1))),
-        )
+        .prepare_cached("SELECT rowid,kind FROM _fathomdb_vector_rows WHERE write_cursor=?1")
+        .map_err(|_| EngineError::Storage)?
+        .query_row([cursor], |row| Ok((integer_value(row, 0), text_value(row, 1))))
         .optional()
         .map_err(|_| EngineError::Storage)?;
     let dim_opt: Option<usize> = connection
-        .query_row(
-            "SELECT dimension FROM _fathomdb_embedder_profiles WHERE profile='default'",
-            [],
-            |row| {
-                Ok(integer_value(row, 0).and_then(|d| usize::try_from(d).ok()).filter(|&d| d > 0))
-            },
-        )
+        .prepare_cached("SELECT dimension FROM _fathomdb_embedder_profiles WHERE profile='default'")
+        .map_err(|_| EngineError::Storage)?
+        .query_row([], |row| {
+            Ok(integer_value(row, 0).and_then(|d| usize::try_from(d).ok()).filter(|&d| d > 0))
+        })
         .optional()
         .map_err(|_| EngineError::Storage)?
         .flatten();
     let vector = connection
-        .query_row(
+        .prepare_cached(
             "SELECT ch.source_type, ch.kind, l.slot, ch.row_count, ch.active_mask, ch.rowids_blob, f.embedding
              FROM _fathomdb_vector_row_loc l
              JOIN _fathomdb_vector_chunks ch ON ch.chunk_id = l.chunk_id
              JOIN _fathomdb_vector_f32 f ON f.rowid = l.rowid
              WHERE l.rowid = ?1",
-            [cursor],
-            |row| {
+        )
+        .map_err(|_| EngineError::Storage)?
+        .query_row([cursor], |row| {
                 let source_type = text_value(row, 0);
                 let kind = text_value(row, 1);
                 let slot = integer_value(row, 2);
@@ -1420,29 +1430,31 @@ fn edge_is_legitimate_bodyless_terminal_only(
 ) -> Result<bool, EngineError> {
     let cursor_u64 = u64::try_from(cursor).map_err(|_| EngineError::Storage)?;
     let row = connection
-        .query_row(
-            "SELECT body,superseded_at FROM canonical_edges WHERE write_cursor=?1",
-            [cursor],
-            |row| Ok((nullable_text_value(row, 0), nullable_integer_value(row, 1))),
-        )
+        .prepare_cached("SELECT body,superseded_at FROM canonical_edges WHERE write_cursor=?1")
+        .map_err(|_| EngineError::Storage)?
+        .query_row([cursor], |row| {
+            Ok((nullable_text_value(row, 0), nullable_integer_value(row, 1)))
+        })
         .optional()
         .map_err(|_| EngineError::Storage)?;
     let Some((NullableValue::Null, _superseded)) = row else {
         return Ok(false);
     };
-    if !crate::dependency_closure::projection_owner_is_eligible_at(
-        connection,
-        cursor_u64,
-        effective_at_epoch_s,
-    )? {
+    if source_dependencies_present(connection)?
+        && !crate::dependency_closure::projection_owner_is_eligible_at(
+            connection,
+            cursor_u64,
+            effective_at_epoch_s,
+        )?
+    {
         return Ok(false);
     }
     let terminal_row = connection
-        .query_row(
+        .prepare_cached(
             "SELECT state, owner_kind FROM _fathomdb_projection_terminal WHERE write_cursor=?1",
-            [cursor],
-            |row| Ok((text_value(row, 0), text_value(row, 1))),
         )
+        .map_err(|_| EngineError::Storage)?
+        .query_row([cursor], |row| Ok((text_value(row, 0), text_value(row, 1))))
         .optional()
         .map_err(|_| EngineError::Storage)?;
     if terminal_row.as_ref().map(|(state, owner_kind)| (state.as_deref(), owner_kind.as_deref()))
@@ -1461,11 +1473,13 @@ fn node_is_legitimate_non_vector_terminal_only(
 ) -> Result<bool, EngineError> {
     let cursor_u64 = u64::try_from(cursor).map_err(|_| EngineError::Storage)?;
     let row = connection
-        .query_row(
+        .prepare_cached(
             "SELECT kind,state,superseded_at FROM canonical_nodes WHERE write_cursor=?1",
-            [cursor],
-            |row| Ok((text_value(row, 0), text_value(row, 1), nullable_integer_value(row, 2))),
         )
+        .map_err(|_| EngineError::Storage)?
+        .query_row([cursor], |row| {
+            Ok((text_value(row, 0), text_value(row, 1), nullable_integer_value(row, 2)))
+        })
         .optional()
         .map_err(|_| EngineError::Storage)?;
     let Some((Some(kind), Some(_state), _superseded)) = row else {
@@ -1474,19 +1488,21 @@ fn node_is_legitimate_non_vector_terminal_only(
     if crate::kind_is_vector_committable_on(connection, &kind) {
         return Ok(false);
     }
-    if !crate::dependency_closure::projection_owner_is_eligible_at(
-        connection,
-        cursor_u64,
-        effective_at_epoch_s,
-    )? {
+    if source_dependencies_present(connection)?
+        && !crate::dependency_closure::projection_owner_is_eligible_at(
+            connection,
+            cursor_u64,
+            effective_at_epoch_s,
+        )?
+    {
         return Ok(false);
     }
     let terminal_row = connection
-        .query_row(
+        .prepare_cached(
             "SELECT state, owner_kind FROM _fathomdb_projection_terminal WHERE write_cursor=?1",
-            [cursor],
-            |row| Ok((text_value(row, 0), text_value(row, 1))),
         )
+        .map_err(|_| EngineError::Storage)?
+        .query_row([cursor], |row| Ok((text_value(row, 0), text_value(row, 1))))
         .optional()
         .map_err(|_| EngineError::Storage)?;
     if terminal_row.as_ref().map(|(state, owner_kind)| (state.as_deref(), owner_kind.as_deref()))
@@ -1495,22 +1511,20 @@ fn node_is_legitimate_non_vector_terminal_only(
         return Ok(false);
     }
     let has_sidecar: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_rows WHERE write_cursor=?1)",
-            [cursor],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_rows WHERE write_cursor=?1)")
+        .map_err(|_| EngineError::Storage)?
+        .query_row([cursor], |row| row.get(0))
         .map_err(|_| EngineError::Storage)?;
     if has_sidecar {
         return Ok(false);
     }
     let has_vector: bool = connection
-        .query_row(
+        .prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc WHERE rowid=?1) \
              OR EXISTS(SELECT 1 FROM _fathomdb_vector_f32 WHERE rowid=?1)",
-            [cursor],
-            |row| row.get(0),
         )
+        .map_err(|_| EngineError::Storage)?
+        .query_row([cursor], |row| row.get(0))
         .map_err(|_| EngineError::Storage)?;
     if has_vector {
         return Ok(false);
@@ -1527,11 +1541,11 @@ fn non_canonical_is_legitimate_terminal_only(
 ) -> Result<bool, EngineError> {
     let cursor_u64 = u64::try_from(cursor).map_err(|_| EngineError::Storage)?;
     let terminal_row = connection
-        .query_row(
+        .prepare_cached(
             "SELECT state, owner_kind FROM _fathomdb_projection_terminal WHERE write_cursor=?1",
-            [cursor],
-            |row| Ok((text_value(row, 0), text_value(row, 1))),
         )
+        .map_err(|_| EngineError::Storage)?
+        .query_row([cursor], |row| Ok((text_value(row, 0), text_value(row, 1))))
         .optional()
         .map_err(|_| EngineError::Storage)?;
     if terminal_row.as_ref().map(|(state, owner_kind)| (state.as_deref(), owner_kind.as_deref()))
@@ -1540,22 +1554,20 @@ fn non_canonical_is_legitimate_terminal_only(
         return Ok(false);
     }
     let has_sidecar: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_rows WHERE write_cursor=?1)",
-            [cursor],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_rows WHERE write_cursor=?1)")
+        .map_err(|_| EngineError::Storage)?
+        .query_row([cursor], |row| row.get(0))
         .map_err(|_| EngineError::Storage)?;
     if has_sidecar {
         return Ok(false);
     }
     let has_vector: bool = connection
-        .query_row(
+        .prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc WHERE rowid=?1) \
              OR EXISTS(SELECT 1 FROM _fathomdb_vector_f32 WHERE rowid=?1)",
-            [cursor],
-            |row| row.get(0),
         )
+        .map_err(|_| EngineError::Storage)?
+        .query_row([cursor], |row| row.get(0))
         .map_err(|_| EngineError::Storage)?;
     if has_vector {
         return Ok(false);
@@ -1584,11 +1596,9 @@ fn body_residue_finding(
     )?;
     if retention == OwnerRetention::LegitimateRetained {
         let canonical = connection
-            .query_row(
-                "SELECT body,kind FROM canonical_edges WHERE write_cursor=?1",
-                [cursor],
-                |row| Ok((nullable_text_value(row, 0), text_value(row, 1))),
-            )
+            .prepare_cached("SELECT body,kind FROM canonical_edges WHERE write_cursor=?1")
+            .map_err(|_| EngineError::Storage)?
+            .query_row([cursor], |row| Ok((nullable_text_value(row, 0), text_value(row, 1))))
             .optional()
             .map_err(|_| EngineError::Storage)?;
         if canonical.is_some_and(|(body, kind)| {

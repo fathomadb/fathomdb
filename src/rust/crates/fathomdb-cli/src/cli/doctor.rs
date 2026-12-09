@@ -63,13 +63,15 @@ pub(crate) fn run_doctor(cmd: DoctorCommand) -> i32 {
             };
             let max_work_units = args.max_work_units.unwrap_or(10_000);
             let request_result = if args.unbounded {
-                DataPlaneIntegrityRequestV1::new_unbounded(checks, args.max_findings)
+                let max_findings = args.max_findings.unwrap_or(10_000);
+                DataPlaneIntegrityRequestV1::new_unbounded(checks, max_findings)
             } else {
+                let max_findings = args.max_findings.unwrap_or(100);
                 match checks {
                     Some(checks) => {
-                        DataPlaneIntegrityRequestV1::new(checks, max_work_units, args.max_findings)
+                        DataPlaneIntegrityRequestV1::new(checks, max_work_units, max_findings)
                     }
-                    None => DataPlaneIntegrityRequestV1::all(max_work_units, args.max_findings),
+                    None => DataPlaneIntegrityRequestV1::all(max_work_units, max_findings),
                 }
             };
             let mut request = match request_result {

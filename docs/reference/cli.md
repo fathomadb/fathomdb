@@ -99,7 +99,8 @@ e.g. after incomplete `bulk_non_strict` ingestion) and cross-scope active edge
 anomalies (`cross_scope_edge_endpoint`, severity `critical`) read-only without
 repairing or mutating the database.
 `--max-work` accepts 1 through 10,000 and `--max-findings` accepts 1 through
-100 in bounded mode (or 1 through 10,000 with `--unbounded`); pass
+100 in bounded mode (default 100) or 1 through 10,000 with `--unbounded`
+(default 10,000); pass
 `--resume <CURSOR>` (from `nextCursor`) to continue across bounded batches or
 `--unbounded` for a full-store offline scan. Under `--unbounded`, hitting
 `--max-findings` returns exit `65` (`status: "findings"`) with the collected

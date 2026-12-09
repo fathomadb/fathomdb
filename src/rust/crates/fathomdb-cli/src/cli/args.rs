@@ -450,9 +450,9 @@ pub struct DataPlaneIntegrityArgs {
     #[arg(long = "max-work")]
     pub max_work_units: Option<u32>,
 
-    /// Maximum content-free findings returned.
-    #[arg(long = "max-findings", default_value_t = 100)]
-    pub max_findings: u32,
+    /// Maximum content-free findings returned (default 100, or 10000 with --unbounded).
+    #[arg(long = "max-findings")]
+    pub max_findings: Option<u32>,
 
     /// Opaque continuation token returned by a previous bounded step.
     #[arg(long = "resume", value_name = "CURSOR")]

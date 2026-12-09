@@ -94,10 +94,14 @@ AC-050c) gates merges against this invariant.
     canonical owners (`vr.rowid` joined through `_fathomdb_vector_rows`).
   - Replaced the `O(N^2)` self-join in `dependency_findings_resumable` with a
     composite primary-key keyset (`DEP_KEYSET_NEXT_SQL`) + `prepare_cached` +
-    bounded source-body cache, and made `fathomdb doctor data-plane-integrity
-    --unbounded` truncate cleanly at `max_findings` (`status: "findings"`,
-    `findingsTruncated: true`, `rc = 65`) instead of discarding findings with
-    `rc = 70`.
+    bounded source-body cache; made `fathomdb doctor data-plane-integrity
+    --unbounded` default `--max-findings` to `10,000` (100 in bounded mode) and
+    truncate cleanly (`status: "findings"`, `findingsTruncated: true`, `rc = 65`)
+    instead of discarding findings with `rc = 70`; and updated `MutationReadiness`
+    to skip dense point-completion on valid retired-generation,
+    `legacy_unverified`, and superseded/non-active current-generation receipts
+    (while continuing to audit canonical revision ownership and missing
+    canonical rows).
   - Admitted normal-write `phase == "dirty"` FTS5 sanitation state (with zero
     owed erasures) in offline `fathomdb migrate` and ran post-backup FTS5
     sanitation before WAL truncation so migrated stores land `phase == "clean"`.

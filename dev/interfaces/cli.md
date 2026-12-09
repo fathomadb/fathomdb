@@ -184,9 +184,10 @@ selected_uuid=<UUID|null>
   bounded resumable paging via `--resume <cursor>` (emitting opaque
   `nextCursor` when truncated) and full offline streaming via `--unbounded`
   (mutually exclusive with `--resume` and `--max-work`, accepting
-  `--max-findings` `1..=10000` and truncating cleanly with `status: "findings"`,
-  `complete: false`, `nextCursor: null`, `findingsTruncated: true`, exit `65`
-  instead of discarding findings with `integrity_bound_exceeded`).
+  `--max-findings` `1..=10000` with default `10000` when omitted, and truncating
+  cleanly with `status: "findings"`, `complete: false`, `nextCursor: null`,
+  `findingsTruncated: true`, exit `65` instead of discarding findings with
+  `integrity_bound_exceeded`).
   Schema `fathomdb.doctor.data-plane-integrity.v1` (top-level `schemaVersion`,
   `status`, and nested `report`: `{ schemaVersion, readBoundary: { schemaVersion,
   effectiveAtEpochS, observedWriteBoundary, dependencyGeneration,

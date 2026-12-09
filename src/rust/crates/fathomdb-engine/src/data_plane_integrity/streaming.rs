@@ -2534,6 +2534,10 @@ fn run_mutation_readiness(
     let mut resume_si = resume_pos.map_or(0u32, |p| p.si);
 
     let receipt_gt_query = RECEIPT_GUARD_QUERY.replace("WHERE rowid>=?1", "WHERE rowid>?1");
+    let current_gen_id: Option<String> =
+        crate::projection_generation::current_generation(connection)
+            .ok()
+            .map(|generation| generation.id.as_str().to_owned());
 
     loop {
         let sql = if !has_rowid || resume_si > 0 { RECEIPT_GUARD_QUERY } else { &receipt_gt_query };
@@ -2672,29 +2676,49 @@ fn run_mutation_readiness(
                 })
             };
         let max_pending = cursors.as_ref().and_then(|items| items.last()).copied();
-        let generation_coherent = match (max_pending, generation.as_deref()) {
-            (None, None) => true,
-            (None, Some(_)) => false,
-            (Some(max_pending), None) => connection
-                .prepare_cached(
-                    "SELECT EXISTS(SELECT 1 FROM _fathomdb_projection_generations \
-                     WHERE origin='legacy_unverified' AND transition_boundary>=?1)",
-                )
-                .map_err(|_| EngineError::Storage)?
-                .query_row([i64::try_from(max_pending).map_err(|_| EngineError::Storage)?], |row| {
-                    row.get(0)
-                })
-                .map_err(|_| EngineError::Storage)?,
-            (Some(_), Some(generation_id)) if valid_generation_id(generation_id) => connection
-                .prepare_cached(
-                    "SELECT EXISTS(SELECT 1 FROM _fathomdb_projection_generations \
-                     WHERE generation_id=?1)",
-                )
-                .map_err(|_| EngineError::Storage)?
-                .query_row([generation_id], |row| row.get(0))
-                .map_err(|_| EngineError::Storage)?,
-            (Some(_), Some(_)) => false,
-        };
+        let (generation_coherent, generation_cleanly_retired): (bool, bool) =
+            match (max_pending, generation.as_deref()) {
+                (None, None) => (true, false),
+                (None, Some(_)) => (false, false),
+                (Some(max_pending), None) => (
+                    connection
+                        .prepare_cached(
+                            "SELECT EXISTS(SELECT 1 FROM _fathomdb_projection_generations \
+                             WHERE origin='legacy_unverified' AND transition_boundary>=?1)",
+                        )
+                        .map_err(|_| EngineError::Storage)?
+                        .query_row(
+                            [i64::try_from(max_pending).map_err(|_| EngineError::Storage)?],
+                            |row| row.get(0),
+                        )
+                        .map_err(|_| EngineError::Storage)?,
+                    false,
+                ),
+                (Some(max_pending), Some(generation_id)) if valid_generation_id(generation_id) => {
+                    let row_info: Option<(Option<String>, Option<i64>)> = connection
+                        .prepare_cached(
+                            "SELECT role,retired_boundary FROM _fathomdb_projection_generations \
+                             WHERE generation_id=?1",
+                        )
+                        .map_err(|_| EngineError::Storage)?
+                        .query_row([generation_id], |row| {
+                            Ok((super::text_value(row, 0), super::integer_value(row, 1)))
+                        })
+                        .optional()
+                        .map_err(|_| EngineError::Storage)?;
+                    match row_info {
+                        Some((role, retired_boundary)) => {
+                            let cleanly_retired = role.as_deref() == Some("retired")
+                                && retired_boundary.is_some_and(|rb| {
+                                    u64::try_from(rb).ok().is_some_and(|rb| rb >= max_pending)
+                                });
+                            (true, cleanly_retired)
+                        }
+                        None => (false, false),
+                    }
+                }
+                (Some(_), Some(_)) => (false, false),
+            };
         if !(coherent && generation_coherent) {
             resume_si = 0;
             let mut item = finding(
@@ -2716,31 +2740,21 @@ fn run_mutation_readiness(
                 si: (idx + 1) as u32,
                 ..CursorPosition::default()
             })?;
-            if generation.is_none() {
-                let mut item = finding(
-                    DataPlaneIntegrityFindingCodeV1::MutationReadinessUnavailable,
-                    DataPlaneIntegritySeverityV1::Error,
-                );
-                item.operation_id = Some(operation_id.clone());
-                item.write_cursor = Some(cursor);
-                push_step_finding(findings, item, max_findings)?;
-                continue;
-            }
-            let owner_exists: bool = connection
+            let cursor_i64 = i64::try_from(cursor).map_err(|_| EngineError::Storage)?;
+            let owner_class: Option<Option<String>> = connection
                 .prepare_cached(
-                    "SELECT EXISTS(SELECT 1 FROM _fathomdb_artifact_revisions \
-                     WHERE scope=?1 AND write_cursor=?2)",
+                    "SELECT artifact_class FROM _fathomdb_artifact_revisions \
+                     WHERE scope=?1 AND write_cursor=?2",
                 )
                 .map_err(|_| EngineError::Storage)?
-                .query_row(
-                    rusqlite::params![
-                        &receipt_scope,
-                        i64::try_from(cursor).map_err(|_| EngineError::Storage)?
-                    ],
-                    |row| row.get(0),
-                )
+                .query_row(rusqlite::params![&receipt_scope, cursor_i64], |row| {
+                    Ok(super::text_value(row, 0))
+                })
+                .optional()
                 .map_err(|_| EngineError::Storage)?;
-            if !owner_exists {
+            let Some(Some(artifact_class)) =
+                owner_class.filter(|class| matches!(class.as_deref(), Some("node" | "edge")))
+            else {
                 let mut item = finding(
                     DataPlaneIntegrityFindingCodeV1::MutationReceiptCorrupt,
                     DataPlaneIntegritySeverityV1::Error,
@@ -2749,24 +2763,73 @@ fn run_mutation_readiness(
                 item.projection_generation_id = generation.clone();
                 item.write_cursor = Some(cursor);
                 push_step_finding(findings, item, max_findings)?;
-            } else {
-                let expected_generation = crate::ProjectionGenerationId::new(
-                    generation.as_ref().expect("validated nonempty generation").clone(),
-                )
+                continue;
+            };
+            // Valid historical pre-generation (`legacy_unverified`) and cleanly retired prior
+            // generation receipts (`role='retired'` with `retired_boundary >= max_pending`) are
+            // expected after `configure_projections(...)`; skip dense point-completion against
+            // superseded generations once structural coherence, current-generation authority,
+            // and canonical revision ownership have been verified.
+            let Some(generation_id) = generation.as_deref() else {
+                if current_gen_id.is_none() {
+                    let mut item = finding(
+                        DataPlaneIntegrityFindingCodeV1::MutationReadinessCorrupt,
+                        DataPlaneIntegritySeverityV1::Error,
+                    );
+                    item.operation_id = Some(operation_id.clone());
+                    item.write_cursor = Some(cursor);
+                    push_step_finding(findings, item, max_findings)?;
+                }
+                continue;
+            };
+            if generation_cleanly_retired
+                && current_gen_id.as_deref().is_some_and(|curr| curr != generation_id)
+            {
+                continue;
+            }
+            let expected_generation = crate::ProjectionGenerationId::new(generation_id.to_owned())
                 .map_err(|_| EngineError::Storage)?;
-                match crate::projection_generation::receipt_point_completion_at(
-                    connection,
-                    &receipt_scope,
-                    &operation_id,
-                    cursor,
-                    &expected_generation,
-                    effective_at_epoch_s,
-                    crate::ProjectionRuntimeStateV1::Absent,
-                ) {
-                    Err(EngineError::ProjectionGeneration(error))
-                        if error.reason
-                            == crate::ProjectionGenerationErrorReason::ProjectionGenerationUnavailable =>
-                    {
+            match crate::projection_generation::receipt_point_completion_at(
+                connection,
+                &receipt_scope,
+                &operation_id,
+                cursor,
+                &expected_generation,
+                effective_at_epoch_s,
+                crate::ProjectionRuntimeStateV1::Absent,
+            ) {
+                Err(EngineError::ProjectionGeneration(error))
+                    if error.reason
+                        == crate::ProjectionGenerationErrorReason::ProjectionGenerationUnavailable =>
+                {
+                    // Under the active generation, `receipt_point_completion_at` returns
+                    // `ProjectionGenerationUnavailable` when `dense_member_kind_at` returns
+                    // `None` (e.g. a superseded, deleted, expired, or non-vector-committable
+                    // canonical row). That is normal lifecycle progression when the matching
+                    // class canonical owner row still exists; flag only when the canonical row
+                    // is missing or the receipt does not belong to the active serving
+                    // generation.
+                    let canonical_sql = match artifact_class.as_str() {
+                        "node" => {
+                            "SELECT EXISTS(SELECT 1 FROM canonical_nodes \
+                             WHERE scope=?1 AND write_cursor=?2)"
+                        }
+                        "edge" => {
+                            "SELECT EXISTS(SELECT 1 FROM canonical_edges \
+                             WHERE scope=?1 AND write_cursor=?2)"
+                        }
+                        _ => unreachable!("artifact_class validated above"),
+                    };
+                    let canonical_row_exists =
+                        current_gen_id.as_deref() == Some(generation_id)
+                            && connection
+                                .prepare_cached(canonical_sql)
+                                .map_err(|_| EngineError::Storage)?
+                                .query_row(rusqlite::params![&receipt_scope, cursor_i64], |row| {
+                                    row.get::<_, bool>(0)
+                                })
+                                .map_err(|_| EngineError::Storage)?;
+                    if !canonical_row_exists {
                         let mut item = finding(
                             DataPlaneIntegrityFindingCodeV1::MutationReadinessUnavailable,
                             DataPlaneIntegritySeverityV1::Error,
@@ -2776,40 +2839,40 @@ fn run_mutation_readiness(
                         item.write_cursor = Some(cursor);
                         push_step_finding(findings, item, max_findings)?;
                     }
-                    Err(EngineError::ProjectionGeneration(error))
-                        if error.reason
-                            == crate::ProjectionGenerationErrorReason::ProjectionGenerationCorrupt =>
-                    {
-                        let mut item = finding(
-                            DataPlaneIntegrityFindingCodeV1::MutationReadinessCorrupt,
-                            DataPlaneIntegritySeverityV1::Error,
-                        );
-                        item.operation_id = Some(operation_id.clone());
-                        item.projection_generation_id = generation.clone();
-                        item.write_cursor = Some(cursor);
-                        push_step_finding(findings, item, max_findings)?;
-                    }
-                    Err(EngineError::ProjectionGeneration(_)) => {
-                        let mut item = finding(
-                            DataPlaneIntegrityFindingCodeV1::MutationReceiptCorrupt,
-                            DataPlaneIntegritySeverityV1::Error,
-                        );
-                        item.operation_id = Some(operation_id.clone());
-                        item.projection_generation_id = generation.clone();
-                        item.write_cursor = Some(cursor);
-                        push_step_finding(findings, item, max_findings)?;
-                    }
-                    Err(_) => {
-                        return Err(StepAbort::Error(
-                            DataPlaneIntegrityErrorV1::new(
-                                DataPlaneIntegrityErrorReasonV1::IntegrityCorrupt,
-                                "",
-                            )
-                            .into(),
-                        ));
-                    }
-                    Ok(_) => {}
                 }
+                Err(EngineError::ProjectionGeneration(error))
+                    if error.reason
+                        == crate::ProjectionGenerationErrorReason::ProjectionGenerationCorrupt =>
+                {
+                    let mut item = finding(
+                        DataPlaneIntegrityFindingCodeV1::MutationReadinessCorrupt,
+                        DataPlaneIntegritySeverityV1::Error,
+                    );
+                    item.operation_id = Some(operation_id.clone());
+                    item.projection_generation_id = generation.clone();
+                    item.write_cursor = Some(cursor);
+                    push_step_finding(findings, item, max_findings)?;
+                }
+                Err(EngineError::ProjectionGeneration(_)) => {
+                    let mut item = finding(
+                        DataPlaneIntegrityFindingCodeV1::MutationReceiptCorrupt,
+                        DataPlaneIntegritySeverityV1::Error,
+                    );
+                    item.operation_id = Some(operation_id.clone());
+                    item.projection_generation_id = generation.clone();
+                    item.write_cursor = Some(cursor);
+                    push_step_finding(findings, item, max_findings)?;
+                }
+                Err(_) => {
+                    return Err(StepAbort::Error(
+                        DataPlaneIntegrityErrorV1::new(
+                            DataPlaneIntegrityErrorReasonV1::IntegrityCorrupt,
+                            "",
+                        )
+                        .into(),
+                    ));
+                }
+                Ok(_) => {}
             }
         }
     }

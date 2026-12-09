@@ -86,6 +86,20 @@ fn doctor_verify_export_compact_and_data_plane_integrity_flags() {
     assert!(args.unbounded);
     assert!(args.resume.is_none());
     assert!(args.max_work_units.is_none());
+    assert!(args.max_findings.is_none());
+
+    let cli = parse(&[
+        "doctor",
+        "data-plane-integrity",
+        "--unbounded",
+        "--max-findings",
+        "250",
+        "/tmp/db.sqlite",
+    ]);
+    let DoctorCommand::DataPlaneIntegrity(args) = doctor(cli) else {
+        panic!("expected data-plane-integrity")
+    };
+    assert_eq!(args.max_findings, Some(250));
 
     assert!(Cli::try_parse_from([
         "fathomdb",

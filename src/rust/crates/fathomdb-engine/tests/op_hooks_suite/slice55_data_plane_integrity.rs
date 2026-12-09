@@ -4,9 +4,10 @@ use fathomdb_engine::{
     ActuationBatchV1, ActuationOperationV1, ArtifactRevisionId, CanonicalHash,
     DataPlaneIntegrityCheckV1, DataPlaneIntegrityErrorReasonV1, DataPlaneIntegrityFindingCodeV1,
     DataPlaneIntegrityRequestV1, DataPlaneIntegritySeverityV1, DependencyDerivedLookupV1,
-    DependencySourceLookupV1, Engine, EngineError, InitialState, PreparedWrite, ProjectionFts,
-    ProjectionRole, ProjectionSpec, ProvenancedNodeV1, SourceDependencyRegistrationV1, SourceId,
-    SourceLocator, SourceRevisionId, SourceVersionId, WriteProvenanceV1,
+    DependencySourceLookupV1, Engine, EngineError, InitialState, LifecycleActuationV1,
+    LifecycleState, PreparedWrite, ProjectionFts, ProjectionRole, ProjectionSpec,
+    ProvenancedNodeV1, SourceDependencyRegistrationV1, SourceId, SourceLocator, SourceRevisionId,
+    SourceVersionId, WriteProvenanceV1,
 };
 use fathomdb_schema::SQLITE_SUFFIX;
 use proptest::prelude::*;
@@ -1514,7 +1515,7 @@ fn slice55_receipt_generation_must_be_current_authority() {
 }
 
 #[test]
-fn slice55_receipt_maps_retired_generation_to_unavailable() {
+fn slice55_retired_generation_receipt_is_clean_and_still_audits_missing_owner() {
     let (_dir, opened) = opened();
     actuate_pending(&opened, "retired-generation-receipt", "retired-generation-r1");
     opened.engine.configure_projections(&[property_spec()], &[]).unwrap();
@@ -1522,12 +1523,154 @@ fn slice55_receipt_maps_retired_generation_to_unavailable() {
         .engine
         .check_data_plane_integrity(request(DataPlaneIntegrityCheckV1::MutationReadiness, 10))
         .unwrap();
-    assert_eq!(result.findings.len(), 1, "{result:#?}");
-    assert_eq!(
-        result.findings[0].code,
-        DataPlaneIntegrityFindingCodeV1::MutationReadinessUnavailable
+    assert!(
+        result.findings.is_empty(),
+        "cleanly retired projection generation receipt should not emit findings: {result:#?}"
     );
-    assert_eq!(result.findings[0].operation_id.as_deref(), Some("retired-generation-receipt"));
+    // A post-retirement receipt tampered to point at the older retired generation
+    // (`max_pending > retired_boundary`) must NOT be skipped.
+    actuate_pending(&opened, "post-retire-receipt", "post-retire-r1");
+    opened
+        .engine
+        .execute_for_test(
+            "UPDATE _fathomdb_actuation_receipts \
+             SET projection_generation_id=(SELECT generation_id \
+               FROM _fathomdb_projection_generations WHERE role='retired' LIMIT 1) \
+             WHERE operation_id='post-retire-receipt'",
+        )
+        .unwrap();
+    assert_eq!(
+        finding_codes(&opened, DataPlaneIntegrityCheckV1::MutationReadiness),
+        [DataPlaneIntegrityFindingCodeV1::MutationReadinessUnavailable]
+    );
+    opened
+        .engine
+        .execute_for_test(
+            "UPDATE _fathomdb_actuation_receipts \
+             SET projection_generation_id=(SELECT generation_id \
+               FROM _fathomdb_projection_generation_current WHERE singleton=1) \
+             WHERE operation_id='post-retire-receipt'",
+        )
+        .unwrap();
+    opened
+        .engine
+        .execute_for_test(
+            "DELETE FROM _fathomdb_artifact_revisions WHERE revision_id='retired-generation-r1'",
+        )
+        .unwrap();
+    assert_eq!(
+        finding_codes(&opened, DataPlaneIntegrityCheckV1::MutationReadiness),
+        [DataPlaneIntegrityFindingCodeV1::MutationReceiptCorrupt]
+    );
+}
+
+#[test]
+fn slice55_current_generation_superseded_derived_node_is_clean_and_missing_canonical_is_flagged() {
+    let (_dir, opened) = opened();
+    opened.engine.configure_vector_kind_for_test("doc").unwrap();
+    opened.engine.configure_vector_kind_for_test("fact").unwrap();
+    let source_node = match canonical("sup-src-r1", "sup-src", "slice55 integrity canonical") {
+        PreparedWrite::ProvenancedNode(node) => node,
+        _ => unreachable!(),
+    };
+    let derived_node =
+        match derived("sup-derived-r1", "sup-derived", "sup-src-r1", "slice55 integrity derived") {
+            PreparedWrite::ProvenancedNode(node) => node,
+            _ => unreachable!(),
+        };
+    opened
+        .engine
+        .actuate(
+            ActuationBatchV1::new(
+                "sup-actuate-1",
+                vec![
+                    ActuationOperationV1::PutCanonicalNode(source_node),
+                    ActuationOperationV1::PutDerivedNode(derived_node),
+                    ActuationOperationV1::RegisterSourceDependency(
+                        SourceDependencyRegistrationV1::new(
+                            "sup-dep-1",
+                            "sup-src-r1",
+                            "sup-derived-r1",
+                        )
+                        .unwrap(),
+                    ),
+                ],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    opened
+        .engine
+        .actuate(
+            ActuationBatchV1::new(
+                "sup-retire-1",
+                vec![ActuationOperationV1::TransitionLifecycle(
+                    LifecycleActuationV1::new(
+                        "sup-derived",
+                        ArtifactRevisionId::new("sup-derived-r1").unwrap(),
+                        LifecycleState::Deleted,
+                        Some("rebuilt".into()),
+                    )
+                    .unwrap(),
+                )],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let result = opened
+        .engine
+        .check_data_plane_integrity(request(DataPlaneIntegrityCheckV1::MutationReadiness, 10))
+        .unwrap();
+    assert!(
+        result.findings.is_empty(),
+        "retired/non-active derived node under current generation must not emit findings: {result:#?}"
+    );
+    opened
+        .engine
+        .execute_for_test(
+            "DELETE FROM canonical_nodes WHERE write_cursor = \
+             (SELECT write_cursor FROM _fathomdb_artifact_revisions WHERE revision_id='sup-derived-r1')",
+        )
+        .unwrap();
+    assert_eq!(
+        finding_codes(&opened, DataPlaneIntegrityCheckV1::MutationReadiness),
+        [DataPlaneIntegrityFindingCodeV1::MutationReadinessUnavailable]
+    );
+}
+
+#[test]
+fn slice55_legacy_unverified_receipt_is_clean_and_still_audits_missing_owner() {
+    let (_dir, opened) = opened();
+    actuate_pending(&opened, "legacy-receipt", "legacy-r1");
+    opened
+        .engine
+        .execute_for_test(
+            "INSERT INTO _fathomdb_projection_generations(\
+                schema_version,generation_id,declaration_sha256,transition_boundary,role,origin,retired_boundary\
+             ) SELECT 1,'pgen1:00000000000000000000000000000000',declaration_sha256,\
+                      1000,'retired','legacy_unverified',1000 \
+               FROM _fathomdb_projection_generations WHERE role='serving'; \
+             UPDATE _fathomdb_actuation_receipts \
+             SET projection_generation_id=NULL \
+             WHERE operation_id='legacy-receipt'",
+        )
+        .unwrap();
+    let result = opened
+        .engine
+        .check_data_plane_integrity(request(DataPlaneIntegrityCheckV1::MutationReadiness, 10))
+        .unwrap();
+    assert!(
+        result.findings.is_empty(),
+        "valid legacy_unverified receipt should not emit findings: {result:#?}"
+    );
+    opened
+        .engine
+        .execute_for_test("DELETE FROM _fathomdb_artifact_revisions WHERE revision_id='legacy-r1'")
+        .unwrap();
+    assert_eq!(
+        finding_codes(&opened, DataPlaneIntegrityCheckV1::MutationReadiness),
+        [DataPlaneIntegrityFindingCodeV1::MutationReceiptCorrupt]
+    );
 }
 
 #[test]

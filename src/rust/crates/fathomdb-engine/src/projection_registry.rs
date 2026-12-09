@@ -434,10 +434,8 @@ fn delete_row_owned_projection(
             EraseTargets::One(cursor) => std::slice::from_ref(cursor),
             EraseTargets::Many(cursors) => cursors.as_slice(),
         };
-        for cursor in cursors {
-            extra_deleted = extra_deleted
-                .saturating_add(vector_storage::delete_vector_record_rows(tx, *cursor)?);
-        }
+        extra_deleted = extra_deleted
+            .saturating_add(vector_storage::delete_vector_record_rows_batch(tx, cursors)?);
     }
     if projection.table == "canonical_property_values" {
         // `canonical_property_values` is `WITHOUT ROWID` with clustered PK

@@ -343,6 +343,19 @@ class Engine:
         recovery-denylist name, so AC-041 is unaffected. Thin pass-through."""
         return _sdk_write.erase_source(self, source_id)
 
+    def erase_sources(self, source_ids: Sequence[str]) -> EraseReport:
+        """Batch governed erasure verb — erase every canonical row carrying any
+        ``source_id`` in ``source_ids`` plus its row-owned projections in one
+        logical-delete transaction, followed by one registered FTS5 sanitation
+        pass, one telemetry redaction pass, and one ``wal_checkpoint(TRUNCATE)``.
+
+        Validates every element fail-closed before mutating. An empty sequence
+        is a zero-count no-op; a single unique id delegates to
+        :meth:`erase_source`. Raises ``ErasureIncompleteError`` with
+        ``stage == "physical_admission"`` if the total affected canonical
+        cursors exceed ``16_384`` (chunk larger cohorts accordingly)."""
+        return _sdk_write.erase_sources(self, source_ids)
+
     def configure_projections(
         self,
         specs: list[ProjectionSpec],

@@ -22,7 +22,7 @@ shapes, and error categories are owned by [`dev/interfaces/contracts/`](README.m
   [Errors](contracts/errors.md)
 
 For the high-level application SDK crate (`fathomdb-sdk`, peer of Python and
-TypeScript across all `60` governed operations), see [`rust-sdk.md`](rust-sdk.md).
+TypeScript across all `61` governed operations), see [`rust-sdk.md`](rust-sdk.md).
 
 ## 1. Governed-surface contract (`AC-074`)
 

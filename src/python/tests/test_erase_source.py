@@ -225,3 +225,41 @@ def test_erase_source_rejects_empty_and_reserved_ids(db_path: str, source_id: st
             engine.erase_source(source_id)
     finally:
         engine.close()
+
+
+def test_erase_sources_batch_erases_multiple_and_preserves_siblings(db_path: str) -> None:
+    engine = Engine.open(db_path)
+    try:
+        nul_id = "tenant\x00batch"
+        engine.write(
+            [
+                {"kind": "doc", "body": "alphaquartz secret payload", "source_id": "batch-a"},
+                {"kind": "doc", "body": "nulcobalt secret payload", "source_id": nul_id},
+                {"kind": "doc", "body": "survivorjade retained record", "source_id": "batch-keep"},
+            ]
+        )
+
+        empty = engine.erase_sources([])
+        assert empty.nodes_excised == 0
+        assert empty.source_ref == ""
+
+        with pytest.raises(TypeError):
+            engine.erase_sources("batch-a")  # type: ignore[arg-type]
+
+        with pytest.raises(WriteValidationError):
+            engine.erase_sources(["batch-a", "_engine:forbidden"])
+        assert len(engine.search("alphaquartz").results) == 1
+
+        report = engine.erase_sources([nul_id, "batch-a", "batch-a"])
+        assert report.source_ref.startswith("batch:2:")
+        assert report.nodes_excised == 2
+        assert report.edges_excised == 0
+        assert engine.search("alphaquartz").results == []
+        assert engine.search("nulcobalt").results == []
+        assert len(engine.search("survivorjade").results) == 1
+
+        repeat = engine.erase_sources(["batch-a", nul_id])
+        assert repeat.source_ref == report.source_ref
+        assert repeat.nodes_excised == 0
+    finally:
+        engine.close()

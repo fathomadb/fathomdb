@@ -11,7 +11,7 @@ signatures, options, return shapes, or error behavior. Use the maintained
 [TypeScript API](../reference/typescript-api.md), and
 [Rust SDK reference](../reference/rust-sdk.md) for those contracts.
 
-Governed operations: **60**. Each language cell is
+Governed operations: **61**. Each language cell is
 `locator` / `spelling`; `engine_static` is on `Engine`,
 `engine_instance` is on an open handle, `package` is standalone,
 and `read`, `graph`, and `admin` name their respective surfaces.
@@ -35,6 +35,7 @@ and `read`, `graph`, and `admin` name their respective surfaces.
 | `engine.withdraw_queued_erasure` | live | `engine_instance` / `withdraw_queued_erasure` | `engine_instance` / `withdrawQueuedErasure` | `engine_instance` / `withdraw_queued_erasure` |
 | `engine.begin_erasure_maintenance` | live | `engine_instance` / `begin_erasure_maintenance` | `engine_instance` / `beginErasureMaintenance` | `engine_instance` / `begin_erasure_maintenance` |
 | `engine.erase_source` | live | `engine_instance` / `erase_source` | `engine_instance` / `eraseSource` | `engine_instance` / `erase_source` |
+| `engine.erase_sources` | live | `engine_instance` / `erase_sources` | `engine_instance` / `eraseSources` | `engine_instance` / `erase_sources` |
 | `engine.search` | live | `engine_instance` / `search` | `engine_instance` / `search` | `engine_instance` / `search` |
 | `engine.freeze_read_context` | live | `engine_instance` / `freeze_read_context` | `engine_instance` / `freezeReadContext` | `engine_instance` / `freeze_read_context` |
 | `engine.search_frozen` | live | `engine_instance` / `search_frozen` | `engine_instance` / `searchFrozen` | `engine_instance` / `search_frozen` |

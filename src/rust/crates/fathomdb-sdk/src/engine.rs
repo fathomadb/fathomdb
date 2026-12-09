@@ -256,6 +256,13 @@ impl Engine {
         Ok(self.core.erase_source(source_id)?)
     }
 
+    /// Erase every canonical row attributable to any `source_id` in `source_ids`
+    /// in a single logical-delete transaction and a single at-rest sanitation +
+    /// WAL-truncation pass.
+    pub fn erase_sources(&self, source_ids: &[&str]) -> Result<ExciseReport> {
+        Ok(self.core.erase_sources(source_ids)?)
+    }
+
     /// Declare projections and explicitly drop others.
     pub fn configure_projections(
         &self,

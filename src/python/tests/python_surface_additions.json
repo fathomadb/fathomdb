@@ -4050,8 +4050,26 @@
         "path": "fathomdb.filter.Property.predicate",
         "signature": "predicate: PropertyPredicate"
       }
+    },
+    {
+      "release": "0.8.36",
+      "slice": 60,
+      "declaration": {
+        "kind": "python-method",
+        "path": "fathomdb.Engine.erase_sources",
+        "signature": "def erase_sources(self, source_ids: Sequence[str]) -> EraseReport"
+      }
+    },
+    {
+      "release": "0.8.36",
+      "slice": 60,
+      "declaration": {
+        "kind": "python-method",
+        "path": "fathomdb.engine.Engine.erase_sources",
+        "signature": "def erase_sources(self, source_ids: Sequence[str]) -> EraseReport"
+      }
     }
   ],
-  "native_stub_sha256": "4f3939dbb5bff1f0616cdc3520d1d7d9bcf7f946d9c2d1421d1e7b7f8a2f7dac",
+  "native_stub_sha256": "10c63059ed0d2632a3c3fcf6660dae9def5cc5c589509baf96edd1709f7803ff",
   "slice85_authority": "Owner-approved 2026-11-04 explicit-maintenance contract (steward-ledger seq-363) and current completion instruction; exact reviewed maintenance declarations only. Frozen pre-move baseline and every previous registry entry remain unchanged."
 }

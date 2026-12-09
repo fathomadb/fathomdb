@@ -90,7 +90,7 @@ error type across Rust, Python, and TypeScript:
      `src/python/tests/{test_slice130_package_boundary.py,test_sdk_surface_parity_oracle.py,test_surface.py}`.
    - TypeScript SDK: `src/rust/crates/fathomdb-napi/`, `src/ts/src/`, and parity
      tests `src/ts/tests/sdk-surface-parity.test.ts` (`ENGINE_NON_COMMAND`,
-     `PACKAGE_NON_COMMAND`, `60/60` assertion) and `src/ts/tests/surface.test.ts`.
+     `PACKAGE_NON_COMMAND`, `61/61` assertion) and `src/ts/tests/surface.test.ts`.
    - Include `EngineConfig` knobs (`scope_policy`/`scopePolicy`,
      `sync_mode`/`syncMode`, etc.) and `fathomdb-mcp` store config parity
      (`SC-03`/`SC-05`/`SC-06`/`SC-10`).
@@ -98,15 +98,15 @@ error type across Rust, Python, and TypeScript:
    - Update `src/conformance/governed-operation-parity.json` and
      `src/conformance/governed-surface-allowlist.json`.
    - Only update `scripts/governed-surface-pin.json` after explicit HITL
-     pre-authorization for the exact surface delta (`60` live governed ops / `99`
+     pre-authorization for the exact surface delta (`61` live governed ops / `101`
      allowlist members, `runtime_controls = 2`, `49` shared error classes = `1`
      base + `48` leaf; `core = 5` and `recovery_denylist = 5` stay invariant).
    - Sync scripted parity exclusions and pin recurrence tests when surface sets
      change: `scripts/check-sdk-surface-parity.py` (`RUST_NON_COMMAND`,
      `RUST_QUALIFICATION_DIAGNOSTICS`, `RUST_ENGINE_TRAITS`,
      `RUST_NAMESPACE_FILES`), `scripts/tests/test_check_governed_surface_pin.sh`
-     (`99`/`5`/`5`/`2`), and `scripts/tests/test_check_sdk_surface_parity.py`
-     (`99`/`60`).
+     (`101`/`5`/`5`/`2`), and `scripts/tests/test_check_sdk_surface_parity.py`
+     (`101`/`61`).
 3. **Full 7-layer typed error taxonomy chain (whenever adding/changing an error):**
    1. `dev/design/errors.md` (`49` classes = `1` base + `48` leaf)
    2. `src/rust/crates/fathomdb-engine/src/errors.rs` + `src/rust/crates/fathomdb-engine/tests/default_core/error_taxonomy.rs`

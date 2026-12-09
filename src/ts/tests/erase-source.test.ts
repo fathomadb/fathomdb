@@ -216,3 +216,39 @@ for (const sourceId of ["", "   ", "_engine:coverage", "_legacy:pre-0.8.20"]) {
     }
   });
 }
+
+test("eraseSources erases a multi-source batch and preserves unrelated sources", async () => {
+  const engine = await Engine.open(freshDbPath());
+  try {
+    const nulSource = "tenant\u0000batch";
+    await engine.write([
+      { kind: "doc", body: "alphaquartz secret payload", sourceId: "batch-a" },
+      { kind: "doc", body: "nulcobalt secret payload", sourceId: nulSource },
+      { kind: "doc", body: "survivorjade retained record", sourceId: "batch-keep" },
+    ]);
+
+    const empty = await engine.eraseSources([]);
+    assert.equal(empty.nodesExcised, 0);
+    assert.equal(empty.sourceRef, "");
+
+    await assert.rejects(
+      () => engine.eraseSources(["batch-a", "_engine:forbidden"]),
+      (err: unknown) => err instanceof WriteValidationError,
+    );
+    assert.equal((await engine.search("alphaquartz")).results.length, 1);
+
+    const report = await engine.eraseSources([nulSource, "batch-a", "batch-a"]);
+    assert.ok(report.sourceRef.startsWith("batch:2:"));
+    assert.equal(report.nodesExcised, 2);
+    assert.equal(report.edgesExcised, 0);
+    assert.equal((await engine.search("alphaquartz")).results.length, 0);
+    assert.equal((await engine.search("nulcobalt")).results.length, 0);
+    assert.equal((await engine.search("survivorjade")).results.length, 1);
+
+    const repeat = await engine.eraseSources(["batch-a", nulSource]);
+    assert.equal(repeat.sourceRef, report.sourceRef);
+    assert.equal(repeat.nodesExcised, 0);
+  } finally {
+    await engine.close();
+  }
+});

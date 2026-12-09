@@ -285,6 +285,21 @@ impl Engine {
         Ok(EraseReport::from_rust(report))
     }
 
+    /// Governed batch `eraseSources` lifecycle verb. Erases every canonical
+    /// row carrying any `sourceId` in `sourceIds`, plus its row-owned
+    /// projections, in one logical-delete transaction followed by one FTS5
+    /// sanitation pass, one telemetry redaction pass, and one WAL truncation.
+    #[napi]
+    pub async fn erase_sources(&self, source_ids: Vec<String>) -> Result<EraseReport> {
+        let engine = Arc::clone(&self.inner);
+        let report = call_engine(move || {
+            let refs: Vec<&str> = source_ids.iter().map(String::as_str).collect();
+            engine.erase_sources(&refs)
+        })
+        .await?;
+        Ok(EraseReport::from_rust(report))
+    }
+
     /// 0.8.20 Slice 15d (R-20-PR / C-1) — the `configureProjections` governed
     /// verb. Declarative + idempotent: the engine diffs `specs` against the
     /// durable registry and backfills the difference. `drop` is EXPLICIT

@@ -86,6 +86,7 @@ fn fuzz_regression_mcp_tool_args_anti_spoof_and_forbidden_tools() {
         "rebuild",
         "purge",
         "erase_source",
+        "erase_sources",
         "migrate",
         "safe_export",
         "backup",

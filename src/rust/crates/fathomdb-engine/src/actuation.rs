@@ -1365,12 +1365,24 @@ pub(super) fn redact_actuation_receipts_for_refs(
     scope: &str,
     refs: &BTreeSet<(String, String)>,
 ) -> Result<(), EngineError> {
+    if refs.is_empty() {
+        return Ok(());
+    }
+    let has_any_refs: bool = connection
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM _fathomdb_actuation_receipt_source_refs WHERE scope=?1 LIMIT 1)",
+        )
+        .and_then(|mut s| s.query_row([scope], |r| r.get(0)))
+        .map_err(|_| EngineError::Storage)?;
+    if !has_any_refs {
+        return Ok(());
+    }
     for (kind, value) in refs {
         let mut after = String::new();
         loop {
             let operation_ids = {
                 let mut statement = connection
-                    .prepare(
+                    .prepare_cached(
                         "SELECT operation_id FROM _fathomdb_actuation_receipt_source_refs \
                          WHERE scope=?1 AND ref_kind=?2 AND ref_value=?3 AND operation_id>?4 \
                          ORDER BY operation_id LIMIT 64",

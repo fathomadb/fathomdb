@@ -8,8 +8,8 @@ status: ACTIVE
 
 # Interface Contracts
 
-Canonical internal contracts for FathomDB `0.8.36` (Schema `41`, `60` live
-governed SDK operations / `99` allowlist members, `49` shared error classes =
+Canonical internal contracts for FathomDB `0.8.36` (Schema `41`, `61` live
+governed SDK operations / `101` allowlist members, `49` shared error classes =
 `1` base + `48` leaf, `20` CLI doctor verbs).
 Shared semantics live once under [`contracts/`](contracts/open-config.md);
 language files carry only per-language spelling, type mapping, and runtime
@@ -30,7 +30,7 @@ loud warnings by `scripts/check-dev-hygiene.sh`.
 | [`contracts/projections.md`](contracts/projections.md) | `ProjectionSpec`, `ProjectionRole`, `ProjectionDelta`, `configure_projections`, nested-source projections, `DenseReadiness`, generation/status reads, `search_projected_text` | [`projections.md`](../design/projections.md), [`recovery-0.8.25.md`](../design/recovery-0.8.25.md) |
 | [`contracts/search-filter.md`](contracts/search-filter.md) | `search`, `search_text_only`, `Filter`/`Predicate`, `read.*`, `ReadView`, `1..=100` limits, `SearchResult`, EP-17 snippets, stop words, `pack_context`, stored-head coverage, `SearchHints` | [`retrieval.md`](../design/retrieval.md), [`rust-vec-path-a-design.md`](../design/rust-vec-path-a-design.md) |
 | [`contracts/graph-evidence.md`](contracts/graph-evidence.md) | `graph.{expand,neighbors,search_expand}`, strict endpoint integrity, traversal predicates, fused seeding, `as_of` graph reconstruction, `freeze_read_context`, `search_frozen`, additive stability, evidence resolution, `GraphArm` | [`retrieval.md`](../design/retrieval.md), [`ADR-0.8.32 #103`](../adr/ADR-0.8.32-frozen-read-additive-stability-and-evidence-eligibility.md) |
-| [`contracts/erasure-maintenance.md`](contracts/erasure-maintenance.md) | Public recovery-name-free posture, `purge`, `erase_source`, purge lineage, `queue_physical_erasure`, `physical_erasure_{policy,status}`, `withdraw_queued_erasure`, `begin_erasure_maintenance` | [`explicit-maintenance-erasure/contract.md`](../design/explicit-maintenance-erasure/contract.md), [`lifecycle.md`](../design/lifecycle.md) |
+| [`contracts/erasure-maintenance.md`](contracts/erasure-maintenance.md) | Public recovery-name-free posture, `purge`, `erase_source`, `erase_sources`, purge lineage, `queue_physical_erasure`, `physical_erasure_{policy,status}`, `withdraw_queued_erasure`, `begin_erasure_maintenance` | [`explicit-maintenance-erasure/contract.md`](../design/explicit-maintenance-erasure/contract.md), [`lifecycle.md`](../design/lifecycle.md) |
 | [`contracts/errors.md`](contracts/errors.md) | `49` shared error classes (`1` base + `48` leaf), `EngineOpenError`/`EngineError` categories, SDK `ErrorKind`, vector/scope/endpoint/maintenance mappings | [`errors.md`](../design/errors.md), [`ADR-0.6.0-error-taxonomy.md`](../adr/ADR-0.6.0-error-taxonomy.md) |
 
 ## Language deltas & protocol surfaces

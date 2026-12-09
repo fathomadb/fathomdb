@@ -946,6 +946,7 @@ export interface NativeEngine {
   purge(logicalId: string): Promise<void>;
   // 0.8.20 Slice 5d (R-20-E4) — provenance-addressed erasure.
   eraseSource(sourceId: string): Promise<NativeEraseReport>;
+  eraseSources(sourceIds: string[]): Promise<NativeEraseReport>;
   // 0.8.20 Slice 15d (R-20-PR) — projection registry.
   configureProjections(
     specs: NativeProjectionSpec[],

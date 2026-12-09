@@ -232,85 +232,118 @@ pub(crate) fn physical_proof_scope(
     scope: &str,
     cursors: &[i64],
     receipt_refs: &BTreeSet<(String, String)>,
-    source_bucket: Option<&str>,
+    source_buckets: &[&str],
 ) -> Result<PhysicalProofScope, EngineError> {
-    let mut revisions = Vec::new();
-    for cursor in cursors {
-        let revision = connection
-            .query_row(
-                "SELECT revision_id FROM _fathomdb_artifact_revisions WHERE scope=?1 AND write_cursor=?2",
-                params![scope, cursor],
-                |row| row.get::<_, String>(0),
+    let mut cursors = cursors.to_vec();
+    cursors.sort_unstable();
+    cursors.dedup();
+    let mut revisions = if cursors.is_empty() {
+        Vec::new()
+    } else {
+        let encoded = serde_json::to_string(&cursors).map_err(|_| EngineError::Storage)?;
+        let mut stmt = connection
+            .prepare_cached(
+                "SELECT revision_id FROM _fathomdb_artifact_revisions \
+                 WHERE scope=?1 AND write_cursor IN (SELECT value FROM json_each(?2))",
             )
-            .optional()
             .map_err(|_| EngineError::Storage)?;
-        if let Some(revision) = revision {
-            revisions.push(revision);
-        }
-    }
+        let rows = stmt
+            .query_map(params![scope, &encoded], |row| row.get::<_, String>(0))
+            .map_err(|_| EngineError::Storage)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| EngineError::Storage)?
+    };
     revisions.sort();
     revisions.dedup();
     let mut source_link_artifact_revisions = BTreeSet::new();
     let mut source_version_keys = BTreeSet::new();
-    for revision in &revisions {
-        let mut statement = connection
-            .prepare(
-                "SELECT artifact_revision_id FROM _fathomdb_source_links \
-                 WHERE scope=?1 AND (artifact_revision_id=?2 OR source_revision_id=?2)",
-            )
-            .map_err(|_| EngineError::Storage)?;
-        let rows = statement
-            .query_map(params![scope, revision], |row| row.get::<_, String>(0))
-            .map_err(|_| EngineError::Storage)?;
-        for row in rows {
-            source_link_artifact_revisions.insert(row.map_err(|_| EngineError::Storage)?);
+    if !revisions.is_empty() {
+        let encoded_revs = serde_json::to_string(&revisions).map_err(|_| EngineError::Storage)?;
+        {
+            let mut stmt = connection
+                .prepare_cached(
+                    "SELECT artifact_revision_id FROM _fathomdb_source_links \
+                     WHERE scope=?1 AND artifact_revision_id IN (SELECT value FROM json_each(?2))",
+                )
+                .map_err(|_| EngineError::Storage)?;
+            let rows = stmt
+                .query_map(params![scope, &encoded_revs], |row| row.get::<_, String>(0))
+                .map_err(|_| EngineError::Storage)?;
+            for row in rows {
+                source_link_artifact_revisions.insert(row.map_err(|_| EngineError::Storage)?);
+            }
         }
-        let mut statement = connection
-            .prepare(
-                "SELECT source_id,source_version_id FROM _fathomdb_source_versions \
-                 WHERE scope=?1 AND source_revision_id=?2",
-            )
-            .map_err(|_| EngineError::Storage)?;
-        let rows = statement
-            .query_map(params![scope, revision], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|_| EngineError::Storage)?;
-        for row in rows {
-            source_version_keys.insert(row.map_err(|_| EngineError::Storage)?);
+        {
+            let mut stmt = connection
+                .prepare_cached(
+                    "SELECT artifact_revision_id FROM _fathomdb_source_links \
+                     WHERE scope=?1 AND source_revision_id IN (SELECT value FROM json_each(?2))",
+                )
+                .map_err(|_| EngineError::Storage)?;
+            let rows = stmt
+                .query_map(params![scope, &encoded_revs], |row| row.get::<_, String>(0))
+                .map_err(|_| EngineError::Storage)?;
+            for row in rows {
+                source_link_artifact_revisions.insert(row.map_err(|_| EngineError::Storage)?);
+            }
         }
-    }
-    if let Some(source_id) = source_bucket {
-        let mut statement = connection
-            .prepare(
-                "SELECT artifact_revision_id FROM _fathomdb_source_links \
-                 WHERE scope=?1 AND source_id=?2",
-            )
-            .map_err(|_| EngineError::Storage)?;
-        let rows = statement
-            .query_map(params![scope, source_id], |row| row.get::<_, String>(0))
-            .map_err(|_| EngineError::Storage)?;
-        for row in rows {
-            source_link_artifact_revisions.insert(row.map_err(|_| EngineError::Storage)?);
-        }
-        let mut statement = connection
-            .prepare(
-                "SELECT source_id,source_version_id FROM _fathomdb_source_versions \
-                 WHERE scope=?1 AND source_id=?2",
-            )
-            .map_err(|_| EngineError::Storage)?;
-        let rows = statement
-            .query_map(params![scope, source_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|_| EngineError::Storage)?;
-        for row in rows {
-            source_version_keys.insert(row.map_err(|_| EngineError::Storage)?);
+        {
+            let mut stmt = connection
+                .prepare_cached(
+                    "SELECT source_id,source_version_id FROM _fathomdb_source_versions \
+                     WHERE scope=?1 AND source_revision_id IN (SELECT value FROM json_each(?2))",
+                )
+                .map_err(|_| EngineError::Storage)?;
+            let rows = stmt
+                .query_map(params![scope, &encoded_revs], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|_| EngineError::Storage)?;
+            for row in rows {
+                source_version_keys.insert(row.map_err(|_| EngineError::Storage)?);
+            }
         }
     }
-    let mut cursors = cursors.to_vec();
-    cursors.sort_unstable();
-    cursors.dedup();
+    if !source_buckets.is_empty() {
+        for chunk in source_buckets.chunks(500) {
+            let placeholders =
+                (0..chunk.len()).map(|i| format!("?{}", i + 2)).collect::<Vec<_>>().join(",");
+            let mut params_vec: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
+            params_vec.push(&scope);
+            for src in chunk {
+                params_vec.push(src);
+            }
+            {
+                let sql = format!(
+                    "SELECT artifact_revision_id FROM _fathomdb_source_links \
+                     WHERE scope=?1 AND source_id IN ({placeholders})"
+                );
+                let mut stmt = connection.prepare(&sql).map_err(|_| EngineError::Storage)?;
+                let rows = stmt
+                    .query_map(rusqlite::params_from_iter(params_vec.iter().copied()), |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .map_err(|_| EngineError::Storage)?;
+                for row in rows {
+                    source_link_artifact_revisions.insert(row.map_err(|_| EngineError::Storage)?);
+                }
+            }
+            {
+                let sql = format!(
+                    "SELECT source_id,source_version_id FROM _fathomdb_source_versions \
+                     WHERE scope=?1 AND source_id IN ({placeholders})"
+                );
+                let mut stmt = connection.prepare(&sql).map_err(|_| EngineError::Storage)?;
+                let rows = stmt
+                    .query_map(rusqlite::params_from_iter(params_vec.iter().copied()), |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .map_err(|_| EngineError::Storage)?;
+                for row in rows {
+                    source_version_keys.insert(row.map_err(|_| EngineError::Storage)?);
+                }
+            }
+        }
+    }
     Ok(PhysicalProofScope {
         scope: scope.to_string(),
         cursors,
@@ -1863,6 +1896,30 @@ pub(crate) fn source_revision_for_cursor(
         )
         .and_then(|mut stmt| stmt.query_row(params![scope, cursor], |row| row.get(0)).optional())
         .map_err(|_| EngineError::Storage)
+}
+
+pub(crate) fn source_revisions_for_cursors_grouped(
+    connection: &Connection,
+    scope: &str,
+    cursors: &[i64],
+) -> Result<Vec<(i64, String)>, EngineError> {
+    if cursors.is_empty() {
+        return Ok(Vec::new());
+    }
+    let encoded = serde_json::to_string(cursors).map_err(|_| EngineError::Storage)?;
+    let mut stmt = connection
+        .prepare_cached(
+            "SELECT write_cursor, revision_id FROM _fathomdb_artifact_revisions \
+             WHERE scope=?1 AND artifact_role='canonical_source' \
+               AND write_cursor IN (SELECT value FROM json_each(?2))",
+        )
+        .map_err(|_| EngineError::Storage)?;
+    let rows = stmt
+        .query_map(params![scope, &encoded], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|_| EngineError::Storage)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| EngineError::Storage)
 }
 
 pub(crate) fn guard_derived_reactivation(

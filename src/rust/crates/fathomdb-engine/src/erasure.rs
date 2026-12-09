@@ -234,18 +234,26 @@ fn collect_erased_stable_ids_for_cursors(
 ) -> Result<Vec<String>, EngineError> {
     let mut ids = Vec::new();
     for (table, cursors) in [("canonical_nodes", node_cursors), ("canonical_edges", edge_cursors)] {
-        let sql = format!("SELECT logical_id,body FROM {table} WHERE write_cursor=?1");
-        for cursor in cursors {
-            let row: Option<(Option<String>, Option<String>)> = connection
-                .query_row(&sql, [cursor], |row| Ok((row.get(0)?, row.get(1)?)))
-                .optional()
-                .map_err(|_| EngineError::Storage)?;
-            if let Some((logical_id, body)) = row {
-                ids.push(
-                    derive_stable_id(logical_id.as_deref(), body.as_deref().unwrap_or(""))
-                        .to_prefixed(),
-                );
-            }
+        if cursors.is_empty() {
+            continue;
+        }
+        let encoded = serde_json::to_string(cursors).map_err(|_| EngineError::Storage)?;
+        let sql = format!(
+            "SELECT logical_id,body FROM {table} \
+             WHERE write_cursor IN (SELECT value FROM json_each(?1))"
+        );
+        let mut stmt = connection.prepare_cached(&sql).map_err(|_| EngineError::Storage)?;
+        let rows = stmt
+            .query_map([&encoded], |row| {
+                Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?))
+            })
+            .map_err(|_| EngineError::Storage)?;
+        for row in rows {
+            let (logical_id, body) = row.map_err(|_| EngineError::Storage)?;
+            ids.push(
+                derive_stable_id(logical_id.as_deref(), body.as_deref().unwrap_or(""))
+                    .to_prefixed(),
+            );
         }
     }
     ids.sort_unstable();
@@ -305,8 +313,17 @@ fn delete_dependencies_for_erased_revisions(
     scope: &str,
     affected: &std::collections::HashSet<i64>,
 ) -> Result<(), EngineError> {
+    let has_any: bool = connection
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM _fathomdb_source_dependencies WHERE scope=?1 LIMIT 1)",
+        )
+        .and_then(|mut s| s.query_row([scope], |r| r.get(0)))
+        .map_err(|_| EngineError::Storage)?;
+    if !has_any {
+        return Ok(());
+    }
     let mut statement = connection
-        .prepare(
+        .prepare_cached(
             "SELECT d.dependency_id, d.derived_revision_id, l.source_revision_id, \
                     ar.write_cursor \
              FROM _fathomdb_source_dependencies d \
@@ -348,14 +365,14 @@ fn delete_dependencies_for_erased_revisions(
         return Ok(());
     }
     let next = reserve_dependency_generation(connection)?;
-    for dependency_id in delete_ids {
-        connection
-            .execute(
-                "DELETE FROM _fathomdb_source_dependencies WHERE scope=?1 AND dependency_id=?2",
-                params![scope, dependency_id],
-            )
-            .map_err(|_| EngineError::Storage)?;
-    }
+    let encoded_ids = serde_json::to_string(&delete_ids).map_err(|_| EngineError::Storage)?;
+    connection
+        .prepare_cached(
+            "DELETE FROM _fathomdb_source_dependencies \
+             WHERE scope=?1 AND dependency_id IN (SELECT value FROM json_each(?2))",
+        )
+        .and_then(|mut s| s.execute(params![scope, &encoded_ids]))
+        .map_err(|_| EngineError::Storage)?;
     store_dependency_generation(connection, next)
 }
 
@@ -369,16 +386,19 @@ fn actuation_erasure_refs_for_cursors(
         .into_iter()
         .map(|value| ("source_id".to_string(), value))
         .collect::<BTreeSet<_>>();
-    for cursor in cursors {
-        let revision: Option<String> = connection
-            .query_row(
-                "SELECT revision_id FROM _fathomdb_artifact_revisions WHERE scope=?1 AND write_cursor=?2",
-                params![scope, cursor],
-                |row| row.get(0),
+    if !cursors.is_empty() {
+        let encoded = serde_json::to_string(cursors).map_err(|_| EngineError::Storage)?;
+        let mut stmt = connection
+            .prepare_cached(
+                "SELECT revision_id FROM _fathomdb_artifact_revisions \
+                 WHERE scope=?1 AND write_cursor IN (SELECT value FROM json_each(?2))",
             )
-            .optional()
             .map_err(|_| EngineError::Storage)?;
-        if let Some(revision) = revision {
+        let rows = stmt
+            .query_map(params![scope, &encoded], |row| row.get::<_, String>(0))
+            .map_err(|_| EngineError::Storage)?;
+        for row in rows {
+            let revision = row.map_err(|_| EngineError::Storage)?;
             refs.insert(("artifact_revision_id".to_string(), revision.clone()));
             refs.insert(("source_revision_id".to_string(), revision));
         }
@@ -386,47 +406,78 @@ fn actuation_erasure_refs_for_cursors(
     Ok(refs)
 }
 
+fn source_id_in_placeholders(len: usize) -> String {
+    (0..len).map(|i| format!("?{}", i + 2)).collect::<Vec<_>>().join(",")
+}
+
+fn scope_and_source_params<'a>(
+    scope: &'a &'a str,
+    chunk: &'a [&'a str],
+) -> Vec<&'a dyn rusqlite::ToSql> {
+    let mut out: Vec<&'a dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
+    out.push(scope);
+    for src in chunk {
+        out.push(src);
+    }
+    out
+}
+
 fn erase_artifact_identity_for_cursors(
     tx: &Connection,
     scope: &str,
     cursors: &[i64],
     refuse_surviving_dependents: bool,
-    source_bucket: Option<&str>,
+    source_buckets: &[&str],
 ) -> Result<(), EngineError> {
     let affected: std::collections::HashSet<i64> = cursors.iter().copied().collect();
-    let mut revisions: Vec<(String, String)> = Vec::new();
-    for cursor in cursors {
-        let row = tx
-            .query_row(
+    let encoded_cursors = if cursors.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(cursors).map_err(|_| EngineError::Storage)?)
+    };
+    let revisions: Vec<(String, String)> = if let Some(encoded) = encoded_cursors.as_deref() {
+        let mut stmt = tx
+            .prepare_cached(
                 "SELECT revision_id, artifact_role FROM _fathomdb_artifact_revisions \
-                 WHERE scope = ?1 AND write_cursor = ?2",
-                params![scope, cursor],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                 WHERE scope = ?1 AND write_cursor IN (SELECT value FROM json_each(?2))",
             )
-            .optional()
             .map_err(|_| EngineError::Storage)?;
-        if let Some(row) = row {
-            revisions.push(row);
-        }
-    }
+        let rows = stmt
+            .query_map(params![scope, encoded], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|_| EngineError::Storage)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| EngineError::Storage)?
+    } else {
+        Vec::new()
+    };
 
     delete_dependencies_for_erased_revisions(tx, scope, &affected)?;
 
+    let canonical_source_revs: Vec<&str> = revisions
+        .iter()
+        .filter(|(_, role)| role == "canonical_source")
+        .map(|(rev, _)| rev.as_str())
+        .collect();
+    let encoded_canonical_revs = if canonical_source_revs.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&canonical_source_revs).map_err(|_| EngineError::Storage)?)
+    };
+
     if refuse_surviving_dependents {
-        for (revision_id, role) in &revisions {
-            if role != "canonical_source" {
-                continue;
-            }
+        if let Some(encoded) = encoded_canonical_revs.as_deref() {
             let mut statement = tx
-                .prepare(
+                .prepare_cached(
                     "SELECT ar.write_cursor FROM _fathomdb_source_links link \
                      LEFT JOIN _fathomdb_artifact_revisions ar \
                        ON ar.scope = link.scope AND ar.revision_id = link.artifact_revision_id \
-                     WHERE link.scope = ?1 AND link.source_revision_id = ?2",
+                     WHERE link.scope = ?1 \
+                       AND link.source_revision_id IN (SELECT value FROM json_each(?2))",
                 )
                 .map_err(|_| EngineError::Storage)?;
             let dependent_cursors = statement
-                .query_map(params![scope, revision_id], |row| row.get::<_, Option<i64>>(0))
+                .query_map(params![scope, encoded], |row| row.get::<_, Option<i64>>(0))
                 .map_err(|_| EngineError::Storage)?;
             for dependent in dependent_cursors {
                 let dependent = dependent.map_err(|_| EngineError::Storage)?;
@@ -440,21 +491,25 @@ fn erase_artifact_identity_for_cursors(
         }
     }
 
-    // Source erasure owns the complete source bucket. Before deleting raw
-    // ownerless rows from that bucket, fail closed if a corrupt link points at
+    // Source erasure owns the complete source bucket(s). Before deleting raw
+    // ownerless rows from those buckets, fail closed if a corrupt link points at
     // an owner outside the canonical cursor set: deleting only its link would
     // turn a complete artifact into a dangling owner.
-    if let Some(source_id) = source_bucket {
-        let mut statement = tx
-            .prepare(
-                "SELECT ar.write_cursor FROM _fathomdb_source_links link \
-                 LEFT JOIN _fathomdb_artifact_revisions ar \
-                   ON ar.scope = link.scope AND ar.revision_id = link.artifact_revision_id \
-                 WHERE link.scope = ?1 AND link.source_id = ?2",
-            )
-            .map_err(|_| EngineError::Storage)?;
+    // Chunked bound parameters preserve embedded NUL bytes verbatim (unlike json_each).
+    for chunk in source_buckets.chunks(500) {
+        let placeholders = source_id_in_placeholders(chunk.len());
+        let bind = scope_and_source_params(&scope, chunk);
+        let sql = format!(
+            "SELECT ar.write_cursor FROM _fathomdb_source_links link \
+             LEFT JOIN _fathomdb_artifact_revisions ar \
+               ON ar.scope = link.scope AND ar.revision_id = link.artifact_revision_id \
+             WHERE link.scope = ?1 AND link.source_id IN ({placeholders})"
+        );
+        let mut statement = tx.prepare(&sql).map_err(|_| EngineError::Storage)?;
         let owner_cursors = statement
-            .query_map(params![scope, source_id], |row| row.get::<_, Option<i64>>(0))
+            .query_map(rusqlite::params_from_iter(bind.iter().copied()), |row| {
+                row.get::<_, Option<i64>>(0)
+            })
             .map_err(|_| EngineError::Storage)?;
         for owner_cursor in owner_cursors {
             if owner_cursor
@@ -466,78 +521,104 @@ fn erase_artifact_identity_for_cursors(
         }
     }
 
-    for (revision_id, _) in &revisions {
-        tx.execute(
-            "DELETE FROM _fathomdb_source_links WHERE scope = ?1 AND artifact_revision_id = ?2",
-            params![scope, revision_id],
+    let all_rev_ids: Vec<&str> = revisions.iter().map(|(rev, _)| rev.as_str()).collect();
+    let encoded_all_revs = if all_rev_ids.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&all_rev_ids).map_err(|_| EngineError::Storage)?)
+    };
+
+    if let Some(encoded) = encoded_all_revs.as_deref() {
+        tx.prepare_cached(
+            "DELETE FROM _fathomdb_source_links \
+             WHERE scope = ?1 AND artifact_revision_id IN (SELECT value FROM json_each(?2))",
         )
+        .and_then(|mut s| s.execute(params![scope, encoded]))
         .map_err(|_| EngineError::Storage)?;
     }
-    for (revision_id, role) in &revisions {
-        if role == "canonical_source" {
-            tx.execute(
-                "DELETE FROM _fathomdb_source_links WHERE scope = ?1 AND source_revision_id = ?2",
-                params![scope, revision_id],
-            )
+    if let Some(encoded) = encoded_canonical_revs.as_deref() {
+        tx.prepare_cached(
+            "DELETE FROM _fathomdb_source_links \
+             WHERE scope = ?1 AND source_revision_id IN (SELECT value FROM json_each(?2))",
+        )
+        .and_then(|mut s| s.execute(params![scope, encoded]))
+        .map_err(|_| EngineError::Storage)?;
+        tx.prepare_cached(
+            "DELETE FROM _fathomdb_source_versions \
+             WHERE scope = ?1 AND source_revision_id IN (SELECT value FROM json_each(?2))",
+        )
+        .and_then(|mut s| s.execute(params![scope, encoded]))
+        .map_err(|_| EngineError::Storage)?;
+    }
+    for chunk in source_buckets.chunks(500) {
+        let placeholders = source_id_in_placeholders(chunk.len());
+        let bind = scope_and_source_params(&scope, chunk);
+        let links_sql = format!(
+            "DELETE FROM _fathomdb_source_links WHERE scope = ?1 AND source_id IN ({placeholders})"
+        );
+        tx.execute(&links_sql, rusqlite::params_from_iter(bind.iter().copied()))
             .map_err(|_| EngineError::Storage)?;
-            tx.execute(
-                "DELETE FROM _fathomdb_source_versions WHERE scope = ?1 AND source_revision_id = ?2",
-                params![scope, revision_id],
-            )
+        let versions_sql = format!(
+            "DELETE FROM _fathomdb_source_versions WHERE scope = ?1 AND source_id IN ({placeholders})"
+        );
+        tx.execute(&versions_sql, rusqlite::params_from_iter(bind.iter().copied()))
             .map_err(|_| EngineError::Storage)?;
-        }
     }
-    if let Some(source_id) = source_bucket {
-        tx.execute(
-            "DELETE FROM _fathomdb_source_links WHERE scope = ?1 AND source_id = ?2",
-            params![scope, source_id],
+    if let Some(encoded) = encoded_cursors.as_deref() {
+        tx.prepare_cached(
+            "DELETE FROM _fathomdb_artifact_revisions \
+             WHERE scope = ?1 AND write_cursor IN (SELECT value FROM json_each(?2))",
         )
-        .map_err(|_| EngineError::Storage)?;
-        tx.execute(
-            "DELETE FROM _fathomdb_source_versions WHERE scope = ?1 AND source_id = ?2",
-            params![scope, source_id],
-        )
-        .map_err(|_| EngineError::Storage)?;
-    }
-    for cursor in cursors {
-        tx.execute(
-            "DELETE FROM _fathomdb_artifact_revisions WHERE scope = ?1 AND write_cursor = ?2",
-            params![scope, cursor],
-        )
+        .and_then(|mut s| s.execute(params![scope, encoded]))
         .map_err(|_| EngineError::Storage)?;
     }
 
-    for (revision_id, _) in &revisions {
+    if let Some(encoded) = encoded_all_revs.as_deref() {
         let orphans: i64 = tx
-            .query_row(
+            .prepare_cached(
                 "SELECT \
-                   EXISTS(SELECT 1 FROM _fathomdb_artifact_revisions WHERE scope = ?1 AND revision_id = ?2) + \
-                   EXISTS(SELECT 1 FROM _fathomdb_source_links WHERE scope = ?1 AND artifact_revision_id = ?2) + \
-                   EXISTS(SELECT 1 FROM _fathomdb_source_links WHERE scope = ?1 AND source_revision_id = ?2) + \
-                   EXISTS(SELECT 1 FROM _fathomdb_source_versions WHERE scope = ?1 AND source_revision_id = ?2)",
-                params![scope, revision_id],
-                |row| row.get(0),
+                   EXISTS(SELECT 1 FROM _fathomdb_artifact_revisions WHERE scope = ?1 AND revision_id IN (SELECT value FROM json_each(?2))) + \
+                   EXISTS(SELECT 1 FROM _fathomdb_source_links WHERE scope = ?1 AND artifact_revision_id IN (SELECT value FROM json_each(?2))) + \
+                   EXISTS(SELECT 1 FROM _fathomdb_source_links WHERE scope = ?1 AND source_revision_id IN (SELECT value FROM json_each(?2))) + \
+                   EXISTS(SELECT 1 FROM _fathomdb_source_versions WHERE scope = ?1 AND source_revision_id IN (SELECT value FROM json_each(?2)))",
             )
+            .and_then(|mut s| s.query_row(params![scope, encoded], |row| row.get(0)))
             .map_err(|_| EngineError::Storage)?;
         if orphans != 0 {
             return Err(EngineError::Storage);
         }
     }
-    if let Some(source_id) = source_bucket {
+    for chunk in source_buckets.chunks(500) {
+        let placeholders = source_id_in_placeholders(chunk.len());
+        let bind = scope_and_source_params(&scope, chunk);
+        let orphan_sql = format!(
+            "SELECT \
+               EXISTS(SELECT 1 FROM _fathomdb_source_links WHERE scope = ?1 AND source_id IN ({placeholders})) + \
+               EXISTS(SELECT 1 FROM _fathomdb_source_versions WHERE scope = ?1 AND source_id IN ({placeholders}))"
+        );
         let orphans: i64 = tx
-            .query_row(
-                "SELECT \
-                   EXISTS(SELECT 1 FROM _fathomdb_source_links WHERE scope = ?1 AND source_id = ?2) + \
-                   EXISTS(SELECT 1 FROM _fathomdb_source_versions WHERE scope = ?1 AND source_id = ?2)",
-                params![scope, source_id],
-                |row| row.get(0),
-            )
+            .query_row(&orphan_sql, rusqlite::params_from_iter(bind.iter().copied()), |row| {
+                row.get(0)
+            })
             .map_err(|_| EngineError::Storage)?;
         if orphans != 0 {
             return Err(EngineError::Storage);
         }
     }
     Ok(())
+}
+
+fn batch_source_ref(sorted_unique_ids: &[&str]) -> String {
+    use sha2::{Digest as _, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"fathomdb.erase-sources-batch.v1\0");
+    hasher.update((sorted_unique_ids.len() as u64).to_le_bytes());
+    for id in sorted_unique_ids {
+        hasher.update((id.len() as u64).to_le_bytes());
+        hasher.update(id.as_bytes());
+        hasher.update([0]);
+    }
+    format!("batch:{}:{}", sorted_unique_ids.len(), crate::identity::hex_encode(&hasher.finalize()))
 }
 
 impl Engine {
@@ -1065,7 +1146,7 @@ impl Engine {
             scope,
             &affected_cursors,
             &receipt_refs,
-            None,
+            &[],
         )?;
         for (source_revision, dependents) in &physical_plans {
             if let Some(id) = dependency_closure::record_physical_closure(
@@ -1100,7 +1181,7 @@ impl Engine {
             )
             .map_err(|_| EngineError::Storage)?;
         }
-        erase_artifact_identity_for_cursors(&tx, scope, &affected_cursors, true, None)?;
+        erase_artifact_identity_for_cursors(&tx, scope, &affected_cursors, true, &[])?;
 
         // Erase the row-owned projection shadows for every collected cursor.
         // 0.8.20 Slice 5a (R-20-E1): registry-driven — the hand-rolled delete
@@ -1224,6 +1305,141 @@ impl Engine {
         // it, so the erasure boundary and the write boundary cannot drift.
         let _validated = SourceId::new(source_id)?;
         self.erase_source_shared("erase_source", Some(&write_scope), source_id)
+    }
+
+    /// Governed batch erasure verb — deletes every canonical row attributable
+    /// to any `source_id` in `source_ids` plus its row-owned projections in ONE
+    /// logical-delete transaction, followed by ONE registered FTS5 sanitation
+    /// pass, ONE telemetry redaction pass, and ONE `wal_checkpoint(TRUNCATE)`.
+    ///
+    /// Every element is validated with [`SourceId::new`] before any mutation
+    /// (fail-closed on empty, whitespace-only, or reserved `_`-prefixed ids).
+    /// Duplicate and out-of-order ids are normalized deterministically; an
+    /// empty slice is a zero-count no-op; a single unique id delegates to
+    /// [`Engine::erase_source`]. Total affected canonical cursors are bounded
+    /// by `MAX_TARGET_CURSORS` (`16_384`); callers retiring larger cohorts
+    /// should chunk calls within that bound.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::WriteValidation`] if any element is empty,
+    /// whitespace-only, or reserved; [`EngineError::ErasureIncomplete`] if the
+    /// batch exceeds `MAX_TARGET_CURSORS` (`stage == "physical_admission"`) or
+    /// physical completion at rest could not finish.
+    pub fn erase_sources(&self, source_ids: &[&str]) -> Result<ExciseReport, EngineError> {
+        let _operation = self.ensure_open()?;
+        let write_scope = self.scope_predicate().require_write_scope("erase_sources")?.to_string();
+        self.require_autonomous_erasure()?;
+        for &source_id in source_ids {
+            let _validated = SourceId::new(source_id)?;
+        }
+        let mut unique_ids: Vec<&str> = source_ids.to_vec();
+        unique_ids.sort_unstable();
+        unique_ids.dedup();
+        // Bound distinct source_ids alongside affected cursors so denied_sources
+        // in RootDebt stays bounded by MAX_TARGET_CURSORS even on 0-row cohorts.
+        physical_erasure::check_target_cursor_count(unique_ids.len())?;
+        if unique_ids.is_empty() {
+            return Ok(ExciseReport {
+                source_ref: String::new(),
+                nodes_excised: 0,
+                edges_excised: 0,
+                projections_invalidated: 0,
+                completed_pending_erasure: false,
+            });
+        }
+        if unique_ids.len() == 1 {
+            return self.erase_source_shared("erase_source", Some(&write_scope), unique_ids[0]);
+        }
+        let batch_ref = batch_source_ref(&unique_ids);
+        self.erase_sources_shared(&write_scope, &unique_ids, &batch_ref)
+    }
+
+    fn erase_sources_shared(
+        &self,
+        write_scope: &str,
+        unique_ids: &[&str],
+        batch_ref: &str,
+    ) -> Result<ExciseReport, EngineError> {
+        let _call = self.physical_maintenance.metrics.timer("call_lifecycle");
+        let _operation = self.ensure_open()?;
+        let queue = self.physical_maintenance.metrics.timer("service_queue_wait");
+        let _service = self.physical_service_gate.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::Poisoned(_) => EngineError::Storage,
+            std::sync::TryLockError::WouldBlock => EngineError::ErasureIncomplete {
+                stage: "physical_admission".into(),
+                detail: "the singleton physical cleanup service is already occupied".into(),
+            },
+        })?;
+        drop(queue);
+        #[cfg(feature = "test-hooks")]
+        {
+            if let Some(hook) = self
+                .erasure_before_primary_lock_hook
+                .lock()
+                .map_err(|_| EngineError::Storage)?
+                .take()
+            {
+                hook();
+            }
+            slice15_erasure_lock_hook::fire();
+        }
+
+        let completed_prior = self.finish_redacted_before_request()?;
+        let _physical_attempt = self.physical_attempt();
+
+        let root_retry = {
+            let guard = self.physical_writer(false)?;
+            physical_erasure::retry(
+                guard.as_ref().ok_or(EngineError::Closing)?,
+                Some(write_scope),
+                "erase_sources",
+                batch_ref,
+            )?
+        };
+        if root_retry {
+            let pending = {
+                let connection = self.physical_writer(false)?;
+                physical_erasure::pending_ids(connection.as_ref().ok_or(EngineError::Closing)?)?
+            };
+            self.freeze_projection_for_closure_retry()?;
+            let result = (|| {
+                self.finish_physical_dependency_closures_retry("erase_sources", &pending)?;
+                Ok(ExciseReport {
+                    source_ref: batch_ref.to_string(),
+                    nodes_excised: 0,
+                    edges_excised: 0,
+                    projections_invalidated: 0,
+                    completed_pending_erasure: true,
+                })
+            })();
+            self.projection_runtime.set_frozen(false);
+            return result;
+        }
+
+        {
+            let guard = self.physical_writer(false)?;
+            dependency_closure::guard_no_pending_physical(
+                guard.as_ref().ok_or(EngineError::Closing)?,
+            )?;
+        }
+
+        self.freeze_projection_for_erasure()?;
+        let outcome = (|| {
+            let (report, closure_ids, needs_physical_finish) = self
+                .excise_sources_inner_with_prior(
+                    write_scope,
+                    unique_ids,
+                    batch_ref,
+                    completed_prior,
+                )?;
+            if needs_physical_finish {
+                self.finish_physical_dependency_closures("erase_sources", &closure_ids)?;
+            }
+            Ok(report)
+        })();
+        self.projection_runtime.set_frozen(false);
+        outcome
     }
 
     /// Phase 9 Pack B / AC-028a/b/c source excise — the **operator/recovery**
@@ -1723,7 +1939,7 @@ impl Engine {
                 &scope,
                 &scope_affected_cursors,
                 &receipt_refs,
-                Some(source_id),
+                &[source_id],
             )?;
             scope_plans.push(ScopeExcisePlan {
                 scope,
@@ -1798,7 +2014,7 @@ impl Engine {
                 &plan.scope,
                 &plan.affected_cursors,
                 false,
-                Some(source_id),
+                &[source_id],
             )?;
             closure_ids.extend(scope_closures.iter().cloned());
             scope_closures_to_measure.push((scope_closures, &plan.proof_scope));
@@ -1960,6 +2176,317 @@ impl Engine {
         Ok((
             ExciseReport {
                 source_ref: source_id.to_string(),
+                nodes_excised,
+                edges_excised,
+                projections_invalidated: shadow_invalidated,
+                completed_pending_erasure: completed_prior,
+            },
+            closure_ids,
+            true,
+        ))
+    }
+
+    fn excise_sources_inner_with_prior(
+        &self,
+        scope: &str,
+        unique_ids: &[&str],
+        batch_ref: &str,
+        completed_prior: bool,
+    ) -> Result<(ExciseReport, Vec<ClosureOperationId>, bool), EngineError> {
+        let _native = self.physical_maintenance.metrics.timer("native");
+        let waiting = self.physical_maintenance.metrics.timer("native_writer_wait");
+        let mut connection = self.physical_writer(false)?;
+        drop(waiting);
+        let _holding = self.physical_maintenance.metrics.timer("native_writer_hold");
+        let connection = connection.as_mut().ok_or(EngineError::Closing)?;
+        physical_erasure::envelope(connection)?;
+        dependency_closure::maintain_before_writer(connection)?;
+        let tx = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| EngineError::Storage)?;
+        crate::frozen_read::require_clean_visibility(&tx)?;
+        dependency_closure::guard_no_pending_physical(&tx)?;
+
+        // Chunked bound parameters preserve embedded NUL bytes in source_ids verbatim.
+        let mut node_cursors = Vec::new();
+        let mut erased_node_kinds = BTreeSet::new();
+        let mut cursor_to_source: std::collections::HashMap<i64, String> =
+            std::collections::HashMap::new();
+        let mut edge_cursors = Vec::new();
+        let mut erased_edge_kinds = BTreeSet::new();
+        for chunk in unique_ids.chunks(500) {
+            let placeholders = source_id_in_placeholders(chunk.len());
+            let bind = scope_and_source_params(&scope, chunk);
+            {
+                let sql = format!(
+                    "SELECT write_cursor, kind, source_id FROM canonical_nodes \
+                     WHERE scope = ?1 AND source_id IN ({placeholders})"
+                );
+                let mut stmt = tx.prepare(&sql).map_err(|_| EngineError::Storage)?;
+                let rows = stmt
+                    .query_map(rusqlite::params_from_iter(bind.iter().copied()), |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    })
+                    .map_err(|_| EngineError::Storage)?;
+                for row in rows {
+                    let (cursor, kind, src) = row.map_err(|_| EngineError::Storage)?;
+                    node_cursors.push(cursor);
+                    erased_node_kinds.insert(kind);
+                    cursor_to_source.insert(cursor, src);
+                }
+            }
+            {
+                let sql = format!(
+                    "SELECT write_cursor, kind FROM canonical_edges \
+                     WHERE scope = ?1 AND source_id IN ({placeholders})"
+                );
+                let mut stmt = tx.prepare(&sql).map_err(|_| EngineError::Storage)?;
+                let rows = stmt
+                    .query_map(rusqlite::params_from_iter(bind.iter().copied()), |row| {
+                        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .map_err(|_| EngineError::Storage)?;
+                for row in rows {
+                    let (cursor, kind) = row.map_err(|_| EngineError::Storage)?;
+                    edge_cursors.push(cursor);
+                    erased_edge_kinds.insert(kind);
+                }
+            }
+        }
+
+        // Enforce `MAX_TARGET_CURSORS` fail-closed before provenance/body work.
+        let mut affected_cursors: Vec<i64> =
+            node_cursors.iter().chain(edge_cursors.iter()).copied().collect();
+        affected_cursors.sort_unstable();
+        affected_cursors.dedup();
+        physical_erasure::check_target_cursor_count(affected_cursors.len())?;
+
+        let source_rev_pairs =
+            dependency_closure::source_revisions_for_cursors_grouped(&tx, scope, &node_cursors)?;
+        let source_revisions: Vec<String> =
+            source_rev_pairs.iter().map(|(_, rev)| rev.clone()).collect();
+        let has_source_dependencies: bool = tx
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM _fathomdb_source_dependencies WHERE scope=?1 LIMIT 1)",
+            )
+            .and_then(|mut s| s.query_row([scope], |r| r.get(0)))
+            .map_err(|_| EngineError::Storage)?;
+        let mut deps_by_source: BTreeMap<String, usize> = BTreeMap::new();
+        if has_source_dependencies && !source_rev_pairs.is_empty() {
+            let mut revs_by_source: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+            for (cursor, rev) in &source_rev_pairs {
+                if let Some(src) = cursor_to_source.get(cursor) {
+                    revs_by_source.entry(src.as_str()).or_default().push(rev.clone());
+                }
+            }
+            for (src, revs) in revs_by_source {
+                let plans = dependency_closure::physical_dependents_for_sources(&tx, scope, &revs)?;
+                let affected_deps: usize = plans.iter().map(|(_, rows)| rows.len()).sum();
+                if affected_deps > 0 {
+                    deps_by_source.insert(src.to_string(), affected_deps);
+                }
+            }
+        }
+
+        let receipt_refs = actuation_erasure_refs_for_cursors(
+            &tx,
+            scope,
+            &affected_cursors,
+            unique_ids.iter().map(|s| (*s).to_string()),
+        )?;
+        let proof_scope = if deps_by_source.is_empty() {
+            None
+        } else {
+            Some(dependency_closure::physical_proof_scope(
+                &tx,
+                scope,
+                &affected_cursors,
+                &receipt_refs,
+                unique_ids,
+            )?)
+        };
+
+        let current_floor =
+            self.next_cursor.load(Ordering::SeqCst).max(crate::write_commit::load_next_cursor(&tx));
+        let proof_boundary = current_floor.saturating_add(1);
+
+        let erased_stable_ids =
+            collect_erased_stable_ids_for_cursors(&tx, &node_cursors, &edge_cursors)?;
+        let root_debt = physical_erasure::capture(&tx, &affected_cursors, proof_boundary)?;
+
+        let coalesce_visibility = crate::write_commit::canonical_batch_has_no_custom_triggers(&tx)
+            .map_err(|_| EngineError::Storage)?;
+        let mut trigger_guard = if coalesce_visibility {
+            Some(
+                crate::write_commit::VisibilityCoalescingGuard::arm(&tx)
+                    .map_err(|_| EngineError::Storage)?,
+            )
+        } else {
+            None
+        };
+        let total_changes_after_arm = tx.total_changes();
+
+        let mut closure_ids = Vec::new();
+        for (src_id, affected_dependencies) in &deps_by_source {
+            let retry_arg = format!("{batch_ref}:{src_id}");
+            if let Some(id) = dependency_closure::record_physical_closure(
+                &tx,
+                dependency_closure::PhysicalClosureAdmission {
+                    scope,
+                    root_kind: "source_bucket",
+                    root_value: src_id,
+                    retry_verb: "erase_sources",
+                    retry_argument: &retry_arg,
+                    cause: ClosureCauseV1::SourceErased,
+                    boundary: proof_boundary,
+                    affected_count: *affected_dependencies,
+                },
+            )? {
+                closure_ids.push(id);
+            }
+        }
+
+        actuation::redact_actuation_receipts_for_refs(&tx, scope, &receipt_refs)?;
+        if !source_revisions.is_empty() {
+            let encoded_revs =
+                serde_json::to_string(&source_revisions).map_err(|_| EngineError::Storage)?;
+            tx.prepare_cached(
+                "DELETE FROM _fathomdb_dependency_closures \
+                 WHERE scope=?1 AND root_kind='source_revision' \
+                   AND root_value IN (SELECT value FROM json_each(?2)) \
+                   AND cause IN ('superseded','soft_deleted')",
+            )
+            .and_then(|mut s| s.execute(params![scope, &encoded_revs]))
+            .map_err(|_| EngineError::Storage)?;
+        }
+        erase_artifact_identity_for_cursors(&tx, scope, &affected_cursors, false, unique_ids)?;
+
+        let shadow_invalidated = erase_row_projections(&tx, affected_cursors.as_slice())
+            .map_err(|_| EngineError::Storage)?;
+
+        let mut nodes_excised = 0_u64;
+        let mut edges_excised = 0_u64;
+        for chunk in unique_ids.chunks(500) {
+            let placeholders = source_id_in_placeholders(chunk.len());
+            let bind = scope_and_source_params(&scope, chunk);
+            let nodes_sql = format!(
+                "DELETE FROM canonical_nodes WHERE scope = ?1 AND source_id IN ({placeholders})"
+            );
+            nodes_excised = nodes_excised.saturating_add(
+                tx.execute(&nodes_sql, rusqlite::params_from_iter(bind.iter().copied()))
+                    .map_err(|_| EngineError::Storage)? as u64,
+            );
+            let edges_sql = format!(
+                "DELETE FROM canonical_edges WHERE scope = ?1 AND source_id IN ({placeholders})"
+            );
+            edges_excised = edges_excised.saturating_add(
+                tx.execute(&edges_sql, rusqlite::params_from_iter(bind.iter().copied()))
+                    .map_err(|_| EngineError::Storage)? as u64,
+            );
+        }
+
+        let suppress_duplicate_audit = completed_prior && nodes_excised == 0 && edges_excised == 0;
+        if suppress_duplicate_audit
+            && tx.total_changes() == total_changes_after_arm
+            && closure_ids.is_empty()
+            && erased_stable_ids.is_empty()
+        {
+            if let Some(guard) = trigger_guard.as_mut() {
+                guard.restore().map_err(|_| EngineError::Storage)?;
+            }
+            drop(trigger_guard);
+            tx.commit().map_err(|_| EngineError::Storage)?;
+            return Ok((
+                ExciseReport {
+                    source_ref: batch_ref.to_string(),
+                    nodes_excised: 0,
+                    edges_excised: 0,
+                    projections_invalidated: 0,
+                    completed_pending_erasure: true,
+                },
+                Vec::new(),
+                false,
+            ));
+        }
+
+        let mut audit_cursor = current_floor;
+        let mut wrote_audit = false;
+        if !suppress_duplicate_audit {
+            let excised_at =
+                SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+            let payload = serde_json::json!({
+                "source_id": batch_ref,
+                "source_count": unique_ids.len(),
+                "excised_at": excised_at,
+                "nodes_excised": nodes_excised,
+                "edges_excised": edges_excised,
+                "projections_invalidated": shadow_invalidated,
+            })
+            .to_string();
+            audit_cursor = audit_cursor.saturating_add(1);
+            tx.execute(
+                "INSERT INTO operational_mutations(
+                    collection_name, record_key, op_kind, payload_json, schema_id, write_cursor, scope
+                 ) VALUES('excise_source_audit', ?1, 'append', ?2, NULL, ?3, ?4)",
+                params![batch_ref, payload, audit_cursor, scope],
+            )
+            .map_err(|_| EngineError::Storage)?;
+            wrote_audit = true;
+        }
+
+        enqueue_pending_redaction(&tx, scope, "erase_sources", &erased_stable_ids, audit_cursor)?;
+
+        if let Some(proof_scope) = &proof_scope {
+            dependency_closure::measure_physical_closures(&tx, &closure_ids, proof_scope)?;
+        }
+        physical_erasure::admit_with_denied_sources(
+            &tx,
+            root_debt,
+            Some(scope),
+            "erase_sources",
+            batch_ref,
+            unique_ids,
+            &closure_ids,
+        )?;
+        physical_erasure::faultpoint("before_delete_commit")?;
+
+        if coalesce_visibility {
+            let mut visibility_delta = crate::write_commit::VisibilityDelta::default();
+            visibility_delta.record_destructive(scope);
+            visibility_delta.record_add(scope, "scope_dependency", 0);
+            visibility_delta.record_add(scope, "node_all", 0);
+            visibility_delta.record_add(scope, "edge_any", 0);
+            visibility_delta.record_add(scope, "vector_ready_all", 0);
+            for kind in &erased_node_kinds {
+                visibility_delta.record_add(scope, format!("node:{kind}"), 0);
+                visibility_delta.record_add(scope, format!("vector_ready:{kind}"), 0);
+            }
+            for kind in &erased_edge_kinds {
+                visibility_delta.record_add(scope, format!("edge:{kind}"), 0);
+            }
+            if !erased_edge_kinds.is_empty() {
+                visibility_delta.record_add(scope, "vector_ready:edge_fact", 0);
+            }
+            visibility_delta.apply(&tx).map_err(|_| EngineError::Storage)?;
+        }
+        if let Some(guard) = trigger_guard.as_mut() {
+            guard.restore().map_err(|_| EngineError::Storage)?;
+        }
+        drop(trigger_guard);
+        tx.commit().map_err(|_| EngineError::Storage)?;
+        if wrote_audit {
+            self.next_cursor.fetch_max(audit_cursor, Ordering::SeqCst);
+        } else {
+            self.next_cursor.fetch_max(current_floor, Ordering::SeqCst);
+        }
+        physical_erasure::faultpoint("after_delete_commit")?;
+        Ok((
+            ExciseReport {
+                source_ref: batch_ref.to_string(),
                 nodes_excised,
                 edges_excised,
                 projections_invalidated: shadow_invalidated,

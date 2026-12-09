@@ -149,6 +149,34 @@ pub(super) fn erase_source(
     Ok(PyEraseReport::from_rust(report))
 }
 
+#[pyfunction]
+#[pyo3(signature = (engine, source_ids))]
+pub(super) fn erase_sources(
+    py: Python<'_>,
+    engine: &PyEngine,
+    source_ids: &Bound<'_, PyAny>,
+) -> PyResult<PyEraseReport> {
+    if source_ids.is_instance_of::<pyo3::types::PyString>()
+        || source_ids.is_instance_of::<pyo3::types::PyBytes>()
+    {
+        return Err(PyTypeError::new_err(
+            "source_ids must be a sequence of str, not a single str or bytes",
+        ));
+    }
+    let iter = source_ids.try_iter()?;
+    let mut ids = Vec::new();
+    for item in iter {
+        let item = item?;
+        ids.push(extract_source_id_str(&item)?);
+    }
+    let inner = Arc::clone(&engine.inner);
+    let report = call_engine(py, move || {
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        inner.erase_sources(&refs)
+    })?;
+    Ok(PyEraseReport::from_rust(report))
+}
+
 #[pyclass(
     module = "fathomdb._fathomdb",
     name = "SourceDependencyV1",

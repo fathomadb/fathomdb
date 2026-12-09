@@ -310,8 +310,9 @@ is added.
   Single-node `Engine::purge(logical_id)` narrows actuation receipt redaction to
   purged entity/revision references so surviving sibling entities sharing the
   same `source_id` bucket keep their idempotent actuation receipts (while
-  `Engine::erase_source` continues redacting the entire `source_id` bucket), and
-  maintains monotonic cursor floors across post-purge writes.
+  `Engine::erase_source` and batch `Engine::erase_sources(&[&str])` continue
+  redacting the entire matching `source_id` bucket(s)), and maintains monotonic
+  cursor floors across post-purge writes.
 - **Query scaling (`WP-41B`):** `Engine::search_with_evidence` with
   `include_explanation = false` tracks lightweight `EvidenceContributionV1`
   without incurring `explain = true` cosine/status/`PerHitExplain` overhead.

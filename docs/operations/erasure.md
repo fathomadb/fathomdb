@@ -11,6 +11,7 @@ was identified when it was written**, not on who is asking.
 |---|---|---|---|
 | `purge(logical_id)` | one **governed** node, by its `logical_id` | all versions of that node + its touching edges | SDK (Python, TypeScript, Rust) |
 | `erase_source(source_id)` | every row carrying a **provenance** id | governed *and* anonymous rows from that source | SDK (Python, TypeScript, Rust) |
+| `erase_sources(source_ids)` | every row carrying any **provenance** id in a batch | governed *and* anonymous rows from all listed sources in one sanitation + WAL-truncate pass (up to `16,384` cursors/call) | SDK (Python, TypeScript, Rust) |
 | `fathomdb recover --excise-source` | same as `erase_source` | additionally the engine's reserved `_`-prefixed namespace | CLI only |
 
 `erase_source` is new in 0.8.20. Before it, the only provenance-addressed

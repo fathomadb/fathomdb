@@ -5,6 +5,7 @@ Hand-maintained — keep in sync with the binding's `#[pyclass]` /
 `create_exception!` / `#[pyfunction]` exports.
 """
 
+from collections.abc import Sequence
 from typing import Any, Iterable, Literal
 
 from fathomdb.types import (
@@ -812,6 +813,7 @@ class EraseReport:
     completed_pending_erasure: bool
 
 def erase_source(engine: Engine, source_id: str) -> EraseReport: ...
+def erase_sources(engine: Engine, source_ids: Sequence[str]) -> EraseReport: ...
 
 # 0.8.20 Slice 15d (R-20-PR) — projection registry verbs + their types.
 class ProjectionSpec:

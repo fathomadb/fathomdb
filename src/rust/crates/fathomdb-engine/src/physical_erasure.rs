@@ -157,6 +157,7 @@ pub(crate) fn root(c: &Connection) -> Result<Option<RootDebt>, EngineError> {
             || debt.boundary > i64::MAX as u64
             || debt.generation > i64::MAX as u64
             || debt.cursors.len() > MAX_TARGET_CURSORS
+            || debt.denied_sources.len() > MAX_TARGET_CURSORS
             || !ordered(&debt.cursors)
             || !ordered(&debt.vectors)
             || debt.cursors.iter().any(|id| *id as u64 > debt.boundary)
@@ -239,14 +240,21 @@ pub(crate) fn capture(
     cursors.sort_unstable();
     cursors.dedup();
     check_target_cursor_count(cursors.len())?;
-    let mut vectors = Vec::new();
-    for cursor in &cursors {
-        vectors.extend(
-            vector_storage::vector_ids_for_cursor(c, *cursor).map_err(|_| EngineError::Storage)?,
-        );
-    }
-    vectors.sort_unstable();
-    vectors.dedup();
+    let vectors = if cursors.is_empty() {
+        Vec::new()
+    } else {
+        let encoded = serde_json::to_string(&cursors).map_err(|_| EngineError::Storage)?;
+        let mut stmt = c
+            .prepare_cached(
+                "SELECT DISTINCT rowid FROM _fathomdb_vector_rows \
+                 WHERE write_cursor IN (SELECT value FROM json_each(?1)) \
+                 ORDER BY rowid",
+            )
+            .map_err(|_| EngineError::Storage)?;
+        let rows =
+            stmt.query_map([&encoded], |r| r.get::<_, i64>(0)).map_err(|_| EngineError::Storage)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| EngineError::Storage)?
+    };
     let mut debt = RootDebt {
         ticket: None,
         version: 2,
@@ -268,10 +276,23 @@ pub(crate) fn capture(
 
 pub(crate) fn admit(
     c: &Connection,
+    debt: RootDebt,
+    scope: Option<&str>,
+    verb: &str,
+    argument: &str,
+    ids: &[ClosureOperationId],
+) -> Result<(), EngineError> {
+    let denied = if verb == "purge" { &[][..] } else { std::slice::from_ref(&argument) };
+    admit_with_denied_sources(c, debt, scope, verb, argument, denied, ids)
+}
+
+pub(crate) fn admit_with_denied_sources(
+    c: &Connection,
     mut debt: RootDebt,
     scope: Option<&str>,
     verb: &str,
     argument: &str,
+    denied_source_ids: &[&str],
     ids: &[ClosureOperationId],
 ) -> Result<(), EngineError> {
     debt.ticket = crate::erasure_queue::activate_in(c, verb, argument)?;
@@ -283,8 +304,14 @@ pub(crate) fn admit(
             deny_scope,
             &format!("l:{argument}"),
         ));
+        debt.denied_identities.sort_unstable();
+        debt.denied_identities.dedup();
     } else {
-        debt.denied_sources.push(admission::deny_hash("source", deny_scope, argument));
+        for source_id in denied_source_ids {
+            debt.denied_sources.push(admission::deny_hash("source", deny_scope, source_id));
+        }
+        debt.denied_sources.sort_unstable();
+        debt.denied_sources.dedup();
     }
     admission::set_prospective_policy(c, true)?;
     debt.generation = load_dependency_generation(c)?;

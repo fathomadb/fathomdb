@@ -40,6 +40,7 @@ pub(crate) const FORBIDDEN_TOOL_NAMES: &[&str] = &[
     "rebuild",
     "purge",
     "erase_source",
+    "erase_sources",
     "migrate",
     "safe_export",
     "backup",

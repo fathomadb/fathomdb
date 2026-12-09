@@ -10,6 +10,7 @@ import {
   transition,
   purge,
   eraseSource,
+  eraseSources,
   ingestWithExtractor,
   consolidateWithProvider,
 } from "./write.js";
@@ -585,6 +586,14 @@ export class Engine {
    * so AC-041 is unaffected.
    */
   async eraseSource(sourceId: string): Promise<EraseReport> { return eraseSource(this.#native, sourceId); }
+
+  /**
+   * Governed batch `eraseSources` lifecycle verb. Erases every canonical row
+   * carrying any `sourceId` in `sourceIds`, plus its row-owned projections, in
+   * one logical-delete transaction followed by one registered FTS5 sanitation
+   * pass, one telemetry redaction pass, and one WAL truncation.
+   */
+  async eraseSources(sourceIds: readonly string[]): Promise<EraseReport> { return eraseSources(this.#native, sourceIds); }
 
   /**
    * 0.8.20 Slice 15d (R-20-PR / C-1) — the `configureProjections` governed verb.

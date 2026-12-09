@@ -405,6 +405,24 @@ TS as `engine.eraseSource(sourceId)`.
 See [Erasure](../operations/erasure.md) for what this does and does **not**
 guarantee, and for the non-PII `source_id` rule.
 
+### `engine.erase_sources(source_ids: Sequence[str]) -> EraseReport`
+
+Batch counterpart to `erase_source`. Erases every canonical row carrying any
+`source_id` in `source_ids`, plus its row-owned projections, in **one**
+logical-delete transaction followed by **one** registered FTS5 sanitation pass,
+**one** telemetry redaction pass, and **one** `wal_checkpoint(TRUNCATE)`.
+
+Validates every element fail-closed with `SourceId` rules before mutating
+(rejecting empty, whitespace-only, or reserved `_`-prefixed ids, or a bare
+`str`/`bytes` instead of a sequence). An empty sequence is a zero-count no-op;
+a single unique `source_id` delegates directly to `erase_source`. For two or
+more unique sources, returns an `EraseReport` whose `source_ref` is a
+deterministic `batch:<count>:<sha256>` token. Both distinct `source_ids` and
+total affected canonical cursors per call are bounded by `16,384`
+(`ErasureIncompleteError` with `stage == "physical_admission"` if exceeded;
+chunk larger cohorts accordingly). Mirrored in TS as
+`engine.eraseSources(sourceIds)` and in Rust as `Engine::erase_sources(&[&str])`.
+
 ### `engine.close() -> None`
 
 Release SQLite handles, join the writer thread, drain the scheduler,

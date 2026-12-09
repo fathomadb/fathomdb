@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from fathomdb._fathomdb import ConsolidateReceipt, EraseReport, IngestWithExtractorReceipt
 from fathomdb._fathomdb import erase_source as _native_erase_source
+from fathomdb._fathomdb import erase_sources as _native_erase_sources
 from fathomdb._fathomdb import purge as _native_purge
 from fathomdb._fathomdb import transition as _native_transition
 from fathomdb.types import (
@@ -178,6 +180,10 @@ def purge(self: Engine, logical_id: str) -> None:
 
 def erase_source(self: Engine, source_id: str) -> EraseReport:
     return _native_erase_source(self._native, source_id)
+
+
+def erase_sources(self: Engine, source_ids: Sequence[str]) -> EraseReport:
+    return _native_erase_sources(self._native, source_ids)
 
 
 def ingest_with_extractor(

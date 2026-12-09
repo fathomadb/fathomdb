@@ -295,6 +295,7 @@ fn _fathomdb(py: Python<'_>, m: Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(transition, &m)?)?;
     m.add_function(wrap_pyfunction!(purge, &m)?)?;
     m.add_function(wrap_pyfunction!(erase_source, &m)?)?;
+    m.add_function(wrap_pyfunction!(erase_sources, &m)?)?;
     // 0.8.20 Slice 15d — projection registry (R-20-PR).
     m.add_function(wrap_pyfunction!(configure_projections, &m)?)?;
     m.add_function(wrap_pyfunction!(read_projections, &m)?)?;

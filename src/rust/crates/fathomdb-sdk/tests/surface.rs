@@ -71,6 +71,7 @@ fn engine_write_and_lifecycle_command_signatures() {
     let _: fn(&Engine, &str, LifecycleState, Option<&str>) -> Result<()> = Engine::transition;
     let _: fn(&Engine, &str) -> Result<()> = Engine::purge;
     let _: fn(&Engine, &str) -> Result<EraseReport> = Engine::erase_source;
+    let _: fn(&Engine, &[&str]) -> Result<EraseReport> = Engine::erase_sources;
     let _: fn(&Engine, &[ProjectionSpec], &[ProjectionTarget]) -> Result<ProjectionDelta> =
         Engine::configure_projections;
     let _: fn(&Engine, &[&str], &[ExtractDocument]) -> Result<IngestWithExtractorReceipt> =

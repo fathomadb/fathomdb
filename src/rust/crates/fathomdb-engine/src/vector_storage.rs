@@ -1122,6 +1122,43 @@ pub(crate) fn delete_vector_record_rows(conn: &Connection, cursor: i64) -> rusql
     Ok(count)
 }
 
+pub(crate) fn delete_vector_record_rows_batch(
+    conn: &Connection,
+    cursors: &[i64],
+) -> rusqlite::Result<usize> {
+    if cursors.is_empty() {
+        return Ok(0);
+    }
+    if cursors.len() == 1 {
+        return delete_vector_record_rows(conn, cursors[0]);
+    }
+    let encoded = serde_json::to_string(cursors).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let unmapped_head: bool = conn.query_row(
+        "SELECT EXISTS(\
+            SELECT 1 FROM _fathomdb_vector_row_loc vrl \
+            WHERE vrl.rowid IN (SELECT value FROM json_each(?1)) \
+              AND NOT EXISTS(SELECT 1 FROM _fathomdb_vector_rows vr WHERE vr.rowid = vrl.rowid)\
+         )",
+        [&encoded],
+        |r| r.get(0),
+    )?;
+    if unmapped_head {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let vector_ids: Vec<i64> = {
+        let mut stmt = conn.prepare_cached(
+            "SELECT rowid FROM _fathomdb_vector_rows WHERE write_cursor IN (SELECT value FROM json_each(?1))",
+        )?;
+        let rows = stmt.query_map([&encoded], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    if vector_ids.is_empty() {
+        return Ok(0);
+    }
+    crate::packed_vector::PackedVectorStore::delete_rowids_batch_by_conn(conn, &vector_ids)
+        .map_err(map_packed_err_to_sqlite)
+}
+
 #[cfg(test)]
 #[test]
 fn slice70_inclusive_bounds_match_nullable_reference() {

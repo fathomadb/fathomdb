@@ -855,6 +855,7 @@ async fn ac32_mcp_safety_09_forbidden_operator_escape_hatches_always_refused() {
         "rebuild",
         "purge",
         "erase_source",
+        "erase_sources",
         "migrate",
         "safe_export",
         "backup",

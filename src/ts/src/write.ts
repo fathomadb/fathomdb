@@ -616,6 +616,15 @@ export async function eraseSource(nativeEngine: NativeEngine, sourceId: string):
     return intercept(() => nativeEngine.eraseSource(sourceId));
   }
 
+export async function eraseSources(nativeEngine: NativeEngine, sourceIds: readonly string[]): Promise<EraseReport> {
+    const validated: string[] = [];
+    for (const sourceId of sourceIds) {
+      validateSourceIdFfiString(sourceId);
+      validated.push(sourceId);
+    }
+    return intercept(() => nativeEngine.eraseSources(validated));
+  }
+
 export async function ingestWithExtractor(nativeEngine: NativeEngine, cmd: string[], documents: ExtractDocument[]): Promise<IngestWithExtractorReceipt> {
     // fix-28 [P2]: validate all user-controlled strings at the FFI boundary.
     for (const arg of cmd) validateFfiString(arg);

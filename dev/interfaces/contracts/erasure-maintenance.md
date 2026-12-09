@@ -42,6 +42,18 @@ Cross-language contract for `engine.purge`, `engine.erase_source`,
   `SourceId::new` refuses reserved `_`-prefixed namespaces (`_engine:*`,
   `_legacy:*`) on governed SDK calls, while preserving embedded NUL tolerance
   per `AC-068a`.
+- **`engine.erase_sources(source_ids) -> EraseReport`** (`eraseSources` in
+  TypeScript): Batch governed erasure for a sequence of `source_id` values.
+  Validates every element fail-closed with `SourceId::new` before mutating,
+  normalizes duplicates/ordering deterministically, treats an empty sequence as
+  a zero-count no-op, delegates a single unique `source_id` to `erase_source`,
+  and erases `>= 2` sources in ONE logical-delete transaction followed by ONE
+  registered FTS5 sanitation pass, ONE telemetry redaction pass, and ONE
+  `wal_checkpoint(TRUNCATE)`. Both distinct `source_ids` and total affected
+  canonical cursors per call are bounded by `MAX_TARGET_CURSORS` (`16,384`;
+  callers retiring larger cohorts chunk calls within that bound). Returns
+  `EraseReport` with a deterministic `batch:<count>:<sha256>` `source_ref` for
+  multi-source batches.
 - `EraseReport` (`ExciseReport` in Rust facade) includes
   `completed_pending_erasure` (`completedPendingErasure` in TS) reporting
   whether pending post-commit physical cleanup completed during the call.

@@ -1,42 +1,52 @@
 ---
 title: Inspector ROADMAP
-date: 2026-11-23
+date: 2026-12-08
 product: FathomDB Inspector
 target_release: 0.3.0
-desc: Adopted release commitment and explicitly deferred product work
+desc: Adopted release commitment and explicitly deferred product work through FathomDB 0.8.36 / Schema 41
 status: ACTIVE
 ---
 
 # Inspector ROADMAP
 
-Current delivery targets FathomDB `0.8.32` (Schema `39`, `R32-06`,
-Slice 30), building on Inspector
-`0.3.0` (`R31-08`, Slice 60),
-`0.2.1` (scope, plan), and the
-0.2.0 ladder, while retaining `D4 = B` native Ubuntu
+Current delivery targets FathomDB `0.8.36` (Schema `41`, Path A packed-BLOB
+vector storage without `sqlite-vec`), building on `0.8.34`/`0.8.35` (Schema
+`40`), `0.8.32` (Schema `39`, `R32-06`), Inspector `0.3.0` (`R31-08`, Slice
+60), `0.2.1`, and the `0.2.0` ladder, while retaining `D4 = B` native Ubuntu
 24.04 (`glibc 2.39`) Chromium + bundled SQLite qualification (zero Docker,
 `openbox`, `xdotool`, or `sudo`), hosted `inspector-browser-smoke` CI coverage,
 and automated GitHub Release artifact delivery via
 `.github/workflows/release.yml` (`build-inspector`). The five-person UX study
-remains removed by owner decision
-(INS-020-LOCAL-RELEASE).
+remains removed by owner decision (INS-020-LOCAL-RELEASE).
 
-## 0.8.32 / Schema 39 — `TABLE_MANIFEST` admission, active-`scope` UI & CI smoke
+## 0.8.36 / Schema 41 — Path A `TABLE_MANIFEST` admission, backup/export, active-`scope` UI & CI smoke
 
-- **Schema `39` `TABLE_MANIFEST`-backed admission:** Strict Schema `39`
-  admission (`compiled_schema = 39`) driven by `fathomdb_schema::TABLE_MANIFEST`
-  plus the 8-column `vec0` (`scope TEXT`) `malformed_vector_shape` guard,
-  refusing Schema `38` (`0.8.31`) and older cleanly.
-- **Active-`scope` UI subordinate to `D-01`:** Per-scope `catalog().scopes`
-  discovery strictly filtered by `--no-show-inactive` and default erased hiding
-  (hidden-only scopes never leak), active-`scope` Inventory switcher and
-  per-view scope controls across list, lexical, serving, and graph views
-  (uncluttered on single-scope `""` stores), Schema-39 index-backed scoped
-  paging, scope-qualified SQL joins, and `Session::ensure_engine_scope` native
-  Engine scope switching.
+- **Schema `41` Path A `TABLE_MANIFEST`-backed admission:** Strict Schema `41`
+  admission (`compiled_schema = 41`) driven by the `40`-table
+  `fathomdb_schema::TABLE_MANIFEST` (including the five Path A vector tables
+  `_fathomdb_vector_chunks`, `_fathomdb_vector_chunk_sq8`,
+  `_fathomdb_vector_chunk_attrs`, `_fathomdb_vector_row_loc`, and
+  `_fathomdb_vector_f32`, plus `_fathomdb_schema_migrations` and
+  `_fathomdb_embedder_profiles.{chunk_rows,quant_mode,model_blob}` validation),
+  refusing rogue `vector_default*` tables, invalid `chunk_rows`/`quant_mode`/
+  non-`NULL` `model_blob`, and Schema `40` (`0.8.35`) and older cleanly, with
+  zero `sqlite-vec` linkage.
+- **Whole-database Backup DB & Logical Export `v2` (carried from `0.8.34`):**
+  Explicit **Backup DB** (`Engine::backup` `VACUUM INTO` snapshot + `.sha256`
+  sidecar and `PRAGMA integrity_check`) and **Export Archive (v2)**
+  (`fathomdb.logical-export/v2` directory or `.tar`, optional
+  `include_vectors`, `--show-erased`-gated `include_audit`) under non-overwrite,
+  symlink, `D-01`, and `HITL-3` queued-erasure guards.
+- **Active-`scope` UI subordinate to `D-01` (carried from `0.8.32`):**
+  Per-scope `catalog().scopes` discovery strictly filtered by
+  `--no-show-inactive` and default erased hiding (hidden-only scopes never
+  leak), active-`scope` Inventory switcher and per-view scope controls across
+  list, lexical, serving, and graph views (uncluttered on single-scope `""`
+  stores), index-backed scoped paging, scope-qualified SQL joins, and
+  `Session::ensure_engine_scope` native Engine scope switching.
 - **Hosted Playwright CI smoke:** `inspector-browser-smoke` job in
   `.github/workflows/ci.yml` executing tooling, JS unit, and live headless
-  Playwright suites (`api.mjs`, `ux.mjs`, `scope.mjs`).
+  Playwright suites (`api.mjs`, `ux.mjs`, `scope.mjs`, `backup-export.mjs`).
 
 ## 0.3.0 — FathomDB 0.8.31 / Schema 38 and GitHub Release delivery (completed)
 

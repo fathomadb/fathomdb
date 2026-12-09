@@ -219,3 +219,108 @@ fn catalog_collections_declarations_and_groups_share_one_item_limit() {
     assert_eq!(catalog["counts"]["node"]["exact"], true);
     r.session.close().unwrap();
 }
+
+#[test]
+fn engine_owned_audit_allowlist_classifies_excise_record_and_source_audits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = database(dir.path());
+    let opened = Engine::open_with_choice(&path, EmbedderChoice::None).unwrap();
+    opened
+        .engine
+        .write(&[
+            PreparedWrite::AdminSchema {
+                name: "user_state".into(),
+                kind: "latest_state".into(),
+                schema_json: r#"{"type":"object"}"#.into(),
+                retention_json: "{}".into(),
+            },
+            PreparedWrite::AdminSchema {
+                name: "excise_collection_audit".into(),
+                kind: "append_only_log".into(),
+                schema_json: r#"{"type":"object"}"#.into(),
+                retention_json: "{}".into(),
+            },
+            PreparedWrite::AdminSchema {
+                name: "purge_audit".into(),
+                kind: "append_only_log".into(),
+                schema_json: r#"{"type":"object"}"#.into(),
+                retention_json: "{}".into(),
+            },
+        ])
+        .unwrap();
+    opened
+        .engine
+        .write(&[
+            PreparedWrite::OpStore {
+                collection: "user_state".into(),
+                record_key: "rec-1".into(),
+                schema_id: None,
+                body: r#"{"secret":"remove"}"#.into(),
+            },
+            PreparedWrite::OpStore {
+                collection: "excise_collection_audit".into(),
+                record_key: "user-row".into(),
+                schema_id: None,
+                body: r#"{"note":"caller-owned collection name"}"#.into(),
+            },
+            PreparedWrite::OpStore {
+                collection: "purge_audit".into(),
+                record_key: "user-purge-row".into(),
+                schema_id: None,
+                body: r#"{"note":"nonexistent legacy audit name"}"#.into(),
+            },
+        ])
+        .unwrap();
+    opened.engine.excise_collection_record("user_state", "rec-1").unwrap();
+    opened.engine.excise_source("fixture:source").unwrap();
+    opened.engine.close().unwrap();
+    drop(opened);
+
+    let mut r = Reader::new(Session::attach(&path, Policy::default()).unwrap());
+    let catalog = r.catalog().unwrap();
+    let collections = catalog["collections"].as_array().unwrap();
+    for engine_owned in ["excise_record_audit", "excise_source_audit"] {
+        let entry = collections
+            .iter()
+            .find(|c| c["name"] == engine_owned)
+            .unwrap_or_else(|| panic!("expected {engine_owned} in catalog: {collections:?}"));
+        assert_eq!(
+            entry["engine_owned"], true,
+            "{engine_owned} must be marked engine_owned in catalog"
+        );
+        let page = r
+            .page(
+                Class::Log,
+                0,
+                10,
+                Filter { collection: Some(engine_owned.into()), ..Filter::default() },
+            )
+            .unwrap();
+        let items = page["items"].as_array().unwrap();
+        assert!(!items.is_empty(), "{engine_owned} must contain an audit row");
+        assert_eq!(
+            items[0]["engine_owned"], true,
+            "{engine_owned} page record must be marked engine_owned"
+        );
+    }
+    for non_engine_owned in ["excise_collection_audit", "purge_audit"] {
+        let caller_entry =
+            collections.iter().find(|c| c["name"] == non_engine_owned).unwrap_or_else(|| {
+                panic!("caller-named collection {non_engine_owned} must appear in catalog")
+            });
+        assert_eq!(
+            caller_entry["engine_owned"], false,
+            "nonexistent legacy name {non_engine_owned} must NOT be marked engine_owned"
+        );
+        let caller_page = r
+            .page(
+                Class::Log,
+                0,
+                10,
+                Filter { collection: Some(non_engine_owned.into()), ..Filter::default() },
+            )
+            .unwrap();
+        assert_eq!(caller_page["items"][0]["engine_owned"], false);
+    }
+    r.session.close().unwrap();
+}

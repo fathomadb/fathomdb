@@ -554,7 +554,7 @@ fn multi_scope_associations_investigate_graph_lexical_serving_and_vector_have_ze
                 i64::MIN.to_le_bytes().to_vec(),
                 i64::MAX.to_le_bytes().to_vec(),
                 0_i64.to_le_bytes().to_vec(),
-                vec![0x00_u8],
+                vec![0x00_u8, 0x00_u8],
             ],
         )
         .unwrap();

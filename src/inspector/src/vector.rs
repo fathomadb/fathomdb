@@ -133,6 +133,19 @@ impl Reader {
         let query_context = json!({"route":"engine_frozen_hybrid","engine_scope":self.session.engine_scope,"read_started_epoch_ms":started.to_string(),"read_ended_epoch_ms":ended.to_string(),"snapshot":"native_frozen_search","projection_cursor":result.projection_cursor.to_string(),"frozen_token":frozen.token,"effective_valid_at":frozen.effective_valid_at.to_string(),"correlation_id":explanation.correlation_id,"vector_hits":trace.vector_hits,"text_hits":trace.text_hits,"graph_hits":trace.graph_hits,"embedder_id":trace.embedder_id,"ce_active":trace.ce_active,"alpha":trace.alpha,"pool_n":trace.pool_n,"rerank_depth":trace.rerank_depth,"graph_requested":trace.use_graph_arm,"stop_words_sha256":trace.stop_words_sha256,"runtime":"production_default_sealed_cache_cpu","degradations":result.degradations.iter().map(|v|json!({"arm":format!("{:?}",v.arm),"reason":v.reason.as_str()})).collect::<Vec<_>>()});
         let c = self.session.connection()?;
         let context = self.context(&c)?;
+        let quant_mode: Option<String> = c
+            .query_row(
+                "SELECT quant_mode FROM _fathomdb_embedder_profiles WHERE profile='default'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| "storage")?;
+        let binary_shortlist = match quant_mode.as_deref() {
+            Some("bin1_f32") => "mean_centered_sign_when_pinned; not_stored_L2",
+            Some("bin1_sq8_f32") => "mean_centered_sign_when_pinned_then_sq8_rerank; not_stored_L2",
+            _ => "unknown_quant_mode; not_stored_L2",
+        };
         let mut remaining = 100000;
         let mut items = vec![];
         let mut withheld = 0;
@@ -162,7 +175,7 @@ impl Reader {
             items.push(json!({"rank":(rank+1).to_string(),"score":hit.score.to_string(),"class":class,"native_id":{"space":hit.id.space.as_str(),"value":if hit.id.value.len()<=4096{Some(&hit.id.value)}else{None}},"write_cursor":hit.write_cursor.to_string(),"representative_branch":format!("{:?}",hit.branch),"payload":{"text":text,"total_bytes":hit.body.len().to_string(),"complete":n==hit.body.len(),"scope":"native_frozen_search"},"evidence":{"vector_rank":evidence.vector_rank,"text_rank":evidence.text_rank,"graph_rank":evidence.graph_rank,"rank_base":0,"fused_score":evidence.fused_score.to_string(),"blended_score":evidence.blended.to_string(),"ce_score":evidence.ce_score,"structural":{"inclusion_state":format!("{:?}",evidence.structural.inclusion_state),"projection_origin":format!("{:?}",evidence.structural.projection_origin),"dependency_state":format!("{:?}",evidence.structural.dependency_state),"lifecycle_state":format!("{:?}",evidence.structural.lifecycle_state),"degradation_codes":evidence.structural.degradation_codes.iter().map(|v|format!("{v:?}")).collect::<Vec<_>>() }},"origin":{"state":if origins.len()==1{"exact"}else{"choices"},"targets":origins,"scope":"separate_later_policy_exact_cursor_read"}}));
         }
         Self::lexical_bounded(
-            json!({"status":"complete","items":items,"request":{"query":query,"limit":limit,"scope":scope,"view":"engine_default_eligible","filter":null},"admission":admission,"query_context":query_context,"context":Self::finished(context),"scope":{"score_family":"engine_rrf","score_direction":"higher_better","dense_stage_distances":"not_exposed","binary_shortlist":"mean_centered_sign_when_pinned; not_stored_L2","native_returned":result.results.len(),"returned":items.len(),"withheld":withheld,"rank_gaps":"original_native_ranks_preserved","policy":self.session.policy,"response_byte_cap":RESPONSE}}),
+            json!({"status":"complete","items":items,"request":{"query":query,"limit":limit,"scope":scope,"view":"engine_default_eligible","filter":null},"admission":admission,"query_context":query_context,"context":Self::finished(context),"scope":{"score_family":"engine_rrf","score_direction":"higher_better","dense_stage_distances":"not_exposed","quant_mode":quant_mode,"binary_shortlist":binary_shortlist,"native_returned":result.results.len(),"returned":items.len(),"withheld":withheld,"rank_gaps":"original_native_ranks_preserved","policy":self.session.policy,"response_byte_cap":RESPONSE}}),
         )
     }
 }

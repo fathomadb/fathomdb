@@ -23,6 +23,16 @@ async function inspectorVersion() {
   throw new Error("missing [package].version in src/inspector/Cargo.toml");
 }
 
+async function compiledSchemaVersion() {
+  const source = await readFile(
+    join(root, "src/rust/crates/fathomdb-schema/src/lib.rs"),
+    "utf8",
+  );
+  const match = source.match(/^pub const SCHEMA_VERSION:\s*u32\s*=\s*(\d+);/m);
+  if (!match) throw new Error("missing SCHEMA_VERSION in src/rust/crates/fathomdb-schema/src/lib.rs");
+  return Number(match[1]);
+}
+
 test(
   "offline default tar artifact contains a self-identifying executable without developer runtimes",
   { timeout: 1800000 },
@@ -59,7 +69,7 @@ test(
         boundedExecFileSync(binary, ["--build-description"], { encoding: "utf8", env: {} }, 15000),
       );
       assert.equal(description.version, version);
-      assert.equal(description.compiled_schema, 40);
+      assert.equal(description.compiled_schema, await compiledSchemaVersion());
       assert.equal(description.fixture_control, false);
       assert.equal(
         description.cached_default_cpu,

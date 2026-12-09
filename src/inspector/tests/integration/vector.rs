@@ -258,7 +258,38 @@ fn serving_reports_embedder_absent_degradation_rejects_ownerless_fts_and_propaga
         json!([{"arm": "Vector", "reason": "embedder_absent"}]),
         "serving must preserve Engine EmbedderAbsent degradation wire word"
     );
+    assert_eq!(degraded["scope"]["quant_mode"], "bin1_f32");
+    assert_eq!(
+        degraded["scope"]["binary_shortlist"],
+        "mean_centered_sign_when_pinned; not_stored_L2"
+    );
     reader.session.close().unwrap();
+
+    // Switching default profile quant_mode to bin1_sq8_f32 must reflect SQ8 rerank in scope.
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute(
+        "UPDATE _fathomdb_embedder_profiles SET quant_mode='bin1_sq8_f32' WHERE profile='default'",
+        [],
+    )
+    .unwrap();
+    drop(c);
+    let mut sq8_reader = Reader::new(Session::attach(&path, Policy::default()).unwrap());
+    sq8_reader.session.cached_cpu = true;
+    let sq8_degraded =
+        dispatch(&mut sq8_reader, json!({"op":"serving","query":"alpha","limit":10})).unwrap();
+    assert_eq!(sq8_degraded["scope"]["quant_mode"], "bin1_sq8_f32");
+    assert_eq!(
+        sq8_degraded["scope"]["binary_shortlist"],
+        "mean_centered_sign_when_pinned_then_sq8_rerank; not_stored_L2"
+    );
+    sq8_reader.session.close().unwrap();
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute(
+        "UPDATE _fathomdb_embedder_profiles SET quant_mode='bin1_f32' WHERE profile='default'",
+        [],
+    )
+    .unwrap();
+    drop(c);
 
     // Ownerless node FTS row must cause serving (include_explanation=true) to refuse
     // instead of fabricating structural evidence.
@@ -496,14 +527,14 @@ fn cached_cpu_candle013_serving_preserves_equal_body_records_reports_timeout_and
 }
 
 #[test]
-fn schema38_custom_enrolled_node_vector_kind_and_edge_fact_rejection() {
+fn schema41_custom_enrolled_node_vector_kind_and_edge_fact_rejection() {
     use fathomdb_engine::{
         EmbedderChoice, Engine, EngineConfig, EngineError, InitialState, ProjectionRole,
         ProjectionVector,
     };
 
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("schema38-custom-vector-kind.sqlite");
+    let path = dir.path().join("schema41-custom-vector-kind.sqlite");
     fathomdb_engine::configure_runtime(fathomdb_engine::RuntimeSqliteMode::Diagnostics).unwrap();
 
     #[cfg(feature = "cached-cpu")]
@@ -523,7 +554,7 @@ fn schema38_custom_enrolled_node_vector_kind_and_edge_fact_rejection() {
         Engine::open_with_choice_and_config(&path, EmbedderChoice::None, EngineConfig::default())
             .unwrap();
 
-    // 1. Enrolling reserved "edge_fact" as a node vector kind must be rejected on Schema 38.
+    // 1. Enrolling reserved "edge_fact" as a node vector kind must be rejected on Schema 41.
     let mut reserved_spec = crate::fixtures::projection_spec(
         "summary",
         &[ProjectionRole::Searchable],
@@ -541,7 +572,7 @@ fn schema38_custom_enrolled_node_vector_kind_and_edge_fact_rejection() {
             opened.engine.configure_projections(&[reserved_spec], &[]),
             Err(EngineError::WriteValidation)
         ),
-        "Schema 38 must reject reserved 'edge_fact' as an enrolled node vector kind"
+        "Schema 41 must reject reserved 'edge_fact' as an enrolled node vector kind"
     );
 
     // 2. Enroll custom node vector kind "domain_fact" and write custom-kind nodes plus an edge.
@@ -622,7 +653,7 @@ fn schema38_custom_enrolled_node_vector_kind_and_edge_fact_rejection() {
             "configure_projections must persist custom vector_kinds in _fathomdb_projection_registry"
         );
         // Model-free Engine defers _fathomdb_vector_kinds enrollment until a live embedder runs;
-        // materialize deterministic Schema 38 stored vector rows as produced by a live embedder.
+        // materialize deterministic Schema 41 stored vector rows as produced by a live embedder.
         for kind in ["domain_fact", "edge_fact"] {
             c.execute(
                 "INSERT OR IGNORE INTO _fathomdb_vector_kinds(kind, profile, created_at) VALUES(?1, 'default', 0)",
@@ -681,7 +712,7 @@ fn schema38_custom_enrolled_node_vector_kind_and_edge_fact_rejection() {
                     i64::MIN.to_le_bytes().to_vec(),
                     i64::MAX.to_le_bytes().to_vec(),
                     0_i64.to_le_bytes().to_vec(),
-                    vec![0_u8],
+                    vec![0_u8, 0_u8],
                 ],
             )
             .unwrap();
@@ -721,7 +752,7 @@ fn schema38_custom_enrolled_node_vector_kind_and_edge_fact_rejection() {
         );
     }
 
-    // 3. Inspector admits the Schema 38 store and routes Reader::vectors & Reader::neighborhood cleanly.
+    // 3. Inspector admits the Schema 41 store and routes Reader::vectors & Reader::neighborhood cleanly.
     let mut reader = Reader::new(Session::attach(&path, Policy::default()).unwrap());
     let catalog = dispatch(&mut reader, json!({"op":"catalog"})).unwrap();
     let projections = catalog["projections"].as_array().unwrap();

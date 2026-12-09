@@ -277,7 +277,10 @@ fn validate_layout(c: &Connection) -> Result<(), &'static str> {
     if name == env!("INSPECTOR_MEAN_NAME") && mean_vec.is_none() {
         let count: u64 = c
             .query_row(
-                "SELECT count(*) FROM (SELECT rowid FROM _fathomdb_vector_f32 LIMIT ?1)",
+                "SELECT MAX(\
+                    (SELECT count(*) FROM (SELECT rowid FROM _fathomdb_vector_f32 LIMIT ?1)), \
+                    (SELECT count(*) FROM (SELECT rowid FROM _fathomdb_vector_row_loc LIMIT ?1))\
+                 )",
                 [MEAN_VEC_PIN_THRESHOLD],
                 |r| r.get(0),
             )

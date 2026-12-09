@@ -1,76 +1,98 @@
 ---
 title: FathomDB Inspector — high-level design
-date: 2026-10-30
+date: 2026-12-08
 product: FathomDB Inspector
-target_release: 0.2.0
-desc: Inspector-owned composition, operation contracts, capability evidence and evolution boundaries
+target_release: 0.3.0
+desc: Inspector-owned composition, operation contracts, capability evidence and evolution boundaries through FathomDB 0.8.36 / Schema 41
 status: ACTIVE
 blast_radius: Inspector-owned composition and feature handoffs; dependency source remains unchanged
 ---
 
 # FathomDB Inspector — high-level design
 
-Current delivery scope is owner-adopted 0.2.0. Original v0.1
-mandatory obligations and remaining qualification carry forward unchanged;
-historical source/design baselines and V01 identifiers retain their meaning.
-The unpublished 0.1.0 port is the record foundation, not full-view completion.
-This scope adoption is not approval of future detailed designs or execution.
+Current delivery scope is Inspector `0.3.0` targeting FathomDB `0.8.36`
+(compiled Schema `41`, Path A packed-BLOB vector storage without `sqlite-vec`).
+Original v0.1/0.2.0 mandatory obligations and qualification baselines carry
+forward unchanged; historical source/design baselines and V01 identifiers
+retain their meaning.
 
-## Current0.2.0 execution and release design
+## Current 0.3.0 / FathomDB 0.8.36 execution and release design
 
-The implemented record/lexical/vector/graph/provenance/comparison paths are
-qualified through20–60,70 installed technical checks and75 UX remediation.
-Earlier architecture feasibility tables below retain their baseline evidence.
-INS-020-LOCAL-RELEASE removes the unperformed
-human-study requirement; T-01–T-05 and High functional goals remain.
-80 design owns local CI, compatible packaging,
-source/build/checksum binding and atomic no-overwrite local promotion.
-90 design owns execution into ignored dist.
-No Engine contract, pin or schema changes are introduced.
+Inspector builds on the completed `0.2.0` / `0.2.1` record, lexical, vector,
+graph, provenance, and A/B comparison foundation, carrying forward:
+
+- **Schema `41` Path A `40`-table `TABLE_MANIFEST` admission (`0.8.36`):**
+  Validates all `40` tables in `fathomdb_schema::TABLE_MANIFEST` (including the
+  five Path A vector tables `_fathomdb_vector_chunks`,
+  `_fathomdb_vector_chunk_sq8`, `_fathomdb_vector_chunk_attrs`,
+  `_fathomdb_vector_row_loc`, and `_fathomdb_vector_f32`, plus
+  `_fathomdb_schema_migrations` and `_fathomdb_embedder_profiles.{chunk_rows,quant_mode,model_blob}`),
+  refuses rogue `vector_default*` tables, out-of-range `chunk_rows`, invalid
+  `quant_mode`, non-`NULL` `model_blob`, and Schema `40` (`0.8.35`) and older,
+  with zero `sqlite-vec` / `vec0` linkage.
+- **Outside-`body` `properties`, active-`scope` UI, and historical `as_of` graph (`0.8.31`–`0.8.32`):**
+  Inspects structured JSON `properties` on nodes and edges (`detail_field`,
+  `chunk`, `tree`), enforces `D-01`-subordinate multi-scope discovery and
+  per-view scope isolation, and supports mutually exclusive
+  `as_of_write_cursor` / `as_of_epoch_ms` stored and native graph traversals.
+- **Whole-database hot backup & `fathomdb.logical-export/v2` (`0.8.34`):**
+  Exposes explicit `op: "database_backup"` (`Engine::backup` `VACUUM INTO` hot
+  snapshot with streaming `64 KiB` SHA-256 + `.sha256` sidecar and
+  `PRAGMA integrity_check`) and `op: "database_export"`
+  (`fathomdb.logical-export/v2` directory or `.tar`, optional
+  `include_vectors`, `--show-erased`-gated `include_audit`) under non-overwrite,
+  symlink, `D-01`, and `HITL-3` queued-erasure guards.
+- **`D4 = B` Ubuntu 24.04 qualification & GitHub Release delivery:**
+  Native Ubuntu 24.04 (`glibc 2.39`) Chromium + bundled SQLite qualification
+  (zero Docker, `openbox`, `xdotool`, or `sudo`), hosted
+  `inspector-browser-smoke` Playwright CI in `.github/workflows/ci.yml`,
+  automated GitHub Release packaging via `.github/workflows/release.yml`
+  (`build-inspector`), and unsigned local verification/promotion via
+  `src/inspector/tools/local-release.py`. `INS-020-LOCAL-RELEASE` removes the
+  unperformed five-person human study; T-01–T-05 and High functional goals
+  remain.
 
 ## Authority and selected baseline
 
-Architecture baseline **S16-2026-10-31** consumes completed
-S15-2026-10-30, canonical
-[requirements](../requirements.md), [acceptance](../acceptance.md) and the
-single verification matrix. This document
-owns architecture; feature designs refine it, rather than define competing
-session, identity or lifecycle contracts. Source feasibility is distinct from
-implementation and runtime qualification. Current implementation and executed evidence are tracked in Slice 20 status; this architecture record does not itself establish a runtime pass.
+Architecture baseline **S16-2026-10-31** consumes canonical
+[requirements](../requirements.md) and [acceptance](../acceptance.md). This
+document owns architecture; feature designs refine it, rather than define
+competing session, identity or lifecycle contracts. Source feasibility is
+distinct from implementation and runtime qualification.
 **B16-01 resolved by the owner's 2026-10-31 “only if it exists” ruling.**
 Physical deletion is correct and unchanged. Retained-erasure display/export is
 conditional on legitimate readable content; absence in the selected Engine is
 unavailable/not-applicable, not an architecture blocker. See the
 [resolution and source evidence](#retained-erasure-scope--b16-01-resolved).
 
-The original S16 source baseline was `728884bfe` (package 0.8.27/schema 34).
-This checkout ports Inspector snapshot `7d3637657` onto unchanged `dev/0.8.29`
-source `6edc1155f039f87cd0a37660cb27ae4373bbce71` (workspace packages 0.8.28,
-compiled schema 37) with that base's existing dependency pins and Rust 1.95.
-The port record owns current
-compatibility checks; historical reviews and statuses retain their source scope.
-The current composition reads format 37 only, not historical schema-34/35 files.
-Use exact format-37 layout facts, clean visibility coalescing and actual queued
-request cursor membership. A schema number alone does not qualify a composition.
+Historical baselines progressed from S16 (`0.8.27` / Schema `34`) through
+`0.2.0` (`0.8.29` / Schema `37`), `0.2.1` (`0.8.30` / Schema `37`), `0.3.0`
+(`0.8.31` / Schema `38`), `0.8.32` (Schema `39`), and `0.8.34`/`0.8.35`
+(Schema `40`). The current composition targets FathomDB `0.8.36` (compiled
+Schema `41`, `40`-table `TABLE_MANIFEST` Path A vector storage) with the
+workspace's locked Rust `1.95` dependency pins. It admits format `41` only and
+refuses Schema `40` and older without mutating files. Use exact format-`41`
+layout facts, Path A packed-vector shape checks, clean visibility coalescing,
+and actual queued request cursor membership. A schema number alone does not
+qualify a composition.
 
-The original S16/current-source artifact identity below is historical 0.1.0;
-0.2.0 packaging remains to qualify without weakening the 22.04 target. The new
-INS-05.7–05.10/M40 comparison requires detailed design; S16 does not approve it.
-Choose one Linux x86_64 offline tar artifact, `fathomdb-inspector-0.1.0-linux-x86_64`:
-a Rust executable with supervisor, HTTP shell and internal worker modes, plus
-bundled HTML/CSS/JavaScript modules. Use standard browser DOM, SVG and ES modules;
-no UI framework, graph library, bundler, Node runtime, Python binding, MCP server
-or development server is needed by the installed product. Build graph layout
-and coordinated interaction inside Inspector. Reuse locked Rust dependencies
-(serde/serde_json, rusqlite 0.41, sqlite-vec 0.1.9, sha2); no upstream pin change
-is needed. Implement bounded HTTP framing in the Inspector shell using std TCP,
-with explicit parser limits and protocol tests, rather than add a server stack.
+Choose one Linux x86_64 offline tar artifact,
+`fathomdb-inspector-0.3.0-linux-x86_64` (version derived dynamically from
+`src/inspector/Cargo.toml`): a Rust executable with supervisor, HTTP shell and
+internal worker modes, plus bundled HTML/CSS/JavaScript modules. Use standard
+browser DOM, SVG and ES modules; no UI framework, graph library, bundler, Node
+runtime, Python binding, MCP server or development server is needed by the
+installed product. Build graph layout and coordinated interaction inside
+Inspector. Reuse locked Rust dependencies (`serde`/`serde_json`, `rusqlite`
+`0.41` with bundled SQLite, `sha2`, `getrandom`, `libc`) with zero `sqlite-vec`
+linkage; no upstream pin change is needed. Implement bounded HTTP framing in
+the Inspector shell using std TCP, with explicit parser limits and protocol
+tests, rather than add a server stack.
 
-Qualification target: Ubuntu 22.04 x86_64, CPU only, Chrome for Testing
-156.0.8078.4 (Playwright browser build 1248 locally available), Playwright 1.62.1 for
-browser automation. At S16 these exact browser/tool binaries were inventoried; actual feature
-execution is now recorded in the Slice 20 status. Slice 20 records hashes of the actual build
-and test tools; Slice 60 records OS/CPU/browser and installed artifact hashes.
+Qualification target (`D4 = B`): native Ubuntu 24.04 x86_64 (`glibc 2.39`),
+CPU only, kernel `7.0.0-43-generic` (Landlock ABI `>= 3`), Chrome for Testing
+`156.0.8078.4` (Playwright browser build `1248`), Playwright `1.62.1` for
+browser automation (Ubuntu 22.04 / `glibc 2.35` is no longer supported).
 A changed browser or dependency tree requires relevant requalification, not an
 automatic support expansion. Use Rust tests and JavaScript `node:test` for
 contracts, Playwright for actual browser/keyboard checks. Test-only Node tools
@@ -145,14 +167,15 @@ implement/test. Prerequisites and evidence limits are part of each route.
 | Lexical serving / 30 | Public `search_text_only_view_with_limit`, `search_projected_text_with_limit`, doc-hidden but callable `bm25f_search`; [search_api.rs](../../../src/rust/crates/fathomdb-engine/src/search_api.rs), [search.rs](../../../src/rust/crates/fathomdb-engine/src/search.rs). | Slice30 implements Q body/edge lexical route and declared property-FTS route; explicit BM25F substrate operation if chosen by user, not ordinary serving search. Engine owns compilation/tokenization/ranking including temporary FTS scratch. S exposes actual indexed fields/text. BM25F cursor-only output is hydrated as a later scoped observation, never attributed an absent snapshot/evidence carrier. |
 | Lexical evidence / 30 | Body/edge/property FTS5 tables and effective `sqlite_master` tokenizer declarations. Selected source exposes public filtered/view/frozen/reranked snippet routes; projected text and BM25F expose no snippet option. | Prefer actual returned same-read evidence; qualify route-specific evidence in 30. S bounded `highlight`/`snippet` on the selected FTS row with the same MATCH expression is a separately labeled index-match observation when actually executed, with its own context. Otherwise show indexed text and evidence unavailable. Do not infer spans using a second home-grown tokenizer. Required known-match fixture uses actual FTS5 evidence. |
 | Hybrid/ranking evidence / 30,40,60 | Public `search_explained_with_limit`, `search_with_evidence`, `search_frozen`, frozen/evidence resolvers and typed SearchResult; [evidence.rs](../../../src/rust/crates/fathomdb-engine/src/evidence.rs), [search_types.rs](../../../src/rust/crates/fathomdb-engine/src/search_types.rs). | Q preserves actual options/results/sidecar, representative arm, scores/ranks and structural state. Use matching frozen APIs for point resolver claims. Use only source-qualified snippet/evidence contracts; absent degradation metadata remains unknown. Missing evidence is unknown, never an inferred omission cause. |
-| Stored vectors/neighborhood / 40 | Private [vector_storage.rs](../../../src/rust/crates/fathomdb-engine/src/vector_storage.rs) defines vec0 f32+binary storage and row sidecar; unchanged sqlite-vec functions are callable on owned connection. Public normal search gives fused scores, not distances. Current producers/admission enforce vector rowid=source cursor, window 0/start 0; recorded byte_end/body_length may leave coverage unknown. S9-010 qualifies this supported single head window per revision and defers within-source multiple-window positive. | S separate exact L2 operation over an explicitly bounded, policy-visible stored population (below), same f32 representation and lower-is-nearer L2 as Engine phase 2. This is not an Engine serving vector-only query, global ANN or hybrid rank. No private candidate/eligibility engine is copied. |
+| Stored vectors/neighborhood / 40 | Private [vector_storage.rs](../../../src/rust/crates/fathomdb-engine/src/vector_storage.rs) and [packed_vector/mod.rs](../../../src/rust/crates/fathomdb-engine/src/packed_vector/mod.rs) define Schema `41` Path A packed-BLOB SQLite vector storage (`_fathomdb_vector_chunks`, `_fathomdb_vector_chunk_sq8`, `_fathomdb_vector_chunk_attrs`, `_fathomdb_vector_row_loc`, `_fathomdb_vector_f32`) with zero `sqlite-vec` / `vec0` dependency. Public normal search gives fused scores, not distances. Current producers/admission enforce vector rowid=source cursor, window 0/start 0; recorded byte_end/body_length may leave coverage unknown. S9-010 qualifies this supported single head window per revision and defers within-source multiple-window positive. | S separate exact L2 operation in Rust over `_fathomdb_vector_f32` within an explicitly bounded, policy-visible, scope-isolated stored population (below), same f32 representation and lower-is-nearer L2 as Engine phase 2. This is not an Engine serving vector-only query, global ANN or hybrid rank. No private candidate/eligibility engine is copied. |
 | Cache-only CPU query model / 20,40 | Production Default/None; unchanged loader accepts pinned symlinks and current public frozen search returns actual evidence. |40 uses sealed-memfd immutable asset view plus LandlockABI3/seccomp in the existing owned child; protected SQLite authorizer forbids persisted dense/probe byte writes. Existing45-probe baseline/materialization is required. Actual CPU dense positive and missing/corrupt/replaced/raced cases are qualified in 40 status. No Caller, separate provider helper, fetch/repair or unsafe Default fallback. |
 | Optional reranker / 40 | `CandleTinyBertReranker::try_load` may fetch; no selected public cache-only constructor. | Do not compile `default-reranker`; report unsupported optional CE, not a failed required vector operation. If later enabled, a separately reviewed no-fetch route is prerequisite; no default loader preprobe TOCTOU workaround. |
 | Graph / 50 | Public `graph_neighbors`/graph expand and graph evidence; [graph_api.rs](../../../src/rust/crates/fathomdb-engine/src/graph_api.rs), canonical_edges. | S complete stored directed adjacency/edge detail with caps; Q for serving traversal evidence where requested. Stored adjacency explicitly includes retained inactive history unless hidden. It never claims Engine serving eligibility by membership alone. |
 | Provenance/history/closure / 50 | Public `trace_dependency`, `read_dependency_closure`; artifact/source/dependency/closure schema; [dependency_trace.rs](../../../src/rust/crates/fathomdb-engine/src/dependency_trace.rs), [dependency_closure.rs](../../../src/rust/crates/fathomdb-engine/src/dependency_closure.rs). | Q bounded trace where compatible; S exact retained revision/source links with zero/one/many resolution and class-specific lifecycle facts. No source-body guarantee from source_id; no overwritten operational payload reconstruction. |
 | Disclosure/telemetry/export / 20,50 | Stored closure/provenance and operational bookkeeping; [erasure.rs](../../../src/rust/crates/fathomdb-engine/src/erasure.rs). Pending telemetry redaction contains identifiers, not retained canonical body proof. | P classifies from actual authoritative links and closure state; S content exists check; narrow bounded stream to selected local destination. Independent gates compose, including on stale observations and alternate representations. Unknown link/classification refuses affected content. Autonomous deletion has no retained body after removal. Current-format ExplicitMaintenance queued requests retain an exact cursor cut without logical removal: S reads that membership and P applies the E gate, preserving independent inactive/telemetry gates. No policy override, maintenance command or erasure delay is introduced. Real Engine tests cover queued display/export as well as atomic absence; typed contracts cover bounded stream failures. |
 | Controlled fixtures / 20–60 | Existing `test-hooks`, projection transaction pause, generation transition hooks and erasure hooks; [test_hooks.rs](../../../src/rust/crates/fathomdb-engine/src/test_hooks.rs). | Test harness only, never shipped feature. Use ordinary writes first; deterministic disposable fixtures may seed legitimate otherwise transient states with supported test build/control. Positive production read paths stay unchanged. Named seams and limits below; test hook existence is not production support. |
-| Native views/protocol/install / 20–60 | Original S16 required new Inspector-owned U/K/R components; record-browser/session/protocol code now exists in the imported Slice 20 implementation. | Current source covers record20, native lexical30, local vector/cached CPU40 and graph/history50; installed/all-view technical qualification completed70/75; historical human study removed. Payload correctness does not establish interaction, accessibility, resource or installed pass. |
+| Whole-DB backup & export / `0.8.34` | Public `Engine::backup` (`VACUUM INTO`) and `export_logical_archive_v2` (`fathomdb.logical-export/v2`). | Q/S explicit `database_backup` (streaming `64 KiB` SHA-256 + `.sha256` sidecar + `PRAGMA integrity_check`) and `database_export` (`dir` or `.tar`, optional `include_vectors`, `--show-erased`-gated `include_audit`) writing only to new user-chosen local destinations under non-overwrite, symlink, `D-01`, and `HITL-3` queued-erasure guards. |
+| Native views/protocol/install / 20–60 | Original S16 required new Inspector-owned U/K/R components; record-browser/session/protocol code now exists in `src/inspector/`. | Current source covers record20, native lexical30, local vector/cached CPU40, graph/history50, A/B comparison60, outside-`body` `properties`, active-`scope` UI, `as_of` graph, and whole-DB backup/export; `D4 = B` Ubuntu 24.04 qualification and GitHub Release `build-inspector` packaging are active; historical human study removed. |
 
 Build features: shipping Inspector explicitly selects `cached-cpu`, forwarding
 Engine `default-embedder` with Engine defaults off. Bare Cargo development builds
@@ -166,15 +189,19 @@ producer/runtime distinctions and actual failure rather than retrying None.
 
 40's source-qualified route copies only existing pinned bytes into bounded sealed
 memfds, hashes after confirmed seals and exposes a private cache-shaped view to
-the unchanged loader. LandlockABI3 mutation/truncation confinement and denied new
-sockets precede Engine threads. A connection authorizer denies persisted vector/
-mean/probe bytes and rebuilds, with only exact kind-enrollment INSERT metadata
-permitted for Engine's idempotent boot graft. Existing45-probe references and
-materialization checks avoid known startup embedding debt. No mutable-cache
+the unchanged loader. Landlock ABI3+ mutation/truncation confinement and denied
+new sockets precede Engine threads. A connection authorizer denies persisted
+vector/mean/probe writes across all Path A `_fathomdb_vector_*` tables,
+`_fathomdb_embedder_profiles`, and `_fathomdb_embed_probe`, permitting only
+exact `_fathomdb_vector_kinds` enrollment INSERTs for Engine's idempotent boot
+graft and `VACUUM INTO` inserts strictly into SQLite's attached vacuum output
+schema. Existing 45-probe references and materialization checks avoid known
+startup embedding debt, and `_fathomdb_open_state._fathomdb_vector_attr_digest`
+lets clean opens skip chunk-attr backfills with zero writes. No mutable-cache
 preprobe alone, model download/repair, new persisted embedding or copied ranker.
 Missing/unqualified assets/prerequisites leave independent browsing/text usable.
 Actual Default compatibility failure never retries None. Cached mode needs ABI3+;
-70 still qualifies Ubuntu22-compatible packaging/kernel and installed behavior.
+installed qualification targets `D4 = B` native Ubuntu 24.04 (`glibc 2.39`).
 
 ### Process environment is part of the selected composition
 
@@ -258,16 +285,23 @@ session child **before its first rusqlite connection**, including preflight.
 A separate preflight process has separate SQLite global state. Otherwise a
 preflight connection can make Engine initialization fail with `TooLate`.
 
-Current `user_version` is necessary but insufficient. S validates required
-current table/column/encoding shapes and singleton/generation metadata before
-open; malformed or absent metadata refuses, never bootstraps. Require existing
-current vector partition shape, profile, generation-current records and boot
-completion markers `_fathomdb_open_state.search_index_tokenizer_reproject_complete`
-and `tc33_edge_vector_prune_complete`, both value `1`. Check existing
-BGE mean: if absent and vector count can reach the pin threshold, refuse before
-open rather than permit startup mean recovery. Count only to threshold+1 under
-budget. No Inspector recompute call is exposed. No full integrity scan claim
-follows. Engine may still reject a file after these bounded checks.
+Current `user_version` (`41`) is necessary but insufficient. S validates all
+`40` tables in `fathomdb_schema::TABLE_MANIFEST` plus required column/encoding
+shapes and singleton/generation metadata before open; malformed or absent
+metadata refuses, never bootstraps. Require existing Path A vector tables
+(`_fathomdb_vector_chunks`, `_fathomdb_vector_chunk_sq8`,
+`_fathomdb_vector_chunk_attrs`, `_fathomdb_vector_row_loc`,
+`_fathomdb_vector_f32`), `_fathomdb_schema_migrations`, valid
+`_fathomdb_embedder_profiles` (`chunk_rows` in `1..=4096`, `quant_mode` in
+`bin1_f32` | `bin1_sq8_f32`, `model_blob IS NULL`), zero rogue `vector_default*`
+tables, generation-current records and boot completion markers
+`_fathomdb_open_state.search_index_tokenizer_reproject_complete` and
+`tc33_edge_vector_prune_complete`, both value `1`. Check existing BGE mean: if
+absent and either `_fathomdb_vector_f32` or `_fathomdb_vector_row_loc` row count
+can reach the pin threshold, refuse before open rather than permit startup mean
+recovery. Count only to threshold+1 under budget. No Inspector recompute call is
+exposed. No full integrity scan claim follows. Engine may still reject a file
+after these bounded checks.
 
 Permitted unchanged open effects are lock metadata, WAL/SHM, profile/generation
 validation, rederivation of already declared property projections, reconciliation
@@ -281,9 +315,10 @@ caller-content invariants and allowed event classes by phase, then equivalent
 Engine runs for attribution. A startup failure after open warns that allowed
 changes may have occurred; it does not claim preflight preservation.
 
-Live S connections use ordinary read-only WAL-aware SQLite, query_only, busy
-limits, same bundled sqlite-vec and no extension loading. Each operation owns
-its connection/read transaction; schema and file fingerprint are checked again.
+Live S connections use ordinary read-only WAL-aware SQLite (`rusqlite` 0.41
+bundled SQLite, zero `sqlite-vec` extension), `query_only`, busy limits, and no
+extension loading. Each operation owns its connection/read transaction; schema
+and file fingerprint are checked again.
 Never `immutable=1` on an Engine-changing database. Reads release snapshots
 between chunks/requests; do not keep a snapshot solely to preserve an erasure
 pending export. Normal Engine generations change observation, not database ID.
@@ -352,7 +387,7 @@ No lossy universal row DTO: payload variants retain their operation's meaning.
 | Exact detail/chunk/copy | Typed exact reference, field path and byte range; complete metadata separate from text/structured JSON tree, missing/null/empty distinguished. Read exact underlying UTF-8/bytes with bounded offsets, boundary handling and continuation. Preserve numeric literal spelling and oversize scalars; do not parse all numbers through JavaScript Number or preload the 10 MiB value. Explicit copy streams authorized current bytes to clipboard. |
 | Lexical | Body/edge, named property or BM25F substrate route; query/filter/view/limit retained. Ordered hits preserve actual score family/direction, typed ID, cursor and originating evidence; indexed text is separate from canonical body. FTS5 effective tokenizer comes from selected schema/build, not recorded per-attribute override. BM25 negation/fusion score is labeled rather than relabeled raw bm25. No raw BM25F rank is compared numerically to fused rank. |
 | Hybrid | Q exact public options and limits, observed result body/IdSpace/representative arm, actual explanations/sidecars only. No hidden graph/CE enablement; unsupported CE is disabled. Policy removes withheld payload/links without inventing new Engine ranks or backfilling more hits. State displayed subset may contain gaps. |
-| Vector neighborhood | Select a stored record vector or query embedding with matching runtime identity/dimension. Declare profile, stored uncentered f32, lower-is-nearer L2, source-type/declared constraints, exact read snapshot and bounded population cursor range. Examine at most 100,000 stored rows and return nearest within that examined population, never global nearest if truncated. Stream one vector at a time into a bounded top-k heap using sqlite-vec L2; do not copy serving rank/eligibility predicates. Stored population may include retained ineligible rows under D-01; show their lifecycle facts separately and clearly label stored-neighborhood scope. Query-time hybrid separately uses actual Engine eligibility and binary shortlist→f32 L2 ranking. Binary signs/mean centering apply to serving shortlist, not an unexplained transform of stored f32 L2. |
+| Vector neighborhood | Select a stored record vector or query embedding with matching runtime identity/dimension. Declare profile, stored uncentered f32, lower-is-nearer L2, source-type/declared constraints, exact read snapshot and bounded population cursor range. Examine at most 100,000 stored rows and return nearest within that examined population, never global nearest if truncated. Stream one vector at a time from `_fathomdb_vector_f32` into a bounded top-k heap using exact Rust f32 L2; do not copy serving rank/eligibility predicates. Stored population may include retained ineligible rows under D-01; show their lifecycle facts separately and clearly label stored-neighborhood scope. Query-time hybrid separately uses actual Engine eligibility and Path A binary shortlist (plus SQ8 intermediate rerank under `bin1_sq8_f32`)→f32 reranking, deriving `scope.quant_mode` and `scope.binary_shortlist` from `_fathomdb_embedder_profiles.quant_mode`. Binary signs/mean centering apply to serving shortlist, not an unexplained transform of stored f32 L2. |
 | Graph/trace/history | Seed exact node/revision, direction in/out/both, edge kind, depth and continuation. Return full typed nodes/edges, endpoint refs, distinct link kinds, retained revision chain and missing targets. Preserve parallel edges/self loops/cycles; deduplicate by identity only. Traversal scope distinguishes stored adjacency from Q serving graph and dependency trace. |
 | Association/readiness/check | Declaration, materialization entry and verified origins with zero/one/many cardinality; runtime availability and observed serving evidence are separate axes. Node state/supersession/half-open validity and edge t_invalid/dependency facts use class-correct fields. No invented edge node state or t_valid filter. Later checks state time/source and unknown cause of absence. |
 | Narrow export | Only selected still-retained erasure-pending content with `--show-erased`, all other gates and explicit local destination. Stream exact value plus disclosable identity/revision/context; distinguish complete/partial/cancel/error, never write to product/cache or network. This is not a dump/general export route. |
@@ -831,25 +866,20 @@ content/metadata checks<=201 validate every displayed owner, including standalon
 frozen graph evidence after unpin and wall-clock lifecycle expiry. Policy changes
 retain their original strict global invalidation behavior.
 
-## Installed0.2.0 composition — Slice70
+## Installed composition — `0.3.0` (`D4 = B` Ubuntu 24.04, superseding historical `0.2.0` Slice 70)
 
-Inspector's own manifest/root-lock package entry, help and build-description
-version are0.2.0; Engine/shared package versions and pins remain unchanged.
-Shipping explicitly selects cached-cpu, fixture-control false. The compatible
-artifact is built with pinned Rust1.95 in an isolated Ubuntu22.04/glibc2.35 target,
-never reusing host-compiled objects. The resulting ELF requires at mostGLIBC2.34.
-Actual qualification uses Ubuntu22.04.5 userland, existing7.0.0-43-generic kernel
-(LandlockABI8), Chromium156.0.8078.4 and normal Chromium sandbox. This is an exact
-userland/kernel/browser pairing, not stock Ubuntu22/kernel5.15 or all-newer support.
-
-Installed probes start the extracted production executable and its own worker,
-consume its private native bootstrap, drive all views, and close its actual owned
-window with X11 Alt+F4. No debug driver stands in for native launch/close. Node,
-Playwright, Python and X11 tools measure behavior outside the product; the packaged
-application requires none of those developer runtimes. Committed tools and their
-parameters are indexed in the [source tool guide](../../../src/inspector/tools/README.md).
-The Slice70 status records exact tested artifact,
-checks and measurement limits; the human study is unperformed/removed. No publication is
-implied. The fixed study key uses separate ordinary-write familiarization/unseen
-fixtures; the five-participant activity is historical/unperformed and removed
-by INS-020-LOCAL-RELEASE.
+Historical `0.2.0` (Slice 70) built an Ubuntu 22.04 / `glibc 2.35` artifact
+(`GLIBC <= 2.34`) using X11 `Alt+F4` window close. Starting with `0.2.1` and
+carried forward through `0.3.0` / FathomDB `0.8.36`, Inspector adopts `D4 = B`:
+native Ubuntu 24.04 (`glibc 2.39`) Linux x86_64 userland, kernel
+`7.0.0-43-generic` (Landlock ABI `>= 3`), Chromium `156.0.8078.4` with normal
+Chromium sandbox, bundled SQLite (zero `sqlite-vec`, GTK4/WebKitGTK, Docker,
+`openbox`, `xdotool`, or `sudo`), and CDP `Browser.close` lifecycle checks.
+Shipping explicitly selects `--features cached-cpu` with `fixture-control`
+false and `compiled_schema = 41`. `.github/workflows/release.yml`
+(`build-inspector`) builds, verifies ELF `GLIBC <= 2.39`, seals, verifies, and
+attaches `fathomdb-inspector-0.3.0-linux-x86_64.tar.gz` and `.sha256` to the
+GitHub Release alongside local `local-release.py` verification/promotion.
+Committed tools and their parameters are indexed in the
+[source tool guide](../../../src/inspector/tools/README.md). The five-participant
+human study remains unperformed and removed by `INS-020-LOCAL-RELEASE`.

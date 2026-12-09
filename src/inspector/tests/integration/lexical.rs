@@ -714,3 +714,40 @@ fn lexical_admission_charges_inline_properties_on_nodes_and_edges() {
         reader.session.close().unwrap();
     }
 }
+
+#[test]
+fn lexical_filter_accepts_more_than_eight_attributes_up_to_path_a_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = database(dir.path());
+    let opened = Engine::open_with_choice(&path, EmbedderChoice::None).unwrap();
+    let specs: Vec<_> = (0..10)
+        .map(|i| {
+            projection_spec(&format!("attr_{i}"), &[ProjectionRole::Filterable], None, None, None)
+        })
+        .collect();
+    opened.engine.configure_projections(&specs, &[]).unwrap();
+    let mut body_map = serde_json::Map::new();
+    body_map.insert("text".into(), json!("tenfold attribute beacon"));
+    for i in 0..10 {
+        body_map.insert(format!("attr_{i}"), json!(format!("val_{i}")));
+    }
+    opened.engine.write(&[node("ten-attr-node", &Value::Object(body_map).to_string())]).unwrap();
+    opened.engine.close().unwrap();
+
+    let mut reader = Reader::new(Session::attach(&path, Policy::default()).unwrap());
+    let ten_attrs: Vec<_> =
+        (0..10).map(|i| json!([format!("attr_{i}"), format!("val_{i}")])).collect();
+    let mut request = query("body", "tenfold");
+    request["filter"] = json!({"attributes": ten_attrs});
+    let result = dispatch(&mut reader, request).unwrap();
+    let items = result["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["native_id"]["value"], "ten-attr-node");
+
+    // Exceeding the 64-attribute cap still fails closed with invalid_range.
+    let too_many: Vec<_> = (0..65).map(|i| json!([format!("attr_{i}"), "v"])).collect();
+    let mut rejected = query("body", "tenfold");
+    rejected["filter"] = json!({"attributes": too_many});
+    assert_eq!(dispatch(&mut reader, rejected), Err("invalid_range"));
+    reader.session.close().unwrap();
+}

@@ -126,7 +126,116 @@ pub(crate) fn ready(path: &Path) -> bool {
         return false;
     }
     let debt:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM canonical_nodes n JOIN _fathomdb_vector_kinds k ON k.kind=n.kind WHERE octet_length(n.body)>0 AND (NOT EXISTS(SELECT 1 FROM _fathomdb_projection_terminal t WHERE t.write_cursor=n.write_cursor AND t.state='up_to_date') OR NOT EXISTS(SELECT 1 FROM _fathomdb_vector_rows r JOIN _fathomdb_vector_spans s ON s.vector_rowid=r.rowid JOIN _fathomdb_vector_row_loc v ON v.rowid=r.rowid JOIN _fathomdb_vector_f32 f ON f.rowid=r.rowid WHERE r.write_cursor=n.write_cursor)))",[],|r|r.get(0)).unwrap_or(true);
-    !debt
+    if debt {
+        return false;
+    }
+    vector_attr_digest_reconciled(&c)
+}
+
+fn vector_attr_digest_reconciled(c: &rusqlite::Connection) -> bool {
+    use rusqlite::OptionalExtension as _;
+    use std::collections::BTreeMap;
+
+    let Ok(has_vec_rows): Result<bool, _> =
+        c.query_row("SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_row_loc LIMIT 1)", [], |r| {
+            r.get(0)
+        })
+    else {
+        return false;
+    };
+    let Ok(has_chunk_attrs): Result<bool, _> =
+        c.query_row("SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_chunk_attrs LIMIT 1)", [], |r| {
+            r.get(0)
+        })
+    else {
+        return false;
+    };
+    if !has_vec_rows && !has_chunk_attrs {
+        return true;
+    }
+
+    let mut desired: BTreeMap<String, Option<Vec<String>>> = BTreeMap::new();
+    let Ok(mut stmt) = c.prepare(
+        "SELECT name, roles, source FROM _fathomdb_projection_registry \
+         WHERE entity_class='node' ORDER BY name ASC",
+    ) else {
+        return false;
+    };
+    let Ok(rows) = stmt.query_map([], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
+    }) else {
+        return false;
+    };
+    for row in rows {
+        let Ok((name, roles, source_json)) = row else {
+            return false;
+        };
+        if !roles.split(',').any(|t| t.trim() == "filterable") {
+            continue;
+        }
+        let source = match source_json {
+            Some(raw) => match serde_json::from_str::<Vec<String>>(&raw) {
+                Ok(path) => Some(path),
+                Err(_) => return false,
+            },
+            None => None,
+        };
+        desired.insert(name, source);
+    }
+
+    if has_chunk_attrs {
+        let Ok(mut attr_stmt) =
+            c.prepare("SELECT DISTINCT attr_key FROM _fathomdb_vector_chunk_attrs")
+        else {
+            return false;
+        };
+        let Ok(attr_rows) = attr_stmt.query_map([], |r| r.get::<_, String>(0)) else {
+            return false;
+        };
+        for key in attr_rows {
+            let Ok(key) = key else {
+                return false;
+            };
+            if !desired.contains_key(&key) {
+                return false;
+            }
+        }
+    }
+
+    if !has_vec_rows || (desired.is_empty() && !has_chunk_attrs) {
+        return true;
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"fathomdb-vector-attr-spec-v1\0");
+    for (name, source) in &desired {
+        hasher.update((name.len() as u64).to_le_bytes());
+        hasher.update(name.as_bytes());
+        match source {
+            Some(path) => {
+                hasher.update([1u8]);
+                hasher.update((path.len() as u64).to_le_bytes());
+                for seg in path {
+                    hasher.update((seg.len() as u64).to_le_bytes());
+                    hasher.update(seg.as_bytes());
+                }
+            }
+            None => hasher.update([0u8]),
+        }
+    }
+    let expected: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let stored: Option<String> = match c
+        .query_row(
+            "SELECT value FROM _fathomdb_open_state WHERE key='_fathomdb_vector_attr_digest'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+    {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    stored.as_deref() == Some(expected.as_str())
 }
 #[repr(C)]
 struct Ruleset {
@@ -412,6 +521,22 @@ mod boundary_tests {
         assert!(result.is_err(), "probe embedding mutations must be denied");
         assert!(c.execute("DELETE FROM _fathomdb_vector_rows", []).is_err());
         assert!(c.execute("DROP TABLE _fathomdb_vector_spans", []).is_err());
+        for path_a_table in [
+            "_fathomdb_vector_chunks",
+            "_fathomdb_vector_chunk_sq8",
+            "_fathomdb_vector_chunk_attrs",
+            "_fathomdb_vector_row_loc",
+            "_fathomdb_vector_f32",
+        ] {
+            assert!(
+                c.execute(&format!("DELETE FROM {path_a_table}"), []).is_err(),
+                "DELETE on Path A table {path_a_table} must be denied under deny_dense_writes()"
+            );
+            assert!(
+                c.execute(&format!("DROP TABLE {path_a_table}"), []).is_err(),
+                "DROP TABLE on Path A table {path_a_table} must be denied under deny_dense_writes()"
+            );
+        }
         assert!(
             c.execute(
                 "INSERT INTO _fathomdb_embedder_profiles (profile, name, revision, dimension) \
@@ -422,5 +547,251 @@ mod boundary_tests {
             "direct INSERT into main protected dense tables must remain denied"
         );
         let _: i64 = c.query_row("SELECT count(*) FROM canonical_nodes", [], |r| r.get(0)).unwrap();
+    }
+
+    #[test]
+    fn deny_dense_writes_opens_cleanly_with_numeric_and_unpopulated_filterable_attrs() {
+        use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity};
+        use fathomdb_engine::{
+            Engine, EngineConfig, InitialState, PreparedWrite, ProjectionRole, PropertyMap,
+            PropertyValue, SourceId, TestEmbedderChoice,
+        };
+        use std::sync::Arc;
+
+        struct DeterministicEmbedder;
+        impl Embedder for DeterministicEmbedder {
+            fn identity(&self) -> EmbedderIdentity {
+                EmbedderIdentity::new(
+                    env!("INSPECTOR_DEFAULT_NAME"),
+                    env!("INSPECTOR_DEFAULT_REVISION"),
+                    env!("INSPECTOR_DEFAULT_DIMENSION").parse().unwrap(),
+                )
+            }
+            fn embed(&self, text: &str) -> Result<Vec<f32>, EmbedderError> {
+                let mut v = vec![0.0_f32; 384];
+                for (i, b) in text.bytes().enumerate() {
+                    v[i % 384] += (b as f32 + 1.0) * 0.01;
+                }
+                let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
+                for x in &mut v {
+                    *x /= norm;
+                }
+                Ok(v)
+            }
+        }
+
+        fathomdb_engine::configure_runtime(fathomdb_engine::RuntimeSqliteMode::Diagnostics)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("filterable-attrs.sqlite");
+        {
+            let engine = Engine::open_with_test_choice_and_config_for_test(
+                &path,
+                TestEmbedderChoice::Caller(Arc::new(DeterministicEmbedder)),
+                EngineConfig::default(),
+            )
+            .unwrap()
+            .engine;
+            engine
+                .configure_projections(
+                    &[
+                        crate::fixtures::projection_spec(
+                            "priority",
+                            &[ProjectionRole::Filterable],
+                            None,
+                            None,
+                            None,
+                        ),
+                        crate::fixtures::projection_spec(
+                            "unpopulated_tag",
+                            &[ProjectionRole::Filterable],
+                            None,
+                            None,
+                            None,
+                        ),
+                    ],
+                    &[],
+                )
+                .unwrap();
+            engine.configure_vector_kind_for_test("note").unwrap();
+            let mut props = PropertyMap::new();
+            props.insert("priority".into(), PropertyValue::Int(42));
+            engine
+                .write(&[PreparedWrite::Node {
+                    kind: "note".into(),
+                    body: "node with numeric filterable property and no unpopulated_tag".into(),
+                    source_id: SourceId::new("src-filterable").unwrap(),
+                    logical_id: Some("filterable-node-1".into()),
+                    state: InitialState::Active,
+                    reason: None,
+                    valid_from: None,
+                    valid_until: None,
+                    properties: Some(props),
+                }])
+                .unwrap();
+            engine.drain(30_000).unwrap();
+            engine.close().unwrap();
+        }
+
+        // Preconditions: Path A vector row exists, _fathomdb_vector_attr_digest is recorded,
+        // and no text _fathomdb_vector_chunk_attrs rows were materialized for the numeric or
+        // unpopulated Filterable keys.
+        let digest_before: String = {
+            let c = rusqlite::Connection::open_with_flags(
+                &path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            let vec_rows: i64 = c
+                .query_row("SELECT count(*) FROM _fathomdb_vector_row_loc", [], |r| r.get(0))
+                .unwrap();
+            assert!(vec_rows >= 1, "expected >= 1 Path A vector row, got {vec_rows}");
+            let attr_rows: i64 = c
+                .query_row("SELECT count(*) FROM _fathomdb_vector_chunk_attrs", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(
+                attr_rows, 0,
+                "numeric/unpopulated Filterable keys should produce zero text chunk attr rows"
+            );
+            c.query_row(
+                "SELECT value FROM _fathomdb_open_state WHERE key='_fathomdb_vector_attr_digest'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(digest_before.len(), 64);
+
+        let scratch = tempfile::tempdir().unwrap();
+        let cache = scratch.path().join("model");
+        let work = scratch.path().join("work");
+        std::fs::create_dir(&cache).unwrap();
+        std::fs::create_dir(&work).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "worker::model::boundary_tests::confinement_filterable_attrs_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("INSPECTOR_BOUNDARY_DB", &path)
+            .env("INSPECTOR_BOUNDARY_CACHE", &cache)
+            .env("INSPECTOR_BOUNDARY_WORK", &work)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "stdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let c = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let digest_after: String = c
+            .query_row(
+                "SELECT value FROM _fathomdb_open_state WHERE key='_fathomdb_vector_attr_digest'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(digest_after, digest_before);
+
+        // Seed the 45-row embed probe baseline so `model::ready()` exercises the
+        // `_fathomdb_vector_attr_digest` and `_fathomdb_vector_chunk_attrs` checks.
+        {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            let probe_vec = vec![0_u8; 384 * 4];
+            for ordinal in 0..45_i64 {
+                c.execute(
+                    "INSERT OR REPLACE INTO _fathomdb_embed_probe(\
+                         probe_ordinal, probe_text, reference_vec, embedder_name, embedder_revision, dim\
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    rusqlite::params![
+                        ordinal,
+                        format!("probe-{ordinal}"),
+                        probe_vec,
+                        env!("INSPECTOR_DEFAULT_NAME"),
+                        env!("INSPECTOR_DEFAULT_REVISION"),
+                        env!("INSPECTOR_DEFAULT_DIMENSION").parse::<u32>().unwrap(),
+                    ],
+                )
+                .unwrap();
+            }
+        }
+        assert!(super::ready(&path), "clean reconciled store must report model::ready() == true");
+
+        // Tampering _fathomdb_vector_attr_digest must make model::ready() return false.
+        {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            c.execute(
+                "UPDATE _fathomdb_open_state SET value=?1 WHERE key='_fathomdb_vector_attr_digest'",
+                ["0".repeat(64)],
+            )
+            .unwrap();
+        }
+        assert!(
+            !super::ready(&path),
+            "tampered _fathomdb_vector_attr_digest must make model::ready() return false"
+        );
+
+        // Restoring the valid digest returns ready() to true, while an unregistered
+        // _fathomdb_vector_chunk_attrs key makes ready() return false.
+        {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            c.execute(
+                "UPDATE _fathomdb_open_state SET value=?1 WHERE key='_fathomdb_vector_attr_digest'",
+                [&digest_before],
+            )
+            .unwrap();
+        }
+        assert!(super::ready(&path));
+        {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            let chunk_id: i64 = c
+                .query_row("SELECT chunk_id FROM _fathomdb_vector_chunks LIMIT 1", [], |r| r.get(0))
+                .unwrap();
+            c.execute(
+                "INSERT INTO _fathomdb_vector_chunk_attrs(chunk_id, attr_key, values_blob) \
+                 VALUES (?1, 'unregistered_attr', X'00')",
+                [chunk_id],
+            )
+            .unwrap();
+        }
+        assert!(
+            !super::ready(&path),
+            "unregistered _fathomdb_vector_chunk_attrs key must make model::ready() return false"
+        );
+    }
+
+    #[test]
+    #[ignore = "owned subprocess only; mutates its process security boundary"]
+    fn confinement_filterable_attrs_child() {
+        let path = std::path::PathBuf::from(std::env::var_os("INSPECTOR_BOUNDARY_DB").unwrap());
+        let cache = std::path::PathBuf::from(std::env::var_os("INSPECTOR_BOUNDARY_CACHE").unwrap());
+        let work = std::path::PathBuf::from(std::env::var_os("INSPECTOR_BOUNDARY_WORK").unwrap());
+        super::confine(&[path.parent().unwrap(), &work], &cache).unwrap();
+        fathomdb_engine::configure_runtime(fathomdb_engine::RuntimeSqliteMode::Performance)
+            .unwrap();
+        super::deny_dense_writes().unwrap();
+        let opened =
+            fathomdb_engine::Engine::open_with_choice(&path, fathomdb_engine::EmbedderChoice::None)
+                .expect(
+                    "Engine::open must succeed under deny_dense_writes() without writing \
+             _fathomdb_vector_chunk_attrs when _fathomdb_vector_attr_digest matches",
+                );
+        opened.engine.close().unwrap();
+        let c = rusqlite::Connection::open(&path).unwrap();
+        assert!(
+            c.execute(
+                "INSERT INTO _fathomdb_vector_chunk_attrs(chunk_id, attr_key, values_blob) \
+                 VALUES (1, 'priority', X'00')",
+                [],
+            )
+            .is_err(),
+            "writes to _fathomdb_vector_chunk_attrs must remain denied"
+        );
     }
 }

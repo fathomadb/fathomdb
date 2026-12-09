@@ -25,6 +25,20 @@ fn compiled_profile_vector_shape_markers_and_mean_recovery_refuse_before_open() 
     let before = fs::read(&mean).unwrap();
     assert_eq!(preflight(&mean).unwrap_err(), "mean_recovery_required");
     assert_eq!(fs::read(&mean).unwrap(), before);
+    let mean_row_loc = clone_store(&base, dir.path(), "mean-row-loc");
+    let c = rusqlite::Connection::open(&mean_row_loc).unwrap();
+    for id in 1..=fathomdb_engine::MEAN_VEC_PIN_THRESHOLD {
+        c.execute(
+            "INSERT INTO _fathomdb_vector_row_loc(rowid, chunk_id, slot, created_at, status) \
+             VALUES (?1, 1, ?2, 0, '')",
+            rusqlite::params![id, (id - 1) as i64],
+        )
+        .unwrap();
+    }
+    drop(c);
+    let before = fs::read(&mean_row_loc).unwrap();
+    assert_eq!(preflight(&mean_row_loc).unwrap_err(), "mean_recovery_required");
+    assert_eq!(fs::read(&mean_row_loc).unwrap(), before);
     let profile = clone_store(&base, dir.path(), "profile");
     let c = rusqlite::Connection::open(&profile).unwrap();
     c.execute(
@@ -43,6 +57,37 @@ fn compiled_profile_vector_shape_markers_and_mean_recovery_refuse_before_open() 
     let before = fs::read(&shape).unwrap();
     assert_eq!(preflight(&shape).unwrap_err(), "malformed_vector_shape");
     assert_eq!(fs::read(&shape).unwrap(), before);
+    let rogue_chunks = clone_store(&base, dir.path(), "rogue-vec0-chunks");
+    let c = rusqlite::Connection::open(&rogue_chunks).unwrap();
+    c.execute_batch("CREATE TABLE vector_default_chunks(chunk_id INTEGER PRIMARY KEY)").unwrap();
+    drop(c);
+    let before = fs::read(&rogue_chunks).unwrap();
+    assert_eq!(preflight(&rogue_chunks).unwrap_err(), "malformed_vector_shape");
+    assert_eq!(fs::read(&rogue_chunks).unwrap(), before);
+    for bad_rows in [0_i64, 4_097] {
+        let bad_chunk_rows = clone_store(&base, dir.path(), &format!("bad-chunk-rows-{bad_rows}"));
+        let c = rusqlite::Connection::open(&bad_chunk_rows).unwrap();
+        c.execute(
+            "UPDATE _fathomdb_embedder_profiles SET chunk_rows=?1 WHERE profile='default'",
+            [bad_rows],
+        )
+        .unwrap();
+        drop(c);
+        let before = fs::read(&bad_chunk_rows).unwrap();
+        assert_eq!(preflight(&bad_chunk_rows).unwrap_err(), "malformed_vector_shape");
+        assert_eq!(fs::read(&bad_chunk_rows).unwrap(), before);
+    }
+    let bad_model_blob = clone_store(&base, dir.path(), "bad-model-blob");
+    let c = rusqlite::Connection::open(&bad_model_blob).unwrap();
+    c.execute(
+        "UPDATE _fathomdb_embedder_profiles SET model_blob=X'01' WHERE profile='default'",
+        [],
+    )
+    .unwrap();
+    drop(c);
+    let before = fs::read(&bad_model_blob).unwrap();
+    assert_eq!(preflight(&bad_model_blob).unwrap_err(), "malformed_vector_shape");
+    assert_eq!(fs::read(&bad_model_blob).unwrap(), before);
     let bad_quant = clone_store(&base, dir.path(), "bad-quant");
     let c = rusqlite::Connection::open(&bad_quant).unwrap();
     c.execute(

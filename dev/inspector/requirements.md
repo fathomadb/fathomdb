@@ -227,52 +227,45 @@ the two bounded whole-database Day-2 maintenance actions added in `0.8.34`
   honoring `ADR-0.8.34` `HITL-3` fail-closed `phase = 'queued'` erasure refusal
   and `D-01` disclosure boundaries.
 
-### FathomDB 0.8.32 contract additions (Schema 39 & active-`scope` UI, carried forward)
+### FathomDB 0.8.32 contract additions (active-`scope` UI & CI smoke, carried forward)
 
-FathomDB `0.8.32` Slice 30 (`R32-06`) upgrades Inspector onto Schema `39` while
-preserving all `0.2.x` and `0.3.0` contracts:
+FathomDB `0.8.32` Slice 30 (`R32-06`) introduced `TABLE_MANIFEST`-backed
+admission (superseded by Schema `41` Path A in `0.8.36` above, replacing the
+former 8-column `vec0` shape guard) and added the following requirements that
+carry forward under Schema `41`:
 
-- **Schema 39 `TABLE_MANIFEST`-backed admission:** Admit only Schema `39`
-  (`compiled_schema = 39`), iterating `fathomdb_schema::TABLE_MANIFEST` as the
-  single source of truth while keeping per-table column validation and the
-  8-column `vec0` (`scope TEXT`) `malformed_vector_shape` guard. Schema `38`
-  (`0.8.31`) and older or missing-layout stores refuse cleanly without mutating
-  files.
 - **Active-`scope` UI & multi-scope isolation subordinate to `D-01`:** Discover
   visible scopes in `catalog().scopes` strictly over rows permitted by the
   active disclosure policy (`--no-show-inactive`, default erased/telemetry
   hiding): a scope whose only rows are inactive, deleted, or erased-pending
   must never appear in `catalog().scopes`, counts, or UI selectors. Keep
   single-scope `""` stores uncluttered; expose an active-`scope` switcher in
-  Inventory, index-backed scoped `page` filters (Schema 39 composite indexes
+  Inventory, index-backed scoped `page` filters (composite scope indexes
   with zero full table `SCAN` and zero `TEMP B-TREE`), per-scope native Engine
   reopening (`Session::ensure_engine_scope`) for lexical/serving/graph
   traversals, and scope-qualified SQL joins across `associations`,
   `investigate`, `graph`, `lexical`, `serving`, and `neighborhood`.
 - **Hosted CI browser smoke (`inspector-browser-smoke`):** Run Inspector
   tooling tests, JS unit tests, and live headless Playwright smoke (`api.mjs`,
-  `ux.mjs`, `scope.mjs`) on Inspector-scoped changes and release qualification
-  in `.github/workflows/ci.yml`.
+  `ux.mjs`, `scope.mjs`, `backup-export.mjs`) on Inspector-scoped changes and
+  release qualification in `.github/workflows/ci.yml`.
 
-### Inspector 0.3.0 / FathomDB 0.8.31 contract additions (Schema 38, carried forward)
+### Inspector 0.3.0 / FathomDB 0.8.31 contract additions (outside-`body` `properties`, `as_of` graph & delivery, carried forward)
 
-Inspector `0.3.0` (`R31-08`, `AC31-60-01`..`AC31-60-09`) extends the adopted
-`0.2.x` baseline onto FathomDB `0.8.31` (Schema `38`) without modifying
-`dev/acceptance.md`:
+Inspector `0.3.0` (`R31-08`, `AC31-60-01`..`AC31-60-09`) originally introduced
+Schema `38` strict admission (superseded by Schema `41` Path A in `0.8.36`
+above, carrying forward validation of `properties`, `scope`,
+`_fathomdb_projection_registry.{entity_class,vector_kinds}`,
+`canonical_property_values`, `_fathomdb_commit_timestamps`, and
+`_fathomdb_vector_kinds`) and added the following requirements without
+modifying `dev/acceptance.md`:
 
-- **Schema 38 strict admission (`AC31-60-01`):** Admit only Schema `38`
-  (`compiled_schema = 38`), validating `properties` and `scope` on
-  `canonical_nodes` / `canonical_edges`, `scope` on `operational_mutations` /
-  `operational_state`, `_fathomdb_projection_registry.{entity_class,vector_kinds}`,
-  `canonical_property_values`, `_fathomdb_commit_timestamps`, and
-  `_fathomdb_vector_kinds`. Schema `37` (`0.8.30`) and older or missing-layout
-  stores refuse cleanly without mutating the file.
-- **Outside-`body` `properties` & reserved `scope` (`AC31-60-02`, `AC31-60-03`):**
+- **Outside-`body` `properties` & `scope` (`AC31-60-02`, `AC31-60-03`):**
   Inspect, expand (`detail_field`, `chunk`, `tree` with explicit `field`
   threaded through `drawTree()`), and exactly copy outside-`body` node and edge
   `properties` (preserving 64-bit integer lexemes outside `2^53`, `-0`, empty
   strings, typed primitives, and `SQL NULL`) alongside plain-text `body`
-  documents, while surfacing reserved `scope` read-only (empty in `0.8.31`).
+  documents, while surfacing `scope` across records and multi-tenant views.
   Include `"properties"` in the 64 MiB `graph_admission()` /
   `lexical_admission()` scans and surface bounded `canonical_property_values`
   for both nodes and edges in `associations` and `catalog`. Render every key,
@@ -339,14 +332,14 @@ verification is not evidence of working software. All required positive
 capabilities must work on their supported fixtures. A missing Engine interface,
 model or participant cannot convert a required test into a pass.
 
-### Initial qualification target
+### Qualification target
 
 Use one bundled local UI/service with one pinned unchanged Engine/query build,
-its current compiled schema and a CPU-only baseline. Slice 16 selects the exact
-build/tool/browser/package versions and proves feasible routes in the historical
-architecture baseline; current Slice 70 qualifies installed artifacts. Initial engineering target: Linux x86_64,
-Ubuntu 22.04 or newer, Chromium desktop, keyboard and pointer, four CPU cores,
-8 GiB available RAM and free scratch disk at least twice the fixture size.
+its current compiled schema and a CPU-only baseline. Historical `0.2.0`
+qualification originally targeted Ubuntu 22.04; the active `D4 = B` release
+target is Linux x86_64, native Ubuntu 24.04 (`glibc 2.39`), Chromium desktop,
+keyboard and pointer, four CPU cores, 8 GiB available RAM and free scratch disk
+at least twice the fixture size.
 This is a qualification target, not an already supported artifact or an owner
 commitment to every newer distribution/browser. Record the exact measured OS,
 browser and CPU in the eventual support statement. No CUDA/model service,
@@ -515,13 +508,14 @@ does not request retention, a pending-erasure queue, new Engine read APIs or
 forensic reconstruction. Positive Engine display/export is required only when
 a qualified supported Engine legitimately exposes readable retained-erasure
 content. An Autonomous Engine that atomically deletes content has no such
-retained target: report unavailable/not-applicable for that content. The current
-0.8.29 composition also honors existing ExplicitMaintenance stores: queued intent
+retained target: report unavailable/not-applicable for that content. Current
+Engine compositions (since `0.8.29`, carried forward through `0.8.36` / Schema
+`41`) also honor existing ExplicitMaintenance stores: queued intent
 retains its exact frozen cursor scope without logical removal. Legitimately
 retained targets in that scope obey the erasure-content gate and narrow export;
 queuing does not itself make an active record inactive. Inspector neither queues
 requests nor changes persisted policy, activates maintenance, delays deletion or
-reconstructs bytes. See the 0.8.29 qualification scope.
+reconstructs bytes.
 Pure typed policy/export contract tests exercise supplied content and independent
 intent across all gates; they do not mock a database or fabricate a durable
 Engine state. Real Engine integration verifies atomic deletion, absence, all

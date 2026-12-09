@@ -1,19 +1,19 @@
 # Inspector reference and initial scope
 
-**Inspector targets FathomDB 0.8.35 (schema 40, refusing schema 39 and older)
-with GitHub Release archive delivery and local verification.** The implemented
-native views and launch flags below retain their actual request/read contexts,
-including outside-`body` node/edge `properties`, active-`scope` switching and
-per-view scope filters subordinate to `D-01` nondisclosure, historical
-`as_of` graph exploration (`as_of_write_cursor` / `as_of_epoch_ms`), and
-record-keyed lexical retrieval (`record_keyed_not_merged` on body and
-property routes; `not_inferred` on BM25F). Installed pairing is technically
-qualified; no human-study validation is claimed.
+**Inspector targets FathomDB 0.8.36 (Schema 41 Path A, refusing Schema 40 and
+older) with GitHub Release archive delivery and local verification.** The
+implemented native views and launch flags below retain their actual
+request/read contexts, including outside-`body` node/edge `properties`,
+active-`scope` switching and per-view scope filters subordinate to `D-01`
+nondisclosure, historical `as_of` graph exploration (`as_of_write_cursor` /
+`as_of_epoch_ms`), and record-keyed lexical retrieval (`record_keyed_not_merged`
+on body and property routes; `not_inferred` on BM25F). Installed pairing is
+technically qualified; no human-study validation is claimed.
 
 | Boundary | Initial scope |
 | --- | --- |
 | Interface | Browser GUI served by a local application/service on loopback. |
-| Database | One existing local database per session, at the build's current supported schema (schema 40 for FathomDB 0.8.35, validated via `TABLE_MANIFEST` + 8-column `vec0` guard; schema 39 and older refuse cleanly). |
+| Database | One existing local database per session, at the build's current supported schema (Schema 41 for FathomDB 0.8.36, validated via the `40`-table `TABLE_MANIFEST`, Path A packed-vector shape checks, and rogue `vector_default*` refusal with zero `sqlite-vec` linkage; Schema 40 and older refuse cleanly). |
 | Writes | No Inspector in-place editing, bootstrap, migration, restore, compaction, or repair controls; explicit non-mutating **Backup DB** (`VACUUM INTO` + `.sha256`) and **Export Archive (v2)** (`fathomdb.logical-export/v2` directory or `.tar`) write only to new user-chosen destinations under `D-01` and `HITL-3` guards, while ordinary Engine lifecycle/worker effects on the attached database are allowed and disclosed. |
 | Availability | External writers stopped; Inspector may own/start an Engine and its workers. No immutable as-found snapshot guarantee. |
 | Retrieval | Supported real lexical, vector, hybrid, direct-read, and current/historical `as_of` graph operations with their actual contexts. |
@@ -48,11 +48,12 @@ FathomDB's existing SDK platform matrix.
 ## Exact producer and model prerequisites
 
 Inspector builds against the workspace FathomDB Engine targeting
-`0.8.35` (compiled schema `40`, dynamically recorded in `candidate.json` and
-`build-description.json`, validated from `fathomdb_schema::TABLE_MANIFEST`) and
-admits closed Schema `40` databases; Schema `39` (`0.8.32`) and older or
-missing-layout stores refuse cleanly. Inspector package version is independent
-of Engine/SDK versions. Existing retained
+`0.8.36` (compiled Schema `41`, dynamically recorded in `candidate.json` and
+`build-description.json`, validated from the `40`-table
+`fathomdb_schema::TABLE_MANIFEST` including Path A packed-BLOB vector tables
+without `sqlite-vec`) and admits closed Schema `41` databases; Schema `40`
+(`0.8.35`) and older or missing-layout stores refuse cleanly. Inspector package
+version is independent of Engine/SDK versions. Existing retained
 legacy/incomplete provenance stays labeled; matching text never supplies an
 origin. Multiple vector source windows are not qualified.
 
@@ -65,7 +66,7 @@ There is no GPU/reranker chooser or model bundle. A successful stored L2 view is
 separate from availability of native cached-CPU hybrid retrieval.
 
 `candidate.json` outside the tar identifies the clean packaging source SHA,
-workspace engine version, compiled schema (`40`), actual compiled build
+workspace engine version, compiled schema (`41`), actual compiled build
 description, archive/executable hashes and qualified `D4 = B` support boundary.
 This is unsigned local provenance, not a registry signature or proof of
 reproducible compilation. Inner `SHA256SUMS` covers bundle files; outer

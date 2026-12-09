@@ -1,15 +1,15 @@
 # Inspector concepts
 
 These concepts describe the data and observations in Inspector
-(targeting FathomDB 0.8.35 / schema 40). Installed technical checks cover the
-selected `D4 = B` Ubuntu 24.04 pairing; the unperformed human study remains
+(targeting FathomDB 0.8.36 / Schema 41 Path A). Installed technical checks cover
+the selected `D4 = B` Ubuntu 24.04 pairing; the unperformed human study remains
 removed by owner decision.
 
 ## Records and representations
 
 Canonical nodes and edges are records. A record's kind classifies it; structural
 role is another axis. Edges have endpoints and their own identity and content.
-In Schema 40, canonical nodes and edges can store structured JSON `properties`
+In Schema 41, canonical nodes and edges can store structured JSON `properties`
 outside `body` (alongside plain-text or JSON `body` documents), and canonical,
 operational, provenance, and erasure tables enforce caller `scope` isolation.
 Inspector discovers visible scopes strictly from rows permitted under the active
@@ -65,8 +65,9 @@ disclosure flags; historical queries never resurrect physically erased content
 or bypass `--no-show-inactive` / `--show-erased`. Absence from search alone
 does not establish which condition prevented selection.
 
-Vector search can use a binary shortlist followed by float-distance reranking.
-An exact distance within that selected set is not proof that the set contains
-all globally nearest records. Lexical requests may use different indexed
-fields and BM25/BM25F scoring routes. Views must identify the actual method,
-not compare unlike scores on an unexplained common scale.
+Vector search can use a Path A 1-bit binary shortlist (and optional SQ8
+intermediate reranking under `bin1_sq8_f32`) followed by exact float-distance
+reranking. An exact distance within that selected set is not proof that the set
+contains all globally nearest records. Lexical requests may use different
+indexed fields and BM25/BM25F scoring routes. Views must identify the actual
+method, not compare unlike scores on an unexplained common scale.

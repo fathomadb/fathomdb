@@ -604,10 +604,10 @@ pub(crate) fn apply_41_pre_stamp(conn: &Connection) -> Result<usize, String> {
     #[cfg(not(feature = "legacy-vec0-migrate"))]
     {
         let _ = validated_profile;
-        return Err(
+        Err(
             "refusing Schema 41 migration: vector_default requires the `legacy-vec0-migrate` feature (run `fathomdb migrate`)"
                 .to_string(),
-        );
+        )
     }
 
     #[cfg(feature = "legacy-vec0-migrate")]

@@ -131,8 +131,9 @@ study is historical and removed.
 
 ## Installed 0.3.0 qualification
 
-Inspector targets FathomDB `0.8.35` (compiled schema `40`, `TABLE_MANIFEST`-backed
-admission, refusing Schema `39` and older) and retains
+Inspector targets FathomDB `0.8.36` (compiled schema `41`, `40`-table
+`TABLE_MANIFEST`-backed Path A admission without `sqlite-vec`, refusing Schema
+`40` and older) and retains
 the `D4 = B` Docker-free native Ubuntu 24.04 (`glibc 2.39`) qualification stack
 (Chromium + bundled SQLite + Landlock; zero Docker, Ubuntu 22.04, `openbox`,
 `xdotool`, or `sudo`). Build with pinned Rust 1.95.0, locked offline
@@ -287,7 +288,7 @@ fathomdb-inspector-0.3.0-linux-x86_64/
 
 `candidate.json` is unsigned local provenance. It binds actual
 archive/executable bytes to clean packaging HEAD, workspace engine version,
-compiled schema `40`, features and declared `D4 = B` support. It is not a
+compiled schema `41`, features and declared `D4 = B` support. It is not a
 registry signature or proof of bit-reproducible compilation. Verify candidate
 source before releasing and retain the real source SHA even when later
 status/docs commits have a different HEAD. The candidate source remains
@@ -311,7 +312,7 @@ replacing it. A fresh sibling stage is revalidated before Linux atomic
 `RENAME_NOREPLACE`. Failed or interrupted copy removes only that self-created
 stage; unrelated entries remain.
 
-For FathomDB `0.8.35` release automation, `.github/workflows/release.yml`
+For FathomDB `0.8.36` release automation, `.github/workflows/release.yml`
 includes the `build-inspector` job on `ubuntu-24.04`, which runs
 `cargo fetch --locked`, `package.sh`, `scripts/check-glibc-floor.sh --floor 2.39`,
 `local-release.py seal`, and `local-release.py verify --source`, stages

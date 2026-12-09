@@ -29,8 +29,20 @@ def _read_toml_version(path, section):
     raise AssertionError(f'missing [{section}].version in {path}')
 
 
+def _read_schema_version(path):
+    match = re.search(
+        r'^pub const SCHEMA_VERSION:\s*u32\s*=\s*(\d+);',
+        path.read_text(encoding='utf-8'),
+        re.MULTILINE,
+    )
+    if match:
+        return int(match.group(1))
+    raise AssertionError(f'missing SCHEMA_VERSION in {path}')
+
+
 VERSION = _read_toml_version(ROOT / 'src/inspector/Cargo.toml', 'package')
 ENGINE_VERSION = _read_toml_version(ROOT / 'Cargo.toml', 'workspace.package')
+COMPILED_SCHEMA = _read_schema_version(ROOT / 'src/rust/crates/fathomdb-schema/src/lib.rs')
 NAME = f'fathomdb-inspector-{VERSION}-linux-x86_64'
 FILES = ['fathomdb-inspector', 'build-description.json', 'LICENSE', 'README.md']
 
@@ -53,7 +65,7 @@ class ReleaseTests(unittest.TestCase):
             'build': 'a' * 64,
             'target': 'x86_64-unknown-linux-gnu',
             'profile': 'release',
-            'compiled_schema': 40,
+            'compiled_schema': COMPILED_SCHEMA,
             'fixture_control': False,
             'cached_default_cpu': True,
             'protocol': 1,
@@ -72,7 +84,7 @@ class ReleaseTests(unittest.TestCase):
             'version': VERSION,
             'source_sha': 'b' * 40,
             'engine_version': ENGINE_VERSION,
-            'compiled_schema': 40,
+            'compiled_schema': COMPILED_SCHEMA,
             'build': description,
             'archive_sha256': digest(archive),
             'executable_sha256': digest(bundle / 'fathomdb-inspector'),
@@ -93,12 +105,12 @@ class ReleaseTests(unittest.TestCase):
     def test_verify_rejects_schema_37_and_wrong_production_features(self):
         manifest = self.candidate / 'candidate.json'
         value = json.loads(manifest.read_text())
-        for older_schema in (37, 38, 39):
-            value['compiled_schema'] = older_schema
+        for wrong_schema in (37, 38, 39, 40, COMPILED_SCHEMA + 1):
+            value['compiled_schema'] = wrong_schema
             manifest.write_text(json.dumps(value))
             result = self.run_tool('verify', self.candidate)
             self.assertNotEqual(result.returncode, 0)
-        value['compiled_schema'] = 40
+        value['compiled_schema'] = COMPILED_SCHEMA
         value['build']['fixture_control'] = True
         manifest.write_text(json.dumps(value))
         self.assertNotEqual(self.run_tool('verify', self.candidate).returncode, 0)
@@ -193,7 +205,8 @@ module.promote(pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         self.assertEqual(module.VERSION, VERSION)
-        self.assertEqual(module.COMPILED_SCHEMA, 40)
+        self.assertEqual(COMPILED_SCHEMA, 41)
+        self.assertEqual(module.COMPILED_SCHEMA, COMPILED_SCHEMA)
         self.assertEqual(module.ENGINE_VERSION, ENGINE_VERSION)
         self.assertEqual(module.SUPPORT['userland'], 'Ubuntu 24.04 / glibc 2.39')
         self.assertEqual(module.SUPPORT['chromium_qualified'], '156.0.8078.4')

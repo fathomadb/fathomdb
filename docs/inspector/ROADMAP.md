@@ -1,22 +1,27 @@
 # Inspector ROADMAP
 
-## Current release line (FathomDB 0.8.35 / Schema 40)
+## Current release line (FathomDB 0.8.36 / Schema 41 Path A)
 
-Inspector upgrades onto FathomDB `0.8.35` (schema `40`) and
-carries forward local attachment, complete record/tree inspection, native
-record-keyed FTS/BM25, stored vectors/L2, cache-only CPU hybrid, interactive
-directed graph, whole-body and partial UTF-8 source/dependency/history
-inspection, and in-session comparison of two actual observations. It adds:
+Inspector targets FathomDB `0.8.36` (Schema `41`, Path A packed-BLOB vector
+storage with zero `sqlite-vec` linkage) and carries forward local attachment,
+complete record/tree inspection, native record-keyed FTS/BM25, stored
+vectors/L2, cache-only CPU hybrid, interactive directed graph, whole-body and
+partial UTF-8 source/dependency/history inspection, and in-session comparison
+of two actual observations. It includes:
 
-- **Schema `40` `TABLE_MANIFEST`-backed admission & active-`scope` UI:** Strict
-  Schema `40` admission (`compiled_schema = 40`, driven by
-  `fathomdb_schema::TABLE_MANIFEST` plus the 8-column `vec0` `scope TEXT` shape
-  guard), refusing Schema `39` (`0.8.32`) and older cleanly; active-`scope`
-  Inventory switcher and per-view scope filters across list, lexical, serving,
-  and graph views (uncluttered on single-scope `""` stores; strictly
-  subordinate to `D-01` nondisclosure so hidden-only scopes never appear in
-  `catalog().scopes`, counts, or dropdowns).
-- **Whole-database Backup DB & Logical Export `v2` (`0.8.35`):**
+- **Schema `41` Path A `TABLE_MANIFEST`-backed admission & active-`scope` UI:**
+  Strict Schema `41` admission (`compiled_schema = 41`, driven by the
+  `40`-table `fathomdb_schema::TABLE_MANIFEST` covering the five Path A vector
+  tables `_fathomdb_vector_chunks`, `_fathomdb_vector_chunk_sq8`,
+  `_fathomdb_vector_chunk_attrs`, `_fathomdb_vector_row_loc`, and
+  `_fathomdb_vector_f32`, `_fathomdb_schema_migrations`, and
+  `_fathomdb_embedder_profiles.{chunk_rows,quant_mode,model_blob}` validation,
+  while refusing rogue `vector_default*` tables and Schema `40` (`0.8.35`) and
+  older cleanly); active-`scope` Inventory switcher and per-view scope filters
+  across list, lexical, serving, and graph views (uncluttered on single-scope
+  `""` stores; strictly subordinate to `D-01` nondisclosure so hidden-only
+  scopes never appear in `catalog().scopes`, counts, or dropdowns).
+- **Whole-database Backup DB & Logical Export `v2` (carried from `0.8.34`):**
   Explicit **Backup DB** (`op: "database_backup"`, `Engine::backup` `VACUUM INTO`
   snapshot + `.sha256` sidecar) and **Export Archive (v2)** (`op:
   "database_export"`, `fathomdb.logical-export/v2` directory or POSIX USTAR
@@ -25,7 +30,7 @@ inspection, and in-session comparison of two actual observations. It adds:
   queued-erasure guards.
 - **Hosted CI browser smoke:** `inspector-browser-smoke` job in
   `.github/workflows/ci.yml` running tooling, JS unit, and live headless
-  Playwright checks (`api.mjs`, `ux.mjs`, `scope.mjs`).
+  Playwright checks (`api.mjs`, `ux.mjs`, `scope.mjs`, `backup-export.mjs`).
 - **Outside-`body` node & edge `properties`:** Expandable structured-value
   inspection (`detail_field`, `chunk`, `tree`), exact copy preserving 64-bit
   integer precision outside `2^53`, `-0`, empty strings, and `SQL NULL`,
@@ -110,4 +115,4 @@ maintenance, retain content, delay erasure or reconstruct erased bytes.
 Positive Engine end-to-end export is required only for a qualified supported
 Engine that legitimately exposes this state; other native-view positives remain
 required. That retained-erasure rule remains distinct from the whole-database
-**Backup DB** and **Export Archive (v2)** controls added for `0.8.35`.
+**Backup DB** and **Export Archive (v2)** controls carried forward from `0.8.34`.

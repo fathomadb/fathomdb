@@ -33,7 +33,7 @@ fn current_existing_admission_and_refusals_preserve_product() {
     lock.lock().unwrap();
     assert_eq!(preflight(&path).unwrap_err(), "locked");
     drop(lock);
-    for version in [33_u32, 35, 37, 38] {
+    for version in [33_u32, 35, 37, 38, 39, 40, 42] {
         let target = dir.path().join(format!("schema{version}.sqlite"));
         let mut contents = original.clone();
         contents[60..64].copy_from_slice(&version.to_be_bytes());
@@ -49,7 +49,7 @@ fn current_existing_admission_and_refusals_preserve_product() {
 }
 
 #[test]
-fn schema_39_admission_rejects_missing_schema_39_tables_and_columns() {
+fn schema_41_admission_rejects_missing_tables_and_columns() {
     assert_eq!(fathomdb_schema::SCHEMA_VERSION, 41);
     let dir = tempfile::tempdir().unwrap();
     let base = database(dir.path());
@@ -63,6 +63,25 @@ fn schema_39_admission_rejects_missing_schema_39_tables_and_columns() {
         ("drop-cpv", "DROP TABLE canonical_property_values;"),
         ("drop-commit-ts", "DROP TABLE _fathomdb_commit_timestamps;"),
         ("drop-vec-kinds", "DROP TABLE _fathomdb_vector_kinds;"),
+        ("drop-vec-rows", "DROP TABLE _fathomdb_vector_rows;"),
+        ("drop-vec-chunks", "DROP TABLE _fathomdb_vector_chunks;"),
+        ("drop-vec-chunk-sq8", "DROP TABLE _fathomdb_vector_chunk_sq8;"),
+        ("drop-vec-chunk-attrs", "DROP TABLE _fathomdb_vector_chunk_attrs;"),
+        ("drop-vec-row-loc", "DROP TABLE _fathomdb_vector_row_loc;"),
+        ("drop-vec-f32", "DROP TABLE _fathomdb_vector_f32;"),
+        ("drop-schema-migrations", "DROP TABLE _fathomdb_schema_migrations;"),
+        (
+            "drop-ep-chunk-rows",
+            "ALTER TABLE _fathomdb_embedder_profiles DROP COLUMN chunk_rows;",
+        ),
+        (
+            "drop-ep-quant-mode",
+            "ALTER TABLE _fathomdb_embedder_profiles DROP COLUMN quant_mode;",
+        ),
+        (
+            "drop-ep-model-blob",
+            "ALTER TABLE _fathomdb_embedder_profiles DROP COLUMN model_blob;",
+        ),
         ("drop-node-props", "ALTER TABLE canonical_nodes DROP COLUMN properties;"),
         (
             "drop-node-scope",
@@ -130,7 +149,7 @@ fn schema_39_admission_rejects_missing_schema_39_tables_and_columns() {
         assert_eq!(
             preflight(&target).unwrap_err(),
             "malformed_layout",
-            "missing Schema 39 layout element must fail closed: {name}"
+            "missing Schema 41 layout element must fail closed: {name}"
         );
         assert_eq!(bytes(&target), before, "refused database bytes must be untouched: {name}");
     }

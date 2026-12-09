@@ -1,13 +1,15 @@
 # FathomDB Inspector
 
-**Inspector targets FathomDB 0.8.35 (schema 40, refusing schema 39 and older).**
+**Inspector targets FathomDB 0.8.36 (Schema 41 Path A, refusing Schema 40 and
+older).**
 Record/tree, outside-`body` node/edge `properties`, active-`scope` switching
 and per-view scope filters strictly subordinate to `D-01` nondisclosure,
-record-keyed lexical, stored-vector/L2, cache-only CPU hybrid, current and
-historical `as_of` directed graph, provenance, retained history, and
-two-observation comparison are implemented for FathomDB 0.8.35 (schema 40,
-`TABLE_MANIFEST`-backed admission) and qualified natively on Ubuntu 24.04
-(`glibc 2.39`) with Chromium and bundled SQLite (`D4 = B`). Release archives
+record-keyed lexical, Path A stored-vector/L2 (zero `sqlite-vec` linkage),
+cache-only CPU hybrid, current and historical `as_of` directed graph,
+provenance, retained history, and two-observation comparison are implemented
+for FathomDB 0.8.36 (Schema 41, `40`-table `TABLE_MANIFEST`-backed Path A
+admission) and qualified natively on Ubuntu 24.04 (`glibc 2.39`) with Chromium
+and bundled SQLite (`D4 = B`). Release archives
 (`fathomdb-inspector-0.3.0-linux-x86_64.tar.gz` and
 `fathomdb-inspector-0.3.0-linux-x86_64.tar.gz.sha256`) are built by the
 `build-inspector` job in `.github/workflows/release.yml` for GitHub Release
@@ -31,7 +33,7 @@ A generic SQLite table browser does not cover this purpose.
 - Perform explicit whole-database **Backup DB** (`VACUUM INTO` hot snapshot with streaming `64 KiB` SHA-256 + `.sha256` sidecar and `PRAGMA integrity_check`) and **Export Archive (v2)** (`fathomdb.logical-export/v2` directory or POSIX USTAR `.tar`, optional `include_vectors`, and `--show-erased`-gated `include_audit`) from the Database inventory view under strict destination, symlink, `D-01`, and `HITL-3` queued-erasure guards.
 
 Initial support is one existing local database at the selected build's current
-schema (schema 40 for FathomDB 0.8.35; schema 39 and older refuse cleanly),
+schema (Schema 41 for FathomDB 0.8.36; Schema 40 and older refuse cleanly),
 with external writers stopped.
 Inspector may start/own the Engine and its workers; normal startup/background
 work can change database files and projection state. Inspector controls inspect

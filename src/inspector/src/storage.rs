@@ -8,6 +8,16 @@ use std::collections::{HashMap, VecDeque};
 pub(crate) const CHUNK: usize = 256 * 1024;
 pub(crate) const RESPONSE: usize = 2 * 1024 * 1024;
 const WORK_TIME: std::time::Duration = std::time::Duration::from_secs(25);
+
+fn is_engine_owned_collection(name: &str) -> bool {
+    matches!(
+        name,
+        "projection_failures"
+            | "erasure_pending_redaction"
+            | "excise_source_audit"
+            | "excise_record_audit"
+    )
+}
 struct CatalogBudget {
     bytes: usize,
     returned: usize,
@@ -477,16 +487,8 @@ impl Reader {
             telemetry = record["collection_name"] == "erasure_pending_redaction";
             record["mode"] =
                 json!(if class == Class::Log { "append_only_log" } else { "latest_state" });
-            record["engine_owned"] = json!(matches!(
-                record["collection_name"].as_str(),
-                Some(
-                    "projection_failures"
-                        | "erasure_pending_redaction"
-                        | "purge_audit"
-                        | "excise_source_audit"
-                        | "excise_collection_audit"
-                )
-            ));
+            record["engine_owned"] =
+                json!(record["collection_name"].as_str().is_some_and(is_engine_owned_collection));
         }
         record["inactive_or_history"] = json!(inactive);
         record["retained_erasure_pending"] = json!(erased);
@@ -1020,15 +1022,7 @@ impl Reader {
             let complete = bytes as usize == name.len();
             exact &= complete;
             collections_complete &= complete;
-            let owned = complete
-                && matches!(
-                    name.as_str(),
-                    "projection_failures"
-                        | "erasure_pending_redaction"
-                        | "purge_audit"
-                        | "excise_source_audit"
-                        | "excise_collection_audit"
-                );
+            let owned = complete && is_engine_owned_collection(name.as_str());
             let item = json!({"name":name,"name_bytes":bytes.to_string(),"name_complete":complete,"mode":mode,"engine_owned":owned,"payload_status":if name=="erasure_pending_redaction"&&!self.session.policy.show_payloads{"refused"}else{"available"}});
             if !budget.include(&item)? {
                 collections_complete = false;
@@ -1336,14 +1330,7 @@ impl Reader {
                         exact = false;
                         break;
                     }
-                    let owned = matches!(
-                        name,
-                        "projection_failures"
-                            | "erasure_pending_redaction"
-                            | "purge_audit"
-                            | "excise_source_audit"
-                            | "excise_collection_audit"
-                    );
+                    let owned = is_engine_owned_collection(name);
                     let item = json!({"name":name,"mode":if class=="log"{"append_only_log"}else{"latest_state"},"registration":"observed_unregistered_namespace","mode_evidence":"physical_current_layout","engine_owned":owned,"payload_status":if name=="erasure_pending_redaction"&&!self.session.policy.show_payloads{"refused"}else{"available"}});
                     if !budget.include(&item)? {
                         collections_complete = false;

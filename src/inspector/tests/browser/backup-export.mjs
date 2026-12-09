@@ -3,13 +3,23 @@ import { boundedExecFileSync, closeBrowserBounded, stopChildBounded } from "./he
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
 
 const root = resolve(import.meta.dirname, "../../../..");
+
+async function compiledSchemaVersion() {
+  const source = await readFile(
+    join(root, "src/rust/crates/fathomdb-schema/src/lib.rs"),
+    "utf8",
+  );
+  const match = source.match(/^pub const SCHEMA_VERSION:\s*u32\s*=\s*(\d+);/m);
+  if (!match) throw new Error("missing SCHEMA_VERSION in src/rust/crates/fathomdb-schema/src/lib.rs");
+  return Number(match[1]);
+}
 const { chromium } = await import(
   pathToFileURL(
     process.env.INSPECTOR_PLAYWRIGHT ??
@@ -91,8 +101,9 @@ test(
       const backupStatus = page.getByRole("status", { name: "Backup result" });
       await backupStatus.getByText(/Backup complete/i).waitFor();
       const backupText = await backupStatus.textContent();
+      const expectedSchema = await compiledSchemaVersion();
       assert.match(backupText, /[0-9a-f]{64}/);
-      assert.match(backupText, /schema 40/i);
+      assert.match(backupText, new RegExp(`schema ${expectedSchema}`, "i"));
       await access(backupDest);
       await access(`${backupDest}.sha256`);
 

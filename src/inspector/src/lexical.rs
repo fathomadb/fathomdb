@@ -191,13 +191,16 @@ fn engine_error(error: EngineError) -> &'static str {
         _ => "storage",
     }
 }
+// Matches `CONTEXT_MAX_ATTRIBUTES` in `fathomdb-engine/src/frozen_read.rs` under Path A.
+const MAX_FILTER_ATTRIBUTES: usize = 64;
+
 impl Query {
     fn inputs(&self) -> Result<(Option<SearchFilter>, ReadView), &'static str> {
         let bounded = |v: &str| !v.is_empty() && v.len() <= 4096;
         if !bounded(&self.query)
             || self.query.trim().is_empty()
             || !(1..=100).contains(&self.limit)
-            || self.filter.attributes.len() > 8
+            || self.filter.attributes.len() > MAX_FILTER_ATTRIBUTES
             || [
                 self.property.as_deref(),
                 self.filter.kind.as_deref(),

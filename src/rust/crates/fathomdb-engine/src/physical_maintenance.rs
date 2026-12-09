@@ -61,6 +61,7 @@ impl PhysicalMaintenance {
             .name("fathomdb-physical-cleanup".into())
             .spawn(move || {
                 let mut delay = Duration::from_millis(100);
+                let mut merge_pages = physical_erasure::INITIAL_ADAPTIVE_SANITIZE_MERGE_PAGES;
                 loop {
                     let stop = shared.stop.lock().unwrap_or_else(|p| p.into_inner());
                     let (stop, _) = shared
@@ -83,6 +84,7 @@ impl PhysicalMaintenance {
                         Err(_) => true,
                     };
                     if !active {
+                        merge_pages = physical_erasure::INITIAL_ADAPTIVE_SANITIZE_MERGE_PAGES;
                         continue;
                     }
                     shared.priority.store(true, Ordering::Release);
@@ -124,11 +126,17 @@ impl PhysicalMaintenance {
                         }
                         drop(graft);
                         let sanitation = metrics.timer("sanitation");
-                        let done = physical_erasure::sanitize_unit(c)?;
+                        let unit_started = std::time::Instant::now();
+                        let done = physical_erasure::sanitize_unit_with_pages(c, merge_pages)?;
                         drop(sanitation);
+                        merge_pages = physical_erasure::adapt_sanitize_merge_pages(
+                            merge_pages,
+                            unit_started.elapsed(),
+                        );
                         if !done {
                             return Ok(true);
                         }
+                        merge_pages = physical_erasure::INITIAL_ADAPTIVE_SANITIZE_MERGE_PAGES;
                         drop(holding);
                         drop(guard);
                         let drain = metrics.timer("reader_drain");

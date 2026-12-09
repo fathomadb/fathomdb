@@ -458,12 +458,20 @@ pub(crate) fn measure_physical_closures(
     let encoded_cursors =
         serde_json::to_string(&scope.cursors).map_err(|_| EngineError::Storage)?;
     for projection in ROW_OWNED_PROJECTIONS {
-        let sql = format!(
-            "SELECT COUNT(*) FROM {} WHERE {} IN (SELECT value FROM json_each(?1))",
-            projection.table, projection.cursor_column
-        );
+        let sql = if projection.table == "canonical_property_values" {
+            "SELECT COUNT(*) FROM canonical_property_values \
+             WHERE entity_class IN ('node', 'edge') \
+               AND write_cursor IN (SELECT value FROM json_each(?1))"
+                .to_string()
+        } else {
+            format!(
+                "SELECT COUNT(*) FROM {} WHERE {} IN (SELECT value FROM json_each(?1))",
+                projection.table, projection.cursor_column
+            )
+        };
         let count: i64 = connection
-            .query_row(&sql, [&encoded_cursors], |row| row.get(0))
+            .prepare_cached(&sql)
+            .and_then(|mut s| s.query_row([&encoded_cursors], |row| row.get(0)))
             .map_err(|_| EngineError::Storage)?;
         projection_rows = projection_rows.saturating_add(count);
     }

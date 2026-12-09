@@ -311,8 +311,11 @@ fn enqueue_pending_redaction(
 fn delete_dependencies_for_erased_revisions(
     connection: &Connection,
     scope: &str,
-    affected: &std::collections::HashSet<i64>,
+    encoded_all_revs: Option<&str>,
 ) -> Result<(), EngineError> {
+    let Some(encoded_revs) = encoded_all_revs else {
+        return Ok(());
+    };
     let has_any: bool = connection
         .prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM _fathomdb_source_dependencies WHERE scope=?1 LIMIT 1)",
@@ -322,32 +325,34 @@ fn delete_dependencies_for_erased_revisions(
     if !has_any {
         return Ok(());
     }
+    // Scope to erased derived revisions using `_fathomdb_source_dependencies_scope_derived_idx`
+    // rather than scanning and re-validating every unrelated dependency in the store.
     let mut statement = connection
         .prepare_cached(
-            "SELECT d.dependency_id, d.derived_revision_id, l.source_revision_id, \
-                    ar.write_cursor \
+            "SELECT d.dependency_id, d.derived_revision_id, l.source_revision_id \
              FROM _fathomdb_source_dependencies d \
              LEFT JOIN _fathomdb_source_links l \
                ON l.scope=d.scope AND l.artifact_revision_id=d.derived_revision_id \
-             LEFT JOIN _fathomdb_artifact_revisions ar \
-               ON ar.scope=d.scope AND ar.revision_id=d.derived_revision_id \
-             WHERE d.scope=?1",
+             WHERE d.scope=?1 \
+               AND d.derived_revision_id IN (SELECT value FROM json_each(?2))",
         )
         .map_err(|_| EngineError::Storage)?;
     let rows = statement
-        .query_map([scope], |row| {
+        .query_map(params![scope, encoded_revs], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, Option<String>>(2)?,
-                row.get::<_, Option<i64>>(3)?,
             ))
         })
         .map_err(|_| EngineError::Storage)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|_| EngineError::Storage)?;
-    let mut delete_ids = Vec::new();
-    for (dependency_id, derived_revision, source_revision, owner_cursor) in rows {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut delete_ids = Vec::with_capacity(rows.len());
+    for (dependency_id, derived_revision, source_revision) in rows {
         let source_revision = source_revision.ok_or(EngineError::Storage)?;
         validate_dependency_chain(
             connection,
@@ -356,13 +361,7 @@ fn delete_dependencies_for_erased_revisions(
             &derived_revision,
             DependencyValidationMode::Persisted,
         )?;
-        let derived_erased = owner_cursor.is_some_and(|cursor| affected.contains(&cursor));
-        if derived_erased {
-            delete_ids.push(dependency_id);
-        }
-    }
-    if delete_ids.is_empty() {
-        return Ok(());
+        delete_ids.push(dependency_id);
     }
     let next = reserve_dependency_generation(connection)?;
     let encoded_ids = serde_json::to_string(&delete_ids).map_err(|_| EngineError::Storage)?;
@@ -452,7 +451,14 @@ fn erase_artifact_identity_for_cursors(
         Vec::new()
     };
 
-    delete_dependencies_for_erased_revisions(tx, scope, &affected)?;
+    let all_rev_ids: Vec<&str> = revisions.iter().map(|(rev, _)| rev.as_str()).collect();
+    let encoded_all_revs = if all_rev_ids.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&all_rev_ids).map_err(|_| EngineError::Storage)?)
+    };
+
+    delete_dependencies_for_erased_revisions(tx, scope, encoded_all_revs.as_deref())?;
 
     let canonical_source_revs: Vec<&str> = revisions
         .iter()
@@ -496,37 +502,32 @@ fn erase_artifact_identity_for_cursors(
     // an owner outside the canonical cursor set: deleting only its link would
     // turn a complete artifact into a dangling owner.
     // Chunked bound parameters preserve embedded NUL bytes verbatim (unlike json_each).
+    // Capture matched rowids in this single scan so deletion and post-delete verification
+    // hit `_fathomdb_source_links` by PK instead of repeating unindexed `(scope, source_id)` scans.
+    let mut matched_link_rowids: Vec<i64> = Vec::new();
     for chunk in source_buckets.chunks(500) {
         let placeholders = source_id_in_placeholders(chunk.len());
         let bind = scope_and_source_params(&scope, chunk);
         let sql = format!(
-            "SELECT ar.write_cursor FROM _fathomdb_source_links link \
+            "SELECT link.rowid, ar.write_cursor FROM _fathomdb_source_links link \
              LEFT JOIN _fathomdb_artifact_revisions ar \
                ON ar.scope = link.scope AND ar.revision_id = link.artifact_revision_id \
              WHERE link.scope = ?1 AND link.source_id IN ({placeholders})"
         );
         let mut statement = tx.prepare(&sql).map_err(|_| EngineError::Storage)?;
-        let owner_cursors = statement
+        let rows = statement
             .query_map(rusqlite::params_from_iter(bind.iter().copied()), |row| {
-                row.get::<_, Option<i64>>(0)
+                Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
             })
             .map_err(|_| EngineError::Storage)?;
-        for owner_cursor in owner_cursors {
-            if owner_cursor
-                .map_err(|_| EngineError::Storage)?
-                .is_some_and(|cursor| !affected.contains(&cursor))
-            {
+        for row in rows {
+            let (rowid, owner_cursor) = row.map_err(|_| EngineError::Storage)?;
+            if owner_cursor.is_some_and(|cursor| !affected.contains(&cursor)) {
                 return Err(EngineError::Storage);
             }
+            matched_link_rowids.push(rowid);
         }
     }
-
-    let all_rev_ids: Vec<&str> = revisions.iter().map(|(rev, _)| rev.as_str()).collect();
-    let encoded_all_revs = if all_rev_ids.is_empty() {
-        None
-    } else {
-        Some(serde_json::to_string(&all_rev_ids).map_err(|_| EngineError::Storage)?)
-    };
 
     if let Some(encoded) = encoded_all_revs.as_deref() {
         tx.prepare_cached(
@@ -550,14 +551,24 @@ fn erase_artifact_identity_for_cursors(
         .and_then(|mut s| s.execute(params![scope, encoded]))
         .map_err(|_| EngineError::Storage)?;
     }
+    let encoded_link_rowids = if matched_link_rowids.is_empty() {
+        None
+    } else {
+        matched_link_rowids.sort_unstable();
+        matched_link_rowids.dedup();
+        let encoded =
+            serde_json::to_string(&matched_link_rowids).map_err(|_| EngineError::Storage)?;
+        tx.prepare_cached(
+            "DELETE FROM _fathomdb_source_links \
+             WHERE rowid IN (SELECT value FROM json_each(?1))",
+        )
+        .and_then(|mut s| s.execute([&encoded]))
+        .map_err(|_| EngineError::Storage)?;
+        Some(encoded)
+    };
     for chunk in source_buckets.chunks(500) {
         let placeholders = source_id_in_placeholders(chunk.len());
         let bind = scope_and_source_params(&scope, chunk);
-        let links_sql = format!(
-            "DELETE FROM _fathomdb_source_links WHERE scope = ?1 AND source_id IN ({placeholders})"
-        );
-        tx.execute(&links_sql, rusqlite::params_from_iter(bind.iter().copied()))
-            .map_err(|_| EngineError::Storage)?;
         let versions_sql = format!(
             "DELETE FROM _fathomdb_source_versions WHERE scope = ?1 AND source_id IN ({placeholders})"
         );
@@ -588,20 +599,31 @@ fn erase_artifact_identity_for_cursors(
             return Err(EngineError::Storage);
         }
     }
+    if let Some(encoded) = encoded_link_rowids.as_deref() {
+        let link_orphans: bool = tx
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM _fathomdb_source_links \
+                 WHERE rowid IN (SELECT value FROM json_each(?1)))",
+            )
+            .and_then(|mut s| s.query_row([encoded], |row| row.get(0)))
+            .map_err(|_| EngineError::Storage)?;
+        if link_orphans {
+            return Err(EngineError::Storage);
+        }
+    }
     for chunk in source_buckets.chunks(500) {
         let placeholders = source_id_in_placeholders(chunk.len());
         let bind = scope_and_source_params(&scope, chunk);
         let orphan_sql = format!(
-            "SELECT \
-               EXISTS(SELECT 1 FROM _fathomdb_source_links WHERE scope = ?1 AND source_id IN ({placeholders})) + \
-               EXISTS(SELECT 1 FROM _fathomdb_source_versions WHERE scope = ?1 AND source_id IN ({placeholders}))"
+            "SELECT EXISTS(SELECT 1 FROM _fathomdb_source_versions \
+             WHERE scope = ?1 AND source_id IN ({placeholders}))"
         );
-        let orphans: i64 = tx
+        let orphans: bool = tx
             .query_row(&orphan_sql, rusqlite::params_from_iter(bind.iter().copied()), |row| {
                 row.get(0)
             })
             .map_err(|_| EngineError::Storage)?;
-        if orphans != 0 {
+        if orphans {
             return Err(EngineError::Storage);
         }
     }
@@ -730,26 +752,33 @@ impl Engine {
             // A provider attached on an owed reopen could not graft survivors
             // at open. This replay only enrols/requeues surviving vector owners;
             // it preserves FTS contents and durable merge continuation progress.
+            let mut grafted = false;
             if self.runtime_embedder.is_some()
                 && physical_erasure::redacted_ids(connection)?.is_none()
             {
                 let _graft = self.physical_maintenance.metrics.timer("deferred_graft");
-                boot_graft_declared_vector_backfill(connection)
+                grafted = boot_graft_declared_vector_backfill(connection)
                     .map_err(|_| EngineError::Storage)?;
             }
-            dependency_closure::validate_physical_closures(connection, closure_ids)?;
-            physical_erasure::validate_pending(connection, closure_ids)?;
+            if grafted {
+                dependency_closure::validate_physical_closures(connection, closure_ids)?;
+                physical_erasure::validate_pending(connection, closure_ids)?;
+            }
         }
+        let mut merge_pages = physical_erasure::INITIAL_ADAPTIVE_SANITIZE_MERGE_PAGES;
         loop {
-            let done = {
+            let (done, unit_elapsed) = {
                 let waiting = self.physical_maintenance.metrics.timer("sanitation_writer_wait");
                 let connection = self.physical_writer(false)?;
                 drop(waiting);
                 let _holding = self.physical_maintenance.metrics.timer("sanitation_writer_hold");
                 let connection = connection.as_ref().ok_or(EngineError::Closing)?;
                 let _sanitation = self.physical_maintenance.metrics.timer("sanitation");
-                physical_erasure::sanitize_unit(connection)?
+                let unit_started = Instant::now();
+                let done = physical_erasure::sanitize_unit_with_pages(connection, merge_pages)?;
+                (done, unit_started.elapsed())
             };
+            merge_pages = physical_erasure::adapt_sanitize_merge_pages(merge_pages, unit_elapsed);
             physical_erasure::faultpoint("after_sanitation_unit")?;
             if done {
                 break;

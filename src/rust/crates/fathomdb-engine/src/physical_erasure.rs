@@ -344,18 +344,34 @@ fn validate_zero(c: &Connection, debt: &RootDebt) -> Result<(), EngineError> {
         return Err(EngineError::Storage);
     }
     let cursor_timer = physical_metrics::stage("zero_registered_cursors");
-    let cursors = serde_json::to_string(&debt.cursors).map_err(|_| EngineError::Storage)?;
-    for (table, column) in [
-        ("canonical_nodes", "write_cursor"),
-        ("canonical_edges", "write_cursor"),
-        ("_fathomdb_artifact_revisions", "write_cursor"),
-    ]
-    .into_iter()
-    .chain(ROW_OWNED_PROJECTIONS.iter().map(|p| (p.table, p.cursor_column)))
-    {
-        let count: i64 = c.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE {column} IN (SELECT value FROM json_each(?1))"), [&cursors], |r| r.get(0)).map_err(|_| EngineError::Storage)?;
-        if count != 0 {
-            return Err(EngineError::Storage);
+    if !debt.cursors.is_empty() {
+        let cursors = serde_json::to_string(&debt.cursors).map_err(|_| EngineError::Storage)?;
+        for (table, column) in [
+            ("canonical_nodes", "write_cursor"),
+            ("canonical_edges", "write_cursor"),
+            ("_fathomdb_artifact_revisions", "write_cursor"),
+        ]
+        .into_iter()
+        .chain(ROW_OWNED_PROJECTIONS.iter().map(|p| (p.table, p.cursor_column)))
+        {
+            let sql = if table == "canonical_property_values" {
+                "SELECT EXISTS(SELECT 1 FROM canonical_property_values \
+                 WHERE entity_class IN ('node', 'edge') \
+                   AND write_cursor IN (SELECT value FROM json_each(?1)))"
+                    .to_string()
+            } else {
+                format!(
+                    "SELECT EXISTS(SELECT 1 FROM {table} \
+                     WHERE {column} IN (SELECT value FROM json_each(?1)))"
+                )
+            };
+            let exists: bool = c
+                .prepare_cached(&sql)
+                .and_then(|mut s| s.query_row([&cursors], |r| r.get(0)))
+                .map_err(|_| EngineError::Storage)?;
+            if exists {
+                return Err(EngineError::Storage);
+            }
         }
     }
     drop(cursor_timer);
@@ -413,7 +429,26 @@ pub(crate) fn transaction<T>(
     }
 }
 
-pub(crate) fn sanitize_unit(c: &Connection) -> Result<bool, EngineError> {
+pub(crate) const MIN_SANITIZE_MERGE_PAGES: i64 = 64;
+pub(crate) const INITIAL_ADAPTIVE_SANITIZE_MERGE_PAGES: i64 = MIN_SANITIZE_MERGE_PAGES;
+pub(crate) const MAX_SANITIZE_MERGE_PAGES: i64 = 4096;
+
+pub(crate) fn adapt_sanitize_merge_pages(current: i64, elapsed: std::time::Duration) -> i64 {
+    let clamped = current.clamp(MIN_SANITIZE_MERGE_PAGES, MAX_SANITIZE_MERGE_PAGES);
+    if elapsed < std::time::Duration::from_millis(25) {
+        (clamped * 2).min(MAX_SANITIZE_MERGE_PAGES)
+    } else if elapsed > std::time::Duration::from_millis(100) {
+        (clamped / 2).max(MIN_SANITIZE_MERGE_PAGES)
+    } else {
+        clamped
+    }
+}
+
+pub(crate) fn sanitize_unit_with_pages(
+    c: &Connection,
+    merge_pages: i64,
+) -> Result<bool, EngineError> {
+    let step = merge_pages.clamp(MIN_SANITIZE_MERGE_PAGES, MAX_SANITIZE_MERGE_PAGES);
     let done = transaction(c, || {
         crate::erasure_queue::mark_sanitizing_in(c)?;
         let mut progress = state(c)?;
@@ -426,7 +461,7 @@ pub(crate) fn sanitize_unit(c: &Connection) -> Result<bool, EngineError> {
         let tables = families();
         let table = tables[progress.family];
         let before = c.total_changes();
-        let pages = if progress.started { 64 } else { -64 };
+        let pages = if progress.started { step } else { -step };
         c.execute(&format!("INSERT INTO {table}({table},rank) VALUES('merge',?1)"), [pages])
             .map_err(|_| EngineError::Storage)?;
         let finished = c.total_changes() - before < 2;
@@ -447,7 +482,7 @@ pub(crate) fn sanitize_unit(c: &Connection) -> Result<bool, EngineError> {
 #[cfg(any(test, feature = "operator"))]
 pub(crate) fn sanitize(c: &Connection) -> Result<(), EngineError> {
     loop {
-        let done = sanitize_unit(c)?;
+        let done = sanitize_unit_with_pages(c, MAX_SANITIZE_MERGE_PAGES)?;
         faultpoint("after_sanitation_unit")?;
         if done {
             break;
@@ -609,7 +644,7 @@ pub(crate) fn sanitize_dirty_fts_for_migration(c: &Connection) -> Result<(), Eng
     }
     c.pragma_update(None, "secure_delete", "ON").map_err(|_| EngineError::Storage)?;
     loop {
-        let done = sanitize_unit(c)?;
+        let done = sanitize_unit_with_pages(c, MAX_SANITIZE_MERGE_PAGES)?;
         faultpoint("after_sanitation_unit")?;
         if done {
             break;
@@ -1051,6 +1086,33 @@ mod tests {
         assert!(
             matches!(root(&c), Err(EngineError::Storage)),
             "persisted RootDebt with > MAX_TARGET_CURSORS must fail closed as EngineError::Storage"
+        );
+    }
+
+    #[test]
+    fn adapt_sanitize_merge_pages_ramps_and_clamps() {
+        assert_eq!(
+            adapt_sanitize_merge_pages(
+                INITIAL_ADAPTIVE_SANITIZE_MERGE_PAGES,
+                std::time::Duration::from_millis(5)
+            ),
+            128
+        );
+        assert_eq!(
+            adapt_sanitize_merge_pages(
+                MAX_SANITIZE_MERGE_PAGES,
+                std::time::Duration::from_millis(1)
+            ),
+            MAX_SANITIZE_MERGE_PAGES
+        );
+        assert_eq!(adapt_sanitize_merge_pages(1024, std::time::Duration::from_millis(50)), 1024);
+        assert_eq!(adapt_sanitize_merge_pages(1024, std::time::Duration::from_millis(150)), 512);
+        assert_eq!(
+            adapt_sanitize_merge_pages(
+                MIN_SANITIZE_MERGE_PAGES,
+                std::time::Duration::from_millis(200)
+            ),
+            MIN_SANITIZE_MERGE_PAGES
         );
     }
 }

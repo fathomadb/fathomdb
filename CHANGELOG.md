@@ -105,6 +105,15 @@ AC-050c) gates merges against this invariant.
   - Admitted normal-write `phase == "dirty"` FTS5 sanitation state (with zero
     owed erasures) in offline `fathomdb migrate` and ran post-backup FTS5
     sanitation before WAL truncation so migrated stores land `phase == "clean"`.
+  - Hardened batch and physical erasure throughput: added adaptive FTS5 merge
+    batching (`64..=4096` pages/unit online, `4096` offline), constrained
+    `canonical_property_values` checks in `validate_zero` and
+    `measure_physical_closures` to their clustered `(entity_class, write_cursor)`
+    primary key, skipped duplicate post-graft validation when no deferred vector
+    backfill ran, scoped `delete_dependencies_for_erased_revisions` to erased
+    revisions via `_fathomdb_source_dependencies_scope_derived_idx`, and
+    consolidated `_fathomdb_source_links` bucket cleanup to a single scan plus
+    primary-key `rowid` deletion/verification.
   - Added exact zero-drift BERT prefix pre-truncation (`pretruncate_for_bert`)
     and `encode_fast`/`encode_batch_fast` across `CandleTinyBertReranker`,
     `CandleBgeEmbedder`, and `OrtBgeEmbedder` (~100×–170× faster tokenization on

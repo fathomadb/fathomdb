@@ -159,10 +159,10 @@ export interface SearchHit {
  * G10 — closed metadata filter for `engine.search(query, filter?)`. All fields
  * optional; an all-`undefined` filter (or omitted) is the unfiltered path. A
  * closed shape, not an open DSL. `createdAfter` is a `created_at >= bound` lower
- * bound in unix seconds. `status` filters the vec0 `status` metadata column,
- * which ships an empty-string sentinel only (no real population source yet), so
- * a `status: "open"`-style filter prunes every row until a population slice
- * lands. Mirrors the Python `SearchFilter` (cross-binding parity).
+ * bound in unix seconds. `status` filters the vector-index `status` metadata
+ * column, which ships an empty-string sentinel only (no real population source
+ * yet), so a `status: "open"`-style filter prunes every row until a population
+ * slice lands. Mirrors the Python `SearchFilter` (cross-binding parity).
  */
 export interface SearchFilter {
   sourceType?: string;
@@ -642,7 +642,7 @@ export interface Filter {
   terms: FilterTerm[];
 }
 
-export const VEC0_JSON_REJECT =
+export const SEARCH_JSON_REJECT =
   "arbitrary json-path predicate not supported on search_filtered; it would " +
   "require a post-KNN json_extract that defeats the indexed pre-KNN filter " +
   "(ADR-0.8.11 D3 no-demotion guarantee)";
@@ -678,7 +678,7 @@ export function filterToSearchFilter(filter: Filter): SearchFilter {
         propertyPredicates.push(t.predicate);
         break;
       case "json":
-        throw new InvalidFilterError(VEC0_JSON_REJECT);
+        throw new InvalidFilterError(SEARCH_JSON_REJECT);
     }
   }
   if (propertyPredicates.length > 0) {
@@ -1218,7 +1218,7 @@ export async function searchExpandFrozen(nativeEngine: NativeEngine, query: stri
 
 export async function search(nativeEngine: NativeEngine, query: string, filter?: SearchFilter | Filter, rerankDepth?: number, useGraphArm?: boolean, alpha?: number, poolN?: number, explain?: boolean, view?: SearchOptions): Promise<SearchResult> {
     validateFfiString(query);
-    // 0.8.11 Slice 40 (#17) — accept the unified Filter on the vec0 search path;
+    // 0.8.11 Slice 40 (#17) — accept the unified Filter on the hybrid search path;
     // lower to the SearchFilter sugar (typed-rejects a `json` term, D3).
     if (isUnifiedFilter(filter)) {
       filter = filterToSearchFilter(filter);

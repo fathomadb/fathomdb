@@ -1276,9 +1276,11 @@ class NotLifecycleAddressableError(EngineError):
     id_space: str
     def __init__(self, *args: Any, id_space: str = ...) -> None: ...
 
-# 0.8.20 Slice 5b (R-20-E5) — an erasure verb deleted its rows but could not
-# complete the erasure at rest (typically a WAL checkpoint blocked by a
-# concurrent reader). `stage` names the uncompleted step.
+# 0.8.20 Slice 5b (R-20-E5) + 0.8.36 Slice 52 — an erasure verb either refused
+# pre-delete (`stage == "physical_admission"`, leaving canonical rows untouched)
+# or deleted its rows but could not complete the erasure at rest (post-delete
+# retryable stages such as WAL truncation blocked by a concurrent reader).
+# `stage` names the uncompleted or refused step.
 class ErasureIncompleteError(EngineError):
     stage: str
     detail: str

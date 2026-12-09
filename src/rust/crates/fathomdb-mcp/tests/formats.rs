@@ -569,17 +569,7 @@ async fn budgeted_tools_refuse_mandatory_metadata_overflow() {
     let engine = std::sync::Arc::new(
         fathomdb_sdk::Engine::open(fixture.path("many.sqlite"), Default::default()).unwrap(),
     );
-    let specs = (0..30)
-        .map(|i| fathomdb_sdk::ProjectionSpec {
-            name: format!("projection_{i:02}"),
-            roles: [fathomdb_sdk::ProjectionRole::Rankable].into(),
-            fts: None,
-            vector: None,
-            source: None,
-            entity_class: fathomdb_sdk::PropertyEntityClass::Node,
-        })
-        .collect::<Vec<_>>();
-    engine.configure_projections(&specs, &[]).unwrap();
+    let refs_50: Vec<String> = (0..50).map(|i| format!("l:missing_ref_{i:02}")).collect();
     let mut failures = Vec::new();
     for format in ["text", "structured"] {
         let config = Config::from_json_str(
@@ -589,9 +579,10 @@ async fn budgeted_tools_refuse_mandatory_metadata_overflow() {
         .unwrap();
         let harness = Harness::start(config).await;
         harness.adapter.register_engine("a", engine.clone()).unwrap();
-        let result = wire(&harness, "orient", json!({"store":"a"})).await;
+        let result =
+            wire(&harness, "fetch", json!({"store":"a","refs":refs_50,"max_tokens":256})).await;
         if result.is_error != Some(true) {
-            failures.push(format!("{format} orient returned oversized mandatory metadata"));
+            failures.push(format!("{format} fetch returned oversized mandatory metadata"));
         } else if let Some(payload) = result.structured_content {
             assert_eq!(payload["error"]["code"], "bad_argument");
         }
@@ -599,6 +590,51 @@ async fn budgeted_tools_refuse_mandatory_metadata_overflow() {
     }
     engine.close().unwrap();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[tokio::test]
+async fn orient_succeeds_under_small_default_max_tokens_with_many_projections() {
+    let fixture = Fixture::new();
+    let engine = std::sync::Arc::new(
+        fathomdb_sdk::Engine::open(fixture.path("many_orient.sqlite"), Default::default()).unwrap(),
+    );
+    let specs = (0..12)
+        .map(|i| fathomdb_sdk::ProjectionSpec {
+            name: format!("projection_{i:02}"),
+            roles: [fathomdb_sdk::ProjectionRole::Filterable].into(),
+            fts: None,
+            vector: None,
+            source: None,
+            entity_class: fathomdb_sdk::PropertyEntityClass::Node,
+        })
+        .collect::<Vec<_>>();
+    engine.configure_projections(&specs, &[]).unwrap();
+    for format in ["text", "structured"] {
+        let config = Config::from_json_str(
+            &json!({"result_format":format,"default_max_tokens":256}).to_string(),
+            fixture.dir.path(),
+        )
+        .unwrap();
+        let harness = Harness::start(config).await;
+        harness.adapter.register_engine("a", engine.clone()).unwrap();
+        let result = wire(&harness, "orient", json!({"store":"a"})).await;
+        assert_ne!(
+            result.is_error,
+            Some(true),
+            "{format} orient with >8 projections and default_max_tokens=256 must succeed"
+        );
+        if format == "structured" {
+            let payload = result.structured_content.expect("structured payload");
+            assert_eq!(payload["projections"].as_array().unwrap().len(), 12);
+            assert_eq!(payload["budget"]["max_tokens"], 256);
+            assert!(
+                payload["budget"]["used_tokens"].as_u64().unwrap() > 256,
+                "structured orient payload must exercise >256 tokens: {payload}"
+            );
+        }
+        harness.shutdown().await;
+    }
+    engine.close().unwrap();
 }
 
 #[tokio::test]

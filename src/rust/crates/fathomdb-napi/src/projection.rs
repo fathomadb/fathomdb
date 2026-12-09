@@ -168,7 +168,7 @@ pub struct EraseReport {
     pub source_ref: String,
     pub nodes_excised: i64,
     pub edges_excised: i64,
-    /// Row-owned projection rows (FTS5 + vec0 + `search_index_v2`) dropped
+    /// Row-owned projection rows (FTS5 + vector tables + `search_index_v2`) dropped
     /// alongside the canonical rows.
     pub projections_invalidated: i64,
     /// True when this call completed a prior pending erasure closure.

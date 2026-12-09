@@ -51,8 +51,11 @@ export function setProfiling(nativeEngine: NativeEngine, enabled: boolean): void
   }
 
 export function setSlowThresholdMs(nativeEngine: NativeEngine, value: number): void {
-    interceptSync(() => nativeEngine.setSlowThresholdMs(value));
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError("slowThresholdMs must be a nonnegative safe integer");
   }
+  interceptSync(() => nativeEngine.setSlowThresholdMs(value));
+}
 
 export function attachSubscriber(nativeEngine: NativeEngine, callback: SubscriberCallback): void {
     interceptSync(() => nativeEngine.attachSubscriber(callback));

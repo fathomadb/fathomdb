@@ -11,16 +11,22 @@ import sys
 import tempfile
 
 
-def _find_golden_schema39_fixture() -> Path | None:
+def _find_legacy_golden_fixtures() -> list[Path]:
     resolved = Path(__file__).resolve()
     if len(resolved.parents) <= 3:
-        return None
-    candidate = resolved.parents[3] / "dev" / "fixtures" / "golden-0.8.32-schema39.sqlite"
-    return candidate if candidate.is_file() else None
+        return []
+    fixtures_dir = resolved.parents[3] / "dev" / "fixtures"
+    found: list[Path] = []
+    for name in ("golden-0.8.32-schema39.sqlite", "golden-0.8.35-schema40.sqlite"):
+        candidate = fixtures_dir / name
+        if candidate.is_file():
+            found.append(candidate)
+    return found
 
 
 def _verify_day2_ops(engine, record_id: str, body: str) -> None:
     from fathomdb import Engine, read
+    from fathomdb.errors import IncompatibleSchemaVersionError
 
     with tempfile.TemporaryDirectory(prefix="fathomdb-pypi-day2-") as tmp:
         tmp_dir = Path(tmp)
@@ -32,8 +38,8 @@ def _verify_day2_ops(engine, record_id: str, body: str) -> None:
             raise AssertionError("backup snapshot or .sha256 receipt missing")
         if len(backup_report.sha256) != 64 or backup_report.bytes <= 0:
             raise AssertionError(f"invalid BackupReport metadata: {backup_report}")
-        if backup_report.schema_version != 40:
-            raise AssertionError(f"expected backup schema_version=40, got {backup_report.schema_version}")
+        if backup_report.schema_version != 41:
+            raise AssertionError(f"expected backup schema_version=41, got {backup_report.schema_version}")
         receipt_digest = sha_path.read_text(encoding="utf-8").strip().split()[0]
         if receipt_digest != backup_report.sha256:
             raise AssertionError("backup .sha256 receipt digest mismatch")
@@ -56,33 +62,53 @@ def _verify_day2_ops(engine, record_id: str, body: str) -> None:
         if compact_report.pages_reclaimed < 0:
             raise AssertionError(f"negative pages_reclaimed: {compact_report}")
 
-        fixture = _find_golden_schema39_fixture()
-        if fixture is not None:
-            mig_dir = tmp_dir / "mig"
-            bak_dir = tmp_dir / "mig-backups"
+        # 0.8.36 ADR-0.8.36 #105 (H2 carve-out): migrate=True refuses legacy < 41
+        # fixtures fail-closed with IncompatibleSchemaVersionError, leaving copies
+        # byte-identical with zero backup receipts written.
+        bak_dir = tmp_dir / "mig-backups"
+        bak_dir.mkdir()
+        for idx, fixture in enumerate(_find_legacy_golden_fixtures()):
+            mig_dir = tmp_dir / f"mig-{idx}"
             mig_dir.mkdir()
-            bak_dir.mkdir()
-            mig_db = mig_dir / "schema39.sqlite"
+            mig_db = mig_dir / fixture.name
             shutil.copy2(fixture, mig_db)
-            migrated = Engine.open(
-                str(mig_db),
-                use_default_embedder=False,
-                migrate=True,
-                migrate_backup_dir=str(bak_dir),
-            )
+            before_bytes = mig_db.read_bytes()
             try:
-                report = migrated.open_report()
-                if report.schema_version_before != 39 or report.schema_version_after != 40:
-                    raise AssertionError(f"unexpected migrate open_report: {report}")
-            finally:
-                migrated.close()
-            with closing(sqlite3.connect(mig_db)) as conn:
-                user_version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if user_version != 40:
-                raise AssertionError(f"expected migrated user_version=40, got {user_version}")
-            receipts = list(bak_dir.glob("*.sha256"))
-            if not receipts:
-                raise AssertionError("migrate_backup_dir missing .sha256 backup receipt")
+                opened = Engine.open(
+                    str(mig_db),
+                    use_default_embedder=False,
+                    migrate=True,
+                    migrate_backup_dir=str(bak_dir),
+                )
+            except IncompatibleSchemaVersionError:
+                pass
+            else:
+                opened.close()
+                raise AssertionError(f"expected IncompatibleSchemaVersionError for {fixture.name}")
+            if mig_db.read_bytes() != before_bytes:
+                raise AssertionError(f"refused fixture {fixture.name} was mutated")
+            if list(bak_dir.glob("*.sha256")):
+                raise AssertionError(f"refused fixture {fixture.name} wrote backup receipts")
+
+        # Already-current Schema 41 store succeeds cleanly as a no-op with migrate=True.
+        noop = Engine.open(
+            str(backup_path),
+            use_default_embedder=False,
+            migrate=True,
+            migrate_backup_dir=str(bak_dir),
+        )
+        try:
+            report = noop.open_report()
+            if report.schema_version_before != 41 or report.schema_version_after != 41:
+                raise AssertionError(f"unexpected current-schema migrate open_report: {report}")
+        finally:
+            noop.close()
+        with closing(sqlite3.connect(backup_path)) as conn:
+            user_version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if user_version != 41:
+            raise AssertionError(f"expected user_version=41, got {user_version}")
+        if list(bak_dir.glob("*.sha256")):
+            raise AssertionError("already-current Schema 41 no-op wrote unexpected backup receipts")
 
 
 def main() -> None:

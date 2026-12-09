@@ -134,14 +134,11 @@ function vectorRows(path: string): number {
   return count(path, "SELECT COUNT(*) AS c FROM _fathomdb_vector_rows");
 }
 
-// NOTE: the `vector_default` (vec0) partition is NOT probed here. It is a
-// VIRTUAL table provided by the engine-linked `vec0` extension, which
-// `node:sqlite` cannot load (`no such module: vec0`). The shipped Slice-20
-// harness has the same boundary. The Rust suite `slice20c_flush_barrier.rs`
-// carries that second at-rest oracle; these bindings assert on
-// `_fathomdb_vector_rows` — an ordinary table written in the SAME transaction as
-// the vec0 INSERT (`commitProjectionOutcomes`) — plus the un-joined
-// `leafRowsWithoutVectors` probe below.
+// NOTE: these bindings assert on `_fathomdb_vector_rows` — an ordinary table
+// written in the SAME transaction as the Path A `_fathomdb_vector_chunks` /
+// `_fathomdb_vector_f32` rows (`commitProjectionOutcomes`) — plus the
+// un-joined `leafRowsWithoutVectors` probe below. The Rust suite
+// `slice20c_flush_barrier.rs` carries the deeper engine-side at-rest oracle.
 
 /**
  * Vector-eligible node rows carrying NO vector row. Deliberately does NOT join

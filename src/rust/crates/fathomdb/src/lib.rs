@@ -98,6 +98,11 @@
 //!   engine behaviour is identical with the feature on. See AC-074
 //!   (`dev/acceptance.md`) and
 //!   `dev/design/slice-27-fix1-operator-gate-design.md`.
+//! - **`legacy-vec0-migrate`** — CLI-only feature forwarding for pre-41 `vec0`
+//!   to Schema 41 offline migrations (`fathomdb migrate`, ADR-0.8.36 #105 / H2).
+//!   Never enabled by SDKs, MCP, or inspector; SDK `Engine::open` with
+//!   `migrate = true` refuses `< 41` stores fail-closed and directs operators
+//!   to `fathomdb migrate`.
 //!
 //! # Stability
 //!

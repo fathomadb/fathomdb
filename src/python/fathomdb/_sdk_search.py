@@ -671,7 +671,7 @@ def search(
         graph_seed, graph_seed_k, graph_edge_kinds, graph_edge_predicates
     )
     native_view = _to_native_view(view)
-    # 0.8.11 Slice 40 (#17) — accept the unified Filter on the vec0 search
+    # 0.8.11 Slice 40 (#17) — accept the unified Filter on the hybrid search
     # path; lower to the SearchFilter sugar (typed-rejects a Json term, D3).
     if isinstance(filter, Filter):
         filter = filter.to_search_filter()

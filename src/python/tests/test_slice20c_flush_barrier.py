@@ -134,15 +134,11 @@ def _vector_rows(path: str) -> int:
     return _query(path, "SELECT COUNT(*) FROM _fathomdb_vector_rows")
 
 
-# NOTE: the `vector_default` (vec0) partition is NOT probed here. It is a
-# VIRTUAL table provided by the engine-linked `vec0` extension, which stdlib
-# `sqlite3` cannot load — `SELECT ... FROM vector_default` raises
-# `no such module: vec0`. The shipped Slice-20 harness has the same boundary.
-# The Rust suite `slice20c_flush_barrier.rs` carries that second at-rest oracle;
-# these bindings assert on `_fathomdb_vector_rows`, which is an ordinary table
-# written in the SAME transaction as the vec0 INSERT
-# (`commit_projection_outcomes`), plus the un-joined
-# `_leaf_rows_without_vectors` probe below.
+# NOTE: these bindings assert on `_fathomdb_vector_rows` (an ordinary table
+# populated atomically in `commit_projection_outcomes` alongside the Path A
+# `_fathomdb_vector_chunks` / `_fathomdb_vector_f32` tables), plus the
+# un-joined `_leaf_rows_without_vectors` probe below. The Rust suite
+# `slice20c_flush_barrier.rs` carries the deeper engine-side at-rest oracle.
 
 
 def _leaf_rows_without_vectors(path: str) -> int:

@@ -32,19 +32,24 @@ fathomdb-sdk = "=$version"
 EOF
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/../../.." && pwd)"
-golden_fixture="$repo_root/dev/fixtures/golden-0.8.32-schema39.sqlite"
+golden_fixture_v39="$repo_root/dev/fixtures/golden-0.8.32-schema39.sqlite"
+golden_fixture_v40="$repo_root/dev/fixtures/golden-0.8.35-schema40.sqlite"
 cp "$script_dir/registry-sdk.rs" "$work/src/main.rs"
 (
   cd "$work"
   cargo generate-lockfile
   cargo build --locked --quiet --target-dir "$work/target"
   consumer="$work/target/debug/fathomdb-sdk-registry-smoke"
-  if [ -f "$golden_fixture" ]; then
-    "$consumer" "$work/smoke.sqlite" write "--migrate-fixture=$golden_fixture"
+  if [ -f "$golden_fixture_v39" ]; then
+    "$consumer" "$work/smoke.sqlite" write "--migrate-fixture=$golden_fixture_v39"
   else
     "$consumer" "$work/smoke.sqlite" write
   fi
-  "$consumer" "$work/smoke.sqlite" reopen
+  if [ -f "$golden_fixture_v40" ]; then
+    "$consumer" "$work/smoke.sqlite" reopen "--migrate-fixture=$golden_fixture_v40"
+  else
+    "$consumer" "$work/smoke.sqlite" reopen
+  fi
 )
 smoke_complete=1
 printf 'smoke-crates-sdk: ok — fathomdb-sdk %s resolved from crates.io; independent write and reopen processes exited cleanly\n' "$version"

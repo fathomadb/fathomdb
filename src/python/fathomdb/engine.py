@@ -152,6 +152,15 @@ class Engine:
         missing or zero-length path with ``DatabaseNotFoundError`` under the
         sidecar lock without creating database or lock files.
 
+        ``migrate`` (default ``False``) opts in to offline schema migration
+        before opening and requires an explicit ``migrate_backup_dir`` distinct
+        from the live database's parent directory. Under the 0.8.36 ``H2``
+        carve-out (ADR-0.8.36 #105), default SDK builds do not link
+        ``sqlite-vec``, so ``< 41`` legacy stores fail closed with
+        ``IncompatibleSchemaVersionError`` and must be upgraded once via
+        ``fathomdb migrate``; already-current Schema ``41`` stores succeed as a
+        no-op.
+
         EU-6: ``use_default_embedder`` opts into the engine's pinned
         default embedder (``fathomdb-bge-small-en-v1.5``). On first use,
         weights are downloaded from HuggingFace and cached under
@@ -310,7 +319,7 @@ class Engine:
         """0.8.20 (R-20-E4) — the ``erase_source`` lifecycle verb.
 
         Erase every canonical row carrying ``source_id``, together with its
-        row-owned projections (FTS5, vec0, ``search_index_v2``), and finish the
+        row-owned projections (FTS5, vector tables, ``search_index_v2``), and finish the
         erasure at rest (telemetry redaction + WAL truncation).
 
         The COMPANION to :meth:`purge`, not a duplicate of it. ``purge``

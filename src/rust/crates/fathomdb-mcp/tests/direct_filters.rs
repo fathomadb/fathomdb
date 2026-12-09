@@ -389,3 +389,83 @@ async fn direct_text_predicates_survive_paging_and_define_canonical_identity() {
     harness.shutdown().await;
     engine.close().unwrap();
 }
+
+#[tokio::test]
+async fn direct_text_supports_more_than_eight_filterable_attributes() {
+    let fixture = Fixture::new();
+    let engine =
+        Arc::new(Engine::open(fixture.path("ten_attrs.sqlite"), Default::default()).unwrap());
+    let specs: Vec<_> =
+        (1..=10).map(|i| projection(&format!("attr_{i:02}"), ProjectionRole::Filterable)).collect();
+    engine.configure_projections(&specs, &[]).unwrap();
+    engine
+        .write(&[
+            node(
+                "match-9-10",
+                "doc",
+                r#"{"text":"pathariver target","attr_01":"v1","attr_02":"v2","attr_03":"v3","attr_04":"v4","attr_05":"v5","attr_06":"v6","attr_07":"v7","attr_08":"v8","attr_09":"ninth_hit","attr_10":"tenth_hit"}"#,
+            ),
+            node(
+                "other-9-10",
+                "doc",
+                r#"{"text":"pathariver distractor","attr_01":"v1","attr_02":"v2","attr_03":"v3","attr_04":"v4","attr_05":"v5","attr_06":"v6","attr_07":"v7","attr_08":"v8","attr_09":"ninth_other","attr_10":"tenth_other"}"#,
+            ),
+        ])
+        .unwrap();
+    let harness = hosted(engine.clone()).await;
+
+    let hit9 = harness
+        .ok(
+            "search",
+            json!({
+                "query": "pathariver",
+                "mode": "text",
+                "as_of": PINNED,
+                "attributes": {"attr_09": "ninth_hit"}
+            }),
+        )
+        .await;
+    assert_eq!(refs(&hit9), vec!["l:match-9-10"]);
+
+    let hit10 = harness
+        .ok(
+            "search",
+            json!({
+                "query": "pathariver",
+                "mode": "text",
+                "as_of": PINNED,
+                "attributes": {"attr_10": "tenth_hit"}
+            }),
+        )
+        .await;
+    assert_eq!(refs(&hit10), vec!["l:match-9-10"]);
+
+    let hit_both = harness
+        .ok(
+            "search",
+            json!({
+                "query": "pathariver",
+                "mode": "text",
+                "as_of": PINNED,
+                "attributes": {"attr_09": "ninth_hit", "attr_10": "tenth_hit"}
+            }),
+        )
+        .await;
+    assert_eq!(refs(&hit_both), vec!["l:match-9-10"]);
+
+    let miss = harness
+        .ok(
+            "search",
+            json!({
+                "query": "pathariver",
+                "mode": "text",
+                "as_of": PINNED,
+                "attributes": {"attr_09": "ninth_hit", "attr_10": "tenth_other"}
+            }),
+        )
+        .await;
+    assert!(refs(&miss).is_empty(), "conflicting 9th/10th attrs must return empty: {miss}");
+
+    harness.shutdown().await;
+    engine.close().unwrap();
+}

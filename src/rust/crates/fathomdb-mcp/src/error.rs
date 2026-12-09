@@ -483,7 +483,7 @@ impl ToolError {
             }
             ErrorKind::Migration | ErrorKind::IncompatibleSchemaVersion => (
                 "migration_refused",
-                "the database schema cannot be opened by this build; ask the operator",
+                "the database schema cannot be opened by this build; ask the operator to run fathomdb migrate",
             ),
             _ => ("open_failed", "ask the operator to check the server's stderr log"),
         };

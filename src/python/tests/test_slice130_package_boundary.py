@@ -1063,6 +1063,24 @@ class GpuAllocationWitness:
     for approved_stub, old_stub in slice40_day2_deltas:
         assert pre_027_delta_stub.count(approved_stub) == 1
         pre_027_delta_stub = pre_027_delta_stub.replace(approved_stub, old_stub, 1)
+    # 0.8.36 Slice 52 / Slice 60 — ErasureIncompleteError comment notes pre-delete
+    # `physical_admission` refusal alongside post-delete retryable stages.
+    slice52_erasure_comment_new = (
+        "# 0.8.20 Slice 5b (R-20-E5) + 0.8.36 Slice 52 — an erasure verb either refused\n"
+        '# pre-delete (`stage == "physical_admission"`, leaving canonical rows untouched)\n'
+        "# or deleted its rows but could not complete the erasure at rest (post-delete\n"
+        "# retryable stages such as WAL truncation blocked by a concurrent reader).\n"
+        "# `stage` names the uncompleted or refused step.\n"
+    )
+    slice52_erasure_comment_old = (
+        "# 0.8.20 Slice 5b (R-20-E5) — an erasure verb deleted its rows but could not\n"
+        "# complete the erasure at rest (typically a WAL checkpoint blocked by a\n"
+        "# concurrent reader). `stage` names the uncompleted step.\n"
+    )
+    assert pre_027_delta_stub.count(slice52_erasure_comment_new) == 1
+    pre_027_delta_stub = pre_027_delta_stub.replace(
+        slice52_erasure_comment_new, slice52_erasure_comment_old, 1
+    )
     assert (
         hashlib.sha256(pre_027_delta_stub.encode()).hexdigest() == additions["native_stub_sha256"]
     )

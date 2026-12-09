@@ -421,17 +421,17 @@ export class NotLifecycleAddressableError extends FathomDbError {
   }
 }
 
-// 0.8.20 Slice 5b (R-20-E5) — an erasure verb (`purge` / `excise_source`)
-// deleted its rows but could NOT complete the erasure AT REST: typically
-// `wal_checkpoint(TRUNCATE)` stayed busy because a concurrent reader is pinning
-// a WAL snapshot, so the erased bytes are still readable in the `-wal` file.
-// Retryable — re-run the verb once the reader has finished. `stage` names the
-// uncompleted step (`"wal_checkpoint"` / `"telemetry_redaction"`).
 export class MaintenanceError extends FathomDbError {
   readonly code = "FDB_MAINTENANCE";
   constructor(message: string, readonly reason: string) { super(message); }
 }
 
+// 0.8.20 Slice 5b (R-20-E5) + 0.8.36 Slice 52 — an erasure verb either refused
+// pre-delete (`stage === "physical_admission"`, leaving canonical rows untouched)
+// or deleted its rows but could NOT complete the erasure AT REST (post-delete
+// retryable stages such as `"wal_checkpoint"` or `"telemetry_redaction"` when a
+// concurrent reader pins a WAL snapshot). `stage` names the refused or
+// uncompleted step.
 export class ErasureIncompleteError extends FathomDbError {
   readonly stage: string;
   readonly detail: string;
@@ -535,6 +535,7 @@ export class RuntimeConfigurationError extends FathomDbError {
 // ===== Typed-error rethrow ============================================
 
 type ErrorCode =
+  | "FDB_ENGINE"
   | "FDB_RUNTIME_CONFIGURATION"
   | "FDB_STORAGE"
   | "FDB_PROJECTION"
@@ -629,6 +630,8 @@ function parseEnvelope(raw: unknown): Envelope | null {
 function build(envelope: Envelope): Error {
   const p = envelope.payload ?? {};
   switch (envelope.code) {
+    case "FDB_ENGINE":
+      return new FathomDbError(envelope.message);
     case "FDB_RUNTIME_CONFIGURATION":
       return new RuntimeConfigurationError(envelope.message, {
         reason: String(p.reason ?? ""),

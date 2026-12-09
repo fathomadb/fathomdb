@@ -6,7 +6,7 @@ the Rust `slice40_filter_unification.rs` engine suite. Exercises the unified
 
   * the five closed FilterTerm variants;
   * `SearchFilter` <-> `Filter` sugar round-trip (D4);
-  * vec0 (`engine.search`) dispatch typed-rejects a `Json` term (D3);
+  * `engine.search` dispatch typed-rejects a `Json` term (D3);
   * `read.list(filter=...)` accepts the full set incl. the `Kind`/`SourceType`
     constant-folds (the engine performs the authoritative dispatch).
 
@@ -78,7 +78,7 @@ def test_attribute_search_filter_refuses_lossy_unified_lowering() -> None:
         from_search_filter(SearchFilter(attributes=(("priority", "1"),)))
 
 
-# ----- D3 typed rejection (vec0 / search backend) ---------------------------
+# ----- D3 typed rejection (search backend) ----------------------------------
 
 
 def test_filter_to_search_filter_typed_rejects_json() -> None:

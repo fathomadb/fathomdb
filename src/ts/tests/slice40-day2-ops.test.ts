@@ -31,7 +31,7 @@ test("Engine.backup creates verified hot snapshot and sha256 sidecar", async () 
     assert.equal(normalizePath(report.path), normalizePath(realpathSync(outPath)));
     assert.equal(report.bytes, statSync(outPath).size);
     assert.ok(report.bytes > 0);
-    assert.ok(report.schemaVersion >= 40);
+    assert.equal(report.schemaVersion, 41);
 
     const expectedSha = createHash("sha256").update(readFileSync(outPath)).digest("hex");
     assert.equal(report.sha256, expectedSha);

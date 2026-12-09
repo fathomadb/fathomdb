@@ -28,6 +28,11 @@ pub struct OpenOptions {
     /// Opt-in offline schema migration before opening (`HITL-1`; default `false`).
     /// When `true`, [`Self::migrate_backup_dir`] must also be set or open fails
     /// closed without mutating the database.
+    ///
+    /// Under the 0.8.36 `H2` carve-out (ADR-0.8.36 #105), default SDK builds do
+    /// not link `sqlite-vec`, so `< 41` legacy `vec0` stores fail closed with
+    /// `ErrorKind::IncompatibleSchemaVersion` and must be upgraded once via
+    /// `fathomdb migrate`; already-current Schema `41` stores succeed as a no-op.
     pub migrate: bool,
     /// Explicit backup directory required when [`Self::migrate`] is `true`.
     /// Must not equal the live database's parent directory.
@@ -69,7 +74,9 @@ impl OpenOptions {
     }
 
     /// Opt in to standing offline migration before opening, writing the single
-    /// verified pre-chain backup into `backup_dir` (`HITL-1`).
+    /// verified pre-chain backup into `backup_dir` (`HITL-1`). Pre-41 legacy
+    /// `vec0` stores still require offline `fathomdb migrate` (ADR-0.8.36 #105
+    /// `H2` carve-out).
     #[must_use]
     pub fn with_migrate(mut self, backup_dir: impl Into<PathBuf>) -> Self {
         self.migrate = true;

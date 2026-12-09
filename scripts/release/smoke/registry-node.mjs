@@ -197,13 +197,20 @@ async function writeAndVerifyTrace(e, DependencyTraceError) {
   assert.equal("doctor" in e, false);
 }
 
-function findGoldenSchema39Fixture() {
+function findLegacyGoldenFixtures() {
   const scriptDir = dirname(fileURLToPath(import.meta.url));
-  const candidate = resolve(scriptDir, "..", "..", "..", "dev", "fixtures", "golden-0.8.32-schema39.sqlite");
-  return existsSync(candidate) ? candidate : null;
+  const fixturesDir = resolve(scriptDir, "..", "..", "..", "dev", "fixtures");
+  const found = [];
+  for (const name of ["golden-0.8.32-schema39.sqlite", "golden-0.8.35-schema40.sqlite"]) {
+    const candidate = join(fixturesDir, name);
+    if (existsSync(candidate)) {
+      found.push({ name, path: candidate });
+    }
+  }
+  return found;
 }
 
-async function verifyDay2Ops(engine, Engine, read) {
+async function verifyDay2Ops(engine, Engine, read, IncompatibleSchemaVersionError) {
   const tmpDir = mkdtempSync(join(tmpdir(), "fathomdb-npm-day2-"));
   try {
     const backupTarget = join(tmpDir, "snapshot.sqlite");
@@ -213,7 +220,7 @@ async function verifyDay2Ops(engine, Engine, read) {
     assert.ok(existsSync(shaPath), "backup .sha256 receipt is missing");
     assert.equal(backupReport.sha256.length, 64, "backup sha256 digest length mismatch");
     assert.ok(backupReport.bytes > 0, "backup bytes must be > 0");
-    assert.equal(backupReport.schemaVersion, 40, "expected backup schemaVersion === 40");
+    assert.equal(backupReport.schemaVersion, 41, "expected backup schemaVersion === 41");
     const receiptDigest = readFileSync(shaPath, "utf8").trim().split(/\s+/)[0];
     assert.equal(receiptDigest, backupReport.sha256, "backup .sha256 receipt digest mismatch");
 
@@ -230,29 +237,51 @@ async function verifyDay2Ops(engine, Engine, read) {
     assert.ok(compactReport.pageCountAfter <= compactReport.pageCountBefore);
     assert.ok(compactReport.pagesReclaimed >= 0);
 
-    const fixture = findGoldenSchema39Fixture();
-    if (fixture !== null) {
-      const migDir = join(tmpDir, "mig");
-      const bakDir = join(tmpDir, "mig-backups");
+    // 0.8.36 ADR-0.8.36 #105 (H2 carve-out): migrate: true refuses legacy < 41
+    // fixtures fail-closed with IncompatibleSchemaVersionError, leaving copies
+    // byte-identical with zero backup receipts written.
+    const bakDir = join(tmpDir, "mig-backups");
+    mkdirSync(bakDir);
+    for (const [idx, fixture] of findLegacyGoldenFixtures().entries()) {
+      const migDir = join(tmpDir, `mig-${idx}`);
       mkdirSync(migDir);
-      mkdirSync(bakDir);
-      const migDb = join(migDir, "schema39.sqlite");
-      copyFileSync(fixture, migDb);
-      const migrated = await Engine.open(migDb, {
-        useDefaultEmbedder: false,
-        migrate: true,
-        migrateBackupDir: bakDir,
-      });
-      try {
-        const report = migrated.openReport();
-        assert.equal(report.schemaVersionBefore, 39);
-        assert.equal(report.schemaVersionAfter, 40);
-      } finally {
-        await migrated.close();
-      }
+      const migDb = join(migDir, fixture.name);
+      copyFileSync(fixture.path, migDb);
+      const beforeBytes = readFileSync(migDb);
+      await assert.rejects(
+        () =>
+          Engine.open(migDb, {
+            useDefaultEmbedder: false,
+            migrate: true,
+            migrateBackupDir: bakDir,
+          }),
+        (error) => error instanceof IncompatibleSchemaVersionError,
+        `expected IncompatibleSchemaVersionError for ${fixture.name}`,
+      );
+      assert.equal(
+        Buffer.compare(readFileSync(migDb), beforeBytes),
+        0,
+        `refused fixture ${fixture.name} was mutated`,
+      );
       const receipts = readdirSync(bakDir).filter((name) => name.endsWith(".sha256"));
-      assert.ok(receipts.length >= 1, "migrateBackupDir missing .sha256 receipt");
+      assert.equal(receipts.length, 0, `refused fixture ${fixture.name} wrote backup receipts`);
     }
+
+    // Already-current Schema 41 store succeeds cleanly as a no-op with migrate: true.
+    const noop = await Engine.open(backupReport.path, {
+      useDefaultEmbedder: false,
+      migrate: true,
+      migrateBackupDir: bakDir,
+    });
+    try {
+      const report = noop.openReport();
+      assert.equal(report.schemaVersionBefore, 41);
+      assert.equal(report.schemaVersionAfter, 41);
+    } finally {
+      await noop.close();
+    }
+    const noopReceipts = readdirSync(bakDir).filter((name) => name.endsWith(".sha256"));
+    assert.equal(noopReceipts.length, 0, "already-current Schema 41 no-op wrote backup receipts");
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -270,7 +299,12 @@ async function main() {
   }
   const store = join(work, "smoke.fdb");
   assert.ok(phase !== "reopen" || existsSync(store), "persisted store is missing");
-  const { DependencyTraceError, Engine, read } = await import(pathToFileURL(resolved).href);
+  const {
+    DependencyTraceError,
+    Engine,
+    IncompatibleSchemaVersionError,
+    read,
+  } = await import(pathToFileURL(resolved).href);
   const engine = await Engine.open(store, { useDefaultEmbedder: false });
   try {
     assert.ok(mainRequire.cache[nativePath], `the expected native module was not loaded: ${nativePath}`);
@@ -281,7 +315,7 @@ async function main() {
     assert.equal(found?.body, sourceBody, "persisted body is absent or wrong");
     assert.equal(await read.get(engine, "registry-smoke:missing"), null);
     if (phase === "reopen") {
-      await verifyDay2Ops(engine, Engine, read);
+      await verifyDay2Ops(engine, Engine, read, IncompatibleSchemaVersionError);
     }
   } finally {
     await engine.close();

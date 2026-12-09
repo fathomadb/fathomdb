@@ -306,6 +306,9 @@ pub struct EngineOpenOptions {
     /// `EP-07`: create a fresh database if `path` is missing or zero-length (default `true`).
     pub create_if_missing: Option<bool>,
     /// `HITL-1`: opt-in offline schema migration before open (default `false`).
+    /// Under the 0.8.36 `H2` carve-out (ADR-0.8.36 #105), `< 41` legacy stores
+    /// fail closed with `IncompatibleSchemaVersionError` and must be upgraded
+    /// once via `fathomdb migrate`; Schema `41` stores succeed as a no-op.
     pub migrate: Option<bool>,
     /// `HITL-1`: explicit backup directory required when `migrate` is `true`.
     pub migrate_backup_dir: Option<String>,

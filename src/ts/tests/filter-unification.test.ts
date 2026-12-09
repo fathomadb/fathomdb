@@ -6,7 +6,7 @@
 //
 //   * the five closed FilterTerm variants (discriminated union);
 //   * SearchFilter <-> Filter sugar round-trip (D4);
-//   * vec0 (`engine.search`) dispatch typed-rejects a `json` term (D3);
+//   * `engine.search` dispatch typed-rejects a `json` term (D3);
 //   * `read.list(filter=...)` accepts the full set incl. the kind/source_type
 //     constant-folds (the engine performs the authoritative dispatch).
 //
@@ -72,7 +72,7 @@ test("SearchFilter attributes reject lossy unified conversion", () => {
   );
 });
 
-// ----- D3 typed rejection (vec0 / search backend) ---------------------------
+// ----- D3 typed rejection (search backend) ----------------------------------
 
 test("filterToSearchFilter typed-rejects a json term", () => {
   const f: Filter = { terms: [{ term: "json", predicate: { type: "gt", path: "$.priority", value: 3 } }] };

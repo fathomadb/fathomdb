@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use fathomdb_sdk::{read, Engine, InitialState, OpenOptions, PreparedWrite, SourceId};
+use fathomdb_sdk::{read, Engine, ErrorKind, InitialState, OpenOptions, PreparedWrite, SourceId};
 
 const RECORD_ID: &str = "registry-smoke:record";
 const BODY: &str = "registry SDK persisted café";
@@ -29,7 +29,7 @@ fn verify_day2_ops(engine: &Engine, store_path: &Path) -> fathomdb_sdk::Result<(
     assert!(backup.path.is_file(), "backup snapshot missing");
     assert_eq!(backup.sha256.len(), 64, "backup sha256 length mismatch");
     assert!(backup.bytes > 0, "backup bytes must be > 0");
-    assert_eq!(backup.schema_version, 40, "expected backup schema_version == 40");
+    assert_eq!(backup.schema_version, 41, "expected backup schema_version == 41");
 
     let mut sha_os = OsString::from(backup.path.as_os_str());
     sha_os.push(".sha256");
@@ -62,19 +62,40 @@ fn verify_migrate_fixture(fixture: &Path, store_path: &Path) -> fathomdb_sdk::Re
     fs::create_dir_all(&bak_dir).expect("create mig-backups dir");
     let _cleanup = CleanupDir(scratch);
 
-    let mig_db = mig_dir.join("schema39.sqlite");
-    fs::copy(fixture, &mig_db).expect("copy golden schema39 fixture");
-    let migrated = Engine::open(&mig_db, OpenOptions::default().with_migrate(&bak_dir))?;
-    let report = migrated.open_report();
-    assert_eq!(report.schema_version_before, 39);
-    assert_eq!(report.schema_version_after, 40);
-    migrated.close()?;
-
+    // 0.8.36 ADR-0.8.36 #105 (H2 carve-out): SDK open with migrate=true must fail closed
+    // on legacy < 41 stores without mutating bytes or writing backup receipts.
+    let mig_db = mig_dir.join("legacy-fixture.sqlite");
+    fs::copy(fixture, &mig_db).expect("copy golden fixture");
+    let before = fs::read(&mig_db).expect("read golden fixture bytes");
+    let err = Engine::open(&mig_db, OpenOptions::default().with_migrate(&bak_dir))
+        .expect_err("SDK migrate=true must refuse pre-41 legacy fixture under H2");
+    assert_eq!(
+        err.kind(),
+        ErrorKind::IncompatibleSchemaVersion,
+        "expected IncompatibleSchemaVersion on pre-41 fixture, got: {err}"
+    );
+    assert_eq!(
+        fs::read(&mig_db).expect("read golden fixture bytes after refusal"),
+        before,
+        "refused legacy fixture must remain byte-identical"
+    );
     let has_receipt = fs::read_dir(&bak_dir)
         .expect("read mig-backups dir")
         .filter_map(|entry| entry.ok())
         .any(|entry| entry.path().extension().and_then(|e| e.to_str()) == Some("sha256"));
-    assert!(has_receipt, "migrate_backup_dir missing .sha256 backup receipt");
+    assert!(!has_receipt, "refused legacy fixture must not write .sha256 backup receipts");
+
+    // Current Schema 41 store with migrate=true succeeds cleanly as a no-op.
+    let reopened = Engine::open(store_path, OpenOptions::default().with_migrate(&bak_dir))?;
+    let report = reopened.open_report();
+    assert_eq!(report.schema_version_before, 41);
+    assert_eq!(report.schema_version_after, 41);
+    reopened.close()?;
+    let has_noop_receipt = fs::read_dir(&bak_dir)
+        .expect("read mig-backups dir after no-op")
+        .filter_map(|entry| entry.ok())
+        .any(|entry| entry.path().extension().and_then(|e| e.to_str()) == Some("sha256"));
+    assert!(!has_noop_receipt, "already-current Schema 41 no-op must not write backup receipts");
     Ok(())
 }
 

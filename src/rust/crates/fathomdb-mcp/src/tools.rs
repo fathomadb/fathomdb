@@ -72,6 +72,19 @@ pub(crate) struct Ctx<'a> {
 pub(crate) struct Rendered {
     pub(crate) structured: Value,
     pub(crate) text: String,
+    /// Budgeted/truncatable tools (`search`, `fetch`, `expand`) accept
+    /// `max_tokens` and enforce `budget.max_tokens` at the protocol edge.
+    /// Non-truncatable fixed-receipt tools (`orient`, `feedback`, `actuate`,
+    /// `put_latest_state`) do not accept `max_tokens` and must not turn a
+    /// committed receipt or full orientation payload into a post-hoc error.
+    pub(crate) enforce_max_tokens: bool,
+}
+
+impl Rendered {
+    pub(crate) fn without_max_tokens_enforcement(mut self) -> Self {
+        self.enforce_max_tokens = false;
+        self
+    }
 }
 
 pub(crate) type Outcome = Result<Rendered, ToolError>;
@@ -426,7 +439,10 @@ pub(crate) fn finish(
         let used = shape::estimate_tokens(without + with);
         if budget["used_tokens"] == used {
             value["budget"] = budget;
-            return (Rendered { structured: value, text }, shape::estimate_tokens(with + with));
+            return (
+                Rendered { structured: value, text, enforce_max_tokens: true },
+                shape::estimate_tokens(with + with),
+            );
         }
         budget["used_tokens"] = serde_json::json!(used);
     }
@@ -458,7 +474,11 @@ fn uncut_fetch_budget(output: &FetchOutput, format: &str) -> u64 {
 }
 
 fn plain(output: &impl Serialize, text: String) -> Rendered {
-    Rendered { structured: serde_json::to_value(output).expect("tool outputs serialize"), text }
+    Rendered {
+        structured: serde_json::to_value(output).expect("tool outputs serialize"),
+        text,
+        enforce_max_tokens: false,
+    }
 }
 
 fn branch_str(branch: SoftFallbackBranch) -> &'static str {
@@ -706,7 +726,9 @@ pub(crate) async fn orient(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
         counts: Unavailable::new(),
         not_in_this_release: ["verdict", "kinds", "counts"],
     };
-    Ok(finish(&output, render_orient(&output), max_tokens, false).0)
+    Ok(finish(&output, render_orient(&output), max_tokens, false)
+        .0
+        .without_max_tokens_enforcement())
 }
 
 struct SearchRun {
@@ -2361,7 +2383,7 @@ fn not_recorded(store: &str, epoch: u64, reason: NotRecordedReason, max_tokens: 
         status: FeedbackStatus::NotRecorded,
         reason: Some(reason),
     };
-    finish(&output, render_feedback(&output), max_tokens, false).0
+    finish(&output, render_feedback(&output), max_tokens, false).0.without_max_tokens_enforcement()
 }
 
 pub(crate) async fn feedback(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outcome {
@@ -2469,7 +2491,9 @@ pub(crate) async fn feedback(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Ou
         status: FeedbackStatus::Recorded,
         reason: None,
     };
-    Ok(finish(&output, render_feedback(&output), max_tokens, false).0)
+    Ok(finish(&output, render_feedback(&output), max_tokens, false)
+        .0
+        .without_max_tokens_enforcement())
 }
 
 fn is_state_drifted(err: &fathomdb_sdk::Error) -> bool {

@@ -295,7 +295,7 @@ impl From<RustClosureStatusV1> for PyClosureStatusV1 {
 
 /// 0.8.20 Slice 5d (R-20-E4) — outcome of the `erase_source` lifecycle verb.
 /// Mirrors the Rust `ExciseReport` field-for-field. `projections_invalidated`
-/// counts the row-owned projection rows (FTS5 + vec0 + `search_index_v2`)
+/// counts the row-owned projection rows (FTS5 + vector tables + `search_index_v2`)
 /// dropped alongside the canonical rows.
 #[pyclass(
     module = "fathomdb._fathomdb",

@@ -1342,11 +1342,11 @@ class SearchFilter:
 
     All fields optional; an all-`None` filter (or no filter) is the unfiltered
     path. A **closed struct**, not an open filter DSL. `created_after` is a
-    `created_at >= bound` lower bound in unix seconds. `status` filters the vec0
-    `status` metadata column, which ships an empty-string sentinel only (no real
-    population source yet — vec0 TEXT metadata is not NULL-able), so a
-    `status="open"`-style filter prunes every row until a population slice lands.
-    Mirrors the TypeScript `SearchFilter` (cross-binding parity).
+    `created_at >= bound` lower bound in unix seconds. `status` filters the
+    vector-index `status` metadata column, which ships an empty-string sentinel
+    only (no real population source yet — `status` TEXT metadata is non-NULL),
+    so a `status="open"`-style filter prunes every row until a population slice
+    lands. Mirrors the TypeScript `SearchFilter` (cross-binding parity).
     """
 
     source_type: str | None = None

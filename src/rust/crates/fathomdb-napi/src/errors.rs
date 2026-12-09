@@ -7,6 +7,7 @@ use super::*;
 // `rethrowTyped` table maps each code to exactly one leaf class. Drift
 // fails to compile (Rust side) or fails an exhaustiveness check (TS).
 
+pub(crate) const CODE_ENGINE: &str = "FDB_ENGINE";
 pub(crate) const CODE_STORAGE: &str = "FDB_STORAGE";
 pub(crate) const CODE_RUNTIME_CONFIGURATION: &str = "FDB_RUNTIME_CONFIGURATION";
 pub(crate) const CODE_PROJECTION: &str = "FDB_PROJECTION";
@@ -349,7 +350,7 @@ pub(crate) fn engine_error_to_napi(err: RustEngineError) -> Error {
         // can therefore add the operator-only engine variant while this SDK
         // still has no operator surface capable of producing it.
         #[allow(unreachable_patterns)]
-        operator_only => typed_error(CODE_STORAGE, operator_only.to_string(), JsonValue::Null),
+        operator_only => typed_error(CODE_ENGINE, operator_only.to_string(), JsonValue::Null),
     }
 }
 

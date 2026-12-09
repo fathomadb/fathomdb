@@ -980,10 +980,13 @@ impl Engine {
     }
 
     #[napi]
-    pub fn set_slow_threshold_ms(&self, value: u32) -> Result<()> {
+    pub fn set_slow_threshold_ms(&self, value: f64) -> Result<()> {
+        let threshold =
+            checked_config_number("slow_threshold_ms", Some(value), 0, (1_u64 << 53) - 1)?
+                .unwrap_or(0);
         let engine = Arc::clone(&self.inner);
         call_engine_sync(move || {
-            engine.set_slow_threshold_ms(value as u64).map_err(engine_error_to_napi)
+            engine.set_slow_threshold_ms(threshold).map_err(engine_error_to_napi)
         })
     }
 

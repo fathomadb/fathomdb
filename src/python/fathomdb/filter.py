@@ -8,7 +8,7 @@ dicts (G4) re-express as **sugar** that lowers into this type (D4); the unified
 
 Two backends, two lowerings:
 
-* ``to_search_filter()`` — the vec0 (``engine.search``) backend. Lowers the
+* ``to_search_filter()`` — the ``engine.search`` backend. Lowers the
   metadata subset to the closed :class:`~fathomdb.types.SearchFilter` and
   **typed-rejects** a :class:`Json` term with ``InvalidFilterError`` (D3: an
   arbitrary json-path predicate is never silently demoted to a post-KNN
@@ -39,7 +39,7 @@ from fathomdb.types import PropertyPredicate, SearchFilter
 
 @dataclass(frozen=True)
 class SourceType:
-    """vec0 partition-key metadata column ``source_type``; on ``read.list`` it
+    """Search index partition-key metadata column ``source_type``; on ``read.list`` it
     constant-folds against ``resolve_source_type(kind)`` (engine-side)."""
 
     value: str
@@ -47,7 +47,7 @@ class SourceType:
 
 @dataclass(frozen=True)
 class Kind:
-    """``kind`` — vec0 metadata column; on ``read.list`` it constant-folds
+    """``kind`` — search index metadata column; on ``read.list`` it constant-folds
     against the partition ``kind`` argument."""
 
     value: str
@@ -62,7 +62,7 @@ class CreatedAfter:
 
 @dataclass(frozen=True)
 class Status:
-    """vec0 metadata column ``status`` / allowlisted ``$.status`` json-path."""
+    """Search index metadata column ``status`` / allowlisted ``$.status`` json-path."""
 
     value: str
 
@@ -87,7 +87,7 @@ class Property:
 
 FilterTerm = Union[SourceType, Kind, CreatedAfter, Status, Json, Property]
 
-_VEC0_JSON_REJECT = (
+_SEARCH_JSON_REJECT = (
     "arbitrary json-path predicate not supported on search_filtered; it would "
     "require a post-KNN json_extract that defeats the indexed pre-KNN filter "
     "(ADR-0.8.11 D3 no-demotion guarantee)"
@@ -126,7 +126,7 @@ class Filter:
                     )
                 property_predicates.append(term.predicate)
             elif isinstance(term, Json):
-                raise InvalidFilterError(_VEC0_JSON_REJECT)
+                raise InvalidFilterError(_SEARCH_JSON_REJECT)
             else:  # pragma: no cover - defense in depth
                 raise InvalidFilterError(f"unknown filter term: {term!r}")
         return SearchFilter(

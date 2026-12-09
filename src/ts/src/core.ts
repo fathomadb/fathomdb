@@ -366,6 +366,10 @@ export interface EngineOpenOptions {
   /**
    * `HITL-1`: opt-in offline schema migration before opening (default `false`).
    * When `true`, `migrateBackupDir` must also be provided or open fails closed.
+   * Under the 0.8.36 `H2` carve-out (ADR-0.8.36 #105), default SDK builds do
+   * not link `sqlite-vec`, so `< 41` legacy stores fail closed with
+   * `IncompatibleSchemaVersionError` and must be upgraded once via
+   * `fathomdb migrate`; already-current Schema `41` stores succeed as a no-op.
    */
   migrate?: boolean;
   /**
@@ -558,7 +562,7 @@ export class Engine {
   /**
    * 0.8.20 Slice 5d (R-20-E4) — the `eraseSource` lifecycle verb. Erases every
    * canonical row carrying `sourceId`, together with its row-owned projections
-   * (FTS5, vec0, `search_index_v2`), and finishes the erasure at rest
+   * (FTS5, vector tables, `search_index_v2`), and finishes the erasure at rest
    * (telemetry redaction + WAL truncation).
    *
    * The COMPANION to {@link Engine.purge}, not a duplicate of it. `purge`

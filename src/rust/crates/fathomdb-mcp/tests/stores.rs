@@ -288,3 +288,33 @@ async fn mcp_refuses_schema_39_store_without_migrating_current_only() {
         "MCP refusal must leave Schema-39 store byte-identical"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_refuses_schema_40_store_without_migrating_current_only() {
+    let fixture = Fixture::new();
+    let golden_v40 = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../dev/fixtures/golden-0.8.35-schema40.sqlite");
+    let store_path = fixture.path("legacy40.sqlite");
+    std::fs::copy(&golden_v40, &store_path).unwrap();
+    let bytes_before = std::fs::read(&store_path).unwrap();
+
+    let harness = Harness::start(fixture.config(json!({
+        "stores": {"legacy": {"path": "legacy40.sqlite"}}
+    })))
+    .await;
+    let err = harness.err("search", json!({"store": "legacy", "query": "alpha"})).await;
+    assert_eq!(err["class"], "unavailable", "MCP refusal envelope: {err}");
+    assert_eq!(err["code"], "migration_refused", "MCP refusal envelope: {err}");
+    assert_eq!(err["detail"], "IncompatibleSchemaVersionError", "MCP refusal envelope: {err}");
+    assert!(
+        err["remedy"].as_str().is_some_and(|remedy| remedy.contains("fathomdb migrate")),
+        "MCP migration_refused remedy must direct operator to fathomdb migrate: {err}"
+    );
+    harness.shutdown().await;
+
+    assert_eq!(
+        std::fs::read(&store_path).unwrap(),
+        bytes_before,
+        "MCP refusal must leave Schema-40 store byte-identical"
+    );
+}

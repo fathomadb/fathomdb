@@ -307,7 +307,7 @@ async fn execute_actuation(ctx: &Ctx<'_>, store: &str, batch: ActuationBatchV1) 
         pending_projection_write_cursors: receipt.pending_projection_write_cursors,
     };
     let text = render_actuate(&output);
-    Ok(tools::finish(&output, text, max_tokens, false).0)
+    Ok(tools::finish(&output, text, max_tokens, false).0.without_max_tokens_enforcement())
 }
 
 fn map_refusal(receipt: &ActuationReceiptV1, visibility: &VisibilityStateV1) -> ToolError {

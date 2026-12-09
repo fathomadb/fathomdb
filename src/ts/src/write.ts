@@ -480,7 +480,7 @@ export interface EraseReport {
   /** Canonical edge rows deleted. */
   edgesExcised: number;
   /**
-   * Row-owned projection rows (FTS5 + vec0 + `search_index_v2`) dropped
+   * Row-owned projection rows (FTS5 + vector tables + `search_index_v2`) dropped
    * alongside the canonical rows.
    */
   projectionsInvalidated: number;

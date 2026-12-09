@@ -39,7 +39,7 @@ def test_backup_creates_verified_snapshot_and_sha256_sidecar(tmp_path: Path) -> 
         assert Path(report.path).resolve() == out_path.resolve()
         assert report.bytes == out_path.stat().st_size
         assert report.bytes > 0
-        assert report.schema_version >= 40
+        assert report.schema_version == 41
 
         expected_sha = hashlib.sha256(out_path.read_bytes()).hexdigest()
         assert report.sha256 == expected_sha

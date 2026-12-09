@@ -22,7 +22,9 @@ from fathomdb.errors import (
     EmbedderError,
     EmbedderNotConfiguredError,
     EngineError,
+    ErasureIncompleteError,
     KindNotVectorIndexedError,
+    MigrationError,
     ScopeViolationError,
     VectorError,
 )
@@ -61,6 +63,30 @@ def test_corruption_error_attrs_round_trip() -> None:
     assert err.stage == "HeaderProbe"
     assert err.recovery_hint_code == "E_CORRUPT_HEADER"
     assert err.doc_anchor == "design/recovery.md#header-malformed"
+
+
+def test_migration_error_attrs_round_trip() -> None:
+    err = MigrationError(
+        "migration step 41 failed",
+        schema_version_before=40,
+        schema_version_current=40,
+        step_id=41,
+    )
+    assert isinstance(err, EngineError)
+    assert err.schema_version_before == 40
+    assert err.schema_version_current == 40
+    assert err.step_id == 41
+
+
+def test_erasure_incomplete_physical_admission_attrs_round_trip() -> None:
+    err = ErasureIncompleteError(
+        "erasure incomplete at stage 'physical_admission': pre-delete admission refused",
+        stage="physical_admission",
+        detail="pre-delete admission refused",
+    )
+    assert isinstance(err, EngineError)
+    assert err.stage == "physical_admission"
+    assert err.detail == "pre-delete admission refused"
 
 
 def test_embedder_not_configured_is_distinct_leaf_under_embedder_error() -> None:

@@ -180,10 +180,11 @@ VectorVerificationError = _VectorVerificationError
 # field names (S7): `from_state`/`to_state` (never `from`, a Python keyword).
 IllegalTransitionError = _IllegalTransitionError
 NotLifecycleAddressableError = _NotLifecycleAddressableError
-# 0.8.20 Slice 5b (R-20-E5) — an erasure verb (`purge` / `excise_source`) deleted
-# its rows but could not complete the erasure AT REST, typically because a
-# concurrent reader pinned a WAL snapshot and `wal_checkpoint(TRUNCATE)` stayed
-# busy. Retryable: re-run the verb once the reader has finished.
+# 0.8.20 Slice 5b (R-20-E5) + 0.8.36 Slice 52 — an erasure verb (`purge` /
+# `erase_source`) either refused pre-delete (`stage == "physical_admission"`,
+# leaving canonical rows untouched) or deleted its rows but could not complete
+# the erasure AT REST (post-delete retryable stages such as WAL truncation
+# blocked by a concurrent reader).
 ErasureIncompleteError = _ErasureIncompleteError
 MaintenanceError = _MaintenanceError
 # 0.8.20 Slice 15d (R-20-PR) — `configure_projections` refused a destructive
@@ -221,6 +222,10 @@ _install_typed_init(
 _install_typed_init(
     CorruptionError,
     ("kind", "stage", "recovery_hint_code", "doc_anchor"),
+)
+_install_typed_init(
+    MigrationError,
+    ("schema_version_before", "schema_version_current", "step_id"),
 )
 _install_typed_init(
     EmbedderIdentityMismatchError,

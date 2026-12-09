@@ -942,3 +942,117 @@ async fn ac32_sync_mode_full_write_enabled_mcp_store_opens_and_writes_cleanly() 
     assert!(state.is_some(), "sync_mode=full write must persist cleanly");
     verify.close().unwrap();
 }
+
+/// Regression: fixed-receipt tools (`put_latest_state`, `actuate`, `feedback`) do not accept
+/// `max_tokens` and must never turn a committed receipt into a post-hoc `bad_argument`
+/// overflow error under `result_format: "structured"` with `default_max_tokens: 256`.
+#[tokio::test(flavor = "multi_thread")]
+async fn structured_mode_small_default_max_tokens_succeeds_for_put_latest_state_and_actuate() {
+    let fixture = Fixture::new();
+    let db = fixture.path("rw-small-budget.sqlite");
+    seed_scoped_with_collection(&db, "alpha", "ckpt");
+    let store_name = "s".repeat(64);
+    let harness = Harness::start(fixture.config(json!({
+        "result_format": "structured",
+        "default_max_tokens": 256,
+        "telemetry_dir": "telemetry",
+        "stores": {
+            store_name.clone(): {
+                "path": "rw-small-budget.sqlite",
+                "allow_writes": true,
+                "scope": "alpha"
+            }
+        }
+    })))
+    .await;
+
+    let long_op_id = format!("op-pls-{}", "a".repeat(110));
+    let pls = harness
+        .ok(
+            "put_latest_state",
+            json!({
+                "store": store_name,
+                "operation_id": long_op_id,
+                "collection": "ckpt",
+                "record_key": format!("k-small-budget-{}", "b".repeat(80)),
+                "payload_json": r#"{"step":1}"#
+            }),
+        )
+        .await;
+    assert_eq!(pls["outcome"], "committed");
+    assert_eq!(pls["budget"]["max_tokens"], 256);
+    assert!(
+        pls["budget"]["used_tokens"].as_u64().unwrap() > 256,
+        "test must exercise a put_latest_state structured receipt exceeding default_max_tokens=256: {pls}"
+    );
+
+    // Multi-op actuate batch whose structured receipt JSON exceeds 256 tokens (512 bytes * 2).
+    let ops: Vec<_> = (0..12)
+        .map(|i| {
+            canonical_node_op(
+                &format!("doc-small-budget-{i:02}"),
+                "note",
+                &format!("small-budget batch record {i}"),
+                &format!("rev-small-budget-long-identifier-{i:02}"),
+                &format!("sv-small-budget-{i:02}"),
+            )
+        })
+        .collect();
+    let act = harness
+        .ok(
+            "actuate",
+            json!({
+                "store": store_name,
+                "operation_id": "op-small-budget-batch-1",
+                "operations": ops
+            }),
+        )
+        .await;
+    assert_eq!(act["outcome"], "committed");
+    assert_eq!(act["affected_revision_ids"].as_array().unwrap().len(), 12);
+    assert!(
+        act["budget"]["used_tokens"].as_u64().unwrap() > 256,
+        "test must exercise a structured receipt exceeding default_max_tokens=256: {act}"
+    );
+
+    // `feedback` also has no `max_tokens` parameter and commits `record_feedback(...)` before
+    // `to_result`; verify both `recorded` and `not_recorded` succeed under `default_max_tokens: 256`.
+    let searched = harness
+        .ok(
+            "search",
+            json!({
+                "store": store_name,
+                "query": "small-budget",
+                "mode": "hybrid",
+                "max_tokens": 2000
+            }),
+        )
+        .await;
+    let first_ref = searched["results"][0]["ref"].as_str().expect("search returned a hit");
+    let recorded = harness
+        .ok(
+            "feedback",
+            json!({
+                "store": store_name,
+                "response_id": searched["response_id"],
+                "used": [first_ref]
+            }),
+        )
+        .await;
+    assert_eq!(recorded["status"], "recorded");
+    assert_eq!(recorded["budget"]["max_tokens"], 256);
+
+    let expired = harness
+        .ok(
+            "feedback",
+            json!({
+                "store": store_name,
+                "response_id": "expired-response-id",
+                "used": []
+            }),
+        )
+        .await;
+    assert_eq!(expired["status"], "not_recorded");
+    assert_eq!(expired["budget"]["max_tokens"], 256);
+    harness.shutdown().await;
+}

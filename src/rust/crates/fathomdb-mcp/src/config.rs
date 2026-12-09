@@ -1157,7 +1157,14 @@ fn parse_roots(value: Option<&Value>, base_dir: &Path) -> Result<Vec<Root>, Conf
         };
         let suffix = match entry.get("suffix") {
             None => ".sqlite".to_string(),
-            Some(Value::String(suffix)) if !suffix.is_empty() => suffix.clone(),
+            Some(Value::String(suffix)) if !suffix.is_empty() => {
+                if suffix.contains('/') || suffix.contains('\\') || suffix.contains("..") {
+                    return Err(ConfigError::new(format!(
+                        "roots[{index}].suffix: must not contain path separators or '..'"
+                    )));
+                }
+                suffix.clone()
+            }
             Some(_) => {
                 return Err(ConfigError::new(format!(
                     "roots[{index}].suffix: must be a non-empty string"
@@ -1193,5 +1200,29 @@ mod default_timeout_contract_tests {
         assert_eq!(cfg.idle_timeout_secs, 60);
         assert_eq!(cfg.call_deadline_ms, 10_000);
         assert_eq!(cfg.run_limit_ms, 30_000);
+    }
+
+    #[test]
+    fn root_suffix_rejects_path_separators_and_parent_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("stores");
+        std::fs::create_dir(&root).unwrap();
+        for bad in ["sub/store.sqlite", r"sub\store.sqlite", "..sqlite", "../.sqlite"] {
+            let raw = serde_json::json!({
+                "roots": [{"path": root.to_str().unwrap(), "suffix": bad}]
+            })
+            .to_string();
+            let err = Config::from_json_str(&raw, dir.path()).unwrap_err();
+            assert!(
+                err.to_string().contains("roots[0].suffix"),
+                "expected roots[0].suffix rejection for {bad:?}, got: {err}"
+            );
+        }
+        let valid = serde_json::json!({
+            "roots": [{"path": root.to_str().unwrap(), "suffix": ".fdb"}]
+        })
+        .to_string();
+        let cfg = Config::from_json_str(&valid, dir.path()).unwrap();
+        assert_eq!(cfg.roots[0].suffix, ".fdb");
     }
 }

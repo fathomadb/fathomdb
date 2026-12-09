@@ -56,10 +56,11 @@ create_exception!(_fathomdb, InvalidArgumentError, EngineError);
 // (carries `id_space`). Field names are parity-safe (S7 — `from` is reserved).
 create_exception!(_fathomdb, IllegalTransitionError, EngineError);
 create_exception!(_fathomdb, NotLifecycleAddressableError, EngineError);
-// 0.8.20 Slice 5b (R-20-E5) — an erasure verb deleted its rows but could not
-// complete the erasure AT REST (carries `stage`/`detail`). Raised instead of
-// returning success: an erasure verb must never report success on an incomplete
-// erasure.
+// 0.8.20 Slice 5b (R-20-E5) + 0.8.36 Slice 52 — an erasure verb either refused
+// pre-delete (`stage == "physical_admission"`, leaving canonical rows untouched)
+// or deleted its rows but could not complete the erasure AT REST (post-delete
+// retryable stages; carries `stage`/`detail`). Raised instead of returning
+// success: an erasure verb must never report success on an incomplete erasure.
 create_exception!(_fathomdb, ErasureIncompleteError, EngineError);
 create_exception!(_fathomdb, MaintenanceError, EngineError);
 // 0.8.20 Slice 15d (R-20-PR) — `configure_projections` refused a destructive

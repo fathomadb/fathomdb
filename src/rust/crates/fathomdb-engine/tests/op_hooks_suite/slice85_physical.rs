@@ -254,7 +254,20 @@ fn unrelated_growth_leaves_ticket_queued_when_resource_envelope_changes() {
     let mut handle = engine.begin_erasure_maintenance(1000).unwrap();
     let ticket = ticket(&handle);
     handle.close().unwrap();
+
+    // Unrelated >2 MiB write must NOT brick the queued ticket (Slice 52 retired arbitrary whole-DB
+    // caps). When an actual admission-envelope refusal occurs at activation, the ticket still
+    // stays Queued with ResourceEnvelopeChanged before any deletion.
     engine.write(&[node("large", "other-source", &"x".repeat((2 << 20) + 1))]).unwrap();
+    arm_physical_erasure_hook_for_test(
+        "physical_admission_envelope",
+        Box::new(|| {
+            Err(EngineError::ErasureIncomplete {
+                stage: "physical_admission".into(),
+                detail: "physical_admission refused: reason=injected_envelope_change".into(),
+            })
+        }),
+    );
     let mut handle = engine.begin_erasure_maintenance(1000).unwrap();
     let blocked = handle.complete_physical_erasure(&ticket).unwrap();
     assert!(matches!(
@@ -274,6 +287,23 @@ fn unrelated_growth_leaves_ticket_queued_when_resource_envelope_changes() {
         engine.withdraw_queued_erasure(&ticket).unwrap(),
         WithdrawResult::WithdrawnBeforeRemoval
     );
+    // Re-queueing and completing on the same store (still carrying the >2 MiB sibling)
+    // succeeds cleanly once the injected admission refusal is absent.
+    let mut handle = engine.begin_erasure_maintenance(1000).unwrap();
+    let second_ticket = match handle
+        .queue_physical_erasure(
+            PhysicalErasureSelector::SourceAllAtCut { source_id: "target-source".into() },
+            "22222222222222222222222222222222",
+        )
+        .unwrap()
+    {
+        QueueResult::Accepted { ticket, .. } => ticket,
+        other => panic!("expected Accepted, got {other:?}"),
+    };
+    let completed = handle.complete_physical_erasure(&second_ticket).unwrap();
+    assert!(matches!(completed, CleanupResult::Complete { .. }));
+    handle.close().unwrap();
+    assert!(engine.read_get("target", &ReadView::default()).unwrap().is_none());
 }
 
 #[test]

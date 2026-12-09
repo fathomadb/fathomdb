@@ -41,6 +41,20 @@ AC-050c) gates merges against this invariant.
   write_cursor ASC` parity and unary `+write_cursor` anti-transitive planning
   guards.
 
+### Fixed
+
+- **Physical-Erasure `physical_admission` `64 MiB` Metadata / `2 MiB` Row Catch-22 (`Slice 52`, `ADR-0.8.28` amendment):**
+  Retired the arbitrary whole-database ceilings (`1 GiB` file, `100,000` rows,
+  `256 MiB` total bodies, `2 MiB` largest single row, `1,000,000` vectors, and
+  `64 MiB` across the 9 `physical_erasure_metadata` tables) and their 10-table
+  full scan in `physical_erasure::admission::envelope`, which previously bricked
+  all `erase_source`, `purge`, `ExplicitMaintenance`, and CLI `recover
+  --excise-source` operations once monotonic actuation-receipt/provenance tables
+  exceeded `64 MiB` or any canonical row exceeded `2 MiB`. Per-operation bounds
+  (`MAX_TARGET_CURSORS = 16,384`, incremental `64`-page FTS sanitation, and the
+  `8 MiB` `_fathomdb_erasure_requests` queue budget) remain enforced with
+  structured, payload-free `physical_admission` diagnostic details.
+
 ### Removed
 
 - **`Engine::rebuild_vec0`**, **`RebuildKind::Vec0`**,

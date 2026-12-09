@@ -1,7 +1,7 @@
 ---
 title: Erasure, Purge & Maintenance Contract
-date: 2026-12-01
-target_release: 0.8.34
+date: 2026-12-08
+target_release: 0.8.36
 desc: Cross-language contract for purge, erase_source, explicit physical-erasure maintenance, Day-2 backup/compact, and recovery-denylist exclusion
 blast_radius: fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-cli
 status: locked
@@ -48,6 +48,13 @@ Cross-language contract for `engine.purge`, `engine.erase_source`,
 - Both operations require a writable `ScopePolicy` (read-only scoped handles
   fail with `ScopeViolation`) and advance same-scope destructive visibility
   watermarks.
+- **Per-operation admission bounds (`0.8.36` Slice 52, `ADR-0.8.28` amendment):**
+  Physical erasure admission bounds each operation to at most `16,384` affected
+  canonical cursors (`MAX_TARGET_CURSORS`) rather than whole-store metadata or
+  row-size ceilings (so stores with `> 64 MiB` provenance/receipt metadata or
+  `> 2 MiB` canonical rows erase cleanly). Any `physical_admission` refusal
+  carries a structured, payload-free `detail` naming the tripped guard or
+  integer `measured`/`cap` without echoing user payloads or identifiers.
 
 ## 3. Explicit physical-erasure maintenance (`ExplicitMaintenance` policy)
 

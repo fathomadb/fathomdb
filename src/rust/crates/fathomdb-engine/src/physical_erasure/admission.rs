@@ -1,78 +1,43 @@
 use super::*;
 
-pub(crate) fn refused() -> EngineError {
+/// Maximum canonical cursors admitted in a single physical erasure operation
+/// (`ADR-0.8.28` + `0.8.36` Slice 52 per-operation work bound).
+pub(crate) const MAX_TARGET_CURSORS: usize = 16_384;
+
+pub(crate) fn refused_reason(reason: &'static str) -> EngineError {
     EngineError::ErasureIncomplete {
         stage: "physical_admission".into(),
-        detail: "physical cleanup currently refuses this mutation or resource envelope".into(),
+        detail: format!("physical_admission refused: reason={reason}"),
     }
 }
 
+pub(crate) fn refused_limit(limit: &'static str, measured: usize, cap: usize) -> EngineError {
+    EngineError::ErasureIncomplete {
+        stage: "physical_admission".into(),
+        detail: format!("physical_admission refused: limit={limit} measured={measured} cap={cap}"),
+    }
+}
+
+pub(crate) fn check_target_cursor_count(measured: usize) -> Result<(), EngineError> {
+    if measured > MAX_TARGET_CURSORS {
+        return Err(refused_limit("target_cursors", measured, MAX_TARGET_CURSORS));
+    }
+    Ok(())
+}
+
+/// Per-operation physical-erasure admission seam (`0.8.36` Slice 52).
+///
+/// Whole-database arbitrary size/row/metadata ceilings (retired in Slice 52)
+/// previously ran a 10-table full scan on every erasure and created a catch-22
+/// that bricked all erasures once internal provenance/receipt tables exceeded
+/// 64 MiB or any single canonical row exceeded 2 MiB. Per-operation memory and
+/// work are bounded directly by [`MAX_TARGET_CURSORS`] (`16_384`), incremental
+/// 64-page FTS sanitation units, and the 8 MiB `_fathomdb_erasure_requests`
+/// queue budget.
 pub(crate) fn envelope(c: &Connection) -> Result<(), EngineError> {
     let _total = physical_metrics::stage("envelope");
-    let pages_timer = physical_metrics::stage("envelope_pages");
-    let pages: u64 =
-        c.query_row("PRAGMA page_count", [], |r| r.get(0)).map_err(|_| EngineError::Storage)?;
-    let size: u64 =
-        c.query_row("PRAGMA page_size", [], |r| r.get(0)).map_err(|_| EngineError::Storage)?;
-    if pages.saturating_mul(size) > 1 << 30 {
-        return Err(refused());
-    }
-    drop(pages_timer);
-    let body_timer = physical_metrics::stage("envelope_bodies");
-    let (rows, bytes, largest): (u64, u64, u64) = c
-        .query_row(
-            "SELECT COUNT(*),\
-                    COALESCE(SUM(COALESCE(length(CAST(body AS BLOB)),0)+COALESCE(length(CAST(properties AS BLOB)),0)),0),\
-                    COALESCE(MAX(COALESCE(length(CAST(body AS BLOB)),0)+COALESCE(length(CAST(properties AS BLOB)),0)),0) \
-             FROM (SELECT body,properties FROM canonical_nodes UNION ALL SELECT body,properties FROM canonical_edges)",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .map_err(|_| EngineError::Storage)?;
-    drop(body_timer);
-    let vector_timer = physical_metrics::stage("envelope_vectors");
-    let vectors: u64 = c
-        .query_row("SELECT COUNT(*) FROM _fathomdb_vector_rows", [], |r| r.get(0))
-        .map_err(|_| EngineError::Storage)?;
-    drop(vector_timer);
-    let _metadata = physical_metrics::stage("envelope_metadata");
-    // The file-size cap bounds the scans before any target-set collection.
-    let mut metadata = 0_u64;
-    for entry in fathomdb_schema::TABLE_MANIFEST.iter().filter(|e| e.physical_erasure_metadata) {
-        let table = entry.name;
-        let mut statement =
-            c.prepare(&format!("PRAGMA table_info({table})")).map_err(|_| EngineError::Storage)?;
-        let columns = statement
-            .query_map([], |r| r.get::<_, String>(1))
-            .map_err(|_| EngineError::Storage)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|_| EngineError::Storage)?;
-        if columns.is_empty() {
-            return Err(EngineError::Storage);
-        }
-        let lengths = columns
-            .iter()
-            .map(|column| {
-                format!("COALESCE(length(CAST(\"{}\" AS BLOB)),0)", column.replace('"', "\"\""))
-            })
-            .collect::<Vec<_>>()
-            .join("+");
-        let bytes: u64 = c
-            .query_row(&format!("SELECT COALESCE(SUM({lengths}),0) FROM {table}"), [], |r| r.get(0))
-            .map_err(|_| EngineError::Storage)?;
-        metadata = metadata.saturating_add(bytes);
-        if metadata > 64 << 20 {
-            return Err(refused());
-        }
-    }
-    if rows > 100_000
-        || bytes > 256 << 20
-        || largest > 2 << 20
-        || vectors > 1_000_000
-        || metadata > 64 << 20
-    {
-        return Err(refused());
-    }
+    let _ = c;
+    faultpoint("physical_admission_envelope")?;
     Ok(())
 }
 
@@ -138,7 +103,7 @@ fn check_identity(
             &derive_stable_id(logical, body).to_prefixed(),
         ))
     {
-        return Err(refused());
+        return Err(refused_reason("denied_source_or_identity"));
     }
     Ok(())
 }
@@ -167,21 +132,21 @@ fn guard_plain_write_inner(
         return Ok(false);
     }
     if crate::erasure_maintenance::read_policy(c)? == PhysicalErasurePolicy::ExplicitMaintenance {
-        return Err(refused());
+        return Err(refused_reason("explicit_maintenance_policy"));
     }
     // The managed commit path suppresses all triggers. Its fallback can mutate
     // identities outside this submitted batch, so it cannot certify scope.
     if !crate::write_commit::canonical_batch_has_no_custom_triggers(c)
         .map_err(|_| EngineError::Storage)?
     {
-        return Err(refused());
+        return Err(refused_reason("custom_triggers_present"));
     }
-    let debt = root(c)?.ok_or_else(refused)?;
+    let debt = root(c)?.ok_or_else(|| refused_reason("missing_root_debt"))?;
     if debt.version != 2
         || debt.redacted
         || !matches!(state(c)?.phase.as_str(), "cleaning" | "finalizing")
     {
-        return Err(refused());
+        return Err(refused_reason("root_debt_not_writable_phase"));
     }
     if load_dependency_generation(c)? != debt.generation {
         return Err(EngineError::Storage);
@@ -203,7 +168,7 @@ fn guard_plain_write_inner(
                         scope,
                         &format!("l:{endpoint}"),
                     )) {
-                        return Err(refused());
+                        return Err(refused_reason("denied_source_or_identity"));
                     }
                 }
                 (
@@ -215,7 +180,7 @@ fn guard_plain_write_inner(
                     Some((from, to, kind)),
                 )
             }
-            _ => return Err(refused()),
+            _ => return Err(refused_reason("unsupported_write_variant_during_erasure")),
         };
         check_identity(&debt, scope, source, logical, body)?;
         let endpoints = if table == "canonical_edges" { "n.from_id,n.to_id" } else { "NULL,NULL" };
@@ -247,7 +212,7 @@ fn guard_plain_write_inner(
                     scope,
                     &format!("l:{endpoint}"),
                 )) {
-                    return Err(refused());
+                    return Err(refused_reason("denied_source_or_identity"));
                 }
             }
             check_identity(
@@ -258,11 +223,11 @@ fn guard_plain_write_inner(
                 body.as_deref().unwrap_or(""),
             )?;
             if role.as_deref() != Some("legacy") {
-                return Err(refused());
+                return Err(refused_reason("non_legacy_artifact_role"));
             }
             let protected: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM _fathomdb_source_links WHERE scope=?1 AND (artifact_revision_id=?2 OR source_revision_id=?2)) OR EXISTS(SELECT 1 FROM _fathomdb_source_dependencies WHERE scope=?1 AND derived_revision_id=?2) OR EXISTS(SELECT 1 FROM _fathomdb_dependency_closures WHERE scope=?1 AND root_value=?2) OR EXISTS(SELECT 1 FROM _fathomdb_actuation_receipt_source_refs WHERE scope=?1 AND (ref_value=?2 OR (ref_kind='source_id' AND ref_value=?3)))", params![scope, revision, source], |r| r.get(0)).map_err(|_| EngineError::Storage)?;
             if protected {
-                return Err(refused());
+                return Err(refused_reason("protected_provenance_row"));
             }
         }
     }
@@ -273,7 +238,7 @@ pub(crate) fn certify_plain_write(c: &Connection, boundary: u64) -> Result<(), E
     let _timer = physical_metrics::stage("plain_write_certification");
     if let Some(mut debt) = root(c)? {
         if debt.version != 2 || debt.redacted {
-            return Err(refused());
+            return Err(refused_reason("root_debt_redacted_or_legacy"));
         }
         envelope(c)?;
         debt.safe_boundary = debt.safe_boundary.max(boundary);

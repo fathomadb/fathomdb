@@ -54,14 +54,23 @@ redacts every actuation receipt in that `source_id` bucket, whereas single-node
 revision references so surviving sibling entities keep their idempotent
 actuation receipts.
 
-The call **does not report success on a partial erasure.** If the WAL checkpoint
-cannot complete — typically a concurrent reader pinning a snapshot — the verb
-raises **`ErasureIncompleteError`** (Python `fathomdb.errors.ErasureIncompleteError`,
+The call **does not report success on a partial erasure.** If an erasure fails
+to admit or cannot complete at rest, the verb raises
+**`ErasureIncompleteError`** (Python `fathomdb.errors.ErasureIncompleteError`,
 TypeScript `ErasureIncompleteError`) instead of returning a report. It carries
-`stage` (which step did not complete — e.g. `"wal_checkpoint"` /
-`"telemetry_redaction"`) and `detail`. Retry the verb; it is idempotent, so a
-retry after a partial failure is safe and an already-erased source is a
-zero-count success.
+`stage` and a payload-free `detail`:
+
+- **Post-delete at-rest incomplete (`stage` is `"wal_checkpoint"` or
+  `"telemetry_redaction"`):** rows were deleted, but WAL truncation (typically a
+  concurrent reader pinning a snapshot) or telemetry-sink redaction could not
+  finish. Retry the verb; it is idempotent, so a retry after a partial failure
+  is safe and an already-erased source is a zero-count success.
+- **Pre-delete admission refusal (`stage == "physical_admission"`):** zero rows
+  were deleted and no erasure debt was recorded. Inspect `detail` — e.g.,
+  `limit=target_cursors measured=<n> cap=16384` indicates the target exceeds the
+  `16,384`-cursor per-operation bound (narrow or split the deletion target
+  rather than retrying unchanged), while `reason=...` identifies an active
+  policy or concurrency fence.
 
 ```python
 from fathomdb.errors import ErasureIncompleteError
@@ -69,6 +78,9 @@ from fathomdb.errors import ErasureIncompleteError
 try:
     report = engine.erase_source("tenant-a")
 except ErasureIncompleteError as e:
+    if e.stage == "physical_admission":
+        log.error("erasure refused before deletion: %s", e.detail)
+        raise
     log.warning("erasure incomplete at %s: %s — retry", e.stage, e.detail)
 ```
 

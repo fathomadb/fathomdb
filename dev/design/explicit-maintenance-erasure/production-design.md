@@ -24,11 +24,13 @@ slice status (`../../plans/0.8.28/features/slice-85/status.md`, historical, prun
 3. `PhysicalReaderAdmission` excludes only reader transactions at finalization.
    It does not gate admin, write, telemetry or projection ownership. Existing
    `ensure_open` is only a closed flag. A second reader flag is insufficient.
-4. Existing `envelope` scans all canonical bodies, vectors and nine metadata
-   families. There is no transactional indexed whole-store envelope certificate.
-   Therefore first-time ordinary queue admission must return
-   NeedsMaintenanceAdmission. Exact pending-key retry remains cheap. Heavy
-   admission through the handle is the usable v1 path, not a hidden scan on open.
+4. Originally `envelope` scanned all canonical bodies, vectors and nine metadata
+   families (`0.8.28` Slice 83); `0.8.36` Slice 52 amended `ADR-0.8.28` to retire
+   those arbitrary whole-store ceilings (`64 MiB` metadata, `2 MiB` single row,
+   etc.) and their 10-table scan in favor of per-operation `16,384`-cursor
+   bounds and the `8 MiB` `_fathomdb_erasure_requests` queue budget. Heavy
+   admission through the handle remains the usable v1 path, not a hidden scan
+   on open.
 5. Existing plain-write denial covers source, stable identity, old/new edge
    endpoints and prior superseded rows; reuse its predicates for queued scope,
    but do not invoke its physical zero/envelope certification for queued writes.

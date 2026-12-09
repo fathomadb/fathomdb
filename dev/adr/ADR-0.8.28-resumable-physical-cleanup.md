@@ -69,6 +69,26 @@ strictly fenced. Once the first truncate succeeds, `prepare_redacted` + final
 metadata left in the WAL at rest. ExplicitMaintenance tickets retain their
 existing scrub-before-truncate ordering unchanged.
 
+**0.8.36 Slice 52 amendment (Per-operation admission bounds & payload-free diagnostics):**
+Whole-database arbitrary size/row/metadata ceilings in `physical_erasure::admission::envelope`
+(`1 GiB` file size, `100,000` canonical rows, `256 MiB` total bodies, `2 MiB`
+largest single row, `1,000,000` vectors, and `64 MiB` across the 9
+`physical_erasure_metadata` tables) are retired. Because ordinary writes and
+monotonic actuation-receipt tables (`_fathomdb_actuation_receipts`,
+`_fathomdb_actuation_receipt_source_refs`) are not gated by those global caps,
+crossing `64 MiB` of metadata or writing a `> 2 MiB` row previously bricked all
+subsequent erasures permanently (including `ExplicitMaintenance` and offline CLI
+`recover --excise-source`) while also imposing a 10-table full scan on every
+erasure and certified plain write. Physical erasure work and memory remain
+strictly bounded per operation by `MAX_TARGET_CURSORS` (`16,384` canonical
+cursors per erasure, enforced fail-closed before any deletion or debt),
+incremental `64`-page FTS sanitation units, and the `8 MiB` / `16` queued /
+`4,096` total `_fathomdb_erasure_requests` queue budget. Every remaining
+`physical_admission` refusal emits a structured, payload-free diagnostic detail
+naming the tripped guard or integer limit/cap (e.g., `limit=target_cursors
+measured=<n> cap=16384`, `reason=<guard>`) without echoing user payloads,
+source IDs, logical IDs, or hashes.
+
 ## Consequences
 
 Root and closure blockers persist on synchronous and worker failures. Reopening

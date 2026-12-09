@@ -234,16 +234,12 @@ mod slice84_tests {
         {
             let _scope = scope(&metrics);
             crate::physical_erasure::envelope(&c).unwrap();
+            let _ = crate::physical_erasure::root(&c).unwrap();
         }
         crate::physical_erasure::envelope(&c).unwrap();
+        let _ = crate::physical_erasure::root(&c).unwrap();
         let stages = metrics.stages.lock().unwrap();
-        for name in [
-            "envelope",
-            "envelope_pages",
-            "envelope_bodies",
-            "envelope_vectors",
-            "envelope_metadata",
-        ] {
+        for name in ["envelope", "root_decode_validate"] {
             assert_eq!(stages.get(name).map(|row| row.0), Some(1), "missing/escaped stage {name}");
         }
     }

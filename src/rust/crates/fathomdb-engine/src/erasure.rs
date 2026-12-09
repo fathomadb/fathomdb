@@ -966,6 +966,13 @@ impl Engine {
                 .map_err(|_| EngineError::Storage)?;
             rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| EngineError::Storage)?
         };
+        {
+            let mut direct_cursors: Vec<i64> =
+                node_cursors.iter().chain(edge_cursors.iter()).copied().collect();
+            direct_cursors.sort_unstable();
+            direct_cursors.dedup();
+            physical_erasure::check_target_cursor_count(direct_cursors.len())?;
+        }
 
         let source_revisions = node_cursors
             .iter()
@@ -989,6 +996,11 @@ impl Engine {
         node_cursors.dedup();
         edge_cursors.sort_unstable();
         edge_cursors.dedup();
+        let mut affected_cursors: Vec<i64> =
+            node_cursors.iter().chain(edge_cursors.iter()).copied().collect();
+        affected_cursors.sort_unstable();
+        affected_cursors.dedup();
+        physical_erasure::check_target_cursor_count(affected_cursors.len())?;
 
         // The stable ids the telemetry sink may have persisted, collected for
         // the complete expanded cursor set before any DELETE.
@@ -1003,8 +1015,6 @@ impl Engine {
         let mut closure_ids = Vec::new();
         let proof_boundary = if enqueued { pending_cursor } else { current_floor };
 
-        let affected_cursors: Vec<i64> =
-            node_cursors.iter().chain(edge_cursors.iter()).copied().collect();
         let mut erased_node_kinds = BTreeSet::new();
         for cursor in &node_cursors {
             if let Some(kind) = tx
@@ -1629,7 +1639,7 @@ impl Engine {
             proof_scope: dependency_closure::PhysicalProofScope,
         }
 
-        let mut scope_plans = Vec::with_capacity(scopes_to_process.len());
+        let mut raw_scope_targets = Vec::with_capacity(scopes_to_process.len());
         let mut all_node_cursors = Vec::new();
         let mut all_edge_cursors = Vec::new();
         for scope in scopes_to_process {
@@ -1665,6 +1675,28 @@ impl Engine {
             let edge_cursors: Vec<i64> = edge_rows.iter().map(|(c, _)| *c).collect();
             let erased_edge_kinds: BTreeSet<String> =
                 edge_rows.into_iter().map(|(_, k)| k).collect();
+            all_node_cursors.extend_from_slice(&node_cursors);
+            all_edge_cursors.extend_from_slice(&edge_cursors);
+            raw_scope_targets.push((
+                scope,
+                node_cursors,
+                edge_cursors,
+                erased_node_kinds,
+                erased_edge_kinds,
+            ));
+        }
+
+        // Enforce `MAX_TARGET_CURSORS` fail-closed before per-cursor provenance/body SQL loops.
+        let mut affected_cursors: Vec<i64> =
+            all_node_cursors.iter().chain(all_edge_cursors.iter()).copied().collect();
+        affected_cursors.sort_unstable();
+        affected_cursors.dedup();
+        physical_erasure::check_target_cursor_count(affected_cursors.len())?;
+
+        let mut scope_plans = Vec::with_capacity(raw_scope_targets.len());
+        for (scope, node_cursors, edge_cursors, erased_node_kinds, erased_edge_kinds) in
+            raw_scope_targets
+        {
             let source_revisions = node_cursors
                 .iter()
                 .map(|cursor| dependency_closure::source_revision_for_cursor(&tx, &scope, *cursor))
@@ -1678,28 +1710,26 @@ impl Engine {
                 &source_revisions,
             )?;
             let affected_dependencies = physical_plans.iter().map(|(_, rows)| rows.len()).sum();
-            let affected_cursors: Vec<i64> =
+            let scope_affected_cursors: Vec<i64> =
                 node_cursors.iter().chain(edge_cursors.iter()).copied().collect();
             let receipt_refs = actuation_erasure_refs_for_cursors(
                 &tx,
                 &scope,
-                &affected_cursors,
+                &scope_affected_cursors,
                 [source_id.to_string()],
             )?;
             let proof_scope = dependency_closure::physical_proof_scope(
                 &tx,
                 &scope,
-                &affected_cursors,
+                &scope_affected_cursors,
                 &receipt_refs,
                 Some(source_id),
             )?;
-            all_node_cursors.extend_from_slice(&node_cursors);
-            all_edge_cursors.extend_from_slice(&edge_cursors);
             scope_plans.push(ScopeExcisePlan {
                 scope,
                 source_revisions,
                 affected_dependencies,
-                affected_cursors,
+                affected_cursors: scope_affected_cursors,
                 erased_node_kinds,
                 erased_edge_kinds,
                 receipt_refs,
@@ -1716,8 +1746,6 @@ impl Engine {
         let erased_stable_ids =
             collect_erased_stable_ids_for_cursors(&tx, &all_node_cursors, &all_edge_cursors)?;
 
-        let affected_cursors: Vec<i64> =
-            all_node_cursors.iter().chain(all_edge_cursors.iter()).copied().collect();
         let root_debt = physical_erasure::capture(&tx, &affected_cursors, proof_boundary)?;
 
         let coalesce_visibility = crate::write_commit::canonical_batch_has_no_custom_triggers(&tx)

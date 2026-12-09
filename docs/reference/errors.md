@@ -82,7 +82,7 @@ try {
 | `MaintenanceError` | Policy, ticket, maintenance ownership or durable-fence refusal | `reason` | follow the maintenance outcome; closing a handle does not forgive activated debt |
 | `IllegalTransitionError`           | `transition` asked for a lifecycle move the state machine forbids            | `from_state`, `to_state`, `legal` / `fromState`, `toState`, `legal`      | pick a target from `legal` |
 | `NotLifecycleAddressableError`     | `transition` / `purge` addressed a non-`l:` id (`h:` content, `p:` passage)  | `id_space` / `idSpace`                                                   | only `logical`-space ids are lifecycle-addressable |
-| `ErasureIncompleteError`           | An erasure verb deleted its rows but could not finish the erasure at rest    | `stage`, `detail`                                                        | retry the verb (idempotent) once concurrent readers have finished |
+| `ErasureIncompleteError`           | Erasure either refused pre-delete (`stage == "physical_admission"`, e.g. `> 16,384` target cursors) or deleted rows without completing at rest (`"wal_checkpoint"` / `"telemetry_redaction"`) | `stage`, `detail` | for `"physical_admission"` inspect `detail` (zero rows deleted; split oversized targets rather than retrying blindly); for post-delete stages retry (idempotent) once readers finish |
 | `ProjectionDestructiveError`       | `configure_projections` refused a destructive change to a live projection with no explicit `drop` | `name`, `delta`                                     | re-issue naming the projection in `drop`, or make the change non-destructive |
 | `FrozenReadError`                  | A frozen read context is tampered, foreign, unsupported, unavailable, or drifted | `reason`, `field_path` / `fieldPath` | mint a new context from the same Engine/database state |
 | `PageError`                        | A frozen page request or continuation is malformed or inconsistent            | `reason`, `field_path` / `fieldPath` | correct the bounded request or restart from the first page |
@@ -154,9 +154,11 @@ instead. `InvalidArgumentError` is unchanged for every other use.
 
 ## Catching erasure failures
 
-`erase_source` / `eraseSource` can fail after deleting rows but before the
-erasure is complete at rest. The class is **`ErasureIncompleteError`** — note
-the `Error` suffix:
+`erase_source` / `eraseSource` can either refuse pre-delete at
+`stage == "physical_admission"` (zero rows deleted, e.g. target exceeds the
+`16,384`-cursor per-operation bound) or fail after deleting rows before
+completion at rest (`stage == "wal_checkpoint"` / `"telemetry_redaction"`). The
+class is **`ErasureIncompleteError`** — note the `Error` suffix:
 
 ```python
 from fathomdb.errors import ErasureIncompleteError, WriteValidationError
@@ -164,6 +166,9 @@ from fathomdb.errors import ErasureIncompleteError, WriteValidationError
 try:
     report = engine.erase_source("tenant-a")
 except ErasureIncompleteError as e:
+    if e.stage == "physical_admission":
+        # Refused before deleting any rows; inspect payload-free e.detail.
+        raise
     # Deleted, but not finished at rest (e.g. a reader pinned the WAL).
     # Idempotent — retry once the reader has finished.
     log.warning("erasure incomplete at stage %s: %s", e.stage, e.detail)

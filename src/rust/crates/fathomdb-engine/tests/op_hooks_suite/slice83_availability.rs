@@ -143,21 +143,148 @@ fn unrelated_survivor_updates_progress_while_registered_debt_is_sanitizing() {
 #[test]
 fn unsupported_native_envelope_refuses_before_deletion_or_debt() {
     let dir = tempfile::tempdir().unwrap();
-    let engine = Engine::open(dir.path().join("envelope.sqlite")).unwrap().engine;
-    engine.write(&[node("target", "target", &"x".repeat((2 << 20) + 1))]).unwrap();
-    assert!(
-        matches!(engine.erase_source("target"), Err(EngineError::ErasureIncomplete { stage, .. }) if stage == "physical_admission")
+    let path = dir.path().join("envelope.sqlite");
+    let engine = Engine::open(&path).unwrap().engine;
+    engine.close().unwrap();
+
+    // Seed 16,385 rows for a single source (> MAX_TARGET_CURSORS = 16,384) directly into
+    // `canonical_nodes` so per-operation cursor-cap admission runs without 16k write round-trips.
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch("BEGIN IMMEDIATE").unwrap();
+    {
+        let mut stmt = raw
+            .prepare(
+                "INSERT INTO canonical_nodes(write_cursor, scope, kind, row_kind, logical_id, source_id, body, state) \
+                 VALUES(?1, '', 'doc', 'leaf', ?2, 'src-secret-over-cap', 'secret-payload-body', 'active')",
+            )
+            .unwrap();
+        for cursor in 1_i64..=16_385_i64 {
+            stmt.execute(rusqlite::params![cursor, format!("lid-{cursor}")]).unwrap();
+        }
+    }
+    raw.execute_batch("COMMIT").unwrap();
+    drop(raw);
+
+    let engine = Engine::open(&path).unwrap().engine;
+    let err = engine.erase_source("src-secret-over-cap").expect_err(
+        "single-target erasure exceeding MAX_TARGET_CURSORS (16,384) must refuse at physical_admission",
     );
+    match err {
+        EngineError::ErasureIncomplete { stage, detail } => {
+            assert_eq!(stage, "physical_admission");
+            assert!(
+                detail.contains("limit=target_cursors")
+                    && detail.contains("measured=16385")
+                    && detail.contains("cap=16384"),
+                "expected structured payload-free cursor-cap detail, got: {detail}"
+            );
+            assert!(
+                !detail.contains("src-secret-over-cap") && !detail.contains("secret-payload-body"),
+                "physical_admission detail must never leak source_id or payload: {detail}"
+            );
+        }
+        other => panic!("expected ErasureIncomplete(physical_admission), got {other:?}"),
+    }
     assert_eq!(
         engine
-            .query_i64_col_for_test("SELECT count(*) FROM canonical_nodes WHERE source_id='target'")
+            .query_i64_col_for_test(
+                "SELECT count(*) FROM canonical_nodes WHERE source_id='src-secret-over-cap'"
+            )
             .unwrap(),
-        vec![1]
+        vec![16_385]
     );
     assert_eq!(
         engine
             .query_i64_col_for_test(
                 "SELECT count(*) FROM _fathomdb_open_state WHERE key='_fathomdb_physical_erasure'"
+            )
+            .unwrap(),
+        vec![0]
+    );
+    engine.close().unwrap();
+}
+
+#[test]
+fn slice52_erasure_succeeds_above_64mib_metadata_and_2mib_row_envelope() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slice52-over-64mib-metadata.sqlite");
+    let engine = Engine::open(&path).unwrap().engine;
+    engine
+        .write(&[
+            node("normal-doc", "src-normal", "regular body text"),
+            node("purge-doc", "src-purge", "row to purge under >64MiB metadata"),
+            node("huge-doc", "src-huge-body", &"b".repeat((2 << 20) + 128)),
+        ])
+        .unwrap();
+    engine
+        .transition(
+            "purge-doc",
+            fathomdb_engine::LifecycleState::Deleted,
+            Some("prepare purge".into()),
+        )
+        .unwrap();
+    engine.close().unwrap();
+
+    // Grow `_fathomdb_actuation_receipts` past the retired 64 MiB metadata ceiling (~71.7 MiB)
+    // to reproduce the catch-22 where ordinary writes/actuations bricked all erasures.
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let pad = format!("[\"{}\"]", "r".repeat(512 * 1024));
+    raw.execute_batch("BEGIN IMMEDIATE").unwrap();
+    {
+        let mut stmt = raw
+            .prepare(
+                "INSERT INTO _fathomdb_actuation_receipts(\
+                    operation_id, schema_version, request_sha256, operations_count, outcome, \
+                    reason_codes_json, affected_revision_ids_json, resulting_write_boundary, \
+                    pending_projection_write_cursors_json, closure_operation_ids_json, scope\
+                 ) VALUES(?1, 1, '0000000000000000000000000000000000000000000000000000000000000000', 1, \
+                    'committed', '[]', ?2, 1, '[]', '[]', '')",
+            )
+            .unwrap();
+        for idx in 0..140 {
+            stmt.execute(rusqlite::params![format!("op-{idx:04}"), &pad]).unwrap();
+        }
+    }
+    raw.execute_batch("COMMIT").unwrap();
+    let receipts_bytes: i64 = raw
+        .query_row(
+            "SELECT SUM(length(CAST(affected_revision_ids_json AS BLOB))) FROM _fathomdb_actuation_receipts",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(receipts_bytes > 64 << 20, "fixture must exceed 64 MiB metadata ({receipts_bytes} B)");
+    drop(raw);
+
+    let engine = Engine::open(&path).unwrap().engine;
+    // 1. Erasing a normal source succeeds even with >64 MiB metadata and a >2 MiB sibling node.
+    engine.erase_source("src-normal").expect("erase_source must succeed above 64 MiB metadata");
+    assert_eq!(
+        engine
+            .query_i64_col_for_test(
+                "SELECT count(*) FROM canonical_nodes WHERE source_id='src-normal'"
+            )
+            .unwrap(),
+        vec![0]
+    );
+    // 2. Erasing the >2 MiB canonical node itself succeeds cleanly (write/erase symmetry).
+    engine
+        .erase_source("src-huge-body")
+        .expect("erase_source must succeed on >2 MiB canonical node");
+    assert_eq!(
+        engine
+            .query_i64_col_for_test(
+                "SELECT count(*) FROM canonical_nodes WHERE source_id='src-huge-body'"
+            )
+            .unwrap(),
+        vec![0]
+    );
+    // 3. Purging a deleted node also succeeds above 64 MiB metadata.
+    engine.purge("purge-doc").expect("purge must succeed above 64 MiB metadata");
+    assert_eq!(
+        engine
+            .query_i64_col_for_test(
+                "SELECT count(*) FROM canonical_nodes WHERE logical_id='purge-doc'"
             )
             .unwrap(),
         vec![0]

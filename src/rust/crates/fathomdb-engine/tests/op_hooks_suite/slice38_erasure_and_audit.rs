@@ -1,7 +1,7 @@
 //! 0.8.31 Slice 20 (`PROPERTY-SCHEMA`) — Layer 4 RED/GREEN suite for:
 //! - `ExportClass` + `sqlite_master` completeness audit (positive + negative)
 //! - Inline/indexed property physical erasure (Autonomous & ExplicitMaintenance),
-//!   `physical_erasure::admission::envelope` `properties` byte accounting, and
+//!   write/erase symmetry for `> 2 MiB` edge `properties`, and
 //!   `data_plane_integrity` `canonical_property_values` verification (node + edge)
 //! - W12 Ask 3a (Autonomous two-truncate ordering)
 //! - W12 Ask 3b (`completed_pending_erasure` & cross-source audit guard)
@@ -536,7 +536,8 @@ fn slice38_properties_physical_erasure_autonomous_and_explicit() {
         }
     }
 
-    // (3) `physical_erasure::admission::envelope` counts `properties` bytes on nullable-body edges.
+    // (3) Slice 52 write/erase symmetry: a nullable-body edge with >2 MiB `properties`
+    // is admitted at write time and must erase cleanly rather than bricking `physical_admission`.
     {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join(format!("envelope-props{SQLITE_SUFFIX}"));
@@ -554,24 +555,21 @@ fn slice38_properties_physical_erasure_autonomous_and_explicit() {
                 "src-huge",
                 "a",
                 "b",
-                None, // body is NULL — only `properties` exceeds the 2 MiB single-row cap!
+                None,
                 props(&[("blob_prop", PropertyValue::String(huge_prop))]),
             )])
             .expect("write huge nullable-body edge");
-        let err =
-            engine.erase_source("src-huge").expect_err("envelope must refuse >2 MiB properties");
-        assert!(
-            matches!(err, EngineError::ErasureIncomplete { ref stage, .. } if stage == "physical_admission"),
-            "expected physical_admission refusal, got {err:?}"
-        );
+        engine
+            .erase_source("src-huge")
+            .expect("write/erase symmetry: >2 MiB edge properties must erase cleanly");
         assert_eq!(
             engine
                 .query_i64_col_for_test(
                     "SELECT COUNT(*) FROM canonical_edges WHERE source_id='src-huge'"
                 )
                 .unwrap(),
-            vec![1],
-            "envelope refusal must leave rows untouched"
+            vec![0],
+            "huge nullable-body edge must be completely erased"
         );
         engine.close().expect("close");
     }

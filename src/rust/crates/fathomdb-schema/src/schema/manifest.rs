@@ -43,6 +43,8 @@ pub struct TableManifestEntry {
     pub export_class: TableExportClass,
     pub guard_canonical_custom_triggers: bool,
     pub guard_projection_custom_triggers: bool,
+    /// Classifies erasure-adjacent metadata/audit tables in the schema manifest
+    /// (`0.8.36` Slice 52 retired the global `64 MiB` admission scan that previously summed these).
     pub physical_erasure_metadata: bool,
 }
 

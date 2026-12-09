@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 
 mod admission;
 pub(crate) use admission::{
-    certify_plain_write, closure_safe_boundary, envelope, guard_plain_write,
+    certify_plain_write, check_target_cursor_count, closure_safe_boundary, envelope,
+    guard_plain_write, MAX_TARGET_CURSORS,
 };
 
 const ROOT_KEY: &str = "_fathomdb_physical_erasure";
@@ -155,6 +156,7 @@ pub(crate) fn root(c: &Connection) -> Result<Option<RootDebt>, EngineError> {
                 && (debt.safe_boundary < debt.boundary || debt.safe_boundary > i64::MAX as u64))
             || debt.boundary > i64::MAX as u64
             || debt.generation > i64::MAX as u64
+            || debt.cursors.len() > MAX_TARGET_CURSORS
             || !ordered(&debt.cursors)
             || !ordered(&debt.vectors)
             || debt.cursors.iter().any(|id| *id as u64 > debt.boundary)
@@ -236,6 +238,7 @@ pub(crate) fn capture(
     let mut cursors = cursors.to_vec();
     cursors.sort_unstable();
     cursors.dedup();
+    check_target_cursor_count(cursors.len())?;
     let mut vectors = Vec::new();
     for cursor in &cursors {
         vectors.extend(
@@ -259,9 +262,6 @@ pub(crate) fn capture(
         redacted: false,
         blocker: None,
     };
-    if debt.cursors.len() > 16_384 {
-        return Err(admission::refused());
-    }
     admission::capture_denial(c, &mut debt)?;
     Ok(debt)
 }
@@ -949,5 +949,42 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    #[test]
+    fn root_rejects_persisted_debt_exceeding_max_target_cursors() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE _fathomdb_open_state(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        )
+        .unwrap();
+        store(
+            &c,
+            FTS_KEY,
+            &Sanitation { version: 1, phase: "cleaning".into(), family: 0, started: false },
+        )
+        .unwrap();
+        let hex64 = "0".repeat(64);
+        let cursors: Vec<i64> = (1_i64..=(MAX_TARGET_CURSORS as i64 + 1)).collect();
+        let debt = RootDebt {
+            ticket: None,
+            version: 2,
+            retry: hex64.clone(),
+            cursors,
+            vectors: Vec::new(),
+            boundary: MAX_TARGET_CURSORS as u64 + 1,
+            generation: 1,
+            closures: Vec::new(),
+            safe_boundary: MAX_TARGET_CURSORS as u64 + 1,
+            denied_sources: vec![hex64],
+            denied_identities: Vec::new(),
+            redacted: false,
+            blocker: None,
+        };
+        store(&c, ROOT_KEY, &debt).unwrap();
+        assert!(
+            matches!(root(&c), Err(EngineError::Storage)),
+            "persisted RootDebt with > MAX_TARGET_CURSORS must fail closed as EngineError::Storage"
+        );
     }
 }

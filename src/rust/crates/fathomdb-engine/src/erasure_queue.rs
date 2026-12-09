@@ -213,7 +213,7 @@ fn decode(raw: &str) -> Result<Request, EngineError> {
         || (!identity_free
             && r.selector.as_ref().is_none_or(|selector| validate_selector(selector).is_err()))
         || (!identity_free && r.status.target_count != r.scope.cursors.len() as u64)
-        || r.status.target_count > 16384
+        || r.status.target_count > physical_erasure::MAX_TARGET_CURSORS as u64
         || (matches!(r.status.phase, ErasurePhase::Queued | ErasurePhase::WithdrawnBeforeRemoval)
             != (r.status.logical_state == ErasureLogicalState::UnchangedByThisRequest))
     {
@@ -231,7 +231,7 @@ fn decode(raw: &str) -> Result<Request, EngineError> {
                 || r.scope != Scope::default()
                 || r.cut != 0
                 || !r.originals.is_empty()))
-        || r.scope.cursors.len() > 16384
+        || r.scope.cursors.len() > physical_erasure::MAX_TARGET_CURSORS
         || !r.scope.cursors.windows(2).all(|v| v[0] < v[1])
         || r.scope
             .sources
@@ -551,6 +551,11 @@ pub(crate) fn preview(
             }
         }
     }
+    scope.cursors.sort_unstable();
+    scope.cursors.dedup();
+    if scope.cursors.len() > physical_erasure::MAX_TARGET_CURSORS {
+        return Err(error(MaintenanceError::UnsupportedScope));
+    }
     let revisions = node_cursors
         .iter()
         .map(|v| dependency_closure::source_revision_for_cursor(c, scope_name, *v))
@@ -565,7 +570,7 @@ pub(crate) fn preview(
     }
     scope.cursors.sort_unstable();
     scope.cursors.dedup();
-    if scope.cursors.len() > 16384 {
+    if scope.cursors.len() > physical_erasure::MAX_TARGET_CURSORS {
         return Err(error(MaintenanceError::UnsupportedScope));
     }
     let cursors = serde_json::to_string(&scope.cursors).map_err(|_| EngineError::Storage)?;
@@ -1072,6 +1077,7 @@ impl ErasureMaintenance {
                 Err(EngineError::ErasureIncomplete { stage, .. }) => {
                     let mut request = load(c, ticket)?.ok_or(EngineError::Storage)?;
                     request.status.blocker = Some(match stage.as_str() {
+                        "physical_admission" => ErasureBlocker::ResourceEnvelopeChanged,
                         "telemetry_redaction" => ErasureBlocker::OriginalSinkUnavailable,
                         _ => ErasureBlocker::WalCheckpoint,
                     });

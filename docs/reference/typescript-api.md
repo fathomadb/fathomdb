@@ -85,10 +85,14 @@ Open or create a FathomDB database at `path`.
   - `createIfMissing` (`boolean`, default `true`) — `true` creates a fresh
     database when `path` is absent or zero-length; `false` rejects missing or
     zero-length paths with `DatabaseNotFoundError` without creating a file.
-  - `migrate` (`boolean`, default `false`) — opt into standing offline
-    migration (`37 -> 38 -> 39 -> 40`) before opening an existing non-empty
-    Schema 37–39 database (`false` enforces strict `CurrentOnly` Schema 40
-    admission).
+  - `migrate` (`boolean`, default `false`) — opt into standing open-time
+    migration before opening an existing non-empty database (`false` enforces
+    strict `CurrentOnly` admission). Under `ADR-0.8.36` (`H2`), legacy
+    pre-Schema-`41` (`37..=40`) `vec0` stores require offline
+    `fathomdb migrate --backup-dir <dir> <db_path>` and reject fail-closed with
+    `IncompatibleSchemaVersionError` when opened with SDK `migrate: true`;
+    `migrate: true` is a no-op on Schema `41` and handles future `41 -> 42+`
+    upgrades.
   - `migrateBackupDir` (`string`) — required explicit backup directory when
     `migrate: true` (must not equal the live database parent directory;
     omitting or passing an empty path rejects before touching the store).
@@ -363,7 +367,7 @@ written with no `logicalId` — use `eraseSource` below.
 ### `engine.eraseSource(sourceId: string) -> Promise<EraseReport>`
 
 **0.8.20.** Erase every canonical row carrying `sourceId`, together with its
-row-owned projections (FTS5, `vec0`, `search_index_v2`), then finish the erasure
+row-owned projections (FTS5, Path A packed-vector tables `_fathomdb_vector_*`, `search_index_v2`), then finish the erasure
 at rest — redact the erased ids from the telemetry sink and truncate the WAL.
 
 The **companion to `purge`, not a duplicate of it.** `purge` addresses a
@@ -873,8 +877,8 @@ G10 — a **closed** metadata filter (not an open DSL) for `engine.search`. Each
 present field constrains the vector branch in a single phase-1 KNN statement and
 constrains the text branch by the same metadata; omitted/all-`undefined` is the
 unfiltered path (byte-identical to the pre-filter query). `status` filters the
-vec0 `status` column, which ships an **empty-string sentinel only** (no real
-population source yet — vec0 TEXT metadata is not NULL-able), so a
+Path A vector `status` column, which ships an **empty-string sentinel only** (no real
+population source yet), so a
 `status: "open"`-style filter prunes every row until a population slice lands.
 `attributes` is ordered AND equality over declared `filterable` projections;
 its values are canonical text, so projected string `"1"` and number `1` both
@@ -1110,12 +1114,16 @@ reject with `WriteValidationError` and cross-scope evidence tokens reject with
   `pagesReclaimed === 0`) while still checkpointing WAL passively until rebuilt
   via `fathomdb export` and `fathomdb import`.
 - **Opt-in open-time migration (`Engine.open(path, { migrate: true, migrateBackupDir })`):**
-  Default `Engine.open` remains strictly `CurrentOnly` (Schema 40). Passing
-  `migrate: true` requires an explicit `migrateBackupDir` distinct from the
-  database parent directory (fail-closed if omitted) and upgrades committed
-  Schema 37–39 stores atomically with a SHA-256-verified backup while
-  preserving `phase='queued'` erasure requests. Failures reject with
-  `MigrationError` carrying typed `schemaVersionBefore`,
+  Default `Engine.open` remains strictly `CurrentOnly`. Passing `migrate: true`
+  requires an explicit `migrateBackupDir` distinct from the database parent
+  directory (fail-closed if omitted). Under `ADR-0.8.36` (`H2`), legacy
+  pre-Schema-`41` (`37..=40`) `vec0` stores require offline
+  `fathomdb migrate --backup-dir <dir> <db_path>` (only `fathomdb-cli` carries
+  `legacy-vec0-migrate`) and reject with `IncompatibleSchemaVersionError` under
+  SDK `migrate: true`; SDK `migrate: true` acts as a clean no-op on Schema `41`
+  and handles future `41 -> 42+` upgrades atomically with a SHA-256-verified
+  backup while preserving `phase='queued'` erasure requests. DDL failures reject
+  with `MigrationError` carrying typed `schemaVersionBefore`,
   `schemaVersionCurrent`, and `stepId` properties.
 
 ## See also

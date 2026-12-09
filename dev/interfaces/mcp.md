@@ -1,7 +1,7 @@
 ---
 title: MCP Server Interface (fathomdb-mcp)
-date: 2026-11-29
-target_release: 0.8.34
+date: 2026-12-09
+target_release: 0.8.36
 desc: Launch contract, JSON config, SC-01..SC-10 startup matrix, continuations/frozen_context, error model, and embedded Rust Adapter API for fathomdb-mcp
 blast_radius: src/rust/crates/fathomdb-mcp/**; dev/design/mcp-adapter/*.md; docs/reference/mcp.md; docs/guides/mcp-server.md
 status: locked
@@ -9,7 +9,7 @@ status: locked
 
 # MCP Server Interface (`fathomdb-mcp`)
 
-Authoritative server/runtime contract for `fathomdb-mcp` (`0.8.34`,
+Authoritative server/runtime contract for `fathomdb-mcp` (`0.8.36`,
 [`ADR-0.8.32-mcp-read-write-and-distribution.md`](../adr/ADR-0.8.32-mcp-read-write-and-distribution.md)
 and [`ADR-0.8.32-caller-scope-isolation.md`](../adr/ADR-0.8.32-caller-scope-isolation.md)).
 Behavioral requirements live in [`dev/design/mcp-adapter/requirements.md`](../design/mcp-adapter/requirements.md)
@@ -46,11 +46,11 @@ fathomdb-mcp --config <path.json> --check-config
 | Key | Type | Default | Rule |
 | --- | --- | --- | --- |
 | `stores` | object `name -> {path, create?, eager?, allow_writes?, scope?, sync_mode?, allowed_kinds?, allowed_node_kinds?, allowed_edge_kinds?, allowed_collections?}` | `{}` | `path` absolute or relative to config file. `create` (default `false`; requires `allow_writes: true`, `SC-03`) passes `OpenOptions.create_if_missing` (`EP-07`), mapping `DatabaseNotFound` to `unavailable/missing_file`. `eager` opens at launch. `allow_writes` (default `false`) requires non-empty writable `scope` (`SC-01`, `SC-02`). `scope` is a string shorthand or `{read: [...], write?: "..."}`. `sync_mode` (`"normal"` \| `"full"`) configures `OpenOptions::with_sync_mode` on write-enabled stores (`SC-03`, `SC-05`, `SC-06`). `allowed_*` are write-only allowlists (`SC-03`). |
-| `roots` | array of `{path, suffix?}` | `[]` | Existing directory; regular files directly inside ending in `suffix` (default `.sqlite`) matching store-name grammar. Non-recursive, no symlinks, strictly read-only (`SC-05`). Explicit `stores` wins over `roots`. |
+| `roots` | array of `{path, suffix?}` | `[]` | Existing directory; regular files directly inside ending in `suffix` (default `.sqlite`; rejects path separators `/`, `\` and parent traversal `..`) matching store-name grammar. Non-recursive, no symlinks, strictly read-only (`SC-05`). Explicit `stores` wins over `roots`. |
 | `default_store` | string \| null | `null` | Session default when `store` omitted; must be addressable (`SC-09`). |
 | `allow_writes` | bool | `false` | Global write posture (`SC-05` forbids pairing with `roots`). Legacy key `"write"` rejected (`SC-04`). |
 | `idle_timeout_secs` | int `>= 0` | `60` | `0` = never close (`MR-005.4`). |
-| `max_open_stores` | int | `1` | Must be `1` in `0.8.34` (`MR-005.7`; multiple `eager: true` rejected by `SC-07`). |
+| `max_open_stores` | int | `1` | Must be `1` in `0.8.36` (`MR-005.7`; multiple `eager: true` rejected by `SC-07`). |
 | `admission_cap` | int `1..=7` | `4` | In-flight calls per store incl. abandoned (`MR-033.2`); FIFO wait until deadline. |
 | `queue_limit` | int `>= 1` | `32` | Max waiting callers per store (`busy/admission`, `queue_full` when full). |
 | `call_deadline_ms` | int `>= 100` | `10000` | Bounds wait for store open/permit (`busy/admission`, `deadline`). Does not abort started calls. |
@@ -111,7 +111,7 @@ panicking handlers return JSON-RPC errors (`MR-002.2`).
 | `not_found` | `not_found` | Missing record (`fetch`) or nondisclosing cross-scope reference (`AC32-MCP-SAFETY-04`) |
 | `conflict` | `stale_write_boundary`, `operation_id_conflict`, `state_drift`, `lifecycle_conflict` | CAS mismatch (`observed_write_boundary`), differing `operation_id` replay, frozen drift, lifecycle conflict |
 | `not_ready` | `opening`, `reopening`, `draining`, `embedder_not_ready`, `vector_disabled` | Open/drain readiness or missing/disabled vector embedder |
-| `unavailable` | `open_failed`, `database_locked`, `corrupt`, `migration_refused`, `missing_file` | Store open failure (`MR-003.3`) |
+| `unavailable` | `open_failed`, `database_locked`, `corrupt`, `migration_refused` (remedy directs operators to offline `fathomdb migrate`), `missing_file` | Store open failure (`MR-003.3`) |
 | `timeout` | `deadline`, `cancelled` | Exceeded `run_limit_ms` (abandoned call retains permit until engine returns) or client cancellation |
 | `busy` | `admission`, `store_switch` | Permit wait failed (`busy` carries `reason` in `{"queue_full", "deadline", "engine_overloaded"}`, `in_flight`, `queued`, `abandoned`, `stuck`; no `retry_after_ms`) or open store busy |
 | `internal` | `internal`, `panic` | Unexpected internal error (never contains record content) |

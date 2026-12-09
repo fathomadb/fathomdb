@@ -128,36 +128,45 @@ environment set. This configuration is unqualified and is excluded from the
 0.8.35 release qualification scope. Generic AArch64 CPU support and the separately
 qualified classic Jetson route keep their existing scope.
 
-## SQLite + sqlite-vec
+## SQLite and Path A vector storage
 
-- Engine uses SQLite **FTS5** + the
-  [`sqlite-vec`](https://github.com/asg017/sqlite-vec) extension.
-- Wheels and platform `.node` binaries statically link a compatible
-  build of `sqlite-vec`.
+- Engine uses SQLite **FTS5** plus FathomDB's Schema `41` Path A normal SQLite
+  packed-BLOB vector tables (`_fathomdb_vector_*`) and pure-Rust AVX2/NEON SIMD
+  kernels (`fathomdb-vector-simd`).
+- Official SDK wheels, npm `.node` binaries, `fathomdb-sdk`, `fathomdb-mcp`,
+  and `fathomdb-inspector` ship **zero `sqlite-vec`**. Only `fathomdb-cli`
+  enables optional `legacy-vec0-migrate` (`sqlite-vec` `0.1.9`) so offline
+  `fathomdb migrate` can read legacy pre-Schema-`41` `vec0` stores during
+  `37..=40 -> 41` upgrades (`ADR-0.8.36` `H2`).
 - Rust/source builds use bundled SQLite through `rusqlite` 0.41.1 /
-  `libsqlite3-sys` 0.39.1 (SQLite 3.54.1), and `sqlite-vec` 0.1.9 through the
-  Rust dependency. Ordinary builds do not require system SQLite headers or
-  a separately installed extension. CUDA source builds retain toolkit/linker
-  requirements described in the installation guides.
+  `libsqlite3-sys` 0.39.1 (SQLite 3.54.1). Ordinary builds do not require
+  system SQLite headers or a separately installed extension. CUDA source builds
+  retain toolkit/linker requirements described in the installation guides.
 
 ## On-disk schema
 
 The **0.8.35** release sets `SCHEMA_VERSION` to **40** (`0.8.32` used
-**39**). A missing or
-zero-length path bootstraps directly at schema 40 with
-`PRAGMA auto_vacuum = INCREMENTAL`. Existing Schema 37–39 stores upgraded in
-place retain `PRAGMA auto_vacuum = NONE` until rebuilt via `fathomdb export` and
-`fathomdb import` (which defaults to `--auto-vacuum incremental`). By default (`CurrentOnly`), a non-empty
-database opens only when its effective committed `PRAGMA user_version` is
-exactly 40; older, future, and non-empty zero-version databases are rejected
-before product mutation. There is no default automatic migration on
-`Engine::open` (and `fathomdb-mcp` remains strictly `CurrentOnly`); committed
-Schema 37, 38, and 39 databases upgrade explicitly offline through
-`fathomdb migrate --backup-dir <dir> <db_path>` (followed by
-`fathomdb doctor check-integrity --full`) or via opt-in SDK
-`Engine.open(..., migrate=True, migrate_backup_dir=...)` (see the
-[CLI reference](../reference/cli.md)). Pre-37 formats have no in-place upgrade
-path.
+**39**; `0.8.36` moves to Schema **41** Path A packed-BLOB vector storage). A
+missing or zero-length path bootstraps directly at the release's current schema
+with `PRAGMA auto_vacuum = INCREMENTAL`. Existing Schema 37–39 stores upgraded
+in place retain `PRAGMA auto_vacuum = NONE` until rebuilt via `fathomdb export`
+and `fathomdb import` (which defaults to `--auto-vacuum incremental`). By
+default (`CurrentOnly`), a non-empty database opens only when its effective
+committed `PRAGMA user_version` matches the build's `SCHEMA_VERSION`; older,
+future, and non-empty zero-version databases are rejected before product
+mutation. There is no default automatic migration on `Engine::open` (and
+`fathomdb-mcp` remains strictly `CurrentOnly`):
+
+- Upgrading legacy pre-Schema-`41` (`37..=40`) `vec0` stores to Schema `41`
+  requires offline `fathomdb migrate --backup-dir <dir> <db_path>` (followed by
+  `fathomdb doctor check-integrity --full`), because only `fathomdb-cli` carries
+  `legacy-vec0-migrate`.
+- Under `ADR-0.8.36` (`H2`), opt-in SDK `Engine.open(..., migrate=True, migrate_backup_dir=...)`
+  / `OpenOptions::with_migrate` refuses `< 41` `vec0` stores fail-closed with
+  `IncompatibleSchemaVersionError`, acts as a clean no-op on Schema `41`, and
+  remains standing for future `41 -> 42+` upgrades (see the
+  [CLI reference](../reference/cli.md)). Pre-37 formats have no in-place
+  upgrade path.
 
 ## Storage stack and durability boundary (0.8.35)
 
@@ -209,7 +218,7 @@ This decouples embedder-protocol stability from binding cadence.
 | Search results are ordered by **RRF fusion**, not union-dedup | re-baseline any pinned result ordering |
 | `valid_from >= valid_until` is refused with a **message-less** `WriteValidationError` (was `InvalidArgumentError` carrying both bounds) | validate the pair before calling |
 | A projection spec with `fts` / `vector` but no `searchable` role is refused | add the role, or name the projection in `drop` |
-| Default open does not auto-migrate older non-empty databases | upgrade committed Schema 37, 38, or 39 stores offline with `fathomdb migrate --backup-dir <dir> <db_path>` (or opt-in SDK `migrate=True, migrate_backup_dir=...`), or create a fresh Schema 40 database and re-ingest for `< 37` |
+| Default open does not auto-migrate older non-empty databases | upgrade committed Schema `37..=40` `vec0` stores offline to Schema `41` with `fathomdb migrate --backup-dir <dir> <db_path>` (SDK `migrate=True, migrate_backup_dir=...` refuses `< 41` fail-closed under `ADR-0.8.36` `H2` and handles future `41 -> 42+` upgrades), or create a fresh database and re-ingest for `< 37` |
 
 The [CHANGELOG](https://github.com/fathomadb/fathomdb/blob/main/CHANGELOG.md)
 is the authoritative list.
@@ -230,8 +239,9 @@ Clients evaluating FathomDB for performance-sensitive workloads should still
 measure on their own corpus and hardware rather than treating a release-gate
 number as a service-level objective.
 
-Vector retrieval is a **full scan** over `sqlite-vec` (1-bit sign-quant
-bit-KNN, then an f32 rerank of the shortlist) — **there is no ANN
+Vector retrieval is a **full scan** over Path A packed-BLOB SQLite tables via
+pure-Rust AVX2/NEON SIMD (`fathomdb-vector-simd`: 1-bit sign-quantized bit-KNN
+followed by an exact `f32` rerank of the shortlist) — **there is no ANN
 index**, so latency grows with corpus size rather than staying flat.
 See `dev/test-plan.md` and the release status for the maintained acceptance and
 attribution records.

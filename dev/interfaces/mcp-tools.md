@@ -1,7 +1,7 @@
 ---
 title: MCP Tools, Envelope & Field Census (fathomdb-mcp)
-date: 2026-11-29
-target_release: 0.8.34
+date: 2026-12-09
+target_release: 0.8.36
 desc: Common tool arguments, compact text grammar, serialized field census, hints vocabulary, and all 7 read + 2 opt-in write tool schemas for fathomdb-mcp
 blast_radius: src/rust/crates/fathomdb-mcp/**; dev/interfaces/mcp.md; docs/reference/mcp.md
 status: locked
@@ -46,15 +46,21 @@ exact UTF-8 bytes.
 | `fetch` item error | `error q <class>/<code> message=q remedy=q [candidates=j] [detail=q] [busy=j]`. |
 | `expand` | Header + ordered `q kind=q hop=N edge=q[ cut] \| <body>` + degradation + hints. |
 | `feedback` | Header (`store/epoch/validity/status/[reason]/tokens`) + degradation. |
+| `actuate` / `put_latest_state` | `actuate store=q epoch=N validity_instant=N operation_id=q outcome=<word> [resulting_write_boundary=N] [state=j] tokens=U/M[ cut]`. |
 | top-level error | `error <class>/<code> message=q remedy=q [candidates=j] [detail=q] [busy=j] [argument=q accepted=j] [refs_not_in_response=j] [refs_omitted=N]`. |
 
 Token fit: compact `used_tokens = ceil(len_utf8(T(u))/4)`; structured fit
 `ceil(2*len_utf8(S(u))/4) <= max_tokens` (converges within 4 renders;
-`list_stores`/`use_store` unbudgeted). Search drops trailing whole hits (never
-recutting snippets), retrying without hints if hints lose all hits; fetch cuts
-UTF-8 prefixes without dropping items (refusing `bad_argument` if mandatory
-items cannot fit); expand cuts longest bodies first then drops trailing targets
-(`bound = "budget"`).
+`list_stores`/`use_store` unbudgeted). Only `max_tokens`-accepting tools
+(`search`, `fetch`, `expand`) enforce `used_tokens <= max_tokens` (refusing
+mandatory-metadata overflow with `bad_argument`): search drops trailing whole
+hits (never recutting snippets), retrying without hints if hints lose all hits;
+fetch cuts UTF-8 prefixes without dropping items (refusing `bad_argument` if
+mandatory items cannot fit); expand cuts longest bodies first then drops
+trailing targets (`bound = "budget"`). Fixed-receipt and full-orientation tools
+without a `max_tokens` argument (`orient`, `feedback`, `actuate`,
+`put_latest_state`) report `budget.{max_tokens, used_tokens, cut: false}`
+truthfully without failing when `used_tokens > default_max_tokens`.
 
 ### Serialized field census (`field_census.rs`)
 
@@ -146,19 +152,21 @@ Exposed in `tools/list` (`9` tools total) only when at least one store enables
 read-only profiles/stores fails with `invalid_request/writes_disabled` and zero
 mutation:
 
-1. **`actuate(store?, operation_id, expected_write_boundary?, operations, hints?)`:**
+1. **`actuate(store?, operation_id, expected_write_boundary?, decision_policy_id?, operations, hints?)`:**
    Strict-only bounded `ActuationBatchV1` (`1..=128` operations per batch,
    matching the engine `actuate` contract) supporting `PutCanonicalNode`,
    `PutDerivedNode`, `PutDerivedEdge`, `RegisterSourceDependency`,
-   `TransitionLifecycle`, and `PutLatestState`. Enforces `allowed_*` metadata,
-   per-canonical-path write serialization (`AC32-MCP-SAFETY-01`), idempotent
-   `(store, scope, operation_id)` replay (`AC32-MCP-SAFETY-02`), atomic CAS
-   `expected_write_boundary` (`AC32-MCP-SAFETY-03`), scope isolation
-   (`AC32-MCP-SAFETY-04`), and atomic rollback (`AC32-MCP-SAFETY-05`).
-2. **`put_latest_state(store?, operation_id, collection, record_key, payload_json, expected_write_boundary?, hints?)`:**
+   `TransitionLifecycle`, and `PutLatestState`. Optional `decision_policy_id`
+   attaches a caller policy identifier to the actuation receipt. Enforces
+   `allowed_*` metadata, per-canonical-path write serialization
+   (`AC32-MCP-SAFETY-01`), idempotent `(store, scope, operation_id)` replay
+   (`AC32-MCP-SAFETY-02`), atomic CAS `expected_write_boundary`
+   (`AC32-MCP-SAFETY-03`), scope isolation (`AC32-MCP-SAFETY-04`), and atomic
+   rollback (`AC32-MCP-SAFETY-05`).
+2. **`put_latest_state(store?, operation_id, collection, record_key, payload_json, expected_write_boundary?, decision_policy_id?, hints?)`:**
    Ergonomic `latest_state` checkpoint tool delegating atomically to
-   `ActuationBatchV1` (`PutLatestState`) under identical safety and
-   `allowed_collections` guarantees.
+   `ActuationBatchV1` (`PutLatestState`) under identical safety, optional
+   `decision_policy_id`, and `allowed_collections` guarantees.
 
 Change feeds (`EP-16`) remain deferred. Recovery, erasure, migration, bulk
 non-strict writes, and raw SQL remain permanently forbidden

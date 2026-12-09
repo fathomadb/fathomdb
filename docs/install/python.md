@@ -18,8 +18,11 @@ required on supported platforms).
   - macOS `x86_64-apple-darwin`
   - macOS `aarch64-apple-darwin`
   - Windows `x86_64-pc-windows-msvc`
-- Official wheels bundle SQLite and statically link `sqlite-vec`; no system
-  SQLite headers or separate extension installation are needed.
+- Official SDK wheels bundle SQLite and FathomDB's pure-Rust SIMD vector
+  engine (`fathomdb-vector-simd`) over normal SQLite tables with zero
+  `sqlite-vec` dependency; no system SQLite headers or separate extension
+  installation are needed. (`fathomdb-cli` ships `legacy-vec0-migrate` solely
+  for offline `< 41 -> 41` migration.)
 
 ### Prebuilt wheel matrix (embedder, cross-encoder, CUDA, and glibc)
 
@@ -55,8 +58,8 @@ pip install 'fathomdb[cli]==0.8.35'
 
 You can also install the CLI from crates.io via
 `cargo install fathomdb-cli --version '=0.8.35' --locked`. See the
-[CLI reference](../reference/cli.md) for offline Schema `37 -> 38 -> 39 -> 40`
-upgrades.
+[CLI reference](../reference/cli.md) for offline `fathomdb migrate` upgrades
+(required for legacy pre-Schema-`41` `vec0` stores upgrading to Schema `41`).
 
 ### MCP server extra (`fathomdb[mcp]`)
 
@@ -153,10 +156,11 @@ for a richer walkthrough.
 
 ## Troubleshooting
 
-- **SQLite or extension load errors** — official wheels bundle SQLite and
-  `sqlite-vec`. Verify the exact wheel/platform and environment rather than
-  installing unrelated system SQLite libraries. Source builds use the pinned
-  bundled Rust dependencies and need supported C/C++ build tools.
+- **SQLite or native module load errors** — official SDK wheels bundle SQLite
+  and pure-Rust Path A SIMD vector search (zero `sqlite-vec` extension). Verify
+  the exact wheel/platform and environment rather than installing unrelated
+  system SQLite libraries. Source builds use the pinned bundled Rust
+  dependencies and need supported C/C++ build tools.
 - **Native build failure** — verify the checkout and the declared Rust
   1.95.0 toolchain, then rerun the source-build entry point for that checkout.
   Install the native extension through the checkout's documented build entry point.

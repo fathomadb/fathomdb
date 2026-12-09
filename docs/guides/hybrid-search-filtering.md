@@ -62,10 +62,10 @@ candidate cap and ranking; unrelated ineligible rows do not consume that cap.
 This optimization preserves actual record provenance and original fusion ranks.
 Other query shapes retain their applicable fallback routes.
 
-> **`status` caveat.** `status` is wired end-to-end but ships an **empty-string
-> sentinel only** — as of 0.8.20 there is still no real population source (vec0
-> TEXT metadata columns cannot be NULL). A `status="open"`-style filter
-> therefore prunes every row until a later release populates it.
+> **`status` caveat.** `status` is wired end-to-end against the Path A vector
+> `status` column and ships an **empty-string sentinel only** — there is no
+> real population source yet. A `status="open"`-style filter therefore prunes
+> every row until a later release populates it.
 
 `attributes` is available across the three SDKs for declared `filterable`
 projections. It takes ordered `(projection_name, canonical_text)` equality

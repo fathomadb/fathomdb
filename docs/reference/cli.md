@@ -17,7 +17,9 @@ The CLI exposes five roots:
   lossy / non-bit-preserving root.
 - `fathomdb migrate` (`--backup-dir <dir> [--allow-current]`,
   `--plan | --dry-run [--allow-current]`, or `--restore <backup>`) — offline,
-  backup-verified Schema `37 -> 38 -> 39 -> 40` upgrade root (`0.8.35`).
+  backup-verified Schema `37..=40 -> 41` upgrade root (`0.8.35` upgraded
+  `37..=39 -> 40`; `fathomdb-cli` carries `legacy-vec0-migrate` for offline
+  pre-`41` `vec0` -> Schema `41` Path A upgrades).
 - `fathomdb export` / `fathomdb import` — streaming `fathomdb.logical-export/v2`
   logical export and import roots (`0.8.35`).
 
@@ -134,11 +136,12 @@ wheel installable via `pip install 'fathomdb[cli]==0.8.35'`
 keeping the base `fathomdb` SDK package free of console scripts).
 
 For source builds, use the [Rust install procedure](../install/rust.md).
-Default 0.8.35 opens require a fresh or already-current schema-40 database;
-an older non-empty database is rejected before product mutation. Upgrade
-committed schema-37, 38, or 39 stores explicitly offline using
-`fathomdb migrate --backup-dir <dir> <db_path>` (or via opt-in SDK
-`Engine.open(..., migrate=True, migrate_backup_dir=...)`).
+Default opens require a fresh or already-current database; an older non-empty
+database is rejected before product mutation. Upgrade committed Schema
+`37..=40` `vec0` stores explicitly offline to Schema `41` using
+`fathomdb migrate --backup-dir <dir> <db_path>` (under `ADR-0.8.36` `H2`, SDK
+`Engine.open(..., migrate=True, migrate_backup_dir=...)` refuses pre-`41`
+stores fail-closed and applies to future `41 -> 42+` upgrades).
 
 ### GPU and platform diagnostics
 
@@ -274,7 +277,7 @@ See [Erasure](../operations/erasure.md) for the full erasure boundary.
 fathomdb recover --accept-data-loss
   [--truncate-wal]
   [--complete-erasures]
-  [--rebuild-vec0]
+  [--rebuild-vectors]
   [--rebuild-projections]
   [--excise-source <id>]
   [--excise-collection <name> --excise-record-key <key>]
@@ -335,20 +338,23 @@ fathomdb migrate --plan | --dry-run [--allow-current] [--json] <db_path>
 fathomdb migrate --restore <backup> [--json] <db_path>
 ```
 
-Upgrades a quiescent committed Schema `37`, `38`, or `39` database offline to
-Schema `40` (`37 -> 38 -> 39 -> 40`) via the standing `MigrationChainRunner`
-(`0.8.35`). Default `Engine::open` remains strictly `CurrentOnly`
-(`user_version == 40`); applications may also opt in explicitly via
-`Engine.open(..., migrate=True, migrate_backup_dir=...)`.
+Upgrades a quiescent committed Schema `37`, `38`, `39`, or `40` database
+offline to Schema `41` (`37 -> 38 -> 39 -> 40 -> 41`, `S41-PATH-A-VECTOR`;
+`0.8.35` upgraded `37..=39 -> 40`) via the standing `MigrationChainRunner`.
+Default `Engine::open` remains strictly `CurrentOnly`; under `ADR-0.8.36`
+(`H2`), offline `fathomdb migrate` is required for legacy pre-Schema-`41`
+`vec0` stores (only `fathomdb-cli` carries `legacy-vec0-migrate`), while SDK
+`Engine.open(..., migrate=True, migrate_backup_dir=...)` refuses `< 41` stores
+fail-closed and remains standing for future `41 -> 42+` upgrades.
 
 Execution guarantees:
 
 1. Acquires `<db_path>.lock` exclusively (`exit 71` when held; refuses
    symlink/reparse-point `.lock` sidecars) and refuses non-empty rollback
    journals.
-2. Verifies integrity and dispatches on `PRAGMA user_version`: `37`, `38`, and
-   `39` chain forward to `40` (`exit 70` on `36` and earlier, `40` unless
-   `--allow-current`, `41+`, or corrupt inputs). `--plan` / `--dry-run`
+2. Verifies integrity and dispatches on `PRAGMA user_version`: `37..=40` chain
+   forward to `41` (`exit 70` on `36` and earlier, current schema unless
+   `--allow-current`, `42+`, or corrupt inputs). `--plan` / `--dry-run`
    inspects the pending chain without mutating the store; `--restore` restores
    a verified backup.
 3. Fails closed (`exit 70`, `E_MIGRATE_PENDING_ERASURE`) before backup or DDL if
@@ -362,8 +368,10 @@ Execution guarantees:
    `superseded_edge_endpoints > 0`.
 5. Checkpoints WAL (`TRUNCATE`, `busy == 0`), writes a SHA-256-verified backup
    and `.sha256` receipt into `--backup-dir` without overwriting prior backups.
-6. Applies each pending step (`STEP_38_SQL`, `STEP_39_SQL` + 8-column `vec0`
-   reshape, `STEP_40_SQL` creating `_fathomdb_schema_migrations`) atomically,
+6. Applies each pending step (`STEP_38_SQL`, `STEP_39_SQL`, `STEP_40_SQL`
+   creating `_fathomdb_schema_migrations`, and `STEP_41_SQL` migrating legacy
+   `vector_default` into Path A `_fathomdb_vector_*` packed tables with
+   `DELETE` before `DROP TABLE` under `PRAGMA secure_delete = ON`) atomically,
    recording step checksums in `_fathomdb_schema_migrations`.
 7. Verifies current-schema admission and runs post-upgrade
    `check-integrity --full` (`exit 0` clean, `exit 65` if findings exist).

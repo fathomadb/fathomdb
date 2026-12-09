@@ -1,7 +1,9 @@
 # FathomDB
 
 FathomDB is an embedded retrieval and graph data system for applications and
-agents. It combines SQLite, FTS5, and `sqlite-vec` in your process: open a
+agents. It combines SQLite, FTS5, and pure-Rust SIMD vector search
+(`fathomdb-vector-simd` over Path A packed-BLOB SQLite tables in Schema `41`,
+with zero `sqlite-vec` in SDK/wheel/npm/MCP builds) in your process: open a
 local database file, write records with provenance, and retrieve them through
 the Python, TypeScript, or Rust application SDK.
 
@@ -49,13 +51,16 @@ business, knowledge management and personal agent examples.
   server (`allow_writes: false` default, opt-in per-store writes with bound
   scope, startup conflict guards, and bounded read/evidence/graph/write tools).
 - **Operations & durability:** a separate CLI (`doctor`, `recover`, `export` /
-  `import`, and offline `migrate` for `37 -> 38 -> 39 -> 40` upgrades) for
-  integrity inspection, logical backup/restore/rebuild, schema upgrade, and
-  explicit recovery, paired with governed SDK `backup` / `compact`, opt-in SDK
-  open-time migration, and declared `SyncMode` (`"normal"` default / `"full"`
-  opt-in) WAL durability across writer and projection connections. Fresh
-  Schema 40 stores bootstrap with `PRAGMA auto_vacuum = INCREMENTAL` (in-place
-  migrated legacy stores retain `NONE` until rebuilt via `export` / `import`).
+  `import`, and offline `migrate` for `37..=40 -> 41` upgrades — `37..=39 -> 40`
+  in `0.8.35`) for integrity inspection, logical backup/restore/rebuild, schema
+  upgrade, and explicit recovery, paired with governed SDK `backup` / `compact`,
+  opt-in SDK open-time migration (under `ADR-0.8.36` `H2`, legacy pre-Schema-`41`
+  `vec0` stores require offline `fathomdb migrate` and are refused fail-closed
+  by SDK `migrate=True`, which remains standing for future `41 -> 42+` upgrades),
+  and declared `SyncMode` (`"normal"` default / `"full"` opt-in) WAL durability
+  across writer and projection connections. Fresh stores bootstrap with
+  `PRAGMA auto_vacuum = INCREMENTAL` (in-place migrated legacy stores retain
+  `NONE` until rebuilt via `export` / `import`).
 
 The three application SDKs share governed operations and option defaults with
 language-specific naming, calling conventions, and error handling. Rust uses
@@ -144,10 +149,11 @@ GitHub Releases binaries.
 
 Use the [CLI reference](docs/reference/cli.md) and
 [integrity inspection guide](docs/operations/integrity-inspection.md) before
-operating on a store (including offline `fathomdb migrate --backup-dir <dir> <db_path>`
-upgrades to Schema 40). Application SDKs do not expose lossy recovery or raw
-SQL (opt-in open-time migration requires an explicit `migrate_backup_dir`, and
-restore remains CLI-only).
+operating on a store (including offline `fathomdb migrate --backup-dir <dir> <db_path>`,
+required for pre-Schema-`41` `vec0` -> Schema `41` upgrades under `ADR-0.8.36`
+`H2`). Application SDKs do not expose lossy recovery or raw SQL (opt-in
+open-time migration requires an explicit `migrate_backup_dir`, refuses `< 41`
+stores fail-closed on Schema `41` builds, and restore remains CLI-only).
 
 ## Develop and contribute
 

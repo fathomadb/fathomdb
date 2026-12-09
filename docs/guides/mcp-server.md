@@ -86,7 +86,7 @@ extra tools:
    `artifact_revision_id`, caller-scope filtering, and typed `state_drift`,
    `erased`, `truncated`, or `unavailable` outcomes matching `fathomdb-sdk`.
 
-Frozen contexts in `fathomdb-mcp` use Schema 39 partitioned visibility
+Frozen contexts in `fathomdb-mcp` use Schema 39+ partitioned visibility
 validation directly rather than comparing global visibility counters or
 expiring handles on idle store reopen. Disjoint-`kind` writes,
 `append_only_log` / `latest_state` updates, and mutations (including
@@ -125,11 +125,13 @@ tools by adding `actuate` and `put_latest_state`:
   different payload fails atomically with `conflict/operation_id_conflict`.
 - Pass `expected_write_boundary` (from the live `state.canonical_write_boundary`
   envelope field) for compare-and-swap preconditions (`conflict/stale_write_boundary`
-  on concurrent drift).
+  on concurrent drift), and optional `decision_policy_id` to record a caller
+  policy identifier on the actuation receipt.
 - Writes are strictly atomic and fail-closed: bulk/non-strict flags and operator
   commands (`recover`, `restore`, `repair`, `fix`, `rebuild`, `purge`,
   `erase_source`, `migrate`, `safe_export`, raw SQL) are never exposed and are
-  always refused.
+  always refused (`fathomdb-mcp` opens stores strictly `CurrentOnly`; upgrade
+  pre-Schema-`41` stores offline with `fathomdb migrate`).
 - Auto-discovered `roots` directories remain strictly read-only (`SC-05`).
 - Write-enabled stores may optionally select `"sync_mode": "normal"` (default,
   checkpoint-bounded atomic prefix recovery) or `"sync_mode": "full"` (opt-in

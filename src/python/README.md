@@ -56,8 +56,10 @@ engine.close()
 - **Engine lifecycle** — `Engine.open` (including `create_if_missing=False` /
   `DatabaseNotFoundError`, opt-in `ScopePolicy` caller isolation defaulting to
   `ScopePolicy.unscoped()`, and opt-in `migrate=True` + explicit
-  `migrate_backup_dir` for Schema `37 -> 38 -> 39 -> 40` upgrades; default open
-  requires Schema 40 with no automatic migration), `engine.close`,
+  `migrate_backup_dir` with no default automatic migration; under `ADR-0.8.36`
+  `H2`, upgrading legacy pre-Schema-`41` `vec0` stores to Schema `41` requires
+  offline `fathomdb migrate` while SDK `migrate=True` refuses `< 41`
+  fail-closed and handles future `41 -> 42+` upgrades), `engine.close`,
   `engine.drain`, `engine.counters()`, `engine.open_report()` (including
   `reranker_compiled`, `cuda_compiled`, and `rerank_available` capability
   booleans), and a logging-subscriber seam.
@@ -84,14 +86,16 @@ engine.close()
 - **Record lifecycle** — `engine.transition`, `engine.purge`, `engine.erase_source`.
 - **Projections** — `engine.configure_projections`, declaring which fields are filterable,
   searchable or rankable. The engine owns every derived index; you never maintain one by hand.
-- **Day-2 maintenance (Schema 40)** — `engine.backup(out_path)` (`BackupReport`,
+- **Day-2 maintenance** — `engine.backup(out_path)` (`BackupReport`,
   SQLite `VACUUM INTO` snapshot on a pooled reader connection without acquiring
   the writer lock + companion `<out_path>.sha256` digest),
   `engine.compact(max_pages=4096)` (`CompactReport`, `PRAGMA incremental_vacuum`
   on fresh `auto_vacuum = INCREMENTAL` stores + passive WAL checkpoint; legacy
   migrated stores retain `auto_vacuum = NONE` with `pages_reclaimed = 0` until
   rebuilt via `fathomdb export` / `import`), and opt-in
-  `Engine.open(path, migrate=True, migrate_backup_dir=...)`.
+  `Engine.open(path, migrate=True, migrate_backup_dir=...)` (refusing `< 41`
+  legacy `vec0` stores fail-closed in favor of offline `fathomdb migrate`, and
+  standing for future `41 -> 42+` upgrades).
 - **Caller scope isolation (Schema 39/40)** — single-scope / single-agent
   default (`ScopePolicy.unscoped()`), with opt-in `ScopePolicy.single` /
   `read_only` / `read_write` for multi-agent or shared stores

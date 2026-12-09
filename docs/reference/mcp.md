@@ -1,8 +1,8 @@
 # MCP Server Reference (`fathomdb-mcp`)
 
 > **Release 0.8.35, pre-1.0 beta.**
-> `fathomdb-mcp` opens stores strictly `CurrentOnly` (Schema 40 in `0.8.35`, no
-> automatic migration).
+> `fathomdb-mcp` opens stores strictly `CurrentOnly` (no automatic migration;
+> upgrade legacy pre-Schema-`41` stores offline via `fathomdb migrate`).
 
 Client-facing reference for the `fathomdb-mcp` stdio server and Rust embedding
 library. The normative wire specification lives in `dev/interfaces/mcp.md`
@@ -96,8 +96,8 @@ store with `allow_writes: true` + writable `scope`) expose **9 tools**.
 | `fetch` | Read + Write | Logical-ref retrieval (`l:<id>`) or exact frozen-evidence resolution (`frozen_context` + `evidence_refs` / `graph_evidence_refs`). |
 | `expand` | Read + Write | Bounded graph expansion with optional `frozen_context` and `include_evidence_refs`. |
 | `feedback` | Read + Write | Record agent relevance labels against a cached hybrid `response_id`. |
-| `actuate` | Write-enabled only | Atomic strict-only `ActuationBatchV1` (`1–128` operations per batch: `PutCanonicalNode`, `PutDerivedNode`, `PutDerivedEdge`, `RegisterSourceDependency`, `TransitionLifecycle`, `PutLatestState`) with `operation_id` replay and CAS `expected_write_boundary`. |
-| `put_latest_state` | Write-enabled only | Ergonomic atomic `latest_state` checkpoint wrapper over `ActuationBatchV1` (`PutLatestState`). |
+| `actuate` | Write-enabled only | Atomic strict-only `ActuationBatchV1` (`1–128` operations per batch: `PutCanonicalNode`, `PutDerivedNode`, `PutDerivedEdge`, `RegisterSourceDependency`, `TransitionLifecycle`, `PutLatestState`) with `operation_id` replay, CAS `expected_write_boundary`, and optional `decision_policy_id`. |
+| `put_latest_state` | Write-enabled only | Ergonomic atomic `latest_state` checkpoint wrapper over `ActuationBatchV1` (`PutLatestState`) with optional `decision_policy_id`. |
 
 Store-bound responses populate `state` from `read::visibility_state` (`EP-01`):
 `database_id`, `generation`, `nonce`, `canonical_write_boundary`, and
@@ -112,7 +112,7 @@ quoting record bodies, secrets, or raw SQL):
 | --- | --- |
 | `invalid_request` | `unknown_store`, `bad_store_name`, `unknown_argument`, `bad_argument`, `unsupported_ref`, `stale_handle`, `wrong_store`, `bound_exceeded`, `refs_not_in_response`, `writes_disabled`, `kind_not_allowed`, `forbidden_operation`, `scope_violation` |
 | `not_found` | `not_found` (also used nondisclosingly for cross-scope read/continuation references) |
-| `conflict` | `stale_write_boundary` (optional content-free `observed_write_boundary`), `operation_id_conflict`, `state_drift` (Schema 39 partitioned frozen-context drift, surviving disjoint-kind/cross-scope writes and idle store reopen), `lifecycle_conflict` |
+| `conflict` | `stale_write_boundary` (optional content-free `observed_write_boundary`), `operation_id_conflict`, `state_drift` (Schema 39+ partitioned frozen-context drift, surviving disjoint-kind/cross-scope writes and idle store reopen), `lifecycle_conflict` |
 | `not_ready` | `opening`, `reopening`, `draining`, `embedder_not_ready`, `vector_disabled` |
 | `unavailable` | `open_failed`, `database_locked`, `corrupt`, `migration_refused`, `missing_file` |
 | `timeout` | `deadline`, `cancelled` |

@@ -23,7 +23,9 @@ platform-tagged `.node` binary at load time.
 - Linux glibc floor: **2.28** for `linux-arm64-gnu` and **2.39** for the
   CUDA-built `linux-x64-gnu` package (see
   [compatibility](../compatibility/index.md)).
-- SQLite + `sqlite-vec` (statically linked into the platform binary).
+- Bundled SQLite + pure-Rust Path A SIMD vector engine (`fathomdb-vector-simd`),
+  compiled into the platform `.node` binary with zero `sqlite-vec` dependency
+  (offline pre-Schema-`41` `vec0` migration is handled by `fathomdb-cli`).
 
 ### Prebuilt native package matrix (embedder, cross-encoder, CUDA, and glibc)
 

@@ -31,8 +31,11 @@ For every canonical row whose `source_id` matches, `erase_source` deletes:
 2. every **row-owned projection** of those rows. This is registry-driven rather
    than a hand-maintained list, so a projection table added later is covered by
    construction: FTS5 (`search_index`, `search_index_v2`),
-   `canonical_property_values`, the `vec0` shadow tables (covering both built-in
-   and enrolled custom-kind vector rows), and `_fathomdb_vector_rows`;
+   `canonical_property_values`, the Path A packed-vector tables
+   (`_fathomdb_vector_chunks`, `_fathomdb_vector_chunk_sq8`,
+   `_fathomdb_vector_chunk_attrs`, `_fathomdb_vector_row_loc`,
+   `_fathomdb_vector_f32`, zeroing dead slots in place under
+   `PRAGMA secure_delete = ON`), and `_fathomdb_vector_rows`;
 3. the erased ids from the **telemetry sink**, by selective redaction — the
    unrelated records in the same sink survive;
 4. the erased bytes from the **write-ahead log**, via a truncating checkpoint.
@@ -238,13 +241,13 @@ Handle close/drop releases temporary ownership but cannot forgive durable debt.
 Explicit reopen preserves policy/fences and performs no autonomous cleanup.
 
 Autonomous remains the default. Direct online erase/purge under explicit policy
-refuses `maintenance_required`; use the window's selected ticket. Format 40 is
-required for both profiles in `0.8.35` (Format 39 in `0.8.32`): quiescent
-committed Schema 37, 38, and 39 stores upgrade offline via
-`fathomdb migrate --backup-dir <dir> <db_path>` (or opt-in SDK
-`Engine.open(..., migrate=True, migrate_backup_dir=...)`), preserving
-`phase='queued'` erasure requests across `migrate` while failing closed on
-active/incomplete fences (note: `fathomdb export` fails closed on
+refuses `maintenance_required`; use the window's selected ticket. Quiescent
+committed Schema `37..=40` stores upgrade offline to Schema `41` via
+`fathomdb migrate --backup-dir <dir> <db_path>` (under `ADR-0.8.36` `H2`, SDK
+`Engine.open(..., migrate=True, migrate_backup_dir=...)` refuses pre-`41` `vec0`
+stores fail-closed and remains standing for future `41 -> 42+` upgrades),
+preserving `phase='queued'` erasure requests across `migrate` while failing
+closed on active/incomplete fences (note: `fathomdb export` fails closed on
 `phase='queued'` erasure requests so queued obligations are never silently
 dropped). Earlier (`< 37`) stores are refused with no in-place upgrade path.
 Finish/export older

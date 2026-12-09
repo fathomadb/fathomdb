@@ -164,14 +164,14 @@ invocations when needed:
    cp ./backup.sqlite ./restored.sqlite
    ```
 
-4. **Rebuild derived projections and `vec0` storage (when required):**
+4. **Rebuild derived projections and Path A vector storage (when required):**
    `fathomdb recover` executes one selected action per command, so run
-   `--rebuild-projections` and `--rebuild-vec0` as **separate** invocations
+   `--rebuild-projections` and `--rebuild-vectors` as **separate** invocations
    (each exits `64` on accepted-loss completion):
 
    ```bash
    fathomdb recover --accept-data-loss --rebuild-projections --json ./restored.sqlite
-   fathomdb recover --accept-data-loss --rebuild-vec0 --json ./restored.sqlite
+   fathomdb recover --accept-data-loss --rebuild-vectors --json ./restored.sqlite
    ```
 
 5. **Re-materialize dense vectors (if the store uses embeddings):** Reopen

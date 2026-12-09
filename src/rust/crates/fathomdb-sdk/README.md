@@ -17,9 +17,12 @@ If you are writing a Rust application against FathomDB, depend on this crate.
 
 Release **0.8.35** is the newest published release (published `2026-12-08`,
 commit `48bd26010`). It ships store format **40** (`PRAGMA auto_vacuum =
-INCREMENTAL` on fresh databases), standing multi-version migration (`37 -> 38
--> 39 -> 40`) via explicit offline `fathomdb migrate` and opt-in
-`OpenOptions::with_migrate`, governed Day-2 maintenance (`Engine::backup` and
+INCREMENTAL` on fresh databases; `0.8.36` moves to Schema **41** Path A
+packed-BLOB vector storage with zero `sqlite-vec` in SDK builds), standing
+multi-version migration (offline `fathomdb migrate` is required for pre-`41`
+`vec0` -> `41` upgrades under `ADR-0.8.36` `H2`, while opt-in
+`OpenOptions::with_migrate` refuses `< 41` fail-closed and handles future
+`41 -> 42+` upgrades), governed Day-2 maintenance (`Engine::backup` and
 `Engine::compact`), typed `MigrationError` attributes (`schema_version_before`,
 `schema_version_current`, `step_id`), `.lock` symlink/reparse hardening, and
 carries forward Schema 39 opt-in `ScopePolicy` caller isolation (single-scope

@@ -49,7 +49,7 @@ try {
 | `DependencyError`                  | Source-dependency registration or lookup is malformed or conflicts            | `reason`, `field_path` / `fieldPath` | correct the request or dependency identity |
 | `DependencyClosureError`           | A keyed dependency-closure status request is malformed                        | `reason`, `field_path` / `fieldPath` | correct the closure operation identifier |
 | `ActuationError`                   | An actuation envelope is malformed, conflicts, or reuses an erased operation ID | `reason`, `field_path` / `fieldPath` | correct the batch; domain refusals are receipts, not exceptions |
-| `VectorError`                      | `sqlite-vec` fault                                                            | —                                                                        | run `doctor check-integrity`; recover with `--rebuild-vec0` |
+| `VectorError`                      | Path A packed-vector storage (`_fathomdb_vector_*`) or SIMD kernel fault      | —                                                                        | run `doctor check-integrity`; recover with `--rebuild-vectors` |
 | `EmbedderError`                    | A started provider call failed or timed out on a direct embed path            | —                                                                        | check the provider and `embedder_call_timeout_ms` |
 | `EmbedderNotConfiguredError`       | Vector op attempted with no embedder configured                               | —                                                                        | configure an embedder via `admin.configure` |
 | `EmbedDevicePolicyError`           | Requested embedder device is invalid, unavailable, or incompatible            | `kind`, `ordinal`                                                        | use `cpu`, `auto`, or an available compatible CUDA device |
@@ -69,7 +69,7 @@ try {
 | `DatabaseNotFoundError`            | `create_if_missing=False` / `createIfMissing: false` refused a missing or zero-length database path | `path`                                                                   | check the database path or enable creation |
 | `CorruptionError`                  | Open-time integrity failure                                                   | `kind`, `stage`, `recovery_hint_code` / camelCase + `doc_anchor`         | follow `recovery_hint_code`; see `doctor` + `recover` |
 | `RuntimeConfigurationError`        | SQLite startup mode is late, conflicts, or SQLite rejected configuration      | `reason`, `requested_mode`, `effective_mode`, `sqlite_code` / camelCase | configure once before the first Engine open; restart to change mode |
-| `IncompatibleSchemaVersionError`   | DB on-disk schema not compatible with this build                              | —                                                                        | for committed Schema 37, 38, or 39 stores, run offline `fathomdb migrate --backup-dir <dir> <db_path>` (or opt-in SDK `Engine.open(..., migrate=True, migrate_backup_dir=...)`); for stores older than 37 or downgrades, export with the matching old product and re-ingest into a fresh current store |
+| `IncompatibleSchemaVersionError`   | DB on-disk schema not compatible with this build (including `< 41` legacy `vec0` stores opened via SDK `migrate=True` / `with_migrate` under `ADR-0.8.36` `H2`) | — | for committed Schema `37..=40` stores upgrading to Schema `41`, run offline `fathomdb migrate --backup-dir <dir> <db_path>` (SDK `migrate=True` / `with_migrate` refuses `< 41` fail-closed and applies to future `41 -> 42+` upgrades); for stores older than `37` or downgrades, export with the matching old product and re-ingest into a fresh current store |
 | `MigrationError`                   | Migration step failed (or opt-in migration preflight refused)                 | `schema_version_before`, `schema_version_current`, `step_id` / `schemaVersionBefore`, `schemaVersionCurrent`, `stepId` | inspect typed attributes + backup receipt; see `doctor check-integrity` or `fathomdb migrate --restore` |
 | `EmbedderIdentityMismatchError`    | Configured embedder identity differs from stored                              | `stored_name`, `stored_revision`, `supplied_name`, `supplied_revision`   | restore prior embedder OR re-embed with new identity |
 | `EmbedderDimensionMismatchError`   | Configured embedder dimension differs from stored                             | `stored`, `supplied`                                                     | restore prior dimension OR re-embed |
@@ -184,6 +184,12 @@ try {
   const report = await engine.eraseSource("tenant-a");
 } catch (e) {
   if (e instanceof ErasureIncompleteError) {
+    if (e.stage === "physical_admission") {
+      // Refused before deleting any rows; inspect payload-free e.detail.
+      throw e;
+    }
+    // Deleted, but not finished at rest (e.g. a reader pinned the WAL).
+    // Idempotent — retry once the reader has finished.
     console.warn(`erasure incomplete at stage ${e.stage}: ${e.detail}`);
   } else if (e instanceof WriteValidationError) {
     throw e;
@@ -225,7 +231,7 @@ except CorruptionError as e:
     print("hint:", e.recovery_hint_code)
     # operator path: see CLI reference
     # fathomdb doctor check-integrity --full --json
-    # fathomdb recover --accept-data-loss --rebuild-vec0 --json
+    # fathomdb recover --accept-data-loss --rebuild-vectors --json
     raise
 ```
 

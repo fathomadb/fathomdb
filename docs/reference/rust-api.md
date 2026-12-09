@@ -183,9 +183,10 @@ is built-in default or none, with no caller-provider injection.
   policy, and `FrozenReadContextV1` binds its SHA-256 digest.
 - **Scoped `search_expand`:** `Engine::search_expand` and
   `Engine::search_expand_with_limit` take trailing `view: Option<ReadView>`.
-- **Schema 39 & `EngineError::ScopeViolation`:** `SCHEMA_VERSION = 39` adds
-  composite `(scope, ...)` keys/indexes, 8-column `vec0` (`scope TEXT`), scoped
-  triggers, partitioned frozen-read visibility watermarks
+- **Schema 39+ & `EngineError::ScopeViolation`:** `SCHEMA_VERSION = 39` added
+  composite `(scope, ...)` keys/indexes, scoped vector metadata (upgraded to
+  Path A `_fathomdb_vector_*` packed tables in Schema `41`), scoped triggers,
+  partitioned frozen-read visibility watermarks
   (`_fathomdb_scope_visibility_watermarks` + `global_struct_gen`/`global_struct_nonce`),
   and declarative `fathomdb_schema::TABLE_MANIFEST`. Disjoint-`kind` additive
   writes/actuations, `AppendOnlyLog` appends, `LatestState` upserts (against
@@ -235,17 +236,23 @@ is built-in default or none, with no caller-provider injection.
 
 ## 0.8.35 Day-2 maintenance, Schema 40 migration, and `.lock` hardening
 
-- **Schema 40 & opt-in open-time migration (`Engine::open_with_choice_config_create_and_migrate`):**
-  Fresh/empty stores bootstrap at Schema `40` (`_fathomdb_schema_migrations`
+- **Schema 40/41 & opt-in open-time migration (`Engine::open_with_choice_config_create_and_migrate`):**
+  Fresh/empty stores bootstrap at the release's current schema (`40` in
+  `0.8.35`; Schema `41` Path A in `0.8.36`, with `_fathomdb_schema_migrations`
   ledger + `PRAGMA auto_vacuum = INCREMENTAL`). Existing Schema 37–39 stores
   upgraded in place retain `PRAGMA auto_vacuum = NONE` until rebuilt via
   `fathomdb export` / `fathomdb import`. Default opens remain strictly
-  `CurrentOnly`; passing `migrate = true` with `Some(backup_dir)` upgrades
-  committed Schema `37..=39 -> 40` atomically with a SHA-256-verified backup
-  while preserving `phase='queued'` erasure requests, returning
-  `EngineOpenError::MigrationError { schema_version_before,
-  schema_version_current, step_id }` on DDL failure. Opening refuses symlink
-  and reparse-point `.lock` sidecars before lock acquisition.
+  `CurrentOnly`. Under `ADR-0.8.36` (`H2`), upgrading legacy pre-Schema-`41`
+  (`37..=40`) `vec0` stores to Schema `41` requires offline
+  `fathomdb migrate --backup-dir <dir> <db_path>` (only `fathomdb-cli` carries
+  `legacy-vec0-migrate`); passing `migrate = true` with `Some(backup_dir)` on
+  SDK/facade builds refuses `< 41` stores fail-closed with
+  `IncompatibleSchemaVersion`, acts as a no-op on Schema `41`, and handles
+  future `41 -> 42+` upgrades with a SHA-256-verified backup while preserving
+  `phase='queued'` erasure requests (returning `EngineOpenError::MigrationError
+  { schema_version_before, schema_version_current, step_id }` on DDL failure).
+  Opening refuses symlink and reparse-point `.lock` sidecars before lock
+  acquisition.
 - **Hot backup (`Engine::backup`):** Executes `VACUUM INTO` on a pooled reader
   connection without acquiring the writer mutex (under the open `.lock`),
   verifies `PRAGMA integrity_check == "ok"`, writes a companion

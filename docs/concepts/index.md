@@ -106,9 +106,10 @@ degradation codes.
 
 **By default a FathomDB database is single-scope / single-agent** (one agent per
 database, storing `scope = ""` under the default `ScopePolicy.unscoped()` /
-`ScopePolicy::Unscoped`). Schema **39** (retained in Schema **40**) `scope` is
-the **opt-in** isolation layer for multi-agent or shared-store deployments
-(`S39-COMPOSITE` composite `(scope, ...)` keys and 8-column `vec0` index):
+`ScopePolicy::Unscoped`). Schema **39** (retained in Schema **40** and carried
+into Schema **41** Path A packed-BLOB vector storage) `scope` is the **opt-in**
+isolation layer for multi-agent or shared-store deployments (`S39-COMPOSITE`
+composite `(scope, ...)` keys and scope-partitioned Path A vector chunks):
 
 - Single-agent applications do not need to pass a scope or change existing
   `Engine.open` calls.
@@ -157,11 +158,11 @@ Three distinct identifiers, deliberately not interchangeable:
   bit-preservable across recovery actions other than explicit
   data-loss steps.
 - **Projections** are engine-maintained derived state computed off the
-  canonical row stream — FTS5 indexes, `sqlite-vec` vector indexes,
-  and other shape-specific materializations. Projections are
-  rebuildable from canonical rows via
-  `fathomdb recover --accept-data-loss --rebuild-projections` (or
-  `--rebuild-vec0` for the vector subset). No-provider rebuild of previously
+  canonical row stream — FTS5 indexes, Path A packed-BLOB vector tables
+  (`_fathomdb_vector_*`, scanned via pure-Rust AVX2/NEON SIMD), and other
+  shape-specific materializations. Projections are rebuildable from canonical
+  rows via `fathomdb recover --accept-data-loss --rebuild-projections` (or
+  `--rebuild-vectors` for the vector subset). No-provider rebuild of previously
   dense state has a known limitation: it can invalidate that state without a
   usable provider and is not certified numerical compatibility repair.
 
@@ -203,24 +204,26 @@ The CLI exposes five roots:
   `orphan-provenance`, `warm-cache`, `recompute-mean`, `gpu`, `reranker-gpu`,
   `platform`, `cuda-allocator`, and `cuda-libraries`.
 - `fathomdb recover --accept-data-loss <sub-flag>` — the only lossy
-  root: `--truncate-wal`, `--rebuild-vec0`, `--rebuild-projections`,
+  root: `--truncate-wal`, `--rebuild-vectors`, `--rebuild-projections`,
   `--complete-erasures`, `--excise-source <id>`,
   `--excise-collection`/`--excise-record-key`.
 - `fathomdb migrate` (`--backup-dir <dir> [--allow-current]`,
   `--plan | --dry-run [--allow-current]`, or `--restore <backup>`) — explicit
-  offline Schema `37 -> 38 -> 39 -> 40` upgrade for quiescent committed Schema
-  37/38/39 stores; preserves `phase='queued'` erasure requests while failing
-  closed on active/incomplete erasure fences or dangling edges, writes a
+  offline Schema `37..=40 -> 41` upgrade (`37..=39 -> 40` in `0.8.35`) for
+  quiescent committed stores; preserves `phase='queued'` erasure requests while
+  failing closed on active/incomplete erasure fences or dangling edges, writes a
   SHA-256-verified backup, records steps in `_fathomdb_schema_migrations`, and
-  runs post-upgrade `check-integrity --full`.
-  Applications can also opt into the same verified upgrade at open via
-  `Engine.open(..., migrate=True, migrate_backup_dir=...)` (`OpenOptions::with_migrate`
-  in Rust), while default opens remain strictly `CurrentOnly` and restore
-  remains CLI-only.
+  runs post-upgrade `check-integrity --full`. Under `ADR-0.8.36` (`H2`),
+  upgrading legacy pre-Schema-`41` `vec0` stores to Schema `41` requires offline
+  `fathomdb migrate` (only `fathomdb-cli` links `legacy-vec0-migrate`); opt-in
+  SDK `Engine.open(..., migrate=True, migrate_backup_dir=...)`
+  (`OpenOptions::with_migrate` in Rust) refuses `< 41` stores fail-closed and
+  remains standing for future `41 -> 42+` upgrades, while default opens remain
+  strictly `CurrentOnly` and restore remains CLI-only.
 - `fathomdb export` / `fathomdb import` — streaming `fathomdb.logical-export/v2`
   logical export (`dir` or POSIX USTAR `.tar`, `--include-vectors`,
   `--include-audit`, refusing `phase='queued'` erasures) and import into a
-  fresh Schema 40 store (`--reuse-vectors`, `--auto-vacuum incremental|none`).
+  fresh current-schema store (`--reuse-vectors`, `--auto-vacuum incremental|none`).
 
 In addition, all three application SDKs expose governed `backup`
 (`VACUUM INTO` hot snapshot + `.sha256` sidecar) and `compact` (bounded

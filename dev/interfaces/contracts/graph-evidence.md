@@ -1,7 +1,7 @@
 ---
 title: Graph Traversal, Frozen Reads & Evidence Contract
-date: 2026-11-29
-target_release: 0.8.34
+date: 2026-12-09
+target_release: 0.8.36
 desc: Cross-language contract for graph.{expand,neighbors,search_expand}, historical as_of graphs, freeze_read_context, partitioned additive stability, and ranked/graph evidence resolution
 blast_radius: fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-mcp
 status: locked
@@ -51,13 +51,14 @@ and [`ADR-0.8.32 #103`](../../adr/ADR-0.8.32-frozen-read-additive-stability-and-
 ## 2. Frozen read contexts & partitioned additive stability (`ADR-0.8.32 #103`)
 
 - **`engine.freeze_read_context(ReadContextV1) -> FrozenReadContextV1`:** Mints
-  an opaque, HMAC-authenticated, database-local token (`<= 1 KiB`; Schema 39/40
-  tokens are `492 B` unscoped / `556 B` scoped with trailing `0x53 0x39`
-  `SurfaceTags`). Binds database ID, canonicalized `ScopePolicy` SHA-256 digest,
-  effective `valid_as_of`, `ReadContextV1.eligibility`, global structural epoch,
-  and partitioned visibility watermarks. Not a held SQLite transaction or lease;
-  every operation opens a fresh reader transaction and revalidates.
-- **Selective `ReadSurface` validation (Schema 39/40):**
+  an opaque, HMAC-authenticated, database-local token (`<= 1 KiB`; Schema `39+`
+  / Schema `41` tokens are `492 B` unscoped / `556 B` scoped with trailing
+  `0x53 0x39` `SurfaceTags`). Binds database ID, canonicalized `ScopePolicy`
+  SHA-256 digest, effective `valid_as_of`, `ReadContextV1.eligibility`, global
+  structural epoch, and partitioned visibility watermarks. Not a held SQLite
+  transaction or lease; every operation opens a fresh reader transaction and
+  revalidates.
+- **Selective `ReadSurface` validation (Schema `39+` / Schema `41`):**
   - **Preserved (no drift):** Disjoint-`kind` additive writes/actuations,
     `AppendOnlyLog` (`operational_mutations`) appends, `LatestState` upserts
     (against canonical/search/evidence/graph surfaces), writes/transitions/
@@ -81,8 +82,8 @@ and [`ADR-0.8.32 #103`](../../adr/ADR-0.8.32-frozen-read-additive-stability-and-
   `FrozenReadContextV1`; returns `SearchResult` plus positional opaque
   `fdbev1.` evidence references (`<= 2 KiB`, content-free, HMAC-authenticated).
   When `include_explanation = false`, lightweight evidence capture skips
-  structural explain hydration and `vec_distance_cosine` SQL while producing
-  bit-identical evidence tokens.
+  structural explain hydration and Path A cosine-distance calculation while
+  producing bit-identical evidence tokens.
 - **`engine.resolve_evidence` & `engine.resolve_evidence_many` (`1..=50` refs):**
   Resolve opaque references under the authenticated frozen envelope to
   `ResolvedEvidenceV1` (exact provenance, bytes, UTF-8 byte locator, SHA-256,

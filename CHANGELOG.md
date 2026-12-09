@@ -32,6 +32,18 @@ AC-050c) gates merges against this invariant.
   predicate }` in TypeScript across `search`, `read.list`, and `SearchFilter`
   round-trip conversion helpers, plus `read.list` `filter`/`view` parity across
   Rust, Python, and TypeScript.
+- **Harvested Vector V&V Suite, HDF5 Equivalence, `10k` Footprint & Docs Lockstep (`Slice 60`):**
+  Added the production `slice60_harvested_vector_vv` integration test suite
+  (harvested `sqlite-vec`/`vec1` parity, `> 8` dynamic `Filterable` attributes
+  with `> 64 KiB` values, `1%` selectivity pre-KNN filtering, `secure_delete`
+  slot zeroing + bounded chunk compaction, and fail-closed adversarial BLOB
+  corruption across all `5` Path A tables with `inspect_data_plane_integrity`
+  and `rebuild_vectors` recovery), verified zero-regression `Bin1F32` vs.
+  `Bin1Sq8F32` Recall@10 parity on cached HDF5 corpora (`nytimes-256-angular`,
+  `yahoo-minilm-384-normalized`) and `10k` Path A DB+WAL footprint (`-70.6%`
+  post-`drain()` vs. `0.8.35`), and aligned interface contracts, public docs,
+  and package READMEs with Schema `41` Path A, `ADR-0.8.36` `H2`, and
+  `--rebuild-vectors`.
 
 ### Changed
 

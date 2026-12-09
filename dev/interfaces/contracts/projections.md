@@ -1,7 +1,7 @@
 ---
 title: Projections, Readiness & Projected Text Contract
-date: 2026-11-29
-target_release: 0.8.34
+date: 2026-12-09
+target_release: 0.8.36
 desc: Cross-language contract for ProjectionSpec, nested-source projections, configure_projections, DenseReadiness, generation/mutation status, and search_projected_text
 blast_radius: fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-mcp
 status: locked
@@ -21,9 +21,14 @@ Cross-language contract for `engine.configure_projections`, `read.projections`,
 
 - A `ProjectionSpec` declares a named derived projection keyed by
   `(entity_class, name)` (`entity_class` in `{'node', 'edge'}`, allowing node
-  and edge projections to share a name without colliding on Schema `39`).
+  and edge projections to share a name without colliding on Schema `39+`,
+  including Schema `41`).
 - **Roles (`ProjectionRole`):** `Filterable`, `Searchable` (property FTS),
-  and/or `Vector` enrollment (`vector_kinds` / explicit vector enrollment).
+  and/or `Vector` enrollment (`vector_kinds` / explicit vector enrollment). On
+  Schema `41` Path A, `Filterable` node attributes are projected into the
+  dynamic `_fathomdb_vector_chunk_attrs` table (`> 8` `Filterable` projections
+  supported with `u32`-length-prefixed values, retiring the pre-`41` `vec0`
+  8-column ceiling).
 - **Source path (`source`):**
   - Omitted `source` reads the top-level JSON body member matching `name`.
   - A path sequence (`Option<Vec<String>>` / `tuple[str, ...]` / `string[]`)

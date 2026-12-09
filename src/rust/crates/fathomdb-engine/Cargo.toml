@@ -409,3 +409,7 @@ required-features = ["operator"]
 [[test]]
 name = "test_hooks_search_eval"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "slice60_harvested_vector_vv"
+required-features = ["test-hooks"]

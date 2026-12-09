@@ -69,19 +69,23 @@ exposes lower-level inherent methods and re-exported types:
   integrity, `compact`, `migration-history`, `verify-export`, safe-export,
   verify-embedder, trace, dumps, `orphan-provenance`), `fathomdb export` /
   `fathomdb import` (`fathomdb.logical-export/v2`),
-  `fathomdb recover --accept-data-loss` (truncate-wal, rebuild-vec0,
+  `fathomdb recover --accept-data-loss` (truncate-wal, rebuild-vectors,
   rebuild-projections, complete-erasures, excise-source, excise-record), and
-  `fathomdb migrate --backup-dir <dir> <db_path>` (offline Schema `37 -> 38 ->
-  39 -> 40` upgrades). The CLI is also packaged via
+  `fathomdb migrate --backup-dir <dir> <db_path>` (offline Schema `37..=40 -> 41`
+  upgrades; `37..=39 -> 40` in `0.8.35`). The CLI is also packaged via
   `fathomdb-cli` / `pip install 'fathomdb[cli]'` while keeping base `fathomdb`
   script-free.
-- Local-first storage on SQLite (FTS5 + `sqlite-vec`), on-disk schema
-  version **40** in `0.8.35` (`39` in `0.8.32`). Default opens
-  create a fresh schema-40 database or accept an existing schema-40 database;
-  there is no default automatic migration. Existing committed Schema 37, 38, or
-  39 stores upgrade offline via `fathomdb migrate --backup-dir <dir> <db_path>`
-  or via explicit opt-in SDK `Engine.open(..., migrate=True,
-  migrate_backup_dir=...)`.
+- Local-first storage on SQLite (FTS5 + Path A packed-BLOB tables scanned via
+  pure-Rust `fathomdb-vector-simd` in Schema **41**, with zero `sqlite-vec` in
+  SDK/wheel/npm/MCP builds), on-disk schema version **40** in `0.8.35` (`39` in
+  `0.8.32`). Default opens create a fresh database or accept an existing
+  matching-schema database; there is no default automatic migration. Under
+  `ADR-0.8.36` (`H2`), upgrading legacy pre-Schema-`41` (`37..=40`) `vec0`
+  stores to Schema `41` requires offline
+  `fathomdb migrate --backup-dir <dir> <db_path>` (only `fathomdb-cli` links
+  `legacy-vec0-migrate`); opt-in SDK `Engine.open(..., migrate=True,
+  migrate_backup_dir=...)` refuses `< 41` stores fail-closed and remains
+  standing for future `41 -> 42+` upgrades.
 - Two-axis versioning: workspace lockstep across the
   runtime/binding/CLI crates and the independently versioned
   `fathomdb-embedder-api` trait crate.
@@ -116,7 +120,9 @@ surface. Rust users can also consume the lower-level `fathomdb` facade crate. Th
   production engine admission selects the pinned built-in default or none.
 - **No default automatic upgrades on `Engine.open`.** By default, a non-empty
   database must already have the compiled schema version (**40** in `0.8.35`;
-  `39` in `0.8.32`); upgrade committed Schema 37, 38, or 39 stores offline with
-  `fathomdb migrate --backup-dir <dir> <db_path>` or opt in explicitly via
-  `Engine.open(..., migrate=True, migrate_backup_dir=...)` — see
+  `39` in `0.8.32`; Schema **41** Path A in `0.8.36`); upgrade committed
+  pre-Schema-`41` (`37..=40`) `vec0` stores to Schema `41` offline with
+  `fathomdb migrate --backup-dir <dir> <db_path>` (under `ADR-0.8.36` `H2`,
+  opt-in SDK `Engine.open(..., migrate=True, migrate_backup_dir=...)` refuses
+  `< 41` stores fail-closed and handles future `41 -> 42+` upgrades) — see
   [compatibility](../compatibility/index.md) and [CLI reference](../reference/cli.md).

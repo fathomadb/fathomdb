@@ -339,14 +339,19 @@ is added.
   "none"`, `pages_reclaimed == 0`) while still running the passive checkpoint
   until rebuilt via `fathomdb export` and `fathomdb import`.
 - **Opt-in open-time migration (`OpenOptions::with_migrate`):**
-  Default `Engine::open` remains strictly `CurrentOnly` (Schema 40). Calling
+  Default `Engine::open` remains strictly `CurrentOnly` (`40` in `0.8.35`;
+  Schema `41` Path A in `0.8.36`). Calling
   `OpenOptions::default().with_migrate(backup_dir)` (or setting `migrate = true`
   and `migrate_backup_dir = Some(dir)`) requires a non-empty backup directory
-  distinct from the database parent directory and upgrades committed Schema
-  37–39 stores atomically with a SHA-256-verified backup while preserving
-  `phase='queued'` erasure requests; failures classify as
-  `ErrorKind::Migration`, with typed `schema_version_before`,
-  `schema_version_current`, and `step_id` fields on
+  distinct from the database parent directory. Under `ADR-0.8.36` (`H2`),
+  upgrading legacy pre-Schema-`41` (`37..=40`) `vec0` stores to Schema `41`
+  requires offline `fathomdb migrate --backup-dir <dir> <db_path>` (only
+  `fathomdb-cli` links `legacy-vec0-migrate`); SDK `OpenOptions::with_migrate`
+  refuses `< 41` stores fail-closed with `ErrorKind::IncompatibleSchemaVersion`,
+  acts as a clean no-op on Schema `41`, and handles future `41 -> 42+` upgrades
+  atomically with a SHA-256-verified backup while preserving `phase='queued'`
+  erasure requests. DDL failures classify as `ErrorKind::Migration`, with typed
+  `schema_version_before`, `schema_version_current`, and `step_id` fields on
   `Error::Open(EngineOpenError::MigrationError { ... })`. (To enable the
   pinned default embedder on `OpenOptions`, set field `use_default_embedder:
   true` with `..Default::default()`.)

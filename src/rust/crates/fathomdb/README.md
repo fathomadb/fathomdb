@@ -61,7 +61,9 @@ With default features the crate exposes the *governed application surface*:
 
 - open / close / drain (including `create_if_missing: false` returning
   `EngineOpenError::DatabaseNotFound`, opt-in open-time migration via
-  `Engine::open_with_choice_config_create_and_migrate` returning typed
+  `Engine::open_with_choice_config_create_and_migrate` — refusing pre-Schema-`41`
+  `vec0` stores fail-closed in favor of offline `fathomdb migrate` under
+  `ADR-0.8.36` `H2` and standing for future `41 -> 42+` upgrades with typed
   `EngineOpenError::MigrationError`, opt-in `ScopePolicy` isolation defaulting
   to `ScopePolicy::Unscoped`, and `SyncMode::{Normal, Full}`), `OpenReport`
   capability booleans (`reranker_compiled`, `cuda_compiled`,

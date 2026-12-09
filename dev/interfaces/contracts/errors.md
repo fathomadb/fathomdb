@@ -1,7 +1,7 @@
 ---
 title: Shared Error Taxonomy Contract
-date: 2026-11-29
-target_release: 0.8.34
+date: 2026-12-09
+target_release: 0.8.36
 desc: Cross-language 49-class error taxonomy contract across Rust Engine/SDK, Python, TypeScript, CLI, and MCP
 blast_radius: fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-cli; fathomdb-mcp
 status: locked
@@ -9,7 +9,7 @@ status: locked
 
 # Shared Error Taxonomy Contract
 
-Cross-language error taxonomy for FathomDB `0.8.34`. Semantic authority lives in
+Cross-language error taxonomy for FathomDB `0.8.36`. Semantic authority lives in
 [`dev/design/errors.md`](../../design/errors.md) and
 [`ADR-0.6.0-error-taxonomy.md`](../../adr/ADR-0.6.0-error-taxonomy.md).
 
@@ -26,12 +26,19 @@ Rust SDK (`1` catch-all base + `48` concrete leaf classes, verified by
 - **Open-path & device/CUDA leaf classes (`15`):**
   `RuntimeConfigurationError`, `DatabaseLockedError`, `DatabaseNotFoundError`,
   `CorruptionError` (carries `CorruptionDetail`: `stage`, `kind`, `code`,
-  `locator`, `recovery_hint`, `doc_anchor`), `IncompatibleSchemaVersionError`,
+  `locator`, `recovery_hint`, `doc_anchor`), `IncompatibleSchemaVersionError`
+  (including the [`ADR-0.8.36 #105`](../../adr/ADR-0.8.36-path-a-vector-storage.md)
+  `H2` carve-out: under opt-in SDK `Engine::open(..., migrate=true)`, legacy
+  pre-Schema-`41` `vec0` stores fail closed with
+  `IncompatibleSchemaVersionError` directing callers to offline
+  `fathomdb migrate --backup-dir <dir> <db_path>`, because default SDK builds
+  ship zero `sqlite-vec`),
   `MigrationError` (carries typed `schema_version_before`, `schema_version_current`,
   `step_id` in Rust/Python and `schemaVersionBefore`, `schemaVersionCurrent`,
   `stepId` in TypeScript; during opt-in `Engine::open(..., migrate=true)`,
   `MigrateErrorCode::LockHeld` maps to `DatabaseLockedError`,
-  `UnsupportedVersion` maps to `IncompatibleSchemaVersionError`,
+  `UnsupportedVersion` (including `< 41` SDK opens under `H2`) maps to
+  `IncompatibleSchemaVersionError`,
   `RollbackFailedOrDdlAborted` with `failed_step: Some(...)` maps to `MigrationError`,
   `DatabaseInvalid` with prefix `"PHYSICAL_ERASURE_POLICY_MISMATCH:"` maps to
   `InvalidArgumentError`, and `BackupDirInvalid`/`PendingErasure`/`DanglingEdges`/
@@ -57,7 +64,12 @@ Rust SDK (`1` catch-all base + `48` concrete leaf classes, verified by
   `PageError` (`FDB_PAGE`), `DependencyTraceError` (`FDB_DEPENDENCY_TRACE`),
   `GraphExpansionError` (`FDB_GRAPH_EXPANSION`), `InvalidArgumentError`,
   `IllegalTransitionError`, `NotLifecycleAddressableError`,
-  `ErasureIncompleteError`, `MaintenanceError`, `ProjectionDestructiveError`,
+  `ErasureIncompleteError` (carries typed `stage` and payload-free `detail`:
+  `stage == "physical_admission"` indicates a pre-delete refusal with zero rows
+  deleted — e.g. `> 16,384` target cursors or `> 8 MiB` queue budget per
+  `0.8.36` Slice 52 / `ADR-0.8.28` amendment — whereas `"wal_checkpoint"` and
+  `"telemetry_redaction"` indicate post-delete at-rest completion stages safe to
+  retry idempotently), `MaintenanceError`, `ProjectionDestructiveError`,
   `ScopeViolationError` (`FDB_SCOPE_VIOLATION`). (CUDA runtime errors and
   `RerankerDevicePolicyError` reuse the corresponding leaf classes above.)
 

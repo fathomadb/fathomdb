@@ -92,10 +92,13 @@ Every write field accepts both the camelCase and the snake_case spelling.
 - **Record lifecycle** — `engine.transition`, `engine.purge`, `engine.eraseSource`.
 - **Projections** — `engine.configureProjections`, declaring which fields are filterable,
   searchable or rankable; the engine owns every derived index.
-- **Day-2 maintenance & opt-in migration (Schema 40)** — `engine.backup(outPath)`
+- **Day-2 maintenance & opt-in migration** — `engine.backup(outPath)`
   (`BackupReport`), `engine.compact(maxPages?)` (`CompactReport`), and opt-in
   `Engine.open(path, { migrate: true, migrateBackupDir })` (default open remains
-  strictly `CurrentOnly` with no default automatic migration).
+  strictly `CurrentOnly` with no default automatic migration; under `ADR-0.8.36`
+  `H2`, legacy pre-Schema-`41` `vec0` stores require offline `fathomdb migrate`
+  and reject fail-closed with `IncompatibleSchemaVersionError` under SDK
+  `migrate: true`, which remains standing for future `41 -> 42+` upgrades).
 - **Caller scope isolation (Schema 39/40)** — single-scope / single-agent default
   (`ScopePolicy.unscoped()`), with opt-in `ScopePolicy.single` / `readOnly` / `readWrite` for
   multi-agent or shared stores (`ScopeViolationError` / `FDB_SCOPE_VIOLATION` on write refusal).

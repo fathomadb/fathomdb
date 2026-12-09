@@ -23,8 +23,12 @@ consumption routes:
 
 - Rust **1.95.0** or newer (declared MSRV; CI pins 1.95.0).
 - A supported Rust target, C/C++ build tools and the normal platform linker.
-  `rusqlite` bundles SQLite; `sqlite-vec` is a pinned Rust dependency. No system
-  SQLite headers or separately installed extension are required.
+  `rusqlite` bundles SQLite; vector search uses FathomDB's pure-Rust SIMD
+  engine (`fathomdb-vector-simd`) over normal SQLite tables with zero
+  `sqlite-vec` dependency in SDK, facade, MCP, or Inspector builds
+  (`fathomdb-cli` enables optional `legacy-vec0-migrate` solely for offline
+  `< 41 -> 41` upgrades). No system SQLite headers or separately installed
+  extension are required.
 - Python/npm artifacts cover Linux x86_64 and Linux AArch64 glibc, macOS
   x64/arm64 and Windows x64. Rust crates compile from source; CUDA builds have
   the toolkit/library requirements in the [embedder guide](../embedder.md).
@@ -67,11 +71,14 @@ fathomdb --version
 ```
 
 Release `0.8.35` bootstraps a missing or zero-length path directly at
-schema **40** (`39` in `0.8.32`) with `PRAGMA auto_vacuum = INCREMENTAL`, and
-default opens accept a non-empty database only when its committed schema
-matches. Upgrade committed Schema 37, 38, or 39 stores offline via
-`fathomdb migrate --backup-dir <dir> <db_path>` or opt in explicitly via
-`OpenOptions::with_migrate(...)`. There is no default
+schema **40** (`39` in `0.8.32`; Schema **41** Path A in `0.8.36`) with
+`PRAGMA auto_vacuum = INCREMENTAL`, and default opens accept a non-empty
+database only when its committed schema matches. Under `ADR-0.8.36` (`H2`),
+upgrading legacy pre-Schema-`41` (`37..=40`) `vec0` stores to Schema `41`
+requires offline `fathomdb migrate --backup-dir <dir> <db_path>` (`fathomdb-cli`
+carries the `legacy-vec0-migrate` feature); SDK `OpenOptions::with_migrate(...)`
+refuses `< 41` stores fail-closed with `IncompatibleSchemaVersion` and remains
+available for future `41 -> 42+` upgrades. There is no default
 automatic-upgrade route on `Engine::open`.
 
 ## Install the application SDK

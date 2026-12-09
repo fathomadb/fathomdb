@@ -135,6 +135,9 @@ impl RankedHit for FusionHit {
 
 pub(crate) trait FusionRecord {
     fn record_key(&self) -> RecordKey;
+    fn ownership(&self) -> FusionOwnership;
+    fn write_cursor(&self) -> u64;
+    fn score(&self) -> f64;
     fn bodies_conflict(&self, other: &Self) -> bool;
     fn set_fused_score(&mut self, score: f64);
 }
@@ -142,6 +145,15 @@ pub(crate) trait FusionRecord {
 impl FusionRecord for FusionHit {
     fn record_key(&self) -> RecordKey {
         self.key()
+    }
+    fn ownership(&self) -> FusionOwnership {
+        self.ownership
+    }
+    fn write_cursor(&self) -> u64 {
+        self.write_cursor
+    }
+    fn score(&self) -> f64 {
+        self.score
     }
     fn bodies_conflict(&self, other: &Self) -> bool {
         self.body != other.body
@@ -248,6 +260,33 @@ pub fn apply_recency_reweight(hits: Vec<SearchHit>, enabled: bool) -> Vec<Search
     apply_recency_reweight_ranked(hits, enabled)
 }
 
+pub(crate) fn apply_recency_reweight_records<H: FusionRecord>(
+    hits: Vec<H>,
+    enabled: bool,
+) -> Vec<H> {
+    if !enabled || hits.len() < 2 {
+        return hits;
+    }
+    let min_id = hits.iter().map(FusionRecord::write_cursor).min().unwrap_or(0);
+    let max_id = hits.iter().map(FusionRecord::write_cursor).max().unwrap_or(0);
+    if max_id == min_id {
+        return hits;
+    }
+    let span = (max_id - min_id) as f64;
+    let mut reweighted: Vec<H> = hits
+        .into_iter()
+        .map(|mut h| {
+            let norm = (h.write_cursor() - min_id) as f64 / span;
+            let new_score = h.score() + RECENCY_WEIGHT * norm;
+            h.set_fused_score(new_score);
+            h
+        })
+        .collect();
+    reweighted
+        .sort_by(|a, b| b.score().partial_cmp(&a.score()).unwrap_or(std::cmp::Ordering::Equal));
+    reweighted
+}
+
 pub(crate) fn apply_recency_reweight_ranked<H: RankedHit>(hits: Vec<H>, enabled: bool) -> Vec<H> {
     if !enabled || hits.len() < 2 {
         return hits;
@@ -345,28 +384,63 @@ fn apply_importance_by_key<H: RankedHit, K: Eq + std::hash::Hash>(
 /// value stays out of the map (graceful-absent ⇒ neutral in
 /// [`apply_importance_reweight`]). Current-schema statement and row errors
 /// propagate so a failed lookup cannot masquerade as an absent value.
-pub(crate) fn build_importance_confidence_maps(
+pub(crate) fn apply_record_importance_reweight_records<H: FusionRecord>(
+    hits: Vec<H>,
+    importance: &HashMap<RecordKey, f64>,
+    confidence: &HashMap<RecordKey, f64>,
+    enabled: bool,
+) -> Vec<H> {
+    if !enabled
+        || !hits.iter().any(|hit| {
+            let k = hit.record_key();
+            importance.contains_key(&k) || confidence.contains_key(&k)
+        })
+    {
+        return hits;
+    }
+    let mut hits = hits;
+    for hit in &mut hits {
+        let key = hit.record_key();
+        let new_score = hit.score()
+            * importance.get(&key).copied().unwrap_or(1.0)
+            * confidence.get(&key).copied().unwrap_or(1.0);
+        hit.set_fused_score(new_score);
+    }
+    hits.sort_by(|a, b| b.score().partial_cmp(&a.score()).unwrap_or(std::cmp::Ordering::Equal));
+    hits
+}
+
+pub(crate) fn build_importance_confidence_maps_records<H: FusionRecord>(
     tx: &rusqlite::Connection,
-    hits: &[FusionHit],
+    hits: &[H],
 ) -> rusqlite::Result<(HashMap<RecordKey, f64>, HashMap<RecordKey, f64>)> {
     let mut importance = HashMap::new();
     let mut confidence = HashMap::new();
     let mut node =
-        tx.prepare("SELECT importance FROM canonical_nodes WHERE write_cursor=?1 LIMIT 1")?;
-    let mut edge = tx.prepare("SELECT confidence FROM canonical_edges WHERE write_cursor=?1 AND superseded_at IS NULL LIMIT 1")?;
+        tx.prepare_cached("SELECT importance FROM canonical_nodes WHERE write_cursor=?1 LIMIT 1")?;
+    let mut edge = tx.prepare_cached(
+        "SELECT confidence FROM canonical_edges WHERE write_cursor=?1 AND superseded_at IS NULL LIMIT 1",
+    )?;
     for hit in hits {
-        let (statement, map) = match hit.ownership {
+        let (statement, map) = match hit.ownership() {
             FusionOwnership::CanonicalNode => (&mut node, &mut importance),
             FusionOwnership::CanonicalEdge => (&mut edge, &mut confidence),
             FusionOwnership::OwnerlessNodeFts { .. } => continue,
         };
         let value: Option<Option<f64>> =
-            statement.query_row([hit.write_cursor], |row| row.get(0)).optional()?;
+            statement.query_row([hit.write_cursor()], |row| row.get(0)).optional()?;
         if let Some(Some(value)) = value {
-            map.insert(hit.key(), value);
+            map.insert(hit.record_key(), value);
         }
     }
     Ok((importance, confidence))
+}
+
+pub(crate) fn build_importance_confidence_maps(
+    tx: &rusqlite::Connection,
+    hits: &[FusionHit],
+) -> rusqlite::Result<(HashMap<RecordKey, f64>, HashMap<RecordKey, f64>)> {
+    build_importance_confidence_maps_records(tx, hits)
 }
 
 #[cfg(test)]

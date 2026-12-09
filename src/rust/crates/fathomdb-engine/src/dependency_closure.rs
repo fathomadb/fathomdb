@@ -1047,39 +1047,85 @@ pub(crate) fn vector_arm_requires_fallback(
              AND (source_node.valid_until IS NULL OR source_node.valid_until > ?{now_idx})"
         ));
     }
-    let sql = format!(
-        "SELECT EXISTS(\
-           SELECT 1 FROM _fathomdb_artifact_revisions owner \
-           JOIN _fathomdb_source_dependencies dependency \
-             ON dependency.scope=owner.scope AND dependency.derived_revision_id=owner.revision_id \
-           JOIN _fathomdb_source_links derived_link \
-             ON derived_link.scope=owner.scope AND derived_link.artifact_revision_id=owner.revision_id \
-           WHERE ({owner_scope_sql}) AND (EXISTS(\
-             SELECT 1 FROM _fathomdb_dependency_closures closure \
-             LEFT JOIN _fathomdb_source_links source_link \
-               ON source_link.scope=owner.scope \
-              AND source_link.artifact_revision_id=derived_link.source_revision_id \
-             WHERE closure.scope=owner.scope AND closure.phase!='complete' AND (\
-               (closure.root_kind='source_revision' \
-                 AND closure.root_value=derived_link.source_revision_id) OR \
-               (closure.root_kind='source_bucket' \
-                 AND closure.root_value=source_link.source_id)\
-             )\
-           ) OR NOT EXISTS(\
-             SELECT 1 FROM _fathomdb_artifact_revisions source_revision \
-             JOIN canonical_nodes source_node \
-               ON source_node.scope=source_revision.scope \
-              AND source_node.write_cursor=source_revision.write_cursor \
-             WHERE source_revision.scope=owner.scope \
-               AND source_revision.revision_id=derived_link.source_revision_id \
-               AND source_revision.artifact_class='node' \
-               AND source_revision.artifact_role='canonical_source' \
-               AND source_revision.completeness='complete'{source_predicate}\
-           ))\
-         )"
-    );
-    let result =
-        connection.query_row(&sql, rusqlite::params_from_iter(binds.iter()), |row| row.get(0));
+    let result: rusqlite::Result<bool> = (|| {
+        // Fast O(1) check: if no incomplete dependency closures exist in `scope`,
+        // omit the per-row closure subquery and deduplicate `(owner.scope,
+        // derived_link.source_revision_id)` so multi-chunk sources are verified
+        // once per unique source revision instead of once per derived chunk.
+        let mut closure_binds = Vec::new();
+        let mut closure_scope_sql = String::new();
+        scope.append_sql_values("closure.scope", &mut closure_scope_sql, &mut closure_binds);
+        let has_incomplete_closures: bool = connection
+            .prepare_cached(&format!(
+                "SELECT EXISTS(\
+                   SELECT 1 FROM _fathomdb_dependency_closures closure \
+                   WHERE ({closure_scope_sql}) AND closure.phase!='complete' LIMIT 1\
+                 )"
+            ))?
+            .query_row(rusqlite::params_from_iter(closure_binds.iter()), |row| row.get(0))?;
+
+        let sql = if has_incomplete_closures {
+            format!(
+                "SELECT EXISTS(\
+                   SELECT 1 FROM _fathomdb_artifact_revisions owner \
+                   JOIN _fathomdb_source_dependencies dependency \
+                     ON dependency.scope=owner.scope AND dependency.derived_revision_id=owner.revision_id \
+                   JOIN _fathomdb_source_links derived_link \
+                     ON derived_link.scope=owner.scope AND derived_link.artifact_revision_id=owner.revision_id \
+                   WHERE ({owner_scope_sql}) AND (EXISTS(\
+                     SELECT 1 FROM _fathomdb_dependency_closures closure \
+                     LEFT JOIN _fathomdb_source_links source_link \
+                       ON source_link.scope=owner.scope \
+                      AND source_link.artifact_revision_id=derived_link.source_revision_id \
+                     WHERE closure.scope=owner.scope AND closure.phase!='complete' AND (\
+                       (closure.root_kind='source_revision' \
+                         AND closure.root_value=derived_link.source_revision_id) OR \
+                       (closure.root_kind='source_bucket' \
+                         AND closure.root_value=source_link.source_id)\
+                     )\
+                   ) OR NOT EXISTS(\
+                     SELECT 1 FROM _fathomdb_artifact_revisions source_revision \
+                     JOIN canonical_nodes source_node \
+                       ON source_node.scope=source_revision.scope \
+                      AND source_node.write_cursor=source_revision.write_cursor \
+                     WHERE source_revision.scope=owner.scope \
+                       AND source_revision.revision_id=derived_link.source_revision_id \
+                       AND source_revision.artifact_class='node' \
+                       AND source_revision.artifact_role='canonical_source' \
+                       AND source_revision.completeness='complete'{source_predicate}\
+                   ))\
+                 )"
+            )
+        } else {
+            format!(
+                "SELECT EXISTS(\
+                   SELECT 1 FROM (\
+                     SELECT DISTINCT owner.scope AS src_scope, derived_link.source_revision_id AS src_rev \
+                     FROM _fathomdb_artifact_revisions owner \
+                     JOIN _fathomdb_source_dependencies dependency \
+                       ON dependency.scope=owner.scope AND dependency.derived_revision_id=owner.revision_id \
+                     JOIN _fathomdb_source_links derived_link \
+                       ON derived_link.scope=owner.scope AND derived_link.artifact_revision_id=owner.revision_id \
+                     WHERE ({owner_scope_sql})\
+                   ) src \
+                   WHERE NOT EXISTS(\
+                     SELECT 1 FROM _fathomdb_artifact_revisions source_revision \
+                     JOIN canonical_nodes source_node \
+                       ON source_node.scope=source_revision.scope \
+                      AND source_node.write_cursor=source_revision.write_cursor \
+                     WHERE source_revision.scope=src.src_scope \
+                       AND source_revision.revision_id=src.src_rev \
+                       AND source_revision.artifact_class='node' \
+                       AND source_revision.artifact_role='canonical_source' \
+                       AND source_revision.completeness='complete'{source_predicate}\
+                   )\
+                 )"
+            )
+        };
+        connection
+            .prepare_cached(&sql)?
+            .query_row(rusqlite::params_from_iter(binds.iter()), |row| row.get(0))
+    })();
     #[cfg(any(test, feature = "slice30-observer"))]
     observation.boolean_result(&result, true);
     result

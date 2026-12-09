@@ -163,6 +163,24 @@ impl FusionRecord for DeferredFusionHit {
             Self::NodeFts(hit) => hit.ownership.record_key(hit.write_cursor),
         }
     }
+    fn ownership(&self) -> FusionOwnership {
+        match self {
+            Self::Hydrated(hit) => hit.ownership,
+            Self::NodeFts(hit) => hit.ownership,
+        }
+    }
+    fn write_cursor(&self) -> u64 {
+        match self {
+            Self::Hydrated(hit) => hit.write_cursor,
+            Self::NodeFts(hit) => hit.write_cursor,
+        }
+    }
+    fn score(&self) -> f64 {
+        match self {
+            Self::Hydrated(hit) => hit.score,
+            Self::NodeFts(hit) => hit.score,
+        }
+    }
     fn bodies_conflict(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Hydrated(left), Self::Hydrated(right)) => left.body != right.body,
@@ -213,17 +231,41 @@ fn edge_fusion_hit_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Fusion
     Ok((FusionHit { hit, ownership: FusionOwnership::CanonicalEdge }, rowid))
 }
 
-fn collect_complete_fusion_rank_boundary(
+fn parse_thin_node_fts_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(ConsistentNodeFts, bool)> {
+    // Validate losing matches zero-copy before deferring their allocations.
+    row.get_ref(6)?.as_str().map_err(|_| rusqlite::Error::InvalidQuery)?;
+    row.get_ref(7)?.as_str().map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let rowid = row.get::<_, i64>(0)?;
+    let raw_cursor = row.get::<_, i64>(1)?;
+    let requires_legacy = raw_cursor < 0
+        || row.get_ref(8)?.as_str_or_null().is_err()
+        || row.get_ref(9)?.as_str_or_null().is_err();
+    let write_cursor = raw_cursor as u64;
+    let ownership = if row.get::<_, Option<i64>>(3)?.is_some() {
+        if !row.get::<_, bool>(4)? || !row.get::<_, bool>(5)? {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        FusionOwnership::CanonicalNode
+    } else {
+        FusionOwnership::OwnerlessNodeFts { rowid }
+    };
+    let score = row.get(2)?;
+    Ok((ConsistentNodeFts { rowid, write_cursor, ownership, score }, requires_legacy))
+}
+
+fn collect_complete_thin_rank_boundary(
+    tx: &Connection,
     rows: &mut rusqlite::Rows<'_>,
     limit: usize,
-    mut fts_rows: Option<&mut FtsRows>,
+    fts_rows: Option<&mut FtsRows>,
 ) -> rusqlite::Result<(Vec<FusionHit>, bool)> {
     let mut candidates = Vec::with_capacity(limit.saturating_add(1).min(4096));
     let mut boundary_score = None;
     while let Some(row) = rows.next()? {
-        let (candidate, rowid) = node_fusion_hit_from_row(row)?;
-        if let Some(fts_rows) = fts_rows.as_deref_mut() {
-            fts_rows.entry(candidate.key()).or_insert((FtsTable::Nodes, rowid));
+        let (candidate, requires_legacy) = parse_thin_node_fts_row(row)?;
+        if requires_legacy {
+            // Negative cursor or malformed identity falls back to reference sort/decode.
+            return Err(rusqlite::Error::InvalidQuery);
         }
         if candidates.len() < limit {
             if candidates.len().saturating_add(1) == limit {
@@ -238,9 +280,23 @@ fn collect_complete_fusion_rank_boundary(
         }
     }
     let crossed = candidates.len() > limit;
-    candidates.sort_by(|left, right| compare_text_rank(left, right));
+    candidates.sort_by(|left, right| {
+        left.score.total_cmp(&right.score).then_with(|| left.write_cursor.cmp(&right.write_cursor))
+    });
     candidates.truncate(limit);
-    Ok((candidates, crossed))
+    if let Some(fts_rows) = fts_rows {
+        for hit in &candidates {
+            fts_rows
+                .entry(hit.ownership.record_key(hit.write_cursor))
+                .or_insert((FtsTable::Nodes, hit.rowid));
+        }
+    }
+    let hydrated = hydrate_deferred_node_candidates(
+        tx,
+        candidates.into_iter().map(DeferredFusionHit::NodeFts).collect(),
+        limit,
+    )?;
+    Ok((hydrated, crossed))
 }
 
 fn compare_text_rank(left: &SearchHit, right: &SearchHit) -> std::cmp::Ordering {
@@ -599,9 +655,9 @@ pub(super) fn collect_node_fts_candidates(
             "LEFT JOIN"
         };
         let rank_sql = format!(
-            "SELECT search_index.body, search_index.kind, search_index.write_cursor, \
-             bm25(search_index), cn.logical_id, cn.source_id, search_index.rowid, cn.write_cursor, \
-             search_index.body IS cn.body, search_index.kind IS cn.kind, cn.properties \
+            "SELECT search_index.rowid, search_index.write_cursor, bm25(search_index), \
+             cn.write_cursor, search_index.body IS cn.body, search_index.kind IS cn.kind, \
+             search_index.body, search_index.kind, cn.logical_id, cn.source_id \
              FROM search_index \
              {cn_join} canonical_nodes cn ON cn.write_cursor = search_index.write_cursor \
              WHERE search_index MATCH ?1{fts_kind_clause} \
@@ -614,7 +670,8 @@ pub(super) fn collect_node_fts_candidates(
         prepare_search_statement(tx, &rank_sql)
             .and_then(|mut statement| {
                 let mut rows = statement.query(rusqlite::params_from_iter(text_params.iter()))?;
-                collect_complete_fusion_rank_boundary(
+                collect_complete_thin_rank_boundary(
+                    tx,
                     &mut rows,
                     rank_candidate_limit,
                     snippet.is_some().then_some(fts_rows),
@@ -624,8 +681,12 @@ pub(super) fn collect_node_fts_candidates(
     } else {
         None
     };
-    // Mixed node/edge text ranks stay on the reference implementation until
-    // that distinct route has its own exactness and work proof.
+    // Mixed node/edge text ranks on the baseline unscoped hybrid route stay on
+    // `defer_text_identity` so the `all_nodes_directly_eligible` guard contract
+    // remains explicit when edges exist. Extended routes (filtered, evidence,
+    // source-dependent, reranked, recency/importance, scoped, non-default view)
+    // defer node body/property hydration regardless of edge presence and chain
+    // hydrated edge hits directly into fusion.
     #[cfg(feature = "slice50-measurement")]
     let eager_text = std::env::var("FATHOMDB_SLICE50_EAGER_TEXT_FOR_MEASUREMENT")
         .is_ok_and(|value| value == "1");
@@ -640,6 +701,14 @@ pub(super) fn collect_node_fts_candidates(
         && tx
             .prepare_cached("SELECT NOT EXISTS(SELECT 1 FROM search_index_edges LIMIT 1)")?
             .query_row([], |row| row.get::<_, bool>(0))?;
+    let defer_extended_hydration = !defer_full_hydration
+        && !can_defer_text_identity
+        && !eager_text
+        && !vector_stage_only
+        && !force_full_sort
+        && fts_only_limit.is_none()
+        && perf_limit.is_none()
+        && !use_graph_arm;
     let defer_text_identity = can_defer_text_identity
         && !defer_full_hydration
         && dependency_closure::all_nodes_directly_eligible(
@@ -651,77 +720,87 @@ pub(super) fn collect_node_fts_candidates(
             scope,
         )?;
     let mut deferred_node_candidates: Option<Vec<ConsistentNodeFts>> = None;
-    let deferred_candidates = if defer_full_hydration {
-        let sql = format!(
-            "SELECT si.rowid, si.write_cursor, bm25(search_index), cn.write_cursor, \
-             si.body IS cn.body, si.kind IS cn.kind, si.body, si.kind, cn.logical_id, cn.source_id \
-             FROM search_index si \
-             LEFT JOIN canonical_nodes cn ON cn.write_cursor=si.write_cursor \
-             WHERE search_index MATCH ?1 {text_existence}{text_scope}{text_validity}"
-        );
-        let mut statement = prepare_search_statement(tx, &sql)?;
-        let mut requires_legacy_proof = false;
-        let rows = statement.query_map(rusqlite::params_from_iter(text_params.iter()), |row| {
-            // Validate losing matches before deferring their allocations.
-            row.get_ref(6)?.as_str().map_err(|_| rusqlite::Error::InvalidQuery)?;
-            row.get_ref(7)?.as_str().map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let rowid = row.get::<_, i64>(0)?;
-            let raw_cursor = row.get::<_, i64>(1)?;
-            requires_legacy_proof = requires_legacy_proof
-                || raw_cursor < 0
-                || row.get_ref(8)?.as_str_or_null().is_err()
-                || row.get_ref(9)?.as_str_or_null().is_err();
-            let write_cursor = raw_cursor as u64;
-            let ownership = if row.get::<_, Option<i64>>(3)?.is_some() {
-                if !row.get::<_, bool>(4)? || !row.get::<_, bool>(5)? {
-                    return Err(rusqlite::Error::InvalidQuery);
-                }
-                FusionOwnership::CanonicalNode
-            } else {
-                FusionOwnership::OwnerlessNodeFts { rowid }
-            };
-            let score = row.get(2)?;
-            #[cfg(all(feature = "slice50-measurement", any(test, feature = "slice30-observer")))]
-            crate::slice30_observer::slice50_lightweight_row();
-            Ok(ConsistentNodeFts { rowid, write_cursor, ownership, score })
-        })?;
-        let mut candidates = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        // An unusual matched row may require the legacy sort or decoding.
-        if requires_legacy_proof
-            && !dependency_closure::all_nodes_directly_eligible(
-                tx,
-                view.view.include_superseded,
-                view.view.include_inactive,
-                view.view.include_out_of_window,
-                view.edge_now(),
-                scope,
-            )?
-        {
-            None
+    let deferred_candidates = if defer_full_hydration || defer_extended_hydration {
+        let cn_join = if !scope.is_unscoped() || !text_filter.is_empty() {
+            "CROSS JOIN"
         } else {
-            #[cfg(any(test, feature = "slice30-observer"))]
-            if !requires_legacy_proof {
-                crate::slice30_observer::not_run(
-                    "all_nodes_directly_eligible",
-                    "match_local_eligibility",
-                );
-            }
-            #[cfg(all(feature = "slice50-measurement", any(test, feature = "slice30-observer")))]
-            crate::slice30_observer::slice50_route("winner_hydration");
-            candidates.sort_by(|left, right| {
-                left.score
-                    .total_cmp(&right.score)
-                    .then_with(|| left.write_cursor.cmp(&right.write_cursor))
-            });
-            if snippet.is_some() {
-                for hit in &candidates {
-                    fts_rows
-                        .entry(hit.ownership.record_key(hit.write_cursor))
-                        .or_insert((FtsTable::Nodes, hit.rowid));
+            "LEFT JOIN"
+        };
+        let sql = format!(
+            "SELECT search_index.rowid, search_index.write_cursor, bm25(search_index), \
+             cn.write_cursor, search_index.body IS cn.body, search_index.kind IS cn.kind, \
+             search_index.body, search_index.kind, cn.logical_id, cn.source_id \
+             FROM search_index \
+             {cn_join} canonical_nodes cn ON cn.write_cursor=search_index.write_cursor \
+             WHERE search_index MATCH ?1{fts_kind_clause} \
+               {text_existence}{text_scope}{text_validity}{text_eligibility}{text_filter}"
+        );
+        let prepared = if defer_full_hydration {
+            Some(prepare_search_statement(tx, &sql)?)
+        } else {
+            prepare_search_statement(tx, &sql).ok()
+        };
+        if let Some(mut statement) = prepared {
+            let mut requires_legacy_proof = false;
+            let rows =
+                statement.query_map(rusqlite::params_from_iter(text_params.iter()), |row| {
+                    let (hit, row_legacy) = parse_thin_node_fts_row(row)?;
+                    requires_legacy_proof = requires_legacy_proof || row_legacy;
+                    #[cfg(all(
+                        feature = "slice50-measurement",
+                        any(test, feature = "slice30-observer")
+                    ))]
+                    crate::slice30_observer::slice50_lightweight_row();
+                    Ok(hit)
+                })?;
+            let mut candidates = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+            // An unusual matched row may require the legacy sort or decoding.
+            let fall_back_to_legacy = if !requires_legacy_proof {
+                false
+            } else if defer_full_hydration {
+                !dependency_closure::all_nodes_directly_eligible(
+                    tx,
+                    view.view.include_superseded,
+                    view.view.include_inactive,
+                    view.view.include_out_of_window,
+                    view.edge_now(),
+                    scope,
+                )?
+            } else {
+                true
+            };
+            if fall_back_to_legacy {
+                None
+            } else {
+                #[cfg(any(test, feature = "slice30-observer"))]
+                if defer_full_hydration && !requires_legacy_proof {
+                    crate::slice30_observer::not_run(
+                        "all_nodes_directly_eligible",
+                        "match_local_eligibility",
+                    );
                 }
+                #[cfg(all(
+                    feature = "slice50-measurement",
+                    any(test, feature = "slice30-observer")
+                ))]
+                crate::slice30_observer::slice50_route("winner_hydration");
+                candidates.sort_by(|left, right| {
+                    left.score
+                        .total_cmp(&right.score)
+                        .then_with(|| left.write_cursor.cmp(&right.write_cursor))
+                });
+                if snippet.is_some() {
+                    for hit in &candidates {
+                        fts_rows
+                            .entry(hit.ownership.record_key(hit.write_cursor))
+                            .or_insert((FtsTable::Nodes, hit.rowid));
+                    }
+                }
+                deferred_node_candidates = Some(candidates);
+                Some(Vec::new())
             }
-            deferred_node_candidates = Some(candidates);
-            Some(Vec::new())
+        } else {
+            None
         }
     } else if defer_text_identity {
         #[cfg(all(feature = "slice50-measurement", any(test, feature = "slice30-observer")))]
@@ -767,7 +846,7 @@ pub(super) fn collect_node_fts_candidates(
     };
     let mut deferred_text_identity = false;
     let candidates = if let Some(candidates) = deferred_candidates {
-        deferred_text_identity = !defer_full_hydration;
+        deferred_text_identity = deferred_node_candidates.is_none();
         #[cfg(feature = "test-hooks")]
         record_fts_route_for_test("hybrid_deferred_identity");
         candidates

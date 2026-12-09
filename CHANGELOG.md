@@ -111,6 +111,17 @@ AC-050c) gates merges against this invariant.
     size), keeping `O(1)` RAM (`VmHWM <= 16 MiB`) while reducing multi-projection
     `--unbounded` scan wall time by `~8.8x` with 1-to-1 finding parity against
     bounded `--resume`.
+  - Extended deferred winner-only lexical hydration (`ConsistentNodeFts` /
+    `DeferredFusionHit`) across filtered, evidence (`search_with_evidence`),
+    source-dependent, reranked, recency/importance-reweighted, scoped, and
+    non-default-`ReadView` hybrid queries plus lightweight `rank_sql`
+    tie-boundary hydration; deduplicated `(scope, source_revision_id)` checks
+    with an `O(1)` incomplete-closure fast path in `vector_arm_requires_fallback`
+    and skipped redundant per-row dependency eligibility subqueries when
+    snapshot-wide eligibility is already proved; and indexed
+    `structural_dependency_state` lookups on
+    `_fathomdb_artifact_revisions_scope_write_cursor_idx` to eliminate per-hit
+    full-table scans on `explain=true` queries.
   - Admitted normal-write `phase == "dirty"` FTS5 sanitation state (with zero
     owed erasures) in offline `fathomdb migrate` and ran post-backup FTS5
     sanitation before WAL truncation so migrated stores land `phase == "clean"`.

@@ -17,9 +17,10 @@ use crate::errors::EngineError;
 use crate::filter::{validate_filter_attributes_on_snapshot, SearchFilter};
 use crate::frozen_read::{self, FrozenReadBinding, FrozenReadError, FrozenReadErrorReason};
 use crate::fusion::{
-    apply_recency_reweight_ranked, apply_record_importance_reweight,
-    build_importance_confidence_maps, fuse_records, fuse_rrf, fuse_three_arms, FusionHit,
-    FusionOwnership, RecordKey,
+    apply_recency_reweight_ranked, apply_recency_reweight_records,
+    apply_record_importance_reweight, apply_record_importance_reweight_records,
+    build_importance_confidence_maps, build_importance_confidence_maps_records, fuse_records,
+    fuse_rrf, fuse_three_arms, FusionHit, FusionOwnership, RecordKey,
 };
 use crate::graph_expand::{search_expand_on_snapshot, SearchExpandResult};
 use crate::projection_generation::{
@@ -104,10 +105,9 @@ fn structural_lifecycle_state(
         FusionOwnership::CanonicalNode => {}
     }
     let cursor = i64::try_from(hit.write_cursor).map_err(|_| rusqlite::Error::InvalidQuery)?;
-    let state: String =
-        tx.query_row("SELECT state FROM canonical_nodes WHERE write_cursor=?1", [cursor], |row| {
-            row.get(0)
-        })?;
+    let state: String = tx
+        .prepare_cached("SELECT state FROM canonical_nodes WHERE write_cursor=?1")?
+        .query_row([cursor], |row| row.get(0))?;
     match state.as_str() {
         "pending" => Ok(StructuralLifecycleStateV1::NodePending),
         "active" => Ok(StructuralLifecycleStateV1::NodeActive),
@@ -324,19 +324,6 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         validate_filter_attributes_on_snapshot(&tx, filter)?;
     }
     let has_source_dependencies = dependency_closure::has_source_dependencies(&tx, scope)?;
-    let read_dependency_eligibility = |alias: &str, now_idx: usize| {
-        if has_source_dependencies {
-            dependency_closure::read_eligibility_sql(
-                alias,
-                view.view.include_superseded,
-                view.view.include_inactive,
-                view.view.include_out_of_window,
-                now_idx,
-            )
-        } else {
-            String::new()
-        }
-    };
     let history_incomplete = if (view.view.include_superseded || view.view.include_inactive)
         && direct_text_candidate_limit.is_none()
     {
@@ -363,6 +350,25 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         view.edge_now(),
         scope,
     )?;
+    // When `vector_arm_requires_fallback` already executed on this snapshot for
+    // the exact `(scope, view)` tuple and returned `false`, every registered
+    // source dependency in `scope` is verified eligible with zero active
+    // barriers, so per-row correlated dependency subqueries are provably true.
+    let all_dependencies_eligible_in_scope = !has_source_dependencies
+        || (!history_incomplete && query_vector.is_some() && !vector_eligibility_degraded);
+    let read_dependency_eligibility = |alias: &str, now_idx: usize| {
+        if !all_dependencies_eligible_in_scope {
+            dependency_closure::read_eligibility_sql(
+                alias,
+                view.view.include_superseded,
+                view.view.include_inactive,
+                view.view.include_out_of_window,
+                now_idx,
+            )
+        } else {
+            String::new()
+        }
+    };
     let capture_contributions = capture.requires_contributions();
     let track_contributions = explain || capture_contributions;
     // Per-connection `(data_version, total_changes)`-cached probe reused by both
@@ -462,7 +468,8 @@ fn read_search_in_tx<C: SearchOriginCapture>(
             rank_probe_arm(
                 candidates
                     .iter()
-                    .map(|hit| (hit.ownership.record_key(hit.write_cursor), hit.score)),
+                    .map(|hit| (hit.ownership.record_key(hit.write_cursor), hit.score))
+                    .chain(text_results.iter().map(|hit| (hit.key(), hit.score))),
             )
         } else {
             rank_probe_arm(text_results.iter().map(|hit| (hit.key(), hit.score)))
@@ -486,11 +493,26 @@ fn read_search_in_tx<C: SearchOriginCapture>(
     };
 
     let (exp_vector_ranks, exp_text_ranks, exp_vector_n, exp_text_n) = if track_contributions {
+        let (text_ranks, text_n) = if let Some(candidates) = deferred_node_candidates.as_ref() {
+            let mut m: HashMap<RecordKey, u32> = HashMap::new();
+            let total = candidates.len().saturating_add(text_results.len());
+            for (i, key) in candidates
+                .iter()
+                .map(|h| h.ownership.record_key(h.write_cursor))
+                .chain(text_results.iter().map(FusionHit::key))
+                .enumerate()
+            {
+                m.entry(key).or_insert(i as u32);
+            }
+            (m, total as u32)
+        } else {
+            (record_rank_map(&text_results), text_results.len() as u32)
+        };
         (
             Some(record_rank_map(&vector_results)),
-            Some(record_rank_map(&text_results)),
+            Some(text_ranks),
             vector_results.len() as u32,
-            text_results.len() as u32,
+            text_n,
         )
     } else {
         (None, None, 0, 0)
@@ -511,12 +533,37 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         let mut results = if vector_stage_only {
             vector_results
         } else if let Some(text) = deferred_node_candidates {
-            let fused = fuse_records(
-                vector_results.into_iter().map(DeferredFusionHit::Hydrated).collect(),
-                text.into_iter().map(DeferredFusionHit::NodeFts).collect(),
-                Vec::new(),
-            )
-            .map_err(SearchReaderError::Evidence)?;
+            let text_arm: Vec<DeferredFusionHit> = text
+                .into_iter()
+                .map(DeferredFusionHit::NodeFts)
+                .chain(text_results.into_iter().map(DeferredFusionHit::Hydrated))
+                .collect();
+            let fused = apply_recency_reweight_records(
+                fuse_records(
+                    vector_results.into_iter().map(DeferredFusionHit::Hydrated).collect(),
+                    text_arm,
+                    Vec::new(),
+                )
+                .map_err(SearchReaderError::Evidence)?,
+                recency_enabled,
+            );
+            let fused = if importance_enabled {
+                let (imp_map, conf_map) = build_importance_confidence_maps_records(&tx, &fused)?;
+                let fused =
+                    apply_record_importance_reweight_records(fused, &imp_map, &conf_map, true);
+                if track_contributions {
+                    exp_importance = Some(imp_map);
+                    exp_confidence = Some(conf_map);
+                }
+                fused
+            } else {
+                fused
+            };
+            let hydrate_limit = if rerank_depth > 0 {
+                final_limit.max(rerank_depth).max(pool_n)
+            } else {
+                final_limit
+            };
             #[cfg(any(test, feature = "slice30-observer"))]
             let identity_observation = {
                 if let Some(observation) = fusion_observation.take() {
@@ -525,10 +572,14 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                 thin_identity_observed = true;
                 crate::slice30_observer::span("deferred_identity_hydration")
             };
-            let hydrated = hydrate_deferred_node_candidates(&tx, fused, final_limit)?;
+            let hydrated = hydrate_deferred_node_candidates(&tx, fused, hydrate_limit)?;
             #[cfg(any(test, feature = "slice30-observer"))]
             identity_observation.success();
-            hydrated
+            if track_contributions {
+                exp_fused_scores = Some(record_score_map(&hydrated));
+            }
+            try_rerank_ranked(raw_query, hydrated, rerank_depth, alpha, pool_n)
+                .map_err(SearchReaderError::RerankerDevicePolicy)?
         } else if use_graph_arm {
             let default_graph_options = GraphArmOptions::default();
             let active_graph_options = graph_options.unwrap_or(&default_graph_options);

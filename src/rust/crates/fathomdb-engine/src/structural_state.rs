@@ -27,6 +27,45 @@ pub(crate) fn structural_dependency_state_as_of(
     )
 }
 
+fn lookup_artifact_revision_owner(
+    tx: &Connection,
+    cursor: i64,
+) -> rusqlite::Result<Option<(String, String, String, String)>> {
+    // Resolve `scope` via O(log N) canonical PK lookup so the subsequent
+    // `_fathomdb_artifact_revisions` lookup uses `_fathomdb_artifact_revisions_scope_write_cursor_idx`
+    // instead of full-scanning `_fathomdb_artifact_revisions`.
+    let scope: Option<String> = match tx
+        .prepare_cached("SELECT scope FROM canonical_nodes WHERE write_cursor=?1")?
+        .query_row([cursor], |row| row.get(0))
+        .optional()?
+    {
+        Some(scope) => Some(scope),
+        None => tx
+            .prepare_cached("SELECT scope FROM canonical_edges WHERE write_cursor=?1")?
+            .query_row([cursor], |row| row.get(0))
+            .optional()?,
+    };
+    if let Some(scope) = scope {
+        tx.prepare_cached(
+            "SELECT scope, revision_id, artifact_role, completeness \
+             FROM _fathomdb_artifact_revisions \
+             WHERE scope=?1 AND write_cursor=?2 AND schema_version=1",
+        )?
+        .query_row(rusqlite::params![scope, cursor], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .optional()
+    } else {
+        tx.prepare_cached(
+            "SELECT scope, revision_id, artifact_role, completeness \
+             FROM _fathomdb_artifact_revisions \
+             WHERE write_cursor=?1 AND schema_version=1",
+        )?
+        .query_row([cursor], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+        .optional()
+    }
+}
+
 fn structural_dependency_state_inner(
     tx: &Connection,
     write_cursor: u64,
@@ -34,30 +73,23 @@ fn structural_dependency_state_inner(
     as_of_cursor: Option<u64>,
     include_out_of_window: bool,
 ) -> rusqlite::Result<StructuralDependencyStateV1> {
-    let owner: Option<(String, String)> = tx
-        .query_row(
-            "SELECT artifact_role, completeness FROM _fathomdb_artifact_revisions \
-             WHERE write_cursor=?1 AND schema_version=1",
-            [i64::try_from(write_cursor).map_err(|_| rusqlite::Error::InvalidQuery)?],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    let Some((role, completeness)) = owner else {
+    let cursor = i64::try_from(write_cursor).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let Some((row_scope, derived_revision_id, role, completeness)) =
+        lookup_artifact_revision_owner(tx, cursor)?
+    else {
         return Ok(StructuralDependencyStateV1::NotApplicable);
     };
     if role != "derived_semantic" || completeness != "complete" {
         return Ok(StructuralDependencyStateV1::NotApplicable);
     }
-    let registered = match as_of_cursor {
-        None => dependency_trace::registered_dependency_for_cursor(tx, write_cursor, effective_at),
-        Some(as_of) => dependency_trace::registered_dependency_for_cursor_as_of(
-            tx,
-            write_cursor,
-            effective_at,
-            as_of,
-            include_out_of_window,
-        ),
-    }
+    let registered = dependency_trace::registered_dependency_for_owner(
+        tx,
+        &row_scope,
+        &derived_revision_id,
+        effective_at,
+        as_of_cursor,
+        include_out_of_window,
+    )
     .map_err(|_| rusqlite::Error::InvalidQuery)?;
     Ok(if registered {
         StructuralDependencyStateV1::Registered

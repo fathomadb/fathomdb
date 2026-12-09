@@ -365,3 +365,296 @@ fn malformed_losing_identity_keeps_the_existing_refusals_by_route() {
         engine.close().unwrap();
     }
 }
+
+#[test]
+fn extended_deferred_hydration_matches_full_sort_across_evidence_filter_recency_importance_and_ties(
+) {
+    use fathomdb_engine::{
+        ArtifactRevisionId, CanonicalHash, EvidenceSearchRequestV1, ProjectionRole, ProjectionSpec,
+        PropertyComparisonOp, PropertyEntityClass, PropertyPredicate, PropertyValue,
+        ProvenancedNodeV1, ReadContextV1, SearchFilter, SourceDependencyRegistrationV1,
+        SourceLocator, SourceRevisionId, SourceVersionId, WriteProvenanceV1,
+    };
+    use sha2::{Digest, Sha256};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let sha_hex = |s: &str| -> String {
+        Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+    };
+
+    let _serial = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _restore = Restore(std::env::var_os("FATHOMDB_FTS_FORCE_FULL_SORT_FOR_TEST"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(format!("extended-opt3a{SQLITE_SUFFIX}"));
+    let opened = Engine::open_with_embedder_for_test(&path, Arc::new(Fixed)).unwrap();
+    let engine = &opened.engine;
+
+    let mut specs = vec![ProjectionSpec {
+        name: "body_vec".into(),
+        roles: BTreeSet::from([ProjectionRole::Searchable]),
+        source: None,
+        fts: None,
+        vector: Some(fathomdb_engine::ProjectionVector::default()),
+        entity_class: PropertyEntityClass::Node,
+    }];
+    for i in 0..4 {
+        specs.push(ProjectionSpec {
+            name: format!("p{i}"),
+            roles: BTreeSet::from([ProjectionRole::Filterable]),
+            source: None,
+            fts: None,
+            vector: None,
+            entity_class: PropertyEntityClass::Node,
+        });
+    }
+    engine.configure_projections(&specs, &[]).unwrap();
+
+    // Seed 2 canonical sources (1 active, 1 to be superseded later) + 40 provenanced derived chunks
+    // with varied and tied BM25 lengths + an active body-bearing edge.
+    let src_active_body = "canonical source active needle document";
+    let src_active_hash = sha_hex(src_active_body);
+    let src_retired_body = "canonical source retired needle document";
+    let src_retired_hash = sha_hex(src_retired_body);
+
+    engine
+        .write(&[
+            PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                kind: "source_doc".into(),
+                body: src_active_body.into(),
+                logical_id: Some("src-node-active".into()),
+                source_id: SourceId::new("src:active").unwrap(),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: Some(BTreeMap::from([(
+                    "p0".into(),
+                    PropertyValue::String("bucket-a".into()),
+                )])),
+                provenance: WriteProvenanceV1::canonical(
+                    ArtifactRevisionId::new("srev-active").unwrap(),
+                    SourceVersionId::new("v1").unwrap(),
+                ),
+            }),
+            PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                kind: "source_doc".into(),
+                body: src_retired_body.into(),
+                logical_id: Some("src-node-retired".into()),
+                source_id: SourceId::new("src:retired").unwrap(),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: Some(BTreeMap::from([(
+                    "p0".into(),
+                    PropertyValue::String("bucket-b".into()),
+                )])),
+                provenance: WriteProvenanceV1::canonical(
+                    ArtifactRevisionId::new("srev-retired").unwrap(),
+                    SourceVersionId::new("v1").unwrap(),
+                ),
+            }),
+        ])
+        .unwrap();
+
+    let mut chunk_writes = Vec::new();
+    let mut deps = Vec::new();
+    for i in 0..40_usize {
+        let is_retired_src = i >= 35;
+        let (srev, shash, sid, bucket) = if is_retired_src {
+            ("srev-retired", src_retired_hash.as_str(), "src:retired", "bucket-b")
+        } else {
+            ("srev-active", src_active_hash.as_str(), "src:active", "bucket-a")
+        };
+        let drev = format!("drev-{i:02}");
+        // Create deliberate BM25 tie groups (groups of 5 with identical token counts)
+        let pad = "filler ".repeat((i / 5) * 3);
+        let body = format!("needle chunk {i:02} {pad}");
+        let mut props = BTreeMap::new();
+        props.insert("p0".into(), PropertyValue::String(bucket.into()));
+        props.insert("p1".into(), PropertyValue::Int((i % 4) as i64));
+        chunk_writes.push(PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+            kind: "chunk".into(),
+            body,
+            logical_id: Some(format!("chunk:{i:02}")),
+            source_id: SourceId::new(sid).unwrap(),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(props),
+            provenance: WriteProvenanceV1::derived(
+                ArtifactRevisionId::new(drev.clone()).unwrap(),
+                SourceVersionId::new("v1").unwrap(),
+                SourceRevisionId::new(srev).unwrap(),
+                SourceLocator::whole_body(),
+                CanonicalHash::sha256(shash).unwrap(),
+            ),
+        }));
+        deps.push(SourceDependencyRegistrationV1::new(format!("dep-{i:02}"), srev, drev).unwrap());
+    }
+    let chunk_receipt = engine.write(&chunk_writes).unwrap();
+    for dep in deps {
+        engine.register_source_dependency(dep).unwrap();
+    }
+    // Add a body-bearing edge so `search_index_edges` is non-empty on the extended path.
+    engine
+        .write(&[PreparedWrite::Edge {
+            kind: "relates".into(),
+            from: "chunk:00".into(),
+            to: "chunk:01".into(),
+            body: Some("needle edge link".into()),
+            source_id: SourceId::new("src:active").unwrap(),
+            logical_id: Some("edge:00".into()),
+            t_valid: None,
+            t_invalid: None,
+            confidence: Some(0.8),
+            extractor_model_id: None,
+            temporal_fallback: None,
+            properties: None,
+        }])
+        .unwrap();
+    engine.drain(15_000).unwrap();
+
+    // Set non-null importance on several chunks to test importance reweighting parity.
+    {
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        for (idx, &wc) in chunk_receipt.row_cursors.iter().take(10).enumerate() {
+            raw.execute(
+                "UPDATE canonical_nodes SET importance=?1 WHERE write_cursor=?2",
+                rusqlite::params![1.0 + (idx as f64) * 0.25, wc as i64],
+            )
+            .unwrap();
+        }
+    }
+
+    let strip_corr = |mut r: SearchResult| -> SearchResult {
+        if let Some(exp) = r.explanation.as_mut() {
+            exp.correlation_id.clear();
+        }
+        r
+    };
+    let compare_pair = |label: &str, f: &dyn Fn() -> SearchResult| {
+        unsafe { std::env::set_var("FATHOMDB_FTS_FORCE_FULL_SORT_FOR_TEST", "1") };
+        let reference = strip_corr(f());
+        unsafe { std::env::remove_var("FATHOMDB_FTS_FORCE_FULL_SORT_FOR_TEST") };
+        let optimized = strip_corr(f());
+        assert_eq!(optimized, reference, "mismatch vs reference full-sort on {label}");
+        optimized
+    };
+
+    // 1. Filtered hybrid (`kind` + property predicate)
+    let mut filter = SearchFilter::default();
+    filter.kind = Some("chunk".into());
+    filter.property_predicates.push(PropertyPredicate {
+        key: "p0".into(),
+        op: PropertyComparisonOp::Eq,
+        value: PropertyValue::String("bucket-a".into()),
+    });
+    let filtered_res = compare_pair("filtered_hybrid", &|| {
+        engine.search_filtered_with_limit("needle", Some(filter.clone()), 12).unwrap()
+    });
+    assert_eq!(filtered_res.results.len(), 12);
+
+    // 2. Recency + importance + explain hybrid (non-graph extended deferred path)
+    #[cfg(feature = "test-hooks")]
+    {
+        engine.set_recency_reweight_enabled_for_test(true);
+        engine.set_importance_reweight_enabled_for_test(true);
+    }
+    compare_pair("recency_importance_and_explain", &|| {
+        engine
+            .search_reranked_view_with_limit(
+                "needle",
+                Some(filter.clone()),
+                0,
+                false,
+                0.3,
+                0,
+                true,
+                &ReadView::default(),
+                12,
+            )
+            .unwrap()
+    });
+    #[cfg(feature = "test-hooks")]
+    {
+        engine.set_recency_reweight_enabled_for_test(false);
+        engine.set_importance_reweight_enabled_for_test(false);
+    }
+
+    // 3. Text-only tied BM25 rank stream
+    let text_res = compare_pair("text_only_ties", &|| {
+        engine.search_text_only_with_limit("needle", 12).unwrap()
+    });
+    assert_eq!(text_res.results.len(), 12);
+
+    // 4. `search_with_evidence` with both `include_explanation = false` and `true`
+    let frozen = engine
+        .freeze_read_context(&ReadContextV1::new(ReadView::default(), filter.clone()).unwrap())
+        .unwrap();
+    for include_explanation in [false, true] {
+        let mut req = EvidenceSearchRequestV1::new("needle".to_string(), frozen.clone());
+        req.limit = 12;
+        req.include_explanation = include_explanation;
+        unsafe { std::env::set_var("FATHOMDB_FTS_FORCE_FULL_SORT_FOR_TEST", "1") };
+        let ref_ev = engine.search_with_evidence(&req).unwrap();
+        unsafe { std::env::remove_var("FATHOMDB_FTS_FORCE_FULL_SORT_FOR_TEST") };
+        let opt_ev = engine.search_with_evidence(&req).unwrap();
+        assert_eq!(
+            strip_corr(opt_ev.search_result),
+            strip_corr(ref_ev.search_result),
+            "search_with_evidence(explain={include_explanation}) search_result diverged"
+        );
+        let opt_revs: Vec<_> = opt_ev.evidence.iter().map(|e| &e.artifact_revision_id).collect();
+        let ref_revs: Vec<_> = ref_ev.evidence.iter().map(|e| &e.artifact_revision_id).collect();
+        assert_eq!(opt_revs, ref_revs);
+    }
+
+    // 5. Supersede `src-node-retired` so `vector_arm_requires_fallback` MUST return true
+    // and per-row dependency eligibility MUST hide chunks 35..40 identically on both routes!
+    engine
+        .write(&[PreparedWrite::Node {
+            kind: "source_doc".into(),
+            body: "replacement retired source".into(),
+            logical_id: Some("src-node-retired".into()),
+            source_id: SourceId::new("src:retired").unwrap(),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+        }])
+        .unwrap();
+    engine.drain(15_000).unwrap();
+    let after_supersede = compare_pair("post_source_supersede_fallback", &|| {
+        engine.search_with_limit("needle", 50).unwrap()
+    });
+    for retired_i in 35..40_usize {
+        let retired_id = format!("chunk:{retired_i:02}");
+        assert!(
+            after_supersede.results.iter().all(|h| h.id.value != retired_id),
+            "derived chunk {retired_id} from superseded source leaked into results"
+        );
+    }
+
+    // 6. Fail-closed check: corrupting a losing `search_index` row under filtered hybrid
+    // MUST still return `EngineError::Storage`.
+    {
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        let losing_wc = chunk_receipt.row_cursors[34] as i64;
+        raw.execute(
+            "UPDATE search_index SET body = 'needle forged loser' WHERE write_cursor = ?1",
+            [losing_wc],
+        )
+        .unwrap();
+    }
+    unsafe { std::env::remove_var("FATHOMDB_FTS_FORCE_FULL_SORT_FOR_TEST") };
+    let corrupt_err = engine.search_filtered_with_limit("needle", Some(filter), 5);
+    assert!(
+        matches!(corrupt_err, Err(EngineError::Storage)),
+        "extended deferred hydration must refuse corrupt losing search_index row: {corrupt_err:?}"
+    );
+
+    opened.engine.close().unwrap();
+}

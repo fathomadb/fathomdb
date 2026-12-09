@@ -337,6 +337,10 @@ name = "slice20_migrate_38_to_39"
 required-features = ["operator", "migration-test-hooks", "test-hooks", "legacy-vec0-migrate"]
 
 [[test]]
+name = "slice53_rich_upgrade_paths"
+required-features = ["operator", "migration-test-hooks", "test-hooks", "legacy-vec0-migrate"]
+
+[[test]]
 name = "slice40_status_cache"
 required-features = ["test-hooks"]
 

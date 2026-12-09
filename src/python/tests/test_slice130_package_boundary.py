@@ -1081,6 +1081,17 @@ class GpuAllocationWitness:
     pre_027_delta_stub = pre_027_delta_stub.replace(
         slice52_erasure_comment_new, slice52_erasure_comment_old, 1
     )
+    # 0.8.36 — governed batch erase_sources native stub addition.
+    slice60_erase_sources_deltas = (
+        ("from collections.abc import Sequence\nfrom typing import Any, Iterable, Literal\n",
+         "from typing import Any, Iterable, Literal\n"),
+        ("def erase_source(engine: Engine, source_id: str) -> EraseReport: ...\n"
+         "def erase_sources(engine: Engine, source_ids: Sequence[str]) -> EraseReport: ...\n",
+         "def erase_source(engine: Engine, source_id: str) -> EraseReport: ...\n"),
+    )
+    for approved_stub, old_stub in slice60_erase_sources_deltas:
+        assert pre_027_delta_stub.count(approved_stub) == 1
+        pre_027_delta_stub = pre_027_delta_stub.replace(approved_stub, old_stub, 1)
     assert (
         hashlib.sha256(pre_027_delta_stub.encode()).hexdigest() == additions["native_stub_sha256"]
     )

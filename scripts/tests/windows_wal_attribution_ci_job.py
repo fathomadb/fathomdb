@@ -1472,6 +1472,9 @@ def check_inventory_mutations(base_inventory: dict[str, str], rec: Recorder) -> 
     try:
         body = 'fn sample() { let connection = rusqlite::Connection::open("sample.sqlite"); }\n'
         assert "Connection::open" not in production("#[test]\n" + body)
+        macro = "proptest! {\n    #[test]\n    " + body + "}\n"
+        assert "Connection::open" not in production(macro)
+        assert "Connection::open" in production(macro + body)
         for ordinary in (
             body,
             "// #[test]\n" + body,

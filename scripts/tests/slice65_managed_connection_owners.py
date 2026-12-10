@@ -34,7 +34,7 @@ CLASSIFIED_CALL = re.compile(
     re.S,
 )
 RAW_OPEN = re.compile(r"(?<![A-Za-z0-9_])Connection::(open\w*)\s*\(")
-FUNCTION = re.compile(r"(?m)^(?:pub(?:\([^)]*\))?\s+)?fn\s+(\w+)\s*\(")
+FUNCTION = re.compile(r"(?m)^[ \t]*(?:pub(?:\([^)]*\))?\s+)?fn\s+(\w+)\s*\(")
 RO_FLAGS = (
     "rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY|"
     "rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX|"
@@ -81,6 +81,8 @@ def production(source: str) -> str:
     code = rust_mask(source, literals=True)
     test_spans = []
     for match in FUNCTION.finditer(code):
+        if test_spans and match.start() < test_spans[-1][1]:
+            continue
         if "#[test]" in outer_attributes(source, match.start()):
             # Rust's built-in #[test] removes the function from ordinary builds.
             # Comments/literals cannot impersonate this attribute or its braces.
@@ -118,7 +120,7 @@ def source_inventory(
             continue
         raw = overrides.get(rel, path).read_text()
         if cache_file is not None:
-            digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+            digest = hashlib.sha256(b"indented-test-spans-v1\0" + raw.encode("utf-8")).hexdigest()
             cached = cache.get(digest)
             if cached is None:
                 cached = production(raw)

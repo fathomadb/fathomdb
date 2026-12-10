@@ -1090,6 +1090,7 @@ impl Engine {
         // Collect every version cursor for the node, plus every cursor of an edge
         // that touches it (either endpoint), across ALL versions — the projection
         // shadow tables are keyed by these per-row `write_cursor`s.
+        let mut distinct_cursors = BTreeSet::new();
         let mut node_cursors: Vec<i64> = {
             let mut stmt = tx
                 .prepare(
@@ -1099,7 +1100,14 @@ impl Engine {
             let rows = stmt
                 .query_map(params![scope, lid], |row| row.get::<_, i64>(0))
                 .map_err(|_| EngineError::Storage)?;
-            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| EngineError::Storage)?
+            let mut cursors = Vec::new();
+            for row in rows {
+                let cursor = row.map_err(|_| EngineError::Storage)?;
+                distinct_cursors.insert(cursor);
+                physical_erasure::check_target_cursor_count(distinct_cursors.len())?;
+                cursors.push(cursor);
+            }
+            cursors
         };
         let mut edge_cursors: Vec<i64> = {
             let mut stmt = tx
@@ -1111,16 +1119,15 @@ impl Engine {
             let rows = stmt
                 .query_map(params![scope, lid], |row| row.get::<_, i64>(0))
                 .map_err(|_| EngineError::Storage)?;
-            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| EngineError::Storage)?
+            let mut cursors = Vec::new();
+            for row in rows {
+                let cursor = row.map_err(|_| EngineError::Storage)?;
+                distinct_cursors.insert(cursor);
+                physical_erasure::check_target_cursor_count(distinct_cursors.len())?;
+                cursors.push(cursor);
+            }
+            cursors
         };
-        {
-            let mut direct_cursors: Vec<i64> =
-                node_cursors.iter().chain(edge_cursors.iter()).copied().collect();
-            direct_cursors.sort_unstable();
-            direct_cursors.dedup();
-            physical_erasure::check_target_cursor_count(direct_cursors.len())?;
-        }
-
         let source_revisions = node_cursors
             .iter()
             .map(|cursor| dependency_closure::source_revision_for_cursor(&tx, scope, *cursor))
@@ -1924,39 +1931,29 @@ impl Engine {
         let mut raw_scope_targets = Vec::with_capacity(scopes_to_process.len());
         let mut all_node_cursors = Vec::new();
         let mut all_edge_cursors = Vec::new();
+        let mut distinct_cursors = BTreeSet::new();
         for scope in scopes_to_process {
-            let node_rows: Vec<(i64, String)> = {
-                let mut stmt = tx
-                    .prepare(
-                        "SELECT write_cursor, kind FROM canonical_nodes WHERE scope = ?1 AND source_id = ?2",
-                    )
-                    .map_err(|_| EngineError::Storage)?;
-                let rows = stmt
-                    .query_map(params![&scope, source_id], |row| {
-                        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                    })
-                    .map_err(|_| EngineError::Storage)?;
-                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| EngineError::Storage)?
+            let mut read_targets = |sql: &str| -> Result<_, EngineError> {
+                let mut cursors = Vec::new();
+                let mut kinds = BTreeSet::new();
+                let mut stmt = tx.prepare(sql).map_err(|_| EngineError::Storage)?;
+                let mut rows =
+                    stmt.query(params![&scope, source_id]).map_err(|_| EngineError::Storage)?;
+                while let Some(row) = rows.next().map_err(|_| EngineError::Storage)? {
+                    let cursor: i64 = row.get(0).map_err(|_| EngineError::Storage)?;
+                    distinct_cursors.insert(cursor);
+                    physical_erasure::check_target_cursor_count(distinct_cursors.len())?;
+                    cursors.push(cursor);
+                    kinds.insert(row.get::<_, String>(1).map_err(|_| EngineError::Storage)?);
+                }
+                Ok((cursors, kinds))
             };
-            let node_cursors: Vec<i64> = node_rows.iter().map(|(c, _)| *c).collect();
-            let erased_node_kinds: BTreeSet<String> =
-                node_rows.into_iter().map(|(_, k)| k).collect();
-            let edge_rows: Vec<(i64, String)> = {
-                let mut stmt = tx
-                    .prepare(
-                        "SELECT write_cursor, kind FROM canonical_edges WHERE scope = ?1 AND source_id = ?2",
-                    )
-                    .map_err(|_| EngineError::Storage)?;
-                let rows = stmt
-                    .query_map(params![&scope, source_id], |row| {
-                        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-                    })
-                    .map_err(|_| EngineError::Storage)?;
-                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| EngineError::Storage)?
-            };
-            let edge_cursors: Vec<i64> = edge_rows.iter().map(|(c, _)| *c).collect();
-            let erased_edge_kinds: BTreeSet<String> =
-                edge_rows.into_iter().map(|(_, k)| k).collect();
+            let (node_cursors, erased_node_kinds) = read_targets(
+                "SELECT write_cursor, kind FROM canonical_nodes WHERE scope = ?1 AND source_id = ?2"
+            )?;
+            let (edge_cursors, erased_edge_kinds) = read_targets(
+                "SELECT write_cursor, kind FROM canonical_edges WHERE scope = ?1 AND source_id = ?2"
+            )?;
             all_node_cursors.extend_from_slice(&node_cursors);
             all_edge_cursors.extend_from_slice(&edge_cursors);
             raw_scope_targets.push((
@@ -1968,12 +1965,7 @@ impl Engine {
             ));
         }
 
-        // Enforce `MAX_TARGET_CURSORS` fail-closed before per-cursor provenance/body SQL loops.
-        let mut affected_cursors: Vec<i64> =
-            all_node_cursors.iter().chain(all_edge_cursors.iter()).copied().collect();
-        affected_cursors.sort_unstable();
-        affected_cursors.dedup();
-        physical_erasure::check_target_cursor_count(affected_cursors.len())?;
+        let affected_cursors: Vec<i64> = distinct_cursors.into_iter().collect();
 
         let mut scope_plans = Vec::with_capacity(raw_scope_targets.len());
         for (scope, node_cursors, edge_cursors, erased_node_kinds, erased_edge_kinds) in

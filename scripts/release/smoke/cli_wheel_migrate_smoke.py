@@ -56,7 +56,7 @@ def run_cli_json(cli: str, args: list[str], *, expect_code: int | None = 0) -> t
     return proc.returncode, payload
 
 
-def check_preconditions(db: Path, expected_version: int) -> None:
+def check_fixture_and_read_history(db: Path, expected_version: int) -> list[dict]:
     conn = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)
     try:
         uv = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -66,6 +66,13 @@ def check_preconditions(db: Path, expected_version: int) -> None:
         if expected_version >= 38:
             vecs = conn.execute("SELECT count(*) FROM vector_default_rowids").fetchone()[0]
             assert vecs > 0, f"{db.name}: precondition failed — vector_default_rowids == 0"
+        if expected_version < 40:
+            return []
+        conn.row_factory = sqlite3.Row
+        return [
+            dict(row)
+            for row in conn.execute("SELECT * FROM _fathomdb_schema_migrations ORDER BY to_version")
+        ]
     finally:
         conn.close()
 
@@ -179,7 +186,7 @@ def main() -> int:
             db = work / f"v{src_ver}.sqlite"
             shutil.copy2(src_fixture, db)
             orig_sha = sha256_file(db)
-            check_preconditions(db, src_ver)
+            prior_history = check_fixture_and_read_history(db, src_ver)
 
             # 1. --plan must not mutate bytes.
             _, plan_json = run_cli_json(cli, ["migrate", "--plan", "--json", str(db)], expect_code=0)
@@ -196,6 +203,8 @@ def main() -> int:
             )
             assert mig_json.get("status") == "ok", f"v{src_ver} migrate status: {mig_json}"
             assert mig_json.get("to_version") == 41, f"v{src_ver} to_version: {mig_json}"
+            completed_versions = [step["to_version"] for step in mig_json["completed_steps"]]
+            assert completed_versions == expected_steps, f"v{src_ver}: completed {completed_versions}, expected {expected_steps}"
             backup_path = Path(mig_json["backup_path"])
             assert backup_path.is_file(), f"v{src_ver}: missing backup {backup_path}"
             assert Path(f"{backup_path}.sha256").is_file(), f"v{src_ver}: missing backup .sha256"
@@ -215,7 +224,8 @@ def main() -> int:
             )
             assert hist_json.get("verb") == "migration-history", f"v{src_ver} history verb: {hist_json}"
             entries = hist_json.get("entries", [])
-            to_versions = [e.get("to_version") for e in entries]
+            assert entries[:len(prior_history)] == prior_history, f"v{src_ver}: pre-existing migration history changed"
+            to_versions = [e["to_version"] for e in entries[len(prior_history):]]
             assert to_versions == expected_steps, (
                 f"v{src_ver}: migration-history to_versions={to_versions}, expected {expected_steps}"
             )

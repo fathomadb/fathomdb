@@ -683,3 +683,146 @@ fn extended_deferred_hydration_matches_full_sort_across_evidence_filter_recency_
 
     opened.engine.close().unwrap();
 }
+
+#[test]
+fn graph_evidence_reranks_seeds_and_scores_new_winners_once_on_both_routes() {
+    use fathomdb_engine::{
+        ArtifactRevisionId, CanonicalHash, EmbedderChoice, EvidenceGraphOriginV1,
+        EvidenceResolveRequestV1, EvidenceSearchRequestV1, GraphSeedMode, ProvenancedEdgeV1,
+        ProvenancedNodeV1, ReadContextV1, SearchFilter, SourceLocator, SourceRevisionId,
+        SourceVersionId, WriteProvenanceV1,
+    };
+    use sha2::{Digest, Sha256};
+
+    let _serial = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _restore = Restore(std::env::var_os("FATHOMDB_FTS_FORCE_FULL_SORT_FOR_TEST"));
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open_with_choice(dir.path().join("ce-route.sqlite"), EmbedderChoice::None)
+        .unwrap()
+        .engine;
+    let bodies = [
+        ("lexical", "magnetar magnetar magnetar"),
+        ("promoted", "magnetar with a much longer string of unrelated words"),
+        ("neighbor", "graph only survivor"),
+    ];
+    let mut writes = Vec::new();
+    for (id, body) in bodies {
+        writes.push(PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+            logical_id: Some(id.into()),
+            kind: "note".into(),
+            body: body.into(),
+            source_id: SourceId::new(id).unwrap(),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+            provenance: WriteProvenanceV1::canonical(
+                ArtifactRevisionId::new(format!("{id}-r")).unwrap(),
+                SourceVersionId::new(format!("{id}-v")).unwrap(),
+            ),
+        }));
+    }
+    writes.push(PreparedWrite::ProvenancedEdge(ProvenancedEdgeV1 {
+        logical_id: Some("traverse".into()),
+        kind: "link".into(),
+        from: "promoted".into(),
+        to: "neighbor".into(),
+        body: None,
+        source_id: SourceId::new("promoted").unwrap(),
+        t_valid: None,
+        t_invalid: None,
+        confidence: None,
+        extractor_model_id: None,
+        temporal_fallback: None,
+        properties: None,
+        provenance: WriteProvenanceV1::derived(
+            ArtifactRevisionId::new("edge-r").unwrap(),
+            SourceVersionId::new("promoted-v").unwrap(),
+            SourceRevisionId::new("promoted-r").unwrap(),
+            SourceLocator::whole_body(),
+            CanonicalHash::sha256(
+                Sha256::digest(bodies[1].1).iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            )
+            .unwrap(),
+        ),
+    }));
+    engine.write(&writes).unwrap();
+    engine.drain(10_000).unwrap();
+    let ctx = engine
+        .freeze_read_context(
+            &ReadContextV1::new(ReadView::default(), SearchFilter::default()).unwrap(),
+        )
+        .unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let recorder = Arc::clone(&calls);
+    let _scorer = fathomdb_engine::install_test_ce_scorer_for_test(
+        "magnetar",
+        Arc::new(move |_, passages| {
+            let mut log = recorder.lock().unwrap();
+            passages
+                .iter()
+                .map(|p| {
+                    log.push((*p).to_owned());
+                    if *p == bodies[1].1 {
+                        5.0
+                    } else if *p == bodies[2].1 {
+                        4.0
+                    } else {
+                        -5.0
+                    }
+                })
+                .collect()
+        }),
+    );
+    for mode in [GraphSeedMode::FusedTopK, GraphSeedMode::Both] {
+        let mut reference = None;
+        for full_sort in [true, false] {
+            if full_sort {
+                unsafe { std::env::set_var("FATHOMDB_FTS_FORCE_FULL_SORT_FOR_TEST", "1") };
+            } else {
+                unsafe { std::env::remove_var("FATHOMDB_FTS_FORCE_FULL_SORT_FOR_TEST") };
+            }
+            let mut req = EvidenceSearchRequestV1::new("magnetar".into(), ctx.clone())
+                .with_use_graph_arm(true)
+                .with_graph_seed(mode)
+                .with_explain(true)
+                .with_limit(10);
+            req.graph_seed_k = 1;
+            let baseline = engine.search_with_evidence(&req).unwrap();
+            assert_eq!(baseline.search_result.results[0].id.value, "lexical");
+            if mode == GraphSeedMode::FusedTopK {
+                assert!(baseline.search_result.results.iter().all(|h| h.id.value != "neighbor"));
+            }
+            let req = req.with_rerank_depth(10).with_pool_n(10).with_alpha(0.95);
+            calls.lock().unwrap().clear();
+            let res = engine.search_with_evidence(&req).unwrap();
+            let mut seen = calls.lock().unwrap().clone();
+            seen.sort();
+            let mut expected = bodies.map(|(_, body)| body.to_owned());
+            expected.sort();
+            assert_eq!(seen, expected);
+            let ids: Vec<_> =
+                res.search_result.results.iter().map(|h| h.id.value.clone()).collect();
+            let i = ids.iter().position(|id| id == "neighbor").expect("CE winner seeded traversal");
+            let resolved = engine
+                .resolve_evidence(&EvidenceResolveRequestV1 {
+                    schema_version: 1,
+                    evidence_ref: res.evidence[i].evidence_ref.clone(),
+                    context: ctx.clone(),
+                })
+                .unwrap();
+            assert_eq!(resolved.source_id, "neighbor");
+            assert!(matches!(
+                resolved.projection_origin.graph_origin,
+                Some(EvidenceGraphOriginV1::Traversal { hop_count: 1, .. })
+            ));
+            if let Some(prior) = &reference {
+                assert_eq!(prior, &(ids, resolved));
+            } else {
+                reference = Some((ids, resolved));
+            }
+        }
+    }
+    engine.close().unwrap();
+}

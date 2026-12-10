@@ -87,12 +87,14 @@ fn main() {
     );
     let schema = std::fs::read_to_string("../rust/crates/fathomdb-schema/src/lib.rs").unwrap();
     let mut description = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"build":digest,"target":target,"profile":profile,"rustc":rustc,"fixture_control":fixture_control,"protocol":1,"environment_policy":"cleared-env-v2","cached_environment_policy":"sealed-cache-cpu-v1","cached_default_cpu":cached_cpu,"compiled_schema":constant(&schema,"SCHEMA_VERSION").parse::<u32>().unwrap(),"engine_default_identity":{"name":constant(&engine,"DEFAULT_EMBEDDER_NAME"),"revision":constant(&engine,"DEFAULT_EMBEDDER_REVISION"),"dimension":constant(&engine,"DEFAULT_EMBEDDER_DIMENSION").parse::<u32>().unwrap()},"model_revision":constant(&loader,"HF_REVISION"),"model_repository":constant(&loader,"HF_REPO"),"assets":{}});
-    for (file, key) in [
-        ("config.json", "CONFIG_JSON_SHA256"),
-        ("tokenizer.json", "TOKENIZER_JSON_SHA256"),
-        ("model.safetensors", "MODEL_SAFETENSORS_SHA256"),
+    let tokenizer =
+        std::fs::read_to_string("../rust/crates/fathomdb-embedder/src/bge_tokenizer.rs").unwrap();
+    for (file, source, key) in [
+        ("config.json", &loader, "CONFIG_JSON_SHA256"),
+        ("tokenizer.json", &tokenizer, "TOKENIZER_JSON_SHA256"),
+        ("model.safetensors", &loader, "MODEL_SAFETENSORS_SHA256"),
     ] {
-        let hash = constant(&loader, key);
+        let hash = constant(source, key);
         assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
         description["assets"][file] = serde_json::Value::String(hash);
     }

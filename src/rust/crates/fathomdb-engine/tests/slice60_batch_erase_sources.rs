@@ -650,7 +650,7 @@ fn blast_audit_p2_1_erase_fails_closed_when_derived_artifact_revision_missing_wi
 }
 
 #[test]
-fn oversized_batch_refuses_as_soon_as_distinct_target_count_exceeds_cap() {
+fn oversized_erasure_refuses_as_soon_as_distinct_target_count_exceeds_cap() {
     let dir = tempdir().unwrap();
     let db = dir.path().join("oversized-batch.sqlite");
     open_test_engine(&db).close().unwrap();
@@ -658,20 +658,25 @@ fn oversized_batch_refuses_as_soon_as_distinct_target_count_exceeds_cap() {
     connection
         .execute_batch(
             "WITH RECURSIVE owners(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM owners WHERE i<20000)
-             INSERT INTO canonical_nodes(write_cursor,scope,kind,row_kind,logical_id,source_id,body,state)
-             SELECT i,'','doc','leaf',CAST(i AS TEXT),'oversized','retained','active' FROM owners",
+             INSERT INTO canonical_nodes(write_cursor,scope,kind,row_kind,logical_id,source_id,body,state,superseded_at)
+             SELECT i,'','doc','leaf','versioned','oversized','retained','deleted',CASE WHEN i<20000 THEN i+1 END FROM owners",
         )
         .unwrap();
     drop(connection);
 
     let engine = open_test_engine(&db);
-    let err = engine.erase_sources(&["oversized", "absent"]).unwrap_err();
-    match err {
-        EngineError::ErasureIncomplete { stage, detail } => {
-            assert_eq!(stage, "physical_admission");
-            assert!(detail.contains("measured=16385 cap=16384"), "{detail}");
+    for err in [
+        engine.erase_sources(&["oversized", "absent"]).unwrap_err(),
+        engine.erase_source("oversized").unwrap_err(),
+        engine.purge("versioned").unwrap_err(),
+    ] {
+        match err {
+            EngineError::ErasureIncomplete { stage, detail } => {
+                assert_eq!(stage, "physical_admission");
+                assert!(detail.contains("measured=16385 cap=16384"), "{detail}");
+            }
+            other => panic!("expected target cursor cap, got {other:?}"),
         }
-        other => panic!("expected target cursor cap, got {other:?}"),
     }
     engine.close().unwrap();
     let connection = Connection::open(db).unwrap();

@@ -478,6 +478,10 @@ impl Sp11FindingCollector {
         }
     }
 
+    fn is_saturated(&self) -> bool {
+        self.truncated && (self.cap == 0 || self.heap.peek().is_some_and(|top| top.key.0 == 0))
+    }
+
     fn flush_into(
         self,
         findings: &mut Vec<DataPlaneIntegrityFindingV1>,
@@ -3010,7 +3014,10 @@ fn check_node_attributes_unbounded(
     let mut owner_rows = owner_stmt.query([]).map_err(|_| EngineError::Storage)?;
     let proj_count = u32::try_from(node_projs.len()).unwrap_or(u32::MAX);
 
-    while let Some(row) = owner_rows.next().map_err(|_| EngineError::Storage)? {
+    while !collector.is_saturated() {
+        let Some(row) = owner_rows.next().map_err(|_| EngineError::Storage)? else {
+            break;
+        };
         let cursor: i64 = row.get(0).map_err(|_| EngineError::Storage)?;
         let revision: Option<String> = row.get(1).map_err(|_| EngineError::Storage)?;
         let body: String = row.get(2).map_err(|_| EngineError::Storage)?;
@@ -3118,6 +3125,9 @@ fn check_node_attributes_unbounded(
                     }
                 }
             }
+            if collector.is_saturated() {
+                break;
+            }
             if stored.wants_property_fts() {
                 if let Some(expected_val) = expected_scalar.as_ref() {
                     let actuals = prop_fts_streams[prop_idx]
@@ -3144,6 +3154,9 @@ fn check_node_attributes_unbounded(
                         collector.push((prop_idx, cursor, 1), item);
                     }
                 }
+            }
+            if collector.is_saturated() {
+                break;
             }
             if stored.wants_property_value() {
                 if let Some(expected_pv) = crate::projection_registry::extract_typed_node_property(
@@ -3184,6 +3197,9 @@ fn check_node_attributes_unbounded(
                         }
                     }
                 }
+            }
+            if collector.is_saturated() {
+                break;
             }
         }
     }
@@ -3571,6 +3587,24 @@ fn run_projection_generation(
     Ok((budget.checked.saturating_sub(start), current.unwrap_or_default()))
 }
 
+fn canonical_owner_row_exists(
+    connection: &Connection,
+    scope: &str,
+    artifact_class: &str,
+    cursor_i64: i64,
+) -> Result<bool, EngineError> {
+    let canonical_sql = match artifact_class {
+        "node" => "SELECT EXISTS(SELECT 1 FROM canonical_nodes WHERE scope=?1 AND write_cursor=?2)",
+        "edge" => "SELECT EXISTS(SELECT 1 FROM canonical_edges WHERE scope=?1 AND write_cursor=?2)",
+        _ => unreachable!("artifact_class validated above"),
+    };
+    connection
+        .prepare_cached(canonical_sql)
+        .map_err(|_| EngineError::Storage)?
+        .query_row(rusqlite::params![scope, cursor_i64], |row| row.get::<_, bool>(0))
+        .map_err(|_| EngineError::Storage)
+}
+
 fn run_mutation_readiness(
     connection: &Connection,
     ci: u32,
@@ -3727,12 +3761,13 @@ fn run_mutation_readiness(
                         })
                 })
             };
-        let max_pending = cursors.as_ref().and_then(|items| items.last()).copied();
+        let pending_bounds =
+            cursors.as_ref().and_then(|items| Some((*items.first()?, *items.last()?)));
         let (generation_coherent, generation_cleanly_retired): (bool, bool) =
-            match (max_pending, generation.as_deref()) {
+            match (pending_bounds, generation.as_deref()) {
                 (None, None) => (true, false),
                 (None, Some(_)) => (false, false),
-                (Some(max_pending), None) => (
+                (Some((_, max_pending)), None) => (
                     connection
                         .prepare_cached(
                             "SELECT EXISTS(SELECT 1 FROM _fathomdb_projection_generations \
@@ -3746,21 +3781,39 @@ fn run_mutation_readiness(
                         .map_err(|_| EngineError::Storage)?,
                     false,
                 ),
-                (Some(max_pending), Some(generation_id)) if valid_generation_id(generation_id) => {
-                    let row_info: Option<(Option<String>, Option<i64>)> = connection
+                (Some((min_pending, max_pending)), Some(generation_id))
+                    if valid_generation_id(generation_id) =>
+                {
+                    let row_info: Option<(
+                        Option<String>,
+                        Option<String>,
+                        Option<i64>,
+                        Option<i64>,
+                    )> = connection
                         .prepare_cached(
-                            "SELECT role,retired_boundary FROM _fathomdb_projection_generations \
-                             WHERE generation_id=?1",
+                            "SELECT role,origin,transition_boundary,retired_boundary \
+                                 FROM _fathomdb_projection_generations \
+                                 WHERE generation_id=?1",
                         )
                         .map_err(|_| EngineError::Storage)?
                         .query_row([generation_id], |row| {
-                            Ok((super::text_value(row, 0), super::integer_value(row, 1)))
+                            Ok((
+                                super::text_value(row, 0),
+                                super::text_value(row, 1),
+                                super::integer_value(row, 2),
+                                super::integer_value(row, 3),
+                            ))
                         })
                         .optional()
                         .map_err(|_| EngineError::Storage)?;
                     match row_info {
-                        Some((role, retired_boundary)) => {
+                        Some((role, origin, transition_boundary, retired_boundary)) => {
                             let cleanly_retired = role.as_deref() == Some("retired")
+                                && transition_boundary.is_some_and(|tb| {
+                                    u64::try_from(tb).ok().is_some_and(|tb| {
+                                        origin.as_deref() == Some("rebuild") || min_pending > tb
+                                    })
+                                })
                                 && retired_boundary.is_some_and(|rb| {
                                     u64::try_from(rb).ok().is_some_and(|rb| rb >= max_pending)
                                 });
@@ -3818,14 +3871,28 @@ fn run_mutation_readiness(
                 continue;
             };
             // Valid historical pre-generation (`legacy_unverified`) and cleanly retired prior
-            // generation receipts (`role='retired'` with `retired_boundary >= max_pending`) are
+            // generation receipts (`role='retired'` with `origin='rebuild'` or
+            // `min_pending > transition_boundary`, plus `retired_boundary >= max_pending`) are
             // expected after `configure_projections(...)`; skip dense point-completion against
             // superseded generations once structural coherence, current-generation authority,
-            // and canonical revision ownership have been verified.
+            // canonical revision ownership, and canonical owner row existence have been verified.
             let Some(generation_id) = generation.as_deref() else {
                 if current_gen_id.is_none() {
                     let mut item = finding(
                         DataPlaneIntegrityFindingCodeV1::MutationReadinessCorrupt,
+                        DataPlaneIntegritySeverityV1::Error,
+                    );
+                    item.operation_id = Some(operation_id.clone());
+                    item.write_cursor = Some(cursor);
+                    push_step_finding(findings, item, max_findings)?;
+                } else if !canonical_owner_row_exists(
+                    connection,
+                    &receipt_scope,
+                    &artifact_class,
+                    cursor_i64,
+                )? {
+                    let mut item = finding(
+                        DataPlaneIntegrityFindingCodeV1::MutationReadinessUnavailable,
                         DataPlaneIntegritySeverityV1::Error,
                     );
                     item.operation_id = Some(operation_id.clone());
@@ -3837,6 +3904,21 @@ fn run_mutation_readiness(
             if generation_cleanly_retired
                 && current_gen_id.as_deref().is_some_and(|curr| curr != generation_id)
             {
+                if !canonical_owner_row_exists(
+                    connection,
+                    &receipt_scope,
+                    &artifact_class,
+                    cursor_i64,
+                )? {
+                    let mut item = finding(
+                        DataPlaneIntegrityFindingCodeV1::MutationReadinessUnavailable,
+                        DataPlaneIntegritySeverityV1::Error,
+                    );
+                    item.operation_id = Some(operation_id.clone());
+                    item.projection_generation_id = generation.clone();
+                    item.write_cursor = Some(cursor);
+                    push_step_finding(findings, item, max_findings)?;
+                }
                 continue;
             }
             let expected_generation = crate::ProjectionGenerationId::new(generation_id.to_owned())
@@ -3861,26 +3943,14 @@ fn run_mutation_readiness(
                     // class canonical owner row still exists; flag only when the canonical row
                     // is missing or the receipt does not belong to the active serving
                     // generation.
-                    let canonical_sql = match artifact_class.as_str() {
-                        "node" => {
-                            "SELECT EXISTS(SELECT 1 FROM canonical_nodes \
-                             WHERE scope=?1 AND write_cursor=?2)"
-                        }
-                        "edge" => {
-                            "SELECT EXISTS(SELECT 1 FROM canonical_edges \
-                             WHERE scope=?1 AND write_cursor=?2)"
-                        }
-                        _ => unreachable!("artifact_class validated above"),
-                    };
                     let canonical_row_exists =
                         current_gen_id.as_deref() == Some(generation_id)
-                            && connection
-                                .prepare_cached(canonical_sql)
-                                .map_err(|_| EngineError::Storage)?
-                                .query_row(rusqlite::params![&receipt_scope, cursor_i64], |row| {
-                                    row.get::<_, bool>(0)
-                                })
-                                .map_err(|_| EngineError::Storage)?;
+                            && canonical_owner_row_exists(
+                                connection,
+                                &receipt_scope,
+                                &artifact_class,
+                                cursor_i64,
+                            )?;
                     if !canonical_row_exists {
                         let mut item = finding(
                             DataPlaneIntegrityFindingCodeV1::MutationReadinessUnavailable,

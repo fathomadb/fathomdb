@@ -2908,3 +2908,314 @@ fn slice50_dpi_detects_row_loc_pointing_to_dead_chunk_slot() {
         "ProjectionGeneration must reject row_loc pointing to dead chunk slot"
     );
 }
+
+#[test]
+fn blast_audit_p2_2_retired_and_legacy_receipts_audit_missing_owner_and_transition_boundary() {
+    use fathomdb_engine::PropertyEntityClass;
+    use std::collections::BTreeSet;
+
+    // (a) Cleanly retired generation receipt with deleted `canonical_nodes` row (keeping
+    //     `_fathomdb_artifact_revisions` intact) MUST report `MutationReadinessUnavailable`.
+    {
+        let (_dir, opened) = opened();
+        actuate_pending(&opened, "ret-missing-op", "ret-missing-r1");
+        opened
+            .engine
+            .configure_projections(
+                &[ProjectionSpec {
+                    name: "p22_tag".into(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    fts: None,
+                    vector: None,
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                }],
+                &[],
+            )
+            .unwrap();
+        assert!(
+            finding_codes(&opened, DataPlaneIntegrityCheckV1::MutationReadiness).is_empty(),
+            "healthy retired receipt must be clean before corruption"
+        );
+        opened
+            .engine
+            .execute_for_test(
+                "DELETE FROM canonical_nodes WHERE write_cursor = \
+                 (SELECT write_cursor FROM _fathomdb_artifact_revisions WHERE revision_id='ret-missing-r1')",
+            )
+            .unwrap();
+        assert_eq!(
+            finding_codes(&opened, DataPlaneIntegrityCheckV1::MutationReadiness),
+            [DataPlaneIntegrityFindingCodeV1::MutationReadinessUnavailable],
+            "retired receipt with missing canonical_nodes row must report MutationReadinessUnavailable"
+        );
+    }
+
+    // (b) Legacy `legacy_unverified` (`projection_generation_id IS NULL`) receipt with deleted
+    //     `canonical_nodes` row MUST report `MutationReadinessUnavailable`.
+    {
+        let (_dir, opened) = opened();
+        actuate_pending(&opened, "leg-missing-op", "leg-missing-r1");
+        opened
+            .engine
+            .execute_for_test(
+                "INSERT INTO _fathomdb_projection_generations(\
+                    schema_version,generation_id,declaration_sha256,transition_boundary,role,origin,retired_boundary\
+                 ) SELECT 1,'pgen1:00000000000000000000000000000000',declaration_sha256,\
+                          1000,'retired','legacy_unverified',1000 \
+                   FROM _fathomdb_projection_generations WHERE role='serving'; \
+                 UPDATE _fathomdb_actuation_receipts \
+                 SET projection_generation_id=NULL \
+                 WHERE operation_id='leg-missing-op'",
+            )
+            .unwrap();
+        assert!(
+            finding_codes(&opened, DataPlaneIntegrityCheckV1::MutationReadiness).is_empty(),
+            "healthy legacy_unverified receipt must be clean before corruption"
+        );
+        opened
+            .engine
+            .execute_for_test(
+                "DELETE FROM canonical_nodes WHERE write_cursor = \
+                 (SELECT write_cursor FROM _fathomdb_artifact_revisions WHERE revision_id='leg-missing-r1')",
+            )
+            .unwrap();
+        assert_eq!(
+            finding_codes(&opened, DataPlaneIntegrityCheckV1::MutationReadiness),
+            [DataPlaneIntegrityFindingCodeV1::MutationReadinessUnavailable],
+            "legacy_unverified receipt with missing canonical_nodes row must report MutationReadinessUnavailable"
+        );
+    }
+
+    // (c) Receipt tampered to reference a later retired generation `G2` whose
+    //     `transition_boundary >= min_pending` MUST NOT be skipped as cleanly retired.
+    {
+        let (_dir, opened) = opened();
+        actuate_pending(&opened, "early-gen1-op", "early-gen1-r1");
+        // Transition gen-1 -> gen-2 (gen-2 has transition_boundary >= early-gen1-op cursor).
+        opened
+            .engine
+            .configure_projections(
+                &[ProjectionSpec {
+                    name: "p22_g2".into(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    fts: None,
+                    vector: None,
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                }],
+                &[],
+            )
+            .unwrap();
+        // Write a node under gen-2 and transition gen-2 -> gen-3 so gen-2 is retired with
+        // transition_boundary >= early-gen1-op cursor and retired_boundary >= early-gen1-op cursor.
+        actuate_pending(&opened, "gen2-op", "gen2-r1");
+        opened
+            .engine
+            .configure_projections(
+                &[
+                    ProjectionSpec {
+                        name: "p22_g2".into(),
+                        roles: BTreeSet::from([ProjectionRole::Filterable]),
+                        fts: None,
+                        vector: None,
+                        source: None,
+                        entity_class: PropertyEntityClass::Node,
+                    },
+                    ProjectionSpec {
+                        name: "p22_g3".into(),
+                        roles: BTreeSet::from([ProjectionRole::Filterable]),
+                        fts: None,
+                        vector: None,
+                        source: None,
+                        entity_class: PropertyEntityClass::Node,
+                    },
+                ],
+                &[],
+            )
+            .unwrap();
+        // Tamper early-gen1-op to point to gen-2 (whose transition_boundary >= early-gen1-op cursor).
+        opened
+            .engine
+            .execute_for_test(
+                "UPDATE _fathomdb_actuation_receipts \
+                 SET projection_generation_id = ( \
+                     SELECT projection_generation_id FROM _fathomdb_actuation_receipts \
+                     WHERE operation_id = 'gen2-op' \
+                 ) \
+                 WHERE operation_id = 'early-gen1-op'",
+            )
+            .unwrap();
+        let codes = finding_codes(&opened, DataPlaneIntegrityCheckV1::MutationReadiness);
+        assert!(
+            !codes.is_empty(),
+            "receipt tampered to reference retired generation with min_pending <= transition_boundary must be flagged, got empty"
+        );
+    }
+
+    // (d) Logically restored database (`include_audit = true`) rebinds historical receipts
+    //     (`min_pending <= transition_boundary`) to the restored `origin = 'rebuild'` generation;
+    //     retiring that `'rebuild'` generation via `configure_projections(...)` MUST remain clean
+    //     (0 `MutationReadiness` findings) while retired `origin = 'configuration'` in (c) still
+    //     flags `min_pending <= transition_boundary`.
+    {
+        use fathomdb_engine::{
+            export_logical_archive_v2, import_logical_archive_v2, ImportAutoVacuum,
+            LogicalExportV2Options, LogicalImportV2Options,
+        };
+
+        let dir = TempDir::new().unwrap();
+        let src_db = dir.path().join(format!("p2_2_restore_src{SQLITE_SUFFIX}"));
+        let opened_src = Engine::open(&src_db).unwrap();
+        actuate_pending(&opened_src, "restore-rebuild-op", "restore-rebuild-r1");
+        opened_src.engine.close().unwrap();
+
+        let archive_dir = dir.path().join("archive_v2");
+        export_logical_archive_v2(
+            &src_db,
+            &archive_dir,
+            LogicalExportV2Options { include_vectors: false, include_audit: true },
+        )
+        .unwrap();
+
+        let restored_db = dir.path().join(format!("p2_2_restored{SQLITE_SUFFIX}"));
+        import_logical_archive_v2(
+            &archive_dir,
+            &restored_db,
+            LogicalImportV2Options {
+                reuse_vectors: false,
+                auto_vacuum: ImportAutoVacuum::Incremental,
+                expected_embedder: None,
+            },
+        )
+        .unwrap();
+
+        let restored = Engine::open(&restored_db).unwrap();
+        assert!(
+            finding_codes(&restored, DataPlaneIntegrityCheckV1::MutationReadiness).is_empty(),
+            "restored DB with origin='rebuild' generation must be clean before reconfiguration"
+        );
+        restored
+            .engine
+            .configure_projections(
+                &[ProjectionSpec {
+                    name: "p22_post_restore".into(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    fts: None,
+                    vector: None,
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                }],
+                &[],
+            )
+            .unwrap();
+        assert!(
+            finding_codes(&restored, DataPlaneIntegrityCheckV1::MutationReadiness).is_empty(),
+            "retiring origin='rebuild' generation with restored receipts (min_pending <= transition_boundary) must report 0 MutationReadiness findings"
+        );
+    }
+}
+
+#[test]
+fn blast_audit_p2_4_unbounded_sp11_early_exits_when_saturated_before_post_limit_corrupt_row() {
+    use fathomdb_engine::{PropertyEntityClass, PropertyMap, PropertyValue};
+    use std::collections::BTreeSet;
+
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join(format!("p2_4_sp11_sat{SQLITE_SUFFIX}"));
+    let opened = Engine::open(&db).unwrap();
+    opened
+        .engine
+        .configure_projections(
+            &[
+                ProjectionSpec {
+                    name: "a_first".into(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    fts: None,
+                    vector: None,
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+                ProjectionSpec {
+                    name: "b_second".into(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    fts: None,
+                    vector: None,
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+            ],
+            &[],
+        )
+        .unwrap();
+
+    // Write 4 nodes with a_first (prop_idx = 0) + 1 trailing node whose properties JSON we corrupt.
+    for i in 1..=5usize {
+        opened
+            .engine
+            .write(&[PreparedWrite::Node {
+                kind: "doc".into(),
+                body: format!("p24 node {i}"),
+                source_id: SourceId::new(format!("src:p24:{i}")).unwrap(),
+                logical_id: Some(format!("p24-{i}")),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: Some(PropertyMap::from([(
+                    "a_first".into(),
+                    PropertyValue::String(format!("val-{i}")),
+                )])),
+            }])
+            .unwrap();
+    }
+    // Remove canonical_attributes for the first 4 nodes (all produce prop_idx = 0 findings),
+    // and corrupt the 5th node's properties JSON so scanning past saturation would error.
+    opened
+        .engine
+        .execute_for_test(
+            "DELETE FROM canonical_attributes WHERE attr_name = 'a_first' AND write_cursor <= 4; \
+             UPDATE canonical_nodes SET properties = '{not-json' WHERE logical_id = 'p24-5';",
+        )
+        .unwrap();
+    opened.engine.close().unwrap();
+
+    // Bounded mode hits IntegrityBoundExceeded at finding #3 without visiting node 5.
+    let bounded_req = DataPlaneIntegrityRequestV1::new(
+        vec![DataPlaneIntegrityCheckV1::ActiveSearchableOrphans],
+        10_000,
+        2,
+    )
+    .unwrap();
+    let bounded_err = fathomdb_engine::inspect_data_plane_integrity(&db, bounded_req).unwrap_err();
+    assert!(
+        matches!(
+            &bounded_err,
+            EngineError::DataPlaneIntegrity(err)
+                if err.reason == DataPlaneIntegrityErrorReasonV1::IntegrityBoundExceeded
+        ),
+        "bounded mode expected IntegrityBoundExceeded, got {bounded_err:?}"
+    );
+
+    // Unbounded mode MUST early-exit once prop_idx=0 saturates the collector — returning
+    // truncated `Ok(complete=false, next_cursor=None)` with the exact first 2 findings rather
+    // than scanning node 5 and failing with `IntegrityCorrupt`.
+    let unbounded_req = DataPlaneIntegrityRequestV1::new_unbounded(
+        Some(vec![DataPlaneIntegrityCheckV1::ActiveSearchableOrphans]),
+        2,
+    )
+    .unwrap();
+    let report = fathomdb_engine::inspect_data_plane_integrity(&db, unbounded_req)
+        .expect("saturated sp=11 unbounded scan must stop early before post-limit corrupt row");
+    assert_eq!(report.findings.len(), 2, "must return cap=2 findings: {report:#?}");
+    assert_eq!(
+        report.findings.iter().map(|f| f.write_cursor).collect::<Vec<_>>(),
+        vec![Some(1), Some(2)],
+        "must preserve deterministic prop_idx=0 write_cursor ordering: {report:#?}"
+    );
+    assert!(!report.complete, "must report complete=false when saturated: {report:#?}");
+    assert!(
+        report.next_cursor.is_none(),
+        "unbounded truncated report must not emit a resume cursor: {report:#?}"
+    );
+}

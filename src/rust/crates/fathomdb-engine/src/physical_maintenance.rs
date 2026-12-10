@@ -127,16 +127,18 @@ impl PhysicalMaintenance {
                         drop(graft);
                         let sanitation = metrics.timer("sanitation");
                         let unit_started = std::time::Instant::now();
-                        let done = physical_erasure::sanitize_unit_with_pages(c, merge_pages)?;
+                        let sanitize_outcome =
+                            physical_erasure::sanitize_unit_with_pages(c, merge_pages);
                         drop(sanitation);
-                        merge_pages = physical_erasure::adapt_sanitize_merge_pages(
+                        merge_pages = next_adaptive_sanitize_merge_pages(
                             merge_pages,
                             unit_started.elapsed(),
+                            &sanitize_outcome,
                         );
+                        let done = sanitize_outcome?;
                         if !done {
                             return Ok(true);
                         }
-                        merge_pages = physical_erasure::INITIAL_ADAPTIVE_SANITIZE_MERGE_PAGES;
                         drop(holding);
                         drop(guard);
                         let drain = metrics.timer("reader_drain");
@@ -163,6 +165,9 @@ impl PhysicalMaintenance {
                         projections.notify_new_work();
                         Ok(true)
                     })();
+                    if result.is_err() {
+                        merge_pages = physical_erasure::INITIAL_ADAPTIVE_SANITIZE_MERGE_PAGES;
+                    }
                     if service_guard.is_some() {
                         if let Err(error) = &result {
                             if let Ok(guard) = connection.lock() {
@@ -208,6 +213,17 @@ fn checkpoint(c: &Connection) -> Result<(), EngineError> {
         });
     }
     Ok(())
+}
+
+fn next_adaptive_sanitize_merge_pages<E>(
+    current_pages: i64,
+    elapsed: Duration,
+    outcome: &Result<bool, E>,
+) -> i64 {
+    match outcome {
+        Ok(false) => physical_erasure::adapt_sanitize_merge_pages(current_pages, elapsed),
+        Ok(true) | Err(_) => physical_erasure::INITIAL_ADAPTIVE_SANITIZE_MERGE_PAGES,
+    }
 }
 
 #[cfg(test)]
@@ -455,5 +471,36 @@ mod tests {
         releaser.join().unwrap();
         writer.join().unwrap();
         assert!(progressed, "writer must observe priority release without another service turn or close notification");
+    }
+
+    #[test]
+    fn adaptive_sanitize_merge_pages_resets_immediately_on_error_and_completion() {
+        let initial = physical_erasure::INITIAL_ADAPTIVE_SANITIZE_MERGE_PAGES;
+        // Fast partial unit (`Ok(false)`) grows batch size.
+        let grown = next_adaptive_sanitize_merge_pages::<EngineError>(
+            initial,
+            Duration::from_millis(1),
+            &Ok(false),
+        );
+        assert!(
+            grown > initial,
+            "expected fast Ok(false) step to grow merge_pages from {initial}, got {grown}"
+        );
+
+        // Error at elevated batch size immediately backs off to `INITIAL_ADAPTIVE_SANITIZE_MERGE_PAGES`.
+        let after_err = next_adaptive_sanitize_merge_pages(
+            4096,
+            Duration::from_millis(1),
+            &Err(EngineError::Storage),
+        );
+        assert_eq!(after_err, initial, "error must reset adaptive merge_pages to initial");
+
+        // Final unit (`Ok(true)`) resets to `INITIAL_ADAPTIVE_SANITIZE_MERGE_PAGES`.
+        let after_done = next_adaptive_sanitize_merge_pages::<EngineError>(
+            4096,
+            Duration::from_millis(1),
+            &Ok(true),
+        );
+        assert_eq!(after_done, initial, "completion must reset adaptive merge_pages to initial");
     }
 }

@@ -538,6 +538,26 @@ fn erase_artifact_identity_for_cursors(
         .map_err(|_| EngineError::Storage)?;
     }
     if let Some(encoded) = encoded_canonical_revs.as_deref() {
+        let encoded_all = encoded_all_revs.as_deref().unwrap_or("[]");
+        // Fail closed before deleting `_fathomdb_source_links` by `source_revision_id` if a
+        // surviving `_fathomdb_source_dependencies` row still references a derived artifact whose
+        // `_fathomdb_artifact_revisions` row was missing (so it was absent from `encoded_all_revs`).
+        let dangling_dep: bool = tx
+            .prepare_cached(
+                "SELECT EXISTS(\
+                   SELECT 1 FROM _fathomdb_source_links l \
+                   CROSS JOIN _fathomdb_source_dependencies d \
+                     ON d.scope = l.scope AND d.derived_revision_id = l.artifact_revision_id \
+                   WHERE l.scope = ?1 \
+                     AND l.source_revision_id IN (SELECT value FROM json_each(?2)) \
+                     AND l.artifact_revision_id NOT IN (SELECT value FROM json_each(?3))\
+                 )",
+            )
+            .and_then(|mut s| s.query_row(params![scope, encoded, encoded_all], |row| row.get(0)))
+            .map_err(|_| EngineError::Storage)?;
+        if dangling_dep {
+            return Err(EngineError::Storage);
+        }
         tx.prepare_cached(
             "DELETE FROM _fathomdb_source_links \
              WHERE scope = ?1 AND source_revision_id IN (SELECT value FROM json_each(?2))",
@@ -558,6 +578,23 @@ fn erase_artifact_identity_for_cursors(
         matched_link_rowids.dedup();
         let encoded =
             serde_json::to_string(&matched_link_rowids).map_err(|_| EngineError::Storage)?;
+        // Also guard the `source_id`-matched link delete against orphaning any surviving
+        // `_fathomdb_source_dependencies` row (e.g. if both source and derived revision rows
+        // were missing from `_fathomdb_artifact_revisions`).
+        let dangling_bucket_dep: bool = tx
+            .prepare_cached(
+                "SELECT EXISTS(\
+                   SELECT 1 FROM _fathomdb_source_links l \
+                   CROSS JOIN _fathomdb_source_dependencies d \
+                     ON d.scope = l.scope AND d.derived_revision_id = l.artifact_revision_id \
+                   WHERE l.rowid IN (SELECT value FROM json_each(?1))\
+                 )",
+            )
+            .and_then(|mut s| s.query_row([&encoded], |row| row.get(0)))
+            .map_err(|_| EngineError::Storage)?;
+        if dangling_bucket_dep {
+            return Err(EngineError::Storage);
+        }
         tx.prepare_cached(
             "DELETE FROM _fathomdb_source_links \
              WHERE rowid IN (SELECT value FROM json_each(?1))",

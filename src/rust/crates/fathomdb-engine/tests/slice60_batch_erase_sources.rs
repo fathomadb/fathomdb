@@ -531,3 +531,78 @@ fn erase_sources_5011_sources_with_vectors_and_fts_completes_in_seconds() {
         assert_eq!(surviving_vecs, KEEP_COUNT as i64);
     }
 }
+
+#[test]
+fn blast_audit_p2_1_erase_fails_closed_when_derived_artifact_revision_missing_with_live_dependency()
+{
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("p2_1_corrupt_dep.sqlite");
+    let engine = open_test_engine(&db);
+
+    let src_body = "source body for p2-1";
+    engine
+        .write(&[
+            PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                logical_id: Some("p21-src".into()),
+                kind: "source".into(),
+                body: src_body.into(),
+                source_id: SourceId::new("src:p21").unwrap(),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                provenance: WriteProvenanceV1::canonical(
+                    ArtifactRevisionId::new("src-rev-p21").unwrap(),
+                    SourceVersionId::new("v1").unwrap(),
+                ),
+                properties: None,
+            }),
+            PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                logical_id: Some("p21-derived".into()),
+                kind: "chunk".into(),
+                body: "derived chunk for p2-1".into(),
+                source_id: SourceId::new("src:p21").unwrap(),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                provenance: WriteProvenanceV1::derived(
+                    ArtifactRevisionId::new("art-derived-p21").unwrap(),
+                    SourceVersionId::new("v1").unwrap(),
+                    SourceRevisionId::new("src-rev-p21").unwrap(),
+                    SourceLocator::whole_body(),
+                    CanonicalHash::sha256(sha256_hex(src_body)).unwrap(),
+                ),
+                properties: None,
+            }),
+        ])
+        .unwrap();
+    engine
+        .register_source_dependency(
+            SourceDependencyRegistrationV1::new("p21-dep-1", "src-rev-p21", "art-derived-p21")
+                .unwrap(),
+        )
+        .unwrap();
+    engine.close().unwrap();
+
+    // Corrupt DB: delete the derived artifact's `_fathomdb_artifact_revisions` row while leaving
+    // `_fathomdb_source_links` and `_fathomdb_source_dependencies` intact.
+    {
+        let conn = Connection::open(&db).unwrap();
+        let removed = conn
+            .execute(
+                "DELETE FROM _fathomdb_artifact_revisions WHERE revision_id = 'art-derived-p21'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(removed, 1);
+    }
+
+    let engine = open_test_engine(&db);
+    let res = engine.erase_sources(&["src:p21"]);
+    assert!(
+        matches!(res, Err(EngineError::Storage)),
+        "erase_sources must fail closed with EngineError::Storage instead of orphaning _fathomdb_source_dependencies, got {res:?}"
+    );
+    engine.close().unwrap();
+}

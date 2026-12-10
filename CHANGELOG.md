@@ -98,6 +98,25 @@ AC-050c) gates merges against this invariant.
     Hamming / optional SQ8 SIMD pruning + sorted-`rowid` exact-`f32` rescoring
     (zero Hamming eviction when `surviving <= top_k_bit.max(final_limit)` under
     `Bin1F32`).
+- **Erasure, Data-Plane Integrity & Maintenance Hardening:**
+  - Failed closed (`EngineError::Storage`) in source erasure before deleting
+    `_fathomdb_source_links` if a surviving `_fathomdb_source_dependencies` row
+    references a derived artifact whose `_fathomdb_artifact_revisions` row is
+    missing.
+  - Audited `canonical_nodes`/`canonical_edges` existence (emitting
+    `MutationReadinessUnavailable` when missing) and verified
+    `origin = 'rebuild' || min_pending > transition_boundary` alongside
+    `retired_boundary >= max_pending` before skipping `legacy_unverified` and
+    cleanly-retired projection-generation receipts in `MutationReadiness` DPI.
+  - Early-exited saturated `sp = 11` unbounded attribute scans in
+    `check_node_attributes_unbounded` once `prop_idx = 0` saturates
+    `max_findings`, matching bounded `--resume` without scanning post-limit
+    rows.
+  - Restricted `prepare_cached` in `dependency_closure` chunked `IN (...)`
+    queries to canonical `1`- and `500`-item shapes (using uncached `prepare`
+    for variable tail lengths) to avoid writer statement-cache thrashing, and
+    reset adaptive FTS sanitation `merge_pages` immediately to
+    `INITIAL_ADAPTIVE_SANITIZE_MERGE_PAGES` when a sanitation unit fails.
 - **Physical-Erasure `physical_admission` `64 MiB` Metadata / `2 MiB` Row Catch-22 (`Slice 52`, `ADR-0.8.28` amendment):**
   Retired the arbitrary whole-database ceilings (`1 GiB` file, `100,000` rows,
   `256 MiB` total bodies, `2 MiB` largest single row, `1,000,000` vectors, and

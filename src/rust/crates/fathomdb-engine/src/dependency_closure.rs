@@ -435,6 +435,34 @@ fn physical_proof(boundary: u64) -> ClosureProofV1 {
     }
 }
 
+const CHUNKED_IN_LIMIT: usize = 500;
+
+fn should_cache_chunked_in_statement(chunk_len: usize) -> bool {
+    chunk_len == 1 || chunk_len == CHUNKED_IN_LIMIT
+}
+
+fn query_chunked_scalar<T: rusqlite::types::FromSql>(
+    connection: &Connection,
+    sql: &str,
+    chunk_len: usize,
+    bind: &[&dyn rusqlite::ToSql],
+) -> Result<T, EngineError> {
+    let params = rusqlite::params_from_iter(bind.iter().copied());
+    // Cache only canonical single-item and full-chunk shapes; variable tail lengths use uncached
+    // `prepare` so they do not evict hot writer statements from the connection's statement cache.
+    if should_cache_chunked_in_statement(chunk_len) {
+        connection
+            .prepare_cached(sql)
+            .and_then(|mut s| s.query_row(params, |row| row.get(0)))
+            .map_err(|_| EngineError::Storage)
+    } else {
+        connection
+            .prepare(sql)
+            .and_then(|mut s| s.query_row(params, |row| row.get(0)))
+            .map_err(|_| EngineError::Storage)
+    }
+}
+
 pub(crate) fn measure_physical_closures(
     connection: &Connection,
     ids: &[ClosureOperationId],
@@ -499,7 +527,7 @@ pub(crate) fn measure_physical_closures(
     let mut dependency_rows = 0_i64;
     if !scope.revisions.is_empty() {
         let rev_vec: Vec<&str> = scope.revisions.iter().map(String::as_str).collect();
-        for chunk in rev_vec.chunks(500) {
+        for chunk in rev_vec.chunks(CHUNKED_IN_LIMIT) {
             let placeholders =
                 (0..chunk.len()).map(|i| format!("?{}", i + 2)).collect::<Vec<_>>().join(",");
             let mut bind: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
@@ -511,31 +539,21 @@ pub(crate) fn measure_physical_closures(
                 "SELECT COUNT(*) FROM _fathomdb_artifact_revisions \
                  WHERE scope=?1 AND revision_id IN ({placeholders})"
             );
-            let ar_count: i64 = connection
-                .prepare_cached(&ar_sql)
-                .and_then(|mut s| {
-                    s.query_row(rusqlite::params_from_iter(bind.iter().copied()), |row| row.get(0))
-                })
-                .map_err(|_| EngineError::Storage)?;
+            let ar_count: i64 = query_chunked_scalar(connection, &ar_sql, chunk.len(), &bind)?;
             canonical_rows = canonical_rows.saturating_add(ar_count);
 
             let dep_sql = format!(
                 "SELECT COUNT(*) FROM _fathomdb_source_dependencies \
                  WHERE scope=?1 AND derived_revision_id IN ({placeholders})"
             );
-            let dep_count: i64 = connection
-                .prepare_cached(&dep_sql)
-                .and_then(|mut s| {
-                    s.query_row(rusqlite::params_from_iter(bind.iter().copied()), |row| row.get(0))
-                })
-                .map_err(|_| EngineError::Storage)?;
+            let dep_count: i64 = query_chunked_scalar(connection, &dep_sql, chunk.len(), &bind)?;
             dependency_rows = dependency_rows.saturating_add(dep_count);
         }
     }
     if !scope.source_link_artifact_revisions.is_empty() {
         let link_vec: Vec<&str> =
             scope.source_link_artifact_revisions.iter().map(String::as_str).collect();
-        for chunk in link_vec.chunks(500) {
+        for chunk in link_vec.chunks(CHUNKED_IN_LIMIT) {
             let placeholders =
                 (0..chunk.len()).map(|i| format!("?{}", i + 2)).collect::<Vec<_>>().join(",");
             let mut bind: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
@@ -547,12 +565,7 @@ pub(crate) fn measure_physical_closures(
                 "SELECT COUNT(*) FROM _fathomdb_source_links \
                  WHERE scope=?1 AND artifact_revision_id IN ({placeholders})"
             );
-            let count: i64 = connection
-                .prepare_cached(&link_sql)
-                .and_then(|mut s| {
-                    s.query_row(rusqlite::params_from_iter(bind.iter().copied()), |row| row.get(0))
-                })
-                .map_err(|_| EngineError::Storage)?;
+            let count: i64 = query_chunked_scalar(connection, &link_sql, chunk.len(), &bind)?;
             canonical_rows = canonical_rows.saturating_add(count);
         }
     }
@@ -834,7 +847,7 @@ pub(crate) fn validate_physical_closures(
     for (scope, mut revisions) in source_revisions_by_scope {
         revisions.sort_unstable();
         revisions.dedup();
-        for chunk in revisions.chunks(500) {
+        for chunk in revisions.chunks(CHUNKED_IN_LIMIT) {
             let placeholders =
                 (0..chunk.len()).map(|i| format!("?{}", i + 2)).collect::<Vec<_>>().join(",");
             let mut bind: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
@@ -848,12 +861,7 @@ pub(crate) fn validate_physical_closures(
                    OR EXISTS(SELECT 1 FROM _fathomdb_source_links WHERE scope=?1 AND artifact_revision_id IN ({placeholders})) \
                    OR EXISTS(SELECT 1 FROM _fathomdb_source_links WHERE scope=?1 AND source_revision_id IN ({placeholders}))"
             );
-            let has_residue: bool = connection
-                .prepare_cached(&sql)
-                .and_then(|mut s| {
-                    s.query_row(rusqlite::params_from_iter(bind.iter().copied()), |r| r.get(0))
-                })
-                .map_err(|_| EngineError::Storage)?;
+            let has_residue: bool = query_chunked_scalar(connection, &sql, chunk.len(), &bind)?;
             if has_residue {
                 return Err(EngineError::Storage);
             }
@@ -863,7 +871,7 @@ pub(crate) fn validate_physical_closures(
     for (scope, mut buckets) in source_buckets_by_scope {
         buckets.sort_unstable();
         buckets.dedup();
-        for chunk in buckets.chunks(500) {
+        for chunk in buckets.chunks(CHUNKED_IN_LIMIT) {
             let placeholders =
                 (0..chunk.len()).map(|i| format!("?{}", i + 2)).collect::<Vec<_>>().join(",");
             let mut bind: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
@@ -878,12 +886,7 @@ pub(crate) fn validate_physical_closures(
                    OR EXISTS(SELECT 1 FROM _fathomdb_source_links WHERE scope=?1 AND source_id IN ({placeholders})) \
                    OR EXISTS(SELECT 1 FROM _fathomdb_source_versions WHERE scope=?1 AND source_id IN ({placeholders}))"
             );
-            let has_residue: bool = connection
-                .prepare_cached(&sql)
-                .and_then(|mut s| {
-                    s.query_row(rusqlite::params_from_iter(bind.iter().copied()), |r| r.get(0))
-                })
-                .map_err(|_| EngineError::Storage)?;
+            let has_residue: bool = query_chunked_scalar(connection, &sql, chunk.len(), &bind)?;
             if has_residue {
                 return Err(EngineError::Storage);
             }
@@ -2397,5 +2400,41 @@ impl Engine {
             blocker_code: blocker,
             proof,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunked_in_statement_caches_only_canonical_sizes_and_binds_all_lengths() {
+        assert!(should_cache_chunked_in_statement(1));
+        assert!(should_cache_chunked_in_statement(CHUNKED_IN_LIMIT));
+        assert!(!should_cache_chunked_in_statement(0));
+        assert!(!should_cache_chunked_in_statement(2));
+        assert!(!should_cache_chunked_in_statement(17));
+        assert!(!should_cache_chunked_in_statement(CHUNKED_IN_LIMIT - 1));
+
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE t (scope TEXT NOT NULL, id TEXT NOT NULL); \
+             INSERT INTO t VALUES ('default', 'a'), ('default', 'b'), ('default', 'c');",
+        )
+        .unwrap();
+
+        let scope = "default";
+        for (ids, expected) in [(vec!["a"], 1_i64), (vec!["a", "b", "missing"], 2_i64)] {
+            let placeholders =
+                (0..ids.len()).map(|i| format!("?{}", i + 2)).collect::<Vec<_>>().join(",");
+            let mut bind: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(ids.len() + 1);
+            bind.push(&scope);
+            for id in &ids {
+                bind.push(id);
+            }
+            let sql = format!("SELECT COUNT(*) FROM t WHERE scope=?1 AND id IN ({placeholders})");
+            let count: i64 = query_chunked_scalar(&conn, &sql, ids.len(), &bind).unwrap();
+            assert_eq!(count, expected);
+        }
     }
 }

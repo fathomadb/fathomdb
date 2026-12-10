@@ -15,32 +15,33 @@ If you are writing a Rust application against FathomDB, depend on this crate.
 
 ## Status: pre-1.0, beta
 
-Release **0.8.35** is the newest published release (published `2026-12-08`,
-commit `48bd26010`). It ships store format **40** (`PRAGMA auto_vacuum =
-INCREMENTAL` on fresh databases; `0.8.36` moves to Schema **41** Path A
-packed-BLOB vector storage with zero `sqlite-vec` in SDK builds), standing
-multi-version migration (offline `fathomdb migrate` is required for pre-`41`
-`vec0` -> `41` upgrades under `ADR-0.8.36` `H2`, while opt-in
-`OpenOptions::with_migrate` refuses `< 41` fail-closed and handles future
-`41 -> 42+` upgrades), governed Day-2 maintenance (`Engine::backup` and
-`Engine::compact`), typed `MigrationError` attributes (`schema_version_before`,
-`schema_version_current`, `step_id`), `.lock` symlink/reparse hardening, and
-carries forward Schema 39 opt-in `ScopePolicy` caller isolation (single-scope
-default), `SyncMode::{Normal, Full}` WAL durability, `write_with_options`,
-`read::visibility_state`, `OpenOptions.create_if_missing`,
-`ActuationOperationV1::PutLatestState`, and partitioned frozen-read additive
-stability (`ADR #103`). Public contracts may change between micro releases.
+Release **0.8.36** is the current release target (newest published release:
+`0.8.35`). It ships store format **41** (Path A packed-BLOB Rust SIMD vector
+storage with zero `sqlite-vec` in SDK builds, `PRAGMA auto_vacuum =
+INCREMENTAL` on fresh databases, governed batch `erase_sources`, and indexed
+property pagination), standing multi-version migration (offline
+`fathomdb migrate` is required for pre-`41` `vec0` -> `41` upgrades under
+`ADR-0.8.36` `H2`, while opt-in `OpenOptions::with_migrate` refuses `< 41`
+fail-closed and handles future `41 -> 42+` upgrades), governed Day-2
+maintenance (`Engine::backup` and `Engine::compact`), typed `MigrationError`
+attributes (`schema_version_before`, `schema_version_current`, `step_id`),
+`.lock` symlink/reparse hardening, and carries forward Schema 39 opt-in
+`ScopePolicy` caller isolation (single-scope default), `SyncMode::{Normal,
+Full}` WAL durability, `write_with_options`, `read::visibility_state`,
+`OpenOptions.create_if_missing`, `ActuationOperationV1::PutLatestState`, and
+partitioned frozen-read additive stability (`ADR #103`). Public contracts may
+change between micro releases.
 
 ## Install
 
 ```bash
-cargo add fathomdb-sdk@=0.8.35
+cargo add fathomdb-sdk@=0.8.36
 ```
 
 To enable the pinned default embedder, add `--features default-embedder` to
 that command. Model use can download weights; the example below requires no
 model feature. See the
-[Rust install guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/docs/install/rust.md).
+[Rust install guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/docs/install/rust.md).
 
 ## Example
 
@@ -77,8 +78,8 @@ fn main() -> fathomdb_sdk::Result<()> {
 identity under the default autonomous policy. Stores using explicit-maintenance
 policy require the exclusive maintenance API; queued intents do not delete or
 hide rows, and only a Complete result certifies cleanup. See the
-[maintenance guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/docs/operations/erasure.md)
-and the [SDK reference](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/docs/reference/rust-sdk.md)
+[maintenance guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/docs/operations/erasure.md)
+and the [SDK reference](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/docs/reference/rust-sdk.md)
 for hybrid search, graph operations, Day-2 `backup` / `compact`, opt-in
 `OpenOptions::with_migrate`, and option defaults.
 
@@ -115,7 +116,7 @@ cross-encoder caches before success. Loading, cache waits, inference or another
 release returns `ErrorKind::Overloaded` immediately and changes neither cache.
 Empty/repeated calls construct nothing; healthy later calls reload on demand.
 Engine-owned Mean providers close separately with their Engine. Terminal CUDA
-loss still requires process restart. See [model lifetime](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/docs/embedder.md#release-module-models).
+loss still requires process restart. See [model lifetime](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/docs/embedder.md#release-module-models).
 
 ## Not in this crate
 

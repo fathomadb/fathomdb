@@ -16,23 +16,21 @@ releases.
 
 ## Install
 
-Install the newest published release (`0.8.35`, published `2026-12-08`, commit
-`48bd26010`; Schema `40`):
+Install `0.8.36` (Schema `41`, Path A packed-BLOB vectors; newest published
+release: `0.8.35`):
 
 ```bash
-cargo install fathomdb-cli --version '=0.8.35' --locked
+cargo install fathomdb-cli --version '=0.8.36' --locked
 fathomdb --version
 ```
 
 That installs a binary named `fathomdb`. `fathomdb-cli` is also packaged as a
-lockstep PyPI binary wheel installable via `pip install 'fathomdb[cli]==0.8.35'`
+lockstep PyPI binary wheel installable via `pip install 'fathomdb[cli]==0.8.36'`
 while keeping the base `fathomdb` SDK wheel free of console scripts.
 
-> **Workspace `0.8.36` development note:** The source tree on `dev/0.8.36`
-> targets Schema **`41`** (Path A packed-BLOB vectors), upgrading `37..=40 ->
-> 41` via `fathomdb migrate` and using `--rebuild-vectors` (replacing `0.8.35`'s
-> Schema `40` and `--rebuild-vec0`). Package version pins flip to `0.8.36` at
-> release lockstep.
+`0.8.36` targets Schema **`41`** (Path A packed-BLOB vectors), upgrading
+`37..=40 -> 41` offline via `fathomdb migrate` and using `--rebuild-vectors`
+(replacing `0.8.35`'s Schema `40` and `--rebuild-vec0`).
 
 ## Five roots
 

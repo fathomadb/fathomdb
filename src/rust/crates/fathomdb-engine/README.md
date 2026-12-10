@@ -32,21 +32,22 @@ process model layered on top:
 - **Records have a lifecycle.** `transition` and `purge` move and hard-erase governed nodes;
   `ReadView` selects existence and world-time validity for the read verbs.
 
-Public open in `0.8.35` creates missing/empty databases at schema **40**
-(`39` in `0.8.32`) with `PRAGMA auto_vacuum = INCREMENTAL` and defaults to
-accepting only committed Schema **40** for nonempty stores (no default
-automatic migration; symlink and reparse-point `.lock` sidecars are refused).
-Committed Schema 37, 38, and 39 stores upgrade in one chain
-(`37 -> 38 -> 39 -> 40`) via explicit offline `fathomdb migrate --backup-dir
-<dir> <db-path>` in `fathomdb-cli` or opt-in
-`Engine::open_with_choice_config_create_and_migrate` (`migrate = true` with an
-explicit `migrate_backup_dir`, failing closed if omitted; in-place migrated
-stores retain `PRAGMA auto_vacuum = NONE` until rebuilt via
-`fathomdb export`/`import`). Runtime `Engine::backup` (hot `VACUUM INTO`
-snapshot on a pooled reader connection without acquiring the writer mutex +
-`<out>.sha256` sidecar) and `Engine::compact` (bounded `PRAGMA
+Public open in `0.8.36` creates missing/empty databases at schema **41**
+(Path A packed-BLOB vectors; `40` in `0.8.34`/`0.8.35`, `39` in `0.8.32`) with
+`PRAGMA auto_vacuum = INCREMENTAL` and defaults to accepting only committed
+Schema **41** for nonempty stores (no default automatic migration; symlink and
+reparse-point `.lock` sidecars are refused). Committed Schema 37, 38, 39, and
+40 stores upgrade in one chain (`37 -> 38 -> 39 -> 40 -> 41`) via explicit
+offline `fathomdb migrate --backup-dir <dir> <db-path>` in `fathomdb-cli`
+(which carries CLI-only `legacy-vec0-migrate` for pre-`41` `vec0` stores;
+opt-in `Engine::open_with_choice_config_create_and_migrate` refuses `< 41`
+fail-closed and handles future `41 -> 42+` upgrades with an explicit
+`migrate_backup_dir`; in-place migrated stores retain `PRAGMA auto_vacuum =
+NONE` until rebuilt via `fathomdb export`/`import`). Runtime `Engine::backup`
+(hot `VACUUM INTO` snapshot on a pooled reader connection without acquiring the
+writer mutex + `<out>.sha256` sidecar) and `Engine::compact` (bounded `PRAGMA
 incremental_vacuum` + passive WAL checkpoint) are un-gated on `Engine`.
-Schema 40 retains opt-in `ScopePolicy` caller isolation (single-scope default
+Schema 41 retains opt-in `ScopePolicy` caller isolation (single-scope default
 `scope = ""`) and partitioned frozen-read additive stability (`ADR #103`) so
 disjoint-kind, disjoint-scope, and operational-store writes do not drift
 unrelated frozen read contexts.

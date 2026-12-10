@@ -214,14 +214,14 @@
     "unruled": []
   },
   "publish_gate": {
-    "status": "PENDING_HITL",
-    "publication_authorized": false,
-    "scope": "Slices 10-60 landed on dev/0.8.36; Slice 70 version bump, docs lockstep, and qualification in progress. Preflight confirmed fathomdb-vector-simd is HTTP 404 on crates.io and requires owner one-time 0.0.0-reserve + yank + OIDC Trusted Publisher binding (fathomadb/fathomdb, release.yml) before pushing v0.8.36; explicit HITL authorization required before main merge and v0.8.36 tag."
+    "status": "HITL_AUTHORIZED",
+    "publication_authorized": true,
+    "scope": "Slices 10-60 landed on main (2232cb5bc); cross-OS ci.yml green (48577710932, 26/26), fathomdb-vector-simd 0.0.0-reserve + yank + OIDC Trusted Publisher configured, and HITL authorized v0.8.36 tag publication (2026-12-10)."
   },
   "release_readiness": {
-    "status": "PENDING_HITL",
-    "publication_authorized": false,
-    "pages_publication_authorized": false
+    "status": "HITL_AUTHORIZED",
+    "publication_authorized": true,
+    "pages_publication_authorized": true
   },
   "generated_views": [
     {

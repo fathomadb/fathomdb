@@ -199,11 +199,43 @@ fn root_only_busy_erasure_fences_mutation_then_exact_retry_finishes() {
             .write(&[node("unrelated-during-busy", "other", "unrelated")])
             .expect("unrelated plain writes progress while unredacted debt awaits first truncate");
         assert!(!engine.pending_erasures().unwrap().is_empty());
-        pin.execute_batch("ROLLBACK").unwrap();
         if purge {
-            engine.purge("subject").unwrap();
+            pin.execute_batch("ROLLBACK").unwrap();
+            drop(pin);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                match engine.purge("subject") {
+                    Ok(()) => break,
+                    Err(EngineError::ErasureIncomplete { ref stage, .. })
+                        if stage == "physical_admission"
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(err) => panic!("purge(subject) failed unexpectedly: {err:?}"),
+                }
+            }
         } else {
-            let report = engine.erase_source("target").unwrap();
+            let pin_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(pin)));
+            let hook_slot = std::sync::Arc::clone(&pin_slot);
+            engine.arm_erasure_before_primary_lock_hook_for_test(Box::new(move || {
+                if let Some(pin) = hook_slot.lock().unwrap().take() {
+                    pin.execute_batch("ROLLBACK").unwrap();
+                }
+            }));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let report = loop {
+                match engine.erase_source("target") {
+                    Ok(report) => break report,
+                    Err(EngineError::ErasureIncomplete { ref stage, .. })
+                        if stage == "physical_admission"
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(err) => panic!("erase_source(target) failed unexpectedly: {err:?}"),
+                }
+            };
             assert!(report.completed_pending_erasure);
         }
         engine.write(&[node("other", "other", "unrelated")]).unwrap();

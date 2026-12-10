@@ -384,10 +384,24 @@ fn busy_finalization_redacts_denial_metadata_and_retry_processes_its_own_argumen
         engine.write(&[node("new", "other", "public")]),
         Err(EngineError::ErasureIncomplete { .. })
     ));
-    if let Some(pin) = held_pin.lock().unwrap().take() {
-        pin.execute_batch("ROLLBACK").unwrap();
-    }
-    let report = engine.erase_source("survivor").unwrap();
+    let release_slot = Arc::clone(&held_pin);
+    engine.arm_erasure_before_primary_lock_hook_for_test(Box::new(move || {
+        if let Some(pin) = release_slot.lock().unwrap().take() {
+            pin.execute_batch("ROLLBACK").unwrap();
+        }
+    }));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let report = loop {
+        match engine.erase_source("survivor") {
+            Ok(report) => break report,
+            Err(EngineError::ErasureIncomplete { ref stage, .. })
+                if stage == "physical_admission" && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(err) => panic!("erase_source(survivor) failed unexpectedly: {err:?}"),
+        }
+    };
     assert!(report.completed_pending_erasure);
     assert_eq!(report.nodes_excised, 1);
     assert_eq!(

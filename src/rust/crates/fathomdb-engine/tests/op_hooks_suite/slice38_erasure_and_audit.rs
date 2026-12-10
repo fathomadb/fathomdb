@@ -18,10 +18,11 @@ use fathomdb_engine::{
     audit_schema_39_sqlite_master, classify_schema_38_table, classify_schema_39_table,
     ActuationBatchV1, ActuationOperationV1, ArtifactRevisionId, CleanupResult,
     DataPlaneIntegrityCheckV1, DataPlaneIntegrityFindingCodeV1, DataPlaneIntegrityRequestV1,
-    EmbedderChoice, Engine, EngineConfig, EngineError, ExportClass, InitialState, LifecycleState,
-    PhysicalErasurePolicy, PhysicalErasureSelector, PreparedWrite, ProjectionFts, ProjectionRole,
-    ProjectionSpec, ProjectionVector, PropertyEntityClass, PropertyMap, PropertyValue,
-    ProvenancedNodeV1, QueueResult, ReadView, SourceId, SourceVersionId, WriteProvenanceV1,
+    EmbedderChoice, Engine, EngineConfig, EngineError, ExciseReport, ExportClass, InitialState,
+    LifecycleState, PhysicalErasurePolicy, PhysicalErasureSelector, PreparedWrite, ProjectionFts,
+    ProjectionRole, ProjectionSpec, ProjectionVector, PropertyEntityClass, PropertyMap,
+    PropertyValue, ProvenancedNodeV1, QueueResult, ReadView, SourceId, SourceVersionId,
+    WriteProvenanceV1,
 };
 use fathomdb_schema::{SQLITE_SUFFIX, TABLE_MANIFEST};
 use rusqlite::Connection;
@@ -677,10 +678,10 @@ fn slice38_w12_3a_autonomous_checkpoint_busy_keeps_plain_writes_open() {
         .unwrap();
         assert!(matches!(engine.actuate(act_batch), Err(EngineError::ErasureIncomplete { .. })));
 
-        // Release snapshot -> explicit retry completes cleanly with zero debt residue.
-        pin.execute_batch("ROLLBACK").expect("release pin");
-        drop(pin);
-        let retry_report = engine.erase_source("src-victim").expect("retry succeeds");
+        // Release snapshot inside `erasure_before_primary_lock_hook` (after
+        // `erase_source` holds `physical_service_gate`) so background
+        // `PhysicalMaintenance` cannot race ahead and finalize pending debt.
+        let retry_report = erase_source_releasing_pin(&engine, "src-victim", pin);
         assert!(retry_report.completed_pending_erasure);
         assert_eq!(
             engine
@@ -786,6 +787,38 @@ fn slice38_w12_3a_autonomous_checkpoint_busy_keeps_plain_writes_open() {
     }
 }
 
+fn erase_source_with_release_hook(
+    engine: &Engine,
+    source_id: &str,
+    release: impl FnOnce() + Send + 'static,
+) -> ExciseReport {
+    let slot = Arc::new(Mutex::new(Some(release)));
+    let hook_slot = Arc::clone(&slot);
+    engine.arm_erasure_before_primary_lock_hook_for_test(Box::new(move || {
+        if let Some(release_fn) = hook_slot.lock().unwrap().take() {
+            release_fn();
+        }
+    }));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match engine.erase_source(source_id) {
+            Ok(report) => return report,
+            Err(EngineError::ErasureIncomplete { ref stage, .. })
+                if stage == "physical_admission" && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(err) => panic!("erase_source({source_id}) failed unexpectedly: {err:?}"),
+        }
+    }
+}
+
+fn erase_source_releasing_pin(engine: &Engine, source_id: &str, pin: Connection) -> ExciseReport {
+    erase_source_with_release_hook(engine, source_id, move || {
+        pin.execute_batch("ROLLBACK").expect("release pin");
+    })
+}
+
 #[test]
 fn slice38_w12_3b_completed_pending_erasure_and_cross_source_audit_guard() {
     let dir = TempDir::new().unwrap();
@@ -818,15 +851,13 @@ fn slice38_w12_3b_completed_pending_erasure_and_cross_source_audit_guard() {
         engine.erase_source("src-retry"),
         Err(EngineError::ErasureIncomplete { ref stage, .. }) if stage == "wal_checkpoint"
     ));
-    pin.execute_batch("ROLLBACK").expect("release");
-    drop(pin);
     let audit_before_retry = engine
         .query_i64_col_for_test(
             "SELECT COUNT(*) FROM operational_mutations WHERE collection_name='excise_source_audit' AND record_key='src-retry'",
         )
         .unwrap()[0];
     assert_eq!(audit_before_retry, 1);
-    let retried = engine.erase_source("src-retry").expect("root_retry complete");
+    let retried = erase_source_releasing_pin(&engine, "src-retry", pin);
     assert!(retried.completed_pending_erasure);
     assert_eq!(retried.nodes_excised, 0);
     let audit_after_retry = engine
@@ -864,10 +895,8 @@ fn slice38_w12_3b_completed_pending_erasure_and_cross_source_audit_guard() {
             .unwrap(),
         vec![1]
     );
-    if let Some(c) = held_pin.lock().unwrap().take() {
-        c.execute_batch("ROLLBACK").unwrap();
-    }
-    let same_retry = engine.erase_source("src-same").expect("same-source redacted retry");
+    let same_pin = held_pin.lock().unwrap().take().expect("hook captured WAL pin for src-same");
+    let same_retry = erase_source_releasing_pin(&engine, "src-same", same_pin);
     assert!(same_retry.completed_pending_erasure);
     assert_eq!(same_retry.nodes_excised, 0);
     assert_eq!(
@@ -900,10 +929,8 @@ fn slice38_w12_3b_completed_pending_erasure_and_cross_source_audit_guard() {
         engine.erase_source("src-a"),
         Err(EngineError::ErasureIncomplete { ref stage, .. }) if stage == "wal_checkpoint"
     ));
-    if let Some(c) = held_pin.lock().unwrap().take() {
-        c.execute_batch("ROLLBACK").unwrap();
-    }
-    let cross = engine.erase_source("src-b").expect("cross-source erase succeeds");
+    let cross_pin = held_pin.lock().unwrap().take().expect("hook captured WAL pin for src-a");
+    let cross = erase_source_releasing_pin(&engine, "src-b", cross_pin);
     assert!(cross.completed_pending_erasure, "finished prior Source A closure");
     assert_eq!(cross.nodes_excised, 1, "excised real Source B row");
     assert_eq!(
@@ -952,8 +979,6 @@ fn slice38_w12_3c_release_mode_wal_attribution_without_env() {
     let pin = Connection::open(&path).expect("external pin");
     pin.execute_batch("BEGIN; SELECT COUNT(*) FROM canonical_nodes;").expect("pin WAL");
     let err = engine.erase_source("src-ext").expect_err("external pin causes BUSY");
-    pin.execute_batch("ROLLBACK").expect("release pin");
-    drop(pin);
 
     let EngineError::ErasureIncomplete { stage, detail } = err else {
         panic!("expected ErasureIncomplete, got {err:?}");
@@ -968,8 +993,8 @@ fn slice38_w12_3c_release_mode_wal_attribution_without_env() {
         "must not falsely blame caller reader on external blocker: {detail}"
     );
 
-    // Finish pending erasure cleanly.
-    let done = engine.erase_source("src-ext").expect("finish ext");
+    // Finish pending erasure cleanly without racing background PhysicalMaintenance.
+    let done = erase_source_releasing_pin(&engine, "src-ext", pin);
     assert!(done.completed_pending_erasure);
 
     // (3) Real checkpoint BUSY caused by an OWNED reader worker while enabled == false:
@@ -979,7 +1004,6 @@ fn slice38_w12_3c_release_mode_wal_attribution_without_env() {
     let (ready, release) = engine.hold_owned_reader_snapshot_for_test();
     ready.wait();
     let owned_err = engine.erase_source("src-owned").expect_err("owned reader causes BUSY");
-    release.wait();
 
     let EngineError::ErasureIncomplete { stage, detail } = owned_err else {
         panic!("expected ErasureIncomplete, got {owned_err:?}");
@@ -993,6 +1017,9 @@ fn slice38_w12_3c_release_mode_wal_attribution_without_env() {
         "release mode must classify owned reader truthfully: {detail}"
     );
 
-    engine.erase_source("src-owned").expect("finish owned");
+    let owned_done = erase_source_with_release_hook(&engine, "src-owned", move || {
+        release.wait();
+    });
+    assert!(owned_done.completed_pending_erasure);
     engine.close().expect("close");
 }

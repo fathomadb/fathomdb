@@ -415,11 +415,50 @@ fn erase_sources_retries_after_wal_busy_in_any_order() {
     );
 
     // Release external reader and retry in REVERSED order: canonical batch_ref matches!
-    reader.execute_batch("COMMIT;").unwrap();
-    drop(reader);
-
-    let retry = engine.erase_sources(&["retry-b", "retry-a"]).unwrap();
-    assert!(retry.completed_pending_erasure);
+    // Under `test-hooks`, release the WAL pin inside `erasure_before_primary_lock_hook`
+    // (after `erase_sources` holds `physical_service_gate`) so background
+    // `PhysicalMaintenance` cannot race ahead and finalize pending debt first.
+    #[cfg(feature = "test-hooks")]
+    let retry = {
+        let reader_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(reader)));
+        let hook_slot = std::sync::Arc::clone(&reader_slot);
+        engine.arm_erasure_before_primary_lock_hook_for_test(Box::new(move || {
+            if let Some(r) = hook_slot.lock().unwrap().take() {
+                r.execute_batch("COMMIT;").unwrap();
+            }
+        }));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let report = loop {
+            match engine.erase_sources(&["retry-b", "retry-a"]) {
+                Ok(report) => break report,
+                Err(EngineError::ErasureIncomplete { ref stage, .. })
+                    if stage == "physical_admission" && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(err) => panic!("erase_sources retry failed unexpectedly: {err:?}"),
+            }
+        };
+        assert!(report.completed_pending_erasure);
+        report
+    };
+    #[cfg(not(feature = "test-hooks"))]
+    let retry = {
+        reader.execute_batch("COMMIT;").unwrap();
+        drop(reader);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match engine.erase_sources(&["retry-b", "retry-a"]) {
+                Ok(report) => break report,
+                Err(EngineError::ErasureIncomplete { ref stage, .. })
+                    if stage == "physical_admission" && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(err) => panic!("erase_sources retry failed unexpectedly: {err:?}"),
+            }
+        }
+    };
     assert!(retry.source_ref.starts_with("batch:2:"));
     assert!(engine.read_get("r1", &ReadView::default()).unwrap().is_none());
     assert!(engine.read_get("r2", &ReadView::default()).unwrap().is_none());

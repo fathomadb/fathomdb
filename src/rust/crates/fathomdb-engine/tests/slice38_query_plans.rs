@@ -385,14 +385,23 @@ fn slice38_vector_preselection_uses_cpv_indexes_and_never_scans_canonical_nodes(
         }])
         .expect("write");
 
-    // Path A supports >8 Filterable String/Bool Eq predicates natively on `_fathomdb_vector_chunks`;
-    // non-Eq (`Ne`, ranges) still pre-select via `canonical_property_values` indexes.
+    // Path A supports >8 Filterable String/Bool Eq and Ne predicates natively on
+    // `_fathomdb_vector_chunks`; ranges and numeric predicates pre-select via
+    // `canonical_property_values` indexes.
     for (label, pred) in [
         (
             "slot9_string_eq",
             PropertyPredicate {
                 key: "z_text".into(),
                 op: PropertyComparisonOp::Eq,
+                value: PropertyValue::String("alpha".into()),
+            },
+        ),
+        (
+            "slot9_string_ne",
+            PropertyPredicate {
+                key: "z_text".into(),
+                op: PropertyComparisonOp::Ne,
                 value: PropertyValue::String("alpha".into()),
             },
         ),
@@ -404,6 +413,14 @@ fn slice38_vector_preselection_uses_cpv_indexes_and_never_scans_canonical_nodes(
                 value: PropertyValue::Bool(true),
             },
         ),
+        (
+            "slot11_bool_ne",
+            PropertyPredicate {
+                key: "z_bool".into(),
+                op: PropertyComparisonOp::Ne,
+                value: PropertyValue::Bool(true),
+            },
+        ),
     ] {
         let mut filter = SearchFilter::default();
         filter.property_predicates = vec![pred];
@@ -412,44 +429,60 @@ fn slice38_vector_preselection_uses_cpv_indexes_and_never_scans_canonical_nodes(
             .unwrap_or_else(|e| panic!("explain vector phase1 ({label}) failed: {e:?}"));
         assert!(
             plan.iter().any(|line| line.contains("_fathomdb_vector_chunks")),
-            "Path A must handle >8 Filterable Eq natively ({label}):\n{}",
+            "Path A must handle >8 Filterable Eq/Ne natively ({label}):\n{}",
             plan.join("\n")
         );
     }
 
-    let cases: &[(&str, PropertyPredicate, &str)] = &[
+    let cases: &[(&str, Vec<PropertyPredicate>, &str)] = &[
         (
-            "string",
-            PropertyPredicate {
+            "string_range",
+            vec![PropertyPredicate {
                 key: "z_text".into(),
-                op: PropertyComparisonOp::Ne,
+                op: PropertyComparisonOp::Gt,
                 value: PropertyValue::String("alpha".into()),
-            },
+            }],
             "canonical_property_values_text_idx",
         ),
         (
-            "numeric",
-            PropertyPredicate {
+            "numeric_range",
+            vec![PropertyPredicate {
                 key: "z_num".into(),
                 op: PropertyComparisonOp::Gt,
                 value: PropertyValue::Int(10),
-            },
+            }],
             "canonical_property_values_num_idx",
         ),
         (
-            "boolean",
-            PropertyPredicate {
-                key: "z_bool".into(),
-                op: PropertyComparisonOp::Ne,
-                value: PropertyValue::Bool(true),
-            },
+            "numeric_eq",
+            vec![PropertyPredicate {
+                key: "z_num".into(),
+                op: PropertyComparisonOp::Eq,
+                value: PropertyValue::Int(42),
+            }],
+            "canonical_property_values_num_idx",
+        ),
+        (
+            "boolean_plus_num_ne",
+            vec![
+                PropertyPredicate {
+                    key: "z_bool".into(),
+                    op: PropertyComparisonOp::Eq,
+                    value: PropertyValue::Bool(true),
+                },
+                PropertyPredicate {
+                    key: "z_num".into(),
+                    op: PropertyComparisonOp::Ne,
+                    value: PropertyValue::Int(99),
+                },
+            ],
             "canonical_property_values_bool_idx",
         ),
     ];
 
-    for (label, pred, expected_idx) in cases {
+    for (label, preds, expected_idx) in cases {
         let mut filter = SearchFilter::default();
-        filter.property_predicates = vec![pred.clone()];
+        filter.property_predicates = preds.clone();
         let plan = engine
             .explain_vector_phase1_for_test(Some(&filter))
             .unwrap_or_else(|e| panic!("explain vector phase1 ({label}) failed: {e:?}"));
@@ -459,6 +492,145 @@ fn slice38_vector_preselection_uses_cpv_indexes_and_never_scans_canonical_nodes(
             "vector preselection ({label}) must NOT emit SCAN canonical_nodes:\n{}",
             plan.join("\n")
         );
+    }
+
+    engine.close().expect("close");
+}
+
+#[test]
+fn fvp_preselection_merges_same_key_range_and_drives_bounded_range_with_and_without_analyze() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join(format!("qp-fvp-range{SQLITE_SUFFIX}"));
+    let opened =
+        Engine::open_with_embedder_for_test(&path, Arc::new(QpEmbedder)).expect("open embedder");
+    let engine = opened.engine;
+
+    engine
+        .configure_projections(
+            &[
+                ProjectionSpec {
+                    name: "state".into(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    fts: None,
+                    vector: None,
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+                ProjectionSpec {
+                    name: "ts".into(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    fts: None,
+                    vector: None,
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+            ],
+            &[],
+        )
+        .expect("configure projections");
+
+    // Populate a skewed corpus: 95% state="delegated", 5% state="transient", ts=1..=400.
+    let writes: Vec<PreparedWrite> = (1..=400i64)
+        .map(|i| PreparedWrite::Node {
+            kind: "note".into(),
+            body: format!("skewed preselection doc {i}"),
+            source_id: SourceId::new("src:fvp-qp").unwrap(),
+            logical_id: Some(format!("fvp-qp-{i}")),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(BTreeMap::from([
+                (
+                    "state".into(),
+                    PropertyValue::String(
+                        if i % 20 == 0 { "transient" } else { "delegated" }.into(),
+                    ),
+                ),
+                ("ts".into(), PropertyValue::Int(i)),
+            ])),
+        })
+        .collect();
+    engine.write(&writes).expect("write skewed corpus");
+
+    let ne_plus_range = {
+        let mut f = SearchFilter::default();
+        f.kind = Some("note".into());
+        f.property_predicates = vec![
+            PropertyPredicate {
+                key: "state".into(),
+                op: PropertyComparisonOp::Ne,
+                value: PropertyValue::String("transient".into()),
+            },
+            PropertyPredicate {
+                key: "ts".into(),
+                op: PropertyComparisonOp::Gte,
+                value: PropertyValue::Int(100),
+            },
+            PropertyPredicate {
+                key: "ts".into(),
+                op: PropertyComparisonOp::Lte,
+                value: PropertyValue::Int(110),
+            },
+        ];
+        f
+    };
+
+    let eq_plus_range = {
+        let mut f = SearchFilter::default();
+        f.kind = Some("note".into());
+        f.property_predicates = vec![
+            PropertyPredicate {
+                key: "state".into(),
+                op: PropertyComparisonOp::Eq,
+                value: PropertyValue::String("delegated".into()),
+            },
+            PropertyPredicate {
+                key: "ts".into(),
+                op: PropertyComparisonOp::Gte,
+                value: PropertyValue::Int(100),
+            },
+            PropertyPredicate {
+                key: "ts".into(),
+                op: PropertyComparisonOp::Lte,
+                value: PropertyValue::Int(110),
+            },
+        ];
+        f
+    };
+
+    for phase in ["before_analyze", "after_analyze"] {
+        if phase == "after_analyze" {
+            engine.execute_for_test("ANALYZE;").expect("ANALYZE");
+        }
+        for (label, filter) in
+            [("ne_plus_range", &ne_plus_range), ("eq_plus_range", &eq_plus_range)]
+        {
+            let plan = engine
+                .explain_vector_phase1_for_test(Some(filter))
+                .unwrap_or_else(|e| panic!("explain ({phase}/{label}) failed: {e:?}"));
+            let first_search = plan
+                .iter()
+                .find(|line| line.contains("SEARCH ") || line.contains("SCAN "))
+                .expect("expected SEARCH/SCAN line");
+            assert!(
+                first_search.contains("canonical_property_values_num_idx")
+                    && first_search.contains("num_val>?")
+                    && first_search.contains("num_val<?"),
+                "{phase}/{label} must drive from single covering bounded range on canonical_property_values_num_idx, got:\n{}",
+                plan.join("\n")
+            );
+            assert!(
+                !plan.iter().any(|line| line.contains("cpv_v2")),
+                "{phase}/{label} must merge same-key bounds onto one cpv alias:\n{}",
+                plan.join("\n")
+            );
+            assert!(
+                !plan.iter().any(|line| line.contains("SCAN canonical_nodes")),
+                "{phase}/{label} must never SCAN canonical_nodes:\n{}",
+                plan.join("\n")
+            );
+        }
     }
 
     engine.close().expect("close");

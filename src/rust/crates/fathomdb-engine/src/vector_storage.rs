@@ -1041,7 +1041,7 @@ fn slice70_attribute_refresh_uses_record_mapping() {
     let conn = slice70_mapping_fixture(true);
     refresh_vector_attr_values_for_row(&conn, 10, r#"{"owner":"alice"}"#, None).unwrap();
     let filter = crate::packed_vector::PackedSearchFilter {
-        attr_equals: &[("owner", "\u{1}alice")],
+        attr_predicates: &[crate::packed_vector::PackedAttrPredicate::eq("owner", "\u{1}alice")],
         include_out_of_window: true,
         include_inactive: true,
         include_superseded: true,
@@ -1079,7 +1079,7 @@ fn slice70_attribute_backfill_uses_record_mapping() {
 
     assert!(reconcile_vector_attr_columns(&conn, 8).unwrap());
     let filter = crate::packed_vector::PackedSearchFilter {
-        attr_equals: &[("owner", "\u{1}alice")],
+        attr_predicates: &[crate::packed_vector::PackedAttrPredicate::eq("owner", "\u{1}alice")],
         include_out_of_window: true,
         include_inactive: true,
         include_superseded: true,

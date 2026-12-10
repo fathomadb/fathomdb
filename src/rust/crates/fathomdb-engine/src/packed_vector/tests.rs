@@ -439,7 +439,7 @@ fn pa_ac_03_differential_oracle_vs_vec0_with_10k_corpus_filters_mean_and_edges()
                 kind: kind_opt,
                 source_type: None,
                 status: status_opt,
-                attr_equals: &[],
+                attr_predicates: &[],
                 edge_now,
                 include_out_of_window: out_of_win,
                 include_inactive: inc_inact,
@@ -1316,7 +1316,11 @@ fn pa_ac_08_dynamic_chunk_attrs_over_8_sparse_invariants_gdpr_and_integrity() {
             &tx,
             &PackedSearchFilter {
                 scopes: Some(&["default"]),
-                attr_equals: &[("attr_00", "v0_0"), ("attr_09", "v9_0"), ("attr_11", "v11_0")],
+                attr_predicates: &[
+                    PackedAttrPredicate::eq("attr_00", "v0_0"),
+                    PackedAttrPredicate::eq("attr_09", "v9_0"),
+                    PackedAttrPredicate::eq("attr_11", "v11_0"),
+                ],
                 ..Default::default()
             },
             &q,
@@ -1334,7 +1338,7 @@ fn pa_ac_08_dynamic_chunk_attrs_over_8_sparse_invariants_gdpr_and_integrity() {
             &tx,
             &PackedSearchFilter {
                 scopes: Some(&["default"]),
-                attr_equals: &[("attr_00", "")],
+                attr_predicates: &[PackedAttrPredicate::eq("attr_00", "")],
                 ..Default::default()
             },
             &q,
@@ -1350,7 +1354,7 @@ fn pa_ac_08_dynamic_chunk_attrs_over_8_sparse_invariants_gdpr_and_integrity() {
             &tx,
             &PackedSearchFilter {
                 scopes: Some(&["default"]),
-                attr_equals: &[("late_label", "erasure_canary_value")],
+                attr_predicates: &[PackedAttrPredicate::eq("late_label", "erasure_canary_value")],
                 ..Default::default()
             },
             &q,
@@ -1373,7 +1377,7 @@ fn pa_ac_08_dynamic_chunk_attrs_over_8_sparse_invariants_gdpr_and_integrity() {
             &tx,
             &PackedSearchFilter {
                 scopes: Some(&["default"]),
-                attr_equals: &[("late_update_key", "updated_val")],
+                attr_predicates: &[PackedAttrPredicate::eq("late_update_key", "updated_val")],
                 ..Default::default()
             },
             &q,
@@ -1633,7 +1637,7 @@ proptest! {
             &tx,
             &PackedSearchFilter {
                 scopes: Some(&["default"]),
-                attr_equals: &[("tag", "")],
+                attr_predicates: &[PackedAttrPredicate::eq("tag", "")],
                 edge_now: 60,
                 include_out_of_window: false,
                 include_inactive: false,
@@ -1688,7 +1692,7 @@ fn code2_long_filterable_attr_exceeding_u16_max_round_trips() {
         &tx,
         &PackedSearchFilter {
             scopes: Some(&["default"]),
-            attr_equals: &[("long_key", long_val.as_str())],
+            attr_predicates: &[PackedAttrPredicate::eq("long_key", long_val.as_str())],
             ..Default::default()
         },
         &emb,
@@ -1752,5 +1756,270 @@ fn code3_load_meta_and_verify_reject_malformed_profile_without_oom() {
         )
         .unwrap();
         assert!(matches!(PackedVectorStore::load_meta(&sp), Err(PackedVecError::CorruptMeta(_))));
+    }
+}
+
+#[test]
+fn fvp_score_preselected_corrupt_cross_chunk_row_loc_and_dangling_chunk_fail_closed() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    PackedVectorStore::init_test_schema(&conn, 16, 4, QuantMode::Bin1F32).unwrap();
+    let mut tx = conn.transaction().unwrap();
+    let v = vec![0.25f32; 16];
+    PackedVectorStore::upsert_batch(&mut tx, "scope-a", "doc", &[PackedVecItem::active(1, &v)])
+        .unwrap();
+    PackedVectorStore::upsert_batch(&mut tx, "scope-b", "note", &[PackedVecItem::active(2, &v)])
+        .unwrap();
+
+    // 1. Corrupt row_loc slot pointing into a chunk excluded by `kind` MUST still fail closed
+    //    (Refinement #1: validate_row_loc_slot before skipping on scopes/kind/source_type).
+    {
+        let sp = tx.savepoint().unwrap();
+        sp.execute("UPDATE _fathomdb_vector_row_loc SET slot = 999 WHERE rowid = 2", []).unwrap();
+        let filter = PackedSearchFilter {
+            scopes: Some(&["scope-a"]),
+            kind: Some("doc"),
+            ..Default::default()
+        };
+        let res = PackedVectorStore::score_preselected_rowids_filtered(
+            &sp,
+            &[1, 2],
+            &filter,
+            &v,
+            32,
+            10,
+            false,
+        );
+        assert!(
+            matches!(res, Err(PackedVecError::CorruptChunk { .. })),
+            "corrupt cross-chunk row_loc slot must fail closed with CorruptChunk, got {res:?}"
+        );
+    }
+
+    // 2. Dangling row_loc.chunk_id pointing to a non-existent chunk MUST fail closed with CorruptChunk.
+    {
+        let sp = tx.savepoint().unwrap();
+        sp.execute("UPDATE _fathomdb_vector_row_loc SET chunk_id = 99999 WHERE rowid = 1", [])
+            .unwrap();
+        let filter = PackedSearchFilter { scopes: Some(&["scope-a"]), ..Default::default() };
+        let res = PackedVectorStore::score_preselected_rowids_filtered(
+            &sp,
+            &[1],
+            &filter,
+            &v,
+            32,
+            10,
+            false,
+        );
+        assert!(
+            matches!(res, Err(PackedVecError::CorruptChunk { chunk_id: 99999, .. })),
+            "dangling row_loc.chunk_id must fail closed with CorruptChunk, got {res:?}"
+        );
+    }
+}
+
+#[test]
+fn fvp_score_preselected_prunes_f32_reads_via_path_a_simd_and_matches_exact_small_sets() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    PackedVectorStore::init_test_schema(&conn, 32, 64, QuantMode::Bin1F32).unwrap();
+    let mut tx = conn.transaction().unwrap();
+
+    // Insert 400 rows across 7 chunks (> 192).
+    let mut items_vecs: Vec<Vec<f32>> = Vec::with_capacity(400);
+    for i in 0..400usize {
+        let mut v = vec![-1.0f32; 32];
+        for slot in v.iter_mut().take((i % 32) + 1) {
+            *slot = 1.0 + (i as f32) * 0.001;
+        }
+        items_vecs.push(v);
+    }
+    let items: Vec<PackedVecItem<'_>> =
+        (0..400usize).map(|i| PackedVecItem::active((i + 1) as i64, &items_vecs[i])).collect();
+    PackedVectorStore::upsert_batch(&mut tx, "", "doc", &items).unwrap();
+
+    let query = vec![1.0f32; 32];
+    let all_rowids: Vec<i64> = (1..=400).collect();
+
+    // Small set (<= oversample_k): 100% exact f32 with zero Hamming eviction!
+    let small_rowids: Vec<i64> = (2..=41).collect();
+    let filter = PackedSearchFilter { scopes: Some(&[""]), ..Default::default() };
+    let exact_small =
+        PackedVectorStore::score_preselected_rowids(&tx, &small_rowids, &query, 10, true).unwrap();
+    let pre_small = PackedVectorStore::score_preselected_rowids_filtered(
+        &tx,
+        &small_rowids,
+        &filter,
+        &query,
+        192,
+        10,
+        true,
+    )
+    .unwrap();
+    assert_eq!(pre_small, exact_small, "surviving <= oversample_k must be 100% exact f32");
+
+    // Corrupt rowid 1's _fathomdb_vector_f32 (rowid 1 has only 1 positive bit out of 32 ->
+    // worst Hamming distance = 31, so under 2-stage SIMD pruning with top_k_bit=32 it MUST
+    // NOT even read rowid 1 from _fathomdb_vector_f32, proving SIMD pruning actually skipped f32!).
+    tx.execute("UPDATE _fathomdb_vector_f32 SET embedding = X'00' WHERE rowid = 1", []).unwrap();
+
+    let path_a_hits =
+        PackedVectorStore::search_filtered_with_explain(&tx, &filter, &query, 32, 10, true)
+            .expect("Path A top_k_bit=32 skips far Hamming outlier rowid 1");
+    let pre_hits = PackedVectorStore::score_preselected_rowids_filtered(
+        &tx,
+        &all_rowids,
+        &filter,
+        &query,
+        32,
+        10,
+        true,
+    )
+    .expect("two-stage SIMD score_preselected_rowids_filtered must prune far Hamming outlier rowid 1 before f32 read");
+    assert_eq!(pre_hits.len(), 10);
+    assert_eq!(
+        pre_hits, path_a_hits,
+        "score_preselected_rowids_filtered must match Path A search_filtered_with_explain bit-for-bit"
+    );
+}
+
+#[test]
+fn fvp_score_preselected_bin1_sq8_batched_row_loc_parity_and_corrupt_sq8_fail_closed() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    PackedVectorStore::init_test_schema(&conn, 32, 64, QuantMode::Bin1Sq8F32).unwrap();
+    let mut tx = conn.transaction().unwrap();
+
+    // 615 rows spans 256+256+64+16+16+4+3 batches + duplicates + missing rowids.
+    let mut vecs: Vec<Vec<f32>> = Vec::with_capacity(615);
+    for i in 0..615usize {
+        let mut v = vec![0.0f32; 32];
+        for (d, slot) in v.iter_mut().enumerate() {
+            let x = (((i * 31 + d * 17) % 101) as f32 - 50.0) / 50.0;
+            *slot = x;
+        }
+        vecs.push(v);
+    }
+    let items: Vec<PackedVecItem<'_>> =
+        (0..615usize).map(|i| PackedVecItem::active((i + 1) as i64, &vecs[i])).collect();
+    PackedVectorStore::upsert_batch(&mut tx, "", "doc", &items).unwrap();
+
+    // Pin a mean vector so centered binary quantization + uncentered SQ8/f32 are exercised together.
+    let mean = vec![0.1f32; 32];
+    PackedVectorStore::set_mean_and_requantize(&mut tx, Some(&mean)).unwrap();
+
+    let query: Vec<f32> = (0..32).map(|d| if d % 2 == 0 { 0.8 } else { -0.4 }).collect();
+    let filter = PackedSearchFilter { scopes: Some(&[""]), ..Default::default() };
+
+    // Build shuffled input with duplicates and non-existent rowids.
+    let mut input_rowids: Vec<i64> = (1..=615).rev().collect();
+    input_rowids.extend([1, 42, 300, 615, 999_999, -5]);
+
+    for explain_cosine in [false, true] {
+        let path_a = PackedVectorStore::search_filtered_with_explain(
+            &tx,
+            &filter,
+            &query,
+            192,
+            15,
+            explain_cosine,
+        )
+        .unwrap();
+        let pre = PackedVectorStore::score_preselected_rowids_filtered(
+            &tx,
+            &input_rowids,
+            &filter,
+            &query,
+            192,
+            15,
+            explain_cosine,
+        )
+        .unwrap();
+        assert_eq!(pre.len(), 15);
+        assert_eq!(
+            pre, path_a,
+            "Bin1Sq8F32 preselected (explain_cosine={explain_cosine}) must match Path A bit-for-bit"
+        );
+        if !explain_cosine {
+            assert!(pre.iter().all(|h| h.cosine_distance.is_none()));
+        } else {
+            assert!(pre.iter().all(|h| h.cosine_distance.is_some()));
+        }
+    }
+
+    // Corrupt sibling _fathomdb_vector_chunk_sq8 MUST fail closed in score_preselected_rowids_filtered.
+    tx.execute("UPDATE _fathomdb_vector_chunk_sq8 SET sq8_blob = X'0102'", []).unwrap();
+    let err = PackedVectorStore::score_preselected_rowids_filtered(
+        &tx,
+        &[1, 2, 3],
+        &filter,
+        &query,
+        192,
+        10,
+        false,
+    );
+    assert!(
+        matches!(err, Err(PackedVecError::CorruptChunk { .. })),
+        "corrupt sq8_blob under Bin1Sq8F32 must fail closed, got {err:?}"
+    );
+}
+
+#[test]
+fn fvp_packed_attr_ne_with_prefix_multi_ne_and_contradiction_folding() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    PackedVectorStore::init_test_schema(&conn, 16, 8, QuantMode::Bin1F32).unwrap();
+    let mut tx = conn.transaction().unwrap();
+    let v = vec![0.5f32; 16];
+    let items = [
+        PackedVecItem { attrs: &[("k", "\u{1}alpha")], ..PackedVecItem::active(1, &v) },
+        PackedVecItem { attrs: &[("k", "\u{1}beta")], ..PackedVecItem::active(2, &v) },
+        PackedVecItem { attrs: &[("k", "\u{1}")], ..PackedVecItem::active(3, &v) },
+        PackedVecItem { attrs: &[("k", "\u{2}b:0")], ..PackedVecItem::active(4, &v) },
+        PackedVecItem { attrs: &[], ..PackedVecItem::active(5, &v) },
+    ];
+    PackedVectorStore::upsert_batch(&mut tx, "", "doc", &items).unwrap();
+
+    // Multi-Ne on same key with prefix "\u{1}": excludes alpha, beta, Bool "\u{2}b:0", and absent -> leaves only row 3 ("\u{1}").
+    let preds = [
+        PackedAttrPredicate::ne_with_prefix("k", "\u{1}", "\u{1}alpha"),
+        PackedAttrPredicate::ne_with_prefix("k", "\u{1}", "\u{1}beta"),
+    ];
+    let filter =
+        PackedSearchFilter { scopes: Some(&[""]), attr_predicates: &preds, ..Default::default() };
+    let hits =
+        PackedVectorStore::search_filtered_with_explain(&tx, &filter, &v, 16, 16, false).unwrap();
+    assert_eq!(hits.iter().map(|h| h.rowid).collect::<Vec<_>>(), vec![3]);
+
+    // Compatible Eq + Ne on same key -> row 2.
+    let compat = [
+        PackedAttrPredicate::eq("k", "\u{1}beta"),
+        PackedAttrPredicate::ne_with_prefix("k", "\u{1}", "\u{1}alpha"),
+    ];
+    let f_compat =
+        PackedSearchFilter { scopes: Some(&[""]), attr_predicates: &compat, ..Default::default() };
+    let h_compat =
+        PackedVectorStore::search_filtered_with_explain(&tx, &f_compat, &v, 16, 16, false).unwrap();
+    assert_eq!(h_compat.iter().map(|h| h.rowid).collect::<Vec<_>>(), vec![2]);
+
+    // Contradictory Eq + Ne (same value) or incompatible prefix -> empty.
+    for contra in [
+        vec![
+            PackedAttrPredicate::eq("k", "\u{1}alpha"),
+            PackedAttrPredicate::ne_with_prefix("k", "\u{1}", "\u{1}alpha"),
+        ],
+        vec![
+            PackedAttrPredicate::eq("k", "\u{2}b:0"),
+            PackedAttrPredicate::ne_with_prefix("k", "\u{1}", "\u{1}alpha"),
+        ],
+        vec![
+            PackedAttrPredicate::ne_with_prefix("k", "\u{1}", "\u{1}alpha"),
+            PackedAttrPredicate::ne_with_prefix("k", "\u{2}", "\u{2}b:0"),
+        ],
+    ] {
+        let f_c = PackedSearchFilter {
+            scopes: Some(&[""]),
+            attr_predicates: &contra,
+            ..Default::default()
+        };
+        assert!(PackedVectorStore::search_filtered_with_explain(&tx, &f_c, &v, 16, 16, false)
+            .unwrap()
+            .is_empty());
     }
 }

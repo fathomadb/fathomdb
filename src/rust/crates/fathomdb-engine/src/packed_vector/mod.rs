@@ -140,13 +140,42 @@ impl PartialOrd for BitCandidate {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PackedAttrOp<'a> {
+    /// Slot must be present and byte-equal to the given encoded value.
+    Eq(&'a str),
+    /// Slot must be present, start with `required_prefix` (e.g., `"\u{1}"` for `String`),
+    /// and NOT be byte-equal to `excluded_value`.
+    NeWithPrefix { required_prefix: &'a str, excluded_value: &'a str },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct PackedAttrPredicate<'a> {
+    pub(crate) key: &'a str,
+    pub(crate) op: PackedAttrOp<'a>,
+}
+
+impl<'a> PackedAttrPredicate<'a> {
+    pub(crate) const fn eq(key: &'a str, value: &'a str) -> Self {
+        Self { key, op: PackedAttrOp::Eq(value) }
+    }
+
+    pub(crate) const fn ne_with_prefix(
+        key: &'a str,
+        required_prefix: &'a str,
+        excluded_value: &'a str,
+    ) -> Self {
+        Self { key, op: PackedAttrOp::NeWithPrefix { required_prefix, excluded_value } }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PackedSearchFilter<'a> {
     pub(crate) scopes: Option<&'a [&'a str]>,
     pub(crate) kind: Option<&'a str>,
     pub(crate) source_type: Option<&'a str>,
     pub(crate) status: Option<&'a str>,
-    pub(crate) attr_equals: &'a [(&'a str, &'a str)],
+    pub(crate) attr_predicates: &'a [PackedAttrPredicate<'a>],
     pub(crate) edge_now: i64,
     pub(crate) include_out_of_window: bool,
     pub(crate) include_inactive: bool,
@@ -546,7 +575,109 @@ fn validate_chunk_blobs(
     parse_status_ranges(chunk_id, row_count, statuses_blob)
 }
 
-type CompiledAttrFilter<'a> = (Vec<u8>, Vec<Option<(usize, usize)>>, &'a [u8]);
+#[derive(Clone, Debug)]
+enum CompiledKeyAttrMatcher<'a> {
+    Exact(&'a [u8]),
+    PrefixExcluding { required_prefix: &'a [u8], excluded: Vec<&'a [u8]> },
+}
+
+impl CompiledKeyAttrMatcher<'_> {
+    #[inline]
+    fn matches(&self, value: &[u8]) -> bool {
+        match self {
+            Self::Exact(target) => value == *target,
+            Self::PrefixExcluding { required_prefix, excluded } => {
+                value.starts_with(required_prefix) && !excluded.contains(&value)
+            }
+        }
+    }
+}
+
+/// Group `attr_predicates` by key so each `(chunk_id, attr_key)` BLOB is fetched
+/// and parsed at most once per chunk. Returns `None` on compile-time contradiction
+/// (e.g., two conflicting `Eq` values, `Eq` matching an excluded `Ne` or failing its
+/// required prefix, or incompatible `Ne` prefixes on the same key).
+fn compile_attr_predicates<'a>(
+    preds: &'a [PackedAttrPredicate<'a>],
+) -> Option<Vec<(&'a str, CompiledKeyAttrMatcher<'a>)>> {
+    struct KeyAcc<'a> {
+        key: &'a str,
+        eq: Option<&'a [u8]>,
+        prefix: Option<&'a [u8]>,
+        excluded: Vec<&'a [u8]>,
+    }
+
+    let mut groups: Vec<KeyAcc<'a>> = Vec::new();
+    let mut by_key: HashMap<&'a str, usize> = HashMap::with_capacity(preds.len());
+    for pred in preds {
+        let idx = if let Some(&idx) = by_key.get(pred.key) {
+            idx
+        } else {
+            let idx = groups.len();
+            by_key.insert(pred.key, idx);
+            groups.push(KeyAcc { key: pred.key, eq: None, prefix: None, excluded: Vec::new() });
+            idx
+        };
+        let acc = &mut groups[idx];
+        match pred.op {
+            PackedAttrOp::Eq(val) => {
+                let bytes = val.as_bytes();
+                if let Some(prev) = acc.eq {
+                    if prev != bytes {
+                        return None;
+                    }
+                } else {
+                    acc.eq = Some(bytes);
+                }
+            }
+            PackedAttrOp::NeWithPrefix { required_prefix, excluded_value } => {
+                let p = required_prefix.as_bytes();
+                let ex = excluded_value.as_bytes();
+                if let Some(cur) = acc.prefix {
+                    if cur.starts_with(p) {
+                        // `cur` is already at least as strict as `p`.
+                    } else if p.starts_with(cur) {
+                        acc.prefix = Some(p);
+                    } else {
+                        return None;
+                    }
+                } else {
+                    acc.prefix = Some(p);
+                }
+                if !acc.excluded.contains(&ex) {
+                    acc.excluded.push(ex);
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(groups.len());
+    for acc in groups {
+        if let Some(eq) = acc.eq {
+            if let Some(p) = acc.prefix {
+                if !eq.starts_with(p) {
+                    return None;
+                }
+            }
+            if acc.excluded.contains(&eq) {
+                return None;
+            }
+            out.push((acc.key, CompiledKeyAttrMatcher::Exact(eq)));
+        } else {
+            out.push((
+                acc.key,
+                CompiledKeyAttrMatcher::PrefixExcluding {
+                    required_prefix: acc.prefix.unwrap_or(&[]),
+                    excluded: acc.excluded,
+                },
+            ));
+        }
+    }
+    Some(out)
+}
+
+type CompiledAttrFilter<'a> =
+    (Vec<u8>, Vec<Option<(usize, usize)>>, &'a CompiledKeyAttrMatcher<'a>);
 
 #[allow(clippy::too_many_arguments)]
 fn scan_validated_chunk_filtered(
@@ -622,9 +753,9 @@ fn scan_validated_chunk_filtered(
                 continue;
             }
         }
-        for (blob, ranges, target) in attr_filters {
+        for (blob, ranges, matcher) in attr_filters {
             match ranges[idx] {
-                Some((s, e)) if &blob[s..e] == *target => {}
+                Some((s, e)) if matcher.matches(&blob[s..e]) => {}
                 _ => continue 'slot,
             }
         }
@@ -752,6 +883,87 @@ struct ChunkRow {
 
 /// Normal-SQLite packed-BLOB vector store (Path A).
 pub(crate) struct PackedVectorStore;
+
+fn build_row_loc_batch_sql(width: usize) -> String {
+    let mut sql =
+        String::from("SELECT rowid, chunk_id, slot FROM _fathomdb_vector_row_loc WHERE rowid IN (");
+    for i in 1..=width {
+        if i > 1 {
+            sql.push(',');
+        }
+        sql.push('?');
+        sql.push_str(&i.to_string());
+    }
+    sql.push(')');
+    sql
+}
+
+static ROW_LOC_BATCH_256_SQL: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| build_row_loc_batch_sql(256));
+static ROW_LOC_BATCH_64_SQL: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| build_row_loc_batch_sql(64));
+static ROW_LOC_BATCH_16_SQL: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| build_row_loc_batch_sql(16));
+static ROW_LOC_BATCH_4_SQL: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| build_row_loc_batch_sql(4));
+
+fn lookup_row_locs_batched(
+    conn: &Connection,
+    rowids: &[i64],
+) -> Result<BTreeMap<i64, Vec<(i64, i64)>>, PackedVecError> {
+    let mut unique: Vec<i64> = Vec::with_capacity(rowids.len());
+    let mut seen = HashSet::with_capacity(rowids.len());
+    for &rowid in rowids {
+        if seen.insert(rowid) {
+            unique.push(rowid);
+        }
+    }
+
+    let mut by_chunk: BTreeMap<i64, Vec<(i64, i64)>> = BTreeMap::new();
+    let mut run_batch = |sql: &str, slice: &[i64]| -> Result<(), PackedVecError> {
+        let mut stmt = conn.prepare_cached(sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(slice.iter()))?;
+        while let Some(row) = rows.next()? {
+            let rid: i64 = row.get(0)?;
+            let cid: i64 = row.get(1)?;
+            let slot: i64 = row.get(2)?;
+            by_chunk.entry(cid).or_default().push((rid, slot));
+        }
+        Ok(())
+    };
+
+    let mut offset = 0usize;
+    while offset < unique.len() {
+        let rem = unique.len() - offset;
+        if rem >= 256 {
+            run_batch(&ROW_LOC_BATCH_256_SQL, &unique[offset..offset + 256])?;
+            offset += 256;
+        } else if rem >= 64 {
+            run_batch(&ROW_LOC_BATCH_64_SQL, &unique[offset..offset + 64])?;
+            offset += 64;
+        } else if rem >= 16 {
+            run_batch(&ROW_LOC_BATCH_16_SQL, &unique[offset..offset + 16])?;
+            offset += 16;
+        } else if rem >= 4 {
+            run_batch(&ROW_LOC_BATCH_4_SQL, &unique[offset..offset + 4])?;
+            offset += 4;
+        } else {
+            let mut single_stmt = conn.prepare_cached(
+                "SELECT chunk_id, slot FROM _fathomdb_vector_row_loc WHERE rowid = ?1",
+            )?;
+            for &rid in &unique[offset..] {
+                if let Some((cid, slot)) =
+                    single_stmt.query_row([rid], |r| Ok((r.get(0)?, r.get(1)?))).optional()?
+                {
+                    by_chunk.entry(cid).or_default().push((rid, slot));
+                }
+            }
+            break;
+        }
+    }
+
+    Ok(by_chunk)
+}
 
 impl PackedVectorStore {
     /// Test-only Schema-41 bootstrap helper creating `_fathomdb_embedder_profiles`
@@ -889,6 +1101,58 @@ impl PackedVectorStore {
             None
         };
         Ok(MetaConfig { dim, chunk_rows, quant_mode, mean_vec })
+    }
+
+    /// Load a single chunk's `(scope, kind, source_type)` plus all 14 packed columns
+    /// using one `prepare_cached` primary-key seek, failing closed with `CorruptChunk`
+    /// if the chunk row is missing or malformed.
+    fn load_chunk_row_with_meta(
+        conn: &Connection,
+        chunk_id: i64,
+        chunk_rows: usize,
+        bin_bytes: usize,
+    ) -> Result<(String, String, String, ChunkRow), PackedVecError> {
+        let mut stmt = conn.prepare_cached(
+            "SELECT scope, kind, source_type,
+                    row_count, live_count, min_valid_from, max_valid_until,
+                    min_created_at, max_created_at,
+                    rowids_blob, bin_blob, active_mask,
+                    lifecycle_blob, valid_from_blob, valid_until_blob, created_at_blob,
+                    statuses_blob
+             FROM _fathomdb_vector_chunks WHERE chunk_id = ?1",
+        )?;
+        let fetched: Option<(String, String, String, RawChunkTuple)> = stmt
+            .query_row([chunk_id], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    (
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                        r.get(9)?,
+                        r.get(10)?,
+                        r.get(11)?,
+                        r.get(12)?,
+                        r.get(13)?,
+                        r.get(14)?,
+                        r.get(15)?,
+                        r.get(16)?,
+                    ),
+                ))
+            })
+            .optional()?;
+        let (scope, kind, source_type, raw) =
+            fetched.ok_or_else(|| PackedVecError::CorruptChunk {
+                chunk_id,
+                reason: "row_loc references missing _fathomdb_vector_chunks row".into(),
+            })?;
+        let chunk = Self::validate_raw_chunk(chunk_id, chunk_rows, bin_bytes, raw)?;
+        Ok((scope, kind, source_type, chunk))
     }
 
     fn load_chunk_row(
@@ -2382,19 +2646,9 @@ impl PackedVectorStore {
             return Ok(Vec::new());
         }
 
-        // Deduplicate attr_equals; conflicting requirements on the same key match nothing.
-        let mut required_attrs: Vec<(&str, &str)> = Vec::with_capacity(filter.attr_equals.len());
-        let mut attr_check: HashMap<&str, &str> = HashMap::with_capacity(filter.attr_equals.len());
-        for &(k, v) in filter.attr_equals {
-            if let Some(&prev) = attr_check.get(k) {
-                if prev != v {
-                    return Ok(Vec::new());
-                }
-            } else {
-                attr_check.insert(k, v);
-                required_attrs.push((k, v));
-            }
-        }
+        let Some(required_attrs) = compile_attr_predicates(filter.attr_predicates) else {
+            return Ok(Vec::new());
+        };
 
         let bin_bytes = meta.dim.div_ceil(8);
         let mut query_bin = vec![0u8; bin_bytes];
@@ -2471,7 +2725,7 @@ impl PackedVectorStore {
                 Vec::with_capacity(required_attrs.len());
             let mut missing_required_attr = false;
             if let Some(ref mut a_stmt) = attr_stmt {
-                for &(attr_key, target_val) in &required_attrs {
+                for (attr_key, matcher) in &required_attrs {
                     let blob: Option<Vec<u8>> = a_stmt
                         .query_row(rusqlite::params![chunk_id, attr_key], |r| r.get(0))
                         .optional()?;
@@ -2480,7 +2734,7 @@ impl PackedVectorStore {
                         break;
                     };
                     let ranges = parse_attr_values_blob(chunk_id, attr_key, row_count, &blob)?;
-                    chunk_attr_filters.push((blob, ranges, target_val.as_bytes()));
+                    chunk_attr_filters.push((blob, ranges, matcher));
                 }
             }
             if missing_required_attr {
@@ -2518,7 +2772,21 @@ impl PackedVectorStore {
             )?;
         }
 
-        let candidates: Vec<i64> = if meta.quant_mode == QuantMode::Bin1Sq8F32 {
+        Self::finalize_bit_candidates(conn, &meta, heap, query_f32, final_limit, explain_cosine)
+    }
+
+    fn finalize_bit_candidates(
+        conn: &Connection,
+        meta: &MetaConfig,
+        heap: BinaryHeap<BitCandidate>,
+        query_f32: &[f32],
+        final_limit: usize,
+        explain_cosine: bool,
+    ) -> Result<Vec<PackedSearchHit>, PackedVecError> {
+        if heap.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut candidates: Vec<i64> = if meta.quant_mode == QuantMode::Bin1Sq8F32 {
             let sq8_stride = sq8_stride_for_dim(meta.dim)?;
             let sq8_keep = final_limit.saturating_mul(4).max(32).min(heap.len());
             let mut by_chunk: BTreeMap<i64, Vec<BitCandidate>> = BTreeMap::new();
@@ -2571,9 +2839,12 @@ impl PackedVectorStore {
             heap.into_iter().map(|c| c.rowid).collect()
         };
 
+        // Sequential B-tree leaf locality when probing `_fathomdb_vector_f32 WHERE rowid = ?1`.
+        candidates.sort_unstable();
+
         Self::score_candidate_rowids(
             conn,
-            &meta,
+            meta,
             &candidates,
             query_f32,
             final_limit,
@@ -2600,55 +2871,48 @@ impl PackedVectorStore {
 
     /// Filter preselected `rowid`s against chunk metadata (`scope`, `kind`,
     /// `source_type`, `lifecycle`, validity window, `created_after`, `status`,
-    /// and `attr_equals`) and score survivors with exact `f32` L2 (+ optional cosine).
+    /// and `attr_predicates`), shortlist survivors via Path A 1-bit Hamming
+    /// (+ optional SQ8 under `Bin1Sq8F32`), and rescore with exact `f32` L2
+    /// (+ optional cosine).
+    ///
+    /// When surviving candidates `<= top_k_bit.max(final_limit)`, no candidate is
+    /// evicted by Phase-1 Hamming (exact `f32` under `Bin1F32`).
     pub(crate) fn score_preselected_rowids_filtered(
         conn: &Connection,
         rowids: &[i64],
         filter: &PackedSearchFilter<'_>,
         query_f32: &[f32],
+        top_k_bit: usize,
         final_limit: usize,
         explain_cosine: bool,
     ) -> Result<Vec<PackedSearchHit>, PackedVecError> {
         let meta = Self::load_meta(conn)?;
         validate_vector_f32(query_f32, meta.dim)?;
-        if final_limit == 0 || rowids.is_empty() {
+        if top_k_bit == 0 || final_limit == 0 || rowids.is_empty() {
             return Ok(Vec::new());
         }
-        let mut required_attrs: Vec<(&str, &str)> = Vec::with_capacity(filter.attr_equals.len());
-        let mut attr_check: HashMap<&str, &str> = HashMap::with_capacity(filter.attr_equals.len());
-        for &(k, v) in filter.attr_equals {
-            if let Some(&prev) = attr_check.get(k) {
-                if prev != v {
-                    return Ok(Vec::new());
-                }
-            } else {
-                attr_check.insert(k, v);
-                required_attrs.push((k, v));
-            }
-        }
+        let Some(required_attrs) = compile_attr_predicates(filter.attr_predicates) else {
+            return Ok(Vec::new());
+        };
         let bin_bytes = meta.dim.div_ceil(8);
-        let mut loc_stmt = conn.prepare_cached(
-            "SELECT chunk_id, slot FROM _fathomdb_vector_row_loc WHERE rowid = ?1",
-        )?;
-        let mut by_chunk: BTreeMap<i64, Vec<(i64, i64)>> = BTreeMap::new();
-        let mut seen = HashSet::with_capacity(rowids.len());
-        for &rowid in rowids {
-            if !seen.insert(rowid) {
-                continue;
-            }
-            if let Some((cid, slot)) =
-                loc_stmt.query_row([rowid], |r| Ok((r.get(0)?, r.get(1)?))).optional()?
-            {
-                by_chunk.entry(cid).or_default().push((rowid, slot));
-            }
+        let by_chunk = lookup_row_locs_batched(conn, rowids)?;
+        if by_chunk.is_empty() {
+            return Ok(Vec::new());
         }
-        let mut chunk_meta_stmt = conn.prepare_cached(
-            "SELECT scope, kind, source_type FROM _fathomdb_vector_chunks WHERE chunk_id = ?1",
-        )?;
-        let mut attr_stmt = conn.prepare_cached(
-            "SELECT values_blob FROM _fathomdb_vector_chunk_attrs WHERE chunk_id = ?1 AND attr_key = ?2",
-        )?;
-        let mut surviving = Vec::with_capacity(rowids.len());
+
+        let mut query_bin = vec![0u8; bin_bytes];
+        quantize_with_optional_mean(query_f32, meta.mean_vec.as_deref(), &mut query_bin);
+
+        let oversample_k = top_k_bit.max(final_limit);
+        let mut heap: BinaryHeap<BitCandidate> = BinaryHeap::with_capacity(oversample_k.min(1024));
+
+        let mut attr_stmt = if !required_attrs.is_empty() {
+            Some(conn.prepare_cached(
+                "SELECT values_blob FROM _fathomdb_vector_chunk_attrs WHERE chunk_id = ?1 AND attr_key = ?2",
+            )?)
+        } else {
+            None
+        };
         let mut allowed_lc = 1u8;
         if filter.include_inactive {
             allowed_lc |= 1u8 << 1;
@@ -2659,9 +2923,17 @@ impl PackedVectorStore {
         if filter.include_inactive && filter.include_superseded {
             allowed_lc |= 1u8 << 3;
         }
+
         'chunk: for (chunk_id, entries) in by_chunk {
-            let (scope, kind, source_type): (String, String, String) =
-                chunk_meta_stmt.query_row([chunk_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            let (scope, kind, source_type, c) =
+                Self::load_chunk_row_with_meta(conn, chunk_id, meta.chunk_rows, bin_bytes)?;
+            // Validate every preselected `row_loc` slot before skipping on chunk-level filters
+            // so cross-chunk corrupt `row_loc` pointers still fail closed.
+            let mut validated_slots = Vec::with_capacity(entries.len());
+            for (rowid, slot_i64) in entries {
+                let slot = Self::validate_row_loc_slot(chunk_id, &c, slot_i64, rowid)?;
+                validated_slots.push((rowid, slot));
+            }
             if let Some(scopes) = filter.scopes {
                 if !scopes.contains(&scope.as_str()) {
                     continue;
@@ -2677,22 +2949,24 @@ impl PackedVectorStore {
                     continue;
                 }
             }
-            let c = Self::load_chunk_row(conn, chunk_id, meta.chunk_rows, bin_bytes)?;
-            let mut decoded_attrs: Vec<(Vec<Option<String>>, &str)> =
+
+            let mut chunk_attr_filters: Vec<CompiledAttrFilter<'_>> =
                 Vec::with_capacity(required_attrs.len());
-            for &(attr_key, expected_val) in &required_attrs {
-                let blob: Option<Vec<u8>> = attr_stmt
-                    .query_row(rusqlite::params![chunk_id, attr_key], |r| r.get(0))
-                    .optional()?;
-                let Some(blob) = blob else {
-                    continue 'chunk;
-                };
-                let slots = decode_attr_slots(chunk_id, attr_key, c.row_count, &blob)?;
-                decoded_attrs.push((slots, expected_val));
+            if let Some(ref mut a_stmt) = attr_stmt {
+                for (attr_key, matcher) in &required_attrs {
+                    let blob: Option<Vec<u8>> = a_stmt
+                        .query_row(rusqlite::params![chunk_id, attr_key], |r| r.get(0))
+                        .optional()?;
+                    let Some(blob) = blob else {
+                        continue 'chunk;
+                    };
+                    let ranges = parse_attr_values_blob(chunk_id, attr_key, c.row_count, &blob)?;
+                    chunk_attr_filters.push((blob, ranges, matcher));
+                }
             }
+
             let enforce_window = !filter.include_out_of_window || kind == "edge_fact";
-            for (rowid, slot_i64) in entries {
-                let slot = Self::validate_row_loc_slot(chunk_id, &c, slot_i64, rowid)?;
+            'slot: for (rowid, slot) in validated_slots {
                 let lc = c.lc_blob[slot];
                 if lc > 3 || (allowed_lc & (1u8 << lc)) == 0 {
                     continue;
@@ -2719,26 +2993,23 @@ impl PackedVectorStore {
                         continue;
                     }
                 }
-                if decoded_attrs
-                    .iter()
-                    .any(|(slots, expected)| slots[slot].as_deref() != Some(*expected))
-                {
-                    continue;
+                for (blob, ranges, matcher) in &chunk_attr_filters {
+                    match ranges[slot] {
+                        Some((s, e)) if matcher.matches(&blob[s..e]) => {}
+                        _ => continue 'slot,
+                    }
                 }
-                surviving.push(rowid);
+                let vec_slice = &c.bin_blob[slot * bin_bytes..(slot + 1) * bin_bytes];
+                let dist = hamming_distance(vec_slice, &query_bin);
+                push_candidate(
+                    &mut heap,
+                    oversample_k,
+                    BitCandidate { dist, rowid, chunk_id, slot, chunk_row_count: c.row_count },
+                );
             }
         }
-        if surviving.is_empty() {
-            return Ok(Vec::new());
-        }
-        Self::score_candidate_rowids(
-            conn,
-            &meta,
-            &surviving,
-            query_f32,
-            final_limit,
-            explain_cosine,
-        )
+
+        Self::finalize_bit_candidates(conn, &meta, heap, query_f32, final_limit, explain_cosine)
     }
 
     /// Read the 1-bit quantized `bin_blob` slice for one live `rowid` (test/verification seam).

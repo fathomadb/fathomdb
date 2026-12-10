@@ -20,8 +20,8 @@ use std::sync::{Arc, Mutex};
 use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 use fathomdb_engine::{
     Engine, EngineConfig, EngineError, InitialState, PreparedWrite, ProjectionRole, ProjectionSpec,
-    PropertyEntityClass, PropertyMap, PropertyValue, ReadView, ScopePolicy, SearchFilter, SourceId,
-    TestEmbedderChoice, MEAN_VEC_PIN_THRESHOLD,
+    PropertyComparisonOp, PropertyEntityClass, PropertyMap, PropertyPredicate, PropertyValue,
+    ReadView, ScopePolicy, SearchFilter, SourceId, TestEmbedderChoice, MEAN_VEC_PIN_THRESHOLD,
 };
 use fathomdb_vector_simd::{
     cosine_distance_f32_le_bytes, hamming_distance, hamming_distance_portable, l2_distance_f32,
@@ -1561,4 +1561,354 @@ fn harvested_vec1corrupt_vec1intck_adversarial_blob_corruption_fail_closed() {
             "DPI after rebuild_vectors must have 0 findings: {dpi_after:?}"
         );
     }
+}
+
+// ============================================================================
+// 8. Filtered Vector Preselection & Path A `String`/`Bool` `Ne` Parity V&V
+// ============================================================================
+
+#[test]
+fn fvp_string_and_bool_ne_exact_presence_type_and_domain_conflict_semantics() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join("fvp_ne_parity.sqlite");
+    let emb = Arc::new(MapEmbedder::new("vv-fvp-ne", "rev-1", 16));
+    let target_q = vec![1.0f32; 16];
+    emb.insert("zyxfvpprobe", target_q.clone());
+
+    let huge_val = "Q".repeat(70 * 1024);
+    let node_specs: Vec<(&str, &str, Option<PropertyValue>, Option<PropertyValue>)> = vec![
+        (
+            "n-str-alpha",
+            "body_alpha",
+            Some(PropertyValue::String("alpha".into())),
+            Some(PropertyValue::Int(10)),
+        ),
+        (
+            "n-str-beta",
+            "body_beta",
+            Some(PropertyValue::String("beta".into())),
+            Some(PropertyValue::Int(20)),
+        ),
+        (
+            "n-str-empty",
+            "body_empty",
+            Some(PropertyValue::String(String::new())),
+            Some(PropertyValue::Int(30)),
+        ),
+        (
+            "n-str-bool-lookalike",
+            "body_lookalike",
+            Some(PropertyValue::String("\u{2}b:0".into())),
+            Some(PropertyValue::Int(40)),
+        ),
+        (
+            "n-str-huge",
+            "body_huge",
+            Some(PropertyValue::String(huge_val.clone())),
+            Some(PropertyValue::Int(50)),
+        ),
+        (
+            "n-bool-true",
+            "body_btrue",
+            Some(PropertyValue::Bool(true)),
+            Some(PropertyValue::Int(60)),
+        ),
+        (
+            "n-bool-false",
+            "body_bfalse",
+            Some(PropertyValue::Bool(false)),
+            Some(PropertyValue::Int(70)),
+        ),
+        ("n-int", "body_int", Some(PropertyValue::Int(1)), Some(PropertyValue::Int(80))),
+        ("n-float", "body_float", Some(PropertyValue::Float(1.5)), Some(PropertyValue::Int(90))),
+        ("n-absent", "body_absent", None, Some(PropertyValue::Int(100))),
+    ];
+    for (idx, (_, body, _, _)) in node_specs.iter().enumerate() {
+        let mut v = vec![0.9f32; 16];
+        v[idx % 16] = 1.0 - (idx as f32) * 0.01;
+        emb.insert(*body, v);
+    }
+    emb.insert("body_sup_v1", target_q.clone());
+    emb.insert("body_sup_v2", vec![-1.0f32; 16]);
+    emb.insert("body_edge", target_q.clone());
+
+    let engine = open_engine_with_embedder(&db, Arc::clone(&emb), ScopePolicy::default());
+    engine.configure_vector_kind_for_test("doc").unwrap();
+    // Register >8 Filterable projections so `state` and `ts` sit beyond the legacy 8-slot boundary.
+    let mut specs: Vec<ProjectionSpec> = (0..9usize)
+        .map(|i| ProjectionSpec {
+            name: format!("pad_{i:02}"),
+            roles: BTreeSet::from([ProjectionRole::Filterable]),
+            fts: None,
+            vector: None,
+            source: None,
+            entity_class: PropertyEntityClass::Node,
+        })
+        .collect();
+    for name in ["state", "ts"] {
+        specs.push(ProjectionSpec {
+            name: name.into(),
+            roles: BTreeSet::from([ProjectionRole::Filterable]),
+            fts: None,
+            vector: None,
+            source: None,
+            entity_class: PropertyEntityClass::Node,
+        });
+    }
+    engine.configure_projections(&specs, &[]).unwrap();
+
+    let mut writes: Vec<PreparedWrite> = node_specs
+        .iter()
+        .map(|(lid, body, state_val, ts_val)| {
+            let mut props = PropertyMap::new();
+            if let Some(sv) = state_val {
+                props.insert("state".into(), sv.clone());
+            }
+            if let Some(tv) = ts_val {
+                props.insert("ts".into(), tv.clone());
+            }
+            make_node("doc", lid, body, "src-fvp", InitialState::Active, None, None, Some(props))
+        })
+        .collect();
+    // Add a superseded node whose v1 had state="gamma" and v2 has state="alpha".
+    writes.push(make_node(
+        "doc",
+        "n-sup",
+        "body_sup_v1",
+        "src-fvp",
+        InitialState::Active,
+        None,
+        None,
+        Some(PropertyMap::from([
+            ("state".into(), PropertyValue::String("gamma".into())),
+            ("ts".into(), PropertyValue::Int(110)),
+        ])),
+    ));
+    // Add a live edge_fact (must NEVER match any property_predicate).
+    writes.push(PreparedWrite::Edge {
+        kind: "relates_to".into(),
+        from: "n-str-alpha".into(),
+        to: "n-str-beta".into(),
+        source_id: SourceId::new("src-fvp").unwrap(),
+        logical_id: Some("edge-fvp".into()),
+        body: Some("body_edge".into()),
+        t_valid: None,
+        t_invalid: None,
+        confidence: None,
+        extractor_model_id: None,
+        temporal_fallback: None,
+        properties: None,
+    });
+    engine.write(&writes).unwrap();
+    engine.drain(5_000).unwrap();
+    // Supersede n-sup so v1 is superseded with state="gamma" and v2 is active with state="alpha".
+    engine
+        .write(&[make_node(
+            "doc",
+            "n-sup",
+            "body_sup_v2",
+            "src-fvp",
+            InitialState::Active,
+            None,
+            None,
+            Some(PropertyMap::from([
+                ("state".into(), PropertyValue::String("alpha".into())),
+                ("ts".into(), PropertyValue::Int(111)),
+            ])),
+        )])
+        .unwrap();
+    engine.drain(5_000).unwrap();
+
+    let run = |preds: Vec<PropertyPredicate>, view: &ReadView| -> HashSet<String> {
+        let mut f = SearchFilter::default();
+        f.property_predicates = preds;
+        vector_only_search(&engine, "zyxfvpprobe", Some(f), view, 64, 50)
+            .unwrap()
+            .into_iter()
+            .collect()
+    };
+
+    let def = ReadView::default();
+
+    // 1. String Ne("alpha"): matches ONLY present String != "alpha" (includes empty, lookalike, huge;
+    //    excludes "alpha", Bool, Int, Float, absent, edge_fact, superseded v1).
+    assert_eq!(
+        run(
+            vec![PropertyPredicate {
+                key: "state".into(),
+                op: PropertyComparisonOp::Ne,
+                value: PropertyValue::String("alpha".into()),
+            }],
+            &def,
+        ),
+        HashSet::from([
+            "n-str-beta".into(),
+            "n-str-empty".into(),
+            "n-str-bool-lookalike".into(),
+            "n-str-huge".into(),
+        ])
+    );
+
+    // 2. String Ne(""): excludes empty string and all non-strings/absent; matches non-empty strings.
+    assert_eq!(
+        run(
+            vec![PropertyPredicate {
+                key: "state".into(),
+                op: PropertyComparisonOp::Ne,
+                value: PropertyValue::String(String::new()),
+            }],
+            &def,
+        ),
+        HashSet::from([
+            "n-str-alpha".into(),
+            "n-str-beta".into(),
+            "n-str-bool-lookalike".into(),
+            "n-str-huge".into(),
+            "n-sup".into(),
+        ])
+    );
+
+    // 3. Multi-Ne on same key: state != "alpha" AND state != "beta" AND state != huge_val.
+    assert_eq!(
+        run(
+            vec![
+                PropertyPredicate {
+                    key: "state".into(),
+                    op: PropertyComparisonOp::Ne,
+                    value: PropertyValue::String("alpha".into()),
+                },
+                PropertyPredicate {
+                    key: "state".into(),
+                    op: PropertyComparisonOp::Ne,
+                    value: PropertyValue::String("beta".into()),
+                },
+                PropertyPredicate {
+                    key: "state".into(),
+                    op: PropertyComparisonOp::Ne,
+                    value: PropertyValue::String(huge_val),
+                },
+            ],
+            &def,
+        ),
+        HashSet::from(["n-str-empty".into(), "n-str-bool-lookalike".into()])
+    );
+
+    // 4. Bool Ne(true) -> ONLY Bool(false) (must NOT match String("\u{2}b:0"), Int, absent, edge_fact!).
+    assert_eq!(
+        run(
+            vec![PropertyPredicate {
+                key: "state".into(),
+                op: PropertyComparisonOp::Ne,
+                value: PropertyValue::Bool(true),
+            }],
+            &def,
+        ),
+        HashSet::from(["n-bool-false".into()])
+    );
+
+    // 5. Bool Ne(false) -> ONLY Bool(true).
+    assert_eq!(
+        run(
+            vec![PropertyPredicate {
+                key: "state".into(),
+                op: PropertyComparisonOp::Ne,
+                value: PropertyValue::Bool(false),
+            }],
+            &def,
+        ),
+        HashSet::from(["n-bool-true".into()])
+    );
+
+    // 6. Contradictions: Eq + Ne on same String, dual Bool Ne, and cross-domain String + Int on same key.
+    assert!(run(
+        vec![
+            PropertyPredicate {
+                key: "state".into(),
+                op: PropertyComparisonOp::Eq,
+                value: PropertyValue::String("alpha".into()),
+            },
+            PropertyPredicate {
+                key: "state".into(),
+                op: PropertyComparisonOp::Ne,
+                value: PropertyValue::String("alpha".into()),
+            },
+        ],
+        &def,
+    )
+    .is_empty());
+    assert!(run(
+        vec![
+            PropertyPredicate {
+                key: "state".into(),
+                op: PropertyComparisonOp::Ne,
+                value: PropertyValue::Bool(true),
+            },
+            PropertyPredicate {
+                key: "state".into(),
+                op: PropertyComparisonOp::Ne,
+                value: PropertyValue::Bool(false),
+            },
+        ],
+        &def,
+    )
+    .is_empty());
+    assert!(run(
+        vec![
+            PropertyPredicate {
+                key: "state".into(),
+                op: PropertyComparisonOp::Eq,
+                value: PropertyValue::String("alpha".into()),
+            },
+            PropertyPredicate {
+                key: "state".into(),
+                op: PropertyComparisonOp::Gt,
+                value: PropertyValue::Int(0),
+            },
+        ],
+        &def,
+    )
+    .is_empty());
+
+    // 7. Combined String Ne + same-key mixed Int/Float bounded range:
+    //    state != "alpha" AND ts >= Int(20) AND ts <= Float(40.5) -> {n-str-beta(20), n-str-empty(30), n-str-bool-lookalike(40)}.
+    assert_eq!(
+        run(
+            vec![
+                PropertyPredicate {
+                    key: "state".into(),
+                    op: PropertyComparisonOp::Ne,
+                    value: PropertyValue::String("alpha".into()),
+                },
+                PropertyPredicate {
+                    key: "ts".into(),
+                    op: PropertyComparisonOp::Gte,
+                    value: PropertyValue::Int(20),
+                },
+                PropertyPredicate {
+                    key: "ts".into(),
+                    op: PropertyComparisonOp::Lte,
+                    value: PropertyValue::Float(40.5),
+                },
+            ],
+            &def,
+        ),
+        HashSet::from(["n-str-beta".into(), "n-str-empty".into(), "n-str-bool-lookalike".into(),])
+    );
+
+    // 8. Relaxed ReadView (`include_superseded = true`) surfaces superseded v1 (`n-sup` with state="gamma").
+    let sup_view = ReadView { include_superseded: true, ..ReadView::default() };
+    let sup_hits = run(
+        vec![PropertyPredicate {
+            key: "state".into(),
+            op: PropertyComparisonOp::Ne,
+            value: PropertyValue::String("alpha".into()),
+        }],
+        &sup_view,
+    );
+    assert!(
+        sup_hits.contains("n-sup"),
+        "relaxed include_superseded must evaluate inline JSON and surface superseded v1: {sup_hits:?}"
+    );
+
+    engine.close().unwrap();
 }

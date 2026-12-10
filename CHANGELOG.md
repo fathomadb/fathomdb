@@ -70,6 +70,30 @@ AC-050c) gates merges against this invariant.
 
 ### Fixed
 
+- **Filtered Vector-Search Preselection & Path A `String`/`Bool` `Ne` Acceleration:**
+  - Pushed default-view `String` and `Bool` `Ne` (`!=`) property predicates
+    natively into the Path A packed-BLOB chunk scanner (`_fathomdb_vector_chunk_attrs`)
+    using prefix-guarded `NeWithPrefix` (`0x01` string domain) and exact
+    boolean-complement lowering (`\u{2}b:0`/`\u{2}b:1`), preserving exact
+    presence and type semantics (absent, wrong-typed, and `edge_fact` rows
+    never match) with zero schema or data migration.
+  - Optimized relational vector preselection (`build_vector_preselection_sql`)
+    to merge same-key property predicates (including mixed `Int`/`Float` bounds)
+    onto a single `canonical_property_values` alias, join CPV/CA aliases via
+    `INNER JOIN` ordered by selectivity ahead of `CROSS JOIN canonical_nodes cn`
+    (driving selective bounded ranges ahead of low-selectivity `Ne`/`Eq` with or
+    without `ANALYZE` while preventing `SCAN canonical_nodes`), push `kind`,
+    `source_type`, `created_after`, `status`, and `view.existence_sql` into
+    preselection SQL, and merge same-key CPV `EXISTS` probes in lexical node
+    eligibility (`append_node_eligibility_sql`).
+  - Replaced per-rowid `_fathomdb_vector_row_loc` queries and exhaustive
+    `_fathomdb_vector_f32` reads in
+    `PackedVectorStore::score_preselected_rowids_filtered` with fixed-width
+    cached batch `row_loc` lookups, single-query cached chunk loads with
+    unconditional fail-closed slot validation, and shared two-stage Path A 1-bit
+    Hamming / optional SQ8 SIMD pruning + sorted-`rowid` exact-`f32` rescoring
+    (zero Hamming eviction when `surviving <= top_k_bit.max(final_limit)` under
+    `Bin1F32`).
 - **Physical-Erasure `physical_admission` `64 MiB` Metadata / `2 MiB` Row Catch-22 (`Slice 52`, `ADR-0.8.28` amendment):**
   Retired the arbitrary whole-database ceilings (`1 GiB` file, `100,000` rows,
   `256 MiB` total bodies, `2 MiB` largest single row, `1,000,000` vectors, and

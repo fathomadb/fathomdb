@@ -3,12 +3,14 @@ use super::SearchReaderError;
 use crate::filter::{build_vector_preselection_sql, filter_needs_preselection, SearchFilter};
 use crate::fusion::{FusionHit, FusionOwnership, RecordKey};
 use crate::identity::derive_stable_id;
-use crate::packed_vector::{PackedSearchFilter, PackedVecError, PackedVectorStore};
+use crate::packed_vector::{
+    PackedAttrPredicate, PackedSearchFilter, PackedVecError, PackedVectorStore,
+};
 use crate::projection_commit::projection_physical_tuple_is_empty;
 use crate::projection_generation::{member_completion, Completion, ProjectionRuntimeStateV1};
 use crate::projection_registry::vector_projection_declared;
 use crate::projection_registry::{encode_vector_attr_present, encode_vector_property_attr};
-use crate::properties::decode_properties_row_col;
+use crate::properties::{decode_properties_row_col, PropertyComparisonOp, PropertyValue};
 use crate::search_types::{
     SearchHit, SoftFallback, SoftFallbackBranch, TOP_K_BIT_CANDIDATES, VECTOR_FUSION_POOL,
 };
@@ -151,7 +153,7 @@ pub(super) fn execute_vector_arm(
                 include_inactive: view.view.include_inactive,
                 include_out_of_window: view.view.include_out_of_window,
                 edge_now: view.edge_now(),
-                attr_equals: &[],
+                attr_predicates: &[],
             };
             PackedVectorStore::score_preselected_rowids_filtered(
                 tx,
@@ -159,22 +161,67 @@ pub(super) fn execute_vector_arm(
                 &packed_filter,
                 query_vector,
                 candidate_limit,
+                candidate_limit,
                 explain,
             )
             .map_err(map_packed_err)?
         } else {
-            let mut attr_owned: Vec<(String, String)> = Vec::new();
+            enum OwnedPackedAttr {
+                Eq { key: String, val: String },
+                NeString { key: String, excluded: String },
+            }
+            let mut attr_owned: Vec<OwnedPackedAttr> = Vec::new();
             if let Some(f) = filter {
                 for (name, value) in &f.attributes {
-                    attr_owned.push((name.clone(), encode_vector_attr_present(value)));
+                    attr_owned.push(OwnedPackedAttr::Eq {
+                        key: name.clone(),
+                        val: encode_vector_attr_present(value),
+                    });
                 }
                 for pred in &f.property_predicates {
-                    attr_owned
-                        .push((pred.key.clone(), encode_vector_property_attr(Some(&pred.value))));
+                    match (&pred.op, &pred.value) {
+                        (
+                            PropertyComparisonOp::Eq,
+                            PropertyValue::String(_) | PropertyValue::Bool(_),
+                        ) => {
+                            attr_owned.push(OwnedPackedAttr::Eq {
+                                key: pred.key.clone(),
+                                val: encode_vector_property_attr(Some(&pred.value)),
+                            });
+                        }
+                        (PropertyComparisonOp::Ne, PropertyValue::Bool(b)) => {
+                            attr_owned.push(OwnedPackedAttr::Eq {
+                                key: pred.key.clone(),
+                                val: encode_vector_property_attr(Some(&PropertyValue::Bool(!*b))),
+                            });
+                        }
+                        (PropertyComparisonOp::Ne, PropertyValue::String(s)) => {
+                            attr_owned.push(OwnedPackedAttr::NeString {
+                                key: pred.key.clone(),
+                                excluded: encode_vector_attr_present(s),
+                            });
+                        }
+                        _ => unreachable!(
+                            "non-pushable property predicate must route through preselection"
+                        ),
+                    }
                 }
             }
-            let attr_refs: Vec<(&str, &str)> =
-                attr_owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            let attr_preds: Vec<PackedAttrPredicate<'_>> = attr_owned
+                .iter()
+                .map(|item| match item {
+                    OwnedPackedAttr::Eq { key, val } => {
+                        PackedAttrPredicate::eq(key.as_str(), val.as_str())
+                    }
+                    OwnedPackedAttr::NeString { key, excluded } => {
+                        PackedAttrPredicate::ne_with_prefix(
+                            key.as_str(),
+                            "\u{1}",
+                            excluded.as_str(),
+                        )
+                    }
+                })
+                .collect();
             let packed_filter = PackedSearchFilter {
                 scopes: scopes_slice,
                 kind: filter.and_then(|f| f.kind.as_deref()),
@@ -185,7 +232,7 @@ pub(super) fn execute_vector_arm(
                 include_inactive: view.view.include_inactive,
                 include_out_of_window: view.view.include_out_of_window,
                 edge_now: view.edge_now(),
-                attr_equals: attr_refs.as_slice(),
+                attr_predicates: attr_preds.as_slice(),
             };
             PackedVectorStore::search_filtered_with_explain(
                 tx,

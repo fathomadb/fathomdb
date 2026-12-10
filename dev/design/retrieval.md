@@ -60,8 +60,14 @@ Independent include_superseded/include_inactive flags widen lifecycle visibility
 without weakening validity, dependency or mandatory edge-expiry rules. Historical
 property predicates use canonical rows; incomplete historical dense coverage
 uses lexical fallback. Dense direct lifecycle/validity and dynamic `Filterable`
-eligibility are evaluated pre-KNN inside the Path A packed-BLOB chunk scanner
-before its shortlist cap, replacing the old whole-store eligibility scan.
+`String`/`Bool` `Eq` and `Ne` eligibility are evaluated pre-KNN inside the Path A
+packed-BLOB chunk scanner before its shortlist cap, replacing the old whole-store
+eligibility scan; ranges, numeric `Eq`/`Ne`, and relaxed `ReadView` property
+predicates use same-key-grouped `canonical_property_values` relational
+preselection followed by batched `_fathomdb_vector_row_loc` resolution and Path A
+1-bit Hamming / optional SQ8 SIMD pruning before exact-`f32` rescoring. Lexical
+node eligibility likewise merges same-key `property_predicates` into a single
+`canonical_property_values` `EXISTS` primary-key probe per distinct key.
 
 Query stop words are fixed at open, matched exactly before stemming, and
 identified by their effective hash. Context pack is a stateless SDK renderer;
@@ -121,10 +127,14 @@ Vector retrieval uses the Schema `41` Path A packed-BLOB vector tables
 (`_fathomdb_vector_{chunks,chunk_sq8,chunk_attrs,row_loc,f32}`) plus their
 authority sidecars (`_fathomdb_vector_rows`, `_fathomdb_vector_spans`) via the
 `fathomdb-vector-simd` exact SIMD kernel. Phase 1 evaluates scope, kind,
-lifecycle/validity, and dynamic `Filterable` predicates pre-KNN while scanning
-packed 1-bit chunks (or optional `Bin1Sq8F32` SQ8 chunks) to form the shortlist;
-phase 2 exact-`f32` cosine rescoring reranks that shortlist. Kind and declared
-filter attributes constrain candidate eligibility before the shortlist cap.
+lifecycle/validity, and pushable dynamic `Filterable` predicates (`String`/`Bool`
+`Eq` and `Ne`) pre-KNN while scanning packed 1-bit chunks (or optional
+`Bin1Sq8F32` SQ8 chunks) to form the shortlist; non-pushable predicates (ranges,
+numeric `Eq`/`Ne`, and relaxed `ReadView` inline filters) preselect via
+same-key-grouped `canonical_property_values` indexes and apply the same Path A
+1-bit Hamming / optional SQ8 shortlist pruning over surviving chunk slots before
+phase 2 exact-`f32` cosine/L2 rescoring. Kind and declared filter attributes
+constrain candidate eligibility before the shortlist cap.
 
 Contributing lexical, vector, and optional graph arms are combined by weighted
 reciprocal-rank fusion. There is no public `fusion_mode` switch. Vector-first

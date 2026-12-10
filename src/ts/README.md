@@ -9,14 +9,14 @@ embedder can download its weights. Retrieval runs in your own process.
 
 ## Status: pre-1.0, beta
 
-Release **0.8.35** is published (newest published release: `0.8.35`). The 0.8.x line is pre-1.0 beta: the public surface
+Release **0.8.36** is the current release target (newest published release: `0.8.35`). The 0.8.x line is pre-1.0 beta: the public surface
 can change between minor releases, and scale/stability guarantees are staged for
 0.9.x and later.
 
 ## Install
 
 ```bash
-npm install --save-exact fathomdb@0.8.35
+npm install --save-exact fathomdb@0.8.36
 ```
 
 The package is a thin TypeScript wrapper (ESM, with type declarations) over a native
@@ -24,18 +24,18 @@ The package is a thin TypeScript wrapper (ESM, with type declarations) over a na
 this package: each host triple ships as its own package (for example
 `fathomdb-linux-x64-gnu` or `fathomdb-linux-arm64-gnu`), declared as an optional dependency and
 resolved automatically on a matching host. You install `fathomdb` and nothing else. The
-0.8.35 release provides Linux x86_64 and Linux AArch64 glibc, macOS x64 and arm64, and Windows
+0.8.36 release provides Linux x86_64 and Linux AArch64 glibc, macOS x64 and arm64, and Windows
 x64 packages. Linux musl remains without an installable native package.
 Generic Linux AArch64 packages are CPU-only. Classic Jetson Orin can use
-the matching 0.8.35 Tegra CUDA addon through the GitHub Pages route; follow
-[the Tegra installation guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/docs/install/typescript.md#classic-jetson-orin-with-cuda).
+the matching 0.8.36 Tegra CUDA addon through the GitHub Pages route; follow
+[the Tegra installation guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/docs/install/typescript.md#classic-jetson-orin-with-cuda).
 Keep the main/addon versions matched. When no Tegra
 addon is installed the loader uses the generic CPU package; mismatched
 versions are refused on a confirmed classic Jetson Orin.
 
 The package declares Node.js 25.x and 26.x. Release producers use Node.js 25.9.0;
 installed qualification consumers use Node.js 26.13.1. See the
-[compatibility matrix](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/docs/compatibility/index.md)
+[compatibility matrix](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/docs/compatibility/index.md)
 for the release boundary.
 
 ## Quick start
@@ -115,7 +115,7 @@ and `purge`. A store configured with
 maintenance window; direct erase/purge outside it raises `MaintenanceError`.
 Queued intents leave records logically unchanged until maintenance. Use the
 completion result as proof of cleanup; incomplete cleanup retains durable
-fences. See the [maintenance guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/docs/operations/erasure.md).
+fences. See the [maintenance guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/docs/operations/erasure.md).
 
 ## Embeddings
 
@@ -134,14 +134,14 @@ waits, inference or another release rejects immediately with `OverloadedError`
 and clears neither cache. Empty/repeated release constructs nothing; later
 healthy calls reload on demand. Engine-owned Mean providers close separately
 with their Engine. Terminal CUDA loss still requires process restart. See
-[model lifetime and examples](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/docs/embedder.md#release-module-models).
+[model lifetime and examples](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/docs/embedder.md#release-module-models).
 
 ## Other SDKs
 
 The same engine is available as a Python package (`pip install fathomdb`). The Rust
 application peer is `fathomdb-sdk` (import `fathomdb_sdk`), targeting
-0.8.35; use the
-[Rust SDK installation guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/docs/install/rust.md).
+0.8.36; use the
+[Rust SDK installation guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/docs/install/rust.md).
 The [`fathomdb` crate](https://crates.io/crates/fathomdb) remains the
 separate lower-level engine facade.
 

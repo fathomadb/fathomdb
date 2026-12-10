@@ -1,6 +1,6 @@
 # Operations
 
-Operations docs cover FathomDB **0.8.35**.
+Operations docs cover FathomDB **0.8.36**.
 
 ## Single-scope default and multi-agent isolation (0.8.32+, Schema 39/40)
 
@@ -80,7 +80,7 @@ projection-worker/runtime connections:
   file alongside an open FathomDB `Engine` (distinct SQLite library copies in
   one process can corrupt POSIX file-lock state; separate-process inspection is
   safe), symlink/reparse-point `.lock` sidecars (refused fail-closed since
-  `0.8.35`), and external processes bypassing the sidecar `.lock` fall outside
+  `0.8.36`), and external processes bypassing the sidecar `.lock` fall outside
   automatic `Engine::open` recovery and require `fathomdb recover` or full
   rebuild/restore from backup.
 
@@ -106,11 +106,11 @@ projection-worker/runtime connections:
   `sqlite-vec 0.1.9` 280 B `LSan` allocation in `vec0_init` documented
   separately). No general MC/DC or hardware-wide fault-model claim follows.
 
-## Backup, compaction, restore, and rebuild runbook (0.8.35)
+## Backup, compaction, restore, and rebuild runbook (0.8.36)
 
 Because a WAL-mode database can hold committed transactions in `<db>-wal` that
 are not yet checkpointed into the main file, **never back up a live store by
-copying only the main SQLite file**. Release `0.8.35` provides three governed
+copying only the main SQLite file**. Release `0.8.36` provides three governed
 maintenance tools:
 
 - **Online hot backup (`Engine::backup`):** In-process `VACUUM INTO` snapshot
@@ -125,7 +125,7 @@ maintenance tools:
 - **Incremental compaction (`Engine::compact` / offline `fathomdb doctor compact`):**
   Reclaims up to `max_pages` freelist pages (`4096` default in Python,
   TypeScript, and CLI; explicit `u32` in Rust) on
-  `PRAGMA auto_vacuum = INCREMENTAL` stores (fresh Schema `40` and
+  `PRAGMA auto_vacuum = INCREMENTAL` stores (fresh Schema `40+` and
   `fathomdb import --auto-vacuum incremental`) followed by `PRAGMA
   wal_checkpoint(PASSIVE)`, returning a typed `CompactReport`. On in-place
   migrated legacy stores retaining `auto_vacuum = NONE`, `compact` skips

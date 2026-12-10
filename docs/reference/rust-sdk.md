@@ -1,6 +1,6 @@
 # Rust SDK
 
-Crate: `fathomdb-sdk` (`0.8.35`; import `fathomdb_sdk`). It has the same
+Crate: `fathomdb-sdk` (`0.8.36`; import `fathomdb_sdk`). It has the same
 surface as the Python
 and TypeScript SDKs:
 
@@ -231,9 +231,11 @@ is added.
 - **`OpenReport` capability booleans:** `OpenReport` exposes
   `reranker_compiled`, `cuda_compiled`, and `rerank_available` with zero
   network I/O and zero GPU allocation during `Engine::open`. Default
-  `Engine::open` remains strictly `CurrentOnly` (Schema 40); Schema
-  `37 -> 38 -> 39 -> 40` upgrades are available offline via `fathomdb migrate`
-  or opt-in via `OpenOptions::with_migrate` (restore remains CLI-only).
+  `Engine::open` remains strictly `CurrentOnly` (Schema `41` Path A); under
+  `ADR-0.8.36` (`H2`), legacy `37..=40 -> 41` `vec0` upgrades require offline
+  `fathomdb migrate`, while `OpenOptions::with_migrate` refuses `< 41` stores
+  fail-closed with `ErrorKind::IncompatibleSchemaVersion` and stands for future
+  `41 -> 42+` upgrades (restore remains CLI-only).
 
 ## Caller scope isolation and `search_expand` view (0.8.32, Schema 39)
 
@@ -319,7 +321,7 @@ is added.
   `read::get` and `read::get_many` with `ReadView { include_superseded: true, .. }`
   use indexed `SEARCH`-only lookup without scanning `canonical_nodes`.
 
-## Day-2 maintenance and opt-in open-time migration (0.8.35, Schema 40)
+## Day-2 maintenance and opt-in open-time migration (0.8.36, Schema 41)
 
 - **Hot backup (`Engine::backup<P: AsRef<Path>>(&self, out_path: P) -> Result<BackupReport>`):**
   Executes SQLite `VACUUM INTO` on a pooled reader connection without acquiring
@@ -331,7 +333,7 @@ is added.
 - **Online incremental compaction (`Engine::compact(&self, max_pages: u32) -> Result<CompactReport>`):**
   Reclaims up to `max_pages` freelist pages in chunked `PRAGMA
   incremental_vacuum` passes on `auto_vacuum = INCREMENTAL` stores (fresh Schema
-  `40` and `fathomdb import --auto-vacuum incremental` defaults), followed by
+  `40+` and `fathomdb import --auto-vacuum incremental` defaults), followed by
   `PRAGMA wal_checkpoint(PASSIVE)`, returning a top-level typed `CompactReport`
   (`auto_vacuum_mode`, `page_count_before`, `page_count_after`,
   `freelist_before`, `freelist_after`, `pages_reclaimed`, `wal_busy`,

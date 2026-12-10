@@ -1,37 +1,39 @@
 ---
-title: FathomDB 0.8.36 release plan (draft)
-status: DRAFT
+title: FathomDB 0.8.36 release plan
+status: ACTIVE
 target_release: 0.8.36
-date: 2026-12-07
+date: 2026-12-09
 ---
 
-# FathomDB `0.8.36` Release Plan (Draft)
+# FathomDB `0.8.36` Release Plan
 
-> **Status: DRAFT (Phase A Prework `Slices 0–9` complete; HITL Gate 1 ratified `2026-12-07`; rebased onto `origin/main` `5e9eb7359`; Slice 10 updated with `0.8.35` benchmark follow-ups; `v0.8.35` published `2026-12-08` at `48bd26010`).**
-> `dev/0.8.36` branched from `origin/main` (`5e9eb7359`) before `v0.8.35`'s
-> publication receipt (`48bd26010`) landed on `main`. Tracked
-> `dev/plans/release-state-0.8.36.json` and `dev/plans/runs/STATUS-0.8.36.md`
-> remain deferred until Slice 70 syncs `dev/0.8.36` with `origin/main` so
-> `scripts/release-current.py` never observes two live releases in one
-> checkout. Publication of `v0.8.36` always requires separate explicit HITL
-> authorization.
+> **Status: ACTIVE — `v0.8.35` is published (`48bd26010`, `2026-12-08`) and
+> `dev/0.8.36` is synced with `origin/main` (`2387aca4d`).**
+> Single source of truth for live state:
+> [release-state-0.8.36.json](../release-state-0.8.36.json) and
+> [STATUS-0.8.36.md](../runs/STATUS-0.8.36.md). Publication of `v0.8.36`
+> requires explicit HITL authorization and one-time `fathomdb-vector-simd`
+> `0.0.0-reserve` + yank + OIDC Trusted Publisher binding (`fathomadb/fathomdb`,
+> `release.yml`).
+
+<!-- BEGIN GENERATED release-state:0.8.36:plan-immediate-next -->
+**IMMEDIATE NEXT: Slice 70** (`RELEASE-STATE-DOCS-AND-PUBLISH`) — Release-state activation, workspace version bump to 0.8.36, pre-tag docs lockstep, cross-platform qualification, Trusted Publisher preflight & HITL-gated v0.8.36 publish
+
+**Remaining ladder:** 70.<!-- END GENERATED release-state:0.8.36:plan-immediate-next -->
 
 ## Release Parameters
 
 - **Project:** FathomDB
-- **Development branch:** `dev/0.8.36` (rebased onto `origin/main` at
-  `5e9eb7359`)
-- **Development worktree:** `/mnt/data/worktrees/fathomdb-0.8.36`
+- **Development branch:** `dev/0.8.36` (synced with `origin/main` at
+  `2387aca4d`)
 - **Durable plan directory:** `dev/plans/0.8.36/`
 - **Release kind:** Public release (`v0.8.36` after HITL publication gate)
 - **Ceremony profile:** **`Full`** (`Schema / Durability / Security` — Schema
   `40 -> 41` migration, replacement of `sqlite-vec`/`vec0` storage engine,
   multi-platform SIMD kernels, and cross-OS public packaging)
-- **Parallel prototype coordination:** Path A ADR (`ADR-0.8.36`), design,
-  verification plan, and prototype crates (`fathomdb-vector-simd`,
-  `fathomdb-vector-proto`) are staged cleanly on `experiment/rust_vec`
-  (`/mnt/data/worktrees/experiment-rust-vec`) for conflict-free integration
-  into `dev/0.8.36` Phase 2 after Phase 1 lands.
+- **Parallel prototype integration:** Path A ADR (`ADR-0.8.36`), design,
+  verification plan, and `fathomdb-vector-simd` were integrated into
+  `dev/0.8.36` in Slices `30–50` (`fathomdb-vector-proto` retired per `H2`).
 
 ## Goal
 
@@ -80,7 +82,7 @@ Ship `0.8.36` in two ordered phases:
     unchanged in [slice-1.md](prework/slice-1.md); `S1-P7` rejected toolkit or
     fork churn).
 
-## Requirements and Acceptance Signals (Draft)
+## Requirements and Acceptance Signals
 
 | ID | Phase | Requirement | Falsifiable acceptance signal |
 | --- | --- | --- | --- |
@@ -108,10 +110,10 @@ Ship `0.8.36` in two ordered phases:
 | 10 | Phase 1 | Prework triage execution, repo cleanup, security-audit fix, root OSS files & `0.8.35` benchmark follow-ups | R36-02 | 0–9 | Complete (`a0ffea7d1`): [slice-10/plan.md](slice-10/plan.md), [slice-10/status.md](slice-10/status.md). |
 | 20 | Phase 1 | Standalone-to-grouped `fathomdb-engine/tests/` consolidation & `nextest.toml` repair | R36-01, R36-03 | 10 | Complete (`d8cdba101`): [slice-20/plan.md](slice-20/plan.md), [slice-20/status.md](slice-20/status.md) (`TC-74` retirement held at `0 / 5` until `main` hits `5 / 5`). |
 | 30 | Phase 2 | `fathomdb-vector-simd` promotion (`publish = true`) + `14`-member workspace lockstep + sibling `_fathomdb_vector_chunk_sq8` + `vector_storage` | R36-04 | 20 | Complete (`586a9a895`): [slice-30/plan.md](slice-30/plan.md), [slice-30/status.md](slice-30/status.md) (`fathomdb-vector-simd`, `packed_vector` with sibling `_fathomdb_vector_chunk_sq8` + `> 8` `_fathomdb_vector_chunk_attrs`, accepted `ADR-0.8.36` `#105`, full `14`-member workspace/lockfile/CI/release lockstep; `fathomdb-vector-proto` retired). |
-| 40 | Phase 2 | Schema `41` (`40` tables, unified `_fathomdb_embedder_profiles`) + `OptInVector` + atomic `40 -> 41` `migration_runner` + `legacy-vec0-migrate` CLI gating | R36-05 | 30 | Complete: [slice-40/plan.md](slice-40/plan.md), [slice-40/status.md](slice-40/status.md) (frozen `golden-0.8.35-schema40.sqlite`, single-sourced `PATH_A_VECTOR_TABLES_SQL` + `STEP_41_SQL` + `STEP_41_METADATA` + `PATH_A_TABLE_MANIFEST`, fail-closed atomic `BEGIN IMMEDIATE` `apply_41_pre_stamp` / `verify_41_post` proved across all 4 golden fixtures `37..=40`, `legacy-vec0-migrate` CLI-only plumbing + `MigrateCaller` Stage-2 `< 41` SDK carve-out + `ADR-0.8.34 #104` addendum; keeps `SCHEMA_VERSION = 40` and live `vector_default` until Slice 50 atomic cutover so 100% of workspace gates remain GREEN). |
-| 50 | Phase 2 | Atomic `SCHEMA_VERSION = 41` cutover, projector, search arm (`&[f32]` seam), dynamic `attr_<hex>` properties, bounded `compact_dead_chunks`, `logical-export/v2`, Inspector, `--rebuild-vectors` & flakey harness | R36-04, R36-06 | 40 | Complete: [slice-50/plan.md](slice-50/plan.md), [slice-50/status.md](slice-50/status.md) (`SCHEMA_VERSION = 41`, `40`-table `TABLE_MANIFEST`, `sqlite-vec` gated behind CLI-only `legacy-vec0-migrate`, `&[f32]` search seam, `> 8` dynamic `Filterable` attrs, bounded `compact_dead_chunks`, `10_000`-unit resumable Path A chunk/sibling DPI, `39..=41` `logical-export/v2` `--reuse-vectors`, Inspector Path A cutover, `--rebuild-vectors` / `CorruptionLocator::TableRow`, atomic `vector.md` -> `rust-vec-path-a-design.md` lifecycle swap, and 3-way `dm-flakey` harness). |
-| 51 | Phase 2 | Triage & review of downstream `0.8.32` retrieval/query verification findings & roadmap/ledger disposition | R36-02, R36-06 | 50 | Complete: [slice-51/status.md](slice-51/status.md) (fixed `F1` index-driven `read.canonical_page` + `read.list` on `canonical_property_values_*_idx` with `ORDER BY` parity and `+write_cursor` anti-transitive safeguard; landed `F4` Python + TypeScript `FilterTerm::Property` parity; documented `F2` `1–128` `actuate` and `F4` `50`-result `graph.neighbors` caps; closed `T1` overflow chunking via `TC-2a9f89fa` `seq 390`; recorded `0.8.35` published status and discoverable `0.8.38` / backlog entries `O1`/`F3`/`O4`/`O8`/`F2`/`F4` across `0.8.20-0.9.0-PROGRAM-SEQUENCING.md`, `ROADMAP.md`, `0.8.38/scope.md`, `low-latency-observability.md`, `vector-scaling-chunking-and-index-hold-note.md`, and `todos-and-considerations-ledger.jsonl` `seq 391..395`). |
-| 52 | Phase 2 | Physical-erasure admission catch-22 fix (`64 MiB` metadata / `2 MiB` row-size ceilings) & payload-free diagnostics | R36-02, R36-06 | 51 | Complete: [slice-52/status.md](slice-52/status.md) (amended `ADR-0.8.28` to retire arbitrary whole-DB `1 GiB` / `100k` / `256 MiB` / `2 MiB` / `1M` / `64 MiB` ceilings and 10-table full scan in `physical_erasure::admission::envelope` while retaining per-operation `MAX_TARGET_CURSORS = 16,384` and `8 MiB` queue budget; added structured payload-free `physical_admission` diagnostics; tracked opt-in CLI actuation-receipt pruning via `TC-5761c17f` `seq 396`). |
-| 55 | Phase 2 | [Find-a-bug adversarial tests and stress round](slice-55/plan.md) | R36-01, R36-02, R36-04–07 | 52 and product changes through `989e43d9a` | [Executed tests, fixes and stress receipts](slice-55/status.md). |
-| 60 | Phase 2 | Harvested V&V + HDF5 equivalence + `10k` DB+WAL footprint check + SDK/docs lockstep | R36-04, R36-06, R36-07 | 50, 51, 52 | Complete: [slice-60/plan.md](slice-60/plan.md), [slice-60/status.md](slice-60/status.md) (`slice60_harvested_vector_vv` `8/8` pass default + `operator`, cached HDF5 `nytimes-256-angular` + `yahoo-minilm-384-normalized` `Bin1F32` == `Bin1Sq8F32` Recall@10 parity at `MEAN_VEC_PIN_THRESHOLD = 256`, `10k` Path A post-`drain()` DB+WAL `52.88 MiB` vs. `0.8.35` `179.79 MiB` [`-70.6%`], full comparative Track 1 LanceDB/`vec0` multi-adapter scoreboard re-run explicitly deferred to post-`0.8.36` / `0.8.37` WAL checkpointing on published wheels, and full interface/public docs/README lockstep; paired with SDK/MCP/smoke remediation `4207a34f2`, Inspector compatibility `9ebc7c30f`, and rich upgrade-path tests `c032bc88d`). |
-| 70 | Phase 2 | Release-state activation, cross-platform `Full` qualification, Trusted Publisher preflight & HITL-gated `v0.8.36` publish | R36-07 | 55, 60 | Syncs onto `origin/main` (picking up published `v0.8.35` receipt `48bd26010`), activates `release-state-0.8.36.json` + `STATUS-0.8.36.md`, bumps versions to `0.8.36`, completes `fathomdb-vector-simd` `0.0.0-reserve` + OIDC & `promote-npm-latest` audit, passes full cross-OS/Tegra/CUDA qualification, and publishes after explicit HITL sign-off. |
+| 40 | Phase 2 | Schema `41` (`40` tables, unified `_fathomdb_embedder_profiles`) + `OptInVector` + atomic `40 -> 41` `migration_runner` + `legacy-vec0-migrate` CLI gating | R36-05 | 30 | Complete (`43fba2f93`): [slice-40/plan.md](slice-40/plan.md), [slice-40/status.md](slice-40/status.md) (frozen `golden-0.8.35-schema40.sqlite`, single-sourced `PATH_A_VECTOR_TABLES_SQL` + `STEP_41_SQL` + `STEP_41_METADATA` + `PATH_A_TABLE_MANIFEST`, fail-closed atomic `BEGIN IMMEDIATE` `apply_41_pre_stamp` / `verify_41_post` proved across all 4 golden fixtures `37..=40`, `legacy-vec0-migrate` CLI-only plumbing + `MigrateCaller` Stage-2 `< 41` SDK carve-out + `ADR-0.8.34 #104` addendum; keeps `SCHEMA_VERSION = 40` and live `vector_default` until Slice 50 atomic cutover so 100% of workspace gates remain GREEN). |
+| 50 | Phase 2 | Atomic `SCHEMA_VERSION = 41` cutover, projector, search arm (`&[f32]` seam), dynamic `attr_<hex>` properties, bounded `compact_dead_chunks`, `logical-export/v2`, Inspector, `--rebuild-vectors` & flakey harness | R36-04, R36-06 | 40 | Complete (`86131ca56`): [slice-50/plan.md](slice-50/plan.md), [slice-50/status.md](slice-50/status.md) (`SCHEMA_VERSION = 41`, `40`-table `TABLE_MANIFEST`, `sqlite-vec` gated behind CLI-only `legacy-vec0-migrate`, `&[f32]` search seam, `> 8` dynamic `Filterable` attrs, bounded `compact_dead_chunks`, `10_000`-unit resumable Path A chunk/sibling DPI, `39..=41` `logical-export/v2` `--reuse-vectors`, Inspector Path A cutover, `--rebuild-vectors` / `CorruptionLocator::TableRow`, atomic `vector.md` -> `rust-vec-path-a-design.md` lifecycle swap, and 3-way `dm-flakey` harness). |
+| 51 | Phase 2 | Triage & review of downstream `0.8.32` retrieval/query verification findings & roadmap/ledger disposition | R36-02, R36-06 | 50 | Complete (`f94d136c1`): [slice-51/status.md](slice-51/status.md) (fixed `F1` index-driven `read.canonical_page` + `read.list` on `canonical_property_values_*_idx` with `ORDER BY` parity and `+write_cursor` anti-transitive safeguard; landed `F4` Python + TypeScript `FilterTerm::Property` parity; documented `F2` `1–128` `actuate` and `F4` `50`-result `graph.neighbors` caps; closed `T1` overflow chunking via `TC-2a9f89fa` `seq 390`; recorded `0.8.35` published status and discoverable `0.8.38` / backlog entries `O1`/`F3`/`O4`/`O8`/`F2`/`F4` across `0.8.20-0.9.0-PROGRAM-SEQUENCING.md`, `ROADMAP.md`, `0.8.38/scope.md`, `low-latency-observability.md`, `vector-scaling-chunking-and-index-hold-note.md`, and `todos-and-considerations-ledger.jsonl` `seq 391..395`). |
+| 52 | Phase 2 | Physical-erasure admission catch-22 fix (`64 MiB` metadata / `2 MiB` row-size ceilings) & payload-free diagnostics | R36-02, R36-06 | 51 | Complete (`e81ff5d6e`): [slice-52/status.md](slice-52/status.md) (amended `ADR-0.8.28` to retire arbitrary whole-DB `1 GiB` / `100k` / `256 MiB` / `2 MiB` / `1M` / `64 MiB` ceilings and 10-table full scan in `physical_erasure::admission::envelope` while retaining per-operation `MAX_TARGET_CURSORS = 16,384` and `8 MiB` queue budget; added structured payload-free `physical_admission` diagnostics; tracked opt-in CLI actuation-receipt pruning via `TC-5761c17f` `seq 396`). |
+| 55 | Phase 2 | [Find-a-bug adversarial tests and stress round](slice-55/plan.md) | R36-01, R36-02, R36-04–07 | 52 and product changes through `989e43d9a` | Complete (`7aaba45f7`): [Executed tests, fixes and stress receipts](slice-55/status.md). |
+| 60 | Phase 2 | Harvested V&V + HDF5 equivalence + `10k` DB+WAL footprint check + SDK/docs lockstep | R36-04, R36-06, R36-07 | 50, 51, 52 | Complete (`85b995202`): [slice-60/plan.md](slice-60/plan.md), [slice-60/status.md](slice-60/status.md) (`slice60_harvested_vector_vv` `8/8` pass default + `operator`, cached HDF5 `nytimes-256-angular` + `yahoo-minilm-384-normalized` `Bin1F32` == `Bin1Sq8F32` Recall@10 parity at `MEAN_VEC_PIN_THRESHOLD = 256`, `10k` Path A post-`drain()` DB+WAL `52.88 MiB` vs. `0.8.35` `179.79 MiB` [`-70.6%`], full comparative Track 1 LanceDB/`vec0` multi-adapter scoreboard re-run explicitly deferred to post-`0.8.36` / `0.8.37` WAL checkpointing on published wheels, and full interface/public docs/README lockstep; paired with SDK/MCP/smoke remediation `4207a34f2`, Inspector compatibility `9ebc7c30f`, and rich upgrade-path tests `c032bc88d`). |
+| 70 | Phase 2 | Release-state activation, cross-platform `Full` qualification, Trusted Publisher preflight & HITL-gated `v0.8.36` publish | R36-07 | 55, 60 | In progress ([slice-70/plan.md](slice-70/plan.md)): synced onto `origin/main` (`2387aca4d`), activated `release-state-0.8.36.json` + `STATUS-0.8.36.md`, bumped versions to `0.8.36`, preflighted `fathomdb-vector-simd` (`HTTP 404` -> `0.0.0-reserve` + yank + OIDC bind required before tag), completing qualification and HITL sign-off. |

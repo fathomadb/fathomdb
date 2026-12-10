@@ -49,6 +49,7 @@ nav:
       - Prompt Context: guides/prompt-context.md
       - MCP Server: guides/mcp-server.md
   - Release Notes:
+      - 0.8.36: release-notes/0.8.36.md
       - 0.8.35: release-notes/0.8.35.md
       - 0.8.34: release-notes/0.8.34.md
       - 0.8.32: release-notes/0.8.32.md

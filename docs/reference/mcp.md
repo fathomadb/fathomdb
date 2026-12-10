@@ -1,6 +1,6 @@
 # MCP Server Reference (`fathomdb-mcp`)
 
-> **Release 0.8.35, pre-1.0 beta.**
+> **Release 0.8.36, pre-1.0 beta.**
 > `fathomdb-mcp` opens stores strictly `CurrentOnly` (no automatic migration;
 > upgrade legacy pre-Schema-`41` stores offline via `fathomdb migrate`).
 

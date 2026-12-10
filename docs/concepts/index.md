@@ -1,6 +1,6 @@
 # Concepts
 
-Mental model for FathomDB **0.8.35**. Detailed treatment lives in internal
+Mental model for FathomDB **0.8.36**. Detailed treatment lives in internal
 design docs under
 [`dev/design/`](https://github.com/fathomadb/fathomdb/tree/main/dev/design);
 this page is the consumer-facing overview.
@@ -15,15 +15,17 @@ open → write / search / admin.configure / instrumentation → close → proces
    at `path`. The handle owns the primary SQLite connection, the reader pool with
    thread-affine workers, the scheduler, the op-store, and the
    embedder pool. A missing or zero-length database is initialized at schema
-   **40** in `0.8.35` (`39` in `0.8.32`) with `PRAGMA auto_vacuum = INCREMENTAL`
-   (existing Schema 37–39 databases upgraded in place retain
-   `PRAGMA auto_vacuum = NONE` until rebuilt via `fathomdb export` / `import`).
-   By default (`CurrentOnly`), a non-empty database must already have the
-   compiled schema version; default open does not upgrade it and rejects a
-   different version with a typed incompatibility error. Committed Schema 37,
-   38, and 39 stores upgrade offline via
-   `fathomdb migrate --backup-dir <dir> <db_path>` or via explicit opt-in SDK
-   `Engine.open(..., migrate=True, migrate_backup_dir=...)`.
+   **41** in `0.8.36` (`40` in `0.8.34`/`0.8.35`; `39` in `0.8.32`) with
+   `PRAGMA auto_vacuum = INCREMENTAL` (existing Schema 37–40 databases upgraded
+   in place retain `PRAGMA auto_vacuum = NONE` until rebuilt via
+   `fathomdb export` / `import`). By default (`CurrentOnly`), a non-empty
+   database must already have the compiled schema version; default open does
+   not upgrade it and rejects a different version with a typed incompatibility
+   error. Committed Schema 37–40 stores upgrade offline via
+   `fathomdb migrate --backup-dir <dir> <db_path>` (under `ADR-0.8.36` `H2`,
+   opt-in SDK `Engine.open(..., migrate=True, migrate_backup_dir=...)` refuses
+   `< 41` `vec0` stores fail-closed and remains standing for future `41 -> 42+`
+   upgrades).
 2. **Write / search / configure** — application code calls the
    governed verb surface. Writes are serialized on the primary
    connection; retrieval reads are served by the reader pool; admin
@@ -33,7 +35,7 @@ open → write / search / admin.configure / instrumentation → close → proces
    mutates nor promises a separately opened read-only SQLite mode.
 3. **Close** — `engine.close()` shuts down the projection scheduler and reader workers,
    releases SQLite handles, and releases the on-disk lock (symlink/reparse-point
-   `.lock` sidecars are refused before acquisition in `0.8.35`).
+   `.lock` sidecars are refused before acquisition in `0.8.36`).
    Idempotent.
    Closing an Engine does not release process CLS/cross-encoder caches. Use
    [`release_models` / `releaseModels`](../embedder.md#release-module-models)

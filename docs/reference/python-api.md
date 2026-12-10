@@ -1,9 +1,9 @@
 # Python API
 
 Module: `fathomdb`. Authoritative spec:
-[`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/dev/interfaces/python.md).
+[`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/dev/interfaces/python.md).
 
-> **Release 0.8.35, pre-1.0 beta.**
+> **Release 0.8.36, pre-1.0 beta.**
 
 ## Representative top-level imports
 
@@ -1136,7 +1136,7 @@ are not frozen across concurrent additive writes). Cross-scope edge endpoints
 raise `WriteValidationError` and cross-scope evidence tokens raise
 `EvidenceError("evidence_unavailable")` (D-01 nondisclosure).
 
-## Day-2 maintenance and opt-in open-time migration (0.8.35, Schema 40)
+## Day-2 maintenance and opt-in open-time migration (0.8.36, Schema 41)
 
 - **Hot backup (`engine.backup(out_path) -> BackupReport`):** Executes SQLite
   `VACUUM INTO` on a pooled reader connection without acquiring the writer
@@ -1149,7 +1149,7 @@ raise `WriteValidationError` and cross-scope evidence tokens raise
 - **Online incremental compaction (`engine.compact(max_pages: int = 4096) -> CompactReport`):**
   Reclaims up to `max_pages` (`0..=4294967295`; passing `None` raises
   `TypeError`) via chunked `PRAGMA incremental_vacuum` on `auto_vacuum =
-  INCREMENTAL` stores (fresh Schema `40` and `fathomdb import --auto-vacuum
+  INCREMENTAL` stores (fresh Schema `40+` and `fathomdb import --auto-vacuum
   incremental` defaults), followed by `PRAGMA wal_checkpoint(PASSIVE)`,
   returning a top-level typed `CompactReport` (`pages_reclaimed`,
   `freelist_before`, `freelist_after`, `page_count_before`, `page_count_after`,
@@ -1177,4 +1177,4 @@ raise `WriteValidationError` and cross-scope evidence tokens raise
 - [Config knobs](config.md)
 - [Errors](errors.md)
 - [Erasure](../operations/erasure.md)
-- Locked spec: [`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/dev/interfaces/python.md)
+- Locked spec: [`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/dev/interfaces/python.md)

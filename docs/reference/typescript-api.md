@@ -1,9 +1,9 @@
 # TypeScript API
 
 Package: `fathomdb`. Authoritative spec:
-[`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/dev/interfaces/typescript.md).
+[`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/dev/interfaces/typescript.md).
 
-> **Release 0.8.35, pre-1.0 beta.**
+> **Release 0.8.36, pre-1.0 beta.**
 
 The TypeScript, Python, and Rust SDKs share the governed operation surface
 and error categories. Language calling conventions differ. See
@@ -1111,7 +1111,7 @@ are not frozen across concurrent additive writes). Cross-scope edge endpoints
 reject with `WriteValidationError` and cross-scope evidence tokens reject with
 `EvidenceError` (`"evidence_unavailable"`) per D-01 nondisclosure.
 
-## Day-2 maintenance and opt-in open-time migration (0.8.35, Schema 40)
+## Day-2 maintenance and opt-in open-time migration (0.8.36, Schema 41)
 
 - **Hot backup (`engine.backup(outPath): Promise<BackupReport>`):** Executes
   SQLite `VACUUM INTO` on a pooled reader connection without acquiring the
@@ -1149,5 +1149,5 @@ reject with `WriteValidationError` and cross-scope evidence tokens reject with
 - [Config knobs](config.md)
 - [Errors](errors.md)
 - [Erasure](../operations/erasure.md)
-- Locked spec: [`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.35/dev/interfaces/typescript.md)
+- Locked spec: [`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/dev/interfaces/typescript.md)
 - TS↔Python parity matrix: [`dev/notes/12-TX-parity-matrix.md`](https://github.com/fathomadb/fathomdb/blob/main/dev/notes/12-TX-parity-matrix.md)

@@ -18,7 +18,7 @@ The SDKs provide:
   `read.get_many` / `read.getMany` and `erase_source` / `eraseSource`;
 - equivalent error categories and structured payloads: Python uses
   `EngineError` subclasses, TypeScript uses `FathomDbError` subclasses, and
-  Rust uses one `Error` with an `ErrorKind` for each category. Release `0.8.35`
+  Rust uses one `Error` with an `ErrorKind` for each category. Release `0.8.36`
   retains the `49` total shared error classes (`base + 48 leaf`), including the
   three typed CUDA allocator and context errors, `ScopeViolation`,
   `DatabaseNotFound`, and typed `MigrationError` attributes

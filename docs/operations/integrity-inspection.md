@@ -7,10 +7,10 @@ authority.
 ## Before you run it
 
 1. Install the exact CLI version paired with the store and confirm
-   `fathomdb --version`. For `0.8.35`, use
-   `cargo install fathomdb-cli --version '=0.8.35' --locked` or install the
-   lockstep `fathomdb-cli` PyPI binary wheel via `pip install 'fathomdb[cli]==0.8.35'`
-   (`pip install fathomdb-cli==0.8.35`).
+   `fathomdb --version`. For `0.8.36`, use
+   `cargo install fathomdb-cli --version '=0.8.36' --locked` or install the
+   lockstep `fathomdb-cli` PyPI binary wheel via `pip install 'fathomdb[cli]==0.8.36'`
+   (`pip install fathomdb-cli==0.8.36`).
 2. Stop every FathomDB process using the database. The product `.lock` must
    exist and be acquirable. Raw external SQLite writers do not participate in
    this lock protocol and must also be stopped.
@@ -63,13 +63,13 @@ omits raw SQLite diagnostics and row content.
 The report is diagnostic evidence, not repair authorization. Use a separately
 reviewed recovery procedure if a finding requires mutation.
 
-## Upgrading a Schema 37, 38, or 39 database before inspection
+## Upgrading a Schema 37–40 database before inspection
 
-In `0.8.35` (Schema 40; `0.8.32` used Schema 39),
-`fathomdb doctor data-plane-integrity` and default `Engine::open` both require
-`user_version == 40`. To upgrade an existing quiescent Schema 37, 38, or 39
-store before inspecting or opening it under `0.8.35`, run the offline migrate
-command:
+In `0.8.36` (Schema 41 Path A; `0.8.34`/`0.8.35` used Schema 40, `0.8.32` used
+Schema 39), `fathomdb doctor data-plane-integrity` and default `Engine::open`
+both require `user_version == 41`. To upgrade an existing quiescent Schema
+37–40 store before inspecting or opening it under `0.8.36`, run the offline
+migrate command:
 
 ```bash
 fathomdb migrate --backup-dir ./backups --json ./store.sqlite
@@ -79,7 +79,7 @@ fathomdb doctor check-integrity --full --json ./store.sqlite
 `fathomdb migrate` acquires the exclusive `.lock`, refuses active/incomplete
 erasure fences (while preserving `phase='queued'` erasure requests) or
 genuinely dangling edge endpoints before mutating anything, writes a
-SHA-256-verified backup in `--backup-dir`, upgrades `37 -> 38 -> 39 -> 40`
+SHA-256-verified backup in `--backup-dir`, upgrades `37 -> 38 -> 39 -> 40 -> 41`
 atomically, records the steps in `_fathomdb_schema_migrations`, and runs
 post-upgrade `check-integrity --full`. See the
 [CLI reference](../reference/cli.md#migrate-root) for full details and exit

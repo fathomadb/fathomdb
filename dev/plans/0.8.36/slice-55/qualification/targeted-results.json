@@ -1,0 +1,1234 @@
+[
+  {
+    "build": "initial suite, product through 989e43d9a",
+    "command": "cargo test -p fathomdb-engine --features operator,test-hooks,legacy-vec0-migrate,migration-test-hooks --test default_slices wp30c_",
+    "results": [
+      {
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 0.37
+      }
+    ],
+    "cases": [
+      {
+        "test": "slice38_graph_predicates_and_seeding::wp30c_fused_top_k_rerank_single_pass_ce_reuse_zero_double_scoring",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice38_graph_predicates_and_seeding::wp30c_graph_edge_kinds_predicates_pruning_parallel_edges_cap_and_validation",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice38_graph_predicates_and_seeding::wp30c_seed_fts_n_mixed_edges_never_waste_slots_or_starve_later_eligible_edges",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice38_graph_predicates_and_seeding::wp30c_opt_in_fused_top_k_seeds_bodyless_edges_from_vector_and_lexical_hits",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice38_graph_predicates_and_seeding::wp30c_both_min_hop_merge_evidence_origin_roundtrip_tamper_baseline_and_erasure",
+        "outcome": "ok"
+      }
+    ]
+  },
+  {
+    "build": "initial suite, product through 989e43d9a",
+    "command": "cargo test -p fathomdb-cli --test slice55_data_plane_integrity_cli",
+    "results": [
+      {
+        "passed": 4,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 0.16
+      }
+    ],
+    "cases": [
+      {
+        "test": "slice55_data_plane_integrity_cli_indexes_invalid_checks",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity_cli",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_existing_operator_contracts_are_unchanged",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity_unbounded_defaults_max_findings_to_10000",
+        "outcome": "ok"
+      }
+    ]
+  },
+  {
+    "build": "initial suite, product through 989e43d9a",
+    "command": "cargo test -p fathomdb-engine --features operator,test-hooks,legacy-vec0-migrate,migration-test-hooks --test op_hooks_suite slice55_data_plane_integrity",
+    "results": [
+      {
+        "passed": 76,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 2.15
+      }
+    ],
+    "cases": [
+      {
+        "test": "slice55_data_plane_integrity::slice55_dense_generation_scans_cover_the_full_signed_rowid_domain",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_attribute_findings_follow_declaration_then_cursor_order",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_dependency_chain_missing_owner_is_critical",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::h2_schema40_store_without_vector_default_passes_integrity_check",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_dense_state_reuses_slice40_classifier",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_deleted_trailing_canonical_row_is_caught_despite_commit_timestamp",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_completed_closure_physical_residue_is_outside_membership",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_current_generation_superseded_derived_node_is_clean_and_missing_canonical_is_flagged",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_integrity_constructor_uses_declared_precedence_and_duplicate_path",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::h3_long_attr_name_resumes_cleanly_within_cursor_bound",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_dependency_source_finding_emits_only_the_source_revision",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_completed_closure_excludes_pruned_body_members",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_dense_residue_reports_resolvable_revision",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_derived_self_reference_precedes_source_link_mismatch",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_canonical_owners_do_not_become_projection_generation_candidates",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_fix6_clock_expired_edge_retains_fts_and_dense_without_a_finding",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::blast_audit_p2_4_unbounded_sp11_early_exits_when_saturated_before_post_limit_corrupt_row",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice50_dpi_detects_row_loc_pointing_to_dead_chunk_slot",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_fix6_malformed_dependency_singleton_is_a_generation_finding",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_fix6_null_receipt_key_is_counted_ordered_bounded_and_private",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_fix6_malformed_dense_cursor_is_classified_without_decoding_it",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_integrity_execution_boundary_revalidates_public_struct_literals",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_integrity_finding_overflow_names_max_findings",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_integrity_receipt_malformed_oversized_and_cap_plus_one",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_integrity_work_cap_counts_authority_rows",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_dependency_generation_rejects_canonical_u64_above_i64_max",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_integrity_uses_one_reader_snapshot",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_fix6_dense_dynamic_types_map_in_both_integrity_directions",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_fix6_deleted_canonical_owner_with_retained_revision_is_missing",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_malformed_optional_revision_id_is_omitted",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_integrity_plan_hook_covers_dense_generation_and_receipts",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_integrity_check_order_is_canonical",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_missing_edge_body_fts",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_integrity_empty_receipt_counts_one_row",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_legacy_unverified_receipt_is_clean_and_still_audits_missing_owner",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_missing_canonical_attribute",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_mutation_receipts_cover_the_full_signed_rowid_domain_in_order",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_missing_node_body_fts_v2",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_mutation_readiness_receipt_matrix_reports_guarded_corruption",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_missing_property_fts",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_mutation_readiness_selects_only_bounded_subset",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_mutation_readiness_receipt_matrix",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_missing_node_body_fts",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_non_canonical_multi_op_overwritten_latest_state_and_pruned_log_pass_integrity",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_physical_member_scans_cover_the_full_signed_rowid_domain",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_missing_synchronous_projection_matrix",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_projection_generation_enumerates_and_attributes_corrupt_members",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_projection_generation_aggregates_physical_source_work",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_no_reverse_row_contract",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_physical_body_findings_follow_rowid_order",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_non_scalar_attribute_owner_scans_consume_aggregate_work",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_projection_generation_error_mapping_uses_real_corrupt_authority",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_projection_generation_matrix_reports_missing_current_authority",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_projection_registry_cap_precedes_unselected_row_decode",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice50_dpi_detects_active_chunk_slot_missing_row_loc_and_orphan_siblings",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_projection_scan_plans_use_indexed_order",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_receipt_generation_must_be_current_authority",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_receipt_reserves_pending_work_before_fetch_and_parse",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_projection_residue_reports_resolvable_revision_in_class_order",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_owner_schema_versions_follow_the_dependency_role_matrix",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_projection_generation_member_cap_is_all_or_error",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_receipt_variable_field_guards_precede_fetch",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_receipt_boundary_covers_every_pending_cursor",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_searchable_orphan_finding_matrix",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_terminal_only_residue_is_enumerated_by_both_integrity_checks",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_retired_generation_receipt_is_clean_and_still_audits_missing_owner",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_unrelated_receipt_json_is_out_of_scope",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_fix6_dependency_dynamic_types_map_to_invalid_without_identity_leakage",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::blast_audit_p2_2_retired_and_legacy_receipts_audit_missing_owner_and_transition_boundary",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_sparse_attribute_owners_cannot_hide_later_required_members",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_fix6_generation_authority_dynamic_types_are_typed_findings",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_fix6_physical_fts_dynamic_types_preserve_matrix_order_and_privacy",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_dependency_chain_fault_matrix",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_fix6_source_link_dynamic_types_map_to_mismatch_and_omit_invalid_ids",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_normalized_chain_round_trip",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice55_data_plane_integrity::slice55_receipt_boundary_property",
+        "outcome": "ok"
+      }
+    ]
+  },
+  {
+    "build": "initial suite, product through 989e43d9a",
+    "command": "cargo test -p fathomdb-engine --features operator,test-hooks,legacy-vec0-migrate,migration-test-hooks --lib adaptive_sanitize_merge_pages_resets_immediately_on_error_and_completion",
+    "results": [
+      {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 0.0
+      }
+    ],
+    "cases": [
+      {
+        "test": "physical_maintenance::tests::adaptive_sanitize_merge_pages_resets_immediately_on_error_and_completion",
+        "outcome": "ok"
+      }
+    ]
+  },
+  {
+    "build": "initial suite, product through 989e43d9a",
+    "command": "cargo test -p fathomdb-engine --features operator,test-hooks,legacy-vec0-migrate,migration-test-hooks --lib fvp_",
+    "results": [
+      {
+        "passed": 8,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 0.27
+      }
+    ],
+    "cases": [
+      {
+        "test": "filter::fvp_path_a_pushes_string_and_bool_ne_natively_and_keeps_relaxed_preselected",
+        "outcome": "ok"
+      },
+      {
+        "test": "filter::fvp_preselection_merges_same_key_range_pushes_metadata_and_merges_lexical_cpv",
+        "outcome": "ok"
+      },
+      {
+        "test": "packed_vector::tests::fvp_packed_attr_ne_with_prefix_multi_ne_and_contradiction_folding",
+        "outcome": "ok"
+      },
+      {
+        "test": "packed_vector::tests::fvp_score_preselected_corrupt_cross_chunk_row_loc_and_dangling_chunk_fail_closed",
+        "outcome": "ok"
+      },
+      {
+        "test": "packed_vector::tests::fvp_score_preselected_prunes_f32_reads_via_path_a_simd_and_matches_exact_small_sets",
+        "outcome": "ok"
+      },
+      {
+        "test": "packed_vector::tests::fvp_score_preselected_bin1_sq8_batched_row_loc_parity_and_corrupt_sq8_fail_closed",
+        "outcome": "ok"
+      },
+      {
+        "test": "graph_expand::execution::fvp_graph_expand_cpv_exists_prefilter_uses_primary_key_never_secondary_index",
+        "outcome": "ok"
+      },
+      {
+        "test": "graph_expand::execution::fvp_graph_expand_incident_query_pushed_edge_predicates_drive_from_edges_and_use_cpv_pk",
+        "outcome": "ok"
+      }
+    ]
+  },
+  {
+    "build": "initial suite, product through 989e43d9a",
+    "command": "cargo test -p fathomdb-engine --features operator,test-hooks,legacy-vec0-migrate,migration-test-hooks --test slice38_query_plans",
+    "results": [
+      {
+        "passed": 7,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 0.68
+      }
+    ],
+    "cases": [
+      {
+        "test": "slice38_graph_arm_phase2_union_all_uses_active_or_sup_kind_indexes_zero_scan",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice38_vector_preselection_uses_cpv_indexes_and_never_scans_canonical_nodes",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice38_graph_expand_incident_query_plans_use_active_or_sup_kind_indexes_zero_scan",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice38_query_plans_use_declared_indexes_and_skip_cpv_on_unpredicated_search",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice40_historical_graph_expand_production_plans_use_dual_indexes_and_reverse_timestamp_seek",
+        "outcome": "ok"
+      },
+      {
+        "test": "fvp_preselection_merges_same_key_range_and_drives_bounded_range_with_and_without_analyze",
+        "outcome": "ok"
+      },
+      {
+        "test": "fvp_correlated_cpv_exists_always_uses_primary_key_never_secondary_index_scan",
+        "outcome": "ok"
+      }
+    ]
+  },
+  {
+    "build": "initial suite, product through 989e43d9a",
+    "command": "cargo test -p fathomdb-engine --features operator,test-hooks,legacy-vec0-migrate,migration-test-hooks --test slice50_lightweight_controls",
+    "results": [
+      {
+        "passed": 11,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 2.31
+      }
+    ],
+    "cases": [
+      {
+        "test": "complete_thin_census_refuses_corrupt_losing_body_and_kind",
+        "outcome": "ok"
+      },
+      {
+        "test": "edge_presence_keeps_exact_mixed_text_reference_ranks",
+        "outcome": "ok"
+      },
+      {
+        "test": "losing_ownerless_blob_body_refuses_like_full_reference",
+        "outcome": "ok"
+      },
+      {
+        "test": "extended_deferred_hydration_matches_full_sort_across_evidence_filter_recency_importance_and_ties",
+        "outcome": "ok"
+      },
+      {
+        "test": "losing_ownerless_blob_kind_refuses_like_full_reference",
+        "outcome": "ok"
+      },
+      {
+        "test": "losing_ownerless_invalid_utf8_body_refuses_like_full_reference",
+        "outcome": "ok"
+      },
+      {
+        "test": "losing_ownerless_invalid_utf8_kind_refuses_like_full_reference",
+        "outcome": "ok"
+      },
+      {
+        "test": "losing_ownerless_null_kind_refuses_like_full_reference",
+        "outcome": "ok"
+      },
+      {
+        "test": "malformed_losing_identity_keeps_the_existing_refusals_by_route",
+        "outcome": "ok"
+      },
+      {
+        "test": "mixed_visibility_uses_the_reference_order_for_negative_ownerless_cursors",
+        "outcome": "ok"
+      },
+      {
+        "test": "thin_hydration_preserves_equal_body_records_and_exact_ownerless_locators",
+        "outcome": "ok"
+      }
+    ]
+  },
+  {
+    "build": "initial suite, product through 989e43d9a",
+    "command": "cargo test -p fathomdb-engine --features operator,test-hooks,legacy-vec0-migrate,migration-test-hooks --test slice53_rich_upgrade_paths",
+    "results": [
+      {
+        "passed": 6,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 5.41
+      }
+    ],
+    "cases": [
+      {
+        "test": "dirty_normal_write_fts_sanitation_is_admitted_and_cleaned_by_migrate",
+        "outcome": "ok"
+      },
+      {
+        "test": "sdk_h2_carveout_refuses_all_legacy_schemas_without_mutating_bytes",
+        "outcome": "ok"
+      },
+      {
+        "test": "mid_chain_step41_fault_rolls_back_cleanly_and_resumes_to_schema_41",
+        "outcome": "ok"
+      },
+      {
+        "test": "day2_lifecycle_parity_on_upgraded_37_to_41_and_39_to_41_stores",
+        "outcome": "ok"
+      },
+      {
+        "test": "pending_erasure_queue_fails_closed_unchanged_then_succeeds_when_cleared",
+        "outcome": "ok"
+      },
+      {
+        "test": "rich_multihop_upgrade_matrix_37_38_39_40_to_41",
+        "outcome": "ok"
+      }
+    ]
+  },
+  {
+    "build": "initial suite, product through 989e43d9a",
+    "command": "cargo test -p fathomdb-engine --features operator,test-hooks,legacy-vec0-migrate,migration-test-hooks --test slice60_batch_erase_sources",
+    "results": [
+      {
+        "passed": 7,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 5.05
+      }
+    ],
+    "cases": [
+      {
+        "test": "erase_sources_empty_is_noop_and_single_delegates",
+        "outcome": "ok"
+      },
+      {
+        "test": "erase_sources_rejects_invalid_or_reserved_source_fail_closed",
+        "outcome": "ok"
+      },
+      {
+        "test": "blast_audit_p2_1_erase_fails_closed_when_derived_artifact_revision_missing_with_live_dependency",
+        "outcome": "ok"
+      },
+      {
+        "test": "erase_sources_handles_multiple_sources_with_registered_dependencies",
+        "outcome": "ok"
+      },
+      {
+        "test": "erase_sources_erases_multi_source_nodes_edges_fts_and_nul_ids",
+        "outcome": "ok"
+      },
+      {
+        "test": "erase_sources_retries_after_wal_busy_in_any_order",
+        "outcome": "ok"
+      },
+      {
+        "test": "erase_sources_5011_sources_with_vectors_and_fts_completes_in_seconds",
+        "outcome": "ok"
+      }
+    ]
+  },
+  {
+    "build": "initial suite, product through 989e43d9a",
+    "command": "cargo test -p fathomdb-engine --features operator,test-hooks,legacy-vec0-migrate,migration-test-hooks --test slice60_harvested_vector_vv",
+    "results": [
+      {
+        "passed": 9,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 1.05
+      }
+    ],
+    "cases": [
+      {
+        "test": "harvested_sqlite_vec_unit_c_simd_portable_and_f64_oracle",
+        "outcome": "ok"
+      },
+      {
+        "test": "harvested_simd_matches_portable_and_f64_oracle_proptest",
+        "outcome": "ok"
+      },
+      {
+        "test": "harvested_secure_delete_slot_zeroing_and_compact_dead_chunks",
+        "outcome": "ok"
+      },
+      {
+        "test": "fvp_string_and_bool_ne_exact_presence_type_and_domain_conflict_semantics",
+        "outcome": "ok"
+      },
+      {
+        "test": "harvested_sqlite_vec_legacy_insert_delete_metadata_and_constraints",
+        "outcome": "ok"
+      },
+      {
+        "test": "harvested_vec1_flat_round_update_delete_nan_overflow_and_rollback",
+        "outcome": "ok"
+      },
+      {
+        "test": "harvested_vec1corrupt_vec1intck_adversarial_blob_corruption_fail_closed",
+        "outcome": "ok"
+      },
+      {
+        "test": "harvested_bin1_vs_bin1_sq8_equivalence_and_mean_pinning",
+        "outcome": "ok"
+      },
+      {
+        "test": "harvested_path_a_pre_knn_filtering_over_8_attrs_64kib_scopes_temporal_and_1pct_selectivity",
+        "outcome": "ok"
+      }
+    ]
+  },
+  {
+    "build": "bcffc98fe",
+    "command": "cargo test -p fathomdb-engine --features operator,test-hooks,legacy-vec0-migrate,migration-test-hooks --test slice50_lightweight_controls",
+    "results": [
+      {
+        "passed": 12,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 3.28
+      }
+    ],
+    "cases": [
+      {
+        "test": "complete_thin_census_refuses_corrupt_losing_body_and_kind",
+        "outcome": "ok"
+      },
+      {
+        "test": "edge_presence_keeps_exact_mixed_text_reference_ranks",
+        "outcome": "ok"
+      },
+      {
+        "test": "extended_deferred_hydration_matches_full_sort_across_evidence_filter_recency_importance_and_ties",
+        "outcome": "ok"
+      },
+      {
+        "test": "graph_evidence_reranks_seeds_and_scores_new_winners_once_on_both_routes",
+        "outcome": "ok"
+      },
+      {
+        "test": "losing_ownerless_blob_body_refuses_like_full_reference",
+        "outcome": "ok"
+      },
+      {
+        "test": "losing_ownerless_invalid_utf8_body_refuses_like_full_reference",
+        "outcome": "ok"
+      },
+      {
+        "test": "losing_ownerless_blob_kind_refuses_like_full_reference",
+        "outcome": "ok"
+      },
+      {
+        "test": "losing_ownerless_null_kind_refuses_like_full_reference",
+        "outcome": "ok"
+      },
+      {
+        "test": "losing_ownerless_invalid_utf8_kind_refuses_like_full_reference",
+        "outcome": "ok"
+      },
+      {
+        "test": "malformed_losing_identity_keeps_the_existing_refusals_by_route",
+        "outcome": "ok"
+      },
+      {
+        "test": "mixed_visibility_uses_the_reference_order_for_negative_ownerless_cursors",
+        "outcome": "ok"
+      },
+      {
+        "test": "thin_hydration_preserves_equal_body_records_and_exact_ownerless_locators",
+        "outcome": "ok"
+      }
+    ]
+  },
+  {
+    "build": "cb9f065e9",
+    "command": "cargo test -p fathomdb-engine --features operator,test-hooks --test erasure_completeness --test slice60_batch_erase_sources",
+    "results": [
+      {
+        "passed": 11,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 0.38
+      },
+      {
+        "passed": 9,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 5.65
+      }
+    ],
+    "cases": [
+      {
+        "test": "op_store_record_erasable_by_key",
+        "outcome": "ok"
+      },
+      {
+        "test": "telemetry_redaction_retry_completes_after_failure",
+        "outcome": "ok"
+      },
+      {
+        "test": "purged_id_absent_from_sink",
+        "outcome": "ok"
+      },
+      {
+        "test": "unrelated_sink_records_survive",
+        "outcome": "ok"
+      },
+      {
+        "test": "erasure_wal_retry_is_bounded",
+        "outcome": "ok"
+      },
+      {
+        "test": "rotated_telemetry_sink_is_not_treated_as_redacted",
+        "outcome": "ok"
+      },
+      {
+        "test": "erasure_bookkeeping_collections_are_not_excisable",
+        "outcome": "ok"
+      },
+      {
+        "test": "pending_telemetry_redaction_survives_engine_reopen",
+        "outcome": "ok"
+      },
+      {
+        "test": "erasure_audit_survives_retention_sweep",
+        "outcome": "ok"
+      },
+      {
+        "test": "erasure_wal_bytes_absent",
+        "outcome": "ok"
+      },
+      {
+        "test": "erasure_busy_yields_incomplete_not_success",
+        "outcome": "ok"
+      },
+      {
+        "test": "erase_sources_rejects_invalid_or_reserved_source_fail_closed",
+        "outcome": "ok"
+      },
+      {
+        "test": "erase_sources_empty_is_noop_and_single_delegates",
+        "outcome": "ok"
+      },
+      {
+        "test": "erase_sources_handles_multiple_sources_with_registered_dependencies",
+        "outcome": "ok"
+      },
+      {
+        "test": "erase_sources_erases_multi_source_nodes_edges_fts_and_nul_ids",
+        "outcome": "ok"
+      },
+      {
+        "test": "blast_audit_p2_1_erase_fails_closed_when_derived_artifact_revision_missing_with_live_dependency",
+        "outcome": "ok"
+      },
+      {
+        "test": "erase_sources_retries_after_wal_busy_in_any_order",
+        "outcome": "ok"
+      },
+      {
+        "test": "oversized_erasure_refuses_as_soon_as_distinct_target_count_exceeds_cap",
+        "outcome": "ok"
+      },
+      {
+        "test": "operator_excise_bounds_targets_before_enumerating_unrelated_scope_metadata",
+        "outcome": "ok"
+      },
+      {
+        "test": "erase_sources_5011_sources_with_vectors_and_fts_completes_in_seconds",
+        "outcome": "ok"
+      }
+    ]
+  },
+  {
+    "build": "4cd9a51d4",
+    "command": "cargo test -p fathomdb-engine --features operator,test-hooks --lib autonomous_worker_restarts_merge_budget_after_an_aborted_unit",
+    "results": [
+      {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 0.5
+      }
+    ],
+    "cases": [
+      {
+        "test": "physical_maintenance::tests::autonomous_worker_restarts_merge_budget_after_an_aborted_unit",
+        "outcome": "ok"
+      }
+    ]
+  },
+  {
+    "build": "bcffc98fe",
+    "command": "cargo test -p fathomdb-engine --features operator,test-hooks,legacy-vec0-migrate,migration-test-hooks --test op_hooks_suite slice82_physical_erasure",
+    "results": [
+      {
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 0.96
+      }
+    ],
+    "cases": [
+      {
+        "test": "slice82_physical_erasure::legacy_deleted_terms_are_owed_to_offline_completion_without_closure_ids",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice82_physical_erasure::complete_erasure_removes_positive_terms_from_every_family_and_preserves_history",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice82_physical_erasure::survivor_only_database_agrees_on_fts_order_and_score_bits",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice82_physical_erasure::root_only_busy_erasure_fences_mutation_then_exact_retry_finishes",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice82_physical_erasure::optimized_unicode_zero_token_and_large_inputs_preserve_sanitation_validity",
+        "outcome": "ok"
+      }
+    ]
+  },
+  {
+    "build": "bcffc98fe",
+    "command": "cargo test -p fathomdb-engine --features operator,test-hooks,legacy-vec0-migrate,migration-test-hooks --test op_hooks_suite slice82_recovery",
+    "results": [
+      {
+        "passed": 8,
+        "failed": 0,
+        "ignored": 2,
+        "elapsed_seconds": 1.63
+      }
+    ],
+    "cases": [
+      {
+        "test": "slice82_recovery::corrupt_child",
+        "outcome": "ignored, subprocess invoked by corruption preflight witness"
+      },
+      {
+        "test": "slice82_recovery::erasure_crash_child",
+        "outcome": "ignored, subprocess invoked by physical crash witnesses"
+      },
+      {
+        "test": "slice82_recovery::malformed_sanitation_refuses_recovery_before_any_writable_connection",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice82_recovery::root_debt_is_discoverable_and_completable_offline_after_commit",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice82_recovery::provider_reattach_replays_deferred_survivor_backfill_after_exact_retry",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice82_recovery::external_sink_cleanup_before_process_exit_is_idempotently_replayed",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice82_recovery::reopen_defers_historical_edge_reconciliation_until_physical_debt_finishes",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice82_recovery::crash_after_positive_work_preserves_started_continuation_and_segment_geometry",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice82_recovery::dependent_crash_and_pre_repair_closure_without_root_journal_remain_retryable",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice82_recovery::crash_admission_units_and_completion_replay_preserve_scope_and_debt",
+        "outcome": "ok"
+      }
+    ]
+  },
+  {
+    "build": "bcffc98fe",
+    "command": "cargo test -p fathomdb-engine --features operator,test-hooks,legacy-vec0-migrate,migration-test-hooks --test op_hooks_suite slice83_availability",
+    "results": [
+      {
+        "passed": 17,
+        "failed": 0,
+        "ignored": 1,
+        "elapsed_seconds": 1.45
+      }
+    ],
+    "cases": [
+      {
+        "test": "slice83_availability::slice83_crash_child",
+        "outcome": "ignored, child process for autonomous reopen witnesses"
+      },
+      {
+        "test": "slice83_availability::committed_sanitation_unit_releases_primary_for_native_read",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice83_availability::refused_physical_request_does_not_leave_a_running_lifecycle_measurement",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice83_availability::synchronous_finalization_profiles_its_writer_ownership",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice83_availability::bounded_survivor_updates_do_not_restart_sanitation_or_republish_target",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice83_availability::survivor_edge_supersession_cannot_touch_an_old_denied_endpoint",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice83_availability::unrelated_survivor_updates_progress_while_registered_debt_is_sanitizing",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice83_availability::singleton_saturation_refuses_before_accepting_another_target",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice83_availability::stage_profile_measures_native_writer_ownership_separately_from_sanitation",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice83_availability::busy_finalization_redacts_denial_metadata_and_retry_processes_its_own_argument",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice83_availability::committed_debt_finishes_on_idle_engine_without_another_call",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice83_availability::finalization_defers_new_pooled_snapshots_until_the_attempt_releases_admission",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice83_availability::custom_trigger_cannot_relabel_an_old_survivor_into_denied_scope",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice83_availability::pinned_owned_reader_preserves_scope_then_close_joins_service_and_readers",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice83_availability::missing_v2_denial_authority_refuses_open",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice83_availability::slice52_erasure_succeeds_above_64mib_metadata_and_2mib_row_envelope",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice83_availability::process_crash_reopen_resumes_without_target_or_followup_engine_calls",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice83_availability::unsupported_native_envelope_refuses_before_deletion_or_debt",
+        "outcome": "ok"
+      }
+    ]
+  },
+  {
+    "build": "bcffc98fe",
+    "command": "cargo test -p fathomdb-engine --features operator,test-hooks,legacy-vec0-migrate,migration-test-hooks --test op_hooks_suite slice85_physical",
+    "results": [
+      {
+        "passed": 16,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 0.48
+      }
+    ],
+    "cases": [
+      {
+        "test": "slice85_physical::offline_refuses_unknown_format36_policy_before_cleanup",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice85_physical::postdelete_sink_registration_refuses_before_creating_file",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice85_physical::sanitation_failure_reports_sanitizing_instead_of_native_execution",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice85_physical::withdrawal_and_activation_orders_preserve_linearization_and_fences",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice85_physical::postdelete_feedback_refuses_and_allowed_reads_do_not_capture",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice85_physical::partial_identity_bearing_finalization_authority_refuses_open",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice85_physical::sibling_ticket_status_reports_global_fence_without_changing_terminal_outcome",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice85_physical::absent_logical_root_never_completes_over_retained_touching_edges",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice85_physical::late_registered_second_original_cannot_be_substituted_and_both_are_redacted",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice85_physical::committed_failure_keeps_global_fence_through_handle_release_and_explicit_reopen",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice85_physical::actual_complete_scrubs_queue_identity_main_wal_and_preserves_survivor",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice85_physical::identity_free_finalizing_key_is_retired_not_a_conflicting_selector",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice85_physical::unrelated_growth_leaves_ticket_queued_when_resource_envelope_changes",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice85_physical::pinned_external_reader_keeps_redacted_ticket_fenced_until_actual_truncate",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice85_physical::offline_completion_publishes_same_activated_receipt_without_activating_queued_intent",
+        "outcome": "ok"
+      },
+      {
+        "test": "slice85_physical::offline_refuses_orphaned_explicit_root_before_any_cleanup_mutation",
+        "outcome": "ok"
+      }
+    ]
+  },
+  {
+    "build": "cb9f065e9",
+    "command": "cargo test -p fathomdb-mcp --test mcp_frozen_evidence",
+    "results": [
+      {
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 2.59
+      }
+    ],
+    "cases": [
+      {
+        "test": "orient_exposes_live_ep01_state_and_per_class_projection_namespace",
+        "outcome": "ok"
+      },
+      {
+        "test": "sdk_and_mcp_frozen_evidence_match_identically_on_bytes_revisions_scope_and_outcomes",
+        "outcome": "ok"
+      },
+      {
+        "test": "ac32_frozen_stab_03_mcp_disjoint_kind_op_log_cross_scope_reopen_and_graph_drift",
+        "outcome": "ok"
+      }
+    ]
+  },
+  {
+    "build": "cb9f065e9",
+    "command": "cargo test -p fathomdb-sdk --test slice20_scope_isolation --test opt_in_migrate",
+    "results": [
+      {
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 0.26
+      },
+      {
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 0.28
+      }
+    ],
+    "cases": [
+      {
+        "test": "sdk_open_default_refuses_legacy_schema_and_opt_in_requires_explicit_backup_dir",
+        "outcome": "ok"
+      },
+      {
+        "test": "sdk_open_opt_in_migrate_refuses_legacy_vec0_stores_and_is_noop_on_schema_41",
+        "outcome": "ok"
+      },
+      {
+        "test": "sdk_open_opt_in_migrate_negative_guards_fail_closed_without_mutation",
+        "outcome": "ok"
+      },
+      {
+        "test": "open_rejects_invalid_scope_policies",
+        "outcome": "ok"
+      },
+      {
+        "test": "search_expand_view_surfaces_out_of_window_scoped_nodes_and_rejects_other_scope",
+        "outcome": "ok"
+      },
+      {
+        "test": "two_callers_are_isolated_and_read_only_rejects_writes_with_scope_violation",
+        "outcome": "ok"
+      }
+    ]
+  },
+  {
+    "build": "b0678dac6",
+    "command": "cargo test -p fathomdb-engine --features operator,test-hooks,legacy-vec0-migrate,migration-test-hooks --test slice50_lightweight_controls graph_evidence_reranks_seeds",
+    "results": [
+      {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 0.3
+      }
+    ],
+    "cases": [
+      {
+        "test": "graph_evidence_reranks_seeds_and_scores_new_winners_once_on_both_routes",
+        "outcome": "ok"
+      }
+    ]
+  },
+  {
+    "build": "c8affcb78",
+    "command": "cargo test -p fathomdb-engine --lib slice55_batch_and_single_erasure_preserve_interleaved_packed_boundary_survivors",
+    "results": [
+      {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 2.67
+      }
+    ],
+    "cases": [
+      {
+        "test": "packed_vector::tests::slice55_batch_and_single_erasure_preserve_interleaved_packed_boundary_survivors",
+        "outcome": "ok"
+      }
+    ]
+  },
+  {
+    "build": "cb9f065e9",
+    "command": "cargo test -p fathomdb-engine --lib chunked_in_statement_caches_only_canonical_sizes_and_binds_all_lengths",
+    "results": [
+      {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0,
+        "elapsed_seconds": 0.0
+      }
+    ],
+    "cases": [
+      {
+        "test": "dependency_closure::tests::chunked_in_statement_caches_only_canonical_sizes_and_binds_all_lengths",
+        "outcome": "ok"
+      }
+    ]
+  }
+]

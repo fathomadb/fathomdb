@@ -1,0 +1,180 @@
+{
+  "admission": [
+    {
+      "layout": "buckets",
+      "count": 1,
+      "remaining": 1,
+      "seconds": 0.08
+    },
+    {
+      "layout": "buckets",
+      "count": 2,
+      "remaining": 1,
+      "seconds": 0.082
+    },
+    {
+      "layout": "buckets",
+      "count": 499,
+      "remaining": 1,
+      "seconds": 0.118
+    },
+    {
+      "layout": "buckets",
+      "count": 500,
+      "remaining": 1,
+      "seconds": 0.115
+    },
+    {
+      "layout": "buckets",
+      "count": 501,
+      "remaining": 1,
+      "seconds": 0.15
+    },
+    {
+      "layout": "empty",
+      "count": 16383,
+      "remaining": 1,
+      "seconds": 0.168
+    },
+    {
+      "layout": "empty",
+      "count": 16384,
+      "remaining": 1,
+      "seconds": 0.183
+    },
+    {
+      "layout": "empty",
+      "count": 16385,
+      "remaining": 1,
+      "seconds": 0.023
+    },
+    {
+      "layout": "owners",
+      "count": 16383,
+      "remaining": 1,
+      "seconds": 2.159
+    },
+    {
+      "layout": "owners",
+      "count": 16384,
+      "remaining": 1,
+      "seconds": 2.327
+    },
+    {
+      "layout": "owners",
+      "count": 16385,
+      "remaining": 16386,
+      "seconds": 2.075
+    }
+  ],
+  "interruptions": [
+    {
+      "seed": "fresh",
+      "stage": "control",
+      "exit_code": 0,
+      "replays": 2
+    },
+    {
+      "seed": "fresh",
+      "stage": "after_delete_commit",
+      "exit_code": 73,
+      "replays": 2
+    },
+    {
+      "seed": "fresh",
+      "stage": "after_sanitation_unit",
+      "exit_code": 73,
+      "replays": 2
+    },
+    {
+      "seed": "migrated-authentic",
+      "stage": "control",
+      "exit_code": 0,
+      "replays": 2
+    },
+    {
+      "seed": "migrated-authentic",
+      "stage": "after_delete_commit",
+      "exit_code": 73,
+      "replays": 2
+    },
+    {
+      "seed": "migrated-authentic",
+      "stage": "after_sanitation_unit",
+      "exit_code": 73,
+      "replays": 2
+    }
+  ],
+  "sensitivity": [
+    {
+      "oracle": "expected red scope",
+      "result": "rejected injection"
+    },
+    {
+      "oracle": "resume omitted boundary row",
+      "result": "rejected injection"
+    },
+    {
+      "oracle": "control vector bytes after successful receipt",
+      "result": "rejected injection"
+    }
+  ],
+  "cli_negative_controls": [
+    {
+      "case": "wrong-scope expectation",
+      "detected": true,
+      "assertion": "reader scope: actual={'red'} expected={'blue'}"
+    },
+    {
+      "case": "discard final row on first page",
+      "detected": true,
+      "assertion": "ordered page resume: actual=['red:base0', 'red:base1', 'red:base2', 'red:base3', 'red:base5', 'red:base6', 'red:base7', 'red:base8', 'red:base9', 'red:base10', 'red:base11', 'red:base12', 'red:base13', 'red:base14'] expected=['red:base0', 'red:base1', 'red:base2', 'red:base3', 'red:base4', 'red:base5', 'red:base6', 'red:base7', 'red:base8', 'red:base9', 'red:base10', 'red:base11', 'red:base12', 'red:base13', 'red:base14']"
+    },
+    {
+      "case": "missing FTS row",
+      "detected": true,
+      "assertion": "expected clean fixture: actual=[{'artifactRevisionIds': ['red:base0:v0'], 'code': 'node_body_fts_missing', 'dependencyId': None, 'operationId': None, 'projectionGenerationId': None, 'schemaVersion': 1, 'severity': 'critical', 'writeCursor': '5001'}] expected=[]",
+      "cli_exit": 65,
+      "findings": [
+        {
+          "artifactRevisionIds": [
+            "red:base0:v0"
+          ],
+          "code": "node_body_fts_missing",
+          "dependencyId": null,
+          "operationId": null,
+          "projectionGenerationId": null,
+          "schemaVersion": 1,
+          "severity": "critical",
+          "writeCursor": "5001"
+        }
+      ]
+    },
+    {
+      "case": "cleared live control slot",
+      "detected": true,
+      "assertion": "expected healthy packed slot: actual=[{'artifactRevisionIds': [], 'code': 'projection_member_corrupt', 'dependencyId': None, 'operationId': None, 'projectionGenerationId': 'pgen1:c9439d932cb85c659b911f401c840be8', 'schemaVersion': 1, 'severity': 'critical', 'writeCursor': None}] expected=[]",
+      "cli_exit": 65,
+      "findings": [
+        {
+          "artifactRevisionIds": [],
+          "code": "projection_member_corrupt",
+          "dependencyId": null,
+          "operationId": null,
+          "projectionGenerationId": "pgen1:c9439d932cb85c659b911f401c840be8",
+          "schemaVersion": 1,
+          "severity": "critical",
+          "writeCursor": null
+        }
+      ],
+      "target_cursor": 5001
+    }
+  ],
+  "closure_scale": [
+    "PASS unrelated=1 generation=4 erased=4 surviving_nodes=4 surviving_dependencies=2 unrelated_statuses_unchanged=1 completed_zero_proofs=2 erase_seconds=0.063774",
+    "PASS unrelated=32 generation=35 erased=4 surviving_nodes=66 surviving_dependencies=33 unrelated_statuses_unchanged=32 completed_zero_proofs=2 erase_seconds=0.074671",
+    "PASS unrelated=256 generation=259 erased=4 surviving_nodes=514 surviving_dependencies=257 unrelated_statuses_unchanged=256 completed_zero_proofs=2 erase_seconds=0.077828",
+    "PASS changed_generation_parity=0 expected=2+3 newest_live_registration=3 storage_refusal=true rolled_back=6nodes/3deps/0closures retry_erased=4",
+    "PASS changed_generation_parity=1 expected=2+3 newest_live_registration=3 storage_refusal=true rolled_back=6nodes/3deps/0closures retry_erased=4"
+  ]
+}

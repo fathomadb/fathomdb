@@ -1,0 +1,95 @@
+{
+  "schema_version": "fathomdb.dmflakey.campaign.v1",
+  "generated_at_utc": "2026-12-10T03:55:10.446463+00:00",
+  "total_cases": 2,
+  "passed_cases": 2,
+  "all_ok": true,
+  "cases": [
+    {
+      "case_id": "full_migrate_v39_poweroff",
+      "ok": true,
+      "sync_mode": "full",
+      "scenario": "migrate_cut",
+      "fsck_rc": 0,
+      "wal_bytes": null,
+      "verify_result": {
+        "ok": true,
+        "scenario": "migrate_cut",
+        "sync_mode": "full",
+        "matched_prefix_index": 0,
+        "last_acked_index": 0,
+        "max_inflight_index": 1,
+        "active_nodes": 4,
+        "deleted_nodes": 1,
+        "stale_lock_present_before_open": true,
+        "pending_erasures_before_recovery": 0,
+        "pending_erasures_after_recovery": 0,
+        "integrity_check": "ok",
+        "data_plane_findings": 0,
+        "post_recovery_write_ok": true
+      },
+      "doctor_check_integrity": {
+        "logical": {
+          "findings": [],
+          "status": "clean"
+        },
+        "physical": {
+          "findings": [],
+          "status": "clean"
+        },
+        "semantic": {
+          "findings": [],
+          "status": "clean"
+        },
+        "verb": "check-integrity"
+      },
+      "doctor_data_plane_integrity_status": "clean",
+      "doctor_data_plane_findings": 0,
+      "oracle_log": "/tmp/s55-history-vm-f68/work/full_migrate_v39_poweroff/oracle.log",
+      "prev_oracle_log": null
+    },
+    {
+      "case_id": "full_migrate_v37_drop_writes",
+      "ok": true,
+      "sync_mode": "full",
+      "scenario": "migrate_cut",
+      "fsck_rc": 0,
+      "wal_bytes": null,
+      "verify_result": {
+        "ok": true,
+        "scenario": "migrate_cut",
+        "sync_mode": "full",
+        "matched_prefix_index": 0,
+        "last_acked_index": 1,
+        "max_inflight_index": 1,
+        "active_nodes": 2,
+        "deleted_nodes": 0,
+        "stale_lock_present_before_open": false,
+        "pending_erasures_before_recovery": 0,
+        "pending_erasures_after_recovery": 0,
+        "integrity_check": "ok",
+        "data_plane_findings": 0,
+        "post_recovery_write_ok": true
+      },
+      "doctor_check_integrity": {
+        "logical": {
+          "findings": [],
+          "status": "clean"
+        },
+        "physical": {
+          "findings": [],
+          "status": "clean"
+        },
+        "semantic": {
+          "findings": [],
+          "status": "clean"
+        },
+        "verb": "check-integrity"
+      },
+      "doctor_data_plane_integrity_status": "clean",
+      "doctor_data_plane_findings": 0,
+      "oracle_log": "/tmp/s55-history-vm-f68/work/full_migrate_v37_drop_writes/oracle.log",
+      "prev_oracle_log": null
+    }
+  ]
+}

@@ -15,8 +15,8 @@ If you are writing a Rust application against FathomDB, depend on this crate.
 
 ## Status: pre-1.0, beta
 
-Release **0.8.36** is the current release target (newest published release:
-`0.8.35`). It ships store format **41** (Path A packed-BLOB Rust SIMD vector
+Release **0.8.36** is the newest published release (published `2026-12-10`,
+commit `10d1a1604`). It ships store format **41** (Path A packed-BLOB Rust SIMD vector
 storage with zero `sqlite-vec` in SDK builds, `PRAGMA auto_vacuum =
 INCREMENTAL` on fresh databases, governed batch `erase_sources`, and indexed
 property pagination), standing multi-version migration (offline

@@ -11,8 +11,8 @@ you get one dependency and one import path instead of the workspace's internal c
 
 ## Status: pre-1.0, beta
 
-Release **0.8.36** is the current release target (Schema **41** Path A packed-BLOB
-vectors; newest published release: `0.8.35`). The public surface can change
+Release **0.8.36** is published (Schema **41** Path A packed-BLOB
+vectors; newest published release: `0.8.36`). The public surface can change
 between minor releases, and scale/stability guarantees are staged for 0.9.x and
 later. Do not read the release engineering maturity of the 0.8.x publish pipeline
 as an API stability promise.

@@ -11,15 +11,14 @@ date: 2026-12-09
 > `dev/0.8.36` is synced with `origin/main` (`2387aca4d`).**
 > Single source of truth for live state:
 > [release-state-0.8.36.json](../release-state-0.8.36.json) and
-> [STATUS-0.8.36.md](../runs/STATUS-0.8.36.md). Publication of `v0.8.36`
-> requires explicit HITL authorization and one-time `fathomdb-vector-simd`
-> `0.0.0-reserve` + yank + OIDC Trusted Publisher binding (`fathomadb/fathomdb`,
-> `release.yml`).
+> [STATUS-0.8.36.md](../runs/STATUS-0.8.36.md). `v0.8.36` was published on
+> `2026-12-10` at commit `10d1a1604` (`release.yml` run `48584694383` `55/55`
+> green; Jetson Tegra Pages run `48598926608` `7/7` green, `19` artifacts live).
 
-<!-- BEGIN GENERATED release-state:0.8.36:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 70** (`RELEASE-STATE-DOCS-AND-PUBLISH`) — Release-state activation, workspace version bump to 0.8.36, pre-tag docs lockstep, cross-platform qualification, Trusted Publisher preflight & HITL-gated v0.8.36 publish
+**PUBLISHED COMPLETE (`v0.8.36`, `2026-12-10`, tag commit `10d1a1604`).** All slices (`10`, `20`, `30`, `40`, `50`, `51`, `52`, `55`, `60`, `70`) are landed on `main` and published across crates.io, PyPI, npm (`latest`), GitHub Releases, and Jetson Tegra Pages. **Remaining ladder:** none.
 
-**Remaining ladder:** 70.<!-- END GENERATED release-state:0.8.36:plan-immediate-next -->
+<!-- BEGIN GENERATED release-state:0.8.36:plan-landed-roll-up -->
+**LANDED on `origin/main`, in full:** Slices 10 (`a0ffea7d1`) · 20 (`d8cdba101`) · 30 (`586a9a895`) · 40 (`43fba2f93`) · 50 (`86131ca56`) · 51 (`f94d136c1`) · 52 (`e81ff5d6e`) · 55 (`7aaba45f7`) · 60 (`85b995202`) · 70 (`10d1a1604`). SCHEMA is 41; remaining ladder = none.<!-- END GENERATED release-state:0.8.36:plan-landed-roll-up -->
 
 ## Release Parameters
 

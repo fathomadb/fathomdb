@@ -10,11 +10,12 @@ AC-050c) gates merges against this invariant.
 
 ## Unreleased
 
-## 0.8.36 — 2026-12-09
+## 0.8.36 — 2026-12-10
 
-Prepared on `dev/0.8.36` (registry publication on `crates.io`, PyPI, npm, GitHub
-Releases, and Jetson Tegra Pages remains pending `v0.8.36` tag). Introduces
-store format **41** with the pure-Rust SIMD Path A packed-BLOB vector engine
+Published `2026-12-10` (tag `v0.8.36`, commit `10d1a1604`, release run
+`48584694383`, Tegra run `48598926608`) across `crates.io`, PyPI, npm
+(`latest`), GitHub Releases, and Jetson Tegra Pages. Introduces store format
+**41** with the pure-Rust SIMD Path A packed-BLOB vector engine
 (`fathomdb-vector-simd`), governed batch source erasure (`erase_sources`),
 cross-language `FilterTerm::Property` & `read.list` parity, and end-to-end
 retrieval, erasure, and data-plane-integrity hardening.

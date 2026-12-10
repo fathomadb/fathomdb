@@ -6,7 +6,7 @@ documentation source for users, operators, and SDK consumers.
 
 > **Release 0.8.36, pre-1.0 beta.**
 > The surface may change between micro releases. `0.8.36` is the current
-> release target (newest published release: `0.8.35`) and targets crates.io
+> release target (newest published release: `0.8.36`) and targets crates.io
 > (including `fathomdb-vector-simd` and `fathomdb-mcp`), PyPI (`fathomdb`,
 > `fathomdb-cli`, and `fathomdb-mcp`), npm, GitHub Releases (with 5-target
 > `fathomdb-mcp` archives and FathomDB Inspector `0.3.0`), and first-party

@@ -10,7 +10,7 @@ the Python, TypeScript, or Rust application SDK.
 ## Release 0.8.36
 
 FathomDB is pre-1.0 beta; public contracts can change between micro releases.
-**0.8.36** is the current release target (newest published release: `0.8.35`).
+**0.8.36** is the current release target (newest published release: `0.8.36`).
 Release `0.8.36` introduces store format **41** with the pure-Rust SIMD Path A
 packed-BLOB vector engine (`fathomdb-vector-simd`), governed batch source
 erasure (`erase_sources` / `eraseSources`), offline CLI migration

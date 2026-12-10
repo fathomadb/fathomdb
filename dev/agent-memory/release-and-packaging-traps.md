@@ -56,6 +56,14 @@ corruption during FathomDB releases.
 
 ## GitHub API & git control-plane hazards
 
+- **Keep unsandboxed release commands single-binary and prefix-matchable.**
+  Avoid chaining unsandboxed `git`, `gh`, `curl`, or release-script calls with
+  `&&`, `cd ... &&`, `$(...)`, `$VAR`, pipes, or inline `ENV=val` prefixes —
+  those disable prefix-based "Always allow" rules in agent harnesses and force
+  the operator to re-approve every release command individually. Prefer direct
+  invocations (`git -C <path> ...`, `gh ... --repo fathomadb/fathomdb`,
+  `bash scripts/release/configure-tag-cuda-route.sh <tag>`,
+  `bash scripts/release/run-ephemeral-gpu-runner.sh <tag>`).
 - **Never hand-craft `PATCH orgs/fathomadb/actions/runner-groups/3`.** GitHub
   rejects `selected_repository_ids` in `PATCH` (HTTP 422) and wipes
   `selected_repositories` to `[]`, leaving `build-cuda-linux-x64-gnu` stuck in

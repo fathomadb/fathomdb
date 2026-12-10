@@ -40,7 +40,7 @@ https://fathomadb.github.io/fathomdb/tegra/packages/fathomdb-linux-arm64-gnu-teg
 ```
 
 The `0.8.36` Pages publication route (newest published release:
-`0.8.35`) provides this tarball alongside its SHA-256. Check that published
+`0.8.36`) provides this tarball alongside its SHA-256. Check that published
 digest and install the same exact version as `fathomdb`; follow the
 [Jetson installation guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/docs/install/typescript.md#classic-jetson-orin-with-cuda).
 

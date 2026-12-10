@@ -335,7 +335,9 @@ def test_sqlite_vec_stack_track1_dry_run(tmp_path: Path, monkeypatch):
     res = rec["metrics"]["competitive_result"]
     assert res["status"] == "complete"
     assert res["metrics"]["scope_isolation_violations"] == 0
-    summary = json.loads(Path(res["source"]["locator"]).read_text(encoding="utf-8"))
+    summary_path = out_dir / "summary.json"
+    assert _sha(summary_path) == res["source"]["sha256"]
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
     assert summary["embed_mode"] == "deterministic_hash"
     assert summary["embed_dim"] == 384
     row = competitive_product.validate_receipt(rec, out_dir)
@@ -374,7 +376,9 @@ def test_lancedb_track1_dry_run(tmp_path: Path, monkeypatch):
     res = rec["metrics"]["competitive_result"]
     assert res["status"] == "complete"
     assert res["metrics"]["scope_isolation_violations"] == 0
-    summary = json.loads(Path(res["source"]["locator"]).read_text(encoding="utf-8"))
+    summary_path = out_dir / "summary.json"
+    assert _sha(summary_path) == res["source"]["sha256"]
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
     assert summary["embed_mode"] == "deterministic_hash"
     assert summary["embed_dim"] == 384
     row = competitive_product.validate_receipt(rec, out_dir)
@@ -415,7 +419,9 @@ def test_fathomdb_track1_dry_run(tmp_path: Path, monkeypatch):
     assert res["status"] == "complete"
     assert res["metrics"]["scope_isolation_violations"] == 0
     assert (out_dir / "fathomdb-track1" / "fathomdb-doctor.v1.json").is_file()
-    summary = json.loads(Path(res["source"]["locator"]).read_text(encoding="utf-8"))
+    summary_path = out_dir / "summary.json"
+    assert _sha(summary_path) == res["source"]["sha256"]
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
     assert summary["embed_mode"] == "none"
     assert summary["embed_dim"] is None
     row = competitive_product.validate_receipt(rec, out_dir)

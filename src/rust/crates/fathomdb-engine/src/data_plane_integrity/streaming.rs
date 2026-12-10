@@ -2032,7 +2032,7 @@ fn run_active_searchable_orphans(
                             let mut stmt = connection
                                 .prepare_cached(
                                     "SELECT attr_value FROM canonical_attributes \
-                                     WHERE write_cursor=?1 AND attr_name=?2",
+                                     WHERE write_cursor=?1 AND attr_name=?2 LIMIT 2",
                                 )
                                 .map_err(|_| EngineError::Storage)?;
                             let actuals = stmt
@@ -2958,6 +2958,79 @@ fn check_path_a_chunks_and_siblings(
 /// linearly (falling back to per-attribute `find_property_fts_rows` for
 /// backfilled/out-of-order layouts), and flushes findings in exact canonical
 /// `(prop_idx, write_cursor, check_order)` order.
+fn load_bounded_eav_for_node<'a>(
+    connection: &Connection,
+    cursor: i64,
+    declared_eav_keys: &BTreeSet<&'a str>,
+) -> Result<BTreeMap<&'a str, Vec<Option<String>>>, EngineError> {
+    let mut map: BTreeMap<&'a str, Vec<Option<String>>> = BTreeMap::new();
+    if declared_eav_keys.is_empty() {
+        return Ok(map);
+    }
+    let mut stmt = connection
+        .prepare_cached(
+            "SELECT attr_name, attr_value FROM canonical_attributes WHERE write_cursor=?1",
+        )
+        .map_err(|_| EngineError::Storage)?;
+    let mut rows = stmt.query([cursor]).map_err(|_| EngineError::Storage)?;
+    while let Some(r) = rows.next().map_err(|_| EngineError::Storage)? {
+        let Ok(rusqlite::types::ValueRef::Text(raw_attr)) = r.get_ref(0) else {
+            continue;
+        };
+        let Ok(attr_str) = std::str::from_utf8(raw_attr) else {
+            continue;
+        };
+        let Some(&declared_key) = declared_eav_keys.get(attr_str) else {
+            continue;
+        };
+        let slot = map.entry(declared_key).or_default();
+        if slot.len() < 2 {
+            slot.push(text_value(r, 1));
+        }
+    }
+    Ok(map)
+}
+
+#[allow(clippy::type_complexity)]
+fn load_declared_pv_for_node<'a>(
+    connection: &Connection,
+    cursor: i64,
+    declared_pv_keys: &BTreeSet<&'a str>,
+) -> Result<
+    BTreeMap<&'a str, (Option<String>, Option<String>, rusqlite::types::Value, Option<i64>)>,
+    EngineError,
+> {
+    let mut map = BTreeMap::new();
+    if declared_pv_keys.is_empty() {
+        return Ok(map);
+    }
+    let mut stmt = connection
+        .prepare_cached(
+            "SELECT attr_name, value_type, text_val, num_val, bool_val \
+             FROM canonical_property_values \
+             WHERE entity_class='node' AND write_cursor=?1",
+        )
+        .map_err(|_| EngineError::Storage)?;
+    let mut rows = stmt.query([cursor]).map_err(|_| EngineError::Storage)?;
+    while let Some(r) = rows.next().map_err(|_| EngineError::Storage)? {
+        let Ok(rusqlite::types::ValueRef::Text(raw_attr)) = r.get_ref(0) else {
+            continue;
+        };
+        let Ok(attr_str) = std::str::from_utf8(raw_attr) else {
+            continue;
+        };
+        let Some(&declared_key) = declared_pv_keys.get(attr_str) else {
+            continue;
+        };
+        let vt = text_value(r, 1);
+        let tv = text_value(r, 2);
+        let nv: rusqlite::types::Value = r.get(3).map_err(|_| EngineError::Storage)?;
+        let bv = integer_value(r, 4);
+        map.insert(declared_key, (vt, tv, nv, bv));
+    }
+    Ok(map)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn check_node_attributes_unbounded(
     connection: &Connection,
@@ -2968,8 +3041,13 @@ fn check_node_attributes_unbounded(
     findings: &mut Vec<DataPlaneIntegrityFindingV1>,
 ) -> Result<(), StepAbort> {
     let has_source_deps = source_dependencies_present(connection)?;
-    let any_eav = node_projs.iter().any(|(_, s)| s.wants_eav());
-    let any_prop_val = node_projs.iter().any(|(_, s)| s.wants_property_value());
+    let declared_eav_keys: BTreeSet<&str> =
+        node_projs.iter().filter(|(_, s)| s.wants_eav()).map(|(name, _)| name.as_str()).collect();
+    let declared_pv_keys: BTreeSet<&str> = node_projs
+        .iter()
+        .filter(|(_, s)| s.wants_property_value())
+        .map(|(name, _)| name.as_str())
+        .collect();
 
     // One streaming `property_search_index` cursor per `wants_property_fts()` attribute
     // (O(1) RAM per attribute) so interleaved, backfilled, and per-attribute-adjacent
@@ -3046,52 +3124,12 @@ fn check_node_attributes_unbounded(
             continue;
         }
 
-        // Batch-load all EAV rows for this single node via 1 PK query.
-        let eav_map: BTreeMap<String, Vec<Option<String>>> = if any_eav {
-            let mut stmt = connection
-                .prepare_cached(
-                    "SELECT attr_name, attr_value FROM canonical_attributes WHERE write_cursor=?1",
-                )
-                .map_err(|_| EngineError::Storage)?;
-            let mut rows = stmt.query([cursor]).map_err(|_| EngineError::Storage)?;
-            let mut map: BTreeMap<String, Vec<Option<String>>> = BTreeMap::new();
-            while let Some(r) = rows.next().map_err(|_| EngineError::Storage)? {
-                if let Some(attr) = text_value(r, 0) {
-                    map.entry(attr).or_default().push(text_value(r, 1));
-                }
-            }
-            map
-        } else {
-            BTreeMap::new()
-        };
+        // Batch-load EAV rows for declared `wants_eav()` keys, retaining at most 2 values per
+        // attribute so duplicate runs and undeclared rows never allocate unbounded Rust strings.
+        let eav_map = load_bounded_eav_for_node(connection, cursor, &declared_eav_keys)?;
 
-        // Batch-load all typed property rows for this single node via 1 clustered-PK query.
-        let pv_map: BTreeMap<
-            String,
-            (Option<String>, Option<String>, rusqlite::types::Value, Option<i64>),
-        > = if any_prop_val {
-            let mut stmt = connection
-                .prepare_cached(
-                    "SELECT attr_name, value_type, text_val, num_val, bool_val \
-                     FROM canonical_property_values \
-                     WHERE entity_class='node' AND write_cursor=?1",
-                )
-                .map_err(|_| EngineError::Storage)?;
-            let mut rows = stmt.query([cursor]).map_err(|_| EngineError::Storage)?;
-            let mut map = BTreeMap::new();
-            while let Some(r) = rows.next().map_err(|_| EngineError::Storage)? {
-                if let Some(attr) = text_value(r, 0) {
-                    let vt = text_value(r, 1);
-                    let tv = text_value(r, 2);
-                    let nv: rusqlite::types::Value = r.get(3).map_err(|_| EngineError::Storage)?;
-                    let bv = integer_value(r, 4);
-                    map.insert(attr, (vt, tv, nv, bv));
-                }
-            }
-            map
-        } else {
-            BTreeMap::new()
-        };
+        // Batch-load typed property rows for declared `wants_property_value()` keys only.
+        let pv_map = load_declared_pv_for_node(connection, cursor, &declared_pv_keys)?;
 
         for (prop_idx, (name, stored)) in node_projs.iter().enumerate() {
             let expected_scalar = if stored.wants_eav() || stored.wants_property_fts() {

@@ -10,6 +10,7 @@ import threading
 import time
 import traceback
 import fathomdb as f
+from summarize import run_offline_doctors
 
 
 def scoped(path, scope):
@@ -253,6 +254,7 @@ def main(a):
             "select scope,count(*) from canonical_nodes where kind IN ('chunk','graphnote') group by scope order by scope"
         ).fetchall()
         integrity = c.execute("pragma integrity_check").fetchone()
+    doctors = run_offline_doctors(a.cli, path, a.out)
     result = dict(
         elapsed=elapsed,
         cpus=sorted(os.sched_getaffinity(0)),
@@ -263,6 +265,7 @@ def main(a):
         remaining_plain=live,
         survivors=survivors,
         integrity=integrity,
+        **doctors,
     )
     (a.out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     assert (
@@ -270,6 +273,10 @@ def main(a):
         and live == 0
         and survivors == [("blue", 8), ("red", 8)]
         and integrity == ("ok",)
+        and doctors["offline_doctor_clean"]
+        and doctors["offline_doctor_exit"] == 0
+        and doctors["offline_dpi_clean"]
+        and doctors["offline_dpi_exit"] == 0
     ), result
     assert all(stats[k] > 0 for k in ("both", "fused_top_k", "499", "500", "501")), (
         stats
@@ -279,5 +286,6 @@ def main(a):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
+    parser.add_argument("--cli", required=True)
     parser.add_argument("--seconds", type=int, default=600)
     main(parser.parse_args())

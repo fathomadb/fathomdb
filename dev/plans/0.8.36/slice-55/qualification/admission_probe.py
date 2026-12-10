@@ -65,7 +65,16 @@ def state(path):
     digest = hashlib.sha256()
     for row in c.execute(q):
         digest.update(json.dumps(row).encode())
-    debt = c.execute("SELECT count(*) FROM _fathomdb_erasure_requests").fetchone()[0]
+    erasure_requests = c.execute(
+        "SELECT count(*) FROM _fathomdb_erasure_requests"
+    ).fetchone()[0]
+    dependency_closures = c.execute(
+        "SELECT count(*) FROM _fathomdb_dependency_closures"
+    ).fetchone()[0]
+    open_state_debt = c.execute(
+        "SELECT count(*) FROM _fathomdb_open_state WHERE key='_fathomdb_physical_erasure'"
+    ).fetchone()[0]
+    debt = (erasure_requests, dependency_closures, open_state_debt)
     count = c.execute(
         "SELECT count(*) FROM canonical_nodes WHERE source_id='oversized'"
     ).fetchone()[0]
@@ -80,7 +89,7 @@ if __name__ == "__main__":
     p.add_argument("expected", type=int)
     args = p.parse_args()
     before = state(args.db)
-    assert before[0] > 16384 and before[1] == 0
+    assert before[0] > 16384 and before[1] == (0, 0, 0), before
     engine = f.Engine.open(str(args.db))
     ctx = mp.get_context("spawn")
     ready, start, done = [ctx.Event() for _ in range(3)]

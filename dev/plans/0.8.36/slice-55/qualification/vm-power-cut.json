@@ -45,7 +45,7 @@
       },
       "doctor_data_plane_integrity_status": "clean",
       "doctor_data_plane_findings": 0,
-      "oracle_log": "/tmp/s55-history-vm-f68/work/full_migrate_v39_poweroff/oracle.log",
+      "oracle_log": "oracle.log",
       "prev_oracle_log": null
     },
     {
@@ -88,7 +88,7 @@
       },
       "doctor_data_plane_integrity_status": "clean",
       "doctor_data_plane_findings": 0,
-      "oracle_log": "/tmp/s55-history-vm-f68/work/full_migrate_v37_drop_writes/oracle.log",
+      "oracle_log": "oracle.log",
       "prev_oracle_log": null
     }
   ]

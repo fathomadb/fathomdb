@@ -1,6 +1,6 @@
 ---
 title: FathomDB 0.8.36 Slice 55 find-a-bug test plan
-status: PLANNED
+status: COMPLETE
 target_release: 0.8.36
 slice: 55
 date: 2026-12-09
@@ -10,7 +10,7 @@ date: 2026-12-09
 
 **Decision this slice supports.** Can a store written by an older release be migrated, queried, erased, inspected and recovered correctly under load on the final .36 candidate? Start with the confirmed tokenizer discrepancy below. Give the next testing time to erasure interrupted during sanitation and to integrity paging over mixed lifecycle states. These paths changed after the [Slice 60 measurements](../slice-60/status.md).
 
-**Review boundary.** The release checkout is `dev/0.8.36` at `/mnt/data/worktrees/fathomdb-0.8.36`. The first review covered `5e9eb7359..1b4ec7a3d`; the first SHA is the merge base with the .35 tag `48bd26010`. The second review covered DPI streaming at `d41682d5c`. The final review covers all five commits in `d41682d5c..989e43d9a` and their regression tests. Run the lanes below on a candidate containing that tip. Record its SHA and any subsequent product delta before reusing a result. Slice 55 is a qualification addition after Slice 60 evidence and before the Slice 70 decision.
+**Review boundary.** The release branch under review is `dev/0.8.36`. The first review covered `5e9eb7359..1b4ec7a3d`; the first SHA is the merge base with the .35 tag `48bd26010`. The second review covered DPI streaming at `d41682d5c`. The final review covers all five commits in `d41682d5c..989e43d9a` and their regression tests. Run the lanes below on a candidate containing that tip. Record its SHA and any subsequent product delta before reusing a result. Slice 55 is a qualification addition after Slice 60 evidence and before the Slice 70 decision.
 
 ## Release review
 

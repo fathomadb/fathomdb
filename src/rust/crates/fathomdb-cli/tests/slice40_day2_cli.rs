@@ -890,13 +890,13 @@ fn slice55_duplicate_owner_dpi_peak_rss_and_finding_are_independent_of_run_lengt
 
     let dir = tempfile::tempdir().unwrap();
     let payload = "a".repeat(96 * 1024);
-    for table in ["search_index", "property_search_index"] {
+    for table in ["search_index", "property_search_index", "canonical_attributes"] {
         let mut peaks = Vec::new();
         for duplicates in [4, 512] {
             let db = dir.path().join(format!("{table}-{duplicates}.sqlite"));
             let engine = Engine::open(&db).unwrap().engine;
             let mut owner = node_write("owner", &payload, "src");
-            if table == "property_search_index" {
+            if table != "search_index" {
                 engine
                     .configure_projections(
                         &[ProjectionSpec {

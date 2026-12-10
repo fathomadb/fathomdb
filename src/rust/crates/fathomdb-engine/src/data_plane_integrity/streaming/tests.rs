@@ -674,3 +674,142 @@ fn duplicate_fts_runs_retain_only_the_two_members_needed_for_classification() {
         assert_eq!(lengths, [expected; 4], "cursor {cursor}");
     }
 }
+
+#[test]
+fn duplicate_canonical_attributes_and_undeclared_attrs_are_bounded_and_match_resume() {
+    use crate::{
+        inspect_data_plane_integrity, DataPlaneIntegrityCheckV1, DataPlaneIntegrityFindingCodeV1,
+        DataPlaneIntegrityRequestV1, Engine, InitialState, PreparedWrite, ProjectionRole,
+        ProjectionSpec, PropertyEntityClass, PropertyValue, SourceId,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("duplicate-eav.sqlite");
+    let engine = Engine::open(&db_path).unwrap().engine;
+    engine
+        .configure_projections(
+            &[ProjectionSpec {
+                name: "tag".into(),
+                roles: BTreeSet::from([ProjectionRole::Filterable]),
+                source: None,
+                fts: None,
+                vector: None,
+                entity_class: PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .unwrap();
+
+    let make_node = |id: &str, val: &str| {
+        let mut props = BTreeMap::new();
+        props.insert("tag".into(), PropertyValue::String(val.into()));
+        PreparedWrite::Node {
+            kind: "note".into(),
+            body: format!("body for {id}"),
+            source_id: SourceId::new("src-eav").unwrap(),
+            logical_id: Some(id.into()),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(props),
+        }
+    };
+    engine.write(&[make_node("n1", "alpha"), make_node("n2", "beta")]).unwrap();
+    engine.close().unwrap();
+
+    let (wc1, wc2) = {
+        let conn = Connection::open(&db_path).unwrap();
+        let w1: i64 = conn
+            .query_row("SELECT write_cursor FROM canonical_nodes WHERE logical_id='n1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let w2: i64 = conn
+            .query_row("SELECT write_cursor FROM canonical_nodes WHERE logical_id='n2'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        // Insert 4 extra duplicate `canonical_attributes` rows for declared `tag` on `n1`
+        // (total 5 rows) plus undeclared `noise` rows in both `canonical_attributes` and
+        // `canonical_property_values`.
+        for i in 0..4 {
+            conn.execute(
+                "INSERT INTO canonical_attributes(write_cursor, attr_name, attr_value) \
+                 VALUES (?1, 'tag', ?2)",
+                rusqlite::params![w1, format!("alpha-dup-{i}")],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO canonical_attributes(write_cursor, attr_name, attr_value) \
+                 VALUES (?1, 'undeclared_noise', ?2)",
+                rusqlite::params![w1, format!("noise-{i}")],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO canonical_property_values(\
+                entity_class, write_cursor, attr_name, value_type, text_val, num_val, bool_val\
+             ) VALUES ('node', ?1, 'undeclared_pv', 'string', 'ignored', NULL, NULL)",
+            [w1],
+        )
+        .unwrap();
+
+        // Direct bounded-loader invariants: at most 2 values per declared EAV key, zero
+        // undeclared keys loaded for either EAV or PV.
+        let declared = BTreeSet::from(["tag"]);
+        let eav1 = load_bounded_eav_for_node(&conn, w1, &declared).unwrap();
+        assert_eq!(eav1.keys().copied().collect::<Vec<_>>(), vec!["tag"]);
+        assert_eq!(eav1["tag"].len(), 2, "duplicate EAV rows must be capped at 2");
+        let pv1 = load_declared_pv_for_node(&conn, w1, &declared).unwrap();
+        assert_eq!(pv1.keys().copied().collect::<Vec<_>>(), vec!["tag"]);
+        (w1, w2)
+    };
+
+    // Unbounded and bounded `--resume` must emit the exact same ordered findings.
+    let unb = inspect_data_plane_integrity(
+        &db_path,
+        DataPlaneIntegrityRequestV1::new_unbounded(
+            Some(vec![DataPlaneIntegrityCheckV1::ActiveSearchableOrphans]),
+            100,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(unb.complete);
+
+    let mut cursor: Option<String> = None;
+    let mut paged = Vec::new();
+    loop {
+        let mut req = DataPlaneIntegrityRequestV1::new(
+            vec![DataPlaneIntegrityCheckV1::ActiveSearchableOrphans],
+            1,
+            100,
+        )
+        .unwrap();
+        if let Some(tok) = cursor.take() {
+            req = req.with_resume_cursor(tok);
+        }
+        let res = inspect_data_plane_integrity(&db_path, req).unwrap();
+        paged.extend(res.findings);
+        if res.complete {
+            break;
+        }
+        cursor = res.next_cursor;
+    }
+
+    assert_eq!(unb.findings, paged, "bounded and unbounded EAV findings must match 1-to-1");
+    assert!(
+        unb.findings.iter().any(|f| {
+            f.code == DataPlaneIntegrityFindingCodeV1::SearchProjectionIdentityMismatch
+                && f.write_cursor == Some(wc1 as u64)
+        }),
+        "expected SearchProjectionIdentityMismatch for duplicate EAV owner wc1={wc1}: {:?}",
+        unb.findings
+    );
+    assert!(
+        !unb.findings.iter().any(|f| f.write_cursor == Some(wc2 as u64)),
+        "clean owner wc2={wc2} must have no findings: {:?}",
+        unb.findings
+    );
+}

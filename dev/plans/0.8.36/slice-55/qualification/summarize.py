@@ -14,6 +14,85 @@ def sha(path):
         return hashlib.file_digest(src, "sha256").hexdigest()
 
 
+def verify_canonical_scopes(db_path, expected_scopes, migrated=False):
+    """Independently verify canonical scope counts, optional migration sentinel, and zero debt."""
+    db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        actual = dict(
+            db.execute("SELECT scope,count(*) FROM canonical_nodes GROUP BY scope")
+        )
+        expected = dict(expected_scopes)
+        if migrated:
+            expected[""] = 1
+            assert db.execute(
+                "SELECT body FROM canonical_nodes WHERE scope='' AND logical_id='migration-sentinel'"
+            ).fetchone() == ("durable preupgrade sentinel",)
+        assert actual == expected, (actual, expected)
+        assert not db.execute(
+            "SELECT 1 FROM _fathomdb_open_state WHERE key='_fathomdb_physical_erasure'"
+        ).fetchone()
+        return actual
+    finally:
+        db.close()
+
+
+def run_offline_doctors(cli, db_path, out_dir=None):
+    """Run both `check-integrity --full` and `data-plane-integrity --unbounded`, failing closed."""
+    check_cmd = [
+        cli,
+        "doctor",
+        "check-integrity",
+        "--full",
+        "--json",
+        str(db_path),
+    ]
+    check_res = subprocess.run(check_cmd, capture_output=True, text=True, timeout=180)
+    check_doc = json.loads(check_res.stdout)
+    assert check_doc["verb"] == "check-integrity", check_doc
+    check_clean = check_res.returncode == 0 and all(
+        check_doc[section]["status"] == "clean" and check_doc[section]["findings"] == []
+        for section in ("physical", "logical", "semantic")
+    )
+
+    dpi_cmd = [
+        cli,
+        "doctor",
+        "data-plane-integrity",
+        "--unbounded",
+        "--json",
+        str(db_path),
+    ]
+    dpi_res = subprocess.run(dpi_cmd, capture_output=True, text=True, timeout=300)
+    dpi_doc = json.loads(dpi_res.stdout)
+    assert (
+        dpi_doc.get("schemaVersion") == "fathomdb.doctor.data-plane-integrity.v1"
+    ), dpi_doc
+    dpi_report = dpi_doc.get("report") or {}
+    dpi_clean = (
+        dpi_res.returncode == 0
+        and dpi_doc.get("status") == "clean"
+        and dpi_report.get("complete") is True
+        and dpi_report.get("findings") == []
+    )
+
+    payload = {
+        "offline_doctor_exit": check_res.returncode,
+        "offline_doctor_clean": check_clean,
+        "offline_doctor": check_doc,
+        "offline_dpi_exit": dpi_res.returncode,
+        "offline_dpi_clean": dpi_clean,
+        "offline_dpi": dpi_doc,
+    }
+    if out_dir is not None:
+        doctor_path = out_dir / "doctor.json"
+        dpi_path = out_dir / "doctor-dpi.json"
+        doctor_path.write_text(check_res.stdout)
+        dpi_path.write_text(dpi_res.stdout)
+        payload["offline_doctor_sha256"] = sha(doctor_path)
+        payload["offline_dpi_sha256"] = sha(dpi_path)
+    return payload
+
+
 def summary(lane):
     result = json.loads((lane / "result.json").read_text())
     active, overlap = set(), Counter()
@@ -85,24 +164,10 @@ def summary(lane):
     assert result["checkpoint"] == [0, 0, 0] and result["integrity"] == ["ok"]
     assert result["red"] == result["blue"] == 5000 and result["erased_remaining"] == 0
     assert all(v < 120 for v in result["longest_gap"].values())
-    db = sqlite3.connect(f"file:{lane / 'store.sqlite'}?mode=ro", uri=True)
-    try:
-        actual = dict(
-            db.execute("SELECT scope,count(*) FROM canonical_nodes GROUP BY scope")
-        )
-        expected = {"blue": 5000, "red": 5000 + 2 * len(writer) + 2 * len(maintenance)}
-        if lane.name.endswith("-migrated"):
-            expected[""] = 1
-            assert db.execute(
-                "SELECT body FROM canonical_nodes WHERE scope='' AND logical_id='migration-sentinel'"
-            ).fetchone() == ("durable preupgrade sentinel",)
-        assert actual == expected, (actual, expected)
-        assert not db.execute(
-            "SELECT 1 FROM _fathomdb_open_state WHERE key='_fathomdb_physical_erasure'"
-        ).fetchone()
-        result["independent_canonical_scopes"] = actual
-    finally:
-        db.close()
+    expected = {"blue": 5000, "red": 5000 + 2 * len(writer) + 2 * len(maintenance)}
+    result["independent_canonical_scopes"] = verify_canonical_scopes(
+        lane / "store.sqlite", expected, migrated=lane.name.endswith("-migrated")
+    )
     result.update(
         overlap_seconds={n: round(v, 2) for n, v in sorted(overlap.items())},
         max_interval_overlap=max_overlap,
@@ -127,28 +192,14 @@ if __name__ == "__main__":
         native_sha256=args.native_sha256,
         cli_sha256=sha(Path(args.cli)),
     )
-    if args.cli:
-        command = [
-            args.cli,
-            "doctor",
-            "check-integrity",
-            "--full",
-            "--json",
-            str(args.lane / "store.sqlite"),
-        ]
-        res = subprocess.run(command, capture_output=True, text=True, timeout=180)
-        (args.lane / "doctor.json").write_text(res.stdout)
-        d = json.loads(res.stdout)
-        assert d["verb"] == "check-integrity"
-        clean = all(
-            d[section]["status"] == "clean" and d[section]["findings"] == []
-            for section in ("physical", "logical", "semantic")
-        )
-        receipt.update(
-            offline_doctor_exit=res.returncode,
-            offline_doctor_clean=clean,
-            offline_doctor=d,
-            offline_doctor_sha256=sha(args.lane / "doctor.json"),
-        )
+    doctors = run_offline_doctors(args.cli, args.lane / "store.sqlite", args.lane)
+    receipt.update(doctors)
     (args.lane / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
-    assert clean and res.returncode == 0, (res.returncode, d)
+    assert doctors["offline_doctor_clean"] and doctors["offline_doctor_exit"] == 0, (
+        doctors["offline_doctor_exit"],
+        doctors["offline_doctor"],
+    )
+    assert doctors["offline_dpi_clean"] and doctors["offline_dpi_exit"] == 0, (
+        doctors["offline_dpi_exit"],
+        doctors["offline_dpi"],
+    )

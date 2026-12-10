@@ -46,6 +46,60 @@ def opened(db, scope):
     )
 
 
+def verify_shared_vector_survivors(query_all, peers):
+    """Verify every shared-chunk survivor keeps its exact slot, logical_id, and f32 bytes."""
+    for chunk_id, slot, logical, digest in peers:
+        retained = query_all(
+            "SELECT n.logical_id,v.embedding FROM _fathomdb_vector_row_loc l "
+            "JOIN canonical_nodes n ON n.write_cursor=l.rowid "
+            "JOIN _fathomdb_vector_f32 v USING(rowid) WHERE chunk_id=? AND slot=?",
+            (chunk_id, slot),
+        )
+        assert (
+            len(retained) == 1
+            and retained[0][0] == logical
+            and hashlib.sha256(retained[0][1]).hexdigest() == digest
+        ), (logical, chunk_id, slot)
+
+
+def verify_page_batch(engine, expected_scope="red", page_limit=5, list_limit=4):
+    """Verify a frozen canonical_page + read.list batch belongs strictly to `expected_scope`."""
+    prefix = f"{expected_scope}:base"
+    frozen = engine.freeze_read_context(
+        f.ReadContextV1(eligibility=f.SearchFilter(kind="chunk"))
+    )
+    page = read.canonical_page(
+        engine, "chunk", frozen, f.PageRequestV1(limit=page_limit)
+    )
+    assert len(page.items) == page_limit, len(page.items)
+    ids = [row.logical_id for row in page.items]
+    assert all(v.startswith(prefix) for v in ids), (expected_scope, ids)
+    assert len(set(ids)) == len(ids), ids
+    rows = read.list(engine, "chunk", limit=list_limit)
+    assert len(rows) == list_limit and all(
+        row.logical_id.startswith(prefix) for row in rows
+    ), (expected_scope, [row.logical_id for row in rows])
+    return ids
+
+
+def verify_canonical_page_resume(engine, expected_ids, page_size=5, pages=3):
+    """Walk `pages` sequential frozen canonical pages and verify exact manifest equality."""
+    context = engine.freeze_read_context(f.ReadContextV1())
+    cursor = None
+    observed = []
+    for _ in range(pages):
+        result = read.canonical_page(
+            engine, "chunk", context, f.PageRequestV1(limit=page_size, cursor=cursor)
+        )
+        assert result.next_cursor, "expected continuation cursor"
+        observed.extend(row.logical_id for row in result.items)
+        cursor = result.next_cursor
+    assert observed == expected_ids, (
+        f"ordered page resume mismatch: actual={observed} expected={expected_ids}"
+    )
+    return observed
+
+
 def seed_store(db, count):
     for scope in ("blue", "red"):
         engine = opened(db, scope)
@@ -345,16 +399,7 @@ def run(args):
                                 )[0][0]
                                 == 0
                             )
-                        for chunk_id, slot, logical, digest in peers:
-                            retained = observer.all(
-                                "SELECT n.logical_id,v.embedding FROM _fathomdb_vector_row_loc l JOIN canonical_nodes n ON n.write_cursor=l.rowid JOIN _fathomdb_vector_f32 v USING(rowid) WHERE chunk_id=? AND slot=?",
-                                (chunk_id, slot),
-                            )
-                            assert (
-                                len(retained) == 1
-                                and retained[0][0] == logical
-                                and hashlib.sha256(retained[0][1]).hexdigest() == digest
-                            ), (logical, chunk_id, slot)
+                        verify_shared_vector_survivors(observer.all, peers)
                     assert all(read.get(engine, sid) is None for sid in ids)
 
                     record(
@@ -370,22 +415,7 @@ def run(args):
                 else:
                     try:
                         if actor == "page":
-                            frozen = engine.freeze_read_context(
-                                f.ReadContextV1(
-                                    eligibility=f.SearchFilter(kind="chunk")
-                                )
-                            )
-                            page = read.canonical_page(
-                                engine, "chunk", frozen, f.PageRequestV1(limit=5)
-                            )
-                            assert len(page.items) == 5
-                            ids = [row.logical_id for row in page.items]
-                            assert all(v.startswith("red:base") for v in ids), ids
-                            assert len(set(ids)) == len(ids)
-                            rows = read.list(engine, "chunk", limit=4)
-                            assert len(rows) == 4 and all(
-                                row.logical_id.startswith("red:base") for row in rows
-                            )
+                            verify_page_batch(engine, expected_scope="red")
                         else:
                             frozen = engine.freeze_read_context(
                                 f.ReadContextV1(

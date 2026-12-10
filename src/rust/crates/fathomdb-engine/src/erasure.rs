@@ -2274,6 +2274,7 @@ impl Engine {
         dependency_closure::guard_no_pending_physical(&tx)?;
 
         // Chunked bound parameters preserve embedded NUL bytes in source_ids verbatim.
+        let mut distinct_cursors = BTreeSet::new();
         let mut node_cursors = Vec::new();
         let mut erased_node_kinds = BTreeSet::new();
         let mut cursor_to_source: std::collections::HashMap<i64, String> =
@@ -2300,6 +2301,8 @@ impl Engine {
                     .map_err(|_| EngineError::Storage)?;
                 for row in rows {
                     let (cursor, kind, src) = row.map_err(|_| EngineError::Storage)?;
+                    distinct_cursors.insert(cursor);
+                    physical_erasure::check_target_cursor_count(distinct_cursors.len())?;
                     node_cursors.push(cursor);
                     erased_node_kinds.insert(kind);
                     cursor_to_source.insert(cursor, src);
@@ -2318,18 +2321,15 @@ impl Engine {
                     .map_err(|_| EngineError::Storage)?;
                 for row in rows {
                     let (cursor, kind) = row.map_err(|_| EngineError::Storage)?;
+                    distinct_cursors.insert(cursor);
+                    physical_erasure::check_target_cursor_count(distinct_cursors.len())?;
                     edge_cursors.push(cursor);
                     erased_edge_kinds.insert(kind);
                 }
             }
         }
 
-        // Enforce `MAX_TARGET_CURSORS` fail-closed before provenance/body work.
-        let mut affected_cursors: Vec<i64> =
-            node_cursors.iter().chain(edge_cursors.iter()).copied().collect();
-        affected_cursors.sort_unstable();
-        affected_cursors.dedup();
-        physical_erasure::check_target_cursor_count(affected_cursors.len())?;
+        let affected_cursors: Vec<i64> = distinct_cursors.into_iter().collect();
 
         let source_rev_pairs =
             dependency_closure::source_revisions_for_cursors_grouped(&tx, scope, &node_cursors)?;

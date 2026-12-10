@@ -318,6 +318,9 @@ impl<'conn> BodyFtsStream<'conn> {
                     let (_, _, body, kind) = self.peeked.take().unwrap();
                     matched = true;
                     results.push((body, kind));
+                    if results.len() == 2 {
+                        break;
+                    }
                 }
                 _ => break,
             }
@@ -395,6 +398,9 @@ impl<'conn> PropFtsAttrStream<'conn> {
                     let (_, _, val_opt) = self.peeked.take().unwrap();
                     matched = true;
                     results.push(val_opt);
+                    if results.len() == 2 {
+                        break;
+                    }
                 }
                 _ => break,
             }
@@ -587,29 +593,25 @@ fn find_body_fts_rows(
                 *hint_started = true;
                 // Check if the immediately following row also has the same write_cursor (duplicate).
                 let mut results = vec![(p_body, p_kind)];
-                loop {
-                    let dup: Option<(Option<i64>, Option<i64>, Option<String>, Option<String>)> =
-                        connection
-                            .prepare_cached(&next_gt_sql)
-                            .map_err(|_| EngineError::Storage)?
-                            .query_row([*hint_rowid], |r| {
-                                Ok((
-                                    integer_value(r, 0),
-                                    integer_value(r, 1),
-                                    text_value(r, 2),
-                                    text_value(r, 3),
-                                ))
-                            })
-                            .optional()
-                            .map_err(|_| EngineError::Storage)?;
-                    if let Some((Some(rid2), Some(wc2), b2, k2)) = dup {
-                        if wc2 == cursor {
-                            *hint_rowid = rid2;
-                            results.push((b2, k2));
-                            continue;
-                        }
+                let dup: Option<(Option<i64>, Option<i64>, Option<String>, Option<String>)> =
+                    connection
+                        .prepare_cached(&next_gt_sql)
+                        .map_err(|_| EngineError::Storage)?
+                        .query_row([*hint_rowid], |r| {
+                            Ok((
+                                integer_value(r, 0),
+                                integer_value(r, 1),
+                                text_value(r, 2),
+                                text_value(r, 3),
+                            ))
+                        })
+                        .optional()
+                        .map_err(|_| EngineError::Storage)?;
+                if let Some((Some(rid2), Some(wc2), b2, k2)) = dup {
+                    if wc2 == cursor {
+                        *hint_rowid = rid2;
+                        results.push((b2, k2));
                     }
-                    break;
                 }
                 return Ok(results);
             }
@@ -700,6 +702,9 @@ fn find_property_fts_rows(
                 *hint_started = true;
                 matched_cursor = true;
                 results.push(p_val);
+                if results.len() == 2 {
+                    break;
+                }
                 continue;
             }
             _ => {
@@ -4957,4 +4962,57 @@ fn unbounded_and_resume_match_on_interleaved_prop_fts_and_non_adjacent_body_fts_
         "non-adjacent search_index duplicate for wc2 must emit exactly 1 finding (no double-report): {:?}",
         unb.findings
     );
+}
+
+#[cfg(test)]
+#[test]
+fn duplicate_fts_runs_retain_only_the_two_members_needed_for_classification() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("duplicate-runs.sqlite");
+    crate::Engine::open(&path).unwrap().engine.close().unwrap();
+    let conn = Connection::open(path).unwrap();
+    for cursor in [7, 7, 7, 7, 8] {
+        conn.execute(
+            "INSERT INTO search_index(write_cursor,body,kind) VALUES (?1,'body','doc')",
+            [cursor],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO property_search_index(write_cursor,attr_name,attr_value) VALUES (?1,'tag','blue')",
+            [cursor],
+        )
+        .unwrap();
+    }
+
+    let mut body_stmt = conn
+        .prepare("SELECT rowid,write_cursor,body,kind FROM search_index ORDER BY rowid")
+        .unwrap();
+    let mut body = BodyFtsStream::new(&mut body_stmt).unwrap();
+    let mut prop_stmt = conn
+        .prepare("SELECT rowid,write_cursor,attr_value FROM property_search_index WHERE attr_name=?1 ORDER BY rowid")
+        .unwrap();
+    let mut prop = PropFtsAttrStream::new(&mut prop_stmt, "tag").unwrap();
+    let (mut body_hint, mut body_started) = (0, false);
+    let (mut prop_hint, mut prop_started, mut prop_eof) = (0, false, false);
+    for (cursor, expected) in [(7, 2), (8, 1), (9, 0)] {
+        let lengths = [
+            body.take_rows_for_cursor(&conn, "search_index", cursor).unwrap().len(),
+            prop.take_rows_for_cursor(&conn, cursor).unwrap().len(),
+            find_body_fts_rows(&conn, "search_index", cursor, &mut body_hint, &mut body_started)
+                .unwrap()
+                .len(),
+            find_property_fts_rows(
+                &conn,
+                cursor,
+                "tag",
+                &mut prop_hint,
+                &mut prop_started,
+                &mut prop_eof,
+                true,
+            )
+            .unwrap()
+            .len(),
+        ];
+        assert_eq!(lengths, [expected; 4], "cursor {cursor}");
+    }
 }

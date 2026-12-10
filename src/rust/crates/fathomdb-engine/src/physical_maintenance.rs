@@ -474,6 +474,94 @@ mod tests {
     }
 
     #[test]
+    fn autonomous_worker_restarts_merge_budget_after_an_aborted_unit() {
+        use rusqlite::trace::{TraceEvent, TraceEventCodes};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("worker-retry.sqlite");
+        let engine = Engine::open(&path).unwrap().engine;
+        let budgets = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&budgets);
+        let aborted = Arc::new(AtomicBool::new(false));
+        let injected = Arc::clone(&aborted);
+        let finalizing_failed = Arc::new(AtomicBool::new(false));
+        let finalizing = Arc::clone(&finalizing_failed);
+        {
+            let mut guard = engine.connection.lock().unwrap();
+            let c = guard.as_mut().unwrap();
+            c.trace_v2(
+                TraceEventCodes::SQLITE_TRACE_STMT,
+                Some(move |event: TraceEvent<'_>| {
+                    if std::thread::current().name() != Some("fathomdb-physical-cleanup") {
+                        return;
+                    }
+                    let TraceEvent::Stmt(stmt, sql) = event else { return };
+                    if !sql.contains("VALUES('merge',?1)") {
+                        return;
+                    }
+                    let Some(expanded) = stmt.expanded_sql() else { return };
+                    let Some((_, arg)) = expanded.rsplit_once("'merge',") else { return };
+                    let Ok(pages) = arg.trim_end_matches(')').parse::<i64>() else { return };
+                    observed.lock().unwrap().push(pages.abs());
+                    if pages.abs() > physical_erasure::INITIAL_ADAPTIVE_SANITIZE_MERGE_PAGES
+                        && !injected.load(Ordering::Acquire)
+                    {
+                        let witness = Arc::clone(&injected);
+                        crate::test_hooks::physical_erasure_hooks::arm(
+                            "before_sanitation_commit",
+                            Box::new(move || {
+                                witness.store(true, Ordering::Release);
+                                Err(EngineError::Storage)
+                            }),
+                        );
+                    } else if injected.load(Ordering::Acquire)
+                        && !finalizing.load(Ordering::Acquire)
+                    {
+                        let witness = Arc::clone(&finalizing);
+                        crate::test_hooks::physical_erasure_hooks::arm(
+                            "before_completion_commit",
+                            Box::new(move || {
+                                witness.store(true, Ordering::Release);
+                                Err(EngineError::Storage)
+                            }),
+                        );
+                    }
+                }),
+            )
+            .unwrap();
+        }
+        for job in ["first", "second"] {
+            let start = budgets.lock().unwrap().len();
+            crate::test_hooks::physical_erasure_hooks::arm(
+                "after_delete_commit",
+                Box::new(|| Err(EngineError::Storage)),
+            );
+            assert!(engine.erase_source(job).is_err());
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                let guard = engine.connection.lock().unwrap();
+                if !physical_erasure::active(guard.as_ref().unwrap()).unwrap() {
+                    break;
+                }
+                drop(guard);
+                assert!(Instant::now() < deadline, "unresolved worker debt");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let pages = budgets.lock().unwrap();
+            let run = &pages[start..];
+            assert_eq!(run.first(), Some(&64), "{job}: {run:?}");
+            if job == "first" {
+                let pos = run.iter().position(|&p| p > 64).expect("worker ramped");
+                assert_eq!(run.get(pos + 1), Some(&64), "{run:?}");
+                assert!(aborted.load(Ordering::Acquire));
+                assert!(finalizing_failed.load(Ordering::Acquire));
+            }
+        }
+        engine.close().unwrap();
+        Engine::open(&path).unwrap().engine.close().unwrap();
+    }
+
+    #[test]
     fn adaptive_sanitize_merge_pages_resets_immediately_on_error_and_completion() {
         let initial = physical_erasure::INITIAL_ADAPTIVE_SANITIZE_MERGE_PAGES;
         // Fast partial unit (`Ok(false)`) grows batch size.

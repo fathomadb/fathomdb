@@ -583,6 +583,19 @@ fn blast_audit_p2_1_erase_fails_closed_when_derived_artifact_revision_missing_wi
                 .unwrap(),
         )
         .unwrap();
+    engine
+        .write(&[PreparedWrite::Node {
+            logical_id: Some("unrelated-control".into()),
+            kind: "doc".into(),
+            body: "kept on rollback".into(),
+            source_id: SourceId::new("sibling").unwrap(),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+        }])
+        .unwrap();
     engine.close().unwrap();
 
     // Corrupt DB: delete the derived artifact's `_fathomdb_artifact_revisions` row while leaving
@@ -605,4 +618,67 @@ fn blast_audit_p2_1_erase_fails_closed_when_derived_artifact_revision_missing_wi
         "erase_sources must fail closed with EngineError::Storage instead of orphaning _fathomdb_source_dependencies, got {res:?}"
     );
     engine.close().unwrap();
+
+    for missing_source_revision in [false, true] {
+        let conn = Connection::open(&db).unwrap();
+        if missing_source_revision {
+            assert_eq!(
+                conn.execute(
+                    "DELETE FROM _fathomdb_artifact_revisions WHERE revision_id='src-rev-p21'",
+                    []
+                )
+                .unwrap(),
+                1
+            );
+        }
+        let snapshot = |c: &Connection| -> (i64, i64, i64, i64) {
+            c.query_row("SELECT
+                (SELECT count(*) FROM canonical_nodes WHERE logical_id='unrelated-control' AND body='kept on rollback'),
+                (SELECT count(*) FROM _fathomdb_source_dependencies),
+                (SELECT count(*) FROM _fathomdb_source_links),
+                (SELECT count(*) FROM _fathomdb_open_state WHERE key='_fathomdb_physical_erasure')",
+                [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap()
+        };
+        let before = snapshot(&conn);
+        assert_eq!((before.0, before.1, before.3), (1, 1, 0));
+        drop(conn);
+        let engine = open_test_engine(&db);
+        assert!(matches!(engine.erase_sources(&["sibling", "src:p21"]), Err(EngineError::Storage)));
+        engine.close().unwrap();
+        assert_eq!(snapshot(&Connection::open(&db).unwrap()), before);
+    }
+}
+
+#[test]
+fn oversized_batch_refuses_as_soon_as_distinct_target_count_exceeds_cap() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("oversized-batch.sqlite");
+    open_test_engine(&db).close().unwrap();
+    let connection = Connection::open(&db).unwrap();
+    connection
+        .execute_batch(
+            "WITH RECURSIVE owners(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM owners WHERE i<20000)
+             INSERT INTO canonical_nodes(write_cursor,scope,kind,row_kind,logical_id,source_id,body,state)
+             SELECT i,'','doc','leaf',CAST(i AS TEXT),'oversized','retained','active' FROM owners",
+        )
+        .unwrap();
+    drop(connection);
+
+    let engine = open_test_engine(&db);
+    let err = engine.erase_sources(&["oversized", "absent"]).unwrap_err();
+    match err {
+        EngineError::ErasureIncomplete { stage, detail } => {
+            assert_eq!(stage, "physical_admission");
+            assert!(detail.contains("measured=16385 cap=16384"), "{detail}");
+        }
+        other => panic!("expected target cursor cap, got {other:?}"),
+    }
+    engine.close().unwrap();
+    let connection = Connection::open(db).unwrap();
+    let count: i64 = connection
+        .query_row("SELECT count(*) FROM canonical_nodes WHERE source_id='oversized'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 20_000);
 }

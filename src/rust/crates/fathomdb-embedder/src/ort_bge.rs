@@ -21,13 +21,13 @@
 use std::path::Path;
 use std::sync::Mutex;
 
+use crate::bge_tokenizer::BgeTokenizer;
 use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 use ort::execution_providers::{
     CPUExecutionProvider, CUDAExecutionProvider, ExecutionProvider, ExecutionProviderDispatch,
 };
 use ort::session::Session;
 use ort::value::Tensor;
-use tokenizers::{Tokenizer, TruncationParams};
 
 use crate::{
     CudaDeviceInfo, DeviceResolution, DeviceResolutionError, DeviceResolutionReason,
@@ -54,10 +54,6 @@ pub const ORT_BGE_EMBEDDER_DIM: u32 = 384;
 /// asset digest is appended (`+onnx-<hex>`) so the identity self-describes the
 /// bytes that were opened (see [`derive_asset_revision`]).
 const HF_REVISION: &str = "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a";
-
-/// Tokenizer truncation ceiling — BGE-small's 512-slot learned position
-/// embeddings, identical to the candle path (`candle_bge::MAX_SEQUENCE_TOKENS`).
-const MAX_SEQUENCE_TOKENS: usize = 512;
 
 /// Sentence-vector pooling. Mirrors `candle_bge::Pooling`. Default is
 /// [`OrtPooling::Cls`] — the model-native, CLS-corrected mode the candle
@@ -309,7 +305,7 @@ fn derive_asset_revision(
 /// this backend targets.
 pub struct OrtBgeEmbedder {
     identity: EmbedderIdentity,
-    tokenizer: Tokenizer,
+    tokenizer: BgeTokenizer,
     session: Mutex<Session>,
     pooling: OrtPooling,
     /// The effective ORT execution provider this session was built with.
@@ -384,14 +380,8 @@ impl OrtBgeEmbedder {
         tokenizer_path: &Path,
         resolution: DeviceResolution,
     ) -> Result<Self, EmbedderError> {
-        let mut tokenizer =
-            Tokenizer::from_file(tokenizer_path).map_err(|e| err("tokenizer load", e))?;
-        tokenizer
-            .with_truncation(Some(TruncationParams {
-                max_length: MAX_SEQUENCE_TOKENS,
-                ..Default::default()
-            }))
-            .map_err(|e| err("tokenizer truncation", e))?;
+        let tokenizer =
+            BgeTokenizer::from_file(tokenizer_path).map_err(|e| err("tokenizer load", e))?;
 
         let (session, device_resolution) = build_session_with_device_resolution(resolution, |p| {
             Session::builder()?
@@ -455,10 +445,7 @@ impl Embedder for OrtBgeEmbedder {
     }
 
     fn embed(&self, input: &str) -> Result<Vector, EmbedderError> {
-        let input_slice =
-            crate::bert_pretruncate::pretruncate_for_bert(input, MAX_SEQUENCE_TOKENS + 8);
-        let encoding =
-            self.tokenizer.encode_fast(input_slice, true).map_err(|e| err("tokenize", e))?;
+        let encoding = self.tokenizer.encode_fast(input).map_err(|e| err("tokenize", e))?;
         let ids: Vec<i64> = encoding.get_ids().iter().map(|&x| i64::from(x)).collect();
         let mask: Vec<i64> = encoding.get_attention_mask().iter().map(|&x| i64::from(x)).collect();
         let len = ids.len();
@@ -835,6 +822,52 @@ mod tests {
                 "the two asset roles must not be interchangeable"
             );
         }
+    }
+
+    #[test]
+    fn caller_tokenizer_equivalent_inputs_produce_identical_onnx_vectors() {
+        use tokenizers::normalizers::BertNormalizer;
+        use tokenizers::{Tokenizer, TruncationParams};
+
+        use super::{OrtBgeEmbedder, OrtProvider};
+        use fathomdb_embedder_api::Embedder;
+
+        let (Ok(_), Ok(model), Ok(tok)) = (
+            std::env::var("ORT_DYLIB_PATH"),
+            std::env::var("FATHOMDB_ONNX_MODEL_PATH"),
+            std::env::var("FATHOMDB_ONNX_TOKENIZER_PATH"),
+        ) else {
+            crate::live::require_live_or_skip("custom tokenizer test requires the CPU ONNX assets");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tokenizer.json");
+        let mut tokenizer = Tokenizer::from_file(tok).unwrap();
+        tokenizer.with_normalizer(Some(BertNormalizer::new(true, false, None, true)));
+        tokenizer
+            .with_truncation(Some(TruncationParams { max_length: 512, ..Default::default() }))
+            .unwrap();
+        tokenizer.save(&path, false).unwrap();
+
+        let tail = "alpha ".repeat(600);
+        let original = format!("{} {tail}", "中".repeat(600));
+        let equivalent = format!("[UNK] {tail}");
+        let expected = tokenizer.encode(equivalent.as_str(), true).unwrap();
+        let actual = tokenizer.encode(original.as_str(), true).unwrap();
+        assert_eq!(expected.len(), 512);
+        assert_eq!(actual.get_ids(), expected.get_ids());
+        assert_eq!(actual.get_attention_mask(), expected.get_attention_mask());
+        assert_eq!(actual.get_type_ids(), expected.get_type_ids());
+
+        let embedder = OrtBgeEmbedder::from_files_with_provider(
+            std::path::Path::new(&model),
+            &path,
+            OrtProvider::Cpu,
+        )
+        .unwrap();
+        let a = embedder.embed(&original).unwrap();
+        let b = embedder.embed(&equivalent).unwrap();
+        assert!(a == b, "equivalent tokenizer inputs yielded different CPU vectors");
     }
 
     /// R-ONNX-1 real-vector test — runs FOR REAL against the offline ONNX asset

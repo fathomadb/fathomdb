@@ -29,11 +29,11 @@ compile_error!("fathomdb-embedder default path requires a little-endian target")
 
 use std::path::Path;
 
+use crate::bge_tokenizer::BgeTokenizer;
 use candle_core::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
 use candle_transformers::models::bert::{BertModel, Config as BertConfig};
 use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
-use tokenizers::{Tokenizer, TruncationParams};
 
 use crate::{
     diagnose_gpu,
@@ -55,15 +55,6 @@ pub const DEFAULT_EMBEDDER_NAME: &str = "fathomdb-bge-small-en-v1.5";
 /// Output dimension for `bge-small-en-v1.5`. Must match the hidden_size
 /// field of the pinned `config.json`; `new()` enforces this at runtime.
 pub const DEFAULT_EMBEDDER_DIM: u32 = 384;
-
-/// Maximum sequence length (in tokens, INCLUDING the `[CLS]`/`[SEP]`
-/// specials) the tokenizer truncates to. BGE-small's learned position
-/// embeddings have exactly 512 slots (`config.json` `max_position_
-/// embeddings`); feeding a longer sequence trips an out-of-bounds
-/// index-select inside `BertModel::forward`. Per
-/// `dev/design/embedder-decision.md` §2.1 the tokenizer runs with
-/// `truncation True` / max 512.
-const MAX_SEQUENCE_TOKENS: usize = 512;
 
 /// Sentence-vector pooling strategy. `bge-small-en-v1.5` ships
 /// `1_Pooling/config.json` with `pooling_mode_cls_token: true`, i.e. it is a
@@ -174,7 +165,7 @@ fn cls_pool(hidden: &Tensor) -> candle_core::Result<Tensor> {
 /// Default embedder backed by `candle-transformers` BERT.
 pub struct CandleBgeEmbedder {
     identity: EmbedderIdentity,
-    tokenizer: Tokenizer,
+    tokenizer: BgeTokenizer,
     model: BertModel,
     device: Device,
     pooling: Pooling,
@@ -684,13 +675,7 @@ impl CandleBgeEmbedder {
             // tokenizer truncates AND re-applies `[SEP]` correctly (a raw token
             // truncate would drop the trailing special token). Without this a
             // >512-token document errors with "index-select invalid index 512".
-            let mut tokenizer = Tokenizer::from_file(&weights.tokenizer_json_path)
-                .map_err(|e| EmbedderLoadError::TokenizerLoad { source: e })?;
-            tokenizer
-                .with_truncation(Some(TruncationParams {
-                    max_length: MAX_SEQUENCE_TOKENS,
-                    ..Default::default()
-                }))
+            let tokenizer = BgeTokenizer::from_file(&weights.tokenizer_json_path)
                 .map_err(|e| EmbedderLoadError::TokenizerLoad { source: e })?;
 
             // 3. mmap safetensors on the explicitly resolved device.
@@ -753,19 +738,10 @@ impl Embedder for CandleBgeEmbedder {
     }
 
     fn truncation_offset(&self, input: &str) -> Result<Option<usize>, EmbedderError> {
-        let input_slice =
-            crate::bert_pretruncate::pretruncate_for_bert(input, MAX_SEQUENCE_TOKENS + 8);
-        let mut encoding = self
+        let encoding = self
             .tokenizer
-            .encode(input_slice, true)
+            .encode_with_offsets(input)
             .map_err(|error| EmbedderError::Failed { message: format!("tokenize: {error}") })?;
-        if input_slice.len() < input.len() && encoding.get_overflowing().is_empty() {
-            // Defensive fallback: unreachable by construction, guarantees exactness.
-            encoding = self
-                .tokenizer
-                .encode(input, true)
-                .map_err(|error| EmbedderError::Failed { message: format!("tokenize: {error}") })?;
-        }
         if encoding.get_overflowing().is_empty() {
             return Ok(Some(input.len()));
         }
@@ -791,11 +767,9 @@ impl Embedder for CandleBgeEmbedder {
             // println/eprintln/dbg in this function. Errors travel up via
             // the return value only.
 
-            let input_slice =
-                crate::bert_pretruncate::pretruncate_for_bert(input, MAX_SEQUENCE_TOKENS + 8);
             let encoding = self
                 .tokenizer
-                .encode_fast(input_slice, true)
+                .encode_fast(input)
                 .map_err(|e| EmbedderError::Failed { message: format!("tokenize: {e}") })?;
 
             let ids: Vec<u32> = encoding.get_ids().to_vec();
@@ -841,15 +815,9 @@ impl Embedder for CandleBgeEmbedder {
             // SAME per-row vectors as `embed()` (parity-locked in tests). On GPU this
             // turns minutes into seconds; on CPU it is a modest win.
 
-            let sliced: Vec<&str> = inputs
-                .iter()
-                .map(|input| {
-                    crate::bert_pretruncate::pretruncate_for_bert(input, MAX_SEQUENCE_TOKENS + 8)
-                })
-                .collect();
             let encodings = self
                 .tokenizer
-                .encode_batch_fast(sliced, true)
+                .encode_batch_fast(inputs)
                 .map_err(|e| EmbedderError::Failed { message: format!("tokenize: {e}") })?;
             let batch = inputs.len();
             // tokenizer truncation pins each row <= MAX_SEQUENCE_TOKENS, so max_len <= 512.
@@ -899,11 +867,9 @@ impl CandleBgeEmbedder {
     pub fn embed_dual_for_test(&self, input: &str) -> Result<(Vector, Vector), EmbedderError> {
         let scope = crate::cuda_operation::CudaOperation::on(&self.device, "forward");
         scope.run(crate::cuda_operation::CudaOperationError::into_embedder_error, || {
-            let input_slice =
-                crate::bert_pretruncate::pretruncate_for_bert(input, MAX_SEQUENCE_TOKENS + 8);
             let encoding = self
                 .tokenizer
-                .encode_fast(input_slice, true)
+                .encode_fast(input)
                 .map_err(|e| EmbedderError::Failed { message: format!("tokenize: {e}") })?;
             let ids: Vec<u32> = encoding.get_ids().to_vec();
             let attn: Vec<u32> = encoding.get_attention_mask().to_vec();
@@ -1007,7 +973,7 @@ mod tests {
             "Re-evaluate dev/notes/production-readiness/vector-scaling-chunking-and-index-hold-note.md: DEFAULT_EMBEDDER_NAME"
         );
         assert_eq!(
-            MAX_SEQUENCE_TOKENS, 512,
+            crate::bge_tokenizer::MAX_SEQUENCE_TOKENS, 512,
             "Re-evaluate dev/notes/production-readiness/vector-scaling-chunking-and-index-hold-note.md: MAX_SEQUENCE_TOKENS"
         );
     }

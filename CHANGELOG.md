@@ -190,6 +190,9 @@ AC-050c) gates merges against this invariant.
     and physical-erasure root once per batch, caching `post_admission` counts by
     generation, and running chunked `EXISTS(...)` residue checks instead of
     per-closure full-table scans).
+  - Use the full tokenizer input for caller-provided ONNX and Candle BGE tokenizer
+    files whose bytes differ from the pinned tokenizer. This preserves custom
+    normalization and added-token behavior for long inputs.
   - Added exact zero-drift BERT prefix pre-truncation (`pretruncate_for_bert`)
     and `encode_fast`/`encode_batch_fast` across `CandleTinyBertReranker`,
     `CandleBgeEmbedder`, and `OrtBgeEmbedder` (~100×–170× faster tokenization on

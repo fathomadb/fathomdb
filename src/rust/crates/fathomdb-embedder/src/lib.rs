@@ -38,6 +38,8 @@ pub use cuda_pool_observation::{
     feature = "onnx-embedder"
 ))]
 mod bert_pretruncate;
+#[cfg(any(feature = "default-embedder", feature = "onnx-embedder"))]
+mod bge_tokenizer;
 #[cfg(any(feature = "embed-cuda", feature = "rerank-cuda"))]
 mod cuda_lifetime;
 #[cfg(any(feature = "default-embedder", feature = "default-reranker"))]

@@ -41,6 +41,7 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use crate::bge_tokenizer::TOKENIZER_JSON_SHA256;
 use fs2::FileExt;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -69,10 +70,6 @@ pub(crate) const HF_BASE_URL: &str = "https://huggingface.co";
 /// `curl -sL <resolve-url> | sha256sum` and pinned here.
 pub(crate) const CONFIG_JSON_SHA256: &str =
     "094f8e891b932f2000c92cfc663bac4c62069f5d8af5b5278c4306aef3084750";
-
-/// sha256 of `tokenizer.json` at `HF_REVISION`.
-pub(crate) const TOKENIZER_JSON_SHA256: &str =
-    "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66";
 
 /// sha256 of `model.safetensors` at `HF_REVISION`.
 pub(crate) const MODEL_SAFETENSORS_SHA256: &str =

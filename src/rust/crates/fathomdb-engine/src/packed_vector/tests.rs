@@ -2023,3 +2023,43 @@ fn fvp_packed_attr_ne_with_prefix_multi_ne_and_contradiction_folding() {
             .is_empty());
     }
 }
+
+#[test]
+fn slice55_preselection_equal_hamming_boundary_and_sparse_lookup_widths() {
+    for mode in [QuantMode::Bin1F32, QuantMode::Bin1Sq8F32] {
+        let mut db = Connection::open_in_memory().unwrap();
+        PackedVectorStore::init_test_schema(&db, 8, 16, mode).unwrap();
+        let mut tx = db.transaction().unwrap();
+        // Every vector has the same sign bits. Hamming ties favor smaller rowids,
+        // while exact L2 and per-row constant SQ8 favor larger rowids.
+        let vectors: Vec<_> = (1..=257).map(|i| [300.0 - i as f32; 8]).collect();
+        let items: Vec<_> = vectors
+            .iter()
+            .enumerate()
+            .map(|(i, v)| PackedVecItem::active(7 * (i as i64 + 1), v))
+            .collect();
+        PackedVectorStore::upsert_batch(&mut tx, "A", "doc", &items).unwrap();
+        for width in [4, 16, 64, 256usize] {
+            for count in [width - 1, width, width + 1] {
+                let ids: Vec<_> =
+                    (1..=count as i64).rev().map(|i| i * 7).chain([7, 7, -9, 999_999]).collect();
+                let hits = PackedVectorStore::score_preselected_rowids_filtered(
+                    &tx,
+                    &ids,
+                    &PackedSearchFilter::default(),
+                    &[1.; 8],
+                    width,
+                    2,
+                    false,
+                )
+                .unwrap();
+                let best = count.min(width) as i64 * 7;
+                assert_eq!(
+                    hits.iter().map(|h| h.rowid).collect::<Vec<_>>(),
+                    [best, best - 7],
+                    "mode={mode:?} width={width} count={count}"
+                );
+            }
+        }
+    }
+}

@@ -3219,3 +3219,116 @@ fn blast_audit_p2_4_unbounded_sp11_early_exits_when_saturated_before_post_limit_
         "unbounded truncated report must not emit a resume cursor: {report:#?}"
     );
 }
+
+#[test]
+fn slice55_retired_and_legacy_receipts_still_require_a_canonical_edge() {
+    for legacy in [false, true] {
+        let (_dir, opened) = opened();
+        opened.engine.configure_vector_kind_for_test("edge_fact").unwrap();
+        opened
+            .engine
+            .write(&[canonical("root-rev", "root", "edge source"), endpoint_node("target")])
+            .unwrap();
+        let receipt = opened
+            .engine
+            .actuate(
+                ActuationBatchV1::new(
+                    "edge-op",
+                    vec![ActuationOperationV1::PutDerivedEdge(
+                        fathomdb_engine::ProvenancedEdgeV1 {
+                            kind: "mentions".into(),
+                            from: "root".into(),
+                            to: "target".into(),
+                            body: Some("edge source".into()),
+                            source_id: SourceId::new("slice55-integrity-source").unwrap(),
+                            logical_id: Some("test-edge".into()),
+                            t_valid: None,
+                            t_invalid: None,
+                            confidence: None,
+                            extractor_model_id: None,
+                            temporal_fallback: None,
+                            properties: None,
+                            provenance: WriteProvenanceV1::derived(
+                                ArtifactRevisionId::new("edge-rev").unwrap(),
+                                SourceVersionId::new("version-root-rev").unwrap(),
+                                SourceRevisionId::new("root-rev").unwrap(),
+                                SourceLocator::whole_body(),
+                                CanonicalHash::sha256(digest("edge source")).unwrap(),
+                            ),
+                        },
+                    )],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let [cursor] = receipt.pending_projection_write_cursors.as_slice() else {
+            panic!("the edge must really be pending: {receipt:?}");
+        };
+        if legacy {
+            opened.engine.execute_for_test(
+                "INSERT INTO _fathomdb_projection_generations(schema_version,generation_id,declaration_sha256,transition_boundary,role,origin,retired_boundary)
+                 SELECT 1,'pgen1:00000000000000000000000000000000',declaration_sha256,1000,'retired','legacy_unverified',1000
+                 FROM _fathomdb_projection_generations WHERE role='serving';
+                 UPDATE _fathomdb_actuation_receipts SET projection_generation_id=NULL WHERE operation_id='edge-op'"
+            ).unwrap();
+        } else {
+            opened.engine.configure_projections(&[property_spec()], &[]).unwrap();
+        }
+        assert!(finding_codes(&opened, DataPlaneIntegrityCheckV1::MutationReadiness).is_empty());
+        opened
+            .engine
+            .execute_for_test("DELETE FROM canonical_edges WHERE logical_id='test-edge'")
+            .unwrap();
+        let r = opened
+            .engine
+            .check_data_plane_integrity(request(DataPlaneIntegrityCheckV1::MutationReadiness, 10))
+            .unwrap();
+        assert_eq!(r.findings.len(), 1, "{r:?}");
+        let f = &r.findings[0];
+        assert_eq!(f.code, DataPlaneIntegrityFindingCodeV1::MutationReadinessUnavailable);
+        assert_eq!(f.operation_id.as_deref(), Some("edge-op"));
+        assert_eq!(f.write_cursor, Some(*cursor));
+        assert_eq!(f.projection_generation_id.is_none(), legacy);
+    }
+}
+
+#[test]
+fn slice55_dpi_cap_keeps_earlier_property_discovered_on_a_later_owner() {
+    use fathomdb_engine::{PropertyMap, PropertyValue};
+    let (dir, opened) = opened();
+    opened.engine.configure_projections(&[filter_spec("a"), filter_spec("z")], &[]).unwrap();
+    let mut owners = Vec::new();
+    for (index, key) in ["z", "z", "a"].into_iter().enumerate() {
+        let mut n = endpoint_node(&format!("owner-{index}"));
+        if let PreparedWrite::Node { properties, .. } = &mut n {
+            *properties =
+                Some(PropertyMap::from([(key.into(), PropertyValue::String("v".into()))]));
+        }
+        owners.push(opened.engine.write(&[n]).unwrap().cursor);
+    }
+    opened
+        .engine
+        .execute_for_test("DELETE FROM canonical_attributes WHERE attr_name IN ('a','z')")
+        .unwrap();
+    opened.engine.close().unwrap();
+    let path = dir.path().join(format!("integrity{SQLITE_SUFFIX}"));
+    let expected = [owners[2], owners[0], owners[1]];
+    for cap in [1, 2, 3, 4] {
+        let q = DataPlaneIntegrityRequestV1::new_unbounded(
+            Some(vec![DataPlaneIntegrityCheckV1::ActiveSearchableOrphans]),
+            cap,
+        )
+        .unwrap();
+        let r = fathomdb_engine::inspect_data_plane_integrity(&path, q).unwrap();
+        assert_eq!(r.complete, cap >= 3);
+        assert!(r.next_cursor.is_none());
+        assert_eq!(
+            r.findings.iter().map(|f| (f.code, f.write_cursor)).collect::<Vec<_>>(),
+            expected
+                .iter()
+                .take(cap as usize)
+                .map(|wc| (DataPlaneIntegrityFindingCodeV1::CanonicalAttributeMissing, Some(*wc)))
+                .collect::<Vec<_>>()
+        );
+    }
+}

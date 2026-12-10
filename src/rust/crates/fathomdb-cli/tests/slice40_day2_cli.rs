@@ -879,3 +879,79 @@ fn slice40_edge_endpoint_integrity_max_work_1_resume_equivalence() {
         "edge_endpoint_integrity --max-work 1 resumed findings must match --unbounded exactly"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn slice55_duplicate_owner_dpi_peak_rss_and_finding_are_independent_of_run_length() {
+    use fathomdb_engine::{
+        ProjectionFts, ProjectionRole, ProjectionSpec, PropertyEntityClass, PropertyMap,
+        PropertyValue,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let payload = "a".repeat(96 * 1024);
+    for table in ["search_index", "property_search_index"] {
+        let mut peaks = Vec::new();
+        for duplicates in [4, 512] {
+            let db = dir.path().join(format!("{table}-{duplicates}.sqlite"));
+            let engine = Engine::open(&db).unwrap().engine;
+            let mut owner = node_write("owner", &payload, "src");
+            if table == "property_search_index" {
+                engine
+                    .configure_projections(
+                        &[ProjectionSpec {
+                            name: "title".into(),
+                            roles: std::collections::BTreeSet::from([ProjectionRole::Searchable]),
+                            fts: Some(ProjectionFts::default()),
+                            vector: None,
+                            source: None,
+                            entity_class: PropertyEntityClass::Node,
+                        }],
+                        &[],
+                    )
+                    .unwrap();
+                if let PreparedWrite::Node { properties, .. } = &mut owner {
+                    *properties = Some(PropertyMap::from([(
+                        "title".into(),
+                        PropertyValue::String(payload.clone()),
+                    )]));
+                }
+            }
+            let cursor = engine.write(&[owner]).unwrap().cursor;
+            engine.close().unwrap();
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            let columns = if table == "search_index" {
+                "body,kind,write_cursor"
+            } else {
+                "attr_value,attr_name,write_cursor"
+            };
+            let sql=format!("WITH RECURSIVE copies(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM copies WHERE i<?1)
+                 INSERT INTO {table}({columns}) SELECT {columns} FROM (SELECT {columns} FROM {table} ORDER BY rowid LIMIT 1),copies");
+            assert_eq!(conn.execute(&sql, [duplicates]).unwrap(), duplicates as usize);
+            drop(conn);
+            // Measure only the doctor subprocess; SQLite fixture creation can have a higher HWM.
+            let probe=Command::new("python3").args(["-c",r#"
+import json, resource, subprocess, sys
+p = subprocess.run([sys.argv[1], "doctor", "data-plane-integrity", "--unbounded",
+                    "--check", "active_searchable_orphans", "--max-findings", "1",
+                    "--json", sys.argv[2]], capture_output=True)
+assert p.returncode == 65, (p.returncode, p.stdout, p.stderr)
+print(json.dumps([resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss, json.loads(p.stdout)["report"]]))
+"#,env!("CARGO_BIN_EXE_fathomdb")]).arg(&db).output().unwrap();
+            assert!(probe.status.success(), "{}", String::from_utf8_lossy(&probe.stderr));
+            let result: Value = serde_json::from_slice(&probe.stdout).unwrap();
+            let findings = result[1]["findings"].as_array().unwrap();
+            assert_eq!(findings.len(), 1);
+            assert_eq!(findings[0]["writeCursor"], cursor.to_string());
+            assert_eq!(findings[0]["code"], "search_projection_identity_mismatch");
+            peaks.push(result[0].as_u64().unwrap());
+        }
+        eprintln!("{table}: 4 versus 512 duplicates, peak KiB {peaks:?}");
+        assert!(
+            peaks[1].saturating_sub(peaks[0]) <= 16 * 1024,
+            "{table} duplicate-run peak RSS grew from {} to {} KiB",
+            peaks[0],
+            peaks[1]
+        );
+    }
+}

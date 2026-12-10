@@ -2524,3 +2524,156 @@ fn wp30b_relaxed_view_declared_target_predicate_matches_inline_parity() {
     assert_eq!(declared_oow, undeclared_oow);
     assert_eq!(declared_oow, vec!["t_in_window_gold".to_string(), "t_oow_gold".to_string()]);
 }
+
+#[test]
+fn slice55_historical_graph_predicates_and_self_loop_remain_scope_local() {
+    use fathomdb_engine::{EmbedderChoice, EngineConfig, ScopePolicy};
+    let dir = TempDir::new().unwrap();
+    let path = db_path(&dir, "historical-scope-local");
+    let open = |scope: &str| {
+        Engine::open_with_choice_and_config(
+            &path,
+            EmbedderChoice::None,
+            EngineConfig::default().with_scope_policy(ScopePolicy::single(scope)),
+        )
+        .unwrap()
+        .engine
+    };
+    let prop = |key: &str, v| Some(PropertyMap::from([(key.to_owned(), v)]));
+    let mut boundary = 0;
+    for scope in ["A", "B"] {
+        let engine = open(scope);
+        if scope == "A" {
+            let specs =
+                [(PropertyEntityClass::Node, "group"), (PropertyEntityClass::Edge, "admitted")]
+                    .map(|(entity_class, name)| ProjectionSpec {
+                        name: name.into(),
+                        roles: BTreeSet::from([ProjectionRole::Filterable]),
+                        fts: None,
+                        vector: None,
+                        source: None,
+                        entity_class,
+                    });
+            engine.configure_projections(&specs, &[]).unwrap();
+        }
+        let writes = [
+            node(
+                "root",
+                "seed",
+                &format!("{scope} root"),
+                prop("group", PropertyValue::String("yes".into())),
+            ),
+            node(
+                "match",
+                "fact",
+                &format!("{scope} match"),
+                prop("group", PropertyValue::String("yes".into())),
+            ),
+            node("wrong-type", "fact", "wrong", prop("group", PropertyValue::Bool(false))),
+            node("missing", "fact", "missing", None),
+            edge(
+                "loop",
+                "self",
+                "root",
+                "root",
+                None,
+                None,
+                prop("admitted", PropertyValue::Bool(true)),
+            ),
+            edge(
+                "out",
+                "link",
+                "root",
+                "match",
+                None,
+                None,
+                prop("admitted", PropertyValue::Bool(true)),
+            ),
+            edge(
+                "wrong",
+                "link",
+                "root",
+                "wrong-type",
+                None,
+                None,
+                prop("admitted", PropertyValue::Bool(true)),
+            ),
+            edge(
+                "absent",
+                "link",
+                "missing",
+                "root",
+                None,
+                None,
+                prop("admitted", PropertyValue::Bool(true)),
+            ),
+        ];
+        let cursor = engine.write(&writes).unwrap().cursor;
+        if scope == "A" {
+            boundary = cursor;
+        }
+        engine.close().unwrap();
+    }
+    let engine = open("A");
+    engine
+        .write(&[edge(
+            "out",
+            "link",
+            "root",
+            "match",
+            None,
+            None,
+            prop("admitted", PropertyValue::Bool(false)),
+        )])
+        .unwrap();
+    for direction in
+        [TraversalDirection::Outgoing, TraversalDirection::Incoming, TraversalDirection::Both]
+    {
+        let req = explicit_req(&["root"], direction, 1, 8, 50)
+            .with_target_predicates(vec![pred(
+                "group",
+                PropertyComparisonOp::Ne,
+                PropertyValue::String("no".into()),
+            )])
+            .with_edge_predicates(vec![pred(
+                "admitted",
+                PropertyComparisonOp::Eq,
+                PropertyValue::Bool(true),
+            )]);
+        if direction == TraversalDirection::Both {
+            let loop_only = req.clone().with_edge_kinds(vec!["self".into()]);
+            let past = loop_only.clone().with_as_of_write_cursor(boundary);
+            for request in [loop_only, past] {
+                let result = engine.graph_expand(&request).unwrap();
+                assert!(result.targets.is_empty());
+                assert_eq!(result.work_units, 1);
+            }
+        }
+        let historical =
+            engine.graph_expand(&req.clone().with_as_of_write_cursor(boundary)).unwrap();
+        let bodies: Vec<_> = historical.targets.iter().map(|t| t.body.as_str()).collect();
+        if direction == TraversalDirection::Incoming {
+            assert!(bodies.is_empty());
+        } else {
+            assert_eq!(bodies, ["A match"]);
+        }
+        assert!(engine.graph_expand(&req).unwrap().targets.is_empty());
+    }
+    let engine_b = {
+        engine.close().unwrap();
+        open("B")
+    };
+    let req = explicit_req(&["root"], TraversalDirection::Both, 1, 8, 50)
+        .with_target_predicates(vec![pred(
+            "group",
+            PropertyComparisonOp::Ne,
+            PropertyValue::String("no".into()),
+        )])
+        .with_edge_predicates(vec![pred(
+            "admitted",
+            PropertyComparisonOp::Eq,
+            PropertyValue::Bool(true),
+        )]);
+    let b = engine_b.graph_expand(&req).unwrap();
+    assert_eq!(b.targets.iter().map(|t| t.body.as_str()).collect::<Vec<_>>(), ["B match"]);
+}

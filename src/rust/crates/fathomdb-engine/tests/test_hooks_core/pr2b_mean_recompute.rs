@@ -167,17 +167,54 @@ fn subtract(v: &[f32], mean: &[f32]) -> Vec<f32> {
 }
 
 #[cfg(feature = "operator")]
-fn quantize_binary(conn: &Connection, vec: &[f32]) -> Vec<u8> {
-    let json = serde_json::to_string(vec).expect("json");
-    conn.query_row("SELECT vec_quantize_binary(vec_f32(?1))", [json], |r| r.get::<_, Vec<u8>>(0))
-        .expect("vec_quantize_binary")
+fn quantize_binary(vec: &[f32]) -> Vec<u8> {
+    let mut out = vec![0u8; vec.len().div_ceil(8)];
+    for (i, &v) in vec.iter().enumerate() {
+        if v > 0.0 {
+            out[i >> 3] |= 1u8 << (i & 7);
+        }
+    }
+    out
+}
+
+/// Read every live Path A vector `(rowid, raw_f32_blob, packed_1bit_blob)` directly
+/// from `_fathomdb_vector_row_loc`, `_fathomdb_vector_f32`, and `_fathomdb_vector_chunks`.
+#[cfg(feature = "operator")]
+fn read_packed_vectors(conn: &Connection) -> Vec<(i64, Vec<u8>, Vec<u8>)> {
+    let bin_bytes = (DIM as usize).div_ceil(8);
+    let mut stmt = conn
+        .prepare(
+            "SELECT l.rowid, l.slot, f.embedding, c.bin_blob, c.active_mask \
+             FROM _fathomdb_vector_row_loc l \
+             JOIN _fathomdb_vector_f32 f ON f.rowid = l.rowid \
+             JOIN _fathomdb_vector_chunks c ON c.chunk_id = l.chunk_id \
+             ORDER BY l.rowid",
+        )
+        .unwrap();
+    stmt.query_map([], |r| {
+        let rid: i64 = r.get(0)?;
+        let slot: usize = r.get::<_, i64>(1)? as usize;
+        let emb: Vec<u8> = r.get(2)?;
+        let bin_blob: Vec<u8> = r.get(3)?;
+        let active_mask: Vec<u8> = r.get(4)?;
+        assert!(
+            active_mask.get(slot >> 3).is_some_and(|b| (b & (1u8 << (slot & 7))) != 0),
+            "row {rid} slot {slot} must be marked active in _fathomdb_vector_chunks"
+        );
+        let bin = bin_blob[slot * bin_bytes..(slot + 1) * bin_bytes].to_vec();
+        Ok((rid, emb, bin))
+    })
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
 }
 
 /// Closed-form full-corpus mean over the stored un-centered f32 BLOBs,
 /// computed independently of the engine.
 #[cfg(feature = "operator")]
 fn closed_form_mean(conn: &Connection) -> Vec<f32> {
-    let mut stmt = conn.prepare("SELECT embedding FROM vector_default ORDER BY rowid").unwrap();
+    let mut stmt =
+        conn.prepare("SELECT embedding FROM _fathomdb_vector_f32 ORDER BY rowid").unwrap();
     let rows: Vec<Vec<u8>> =
         stmt.query_map([], |r| r.get::<_, Vec<u8>>(0)).unwrap().filter_map(Result::ok).collect();
     let mut sum = vec![0.0f64; DIM as usize];
@@ -284,16 +321,10 @@ fn manual_recompute_matches_closed_form_and_requantizes_all() {
     assert!(cos > 0.9999, "pinned mean must match closed-form full-corpus mean, cos={cos}");
 
     // Every row's stored sign-bits must equal the centering under the new mean.
-    let mut stmt =
-        conn.prepare("SELECT rowid, embedding, embedding_bin FROM vector_default").unwrap();
-    let rows: Vec<(i64, Vec<u8>, Vec<u8>)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .unwrap()
-        .filter_map(Result::ok)
-        .collect();
+    let rows = read_packed_vectors(&conn);
     assert!(rows.len() as u64 == total);
     for (rid, emb, bin) in &rows {
-        let want_bits = quantize_binary(&conn, &subtract(&decode_f32(emb), &pinned));
+        let want_bits = quantize_binary(&subtract(&decode_f32(emb), &pinned));
         assert_eq!(bin, &want_bits, "row {rid} sign-bits inconsistent with re-pinned mean");
     }
 }
@@ -327,15 +358,10 @@ fn recompute_fault_rolls_back_fully() {
     // Rows must still be consistent with the ORIGINAL mean (no partial recenter).
     let conn = Connection::open(&path).expect("reopen");
     let pinned = decode_f32(&mean_after);
-    let mut stmt =
-        conn.prepare("SELECT rowid, embedding, embedding_bin FROM vector_default").unwrap();
-    let rows: Vec<(i64, Vec<u8>, Vec<u8>)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-        .unwrap()
-        .filter_map(Result::ok)
-        .collect();
+    let rows = read_packed_vectors(&conn);
+    assert!(!rows.is_empty(), "expected persisted Path A vectors after rollback");
     for (rid, emb, bin) in &rows {
-        let want_bits = quantize_binary(&conn, &subtract(&decode_f32(emb), &pinned));
+        let want_bits = quantize_binary(&subtract(&decode_f32(emb), &pinned));
         assert_eq!(bin, &want_bits, "row {rid} must remain centered under the ORIGINAL mean");
     }
 }

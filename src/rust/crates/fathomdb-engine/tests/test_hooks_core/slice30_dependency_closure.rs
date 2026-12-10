@@ -1508,7 +1508,8 @@ fn historical_edge_rebuild_does_not_resurrect_source_closed_projections() {
             "SELECT count(*) FROM search_index_edges WHERE write_cursor=?1",
             "SELECT count(*) FROM _fathomdb_vector_rows WHERE write_cursor=?1",
             "SELECT count(*) FROM _fathomdb_vector_spans WHERE write_cursor=?1",
-            "SELECT count(*) FROM vector_default WHERE rowid=?1",
+            "SELECT count(*) FROM _fathomdb_vector_row_loc WHERE rowid=?1",
+            "SELECT count(*) FROM _fathomdb_vector_f32 WHERE rowid=?1",
         ] {
             assert_eq!(
                 connection.query_row(sql, [edge_cursor], |row| row.get::<_, i64>(0)).unwrap(),

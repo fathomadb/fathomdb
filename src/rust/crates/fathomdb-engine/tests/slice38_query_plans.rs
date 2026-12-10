@@ -2,13 +2,17 @@
 //! for Schema 38 indexes and fast paths.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+/// Serializes process-global `FATHOMDB_FTS_QUERY_PLAN_WITNESS_FOR_TEST` env-var
+/// mutations across concurrent test threads in this integration binary.
+static FTS_WITNESS_ENV_LOCK: Mutex<()> = Mutex::new(());
 
 use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 use fathomdb_engine::{
-    vector_phase1_sql_for_test, Engine, InitialState, PreparedWrite, ProjectionRole,
-    ProjectionSpec, PropertyComparisonOp, PropertyEntityClass, PropertyPredicate, PropertyValue,
-    SearchFilter, SourceId, TraversalDirection,
+    slice35_ranked_eligibility_sql_for_test, vector_phase1_sql_for_test, Engine, InitialState,
+    PreparedWrite, ProjectionRole, ProjectionSpec, PropertyComparisonOp, PropertyEntityClass,
+    PropertyPredicate, PropertyValue, ReadView, SearchFilter, SourceId, TraversalDirection,
 };
 use fathomdb_schema::SQLITE_SUFFIX;
 use rusqlite::Connection;
@@ -135,13 +139,16 @@ fn slice38_query_plans_use_declared_indexes_and_skip_cpv_on_unpredicated_search(
 
     // Confirm unpredicated search_text_only query plan trace contains zero canonical_property_values joins.
     let plan_witness_path = dir.path().join("fts-plan-witness.jsonl");
-    unsafe {
-        std::env::set_var("FATHOMDB_FTS_QUERY_PLAN_WITNESS_FOR_TEST", &plan_witness_path);
-    }
-    let _ = engine.search_text_only("planner").expect("search_text_only");
-    let _ = engine.search("planner").expect("search");
-    unsafe {
-        std::env::remove_var("FATHOMDB_FTS_QUERY_PLAN_WITNESS_FOR_TEST");
+    {
+        let _env_guard = FTS_WITNESS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            std::env::set_var("FATHOMDB_FTS_QUERY_PLAN_WITNESS_FOR_TEST", &plan_witness_path);
+        }
+        let _ = engine.search_text_only("planner").expect("search_text_only");
+        let _ = engine.search("planner").expect("search");
+        unsafe {
+            std::env::remove_var("FATHOMDB_FTS_QUERY_PLAN_WITNESS_FOR_TEST");
+        }
     }
     if plan_witness_path.exists() {
         let content = std::fs::read_to_string(&plan_witness_path).expect("read fts witness");
@@ -987,6 +994,269 @@ fn slice40_historical_graph_expand_production_plans_use_dual_indexes_and_reverse
         "commit timestamp resolution must be a single reverse index seek with zero SCAN/TEMP B-TREE:\n{}",
         ts_plan.join("\n")
     );
+
+    engine.close().expect("close");
+}
+
+#[test]
+fn fvp_correlated_cpv_exists_always_uses_primary_key_never_secondary_index_scan() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join(format!("qp-cpv-exists{SQLITE_SUFFIX}"));
+    let opened = Engine::open(&path).expect("open");
+    let engine = opened.engine;
+
+    engine
+        .configure_projections(
+            &[
+                ProjectionSpec {
+                    name: "state".into(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    fts: None,
+                    vector: None,
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+                ProjectionSpec {
+                    name: "ts".into(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    fts: None,
+                    vector: None,
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+                ProjectionSpec {
+                    name: "tag".into(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    fts: None,
+                    vector: None,
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+                ProjectionSpec {
+                    name: "flag".into(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    fts: None,
+                    vector: None,
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+            ],
+            &[],
+        )
+        .expect("configure projections");
+
+    // Populate 1,000 nodes with shared search term + diverse Filterable properties.
+    let writes: Vec<PreparedWrite> = (1..=1000i64)
+        .map(|i| PreparedWrite::Node {
+            kind: "note".into(),
+            body: format!("commonterm lexical document number {i}"),
+            source_id: SourceId::new("src:cpv-exists").unwrap(),
+            logical_id: Some(format!("ce-{i}")),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(BTreeMap::from([
+                (
+                    "state".into(),
+                    PropertyValue::String(if i % 20 == 0 { "transient" } else { "active" }.into()),
+                ),
+                ("ts".into(), PropertyValue::Int(1_700_000_000 + i)),
+                ("tag".into(), PropertyValue::String(format!("t{}", i % 5))),
+                ("flag".into(), PropertyValue::Bool(i % 2 == 0)),
+            ])),
+        })
+        .collect();
+    engine.write(&writes).expect("write corpus");
+
+    let mk_filter = |preds: Vec<PropertyPredicate>| {
+        let mut f = SearchFilter::default();
+        f.property_predicates = preds;
+        f
+    };
+    let cases: Vec<(&str, SearchFilter)> = vec![
+        (
+            "ts_gte",
+            mk_filter(vec![PropertyPredicate {
+                key: "ts".into(),
+                op: PropertyComparisonOp::Gte,
+                value: PropertyValue::Int(1_700_000_001),
+            }]),
+        ),
+        (
+            "ts_lte",
+            mk_filter(vec![PropertyPredicate {
+                key: "ts".into(),
+                op: PropertyComparisonOp::Lte,
+                value: PropertyValue::Int(1_700_001_000),
+            }]),
+        ),
+        (
+            "ts_bounded_range",
+            mk_filter(vec![
+                PropertyPredicate {
+                    key: "ts".into(),
+                    op: PropertyComparisonOp::Gte,
+                    value: PropertyValue::Int(1_700_000_001),
+                },
+                PropertyPredicate {
+                    key: "ts".into(),
+                    op: PropertyComparisonOp::Lte,
+                    value: PropertyValue::Int(1_700_001_000),
+                },
+            ]),
+        ),
+        (
+            "state_ne_and_ts_gte",
+            mk_filter(vec![
+                PropertyPredicate {
+                    key: "state".into(),
+                    op: PropertyComparisonOp::Ne,
+                    value: PropertyValue::String("transient".into()),
+                },
+                PropertyPredicate {
+                    key: "ts".into(),
+                    op: PropertyComparisonOp::Gte,
+                    value: PropertyValue::Int(1_700_000_001),
+                },
+            ]),
+        ),
+        (
+            "tag_eq_and_ts_gte",
+            mk_filter(vec![
+                PropertyPredicate {
+                    key: "tag".into(),
+                    op: PropertyComparisonOp::Eq,
+                    value: PropertyValue::String("t1".into()),
+                },
+                PropertyPredicate {
+                    key: "ts".into(),
+                    op: PropertyComparisonOp::Gte,
+                    value: PropertyValue::Int(1_700_000_001),
+                },
+            ]),
+        ),
+        (
+            "flag_eq_and_ts_lte",
+            mk_filter(vec![
+                PropertyPredicate {
+                    key: "flag".into(),
+                    op: PropertyComparisonOp::Eq,
+                    value: PropertyValue::Bool(true),
+                },
+                PropertyPredicate {
+                    key: "ts".into(),
+                    op: PropertyComparisonOp::Lte,
+                    value: PropertyValue::Int(1_700_001_000),
+                },
+            ]),
+        ),
+    ];
+
+    let witness_path = dir.path().join("cpv-exists-fts-witness.jsonl");
+
+    let check_plan_lines = |context: &str, lines: &[String]| {
+        let cpv_lines: Vec<&String> = lines
+            .iter()
+            .filter(|l| {
+                l.contains("cpv_p")
+                    || l.contains("cpv_t")
+                    || l.contains("canonical_property_values")
+            })
+            .collect();
+        assert!(
+            !cpv_lines.is_empty(),
+            "{context}: expected at least one CPV EXISTS plan line, got:\n{}",
+            lines.join("\n")
+        );
+        for line in &cpv_lines {
+            assert!(
+                line.contains("USING PRIMARY KEY (entity_class=? AND write_cursor=? AND attr_name=?)"),
+                "{context}: correlated CPV EXISTS must use PRIMARY KEY point lookup, NEVER secondary index scan!\nOffending line: {line}\nFull plan:\n{}",
+                lines.join("\n")
+            );
+            assert!(
+                !line.contains("canonical_property_values_num_idx")
+                    && !line.contains("canonical_property_values_text_idx")
+                    && !line.contains("canonical_property_values_bool_idx"),
+                "{context}: correlated CPV EXISTS must NOT touch secondary index:\n{}",
+                lines.join("\n")
+            );
+        }
+    };
+
+    for phase in ["before_analyze", "after_analyze"] {
+        if phase == "after_analyze" {
+            engine.execute_for_test("ANALYZE;").expect("ANALYZE");
+        }
+        // 1. Live `search_text_only_filtered` (`rank_sql`) plans via FTS query-plan witness.
+        for (label, filter) in &cases {
+            let content = {
+                let _env_guard = FTS_WITNESS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = std::fs::remove_file(&witness_path);
+                unsafe {
+                    std::env::set_var("FATHOMDB_FTS_QUERY_PLAN_WITNESS_FOR_TEST", &witness_path);
+                }
+                let hits = engine
+                    .search_text_only_filtered(
+                        "commonterm",
+                        Some(filter.clone()),
+                        &ReadView::default(),
+                        10,
+                    )
+                    .unwrap_or_else(|e| {
+                        panic!("search_text_only_filtered ({phase}/{label}) failed: {e:?}")
+                    });
+                unsafe {
+                    std::env::remove_var("FATHOMDB_FTS_QUERY_PLAN_WITNESS_FOR_TEST");
+                }
+                assert!(!hits.results.is_empty(), "{phase}/{label} must return hits");
+                std::fs::read_to_string(&witness_path)
+                    .unwrap_or_else(|e| panic!("missing FTS witness for {phase}/{label}: {e}"))
+            };
+            let mut found_plan = false;
+            for raw_line in content.lines() {
+                if raw_line.trim().is_empty() {
+                    continue;
+                }
+                let val: serde_json::Value = serde_json::from_str(raw_line).expect("json witness");
+                let details: Vec<String> = val["details"]
+                    .as_array()
+                    .expect("details array")
+                    .iter()
+                    .map(|v| v.as_str().unwrap_or_default().to_string())
+                    .collect();
+                found_plan = true;
+                check_plan_lines(&format!("{phase}/rank_sql/{label}"), &details);
+            }
+            assert!(found_plan, "{phase}/{label}: witness file had no plan records");
+        }
+
+        // 2. Direct `body_fts_rank_sql` plans on the same bundled SQLite DB.
+        let conn = Connection::open(&path).expect("open sqlite");
+        for (label, filter) in &cases {
+            let ranked = slice35_ranked_eligibility_sql_for_test(filter);
+            let (_, body_sql) = &ranked[0];
+            let mut stmt =
+                conn.prepare(&format!("EXPLAIN QUERY PLAN {body_sql}")).expect("prepare body_fts");
+            let nparams = stmt.parameter_count();
+            let binds: Vec<rusqlite::types::Value> = (0..nparams)
+                .map(|idx| {
+                    if idx == 0 {
+                        rusqlite::types::Value::Text("commonterm".into())
+                    } else {
+                        rusqlite::types::Value::Integer(1_700_000_500)
+                    }
+                })
+                .collect();
+            let plan: Vec<String> = stmt
+                .query_map(rusqlite::params_from_iter(binds.iter()), |r| r.get::<_, String>(3))
+                .expect("query explain")
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .expect("collect explain");
+            check_plan_lines(&format!("{phase}/body_fts_rank_sql/{label}"), &plan);
+        }
+    }
 
     engine.close().expect("close");
 }

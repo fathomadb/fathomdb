@@ -586,8 +586,12 @@ pub(crate) fn append_cpv_exists_prefilter(
     // The table CHECK constraint on `canonical_property_values` guarantees
     // `text_val IS NOT NULL` <=> `value_type='string'`, `num_val IS NOT NULL`
     // <=> `value_type IN ('integer','float')`, and `bool_val IS NOT NULL` <=>
-    // `value_type='boolean'`. Omitting the redundant `value_type` filter keeps
-    // the partial secondary indexes strictly covering.
+    // `value_type='boolean'`. Inside this correlated EXISTS subquery all three
+    // clustered `WITHOUT ROWID` PRIMARY KEY columns `(entity_class, write_cursor,
+    // attr_name)` are equality-bound; unary `+` on `{cursor_expr}` prevents
+    // inverting EXISTS into an outer CPV scan, and unary `+` on value columns
+    // prevents SQLite from picking a partial secondary index range scan over the
+    // O(log N) PK probe.
     match &pred.value {
         PropertyValue::String(s) => {
             params.push(Value::Text(s.clone()));
@@ -595,10 +599,10 @@ pub(crate) fn append_cpv_exists_prefilter(
             sql.push_str(&format!(
                 " AND EXISTS(SELECT 1 FROM canonical_property_values {cpv_alias} \
                  WHERE {cpv_alias}.entity_class='{entity_class}' \
-                 AND {cpv_alias}.write_cursor={cursor_expr} \
+                 AND {cpv_alias}.write_cursor=+{cursor_expr} \
                  AND {cpv_alias}.attr_name=?{key_idx} \
-                 AND {cpv_alias}.text_val IS NOT NULL \
-                 AND {cpv_alias}.text_val {sql_op} ?{val_idx})"
+                 AND +{cpv_alias}.text_val IS NOT NULL \
+                 AND +{cpv_alias}.text_val {sql_op} ?{val_idx})"
             ));
         }
         PropertyValue::Int(i) => {
@@ -607,10 +611,10 @@ pub(crate) fn append_cpv_exists_prefilter(
             sql.push_str(&format!(
                 " AND EXISTS(SELECT 1 FROM canonical_property_values {cpv_alias} \
                  WHERE {cpv_alias}.entity_class='{entity_class}' \
-                 AND {cpv_alias}.write_cursor={cursor_expr} \
+                 AND {cpv_alias}.write_cursor=+{cursor_expr} \
                  AND {cpv_alias}.attr_name=?{key_idx} \
-                 AND {cpv_alias}.num_val IS NOT NULL \
-                 AND {cpv_alias}.num_val {sql_op} ?{val_idx})"
+                 AND +{cpv_alias}.num_val IS NOT NULL \
+                 AND +{cpv_alias}.num_val {sql_op} ?{val_idx})"
             ));
         }
         PropertyValue::Float(f) => {
@@ -620,10 +624,10 @@ pub(crate) fn append_cpv_exists_prefilter(
             sql.push_str(&format!(
                 " AND EXISTS(SELECT 1 FROM canonical_property_values {cpv_alias} \
                  WHERE {cpv_alias}.entity_class='{entity_class}' \
-                 AND {cpv_alias}.write_cursor={cursor_expr} \
+                 AND {cpv_alias}.write_cursor=+{cursor_expr} \
                  AND {cpv_alias}.attr_name=?{key_idx} \
-                 AND {cpv_alias}.num_val IS NOT NULL \
-                 AND {cpv_alias}.num_val {sql_op} ?{val_idx})"
+                 AND +{cpv_alias}.num_val IS NOT NULL \
+                 AND +{cpv_alias}.num_val {sql_op} ?{val_idx})"
             ));
         }
         PropertyValue::Bool(b) => {
@@ -632,78 +636,10 @@ pub(crate) fn append_cpv_exists_prefilter(
             sql.push_str(&format!(
                 " AND EXISTS(SELECT 1 FROM canonical_property_values {cpv_alias} \
                  WHERE {cpv_alias}.entity_class='{entity_class}' \
-                 AND {cpv_alias}.write_cursor={cursor_expr} \
+                 AND {cpv_alias}.write_cursor=+{cursor_expr} \
                  AND {cpv_alias}.attr_name=?{key_idx} \
-                 AND {cpv_alias}.bool_val IS NOT NULL \
-                 AND {cpv_alias}.bool_val {sql_op} ?{val_idx})"
-            ));
-        }
-    }
-}
-
-fn append_cpv_join_prefilter(
-    entity_class: &str,
-    cursor_expr: &str,
-    cpv_alias: &str,
-    pred: &PropertyPredicate,
-    params: &mut Vec<rusqlite::types::Value>,
-    joins: &mut String,
-) {
-    use rusqlite::types::Value;
-    params.push(Value::Text(pred.key.clone()));
-    let key_idx = params.len();
-    let sql_op = property_sql_op(pred.op);
-    // PRIMARY KEY(entity_class, write_cursor, attr_name) guarantees at most
-    // one CPV row per (entity, attr_name), so INNER JOIN never duplicates
-    // edges while letting SQLite use the covering partial typed index.
-    match &pred.value {
-        PropertyValue::String(s) => {
-            params.push(Value::Text(s.clone()));
-            let val_idx = params.len();
-            joins.push_str(&format!(
-                " INNER JOIN canonical_property_values {cpv_alias} \
-                  ON {cpv_alias}.entity_class='{entity_class}' \
-                  AND {cpv_alias}.write_cursor={cursor_expr} \
-                  AND {cpv_alias}.attr_name=?{key_idx} \
-                  AND {cpv_alias}.text_val IS NOT NULL \
-                  AND {cpv_alias}.text_val {sql_op} ?{val_idx}"
-            ));
-        }
-        PropertyValue::Int(i) => {
-            params.push(Value::Integer(*i));
-            let val_idx = params.len();
-            joins.push_str(&format!(
-                " INNER JOIN canonical_property_values {cpv_alias} \
-                  ON {cpv_alias}.entity_class='{entity_class}' \
-                  AND {cpv_alias}.write_cursor={cursor_expr} \
-                  AND {cpv_alias}.attr_name=?{key_idx} \
-                  AND {cpv_alias}.num_val IS NOT NULL \
-                  AND {cpv_alias}.num_val {sql_op} ?{val_idx}"
-            ));
-        }
-        PropertyValue::Float(f) => {
-            let norm = normalize_finite_f64(*f).unwrap_or(0.0);
-            params.push(Value::Real(norm));
-            let val_idx = params.len();
-            joins.push_str(&format!(
-                " INNER JOIN canonical_property_values {cpv_alias} \
-                  ON {cpv_alias}.entity_class='{entity_class}' \
-                  AND {cpv_alias}.write_cursor={cursor_expr} \
-                  AND {cpv_alias}.attr_name=?{key_idx} \
-                  AND {cpv_alias}.num_val IS NOT NULL \
-                  AND {cpv_alias}.num_val {sql_op} ?{val_idx}"
-            ));
-        }
-        PropertyValue::Bool(b) => {
-            params.push(Value::Integer(i64::from(*b)));
-            let val_idx = params.len();
-            joins.push_str(&format!(
-                " INNER JOIN canonical_property_values {cpv_alias} \
-                  ON {cpv_alias}.entity_class='{entity_class}' \
-                  AND {cpv_alias}.write_cursor={cursor_expr} \
-                  AND {cpv_alias}.attr_name=?{key_idx} \
-                  AND {cpv_alias}.bool_val IS NOT NULL \
-                  AND {cpv_alias}.bool_val {sql_op} ?{val_idx}"
+                 AND +{cpv_alias}.bool_val IS NOT NULL \
+                 AND +{cpv_alias}.bool_val {sql_op} ?{val_idx})"
             ));
         }
     }
@@ -853,7 +789,6 @@ fn graph_expand_incident_sql(
     direction: TraversalDirection,
     scope_idx: usize,
     as_of_idx: Option<usize>,
-    extra_joins: &str,
     extra_where: &str,
     limit_idx: usize,
 ) -> String {
@@ -861,15 +796,15 @@ fn graph_expand_incident_sql(
         "canonical_edges.write_cursor,canonical_edges.kind,canonical_edges.from_id,canonical_edges.to_id,canonical_edges.logical_id,canonical_edges.superseded_at,canonical_edges.t_invalid,canonical_edges.properties";
     match (as_of_idx, direction) {
         (None, TraversalDirection::Outgoing) => format!(
-            "SELECT {COLS} FROM canonical_edges{extra_joins} WHERE canonical_edges.scope=?{scope_idx} AND canonical_edges.from_id=?1 AND canonical_edges.superseded_at IS NULL{extra_where} LIMIT ?{limit_idx}"
+            "SELECT {COLS} FROM canonical_edges WHERE canonical_edges.scope=?{scope_idx} AND canonical_edges.from_id=?1 AND canonical_edges.superseded_at IS NULL{extra_where} LIMIT ?{limit_idx}"
         ),
         (None, TraversalDirection::Incoming) => format!(
-            "SELECT {COLS} FROM canonical_edges{extra_joins} WHERE canonical_edges.scope=?{scope_idx} AND canonical_edges.to_id=?1 AND canonical_edges.superseded_at IS NULL{extra_where} LIMIT ?{limit_idx}"
+            "SELECT {COLS} FROM canonical_edges WHERE canonical_edges.scope=?{scope_idx} AND canonical_edges.to_id=?1 AND canonical_edges.superseded_at IS NULL{extra_where} LIMIT ?{limit_idx}"
         ),
         (None, TraversalDirection::Both) => format!(
-            "SELECT {COLS} FROM canonical_edges{extra_joins} WHERE canonical_edges.scope=?{scope_idx} AND canonical_edges.from_id=?1 AND canonical_edges.superseded_at IS NULL{extra_where} \
+            "SELECT {COLS} FROM canonical_edges WHERE canonical_edges.scope=?{scope_idx} AND canonical_edges.from_id=?1 AND canonical_edges.superseded_at IS NULL{extra_where} \
              UNION ALL \
-             SELECT {COLS} FROM canonical_edges{extra_joins} WHERE canonical_edges.scope=?{scope_idx} AND canonical_edges.to_id=?1 AND canonical_edges.from_id!=?1 AND canonical_edges.superseded_at IS NULL{extra_where} \
+             SELECT {COLS} FROM canonical_edges WHERE canonical_edges.scope=?{scope_idx} AND canonical_edges.to_id=?1 AND canonical_edges.from_id!=?1 AND canonical_edges.superseded_at IS NULL{extra_where} \
              LIMIT ?{limit_idx}"
         ),
         (Some(as_of_idx), TraversalDirection::Outgoing) => format!(
@@ -934,7 +869,6 @@ pub(crate) fn graph_expand_incident_query(
 
     let mut params = vec![Value::Text(logical_id.to_string()), Value::Text(hop_scope.to_string())];
     let scope_idx = 2;
-    let mut extra_joins = String::new();
     let mut extra_where = String::new();
     let as_of_idx = match boundary {
         EdgeViewBoundary::Current { edge_now } => {
@@ -945,13 +879,13 @@ pub(crate) fn graph_expand_incident_query(
                 " AND (canonical_edges.t_valid IS NULL OR canonical_edges.t_valid<=?{now_idx}) AND (canonical_edges.t_invalid IS NULL OR canonical_edges.t_invalid>?{now_idx})"
             ));
             for (idx, pred) in pushed_edge_predicates.iter().enumerate() {
-                append_cpv_join_prefilter(
+                append_cpv_exists_prefilter(
                     "edge",
                     "canonical_edges.write_cursor",
                     &format!("cpv_e{idx}"),
                     pred,
                     &mut params,
-                    &mut extra_joins,
+                    &mut extra_where,
                 );
             }
             None
@@ -989,14 +923,7 @@ pub(crate) fn graph_expand_incident_query(
 
     params.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
     let limit_idx = params.len();
-    let sql = graph_expand_incident_sql(
-        direction,
-        scope_idx,
-        as_of_idx,
-        &extra_joins,
-        &extra_where,
-        limit_idx,
-    );
+    let sql = graph_expand_incident_sql(direction, scope_idx, as_of_idx, &extra_where, limit_idx);
     GraphExpandIncidentQuery { sql, params }
 }
 
@@ -2066,4 +1993,202 @@ pub(super) fn encode_graph_evidence_request(value: &GraphExpandRequestV1) -> Vec
         frozen_read::encode_i64(&mut bytes, epoch_ms);
     }
     bytes
+}
+
+#[cfg(test)]
+#[test]
+fn fvp_graph_expand_cpv_exists_prefilter_uses_primary_key_never_secondary_index() {
+    let conn = Connection::open_in_memory().expect("open in-memory");
+    fathomdb_schema::migrate(&conn).expect("migrate");
+    for i in 1..=200i64 {
+        conn.execute(
+            "INSERT INTO canonical_nodes(write_cursor, scope, kind, row_kind, logical_id, body, state)
+             VALUES(?1, '', 'note', 'leaf', ?2, ?3, 'active')",
+            rusqlite::params![i, format!("gn-{i}"), format!("body {i}")],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO canonical_property_values(entity_class, write_cursor, attr_name, value_type, text_val, num_val, bool_val)
+             VALUES('node', ?1, 'ts', 'integer', NULL, ?2, NULL)",
+            rusqlite::params![i, 1_700_000_000 + i],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO canonical_property_values(entity_class, write_cursor, attr_name, value_type, text_val, num_val, bool_val)
+             VALUES('node', ?1, 'state', 'string', ?2, NULL, NULL)",
+            rusqlite::params![i, if i % 20 == 0 { "transient" } else { "active" }],
+        )
+        .unwrap();
+    }
+
+    let preds = [
+        PropertyPredicate {
+            key: "ts".into(),
+            op: PropertyComparisonOp::Gte,
+            value: PropertyValue::Int(1_700_000_001),
+        },
+        PropertyPredicate {
+            key: "ts".into(),
+            op: PropertyComparisonOp::Lte,
+            value: PropertyValue::Int(1_700_000_200),
+        },
+        PropertyPredicate {
+            key: "state".into(),
+            op: PropertyComparisonOp::Ne,
+            value: PropertyValue::String("transient".into()),
+        },
+    ];
+
+    for phase in ["before_analyze", "after_analyze"] {
+        if phase == "after_analyze" {
+            conn.execute_batch("ANALYZE;").unwrap();
+        }
+        for pred in &preds {
+            let mut params = vec![rusqlite::types::Value::Text("gn-1".into())];
+            let mut exists_sql = String::new();
+            append_cpv_exists_prefilter(
+                "node",
+                "n.write_cursor",
+                "cpv_t0",
+                pred,
+                &mut params,
+                &mut exists_sql,
+            );
+            let sql = format!(
+                "EXPLAIN QUERY PLAN SELECT n.write_cursor FROM canonical_nodes n \
+                 WHERE n.scope = '' AND n.logical_id = ?1 AND n.superseded_at IS NULL AND n.state = 'active'{exists_sql}"
+            );
+            let mut stmt = conn.prepare(&sql).unwrap();
+            let plan: Vec<String> = stmt
+                .query_map(rusqlite::params_from_iter(params.iter()), |r| r.get::<_, String>(3))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            let cpv_line =
+                plan.iter().find(|l| l.contains("cpv_t0")).expect("expected cpv_t0 line");
+            assert!(
+                cpv_line.contains(
+                    "USING PRIMARY KEY (entity_class=? AND write_cursor=? AND attr_name=?)"
+                ),
+                "{phase}/{pred:?}: graph_expand CPV EXISTS must use PRIMARY KEY, got:\n{}",
+                plan.join("\n")
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fvp_graph_expand_incident_query_pushed_edge_predicates_drive_from_edges_and_use_cpv_pk() {
+    let conn = Connection::open_in_memory().expect("open in-memory");
+    fathomdb_schema::migrate(&conn).expect("migrate");
+    for i in 1..=200i64 {
+        let edge_cursor = 1000 + i;
+        conn.execute(
+            "INSERT INTO canonical_edges(write_cursor, scope, kind, from_id, to_id, logical_id)
+             VALUES(?1, '', 'supports', ?2, ?3, ?4)",
+            rusqlite::params![
+                edge_cursor,
+                format!("n-{}", i % 10),
+                format!("n-{}", (i + 1) % 10),
+                format!("e-{i}")
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO canonical_property_values(entity_class, write_cursor, attr_name, value_type, text_val, num_val, bool_val)
+             VALUES('edge', ?1, 'weight', 'integer', NULL, ?2, NULL)",
+            rusqlite::params![edge_cursor, i],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO canonical_property_values(entity_class, write_cursor, attr_name, value_type, text_val, num_val, bool_val)
+             VALUES('edge', ?1, 'tag', 'string', ?2, NULL, NULL)",
+            rusqlite::params![edge_cursor, if i % 20 == 0 { "rare" } else { "common" }],
+        )
+        .unwrap();
+    }
+
+    let edge_preds = [
+        PropertyPredicate {
+            key: "tag".into(),
+            op: PropertyComparisonOp::Eq,
+            value: PropertyValue::String("common".into()),
+        },
+        PropertyPredicate {
+            key: "tag".into(),
+            op: PropertyComparisonOp::Ne,
+            value: PropertyValue::String("rare".into()),
+        },
+        PropertyPredicate {
+            key: "weight".into(),
+            op: PropertyComparisonOp::Gte,
+            value: PropertyValue::Int(1),
+        },
+        PropertyPredicate {
+            key: "weight".into(),
+            op: PropertyComparisonOp::Lte,
+            value: PropertyValue::Int(200),
+        },
+    ];
+
+    for phase in ["before_analyze", "after_analyze"] {
+        if phase == "after_analyze" {
+            conn.execute_batch("ANALYZE;").unwrap();
+        }
+        for direction in
+            [TraversalDirection::Outgoing, TraversalDirection::Incoming, TraversalDirection::Both]
+        {
+            for pred in &edge_preds {
+                let query = graph_expand_incident_query(
+                    "n-1",
+                    "",
+                    direction,
+                    EdgeViewBoundary::Current { edge_now: 100 },
+                    &[],
+                    &[pred],
+                    50,
+                );
+                let plan = explain_graph_expand_incident_query(&conn, &query)
+                    .expect("explain incident query");
+                let has_edge_driver = plan.iter().any(|l| {
+                    l.contains(
+                        "SEARCH canonical_edges USING INDEX canonical_edges_scope_from_active_idx",
+                    ) || l.contains(
+                        "SEARCH canonical_edges USING INDEX canonical_edges_scope_to_active_idx",
+                    )
+                });
+                assert!(
+                    has_edge_driver,
+                    "{phase}/{direction:?}/{pred:?}: canonical_edges active index must drive, got:\n{}",
+                    plan.join("\n")
+                );
+                let cpv_lines: Vec<&String> =
+                    plan.iter().filter(|l| l.contains("cpv_e0")).collect();
+                assert!(
+                    !cpv_lines.is_empty(),
+                    "{phase}/{direction:?}/{pred:?}: expected cpv_e0 line, got:\n{}",
+                    plan.join("\n")
+                );
+                for line in cpv_lines {
+                    assert!(
+                        line.contains(
+                            "USING PRIMARY KEY (entity_class=? AND write_cursor=? AND attr_name=?)"
+                        ),
+                        "{phase}/{direction:?}/{pred:?}: cpv_e0 must use PRIMARY KEY, got:\n{}",
+                        plan.join("\n")
+                    );
+                }
+                assert!(
+                    !plan.iter().any(|l| {
+                        l.contains("canonical_property_values_num_idx")
+                            || l.contains("canonical_property_values_text_idx")
+                            || l.contains("canonical_property_values_bool_idx")
+                    }),
+                    "{phase}/{direction:?}/{pred:?}: must never touch CPV secondary index, got:\n{}",
+                    plan.join("\n")
+                );
+            }
+        }
+    }
 }

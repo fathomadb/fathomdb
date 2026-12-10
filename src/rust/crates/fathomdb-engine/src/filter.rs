@@ -689,6 +689,7 @@ fn append_cpv_group_value_conditions(
     cpv_alias: &str,
     group: &CpvKeyGroup<'_>,
     base_offset: usize,
+    disable_secondary_indexes: bool,
     params: &mut Vec<rusqlite::types::Value>,
     out: &mut String,
 ) {
@@ -697,6 +698,7 @@ fn append_cpv_group_value_conditions(
         params.push(value);
         base_offset + params.len()
     };
+    let col_prefix = if disable_secondary_indexes { "+" } else { "" };
     let mut emitted_text_guard = false;
     let mut emitted_num_guard = false;
     let mut emitted_bool_guard = false;
@@ -721,7 +723,7 @@ fn append_cpv_group_value_conditions(
             }
         };
         if needs_guard {
-            out.push_str(&format!(" AND {cpv_alias}.{col} IS NOT NULL"));
+            out.push_str(&format!(" AND {col_prefix}{cpv_alias}.{col} IS NOT NULL"));
         }
         let sql_op = property_comparison_sql_op(pred.op);
         let val_index = match &pred.value {
@@ -730,7 +732,7 @@ fn append_cpv_group_value_conditions(
             PropertyValue::Float(f) => bind(Value::Real(normalize_finite_f64(*f).unwrap_or(0.0))),
             PropertyValue::Bool(b) => bind(Value::Integer(i64::from(*b))),
         };
-        out.push_str(&format!(" AND {cpv_alias}.{col} {sql_op} ?{val_index}"));
+        out.push_str(&format!(" AND {col_prefix}{cpv_alias}.{col} {sql_op} ?{val_index}"));
     }
 }
 
@@ -744,7 +746,7 @@ fn cpv_group_condition_sql(
     let key_index = base_offset + params.len();
     let mut out =
         format!("{cpv_alias}.entity_class = 'node' AND {cpv_alias}.attr_name = ?{key_index}");
-    append_cpv_group_value_conditions(cpv_alias, group, base_offset, params, &mut out);
+    append_cpv_group_value_conditions(cpv_alias, group, base_offset, false, params, &mut out);
     out
 }
 
@@ -894,7 +896,12 @@ fn append_cpv_group_exists_predicate(
          AND {cpv_alias}.write_cursor = +{alias}.write_cursor \
          AND {cpv_alias}.attr_name = ?{key_index}"
     );
-    append_cpv_group_value_conditions(cpv_alias, group, base_offset, params, &mut cond);
+    // Unary `+` on value columns disables the partial secondary indexes
+    // (`canonical_property_values_{text,num,bool}_idx`) inside this correlated
+    // EXISTS subquery so SQLite always uses the clustered `WITHOUT ROWID`
+    // `PRIMARY KEY (entity_class, write_cursor, attr_name)` O(log N) point lookup
+    // instead of scanning a secondary index range per outer row.
+    append_cpv_group_value_conditions(cpv_alias, group, base_offset, true, params, &mut cond);
     sql.push_str(&format!(
         " AND EXISTS(SELECT 1 FROM canonical_property_values {cpv_alias} WHERE {cond})"
     ));

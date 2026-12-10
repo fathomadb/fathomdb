@@ -84,8 +84,12 @@ AC-050c) gates merges against this invariant.
     (driving selective bounded ranges ahead of low-selectivity `Ne`/`Eq` with or
     without `ANALYZE` while preventing `SCAN canonical_nodes`), push `kind`,
     `source_type`, `created_after`, `status`, and `view.existence_sql` into
-    preselection SQL, and merge same-key CPV `EXISTS` probes in lexical node
-    eligibility (`append_node_eligibility_sql`).
+    preselection SQL, merge same-key CPV `EXISTS` probes in lexical node
+    eligibility (`append_node_eligibility_sql`), and pin clustered
+    `WITHOUT ROWID` `PRIMARY KEY (entity_class, write_cursor, attr_name)` point
+    lookups via unary `+` across correlated `canonical_property_values` `EXISTS`
+    probes in lexical FTS and `graph_expand` (preventing bundled SQLite 3.51
+    secondary-index range scans and edge-predicate join inversions).
   - Replaced per-rowid `_fathomdb_vector_row_loc` queries and exhaustive
     `_fathomdb_vector_f32` reads in
     `PackedVectorStore::score_preselected_rowids_filtered` with fixed-width

@@ -56,28 +56,28 @@ def run_cli_json(cli: str, args: list[str], *, expect_code: int | None = 0) -> t
     return proc.returncode, payload
 
 
-def check_fixture_and_read_history(db: Path, expected_version: int) -> list[dict]:
+def check_fixture_and_read_history(db: Path, expected_version: int) -> tuple[list[dict], set[int]]:
     conn = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)
     try:
         uv = conn.execute("PRAGMA user_version").fetchone()[0]
         assert uv == expected_version, f"{db.name}: expected user_version={expected_version}, got {uv}"
         nodes = conn.execute("SELECT count(*) FROM canonical_nodes").fetchone()[0]
         assert nodes > 0, f"{db.name}: precondition failed — canonical_nodes == 0"
+        rowids = {row[0] for row in conn.execute("SELECT rowid FROM vector_default_rowids")}
         if expected_version >= 38:
-            vecs = conn.execute("SELECT count(*) FROM vector_default_rowids").fetchone()[0]
-            assert vecs > 0, f"{db.name}: precondition failed — vector_default_rowids == 0"
+            assert rowids, f"{db.name}: precondition failed — vector_default_rowids == 0"
         if expected_version < 40:
-            return []
+            return [], rowids
         conn.row_factory = sqlite3.Row
         return [
             dict(row)
             for row in conn.execute("SELECT * FROM _fathomdb_schema_migrations ORDER BY to_version")
-        ]
+        ], rowids
     finally:
         conn.close()
 
 
-def check_path_a_vector_layout(db: Path, *, expect_vectors: bool) -> None:
+def check_path_a_vector_layout(db: Path, *, expected_rowids: set[int]) -> None:
     conn = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)
     try:
         uv = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -106,13 +106,12 @@ def check_path_a_vector_layout(db: Path, *, expect_vectors: bool) -> None:
         }
         missing = required_path_a - present
         assert not missing, f"{db.name}: missing Path A vector tables: {sorted(missing)}"
-        if expect_vectors:
+        if expected_rowids:
             chunks = conn.execute("SELECT count(*) FROM _fathomdb_vector_chunks").fetchone()[0]
-            locs = conn.execute("SELECT count(*) FROM _fathomdb_vector_row_loc").fetchone()[0]
-            f32s = conn.execute("SELECT count(*) FROM _fathomdb_vector_f32").fetchone()[0]
-            assert chunks > 0 and locs > 0 and f32s > 0, (
-                f"{db.name}: expected populated Path A tables, got chunks={chunks} locs={locs} f32={f32s}"
-            )
+            assert chunks > 0, f"{db.name}: missing vector chunks"
+        for table in ("_fathomdb_vector_row_loc", "_fathomdb_vector_f32"):
+            migrated = {row[0] for row in conn.execute(f"SELECT rowid FROM {table}")}
+            assert migrated == expected_rowids, f"{db.name}: {table} owner mismatch {migrated ^ expected_rowids}"
     finally:
         conn.close()
 
@@ -131,6 +130,8 @@ def check_scopes_present(db: Path, expected_scopes: set[str]) -> None:
 def run_resumable_and_unbounded_dpi(cli: str, db: Path) -> None:
     cursor: str | None = None
     steps = 0
+    checked = 0
+    seen_cursors: set[str] = set()
     while True:
         args = ["doctor", "data-plane-integrity", "--max-work", "1", "--json"]
         if cursor is not None:
@@ -138,13 +139,19 @@ def run_resumable_and_unbounded_dpi(cli: str, db: Path) -> None:
         args.append(str(db))
         _, payload = run_cli_json(cli, args, expect_code=0)
         assert payload.get("status") == "clean", f"DPI step {steps} not clean: {payload}"
-        report = payload.get("report", {})
-        assert len(report.get("findings", [])) == 0, f"DPI step {steps} findings: {report}"
+        report = payload["report"]
+        assert report["findings"] == [], f"DPI step {steps} findings: {report}"
         steps += 1
-        if report.get("complete") is True:
+        assert report["checkedCount"] in (0, 1), report
+        checked += report["checkedCount"]
+        if report["complete"] is True:
+            assert report["nextCursor"] is None
             break
+        assert report["complete"] is False and report["checkedCount"] == 1, report
         cursor = report.get("nextCursor")
         assert isinstance(cursor, str) and cursor, f"incomplete DPI missing nextCursor: {payload}"
+        assert cursor not in seen_cursors, f"repeated DPI resume cursor at step {steps}"
+        seen_cursors.add(cursor)
         if steps > 1000:
             raise AssertionError(f"DPI resume loop exceeded 1000 steps on {db.name}")
     assert steps > 1, f"{db.name}: expected multi-step --max-work 1 cursor traversal, got {steps} step(s)"
@@ -153,7 +160,9 @@ def run_resumable_and_unbounded_dpi(cli: str, db: Path) -> None:
         cli, ["doctor", "data-plane-integrity", "--unbounded", "--json", str(db)], expect_code=0
     )
     assert unbounded.get("status") == "clean", f"unbounded DPI not clean: {unbounded}"
-    assert len(unbounded.get("report", {}).get("findings", [])) == 0
+    report = unbounded["report"]
+    assert report["findings"] == [] and report["complete"] is True and report["nextCursor"] is None, report
+    assert report["checkedCount"] == checked > 0, (report, checked)
 
 
 def main() -> int:
@@ -186,7 +195,7 @@ def main() -> int:
             db = work / f"v{src_ver}.sqlite"
             shutil.copy2(src_fixture, db)
             orig_sha = sha256_file(db)
-            prior_history = check_fixture_and_read_history(db, src_ver)
+            prior_history, old_rowids = check_fixture_and_read_history(db, src_ver)
 
             # 1. --plan must not mutate bytes.
             _, plan_json = run_cli_json(cli, ["migrate", "--plan", "--json", str(db)], expect_code=0)
@@ -208,7 +217,7 @@ def main() -> int:
             backup_path = Path(mig_json["backup_path"])
             assert backup_path.is_file(), f"v{src_ver}: missing backup {backup_path}"
             assert Path(f"{backup_path}.sha256").is_file(), f"v{src_ver}: missing backup .sha256"
-            check_path_a_vector_layout(db, expect_vectors=(src_ver >= 38))
+            check_path_a_vector_layout(db, expected_rowids=old_rowids)
 
             # 3. --allow-current idempotence.
             _, cur_json = run_cli_json(
@@ -319,19 +328,18 @@ def main() -> int:
 
         # 8. Upgraded v38 -> 41: export/import v2 (dir + .tar + pre-existing <out>.part preservation).
         v38_db, _, _ = upgraded[38]
-        def _table_counts(db_file: Path) -> tuple[int, int, int]:
+        def canonical_contents(db_file: Path) -> dict[str, list[tuple]]:
             conn = sqlite3.connect(f"{db_file.as_uri()}?mode=ro", uri=True)
             try:
-                return (
-                    conn.execute("SELECT count(*) FROM canonical_nodes").fetchone()[0],
-                    conn.execute("SELECT count(*) FROM canonical_edges").fetchone()[0],
-                    conn.execute("SELECT count(*) FROM operational_mutations").fetchone()[0],
-                )
+                return {
+                    table: conn.execute(f"SELECT * FROM {table} ORDER BY write_cursor").fetchall()
+                    for table in ("canonical_nodes", "canonical_edges", "operational_mutations")
+                }
             finally:
                 conn.close()
 
-        expected_v38_counts = _table_counts(v38_db)
-        assert expected_v38_counts[0] > 0, "v38 precondition: canonical_nodes > 0"
+        expected_contents = canonical_contents(v38_db)
+        assert expected_contents["canonical_nodes"], "v38 precondition: canonical_nodes empty"
 
         part_target = work / "export-with-part.tar"
         part_sidecar = Path(f"{part_target}.part")
@@ -365,12 +373,17 @@ def main() -> int:
                 ["doctor", "data-plane-integrity", "--unbounded", "--json", str(imported_db)],
                 expect_code=0,
             )
-            assert imp_dpi.get("status") == "clean" and imp_dpi.get("report", {}).get("findings") == [], (
+            imported_report = imp_dpi["report"]
+            assert (
+                imp_dpi["status"] == "clean" and imported_report["findings"] == []
+                and imported_report["complete"] is True and imported_report["nextCursor"] is None
+                and imported_report["checkedCount"] > 0
+            ), (
                 f"imported {mode_label} DPI not clean: {imp_dpi}"
             )
-            assert _table_counts(imported_db) == expected_v38_counts, (
-                f"imported {mode_label} row-count mismatch: {_table_counts(imported_db)} != {expected_v38_counts}"
-            )
+            imported_contents = canonical_contents(imported_db)
+            for table, expected in expected_contents.items():
+                assert imported_contents[table] == expected, f"imported {mode_label} content mismatch in {table}"
 
         # 9. Synthetic SCHEMA_VERSION + 1 (42) refusal: exit 70, byte-identical, zero .lock leaked (PR-06).
         future_db = work / "future-v42.sqlite"

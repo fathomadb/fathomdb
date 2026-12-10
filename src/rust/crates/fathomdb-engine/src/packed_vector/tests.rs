@@ -2063,3 +2063,144 @@ fn slice55_preselection_equal_hamming_boundary_and_sparse_lookup_widths() {
         }
     }
 }
+
+#[test]
+fn slice55_batch_and_single_erasure_preserve_interleaved_packed_boundary_survivors() {
+    #[derive(Debug, PartialEq)]
+    struct Slot {
+        id: i64,
+        chunk: i64,
+        slot: i64,
+        exact: Vec<u8>,
+        binary: Vec<u8>,
+        sq8: Option<Vec<u8>>,
+    }
+    fn slots(conn: &Connection) -> Vec<Slot> {
+        conn.prepare(
+            "SELECT l.rowid, l.chunk_id, l.slot, f.embedding,
+                    substr(c.bin_blob, l.slot + 1, 1), substr(q.sq8_blob, l.slot * 16 + 1, 16)
+             FROM _fathomdb_vector_row_loc l
+             JOIN _fathomdb_vector_f32 f ON f.rowid=l.rowid
+             JOIN _fathomdb_vector_chunks c ON c.chunk_id=l.chunk_id
+             LEFT JOIN _fathomdb_vector_chunk_sq8 q ON q.chunk_id=l.chunk_id ORDER BY l.rowid",
+        )
+        .unwrap()
+        .query_map([], |r| {
+            Ok(Slot {
+                id: r.get(0)?,
+                chunk: r.get(1)?,
+                slot: r.get(2)?,
+                exact: r.get(3)?,
+                binary: r.get(4)?,
+                sq8: r.get(5)?,
+            })
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    }
+    for mode in [QuantMode::Bin1F32, QuantMode::Bin1Sq8F32] {
+        for count in [255usize, 256, 257] {
+            let mut conn = Connection::open_in_memory().unwrap();
+            PackedVectorStore::init_test_schema(&conn, 8, 256, mode).unwrap();
+            let mut rng = SplitMix64(36);
+            let keys: Vec<_> = (0..9).map(|key| format!("key{key}")).collect();
+            let vectors: Vec<_> = (0..count).map(|_| rng.next_unit_vec(8)).collect();
+            {
+                let mut tx = conn.transaction().unwrap();
+                for (i, v) in vectors.iter().enumerate() {
+                    let id = i as i64 + 1;
+                    let values: Vec<_> = keys.iter().map(|k| format!("{k}-row{id}")).collect();
+                    let attrs: Vec<_> =
+                        keys.iter().zip(&values).map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                    let mut item = PackedVecItem::active(id, v);
+                    item.attrs = &attrs;
+                    PackedVectorStore::upsert_batch(&mut tx, "A", "doc", &[item]).unwrap();
+                }
+                tx.commit().unwrap();
+            }
+            let before = slots(&conn);
+            assert_eq!(before.len(), count);
+            for (i, (slot, vector)) in before.iter().zip(&vectors).enumerate() {
+                assert_eq!(slot.id, i as i64 + 1);
+                assert_eq!(slot.exact, vec_to_le_bytes(vector));
+                assert_eq!(slot.binary.len(), 1);
+                assert_eq!(
+                    slot.sq8.as_ref().map(Vec::len),
+                    (mode == QuantMode::Bin1Sq8F32).then_some(16)
+                );
+            }
+            let chunk_sizes: Vec<i64> = conn
+                .prepare("SELECT row_count FROM _fathomdb_vector_chunks ORDER BY chunk_id")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let expected_sizes = if count == 257 { vec![256, 1] } else { vec![count as i64] };
+            assert_eq!(chunk_sizes, expected_sizes);
+            for parity in [0, 1] {
+                let targets: Vec<_> =
+                    before.iter().rev().map(|s| s.id).filter(|id| id % 2 == parity).collect();
+                let survivors: Vec<_> = before.iter().filter(|s| s.id % 2 != parity).collect();
+                for batch in [true, false] {
+                    let tx = conn.transaction().unwrap();
+                    if batch {
+                        assert_eq!(
+                            PackedVectorStore::delete_rowids_batch_by_conn(&tx, &targets).unwrap(),
+                            targets.len()
+                        );
+                    } else {
+                        for id in &targets {
+                            assert!(PackedVectorStore::delete_rowid_by_conn(&tx, *id).unwrap());
+                        }
+                    }
+                    let after = slots(&tx);
+                    assert_eq!(after.len(), survivors.len());
+                    for (actual, expected) in after.iter().zip(&survivors) {
+                        assert_eq!(actual, *expected, "mode={mode:?} count={count} batch={batch}");
+                    }
+                    for table in ["_fathomdb_vector_row_loc", "_fathomdb_vector_f32"] {
+                        let ids: Vec<i64> = tx
+                            .prepare(&format!("SELECT rowid FROM {table} ORDER BY rowid"))
+                            .unwrap()
+                            .query_map([], |r| r.get(0))
+                            .unwrap()
+                            .collect::<Result<_, _>>()
+                            .unwrap();
+                        assert_eq!(ids, survivors.iter().map(|s| s.id).collect::<Vec<_>>());
+                    }
+                    let mut stmt = tx.prepare(
+                        "SELECT a.chunk_id,c.row_count,a.attr_key,a.values_blob
+                        FROM _fathomdb_vector_chunk_attrs a JOIN _fathomdb_vector_chunks c USING(chunk_id)
+                        ORDER BY a.chunk_id,a.attr_key",
+                    ).unwrap();
+                    let mut rows = stmt.query([]).unwrap();
+                    let mut witnessed = 0usize;
+                    while let Some(row) = rows.next().unwrap() {
+                        let (chunk, n, key, blob): (i64, usize, String, Vec<u8>) = (
+                            row.get(0).unwrap(),
+                            row.get(1).unwrap(),
+                            row.get(2).unwrap(),
+                            row.get(3).unwrap(),
+                        );
+                        assert!(keys.contains(&key));
+                        let attr = decode_attr_slots(chunk, &key, n, &blob).unwrap();
+                        for slot in before.iter().filter(|s| s.chunk == chunk) {
+                            let expected =
+                                (slot.id % 2 != parity).then(|| format!("{key}-row{}", slot.id));
+                            witnessed += usize::from(expected.is_some());
+                            assert_eq!(attr[slot.slot as usize], expected);
+                        }
+                    }
+                    assert_eq!(witnessed, survivors.len() * 9);
+                    assert_eq!(
+                        PackedVectorStore::verify_integrity(&tx).unwrap().live_rows,
+                        survivors.len()
+                    );
+                    // Dropping the transaction restores the same input for the other erasure route.
+                }
+            }
+        }
+    }
+}

@@ -799,12 +799,21 @@ impl Engine {
             &registry,
         )
         .map_err(|_| EngineError::Storage)?;
-        connection.execute_batch("PRAGMA busy_timeout = 0").map_err(|_| EngineError::Storage)?;
-        connection
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
-                Ok((row.get::<_, i32>(0)? != 0, row.get(1)?, row.get(2)?))
-            })
-            .map_err(|_| EngineError::Storage)
+        connection.busy_timeout(Duration::ZERO).map_err(|_| EngineError::Storage)?;
+        match connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+        }) {
+            Ok((busy, log_frames, checkpointed_frames)) => {
+                Ok((busy != 0, log_frames.max(0) as u32, checkpointed_frames.max(0) as u32))
+            }
+            Err(rusqlite::Error::SqliteFailure(err, _))
+                if err.code == rusqlite::ErrorCode::DatabaseBusy
+                    || err.code == rusqlite::ErrorCode::DatabaseLocked =>
+            {
+                Ok((true, 0, 0))
+            }
+            Err(_) => Err(EngineError::Storage),
+        }
     }
 
     /// Recover `--truncate-wal` seam. Runs

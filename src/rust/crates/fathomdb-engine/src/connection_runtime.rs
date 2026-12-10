@@ -236,13 +236,20 @@ pub(crate) fn open_runtime_connection(
 #[cfg(feature = "legacy-vec0-migrate")]
 pub fn register_sqlite_vec_extension() {
     static REGISTER: Once = Once::new();
-    REGISTER.call_once(|| unsafe {
-        let entrypoint: unsafe extern "C" fn(
-            *mut rusqlite::ffi::sqlite3,
-            *mut *mut std::os::raw::c_char,
-            *const rusqlite::ffi::sqlite3_api_routines,
-        ) -> std::os::raw::c_int = std::mem::transmute(sqlite3_vec_init as *const ());
-        rusqlite::ffi::sqlite3_auto_extension(Some(entrypoint));
+    REGISTER.call_once(|| {
+        // `sqlite3_auto_extension` implicitly initializes SQLite. Configure
+        // FathomDB's SQLite runtime first (idempotent no-op if the caller
+        // already called `configure_runtime`) so subsequent `Engine::open`
+        // calls in the same process do not fail with `TooLate`.
+        let _ = crate::configure_runtime_for_open();
+        unsafe {
+            let entrypoint: unsafe extern "C" fn(
+                *mut rusqlite::ffi::sqlite3,
+                *mut *mut std::os::raw::c_char,
+                *const rusqlite::ffi::sqlite3_api_routines,
+            ) -> std::os::raw::c_int = std::mem::transmute(sqlite3_vec_init as *const ());
+            rusqlite::ffi::sqlite3_auto_extension(Some(entrypoint));
+        }
     });
 }
 

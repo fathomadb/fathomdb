@@ -1023,3 +1023,32 @@ fn slice38_w12_3c_release_mode_wal_attribution_without_env() {
     assert!(owned_done.completed_pending_erasure);
     engine.close().expect("close");
 }
+
+#[test]
+fn native_raw_wal_checkpoint_handles_negative_wal_counts_and_busy_writer() {
+    let dir = TempDir::new().expect("tempdir");
+    let non_wal_path = dir.path().join("non_wal.sqlite");
+    {
+        let conn = Connection::open(&non_wal_path).expect("open non-wal");
+        conn.execute_batch("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (1);")
+            .expect("seed non-wal");
+    }
+    let non_wal =
+        Engine::native_raw_wal_checkpoint_for_test(non_wal_path.to_str().expect("utf-8 path"))
+            .expect("(-1, -1) from PRAGMA wal_checkpoint(TRUNCATE) must not error as StorageError");
+    assert_eq!(non_wal, (false, 0, 0));
+
+    let busy_path = dir.path().join("busy_wal.sqlite");
+    let holder = Connection::open(&busy_path).expect("open wal holder");
+    holder
+        .execute_batch(
+            "PRAGMA journal_mode = WAL; CREATE TABLE t(x INTEGER); BEGIN EXCLUSIVE; INSERT INTO t VALUES (1);",
+        )
+        .expect("hold exclusive wal lock");
+    let busy = Engine::native_raw_wal_checkpoint_for_test(busy_path.to_str().expect("utf-8 path"))
+        .expect(
+            "concurrent busy lock under busy_timeout=0 must report busy rather than StorageError",
+        );
+    assert!(busy.0, "expected busy=true while another connection holds EXCLUSIVE lock");
+    holder.execute_batch("ROLLBACK").expect("release holder");
+}

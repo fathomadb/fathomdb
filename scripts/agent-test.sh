@@ -481,9 +481,6 @@ if [ -n "$python_bin" ] && "$python_bin" -c 'import pytest' >/dev/null 2>&1; the
     tests/experiments/test_sdk_registry.py
     tests/experiments/test_sdk_scoreboard.py
     tests/experiments/test_slice20_common.py
-    tests/experiments/test_slice20_track1.py
-    tests/experiments/test_slice20_track2.py
-    tests/experiments/test_slice25_ws1.py
     tests/experiments/test_slice25_typescript_driver.py
     tests/experiments/test_slice25_mcp_driver.py
     tests/experiments/test_slice30_ws2.py
@@ -498,8 +495,11 @@ experiment_native_runner_skip_reason=""
 experiment_native_runner_command=()
 if [ -n "$python_bin" ] && "$python_bin" -c 'import pytest, fathomdb' >/dev/null 2>&1; then
   experiment_native_runner_command=(env PYTHONPATH=. "$python_bin" -m pytest -q
+    tests/experiments/test_slice20_track1.py
+    tests/experiments/test_slice20_track2.py
     tests/experiments/test_slice20_track3.py
     tests/experiments/test_slice20_ws5.py
+    tests/experiments/test_slice25_ws1.py
     tests/experiments/test_slice25_python_driver.py
     tests/experiments/test_slice30_ws1.py
     tests/experiments/test_slice40_ws1.py)

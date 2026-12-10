@@ -73,6 +73,7 @@ _OBSERVE = {
     "read.get_many",
 }
 _EXCLUDED = {
+    "engine.erase_sources": "batch erasure fixture and cross-SDK aggregate receipt comparison pending",
     "rerank": "pinned reranker artifact and oracle pending",
     "engine.embed": "pinned embedder artifact and oracle pending",
     "context_item_from_hit": "pure client helper; not a database query benchmark",

@@ -23,7 +23,8 @@ def test_registry_covers_each_live_governed_operation():
         if operation["state"] == "live"
     }
     registry = sdk_registry.load_registry()
-    assert len(live) == 60
+    assert len(live) == 61
+    assert registry["engine.erase_sources"]["disposition"] == "excluded_with_reason"
     assert live <= set(registry)
     for operation_id in live:
         entry = registry[operation_id]

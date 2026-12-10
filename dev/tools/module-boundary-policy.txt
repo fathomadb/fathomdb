@@ -31,6 +31,7 @@ reported cuda_pool_observation::tests
 reported connection_runtime
 reported data_plane_integrity
 reported data_plane_integrity::streaming
+reported data_plane_integrity::streaming::tests
 reported data_plane_integrity_cursor
 reported data_plane_integrity_cursor::proptest_cursor
 reported day2_ops

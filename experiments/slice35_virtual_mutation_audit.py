@@ -295,7 +295,7 @@ PRODUCTION_INVENTORY = [
         ("project_canonical_node_row", "INSERT INTO", "search_index_v2"),
     ]
 ] + [
-    MutationSite("physical_erasure.rs", "sanitize_unit", "INSERT INTO", "<allowlisted>"),
+    MutationSite("physical_erasure.rs", "sanitize_unit_with_pages", "INSERT INTO", "<allowlisted>"),
     MutationSite(
         "physical_erasure/admission.rs", "set_prospective_policy", "INSERT INTO", "<allowlisted>"
     ),

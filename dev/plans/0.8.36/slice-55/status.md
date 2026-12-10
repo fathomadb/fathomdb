@@ -44,11 +44,33 @@ The full verifier also caught drift in the release's engine module inventory and
 | H33 | Checked 234 Rust targets, 33 feature-only targets, 70 shell registrations and 3,747 nextest paths. The four consumers of preregistration fixtures ran 144 tests. Three historical selectors passed individually and in the parallel runner. A failing child and SIGKILL propagated statuses 1 and 137. Ten rounds on CPUs 0 and 1 passed 140 tests, repeated at `bcffc98fe` in 98.10 seconds. |
 | H34a | Fourteen CLI migration tests passed, including corrupt-backup rejection. The wheel's golden matrix checked preservation of prior history and exact appended migrations. |
 | H34b | Six archive and nine backup/compact tests passed. The suite included real concurrent writes, vector reuse, 50k compaction, incremental and NONE stores. Inspector passed its four real worker operations. |
-| H34c | Fourteen installed Python read/combine tests passed. A real Docker PostgreSQL/pgvector service returned the expected three hits in order, with six source vectors and two active edges. The cross-platform flush check is tracked separately. |
+| H34c | Fourteen installed Python read/combine tests passed. A real Docker PostgreSQL/pgvector service returned the expected three hits in order, with six source vectors and two active edges. On native Windows/MSVC the directory and tar round-trip test at `b0678dac6` passed in 2.18 seconds, with vector, audit, auto-vacuum and token-invalidation assertions. The separate concurrent hot-backup and reopen test passed in 0.53 seconds. The guest was returned to its original stopped state. |
 | H35a | Two canonical-page property planner tests and eight TypeScript functional read/list cases passed. The installed CLI exercised directory/tar archive round trips and resumed doctor from a returned cursor. Three mutations that the prior smoke accepted now fail under `306c3ce66` — missing terminal findings, loss of one vector owner and an equal-count changed canonical row. |
 | H35b | A staged mid-import SIGKILL passed. Twelve CLI, Rust SDK, MCP, Inspector and installed Python lifecycle cycles passed in 57.73 seconds at `bcffc98fe`. A KVM guest ran actual FUSE ENOSPC and hard-link fallback cases, including failure inside migration DDL. The real FUSE run repeated at `cb9f065e9` in 18.26 seconds. At the same revision a Jetson Orin CUDA 12.6 run drained real BGE work during concurrent backup and compact. Its exact selector executed one test in 4.78 seconds. |
 
 The original binary and feature selectors, executed test names and timings are in [targeted results](qualification/targeted-results.json). The physical cursor bounds, crash stages and deliberate oracle failures are in [boundary and fault results](qualification/boundary-and-fault-results.json).
+
+## Stress round
+
+Five 600-second runs on the final engine fix `cb9f065e9` completed 152,146 actor operations. Every actor made progress in every minute, and all four had overlapping in-flight intervals. Each run started with 10k documents split evenly between two scopes and 280 live vectors. Every closed database returned a successful truncate checkpoint, matched its expected canonical rows and had zero physical debt. All five offline doctors returned exit 0 with empty physical, logical and semantic findings on their first inspection.
+
+| Seed and fixture | Writer | Page reader | Evidence reader | Erase/compact | Longest actor gap |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 36 | 6,086 | 15,588 | 7,216 | 1,239 | 2.57 s |
+| 55 | 6,101 | 15,663 | 7,190 | 1,239 | 4.12 s |
+| 3655 | 6,121 | 15,832 | 7,640 | 1,311 | 1.77 s |
+| 36 (unrestricted) | 6,145 | 15,625 | 7,744 | 1,350 | 2.38 s |
+| 36 (migrated) | 6,024 | 15,643 | 7,156 | 1,233 | 2.54 s |
+
+The 6,372 batch erasures verified physical removal of 12,744 target vectors and byte-for-byte preservation of controls sharing their chunks. On 23 postcommit checkpoint refusals the harness witnessed the committed deletion and completed the same request with zero new deletions. Another 13 attempts retried after singleton contention. An external reader control independently observed the target rows, the outstanding debt and its discharge. Five earlier runs on `bcffc98fe` also finished 600 seconds each with clean first inspections. The unrestricted CPU run shared the host with other processes.
+
+The supplementary 600.82-second graph workload completed 3,627 FusedTopK and 3,626 Both searches while the writer ran 214 batches at each of 499, 500 and 501 source IDs. Both scopes retained their eight expected survivors. There were 43.14 seconds of reader/writer overlap and zero final doctor findings.
+
+At fixed fanout, three interleaved repetitions per size gave median unbounded doctor CPU times of 2.30/4.33/8.72 seconds on `989e43d9a` and 2.30/4.56/8.61 seconds on `efe17c415` at 10k/20k/40k owners. At fixed 10k owners, fanout 1/2/4 took 2.30/2.49/3.13 seconds on the latter build. Bounded and unbounded routes agreed on logical work. Eighteen final oversized admission trials preserved the canonical digest, created zero debt and stopped at 16,385 across all three populations.
+
+During calibration, live readers pinned the WAL after a successful logical erase. Earlier runners treated that return as a wholly failed call. The qualifying runner records the receipt and independent durable state before retry. It also verifies a typed evidence refusal against the same frozen query and requires successful evidence reads on both sides of the workload. The machine-readable results distinguish those early exits from the completed runs.
+
+[Build identities, per-minute counters, latency percentiles, peak handles, scaling trials and doctor reports](qualification/stress-results.json) · [Eleven compressed operation journals](qualification/operation-journals.tar.xz)
 
 ## Replaying the workload
 

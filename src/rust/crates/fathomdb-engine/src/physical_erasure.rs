@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 
 mod admission;
 pub(crate) use admission::{
-    certify_plain_write, check_target_cursor_count, closure_safe_boundary, envelope,
-    guard_plain_write, MAX_TARGET_CURSORS,
+    certify_plain_write, check_target_cursor_count, envelope, guard_plain_write,
+    ClosureSafeBoundaryCache, MAX_TARGET_CURSORS,
 };
 
 const ROOT_KEY: &str = "_fathomdb_physical_erasure";

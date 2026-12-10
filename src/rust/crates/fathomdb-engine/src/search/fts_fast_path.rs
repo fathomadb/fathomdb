@@ -144,6 +144,7 @@ fn node_fts_ownership(row: &rusqlite::Row<'_>) -> rusqlite::Result<FusionOwnersh
 
 // Constructed only after comparing FTS body/kind to its canonical owner in
 // this read transaction. Ownerless identity is its actual unique FTS rowid.
+#[derive(Clone)]
 pub(super) struct ConsistentNodeFts {
     pub(super) rowid: i64,
     pub(super) write_cursor: u64,
@@ -151,6 +152,7 @@ pub(super) struct ConsistentNodeFts {
     pub(super) score: f64,
 }
 
+#[derive(Clone)]
 pub(super) enum DeferredFusionHit {
     Hydrated(FusionHit),
     NodeFts(ConsistentNodeFts),
@@ -707,8 +709,7 @@ pub(super) fn collect_node_fts_candidates(
         && !vector_stage_only
         && !force_full_sort
         && fts_only_limit.is_none()
-        && perf_limit.is_none()
-        && !use_graph_arm;
+        && perf_limit.is_none();
     let defer_text_identity = can_defer_text_identity
         && !defer_full_hydration
         && dependency_closure::all_nodes_directly_eligible(

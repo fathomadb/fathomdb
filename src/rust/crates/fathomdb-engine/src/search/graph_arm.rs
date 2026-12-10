@@ -1,9 +1,8 @@
 use super::SearchOriginCapture;
-use crate::dependency_closure;
 use crate::filter::{self, SearchFilter};
-use crate::fusion::{FusionHit, FusionOwnership, RecordKey};
+use crate::fusion::{FusionHit, FusionOwnership, FusionRecord, RecordKey};
 use crate::graph_expand::execution::append_cpv_exists_prefilter;
-use crate::identity::{derive_stable_id, IdSpaceKind};
+use crate::identity::derive_stable_id;
 use crate::projection_registry::{load_projection_registry, ProjectionRole};
 use crate::properties::{
     decode_properties_row_col, eval_property_predicate, PropertyEntityClass, PropertyMap,
@@ -84,11 +83,17 @@ fn build_graph_arm_phase2_query(
     filter: Option<&SearchFilter>,
     graph_options: &GraphArmOptions,
     pushed_edge_predicates: &[&PropertyPredicate],
+    read_dependency_eligibility: &dyn Fn(&str, usize) -> String,
 ) -> rusqlite::Result<(String, Vec<rusqlite::types::Value>)> {
     let now_param = view.now_param();
     let edge_existence = view.view.edge_existence_sql("e");
     let edge_validity = edge_validity_sql_for_view("e", 3, &view.view);
-    let target_node = view.node_sql("target", 4);
+    let target_node = format!(
+        "{}{}{}",
+        view.view.existence_sql("target"),
+        view.validity_sql("target", 4),
+        read_dependency_eligibility("target", 4),
+    );
     let mut edge_params_template = vec![
         rusqlite::types::Value::Text(String::new()),
         rusqlite::types::Value::Text(String::new()),
@@ -152,7 +157,17 @@ pub(crate) fn explain_graph_arm_phase2_query_for_test(
 ) -> rusqlite::Result<Vec<String>> {
     let view = ReadView { valid_as_of: Some(1_750_000_000), ..ReadView::default() }.freeze();
     let opts = GraphArmOptions { graph_edge_kinds: edge_kinds.to_vec(), ..Default::default() };
-    let (sql, mut params) = build_graph_arm_phase2_query(connection, view, None, &opts, &[])?;
+    let default_elig = |alias: &str, now_idx: usize| {
+        crate::dependency_closure::read_eligibility_sql(
+            alias,
+            view.view.include_superseded,
+            view.view.include_inactive,
+            view.view.include_out_of_window,
+            now_idx,
+        )
+    };
+    let (sql, mut params) =
+        build_graph_arm_phase2_query(connection, view, None, &opts, &[], &default_elig)?;
     params[0] = rusqlite::types::Value::Text("fixture".to_string());
     params[1] = rusqlite::types::Value::Text(scope.read_scopes()[0].clone());
     let mut stmt = connection.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
@@ -177,10 +192,10 @@ pub(super) struct BfsGraphArmOutput {
 }
 
 #[allow(clippy::too_many_arguments)] // Shared graph capture preserves the zero-cost default path.
-pub(super) fn bfs_graph_arm_candidates<C: SearchOriginCapture>(
+pub(super) fn bfs_graph_arm_candidates<C: SearchOriginCapture, H: FusionRecord>(
     tx: &Connection,
-    fused_hits: &[FusionHit],
-    fused_seed_ranking: &[FusionHit],
+    fused_hits: &[H],
+    fused_seed_ranking: &[H],
     match_expression: &str,
     max_depth: u32,
     cap: usize,
@@ -189,6 +204,7 @@ pub(super) fn bfs_graph_arm_candidates<C: SearchOriginCapture>(
     graph_options: &GraphArmOptions,
     explain: bool,
     scope: &crate::scope::ScopePredicate,
+    read_dependency_eligibility: &dyn Fn(&str, usize) -> String,
     capture: &mut C,
 ) -> rusqlite::Result<BfsGraphArmOutput> {
     let now_param = view.now_param();
@@ -196,7 +212,8 @@ pub(super) fn bfs_graph_arm_candidates<C: SearchOriginCapture>(
     const MAX_NEIGHBORS_PER_HOP: usize = 64;
     const SYNTHESIZED_PENALTY: f64 = 0.3;
 
-    let seed_records: HashSet<RecordKey> = fused_hits.iter().map(FusionHit::key).collect();
+    let seed_records: HashSet<RecordKey> =
+        fused_hits.iter().map(FusionRecord::record_key).collect();
 
     // Load declared edge `Filterable` projections once when edge predicates are active
     // and `!view.include_superseded` (sound CPV B-tree pre-filter + exact inline verification).
@@ -232,13 +249,7 @@ pub(super) fn bfs_graph_arm_candidates<C: SearchOriginCapture>(
     {
         let active_existence = view.view.existence_sql("canonical_nodes");
         let active_validity = view.validity_sql("canonical_nodes", 2);
-        let active_eligibility = dependency_closure::read_eligibility_sql(
-            "canonical_nodes",
-            view.view.include_superseded,
-            view.view.include_inactive,
-            view.view.include_out_of_window,
-            2,
-        );
+        let active_eligibility = read_dependency_eligibility("canonical_nodes", 2);
         let mut active_params_template = vec![rusqlite::types::Value::Text(String::new())];
         if let Some(now) = now_param {
             active_params_template.push(rusqlite::types::Value::Integer(now));
@@ -260,8 +271,9 @@ pub(super) fn bfs_graph_arm_candidates<C: SearchOriginCapture>(
         ))?;
 
         let (fused_scope_sql, _) = scope.sql_clause("scope", 2);
-        let mut fused_scope_stmt = tx.prepare(&format!(
-            "SELECT scope FROM canonical_nodes WHERE write_cursor = ?1 AND {fused_scope_sql} LIMIT 1"
+        let mut fused_scope_stmt = tx.prepare_cached(&format!(
+            "SELECT scope, logical_id FROM canonical_nodes \
+             WHERE write_cursor = ?1 AND {fused_scope_sql} LIMIT 1"
         ))?;
 
         let mut seen_candidates: HashSet<(String, String)> = HashSet::new();
@@ -275,23 +287,23 @@ pub(super) fn bfs_graph_arm_candidates<C: SearchOriginCapture>(
                 if fused_seeds_admitted >= graph_options.graph_seed_k {
                     break;
                 }
-                if !matches!(hit.ownership, FusionOwnership::CanonicalNode)
-                    || hit.hit.id.space != IdSpaceKind::Logical
-                {
+                if !matches!(hit.ownership(), FusionOwnership::CanonicalNode) {
                     continue;
                 }
                 let mut fused_params =
-                    vec![rusqlite::types::Value::Integer(hit.hit.write_cursor as i64)];
+                    vec![rusqlite::types::Value::Integer(hit.write_cursor() as i64)];
                 scope.push_values(&mut fused_params);
-                let Some(seed_scope) = fused_scope_stmt
+                let Some((seed_scope, Some(lid))) = fused_scope_stmt
                     .query_row(rusqlite::params_from_iter(fused_params.iter()), |r| {
-                        r.get::<_, String>(0)
+                        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
                     })
                     .optional()?
                 else {
                     continue;
                 };
-                let lid = &hit.hit.id.value;
+                if lid.is_empty() {
+                    continue;
+                }
                 if seen_candidates.contains(&(seed_scope.clone(), lid.clone())) {
                     continue;
                 }
@@ -308,11 +320,7 @@ pub(super) fn bfs_graph_arm_candidates<C: SearchOriginCapture>(
                     stats.seeds_considered += 1;
                     stats.seeds_resolved += 1;
                     if visited.insert((seed_scope.clone(), lid.clone())) {
-                        frontier.push_back((
-                            (seed_scope, lid.clone()),
-                            0,
-                            GraphArmSeedSource::FusedTopK,
-                        ));
+                        frontier.push_back(((seed_scope, lid), 0, GraphArmSeedSource::FusedTopK));
                     }
                     fused_seeds_admitted += 1;
                 }
@@ -369,20 +377,8 @@ pub(super) fn bfs_graph_arm_candidates<C: SearchOriginCapture>(
             let edge_seed_existence = view.view.edge_existence_sql("ce");
             let from_validity = view.validity_sql("ef", endpoint_now_index);
             let to_validity = view.validity_sql("et", endpoint_now_index);
-            let from_dependency = dependency_closure::read_eligibility_sql(
-                "ef",
-                view.view.include_superseded,
-                view.view.include_inactive,
-                view.view.include_out_of_window,
-                endpoint_now_index,
-            );
-            let to_dependency = dependency_closure::read_eligibility_sql(
-                "et",
-                view.view.include_superseded,
-                view.view.include_inactive,
-                view.view.include_out_of_window,
-                endpoint_now_index,
-            );
+            let from_dependency = read_dependency_eligibility("ef", endpoint_now_index);
+            let to_dependency = read_dependency_eligibility("et", endpoint_now_index);
             let edge_validity = edge_validity_sql_for_view("ce", 2, &view.view);
             if let Ok(mut edge_seed_stmt) = tx.prepare(&format!(
                 "SELECT ce.from_id, ce.to_id, ce.source_id, ce.confidence, ce.write_cursor, \
@@ -464,13 +460,7 @@ pub(super) fn bfs_graph_arm_candidates<C: SearchOriginCapture>(
             {
                 let seed_existence = view.view.existence_sql("cn");
                 let seed_validity = view.validity_sql("cn", 3);
-                let seed_eligibility = dependency_closure::read_eligibility_sql(
-                    "cn",
-                    view.view.include_superseded,
-                    view.view.include_inactive,
-                    view.view.include_out_of_window,
-                    3,
-                );
+                let seed_eligibility = read_dependency_eligibility("cn", 3);
                 let mut seed_params: Vec<rusqlite::types::Value> = vec![
                     rusqlite::types::Value::Text(match_expression.to_string()),
                     rusqlite::types::Value::Integer(SEED_FTS_N as i64),
@@ -609,19 +599,19 @@ pub(super) fn bfs_graph_arm_candidates<C: SearchOriginCapture>(
     stats.frontier_nonempty = !frontier.is_empty();
 
     // Phase 2: BFS over canonical_edges via indexed UNION ALL.
-    let (edge_sql, edge_params_template) =
-        build_graph_arm_phase2_query(tx, view, filter, graph_options, &pushed_edge_predicates)?;
+    let (edge_sql, edge_params_template) = build_graph_arm_phase2_query(
+        tx,
+        view,
+        filter,
+        graph_options,
+        &pushed_edge_predicates,
+        read_dependency_eligibility,
+    )?;
     let mut edge_stmt = tx.prepare(&edge_sql)?;
 
     let body_existence = view.view.existence_sql("canonical_nodes");
     let body_validity = view.validity_sql("canonical_nodes", 2);
-    let body_eligibility = dependency_closure::read_eligibility_sql(
-        "canonical_nodes",
-        view.view.include_superseded,
-        view.view.include_inactive,
-        view.view.include_out_of_window,
-        2,
-    );
+    let body_eligibility = read_dependency_eligibility("canonical_nodes", 2);
     let mut body_params_template = vec![rusqlite::types::Value::Text(String::new())];
     if let Some(now) = now_param {
         body_params_template.push(rusqlite::types::Value::Integer(now));

@@ -384,16 +384,29 @@ pub(crate) fn physical_dependents_for_sources(
     let mut result = Vec::new();
     for source_revision in source_revisions {
         let dependents = direct_dependents(connection, scope, source_revision)?;
-        for dependent in &dependents {
-            validate_dependency_chain(
-                connection,
-                scope,
-                source_revision,
-                &dependent.revision_id,
-                DependencyValidationMode::Persisted,
-            )?;
-        }
         if !dependents.is_empty() {
+            // Hash the canonical source body ONCE when a source has multiple
+            // derived dependents instead of re-hashing it for every chunk.
+            let verified_owned = if dependents.len() > 1 {
+                crate::dependency::load_cached_source_body_hash(connection, scope, source_revision)
+            } else {
+                None
+            };
+            let verified_ref =
+                verified_owned.as_ref().map(|(body, sha)| crate::dependency::VerifiedSourceBody {
+                    body: body.as_str(),
+                    sha256_hex: sha.as_str(),
+                });
+            for dependent in &dependents {
+                crate::dependency::validate_dependency_chain_with_verified_hash(
+                    connection,
+                    scope,
+                    source_revision,
+                    &dependent.revision_id,
+                    DependencyValidationMode::Persisted,
+                    verified_ref,
+                )?;
+            }
             result.push((
                 source_revision.clone(),
                 dependents
@@ -434,119 +447,181 @@ pub(crate) fn measure_physical_closures(
     let mut current_edges = 0_i64;
     let mut canonical_rows = 0_i64;
     let mut projection_rows = 0_i64;
-    for cursor in &scope.cursors {
+    if !scope.cursors.is_empty() {
+        let encoded_cursors =
+            serde_json::to_string(&scope.cursors).map_err(|_| EngineError::Storage)?;
         let (nodes, active): (i64, i64) = connection
-            .query_row(
+            .prepare_cached(
                 "SELECT COUNT(*),COALESCE(SUM(state='active' AND superseded_at IS NULL),0) \
-                 FROM canonical_nodes WHERE scope=?1 AND write_cursor=?2",
-                params![&scope.scope, cursor],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                 FROM canonical_nodes \
+                 WHERE scope=?1 AND write_cursor IN (SELECT value FROM json_each(?2))",
             )
+            .and_then(|mut s| {
+                s.query_row(params![&scope.scope, &encoded_cursors], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+            })
             .map_err(|_| EngineError::Storage)?;
         let (edges, current): (i64, i64) = connection
-            .query_row(
+            .prepare_cached(
                 "SELECT COUNT(*),COALESCE(SUM(superseded_at IS NULL),0) \
-                 FROM canonical_edges WHERE scope=?1 AND write_cursor=?2",
-                params![&scope.scope, cursor],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                 FROM canonical_edges \
+                 WHERE scope=?1 AND write_cursor IN (SELECT value FROM json_each(?2))",
             )
+            .and_then(|mut s| {
+                s.query_row(params![&scope.scope, &encoded_cursors], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+            })
             .map_err(|_| EngineError::Storage)?;
         canonical_rows = canonical_rows.saturating_add(nodes).saturating_add(edges);
         active_nodes = active_nodes.saturating_add(active);
         current_edges = current_edges.saturating_add(current);
+        for projection in ROW_OWNED_PROJECTIONS {
+            let sql = if projection.table == "canonical_property_values" {
+                "SELECT COUNT(*) FROM canonical_property_values \
+                 WHERE entity_class IN ('node', 'edge') \
+                   AND write_cursor IN (SELECT value FROM json_each(?1))"
+                    .to_string()
+            } else {
+                format!(
+                    "SELECT COUNT(*) FROM {} WHERE {} IN (SELECT value FROM json_each(?1))",
+                    projection.table, projection.cursor_column
+                )
+            };
+            let count: i64 = connection
+                .prepare_cached(&sql)
+                .and_then(|mut s| s.query_row([&encoded_cursors], |row| row.get(0)))
+                .map_err(|_| EngineError::Storage)?;
+            projection_rows = projection_rows.saturating_add(count);
+        }
     }
-    let encoded_cursors =
-        serde_json::to_string(&scope.cursors).map_err(|_| EngineError::Storage)?;
-    for projection in ROW_OWNED_PROJECTIONS {
-        let sql = if projection.table == "canonical_property_values" {
-            "SELECT COUNT(*) FROM canonical_property_values \
-             WHERE entity_class IN ('node', 'edge') \
-               AND write_cursor IN (SELECT value FROM json_each(?1))"
-                .to_string()
-        } else {
-            format!(
-                "SELECT COUNT(*) FROM {} WHERE {} IN (SELECT value FROM json_each(?1))",
-                projection.table, projection.cursor_column
-            )
-        };
-        let count: i64 = connection
-            .prepare_cached(&sql)
-            .and_then(|mut s| s.query_row([&encoded_cursors], |row| row.get(0)))
-            .map_err(|_| EngineError::Storage)?;
-        projection_rows = projection_rows.saturating_add(count);
+    let mut dependency_rows = 0_i64;
+    if !scope.revisions.is_empty() {
+        let rev_vec: Vec<&str> = scope.revisions.iter().map(String::as_str).collect();
+        for chunk in rev_vec.chunks(500) {
+            let placeholders =
+                (0..chunk.len()).map(|i| format!("?{}", i + 2)).collect::<Vec<_>>().join(",");
+            let mut bind: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
+            bind.push(&scope.scope);
+            for rev in chunk {
+                bind.push(rev);
+            }
+            let ar_sql = format!(
+                "SELECT COUNT(*) FROM _fathomdb_artifact_revisions \
+                 WHERE scope=?1 AND revision_id IN ({placeholders})"
+            );
+            let ar_count: i64 = connection
+                .prepare_cached(&ar_sql)
+                .and_then(|mut s| {
+                    s.query_row(rusqlite::params_from_iter(bind.iter().copied()), |row| row.get(0))
+                })
+                .map_err(|_| EngineError::Storage)?;
+            canonical_rows = canonical_rows.saturating_add(ar_count);
+
+            let dep_sql = format!(
+                "SELECT COUNT(*) FROM _fathomdb_source_dependencies \
+                 WHERE scope=?1 AND derived_revision_id IN ({placeholders})"
+            );
+            let dep_count: i64 = connection
+                .prepare_cached(&dep_sql)
+                .and_then(|mut s| {
+                    s.query_row(rusqlite::params_from_iter(bind.iter().copied()), |row| row.get(0))
+                })
+                .map_err(|_| EngineError::Storage)?;
+            dependency_rows = dependency_rows.saturating_add(dep_count);
+        }
     }
-    for revision in &scope.revisions {
-        let count: i64 = connection
-            .query_row(
-                "SELECT COUNT(*) FROM _fathomdb_artifact_revisions WHERE scope=?1 AND revision_id=?2",
-                params![&scope.scope, revision],
-                |row| row.get(0),
-            )
-            .map_err(|_| EngineError::Storage)?;
-        canonical_rows = canonical_rows.saturating_add(count);
-    }
-    for artifact_revision in &scope.source_link_artifact_revisions {
-        let count: i64 = connection
-            .query_row(
-                "SELECT COUNT(*) FROM _fathomdb_source_links WHERE scope=?1 AND artifact_revision_id=?2",
-                params![&scope.scope, artifact_revision],
-                |row| row.get(0),
-            )
-            .map_err(|_| EngineError::Storage)?;
-        canonical_rows = canonical_rows.saturating_add(count);
+    if !scope.source_link_artifact_revisions.is_empty() {
+        let link_vec: Vec<&str> =
+            scope.source_link_artifact_revisions.iter().map(String::as_str).collect();
+        for chunk in link_vec.chunks(500) {
+            let placeholders =
+                (0..chunk.len()).map(|i| format!("?{}", i + 2)).collect::<Vec<_>>().join(",");
+            let mut bind: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
+            bind.push(&scope.scope);
+            for rev in chunk {
+                bind.push(rev);
+            }
+            let link_sql = format!(
+                "SELECT COUNT(*) FROM _fathomdb_source_links \
+                 WHERE scope=?1 AND artifact_revision_id IN ({placeholders})"
+            );
+            let count: i64 = connection
+                .prepare_cached(&link_sql)
+                .and_then(|mut s| {
+                    s.query_row(rusqlite::params_from_iter(bind.iter().copied()), |row| row.get(0))
+                })
+                .map_err(|_| EngineError::Storage)?;
+            canonical_rows = canonical_rows.saturating_add(count);
+        }
     }
     for (source_id, source_version_id) in &scope.source_version_keys {
         let count: i64 = connection
-            .query_row(
+            .prepare_cached(
                 "SELECT COUNT(*) FROM _fathomdb_source_versions \
                  WHERE scope=?1 AND source_id=?2 AND source_version_id=?3",
-                params![&scope.scope, source_id, source_version_id],
-                |row| row.get(0),
             )
+            .and_then(|mut s| {
+                s.query_row(params![&scope.scope, source_id, source_version_id], |row| row.get(0))
+            })
             .map_err(|_| EngineError::Storage)?;
         canonical_rows = canonical_rows.saturating_add(count);
     }
-    let mut dependency_rows = 0_i64;
-    for revision in &scope.revisions {
-        let count: i64 = connection
-            .query_row(
-                "SELECT COUNT(*) FROM _fathomdb_source_dependencies \
-                 WHERE scope=?1 AND derived_revision_id=?2",
-                params![&scope.scope, revision],
-                |row| row.get(0),
-            )
-            .map_err(|_| EngineError::Storage)?;
-        dependency_rows = dependency_rows.saturating_add(count);
-    }
     let mut receipt_rows = 0_i64;
-    for (kind, value) in &scope.receipt_refs {
-        let count: i64 = connection
-            .query_row(
-                "SELECT COUNT(*) FROM _fathomdb_actuation_receipt_source_refs \
-                 WHERE scope=?1 AND ref_kind=?2 AND ref_value=?3",
-                params![&scope.scope, kind, value],
-                |row| row.get(0),
+    if !scope.receipt_refs.is_empty() {
+        let has_any_refs: bool = connection
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM _fathomdb_actuation_receipt_source_refs \
+                 WHERE scope=?1 LIMIT 1)",
             )
+            .and_then(|mut s| s.query_row([&scope.scope], |row| row.get(0)))
             .map_err(|_| EngineError::Storage)?;
-        receipt_rows = receipt_rows.saturating_add(count);
+        if has_any_refs {
+            for (kind, value) in &scope.receipt_refs {
+                let count: i64 = connection
+                    .prepare_cached(
+                        "SELECT COUNT(*) FROM _fathomdb_actuation_receipt_source_refs \
+                         WHERE scope=?1 AND ref_kind=?2 AND ref_value=?3",
+                    )
+                    .and_then(|mut s| {
+                        s.query_row(params![&scope.scope, kind, value], |row| row.get(0))
+                    })
+                    .map_err(|_| EngineError::Storage)?;
+                receipt_rows = receipt_rows.saturating_add(count);
+            }
+        }
     }
+    let mut post_admission_by_gen: std::collections::HashMap<i64, i64> =
+        std::collections::HashMap::new();
     for id in ids {
         let (boundary, admitted_generation): (i64, i64) = connection
-            .query_row(
+            .prepare_cached(
                 "SELECT admitted_write_boundary,admitted_dependency_generation \
                  FROM _fathomdb_dependency_closures WHERE scope=?1 AND closure_operation_id=?2",
-                params![&scope.scope, id.as_str()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
             )
+            .and_then(|mut s| {
+                s.query_row(params![&scope.scope, id.as_str()], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+            })
             .map_err(|_| EngineError::Storage)?;
-        let post_admission: i64 = connection
-            .query_row(
-                "SELECT COUNT(*) FROM _fathomdb_source_dependencies \
-                 WHERE scope=?1 AND registered_dependency_generation>?2",
-                params![&scope.scope, admitted_generation],
-                |row| row.get(0),
-            )
-            .map_err(|_| EngineError::Storage)?;
+        let post_admission = match post_admission_by_gen.get(&admitted_generation) {
+            Some(&cached) => cached,
+            None => {
+                let count: i64 = connection
+                    .prepare_cached(
+                        "SELECT COUNT(*) FROM _fathomdb_source_dependencies \
+                         WHERE scope=?1 AND registered_dependency_generation>?2",
+                    )
+                    .and_then(|mut s| {
+                        s.query_row(params![&scope.scope, admitted_generation], |row| row.get(0))
+                    })
+                    .map_err(|_| EngineError::Storage)?;
+                post_admission_by_gen.insert(admitted_generation, count);
+                count
+            }
+        };
         let proof = ClosureProofV1 {
             schema_version: 1,
             proof_write_boundary: u64::try_from(boundary).map_err(|_| EngineError::Storage)?,
@@ -676,8 +751,143 @@ pub(crate) fn validate_physical_closures(
     connection: &Connection,
     ids: &[ClosureOperationId],
 ) -> Result<(), EngineError> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    // Load snapshot-wide boundary, dependency generation, and physical erasure
+    // root ONCE per batch instead of repeating full-table UNION ALL scans and
+    // root JSON parses per closure ID.
+    let (m0, m1, m2, m3): (Option<i64>, Option<i64>, Option<i64>, Option<i64>) = connection
+        .prepare_cached(
+            "SELECT (SELECT MAX(write_cursor) FROM canonical_nodes), \
+                    (SELECT MAX(write_cursor) FROM canonical_edges), \
+                    (SELECT MAX(write_cursor) FROM operational_mutations), \
+                    (SELECT MAX(write_cursor) FROM operational_state)",
+        )
+        .and_then(|mut s| s.query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))))
+        .map_err(|_| EngineError::Storage)?;
+    let current_write_boundary = [m0, m1, m2, m3].into_iter().flatten().max().unwrap_or(0);
+    let current_dependency_generation = load_dependency_generation(connection)?;
+    let safe_boundary_cache = physical_erasure::ClosureSafeBoundaryCache::load(connection)?;
+
+    let mut source_revisions_by_scope: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut source_buckets_by_scope: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
     for id in ids {
-        validate_physical_zero(connection, id)?;
+        let row: (String, String, i64, i64, i64, String, String) = connection
+            .prepare_cached(
+                "SELECT root_kind,root_value,admitted_write_boundary,\
+                        admitted_dependency_generation,structural_proof_write_boundary,proof_json,scope \
+                 FROM _fathomdb_dependency_closures \
+                 WHERE closure_operation_id=?1 AND phase IN ('at_rest_pending','incomplete') \
+                   AND cause IN ('purged','source_erased')",
+            )
+            .and_then(|mut s| {
+                s.query_row([id.as_str()], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                })
+            })
+            .map_err(|_| EngineError::Storage)?;
+        let proof = parse_proof(&row.5, row.4)?;
+        if proof.current_active_dependent_nodes != 0
+            || proof.current_derived_edges != 0
+            || proof.view_eligible_dependents != 0
+            || proof.ownerless_projection_rows != 0
+            || proof.post_admission_registrations != 0
+            || proof.remaining_dependency_rows != Some(0)
+            || proof.remaining_canonical_rows != Some(0)
+            || proof.remaining_projection_rows != Some(0)
+            || proof.remaining_receipt_reference_rows != Some(0)
+        {
+            return Err(EngineError::Storage);
+        }
+        let admitted_boundary = u64::try_from(row.2).map_err(|_| EngineError::Storage)?;
+        let admitted_generation = u64::try_from(row.3).map_err(|_| EngineError::Storage)?;
+        let expected_generation = admitted_generation.saturating_add(1);
+        let safe_boundary = safe_boundary_cache.as_ref().map_or(admitted_boundary, |cache| {
+            cache.safe_boundary_for(id, admitted_boundary, expected_generation)
+        });
+        if current_write_boundary
+            > i64::try_from(safe_boundary).map_err(|_| EngineError::Storage)?
+            || current_dependency_generation != expected_generation
+        {
+            return Err(EngineError::Storage);
+        }
+        match row.0.as_str() {
+            "source_revision" => source_revisions_by_scope.entry(row.6).or_default().push(row.1),
+            "source_bucket" => source_buckets_by_scope.entry(row.6).or_default().push(row.1),
+            _ => return Err(EngineError::Storage),
+        }
+    }
+
+    // Batch residue checks per scope (chunks of 500 bound parameters preserve
+    // embedded NUL bytes verbatim while collapsing O(N_closures * N_rows)
+    // table scans into O(N_rows) scans).
+    for (scope, mut revisions) in source_revisions_by_scope {
+        revisions.sort_unstable();
+        revisions.dedup();
+        for chunk in revisions.chunks(500) {
+            let placeholders =
+                (0..chunk.len()).map(|i| format!("?{}", i + 2)).collect::<Vec<_>>().join(",");
+            let mut bind: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
+            bind.push(&scope);
+            for rev in chunk {
+                bind.push(rev);
+            }
+            let sql = format!(
+                "SELECT \
+                   EXISTS(SELECT 1 FROM _fathomdb_artifact_revisions WHERE scope=?1 AND revision_id IN ({placeholders})) \
+                   OR EXISTS(SELECT 1 FROM _fathomdb_source_links WHERE scope=?1 AND artifact_revision_id IN ({placeholders})) \
+                   OR EXISTS(SELECT 1 FROM _fathomdb_source_links WHERE scope=?1 AND source_revision_id IN ({placeholders}))"
+            );
+            let has_residue: bool = connection
+                .prepare_cached(&sql)
+                .and_then(|mut s| {
+                    s.query_row(rusqlite::params_from_iter(bind.iter().copied()), |r| r.get(0))
+                })
+                .map_err(|_| EngineError::Storage)?;
+            if has_residue {
+                return Err(EngineError::Storage);
+            }
+        }
+    }
+
+    for (scope, mut buckets) in source_buckets_by_scope {
+        buckets.sort_unstable();
+        buckets.dedup();
+        for chunk in buckets.chunks(500) {
+            let placeholders =
+                (0..chunk.len()).map(|i| format!("?{}", i + 2)).collect::<Vec<_>>().join(",");
+            let mut bind: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() + 1);
+            bind.push(&scope);
+            for bucket in chunk {
+                bind.push(bucket);
+            }
+            let sql = format!(
+                "SELECT \
+                   EXISTS(SELECT 1 FROM canonical_nodes WHERE scope=?1 AND source_id IN ({placeholders})) \
+                   OR EXISTS(SELECT 1 FROM canonical_edges WHERE scope=?1 AND source_id IN ({placeholders})) \
+                   OR EXISTS(SELECT 1 FROM _fathomdb_source_links WHERE scope=?1 AND source_id IN ({placeholders})) \
+                   OR EXISTS(SELECT 1 FROM _fathomdb_source_versions WHERE scope=?1 AND source_id IN ({placeholders}))"
+            );
+            let has_residue: bool = connection
+                .prepare_cached(&sql)
+                .and_then(|mut s| {
+                    s.query_row(rusqlite::params_from_iter(bind.iter().copied()), |r| r.get(0))
+                })
+                .map_err(|_| EngineError::Storage)?;
+            if has_residue {
+                return Err(EngineError::Storage);
+            }
+        }
     }
     Ok(())
 }
@@ -767,98 +977,6 @@ pub(crate) fn mark_physical_incomplete(
             Err(error)
         }
     }
-}
-
-fn validate_physical_zero(
-    connection: &Connection,
-    id: &ClosureOperationId,
-) -> Result<(), EngineError> {
-    let row: (String, String, i64, i64, i64, String, String) = connection
-        .query_row(
-            "SELECT root_kind,root_value,admitted_write_boundary,\
-                    admitted_dependency_generation,structural_proof_write_boundary,proof_json,scope \
-             FROM _fathomdb_dependency_closures \
-             WHERE closure_operation_id=?1 AND phase IN ('at_rest_pending','incomplete') \
-               AND cause IN ('purged','source_erased')",
-            [id.as_str()],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                ))
-            },
-        )
-        .map_err(|_| EngineError::Storage)?;
-    let proof = parse_proof(&row.5, row.4)?;
-    if proof.current_active_dependent_nodes != 0
-        || proof.current_derived_edges != 0
-        || proof.view_eligible_dependents != 0
-        || proof.ownerless_projection_rows != 0
-        || proof.post_admission_registrations != 0
-        || proof.remaining_dependency_rows != Some(0)
-        || proof.remaining_canonical_rows != Some(0)
-        || proof.remaining_projection_rows != Some(0)
-        || proof.remaining_receipt_reference_rows != Some(0)
-    {
-        return Err(EngineError::Storage);
-    }
-    let current_write_boundary: i64 = connection
-        .query_row(
-            "SELECT COALESCE(MAX(write_cursor),0) FROM (\
-               SELECT write_cursor FROM canonical_nodes \
-               UNION ALL SELECT write_cursor FROM canonical_edges \
-               UNION ALL SELECT write_cursor FROM operational_mutations \
-               UNION ALL SELECT write_cursor FROM operational_state\
-             )",
-            [],
-            |value| value.get(0),
-        )
-        .map_err(|_| EngineError::Storage)?;
-    let admitted_generation = u64::try_from(row.3).map_err(|_| EngineError::Storage)?;
-    let safe_boundary = physical_erasure::closure_safe_boundary(
-        connection,
-        id,
-        u64::try_from(row.2).map_err(|_| EngineError::Storage)?,
-        admitted_generation.saturating_add(1),
-    )?;
-    if current_write_boundary > i64::try_from(safe_boundary).map_err(|_| EngineError::Storage)?
-        || load_dependency_generation(connection)? != admitted_generation.saturating_add(1)
-    {
-        return Err(EngineError::Storage);
-    }
-    let remaining: i64 = match row.0.as_str() {
-        "source_revision" => connection
-            .query_row(
-                "SELECT \
-                   (SELECT COUNT(*) FROM _fathomdb_artifact_revisions WHERE scope=?1 AND revision_id=?2) + \
-                   (SELECT COUNT(*) FROM _fathomdb_source_links WHERE scope=?1 \
-                      AND (artifact_revision_id=?2 OR source_revision_id=?2))",
-                params![&row.6, &row.1],
-                |value| value.get(0),
-            )
-            .map_err(|_| EngineError::Storage)?,
-        "source_bucket" => connection
-            .query_row(
-                "SELECT \
-                   (SELECT COUNT(*) FROM canonical_nodes WHERE scope=?1 AND source_id=?2) + \
-                   (SELECT COUNT(*) FROM canonical_edges WHERE scope=?1 AND source_id=?2) + \
-                   (SELECT COUNT(*) FROM _fathomdb_source_links WHERE scope=?1 AND source_id=?2) + \
-                   (SELECT COUNT(*) FROM _fathomdb_source_versions WHERE scope=?1 AND source_id=?2)",
-                params![&row.6, &row.1],
-                |value| value.get(0),
-            )
-            .map_err(|_| EngineError::Storage)?,
-        _ => return Err(EngineError::Storage),
-    };
-    if remaining != 0 {
-        return Err(EngineError::Storage);
-    }
-    Ok(())
 }
 
 pub(crate) fn pending_physical_retry(
@@ -1716,13 +1834,18 @@ fn direct_dependents(
     scope: &str,
     source_revision_id: &str,
 ) -> Result<Vec<DirectDependent>, EngineError> {
+    // Anchor the join on `_fathomdb_source_links(scope, source_revision_id)` via
+    // `_fathomdb_source_links_source_derived_idx` instead of scanning every
+    // `_fathomdb_source_dependencies` row in `scope`.
     let mut statement = connection
-        .prepare(
+        .prepare_cached(
             "SELECT d.derived_revision_id,r.artifact_class,r.write_cursor \
-             FROM _fathomdb_source_dependencies d \
-             JOIN _fathomdb_source_links l ON l.scope=d.scope AND l.artifact_revision_id=d.derived_revision_id \
-             JOIN _fathomdb_artifact_revisions r ON r.scope=d.scope AND r.revision_id=d.derived_revision_id \
-             WHERE d.scope=?1 AND l.source_revision_id=?2 \
+             FROM _fathomdb_source_links l \
+             CROSS JOIN _fathomdb_source_dependencies d \
+               ON d.scope=l.scope AND d.derived_revision_id=l.artifact_revision_id \
+             JOIN _fathomdb_artifact_revisions r \
+               ON r.scope=l.scope AND r.revision_id=l.artifact_revision_id \
+             WHERE l.scope=?1 AND l.source_revision_id=?2 \
              ORDER BY d.derived_revision_id,d.dependency_id",
         )
         .map_err(|_| EngineError::Storage)?;

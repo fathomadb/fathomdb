@@ -611,6 +611,31 @@ fn extended_deferred_hydration_matches_full_sort_across_evidence_filter_recency_
         assert_eq!(opt_revs, ref_revs);
     }
 
+    // 4b. `use_graph_arm = true` with `FusedTopK` (`graph_seed_k = 5`) and `Both`
+    // (matching graph-auto hybrid + evidence + CE rerank parity against full sort)
+    for seed_mode in
+        [fathomdb_engine::GraphSeedMode::FusedTopK, fathomdb_engine::GraphSeedMode::Both]
+    {
+        let mut req = EvidenceSearchRequestV1::new("needle".to_string(), frozen.clone());
+        req.limit = 12;
+        req.use_graph_arm = true;
+        req.graph_seed = seed_mode;
+        req.graph_seed_k = 5;
+        req.include_explanation = true;
+        unsafe { std::env::set_var("FATHOMDB_FTS_FORCE_FULL_SORT_FOR_TEST", "1") };
+        let ref_ev = engine.search_with_evidence(&req).unwrap();
+        unsafe { std::env::remove_var("FATHOMDB_FTS_FORCE_FULL_SORT_FOR_TEST") };
+        let opt_ev = engine.search_with_evidence(&req).unwrap();
+        assert_eq!(
+            strip_corr(opt_ev.search_result),
+            strip_corr(ref_ev.search_result),
+            "graph_arm(seed={seed_mode:?}) search_result diverged"
+        );
+        let opt_revs: Vec<_> = opt_ev.evidence.iter().map(|e| &e.artifact_revision_id).collect();
+        let ref_revs: Vec<_> = ref_ev.evidence.iter().map(|e| &e.artifact_revision_id).collect();
+        assert_eq!(opt_revs, ref_revs);
+    }
+
     // 5. Supersede `src-node-retired` so `vector_arm_requires_fallback` MUST return true
     // and per-row dependency eligibility MUST hide chunks 35..40 identically on both routes!
     engine

@@ -538,48 +538,176 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                 .map(DeferredFusionHit::NodeFts)
                 .chain(text_results.into_iter().map(DeferredFusionHit::Hydrated))
                 .collect();
-            let fused = apply_recency_reweight_records(
-                fuse_records(
-                    vector_results.into_iter().map(DeferredFusionHit::Hydrated).collect(),
-                    text_arm,
-                    Vec::new(),
-                )
-                .map_err(SearchReaderError::Evidence)?,
-                recency_enabled,
-            );
-            let fused = if importance_enabled {
-                let (imp_map, conf_map) = build_importance_confidence_maps_records(&tx, &fused)?;
-                let fused =
-                    apply_record_importance_reweight_records(fused, &imp_map, &conf_map, true);
-                if track_contributions {
-                    exp_importance = Some(imp_map);
-                    exp_confidence = Some(conf_map);
-                }
-                fused
-            } else {
-                fused
-            };
             let hydrate_limit = if rerank_depth > 0 {
                 final_limit.max(rerank_depth).max(pool_n)
             } else {
                 final_limit
             };
-            #[cfg(any(test, feature = "slice30-observer"))]
-            let identity_observation = {
-                if let Some(observation) = fusion_observation.take() {
-                    observation.counted_success(fused.len().min(final_limit));
+            if use_graph_arm {
+                let default_graph_options = GraphArmOptions::default();
+                let active_graph_options = graph_options.unwrap_or(&default_graph_options);
+                let mut ce_cache = CeScoreCache::default();
+                let two_arm_fused = fuse_records(
+                    vector_results.into_iter().map(DeferredFusionHit::Hydrated).collect(),
+                    text_arm,
+                    Vec::new(),
+                )
+                .map_err(SearchReaderError::Evidence)?;
+                let fused_seed_owned: Option<Vec<DeferredFusionHit>> = if matches!(
+                    active_graph_options.graph_seed,
+                    GraphSeedMode::FusedTopK | GraphSeedMode::Both
+                ) && rerank_depth > 0
+                {
+                    let seed_pool = pool_n.min(two_arm_fused.len());
+                    let hydrated_pool = hydrate_deferred_node_candidates(
+                        &tx,
+                        two_arm_fused[..seed_pool].to_vec(),
+                        seed_pool,
+                    )?;
+                    let reranked_pool = try_rerank_ranked_with_cache(
+                        raw_query,
+                        hydrated_pool,
+                        rerank_depth,
+                        alpha,
+                        pool_n,
+                        &mut ce_cache,
+                    )
+                    .map_err(SearchReaderError::RerankerDevicePolicy)?;
+                    Some(
+                        reranked_pool
+                            .into_iter()
+                            .map(DeferredFusionHit::Hydrated)
+                            .chain(two_arm_fused[seed_pool..].iter().cloned())
+                            .collect(),
+                    )
+                } else {
+                    None
+                };
+                let fused_seed_ranking: &[DeferredFusionHit] =
+                    match (active_graph_options.graph_seed, fused_seed_owned.as_deref()) {
+                        (GraphSeedMode::GraphFts, _) => &[],
+                        (_, Some(reranked)) => reranked,
+                        (_, None) => &two_arm_fused,
+                    };
+                let BfsGraphArmOutput {
+                    candidates: graph_candidates,
+                    stats,
+                    edge_confidence_by_cursor: graph_edge_confidence,
+                    graph_origin_by_cursor: graph_origins,
+                } = bfs_graph_arm_candidates(
+                    &tx,
+                    &two_arm_fused,
+                    fused_seed_ranking,
+                    compiled.match_expression.as_str(),
+                    3,
+                    50,
+                    view,
+                    filter,
+                    active_graph_options,
+                    explain,
+                    scope,
+                    &read_dependency_eligibility,
+                    &mut capture,
+                )?;
+                graph_stats = stats;
+                if track_contributions {
+                    exp_graph_ranks = Some(record_rank_map(&graph_candidates));
                 }
-                thin_identity_observed = true;
-                crate::slice30_observer::span("deferred_identity_hydration")
-            };
-            let hydrated = hydrate_deferred_node_candidates(&tx, fused, hydrate_limit)?;
-            #[cfg(any(test, feature = "slice30-observer"))]
-            identity_observation.success();
-            if track_contributions {
-                exp_fused_scores = Some(record_score_map(&hydrated));
-            }
-            try_rerank_ranked(raw_query, hydrated, rerank_depth, alpha, pool_n)
+                if explain {
+                    exp_graph_origins = Some(graph_origins);
+                    exp_graph_n = graph_candidates.len() as u32;
+                }
+                let fused = apply_recency_reweight_records(
+                    fuse_records(
+                        two_arm_fused,
+                        Vec::new(),
+                        graph_candidates.into_iter().map(DeferredFusionHit::Hydrated).collect(),
+                    )
+                    .map_err(SearchReaderError::Evidence)?,
+                    recency_enabled,
+                );
+                let fused = if importance_enabled {
+                    let (imp_map, mut conf_map) =
+                        build_importance_confidence_maps_records(&tx, &fused)?;
+                    for (cursor, conf) in &graph_edge_confidence {
+                        conf_map.entry(RecordKey::CanonicalNode(*cursor)).or_insert(*conf);
+                    }
+                    let fused =
+                        apply_record_importance_reweight_records(fused, &imp_map, &conf_map, true);
+                    if track_contributions {
+                        exp_importance = Some(imp_map);
+                        exp_confidence = Some(conf_map);
+                    }
+                    fused
+                } else {
+                    if track_contributions {
+                        deferred_graph_edge_confidence = graph_edge_confidence;
+                    }
+                    fused
+                };
+                #[cfg(any(test, feature = "slice30-observer"))]
+                let identity_observation = {
+                    if let Some(observation) = fusion_observation.take() {
+                        observation.counted_success(fused.len().min(final_limit));
+                    }
+                    thin_identity_observed = true;
+                    crate::slice30_observer::span("deferred_identity_hydration")
+                };
+                let hydrated = hydrate_deferred_node_candidates(&tx, fused, hydrate_limit)?;
+                #[cfg(any(test, feature = "slice30-observer"))]
+                identity_observation.success();
+                if track_contributions {
+                    exp_fused_scores = Some(record_score_map(&hydrated));
+                }
+                try_rerank_ranked_with_cache(
+                    raw_query,
+                    hydrated,
+                    rerank_depth,
+                    alpha,
+                    pool_n,
+                    &mut ce_cache,
+                )
                 .map_err(SearchReaderError::RerankerDevicePolicy)?
+            } else {
+                let fused = apply_recency_reweight_records(
+                    fuse_records(
+                        vector_results.into_iter().map(DeferredFusionHit::Hydrated).collect(),
+                        text_arm,
+                        Vec::new(),
+                    )
+                    .map_err(SearchReaderError::Evidence)?,
+                    recency_enabled,
+                );
+                let fused = if importance_enabled {
+                    let (imp_map, conf_map) =
+                        build_importance_confidence_maps_records(&tx, &fused)?;
+                    let fused =
+                        apply_record_importance_reweight_records(fused, &imp_map, &conf_map, true);
+                    if track_contributions {
+                        exp_importance = Some(imp_map);
+                        exp_confidence = Some(conf_map);
+                    }
+                    fused
+                } else {
+                    fused
+                };
+                #[cfg(any(test, feature = "slice30-observer"))]
+                let identity_observation = {
+                    if let Some(observation) = fusion_observation.take() {
+                        observation.counted_success(fused.len().min(final_limit));
+                    }
+                    thin_identity_observed = true;
+                    crate::slice30_observer::span("deferred_identity_hydration")
+                };
+                let hydrated = hydrate_deferred_node_candidates(&tx, fused, hydrate_limit)?;
+                #[cfg(any(test, feature = "slice30-observer"))]
+                identity_observation.success();
+                if track_contributions {
+                    exp_fused_scores = Some(record_score_map(&hydrated));
+                }
+                try_rerank_ranked(raw_query, hydrated, rerank_depth, alpha, pool_n)
+                    .map_err(SearchReaderError::RerankerDevicePolicy)?
+            }
         } else if use_graph_arm {
             let default_graph_options = GraphArmOptions::default();
             let active_graph_options = graph_options.unwrap_or(&default_graph_options);
@@ -628,6 +756,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                 active_graph_options,
                 explain,
                 scope,
+                &read_dependency_eligibility,
                 &mut capture,
             )?;
             graph_stats = stats;

@@ -113,11 +113,13 @@ AC-050c) gates merges against this invariant.
     bounded `--resume`.
   - Extended deferred winner-only lexical hydration (`ConsistentNodeFts` /
     `DeferredFusionHit`) across filtered, evidence (`search_with_evidence`),
-    source-dependent, reranked, recency/importance-reweighted, scoped, and
-    non-default-`ReadView` hybrid queries plus lightweight `rank_sql`
-    tie-boundary hydration; deduplicated `(scope, source_revision_id)` checks
-    with an `O(1)` incomplete-closure fast path in `vector_arm_requires_fallback`
-    and skipped redundant per-row dependency eligibility subqueries when
+    source-dependent, reranked, recency/importance-reweighted, graph-arm
+    (`use_graph_arm = true`, including `FusedTopK` / `Both` seeding with CE
+    score-cache reuse), scoped, and non-default-`ReadView` hybrid queries plus
+    lightweight `rank_sql` tie-boundary hydration; deduplicated `(scope,
+    source_revision_id)` checks with an `O(1)` incomplete-closure fast path in
+    `vector_arm_requires_fallback` and skipped redundant per-row dependency
+    eligibility subqueries (including inside `bfs_graph_arm_candidates`) when
     snapshot-wide eligibility is already proved; and indexed
     `structural_dependency_state` lookups on
     `_fathomdb_artifact_revisions_scope_write_cursor_idx` to eliminate per-hit
@@ -133,7 +135,14 @@ AC-050c) gates merges against this invariant.
     backfill ran, scoped `delete_dependencies_for_erased_revisions` to erased
     revisions via `_fathomdb_source_dependencies_scope_derived_idx`, and
     consolidated `_fathomdb_source_links` bucket cleanup to a single scan plus
-    primary-key `rowid` deletion/verification.
+    primary-key `rowid` deletion/verification, anchored `direct_dependents` on
+    `_fathomdb_source_links_source_derived_idx` via `CROSS JOIN` with
+    once-per-source verified body-hash reuse in `physical_dependents_for_sources`,
+    and batched `validate_physical_closures` / `measure_physical_closures`
+    (loading the write boundary via 4 `MAX` index probes, dependency generation,
+    and physical-erasure root once per batch, caching `post_admission` counts by
+    generation, and running chunked `EXISTS(...)` residue checks instead of
+    per-closure full-table scans).
   - Added exact zero-drift BERT prefix pre-truncation (`pretruncate_for_bert`)
     and `encode_fast`/`encode_batch_fast` across `CandleTinyBertReranker`,
     `CandleBgeEmbedder`, and `OrtBgeEmbedder` (~100×–170× faster tokenization on

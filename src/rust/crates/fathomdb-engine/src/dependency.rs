@@ -611,6 +611,30 @@ pub(crate) fn load_persisted_canonical_source(
     load_persisted_canonical_source_with_verified_hash(connection, scope, source_revision, None)
 }
 
+/// Loads a persisted canonical source node's `(body, sha256_hex)` once for reuse
+/// across multiple `validate_dependency_chain_with_verified_hash` calls for the
+/// same `source_revision`. Returns `None` if the row is missing or non-node so
+/// the caller falls back to full validation without altering any error behavior.
+pub(crate) fn load_cached_source_body_hash(
+    connection: &Connection,
+    scope: &str,
+    source_revision: &str,
+) -> Option<(String, String)> {
+    let body: String = connection
+        .prepare_cached(
+            "SELECT n.body \
+             FROM _fathomdb_artifact_revisions r \
+             JOIN canonical_nodes n ON n.scope=r.scope AND n.write_cursor=r.write_cursor \
+             WHERE r.scope=?1 AND r.revision_id=?2 AND r.artifact_class='node'",
+        )
+        .ok()?
+        .query_row(params![scope, source_revision], |row| row.get(0))
+        .optional()
+        .ok()??;
+    let sha = canonical_body_hash(&body);
+    Some((body, sha))
+}
+
 pub(crate) fn load_persisted_canonical_source_with_verified_hash(
     connection: &Connection,
     scope: &str,

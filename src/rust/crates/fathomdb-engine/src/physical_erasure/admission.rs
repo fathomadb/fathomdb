@@ -248,20 +248,42 @@ pub(crate) fn certify_plain_write(c: &Connection, boundary: u64) -> Result<(), E
     Ok(())
 }
 
-pub(crate) fn closure_safe_boundary(
-    c: &Connection,
-    id: &ClosureOperationId,
+pub(crate) struct ClosureSafeBoundaryCache {
     boundary: u64,
     generation: u64,
-) -> Result<u64, EngineError> {
-    if let Some(debt) = root(c)? {
-        if debt.version == 2
-            && debt.closures.iter().any(|value| value == id.as_str())
-            && debt.boundary == boundary
-            && debt.generation == generation
+    safe_boundary: u64,
+    closures: std::collections::HashSet<String>,
+}
+
+impl ClosureSafeBoundaryCache {
+    pub(crate) fn load(c: &Connection) -> Result<Option<Self>, EngineError> {
+        let Some(debt) = root(c)? else {
+            return Ok(None);
+        };
+        if debt.version != 2 {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            boundary: debt.boundary,
+            generation: debt.generation,
+            safe_boundary: debt.safe_boundary,
+            closures: debt.closures.into_iter().collect(),
+        }))
+    }
+
+    pub(crate) fn safe_boundary_for(
+        &self,
+        id: &ClosureOperationId,
+        boundary: u64,
+        generation: u64,
+    ) -> u64 {
+        if self.boundary == boundary
+            && self.generation == generation
+            && self.closures.contains(id.as_str())
         {
-            return Ok(debt.safe_boundary);
+            self.safe_boundary
+        } else {
+            boundary
         }
     }
-    Ok(boundary)
 }

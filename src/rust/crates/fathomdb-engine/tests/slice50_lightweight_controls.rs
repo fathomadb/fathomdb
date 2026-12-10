@@ -824,5 +824,42 @@ fn graph_evidence_reranks_seeds_and_scores_new_winners_once_on_both_routes() {
             }
         }
     }
+    // Same candidate bodies, different query and opposite winning seed.
+    let next_calls = Arc::clone(&calls);
+    let second_query = "magnetar magnetar";
+    let _second_scorer = fathomdb_engine::install_test_ce_scorer_for_test(
+        second_query,
+        Arc::new(move |query, passages| {
+            assert_eq!(query, "magnetar magnetar");
+            let mut seen = next_calls.lock().unwrap();
+            passages
+                .iter()
+                .map(|p| {
+                    seen.push((*p).to_owned());
+                    if *p == bodies[0].1 {
+                        5.0
+                    } else {
+                        -5.0
+                    }
+                })
+                .collect()
+        }),
+    );
+    calls.lock().unwrap().clear();
+    let req = EvidenceSearchRequestV1::new(second_query.into(), ctx)
+        .with_graph_seed(GraphSeedMode::FusedTopK)
+        .with_graph_seed_k(1)
+        .with_use_graph_arm(true)
+        .with_rerank_depth(10)
+        .with_pool_n(10)
+        .with_alpha(0.95);
+    let second = engine.search_with_evidence(&req).unwrap();
+    assert_eq!(second.search_result.results[0].id.value, "lexical");
+    assert!(second.search_result.results.iter().all(|hit| hit.id.value != "neighbor"));
+    let mut seen = calls.lock().unwrap().clone();
+    seen.sort();
+    let mut expected = [bodies[0].1, bodies[1].1];
+    expected.sort();
+    assert_eq!(seen, expected);
     engine.close().unwrap();
 }

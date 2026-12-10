@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 #[cfg(feature = "legacy-vec0-migrate")]
@@ -1487,7 +1487,7 @@ fn wire_token_size_legacy_compat_and_validate_latency_budget() {
             EngineConfig::default(),
         )
         .unwrap();
-        let started = Instant::now();
+        let started = std::time::Instant::now();
         let f_m = opened.engine.freeze_read_context(&default_context()).unwrap();
         assert_eq!(f_m.token.len(), 492);
         assert!(started.elapsed() < Duration::from_secs(5));

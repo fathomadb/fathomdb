@@ -1879,9 +1879,22 @@ impl Engine {
             Some(scope) => vec![scope.to_string()],
             None => {
                 let mut found = BTreeSet::new();
+                // Refuse an oversized global root while discovering its canonical scopes.
+                // Metadata-only scopes still participate in cleanup after cursor admission.
+                let mut direct = BTreeSet::new();
+                for sql in [
+                    "SELECT write_cursor,scope FROM canonical_nodes WHERE source_id=?1",
+                    "SELECT write_cursor,scope FROM canonical_edges WHERE source_id=?1",
+                ] {
+                    let mut stmt = tx.prepare(sql).map_err(|_| EngineError::Storage)?;
+                    let mut rows = stmt.query([source_id]).map_err(|_| EngineError::Storage)?;
+                    while let Some(row) = rows.next().map_err(|_| EngineError::Storage)? {
+                        direct.insert(row.get::<_, i64>(0).map_err(|_| EngineError::Storage)?);
+                        physical_erasure::check_target_cursor_count(direct.len())?;
+                        found.insert(row.get::<_, String>(1).map_err(|_| EngineError::Storage)?);
+                    }
+                }
                 for (sql, bind) in [
-                    ("SELECT DISTINCT scope FROM canonical_nodes WHERE source_id = ?1", source_id),
-                    ("SELECT DISTINCT scope FROM canonical_edges WHERE source_id = ?1", source_id),
                     (
                         "SELECT DISTINCT scope FROM _fathomdb_source_links WHERE source_id = ?1",
                         source_id,

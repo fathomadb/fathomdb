@@ -687,3 +687,34 @@ fn oversized_erasure_refuses_as_soon_as_distinct_target_count_exceeds_cap() {
         .unwrap();
     assert_eq!(count, 20_000);
 }
+
+#[cfg(feature = "operator")]
+#[test]
+fn operator_excise_bounds_targets_before_enumerating_unrelated_scope_metadata() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("global.sqlite");
+    open_test_engine(&path).close().unwrap();
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "WITH RECURSIVE owners(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM owners WHERE i<20000)
+         INSERT INTO canonical_nodes(write_cursor,scope,kind,row_kind,logical_id,source_id,body,state)
+         SELECT i,CAST(i AS TEXT),'doc','leaf','same','global','retained','active' FROM owners;
+         INSERT INTO _fathomdb_source_versions(schema_version,scope,source_id,source_version_id,source_revision_id)
+         VALUES(1,X'FF','global','v','r');"
+    ).unwrap();
+    drop(conn);
+    let engine = open_test_engine(&path);
+    let error = engine.excise_source("global").unwrap_err();
+    assert!(
+        matches!(error, EngineError::ErasureIncomplete { ref detail, .. } if detail.contains("measured=16385 cap=16384")),
+        "{error:?}"
+    );
+    engine.close().unwrap();
+    let count: i64 = Connection::open(path)
+        .unwrap()
+        .query_row("SELECT count(*) FROM canonical_nodes WHERE source_id='global'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 20_000);
+}

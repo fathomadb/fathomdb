@@ -261,6 +261,7 @@ Copy and instantiate the block below when dispatching a subagent (or starting a 
   - `bash scripts/check-module-boundaries.sh`
   - `python3 scripts/check-sdk-surface-parity.py` (and `AC-050a` verb-surface check when public SDK/engine methods changed)
   - Review affected `README.md`, `docs/`, and `dev/interfaces/*.md` diffs in the same slice so documentation stays in lockstep.
+  - **Pre-CI version-numbering audit (mandatory before pushing to `main` / running cross-OS `ci.yml` on a release candidate):** audit root `README.md`, all package/crate READMEs (`src/python*/README.md`, `src/ts/README.md`, `src/ts/npm/README.md`, `src/inspector/README.md`, and every `src/rust/crates/*/README.md`), and `docs/**/*.md` (excluding historical `docs/release-notes/` and `docs/benchmarks/`) for stale prior-release version pins (`cargo add`, `cargo install`, `pip install`), schema-version claims, and `blob/release/<prev>/` links (while keeping `newest published release: <prev>` and `dev/platform-capabilities.json` pinned to `<prev>` until publication). Verify with `scripts/agent-lint-md.sh`, `scripts/agent-lint-docs.sh`, `scripts/check-public-doc-truth.py`, and `mkdocs build --strict` before pre-CI merge/push.
 
 ### 6. Status Record, Cleanup & Commit
 1. Write `<plan-dir>/slice-<N>/status.md` recording landed changes, review verdicts, and verified test results.

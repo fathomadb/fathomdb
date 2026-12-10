@@ -9,6 +9,14 @@ corruption during FathomDB releases.
   (`.github/workflows/release.yml` → crates.io `T1–T7`, PyPI `fathomdb` and
   `fathomdb-cli`, npm 5 platform packages + main `fathomdb`, GitHub Releases).
   Never push a `v*` tag without explicit HITL publication authorization.
+- **Audit all crate/package READMEs and `docs/` for version numbering BEFORE
+  pushing to `main` / cross-OS `ci.yml`.** `scripts/check-public-doc-truth.py`
+  does not inspect every `src/rust/crates/*/README.md` or `src/ts/npm/README.md`
+  (which get baked into crates.io and npm tarballs). Before pre-CI push/merge,
+  grep all READMEs and `docs/**/*.md` for stale prior-release install pins
+  (`cargo add`, `cargo install`, `pip install`), schema numbers, and
+  `blob/release/<prev>/` links while retaining `newest published release: <prev>`
+  until publication completes (`dev/design/release.md` § "Pre-tag procedure").
 - **Wait for cross-OS `ci.yml` on `main` before tagging.** Ensure macOS and
   Windows build/runtime checks on the release commit pass before cutting an
   immutable `vX.Y.Z` tag.

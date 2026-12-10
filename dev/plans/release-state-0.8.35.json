@@ -15,7 +15,8 @@
     "tag_commit": "48bd26010f280c9910ef2709743eb18d47550ed3",
     "published_on": "2026-12-08",
     "npm_dist_tag": "latest",
-    "release_run_id": 47935494216
+    "release_run_id": 47935494216,
+    "tegra_run_id": 48131444104
   },
   "completion": {
     "ref": "origin/release/0.8.35",
@@ -173,14 +174,15 @@
     "unruled": []
   },
   "publish_gate": {
-    "status": "HITL_AUTHORIZED",
+    "status": "PUBLISHED",
     "publication_authorized": true,
-    "scope": "Slices 10, 20, 25, 30, 40, 45, and 50 landed on dev/0.8.35. HITL authorized main merge, cross-OS ci.yml, and v0.8.35 tag publication (2026-12-07)."
+    "scope": "Slices 10-50 complete and v0.8.35 published and verified across crates.io (T1-T7 + fathomdb-cli + fathomdb-mcp), PyPI (fathomdb + fathomdb-cli + fathomdb-mcp), npm latest, GitHub Release v0.8.35 (27 assets), and Jetson Orin Tegra Pages (run 48131444104, 17 artifacts live)."
   },
   "release_readiness": {
-    "status": "HITL_AUTHORIZED",
+    "status": "PUBLISHED_COMPLETE",
     "publication_authorized": true,
-    "pages_publication_authorized": true
+    "pages_publication_authorized": true,
+    "public_release_notes": "https://fathomadb.github.io/fathomdb/release-notes/0.8.35/"
   },
   "generated_views": [
     {

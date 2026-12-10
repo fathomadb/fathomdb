@@ -1,0 +1,249 @@
+{
+  "runs": [
+    {
+      "lane": "H33",
+      "build": "initial",
+      "selector": "preregistration tests",
+      "observations": [
+        "144 passed in 14.52s"
+      ],
+      "wall_seconds": 14.74
+    },
+    {
+      "lane": "H33",
+      "build": "initial",
+      "selector": "nextest grouped and isolated selection",
+      "observations": [
+        "     Summary [   0.464s] 3 tests run: 3 passed, 267 skipped"
+      ],
+      "wall_seconds": 4.32
+    },
+    {
+      "lane": "H33",
+      "build": "bcffc98fe",
+      "selector": "bash scripts/check-low-core-concurrency.sh --require-taskset --cpus 0,1 --iterations 10",
+      "observations": [
+        "test append_only_log_and_latest_state_isolation_no_deadlock ... ok",
+        "test async_projection_worker_kind_and_scope_isolation_and_mean_vec_pin ... ok",
+        "test concurrent_disjoint_kind_write_and_actuate_zero_drift ... ok",
+        "test concurrent_readers_zero_false_generation_regression_and_real_rollback_rejected ... ok",
+        "test cross_scope_isolation_including_destructive_ops_and_reopen ... ok",
+        "test fail_closed_matrix_same_kind_edges_post_decode_destructive_deps_and_raw_sql_20_tables ... ok",
+        "test wire_token_size_legacy_compat_and_validate_latency_budget ... ok",
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.40s",
+        "test interleaved_valid_as_of_no_thrash_and_multi_scope_isolation ... ok",
+        "test external_vector_default_tamper_detected_cold_warmed_and_cross_slot ... ok",
+        "test internal_write_and_projection_publication_invalidate_immediately_then_settle ... ok",
+        "test primary_warmed_then_external_tamper_detected_by_cold_pooled_readers ... ok",
+        "test seeded_startup_pooled_reader_cache_with_embedder ... ok",
+        "test seeded_startup_pooled_reader_cache_without_embedder ... ok",
+        "test stored_head_coverage_available_after_pooled_warm_and_erasure_boundary_parity ... ok",
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.84s",
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.64s",
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.85s",
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.16s",
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.68s",
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.91s",
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.75s",
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.47s",
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.60s",
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.85s",
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.65s",
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.25s",
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.01s",
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.81s",
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.35s",
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.45s",
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.47s",
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.61s",
+        "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.41s"
+      ],
+      "wall_seconds": 98.1
+    },
+    {
+      "lane": "H34a",
+      "build": "initial",
+      "selector": "fathomdb-cli migration and restore",
+      "observations": [
+        "test cli_help_advertises_schema_41_and_no_stale_schema_40_ranges ... ok",
+        "test migrate_lock_held_exits_71_with_json_error_and_no_backup ... ok",
+        "test golden_0832_schema39_fixture_invariants ... ok",
+        "test migrate_pending_erasure_exits_70_without_backup_or_mutation ... ok",
+        "test golden_0835_schema40_fixture_invariants ... ok",
+        "test migrate_refuses_deleted_node_with_active_historical_row_and_cross_scope_edges ... ok",
+        "test doctor_migration_history_safe_on_live_engine_and_readonly_dir_with_zero_wal ... ok",
+        "test migrate_golden_schema_40_to_41_path_a_cli_end_to_end ... ok",
+        "test restore_rejects_tampered_sha256_and_corrupt_backup_without_touching_live_db ... ok",
+        "test migrate_dangling_edges_fail_closed_70_and_superseded_only_admitted_0 ... ok",
+        "test migrate_wrong_versions_36_39_40_exit_70_untouched ... ok",
+        "test migrate_golden_schema_39_plan_allow_current_restore_and_history ... ok",
+        "test migrate_golden_schema_37_db_json_and_human_and_full_integrity_check ... ok",
+        "test migrate_golden_schema_38_db_json_and_human_and_full_integrity_check ... ok",
+        "test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.50s"
+      ],
+      "wall_seconds": 50.14
+    },
+    {
+      "lane": "H34a/H35a",
+      "build": "bcffc98fe",
+      "selector": "packaged cli_wheel_migrate_smoke.py",
+      "observations": [
+        "PASS cli_wheel_migrate_smoke (v37/v38/v39/v40 -> 41, restore, queued-export, v2 dir/tar, verify-export, v42 refusal)"
+      ],
+      "wall_seconds": 10.61
+    },
+    {
+      "lane": "H34b",
+      "build": "initial",
+      "selector": "fathomdb-engine slice30_logical_export_v2 and slice40_day2_ops",
+      "observations": [
+        "test prop_manifest_v2_round_trip_and_unknown_field_rejection ... ok",
+        "test prop_ustar_reader_never_panics_on_arbitrary_bytes ... ok",
+        "test prop_ustar_truncation_and_single_bit_flip_always_rejected ... ok",
+        "test sm_ac_12_dir_and_tar_round_trip_with_vectors_audit_auto_vacuum_and_token_invalidation ... ok",
+        "test sm_ac_13_erasure_gates_queued_refusal_canary_absence_and_mean_vec_256_threshold ... ok",
+        "test streaming_export_import_rss_delta_bounded_under_16_mib ... ok",
+        "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 11.97s",
+        "test slice40_backup_negative_preconditions_and_part_preservation ... ok",
+        "test slice40_compact_legacy_auto_vacuum_none_reports_zero_reclaimed ... ok",
+        "test slice40_backup_concurrent_same_target_single_winner_no_clobber ... ok",
+        "test slice40_backup_permitted_on_read_only_scope_policy ... ok",
+        "test slice40_backup_happy_path_and_concurrent_writes ... ok",
+        "test slice50_probe_6a_hot_backup_concurrent_writes_vectors_erasure_and_verify ... ok",
+        "test compact_and_compact_offline_reclaim_full_chunk_budget_per_call ... ok",
+        "test slice40_compact_incremental_churn_gdpr_and_legacy_none ... ok",
+        "test slice50_probe_5b_50k_compact_concurrent_readers_and_gdpr ... ok",
+        "test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 28.10s"
+      ],
+      "wall_seconds": 41.71
+    },
+    {
+      "lane": "H34b",
+      "build": "after Inspector digest owner fix",
+      "selector": "fathomdb-inspector backup_export_tests",
+      "observations": [
+        "test backup_export_tests::database_backup_and_export_refuse_unsafe_targets_and_policy_violations ... ok",
+        "test backup_export_tests::database_backup_passes_verify_export_and_reopens_in_inspector ... ok",
+        "test backup_export_tests::database_export_and_default_backup_refuse_hitl3_queued_erasure ... ok",
+        "test backup_export_tests::database_export_v2_dir_and_tar_roundtrip_and_resume_session ... ok",
+        "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 90 filtered out; finished in 2.17s"
+      ],
+      "wall_seconds": 8.69
+    },
+    {
+      "lane": "H34c",
+      "build": "cb9f065e9",
+      "selector": "installed Python read/combine tests",
+      "observations": [
+        "14 passed in 3.92s"
+      ],
+      "wall_seconds": 4.37
+    },
+    {
+      "lane": "H34c",
+      "build": "cb9f065e9",
+      "selector": "scripts/tests/test_postgres_pgvector_parity.py",
+      "observations": [
+        "postgres+pgvector parity: PASS {\"counts\": {\"edges_active\": 2, \"edges_anon_active\": 1, \"edges_total\": 2, \"nodes_active\": 5, \"nodes_anon_active\": 1, \"nodes_total\": 6}, \"property_predicate_ids\": [\"node:arctic\", \"node:volcano\"], \"vector_top3_order\": [\"node:arctic\", \"node:volcano\", \"node:botany\"], \"vectors_loaded\": 6}"
+      ],
+      "wall_seconds": 4.55
+    },
+    {
+      "lane": "H34c",
+      "build": "b0678dac6",
+      "selector": "Windows native SM-AC-12 dir/tar export, import and reopen",
+      "observations": [
+        "test sm_ac_12_dir_and_tar_round_trip_with_vectors_audit_auto_vacuum_and_token_invalidation ... ok",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 2.18s"
+      ]
+    },
+    {
+      "lane": "H34c",
+      "build": "b0678dac6",
+      "selector": "Windows native hot backup during writes and reopen",
+      "observations": [
+        "test slice40_backup_happy_path_and_concurrent_writes ... ok",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.53s"
+      ]
+    },
+    {
+      "lane": "H35a",
+      "build": "initial",
+      "selector": "canonical-page property filter plans",
+      "observations": [
+        "test read::canonical_page_property_range_and_ne_plans ... ok",
+        "test read::canonical_page_property_eq_drives_from_cpv_index_without_temp_btree ... ok",
+        "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 265 filtered out; finished in 0.16s"
+      ],
+      "wall_seconds": 13.23
+    },
+    {
+      "lane": "H35a",
+      "build": "candidate N-API",
+      "selector": "TypeScript functional read/list tests",
+      "observations": [
+        "\u2139 tests 8",
+        "\u2139 pass 8",
+        "\u2139 fail 0"
+      ],
+      "wall_seconds": 1.79
+    },
+    {
+      "lane": "H35b",
+      "build": "initial",
+      "selector": "slice45_import_sigkill",
+      "observations": [
+        "test slice45_sigkill_mid_import_fails_closed_and_recovers_cleanly ... ok",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.77s"
+      ],
+      "wall_seconds": 38.09
+    },
+    {
+      "lane": "H35b",
+      "build": "bcffc98fe",
+      "selector": "bash scripts/tests/test_slice45_lifecycle_soak.sh --soak",
+      "observations": [
+        "PASS  Slice 45 lifecycle soak (soak, iterations=12, python_sdk=1)"
+      ],
+      "wall_seconds": 57.73
+    },
+    {
+      "lane": "H35b",
+      "build": "cb9f065e9",
+      "selector": "real FUSE guest, CLI and three Rust backup tests",
+      "observations": [
+        "PASS  migrate statvfs preflight ENOSPC rejection",
+        "PASS  migrate mid-write ENOSPC rollback & source preservation",
+        "test fuse_backup_enospc_fails_closed ... ok",
+        "test fuse_backup_hardlink_eopnotsupp_fallback ... ok",
+        "test fuse_backup_hardlink_eperm_fallback ... ok",
+        "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.98s",
+        "PASS  Engine::backup ENOSPC + EPERM/EOPNOTSUPP hard_link fallback",
+        "PASS  fathomdb export ENOSPC fail-closed cleanup",
+        "PASS  fathomdb import ENOSPC fail-closed cleanup",
+        "ALL Slice 45 FUSE ENOSPC & hard_link fallback checks PASSED"
+      ],
+      "wall_seconds": 18.26
+    },
+    {
+      "lane": "H35b",
+      "build": "cb9f065e9",
+      "selector": "gpu_tegra_bge_concurrent_backup_and_compact --ignored --exact",
+      "observations": [
+        "test gpu_tegra_bge_concurrent_backup_and_compact ... ok",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.78s"
+      ],
+      "wall_seconds": 48.64
+    }
+  ],
+  "windows_test_executables": [
+    {
+      "target": "slice30_logical_export_v2-674ea5f7227a4e1d.exe",
+      "sha256": "c8b975caf229a2ae2166e9a4be33c79ca43b5cd76929a671daef0458f06a025c"
+    },
+    {
+      "target": "slice40_day2_ops-9780e6ca8b219abe.exe",
+      "sha256": "3588c18ea4b3949aa572449373ce00f1347ae62dd82b733be30f2c24d5ec9fb4"
+    }
+  ]
+}

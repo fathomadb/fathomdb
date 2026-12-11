@@ -1,7 +1,7 @@
 ---
 status: ACTIVE
-scope: post-0.8.35
-updated: 2026-12-08
+scope: post-0.8.36
+updated: 2026-12-10
 ---
 
 # FathomDB Roadmap
@@ -23,24 +23,22 @@ decision.
 
 - **Active release lookup:** Run `python3 scripts/release-current.py` for the
   authoritative live release state and board.
-- **Latest published public release:** **`0.8.35`** (`v0.8.35`, Schema `40`):
-  audited cross-platform competitive & SDK/MCP scale/latency benchmarks
-  (`docs/benchmarks/index.md`) across Linux x86\_64, Jetson Orin, and Windows
-  11, runner upgrades, and 6 pre-1.0 verification hardening harnesses on the
-  frozen `0.8.34` Schema `40` surface (standing `37 -> 38 -> 39 -> 40`
-  migration, streaming `fathomdb.logical-export/v2`, governed hot backup &
-  compaction, and resumable data-plane integrity). See
-  [0.8.35 plan](plans/0.8.35/plan.md),
-  [state](plans/release-state-0.8.35.json), and
-  [board](plans/runs/STATUS-0.8.35.md).
-- **Next public release (`0.8.36`, active on `dev/0.8.36`):** Phase 1 repo
-  cleanup, security hygiene, `0.8.35` benchmark follow-ups, and engine test
-  consolidation (`Slices 10–20`), followed by Phase 2 Path A Rust vector storage
-  & SIMD kernel (`Schema 40 -> 41`, `fathomdb-vector-simd` publication,
-  indexed `read.canonical_page`/`read.list` property filtering, Python/TS
-  `FilterTerm::Property` parity, `Slices 30–70`). See
-  [0.8.36 scope](plans/0.8.36/scope.md) and
-  [0.8.36 plan](plans/0.8.36/plan.md).
+- **Latest published public release:** **`0.8.36`** (`v0.8.36`, `2026-12-10`,
+  Schema `41`): Phase 1 repo cleanup, engine test consolidation, `0.8.35`
+  benchmark follow-ups, and security-audit hardening; Phase 2 **Path A Rust
+  vector storage & SIMD kernel** (`fathomdb-vector-simd`, packed-`BLOB` SQLite
+  tables replacing `sqlite-vec`/`vec0`), indexed `canonical_property_values`
+  driving, Python/TS `FilterTerm::Property` parity, and physical-erasure
+  admission fix. See [0.8.36 plan](plans/0.8.36/plan.md),
+  [state](plans/release-state-0.8.36.json), and
+  [board](plans/runs/STATUS-0.8.36.md).
+- **Next proposed public release (`0.8.37`):** Retrieval quality, attribution,
+  and CPU embedding acceleration — long-document, multi-hop & multi-session
+  recall (`O1` opt-in bounded Best-Window CE + winning UTF-8 byte span, `O4`
+  `collapse_by`/`max_per_group`, relevance-interleaved `graph.expand`), compact
+  ID-tagged span packaging, `O8` raw CE logits/pool stats, and CPU neural
+  embedding acceleration + `EmbedderMode::QueryOnly` over `0.8.36`'s `&[f32]`
+  seam. See [0.8.37 scope](plans/0.8.37/scope.md).
 - An open todo does not automatically become roadmap scope. Work enters this
   map only when backed by a schedule, draft scope, or explicit backlog record.
 
@@ -64,9 +62,10 @@ decision.
 | **`0.8.34`** | **Published** | Tier 2 production foundations (`v0.8.34`, `2026-12-04`, Schema `40`): full crash-resilient multi-version `fathomdb migrate` (`0.8.30+`) & streaming `fathomdb export`/`import` ([schema design](design/schema-management/design.md)), resumable 10k-bounded + offline `--unbounded` `doctor data-plane-integrity`, in-process `VACUUM INTO` hot backup & compaction, Inspector backup/export, and CI sharding ([plan](plans/0.8.34/plan.md), [status](plans/runs/STATUS-0.8.34.md)). |
 | **Next public OSS release** | **Rolled forward** | Public OSS readiness, MkDocs overhaul, architecture guides, CI-tested recipes, and MSRV evaluation ([rolled-forward scope](plans/0.8.33/rolled-forward-public-oss-scope.md)). |
 | **`0.8.35`** | **Published (`v0.8.35`)** | Publishable scale/latency benchmarking (`docs/benchmarks/index.md`), runner upgrades, competitive evaluations on frozen `0.8.34` Schema `40` surface, and 6 pre-1.0 verification hardening harnesses ([plan](plans/0.8.35/plan.md), [status](plans/runs/STATUS-0.8.35.md)). |
-| **`0.8.36`** | **Draft (`dev/0.8.36`, public)** | Two-phase release (`Full` ceremony profile, Schema `40 -> 41`): **Phase 1** repo cleanup, residual `fathomdb-engine/tests/` standalone-to-grouped consolidation, targeted fixes (`fathomdb-mcp` `p99` eager-open/tail fix, Track 1 `normalize_gold` `qrels` & fair 384-d vector parity, `security-audit.yml` hardening), and `TC-74` `--serial` retirement once `>= 5` consecutive green sharded `nextest` CI runs on `main` are verified; **Phase 2** **Path A Rust vector storage & SIMD kernel** replacing `sqlite-vec`/`vec0` with normal SQLite packed-`BLOB` tables (unified `_fathomdb_embedder_profiles` + `5` `OptInVector` tables `_fathomdb_vector_{chunks,chunk_attrs,chunk_sq8,row_loc,f32}`) + published `fathomdb-vector-simd` (AVX2/FMA, NEON, portable; `Bin1F32` default + optional `Bin1Sq8F32`, reserved `RaBitQ` slots), `10k` DB+WAL footprint verification, `logical-export/v2` interop, `embedder = None`, `VACUUM INTO`, bounded `compact_dead_chunks`, `10_000`-unit resumable integrity, indexed `canonical_property_values` driving on `read.canonical_page`/`read.list`, and Python/TS `FilterTerm::Property` parity ([scope](plans/0.8.36/scope.md), [plan](plans/0.8.36/plan.md)). |
-| **`0.8.37`** | **Proposed** | Live multi-process operations, Stage 1 replication & bounded WAL checkpointing (built directly on `0.8.36` Path A without `vec0`): cross-process read-only coexistence (`Engine::open_readonly` / shared reader lock) enabling live out-of-process CLI `doctor safe-export` and concurrent `fathomdb-mcp` reads, Stage 1 single-writer replication (`Engine::backup` snapshots and opt-in Litestream-compatible WAL/checkpoint mode), and coordinated post-`drain()` WAL checkpointing bounding `-wal` growth ([scope](plans/0.8.37/scope.md), [backup & reclamation decisions](notes/production-readiness/hot-backup-and-disk-reclamation-decisions.md)). |
-| **`0.8.38` / `0.9.0`** | **Proposed / Planning** | Post-Path-A feature & `0.8.35`-benchmark performance release: Multi-device Need 1 (`read.catalog()`, expanded structured `properties` filtering including `PropertyPredicate` `in` operator and bounded OR groups on `0.8.36` Path A attrs), low-latency observability (`PR-14`, including raw un-sigmoided CE logits and rerank-pool summary statistics in `Explanation`/`QueryTrace`), **CPU neural embedding acceleration** (Candle threading/batching, int8 `ort`/BGE-small CPU profile, `EmbedderMode::QueryOnly` over `&[f32]` seam), **long-document & multi-hop retrieval** (opt-in bounded **Best-Window CE + winning UTF-8 byte span** wired to `EP-17`, general `filterable`-property `collapse_by` / `max_per_group` in search, `graph.expand` relevance-interleaved hop scoring, compact ID-tagged span packaging), plus `PR-15`/`PR-16`/Vercel UI SDK research ([0.8.38 scope](plans/0.8.38/scope.md), [0.9.0 backlog](plans/0.9.0/backlog.md), `seq-404`). |
+| **`0.8.36`** | **Published (`v0.8.36`)** | Two-phase release (`2026-12-10`, Schema `40 -> 41`): **Phase 1** repo cleanup, residual `fathomdb-engine/tests/` standalone-to-grouped consolidation, targeted `0.8.35` benchmark & security-audit fixes; **Phase 2** **Path A Rust vector storage & SIMD kernel** replacing `sqlite-vec`/`vec0` with normal SQLite packed-`BLOB` tables + published `fathomdb-vector-simd` (`Bin1F32` default + optional `Bin1Sq8F32`), indexed `canonical_property_values` driving on `read.canonical_page`/`read.list`, Python/TS `FilterTerm::Property` parity, and physical-erasure admission fix ([plan](plans/0.8.36/plan.md), [status](plans/runs/STATUS-0.8.36.md)). |
+| **`0.8.37`** | **Proposed** | **Retrieval quality, attribution & CPU embedding acceleration** (built directly on `0.8.36` Path A `&[f32]` seam): **long-document, multi-hop & multi-session retrieval** (opt-in bounded **Best-Window CE + winning UTF-8 byte span** wired to `EP-17`, general `filterable`-property `collapse_by` / `max_per_group` in search, `graph.expand` relevance-interleaved hop scoring), compact ID-tagged span packaging (`resolve_evidence_many` / `EP-17`), `O8` raw un-sigmoided CE logits & rerank-pool summary stats in opt-in `Explanation`/`QueryTrace`, and **CPU neural embedding acceleration** (Candle threading/batching, int8 `ort`/BGE-small CPU profile, `EmbedderMode::QueryOnly` over `&[f32]` seam) ([0.8.37 scope](plans/0.8.37/scope.md)). |
+| **`0.8.38`** | **Proposed** | **Live multi-process operations, Stage 1 replication & bounded WAL checkpointing** (built directly on `0.8.36` Path A without `vec0`): cross-process read-only coexistence (`Engine::open_readonly` / shared reader lock) enabling live out-of-process CLI `doctor safe-export` and concurrent `fathomdb-mcp` reads, Stage 1 single-writer replication (`Engine::backup` snapshots and opt-in Litestream-compatible WAL/checkpoint mode), and coordinated post-`drain()` WAL checkpointing bounding `-wal` growth ([0.8.38 scope](plans/0.8.38/scope.md), [backup & reclamation decisions](notes/production-readiness/hot-backup-and-disk-reclamation-decisions.md)). |
+| **`0.8.39` / `0.9.0`** | **Proposed / Planning** | **Low-latency observability, expanded property filtering & pre-`0.9.0` SDK polish**: low-latency observability (`PR-14` / `Item 8`, hot-path latency-gated), Multi-device Need 1 (`read.catalog()`, expanded structured `properties` filtering including `PropertyPredicate` `in` operator and bounded OR groups on `0.8.36` Path A attrs), plus `PR-15`/`PR-16`/Vercel UI SDK research ([0.8.39 scope](plans/0.8.39/scope.md), [0.9.0 backlog](plans/0.9.0/backlog.md), `seq-404`). |
 | **Post-1.0, pre-2.1** | **Backlog** | **Path B** beyond Path A's `~2–4M` single-partition envelope: **IVF-Flat over SQLite `BLOB`s (Partitioned Path A)** reusing the packed-`BLOB` + Rust SIMD kernel; plus **Multi-device Need 2 Stage 2** (`PR-21` + `PR-19`: transport-agnostic logical delta sync over `DurableAuthority` tables, `replica_id` + HLC, replica-local derived vector/FTS indexes). |
 
 ## Needs discussion before planning
@@ -83,10 +82,10 @@ These production-readiness workstreams are explicitly on the roadmap but require
     CE recovers retrieval and abstention gains at `1×` vector storage.
     `_fathomdb_vector_spans` remains single-window (`window_number = 0`) for
     stored-head coverage telemetry, and opt-in Best-Window CE + winning byte
-    span is slotted into `0.8.38`.
+    span is slotted into `0.8.37`.
   - Reference: [vector-scaling-chunking-and-index-hold-note.md](notes/production-readiness/vector-scaling-chunking-and-index-hold-note.md).
 - **Low-latency observability, error ergonomics & SDK polish (Item 8 — dedicated release candidate):**
-  - Target a dedicated focused release (candidate `0.8.38` or `0.9.0` pre-`1.0` polish) covering opt-in `QueryTrace` stage `timings_ms` + `GraphFrontierStats`, zero-overhead-when-disabled `Relaxed` atomics / fixed-bucket histograms / `tracing` spans, `errors_by_code` parity in Python/TS, `Error::is_retryable()`, structured `WriteValidationError` diagnostics, WAL/freelist/model/GPU gauges, and SDK lifecycle ergonomics (`py.typed`, Python `Engine` context manager, TypeScript `Symbol.asyncDispose`), strictly gated by matched before/after latency regression tests.
+  - Target a dedicated focused release (candidate `0.8.39` or `0.9.0` pre-`1.0` polish) covering opt-in `QueryTrace` stage `timings_ms` + `GraphFrontierStats`, zero-overhead-when-disabled `Relaxed` atomics / fixed-bucket histograms / `tracing` spans, `errors_by_code` parity in Python/TS, `Error::is_retryable()`, structured `WriteValidationError` diagnostics, WAL/freelist/model/GPU gauges, and SDK lifecycle ergonomics (`py.typed`, Python `Engine` context manager, TypeScript `Symbol.asyncDispose`), strictly gated by matched before/after latency regression tests.
   - Reference: [low-latency-observability.md](design/low-latency-observability.md).
 
 ## Experimental review checkpoints
@@ -140,7 +139,7 @@ design, TDD, and verification:
 
 ## Requested (unscheduled)
 
-- **Native parent/group collapsing in `EvidenceSearchRequestV1` (requested `2026-11-29`, slotted in `0.8.38`):**
+- **Native parent/group collapsing in `EvidenceSearchRequestV1` (requested `2026-11-29`, slotted in `0.8.37`):**
   add native property-based group collapsing (`collapse_by` / `max_per_group`
   over any declared `filterable` property) inside the search/rerank stage so
   multi-granularity indexes (`chunks → document`, `atomic facts → turn`,
@@ -177,7 +176,7 @@ program-direction decision reopens it:
   `2026-12-08`, `TC-2a9f89fa`: callers own structure-aware chunking;
   `_fathomdb_vector_spans` remains single-window `window_number = 0` for
   stored-head telemetry; engine-side long-document gain is delivered via opt-in
-  bounded Best-Window CE in `0.8.38`);
+  bounded Best-Window CE in `0.8.37`);
 - arbitrary dependency or liveness languages;
 - mandatory frozen snapshots and unbounded browse/trace APIs;
 - public projection-work schedulers or generalized repair planners without a

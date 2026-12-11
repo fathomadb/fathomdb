@@ -112,7 +112,7 @@ Populate the deferred `timings_ms` leaf in `QueryTrace` (`fathomdb-engine/src/se
 
 ## 5. Open Questions to Resolve Before Planning the Dedicated Release
 
-1. **Release placement:** Target a dedicated post-benchmark micro release (e.g., `0.8.38`) or bundle as the final pre-`1.0` polish release (`0.9.0`) alongside `QW-01..QW-05` SDK ergonomics (`py.typed`, Python `Engine` context manager, TypeScript `Symbol.asyncDispose`)?
+1. **Release placement:** Target a dedicated post-benchmark micro release (e.g., `0.8.39`) or bundle as the final pre-`1.0` polish release (`0.9.0`) alongside `QW-01..QW-05` SDK ergonomics (`py.typed`, Python `Engine` context manager, TypeScript `Symbol.asyncDispose`)?
 2. **Histogram representation:** Ship a zero-dependency fixed power-of-2 microsecond bucket array (e.g., 24 buckets covering `< 50 us` to `> 60 s`) in `fathomdb-engine`, or depend on `hdrhistogram`? *(Recommendation: fixed 24-bucket `[AtomicU64; 24]` array — zero extra dependencies, lock-free, ~192 bytes per metric, trivially serializable across Rust/Python/TypeScript.)*
 3. **Public `tracing` feature flag:** Enable `tracing` instrumentation in `fathomdb-engine` by default (relying on `tracing`'s static no-subscriber fast path) or gate behind an opt-in Cargo feature (`tracing-spans`)? *(Recommendation: measure both under `AC-072`/`SCALE-02`; default-on only if proven `0%` regression when unsubscribed.)*
 4. **`WriteValidationError` wire compatibility:** Confirm whether adding optional `field: Option<&'static str>` / `reason: &'static str` (static strings only, zero user-data echo) satisfies both sanitization (`dev/design/errors.md`) and cross-SDK error contract rules.

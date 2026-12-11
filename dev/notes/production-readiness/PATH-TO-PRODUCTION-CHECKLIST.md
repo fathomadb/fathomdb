@@ -59,9 +59,9 @@ Living engineering checklist derived from the independent competitive rubric ([R
   - **Acceptance:** Remediate the `gemini-4-carbon-medium` findings (`schema-management-review-carbon-medium.md`) and deliver `MigrationChainRunner`, `_fathomdb_schema_migrations` ledger (dropping `_fathomdb_migrations`), single streaming pre-chain backup, `--plan`, hardened PRAGMAs, golden historical fixture CI matrix (`v37`/`v38`/`v39`), and Rust-backed migration linter per `dev/design/schema-management/`.
   - **Verification:** `SM-AC-01`..`SM-AC-15` green in CI.
 
-- [x] **PR-03 — Live Online Hot Backup (`VACUUM INTO`), Streaming Checksum, Verified Restore & Litestream Study** `[D6, D5, HG-4, HG-7]` *(Phase A landed in `0.8.34` Slice 40, `cd840f034`; Phase B Live CLI + Litestream Target: `0.8.37`)*
+- [x] **PR-03 — Live Online Hot Backup (`VACUUM INTO`), Streaming Checksum, Verified Restore & Litestream Study** `[D6, D5, HG-4, HG-7]` *(Phase A landed in `0.8.34` Slice 40, `cd840f034`; Phase B Live CLI + Litestream Target: `0.8.38`)*
   - **Gap:** `doctor safe-export` requires closing the live `Engine` (exit `71`) and calls `std::fs::read(out)` (full-DB RAM OOM hazard in `operator.rs:290`); no `restore` or `verify-export` command exists; Litestream conflicts with `wal_checkpoint(TRUNCATE)` and `wal_autocheckpoint`.
-  - **Acceptance:** (`0.8.34` Phase A) Implement `Engine::backup(out_path)` using native SQLite **`VACUUM INTO 'path'`** on a pooled `query_only=ON` reader connection, replace `std::fs::read` with `64 KiB` streaming SHA-256 hashing, ship `fathomdb doctor verify-export` + verified restore; (`0.8.37` Phase B, paired with `PR-08`) unlock live out-of-process CLI `safe-export` and evaluate/design opt-in Litestream-compatible WAL/checkpoint mode (reconciling `wal_checkpoint(TRUNCATE)` vs GDPR erasure).
+  - **Acceptance:** (`0.8.34` Phase A) Implement `Engine::backup(out_path)` using native SQLite **`VACUUM INTO 'path'`** on a pooled `query_only=ON` reader connection, replace `std::fs::read` with `64 KiB` streaming SHA-256 hashing, ship `fathomdb doctor verify-export` + verified restore; (`0.8.38` Phase B, paired with `PR-08`) unlock live out-of-process CLI `safe-export` and evaluate/design opt-in Litestream-compatible WAL/checkpoint mode (reconciling `wal_checkpoint(TRUNCATE)` vs GDPR erasure).
   - **Verification:** Probe 6A — continuous `VACUUM INTO` hot backup under concurrent write/projection/erasure load -> restore to fresh dir -> `integrity_check` + logical invariant + hybrid search pass.
 
 - [x] **PR-04 — Resumable 10k-Bounded + Offline Unbounded `doctor data-plane-integrity` & Fix `check-integrity` Oracle** `[D6, HG-4]` *(Landed in `0.8.34` Slice 40, `cd840f034`)*
@@ -90,7 +90,7 @@ Living engineering checklist derived from the independent competitive rubric ([R
 
 *Goal: Lift all domains `>= 3.5` (**D1 >= 4.0**, **D2/D3/D4/D6/D10 >= 3.8**), composite **>= 3.70**, and pass **HG-7..HG-10**.*
 
-- [ ] **PR-08 — Cross-Process Read-Only Coexistence (`Engine::open_readonly`)** `[D3, D6, D9]` *(Target: `0.8.37`)*
+- [ ] **PR-08 — Cross-Process Read-Only Coexistence (`Engine::open_readonly`)** `[D3, D6, D9]` *(Target: `0.8.38`)*
   - **Gap:** Exclusive `.lock` prevents running `fathomdb doctor`, `fathomdb-mcp`, or read-only workers while the application holds the DB open.
   - **Acceptance:** Support shared/reader lock protocol (or WAL-safe read-only handle) so read-only CLI inspection and `fathomdb-mcp` can query a live writer DB concurrently without corruption or write interference; add NFS/network-FS detection warning.
   - **Verification:** Probe 3B — live writer process + concurrent CLI `doctor` & MCP reader process hammering one DB for 60s with zero corruption or false lock errors.
@@ -123,7 +123,7 @@ Living engineering checklist derived from the independent competitive rubric ([R
   - **Acceptance:** Add `cargo-fuzz` targets for query/filter compiler, wire/cursor/frozen decoders, and MCP argument parsing with CI smoke budget; retire/map the 7 `recovery_cli.rs` placeholders with real assertions; add scheduled nightly `AGENT_LONG=1` soak CI job.
   - **Verification:** Zero crashes across fuzz smoke runs and retired `#[ignore]` placeholders.
 
-- [ ] **PR-14 — Dedicated Release Focus: Low-Latency Observability, Error Ergonomics & SDK Polish** `[D8, D9]` *(Roadmap: Needs discussion before planning — candidate `0.8.38` / `0.9.0`; see `dev/design/low-latency-observability.md`)*
+- [ ] **PR-14 — Dedicated Release Focus: Low-Latency Observability, Error Ergonomics & SDK Polish** `[D8, D9]` *(Roadmap: Needs discussion before planning — candidate `0.8.39` / `0.9.0`; see `dev/design/low-latency-observability.md`)*
   - **Scope & Scheduling Direction:** Schedule as a **dedicated focused release** covering D8 + D9 together, with strict latency-preservation gates so observability never clogs the low-latency hot path.
   - **Gap:** `QueryTrace` lacks per-stage `timings_ms` (deferred Q3) and `GraphFrontierStats`; zero `tracing`/OTel hooks in `fathomdb-engine`/`sdk`/`cli`; `CounterSnapshot` omits `errors_by_code` in Python/TS; no `is_retryable()` classifier; `WriteValidationError` is message-less.
   - **Acceptance:**

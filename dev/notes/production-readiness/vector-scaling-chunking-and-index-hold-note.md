@@ -26,7 +26,7 @@ scope: Items 5, 6, and 7 from 2026-11-29 owner review (queued to revisit in-sess
 - **Disposition (`2026-12-08`):** **Fixed-window overflow chunking in FathomDB is closed.** A discriminating long-document `T1` evaluation (documents of `1k–8k+` tokens, gold evidence strictly past token `512`, paraphrased low-lexical-overlap queries) proved that caller-owned structure-aware chunking significantly outperforms fixed-window overflow chunking (`p = 0.006`) because section headers, transcript timestamps, and document boundaries are content-type-specific. Meanwhile, bounded **Best-Window CE** recovers most of the ranking and abstention gain at `1×` records and `1×` vector storage without multiplying the linear vector scan.
 - **Engine outcome:**
   - `_fathomdb_vector_spans` remains single-window (`window_number = 0`) for stored-head coverage telemetry (`Format 35+`).
-  - Callers own structure-aware splitting; FathomDB delivers opt-in bounded **Best-Window CE + winning UTF-8 byte span** wired to `EP-17` and general `filterable`-property **`collapse_by` / `max_per_group`** in [`0.8.38/scope.md`](../../plans/0.8.38/scope.md).
+  - Callers own structure-aware splitting; FathomDB delivers opt-in bounded **Best-Window CE + winning UTF-8 byte span** wired to `EP-17` and general `filterable`-property **`collapse_by` / `max_per_group`** in [`0.8.37/scope.md`](../../plans/0.8.37/scope.md).
   - Standing ledger todo `TC-2a9f89fa-5302-44b7-a14e-97b9d9cbde90` is closed.
 
 ---
@@ -47,6 +47,6 @@ scope: Items 5, 6, and 7 from 2026-11-29 owner review (queued to revisit in-sess
     [0.8.36 scope](../../plans/0.8.36/scope.md) and
     [0.8.36 plan](../../plans/0.8.36/plan.md). **Item 6 (Tripwire `T1`
     overflow-chunking hold) is CLOSED (`2026-12-08`)** in favor of caller-owned
-    structure-aware chunking plus opt-in bounded Best-Window CE in `0.8.38`.
+    structure-aware chunking plus opt-in bounded Best-Window CE in `0.8.37`.
   - Long-term (`> 2M` vectors, post-`0.8.36` when scale evidence demands it):
     engine-owned IVF-over-partition-keys or DiskANN stored inside SQLite pages.

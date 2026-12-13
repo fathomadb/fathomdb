@@ -303,7 +303,7 @@ fn bug2_same_name_node_and_edge_projections_coexist_and_drop_independently() {
     assert_eq!(filtered.results[0].id.value.as_str(), "n-active");
 
     let proj_text = engine
-        .search_projected_text_with_limit("open", "status", None, &ReadView::default(), 10)
+        .search_projected_text_with_limit("open", "status", None, &ReadView::default(), 10, None)
         .expect("search_projected_text resolves node status");
     assert_eq!(proj_text.results.len(), 1);
     assert_eq!(proj_text.results[0].id.value.as_str(), "n-active");
@@ -328,7 +328,7 @@ fn bug2_same_name_node_and_edge_projections_coexist_and_drop_independently() {
         .expect("node filter still works after edge drop");
     assert_eq!(filtered_after.results.len(), 1);
     let proj_after = engine
-        .search_projected_text_with_limit("open", "status", None, &ReadView::default(), 10)
+        .search_projected_text_with_limit("open", "status", None, &ReadView::default(), 10, None)
         .expect("node projected text still works after edge drop");
     assert_eq!(proj_after.results.len(), 1);
 

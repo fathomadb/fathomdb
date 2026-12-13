@@ -51,8 +51,9 @@ mod maintenance;
 pub use error::{CudaErrorDetails, Error, ErrorKind, Result};
 pub use fathomdb_engine::{
     CeHitObservation, CeObservations, CePhase, CePoolSummary, CeScoreStatus, CeSearchOptions,
-    CeWindowOptions, CeWinnerSpan, CleanupResult, ErasureBlocker, ErasureLogicalState,
-    ErasurePhase, ErasureServiceState, ErasureStatus, MaintenanceError, PhysicalErasurePolicy,
+    CeWindowOptions, CeWinnerSpan, CleanupResult, CollapseOptions, ErasureBlocker,
+    ErasureLogicalState, ErasurePhase, ErasureServiceState, ErasureStatus, GroupingDiagnostics,
+    GroupingSourceDiagnostics, GroupingStageDiagnostics, MaintenanceError, PhysicalErasurePolicy,
     PhysicalErasureSelector, QueueResult, WithdrawResult,
 };
 pub use maintenance::ErasureMaintenance;

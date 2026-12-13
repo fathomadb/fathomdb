@@ -45,8 +45,12 @@
 //! `EngineError` are `#[non_exhaustive]` or documented as additive.
 
 mod actuation;
+mod collapse;
 mod connection_runtime;
 mod consolidation;
+pub use collapse::{
+    CollapseOptions, GroupingDiagnostics, GroupingSourceDiagnostics, GroupingStageDiagnostics,
+};
 mod context_pack;
 #[cfg(feature = "cuda-pool-observer")]
 mod cuda_pool_observation;
@@ -3125,3 +3129,7 @@ mod tests {
         out
     };
 }
+
+#[cfg(test)]
+#[path = "collapse/tests.rs"]
+mod collapse_tests;

@@ -408,6 +408,7 @@ fn ce_observations_are_opt_in_and_capture_full_pool_before_result_limit() {
             &GraphArmOptions::default(),
             false,
             &options,
+            None,
         )
         .unwrap();
     assert_eq!(result.results.len(), 1);
@@ -464,6 +465,7 @@ fn ce_observations_frozen_route_uses_same_scores_without_weakening_token_binding
             &GraphArmOptions::default(),
             false,
             &options,
+            None,
         )
         .unwrap();
     assert_eq!(result.ce_observations.unwrap().per_hit[0].raw_logit, Some(0.0));
@@ -486,7 +488,8 @@ fn ce_observations_frozen_route_uses_same_scores_without_weakening_token_binding
             None,
             &GraphArmOptions::default(),
             false,
-            &invalid
+            &invalid,
+            None
         ),
         Err(EngineError::FrozenRead(_))
     ));
@@ -523,6 +526,7 @@ fn ce_observations_preserve_search_observability_on_success_and_failure() {
             &GraphArmOptions::default(),
             false,
             &options,
+            None,
         )
         .unwrap();
     assert!(!result.explanation.unwrap().correlation_id.is_empty());
@@ -545,6 +549,7 @@ fn ce_observations_preserve_search_observability_on_success_and_failure() {
         &GraphArmOptions::default(),
         false,
         &options,
+        None,
     );
     assert!(failed.is_err());
     assert_ne!(engine.counters().errors_by_code, before.errors_by_code);
@@ -856,6 +861,7 @@ fn ce_windows_actual_current_frozen_evidence_routes_and_disabled_offset_tripwire
             &GraphArmOptions::default(),
             false,
             &options,
+            None,
         )
         .unwrap();
     let fixed = engine
@@ -872,6 +878,7 @@ fn ce_windows_actual_current_frozen_evidence_routes_and_disabled_offset_tripwire
             &GraphArmOptions::default(),
             false,
             &options,
+            None,
         )
         .unwrap();
     let evidence = engine
@@ -913,7 +920,8 @@ fn ce_windows_actual_current_frozen_evidence_routes_and_disabled_offset_tripwire
             None,
             &GraphArmOptions::default(),
             false,
-            &options
+            &options,
+            None
         ),
         Err(EngineError::FrozenRead(_))
     ));
@@ -937,6 +945,7 @@ fn ce_windows_actual_current_frozen_evidence_routes_and_disabled_offset_tripwire
             &GraphArmOptions::default(),
             false,
             &CeSearchOptions { observations: true, windows: None },
+            None,
         )
         .unwrap();
     assert_eq!(head.ce_observations.unwrap().policy_id, "head_v1");
@@ -955,6 +964,7 @@ fn ce_windows_actual_current_frozen_evidence_routes_and_disabled_offset_tripwire
             &GraphArmOptions::default(),
             false,
             &CeSearchOptions::default(),
+            None,
         )
         .unwrap();
     assert!(disabled.ce_observations.is_none());
@@ -993,7 +1003,7 @@ fn ce_windows_actual_graph_phase_bounds_and_final_only_admission_on_both_hydrati
         let before = calls.load(std::sync::atomic::Ordering::Relaxed);
         let refusal = observer.with_rank_probe(index as u64 * 10, route, || {
             engine.search_reranked_view_with_ce_options(
-                query, None, 4, true, 1.0, 4, false, &view, 1, None, &graph, false, &denied,
+                query, None, 4, true, 1.0, 4, false, &view, 1, None, &graph, false, &denied, None,
             )
         });
         assert!(matches!(refusal, Err(EngineError::InvalidArgument { .. })));
@@ -1006,6 +1016,7 @@ fn ce_windows_actual_graph_phase_bounds_and_final_only_admission_on_both_hydrati
             .with_rank_probe(index as u64 * 10 + 1, route, || {
                 engine.search_reranked_view_with_ce_options(
                     query, None, 4, true, 1.0, 4, false, &view, 1, None, &graph, false, &accepted,
+                    None,
                 )
             })
             .unwrap();
@@ -1028,6 +1039,7 @@ fn ce_windows_actual_graph_phase_bounds_and_final_only_admission_on_both_hydrati
             .with_rank_probe(index as u64 * 10 + 2, route, || {
                 engine.search_reranked_view_with_ce_options(
                     query, None, 100, true, 1.0, 100, false, &view, 1, None, &graph, false, &exact,
+                    None,
                 )
             })
             .unwrap();
@@ -1065,6 +1077,7 @@ fn ce_windows_feature_off_actual_route_reports_unavailable_without_inference_wit
             &GraphArmOptions::default(),
             false,
             &options,
+            None,
         )
         .unwrap();
     let receipt = result.ce_observations.unwrap();
@@ -1117,7 +1130,8 @@ fn ce_windows_actual_route_refuses_late_oversize_candidate_and_graph_overflow_be
             None,
             &graph,
             false,
-            &options
+            &options,
+            None
         ),
         Err(EngineError::InvalidArgument { .. })
     ));
@@ -1148,7 +1162,8 @@ fn ce_windows_actual_route_refuses_late_oversize_candidate_and_graph_overflow_be
             None,
             &GraphArmOptions::default(),
             false,
-            &options
+            &options,
+            None
         ),
         Err(EngineError::InvalidArgument { .. })
     ));
@@ -1166,7 +1181,8 @@ fn ce_windows_actual_route_refuses_late_oversize_candidate_and_graph_overflow_be
             None,
             &GraphArmOptions::default(),
             false,
-            &options
+            &options,
+            None
         ),
         Err(EngineError::InvalidArgument { .. })
     ));

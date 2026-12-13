@@ -101,9 +101,15 @@ pub(crate) struct SearchReaderWork {
     snippet: Option<SnippetOptions>,
     graph_options: Option<Box<GraphArmOptions>>,
     ce_options: Option<Box<crate::ce_observation::CeSearchOptions>>,
+    collapse: Option<crate::CollapseOptions>,
 }
 
 impl SearchReaderWork {
+    pub(crate) fn with_collapse(mut self, collapse: Option<crate::CollapseOptions>) -> Self {
+        self.collapse = collapse;
+        self
+    }
+
     /// Requests EP-17 snippets for the final hits.
     pub(crate) fn with_snippet(mut self, snippet: Option<SnippetOptions>) -> Self {
         self.snippet = snippet;
@@ -175,6 +181,7 @@ impl SearchReaderWork {
             snippet: None,
             graph_options: None,
             ce_options: None,
+            collapse: None,
         }
     }
 
@@ -256,6 +263,7 @@ impl SearchReaderWork {
             snippet: None,
             graph_options: None,
             ce_options: None,
+            collapse: None,
         }
     }
 }
@@ -307,6 +315,7 @@ pub(crate) trait SearchOriginCapture: Sized {
         degradations: Vec<ArmDegradation>,
         snippets: Option<Vec<SnippetV1>>,
         ce_observations: Option<crate::ce_observation::CeObservations>,
+        grouping: Option<crate::GroupingDiagnostics>,
     ) -> Result<Self::Output, SearchReaderError>;
 }
 
@@ -339,11 +348,13 @@ impl SearchOriginCapture for EvidenceCapture {
         degradations: Vec<ArmDegradation>,
         _snippets: Option<Vec<SnippetV1>>,
         ce_observations: Option<crate::ce_observation::CeObservations>,
+        grouping: Option<crate::GroupingDiagnostics>,
     ) -> Result<Self::Output, SearchReaderError> {
         #[cfg(any(test, feature = "test-hooks"))]
         self.before_sidecar.fire();
         let ownership: Vec<_> = results.iter().map(|hit| hit.ownership).collect();
         let search_result = SearchResult {
+            grouping,
             projection_cursor: cursor,
             soft_fallback,
             results: results.into_iter().map(|hit| hit.hit).collect(),

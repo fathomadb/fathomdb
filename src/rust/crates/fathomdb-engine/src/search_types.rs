@@ -373,6 +373,8 @@ pub struct GraphFrontierStats {
 // is in-crate (engine + tests); external crates read fields only.
 #[non_exhaustive]
 pub struct SearchResult {
+    /// Bounded grouping receipt, absent when collapse was not requested.
+    pub grouping: Option<crate::GroupingDiagnostics>,
     pub projection_cursor: u64,
     pub soft_fallback: Option<SoftFallback>,
     pub results: Vec<SearchHit>,

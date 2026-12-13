@@ -68,6 +68,7 @@ impl SearchOriginCapture for NoEvidenceCapture {
         Vec<ArmDegradation>,
         Option<Vec<SnippetV1>>,
         Option<crate::ce_observation::CeObservations>,
+        Option<crate::GroupingDiagnostics>,
     );
 
     fn finish(
@@ -84,6 +85,7 @@ impl SearchOriginCapture for NoEvidenceCapture {
         degradations: Vec<ArmDegradation>,
         snippets: Option<Vec<SnippetV1>>,
         ce_observations: Option<crate::ce_observation::CeObservations>,
+        grouping: Option<crate::GroupingDiagnostics>,
     ) -> Result<Self::Output, SearchReaderError> {
         Ok((
             cursor,
@@ -95,6 +97,7 @@ impl SearchOriginCapture for NoEvidenceCapture {
             degradations,
             snippets,
             ce_observations,
+            grouping,
         ))
     }
 }
@@ -182,6 +185,7 @@ pub(crate) fn read_search_work_in_tx<C: SearchOriginCapture>(
         work.snippet.as_ref(),
         work.graph_options.as_deref(),
         work.ce_options.as_deref(),
+        work.collapse.as_ref(),
         status_cache,
         status_slot,
         attribution,
@@ -219,6 +223,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
     snippet: Option<&SnippetOptions>,
     graph_options: Option<&GraphArmOptions>,
     ce_options: Option<&crate::ce_observation::CeSearchOptions>,
+    collapse: Option<&crate::CollapseOptions>,
     status_cache: &projection_generation::ProjectionGenerationStatusCache,
     status_slot: projection_generation::StatusCacheConnectionSlot,
     attribution: &Arc<WalAttributionCollector>,
@@ -270,6 +275,10 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         #[cfg(any(test, feature = "test-hooks"))]
         frozen_after_validation_hook::fire(attribution);
     }
+    let _grouping_declarations = collapse
+        .map(|options| crate::collapse::keys::Declarations::load(&tx, options, true))
+        .transpose()
+        .map_err(SearchReaderError::Evidence)?;
     let mut degradations = Vec::new();
     let owned_compiled;
     let owned_query_vector;
@@ -1123,6 +1132,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         degradations,
         snippets,
         ce_observations,
+        None,
     )?;
     tx.commit()?;
     #[cfg(all(feature = "slice50-measurement", any(test, feature = "slice30-observer")))]

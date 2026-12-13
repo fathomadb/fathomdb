@@ -503,6 +503,7 @@ impl Engine {
                 &graph_options,
                 hints,
                 &ce_options,
+                None,
             )
         })
         .await?;
@@ -733,6 +734,7 @@ impl Engine {
                 &graph_options,
                 hints,
                 &ce_options,
+                None,
             )
         })
         .await?;
@@ -756,7 +758,7 @@ impl Engine {
         let limit = limit.unwrap_or(10) as usize;
         let engine = Arc::clone(&self.inner);
         let result = call_engine(move || {
-            engine.search_projected_text_with_limit(&query, &name, filter, &view, limit)
+            engine.search_projected_text_with_limit(&query, &name, filter, &view, limit, None)
         })
         .await?;
         Ok(SearchResult::from_rust(result))
@@ -802,6 +804,7 @@ impl Engine {
                 &view,
                 limit,
                 snippet.as_ref(),
+                None,
             )
         })
         .await?;

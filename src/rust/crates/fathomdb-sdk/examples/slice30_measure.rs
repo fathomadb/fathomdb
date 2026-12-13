@@ -170,7 +170,14 @@ fn observe(engine: &Adapter, query: &str, kind: Option<&str>) -> Value {
     let started = std::time::Instant::now();
     let result = match engine {
         Adapter::Core(engine) => engine
-            .search_text_only_filtered_with_snippets(query, filter, &ReadView::default(), 10, None)
+            .search_text_only_filtered_with_snippets(
+                query,
+                filter,
+                &ReadView::default(),
+                10,
+                None,
+                None,
+            )
             .map_err(|error| format!("{error:?}")),
         Adapter::Sdk(engine) => {
             let mut options = TextSearchOptions::default();
@@ -268,7 +275,7 @@ fn observe_g_diagnostic_route(
     let started = std::time::Instant::now();
     let result: fathomdb_sdk::Result<fathomdb_engine::SearchResult> = match (engine, route) {
         (Adapter::Core(engine), "text") => engine
-            .search_text_only_filtered_with_snippets(query, filter, &options.view, 10, None)
+            .search_text_only_filtered_with_snippets(query, filter, &options.view, 10, None, None)
             .map_err(Into::into),
         (Adapter::Sdk(engine), "text") => {
             let mut search = TextSearchOptions::default();

@@ -35,10 +35,15 @@ pub(crate) fn read_projected_text_in_tx(
     stop_words: &StopWordSet,
     attribution: &Arc<WalAttributionCollector>,
     worker_idx: usize,
+    collapse: Option<&crate::CollapseOptions>,
 ) -> ProjectedTextReaderResponse {
     let compiled = compile_text_query_with(query, stop_words);
     let frozen = view.freeze();
     let tx = begin_attributed_reader_tx(reader, attribution, worker_idx)?;
+    let _grouping_declarations = collapse
+        .map(|options| crate::collapse::keys::Declarations::load(&tx, options, false))
+        .transpose()
+        .map_err(SearchReaderError::Evidence)?;
     let registry = load_projection_registry(&tx)?;
     let declared =
         registry.get(&(PropertyEntityClass::Node, name.to_string())).ok_or_else(|| {
@@ -97,6 +102,7 @@ pub(crate) fn read_projected_text_in_tx(
         )? {
             let projection_cursor = load_projection_cursor(&tx)?;
             return Ok(SearchResult {
+                grouping: None,
                 projection_cursor,
                 soft_fallback: None,
                 results,
@@ -145,6 +151,7 @@ pub(crate) fn read_projected_text_in_tx(
         }
         let projection_cursor = load_projection_cursor(&tx)?;
         return Ok(SearchResult {
+            grouping: None,
             projection_cursor,
             soft_fallback: None,
             results,
@@ -196,6 +203,7 @@ pub(crate) fn read_projected_text_in_tx(
     }
     let projection_cursor = load_projection_cursor(&tx)?;
     Ok(SearchResult {
+        grouping: None,
         projection_cursor,
         soft_fallback: None,
         results,
@@ -351,6 +359,7 @@ fn read_historical_projected_text(
         results.push(hit);
     }
     Ok(SearchResult {
+        grouping: None,
         projection_cursor: load_projection_cursor(tx)?,
         soft_fallback: None,
         results,

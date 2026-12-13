@@ -147,8 +147,9 @@ impl Engine {
         graph_options: &GraphArmOptions,
         hints: bool,
         ce_options: &crate::ce_observation::CeSearchOptions,
+        collapse: Option<&crate::CollapseOptions>,
     ) -> Result<SearchResult, EngineError> {
-        if !ce_options.is_requested() {
+        if !ce_options.is_requested() && collapse.is_none() {
             return self.search_frozen_with_hints(
                 query,
                 frozen,
@@ -170,6 +171,12 @@ impl Engine {
             let connection = connection.as_ref().ok_or(EngineError::Closing)?;
             frozen_read::authenticate(connection, frozen, &scope)?
         };
+        if let Some(collapse) = collapse {
+            collapse.validate()?;
+            if use_graph_arm {
+                return Err(crate::collapse::bound_error());
+            }
+        }
         ce_options.validate(rerank_depth)?;
         ce_options.validate_query(query)?;
         let limit = validate_search_result_limit(limit)?;
@@ -191,6 +198,7 @@ impl Engine {
                 snippet.copied(),
                 Some(graph_options.clone()),
                 Some(ce_options.clone()),
+                collapse.cloned(),
             )?
             .0;
         if result.explanation.is_some() {
@@ -332,6 +340,12 @@ impl Engine {
             frozen_read::authenticate(connection, &request.context, &scope)
                 .map_err(|_| EngineError::Evidence(EvidenceErrorV1::unavailable()))?
         };
+        if let Some(collapse) = &request.collapse {
+            collapse.validate()?;
+            if request.use_graph_arm {
+                return Err(crate::collapse::bound_error());
+            }
+        }
         let ce_options = crate::ce_observation::CeSearchOptions {
             observations: request.ce_observations,
             windows: request.ce_windows.clone(),
@@ -373,7 +387,8 @@ impl Engine {
             ),
         )
         .with_graph_options(Some(request.graph_arm_options()))
-        .with_ce_options(Some(ce_options));
+        .with_ce_options(Some(ce_options))
+        .with_collapse(request.collapse.clone());
         let (response_tx, response_rx) = mpsc::sync_channel::<EvidenceReaderResponse>(1);
         self.reader_pool
             .dispatch(ReaderRequest::search_evidence(
@@ -854,6 +869,7 @@ impl Engine {
             snippet,
             graph_options,
             None,
+            None,
         )
     }
 
@@ -874,6 +890,7 @@ impl Engine {
         snippet: Option<SnippetOptions>,
         graph_options: Option<GraphArmOptions>,
         ce_options: Option<crate::ce_observation::CeSearchOptions>,
+        collapse: Option<crate::CollapseOptions>,
     ) -> Result<(SearchResult, GraphFrontierStats, Option<SearchExpandResult>), EngineError> {
         #[cfg(any(test, feature = "slice30-observer"))]
         let _observation_scope = crate::slice30_observer::enter_engine(&self.wal_attribution);
@@ -907,14 +924,14 @@ impl Engine {
         // lock and the fix-2 concurrent-ADD false-reject (the reader snapshot sees a
         // freshly-added declaration and accepts).
         #[cfg(any(test, feature = "slice30-observer"))]
-        if is_frozen {
+        if is_frozen || collapse.is_some() {
             crate::slice30_observer::not_run("query_compile", "frozen_reader_runtime");
             crate::slice30_observer::not_run(
                 "query_embedding_dispatch_wall",
                 "frozen_reader_runtime",
             );
         }
-        let compiled = (!is_frozen).then(|| {
+        let compiled = (!is_frozen && collapse.is_none()).then(|| {
             #[cfg(any(test, feature = "slice30-observer"))]
             let phase = crate::slice30_observer::span("query_compile");
             let compiled = compile_text_query_with(query, &self.query_stop_words);
@@ -938,7 +955,7 @@ impl Engine {
         // mean_vec must be pinned. NoopEmbedder collapses to
         // `query_vector_bin == query_vector` until EU-5b.
         let mut degradations = Vec::new();
-        let query_vector = if is_frozen {
+        let query_vector = if is_frozen || collapse.is_some() {
             None
         } else {
             #[cfg(any(test, feature = "slice30-observer"))]
@@ -948,7 +965,7 @@ impl Engine {
             phase.success();
             vector
         };
-        let frozen_query_runtime = is_frozen.then(|| {
+        let frozen_query_runtime = (is_frozen || collapse.is_some()).then(|| {
             Box::new(FrozenQueryRuntime::new(
                 Arc::clone(&self.embed_dispatch),
                 self.runtime_embedder_identity.clone(),
@@ -1004,7 +1021,8 @@ impl Engine {
             )
             .with_snippet(snippet)
             .with_graph_options(graph_options)
-            .with_ce_options(ce_options),
+            .with_ce_options(ce_options)
+            .with_collapse(collapse),
             response_tx,
         );
         let search_result = {
@@ -1030,6 +1048,7 @@ impl Engine {
             frozen_degradations,
             snippets,
             ce_observations,
+            grouping,
         ) = match search_result {
             Ok(result) => result,
             // fix-3 (codex §9 [P2]) — an undeclared `filterable` attribute is caught
@@ -1076,6 +1095,7 @@ impl Engine {
 
         let result = (
             SearchResult {
+                grouping,
                 projection_cursor: cursor,
                 soft_fallback,
                 results,
@@ -1191,8 +1211,9 @@ impl Engine {
         graph_options: &GraphArmOptions,
         hints: bool,
         ce_options: &crate::ce_observation::CeSearchOptions,
+        collapse: Option<&crate::CollapseOptions>,
     ) -> Result<SearchResult, EngineError> {
-        if !ce_options.is_requested() {
+        if !ce_options.is_requested() && collapse.is_none() {
             return self.search_reranked_view_with_hints(
                 query,
                 filter,
@@ -1207,6 +1228,12 @@ impl Engine {
                 graph_options,
                 hints,
             );
+        }
+        if let Some(collapse) = collapse {
+            collapse.validate()?;
+            if use_graph_arm {
+                return Err(crate::collapse::bound_error());
+            }
         }
         ce_options.validate(rerank_depth)?;
         ce_options.validate_query(query)?;
@@ -1226,6 +1253,7 @@ impl Engine {
             snippet.copied(),
             Some(graph_options.clone()),
             Some(ce_options.clone()),
+            collapse.cloned(),
         )?;
         if hints {
             result.hints = Some(self.compute_search_hints(&result, limit));
@@ -1678,7 +1706,7 @@ impl Engine {
         view: &ReadView,
         limit: usize,
     ) -> Result<SearchResult, EngineError> {
-        self.search_text_only_filtered_with_snippets(query, filter, view, limit, None)
+        self.search_text_only_filtered_with_snippets(query, filter, view, limit, None, None)
     }
 
     /// Filter body FTS before ranking and optionally extract snippets from the same reader snapshot.
@@ -1692,6 +1720,7 @@ impl Engine {
         view: &ReadView,
         limit: usize,
         snippet: Option<&SnippetOptions>,
+        collapse: Option<&crate::CollapseOptions>,
     ) -> Result<SearchResult, EngineError> {
         #[cfg(any(test, feature = "slice30-observer"))]
         let _observation_scope = crate::slice30_observer::enter_engine(&self.wal_attribution);
@@ -1700,6 +1729,9 @@ impl Engine {
         let filter = filter.filter(|filter| !filter.is_unfiltered());
         let limit = validate_search_result_limit(limit)?;
         validate_snippet(snippet)?;
+        if let Some(collapse) = collapse {
+            collapse.validate()?;
+        }
         let _operation = self.ensure_open()?;
         if query.trim().is_empty() {
             return Err(EngineError::WriteValidation);
@@ -1720,7 +1752,8 @@ impl Engine {
         // fixed node candidate bound before node/edge body deduplication and RRF.
         let request = ReaderRequest::search(
             SearchReaderWork::text_only(compiled, query, limit, candidate_limit, *view, filter)
-                .with_snippet(snippet.copied()),
+                .with_snippet(snippet.copied())
+                .with_collapse(collapse.cloned()),
             response_tx,
         );
         let search_result = {
@@ -1746,6 +1779,7 @@ impl Engine {
             _degradations,
             snippets,
             _ce_observations,
+            grouping,
         ) = match search_result {
             Ok(result) => result,
             // fix-3 (codex §9 [P2]) — carry the reader-snapshot validation verdict
@@ -1773,6 +1807,7 @@ impl Engine {
             }
         };
         let result = SearchResult {
+            grouping,
             projection_cursor: cursor,
             soft_fallback,
             results,
@@ -1804,7 +1839,7 @@ impl Engine {
         limit: usize,
         snippet: Option<&SnippetOptions>,
     ) -> Result<SearchResult, EngineError> {
-        self.search_text_only_filtered_with_snippets(query, None, view, limit, snippet)
+        self.search_text_only_filtered_with_snippets(query, None, view, limit, snippet, None)
     }
 
     /// Search one declared `searchable→FTS` projection without invoking body
@@ -1824,6 +1859,7 @@ impl Engine {
             filter,
             view,
             DEFAULT_SEARCH_RESULT_LIMIT,
+            None,
         )
     }
 
@@ -1835,8 +1871,12 @@ impl Engine {
         filter: Option<SearchFilter>,
         view: &ReadView,
         limit: usize,
+        collapse: Option<&crate::CollapseOptions>,
     ) -> Result<SearchResult, EngineError> {
         let limit = validate_search_result_limit(limit)?;
+        if let Some(collapse) = collapse {
+            collapse.validate()?;
+        }
         let _operation = self.ensure_open()?;
         if query.trim().is_empty() {
             return Err(EngineError::WriteValidation);
@@ -1850,6 +1890,7 @@ impl Engine {
             limit,
             *view,
             response_tx,
+            collapse.cloned(),
         );
         if self.reader_pool.dispatch(request).is_err() {
             return Err(EngineError::Closing);
@@ -1905,6 +1946,7 @@ impl Engine {
             snippet,
             graph_options,
             None,
+            None,
         )
     }
 
@@ -1923,6 +1965,7 @@ impl Engine {
         snippet: Option<SnippetOptions>,
         graph_options: Option<GraphArmOptions>,
         ce_options: Option<crate::ce_observation::CeSearchOptions>,
+        collapse: Option<crate::CollapseOptions>,
     ) -> Result<SearchResult, EngineError> {
         let _operation = self.ensure_open()?;
         self.emit_event(lifecycle::Phase::Started, lifecycle::EventCategory::Search, None);
@@ -1943,6 +1986,7 @@ impl Engine {
                 snippet,
                 graph_options,
                 ce_options,
+                collapse,
             )
             .map(|(result, _stats, _expanded)| result);
         self.detect_slow(started, lifecycle::EventCategory::Search);

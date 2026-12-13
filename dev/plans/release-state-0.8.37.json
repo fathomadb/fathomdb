@@ -291,7 +291,9 @@
     "slice10_closure": "APPROVE_NO_P1_P2",
     "slice10_closure_report": "dev/plans/0.8.37/slice-10/closure-review.md",
     "slice30_evidence": "APPROVE_BOUNDED_STUDY_DEFAULTS_UNCHANGED",
-    "slice30_evidence_report": "dev/plans/0.8.37/slice-30/evidence-review.md"
+    "slice30_evidence_report": "dev/plans/0.8.37/slice-30/evidence-review.md",
+    "slice20_code": "APPROVE_NO_P0_P1_P2",
+    "slice20_code_report": "dev/plans/0.8.37/slice-20/code-review.md"
   },
   "planning_validation": {
     "markdown_gate": "PASS",
@@ -412,7 +414,7 @@
   ],
   "slice20_execution": {
     "approval": "dev/steward/steward-ledger.jsonl seq-428",
-    "status": "O8_CORE_FOCUSED_GREEN_O1_AND_IN_SLICE_PARITY_IN_PROGRESS",
+    "status": "IMPLEMENTATION_INTEGRATED_PENDING_INDEPENDENT_FULL_NATIVE_GATE",
     "pilot_wall_seconds": 7200,
     "paid_usd": 0,
     "max_windows": 4,
@@ -422,7 +424,13 @@
     "input_lock": "dev/plans/0.8.37/slice-20/input-lock.json",
     "window_policy": "uniform_original_utf8_v1",
     "policy_status": "ENGINEERING_DESIGN_REVIEWED_NO_QUALITY_PROMOTION",
-    "quality_campaign": "NOT_STARTED_RESOURCE_LOCK_PENDING"
+    "quality_campaign": "NOT_STARTED_RESOURCE_LOCK_PENDING",
+    "feature_commit": "c33b94b04092c59bf6d2a1298a3a011bb03678e6",
+    "integration_commit": "29d03190ed50086f81394270873d0455901171f7",
+    "verification": "dev/plans/0.8.37/slice-20/verification.json",
+    "independent_code_review": "dev/plans/0.8.37/slice-20/code-review.md",
+    "all_features_check": "HOST_BLOCKED_APPLE_ONLY_OBJC2_AND_MISSING_NVCC",
+    "qualification_record_review": "dev/plans/0.8.37/slice-20/qualification-record-review.md"
   },
   "slice30_execution": {
     "approval": "dev/steward/steward-ledger.jsonl seq-428",

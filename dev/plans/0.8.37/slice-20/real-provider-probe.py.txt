@@ -1,0 +1,32 @@
+import hashlib
+import json
+import math
+import pathlib
+import tempfile
+
+from fathomdb import CeWindowOptions, Engine
+
+body = "ceproviderneedle " + "alpha ".__mul__(900) + " café e\u0301 中 🦀 literal tail"
+with tempfile.TemporaryDirectory(prefix="fathomdb-s20-provider-") as directory:
+    engine = Engine.open(str(pathlib.Path(directory) / "provider.sqlite"))
+    assert engine.open_report().rerank_available, "cached pinned reranker unavailable; no download allowed"
+    engine.write([{"kind": "doc", "body": body, "logical_id": "provider", "source_id": "provider-proof"}])
+    result = engine.search("ceproviderneedle", rerank_depth=1, ce_windows=CeWindowOptions(2, 2))
+    receipt = result.ce_observations
+    assert receipt is not None and receipt.complete
+    assert receipt.policy_id == "uniform_original_utf8_v1"
+    assert receipt.unique_pairs_attempted == receipt.reserved_pairs == 2
+    assert receipt.scorer_batch_calls == 1 and receipt.scorer_pair_calls == 0
+    observed = receipt.per_hit[0]
+    assert observed.status == "measured" and math.isfinite(observed.raw_logit)
+    assert observed.record_version.startswith("node:")
+    winner = observed.winner_span
+    assert winner is not None
+    original = body.encode("utf-8")
+    assert 0 <= winner.start_byte < winner.end_byte <= len(original)
+    selected = original[winner.start_byte:winner.end_byte].decode("utf-8")
+    assert selected and winner.body_sha256 == hashlib.sha256(original).hexdigest()
+    payload = {"purpose": "single actual cached-provider integration proof; no timing/efficacy claim", "body_utf8_bytes": len(original), "literal_alpha_tokens": 900, "body_sha256": winner.body_sha256, "record_version": observed.record_version, "winner_start_byte": winner.start_byte, "winner_end_byte": winner.end_byte, "raw_logit_finite": True, "actual_pairs": receipt.unique_pairs_attempted, "reserved_pairs": receipt.reserved_pairs, "scorer_batch_calls": receipt.scorer_batch_calls, "owned_native_receipt": json.loads(pathlib.Path(".cache/agent/python-native.json").read_text())}
+    pathlib.Path("/tmp/fathomdb-037-s20-real-provider-receipt.json").write_text(json.dumps(payload, indent=2)+"\n")
+    print(json.dumps({key: value for key, value in payload.items() if key != "owned_native_receipt"}))
+    engine.close()

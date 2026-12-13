@@ -1,0 +1,70 @@
+{
+  "schema_version": "release037.slice20.verification.v1",
+  "approval": "dev/steward/steward-ledger.jsonl seq-428",
+  "feature_commit": "c33b94b04092c59bf6d2a1298a3a011bb03678e6",
+  "integration_commit": "29d03190ed50086f81394270873d0455901171f7",
+  "reviewed_patch_sha256": "781a868af45bdf6556d7feb5a290d1d16778424a78cefd34ce422a245c077cad",
+  "independent_code_review": "APPROVE_NO_P0_P1_P2",
+  "scoped_results": {
+    "native_scorer": {
+      "passed": 26,
+      "log": "/tmp/fathomdb-037-s20-native-final.log"
+    },
+    "closed_codec_property": {
+      "passed": 1,
+      "log": "/tmp/fathomdb-037-s20-property-final.log"
+    },
+    "tokenizer": {
+      "passed": 7,
+      "log": "/tmp/fathomdb-037-s20-o1-tokenizer-green2.log"
+    },
+    "real_db_current_frozen_evidence_graph": {
+      "passed": 2,
+      "log": "/tmp/fathomdb-037-s20-o1-routes-green2.log"
+    },
+    "sdk_options": {
+      "passed": 1,
+      "log": "/tmp/fathomdb-037-s20-sdk-final.log"
+    },
+    "facade": {
+      "passed": 6,
+      "log": "/tmp/fathomdb-037-s20-facade-final.log"
+    },
+    "python_ce": {
+      "passed": 7,
+      "skipped": 0,
+      "log": "/tmp/fathomdb-037-s20-python-parity-green.log"
+    },
+    "python_frozen_surface": {
+      "passed": 4,
+      "log": "/tmp/fathomdb-037-s20-python-boundary-green2.log"
+    },
+    "typescript_ce_qualification": {
+      "passed": 7,
+      "skipped": 0,
+      "features": [
+        "default-embedder",
+        "default-reranker"
+      ],
+      "log": "/tmp/fathomdb-037-s20-ts-parity-green3.log"
+    },
+    "real_provider_long_body": "PASS_MECHANICAL_ONLY_900_LITERAL_TOKENS_TWO_PAIRS"
+  },
+  "all_feature_check": {
+    "status": "FAILED_HOST_PREREQUISITES_NOT_GREEN",
+    "log": "dev/plans/0.8.37/slice-20/all-features-attempt.log",
+    "reasons": [
+      "objc2 Apple-platform-only dependency on Linux",
+      "nvcc executable absent"
+    ]
+  },
+  "full_native_gate": {
+    "status": "PENDING_CLEAN_INTEGRATED_CANDIDATE",
+    "command": "./scripts/agent-verify.sh",
+    "new_gate_waiver": false
+  },
+  "quality_campaign": "NOT_STARTED_RESOURCE_LOCK_PENDING",
+  "default_changed": false,
+  "shipping_feature_policy_changed": false,
+  "artifact_note": "Child focused artifacts were explicitly dirty-delta qualifications; not a clean committed final artifact. Native gate must issue a fresh nonce-bound owned receipt."
+}

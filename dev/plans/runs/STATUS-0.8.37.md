@@ -24,8 +24,9 @@ campaign/closureseq-426; subsequent planning requirementsseq-427.
   [Results](../0.8.37/slice-30/results.md) retain3.71–4.02x median short1k
   throughput point estimates; defaults unchanged because memory/contention
   promotion gates are unproved. [Independent evidence review](../0.8.37/slice-30/evidence-review.md) approves the recorded study; integrated qualification remains pending.
-- Slice20 O8 focused core is green; O1 implementation and in-slice SDK parity
-  continue after the CPU quiet window. [Input lock](../0.8.37/slice-20/input-lock.md)
+- Slice20 O8/O1 and in-slice SDK parity are integrated at `29d03190e` after
+  independent source approval. Clean integrated native qualification is pending.
+  The all-feature attempt is host-blocked by Apple-only objc2 and missingnvcc. [Input lock](../0.8.37/slice-20/input-lock.md)
   preceded window-policy selection; no quality or default-promotion claim.
 - Standalone [40](../0.8.37/slice-40/plan.md), [50](../0.8.37/slice-50/plan.md),
   [60](../0.8.37/slice-60/plan.md), [70](../0.8.37/slice-70/plan.md) incorporate

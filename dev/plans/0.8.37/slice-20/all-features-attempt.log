@@ -1,0 +1,71 @@
+   Compiling serde_core v1.0.228
+   Compiling crossbeam-utils v0.8.21
+   Compiling generic-array v0.14.7
+   Compiling objc2 v0.6.4
+    Checking objc2-encode v4.1.0
+   Compiling rustix v1.1.6
+   Compiling libc v0.2.186
+   Compiling linux-raw-sys v0.12.1
+   Compiling bitflags v2.11.1
+   Compiling either v1.16.0
+   Compiling serde v1.0.228
+   Compiling env_home v0.1.0
+   Compiling cpufeatures v0.2.17
+    Checking fathomdb-schema v0.8.36 (/mnt/data/worktrees/fathomdb-0.8.37-s20/src/rust/crates/fathomdb-schema)
+   Compiling same-file v1.0.6
+   Compiling anyhow v1.0.103
+   Compiling thiserror v2.0.18
+   Compiling glob v0.3.3
+    Checking spm_precompiled v0.1.4
+    Checking monostate v0.1.18
+    Checking ahash v0.8.12
+   Compiling cudarc-fathomdb v0.21.0 (file:///home/coreyt/projects/fathomdb-forks/cudarc?rev=3509cd6bd83b44204be1880e833474ab0f75e060#3509cd6b)
+   Compiling walkdir v2.5.0
+    Checking hashbrown v0.16.1
+    Checking compact_str v0.9.1
+    Checking dary_heap v0.3.9
+    Checking libloading v0.9.0
+   Compiling matrixmultiply v0.3.10
+    Checking zip v9.8.1
+   Compiling crossbeam-epoch v0.9.20
+   Compiling ort-sys v2.0.0-rc.10
+    Checking rawpointer v0.2.1
+    Checking serde_plain v1.0.2
+    Checking libloading v0.8.9
+    Checking fathomdb-embedder-api v0.8.0 (/mnt/data/worktrees/fathomdb-0.8.37-s20/src/rust/crates/fathomdb-embedder-api)
+    Checking smallvec v2.0.0-alpha.10
+error: `objc2` only works on Apple platforms. Pass `--target aarch64-apple-darwin` or similar to compile for macOS.
+       (If you're absolutely certain that you're using GNUStep, you can specify that with the `gnustep-x-y` Cargo feature instead).
+   --> /home/coreyt/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/objc2-0.6.4/src/lib.rs:219:1
+    |
+219 | compile_error!("`objc2` only works on Apple platforms. Pass `--target aarch64-apple-darwin` or similar to compile for macOS.\n(If you're absolutely certain that you're using GNUStep, you can specify that with the `gnustep-x-y` Cargo feature instead).");
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    Checking tokenizers v0.20.4
+    Checking fathomdb-vector-simd v0.8.36 (/mnt/data/worktrees/fathomdb-0.8.37-s20/src/rust/crates/fathomdb-vector-simd)
+    Checking jsonschema v0.18.3
+    Checking fathomdb-query v0.8.36 (/mnt/data/worktrees/fathomdb-0.8.37-s20/src/rust/crates/fathomdb-query)
+    Checking chrono v0.4.45
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+error: failed to run custom build command for `cudarc-fathomdb v0.21.0 (file:///home/coreyt/projects/fathomdb-forks/cudarc?rev=3509cd6bd83b44204be1880e833474ab0f75e060#3509cd6b)`
+
+Caused by:
+  process didn't exit successfully: `/mnt/data/worktrees/fathomdb-0.8.37-s20/target/debug/build/cudarc-fathomdb-cc84725c1df2f310/build-script-build` (exit status: 101)
+  --- stdout
+  cargo:rerun-if-changed=build.rs
+  cargo:rerun-if-env-changed=CUDARC_CUDA_VERSION
+  cargo:rerun-if-env-changed=CUDA_HOME
+  cargo:rerun-if-env-changed=CUDA_PATH
+  cargo:rerun-if-env-changed=CUDA_ROOT
+  cargo:rerun-if-env-changed=CUDA_TOOLKIT_ROOT_DIR
+  cargo:rerun-if-env-changed=CUDNN_LIB
+
+  --- stderr
+
+  thread 'main' (360764) panicked at /home/coreyt/.cargo/git/checkouts/cudarc-f003cbcde5238684/3509cd6/build.rs:169:13:
+  `nvcc --version` failed.
+  Err(Os { code: 2, kind: NotFound, message: "No such file or directory" })
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `objc2` (lib) due to 1 previous error

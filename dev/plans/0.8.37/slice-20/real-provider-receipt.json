@@ -1,0 +1,31 @@
+{
+  "purpose": "single actual cached-provider integration proof; no timing/efficacy claim",
+  "body_utf8_bytes": 5449,
+  "literal_alpha_tokens": 900,
+  "body_sha256": "34a2a17585e9369933cef37b662a6186c8c6b24b582d53ab1b733b68afdcd25b",
+  "record_version": "node:1",
+  "winner_start_byte": 0,
+  "winner_end_byte": 2998,
+  "raw_logit_finite": true,
+  "actual_pairs": 2,
+  "reserved_pairs": 2,
+  "scorer_batch_calls": 1,
+  "owned_native_receipt": {
+    "schema": "fathomdb.owned-python/v1",
+    "source_sha": "b4fb9101a5354cb5f681de8750628b91f9976b27",
+    "source_delta_sha256": "41f8720e7be8391b0daf485fee8b6d5b55b3c67839aa1beea0ae5bb5aaf3e730",
+    "lock_sha256": "1053264a78f556d943c9489e94d109b5f1abc658bdcae8a00827140f03fa308d",
+    "features": "pyo3/extension-module,test-hooks,default-embedder,default-reranker",
+    "compatibility": null,
+    "wheel": "/tmp/fathomdb-owned-python-utpxjbuo/fathomdb-0.8.36-cp310-abi3-manylinux_2_39_x86_64.whl",
+    "wheel_sha256": "052cba814eb78ba99787d8039e1867731572c46157ae22b9a0126986e78fdf30",
+    "interpreter": "/mnt/data/worktrees/fathomdb-0.8.37-s20/.venv/bin/python",
+    "native": {
+      "prefix": "/mnt/data/worktrees/fathomdb-0.8.37-s20/.venv",
+      "module": "/mnt/data/worktrees/fathomdb-0.8.37-s20/.venv/lib/python3.12/site-packages/fathomdb/_fathomdb.abi3.so",
+      "sha256": "32d53af95dbea77ca4724d0443c925f81f5c6767f7bcb051bbbb1bf49982bc6f",
+      "python": "3.12.3 (main, Nov 25 2026, 18:13:16) [GCC 13.3.0]",
+      "abi": "cpython-312-x86_64-linux-gnu"
+    }
+  }
+}

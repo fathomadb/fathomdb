@@ -16,7 +16,7 @@ quality claim or public publication has been authorized.
 | B01 lexical, 1k, limit10 | p95 2.941122ms; one-sided bootstrap upper3.595326ms; 20query blocks,5repetitions | 3.7ms at1.02times upper | Exact lexical workload only; shared host and concurrent verification |
 | B01 memory | Observed process peak50,634,752bytes | Pending | Design scratch bound absent; observed maximum is no population upper bound |
 | B02/B03 hybrid and CE, limit10 | Blocked by pinned one-ID exact operation oracles | Pending | No oracle regeneration, prefix waiver or silent limit1 substitution |
-| Short/long O1 windows | No independently curated/tokenized/labelled control lock | Pending | No extrapolation from lexical controls |
+| Short/long O1 windows | Fixed long-body performance/token-length input lock unavailable | Pending | No extrapolation from lexical controls |
 | B04 10k readiness | 300s deadline missed; post-deadline:10,000canonical,7,168vector cursors,2,832pending,0failed | No full-ready claim | Single nonblocking checkpoint; no second drain/attempt |
 | B04 memory | Reported RUSAGE_SELF high-water mark316,063,744bytes | Pending | Includes CPU model/setup/ingest and post-timing validation; no feature scratch bound |
 
@@ -39,7 +39,7 @@ this checkpoint was not met. Its outcome is not reversed or rerun.
 G2-CAPS remains open. Recommendation: retain3.7ms as a lexical-only candidate
 reference and defer general feature-ceiling ratification. The missing prerequisites
 are an independent exact oracle for the approved hybrid/CE limit10 controls,
-valid long-body/no-answer quality inputs, and bounded feature scratch-allocation
+fixed long-body performance inputs, independent no-answer quality inputs, and bounded feature scratch-allocation
 designs. An alternative measurement contract would require an explicit amendment;
 it cannot be silently substituted for the existing exact-oracle protocol.
 
@@ -53,3 +53,8 @@ expected result count, unique eligible IDs and finite CE scores, with ranking
 quality explicitly unverified. Preserve the current exact-oracle suite. This
 would require a reviewed protocol amendment and a new bounded campaign budget;
 it is not implemented, executed or implied by the current receipts.
+
+Latency inputs and quality labels are distinct: a long-body performance control
+needs fixed source/model/token-length provenance, not answerability labels.
+Independent held-out labels remain necessary for R3 and quality claims. Neither
+requirement is silently substituted for the other.

@@ -133,12 +133,18 @@
     "affected_suite_result": "94 passed, 2 skipped, 2 deselected; real CE proof separately 1 passed",
     "new_helper_typecheck_exit": 0,
     "direct_driver_typecheck": "6 pre-existing diagnostics also reproduced on HEAD source in temporary control; not green",
-    "full_gate": "RUNNING",
+    "full_gate": "CLEAN_CANDIDATE_RERUN_PENDING",
     "markdown_exit": 0,
     "invalid_combined_test_setup": "FATHOMDB_S10_CE_PROOF=1 intentionally triggers benchmark environment rejection in four unrelated coordinator tests; do not relax the environment checker. Rerun broader suite without the opt-in flag.",
     "budget_total_seconds": 5400,
     "budget_policy": "All remaining full verification, including rerun, must finish within the original wall-clock budget",
-    "first_full_run": "Known failed metadata and dirty-candidate preconditions; corrections independently reviewed and focused tests pass. Clean committed final rerun pending."
+    "first_full_run": "Known failed metadata and dirty-candidate preconditions; corrections independently reviewed and focused tests pass. Clean committed final rerun pending.",
+    "clean_candidate_lint_attempt": {
+      "candidate": "3d29332eaa76e5afa280b72047362af799b4f3a2",
+      "exit": 1,
+      "reason": "generated contributor-map source digest stale after statistics-suite registration",
+      "resolution": "Canonical generator refreshed only the agent-test.sh source-sha256 comment; no gate weakened"
+    }
   },
   "feature_treatments_authorized": false,
   "ceiling_review_approved": false,

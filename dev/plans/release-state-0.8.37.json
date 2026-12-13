@@ -274,7 +274,7 @@
     "B02": "BLOCKED_ORACLE_CONTRACT",
     "B03": "BLOCKED_ORACLE_CONTRACT",
     "B04": "CHECKPOINT_NOT_MET_POST_DEADLINE_7168_VECTOR_CURSORS_2832_PENDING",
-    "full_verification": "RUNNING",
+    "full_verification": "CLEAN_CANDIDATE_RERUN_PENDING",
     "performance_attempts_remaining": 0,
     "readiness_attempts_remaining": 0
   },

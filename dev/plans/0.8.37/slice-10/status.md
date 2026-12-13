@@ -49,3 +49,8 @@ checkout; do not fabricate or copy its missing nonce-bound receipt. No skipped g
 G2-CAPS remains open; keep the numeric lexical proposal narrow and all other caps
 null until their prerequisites are available. Next feature work is not commissioned
 by these receipts, and settled Gate 1 decisions are not reopened.
+
+The clean candidate's first retry stopped at the generated-doc digest gate after
+the statistics suite was added to the explicit test list. The canonical
+public-doc generator refreshed one source-hash comment in the contributor map;
+the strict gate remains unchanged. A clean-candidate retry is still pending.

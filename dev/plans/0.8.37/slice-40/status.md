@@ -13,8 +13,8 @@ capability, test pass or campaign result is claimed by activation.
 
 | Part | Current work | Boundary |
 | --- | --- | --- |
-| 40A | Exact API/export/codec surface preparation in isolated llm/0.8.37-s40a checkout | Independent surface review precedes RED; independently shippable |
-| 40B | Deterministic collector-policy design only | No RED expectations/reference tests/runtime edits before independent policy lock |
+| 40A | Surface review approved; core Rust/SDK RED→GREEN, Python/TS binding parity underway in isolated llm/0.8.37-s40a | Not yet integrated/full verified; independently shippable |
+| 40B | ADR107 independently approved after FIX1, before any40B RED/reference/runtime work | Ready to commission isolated RED-first implementation within seq-429 limits |
 
 40A checkout: `/home/coreyt/.codex/worktrees/s40a/fathomdb`. Coordinator checkout:
 `/mnt/data/worktrees/fathomdb-0.8.37`. One writer per checkout; read-only reviewers
@@ -24,3 +24,8 @@ allowance is reused. CPU campaigns have not started.
 
 The [activation review](activation-review.md) approves the recorded authority;
 independent code/policy reviews and native verification remain separate.
+
+The [40B policy review](40b-policy-review.md) closes the pre-RED design checkpoint;
+[ADR107](../../../adr/ADR-0.8.37-group-aware-bounded-grouping.md) is the single
+normative policy. Exact vector traversal/eligibility counters remain internal;
+public vector and aggregate aliases use uniform unknown/redacted values.

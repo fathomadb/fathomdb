@@ -22,6 +22,18 @@ versioned policy. No guarantee of K groups, global top-K, exact global scores,
 quality uplift or constant wall-clock latency. An all-slots binary scan does
 not establish global final-score completeness. Preserve all ungrouped paths.
 
+## Accepted pre-RED policy lock
+
+[ADR107](../../../adr/ADR-0.8.37-group-aware-bounded-grouping.md) is accepted
+under seq-429 after [independent review](40b-policy-review.md), before any40B
+RED/reference test or runtime edit. It freezes survivor transitions, stream
+orders, exact metrics, compact RRF ranks, CE admission, ownership, bounded
+historical decoding/corpus construction and the exact four-value surface delta.
+Public vector traversal work/status and transitive aggregate aliases are
+uniformly unknown; exact counters remain internal. This keeps private work
+non-reconstructible while retaining truthful selected-result diagnostics.
+Implementation must prove the locked limits; the policy is not a test-pass claim.
+
 ## Public contract and six semantic locks
 
 Propose additive optional `collapse: CollapseOptions` on applicable ordinary,
@@ -78,7 +90,7 @@ these existing artifacts is required, stop for a separate design decision.
 | GraphArm / search_expand | Proposed explicit unsupported combination when collapse is requested; no silently post-grouped graph result |
 | Grouping absent | Existing behavior, all supported routes and default CE/head behavior unchanged |
 
-The graph restriction is an open owner choice: graph seed/traversal caps are not
+The graph restriction is approved at seq-429: graph seed/traversal caps are not
 covered by the four-source policy below. Supporting grouping there requires a
 new reviewed bounded design/budget, not an unapproved graph-ranking pipeline.
 List all public engine/SDK operations in the implementation surface matrix;

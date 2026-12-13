@@ -320,7 +320,9 @@
     "slice40_contracts": "APPROVE_AFTER_FIX1_NO_P0_P1_P2_PROPOSALS_ONLY",
     "slice40_contracts_report": "dev/plans/0.8.37/gate-2/slice-40-review.md",
     "slice40_activation": "APPROVE_NO_P0_P1_P2",
-    "slice40_activation_report": "dev/plans/0.8.37/slice-40/activation-review.md"
+    "slice40_activation_report": "dev/plans/0.8.37/slice-40/activation-review.md",
+    "slice40b_policy": "APPROVE_AFTER_FIX1_NO_P0_P1_P2_PRE_RED",
+    "slice40b_policy_report": "dev/plans/0.8.37/slice-40/40b-policy-review.md"
   },
   "planning_validation": {
     "markdown_gate": "PASS",
@@ -354,7 +356,7 @@
     "publication_authorized": false
   },
   "gate2": {
-    "status": "SLICE40A_AUTHORIZED_SLICE40B_POLICY_LOCK_THEN_IMPLEMENTATION",
+    "status": "SLICE40_EXECUTION_AUTHORIZED_POLICY_LOCK_APPROVED",
     "review": "dev/plans/0.8.37/gate-2/review.md",
     "baseline_execution_authorized": true,
     "feature_treatment_execution_authorized": true,
@@ -501,21 +503,24 @@
     "independently_closable": true,
     "publication_authorized": false,
     "40A": {
-      "status": "PUBLIC_SURFACE_LOCK_THEN_RED",
+      "status": "CORE_RED_GREEN_BINDINGS_IN_PROGRESS",
       "engineering_hours": 40,
       "campaign_wall_seconds": 900,
       "verification_wall_seconds": 14400,
       "paid_usd": 0
     },
     "40B": {
-      "status": "POLICY_LOCK_REQUIRED_BEFORE_RED_OR_RUNTIME_EDITS",
+      "status": "POLICY_LOCK_APPROVED_READY_FOR_RED",
       "engineering_hours": 64,
       "policy_lock_checkpoint_hours": 16,
-      "policy_lock_status": "NOT_YET_REVIEWED",
+      "policy_lock_status": "APPROVED_PRE_RED",
       "campaign_wall_seconds": 2700,
       "max_timed_requests": 500,
       "verification_wall_seconds": 14400,
-      "paid_usd": 0
+      "paid_usd": 0,
+      "policy_id": "grouped_v1",
+      "policy_adr": "dev/adr/ADR-0.8.37-group-aware-bounded-grouping.md",
+      "policy_review": "dev/plans/0.8.37/slice-40/40b-policy-review.md"
     }
   }
 }

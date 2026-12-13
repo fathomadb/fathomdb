@@ -1,0 +1,206 @@
+{
+  "schema_version": "measurement.plan.v3",
+  "plan_id": "release037-mechanical-per-cell-v1",
+  "components": [
+    {
+      "id": "corpus",
+      "name": "Pinned synthetic sdk-1k fixture and literal target sanity checks, ranking unverified",
+      "kind": "corpus_gold"
+    },
+    {
+      "id": "engine",
+      "name": "Current source-bound CPU Engine.search, M02 or M03 declared options",
+      "kind": "fathomdb_engine_search"
+    },
+    {
+      "id": "storage",
+      "name": "Fresh eligible ready1k store",
+      "kind": "fathomdb_storage"
+    },
+    {
+      "id": "metric",
+      "name": "Deterministic per-cell timing/resource/count reductions",
+      "kind": "deterministic_metric"
+    }
+  ],
+  "call_paths": [
+    {
+      "id": "mechanical-search",
+      "operation": "Engine.search",
+      "source_artifact_ids": [
+        "runner",
+        "stats",
+        "configuration",
+        "result",
+        "metrics"
+      ]
+    }
+  ],
+  "comparisons": [],
+  "metric_bindings": [
+    {
+      "id": "p95_ms",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/p95_ms",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "timed-search-calls"
+      ]
+    },
+    {
+      "id": "p95_lower_ms",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/p95_lower_ms",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "timed-search-calls"
+      ]
+    },
+    {
+      "id": "p95_upper_ms",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/p95_upper_ms",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "timed-search-calls"
+      ]
+    },
+    {
+      "id": "process_peak_rss_bytes",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/process_peak_rss_bytes",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric",
+        "storage"
+      ],
+      "execution_witness_ids": [
+        "timed-search-calls"
+      ]
+    },
+    {
+      "id": "timed_calls",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/timed_calls",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "timed-search-calls"
+      ]
+    },
+    {
+      "id": "warmup_calls",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/warmup_calls",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "timed-search-calls"
+      ]
+    },
+    {
+      "id": "literal_target_pass_calls",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/literal_target_pass_calls",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "timed-search-calls"
+      ]
+    },
+    {
+      "id": "returned_hit_checks",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/returned_hit_checks",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "timed-search-calls"
+      ]
+    },
+    {
+      "id": "returned_ce_score_checks",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/returned_ce_score_checks",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "timed-search-calls"
+      ]
+    }
+  ],
+  "measurement_roots": [
+    {
+      "source_artifact_id": "metrics",
+      "json_pointers": [
+        "/p95_ms",
+        "/p95_lower_ms",
+        "/p95_upper_ms",
+        "/process_peak_rss_bytes",
+        "/timed_calls",
+        "/warmup_calls",
+        "/literal_target_pass_calls",
+        "/returned_hit_checks",
+        "/returned_ce_score_checks"
+      ]
+    }
+  ],
+  "metric_exclusions": [],
+  "claims": [],
+  "execution_witness_bindings": []
+}

@@ -122,8 +122,12 @@ failure is a blocker, not permission to borrow system/foreign Python. Add a
 90-minute verification budget separate from the build and measurement budgets.
 That original budget ended with an incomplete verifier. Seq-425 authorizes one
 additional clean full run within45minutes; [extension record](../gate-2/verification-budget-review.md).
-The [mechanical hybrid/CE amendment](../gate-2/mechanical-hybrid-ce-protocol.md) is preparation-only.
-Measurement attempts remain spent.
+Seq-426 approves the [mechanical hybrid/CE amendment](../gate-2/mechanical-hybrid-ce-protocol.md),
+one additional final20-minuteCPU/$0 campaign and experiment-only scoped verification.
+Do not rerun the full workspace gate for that runner. Require known literal target
+membership on every call with ranking unverified. Close Slice10 after M02/M03;
+long-body/no-answer inputs are Slice20 pilot setup, not a Slice10 extension.
+Original measurement attempts remain spent; the new campaign has one attempt.
 No product/native identity change follows from benchmark-only work.
 
 ## Execution steps — only after initial Gate 2 approval

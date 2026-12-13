@@ -1,0 +1,73 @@
+{
+  "schema_version": "release037.mechanical-baseline.run.v1",
+  "bindings": {
+    "runner": {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/experiments/sdk_mechanical_baseline.py",
+      "sha256": "519b863e714c8a55ba3f44381f2c10c71f22df6751e4e5ed864228d8940ec773"
+    },
+    "statistics": {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/experiments/benchmark_statistics.py",
+      "sha256": "1f6138b21e171148fa23b385d033509186e1822115d7f24894821c779d82a497"
+    },
+    "lock": {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/Cargo.lock",
+      "sha256": "393b02139456567151c1536e68d15094b780795bc72c7086be86d5852fc7e1bb"
+    },
+    "fixture": {
+      "path": "/home/coreyt/.cache/fathomdb-comp/0.8.35/track4/scale-1k.json",
+      "sha256": "07251e0b461caebb081c4a1314d3e5d7cce0246958bed7855f8d7fcf6929bf10"
+    },
+    "native": {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/_fathomdb.abi3.so",
+      "sha256": "b335989ee258dae926064a48ce3b6ad819ecfe45a3161aa5c3729bc7eba5de13"
+    },
+    "owned_receipt": {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/.cache/agent/python-native.json",
+      "sha256": "879087691b961c97bd88230594bcdbf7ca49e991ff4d759a7db9e3721810c051"
+    },
+    "classification": {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/experiments/configs/measurement-classification/release037-mechanical-per-cell.measurement-plan.v3.json",
+      "sha256": "03f39fcb3da71f521ff14d67812a65fb2e66b451d448c39b9e0aa30ed3c0cc92"
+    },
+    "installed_record": {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb-0.8.36.dist-info/RECORD",
+      "sha256": "4c8c1fbdd4501b47846240f82eddd1cdf65f52050e3486db515f81fc5d78c299"
+    },
+    "install_origin": {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb-0.8.36.dist-info/direct_url.json",
+      "sha256": "7cf4287c0d438aea75ad33c81229ab68d77989a54083c702a136433ddf99eb53"
+    }
+  },
+  "assets": [
+    {
+      "path": "/home/coreyt/.cache/fathomdb/embedders/0b2926f8a9b1/config.json",
+      "sha256": "094f8e891b932f2000c92cfc663bac4c62069f5d8af5b5278c4306aef3084750"
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb/embedders/0b2926f8a9b1/model.safetensors",
+      "sha256": "3c9f31665447c8911517620762200d2245a2518d6e7208acc78cd9db317e21ad"
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb/embedders/0b2926f8a9b1/tokenizer.json",
+      "sha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb/reranker/0290849b0459/config.json",
+      "sha256": "2144195e107cd7ea61556478e7add12986ebfbc3085f924fc0b90c2410604879"
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb/reranker/0290849b0459/model.safetensors",
+      "sha256": "a0e7364ddf91ff7028f1102e1b91ac7a72e3db4061241bd84efe45c72c9af03a"
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb/reranker/0290849b0459/tokenizer.json",
+      "sha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+    }
+  ],
+  "cpu_ids": [
+    0,
+    1,
+    2,
+    3
+  ]
+}

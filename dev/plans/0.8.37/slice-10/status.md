@@ -58,5 +58,5 @@ and [verification budget decision](../gate-2/verification-budget-review.md).
 G2-CAPS and G2-VERIFY-BUDGET are closed at seq-425. The lexical-only3.7ms ceiling
 is provisional, broader ceilings are deferred, and the one clean verifier run
 completed within its45-minute extension. Preparation of the [mechanical hybrid/CE proposal](../gate-2/mechanical-hybrid-ce-protocol.md)
-is authorized; its implementation and measurement budget remain unapproved.
+and the one20-minuteCPU/$0 implementation/campaign are approved at seq-426.
 Feature treatments and publication remain held.

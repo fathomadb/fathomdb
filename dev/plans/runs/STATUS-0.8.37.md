@@ -27,7 +27,7 @@ are authorized. Feature treatments and publication remain held.
 - [Partial caps](../0.8.37/gate-2/ceilings-review.md) and
   [verification extension](../0.8.37/gate-2/verification-budget-review.md) are ruled at seq-425.
   Broader ceilings are deferred. The reviewed [mechanical hybrid/CE proposal](../0.8.37/gate-2/mechanical-hybrid-ce-protocol.md)
-  is prepared; implementation and its new campaign budget await review. No new measurement attempt;
+  is approved at seq-426 for implementation and one20-minuteCPU/$0 final campaign.
   feature treatments and publication remain held.
 - Independent [plan review](../0.8.37/gate-2/independent-review.md) returned
   APPROVE with no remaining P1/P2; scoped Markdown and metadata validation pass.

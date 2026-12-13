@@ -29,7 +29,8 @@
       "status": "NOT_STARTED",
       "design_refs": [
         "dev/plans/0.8.37/plan.md",
-        "dev/plans/0.8.37/prework/slice-3.md"
+        "dev/plans/0.8.37/prework/slice-3.md",
+        "dev/plans/0.8.37/slice-20/plan.md"
       ]
     },
     {
@@ -42,7 +43,8 @@
       "status": "NOT_STARTED",
       "design_refs": [
         "dev/plans/0.8.37/plan.md",
-        "dev/plans/0.8.37/research/cpu-audit.md"
+        "dev/plans/0.8.37/research/cpu-audit.md",
+        "dev/plans/0.8.37/slice-30/plan.md"
       ]
     },
     {
@@ -55,7 +57,8 @@
       "status": "NOT_STARTED",
       "design_refs": [
         "dev/plans/0.8.37/plan.md",
-        "dev/plans/0.8.37/research/group-aware-bounded-grouping.md"
+        "dev/plans/0.8.37/research/group-aware-bounded-grouping.md",
+        "dev/plans/0.8.37/slice-40/plan.md"
       ]
     },
     {
@@ -68,7 +71,8 @@
       "status": "NOT_STARTED",
       "design_refs": [
         "dev/plans/0.8.37/plan.md",
-        "dev/plans/0.8.37/research/cpu-audit.md"
+        "dev/plans/0.8.37/research/cpu-audit.md",
+        "dev/plans/0.8.37/slice-50/plan.md"
       ]
     },
     {
@@ -84,7 +88,8 @@
       "status": "NOT_STARTED",
       "design_refs": [
         "dev/plans/0.8.37/plan.md",
-        "dev/plans/0.8.37/prework/gate-1-amendment-analysis.md"
+        "dev/plans/0.8.37/prework/gate-1-amendment-analysis.md",
+        "dev/plans/0.8.37/slice-60/plan.md"
       ]
     },
     {
@@ -100,7 +105,8 @@
       ],
       "status": "NOT_STARTED",
       "design_refs": [
-        "dev/plans/0.8.37/plan.md"
+        "dev/plans/0.8.37/plan.md",
+        "dev/plans/0.8.37/slice-70/plan.md"
       ]
     }
   ],
@@ -192,18 +198,23 @@
         "status": "RULED",
         "source": "dev/steward/steward-ledger.jsonl seq-425",
         "halts_run": false
-      }
-    ],
-    "unruled": [
+      },
       {
         "id": "G2-MECHANICAL-PROTOCOL",
         "topic": "Review prepared mechanical hybrid/CE protocol, implementation scope and proposed new bounded campaign budget",
-        "status": "PROPOSAL_PREPARED",
-        "source": "dev/plans/0.8.37/gate-2/mechanical-hybrid-ce-protocol.md",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-426",
         "halts_run": false,
-        "halts_new_measurements": true
+        "halts_new_measurements": false
+      },
+      {
+        "id": "FUTURE-SLICE-REQUIREMENTS-037",
+        "topic": "Subsequent slice planning requirements and deep Slice 70 alignment audit",
+        "source": "dev/steward/steward-ledger.jsonl seq-427",
+        "status": "RULED_REQUIREMENTS_NOT_EXECUTION"
       }
-    ]
+    ],
+    "unruled": []
   },
   "publish_gate": {
     "status": "HELD",
@@ -250,7 +261,11 @@
     "mechanical_protocol": "APPROVE_PROPOSAL_ONLY",
     "mechanical_protocol_report": "dev/plans/0.8.37/gate-2/mechanical-protocol-review.md",
     "slice10_extension_handoff": "APPROVE_RESULT_ONLY",
-    "slice10_extension_handoff_report": "dev/plans/0.8.37/slice-10/verification-extension-review.md"
+    "slice10_extension_handoff_report": "dev/plans/0.8.37/slice-10/verification-extension-review.md",
+    "future_slice_plans": "APPROVE_PROPOSALS_ONLY",
+    "future_slice_plans_report": "dev/plans/0.8.37/gate-2/future-plans-review.md",
+    "mechanical_runner": "APPROVE_AFTER_FIX1",
+    "mechanical_runner_report": "dev/plans/0.8.37/slice-10/mechanical-code-review.md"
   },
   "planning_validation": {
     "markdown_gate": "PASS",
@@ -279,7 +294,7 @@
     "publication_authorized": false
   },
   "gate2": {
-    "status": "PROVISIONAL_LEXICAL_CEILING_VERIFICATION_PASSED_PROTOCOL_PROPOSED",
+    "status": "MECHANICAL_FINAL_CAMPAIGN_APPROVED",
     "review": "dev/plans/0.8.37/gate-2/review.md",
     "baseline_execution_authorized": true,
     "feature_treatment_execution_authorized": false,
@@ -288,7 +303,8 @@
     "benchmark_tooling_execution_authorized": true,
     "followup_source": "dev/steward/steward-ledger.jsonl seq-425",
     "mechanical_protocol_preparation_authorized": true,
-    "mechanical_protocol_execution_authorized": false
+    "mechanical_protocol_execution_authorized": true,
+    "mechanical_protocol_approval": "dev/steward/steward-ledger.jsonl seq-426"
   },
   "slice10_execution": {
     "approval": "dev/steward/steward-ledger.jsonl seq-424",
@@ -314,6 +330,16 @@
       "candidate": "606a99e616cd7349c952afabdc145d826eeeafb6",
       "receipt": "dev/plans/0.8.37/slice-10/verification-extension-receipt.json",
       "clean_full_runs_remaining": 0
+    },
+    "mechanical_campaign": {
+      "source": "dev/steward/steward-ledger.jsonl seq-426",
+      "status": "IMPLEMENTATION",
+      "wall_seconds": 1200,
+      "attempts_remaining": 1,
+      "paid_usd": 0,
+      "verification": "SCOPED_ONLY_NO_FULL_WORKSPACE_RERUN",
+      "expected_id_required": true,
+      "final_slice10_measurement": true
     }
   },
   "prework": [

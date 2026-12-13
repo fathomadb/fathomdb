@@ -151,10 +151,36 @@ bounded setup/current-baseline work; numeric absolute ceilings cannot exist
 until measured. Seq-425 retains3.7ms provisionally for lexical-only use and defers
 broader ceilings. The approved verification extension passed on clean candidate
 `606a99e61`; the [mechanical hybrid/CE amendment](gate-2/mechanical-hybrid-ce-protocol.md)
-is prepared and independently reviewed, awaiting implementation/campaign approval.
+is approved at seq-426 for the scoped runner and one final20-minuteCPU campaign.
 Feature treatments remain held. Do not reopen Gate1 or assume publication approval.
 
 <!-- BEGIN GENERATED release-state:0.8.37:plan-immediate-next -->
 **IMMEDIATE NEXT: Slice 10** (`BASELINE-AND-MANIFESTS`) — Baseline, owned setup and evidence-derived acceptance manifests
 
 **Remaining ladder:** 10 → 20 → 30 → 40 → 50 → 60 → 70.<!-- END GENERATED release-state:0.8.37:plan-immediate-next -->
+
+## Subsequent slice plan locks — seq-427
+
+Standalone proposed plans now exist for [20](slice-20/plan.md), [30](slice-30/plan.md),
+[40](slice-40/plan.md), [50](slice-50/plan.md), [60](slice-60/plan.md) and [70](slice-70/plan.md).
+Their concrete feature scopes await the applicable Gate 2 approval. The master
+ladder and technical dependencies remain unchanged.
+
+- Slice 20 preserves the offset-free head default, adds whole-query pair and
+  per-candidate window caps, deterministic exact UTF-8 winners, locks long/no-answer
+  inputs before policy selection, and completes Rust/Python/TS/intentional MCP parity.
+- Slice 30 timeboxes identity-preserving tuning and default promotion behind
+  strict uncached old-store equivalence, bounded RSS and both interactive p95
+  controls. B04 post-deadline partial counters are not completed useful throughput.
+- Slice 40 separates stateless evidence helper40A from group-aware bounded40B;
+  six semantic contracts are locked before RED tests and independently reviewed.
+- Slice 50 closes supported-profile query validation/frozen digest binding with
+  an additive compatibility ADR amendment; Standard ceremony, no new runtime.
+- Slice 60 separates adapter controls and four finite checkpoints; standalone
+  int8 matches Candle Mean pooling and records AVX2 saturation diagnostics.
+- Slice 70 performs two independently reviewed audits: discovered version/surface
+  truth before CI, then deep Need/REQ/AC/test, architecture, design-owner, ADR,
+  interface and CUDA reconciliation against compiled shipped code and actual tests.
+  Preserve independently versioned Axis E0.8.0 and deliberately reconcile private
+  Inspector0.3.0; 12 of14 current members inherit Axis W. Use actual MCP/wire
+  owners under `dev/interfaces/`, not nonexistent contract filenames.

@@ -20,7 +20,7 @@ feature treatments await the evidence-derived cap review.
 - [Baseline](manifests/baseline.json): declared control cells, sampling and real CLI shape.
 - [Acceptance](manifests/acceptance.json): owner-locked rules versus proposed methods.
 - [Baseline lock](manifests/baseline-lock.json): provisional lexical ceiling; broader caps deferred.
-- [Mechanical hybrid/CE protocol](mechanical-hybrid-ce-protocol.md): preparation authorized at seq-425; implementation and measurement budget pending review.
+- [Mechanical hybrid/CE protocol](mechanical-hybrid-ce-protocol.md): implementation and one20-minuteCPU/$0final campaign approved at seq-426; literal-target sanity and scoped verification required.
 
 These JSON files are **planning manifests**, schema tag
 `fathomdb.release037.gate2-plan.v1`. They are not inputs accepted by the existing
@@ -39,3 +39,5 @@ and [approved verification extension](verification-budget-review.md) record
 the actual outcome. Original verification timed out; the seq-425extension
 subsequently passed the full gate on clean candidate `606a99e61` in30m32s.
 See [verification receipt](../slice-10/verification-extension-receipt.json).
+
+Standalone proposed Gate2 contracts: [Slice20](../slice-20/plan.md), [Slice30](../slice-30/plan.md), [Slice40](../slice-40/plan.md), [Slice50](../slice-50/plan.md), [Slice60](../slice-60/plan.md), [Slice70](../slice-70/plan.md). Seq-427 requirements are incorporated; feature execution remains subject to its concrete Gate2 contract.

@@ -1,13 +1,13 @@
 ---
 title: Mechanical hybrid and CE benchmark protocol amendment
-status: PROPOSED
+status: APPROVED
 target_release: 0.8.37
 date: 2026-12-13
 ---
 
-# Proposed amendment: mechanically checked hybrid/CE CPU baselines
+# Approved amendment: mechanically checked hybrid/CE CPU baselines
 
-**PREPARATION ONLY.** This is a proposed new measurement contract, not an amendment already approved for implementation or execution. Initial Slice 10 performance attempts are exhausted. Preparation is authorized at seq-425. The45-minute extension concerns verification, not this new campaign. A reviewed implementation/protocol amendment and explicit new bounded campaign budget must precede any run. Retain3.7ms as the provisional B01 lexical-only reference; broader latency/memory ceilings remain deferred/null.
+Approved at seq-426 with amendments: known literal `expected_id` membership on every call; scoped RED-first experiment tests, Ruff/Pyright, Markdown/state checks and independent review only (no full workspace rerun); M02/M03 are the final Slice 10 measurements. Close Slice 10 with their cap proposals and concrete Slice 20/30 contracts. Long-body/no-answer inputs move into Slice 20 pilot setup. Seq-425 retains the provisional lexical-only3.7ms ceiling.
 
 ## What changes, and what stays honest
 
@@ -35,7 +35,7 @@ Proposed setup deadline: at most 300s first-write-to-ready for this new1k store,
 
 Outside the timer, validate each materialized result:
 
-1. Exactly 10 hits; each ID has logical space and is a unique member of the prevalidated 1,000-ID eligible set. Hit kind/source identity agree with the pinned fixture/read state. All final hit scores are finite. This is cardinality/membership validation, not expected rank or expected relevance.
+1. Each query’s known literal `expected_id` must be present among the returned hits. Bind this alias to the existing fixture’s singleton `gold[query.id]`, cross-check `seed_id` and literal body membership; do not edit or regenerate fixture gold. Exactly 10 hits; each ID has logical space and is a unique member of the prevalidated 1,000-ID eligible set. Hit kind/source identity agree with the pinned fixture/read state. All final hit scores are finite. This is cardinality/membership validation, not expected rank or expected relevance.
 2. No unexpected soft_fallback/degradations; requested numerical runtime must be available. An exception, reported unavailable arm, unavailable score or invalid result invalidates that cell; preserve partial samples/errors, never drop failing queries or silently use the other retrieval arm as a complete hybrid result. Checks cover reported degradation/fallback and runtime readiness; absent per-arm execution/candidate counters remain unmeasured, so this does not prove every retrieval arm executed or quantify arm contributions.
 3. M02 has no CE scores. M03 requires all 10 returned hits to have non-null finite `ce_score` within[0,1], plus reranker compiled/available CPU open proof. Existing `SearchHit.ce_score` is sigmoid-normalized in-pool evidence, **not O8 raw logits**. Missing/NaN/infinite scores invalidate M03; identity/fallback output cannot pass. Record 10 returned scored hits per successful call. Do not claim 20 actual forward calls or 20 observable pool scores: pool 20/depth 20 are configured limits; the SDK does not expose the whole scored pool or model invocation counter. If stronger proof is desired it needs separately reviewed observability, not invented measurements.
 4. Retain the observed result-ID/score digest and counts in local raw artifacts. Do not compare whole result order against the fixture's one-ID oracle, synthesize top10 gold, or change an exact-oracle status to verified. Deterministic observed-repeat IDs can be reported, but no first run becomes a self-generated ranking oracle.
@@ -54,12 +54,23 @@ A small explicit experiment entry point (proposed `experiments/sdk_mechanical_ba
 
 Reuse `benchmark_statistics.analyze_p95` directly with validated per-cell sample arrays, 20 queries, 5 repetitions, seed 83710, resamples 10000. It accepts raw samples independent of the SDK result envelope. The current statistics **CLI** requires sdk.result.v1 and must not be handed this new receipt or a fabricated adapter status. A tiny new wrapper can hash-bind the mechanical receipt, call the existing Python function and emit a distinctly labelled content-free analysis. No changes to the existing stats method, mean CI fields or old receipts are necessary.
 
-RED tests before implementation: strict plan/unknown-option/digest rejection; fixture count/duplicate/static eligibility validation; vector-only readiness selection with nonvector not_declared; result cardinality/duplicate/out-of-scope/nonfinite rejection; M03 missing scores/fallback refusal and M02 unexpected CE refusal; complete fixed query/repetition blocks and predeclared order; fresh output refusal; no ranking-quality/exact status promotion; distinct receipt adapter invokes existing stats function without pretending CLI compatibility. Pure validators may use literal data; SDK integration uses a real database and qualified cached models, never mocked DB, missing-model skip or model-generated gold as proof. Independent adversarial diff review, affected lint/type/tests and required full gate precede measurements under explicit implementation/verification scope. Preparation now runs none of them.
+RED tests before implementation: strict plan/unknown-option/digest rejection; fixture count/duplicate/static eligibility validation; vector-only readiness selection with nonvector not_declared; result cardinality/duplicate/out-of-scope/nonfinite rejection; M03 missing scores/fallback refusal and M02 unexpected CE refusal; complete fixed query/repetition blocks and predeclared order; fresh output refusal; no ranking-quality/exact status promotion; distinct receipt adapter invokes existing stats function without pretending CLI compatibility. Pure validators may use literal data; SDK integration uses a real database and qualified cached models, never mocked DB, missing-model skip or model-generated gold as proof. Independent adversarial diff review, RED-first `pytest tests/experiments/`, Ruff/Pyright and Markdown/state checks precede measurement. Seq-426 explicitly scopes verification to this experiment-only diff; do not rerun `agent-verify.sh`. The clean `606a99e61` full pass remains the product baseline.
 
 Before indexing a future run, prepare its source-bound measurement.plan.v3/classification sidecar and policy binding prospectively. Numeric timing/resource/checked-count observations are DATA_PLANE; no semantic-control/end-to-end/quality claim. Require clean committed source, immutable source/hash evidence and post-run source verification. Do not repeat the missing-classification or retrospective-oracle trap.
 
 ## New campaign approval and handback
 
-Proposed **new budget, not yet granted**: one campaign/one fresh1k store, no retries; 20 minutes total measurement wall time including setup and all 600 search calls; 300s setup ceiling inside that budget; 30s per-query watchdog; 2GiB fixture/store and 2GiB raw outputs;CPU only, $0; no new build/model download/treatment or 10k retry. Implementation/verification scope and its budget must be separately ratified with the executable diff; the existing 45-minute extension is not silently charged to this campaign. Stop on invalid configuration/source/readiness, runtime error, count/score failure, resource limit or budget exhaustion. No extra samples until a bound passes.
+Approved budget at seq-426: one campaign/one fresh1k store, no retries; 20 minutes total measurement wall time including setup and all 600 search calls; 300s setup ceiling inside that budget; 30s per-query watchdog; 2GiB fixture/store and 2GiB raw outputs;CPU only, $0; no new build/model download/treatment or 10k retry. Scoped implementation/verification is authorized at seq-426; the earlier45-minute extension is complete and is not charged to this campaign. Stop on invalid configuration/source/readiness, runtime error, count/score failure, resource limit or budget exhaustion. No extra samples until a bound passes.
 
-Handback includes actual command/exit, locked hashes/read state, cell validity, all failure/availability counts, fixed100 timed/20query-block summaries per completed cell, p95 and bootstrap uncertainty, observed process peaks and load limits. The 20 synthetic queries do not establish broad workload quality or power; 10000 resamples do not create more data. Any hybrid/CE absolute ceiling is only a proposal returned for Gate2 review under this explicitly different mechanical contract; memory stays null without scratch bounds. General O1/window caps require separately fixed long-text/token/model performance inputs; answerability labels remain independently required for R3/quality, not for a latency-only text lock.
+Handback includes actual command/exit, locked hashes/read state, cell validity, all failure/availability counts, fixed100 timed/20query-block summaries per completed cell, p95 and bootstrap uncertainty, observed process peaks and load limits. The 20 synthetic queries do not establish broad workload quality or power; 10000 resamples do not create more data. Any hybrid/CE absolute ceiling is only a proposal returned for Gate2 review under this explicitly different mechanical contract; memory stays null without scratch bounds. Long-text/token/model performance inputs and independent answerability labels are Slice 20 pilot prerequisites; their absence does not extend Slice 10. Return concrete Slice 20/30 Gate 2 contracts together with the final campaign outcome.
+
+## Installed artifact provenance supplement
+
+The original qualified wheel archive was temporary and is no longer present.
+Do not rebuild it, substitute an artifact or claim a fresh archive rehash. Reuse
+the installed CPU nativeb335989e and wrapper77a3e9ca that match the previous
+qualified control. Bind the owned build receipt, installed native, pip RECORD
+and direct_url metadata; verify every hashed installed Python/native package file
+against RECORD, and require the historical wheel origin SHA b7908356 to agree
+with the immutable qualified receipt. These are installation/source-equivalence
+attestations, not new archive or cryptographic model-provenance proof.

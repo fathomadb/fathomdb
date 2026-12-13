@@ -1,8 +1,8 @@
 {
   "schema_version": "release037.mechanical-baseline.plan-proposal.v1",
-  "status": "PREPARATION_ONLY_REQUIRES_REVIEW_AND_NEW_BUDGET",
-  "execution_authorized": false,
-  "implementation_authorized_by_this_document": false,
+  "status": "APPROVED_WITH_AMENDMENTS",
+  "execution_authorized": true,
+  "implementation_authorized_by_this_document": true,
   "preserve_exact_oracle_suite": true,
   "ranking_oracle_status": "unverified",
   "quality_claims": false,
@@ -46,7 +46,8 @@
     "finite final scores",
     "no unexpected fallback/degradation",
     "M03 all 10 returned CE scores nonnull finite in [0,1]",
-    "M02 CE scores absent"
+    "M02 CE scores absent",
+    "known literal expected_id present in every returned top10; ranking still unverified"
   ],
   "scored_pool_and_forward_count": "UNOBSERVABLE_NOT_INFERRED_FROM_CONFIGURED_20",
   "stats": {
@@ -56,7 +57,7 @@
     "existing_cli_accepts_new_receipt": false
   },
   "budget_proposal": {
-    "requires_explicit_approval": true,
+    "requires_explicit_approval": false,
     "measurement_wall_seconds": 1200,
     "setup_first_write_to_ready_seconds": 300,
     "per_query_watchdog_seconds": 30,
@@ -87,5 +88,8 @@
   "preparation_source": "dev/steward/steward-ledger.jsonl seq-425",
   "planning_manifest_is_runner_input": false,
   "source_candidate_requires_clean_commit": true,
-  "rss_observer": "Linux procfs VmHWM; ru_maxrss diagnostic only"
+  "rss_observer": "Linux procfs VmHWM; ru_maxrss diagnostic only",
+  "approval": "dev/steward/steward-ledger.jsonl seq-426",
+  "verification": "SCOPED_ONLY",
+  "final_slice10_measurement": true
 }

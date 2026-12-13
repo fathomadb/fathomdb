@@ -1,0 +1,39 @@
+{
+  "approval": "dev/steward/steward-ledger.jsonl seq-426",
+  "full_workspace_rerun": false,
+  "red_initial": {
+    "exit": 2,
+    "log": "/tmp/fathomdb-037-mechanical-red.log"
+  },
+  "red_review": {
+    "exit": 1,
+    "log": "/tmp/fathomdb-037-mechanical-review-red.log"
+  },
+  "red_assets": {
+    "exit": 1,
+    "log": "/tmp/fathomdb-037-mechanical-assets-red.log"
+  },
+  "red_origin": {
+    "exit": 1,
+    "log": "/tmp/fathomdb-037-mechanical-origin-red.log"
+  },
+  "focused_green": {
+    "exit": 0,
+    "result": "42 passed",
+    "log": "/tmp/fathomdb-037-mechanical-origin-green.log"
+  },
+  "ruff_exit": 0,
+  "pyright_exit": 0,
+  "broad_experiments": {
+    "exit": 1,
+    "result": "17 failed, 1226 passed, 31 skipped",
+    "log": "/tmp/fathomdb-037-mechanical-experiments-final.log",
+    "baseline_attribution": "EXACT_17_FAILURES_REPRODUCED_UNCHANGED_HEAD_NEW_RUNNER_ABSENT",
+    "audit": "dev/plans/0.8.37/slice-10/mechanical-baseline-test-audit.md"
+  },
+  "independent_diff_review": "APPROVE_AFTER_FIX1_AND_INSTALLED_ORIGIN_SUPPLEMENT",
+  "test_only_dependency_added": "pyarrow20.0.0 within existing experiments>=18,<21; ownedvenv",
+  "markdown_exit": 0,
+  "state_views_exit": 0,
+  "origin_review": "dev/plans/0.8.37/slice-10/mechanical-origin-review.md"
+}

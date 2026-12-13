@@ -61,7 +61,10 @@
       "design_refs": [
         "dev/plans/0.8.37/plan.md",
         "dev/plans/0.8.37/research/group-aware-bounded-grouping.md",
-        "dev/plans/0.8.37/slice-40/plan.md"
+        "dev/plans/0.8.37/slice-40/plan.md",
+        "dev/plans/0.8.37/slice-40/40a-contract.md",
+        "dev/plans/0.8.37/slice-40/40b-contract.md",
+        "dev/plans/0.8.37/gate-2/slice-40-contracts.md"
       ]
     },
     {
@@ -234,7 +237,24 @@
         "execution_authorized": true
       }
     ],
-    "unruled": []
+    "unruled": [
+      {
+        "id": "G2-S40A",
+        "topic": "Approve stateless evidence helper/CE mapping, whole-span omission, intentional MCP exclusion and proposed resource/execution budgets",
+        "status": "PROPOSED",
+        "record": "dev/plans/0.8.37/gate-2/slice-40-contracts.md",
+        "execution_authorized": false,
+        "halts_feature_work": true
+      },
+      {
+        "id": "G2-S40B",
+        "topic": "Approve bounded grouping semantic packet, reusable frozen eligibility binding, explicit graph exclusion and proposed resource/execution budgets",
+        "status": "PROPOSED",
+        "record": "dev/plans/0.8.37/gate-2/slice-40-contracts.md",
+        "execution_authorized": false,
+        "halts_feature_work": true
+      }
+    ]
   },
   "publish_gate": {
     "status": "HELD",
@@ -295,7 +315,9 @@
     "slice20_code": "APPROVE_NO_P0_P1_P2",
     "slice20_code_report": "dev/plans/0.8.37/slice-20/code-review.md",
     "slice20_30_closure": "APPROVE_LOCAL_ONLY_NO_P0_P1_P2",
-    "slice20_30_closure_report": "dev/plans/0.8.37/slice-20/closure-review.md"
+    "slice20_30_closure_report": "dev/plans/0.8.37/slice-20/closure-review.md",
+    "slice40_contracts": "APPROVE_AFTER_FIX1_NO_P0_P1_P2_PROPOSALS_ONLY",
+    "slice40_contracts_report": "dev/plans/0.8.37/gate-2/slice-40-review.md"
   },
   "planning_validation": {
     "markdown_gate": "PASS",
@@ -305,7 +327,8 @@
     "slice10_mechanical_scoped_checks": "PASS_AFFECTED_42_RUFF_PYRIGHT_MD_STATE_BROAD_17_BASELINE_REDS_DISCLOSED",
     "slice10_closure": "PASS_MARKDOWN_STATE_VIEWS_BOARD_CURRENCY_AND_BOTH_FOCUSED_REGRESSION_SUITES",
     "slice20_30_full_gate": "PASS_e485ed07105a5497dfbdd07ff5ff278ca0f18312_68SUITES_2SKIP_0EXCLUDED",
-    "slice20_30_closure": "PASS_MD_STATE_VIEWS_BOARD_CURRENCY_HYGIENE_AND_FOCUSED_REGRESSIONS"
+    "slice20_30_closure": "PASS_MD_STATE_VIEWS_BOARD_CURRENCY_HYGIENE_AND_FOCUSED_REGRESSIONS",
+    "slice40_contracts": "PASS_SCOPED_MARKDOWN_STATE_BOARD_AND_BOTH_FOCUSED_REGRESSION_SUITES"
   },
   "priority_policy": {
     "source": "dev/steward/steward-ledger.jsonl seq-418",
@@ -343,7 +366,9 @@
       20,
       30
     ],
-    "source_scope_approval": "dev/steward/steward-ledger.jsonl seq-428"
+    "source_scope_approval": "dev/steward/steward-ledger.jsonl seq-428",
+    "slice40_contracts": "dev/plans/0.8.37/gate-2/slice-40-contracts.md",
+    "slice40_execution_authorized": false
   },
   "slice10_execution": {
     "approval": "dev/steward/steward-ledger.jsonl seq-424",

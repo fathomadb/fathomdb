@@ -68,6 +68,28 @@ Hard-won operational rules governing day-to-day agent execution in FathomDB.
   count, latency, global memory bounds, output quotas and intermediate candidate
   quotas as distinct claims; none implies the others.
 
+- **Retrieval representation is not grouping identity:** In the Schema41 packed
+  attribute encoding, Int/Float/missing share a sentinel; string/boolean filters
+  do not prove numeric grouping support. Read authoritative typed values in the
+  same snapshot: the indexed property cache is active-only; historical rows need
+  their own typed properties > body extraction. Cache absence is not historical
+  absence. Bound rowid/body materialization before collectors.
+  Recheck `projection_registry.rs` and grouped-path allocation seams when these
+  representations change; no data rewrite follows automatically.
+
+- **Frozen eligibility is not query authentication:** Frozen read contexts bind
+  eligibility/read state; ranking options belong to individual search requests.
+  Preserve reuse unless a separately reviewed query-bound artifact is required.
+  Store exact request options in continuations; do not claim an eligibility
+  token authenticates grouping or a global ranking result.
+
+- **Scored-body offsets are not automatically source offsets:** CE winners refer
+  to exact scored artifact bytes. Verify body hash, sidecar/revision identity and
+  byte equality before mapping into a resolved canonical-source locator; derived
+  bodies can be unmappable. A stateless packer checks structural consistency,
+  not evidence authority or later erasure. Existing pack_context character
+  budgets exclude framing, so they are not all-in UTF-8 prompt budgets.
+
 - **Separate selection from probability ordering:** Capability delivery and
   measured downstream benefit are different forecast events. Likelihood tiers
   order selected work after technical dependencies; they do not select release

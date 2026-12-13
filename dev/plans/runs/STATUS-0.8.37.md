@@ -26,15 +26,16 @@ campaign/closureseq-426; subsequent planning requirementsseq-427.
   All-feature/platform qualification remains open for70; publication stays held.
 - Standalone [40](../0.8.37/slice-40/plan.md), [50](../0.8.37/slice-50/plan.md),
   [60](../0.8.37/slice-60/plan.md), [70](../0.8.37/slice-70/plan.md) retain seq-427
-  requirements. Slice40's contract/semantics/budget gate is not yet approved;
-  next commission is planning/design, not automatic implementation.
+  requirements. [40A/40B contracts](../0.8.37/gate-2/slice-40-contracts.md) now propose concrete
+  semantics and budgets. G2-S40A/G2-S40B are unruled; execution remains held.
 
 ## Next action
 
 <!-- BEGIN GENERATED release-state:0.8.37:status-next-action -->**Commission Slice 40 (GROUPING-AND-EVIDENCE)** — Group-aware bounded O4 and mechanically gated evidence helper. **Remaining ladder:** 40 → 50 → 60 → 70.<!-- END GENERATED release-state:0.8.37:status-next-action -->
 
-Prepare the reviewed Slice40A/40B execution contracts and collect its Gate2
-approval before implementation. Later-slice/publication holds remain.
+Review the concrete [40A/40B Gate2 package](../0.8.37/gate-2/slice-40-contracts.md)
+and record separate owner rulings before implementation. Later-slice/publication
+holds remain.
 
 ## Implementation ladder
 

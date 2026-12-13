@@ -145,13 +145,13 @@ inaccessible in the current sandbox; no CUDA performance cell is proved.
 
 ## Next action and approval boundary
 
-Slice10 is closed locally at receipt commit `98c733adc` under seq-426. Review
-[the single final handback](gate-2/slice-10-final-handback.md), including proposed
-short-body M02/M03caps71.2/111.5ms and the concrete [Slice20](slice-20/plan.md) and
-[Slice30](slice-30/plan.md) Gate2 contracts. Those two owner approvals are closed at seq-428; O8/O1 implementation and
-bounded Candle profiling/tuning may proceed under their concrete contracts. No further Slice10 measurement is scheduled; long-body
-and no-answer inputs belong to Slice20 pilot setup. Only Slice20/30 execution is approved at seq-428; later slices retain their
-concrete Gate2 boundaries. Do not reopen Gate1 or assume publication.
+Slices10/20/30 are complete on the local release branch;20/30 share the
+verified product candidate `e485ed071`. Seq-428 approves their execution and
+narrow short-body M02/M03 ceilings71.2/111.5ms. Their closure does not authorize
+later slices or publication. The concrete [40A/40B Gate2 package](gate-2/slice-40-contracts.md)
+now proposes separate surfaces, semantic locks and finite budgets. Review
+G2-S40A/G2-S40B before implementation. No further Slice10 measurements are
+scheduled; R3 quality promotion and release hardware qualification stay separate.
 
 <!-- BEGIN GENERATED release-state:0.8.37:plan-immediate-next -->
 **IMMEDIATE NEXT: Slice 40** (`GROUPING-AND-EVIDENCE`) — Group-aware bounded O4 and mechanically gated evidence helper
@@ -162,8 +162,9 @@ concrete Gate2 boundaries. Do not reopen Gate1 or assume publication.
 
 Standalone proposed plans now exist for [20](slice-20/plan.md), [30](slice-30/plan.md),
 [40](slice-40/plan.md), [50](slice-50/plan.md), [60](slice-60/plan.md) and [70](slice-70/plan.md).
-Their concrete feature scopes await the applicable Gate 2 approval. The master
-ladder and technical dependencies remain unchanged.
+20/30 are complete locally under seq-428;40/50/60/70 await their applicable
+Gate2 execution approval. The master ladder and technical dependencies remain
+unchanged.
 
 - Slice 20 preserves the offset-free head default, adds whole-query pair and
   per-candidate window caps, deterministic exact UTF-8 winners, locks long/no-answer
@@ -172,7 +173,8 @@ ladder and technical dependencies remain unchanged.
   strict uncached old-store equivalence, bounded RSS and both interactive p95
   controls. B04 post-deadline partial counters are not completed useful throughput.
 - Slice 40 separates stateless evidence helper40A from group-aware bounded40B;
-  six semantic contracts are locked before RED tests and independently reviewed.
+  [separate contracts](gate-2/slice-40-contracts.md) propose the six semantic
+  locks, route boundaries and budgets for approval before RED tests.
 - Slice 50 closes supported-profile query validation/frozen digest binding with
   an additive compatibility ADR amendment; Standard ceremony, no new runtime.
 - Slice 60 separates adapter controls and four finite checkpoints; standalone

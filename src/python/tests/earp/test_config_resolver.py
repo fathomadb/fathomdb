@@ -535,3 +535,46 @@ def test_cli_exits_nonzero_on_a_bad_config(tmp_path: Path) -> None:
     path = tmp_path / "c.json"
     path.write_text(json.dumps(_config(campaign="benchmark")), encoding="utf-8")
     assert main(["validate", str(path)]) != 0
+
+
+@pytest.mark.parametrize(
+    ("name", "classification", "witness"),
+    [
+        ("ce_observations", KnobClass.OBSERVABILITY, "search_result.ce_observations"),
+        ("ce_windows", KnobClass.SEMANTIC, "search_result.ce_observations.policy_id"),
+    ],
+)
+def test_ce_catalog_entries_classify_actual_sdk_controls(
+    name: str, classification: KnobClass, witness: str
+) -> None:
+    entry = next((entry for entry in CATALOG if entry.name == name), None)
+    assert entry is not None
+    assert entry.classification is classification
+    assert entry.call_path == f"Engine.search({name}=)"
+    assert entry.witness == witness
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("ce_observations", True),
+        ("ce_windows", {"max_windows": 2, "max_total_pairs": 160}),
+    ],
+)
+def test_ce_sdk_controls_remain_unexposed_in_closed_earp_v1_config(
+    name: str, value: Any
+) -> None:
+    doc = _config()
+    doc["scenario"]["query"][name] = value
+    result = resolve_config(doc)
+    assert BlockerCode.CONFIG_UNKNOWN_KEY in _codes(result)
+    assert any(name in blocker.message for blocker in result.blockers)
+    assert result.scenario is None
+
+
+def test_ce_catalog_completion_does_not_admit_a_frozen_campaign_call() -> None:
+    doc = _config()
+    doc["scenario"]["query"] = {"call": "Engine.search_frozen"}
+    result = resolve_config(doc)
+    assert BlockerCode.CONFIG_INVALID_VALUE in _codes(result)
+    assert result.scenario is None

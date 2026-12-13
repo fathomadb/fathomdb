@@ -17,6 +17,14 @@ The schemas in `schema/` remain the v1 lock artifact. They define the strict
 campaign configuration, result sidecar, per-query JSONL, frozen dataclasses,
 run verdicts, and blocker vocabulary used by every runner component.
 
+The knob catalog describes real SDK call paths, including capabilities outside
+that configuration subset. CE observations are an observability control and CE
+windows are a semantic scoring/admission control on ordinary, frozen and
+evidence-bearing SDK search. EARP v1 exposes neither CE config key nor the
+frozen/evidence calls; its closed schema refuses them. Enabling those campaign
+inputs requires coordinated schema, consumers, typed option conversion and
+receipt handling rather than catalog registration alone.
+
 Versioned campaign inputs belong in `experiments/configs/earp/`. A completed
 or blocked run writes its structured artifacts under
 `experiments/runs/<run_id>/`; retain evidence according to the repository's

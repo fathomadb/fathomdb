@@ -190,6 +190,19 @@ CATALOG: tuple[KnobEntry, ...] = (
         reason="CE-rerank POOL SIZE -- not a result-depth control, and not a way around the depth cap.",
     ),
     KnobEntry(
+        name="ce_windows",
+        classification=KnobClass.SEMANTIC,
+        call_path="Engine.search(ce_windows=)",
+        witness="search_result.ce_observations.policy_id",
+        reason=(
+            "Bounded sampled-window CE can change scores, ranking and pair-budget "
+            "admission; its receipt records policy, winners and work. The same "
+            "control exists on frozen/evidence SDK routes. EARP v1 does not expose "
+            "this config key: its closed schema rejects it rather than forwarding "
+            "an unconverted JSON dict as CeWindowOptions."
+        ),
+    ),
+    KnobEntry(
         name="limit",
         classification=KnobClass.SEMANTIC,
         call_path="Engine.search(limit=)",
@@ -220,6 +233,18 @@ CATALOG: tuple[KnobEntry, ...] = (
         call_path="Engine.search(hints=)",
         witness="search_result.hints",
         reason="Produces the opt-in agent search hints sidecar; changes no result.",
+    ),
+    KnobEntry(
+        name="ce_observations",
+        classification=KnobClass.OBSERVABILITY,
+        call_path="Engine.search(ce_observations=)",
+        witness="search_result.ce_observations",
+        reason=(
+            "Requests actual CE score/status, pool and work receipts without "
+            "selecting a window policy. The same control exists on frozen/evidence "
+            "SDK routes. Catalog coverage describes that SDK capability; EARP v1 "
+            "keeps this config key unexposed and rejects it through its closed schema."
+        ),
     ),
     KnobEntry(
         name="view",

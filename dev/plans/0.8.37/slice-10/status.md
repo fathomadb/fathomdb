@@ -1,62 +1,43 @@
 ---
-title: Slice 10 bounded execution handoff
-status: ACTIVE
+title: Slice 10 completed handoff
+status: COMPLETE
 target_release: 0.8.37
-date: 2026-12-12
+date: 2026-12-13
 ---
 
-# Slice 10 bounded execution handoff
+# Slice10 — completed locally
 
-Initial scope is approved at seq-424. Owned CPU setup and both test-first
-benchmark prerequisites are implemented and independently reviewed. The bounded
-measurements are recorded; full verification now passes on the named clean
-candidate. Slice 10 remains open for deferred broader ceilings and the proposed
-mechanical protocol. No product feature or publication was performed.
+Closed on local `dev/0.8.37` at receipt commit `98c733adcb1becb82454ef86f5e098131c1e8f5f`; this
+is not an origin/main or publication claim. Seq-424 initial scope, seq-425
+verification extension and seq-426 final mechanical campaign are fulfilled.
+No further Slice10 measurement is scheduled. See [one handback](../gate-2/slice-10-final-handback.md).
 
-- Owned noneditable 0.8.36 CPU wheel/CLI: product source/manifests/lock match the
-  published tag, with disclosed Markdown and benchmark-only differences.
-- CE option validation/forwarding preserves defaults and fails closed on unsupported
-  SDK arms. A real owned-wheel database produced finite CE scores, and depth 0
-  retained no CE scores. Codec round-trip properties and independent review pass.
-- Offline p95 analysis resamples complete query blocks and preserves paired draws;
-  invalid or degenerate evidence stays inconclusive. The new tests are registered
-  in the existing verifier. No mean interval was relabelled as p95 uncertainty.
-- B01: 20 query blocks,5 repetitions,100 timed calls; exact lexical oracle verified.
-  p95=2.941122 ms, one-sided upper=3.595326 ms; candidate lexical-only ceiling 3.7 ms.
-  Observed driver process peak RSS = 50,634,752 bytes. Shared-host/verification load
-  limits transferability. This is no demonstrated 2% treatment-regression result.
-- B02/B03:limit 10 hybrid/CE controls remain blocked by pinned one-ID exact oracles.
-  No generated gold, prefix waiver or substituted limit 1 cell was used.
-- B04:one genuine 10k attempt missed 300 seconds. Write acknowledged 10,000 rows in
-  1.410951s; after the deadline generation remained processing, with 2,832 pending,
-  0 failed and ready-through7,168. Post-timing canonical readback counted 10,000;
-  SQL counted 7,168 distinct vector write cursors. Reported RUSAGE_SELF high-water
-  mark = 316,063,744 bytes. No second drain/attempt or completed-throughput claim.
-- The mixed-projection ready predicate would reject a hypothetical ready case;
-  actual pending work independently establishes this failed checkpoint. The
-  limitation is recorded without reversing or rerunning the outcome.
-- General hybrid/CE/window caps and memory scratch bounds remain unavailable.
-  Long-body performance input provenance and held-out quality labels are distinct
-  requirements. Both measurement-attempt budgets are spent.
+- Owned .36CPU control, both initial RED-first prerequisites and the final
+  mechanical runner are complete with independent review.
+- Full verifier passed clean `606a99e61` in30m32s (68passed/2skipped suites).
+  Seq-426 scoped verification for the later experiment-only runner:42focused
+  tests, Ruff/Pyright, Markdown/state checks and independent review pass; no full
+  rerun. Broad experiment17failures reproduce on unchangedHEAD, with1226passes
+  and31skips; [baseline audit](mechanical-baseline-test-audit.md).
+- Final M02/M03 campaign passed in110.33seconds,11processes,600search calls,
+  all600literal targets in10unique eligible hits. M03has3000finite returned CE
+  observations; raw forward/fallback/pool status remains unobserved.
+- Proposed narrow control ceilings: M02hybrid71.2ms and M03CE20/pool20 111.5ms,
+  derived from one-sided upper p95 estimates. Ranking remains unverified.
+  Lexical3.7ms remains separately provisional; memory ceilings remain null.
+- Original B02/B03 exact-oracle controls remain blocked historical results.
+  The single10k attempt missed300seconds;7168vector cursors were observed after
+  the deadline, with2832pending and0failed. No completed-throughput claim/retry.
+- Installed native/wrapper/model pins remain unchanged. The historical wheel
+  archive is absent, and no fresh rehash is claimed; installed files and origin
+  metadata validate against the qualified receipt, with no rebuild.
 
-The original90-minute aggregate verification budget ended with exit124 on
-`f45fd003f`. Under seq-425, one clean full run passed on
-`606a99e616cd7349c952afabdc145d826eeeafb6` in1,832.33seconds (30m32s):
-68/70suites passed,2skipped,0excluded, exit0. The candidate and tracked state
-remained unchanged throughout. Its fresh native receipt validated against the
-actual candidate and module. See [extension receipt](verification-extension-receipt.json).
-This pass applies to that exact candidate; subsequent receipt-only metadata is
-scoped-validated. Earlier focused results and timeout remain in the history.
+[Final receipt](mechanical-campaign-receipt.json), [evidence review](mechanical-evidence-review.md),
+[classification/handoff review](final-handoff-review.md) and [earlier receipts](receipts.json)
+preserve source/hash/counter evidence and limitations. Both per-cell unindexed
+DATA_PLANE classifications validate directly; claims/comparisons are empty.
 
-Earlier metadata/native-provenance failures were fixed without changing test
-oracles or weakening checks. The data-plane classification now binds exact source
-and immutable output hashes; its retrospective status and dirty measured source
-are disclosed. The completed extension supplies the clean-candidate full verification result.
-
-See [receipts](receipts.json), [partial ceiling review](../gate-2/ceilings-review.md)
-and [verification budget decision](../gate-2/verification-budget-review.md).
-G2-CAPS and G2-VERIFY-BUDGET are closed at seq-425. The lexical-only3.7ms ceiling
-is provisional, broader ceilings are deferred, and the one clean verifier run
-completed within its45-minute extension. Preparation of the [mechanical hybrid/CE proposal](../gate-2/mechanical-hybrid-ce-protocol.md)
-and the one20-minuteCPU/$0 implementation/campaign are approved at seq-426.
-Feature treatments and publication remain held.
+G2-S20 and G2-S30 are the open owner approvals. [Slice20](../slice-20/plan.md) locks
+long-body/no-answer inputs before window policy selection; [Slice30](../slice-30/plan.md)
+locks bounded tuning/default promotion, including both idle and contention p95.
+Feature work and publication remain held until their applicable approvals.

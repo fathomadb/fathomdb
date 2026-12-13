@@ -1,6 +1,6 @@
 {
   "release": "0.8.37",
-  "release_kind": "Slice 10 verification extension and provisional lexical-only ceiling ruled at seq-425; mechanical hybrid/CE protocol preparation authorized; broader ceilings deferred; feature treatments and publication held.",
+  "release_kind": "Slice10 closed locally with final mechanical CPU receipts; Slice20/30 concrete Gate2 contracts ready for independent owner approval; future-slice requirements incorporated; feature execution and publication held.",
   "board": "dev/plans/runs/STATUS-0.8.37.md",
   "plan": "dev/plans/0.8.37/plan.md",
   "master": "dev/plans/0.8.37/plan.md",
@@ -13,11 +13,12 @@
       "short": "BASELINE-AND-MANIFESTS",
       "title": "Baseline, owned setup and evidence-derived acceptance manifests",
       "depends_on": [],
-      "status": "IN_PROGRESS",
+      "status": "COMPLETE_ON_RELEASE_BRANCH",
       "design_refs": [
         "dev/plans/0.8.37/slice-10/plan.md",
         "dev/plans/0.8.37/gate-2/review.md"
-      ]
+      ],
+      "sha": "98c733adcb1becb82454ef86f5e098131c1e8f5f"
     },
     {
       "slice": 20,
@@ -112,7 +113,6 @@
   ],
   "landed": [],
   "remaining_ladder": [
-    10,
     20,
     30,
     40,
@@ -120,7 +120,7 @@
     60,
     70
   ],
-  "next_slice": 10,
+  "next_slice": 20,
   "decisions": {
     "ruled": [
       {
@@ -288,14 +288,17 @@
     "mechanical_runner": "APPROVE_AFTER_FIX1",
     "mechanical_runner_report": "dev/plans/0.8.37/slice-10/mechanical-code-review.md",
     "slice10_final_handoff": "APPROVE_EVIDENCE_AND_CLOSURE",
-    "slice10_final_handoff_report": "dev/plans/0.8.37/slice-10/final-handoff-review.md"
+    "slice10_final_handoff_report": "dev/plans/0.8.37/slice-10/final-handoff-review.md",
+    "slice10_closure": "APPROVE_NO_P1_P2",
+    "slice10_closure_report": "dev/plans/0.8.37/slice-10/closure-review.md"
   },
   "planning_validation": {
     "markdown_gate": "PASS",
     "cuda_usage_review": "PARTIAL",
     "report": "dev/plans/0.8.37/prework/validation.md",
     "slice10_full_gate": "PASS_606a99e616cd7349c952afabdc145d826eeeafb6",
-    "slice10_mechanical_scoped_checks": "PASS_AFFECTED_42_RUFF_PYRIGHT_MD_STATE_BROAD_17_BASELINE_REDS_DISCLOSED"
+    "slice10_mechanical_scoped_checks": "PASS_AFFECTED_42_RUFF_PYRIGHT_MD_STATE_BROAD_17_BASELINE_REDS_DISCLOSED",
+    "slice10_closure": "PASS_MARKDOWN_STATE_VIEWS_BOARD_CURRENCY_AND_BOTH_FOCUSED_REGRESSION_SUITES"
   },
   "priority_policy": {
     "source": "dev/steward/steward-ledger.jsonl seq-418",
@@ -318,7 +321,7 @@
     "publication_authorized": false
   },
   "gate2": {
-    "status": "SLICE10_FINAL_MEASUREMENTS_COMPLETE_FEATURE_CONTRACTS_READY",
+    "status": "SLICE10_CLOSED_SLICE20_30_GATE2_READY",
     "review": "dev/plans/0.8.37/gate-2/review.md",
     "baseline_execution_authorized": true,
     "feature_treatment_execution_authorized": false,
@@ -332,7 +335,7 @@
   },
   "slice10_execution": {
     "approval": "dev/steward/steward-ledger.jsonl seq-424",
-    "status": "COMPLETE_READY_FOR_STATE_CLOSE",
+    "status": "CLOSED_LOCAL_MECHANICAL_EVIDENCE_COMPLETE",
     "receipts": "dev/plans/0.8.37/slice-10/receipts.json",
     "B01": "COMPLETE_VERIFIED",
     "B02": "BLOCKED_ORACLE_CONTRACT",
@@ -371,7 +374,9 @@
     },
     "M02": "COMPLETE_MECHANICALLY_VERIFIED_RANKING_UNVERIFIED",
     "M03": "COMPLETE_MECHANICALLY_VERIFIED_RANKING_UNVERIFIED",
-    "long_body_no_answer_inputs": "DEFERRED_TO_SLICE20_PILOT_SETUP_SEQ426"
+    "long_body_no_answer_inputs": "DEFERRED_TO_SLICE20_PILOT_SETUP_SEQ426",
+    "closure_sha": "98c733adcb1becb82454ef86f5e098131c1e8f5f",
+    "scope_disposition": "Final measurement closed per seq-426; long-body/no-answer and feature scratch inputs belong to Slice20/30; no further Slice10 measurements"
   },
   "prework": [
     {

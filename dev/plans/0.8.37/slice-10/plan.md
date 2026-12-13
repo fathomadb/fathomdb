@@ -1,6 +1,6 @@
 ---
 title: FathomDB 0.8.37 Slice 10 baseline and manifests
-status: ACTIVE
+status: COMPLETE
 target_release: 0.8.37
 date: 2026-12-12
 ---
@@ -9,7 +9,11 @@ date: 2026-12-12
 
 ## Authority and current status
 
-**INITIAL GATE 2 SCOPE APPROVED — seq-424; execution in progress.** Gate 1 rulings are authoritative at
+**COMPLETE LOCALLY — final receipt commit `98c733adc`; closure authorized by seq-426.**
+See the [final handback](../gate-2/slice-10-final-handback.md). The execution instructions
+below preserve the approved protocol/history; they commission no further Slice10 run.
+
+**INITIAL GATE 2 SCOPE APPROVED — seq-424.** Gate 1 rulings are authoritative at
 seq-419..423. [Package review](../gate-2/review.md) defines baseline-only execution
 permission. Do not treat the approved core scope as an implementation commission.
 

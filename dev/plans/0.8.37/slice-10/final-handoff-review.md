@@ -82,3 +82,22 @@ commit, retaining truthful local completion versus origin/main landing facts.
 
 No other P1/P2 findings. Fix the open-decision record alignment above; no model,
 benchmark, full test gate or new campaign is needed for that metadata correction.
+
+## FIX-1 state-queue confirmation and final verdict
+
+Final verdict: APPROVE receipt/classification/handback diff. No remaining P1/P2.
+The earlier empty-queue finding above is resolved, retained as review history.
+
+Independently re-read current state: G2-S20 and G2-S30 are each READY_FOR_REVIEW,
+with their concrete plan source and final-handback supporting source,
+halts_feature_work=true and execution_authorized=false. They can be approved
+independently; existing seq425/426 rulings remain closed. M02's generic forward
+status text was also clarified to CE_DISABLED/returned CE absent/query embedding
+enabled; M03's raw-forward status remains unobservable.
+
+The current receipt/classification and proposed-cap evidence is approved for
+handback. This does not pre-certify a later state-close commit: anchor closure
+to the actual reviewed receipt commit SHA, keep local branch completion distinct
+from origin/main integration, and run the existing scoped generated-view/board-
+currency checks on the concrete final state. Do not introduce an invented SHA,
+false remote landing, new model run or full-workspace rerun for this metadata.

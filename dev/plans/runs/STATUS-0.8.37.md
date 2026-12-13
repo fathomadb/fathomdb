@@ -1,49 +1,44 @@
-# FathomDB 0.8.37 release planning status
+# FathomDB 0.8.37 release status
 
-Gate 1 approved at seq-419..423; initial Gate2 Slice 10 scope approved at seq-424.
-Owned CPU setup, two test-first benchmark prerequisites and bounded baselines
-are authorized. Feature treatments and publication remain held.
+Gate1seq-419..423; initial Slice10seq-424; extensionseq-425; final mechanical
+campaign/closureseq-426; subsequent planning requirementsseq-427.
 
 ## Current state
 
-<!-- BEGIN GENERATED release-state:0.8.37:status-current-state -->**Next is Slice 10 (BASELINE-AND-MANIFESTS), IN_PROGRESS.** Completed on local `dev/0.8.37` per release state: no slices — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.37:status-current-state -->
+<!-- BEGIN GENERATED release-state:0.8.37:status-current-state -->**Next is Slice 20 (SCORES-AND-WINDOWS), NOT_STARTED.** Completed on local `dev/0.8.37` per release state: 10 (`98c733adcb1becb82454ef86f5e098131c1e8f5f`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.37:status-current-state -->
 
-## Current authority and next action
+## Current authority
 
-- [Gate 1 ruling index](../0.8.37/prework/gate-1-rulings.md): H1-H5/R0-R4 closed.
-- [Approved core](../0.8.37/scope.md), [master](../0.8.37/plan.md).
-- [Slice 10 plan](../0.8.37/slice-10/plan.md), [Gate2 package](../0.8.37/gate-2/README.md).
-- Owned Python/Node/TS setup and CPU wheel/CLI builds are complete. The two
-  benchmark prerequisites passed independent review and affected tests; real CE
-  forwarding passed against the owned wheel. See [receipts](../0.8.37/slice-10/receipts.json).
-- B01 lexical baseline is verified; its lexical-only ceiling is provisionally3.7ms at seq-425. Hybrid/CE
-  limit 10 controls lack matching pinned oracles, and memory caps lack scratch
-  limits. One 10k attempt missed the 300 s deadline; observations afterward found
-  7,168 vector cursors, 2,832 pending and 0 failed.
-- Full strict verification passed on clean candidate `606a99e61` within the
-  seq-425extension:30m32s, exit0,68suites passed,2skipped. Its fresh native
-  receipt validated. The original budget timeout remains in history; see
-  [extension receipt](../0.8.37/slice-10/verification-extension-receipt.json).
-- [Partial caps](../0.8.37/gate-2/ceilings-review.md) and
-  [verification extension](../0.8.37/gate-2/verification-budget-review.md) are ruled at seq-425.
-  Broader ceilings are deferred. The reviewed [mechanical hybrid/CE proposal](../0.8.37/gate-2/mechanical-hybrid-ce-protocol.md)
-  is approved at seq-426 for implementation and one20-minuteCPU/$0 final campaign.
-  feature treatments and publication remain held.
-- Independent [plan review](../0.8.37/gate-2/independent-review.md) returned
-  APPROVE with no remaining P1/P2; scoped Markdown and metadata validation pass.
-  Public publication remains held; do not re-ask settled Gate 1 choices.
+- Slice10 closed locally at `98c733adc`; no origin/main landing claim.
+  [One final handback](../0.8.37/gate-2/slice-10-final-handback.md) includes actual
+  receipts and concrete [20](../0.8.37/slice-20/plan.md)/[30](../0.8.37/slice-30/plan.md) contracts.
+- M02/M03 complete:600calls,600target checks, no exact-ranking claim; proposed
+  ceilings71.2/111.5ms. Lexical3.7ms remains provisional; memory caps null.
+- New runner scoped42tests/Ruff/Pyright/Markdown/state pass; broad17baseline
+  experiment failures reproduce on unchangedHEAD. Product full pass remains
+  clean606a99e61 (68suites passed,2skipped); no full rerun under seq-426.
+- Open owner gates: G2-S20 and G2-S30, independently approvable with proposed
+  caps/budgets. Feature execution remains held. Long/no-answer inputs are20pilot
+  setup, not an extension of10. No further Slice10 measurements or10k retry.
+- Standalone [40](../0.8.37/slice-40/plan.md), [50](../0.8.37/slice-50/plan.md),
+  [60](../0.8.37/slice-60/plan.md), [70](../0.8.37/slice-70/plan.md) incorporate
+  seq-427; deep version/engineering alignment is explicit in70. Publication held.
 
+## Next action
 
-<!-- BEGIN GENERATED release-state:0.8.37:status-next-action -->**Continue Slice 10 (BASELINE-AND-MANIFESTS)** — Baseline, owned setup and evidence-derived acceptance manifests. **Remaining ladder:** 10 → 20 → 30 → 40 → 50 → 60 → 70.<!-- END GENERATED release-state:0.8.37:status-next-action -->
+<!-- BEGIN GENERATED release-state:0.8.37:status-next-action -->**Commission Slice 20 (SCORES-AND-WINDOWS)** — O8 score receipt then bounded O1 windows/winner spans. **Remaining ladder:** 20 → 30 → 40 → 50 → 60 → 70.<!-- END GENERATED release-state:0.8.37:status-next-action -->
+
+Review the two prepared Gate2 contracts. Do not reopen settled Gate1/seq-426
+rulings or start features under the completed experiment campaign approval.
 
 ## Implementation ladder
 
 | Slice | Title | Status |
 | --- | --- | --- |
-| 10 | Baseline, owned setup and evidence-derived acceptance manifests | IN_PROGRESS |
-| 20 | O8 score receipt then bounded O1 windows/winner spans | NOT_STARTED |
-| 30 | Bounded profiling/tuning and identity-preserving receipts; 20% target | NOT_STARTED |
-| 40 | Group-aware bounded O4 and mechanically gated evidence helper | NOT_STARTED |
+| 10 | Baseline, owned setup and evidence-derived acceptance manifests | COMPLETE_ON_RELEASE_BRANCH `98c733adcb1becb82454ef86f5e098131c1e8f5f` |
+| 20 | O8 score receipt then bounded O1 windows/winner spans | NOT_STARTED; Gate2 ready |
+| 30 | Bounded profiling/tuning and identity-preserving receipts;20%target | NOT_STARTED; Gate2 ready |
+| 40 | Independent40A evidence helper then40B group-aware bounded O4 | NOT_STARTED |
 | 50 | Compatible no-provider query-vector input | NOT_STARTED |
-| 60 | Adapter-first graph, claim evaluations, 10k/300s and standalone int8 measurements | NOT_STARTED |
-| 70 | Qualify selected core, documentation and prepare separately authorized publication | NOT_STARTED |
+| 60 | Four bounded nonblocking measurement checkpoints | NOT_STARTED |
+| 70 | Integrated qualification and two-part deep alignment audit | NOT_STARTED |

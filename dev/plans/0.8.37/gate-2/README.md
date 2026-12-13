@@ -9,8 +9,8 @@ date: 2026-12-12
 
 Gate 1 is recorded at seq-419 through seq-423. Initial Slice 10 scope is approved at seq-424.
 The reviewed manifests at commit `3e7c22db2` are digest-bound in
-[approval record](../slice-10/approval.json). Baseline execution may proceed;
-feature treatments await the evidence-derived cap review.
+[approval record](../slice-10/approval.json). Baseline execution is complete; no further Slice10 measurements.
+Concrete Slice20/30 feature contracts and proposed control caps await owner review.
 
 - [Review scope](review.md): exact approval boundary and evidence still missing.
 - [Independent review](independent-review.md): APPROVE, no remaining P1/P2.
@@ -41,3 +41,5 @@ subsequently passed the full gate on clean candidate `606a99e61` in30m32s.
 See [verification receipt](../slice-10/verification-extension-receipt.json).
 
 Standalone proposed Gate2 contracts: [Slice20](../slice-20/plan.md), [Slice30](../slice-30/plan.md), [Slice40](../slice-40/plan.md), [Slice50](../slice-50/plan.md), [Slice60](../slice-60/plan.md), [Slice70](../slice-70/plan.md). Seq-427 requirements are incorporated; feature execution remains subject to its concrete Gate2 contract.
+
+[Final Slice10 handback](slice-10-final-handback.md) closes baseline measurement and presents the two open Gate2 contracts.

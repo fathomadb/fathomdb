@@ -145,19 +145,18 @@ inaccessible in the current sandbox; no CUDA performance cell is proved.
 
 ## Next action and approval boundary
 
-H1-H5 and R0-R4 are closed. Review the concrete [Slice 10 plan](slice-10/plan.md)
-and [Gate 2 manifests](gate-2/README.md). Initial Gate2 permission covers only
-bounded setup/current-baseline work; numeric absolute ceilings cannot exist
-until measured. Seq-425 retains3.7ms provisionally for lexical-only use and defers
-broader ceilings. The approved verification extension passed on clean candidate
-`606a99e61`; the [mechanical hybrid/CE amendment](gate-2/mechanical-hybrid-ce-protocol.md)
-is approved at seq-426 for the scoped runner and one final20-minuteCPU campaign.
-Feature treatments remain held. Do not reopen Gate1 or assume publication approval.
+Slice10 is closed locally at receipt commit `98c733adc` under seq-426. Review
+[the single final handback](gate-2/slice-10-final-handback.md), including proposed
+short-body M02/M03caps71.2/111.5ms and the concrete [Slice20](slice-20/plan.md) and
+[Slice30](slice-30/plan.md) Gate2 contracts. Those two owner approvals are open and
+independently answerable. No further Slice10 measurement is scheduled; long-body
+and no-answer inputs belong to Slice20 pilot setup. Feature execution remains
+held until its concrete contract approval. Do not reopen Gate1 or assume publication.
 
 <!-- BEGIN GENERATED release-state:0.8.37:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 10** (`BASELINE-AND-MANIFESTS`) — Baseline, owned setup and evidence-derived acceptance manifests
+**IMMEDIATE NEXT: Slice 20** (`SCORES-AND-WINDOWS`) — O8 score receipt then bounded O1 windows/winner spans
 
-**Remaining ladder:** 10 → 20 → 30 → 40 → 50 → 60 → 70.<!-- END GENERATED release-state:0.8.37:plan-immediate-next -->
+**Remaining ladder:** 20 → 30 → 40 → 50 → 60 → 70.<!-- END GENERATED release-state:0.8.37:plan-immediate-next -->
 
 ## Subsequent slice plan locks — seq-427
 

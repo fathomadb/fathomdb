@@ -7,7 +7,7 @@ date: 2026-12-12
 
 # FathomDB 0.8.37 release plan
 
-**Gate 1 APPROVED; Gate 2 Slice 10 plan review pending.** R0-R4 are recorded
+**Gate 1 APPROVED; initial Gate 2 Slice 10 scope APPROVED at seq-424.** R0-R4 are recorded
 at seq-419..423. [Ruling index](prework/gate-1-rulings.md),
 [Slice 10 plan](slice-10/plan.md), and [Gate 2 package](gate-2/README.md)
 are current authority. No product implementation or public publication is
@@ -150,3 +150,8 @@ and [Gate 2 manifests](gate-2/README.md). Initial Gate2 permission covers only
 bounded setup/current-baseline work; numeric absolute ceilings cannot exist
 until measured. Present the baseline-lock addendum at the same Gate2 boundary
 before feature treatments. Do not reopen Gate1 or assume approval of publication.
+
+<!-- BEGIN GENERATED release-state:0.8.37:plan-immediate-next -->
+**IMMEDIATE NEXT: Slice 10** (`BASELINE-AND-MANIFESTS`) — Baseline, owned setup and evidence-derived acceptance manifests
+
+**Remaining ladder:** 10 → 20 → 30 → 40 → 50 → 60 → 70.<!-- END GENERATED release-state:0.8.37:plan-immediate-next -->

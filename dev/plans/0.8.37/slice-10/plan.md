@@ -1,6 +1,6 @@
 ---
 title: FathomDB 0.8.37 Slice 10 baseline and manifests
-status: PROPOSED
+status: ACTIVE
 target_release: 0.8.37
 date: 2026-12-12
 ---
@@ -9,7 +9,7 @@ date: 2026-12-12
 
 ## Authority and current status
 
-**PLAN ONLY — Gate 2 approval pending.** Gate 1 rulings are authoritative at
+**INITIAL GATE 2 SCOPE APPROVED — seq-424; execution in progress.** Gate 1 rulings are authoritative at
 seq-419..423. [Package review](../gate-2/review.md) defines baseline-only execution
 permission. Do not treat the approved core scope as an implementation commission.
 
@@ -39,6 +39,9 @@ raw samples and aggregate receipts, exact corpus/query/label/split hashes,
 filled baseline-lock where measurable, and a ceiling/manifest addendum. Keep raw
 corpora, model data and predictions under ignored `data/0.8.37/slice-10`; commit
 only content-free digests, counts, commands/exits, summaries and approval status.
+The SDK runner requires a fresh absolute output directory outside the checkout;
+its raw B01 output is `/tmp/fathomdb-037-s10-run-b01`. The ignored local data
+root retains resolved inputs and standalone checkpoint receipts.
 
 ## Draft needs, requirements and acceptance
 
@@ -110,6 +113,8 @@ Slice10 work, not unsupported controls disguised as existing executable inputs.
    do not generate gold from the new helper. The future analysis invocation is
    executable only after those tests and its strict input/output binding pass.
 
+Register the offline statistics tests in the existing explicit experiment-test
+list in `scripts/agent-test.sh`; do not remove or weaken any existing gate.
 Review these diffs independently. Run scoped lint/typecheck and affected tests;
 source/test/executable changes also require `agent-verify.sh` per AGENTS.md.
 Provision the checkout-owned developer environment first; a full-gate preflight
@@ -164,8 +169,8 @@ No product/native identity change follows from benchmark-only work.
    planning JSON is never passed directly to a runner:
 
    ```bash
-   .venv/bin/python -m experiments.sdk_benchmark validate data/0.8.37/slice-10/resolved-sdk.json data/0.8.37/slice-10/validate-output
-   .venv/bin/python -m experiments.sdk_benchmark run data/0.8.37/slice-10/resolved-sdk.json data/0.8.37/slice-10/run-output
+   .venv/bin/python -m experiments.sdk_benchmark validate data/0.8.37/slice-10/resolved-sdk.json /tmp/fathomdb-037-s10-validate-output
+   .venv/bin/python -m experiments.sdk_benchmark run data/0.8.37/slice-10/resolved-sdk.json /tmp/fathomdb-037-s10-run-output
    ```
 
    Launch under the locked taskset and selected environment, serialize cells,
@@ -218,3 +223,31 @@ Hand back content-free receipts and a filled/reviewed cap proposal. Gate 1
 rulings are closed and cited; no confirmation of them is scheduled. The approval
 requested now concerns this concrete Slice10 protocol and its evidence-dependent
 Gate2 cap lock, not publication or all future feature treatments.
+
+## Execution corrections and blocked cells
+
+Initial approval is seq-424. See [approval digests](approval.json). Concrete
+runner binding uses lowercase case IDs and `steady_after_declared_warmup` for
+the approved two warmups; existing runner validation rejects uppercase IDs,
+first-pass-plus-warmup and checkout-relative output paths. Those validation
+failures ran no measurements and are not RED implementation evidence. The
+[review supplement](integration-review.md) independently checked the corrected
+path/manifest/artifact bindings.
+
+The newly authored real CE proof initially omitted the required explicit
+benchmark timestamp. Independent review identified a fixture-authoring error;
+only that setup was corrected, preserving every finite-CE and default-path
+assertion. The real owned-wheel proof subsequently passed. This is distinct
+from the valid failing codec and statistics regression receipts.
+
+[Oracle audit](oracle-readiness-audit.md) found the pinned fixtures have only
+one-ID exact oracles. B01 limit10 can return its one lexical match. B02/B03
+limit10 dense/CE cells remain blocked; neither generated gold, a weaker oracle
+nor a silent limit1 substitution is authorized. B04 uses one standalone public
+SDK process because the normal five-repetition runner rebuilds five stores and
+uses a different ingest timer. Its first-write deadline remains300seconds.
+
+All timings disclose shared-host load and overlapping verification activity.
+A derived lexical-only number is a review proposal, not a clean-host, hybrid,
+CE or long-window guarantee. Missing quality inputs and memory scratch bounds
+remain explicit; no partial receipt authorizes a feature treatment.

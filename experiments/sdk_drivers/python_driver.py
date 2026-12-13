@@ -237,6 +237,8 @@ def _validate_arguments(
         "engine.resolve_graph_evidence",
     }:
         optional_keys |= _EXPAND_OPTIONAL_ARGS
+    if is_v2 and operation_id == "engine.search":
+        optional_keys |= {"rerank_depth", "pool_n"}
     keys = set(raw_args)
     if not required_keys.issubset(keys) or not keys.issubset(
         required_keys | optional_keys
@@ -292,12 +294,19 @@ def _validate_arguments(
             preds = raw_args[pred_key]
             if not isinstance(preds, list) or any(not isinstance(p, dict) for p in preds):
                 raise DriverRefusal("invalid_request")
+    # Match the coordinator's portable benchmark bound; preserve SDK defaults.
+    rerank_depth = _require_int(raw_args.get("rerank_depth", 0), maximum=2**32 - 1)
+    pool_n = raw_args.get("pool_n")
+    if pool_n is not None:
+        pool_n = _require_int(pool_n, maximum=2**32 - 1)
     view = _require_dict(raw_args["view"])
     if set(view) != {"valid_as_of"}:
         raise DriverRefusal("invalid_request")
     valid_as_of = _require_int(view["valid_as_of"])
     return {
         "limit": limit,
+        "rerank_depth": rerank_depth,
+        "pool_n": pool_n,
         "depth": depth,
         "valid_as_of": valid_as_of,
         "name": name,
@@ -682,7 +691,10 @@ def _search(
     sdk: Any, engine: Any, query: dict[str, Any], view: Any, options: dict[str, Any], _setup: dict[str, Any]
 ) -> tuple[Any, ...]:
     return tuple(
-        engine.search(query["text"], view=view, limit=options["limit"]).results
+        engine.search(
+            query["text"], view=view, limit=options["limit"],
+            rerank_depth=options["rerank_depth"], pool_n=options["pool_n"],
+        ).results
     )
 
 
@@ -1298,6 +1310,10 @@ def execute(request: object, *, sdk: Any | None = None) -> dict[str, Any]:
             response["effective_options"]["use_default_embedder"] = decoded[
                 "use_default_embedder"
             ]
+        if decoded["operation_id"] == "engine.search":
+            response["effective_options"].update(
+                rerank_depth=decoded["rerank_depth"], pool_n=decoded["pool_n"]
+            )
         if decoded["raw_expand_options"]:
             response["effective_options"].update(decoded["raw_expand_options"])
         sdk.admin.configure_runtime(sqlite_mode="performance")

@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from hypothesis import given, strategies as st
 
 from experiments.fathomdb_test_setup import prepare_test_database
 from experiments.sdk_drivers import python_driver
@@ -343,3 +344,85 @@ def test_real_fresh_database_read_and_graph(
 
     assert result["status"] == "complete", result["error"]
     assert result["samples"][0]["ids"] == expected_ids
+
+
+def test_ce_arguments_decode_without_changing_defaults():
+    base = {"limit": 10, "view": {"valid_as_of": 1700000000}}
+    defaults = python_driver._validate_arguments("engine.search", base, is_v2=True)
+    assert defaults["rerank_depth"] == 0
+    assert defaults["pool_n"] is None
+    decoded = python_driver._validate_arguments(
+        "engine.search", dict(base, rerank_depth=20, pool_n=20), is_v2=True
+    )
+    assert decoded["rerank_depth"] == decoded["pool_n"] == 20
+
+
+@pytest.mark.parametrize("key", ["rerank_depth", "pool_n"])
+@pytest.mark.parametrize("value", [True, -1, 1.5, "20", 2**32])
+def test_ce_arguments_refuse_invalid_values(key, value):
+    args = {"limit": 10, "view": {"valid_as_of": 1700000000}, key: value}
+    with pytest.raises(python_driver.DriverRefusal):
+        python_driver._validate_arguments("engine.search", args, is_v2=True)
+
+
+@pytest.mark.parametrize("operation", ["engine.search_text_only", "engine.search_frozen"])
+def test_ce_controls_stay_out_of_other_operations(operation):
+    args = {"limit": 10, "view": {"valid_as_of": 1700000000}, "rerank_depth": 20}
+    with pytest.raises(python_driver.DriverRefusal):
+        python_driver._validate_arguments(operation, args, is_v2=True)
+
+
+@pytest.mark.parametrize("pool", [None, 0])
+def test_ce_pool_preserves_explicit_sdk_defaults(pool):
+    args = {"limit": 10, "view": {"valid_as_of": 1700000000}, "pool_n": pool}
+    result = python_driver._validate_arguments("engine.search", args, is_v2=True)
+    assert result["pool_n"] == pool
+
+
+@pytest.mark.skipif(
+    __import__("os").environ.get("FATHOMDB_S10_CE_PROOF") != "1",
+    reason="explicit cached-model CPU proof; skip does not qualify B03",
+)
+def test_real_owned_ce_forwarding(tmp_path):
+    import math
+    import fathomdb as sdk
+
+    engine = sdk.Engine.open(str(tmp_path / "ce-proof.sqlite"))
+    try:
+        engine.write([
+            {"kind": "doc", "logical_id": f"ce-{i}", "source_id": "ce-proof",
+             "body": body}
+            for i, body in enumerate([
+                "Saturn has rings made of ice and rock.",
+                "Jupiter is the largest planet in our solar system.",
+                "The ocean has coral reefs and many fish.",
+            ])
+        ])
+        engine.drain(timeout_s=30)
+        view = sdk.ReadView(valid_as_of=2000000000)
+        base = {"limit": 3, "view": {"valid_as_of": view.valid_as_of}}
+        options = python_driver._validate_arguments(
+            "engine.search", dict(base, rerank_depth=20, pool_n=20), is_v2=True
+        )
+        hits = python_driver._search(sdk, engine, {"text": "Which planet has rings?"}, view, options, {})
+        assert hits
+        assert all(hit.ce_score is not None and math.isfinite(hit.ce_score) for hit in hits)
+        defaults = python_driver._validate_arguments("engine.search", base, is_v2=True)
+        plain = python_driver._search(sdk, engine, {"text": "Which planet has rings?"}, view, defaults, {})
+        assert plain and all(hit.ce_score is None for hit in plain)
+    finally:
+        engine.close()
+
+
+@given(
+    depth=st.integers(min_value=0, max_value=2**32 - 1),
+    pool=st.one_of(st.none(), st.integers(min_value=0, max_value=2**32 - 1)),
+)
+def test_ce_option_json_round_trip_preserves_portable_values(depth, pool):
+    arguments = {"limit": 10, "view": {"valid_as_of": 1700000000},
+                 "rerank_depth": depth, "pool_n": pool}
+    decoded = python_driver._validate_arguments(
+        "engine.search", json.loads(json.dumps(arguments)), is_v2=True
+    )
+    assert decoded["rerank_depth"] == depth
+    assert decoded["pool_n"] == pool

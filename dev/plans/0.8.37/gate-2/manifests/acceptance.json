@@ -1,6 +1,6 @@
 {
   "schema_version": "fathomdb.release037.gate2-plan.v1",
-  "status": "DRAFT_FOR_GATE2_REVIEW",
+  "status": "INITIAL_BASELINE_PROTOCOL_APPROVED_PENDING_EVIDENCE",
   "execution_authorized": false,
   "owner_decision_refs": {
     "R0": "dev/steward/steward-ledger.jsonl seq-419",
@@ -106,5 +106,6 @@
   "statistics_primary_sources": [
     "https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.bootstrap.html",
     "https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats._result_classes.BinomTestResult.proportion_ci.html"
-  ]
+  ],
+  "initial_gate2_approval": "dev/steward/steward-ledger.jsonl seq-424"
 }

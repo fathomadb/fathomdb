@@ -1,7 +1,7 @@
 {
   "schema_version": "fathomdb.release037.gate2-plan.v1",
-  "status": "DRAFT_FOR_GATE2_REVIEW",
-  "execution_authorized": false,
+  "status": "INITIAL_BASELINE_PROTOCOL_APPROVED_PENDING_EVIDENCE",
+  "execution_authorized": true,
   "owner_decision_refs": {
     "R0": "dev/steward/steward-ledger.jsonl seq-419",
     "R1": "dev/steward/steward-ledger.jsonl seq-420",
@@ -18,10 +18,10 @@
     "tag_commit": "10d1a16044d007de4e1a63c1d790b7bbba7267c2",
     "planning_base": "0fee614bf5d1bcd6df61f917656dee2f6a2d5324",
     "artifact_policy": "owned source-bound CPU-only noneditable wheel; code/manifests/locks must match tag; README differences disclosed; not a registry-installed measurement",
-    "wheel_sha256": null,
-    "native_library_sha256": null,
-    "build_receipt_sha256": null,
-    "status": "NEEDS_BUILD_AND_PROVENANCE_LOCK",
+    "wheel_sha256": "b7908356c3aa18e04d3570a5b61c5a281345525627329fbb79ba95e46fe60951",
+    "native_library_sha256": "b335989ee258dae926064a48ce3b6ad819ecfe45a3161aa5c3729bc7eba5de13",
+    "build_receipt_sha256": "879087691b961c97bd88230594bcdbf7ca49e991ff4d759a7db9e3721810c051",
+    "status": "OWNED_CPU_CONTROL_BUILT_PRODUCT_SOURCE_EQUIVALENT",
     "features": [
       "pyo3/extension-module",
       "default-embedder",
@@ -51,7 +51,7 @@
   ],
   "permissions": {
     "setup_and_baseline_after_gate2": true,
-    "execute_now": false,
+    "execute_now": true,
     "feature_code_or_treatments": false,
     "paid_model_calls": false,
     "production_ort": false,
@@ -107,10 +107,15 @@
         23
       ],
       "platform": "Linux",
-      "benchmark_host_selected": false
+      "benchmark_host_selected": true
     },
     "affinity": "first four distinct physical cores on NUMA node 0; derive CPU IDs from lscpu mapping and freeze before timing",
-    "exact_cpu_ids": null,
+    "exact_cpu_ids": [
+      0,
+      1,
+      2,
+      3
+    ],
     "concurrency": 1,
     "shared_host": "fixed declared load floor with interleaved controls; no indefinite idle wait",
     "gpu_cells": "UNEXERCISED in initial approval"
@@ -135,5 +140,6 @@
     "sdk.arm.v1",
     "sdk.driver.v2"
   ],
-  "planning_manifest_is_runner_input": false
+  "planning_manifest_is_runner_input": false,
+  "initial_gate2_approval": "dev/steward/steward-ledger.jsonl seq-424"
 }

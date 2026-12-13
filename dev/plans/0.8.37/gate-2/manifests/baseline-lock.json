@@ -1,6 +1,6 @@
 {
   "schema_version": "fathomdb.release037.gate2-plan.v1",
-  "status": "UNMEASURED_PENDING_SLICE10",
+  "status": "PARTIAL_BASELINE_AWAITING_CEILING_REVIEW",
   "execution_authorized": false,
   "owner_decision_refs": {
     "R0": "dev/steward/steward-ledger.jsonl seq-419",
@@ -10,11 +10,11 @@
     "R4": "dev/steward/steward-ledger.jsonl seq-423"
   },
   "kind": "baseline-lock",
-  "measurement_boundary": "observed baseline receipts and absolute caps; not yet measured",
-  "baseline_receipts_sha256": null,
+  "measurement_boundary": "Verified B01 lexical control only; other cap cells blocked",
+  "baseline_receipts_sha256": "836acbd575d45d25effb3a3e78513de1b77ee5a3e69e84522ef13402afe41d79",
   "resolved_manifest_bundle_sha256": null,
-  "host_lock_sha256": null,
-  "native_artifact_sha256": null,
+  "host_lock_sha256": "01828f5c656e6cf07703890ebc6bd0a4e048d1f446055c8ffc695b7e4d5ad83d",
+  "native_artifact_sha256": "b335989ee258dae926064a48ce3b6ad819ecfe45a3161aa5c3729bc7eba5de13",
   "quality_split_sha256": null,
   "cap_cells": [
     {
@@ -25,7 +25,7 @@
       "design_scratch_bytes": null,
       "proposed_absolute_p95_ms": null,
       "proposed_absolute_rss_bytes": null,
-      "status": "UNMEASURED"
+      "status": "BLOCKED_MISSING_VERIFIED_CELL_AND_DESIGN_LIMITS"
     },
     {
       "cell": "long-cap2",
@@ -35,7 +35,7 @@
       "design_scratch_bytes": null,
       "proposed_absolute_p95_ms": null,
       "proposed_absolute_rss_bytes": null,
-      "status": "UNMEASURED"
+      "status": "BLOCKED_MISSING_VERIFIED_CELL_AND_DESIGN_LIMITS"
     },
     {
       "cell": "long-cap4",
@@ -45,20 +45,27 @@
       "design_scratch_bytes": null,
       "proposed_absolute_p95_ms": null,
       "proposed_absolute_rss_bytes": null,
-      "status": "UNMEASURED"
+      "status": "BLOCKED_MISSING_VERIFIED_CELL_AND_DESIGN_LIMITS"
     },
     {
       "cell": "feature-disabled",
-      "observed_p95_ms": null,
-      "baseline_upper_p95_ms": null,
-      "observed_peak_rss_bytes": null,
+      "observed_p95_ms": 2.941122,
+      "baseline_upper_p95_ms": 3.595326,
+      "observed_peak_rss_bytes": 50634752,
       "design_scratch_bytes": null,
-      "proposed_absolute_p95_ms": null,
+      "proposed_absolute_p95_ms": 3.7,
       "proposed_absolute_rss_bytes": null,
-      "status": "UNMEASURED"
+      "status": "LEXICAL_ONLY_PROPOSAL_PENDING_OWNER_REVIEW",
+      "operation": "engine.search_text_only",
+      "baseline_cell": "B01",
+      "scope": "Exact 1k synthetic lexical workload only; no hybrid/CE/window extrapolation",
+      "memory_blocker": "Design-derived scratch bound is not established; observed maximum is not a population upper bound",
+      "contention": "Shared host and concurrent verification; no clean-host claim"
     }
   ],
   "ceiling_review_approved": false,
   "feature_treatments_authorized": false,
-  "interpretation": "No null value is permission, no zero/missing result is a pass. Unsupported cells remain blocked; partial baseline does not unlock all treatments."
+  "interpretation": "No null value is permission, no zero/missing result is a pass. Unsupported cells remain blocked; partial baseline does not unlock all treatments.",
+  "initial_gate2_approval": "dev/steward/steward-ledger.jsonl seq-424",
+  "provenance_sha256": "b7863ede1bbca9f0d29c96188130e15875f077f3053d4426922b20c22a7a3b9e"
 }

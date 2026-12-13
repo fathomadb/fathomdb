@@ -1,0 +1,14 @@
+{
+  "decision": "dev/steward/steward-ledger.jsonl seq-424",
+  "reviewed_commit": "3e7c22db2807401a233797a5f087b070519c64c1",
+  "approved_manifest_sha256": {
+    "dev/plans/0.8.37/gate-2/manifests/inputs.json": "68deba9d3ed327708a3c0884e52b960c51586953131cfeb340904a29e716bbec",
+    "dev/plans/0.8.37/gate-2/manifests/baseline.json": "534a1acc13edf0f70c9a6f7aa313450b5ed90f6d57dee3dc96cecbb924a88d02",
+    "dev/plans/0.8.37/gate-2/manifests/acceptance.json": "00841c5de371be88fa627e26e19a51ec94a5c0077f7b90e607f07054404c3721",
+    "dev/plans/0.8.37/gate-2/manifests/baseline-lock.json": "6a6be5b1a3d4a82f54324dacf0550004fb7db85865727e7dd78ce7966a3ee40d",
+    "dev/plans/0.8.37/gate-2/manifests/campaign.json": "68f7b10438e32db9971f161ca6882cbe15f0b4d51a2f73c184a7e115e5ab06f4"
+  },
+  "scope": "Owned CPU setup, two RED-first benchmark prerequisites and bounded no-treatment baselines only",
+  "feature_treatments_authorized": false,
+  "publication_authorized": false
+}

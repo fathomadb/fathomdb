@@ -7,8 +7,10 @@ date: 2026-12-12
 
 # Gate 2 package
 
-Gate 1 is recorded at seq-419 through seq-423. This package prepares the next
-approval; it does not execute Slice 10.
+Gate 1 is recorded at seq-419 through seq-423. Initial Slice 10 scope is approved at seq-424.
+The reviewed manifests at commit `3e7c22db2` are digest-bound in
+[approval record](../slice-10/approval.json). Baseline execution may proceed;
+feature treatments await the evidence-derived cap review.
 
 - [Review scope](review.md): exact approval boundary and evidence still missing.
 - [Independent review](independent-review.md): APPROVE, no remaining P1/P2.
@@ -25,7 +27,8 @@ SDK runner. Slice 10 materializes and validates real `sdk.experiment.v2` and
 `sdk.arm.v1` artifacts using the `sdk.driver.v2` protocol before execution; missing artifact/arm hashes block runs.
 
 Read-only planning rehashed corpus payloads, SDK fixture files, BGE and TinyBERT.
-No inference, benchmark, source-wheel build or quality experiment has run.
-The plan proposes two RED-first benchmark-only prerequisites; neither is
-implemented in this planning diff.
+Initial approved execution built the owned CPU wheel/CLI, implemented and
+reviewed both RED-first benchmark prerequisites, passed a real CE proof and
+measured B01 plus one10k readiness checkpoint. See [execution receipts](../slice-10/receipts.json).
+No quality treatment ran; feature treatments remain held.
 Previously used performance fixtures do not establish untouched held-out quality.

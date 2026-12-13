@@ -410,6 +410,8 @@ def load_plan(path: str | Path) -> tuple[dict[str, Any], str]:
                 "edge_predicates",
                 "target_predicates",
             }
+        if plan["schema_version"] == PLAN_SCHEMA_V2 and operation_id == "engine.search":
+            optional_keys |= {"rerank_depth", "pool_n"}
         raw_args = case["arguments"]
         if not isinstance(raw_args, dict):
             raise ValueError("case.arguments must be an object")
@@ -429,6 +431,13 @@ def load_plan(path: str | Path) -> tuple[dict[str, Any], str]:
             "engine.search",
         }:
             raise ValueError("projected and hybrid search are measured only through parity setups")
+        # Portable benchmark safety bound, not the SDK's native usize contract.
+        for ce_key in ("rerank_depth", "pool_n"):
+            if ce_key not in arguments or (ce_key == "pool_n" and arguments[ce_key] is None):
+                continue
+            value = arguments[ce_key]
+            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 2**32 - 1:
+                raise ValueError(f"arguments.{ce_key} must be an integer in [0, 4294967295]")
         if "use_default_embedder" in arguments and not isinstance(
             arguments["use_default_embedder"], bool
         ):
@@ -542,10 +551,21 @@ def load_plan(path: str | Path) -> tuple[dict[str, Any], str]:
     return plan, hashlib.sha256(raw).hexdigest()
 
 
+def _validate_ce_arms(plan: dict[str, Any]) -> None:
+    has_ce_controls = any(
+        {"rerank_depth", "pool_n"} & set(case["arguments"])
+        for case in plan["cases"]
+    )
+    # Shared cases reach every arm; unsupported drivers must never drop CE knobs.
+    if has_ce_controls and any(arm["sdk"] != "python" for arm in plan["arms"]):
+        raise ValueError("CE benchmark controls require Python-only arms")
+
+
 def preflight(plan_path: str | Path, output_root: str | Path) -> dict[str, Any]:
     """Validate pinned local artifacts without creating a run directory."""
     _check_treatment_environment()
     plan, plan_sha = load_plan(plan_path)
+    _validate_ce_arms(plan)
     output = Path(output_root).resolve(strict=False)
     if (
         not Path(output_root).is_absolute()

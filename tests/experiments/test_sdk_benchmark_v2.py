@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import platform
+import json
+
+import pytest
 
 from experiments import sdk_benchmark
 from experiments.sdk_drivers import mcp_driver, python_driver
@@ -112,3 +115,37 @@ def test_sdk_v2_metrics_registered():
     assert "scope_isolation_violations" in sdk_benchmark._METRICS["retrieval"]
     assert "tokens_per_verified_answer" in sdk_benchmark._METRICS["answer"]
     assert "tool_calls_per_verified_answer" in sdk_benchmark._METRICS["answer"]
+
+
+def test_sdk_v2_accepts_existing_ce_options(tmp_path):
+    plan, _ = sdk_benchmark.load_plan("experiments/configs/sdk/sdk-v2.example.json")
+    case = plan["cases"][0]
+    case["operation_id"] = "engine.search"
+    case["arguments"].update(rerank_depth=20, pool_n=20)
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(plan))
+    loaded, _ = sdk_benchmark.load_plan(path)
+    assert loaded["cases"][0]["arguments"]["rerank_depth"] == 20
+    assert loaded["cases"][0]["arguments"]["pool_n"] == 20
+
+
+@pytest.mark.parametrize("key", ["rerank_depth", "pool_n"])
+@pytest.mark.parametrize("value", [True, -1, 1.5, "20", 2**32])
+def test_sdk_v2_rejects_invalid_ce_options(tmp_path, key, value):
+    plan, _ = sdk_benchmark.load_plan("experiments/configs/sdk/sdk-v2.example.json")
+    plan["cases"][0]["operation_id"] = "engine.search"
+    plan["cases"][0]["arguments"][key] = value
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(plan))
+    with pytest.raises(ValueError, match=key):
+        sdk_benchmark.load_plan(path)
+
+
+def test_ce_plan_preflight_refuses_unsupported_shared_arms():
+    plan, _ = sdk_benchmark.load_plan("experiments/configs/sdk/sdk-v2.example.json")
+    plan["cases"][0]["operation_id"] = "engine.search"
+    plan["cases"][0]["arguments"].update(rerank_depth=20, pool_n=20)
+    with pytest.raises(ValueError, match="Python"):
+        sdk_benchmark._validate_ce_arms(plan)
+    plan["arms"] = plan["arms"][:1]
+    sdk_benchmark._validate_ce_arms(plan)

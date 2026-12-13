@@ -473,6 +473,7 @@ if [ -n "$python_bin" ] && "$python_bin" -c 'import pytest' >/dev/null 2>&1; the
     tests/experiments/test_perf_gauntlet_cells.py
     tests/experiments/test_sdk_benchmark.py
     tests/experiments/test_sdk_benchmark_v2.py
+    tests/experiments/test_benchmark_statistics.py
     tests/experiments/test_competitive_runner.py
     tests/experiments/test_competitive_runner_v3.py
     tests/experiments/test_sdk_python_driver.py

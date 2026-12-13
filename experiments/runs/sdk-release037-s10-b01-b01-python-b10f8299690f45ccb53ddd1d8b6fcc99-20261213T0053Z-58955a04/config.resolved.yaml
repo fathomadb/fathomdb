@@ -1,0 +1,29 @@
+arguments:
+  limit: 10
+  query_set: all
+  view:
+    valid_as_of: 1700000000
+arm_manifest_sha256: d527208a91d7699978d79fcdba4f6848bcc325b49424733d9d4187f1ffd26c8d
+case_id: b01
+dependency_closure_sha256: 393b02139456567151c1536e68d15094b780795bc72c7086be86d5852fc7e1bb
+driver_sha256: 64c9c074f8023c9576c80b4ce1a0330035a9a1e9c4878121133ea4cbb44ca77c
+engine_revision: 3e7c22db2807401a233797a5f087b070519c64c1+benchmark-only-prerequisites
+family: latency_capacity
+fixture_sha256: 07251e0b461caebb081c4a1314d3e5d7cce0246958bed7855f8d7fcf6929bf10
+native_sha256: b335989ee258dae926064a48ce3b6ad819ecfe45a3161aa5c3729bc7eba5de13
+operation_id: engine.search_text_only
+operation_version: 1
+program_track: null
+sampling:
+  cache_state: steady_after_declared_warmup
+  concurrency: 1
+  order: balanced
+  repetitions: 5
+  seed: 83710
+  timeout_ms: 30000
+  warmup_per_query: 2
+scale_tier: sdk-1k
+schema_version: sdk.receipt-config.v1
+sdk: python
+suite_config_sha256: d89aaa310748c03e7e2e220f3983d5fbb59a148c99d6edc41095de859c3291ef
+suite_id: release037-s10-b01

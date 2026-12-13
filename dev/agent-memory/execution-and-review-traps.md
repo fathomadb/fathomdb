@@ -72,3 +72,12 @@ Hard-won operational rules governing day-to-day agent execution in FathomDB.
   measured downstream benefit are different forecast events. Likelihood tiers
   order selected work after technical dependencies; they do not select release
   scope or promote an easier, lower-value alternative into the product.
+
+- **New release-state activation:** A live release with no landing commits must
+  keep its complete implementation ladder in `remaining_ladder`, with
+  `next_slice` at its earliest entry. Keep completed planning prework separately;
+  do not fabricate landed implementation. Declare all three live generated views
+  (plan immediate-next, board current-state and board next-action), then run the
+  focused release-state and board-currency tests; view rendering alone does not
+  prove those declarations are complete. Use canonical `NOT_STARTED` for untouched
+  future slices and expose the board ladder table required by the currency gate.

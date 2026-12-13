@@ -1,0 +1,14 @@
+{
+  "p50_ms": 0.151987,
+  "ci95_low_ms": 0.31082467,
+  "ci95_high_ms": 0.64892579,
+  "p95_ms": 2.941122,
+  "p99_ms": 3.788371,
+  "queries_per_s": 2133.3497629709746,
+  "ingest_to_ready_ms": 244.400558,
+  "database_bytes": 2023424,
+  "driver_peak_rss_bytes": 50634752,
+  "result_sha256": "3cb48490a910054f0c2a78fc3b4b717f3b68d0ed2c04b848d1c28c237cc50f51",
+  "execution_witness_sha256": "fbca0f0652f458cacf8b1c781c6237b11a586608aeb84e46a4ab6052deb5abae",
+  "status": "complete"
+}

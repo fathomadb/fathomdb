@@ -7,9 +7,9 @@ date: 2026-12-12
 
 # Gate 2 review
 
-## Decision requested
+## Initial scope approved
 
-Approve the reviewed [Slice 10 baseline/setup plan](../slice-10/plan.md) and its
+Owner approval is recorded at seq-424 for the reviewed [Slice 10 baseline/setup plan](../slice-10/plan.md) and its
 fixed measurement/input/provenance budgets. This authorizes owned setup, binding
 existing current .36 controls, one bounded no-treatment baseline campaign,
 quality-input inventory/split locking and preparation of evidence-derived caps.

@@ -1,0 +1,99 @@
+{
+  "schema_version": "experiments.record.v1",
+  "run_id": "sdk-release037-s10-b01-b01-python-b10f8299690f45ccb53ddd1d8b6fcc99-20261213T0053Z-58955a04",
+  "experiment": "sdk-release037-s10-b01-b01-python-b10f8299690f45ccb53ddd1d8b6fcc99",
+  "title": "SDK b01 python",
+  "verdict": "complete",
+  "read": "sdk benchmark cell",
+  "code": {
+    "git_sha": "3e7c22db2807401a233797a5f087b070519c64c1",
+    "dirty": true,
+    "branch": "dev/0.8.37",
+    "baseline_commit": null
+  },
+  "config": {
+    "sha256": "58955a0456fa92568c0b6fcd52087ab5e5091f6846bf40d26e8d6545106debd4",
+    "path": null,
+    "resolved": {
+      "schema_version": "sdk.receipt-config.v1",
+      "program_track": null,
+      "suite_id": "release037-s10-b01",
+      "suite_config_sha256": "d89aaa310748c03e7e2e220f3983d5fbb59a148c99d6edc41095de859c3291ef",
+      "case_id": "b01",
+      "family": "latency_capacity",
+      "operation_id": "engine.search_text_only",
+      "operation_version": 1,
+      "scale_tier": "sdk-1k",
+      "sdk": "python",
+      "arguments": {
+        "query_set": "all",
+        "limit": 10,
+        "view": {
+          "valid_as_of": 1700000000
+        }
+      },
+      "sampling": {
+        "warmup_per_query": 2,
+        "repetitions": 5,
+        "seed": 83710,
+        "cache_state": "steady_after_declared_warmup",
+        "concurrency": 1,
+        "order": "balanced",
+        "timeout_ms": 30000
+      },
+      "fixture_sha256": "07251e0b461caebb081c4a1314d3e5d7cce0246958bed7855f8d7fcf6929bf10",
+      "arm_manifest_sha256": "d527208a91d7699978d79fcdba4f6848bcc325b49424733d9d4187f1ffd26c8d",
+      "engine_revision": "3e7c22db2807401a233797a5f087b070519c64c1+benchmark-only-prerequisites",
+      "dependency_closure_sha256": "393b02139456567151c1536e68d15094b780795bc72c7086be86d5852fc7e1bb",
+      "native_sha256": "b335989ee258dae926064a48ce3b6ad819ecfe45a3161aa5c3729bc7eba5de13",
+      "driver_sha256": "64c9c074f8023c9576c80b4ce1a0330035a9a1e9c4878121133ea4cbb44ca77c"
+    }
+  },
+  "corpus": {
+    "source": null,
+    "manifest_sha256": "07251e0b461caebb081c4a1314d3e5d7cce0246958bed7855f8d7fcf6929bf10",
+    "datasets": []
+  },
+  "seeds": {
+    "sampling": 83710
+  },
+  "env": {
+    "python": "3.12.3",
+    "lockfile_sha256": null,
+    "gpu": null,
+    "key_deps": {
+      "sdk": "python",
+      "sdk_version": "0.8.36"
+    }
+  },
+  "metrics": {
+    "p50_ms": 0.151987,
+    "ci95_low_ms": 0.31082467,
+    "ci95_high_ms": 0.64892579,
+    "p95_ms": 2.941122,
+    "p99_ms": 3.788371,
+    "queries_per_s": 2133.3497629709746,
+    "ingest_to_ready_ms": 244.400558,
+    "database_bytes": 2023424,
+    "driver_peak_rss_bytes": 50634752,
+    "result_sha256": "3cb48490a910054f0c2a78fc3b4b717f3b68d0ed2c04b848d1c28c237cc50f51",
+    "execution_witness_sha256": "fbca0f0652f458cacf8b1c781c6237b11a586608aeb84e46a4ab6052deb5abae",
+    "status": "complete"
+  },
+  "cost_usd": null,
+  "tdd_evidence": {},
+  "tests": null,
+  "files_changed": [],
+  "artifacts": [
+    {
+      "id": "b01-python:result",
+      "sha256": "3cb48490a910054f0c2a78fc3b4b717f3b68d0ed2c04b848d1c28c237cc50f51"
+    },
+    {
+      "id": "b01-python:execution",
+      "sha256": "fbca0f0652f458cacf8b1c781c6237b11a586608aeb84e46a4ab6052deb5abae"
+    }
+  ],
+  "review": null,
+  "open_questions": []
+}

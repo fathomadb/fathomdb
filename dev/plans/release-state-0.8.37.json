@@ -1,6 +1,6 @@
 {
   "release": "0.8.37",
-  "release_kind": "Gate 1 scope approved at seq-419..423; reviewed Gate 2 Slice 10 baseline/setup package ready for owner review; no execution or public publication authorized.",
+  "release_kind": "Initial Gate 2 Slice 10 scope approved at seq-424; baseline/setup and two benchmark prerequisites in progress; feature treatments and publication held.",
   "board": "dev/plans/runs/STATUS-0.8.37.md",
   "plan": "dev/plans/0.8.37/plan.md",
   "master": "dev/plans/0.8.37/plan.md",
@@ -9,35 +9,11 @@
   "schema_version": 41,
   "ladder": [
     {
-      "slice": 8,
-      "short": "GOAL-FEASIBILITY",
-      "title": "Complete scoped audits and likelihood assessment; prepare Gate 1 triage",
-      "depends_on": [],
-      "status": "PREWORK_COMPLETE",
-      "design_refs": [
-        "dev/plans/0.8.37/plan.md",
-        "dev/plans/0.8.37/prework/slice-0.md"
-      ]
-    },
-    {
-      "slice": 9,
-      "short": "FEASIBILITY-TRIAGE",
-      "title": "Gate 1 H1-H5 and R0-R4 ruled; prepare reviewed Gate 2 package",
-      "depends_on": [
-        8
-      ],
-      "status": "GATE1_APPROVED",
-      "design_refs": [
-        "dev/plans/0.8.37/prework/slice-8-feasibility.md",
-        "dev/plans/0.8.37/prework/slice-9-triage.md"
-      ]
-    },
-    {
       "slice": 10,
       "short": "BASELINE-AND-MANIFESTS",
       "title": "Baseline, owned setup and evidence-derived acceptance manifests",
       "depends_on": [],
-      "status": "AWAITING_GATE2_APPROVAL",
+      "status": "IN_PROGRESS",
       "design_refs": [
         "dev/plans/0.8.37/slice-10/plan.md",
         "dev/plans/0.8.37/gate-2/review.md"
@@ -50,7 +26,7 @@
       "depends_on": [
         10
       ],
-      "status": "PLANNED",
+      "status": "NOT_STARTED",
       "design_refs": [
         "dev/plans/0.8.37/plan.md",
         "dev/plans/0.8.37/prework/slice-3.md"
@@ -63,7 +39,7 @@
       "depends_on": [
         10
       ],
-      "status": "PLANNED",
+      "status": "NOT_STARTED",
       "design_refs": [
         "dev/plans/0.8.37/plan.md",
         "dev/plans/0.8.37/research/cpu-audit.md"
@@ -76,7 +52,7 @@
       "depends_on": [
         20
       ],
-      "status": "PLANNED",
+      "status": "NOT_STARTED",
       "design_refs": [
         "dev/plans/0.8.37/plan.md",
         "dev/plans/0.8.37/research/group-aware-bounded-grouping.md"
@@ -89,7 +65,7 @@
       "depends_on": [
         10
       ],
-      "status": "PLANNED",
+      "status": "NOT_STARTED",
       "design_refs": [
         "dev/plans/0.8.37/plan.md",
         "dev/plans/0.8.37/research/cpu-audit.md"
@@ -105,7 +81,7 @@
         30,
         40
       ],
-      "status": "PLANNED",
+      "status": "NOT_STARTED",
       "design_refs": [
         "dev/plans/0.8.37/plan.md",
         "dev/plans/0.8.37/prework/gate-1-amendment-analysis.md"
@@ -122,7 +98,7 @@
         50,
         60
       ],
-      "status": "PLANNED",
+      "status": "NOT_STARTED",
       "design_refs": [
         "dev/plans/0.8.37/plan.md"
       ]
@@ -193,15 +169,23 @@
           "dev/steward/steward-ledger.jsonl seq-423"
         ],
         "record": "dev/plans/0.8.37/prework/gate-1-rulings.md"
+      },
+      {
+        "id": "G2-S10",
+        "topic": "Approve reviewed Slice 10 baseline/setup plan and prerequisite manifests; treatment ceilings return with evidence",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-424",
+        "halts_run": false
       }
     ],
     "unruled": [
       {
-        "id": "G2-S10",
-        "topic": "Approve reviewed Slice 10 baseline/setup plan and prerequisite manifests; treatment ceilings return with evidence",
-        "status": "PENDING",
-        "source": "dev/plans/0.8.37/gate-2/review.md",
-        "halts_run": true
+        "id": "G2-CAPS",
+        "topic": "Review evidence-derived Slice 10 absolute latency and memory ceilings before feature treatments",
+        "status": "READY_FOR_PARTIAL_EVIDENCE_REVIEW",
+        "source": "dev/plans/0.8.37/gate-2/ceilings-review.md",
+        "halts_run": false,
+        "halts_feature_treatments": true
       }
     ]
   },
@@ -220,6 +204,16 @@
       "id": "status-current-state",
       "file": "dev/plans/runs/STATUS-0.8.37.md",
       "location": "Current state"
+    },
+    {
+      "id": "plan-immediate-next",
+      "file": "dev/plans/0.8.37/plan.md",
+      "location": "Next action"
+    },
+    {
+      "id": "status-next-action",
+      "file": "dev/plans/runs/STATUS-0.8.37.md",
+      "location": "Next action"
     }
   ],
   "planning_review": {
@@ -234,7 +228,9 @@
     "gate1_amendment_analysis": "APPROVE_PROPOSAL_ONLY",
     "gate1_amendment_report": "dev/plans/0.8.37/prework/review-gate-1-amendments.md",
     "slice10_gate2": "APPROVE_PLANNING_ONLY",
-    "slice10_gate2_report": "dev/plans/0.8.37/gate-2/independent-review.md"
+    "slice10_gate2_report": "dev/plans/0.8.37/gate-2/independent-review.md",
+    "slice10_code": "APPROVE_AFTER_FIX1",
+    "slice10_code_report": "dev/plans/0.8.37/slice-10/code-review.md"
   },
   "planning_validation": {
     "markdown_gate": "PASS",
@@ -258,14 +254,54 @@
       "R4": "dev/steward/steward-ledger.jsonl seq-423"
     },
     "scope_approved": true,
-    "slice10_execution_authorized": false,
+    "slice10_execution_authorized": true,
     "publication_authorized": false
   },
   "gate2": {
-    "status": "READY_FOR_OWNER_REVIEW",
+    "status": "INITIAL_SCOPE_APPROVED",
     "review": "dev/plans/0.8.37/gate-2/review.md",
-    "baseline_execution_authorized": false,
+    "baseline_execution_authorized": true,
     "feature_treatment_execution_authorized": false,
-    "absolute_ceilings_status": "PENDING_SLICE10_BASELINE_EVIDENCE"
-  }
+    "absolute_ceilings_status": "PARTIAL_LEXICAL_PROPOSAL_OTHER_CAPS_BLOCKED",
+    "source": "dev/steward/steward-ledger.jsonl seq-424",
+    "benchmark_tooling_execution_authorized": true
+  },
+  "slice10_execution": {
+    "approval": "dev/steward/steward-ledger.jsonl seq-424",
+    "status": "MEASUREMENTS_AND_VERIFICATION_IN_PROGRESS",
+    "receipts": "dev/plans/0.8.37/slice-10/receipts.json",
+    "B01": "COMPLETE_VERIFIED",
+    "B02": "BLOCKED_ORACLE_CONTRACT",
+    "B03": "BLOCKED_ORACLE_CONTRACT",
+    "B04": "CHECKPOINT_NOT_MET_POST_DEADLINE_7168_VECTOR_CURSORS_2832_PENDING",
+    "full_verification": "RUNNING",
+    "performance_attempts_remaining": 0,
+    "readiness_attempts_remaining": 0
+  },
+  "prework": [
+    {
+      "slice": 8,
+      "short": "GOAL-FEASIBILITY",
+      "title": "Complete scoped audits and likelihood assessment; prepare Gate 1 triage",
+      "depends_on": [],
+      "status": "PREWORK_COMPLETE",
+      "design_refs": [
+        "dev/plans/0.8.37/plan.md",
+        "dev/plans/0.8.37/prework/slice-0.md"
+      ]
+    },
+    {
+      "slice": 9,
+      "short": "FEASIBILITY-TRIAGE",
+      "title": "Gate 1 H1-H5 and R0-R4 ruled; prepare reviewed Gate 2 package",
+      "depends_on": [
+        8
+      ],
+      "status": "GATE1_APPROVED",
+      "design_refs": [
+        "dev/plans/0.8.37/prework/slice-8-feasibility.md",
+        "dev/plans/0.8.37/prework/slice-9-triage.md"
+      ]
+    }
+  ]
 }

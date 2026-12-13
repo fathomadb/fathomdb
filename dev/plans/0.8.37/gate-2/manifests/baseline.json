@@ -1,7 +1,7 @@
 {
   "schema_version": "fathomdb.release037.gate2-plan.v1",
-  "status": "DRAFT_FOR_GATE2_REVIEW",
-  "execution_authorized": false,
+  "status": "INITIAL_BASELINE_PROTOCOL_APPROVED_PENDING_EVIDENCE",
+  "execution_authorized": true,
   "owner_decision_refs": {
     "R0": "dev/steward/steward-ledger.jsonl seq-419",
     "R1": "dev/steward/steward-ledger.jsonl seq-420",
@@ -47,7 +47,9 @@
       "limit": 10,
       "required": "baseline control",
       "warmup_per_query": 2,
-      "repetitions": 5
+      "repetitions": 5,
+      "status": "BLOCKED_ORACLE_CONTRACT",
+      "blocker": "Pinned fixture exact oracle contains one ID; cannot certify approved limit10 dense/CE result list"
     },
     {
       "id": "B03",
@@ -60,7 +62,8 @@
       "required": "baseline control AFTER approved RED-first CE argument forwarding",
       "warmup_per_query": 2,
       "repetitions": 5,
-      "status": "BLOCKED_UNTIL_BENCHMARK_FORWARDING_TESTS_PASS"
+      "status": "BLOCKED_ORACLE_CONTRACT",
+      "blocker": "Pinned fixture exact oracle contains one ID; cannot certify approved limit10 dense/CE result list"
     },
     {
       "id": "B04",
@@ -126,7 +129,7 @@
       "experiments.sdk_benchmark",
       "validate",
       "data/0.8.37/slice-10/resolved-sdk.json",
-      "data/0.8.37/slice-10/validate-output"
+      "/tmp/fathomdb-037-s10-validate-output"
     ],
     "run_argv": [
       ".venv/bin/python",
@@ -134,7 +137,7 @@
       "experiments.sdk_benchmark",
       "run",
       "data/0.8.37/slice-10/resolved-sdk.json",
-      "data/0.8.37/slice-10/run-output"
+      "/tmp/fathomdb-037-s10-run-output"
     ],
     "requires_new_output_directory": true,
     "resolved_config_sha256": null,
@@ -143,13 +146,15 @@
     "provenance_caveat": "runner source_provenance=unverified must be supplemented, never rewritten as verified",
     "arm_schema": "sdk.arm.v1",
     "driver_protocol": "sdk.driver.v2",
-    "ce_forwarding": "PLANNED_TDD_PREREQUISITE: validator and Python driver currently reject/drop rerank_depth/pool_n",
-    "p95_analysis": "PLANNED_TDD_PREREQUISITE: experiments/benchmark_statistics.py"
+    "ce_forwarding": "IMPLEMENTED_AND_REVIEWED; real owned-wheel finite CE proof passed",
+    "p95_analysis": "IMPLEMENTED_AND_REVIEWED experiments/benchmark_statistics.py"
   },
   "limitations": [
     "SDK runner rejects ambient FATHOMDB/RAYON/OMP/OPENBLAS overrides; no tuning sweep through this control campaign",
     "new O1/O4/query-vector methods require later feature implementation/driver work",
     "current bootstrap_ci95 estimates mean, not p95; no p95-CI claim from that field",
     "10k timeout is a truthful non-blocking checkpoint; never time partially ready data as a complete control"
-  ]
+  ],
+  "initial_gate2_approval": "dev/steward/steward-ledger.jsonl seq-424",
+  "actual_external_output": "/tmp/fathomdb-037-s10-run-b01"
 }

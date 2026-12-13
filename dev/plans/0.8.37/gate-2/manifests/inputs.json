@@ -1,7 +1,7 @@
 {
   "schema_version": "fathomdb.release037.gate2-plan.v1",
-  "status": "DRAFT_FOR_GATE2_REVIEW",
-  "execution_authorized": false,
+  "status": "INITIAL_BASELINE_PROTOCOL_APPROVED_PENDING_EVIDENCE",
+  "execution_authorized": true,
   "owner_decision_refs": {
     "R0": "dev/steward/steward-ledger.jsonl seq-419",
     "R1": "dev/steward/steward-ledger.jsonl seq-420",
@@ -184,5 +184,6 @@
     ]
   },
   "model_checks": "rehash cached BGE and TinyBERT and compare loader pins; no network fetch required if verified cache intact",
-  "fixture_rule": "No --smoke for performance; assert actual corpus counts. Do not run broad fixture staging that generates 50k/100k tiers."
+  "fixture_rule": "No --smoke for performance; assert actual corpus counts. Do not run broad fixture staging that generates 50k/100k tiers.",
+  "initial_gate2_approval": "dev/steward/steward-ledger.jsonl seq-424"
 }

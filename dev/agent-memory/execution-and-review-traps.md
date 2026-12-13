@@ -81,3 +81,11 @@ Hard-won operational rules governing day-to-day agent execution in FathomDB.
   focused release-state and board-currency tests; view rendering alone does not
   prove those declarations are complete. Use canonical `NOT_STARTED` for untouched
   future slices and expose the board ladder table required by the currency gate.
+
+- **Measurement and verification provenance:** Commit reviewed measurement code
+  and predeclare the measurement-classification plan before recording a run.
+  Dirty measured code needs exact preserved source evidence and honest retrospective
+  classification; never rewrite immutable records or weaken an oracle to qualify
+  timings. The native Python verifier requires a clean committed candidate and a
+  genuine nonce-bound receipt. A timed-out aggregate gate is not a pass, even
+  when its component suites passed independently.

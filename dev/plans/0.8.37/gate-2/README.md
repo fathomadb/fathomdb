@@ -32,3 +32,8 @@ reviewed both RED-first benchmark prerequisites, passed a real CE proof and
 measured B01 plus one10k readiness checkpoint. See [execution receipts](../slice-10/receipts.json).
 No quality treatment ran; feature treatments remain held.
 Previously used performance fixtures do not establish untouched held-out quality.
+
+[Bounded handoff](../slice-10/status.md), [partial ceiling review](ceilings-review.md)
+and [pending verification-budget decision](verification-budget-review.md) record
+the actual outcome. Full combined verification timed out; component passes do
+not constitute a full-green result.

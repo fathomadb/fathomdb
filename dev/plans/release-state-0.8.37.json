@@ -1,6 +1,6 @@
 {
   "release": "0.8.37",
-  "release_kind": "Initial Gate 2 Slice 10 scope approved at seq-424; baseline/setup and two benchmark prerequisites in progress; feature treatments and publication held.",
+  "release_kind": "Initial Gate 2 bounded execution recorded at seq-424; partial ceilings ready for review; full verification timed out at original budget; no feature treatments or publication authorized.",
   "board": "dev/plans/runs/STATUS-0.8.37.md",
   "plan": "dev/plans/0.8.37/plan.md",
   "master": "dev/plans/0.8.37/plan.md",
@@ -186,6 +186,13 @@
         "source": "dev/plans/0.8.37/gate-2/ceilings-review.md",
         "halts_run": false,
         "halts_feature_treatments": true
+      },
+      {
+        "id": "G2-VERIFY-BUDGET",
+        "topic": "Allow up to 45 additional minutes for one clean full verifier run; no new benchmark or feature work",
+        "status": "PENDING_OWNER",
+        "source": "dev/plans/0.8.37/gate-2/verification-budget-review.md",
+        "halts_run": true
       }
     ]
   },
@@ -235,7 +242,8 @@
   "planning_validation": {
     "markdown_gate": "PASS",
     "cuda_usage_review": "PARTIAL",
-    "report": "dev/plans/0.8.37/prework/validation.md"
+    "report": "dev/plans/0.8.37/prework/validation.md",
+    "slice10_full_gate": "INCOMPLETE_EXIT_124"
   },
   "priority_policy": {
     "source": "dev/steward/steward-ledger.jsonl seq-418",
@@ -258,7 +266,7 @@
     "publication_authorized": false
   },
   "gate2": {
-    "status": "INITIAL_SCOPE_APPROVED",
+    "status": "PARTIAL_CEILINGS_READY_VERIFICATION_BUDGET_EXHAUSTED",
     "review": "dev/plans/0.8.37/gate-2/review.md",
     "baseline_execution_authorized": true,
     "feature_treatment_execution_authorized": false,
@@ -268,15 +276,17 @@
   },
   "slice10_execution": {
     "approval": "dev/steward/steward-ledger.jsonl seq-424",
-    "status": "MEASUREMENTS_AND_VERIFICATION_IN_PROGRESS",
+    "status": "PARTIAL_EVIDENCE_READY_FULL_VERIFICATION_INCOMPLETE",
     "receipts": "dev/plans/0.8.37/slice-10/receipts.json",
     "B01": "COMPLETE_VERIFIED",
     "B02": "BLOCKED_ORACLE_CONTRACT",
     "B03": "BLOCKED_ORACLE_CONTRACT",
     "B04": "CHECKPOINT_NOT_MET_POST_DEADLINE_7168_VECTOR_CURSORS_2832_PENDING",
-    "full_verification": "CLEAN_CANDIDATE_RERUN_PENDING",
+    "full_verification": "TIMEOUT_EXIT_124_ORIGINAL_BUDGET",
     "performance_attempts_remaining": 0,
-    "readiness_attempts_remaining": 0
+    "readiness_attempts_remaining": 0,
+    "verified_code_candidate": "f45fd003f5555119bb5e09399c6169cbd17ffd52",
+    "independent_python_native": "PASS_1890_TESTS_37_SKIPPED_RECEIPT_VALIDATED"
   },
   "prework": [
     {

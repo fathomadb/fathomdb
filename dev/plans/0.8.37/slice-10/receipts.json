@@ -133,7 +133,7 @@
     "affected_suite_result": "94 passed, 2 skipped, 2 deselected; real CE proof separately 1 passed",
     "new_helper_typecheck_exit": 0,
     "direct_driver_typecheck": "6 pre-existing diagnostics also reproduced on HEAD source in temporary control; not green",
-    "full_gate": "CLEAN_CANDIDATE_RERUN_PENDING",
+    "full_gate": "INCOMPLETE_ORIGINAL_90_MINUTE_BUDGET",
     "markdown_exit": 0,
     "invalid_combined_test_setup": "FATHOMDB_S10_CE_PROOF=1 intentionally triggers benchmark environment rejection in four unrelated coordinator tests; do not relax the environment checker. Rerun broader suite without the opt-in flag.",
     "budget_total_seconds": 5400,
@@ -144,7 +144,54 @@
       "exit": 1,
       "reason": "generated contributor-map source digest stale after statistics-suite registration",
       "resolution": "Canonical generator refreshed only the agent-test.sh source-sha256 comment; no gate weakened"
-    }
+    },
+    "final_clean_candidate_run": {
+      "candidate": "f45fd003f5555119bb5e09399c6169cbd17ffd52",
+      "remaining_budget_seconds": 1672,
+      "started_epoch": 1797126643.5334368,
+      "argv": [
+        "bash",
+        "scripts/agent-verify.sh"
+      ],
+      "exit": 124,
+      "finished_epoch": 1797128315.5355172
+    },
+    "full_gate_log_sha256": "43dde3d4b323bfd60b961d66918e362488f7b89d203b788dc2362bd662bd083f",
+    "independent_native_run": {
+      "candidate": "f45fd003f5555119bb5e09399c6169cbd17ffd52",
+      "argv": [
+        "timeout",
+        "--kill-after=5",
+        "600",
+        "/mnt/data/worktrees/fathomdb-0.8.37/.venv/bin/python",
+        "-m",
+        "pytest",
+        "-q",
+        "-n",
+        "auto",
+        "src/python/tests"
+      ],
+      "started_epoch": 1797127371.4832115,
+      "receipt": "/mnt/data/worktrees/fathomdb-0.8.37/.cache/slice10-independent-python-receipt.json",
+      "nonce": "slice10-f45fd003f555",
+      "purpose": "Independent canonical native Python check within original wall budget; not a full-gate pass",
+      "pytest_exit": 0,
+      "receipt_verification_exit": 0,
+      "finished_epoch": 1797127432.5227947
+    },
+    "independent_native_result": "1890 passed, 37 skipped",
+    "independent_native_receipt": {
+      "candidate_sha": "f45fd003f5555119bb5e09399c6169cbd17ffd52",
+      "module_path": "/mnt/data/worktrees/fathomdb-0.8.37/src/python/fathomdb/_fathomdb.abi3.so",
+      "module_sha256": "e7d71fd24f5f24a15e9a4fa7a0059d68ee0904ee79b42dbb059aa8aa9bc15a78",
+      "nonce": "slice10-f45fd003f555",
+      "schema": "fathomdb.python-test-hooks-receipt/v1"
+    },
+    "full_green_claim": false,
+    "strict_lint": "PASS after generated-doc refresh and source-bound measurement classification",
+    "typecheck_and_security": "PASS in final clean-candidate run before test timeout",
+    "measurement_classification": "PASS portable tree; independently reviewed; original record/metrics/config unchanged; all nine scalar metrics DATA_PLANE; claims/comparisons empty",
+    "source_candidate_note": "Full and native runs targeted f45fd003f5555119bb5e09399c6169cbd17ffd52. Subsequent handoff edits are documentation/metadata only; do not claim their new HEAD was full-tested."
   },
   "feature_treatments_authorized": false,
   "ceiling_review_approved": false,

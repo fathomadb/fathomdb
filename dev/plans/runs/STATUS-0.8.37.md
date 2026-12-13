@@ -1,6 +1,6 @@
 # FathomDB 0.8.37 release planning status
 
-Gate1 approved at seq-419..423; initial Gate2 Slice10 scope approved at seq-424.
+Gate 1 approved at seq-419..423; initial Gate2 Slice 10 scope approved at seq-424.
 Owned CPU setup, two test-first benchmark prerequisites and bounded baselines
 are authorized. Feature treatments and publication remain held.
 
@@ -10,20 +10,25 @@ are authorized. Feature treatments and publication remain held.
 
 ## Current authority and next action
 
-- [Gate1 ruling index](../0.8.37/prework/gate-1-rulings.md): H1-H5/R0-R4 closed.
+- [Gate 1 ruling index](../0.8.37/prework/gate-1-rulings.md): H1-H5/R0-R4 closed.
 - [Approved core](../0.8.37/scope.md), [master](../0.8.37/plan.md).
-- [Slice10 plan](../0.8.37/slice-10/plan.md), [Gate2 package](../0.8.37/gate-2/README.md).
+- [Slice 10 plan](../0.8.37/slice-10/plan.md), [Gate2 package](../0.8.37/gate-2/README.md).
 - Owned Python/Node/TS setup and CPU wheel/CLI builds are complete. The two
   benchmark prerequisites passed independent review and affected tests; real CE
   forwarding passed against the owned wheel. See [receipts](../0.8.37/slice-10/receipts.json).
 - B01 lexical baseline is verified; its candidate ceiling is3.7ms. Hybrid/CE
-  limit10 controls lack matching pinned oracles, and memory caps lack scratch
-  limits. One10k attempt reached7168 dense rows at300s (2832pending,0failed).
-- Full verification is resolving release-state metadata findings; no broad
-  green claim. Return the partial cap addendum at Gate2 before treatments.
+  limit 10 controls lack matching pinned oracles, and memory caps lack scratch
+  limits. One 10k attempt missed the 300 s deadline; observations afterward found
+  7,168 vector cursors, 2,832 pending and 0 failed.
+- Full strict verification stopped at the original 90 minute budget (exit 124),
+  after lint/typecheck/security passed. Benchmark tests: 94 passed; independent native
+  Python tests: 1,890 passed with a validated real receipt. No full-green claim.
+- [Partial caps](../0.8.37/gate-2/ceilings-review.md) and
+  [verification budget](../0.8.37/gate-2/verification-budget-review.md) await review;
+  feature treatments and publication remain held.
 - Independent [plan review](../0.8.37/gate-2/independent-review.md) returned
   APPROVE with no remaining P1/P2; scoped Markdown and metadata validation pass.
-  Public publication remains held; do not re-ask settled Gate1 choices.
+  Public publication remains held; do not re-ask settled Gate 1 choices.
 
 
 <!-- BEGIN GENERATED release-state:0.8.37:status-next-action -->**Continue Slice 10 (BASELINE-AND-MANIFESTS)** — Baseline, owned setup and evidence-derived acceptance manifests. **Remaining ladder:** 10 → 20 → 30 → 40 → 50 → 60 → 70.<!-- END GENERATED release-state:0.8.37:status-next-action -->

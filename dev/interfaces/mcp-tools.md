@@ -171,3 +171,13 @@ mutation:
 Change feeds (`EP-16`) remain deferred. Recovery, erasure, migration, bulk
 non-strict writes, and raw SQL remain permanently forbidden
 (`AC32-MCP-SAFETY-09`).
+
+## CE controls (0.8.37 intentional unsupported path)
+
+MCP `search` recognizes `ce_observations` and closed `ce_windows` containing
+`max_windows` / `max_total_pairs`. Explicit true observations or any window
+request fails with `invalid_request/bad_argument`, directing clients to the
+SDK ordinary/frozen/evidence CE routes. MCP has no caller CE depth/pool
+admission contract. Omitted/false observations preserve default behavior;
+no option is silently ignored and no CE receipt is fabricated. Unknown nested
+window keys and null boolean observations are invalid.

@@ -286,6 +286,10 @@ pub struct EvidenceSearchRequestV1 {
     pub graph_edge_kinds: Vec<String>,
     pub graph_edge_predicates: Vec<PropertyPredicate>,
     pub hints: bool,
+    /// Request actual CE logits, statuses and full-pool observations.
+    pub ce_observations: bool,
+    /// Optional bounded sampled-window scoring controls.
+    pub ce_windows: Option<crate::ce_observation::CeWindowOptions>,
 }
 
 impl EvidenceSearchRequestV1 {
@@ -308,7 +312,23 @@ impl EvidenceSearchRequestV1 {
             graph_edge_kinds: Vec::new(),
             graph_edge_predicates: Vec::new(),
             hints: false,
+            ce_observations: false,
+            ce_windows: None,
         }
+    }
+
+    /// Request actual CE score/pool observations without changing ranking policy.
+    #[must_use]
+    pub fn with_ce_observations(mut self, enabled: bool) -> Self {
+        self.ce_observations = enabled;
+        self
+    }
+
+    /// Request bounded best-window scoring and its required winner observations.
+    #[must_use]
+    pub fn with_ce_windows(mut self, options: crate::ce_observation::CeWindowOptions) -> Self {
+        self.ce_windows = Some(options);
+        self
     }
 
     /// Set the cross-encoder rerank depth.

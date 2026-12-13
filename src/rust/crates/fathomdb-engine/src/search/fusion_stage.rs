@@ -27,7 +27,10 @@ use crate::projection_generation::{
     self, ProjectionGenerationOriginV1, ProjectionReadinessV1, ProjectionRuntimeStateV1,
 };
 use crate::reader_transaction::begin_attributed_reader_tx;
-use crate::rerank::{try_rerank_ranked, try_rerank_ranked_with_cache, CeScoreCache};
+use crate::rerank::{
+    try_rerank_observed, try_rerank_ranked, try_rerank_ranked_with_cache, CeQueryContext,
+    CeScoreCache,
+};
 use crate::search_types::{
     validate_search_result_limit, ArmDegradation, Explanation, GraphArmOptions, GraphArmSeedSource,
     GraphFrontierStats, GraphSeedMode, PerHitExplain, QueryTrace, SearchHit, SoftFallback,
@@ -64,6 +67,7 @@ impl SearchOriginCapture for NoEvidenceCapture {
         Option<SearchExpandResult>,
         Vec<ArmDegradation>,
         Option<Vec<SnippetV1>>,
+        Option<crate::ce_observation::CeObservations>,
     );
 
     fn finish(
@@ -79,6 +83,7 @@ impl SearchOriginCapture for NoEvidenceCapture {
         expanded: Option<SearchExpandResult>,
         degradations: Vec<ArmDegradation>,
         snippets: Option<Vec<SnippetV1>>,
+        ce_observations: Option<crate::ce_observation::CeObservations>,
     ) -> Result<Self::Output, SearchReaderError> {
         Ok((
             cursor,
@@ -89,6 +94,7 @@ impl SearchOriginCapture for NoEvidenceCapture {
             expanded,
             degradations,
             snippets,
+            ce_observations,
         ))
     }
 }
@@ -175,6 +181,7 @@ pub(crate) fn read_search_work_in_tx<C: SearchOriginCapture>(
         stop_words,
         work.snippet.as_ref(),
         work.graph_options.as_deref(),
+        work.ce_options.as_deref(),
         status_cache,
         status_slot,
         attribution,
@@ -211,6 +218,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
     stop_words: &StopWordSet,
     snippet: Option<&SnippetOptions>,
     graph_options: Option<&GraphArmOptions>,
+    ce_options: Option<&crate::ce_observation::CeSearchOptions>,
     status_cache: &projection_generation::ProjectionGenerationStatusCache,
     status_slot: projection_generation::StatusCacheConnectionSlot,
     attribution: &Arc<WalAttributionCollector>,
@@ -527,6 +535,34 @@ fn read_search_in_tx<C: SearchOriginCapture>(
 
     #[cfg(any(test, feature = "slice30-observer"))]
     let mut thin_identity_observed = false;
+    let mut ce_context = ce_options
+        .filter(|options| options.is_requested())
+        .map(|options| -> Result<CeQueryContext, SearchReaderError> {
+            if let Some(windows) = &options.windows {
+                let seed_phase = use_graph_arm
+                    && graph_options.is_some_and(|graph| {
+                        matches!(graph.graph_seed, GraphSeedMode::FusedTopK | GraphSeedMode::Both)
+                    });
+                let reservation = if seed_phase {
+                    let total = pool_n
+                        .checked_mul(2)
+                        .and_then(|count| count.checked_mul(windows.max_windows as usize))
+                        .filter(|count| *count <= windows.max_total_pairs as usize)
+                        .ok_or_else(|| {
+                            SearchReaderError::Evidence(EngineError::InvalidArgument {
+                                msg: "CE graph phase reservation exceeds max_total_pairs".into(),
+                            })
+                        })?;
+                    Some(total as u32)
+                } else {
+                    None
+                };
+                Ok(CeQueryContext::new_windows(rerank_depth, windows.clone(), reservation))
+            } else {
+                Ok(CeQueryContext::new(rerank_depth))
+            }
+        })
+        .transpose()?;
     let mut results = {
         #[cfg(any(test, feature = "slice30-observer"))]
         let mut fusion_observation = Some(crate::slice30_observer::span("fusion_final_ranking"));
@@ -564,15 +600,16 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                         two_arm_fused[..seed_pool].to_vec(),
                         seed_pool,
                     )?;
-                    let reranked_pool = try_rerank_ranked_with_cache(
+                    let reranked_pool = rerank_phase(
                         raw_query,
                         hydrated_pool,
                         rerank_depth,
                         alpha,
                         pool_n,
-                        &mut ce_cache,
-                    )
-                    .map_err(SearchReaderError::RerankerDevicePolicy)?;
+                        crate::ce_observation::CePhase::GraphSeed,
+                        Some(&mut ce_cache),
+                        ce_context.as_mut(),
+                    )?;
                     Some(
                         reranked_pool
                             .into_iter()
@@ -659,15 +696,16 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                 if track_contributions {
                     exp_fused_scores = Some(record_score_map(&hydrated));
                 }
-                try_rerank_ranked_with_cache(
+                rerank_phase(
                     raw_query,
                     hydrated,
                     rerank_depth,
                     alpha,
                     pool_n,
-                    &mut ce_cache,
-                )
-                .map_err(SearchReaderError::RerankerDevicePolicy)?
+                    crate::ce_observation::CePhase::Final,
+                    Some(&mut ce_cache),
+                    ce_context.as_mut(),
+                )?
             } else {
                 let fused = apply_recency_reweight_records(
                     fuse_records(
@@ -705,8 +743,16 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                 if track_contributions {
                     exp_fused_scores = Some(record_score_map(&hydrated));
                 }
-                try_rerank_ranked(raw_query, hydrated, rerank_depth, alpha, pool_n)
-                    .map_err(SearchReaderError::RerankerDevicePolicy)?
+                rerank_phase(
+                    raw_query,
+                    hydrated,
+                    rerank_depth,
+                    alpha,
+                    pool_n,
+                    crate::ce_observation::CePhase::Final,
+                    None,
+                    ce_context.as_mut(),
+                )?
             }
         } else if use_graph_arm {
             let default_graph_options = GraphArmOptions::default();
@@ -719,17 +765,16 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                 GraphSeedMode::FusedTopK | GraphSeedMode::Both
             ) && rerank_depth > 0
             {
-                Some(
-                    try_rerank_ranked_with_cache(
-                        raw_query,
-                        two_arm_fused.clone(),
-                        rerank_depth,
-                        alpha,
-                        pool_n,
-                        &mut ce_cache,
-                    )
-                    .map_err(SearchReaderError::RerankerDevicePolicy)?,
-                )
+                Some(rerank_phase(
+                    raw_query,
+                    two_arm_fused.clone(),
+                    rerank_depth,
+                    alpha,
+                    pool_n,
+                    crate::ce_observation::CePhase::GraphSeed,
+                    Some(&mut ce_cache),
+                    ce_context.as_mut(),
+                )?)
             } else {
                 None
             };
@@ -792,15 +837,16 @@ fn read_search_in_tx<C: SearchOriginCapture>(
             if track_contributions {
                 exp_fused_scores = Some(record_score_map(&fused));
             }
-            try_rerank_ranked_with_cache(
+            rerank_phase(
                 raw_query,
                 fused,
                 rerank_depth,
                 alpha,
                 pool_n,
-                &mut ce_cache,
-            )
-            .map_err(SearchReaderError::RerankerDevicePolicy)?
+                crate::ce_observation::CePhase::Final,
+                Some(&mut ce_cache),
+                ce_context.as_mut(),
+            )?
         } else {
             let fused = apply_recency_reweight_ranked(
                 fuse_rrf(vector_results, text_results).map_err(SearchReaderError::Evidence)?,
@@ -820,8 +866,16 @@ fn read_search_in_tx<C: SearchOriginCapture>(
             if track_contributions {
                 exp_fused_scores = Some(record_score_map(&fused));
             }
-            try_rerank_ranked(raw_query, fused, rerank_depth, alpha, pool_n)
-                .map_err(SearchReaderError::RerankerDevicePolicy)?
+            rerank_phase(
+                raw_query,
+                fused,
+                rerank_depth,
+                alpha,
+                pool_n,
+                crate::ce_observation::CePhase::Final,
+                None,
+                ce_context.as_mut(),
+            )?
         };
 
         results.truncate(final_limit);
@@ -1055,6 +1109,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
     {
         return Err(rusqlite::Error::InvalidQuery.into());
     }
+    let ce_observations = ce_context.map(|context| context.finish(&results));
     let output = capture.finish(
         &tx,
         scope,
@@ -1067,6 +1122,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         expanded,
         degradations,
         snippets,
+        ce_observations,
     )?;
     tx.commit()?;
     #[cfg(all(feature = "slice50-measurement", any(test, feature = "slice30-observer")))]
@@ -1074,4 +1130,26 @@ fn read_search_in_tx<C: SearchOriginCapture>(
     #[cfg(any(test, feature = "slice30-observer"))]
     observation.success();
     Ok(output)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rerank_phase(
+    query: &str,
+    hits: Vec<FusionHit>,
+    depth: usize,
+    alpha: f64,
+    pool: usize,
+    phase: crate::ce_observation::CePhase,
+    cache: Option<&mut CeScoreCache>,
+    observations: Option<&mut CeQueryContext>,
+) -> Result<Vec<FusionHit>, SearchReaderError> {
+    if let Some(context) = observations {
+        return try_rerank_observed(query, hits, depth, alpha, pool, phase, context)
+            .map_err(SearchReaderError::Evidence);
+    }
+    match cache {
+        Some(cache) => try_rerank_ranked_with_cache(query, hits, depth, alpha, pool, cache),
+        None => try_rerank_ranked(query, hits, depth, alpha, pool),
+    }
+    .map_err(SearchReaderError::RerankerDevicePolicy)
 }

@@ -24,6 +24,8 @@ configuration-case slice50-measurement slice50-measurement,slice30-observer
 configuration-case helpers test-hooks,operator,default-embedder,default-reranker,migration-test-hooks,slice72-test-hooks
 reported actuation
 reported actuation::tests
+reported ce_observation
+reported ce_observation::tests
 reported consolidation
 reported context_pack
 reported cuda_pool_observation
@@ -121,6 +123,7 @@ reported reader_pool::historical_property_lifecycle_tests
 governed reader_transaction
 reported record_lifecycle
 reported rerank
+reported rerank::observed
 reported rerank::tests
 admitted root
 reported root::gpu_allocation_witness_opt_in_tests

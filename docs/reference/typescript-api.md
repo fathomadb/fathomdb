@@ -1151,3 +1151,39 @@ reject with `WriteValidationError` and cross-scope evidence tokens reject with
 - [Erasure](../operations/erasure.md)
 - Locked spec: [`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/dev/interfaces/typescript.md)
 - TS↔Python parity matrix: [`dev/notes/12-TX-parity-matrix.md`](https://github.com/fathomadb/fathomdb/blob/main/dev/notes/12-TX-parity-matrix.md)
+
+## 0.8.37 development: actual CE scores and sampled windows
+
+The 0.8.37 implementation adds opt-in actual raw-score receipts and bounded
+sampled-window scoring to ordinary, frozen and evidence-bearing SDK search.
+Default head scoring remains unchanged. Enable observations alone to inspect
+actual logits without changing the scoring policy; windows imply observations.
+
+```typescript
+const result = await engine.search(
+  "question", undefined, 10, false, undefined, undefined, false,
+  { ceWindows: { maxWindows: 2, maxTotalPairs: 20 } },
+);
+const receipt = result.ceObservations;
+```
+
+Window bounds are 1–4 windows/candidate, 1–160 pairs/query, 4096 query UTF-8
+bytes before tokenization, 128 query tokens, 64KiB original body bytes and
+16,384 body tokens. Every offered query/window pair fits 512 packed positions.
+Over-budget or invalid input is refused. Winner offsets are original half-open
+UTF-8 bytes with exact body SHA-256, distinct from stored-vector snippet head
+coverage. Best means the highest measured logit among sampled windows.
+
+Receipts distinguish measured zero, neutral failure, model unavailable, disabled
+and out-of-pool status. Full seed/final pool summaries include losing candidates;
+query work counters distinguish cache reuse and scorer API calls. Missing scores
+are null/None, never fabricated zeroes. Version locators are store/snapshot-local,
+not artifact provenance. No global exact-ranking, general answer-quality or
+engine-abstention guarantee follows. MCP explicitly refuses these controls and
+directs clients to SDK CE routes.
+
+The ordinary CPU native package currently has no `default-reranker` feature.
+Its CE observation/window receipt reports `model_unavailable`, null raw/winner
+and zero inference work. CE execution requires a compiled CE-capable profile
+and ready pinned local model. Slice 20's CE-enabled CPU qualification artifact
+is separate evidence and does not change shipping feature flags.

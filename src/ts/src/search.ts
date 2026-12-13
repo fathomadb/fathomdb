@@ -1,3 +1,4 @@
+import { mapNativeCeObservations, validateCeOptions, type CeObservations, type CeWindowOptions } from "./ce.js";
 import type { NativeEngine } from "./binding.js";
 // Private search owner for the TypeScript SDK package root.
 import {
@@ -226,6 +227,8 @@ export interface FrozenSearchOptions {
   graphEdgeKinds?: readonly string[];
   graphEdgePredicates?: readonly PropertyPredicate[];
   hints?: boolean;
+  ceObservations?: boolean;
+  ceWindows?: CeWindowOptions;
 }
 
 /**
@@ -249,6 +252,8 @@ export type SearchOptions = BaseSearchOptions & {
   graphEdgeKinds?: readonly string[];
   graphEdgePredicates?: readonly PropertyPredicate[];
   hints?: boolean;
+  ceObservations?: boolean;
+  ceWindows?: CeWindowOptions;
 };
 
 /** Alias for {@link SearchOptions} covering per-call hybrid search options. */
@@ -437,6 +442,8 @@ export function splitSearchOptions(options: SearchOptions | undefined): {
   snippet: SnippetOptions | undefined;
   graphOptions: NativeGraphArmOptionsInput | undefined;
   hints: boolean | undefined;
+  ceObservations: boolean | undefined;
+  ceWindows: CeWindowOptions | undefined;
 } {
   if (options === undefined) {
     return {
@@ -445,6 +452,8 @@ export function splitSearchOptions(options: SearchOptions | undefined): {
       snippet: undefined,
       graphOptions: undefined,
       hints: undefined,
+      ceObservations: undefined,
+      ceWindows: undefined,
     };
   }
   const {
@@ -455,6 +464,8 @@ export function splitSearchOptions(options: SearchOptions | undefined): {
     graphEdgeKinds,
     graphEdgePredicates,
     hints,
+    ceObservations,
+    ceWindows,
     ...view
   } = options;
   if (hints !== undefined && typeof hints !== "boolean") {
@@ -473,6 +484,8 @@ export function splitSearchOptions(options: SearchOptions | undefined): {
     snippet,
     graphOptions,
     hints,
+    ceObservations,
+    ceWindows,
   };
 }
 
@@ -516,6 +529,7 @@ export function mapNativeSearchResult(r: NativeSearchResult): SearchResult {
     ...mapNativeDegradations(r.degradations),
     ...mapNativeSnippets(r.snippets),
     ...mapNativeHints(r.hints),
+    ...mapNativeCeObservations(r.ceObservationsJson),
   };
 }
 
@@ -1065,6 +1079,8 @@ export interface SearchResult {
   snippets?: SnippetV1[];
   /** Opt-in agent search hints sidecar when `hints: true`; absent otherwise. */
   hints?: Hint[];
+  /** Actual CE receipt, present only when explicitly requested. */
+  ceObservations?: CeObservations;
 }
 
 export async function freezeReadContext(nativeEngine: NativeEngine, context: ReadContextV1): Promise<FrozenReadContextV1> {
@@ -1131,6 +1147,8 @@ export async function searchFrozen(nativeEngine: NativeEngine, query: string, co
         "graphEdgeKinds",
         "graphEdgePredicates",
         "hints",
+        "ceObservations",
+        "ceWindows",
       ],
       "FrozenSearchOptions",
     );
@@ -1167,6 +1185,7 @@ export async function searchFrozen(nativeEngine: NativeEngine, query: string, co
     if (options.hints !== undefined && typeof options.hints !== "boolean") {
       throw new TypeError(`hints must be a boolean, got ${typeof options.hints}`);
     }
+    const ceWindowsJson = validateCeOptions(options.ceObservations, options.ceWindows, options.rerankDepth ?? 0);
     validateRankedResultLimit("limit", options.limit);
     validateSnippetOptions(options.snippet);
     const graphOptions = validateAndEncodeGraphArmOptions({
@@ -1188,6 +1207,8 @@ export async function searchFrozen(nativeEngine: NativeEngine, query: string, co
         options.snippet,
         graphOptions,
         options.hints,
+        options.ceObservations,
+        ceWindowsJson,
       ),
     );
     return mapNativeSearchResult(result);
@@ -1286,6 +1307,7 @@ export async function search(nativeEngine: NativeEngine, query: string, filter?:
       throw new TypeError(`explain must be a boolean, got ${typeof explain}`);
     }
     const searchOptions = splitSearchOptions(view);
+    const ceWindowsJson = validateCeOptions(searchOptions.ceObservations, searchOptions.ceWindows, rerankDepth ?? 0);
     const nativeFilter = toNativeSearchFilter(filter);
     const r = await intercept(() =>
       nativeEngine.search(
@@ -1301,6 +1323,8 @@ export async function search(nativeEngine: NativeEngine, query: string, filter?:
         searchOptions.snippet,
         searchOptions.graphOptions,
         searchOptions.hints,
+        searchOptions.ceObservations,
+        ceWindowsJson,
       ),
     );
     return mapNativeSearchResult(r);
@@ -1316,6 +1340,8 @@ export async function searchTextOnly(nativeEngine: NativeEngine, query: string, 
         "graphEdgeKinds",
         "graphEdgePredicates",
         "hints",
+        "ceObservations",
+        "ceWindows",
       ]) {
         if (raw[forbidden] !== undefined) {
           throw new InvalidArgumentError(`searchTextOnly does not accept ${forbidden}`);
@@ -1379,6 +1405,9 @@ export async function searchProjectedText(nativeEngine: NativeEngine, query: str
     }
     if (searchOptions.hints !== undefined) {
       throw new InvalidArgumentError("searchProjectedText takes no hints option");
+    }
+    if (searchOptions.ceObservations !== undefined || searchOptions.ceWindows !== undefined) {
+      throw new InvalidArgumentError("searchProjectedText takes no CE controls");
     }
     const nativeFilter = toNativeSearchFilter(filter);
     const r = await intercept(() =>

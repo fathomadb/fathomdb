@@ -291,6 +291,8 @@ impl Engine {
             graph_edge_kinds,
             graph_edge_predicates,
             hints,
+            ce_observations,
+            ce_windows,
         } = options;
         guard::ranked_limit("limit", limit)?;
         let alpha = guard::alpha(alpha)?;
@@ -302,7 +304,7 @@ impl Engine {
         graph_options.graph_seed_k = graph_seed_k;
         graph_options.graph_edge_kinds = graph_edge_kinds;
         graph_options.graph_edge_predicates = graph_edge_predicates;
-        Ok(self.core.search_reranked_view_with_hints(
+        Ok(self.core.search_reranked_view_with_ce_options(
             query,
             filter,
             rerank_depth,
@@ -315,6 +317,10 @@ impl Engine {
             snippet.as_ref(),
             &graph_options,
             hints,
+            &fathomdb_engine::CeSearchOptions {
+                observations: ce_observations,
+                windows: ce_windows,
+            },
         )?)
     }
 
@@ -392,6 +398,8 @@ impl Engine {
             graph_edge_kinds,
             graph_edge_predicates,
             hints,
+            ce_observations,
+            ce_windows,
         } = options;
         self.core.validate_frozen_read_context_for_binding(context)?;
         guard::ranked_limit("limit", limit)?;
@@ -403,7 +411,7 @@ impl Engine {
         graph_options.graph_seed_k = graph_seed_k;
         graph_options.graph_edge_kinds = graph_edge_kinds;
         graph_options.graph_edge_predicates = graph_edge_predicates;
-        Ok(self.core.search_frozen_with_hints(
+        Ok(self.core.search_frozen_with_ce_options(
             query,
             context,
             rerank_depth,
@@ -415,6 +423,10 @@ impl Engine {
             snippet.as_ref(),
             &graph_options,
             hints,
+            &fathomdb_engine::CeSearchOptions {
+                observations: ce_observations,
+                windows: ce_windows,
+            },
         )?)
     }
 

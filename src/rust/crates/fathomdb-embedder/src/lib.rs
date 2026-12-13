@@ -38,6 +38,10 @@ pub use cuda_pool_observation::{
     feature = "onnx-embedder"
 ))]
 mod bert_pretruncate;
+#[cfg(feature = "default-reranker")]
+mod ce_windows;
+#[cfg(feature = "default-reranker")]
+pub use ce_windows::WindowPreparationError as RerankerWindowError;
 #[cfg(any(feature = "default-embedder", feature = "onnx-embedder"))]
 mod bge_tokenizer;
 #[cfg(any(feature = "embed-cuda", feature = "rerank-cuda"))]

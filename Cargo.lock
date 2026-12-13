@@ -989,6 +989,7 @@ dependencies = [
  "fs2",
  "httpmock",
  "ort",
+ "proptest",
  "serde_json",
  "sha2 0.11.0",
  "tempfile",

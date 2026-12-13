@@ -20,7 +20,7 @@ fathomdb-vector-simd.workspace = true
 rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 jsonschema = { version = "0.18", default-features = false }
 serde_json = { version = "1", features = ["float_roundtrip"] }
-serde = "1"
+serde = { version = "1", features = ["derive"] }
 getrandom = "0.3"
 sha2 = "0.11"
 sqlite-vec = { version = "=0.1.9", optional = true }

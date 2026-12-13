@@ -17,6 +17,7 @@ from fathomdb.errors import (
     ProjectionGenerationError,
 )
 from fathomdb.filter import Filter
+from fathomdb._sdk_ce import map_native_ce_observations, validate_ce_options
 
 # 0.8.20 Slice 15b fix-2 — reuse the read namespace's dataclass -> native
 # ReadView translator rather than duplicating it here, so the two search entry
@@ -25,6 +26,7 @@ from fathomdb.filter import Filter
 from fathomdb.read import _to_native_view
 from fathomdb.types import (
     ArmDegradation,
+    CeWindowOptions,
     DegradationReason,
     Explanation,
     FrozenReadContextV1,
@@ -86,6 +88,7 @@ def _map_native_search_result(result: Any) -> SearchResult:
         degradations=degradations,
         snippets=_map_native_snippets(result),
         hints=_map_native_hints(result),
+        ce_observations=map_native_ce_observations(result),
     )
 
 
@@ -631,6 +634,8 @@ def search(
     graph_edge_kinds: Sequence[str] | None = None,
     graph_edge_predicates: Sequence[PropertyPredicate] | None = None,
     hints: bool = False,
+    ce_observations: bool = False,
+    ce_windows: CeWindowOptions | None = None,
 ) -> SearchResult:
     # FIX-3: reject bool and non-int before the negative check.
     # bool is a subclass of int in Python so it passes isinstance(x, int);
@@ -649,6 +654,7 @@ def search(
         raise TypeError(f"explain must be a bool, got {type(explain).__name__!r}")
     if not isinstance(hints, bool):
         raise TypeError("hints must be a bool")
+    ce_windows_json = validate_ce_options(ce_observations, ce_windows, rerank_depth)
     # 0.8.5 (codex §9 P2-2) — validate the new α/pool_n knobs before the native
     # call, mirroring the rerank_depth guard and the TS `search` validation
     # (cross-SDK parity). bool is rejected explicitly (it is an int/float
@@ -691,6 +697,8 @@ def search(
             graph_edge_kinds=native_edge_kinds,
             graph_edge_predicates=native_edge_preds,
             hints=hints,
+            ce_observations=ce_observations,
+            ce_windows_json=ce_windows_json,
         )
     else:
         result = self._native.search(
@@ -717,6 +725,8 @@ def search(
             graph_edge_kinds=native_edge_kinds,
             graph_edge_predicates=native_edge_preds,
             hints=hints,
+            ce_observations=ce_observations,
+            ce_windows_json=ce_windows_json,
         )
     fallback = result.soft_fallback
     soft = (
@@ -752,6 +762,7 @@ def search(
         degradations=_map_native_degradations(result),
         snippets=_map_native_snippets(result),
         hints=_map_native_hints(result),
+        ce_observations=map_native_ce_observations(result),
     )
 
 
@@ -800,6 +811,8 @@ def search_frozen(
     graph_edge_kinds: Sequence[str] | None = None,
     graph_edge_predicates: Sequence[PropertyPredicate] | None = None,
     hints: bool = False,
+    ce_observations: bool = False,
+    ce_windows: CeWindowOptions | None = None,
 ) -> SearchResult:
     if not isinstance(context, FrozenReadContextV1):
         raise TypeError(f"context must be a FrozenReadContextV1, got {type(context).__name__!r}")
@@ -824,6 +837,7 @@ def search_frozen(
         raise TypeError("explain must be a bool")
     if not isinstance(hints, bool):
         raise TypeError("hints must be a bool")
+    ce_windows_json = validate_ce_options(ce_observations, ce_windows, rerank_depth)
     _validate_snippet(snippet)
     _validate_ranked_result_limit("limit", limit)
     seed_mode, seed_k, native_edge_kinds, native_edge_preds = _validate_graph_arm_options(
@@ -844,6 +858,8 @@ def search_frozen(
         graph_edge_kinds=native_edge_kinds,
         graph_edge_predicates=native_edge_preds,
         hints=hints,
+        ce_observations=ce_observations,
+        ce_windows_json=ce_windows_json,
     )
     return _map_native_search_result(native)
 

@@ -199,7 +199,8 @@ def test_package_boundary_matches_pre_move_baseline() -> None:
         "graph_seed: 'GraphSeedMode' = 'graph_fts', graph_seed_k: 'int' = 10, "
         "graph_edge_kinds: 'Sequence[str] | None' = None, "
         "graph_edge_predicates: 'Sequence[PropertyPredicate] | None' = None, "
-        "hints: 'bool' = False) -> 'SearchResult'"
+        "hints: 'bool' = False, ce_observations: 'bool' = False, "
+        "ce_windows: 'CeWindowOptions | None' = None) -> 'SearchResult'"
     )
 
 
@@ -468,6 +469,21 @@ def test_python_declarations_match_pre_move_baseline_with_approved_deltas() -> N
         **filter_term_row,
         "signature": "FilterTerm = Union[SourceType, Kind, CreatedAfter, Status, Json, Property]",
     }
+    # Seq-428 adds only explicit CE controls to existing ordinary/frozen searches.
+    for namespace in ("fathomdb", "fathomdb.engine"):
+        for method in ("search", "search_frozen"):
+            path_name = f"{namespace}.Engine.{method}"
+            old = expected[path_name]
+            tail = "hints: bool=False) -> SearchResult"
+            assert old["signature"].count(tail) == 1
+            expected[path_name] = {
+                **old,
+                "signature": old["signature"].replace(
+                    tail,
+                    "hints: bool=False, ce_observations: bool=False, "
+                    "ce_windows: CeWindowOptions | None=None) -> SearchResult",
+                ),
+            }
     observed = {row["path"]: row for row in declarations}
     assert len(declarations) == len(observed) == len(expected) == (
         1132 + len(declared) - 8 + 1 - 12 + 2 * len(EP03_EP17_TYPE_DECLARATIONS) + 1
@@ -475,6 +491,16 @@ def test_python_declarations_match_pre_move_baseline_with_approved_deltas() -> N
     assert observed == expected
 
     stub = (package / "_fathomdb.pyi").read_text()
+    # Reverse only the approved S20 private native bridge fields/kwargs.
+    ce_receipt_stub = "    ce_observations_json: str | None\n"
+    ce_option_stub = (
+        "        ce_observations: bool = ...,\n"
+        "        ce_windows_json: str | None = ...,\n"
+    )
+    assert stub.count(ce_receipt_stub) == 1
+    assert stub.count(ce_option_stub) == 3
+    stub = stub.replace(ce_receipt_stub, "", 1).replace(ce_option_stub, "", 3)
+
     # Reverse the approved 0.8.34 Slice 20 (HITL-1) Engine.open & MigrationError stub deltas.
     slice20_migrate_stub = (
         "        create_if_missing: bool = ...,\n"

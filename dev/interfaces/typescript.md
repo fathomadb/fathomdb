@@ -27,8 +27,9 @@ owned by [`dev/interfaces/contracts/`](README.md):
 ## 1. Packaging, default embedder & build-boundary posture
 
 - **Built-in embedder compiled in:** Released Node.js platform packages
-  (`fathomdb-<platform>`) are compiled with `default-embedder` (and
-  `default-reranker`), so `Engine.open(path, { useDefaultEmbedder: true })`
+  (`fathomdb-<platform>`) are compiled with `default-embedder`; the ordinary CPU build does not enable
+  `default-reranker`. CE requires a CE-enabled compiled profile (CUDA reranking
+  has its own artifact profile), so `Engine.open(path, { useDefaultEmbedder: true })`
   works without rebuilding; `useDefaultEmbedder: false` (default) opens
   provider-free.
 - **No `test-hooks` in shipped packages:** Dev-only `test-hooks` never ship in
@@ -99,3 +100,20 @@ owned by [`dev/interfaces/contracts/`](README.md):
 - No raw SQL execution, no custom JS numerical embedder callback injection, no
   automatic schema migration on default `Engine.open` (opt-in only via
   `migrate: true` + explicit `migrateBackupDir`, § 2), and no `test-hooks` symbols.
+
+## CE observation/window delta (0.8.37)
+
+TypeScript ordinary/frozen search options and `EvidenceSearchRequestV1` gain `ceObservations?: boolean` and `ceWindows?: CeWindowOptions`. All receipt fields use camelCase and an unrequested sidecar is absent. Closed options refuse unknown window keys.
+
+The shared [CE contract](contracts/search-filter.md#6-opt-in-ce-observations-and-sampled-windows-0837) owns bounds, statuses, exact bytes, phase statistics, error semantics and qualification limits.
+
+### CE compiled-profile availability
+
+The ordinary CPU native build enables `default-embedder` only. If
+`OpenReport.rerankerCompiled` is false, requested CE windows return an explicit
+`model_unavailable` receipt with no raw score/winner and no inference work;
+metadata does not claim CE ran. CE-capable profiles require the existing
+`default-reranker`/device feature. Slice 20 qualification also builds a CPU
+artifact explicitly with `default-embedder,default-reranker` to prove real winner
+mapping; its digest/features are recorded separately and do not expand shipping
+CPU flags. Consult runtime `rerankAvailable` before expecting local CE execution.

@@ -1027,6 +1027,8 @@ class EvidenceSearchRequestV1:
     graph_edge_kinds: Sequence[str] | None = None
     graph_edge_predicates: Sequence[PropertyPredicate] | None = None
     hints: bool = False
+    ce_observations: bool = False
+    ce_windows: CeWindowOptions | None = None
 
 
 @dataclass(frozen=True)
@@ -1465,6 +1467,74 @@ class Hint:
     cause: str | None = None
 
 
+CeScoreStatus = Literal["measured", "failed_fallback", "model_unavailable", "disabled", "out_of_pool"]
+CePhase = Literal["graph_seed", "final"]
+
+
+@dataclass(frozen=True)
+class CeWindowOptions:
+    """Bounded sampled-window CE: 1–4 windows and 1–160 query-wide pairs."""
+
+    max_windows: int
+    max_total_pairs: int
+
+
+@dataclass(frozen=True)
+class CeWinnerSpan:
+    """Exact half-open original UTF-8 bytes and SHA-256 of the scored body."""
+
+    start_byte: int
+    end_byte: int
+    body_sha256: str
+
+
+@dataclass(frozen=True)
+class CeHitObservation:
+    """Actual inference status for one returned position; absent logits stay None."""
+
+    result_index: int
+    record_id: str
+    record_version: str
+    entity_class: str
+    raw_logit: float | None
+    ce_score: float | None
+    status: CeScoreStatus
+    winner_span: CeWinnerSpan | None
+
+
+@dataclass(frozen=True)
+class CePoolSummary:
+    """Full admitted phase population, including candidates lost at result limit."""
+
+    phase: CePhase
+    population: int
+    attempted: int
+    measured: int
+    failed: int
+    unscored: int
+    cache_hits: int
+    raw_min: float | None
+    raw_max: float | None
+    raw_mean: float | None
+    complete: bool
+
+
+@dataclass(frozen=True)
+class CeObservations:
+    """Opt-in CE receipt; API call counters do not count provider model forwards."""
+
+    schema_version: int
+    policy_id: str
+    rerank_enabled: bool
+    per_hit: list[CeHitObservation]
+    pools: list[CePoolSummary]
+    unique_pairs_attempted: int
+    scorer_batch_calls: int
+    scorer_pair_calls: int
+    reserved_pairs: int
+    complete: bool
+
+
 @dataclass(frozen=True)
 class SearchResult:
     """Result returned by ordinary, frozen, or evidence-bearing search."""
@@ -1483,6 +1553,8 @@ class SearchResult:
     snippets: list[SnippetV1] | None = None
     #: Opt-in agent search hints sidecar when ``hints=True``; ``None`` otherwise.
     hints: list[Hint] | None = None
+    #: Actual CE receipt; None unless requested or window scoring is requested.
+    ce_observations: CeObservations | None = None
 
 
 @dataclass(frozen=True)
@@ -1897,6 +1969,13 @@ __all__ = [
     "ReadView",
     "ReadContextV1",
     "FrozenReadContextV1",
+    "CeWindowOptions",
+    "CeWinnerSpan",
+    "CeHitObservation",
+    "CePoolSummary",
+    "CeObservations",
+    "CeScoreStatus",
+    "CePhase",
     "BoundaryCrossing",
     "CounterSnapshot",
     "CudaAllocatorReport",

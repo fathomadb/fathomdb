@@ -105,3 +105,16 @@ and [`ADR-0.8.32 #103`](../../adr/ADR-0.8.32-frozen-read-additive-stability-and-
 - **`engine.trace_dependency(DependencyTraceRequestV1)`:** Preserves symmetric
   endpoint visibility (`ADR-0.8.25 #49`): both root and counterpart endpoints
   must satisfy full `context.eligibility` including `property_predicates`.
+
+## CE scoring controls under frozen authority (0.8.37)
+
+`FrozenSearchOptions` and `EvidenceSearchRequestV1` explicitly carry the same
+`ce_observations` and closed `ce_windows` controls as ordinary search. The
+actual immutable per-query policy reaches the shared scoring kernel and cache;
+these options cannot alter authenticated eligibility, scope, validity or
+snapshot validation. The native consumer authenticates before CE work. Dynamic
+frozen-search wrappers retain their existing preflight authentication precedence;
+evidence wrappers retain their existing argument-validation order.
+No scoring-policy authority token or new governed operation is introduced.
+Receipt/winner identities describe only eligible returned records and exact
+scored bodies. See [CE contract](search-filter.md#6-opt-in-ce-observations-and-sampled-windows-0837).

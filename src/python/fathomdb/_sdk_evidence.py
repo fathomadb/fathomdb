@@ -20,6 +20,7 @@ from fathomdb.errors import (
     InvalidArgumentError,
     WriteValidationError,
 )
+from fathomdb._sdk_ce import validate_ce_options
 from fathomdb.types import (
     EVIDENCE_RESOLVE_MANY_MAX,
     DependencyTraceEdgeV1,
@@ -662,6 +663,7 @@ def search_with_evidence(
         raise InvalidArgumentError(f"pool_n must be <= 4294967295, got {request.pool_n!r}")
     if not isinstance(request.include_explanation, bool):
         raise TypeError("include_explanation must be a bool")
+    ce_windows_json = validate_ce_options(request.ce_observations, request.ce_windows, request.rerank_depth)
     if not isinstance(request.hints, bool):
         raise TypeError("hints must be a bool")
     seed_mode, seed_k, native_edge_kinds, native_edge_preds = _validate_graph_arm_options(
@@ -685,6 +687,8 @@ def search_with_evidence(
         graph_edge_kinds=native_edge_kinds,
         graph_edge_predicates=native_edge_preds,
         hints=request.hints,
+        ce_observations=request.ce_observations,
+        ce_windows_json=ce_windows_json,
     )
     return _map_native_evidence_search(native)
 

@@ -460,6 +460,7 @@ pub enum RerankerLoadError {
 /// `Arc`-backed), so the module cache can share one under scoped inference leases.
 pub struct CandleTinyBertReranker {
     tokenizer: Tokenizer,
+    window_tokenizer: crate::ce_windows::LazyWindowTokenizer,
     model: BertModel,
     /// `bert.pooler.dense` (128→128, tanh applied in `score`).
     pooler: Linear,
@@ -549,6 +550,7 @@ impl CandleTinyBertReranker {
             let pool_guard = crate::cuda_pool_policy::PrivatePoolModelGuard::new(&device);
             Ok(Self {
                 tokenizer,
+                window_tokenizer: crate::ce_windows::LazyWindowTokenizer::default(),
                 model,
                 pooler,
                 classifier,
@@ -557,6 +559,20 @@ impl CandleTinyBertReranker {
                 _pool_guard: pool_guard,
             })
         })
+    }
+
+    /// Prepare bounded sampled windows as exact original UTF-8 byte ranges.
+    ///
+    /// The lazy immutable untruncated tokenizer initializes only after the 4096
+    /// query-byte/64KiB body guards. This does not mutate the head fast tokenizer.
+    /// Refuses token/window bounds, invalid offsets and actual packed overflow.
+    pub fn window_spans(
+        &self,
+        query: &str,
+        body: &str,
+        max_windows: u32,
+    ) -> Result<Vec<(u32, u32)>, crate::RerankerWindowError> {
+        self.window_tokenizer.spans(&self.tokenizer, query, body, max_windows)
     }
 
     /// The typed forced-CUDA refusal to return if CUDA model execution fails.

@@ -481,11 +481,16 @@ pub(super) struct PySearchResult {
     snippets: Option<Vec<PySnippetV1>>,
     /// Opt-in agent search hints sidecar; `None` unless `hints=True`.
     hints: Option<Vec<PyHint>>,
+    /// Private bridge for the typed Python CE receipt.
+    ce_observations_json: Option<String>,
 }
 
 impl PySearchResult {
     pub(super) fn from_rust(r: RustSearchResult) -> Self {
         Self {
+            ce_observations_json: r.ce_observations.as_ref().map(|receipt| {
+                serde_json::to_string(receipt).expect("fixed CE receipt is serializable")
+            }),
             projection_cursor: r.projection_cursor,
             soft_fallback: r.soft_fallback.as_ref().map(PySoftFallback::from_rust),
             results: r.results.iter().map(PySearchHit::from_rust).collect(),

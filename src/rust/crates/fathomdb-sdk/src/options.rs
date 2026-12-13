@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use fathomdb_engine::{
-    EngineConfig, Filter, GraphSeedMode, Predicate, PropertyPredicate, ReadView, ScopePolicy,
-    SearchFilter, SnippetOptions, SyncMode, TraversalDirection, DEFAULT_GRAPH_SEED_K,
+    CeWindowOptions, EngineConfig, Filter, GraphSeedMode, Predicate, PropertyPredicate, ReadView,
+    ScopePolicy, SearchFilter, SnippetOptions, SyncMode, TraversalDirection, DEFAULT_GRAPH_SEED_K,
 };
 
 use crate::error::Result;
@@ -144,6 +144,10 @@ pub struct SearchOptions {
     pub graph_seed_k: usize,
     pub graph_edge_kinds: Vec<String>,
     pub graph_edge_predicates: Vec<PropertyPredicate>,
+    /// Return actual raw CE scores and full admitted-pool summaries (default `false`).
+    pub ce_observations: bool,
+    /// Opt-in bounded Best-Window CE; implies observations and requires reranking.
+    pub ce_windows: Option<CeWindowOptions>,
     /// Opt-in agent search hints attached to `SearchResult.hints` (default `false`).
     pub hints: bool,
 }
@@ -165,6 +169,8 @@ impl Default for SearchOptions {
             graph_edge_kinds: Vec::new(),
             graph_edge_predicates: Vec::new(),
             hints: false,
+            ce_observations: false,
+            ce_windows: None,
         }
     }
 }
@@ -228,6 +234,10 @@ pub struct FrozenSearchOptions {
     pub graph_seed_k: usize,
     pub graph_edge_kinds: Vec<String>,
     pub graph_edge_predicates: Vec<PropertyPredicate>,
+    /// Return actual raw CE scores and full admitted-pool summaries (default `false`).
+    pub ce_observations: bool,
+    /// Opt-in bounded Best-Window CE; implies observations and requires reranking.
+    pub ce_windows: Option<CeWindowOptions>,
     /// Opt-in agent search hints attached to `SearchResult.hints` (default `false`).
     pub hints: bool,
 }
@@ -247,6 +257,8 @@ impl Default for FrozenSearchOptions {
             graph_edge_kinds: Vec::new(),
             graph_edge_predicates: Vec::new(),
             hints: false,
+            ce_observations: false,
+            ce_windows: None,
         }
     }
 }
@@ -309,4 +321,19 @@ impl Default for NeighborsOptions {
 pub struct RerankOptions {
     pub alpha: Option<f64>,
     pub pool_n: Option<usize>,
+}
+
+#[cfg(test)]
+mod ce_options_tests {
+    use super::*;
+
+    #[test]
+    fn ce_observation_controls_default_off_in_ordinary_and_frozen_search() {
+        let ordinary = SearchOptions::default();
+        let frozen = FrozenSearchOptions::default();
+        assert!(!ordinary.ce_observations);
+        assert!(ordinary.ce_windows.is_none());
+        assert!(!frozen.ce_observations);
+        assert!(frozen.ce_windows.is_none());
+    }
 }

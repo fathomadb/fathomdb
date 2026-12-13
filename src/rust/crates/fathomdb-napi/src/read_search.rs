@@ -1152,11 +1152,16 @@ pub struct SearchResult {
     pub snippets: Option<Vec<SnippetV1>>,
     /// Opt-in agent search hints sidecar; absent unless `hints: true`.
     pub hints: Option<Vec<Hint>>,
+    /// Private bridge for the typed TypeScript CE receipt.
+    pub ce_observations_json: Option<String>,
 }
 
 impl SearchResult {
     pub(crate) fn from_rust(r: RustSearchResult) -> Self {
         Self {
+            ce_observations_json: r.ce_observations.as_ref().map(|receipt| {
+                serde_json::to_string(receipt).expect("fixed CE receipt is serializable")
+            }),
             projection_cursor: r.projection_cursor as i64,
             soft_fallback: r
                 .soft_fallback

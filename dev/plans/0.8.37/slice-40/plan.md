@@ -1,6 +1,6 @@
 ---
 title: FathomDB 0.8.37 Slice 40 evidence helper and bounded grouping
-status: PROPOSED
+status: ACTIVE
 target_release: 0.8.37
 date: 2026-12-13
 ---
@@ -9,18 +9,18 @@ date: 2026-12-13
 
 ## Authority and current state
 
-Gate1seq-419 already approves mechanically gated evidence packaging and bounded
-O4. This is the concrete Gate2 proposal, **not implementation authorization**.
-Slices20/30 closed locally on verified `e485ed071`; the release ladder still
-marks40 NOT_STARTED. No new source, tests, model campaign or publication is
-commissioned by preparing this package.
+Gate1seq-419 approves the capabilities. **G2-S40A/G2-S40B are approved at
+seq-429**, with all recommended decisions and budgets.40A is independently
+shippable.40B must finish the independently reviewed deterministic policy lock
+before RED expectations or runtime edits. Slices20/30 closed locally on
+`e485ed071`;40 is now IN_PROGRESS. Later slices and publication remain held.
 
 Use the [canonical workflow](../../prompts/RELEASE-AND-SLICE-PLANNING-TEMPLATE.md),
 Standard ceremony, direct read-only specialists, one writer per checkout,
 RED-first code and independent adversarial review. Two specialist audits informed
 the separate contracts; the final combined plan/design diff receives an
-independent reviewer before this proposal lands. Do not repeat the full
-workspace verifier for this documentation-only package.
+independent reviewer before the proposal landed. Product changes now require their source
+verification; the planning approval does not waive it.
 
 ## Execution contracts
 
@@ -29,7 +29,7 @@ workspace verifier for this documentation-only package.
 | [40A](40a-contract.md) | Shared stateless Rust/Python/TS exact evidence packer plus verified CE-source mapping; uses existing resolver, CE variant consumes completed20 | Mechanical source-map/budget/refusal/parity correctness; independent of O4 |
 | [40B](40b-contract.md) | Group-aware bounded collectors before lexical/vector/fusion/CE cutoffs; consumes completed20 score/pool semantics | All supported route/semantic/resource/SDK/MCP cells, unchanged ungrouped path; no global ranking promise |
 
-Approve either part independently. Preserve source/identity/authorization
+The owner approved both independently closable parts. Preserve source/identity/authorization
 boundaries; no new schema/native runtime, provenance mutation or governed engine
 verb. Exact mode, answer synthesis, graph-ranking redesign, attribution/quality
 promotion and publication remain excluded. Nonblocking empirical claims stay60;
@@ -48,10 +48,10 @@ full release/hardware/deep engineering alignment stays70.
 - FrozenReadContextV1 binds eligibility/read state, not query/ranking controls.
   Preserve reuse and carry collapse in requests and stored continuations.
 
-## Open owner decisions and proposed budgets
+## Recorded owner rulings and approved budgets
 
-The [Gate2 handback](../gate-2/slice-40-contracts.md) enumerates the exact open
-choices, recommendations and independent approvals G2-S40A / G2-S40B. Detailed
+The [Gate2 handback](../gate-2/slice-40-contracts.md) records the approved
+choices and independent execution approvals G2-S40A / G2-S40B. Detailed
 resource limits, TDD acceptance, interface/ADR deltas, campaign protocols and
 stop rules are in each contract. No approval is inferred from elapsed time.
 

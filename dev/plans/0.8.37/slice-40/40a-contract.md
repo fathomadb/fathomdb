@@ -1,6 +1,6 @@
 ---
 title: Slice 40A Gate 2 evidence packaging contract
-status: PROPOSED
+status: ACTIVE
 target_release: 0.8.37
 date: 2026-12-13
 ---
@@ -9,7 +9,7 @@ date: 2026-12-13
 
 ## Authority, goals and dependencies
 
-Proposed execution contract, pending **G2-S40A**. Gate1seq-419 approves a
+**G2-S40A APPROVED** at dev/steward/steward-ledger.jsonl seq-429. Gate1seq-419 approves a
 mechanically gated helper; this document proposes its concrete surface, policy
 and budgets. Slice20 is complete locally on `e485ed071`; 40B does not block 40A.
 Follow the [canonical workflow](../../prompts/RELEASE-AND-SLICE-PLANNING-TEMPLATE.md)
@@ -80,7 +80,7 @@ Missing/fallback/unavailable winners and mismatches are unmappable. A caller may
 separately select the existing resolved locator, explicitly giving up the
 CE-winner claim. Do not expand 40A into a new artifact-provenance mechanism.
 
-## Proposed fixed resource envelope
+## Approved fixed resource envelope
 
 | Resource | Proposed admission / stop |
 | --- | --- |

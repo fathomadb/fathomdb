@@ -1,6 +1,6 @@
 ---
 title: Slice 40B Gate 2 bounded grouping contract
-status: PROPOSED
+status: ACTIVE
 target_release: 0.8.37
 date: 2026-12-13
 ---
@@ -9,7 +9,7 @@ date: 2026-12-13
 
 ## Authority, scope and prerequisites
 
-Proposed contract pending **G2-S40B**, not implementation authority. Gate1seq-419
+**G2-S40B APPROVED** at dev/steward/steward-ledger.jsonl seq-429; policy lock precedes RED/runtime edits. Gate1seq-419
 already approves bounded grouping only. Do not reopen Exact mode, loaded
 QueryOnly or production ORT. Slice20 is complete locally on `e485ed071`; preserve
 its truthful raw-score/cache/window admission contract and unchanged defaults.
@@ -21,6 +21,17 @@ Deliver diversity **before existing lossy candidate cutoffs**, within a fixed
 versioned policy. No guarantee of K groups, global top-K, exact global scores,
 quality uplift or constant wall-clock latency. An all-slots binary scan does
 not establish global final-score completeness. Preserve all ungrouped paths.
+
+## Accepted policy and targeted scope amendment
+
+The original [ADR107](../../../adr/ADR-0.8.37-group-aware-bounded-grouping.md)
+lock at483b64c89 preceded initial40B RED/runtime work. **Owner seq-430 narrows
+that policy**: at least one reachable filterable class, truthful vector and
+aggregate exhaustion, and active-lifecycle-only grouping using CPV.40B paused
+at private incomplete checkpoint e65b81471 for the quick independent amendment
+review, which passed before resumed runtime work.40A continues to verification/landing unchanged.
+The original [policy review](40b-policy-review.md) is historical evidence;
+current scope is the amended ADR and this contract. Budgets are unchanged.
 
 ## Public contract and six semantic locks
 
@@ -34,12 +45,12 @@ validation so future additive fields can be implemented deliberately without
 exposing a partial mode today. Register exact exported values, wire
 fields, EARP classification, parity and surface-pin changes before code.
 
-| Decision surface | Proposed contract, to approve as one semantic packet |
+| Decision surface | Approved amended contract |
 | --- | --- |
 | Row versus group limit | Existing `limit` stays a row cap1..100. Each group contributes at most `max_per_group`; fewer than limit groups/rows are possible. |
 | Missing value | Singleton keyed by full physical RecordKey, never a shared missing bucket. |
 | Scalar identity | Exact tagged String/Int/Float/Bool. Int1 differs from Float1.0; Bool differs from numeric. Preserve i64 exactly and finite float bits except -0→+0. String bytes are exact. Compute server-side, avoiding JS-number loss. |
-| Declaration | Collapse key must be declared filterable for every physical entity class the requested route can return; otherwise InvalidFilter before retrieval/model work. A declared-but-absent value is missing. Projection-owner metadata determines property-hit class; ownerless hits are missing singletons. |
+| Declaration | Collapse key must be declared filterable on at least one entity class reachable by the route; otherwise InvalidFilter before retrieval/model work. Other classes lacking a filterable declaration, declared-but-absent values, and ownerless hits are missing singletons keyed by full physical identity. No dummy edge declaration is required. |
 | Ranked ordering | CE-blended sorted head precedes unchanged raw-RRF tail; choose representatives in that order, with deterministic full physical identity tie-breaks. Do not compare head/tail scores as one calibrated numeric scale. |
 | Request/read binding | Preserve reusable frozen eligibility/snapshot contexts. Carry collapse in each ordinary/frozen/evidence request and server-held MCP continuation. Do not claim the frozen context authenticates a query or ranking request. |
 
@@ -47,7 +58,8 @@ Group namespace is `(scope, physical entity class, tagged value)`, excluding
 record `kind`, so compatible chunk/fact kinds can intentionally group. Missing
 singleton namespace includes full physical record identity. Grouping equality
 is separate from numeric filter comparison. Do not expose raw grouping values
-in diagnostics. Caller tests need explicit node/edge projection declarations.
+in diagnostics. Node-only doc_id/turn_id declarations must work on ordinary hybrid search;
+undeclared edge hits stay missing singletons.
 
 Validate declaration and eligibility in the same reader snapshot. Existing
 ordinary/frozen validation can occur after embedding; move grouped admission
@@ -73,12 +85,13 @@ these existing artifacts is required, stop for a separate design decision.
 | Ordinary/direct lexical | Node/edge body FTS and projected-property FTS supported, with pre-cap diversity and row-level eligibility |
 | Vector | Packed full-scan and relational preselection supported; diversity survives Hamming, SQ8 and f32 recuts |
 | Hybrid and CE | Supported; diversify before fusion/hydration and before one frozen CE pool, retaining child identities |
-| Frozen / evidence variants | Same policy, eligibility, option validation and result/sidecar positioning |
+| Frozen / evidence variants | Same active-lifecycle-only policy, eligibility, option validation and sidecar positioning; active frozen contexts remain reusable |
+| Historical / inactive grouped requests | Either include_superseded or include_inactive true refuses InvalidArgument at admission; ungrouped historical behavior remains unchanged |
 | MCP | Lexical/hybrid grouping and canonical continuation supported; retain explicit refusal of unsupported MCP CE controls |
 | GraphArm / search_expand | Proposed explicit unsupported combination when collapse is requested; no silently post-grouped graph result |
 | Grouping absent | Existing behavior, all supported routes and default CE/head behavior unchanged |
 
-The graph restriction is an open owner choice: graph seed/traversal caps are not
+The graph restriction is approved at seq-429: graph seed/traversal caps are not
 covered by the four-source policy below. Supporting grouping there requires a
 new reviewed bounded design/budget, not an unapproved graph-ranking pipeline.
 List all public engine/SDK operations in the implementation surface matrix;
@@ -88,24 +101,21 @@ later approved; 40B does not commission Slice50.
 
 ## Code-backed implementation seams
 
-Schema41 packed attributes alone are insufficient: `projection_registry.rs`
-`encode_vector_property_attr` currently maps Int, Float and missing to the same
-empty representation. For **active rows**, use authoritative
-`canonical_property_values` tagged columns through bounded prepared lookup/cache.
-That table is active-only: absence there does not establish historical absence.
-For retained historical/inactive/superseded rows, read the exact canonical row by
-full physical RecordKey in the same reader snapshot, apply registry declaration
-rules and existing typed extraction with **properties > body** precedence.
-`filter.rs` historical eligibility and `extract_typed_node_property` provide the
-existing node behavior; establish the equivalent edge-owner extraction before
-claiming that route. Preserve scalar tags/i64 exactly; do not reuse cross-type
-numeric filter equality for grouping. Only authoritative absence becomes a
-missing singleton. Cache keys include full physical identity, never logical ID
-alone. Packed String/Bool shortcuts require proven current/history equivalence.
-No projection regeneration, data migration, stored-schema change or invented
-numeric decoder is authorized. A genuinely unsupported extraction stops for
-scope review; the known active-only cache is not a reason to drop historical
-support or silently classify old rows as missing.
+Use canonical_property_values as the SINGLE tagged authority for eligible
+active rows, under the same reader snapshot and full physical class/cursor/key.
+Read exact value_type and typed columns, preserving i64/Float/Bool/String and
+signed-zero normalization. A class lacking a filterable declaration is missing;
+a declared active row with no authoritative value is missing. Do not inspect
+inline/body JSON or use packed attrs as a substitute (numeric/missing values
+share a sentinel there). Load only the requested reachable declarations.
+
+When collapse is requested, require include_superseded=false and
+include_inactive=false; otherwise InvalidArgument before scans/model work.
+This is the active lifecycle boundary, not rejection of frozen valid_as_of
+world-time validity. No custom streaming JSON lexical preflight, duplicate-key
+replay, historical typed decoder or private-SQLite historical projected corpus
+rewrite is commissioned in40B. Existing ungrouped historical code stays intact.
+No projection regeneration, data migration or stored-schema change is authorized.
 
 Grouped vector preselection must stream rowids rather than collect an unbounded
 Vec. FTS must stream thin identities and eligible keys before collecting bodies;
@@ -129,11 +139,13 @@ list, store a bounded ranked identity list under the current session limits;
 do not advertise exact continuation across writes or add unbounded session data.
 Preserve existing continuation_exact truthfulness and frozen/scope constraints.
 
-## Required deterministic policy lock before RED
+## Deterministic policy lock and amendment verification
 
-Within the first16engineering hours, freeze a small collector-policy subsection
-in the bounded-grouping ADR and obtain independent read-only design signoff.
-Do this **before runtime edits, RED test expectations or reference authoring**;
+The first16-hour policy lock is complete at483b64c89. The owner-requested
+three-part scope amendment receives a quick scoped independent review before
+resumed40B runtime edits. Preserve the deterministic collector subsection and
+its existing stage metrics, identity and byte budgets.
+Revised RED witnesses must encode the amended contract before implementation;
 resource counts alone do not define which candidates survive. This is an
 engineering checkpoint inside the approved budget, not a new owner gate unless
 it changes the approved semantics, route matrix or envelope.
@@ -163,7 +175,7 @@ rules after seeing a performance/quality run or regenerate oracles to match
 implementation. If no deterministic policy satisfies the envelopes, stop with
 that design finding rather than treating any capped result as acceptable.
 
-## Proposed fixed policy: grouped_v1
+## Approved fixed policy envelope: grouped_v1
 
 These are design caps, not measured capacities or claims about process RSS.
 Policy version is engine-owned and diagnostic, not an unimplemented public mode.
@@ -205,14 +217,16 @@ SLO. No request timeout/progress-handler rewrite is included; a future strict
 CPU deadline requires separate design. Many ineligible rows are subject to the
 existing engine cancellation; diagnostics expose only allowed eligible work.
 
-Diagnostics distinguish eligible candidates examined, retained/pruned counts,
-per-stage budget stops, returned rows/groups, CE admission/reserved/measured work
-and domain exhaustion. Private physical-slot counts remain internal receipts.
-Do not expose inaccessible group/row counts. No global exact/completeness flag:
-`domain_complete` describes traversal only and is separate from candidate
-pruning and CE population bounds. An exhausted domain can still have pruned
-candidates and incomplete global-score coverage. Counters cannot prove unseen
-distinct group counts without an unbounded set, so do not invent that telemetry.
+Diagnostics distinguish admitted/retained/pruned selection work, source
+domain traversal and CE work. VECTOR eligible_observations and raw/Hamming
+scan totals remain null in public responses where needed; exact counts remain
+internal. VECTOR domain_complete is a truthful BOOL and stop_reason is
+"domain_end" or "observation_budget". Aggregate source_domains_complete is the
+BOOL conjunction over active sources, including VECTOR; do not force it null.
+EOF must be observed for true; a cap without EOF proof reports false and its
+budget stop, without claiming that more matches exist. This is not global
+ranking completeness and does not erase candidate/CE pruning or quota shortfall.
+Do not expose grouping values or inaccessible counts via legacy aliases.
 
 ## Needs, acceptance and RED-first execution
 
@@ -227,10 +241,10 @@ distinct group counts without an unbounded set, so do not invent that telemetry.
 Before implementation stage failing real-DB tests for all six semantics and
 supported/refused route cells. Include 1/10/1000+children, B/C beyond old192 cap,
 Hamming→f32 and f32→CE winner reversals, many long keys, bool/int/float/i64 edge
-values, signed zero, UTF-8 keys, retained old/current revisions of the same
-logical ID with changed typed values and properties/body conflicts, active-cache
-absence with a present historical property, all budget +/-1 boundaries, invalid declaration
-before any model work, projection-change races, temporal/scope/inactive children,
+values, signed zero, UTF-8 keys, node-only declared keys with undeclared edge singleton hits,
+active CPV scalar identity and absent active values, explicit superseded/inactive
+grouped refusal before work with unchanged ungrouped historical controls, all budget +/-1 boundaries, invalid declaration
+before any model work, projection-change races, temporal/scope eligibility and inactive-grouped refusal,
 cancellation, frozen reuse and continuation replacement/page quotas. Preserve
 source/evidence/CE positional identity after grouping and truncation.
 
@@ -246,7 +260,7 @@ accepted bounded-grouping ADR in the same slice. Exact pins, registry and EARP
 changes need their reviewed delta before code. No parity or security debt is
 handed to Slice70. Scope/authorization/schema redesign stops for fresh review.
 
-## Proposed execution and measurement budget
+## Approved execution and measurement budget
 
 - **Engineering:**64hours total, including RED/property tests, streaming/typed
   lookup, all SDK/MCP parity, docs and independent review fixes. Review the

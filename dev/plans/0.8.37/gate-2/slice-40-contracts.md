@@ -1,23 +1,30 @@
 ---
 title: Gate 2 Slice 40A and 40B contracts and open decisions
-status: READY_FOR_REVIEW
+status: APPROVED
 target_release: 0.8.37
 date: 2026-12-13
 ---
 
 # Gate 2 — Slice 40A / 40B
 
-**Proposed only.** The requested planning is complete; execution awaits the
-owner's G2-S40A and/or G2-S40B ruling. Scope is based on completed local20/30,
-not their earlier drafts. Gate1 bounded-only scope is already settled.
+**APPROVED at seq-429.** The owner approved G2-S40A/G2-S40B with every
+recommended decision and proposed budget below. Keep40A independently
+shippable;40B policy lock is mandatory before RED tests or runtime edits.
+Publication and later-slice gates remain held. The tables retain the reviewed
+proposal details as the execution contract, not new open questions.
 
-## Decisions requiring an owner ruling
+Owner seq-430 amends40B to active-only CPV grouping, an at-least-one
+reachable-class declaration rule and truthful public vector traversal status.
+The amended ADR107/40B contract supersedes the original table where noted;
+40A scope and both budgets remain unchanged.
+
+## Owner rulings — all recommendations approved
 
 | ID | Open decision | Recommendation |
 | --- | --- | --- |
 | G2-40A-SURFACE | New helper versus changing pack_context; MCP exposure | Separate shared Rust/Python/TS stateless helper and verified CE-source mapping adapter; no new governed engine verb or MCP tool. Existing MCP fetch output lacks an exact locator and may be clipped. |
 | G2-40A-POLICY | Whole spans versus automatic clipping | Preserve order/duplicate arity; render a whole selected span or explicitly omit that slot, then try later slots. No silent compression. Approve50slots,64KiB maximum rendered output and the detailed bounded-input envelope. |
-| G2-40B-SEMANTICS | Row limit, group identity, missing values, invalid keys and CE order | Rows remain the limit; default1row/group, configurable1..100. Namespace by scope/entity class/typed scalar, not kind; missing values are singletons. Require filterable declarations, preserve tagged types and CE-head-before-RRF-tail order. |
+| G2-40B-SEMANTICS | Row limit, group identity, missing values, invalid keys and CE order | Rows remain the limit; default1row/group, configurable1..100. Namespace by scope/entity class/typed scalar, not kind; missing values are singletons. Require at least one reachable filterable declaration; other classes are missing singletons. Preserve tagged types and CE-head-before-RRF-tail order. |
 | G2-40B-BINDING | Reusable frozen eligibility versus query-bound token redesign | Preserve existing frozen context reuse. Put collapse in each request and stored continuation; options cannot be replaced during replay. No new authenticated query-bound artifact. |
 | G2-40B-GRAPH | Whether grouping must also support graph traversal now | Explicitly refuse collapse with GraphArm/search_expand in .37. Lexical/vector/hybrid+CE and frozen/evidence/MCP equivalents are included; graph needs a separate bounded design. |
 | G2-S40A / G2-S40B | Authorize either/both concrete contracts and budgets | Approve independently, with the finite policy/stop rules below and in each contract. 40B must not stall40A. |
@@ -28,7 +35,7 @@ unmappable CE spans, typed snapshot lookup for numeric grouping, streaming befor
 unbounded intermediates, child identity through fusion, bounded caches and
 truthful exhaustion are required by the proposed contracts.
 
-## Proposed budgets
+## Approved budgets
 
 | Budget | [40A contract](../slice-40/40a-contract.md) | [40B contract](../slice-40/40b-contract.md) |
 | --- | --- | --- |
@@ -40,7 +47,7 @@ truthful exhaustion are required by the proposed contracts.
 | Input/runtime envelope | <=50slots; caller-selected1..65,536rendered bytes;8MiB canonical bodies +8MiB other evidence/CE text;256KiB identity input;512KiB map output;128MiB serialized bridge cap | 1024live candidate descriptors/group entries;1MiB canonical keys,4KiB/key;16MiB retained text/output;zero stale heap entries;100k vector slots +100k eligible rows per three lexical sources |
 | CE budget | No model campaign needed | Existing max4windows /160total pairs; one frozen group-diverse CE pool, no refill |
 
-All figures are proposals, not measured performance or existing limits. Timeboxes
+All figures are approved execution/design limits, not measured performance. Timeboxes
 are stop/report limits, not permission to narrow promised parity. Warmups,
 fixture setup and campaign retries consume campaign time. Verification is
 separate; spent10/20/30 budgets do not carry forward. Scope redesign or a spent
@@ -79,4 +86,5 @@ engineering-document release alignment remains70. Publication remains held.
 Independent combined plan/design review and scoped Markdown/state validation
 are recorded in [the review report](slice-40-review.md). This planning package
 does not run models, benchmarks or the full workspace verifier. The release
-state retains Slice40 NOT_STARTED until owner execution approval is recorded.
+state now records Slice40 IN_PROGRESS, with40B implementation held until its
+independent policy lock passes.

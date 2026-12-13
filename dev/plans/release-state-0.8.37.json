@@ -1,6 +1,6 @@
 {
   "release": "0.8.37",
-  "release_kind": "Slices10/20/30 complete on local release branch; next40 remains planning-only pending its reviewed execution gate; publication held.",
+  "release_kind": "Slices10/20/30 complete locally; Slice40A execution and Slice40B pre-RED policy lock approved; later slices/publication held.",
   "board": "dev/plans/runs/STATUS-0.8.37.md",
   "plan": "dev/plans/0.8.37/plan.md",
   "master": "dev/plans/0.8.37/plan.md",
@@ -57,7 +57,7 @@
       "depends_on": [
         20
       ],
-      "status": "NOT_STARTED",
+      "status": "IN_PROGRESS",
       "design_refs": [
         "dev/plans/0.8.37/plan.md",
         "dev/plans/0.8.37/research/group-aware-bounded-grouping.md",
@@ -235,26 +235,34 @@
         "halts_run": false,
         "halts_feature_work": false,
         "execution_authorized": true
-      }
-    ],
-    "unruled": [
+      },
       {
         "id": "G2-S40A",
         "topic": "Approve stateless evidence helper/CE mapping, whole-span omission, intentional MCP exclusion and proposed resource/execution budgets",
-        "status": "PROPOSED",
+        "status": "RULED",
         "record": "dev/plans/0.8.37/gate-2/slice-40-contracts.md",
-        "execution_authorized": false,
-        "halts_feature_work": true
+        "execution_authorized": true,
+        "halts_feature_work": false,
+        "source": "dev/steward/steward-ledger.jsonl seq-429"
       },
       {
         "id": "G2-S40B",
         "topic": "Approve bounded grouping semantic packet, reusable frozen eligibility binding, explicit graph exclusion and proposed resource/execution budgets",
-        "status": "PROPOSED",
+        "status": "RULED",
         "record": "dev/plans/0.8.37/gate-2/slice-40-contracts.md",
-        "execution_authorized": false,
-        "halts_feature_work": true
+        "execution_authorized": true,
+        "halts_feature_work": false,
+        "source": "dev/steward/steward-ledger.jsonl seq-429"
+      },
+      {
+        "id": "G2-S40B-AMENDMENT",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-430",
+        "topic": "At-least-one entity declaration, truthful vector exhaustion, active-only CPV grouping; remove JSON/history rewrites; preserve independent40A landing and requested worktree cleanup",
+        "execution_authorized": true
       }
-    ]
+    ],
+    "unruled": []
   },
   "publish_gate": {
     "status": "HELD",
@@ -317,7 +325,13 @@
     "slice20_30_closure": "APPROVE_LOCAL_ONLY_NO_P0_P1_P2",
     "slice20_30_closure_report": "dev/plans/0.8.37/slice-20/closure-review.md",
     "slice40_contracts": "APPROVE_AFTER_FIX1_NO_P0_P1_P2_PROPOSALS_ONLY",
-    "slice40_contracts_report": "dev/plans/0.8.37/gate-2/slice-40-review.md"
+    "slice40_contracts_report": "dev/plans/0.8.37/gate-2/slice-40-review.md",
+    "slice40_activation": "APPROVE_NO_P0_P1_P2",
+    "slice40_activation_report": "dev/plans/0.8.37/slice-40/activation-review.md",
+    "slice40b_policy": "APPROVE_AFTER_FIX1_NO_P0_P1_P2_PRE_RED",
+    "slice40b_policy_report": "dev/plans/0.8.37/slice-40/40b-policy-review.md",
+    "slice40b_scope_amendment": "APPROVE_NO_P0_P1_P2",
+    "slice40b_scope_amendment_report": "dev/plans/0.8.37/slice-40/40b-amendment-review.md"
   },
   "planning_validation": {
     "markdown_gate": "PASS",
@@ -351,7 +365,7 @@
     "publication_authorized": false
   },
   "gate2": {
-    "status": "SLICE20_AND_30_COMPLETE_LOCAL_LATER_GATES_HELD",
+    "status": "40A_VERIFY_THEN_LAND_40B_NARROWED_SCOPE_AUTHORIZED",
     "review": "dev/plans/0.8.37/gate-2/review.md",
     "baseline_execution_authorized": true,
     "feature_treatment_execution_authorized": true,
@@ -364,11 +378,13 @@
     "mechanical_protocol_approval": "dev/steward/steward-ledger.jsonl seq-426",
     "feature_execution_scope": [
       20,
-      30
+      30,
+      40
     ],
     "source_scope_approval": "dev/steward/steward-ledger.jsonl seq-428",
     "slice40_contracts": "dev/plans/0.8.37/gate-2/slice-40-contracts.md",
-    "slice40_execution_authorized": false
+    "slice40_execution_authorized": true,
+    "slice40_approval": "dev/steward/steward-ledger.jsonl seq-429"
   },
   "slice10_execution": {
     "approval": "dev/steward/steward-ledger.jsonl seq-424",
@@ -489,5 +505,50 @@
     "independent_evidence_review": "dev/plans/0.8.37/slice-30/evidence-review.md",
     "verified_candidate": "e485ed07105a5497dfbdd07ff5ff278ca0f18312",
     "integrated_full_gate": "PASS_LINUX_CPU"
+  },
+  "slice40_execution": {
+    "approval": "dev/steward/steward-ledger.jsonl seq-429",
+    "status": "IN_PROGRESS",
+    "independently_closable": true,
+    "publication_authorized": false,
+    "40A": {
+      "status": "APPROVED_CLEAN_FEATURE_NATIVE_SETUP_THEN_FULL_VERIFY",
+      "engineering_hours": 40,
+      "campaign_wall_seconds": 900,
+      "verification_wall_seconds": 14400,
+      "paid_usd": 0,
+      "branch": "llm/0.8.37-s40a",
+      "worktree": "/home/coreyt/.codex/worktrees/s40a/fathomdb",
+      "feature_sha": "468744b8f0504b4fc75a9e8e01903ea14f238134"
+    },
+    "40B": {
+      "status": "AMENDMENT_REVIEW_APPROVED_READY_RESUME_RED",
+      "engineering_hours": 64,
+      "policy_lock_checkpoint_hours": 16,
+      "policy_lock_status": "AMENDED_POLICY_APPROVED_BEFORE_MORE_RUNTIME",
+      "campaign_wall_seconds": 2700,
+      "max_timed_requests": 500,
+      "verification_wall_seconds": 14400,
+      "paid_usd": 0,
+      "policy_id": "grouped_v1",
+      "policy_adr": "dev/adr/ADR-0.8.37-group-aware-bounded-grouping.md",
+      "policy_review": "dev/plans/0.8.37/slice-40/40b-policy-review.md",
+      "policy_lock_sha": "483b64c89193ed2c73f269639e16a81b1efc39ab",
+      "branch": "llm/0.8.37-s40b",
+      "worktree": "/home/coreyt/.codex/worktrees/s40b/fathomdb",
+      "scope_amendment": "dev/steward/steward-ledger.jsonl seq-430",
+      "active_lifecycle_only": true,
+      "include_superseded": false,
+      "include_inactive": false,
+      "key_authority": "canonical_property_values",
+      "declaration_rule": "AT_LEAST_ONE_REACHABLE_FILTERABLE_CLASS",
+      "vector_domain_status": "PUBLIC_TRUTHFUL_BOOLEAN_AND_STOP_REASON",
+      "amendment_review": "dev/plans/0.8.37/slice-40/40b-amendment-review.md"
+    },
+    "cleanup_after_merge": [
+      "/home/coreyt/.codex/worktrees/s40a/fathomdb",
+      "/home/coreyt/.codex/worktrees/s40b/fathomdb"
+    ],
+    "owner_requested_slice50plus_worktree_root": "/mnt/data/worktrees"
   }
 }

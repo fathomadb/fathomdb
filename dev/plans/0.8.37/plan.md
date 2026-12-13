@@ -1,17 +1,17 @@
 ---
 title: FathomDB 0.8.37 release plan
-status: PROPOSED
+status: ACTIVE
 target_release: 0.8.37
 date: 2026-12-12
 ---
 
 # FathomDB 0.8.37 release plan
 
-**Gate 1 APPROVED; initial Gate 2 Slice 10 scope APPROVED at seq-424.** R0-R4 are recorded
-at seq-419..423. [Ruling index](prework/gate-1-rulings.md),
-[Slice 10 plan](slice-10/plan.md), and [Gate 2 package](gate-2/README.md)
-are current authority. No product implementation or public publication is
-authorized until the appropriate later gate.
+**Gate1 and G2-S10/S20/S30/S40A/S40B are approved.** R0-R4 are recorded
+at seq-419..423,20/30 at seq-428, and40A/40B at seq-429. Slices10/20/30 are
+complete locally. Execute the [40A/40B contracts](gate-2/slice-40-contracts.md),
+keeping40A independently shippable and40B policy lock before RED/runtime edits.
+Later-slice execution and publication remain held.
 
 ## Release parameters and authority
 
@@ -149,8 +149,8 @@ Slices10/20/30 are complete on the local release branch;20/30 share the
 verified product candidate `e485ed071`. Seq-428 approves their execution and
 narrow short-body M02/M03 ceilings71.2/111.5ms. Their closure does not authorize
 later slices or publication. The concrete [40A/40B Gate2 package](gate-2/slice-40-contracts.md)
-now proposes separate surfaces, semantic locks and finite budgets. Review
-G2-S40A/G2-S40B before implementation. No further Slice10 measurements are
+now proposes separate surfaces, semantic locks and finite budgets. G2-S40A/G2-S40B are approved at seq-429;40A proceeds independently and40B
+requires its policy lock before RED/runtime edits. No further Slice10 measurements are
 scheduled; R3 quality promotion and release hardware qualification stay separate.
 
 <!-- BEGIN GENERATED release-state:0.8.37:plan-immediate-next -->
@@ -162,8 +162,8 @@ scheduled; R3 quality promotion and release hardware qualification stay separate
 
 Standalone proposed plans now exist for [20](slice-20/plan.md), [30](slice-30/plan.md),
 [40](slice-40/plan.md), [50](slice-50/plan.md), [60](slice-60/plan.md) and [70](slice-70/plan.md).
-20/30 are complete locally under seq-428;40/50/60/70 await their applicable
-Gate2 execution approval. The master ladder and technical dependencies remain
+20/30 are complete locally under seq-428;40A/40B are approved under seq-429.
+50/60/70 await their applicable Gate2 execution approval. The master ladder and technical dependencies remain
 unchanged.
 
 - Slice 20 preserves the offset-free head default, adds whole-query pair and

@@ -52,19 +52,79 @@
   },
   "all_feature_check": {
     "status": "FAILED_HOST_PREREQUISITES_NOT_GREEN",
-    "log": "dev/plans/0.8.37/slice-20/all-features-attempt.log",
+    "log": "data/0.8.37/slice-20/verification/all-features-attempt.log",
     "reasons": [
       "objc2 Apple-platform-only dependency on Linux",
       "nvcc executable absent"
-    ]
+    ],
+    "log_sha256": "7669c427c5ddd8d9c44f6999af9b067c7315139b253b9fab42af16a619e24539"
   },
   "full_native_gate": {
-    "status": "PENDING_CLEAN_INTEGRATED_CANDIDATE",
+    "status": "PREPARATION_RECOVERED_FULL_RESTART_PENDING",
     "command": "./scripts/agent-verify.sh",
     "new_gate_waiver": false
   },
   "quality_campaign": "NOT_STARTED_RESOURCE_LOCK_PENDING",
   "default_changed": false,
   "shipping_feature_policy_changed": false,
-  "artifact_note": "Child focused artifacts were explicitly dirty-delta qualifications; not a clean committed final artifact. Native gate must issue a fresh nonce-bound owned receipt."
+  "artifact_note": "Child focused artifacts were explicitly dirty-delta qualifications; not a clean committed final artifact. Native gate must issue a fresh nonce-bound owned receipt.",
+  "stopped_attempts": [
+    {
+      "attempt": 1,
+      "status": "STOPPED_AFTER_FAST_FAILURE",
+      "cause": "Owned installed .36 control wrapper differed from current source; rebuilt canonically and exact two failed checks now pass",
+      "source_changed": false
+    },
+    {
+      "attempt": 2,
+      "status": "STOPPED_AFTER_DOC_HYGIENE_FAILURE",
+      "cause": "Task-created raw log under dev/plans triggers real-repository hygiene self-test",
+      "checker_or_test_changed": false
+    }
+  ],
+  "recovery_artifacts": [
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-full-verify.json",
+      "sha256": "292c77bea7437434406a8a25d9ec8f1917402416a424f1a51091adc4a4b79053"
+    },
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-full-verify.log",
+      "sha256": "80e1b8972996dfc5e0ae622942714b60ffc247521ca8304466fb94f3f9b62ea1"
+    },
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-full-verify-attempt2.json",
+      "sha256": "436c95006efa36e5a13ee3fcee41e9cabd9d64287c046b46b560b26ac6a5d99a"
+    },
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-full-verify-attempt2.log",
+      "sha256": "b79dfcffb4de0647fa078a31ed86dbf7107f650fd4621da8b88edf70f81560ca"
+    },
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-037-s20-root-wrapper-preflight.json",
+      "sha256": "7140da57c001543d2aa69964707881c9936661acfeb3ccff7d34d4bd479866d5"
+    },
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-037-s20-root-wrapper-regression.log",
+      "sha256": "a80cee8220ecc38db0d8f4c3c9a4c9950d246d5ed7169e9e191617413ff807fc"
+    },
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/fathomdb-037-s20-root-owned-build.log",
+      "sha256": "0a5b0f5e56e91128ef6eb8556d7849a4af9cc0f1e18a1f7d4717a9c79cc98920"
+    }
+  ],
+  "recovery_validation": {
+    "direct_hygiene_exit": 0,
+    "hygiene_self_test": {
+      "passed": 42,
+      "failed": 0
+    },
+    "complete_docs_plan_batch": {
+      "members": 13,
+      "exit": 0,
+      "log": "/tmp/fathomdb-037-s20-docs-recovery.log"
+    },
+    "markdown_exit": 0,
+    "release_state_views_exit": 0,
+    "independent_review": "dev/plans/0.8.37/slice-20/recovery-review.md"
+  }
 }

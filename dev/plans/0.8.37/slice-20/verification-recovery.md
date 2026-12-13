@@ -1,0 +1,38 @@
+---
+title: Slice 20 verification preparation recovery
+status: ACTIVE
+target_release: 0.8.37
+date: 2026-12-13
+---
+
+# Correct preparation before restarting the unchanged gate
+
+The implementation and independent approval remain unchanged. Neither stopped
+run is a full pass. Preserve both attempts and their exact failure evidence in
+[the verification record](verification.json), without rewriting their outcomes.
+
+1. Attempt1 stopped after a strict public-wrapper mismatch: the measured .36
+   control remained installed while the repository wrapper had changed. The
+   canonical checkout-owned build now matches the source wrapper exactly, and
+   both failed tests pass unchanged. The old control was retained before rebuild.
+2. Attempt2 stopped after the real-repository hygiene self-test rejected the
+   tracked raw diagnostic log. The checker itself emits an advisory, but its
+   regression test requires a clean repository. Preserve identical raw bytes
+   under ignored `data/0.8.37/slice-20/verification`, remove only the task-created
+   tracked copy, and record the retained path and SHA. Do not rename a raw dump
+   inside plans to evade the policy, weaken tests, or suppress the advisory.
+3. Before restarting, require the direct hygiene check, its complete self-test,
+   the complete13-member docs/plan group, Markdown/state checks and independent
+   review of this metadata correction. Read the retry/provenance memory and
+   failing assertions; this is a deliberate preparation correction, not a blind
+   retry. No production source or functional oracle changes.
+4. Commit the reviewed preparation. Prepare the owned wheel against that clean
+   candidate; verify current source/installed wrapper hashes again. Keep exact
+   Node26.13.1/npm11.20.0 and owned Python tools. Restart the unchanged full
+   `agent-verify.sh`, with distinct artifacts and a3600-second watchdog; freeze
+   tracked files until terminal source/nonce checks finish. No green inference
+   from prior scoped passes or stopped attempts.
+5. Then run the required actual two-core frozen/status-cache stress and only
+   necessary uncovered CE-enabled qualification checks. Close the slices only
+   against actual results. Platform all-feature failure and unrun quality/resource
+   pilot remain explicit; defaults and publication holds remain unchanged.

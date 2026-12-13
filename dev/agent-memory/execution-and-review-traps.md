@@ -89,3 +89,12 @@ Hard-won operational rules governing day-to-day agent execution in FathomDB.
   timings. The native Python verifier requires a clean committed candidate and a
   genuine nonce-bound receipt. A timed-out aggregate gate is not a pass, even
   when its component suites passed independently.
+
+- **Prepare before the full native gate:** Fast experiment tests can compare the
+  repository wrapper with the installed owned wheel before the later Python
+  rebuild. After SDK edits, canonically rebuild that checkout's wheel first and
+  verify source/installed wrapper digests match. Preserve measured control
+  artifacts before replacing them. Repository hygiene advisories can also fail
+  the real-repository self-test: keep raw logs in ignored data or temporary
+  storage, with durable path/checksum metadata, and check hygiene before a long
+  gate. Never weaken hashes, test assertions or dump policy to recover a run.

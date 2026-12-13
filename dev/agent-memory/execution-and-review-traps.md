@@ -112,6 +112,12 @@ Hard-won operational rules governing day-to-day agent execution in FathomDB.
   genuine nonce-bound receipt. A timed-out aggregate gate is not a pass, even
   when its component suites passed independently.
 
+- **Dirty native receipts omit untracked source:** The owned-wheel receipt's
+  git-diff digest cannot bind new files until they are staged/tracked. Stage
+  new runtime files before a dirty build receipt, and use a clean committed
+  candidate with a fresh native nonce for final verification. A native SHA alone
+  proves an artifact observation, not complete dirty-source provenance.
+
 - **Prepare before the full native gate:** Fast experiment tests can compare the
   repository wrapper with the installed owned wheel before the later Python
   rebuild. After SDK edits, canonically rebuild that checkout's wheel first and

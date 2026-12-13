@@ -503,14 +503,16 @@
     "independently_closable": true,
     "publication_authorized": false,
     "40A": {
-      "status": "CORE_RED_GREEN_BINDINGS_IN_PROGRESS",
+      "status": "INDEPENDENT_CODE_REVIEW_TWO_P2_FIX1_IN_PROGRESS",
       "engineering_hours": 40,
       "campaign_wall_seconds": 900,
       "verification_wall_seconds": 14400,
-      "paid_usd": 0
+      "paid_usd": 0,
+      "branch": "llm/0.8.37-s40a",
+      "worktree": "/home/coreyt/.codex/worktrees/s40a/fathomdb"
     },
     "40B": {
-      "status": "POLICY_LOCK_APPROVED_READY_FOR_RED",
+      "status": "RED_CAPTURED_ENGINE_IMPLEMENTATION_IN_PROGRESS",
       "engineering_hours": 64,
       "policy_lock_checkpoint_hours": 16,
       "policy_lock_status": "APPROVED_PRE_RED",
@@ -520,7 +522,10 @@
       "paid_usd": 0,
       "policy_id": "grouped_v1",
       "policy_adr": "dev/adr/ADR-0.8.37-group-aware-bounded-grouping.md",
-      "policy_review": "dev/plans/0.8.37/slice-40/40b-policy-review.md"
+      "policy_review": "dev/plans/0.8.37/slice-40/40b-policy-review.md",
+      "policy_lock_sha": "483b64c89193ed2c73f269639e16a81b1efc39ab",
+      "branch": "llm/0.8.37-s40b",
+      "worktree": "/home/coreyt/.codex/worktrees/s40b/fathomdb"
     }
   }
 }

@@ -289,7 +289,9 @@
     "slice10_final_handoff": "APPROVE_EVIDENCE_AND_CLOSURE",
     "slice10_final_handoff_report": "dev/plans/0.8.37/slice-10/final-handoff-review.md",
     "slice10_closure": "APPROVE_NO_P1_P2",
-    "slice10_closure_report": "dev/plans/0.8.37/slice-10/closure-review.md"
+    "slice10_closure_report": "dev/plans/0.8.37/slice-10/closure-review.md",
+    "slice30_evidence": "APPROVE_BOUNDED_STUDY_DEFAULTS_UNCHANGED",
+    "slice30_evidence_report": "dev/plans/0.8.37/slice-30/evidence-review.md"
   },
   "planning_validation": {
     "markdown_gate": "PASS",
@@ -410,23 +412,36 @@
   ],
   "slice20_execution": {
     "approval": "dev/steward/steward-ledger.jsonl seq-428",
-    "status": "O8_FIRST_IMPLEMENTATION",
+    "status": "O8_CORE_FOCUSED_GREEN_O1_AND_IN_SLICE_PARITY_IN_PROGRESS",
     "pilot_wall_seconds": 7200,
     "paid_usd": 0,
     "max_windows": 4,
     "max_total_pairs": 160,
     "window_policy_selection": "AFTER_LONG_BODY_AND_NO_ANSWER_INPUT_LOCK",
-    "publication_authorized": false
+    "publication_authorized": false,
+    "input_lock": "dev/plans/0.8.37/slice-20/input-lock.json",
+    "window_policy": "uniform_original_utf8_v1",
+    "policy_status": "ENGINEERING_DESIGN_REVIEWED_NO_QUALITY_PROMOTION",
+    "quality_campaign": "NOT_STARTED_RESOURCE_LOCK_PENDING"
   },
   "slice30_execution": {
     "approval": "dev/steward/steward-ledger.jsonl seq-428",
-    "status": "BOUNDED_PROFILE_SETUP",
+    "status": "MEASUREMENT_REVIEWED_PENDING_INTEGRATED_QUALIFICATION",
     "configs": 4,
     "repetitions_per_config": 3,
     "campaign_wall_seconds": 3600,
     "tuning_engineering_days_max": 2,
     "paid_usd": 0,
     "target_twenty_percent_release_blocker": false,
-    "default_promotion": "STRICT_EQUIVALENCE_AND_BOUNDED_RSS_BOTH_IDLE_AND_CONTENTION_QUERY_GUARDS"
+    "default_promotion": "STRICT_EQUIVALENCE_AND_BOUNDED_RSS_BOTH_IDLE_AND_CONTENTION_QUERY_GUARDS",
+    "receipt": "dev/plans/0.8.37/slice-30/campaign-receipt.json",
+    "campaign_exit": 0,
+    "campaign_elapsed_seconds": 1300.5212080478668,
+    "campaign_candidate": "33b2b1b964bcdb0839d65dc0029585a604bca7f1",
+    "attempts_remaining": 0,
+    "default_changed": false,
+    "memory_ceiling_bytes": null,
+    "contention_guard": "UNPROVED_FIXED_BACKLOG_DRAINED",
+    "independent_evidence_review": "dev/plans/0.8.37/slice-30/evidence-review.md"
   }
 }

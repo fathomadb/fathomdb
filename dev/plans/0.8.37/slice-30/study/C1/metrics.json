@@ -1,0 +1,15 @@
+{
+  "median_useful_items_per_second": 117.76404027326033,
+  "min_useful_items_per_second": 115.24320833340424,
+  "max_useful_items_per_second": 118.04381704967231,
+  "process_peak_rss_bytes": 514297856,
+  "max_binary_flips": 0,
+  "max_uncentered_l2": 0.0,
+  "timed_calls": 1200,
+  "warmup_calls": 2400,
+  "literal_target_pass_calls": 3600,
+  "idle_M02_p95_ms": 54.15391,
+  "idle_M03_p95_ms": 81.552215,
+  "mixed_M02_p95_ms": 59.190648,
+  "mixed_M03_p95_ms": 180.782004
+}

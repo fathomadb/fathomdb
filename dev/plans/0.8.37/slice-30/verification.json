@@ -18,5 +18,24 @@
   "pyright_exit": 0,
   "independent_review": "APPROVE_AFTER_FIX1",
   "full_native_qualification": "PENDING_COMBINED_SLICE20_INTEGRATION",
-  "campaign": "NOT_STARTED"
+  "campaign": {
+    "status": "COMPLETE",
+    "exit": 0,
+    "elapsed_seconds": 1300.5212080478668,
+    "candidate": "33b2b1b964bcdb0839d65dc0029585a604bca7f1",
+    "receipt": "dev/plans/0.8.37/slice-30/campaign-receipt.json",
+    "attempts_remaining": 0,
+    "new_samples_authorized": false
+  },
+  "independent_evidence_review": {
+    "status": "APPROVE_NO_P1_P2",
+    "report": "dev/plans/0.8.37/slice-30/evidence-review.md",
+    "audit": "dev/plans/0.8.37/slice-30/independent-audit.json"
+  },
+  "record_checks": {
+    "markdown_exit": 0,
+    "release_state_views_exit": 0,
+    "release_state_regression_exit": 0,
+    "board_currency_regression_exit": 0
+  }
 }

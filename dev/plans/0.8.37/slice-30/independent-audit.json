@@ -1,0 +1,203 @@
+{
+  "status": "PASS_COMPLETE_EVIDENCE_REDUCTION",
+  "candidate": "33b2b1b964bcdb0839d65dc0029585a604bca7f1",
+  "campaign_seconds": 1298.9751621570003,
+  "parent_seconds": 1300.5212080478668,
+  "raw_result_sha256": "37afa017b18e737a33de8149e62704516cd3bddb1cb5c675243d9267b92842fb",
+  "total_calls": 14400,
+  "original_old_store_sha256": "9cac7e4cf755c9e6cd8b327cabaf7a36fcb6e66e3973c7f2205aec0beacaa4b0",
+  "configurations": {
+    "C0": {
+      "median_rate": 30.03335263606608,
+      "median_gain": 0.0,
+      "rss": 389992448,
+      "raw_vectors_and_mean_exact": true,
+      "guard_details": {
+        "idle-M02": {
+          "p95_ms": 52.902106,
+          "lower_ms": 52.718581,
+          "upper_ms": 53.438813,
+          "active_backlog_samples": 0,
+          "guard_pass": true,
+          "ratio_status": null
+        },
+        "idle-M03": {
+          "p95_ms": 81.030626,
+          "lower_ms": 80.0708,
+          "upper_ms": 81.491848,
+          "active_backlog_samples": 0,
+          "guard_pass": true,
+          "ratio_status": null
+        },
+        "backlog-M02": {
+          "p95_ms": 81.322445,
+          "lower_ms": 80.25645,
+          "upper_ms": 81.781403,
+          "active_backlog_samples": 180,
+          "guard_pass": false,
+          "ratio_status": null
+        },
+        "backlog-M03": {
+          "p95_ms": 114.52497,
+          "lower_ms": 113.170375,
+          "upper_ms": 118.514192,
+          "active_backlog_samples": 240,
+          "guard_pass": false,
+          "ratio_status": null
+        }
+      },
+      "default_promotion": false,
+      "memory_ceiling_bytes": null
+    },
+    "C1": {
+      "median_rate": 117.76404027326033,
+      "median_gain": 2.9211086987285366,
+      "rss": 514297856,
+      "raw_vectors_and_mean_exact": true,
+      "guard_details": {
+        "idle-M02": {
+          "p95_ms": 54.15391,
+          "lower_ms": 53.542371,
+          "upper_ms": 54.678006,
+          "active_backlog_samples": 0,
+          "guard_pass": false,
+          "ratio_status": "inconclusive",
+          "ratio_lower": 1.0064881005997801,
+          "ratio_upper": 1.0334978519835594
+        },
+        "idle-M03": {
+          "p95_ms": 81.552215,
+          "lower_ms": 81.148434,
+          "upper_ms": 82.472656,
+          "active_backlog_samples": 0,
+          "guard_pass": false,
+          "ratio_status": "inconclusive",
+          "ratio_lower": 0.9967809691190912,
+          "ratio_upper": 1.0223218752975534
+        },
+        "backlog-M02": {
+          "p95_ms": 59.190648,
+          "lower_ms": 58.489786,
+          "upper_ms": 61.050427,
+          "active_backlog_samples": 0,
+          "guard_pass": false,
+          "ratio_status": "pass",
+          "ratio_lower": 0.7162892796205425,
+          "ratio_upper": 0.7512062158961318
+        },
+        "backlog-M03": {
+          "p95_ms": 180.782004,
+          "lower_ms": 170.788949,
+          "upper_ms": 188.07067,
+          "active_backlog_samples": 59,
+          "guard_pass": false,
+          "ratio_status": "fail",
+          "ratio_lower": 1.478898400623615,
+          "ratio_upper": 1.644787191460129
+        }
+      },
+      "default_promotion": false,
+      "memory_ceiling_bytes": null
+    },
+    "C2": {
+      "median_rate": 111.2934075981801,
+      "median_gain": 2.7056604684397256,
+      "rss": 507301888,
+      "raw_vectors_and_mean_exact": true,
+      "guard_details": {
+        "idle-M02": {
+          "p95_ms": 52.945703,
+          "lower_ms": 52.793986,
+          "upper_ms": 53.293008,
+          "active_backlog_samples": 0,
+          "guard_pass": true,
+          "ratio_status": "pass",
+          "ratio_lower": 0.9893846411354476,
+          "ratio_upper": 1.0074294358946367
+        },
+        "idle-M03": {
+          "p95_ms": 80.654065,
+          "lower_ms": 80.410698,
+          "upper_ms": 82.274041,
+          "active_backlog_samples": 0,
+          "guard_pass": true,
+          "ratio_status": "pass",
+          "ratio_lower": 0.9884901984306455,
+          "ratio_upper": 1.019197102365497
+        },
+        "backlog-M02": {
+          "p95_ms": 53.403282,
+          "lower_ms": 53.172231,
+          "upper_ms": 53.536315,
+          "active_backlog_samples": 0,
+          "guard_pass": false,
+          "ratio_status": "pass",
+          "ratio_lower": 0.6489341470456309,
+          "ratio_upper": 0.6661789924672721
+        },
+        "backlog-M03": {
+          "p95_ms": 136.364885,
+          "lower_ms": 131.005748,
+          "upper_ms": 138.990133,
+          "active_backlog_samples": 60,
+          "guard_pass": false,
+          "ratio_status": "fail",
+          "ratio_lower": 1.1290637107520334,
+          "ratio_upper": 1.2280296460333173
+        }
+      },
+      "default_promotion": false,
+      "memory_ceiling_bytes": null
+    },
+    "C3": {
+      "median_rate": 120.75918877136344,
+      "median_gain": 3.0208361095972895,
+      "rss": 415186944,
+      "raw_vectors_and_mean_exact": true,
+      "guard_details": {
+        "idle-M02": {
+          "p95_ms": 52.581619,
+          "lower_ms": 52.414492,
+          "upper_ms": 52.802457,
+          "active_backlog_samples": 0,
+          "guard_pass": true,
+          "ratio_status": "pass",
+          "ratio_lower": 0.981655056597159,
+          "ratio_upper": 1.0006415367744046
+        },
+        "idle-M03": {
+          "p95_ms": 80.23356,
+          "lower_ms": 79.821416,
+          "upper_ms": 80.704041,
+          "active_backlog_samples": 0,
+          "guard_pass": true,
+          "ratio_status": "pass",
+          "ratio_lower": 0.9797080231050443,
+          "ratio_upper": 1.0020327010595622
+        },
+        "backlog-M02": {
+          "p95_ms": 53.624906,
+          "lower_ms": 53.28992,
+          "upper_ms": 53.973532,
+          "active_backlog_samples": 0,
+          "guard_pass": false,
+          "ratio_status": "pass",
+          "ratio_lower": 0.6510138391955073,
+          "ratio_upper": 0.669090932878292
+        },
+        "backlog-M03": {
+          "p95_ms": 81.745232,
+          "lower_ms": 81.265919,
+          "upper_ms": 82.345372,
+          "active_backlog_samples": 0,
+          "guard_pass": false,
+          "ratio_status": "pass",
+          "ratio_lower": 0.6906462392284631,
+          "ratio_upper": 0.7253188036179963
+        }
+      },
+      "default_promotion": false,
+      "memory_ceiling_bytes": null
+    }
+  }
+}

@@ -40,7 +40,9 @@ timings remain unmeasured; no causal stage attribution is made.
 - All14,400SDK calls passed10unique eligible-hit IDs, finite scores and the
   known literal expected-ID check; M03 supplied finite CE scores on all returned
   hits. There are4,800timed and9,600warmup calls, retained without sample removal.
-  These are mechanical checks; ranking and answer quality remain unverified.
+  [Output parity](output-parity.json) confirms all80mode/cell/query groups have
+  identical result digests across configurations and repetitions. These are
+  mechanical checks; ranking and answer quality remain unverified.
 - Measured aggregate store/raw sizes were150,536,336/89,301,234bytes, under their
   separate2GiB limits. RSS values above are observations, not approved ceilings.
   Memory ceiling remains null. Direct per-configuration measurement sidecars in
@@ -65,6 +67,11 @@ this fixed workload. They are not valid matched sustained-backlog estimates;
 likewise C3's after-drain improvement does not prove contention safety. Do not
 filter away these calls, replenish work post hoc or rerun until a guard passes.
 
+Descriptive inspection of retained warmups found a C3 mixed M03 call of1283.17ms
+with pending1000→872; its maximum timed call was94.63ms with pending0→0.
+This explains why favorable after-drain p95 cannot establish interactive burst
+safety. Warmups are not reclassified or added to the predeclared p95 population.
+
 A reviewed scratch/RSS bound is also unavailable. Therefore every configuration's
 `default_promotion` isfalse. Production defaults and identity remain unchanged;
 no code optimization or extra tuning grid is justified by this bounded study.
@@ -78,5 +85,8 @@ The runner's [RED-first verification](verification.json) and
 study and unchanged-default disposition; its [reductions](independent-audit.json)
 reproduce all12stores,14,400calls and statistics. Release state records the
 completed measurement without claiming integrated native qualification.
-The full native qualification remains pending the integrated Slice20 candidate;
+Before integrated rebuilding, the [measured installed control was retained](control-runtime-retention.json)
+with all30files rehashed (25,869,652bytes). This preserves the qualified native
+and installed metadata, not the missing historical wheel archive. The full
+native qualification remains pending the integrated Slice20 candidate;
 this bounded experiment pass is not a new full-workspace green claim.

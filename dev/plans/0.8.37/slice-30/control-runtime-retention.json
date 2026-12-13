@@ -1,0 +1,188 @@
+{
+  "schema_version": "release037.control-runtime-retention.v1",
+  "purpose": "Preserve measured installed .36 control before integrated native rebuild; this is not a reconstructed wheel archive",
+  "native_sha256": "b335989ee258dae926064a48ce3b6ad819ecfe45a3161aa5c3729bc7eba5de13",
+  "files": [
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/__init__.py",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb/__init__.py",
+      "sha256": "edc11572ade247dd21a7416f898a0eaef8f4840db11041a7962f5fa03c730fd6",
+      "bytes": 10189
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/_coinstall.py",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb/_coinstall.py",
+      "sha256": "efc2e33b096634671caf0dd3d6caffff6139274356c83a44401204e81e57d1ed",
+      "bytes": 13944
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/_fathomdb.abi3.so",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb/_fathomdb.abi3.so",
+      "sha256": "b335989ee258dae926064a48ce3b6ad819ecfe45a3161aa5c3729bc7eba5de13",
+      "bytes": 25080880
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/_fathomdb.pyi",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb/_fathomdb.pyi",
+      "sha256": "10c63059ed0d2632a3c3fcf6660dae9def5cc5c589509baf96edd1709f7803ff",
+      "bytes": 42280
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/_sdk_context_pack.py",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb/_sdk_context_pack.py",
+      "sha256": "8713a379f0e7e2377b84799705b0bb6961479d6162cd36f506c058e7462909ee",
+      "bytes": 9865
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/_sdk_evidence.py",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb/_sdk_evidence.py",
+      "sha256": "42eea501bb0ca0fcf68d021fec4a4b3ed5f01ffcf0348f6a4b2c3d3e9ecf52d2",
+      "bytes": 33312
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/_sdk_graph.py",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb/_sdk_graph.py",
+      "sha256": "16e4d99981476d51683e758b1aa7f63238b0b931381ca2ce0201b6f2c6a9f062",
+      "bytes": 31159
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/_sdk_instrumentation.py",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb/_sdk_instrumentation.py",
+      "sha256": "1197406b1635c76fc0a135c664ba1c3ba5bce731e831d85858ce2c3d5fe868ce",
+      "bytes": 1951
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/_sdk_open.py",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb/_sdk_open.py",
+      "sha256": "33303212709f8ec33a9855a6234f18f3a22bb2f37d665b8940e970ae75c5fcd6",
+      "bytes": 18977
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/_sdk_projection.py",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb/_sdk_projection.py",
+      "sha256": "76122bb7ca252c98f50ce4ee088bd76fde0352e9aef610b086b3084c22edee46",
+      "bytes": 4072
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/_sdk_search.py",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb/_sdk_search.py",
+      "sha256": "2ed19e8360af842d257927699e453986ba645ef04ed34ea994e3d9356a0d391a",
+      "bytes": 37254
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/_sdk_write.py",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb/_sdk_write.py",
+      "sha256": "60c4e87f43ffece54b0041ca7afe0e92cae3d5968780cb8cc46a47966abe6811",
+      "bytes": 7581
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/admin.py",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb/admin.py",
+      "sha256": "2ee00cb15e9444923f2b7feeffd3cc614241c95d1d658fa12c5d49354e4fa808",
+      "bytes": 1847
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/config.py",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb/config.py",
+      "sha256": "99c9d3cc19ff0bc845d15942455a3961be728ceab21b6a7d54a3442fe16b18bf",
+      "bytes": 5417
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/engine.py",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb/engine.py",
+      "sha256": "42c001e618fefc80dfe8539a55c268cea73b280770fbc5a7d2dcc38c309d5827",
+      "bytes": 35088
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/errors.py",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb/errors.py",
+      "sha256": "9dd9f731f6e95d2aa5bfbf1ec1635b69ad2e68b69d419e2d5ad3414602203f38",
+      "bytes": 12902
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/filter.py",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb/filter.py",
+      "sha256": "37d9d1d5b08936158bbdcc114a2cf5695f39a7f8e4bff91490e4727a87d5d020",
+      "bytes": 8039
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/graph.py",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb/graph.py",
+      "sha256": "d9012fb090f53a8f89d0c4a4f86bc8c3f45102f831fcf46d043d98b48e2155c6",
+      "bytes": 19527
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/maintenance.py",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb/maintenance.py",
+      "sha256": "bc9f3cad1eb8836e5020820f5262597fb2654ede6afd836c482dd37b91c4730f",
+      "bytes": 2277
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/read.py",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb/read.py",
+      "sha256": "1746f815fb5fc9a93a735ecd80e8e2137d1aa6f88a98a6ce80a51b0bfbc6333f",
+      "bytes": 30529
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/types.py",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb/types.py",
+      "sha256": "1ce72b2787f025e0268a7c13750a8fc7adb9c777fbb7bbd31a8f417ec28b6f7f",
+      "bytes": 64468
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb-0.8.36.dist-info/INSTALLER",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb-0.8.36.dist-info/INSTALLER",
+      "sha256": "ceebae7b8927a3227e5303cf5e0f1f7b34bb542ad7250ac03fbcde36ec2f1508",
+      "bytes": 4
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb-0.8.36.dist-info/METADATA",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb-0.8.36.dist-info/METADATA",
+      "sha256": "80d3f1450101118467ad689f361d55b484bcb068b08569adc07290bd648c9962",
+      "bytes": 10409
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb-0.8.36.dist-info/RECORD",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb-0.8.36.dist-info/RECORD",
+      "sha256": "4c8c1fbdd4501b47846240f82eddd1cdf65f52050e3486db515f81fc5d78c299",
+      "bytes": 3356
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb-0.8.36.dist-info/REQUESTED",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb-0.8.36.dist-info/REQUESTED",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb-0.8.36.dist-info/WHEEL",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb-0.8.36.dist-info/WHEEL",
+      "sha256": "e71f1a82eb89da5cd30d3407c0e5e6d5eefb7f9f982411032c50b3793fdede1a",
+      "bytes": 108
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb-0.8.36.dist-info/direct_url.json",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb-0.8.36.dist-info/direct_url.json",
+      "sha256": "7cf4287c0d438aea75ad33c81229ab68d77989a54083c702a136433ddf99eb53",
+      "bytes": 297
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb-0.8.36.dist-info/licenses/LICENSE",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb-0.8.36.dist-info/licenses/LICENSE",
+      "sha256": "b01cbdea4599629cb55d0de59477cdbd8b1480fa6cdef64e6e3cbb4ca01f313e",
+      "bytes": 1078
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb-0.8.36.dist-info/sboms/fathomdb-py.cyclonedx.json",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/fathomdb-0.8.36.dist-info/sboms/fathomdb-py.cyclonedx.json",
+      "sha256": "4199a7dce5752e4851e0a4d37a228f674e4458320323c02a715903c53081d9ba",
+      "bytes": 381817
+    },
+    {
+      "original": "/mnt/data/worktrees/fathomdb-0.8.37/.cache/agent/python-native.json",
+      "retained": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-30/qualified-control-runtime/qualified-owned-receipt.json",
+      "sha256": "879087691b961c97bd88230594bcdbf7ca49e991ff4d759a7db9e3721810c051",
+      "bytes": 1025
+    }
+  ],
+  "total_bytes": 25869652
+}

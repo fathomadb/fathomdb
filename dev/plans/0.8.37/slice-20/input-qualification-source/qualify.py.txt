@@ -1,0 +1,93 @@
+from pathlib import Path
+import json,hashlib,tarfile,re,collections,os
+os.environ['TOKENIZERS_PARALLELISM']='false'
+from tokenizers import Tokenizer,__version__ as tokversion
+root=Path('/mnt/data/worktrees/fathomdb-0.8.37');base=root/'data/0.8.37/slice-20/inputs/qasper-source'
+def sha(b):return hashlib.sha256(b).hexdigest()
+def stable(*parts):return sha('|'.join(parts).encode())[:24]
+archives={}
+for name in ('qasper-train-dev-v0.3.tgz','qasper-test-and-evaluator-v0.3.tgz'):
+ with tarfile.open(base/name) as t:
+  for m in t.getmembers():
+   if m.isfile() and m.name in ('qasper-train-v0.3.json','qasper-dev-v0.3.json','qasper-test-v0.3.json'):
+    b=t.extractfile(m).read();archives[m.name]={'data':json.loads(b),'sha256':sha(b),'archive':name}
+tokenfile=Path('/home/coreyt/.cache/fathomdb/reranker/0290849b0459/tokenizer.json');tokenizer=Tokenizer.from_file(str(tokenfile));tokenizer.no_truncation();tokenizer.no_padding()
+allq={};alias={};papers=[];candidates=[];reject=collections.Counter();by_split=collections.defaultdict(collections.Counter)
+for member,source in archives.items():
+ split='train' if '-train-' in member else 'dev' if '-dev-' in member else 'test'
+ for pid,p in source['data'].items():
+  family=re.sub(r'v\d+$','',pid.strip())
+  chunks=[p['title'],p['abstract']]
+  for section in p['full_text']:
+   chunks.append(section['section_name'] if section['section_name'] is not None else '');chunks.extend(section['paragraphs'])
+  chunks.extend(x['caption'] for x in p['figures_and_tables'])
+  assert all(isinstance(x,str) for x in chunks)
+  body='\n\n'.join(chunks);bb=body.encode();tokcount=len(tokenizer.encode(body,add_special_tokens=False).ids)
+  paper={'paper_id':pid,'family':family,'split':split,'member':member,'body_sha256':sha(bb),'body_bytes':len(bb),'body_tokens':tokcount,'section_count':len(p['full_text']),'caption_count':len(p['figures_and_tables'])}
+  papers.append(paper);safe=0<len(bb)<=65536 and tokcount<=16384
+  for qa in p['qas']:
+   qid=qa['question_id'];key=pid+':'+qid;allq[key]={'paper':pid,'family':family,'question':qa['question']}
+   alias[qid]=key;alias[key]=key
+   for ai,_ in enumerate(qa['answers']):alias[stable('qasper',pid,qid,str(ai))]=key
+   qtok=len(tokenizer.encode(qa['question'],add_special_tokens=False).ids)
+   answers=qa['answers'];flags=[a.get('answer',{}).get('unanswerable') for a in answers]
+   if not safe:reject['paper_outside_body_envelope']+=1;continue
+   if qtok>128 or not qa['question'].strip():reject['query_outside_envelope']+=1;continue
+   if not flags or any(type(v) is not bool for v in flags):reject['missing_boolean_human_flag']+=1;continue
+   if len(set(flags))!=1:reject['contradictory_human_flags']+=1;continue
+   label=not flags[0];spans=[];valid=True
+   if label:
+    for annotation in answers:
+     evidence=annotation['answer'].get('evidence')
+     if not isinstance(evidence,list) or not evidence or any(not isinstance(e,str) or not e for e in evidence):valid=False;break
+     for e in evidence:
+      index=body.find(e)
+      if index<0:valid=False;break
+      start=len(body[:index].encode());end=start+len(e.encode());assert bb[start:end].decode()==e
+      spans.append({'start':start,'end':end,'text_sha256':sha(e.encode()),'annotation_id':str(annotation['annotation_id'])})
+     if not valid:break
+   if not valid:reject['positive_evidence_not_exact_in_rendered_body']+=1;continue
+   c={**paper,'question_id':qid,'question_key':key,'question_sha256':sha(qa['question'].encode()),'query_tokens':qtok,'answerable':label,'human_flag_path':'/qas/*/answers/*/answer/unanswerable','annotation_ids':[str(a['annotation_id']) for a in answers],'evidence_spans':spans,'evidence_is_original_human':True}
+   candidates.append(c);by_split[split]['positive' if label else 'negative']+=1
+# Known portable run/config consumption: exact upstream and normalized QA IDs; corpus IDs alone do not count.
+consumed=set();matches=[];files=list((root/'experiments/runs').glob('*/*.json'))+list((root/'experiments/configs').rglob('*.json'))
+def walk(v):
+ if isinstance(v,str):yield v
+ elif isinstance(v,list):
+  for x in v:yield from walk(x)
+ elif isinstance(v,dict):
+  for x in v.values():yield from walk(x)
+for p in files:
+ try:d=json.loads(p.read_text())
+ except (ValueError,OSError):continue
+ found={alias[s] for s in walk(d) if s in alias}
+ if found:consumed.update(found);matches.append({'path':str(p),'sha256':sha(p.read_bytes()),'matched_question_keys':sorted(found),'kind':'run' if '/runs/' in str(p) else 'config_reference_not_execution_proof'})
+# Actual run matches exclude; config-only hits remain disclosed, not assumed executed.
+runkeys={k for m in matches if m['kind']=='run' for k in m['matched_question_keys']};excluded_families={allq[k]['family'] for k in runkeys}
+# Full-body duplicate/arxiv version links define source families without boilerplate links.
+family_parent={p['family']:p['family'] for p in papers}
+def find(x):
+ while family_parent[x]!=x:family_parent[x]=family_parent[family_parent[x]];x=family_parent[x]
+ return x
+bodies={}
+for p in papers:
+ f=p['family']
+ if p['body_sha256'] in bodies:family_parent[find(f)]=find(bodies[p['body_sha256']])
+ else:bodies[p['body_sha256']]=f
+splits=collections.defaultdict(set)
+for p in papers:splits[find(p['family'])].add('heldout' if p['split']=='test' else 'development')
+excluded_families={find(f) for f in excluded_families}|{f for f,s in splits.items() if len(s)>1}
+groups=collections.defaultdict(list)
+for c in candidates:
+ f=find(c['family']);c['family']=f
+ if f not in excluded_families:groups[f].append(c)
+# One primary per family: deterministic seed/hash ranking, prioritize scarce negatives.
+selected=[]
+for f,cs in groups.items():
+ negatives=[c for c in cs if not c['answerable']];choices=negatives or cs
+ selected.append(min(choices,key=lambda c:sha(('s20-input-v1|'+c['question_key']).encode())))
+selected.sort(key=lambda c:c['family'])
+cohorts={s:[c for c in selected if ('heldout' if c['split']=='test' else 'development')==s] for s in ('development','heldout')}
+summary={'status':'PROSPECTIVE_INPUT_CANDIDATE_REQUIRES_INDEPENDENT_REVIEW_BEFORE_LOCK','no_policy_selected':True,'license_card_sha256':sha((base/'README.md').read_bytes()),'license':'CC-BY-4.0','source_archives':[{ 'path':str(base/n),'sha256':sha((base/n).read_bytes())} for n in ('qasper-train-dev-v0.3.tgz','qasper-test-and-evaluator-v0.3.tgz')],'members':[{k:v for k,v in src.items() if k!='data'}|{'name':n,'papers':len(src['data'])} for n,src in archives.items()],'tokenizer':{'path':str(tokenfile),'sha256':sha(tokenfile.read_bytes()),'python_tokenizers_version':tokversion,'truncation':False,'padding':False,'special_tokens':False,'model_inference':False},'render_rule':'verbatim title, abstract, every full_text section_name then paragraphs, every figure/table caption; join all strings with two newlines; null section headings become empty string; no strip/truncation','paper_count':len(papers),'paper_envelope_count':sum(0<p['body_bytes']<=65536 and p['body_tokens']<=16384 for p in papers),'eligible_qa_counts_by_split':{s:dict(v) for s,v in by_split.items()},'rejections':dict(reject),'known_portable_run_config_files_checked':len(files),'known_qa_consumption_matches':matches,'consumed_run_question_count':len(runkeys),'excluded_family_count':len(excluded_families),'family_rule':'arxiv paper ID with trailing vN removed; union exact rendered full-body hash; one primary query/family; official train+dev development, official test heldout; cross-role families excluded','selection_rule':'within each family choose an eligible unanimous-human-negative if present, otherwise eligible unanimous-positive; choose min SHA256(s20-input-v1|paper_id:question_id); no model/policy/answer text selection','cohort_counts':{s:dict(collections.Counter('positive' if c['answerable'] else 'negative' for c in cs)) for s,cs in cohorts.items()},'performance_token_buckets':dict(collections.Counter('<=512' if p['body_tokens']<=512 else '513..2048' if p['body_tokens']<=2048 else '2049..4096' if p['body_tokens']<=4096 else '4097..8192' if p['body_tokens']<=8192 else '8193..16384' for p in papers if 0<p['body_bytes']<=65536 and p['body_tokens']<=16384)),'full_qa_candidates_sha256':sha(json.dumps(candidates,sort_keys=True).encode()),'cohort_sha256':{s:sha(json.dumps(cs,sort_keys=True).encode()) for s,cs in cohorts.items()},'limits':['Known portable metadata is not proof of no worldwide/pretraining exposure','Small negative cohort is not a power guarantee; report inconclusive if guardrail cannot be established','No decoder-generated answers or inferred negatives; labels copy unanimous explicit human flags only']}
+for n,d in [('summary',summary),('papers',papers),('cohorts',cohorts),('qa-candidates',candidates)]:Path('/tmp/fathomdb-037-qasper-'+n+'.json').write_text(json.dumps(d,indent=2)+'\n')
+print(json.dumps(summary,indent=2))

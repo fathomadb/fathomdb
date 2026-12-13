@@ -1,0 +1,24 @@
+{
+  "status": "PASS_SOURCE_HUMAN_LABEL_BYTE_SPAN_TOKEN_FAMILY_VALIDATION",
+  "quality_rows": 1075,
+  "human_evidence_spans": 2067,
+  "roles": {
+    "development": {
+      "rows": 375,
+      "families": 375,
+      "sha256": "849b71ee1b0db9793a617df935cfab6e351c087f2b68b5f6eaaa3061c8562aa1"
+    },
+    "heldout": {
+      "rows": 700,
+      "families": 700,
+      "sha256": "39508033113b914507d60075010f347bcf149d74b0d830856c6462847a08f435"
+    },
+    "performance": {
+      "rows": 80,
+      "families": 80,
+      "sha256": "ab4f979902c51f63d5ae376d908cbdb8d04e23df3bdae93669cc30d52c073bcb"
+    }
+  },
+  "model_inference": false,
+  "quality_scores_computed": false
+}

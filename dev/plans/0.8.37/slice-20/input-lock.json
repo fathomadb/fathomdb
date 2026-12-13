@@ -1,0 +1,120 @@
+{
+  "status": "LOCKED_BEFORE_POLICY_SELECTION",
+  "official_test_only": false,
+  "partition": "prospective internal family-stratified partition of all official splits; no outcomes inspected",
+  "primary_rule": "negative-priority one human-qualified question/family; min SHA256(s20-input-v1|paper_id:question_id)",
+  "role_order": "SHA256(qasper-s20-family-role-v1|family); positives dev first250/test next500; negatives dev first125/test next200",
+  "no_policy_selected": true,
+  "model_inference": false,
+  "license_card_sha256": "da348d3f8277f8a93ca397941f6a525433e282858b1c0562aed3f667d8e55b05",
+  "source_archives": [
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/inputs/qasper-source/qasper-train-dev-v0.3.tgz",
+      "sha256": "a28fdf966db827bcee3d873107d6b6669864fb7ca8fbf73a192f5e39191bdb5a"
+    },
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/inputs/qasper-source/qasper-test-and-evaluator-v0.3.tgz",
+      "sha256": "72a52a41193e2838b8074f80ac074b94f956b84886c36a61c58a7df4171bdd72"
+    }
+  ],
+  "tokenizer": {
+    "path": "/home/coreyt/.cache/fathomdb/reranker/0290849b0459/tokenizer.json",
+    "sha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+    "python_tokenizers_version": "0.20.4",
+    "truncation": false,
+    "padding": false,
+    "special_tokens": false,
+    "model_inference": false
+  },
+  "render_rule": "verbatim title, abstract, every full_text section_name then paragraphs, every figure/table caption; join all strings with two newlines; null section headings become empty string; no strip/truncation",
+  "legacy_mapping": {
+    "path": "/home/coreyt/projects/fathomdb/data/corpus-data/eval/qasper_qa.jsonl",
+    "sha256": "299866fc33f496adc8da78b5e7c3d6a9f5f01f9f7b774f8769a4d464409239c1",
+    "actual_legacy_qa_ids_resolved": 7993,
+    "unresolved_annotation_rows": 0,
+    "ambiguous_same_paper_question_text_annotation_rows": 8,
+    "ambiguous_mapping_rule": "Map each actual legacy ID to all original matching questions within its exact metadata.paper family; all are same source family, so no consumption exclusion is lost",
+    "portable_files_checked": 432,
+    "known_refs": [],
+    "known_consumed_paper_families": 0,
+    "prior_normalized_abstract_ingest_disclosed": true,
+    "does_not_prove_worldwide_unseen": true
+  },
+  "cohorts": {
+    "development": {
+      "rows": 375,
+      "families": 375,
+      "positive": 250,
+      "negative": 125,
+      "sha256": "849b71ee1b0db9793a617df935cfab6e351c087f2b68b5f6eaaa3061c8562aa1",
+      "bytes": 9752519,
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/inputs/locked-v1/development.jsonl"
+    },
+    "heldout": {
+      "rows": 700,
+      "families": 700,
+      "positive": 500,
+      "negative": 200,
+      "sha256": "39508033113b914507d60075010f347bcf149d74b0d830856c6462847a08f435",
+      "bytes": 18440069,
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/inputs/locked-v1/heldout.jsonl"
+    }
+  },
+  "files": [
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/inputs/locked-v1/development.jsonl",
+      "sha256": "849b71ee1b0db9793a617df935cfab6e351c087f2b68b5f6eaaa3061c8562aa1",
+      "payload_external_only": true
+    },
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/inputs/locked-v1/heldout.jsonl",
+      "sha256": "39508033113b914507d60075010f347bcf149d74b0d830856c6462847a08f435",
+      "payload_external_only": true
+    }
+  ],
+  "performance": {
+    "buckets": {
+      "2049..4096": {
+        "available_families": 217,
+        "selected_query_blocks": 20,
+        "exact20": true
+      },
+      "4097..8192": {
+        "available_families": 446,
+        "selected_query_blocks": 20,
+        "exact20": true
+      },
+      "513..2048": {
+        "available_families": 26,
+        "selected_query_blocks": 20,
+        "exact20": true
+      },
+      "8193..16384": {
+        "available_families": 73,
+        "selected_query_blocks": 20,
+        "exact20": true
+      }
+    },
+    "path": "/tmp/fathomdb-037-qasper-lock-draft/performance.jsonl",
+    "sha256": "ab4f979902c51f63d5ae376d908cbdb8d04e23df3bdae93669cc30d52c073bcb",
+    "bytes": 1924477,
+    "heldout_source_family_overlap": 0,
+    "quality_labels_included": false,
+    "candidate_pool_lock": "not yet selected; this freezes document/query families and lengths, not search ranking gold",
+    "short_control": "original full-paper pool has only one<=512body; do not replicate to20; existing synthetic1k short workload stays distinct"
+  },
+  "quality_limits": {
+    "heldout_negative_count": 200,
+    "zero_discordance_cp_upper_025": 0.018275340355136227,
+    "not_power_guarantee": true,
+    "heldout_count_is_under_500_class_budget": true,
+    "official_test_only_claim": false
+  },
+  "approval": "dev/steward/steward-ledger.jsonl seq-428",
+  "locked_epoch": 1797186225.1648765,
+  "eligible_domain": "EACH_QUALITY_CASE_OWN_SOURCE_PAPER_ONLY",
+  "all_paper_search_no_answer_claim_authorized": false,
+  "quality_promotion": "R3 only within explicitly locked per-paper domain; broad hit@10/end-to-end claim remains separately unverified",
+  "cap_stride_policy_selected": false,
+  "license_card_retained_path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/inputs/qasper-source/license-card.txt"
+}

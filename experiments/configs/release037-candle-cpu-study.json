@@ -1,0 +1,39 @@
+{
+  "schema_version": "release037.candle-study.run.v1",
+  "base_plan": {
+    "path": "/mnt/data/worktrees/fathomdb-0.8.37/experiments/configs/release037-mechanical-cpu.json",
+    "sha256": "5e6b142e015184abc6815992b74baa0ad082ec32f814b34438ecaf528592fa9e"
+  },
+  "old_store": {
+    "path": "/tmp/fathomdb-037-m02-m03-seq426/store.sqlite",
+    "sha256": "9cac7e4cf755c9e6cd8b327cabaf7a36fcb6e66e3973c7f2205aec0beacaa4b0"
+  },
+  "runner": {
+    "path": "/mnt/data/worktrees/fathomdb-0.8.37/experiments/candle_cpu_study.py",
+    "sha256": "c2b2a6cdf3030d15999b47bad910c460bec63c0c229cfb314530b7b432b5ccea"
+  },
+  "wall_seconds": 3600,
+  "grid": {
+    "C0": {
+      "batch": false,
+      "threads": 2,
+      "pool": 5
+    },
+    "C1": {
+      "batch": true,
+      "threads": 2,
+      "pool": 5
+    },
+    "C2": {
+      "batch": true,
+      "threads": 1,
+      "pool": 5
+    },
+    "C3": {
+      "batch": true,
+      "threads": 2,
+      "pool": 2
+    }
+  },
+  "memory_ceiling_bytes": null
+}

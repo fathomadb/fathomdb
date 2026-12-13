@@ -1,0 +1,98 @@
+from pathlib import Path
+import json,hashlib,re,collections
+import tokenizers
+from tokenizers import Tokenizer
+ROOT=Path('/mnt/data/worktrees/fathomdb-0.8.37')
+SOURCE=ROOT/'data/0.8.37/slice-20/inputs/qasper-source'
+OUT=Path('/tmp/fathomdb-037-qasper-lock-draft');OUT.mkdir(exist_ok=True)
+def digest(v):return hashlib.sha256(v).hexdigest()
+def norm(v):return re.sub(r'\s+',' ',v).strip()
+def render(p):
+ parts=[p['title'],p['abstract']]
+ for sec in p['full_text']:
+  parts.append('' if sec['section_name'] is None else sec['section_name']);parts.extend(sec['paragraphs'])
+ parts.extend(x['caption'] for x in p['figures_and_tables'])
+ assert all(isinstance(x,str) for x in parts)
+ return '\n\n'.join(parts)
+# Prior qualification retained only metadata; original payloads remain authoritative.
+import tarfile
+papers={}
+for name in ('qasper-train-dev-v0.3.tgz','qasper-test-and-evaluator-v0.3.tgz'):
+ with tarfile.open(SOURCE/name) as t:
+  for m in t.getmembers():
+   if m.isfile() and m.name in ('qasper-train-v0.3.json','qasper-dev-v0.3.json','qasper-test-v0.3.json'):
+    for pid,p in json.load(t.extractfile(m)).items():assert pid not in papers;papers[pid]=(m.name,p)
+candidates=json.loads(Path('/tmp/fathomdb-037-qasper-qa-candidates.json').read_text());pmeta=json.loads(Path('/tmp/fathomdb-037-qasper-papers.json').read_text());summary=json.loads(Path('/tmp/fathomdb-037-qasper-summary.json').read_text())
+# Resolve actual legacy IDs by (paper metadata, question text), not assumed ID formulas.
+source_text=collections.defaultdict(list)
+for pid,(member,p) in papers.items():
+ for qi,q in enumerate(p['qas']):source_text[(pid,norm(q['question']))].append((qi,q['question_id']))
+legacy=Path('/home/coreyt/projects/fathomdb/data/corpus-data/eval/qasper_qa.jsonl');aliases={};text_aliases=collections.defaultdict(set);unresolved=0;ambiguous=0
+for line in legacy.open():
+ q=json.loads(line);pid=str(q['metadata']['thread_id']);matches=source_text.get((pid,norm(q['question'])),[])
+ if not matches:unresolved+=1;continue
+ if len(matches)>1:ambiguous+=1
+ keys={pid+':'+m[1] for m in matches};aliases[q['qa_id']]=keys;text_aliases[norm(q['question'])].update(keys)
+def strings(v):
+ if isinstance(v,str):yield v
+ elif isinstance(v,list):
+  for x in v:yield from strings(x)
+ elif isinstance(v,dict):
+  for x in v.values():yield from strings(x)
+files=list((ROOT/'experiments/runs').glob('*/*.json'))+list((ROOT/'experiments/configs').rglob('*.json'));consumed=set();refs=[]
+for file in files:
+ try:d=json.loads(file.read_text())
+ except (ValueError,OSError):continue
+ hits=set()
+ for s in strings(d):
+  if s in aliases:hits.update(aliases[s])
+  if norm(s) in text_aliases:hits.update(text_aliases[norm(s)])
+ if hits:
+  kind='actual_run_metadata' if '/runs/' in str(file) else 'config_only_not_execution_proof'
+  refs.append({'path':str(file),'sha256':digest(file.read_bytes()),'match_count':len(hits),'kind':kind})
+  if kind=='actual_run_metadata':consumed.update(k.split(':',1)[0] for k in hits)
+# Existing qualifier family keys already unioned exact full-body duplicates and arxiv versions.
+groups=collections.defaultdict(list)
+for c in candidates:
+ if c['paper_id'] not in consumed:groups[c['family']].append(c)
+primary=[]
+for family,cs in groups.items():
+ choices=[x for x in cs if not x['answerable']] or cs
+ primary.append(min(choices,key=lambda x:digest(('s20-input-v1|'+x['question_key']).encode())))
+by_label={label:sorted([x for x in primary if x['answerable']==label],key=lambda x:digest(('qasper-s20-family-role-v1|'+x['family']).encode())) for label in (True,False)}
+assert len(by_label[True])>=750 and len(by_label[False])>=325
+selection={'development':by_label[True][:250]+by_label[False][:125],'heldout':by_label[True][250:750]+by_label[False][125:325]}
+assert not ({x['family'] for x in selection['development']}&{x['family'] for x in selection['heldout']})
+meta={'status':'DRAFT_PENDING_ROOT_INDEPENDENT_REVIEW_BEFORE_POLICY_SELECTION','official_test_only':False,'partition':'prospective internal family-stratified partition of all official splits; no outcomes inspected','primary_rule':'negative-priority one human-qualified question/family; min SHA256(s20-input-v1|paper_id:question_id)','role_order':'SHA256(qasper-s20-family-role-v1|family); positives dev first250/test next500; negatives dev first125/test next200','no_policy_selected':True,'model_inference':False,'license_card_sha256':summary['license_card_sha256'],'source_archives':summary['source_archives'],'tokenizer':summary['tokenizer'],'render_rule':summary['render_rule'],'legacy_mapping':{'path':str(legacy),'sha256':digest(legacy.read_bytes()),'actual_legacy_qa_ids_resolved':len(aliases),'unresolved_annotation_rows':unresolved,'ambiguous_same_paper_question_text_annotation_rows':ambiguous,'ambiguous_mapping_rule':'Map each actual legacy ID to all original matching questions within its exact metadata.paper family; all are same source family, so no consumption exclusion is lost','portable_files_checked':len(files),'known_refs':refs,'known_consumed_paper_families':len(consumed),'prior_normalized_abstract_ingest_disclosed':True,'does_not_prove_worldwide_unseen':True},'cohorts':{},'files':[]}
+def enrich(c,quality=True):
+ member,p=papers[c['paper_id']];body=render(p);bb=body.encode();assert digest(bb)==c['body_sha256'] and len(bb)<=65536 and c['body_tokens']<=16384
+ qi=next(i for i,q in enumerate(p['qas']) if q['question_id']==c['question_id']);q=p['qas'][qi]
+ flags=[a['answer']['unanswerable'] for a in q['answers']];assert flags and all(type(x) is bool for x in flags) and len(set(flags))==1 and c['answerable']==(not flags[0])
+ row={'source_member':member,'paper_id':c['paper_id'],'family':c['family'],'question_id':c['question_id'],'question':q['question'],'body':body,'body_sha256':c['body_sha256'],'body_tokens':c['body_tokens'],'query_tokens':c['query_tokens'],'license':'CC-BY-4.0','license_card_sha256':summary['license_card_sha256']}
+ if quality:
+  spans=[];witnesses=[]
+  for ai,a in enumerate(q['answers']):
+   witnesses.append({'annotation_id':str(a['annotation_id']),'json_pointer':f'/{c["paper_id"]}/qas/{qi}/answers/{ai}/answer/unanswerable','value':a['answer']['unanswerable']})
+   if c['answerable']:
+    for ei,e in enumerate(a['answer']['evidence']):
+     startchar=body.index(e);start=len(body[:startchar].encode());end=start+len(e.encode());assert bb[start:end].decode()==e
+     spans.append({'start':start,'end':end,'text_sha256':digest(e.encode()),'annotation_id':str(a['annotation_id']),'source_json_pointer':f'/{c["paper_id"]}/qas/{qi}/answers/{ai}/answer/evidence/{ei}'})
+  row.update(answerable=c['answerable'],human_flag_witnesses=witnesses,evidence_spans=spans,evidence_occurrence_policy='earliest exact original evidence paragraph occurrence in rendered body')
+ return row
+for role,cs in selection.items():
+ rows=[enrich(c) for c in sorted(cs,key=lambda c:c['family'])];path=OUT/(role+'.jsonl');payload=''.join(json.dumps(x,ensure_ascii=False,sort_keys=True)+'\n' for x in rows).encode();path.write_bytes(payload);path.chmod(0o600)
+ meta['cohorts'][role]={'rows':len(rows),'families':len(set(x['family'] for x in rows)),'positive':sum(x['answerable'] for x in rows),'negative':sum(not x['answerable'] for x in rows),'sha256':digest(payload),'bytes':len(payload),'path':str(path)}
+ meta['files'].append({'path':str(path),'sha256':digest(payload),'payload_external_only':True})
+# Performance-only cohort excludes every heldout source family and contains no labels/evidence.
+heldout={x['family'] for x in selection['heldout']};perf=collections.defaultdict(list)
+for c in primary:
+ if c['family'] in heldout:continue
+ n=c['body_tokens'];bucket='<=512' if n<=512 else '513..2048' if n<=2048 else '2049..4096' if n<=4096 else '4097..8192' if n<=8192 else '8193..16384'
+ perf[bucket].append(c)
+perfrecord=[];buckets={}
+for bucket,cs in sorted(perf.items()):
+ picked=sorted(cs,key=lambda c:digest(('qasper-s20-performance-v1|'+c['family']).encode()))[:20]
+ rows=[enrich(c,quality=False)|{'bucket':bucket} for c in picked];perfrecord.extend(rows);buckets[bucket]={'available_families':len(cs),'selected_query_blocks':len(rows),'exact20':len(rows)==20}
+path=OUT/'performance.jsonl';payload=''.join(json.dumps(x,ensure_ascii=False,sort_keys=True)+'\n' for x in perfrecord).encode();path.write_bytes(payload);path.chmod(0o600);meta['performance']={'buckets':buckets,'path':str(path),'sha256':digest(payload),'bytes':len(payload),'heldout_source_family_overlap':0,'quality_labels_included':False,'candidate_pool_lock':'not yet selected; this freezes document/query families and lengths, not search ranking gold','short_control':'original full-paper pool has only one<=512body; do not replicate to20; existing synthetic1k short workload stays distinct'}
+meta['quality_limits']={'heldout_negative_count':200,'zero_discordance_cp_upper_025':1-.025**(1/200),'not_power_guarantee':True,'heldout_count_is_under_500_class_budget':True,'official_test_only_claim':False}
+(OUT/'lock-metadata.json').write_text(json.dumps(meta,indent=2)+'\n');print(json.dumps({k:v for k,v in meta.items() if k in ('status','legacy_mapping','cohorts','performance','quality_limits')},indent=2))

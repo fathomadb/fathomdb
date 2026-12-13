@@ -1,0 +1,22 @@
+{
+  "approval": "dev/steward/steward-ledger.jsonl seq-428",
+  "red": {
+    "initial_exit": 2,
+    "log": "/tmp/fathomdb-037-c30-red.log"
+  },
+  "red_regressions": [
+    "/tmp/fathomdb-037-c30-math-red.log",
+    "/tmp/fathomdb-037-c30-budget-red.log",
+    "/tmp/fathomdb-037-c30-review-red.log"
+  ],
+  "affected_green": {
+    "exit": 0,
+    "result": "78 passed",
+    "log": "/tmp/fathomdb-037-c30-review-green.log"
+  },
+  "ruff_exit": 0,
+  "pyright_exit": 0,
+  "independent_review": "APPROVE_AFTER_FIX1",
+  "full_native_qualification": "PENDING_COMBINED_SLICE20_INTEGRATION",
+  "campaign": "NOT_STARTED"
+}

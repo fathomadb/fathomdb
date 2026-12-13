@@ -1,0 +1,267 @@
+{
+  "schema_version": "measurement.plan.v3",
+  "plan_id": "release037-candle-study-per-config-v1",
+  "components": [
+    {
+      "id": "corpus",
+      "name": "Pinned synthetic sdk-1k fixture and literal target sanity checks, ranking unverified",
+      "kind": "corpus_gold"
+    },
+    {
+      "id": "engine",
+      "name": "Pinned Candle .36 projection runtime and idle/mixed Engine.search",
+      "kind": "fathomdb_engine_search"
+    },
+    {
+      "id": "storage",
+      "name": "Fresh1k plus isolated1k background and readonly original .36 store",
+      "kind": "fathomdb_storage"
+    },
+    {
+      "id": "metric",
+      "name": "Deterministic per-cell timing/resource/count reductions",
+      "kind": "deterministic_metric"
+    }
+  ],
+  "call_paths": [
+    {
+      "id": "candle-study-search",
+      "operation": "Engine.search",
+      "source_artifact_ids": [
+        "runner",
+        "stats",
+        "configuration",
+        "result",
+        "metrics"
+      ]
+    }
+  ],
+  "comparisons": [],
+  "metric_bindings": [
+    {
+      "id": "median_useful_items_per_second",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/median_useful_items_per_second",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "storage",
+        "metric"
+      ],
+      "execution_witness_ids": []
+    },
+    {
+      "id": "min_useful_items_per_second",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/min_useful_items_per_second",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "storage",
+        "metric"
+      ],
+      "execution_witness_ids": []
+    },
+    {
+      "id": "max_useful_items_per_second",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/max_useful_items_per_second",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "storage",
+        "metric"
+      ],
+      "execution_witness_ids": []
+    },
+    {
+      "id": "idle_M02_p95_ms",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/idle_M02_p95_ms",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "candle-timed-calls"
+      ]
+    },
+    {
+      "id": "idle_M03_p95_ms",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/idle_M03_p95_ms",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "candle-timed-calls"
+      ]
+    },
+    {
+      "id": "mixed_M02_p95_ms",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/mixed_M02_p95_ms",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "candle-timed-calls"
+      ]
+    },
+    {
+      "id": "mixed_M03_p95_ms",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/mixed_M03_p95_ms",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "candle-timed-calls"
+      ]
+    },
+    {
+      "id": "process_peak_rss_bytes",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/process_peak_rss_bytes",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "candle-timed-calls"
+      ]
+    },
+    {
+      "id": "max_binary_flips",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/max_binary_flips",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "candle-timed-calls"
+      ]
+    },
+    {
+      "id": "max_uncentered_l2",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/max_uncentered_l2",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "candle-timed-calls"
+      ]
+    },
+    {
+      "id": "timed_calls",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/timed_calls",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "candle-timed-calls"
+      ]
+    },
+    {
+      "id": "warmup_calls",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/warmup_calls",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "candle-timed-calls"
+      ]
+    },
+    {
+      "id": "literal_target_pass_calls",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/literal_target_pass_calls",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "candle-timed-calls"
+      ]
+    }
+  ],
+  "measurement_roots": [
+    {
+      "source_artifact_id": "metrics",
+      "json_pointers": [
+        "/median_useful_items_per_second",
+        "/min_useful_items_per_second",
+        "/max_useful_items_per_second",
+        "/idle_M02_p95_ms",
+        "/idle_M03_p95_ms",
+        "/mixed_M02_p95_ms",
+        "/mixed_M03_p95_ms",
+        "/process_peak_rss_bytes",
+        "/max_binary_flips",
+        "/max_uncentered_l2",
+        "/timed_calls",
+        "/warmup_calls",
+        "/literal_target_pass_calls"
+      ]
+    }
+  ],
+  "metric_exclusions": [],
+  "claims": [],
+  "execution_witness_bindings": []
+}

@@ -1,0 +1,40 @@
+from pathlib import Path
+import tarfile,json,hashlib,re,collections
+from tokenizers import Tokenizer
+SOURCE=Path('/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/inputs/qasper-source');DRAFT=Path('/tmp/fathomdb-037-qasper-lock-draft')
+def sha(b):return hashlib.sha256(b).hexdigest()
+meta=json.loads((DRAFT/'lock-metadata.json').read_text());papers={}
+for a in meta['source_archives']:
+ p=Path(a['path']);assert sha(p.read_bytes())==a['sha256']
+ with tarfile.open(p) as t:
+  for m in t.getmembers():
+   if m.isfile() and m.name in ('qasper-train-v0.3.json','qasper-dev-v0.3.json','qasper-test-v0.3.json'):
+    for pid,paper in json.load(t.extractfile(m)).items():papers[(m.name,pid)]=paper
+assert sha((SOURCE/'README.md').read_bytes())==meta['license_card_sha256']
+t=Tokenizer.from_file(meta['tokenizer']['path']);t.no_truncation();t.no_padding()
+allfamilies=set();rolefamilies={};result={};qcount=0;spancount=0
+for role in ('development','heldout','performance'):
+ p=DRAFT/(role+'.jsonl');b=p.read_bytes();expected=meta['cohorts'][role] if role!='performance' else meta['performance'];assert sha(b)==expected['sha256']
+ rows=[json.loads(x) for x in b.decode().splitlines()];families=[]
+ for row in rows:
+  paper=papers[(row['source_member'],row['paper_id'])]
+  sections=[s for sec in paper['full_text'] for s in ([sec['section_name'] or '']+sec['paragraphs'])]
+  body='\n\n'.join([paper['title'],paper['abstract']]+sections+[x['caption'] for x in paper['figures_and_tables']]);raw=body.encode();assert row['body']==body and row['body_sha256']==sha(raw) and len(raw)<=65536
+  assert row['body_tokens']==len(t.encode(body,add_special_tokens=False).ids)<=16384
+  q=next(q for q in paper['qas'] if q['question_id']==row['question_id']);assert row['question']==q['question'] and row['query_tokens']==len(t.encode(q['question'],add_special_tokens=False).ids)<=128
+  families.append(row['family']);assert row['family']==re.sub(r'v\d+$','',row['paper_id'])
+  if role!='performance':
+   flags=[a['answer']['unanswerable'] for a in q['answers']];assert flags and all(type(v)is bool for v in flags) and all(v==flags[0] for v in flags);assert row['answerable']==(not flags[0])
+   assert len(row['human_flag_witnesses'])==len(flags)
+   for i,w in enumerate(row['human_flag_witnesses']):
+    assert w['annotation_id']==str(q['answers'][i]['annotation_id']) and w['value']==flags[i]
+   expected_evidence=[(str(a['annotation_id']),e) for a in q['answers'] for e in a['answer']['evidence']] if row['answerable'] else []
+   assert len(expected_evidence)==len(row['evidence_spans'])
+   for span,(aid,e) in zip(row['evidence_spans'],expected_evidence):
+    assert raw[span['start']:span['end']].decode()==e and sha(e.encode())==span['text_sha256'] and span['annotation_id']==aid;spancount+=1
+   qcount+=1
+  else:assert not ({'answerable','human_flag_witnesses','evidence_spans'} & row.keys())
+ assert len(families)==len(set(families));rolefamilies[role]=set(families)
+ result[role]={'rows':len(rows),'families':len(set(families)),'sha256':sha(b)}
+assert not rolefamilies['development']&rolefamilies['heldout'];assert not rolefamilies['performance']&rolefamilies['heldout']
+print(json.dumps({'status':'PASS_SOURCE_HUMAN_LABEL_BYTE_SPAN_TOKEN_FAMILY_VALIDATION','quality_rows':qcount,'human_evidence_spans':spancount,'roles':result,'model_inference':False,'quality_scores_computed':False},indent=2))

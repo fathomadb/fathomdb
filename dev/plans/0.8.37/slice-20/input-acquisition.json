@@ -1,0 +1,52 @@
+{
+  "purpose": "seq-428 approved Slice20 pilot input setup; authoritative human labels, no model download",
+  "started_epoch": 1797185159.2639437,
+  "artifacts": [
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/inputs/qasper-source/qasper-train-dev-v0.3.tgz",
+      "url": "https://qasper-dataset.s3.us-west-2.amazonaws.com/qasper-train-dev-v0.3.tgz",
+      "final_url": "https://qasper-dataset.s3.us-west-2.amazonaws.com/qasper-train-dev-v0.3.tgz",
+      "bytes": 10835856,
+      "sha256": "a28fdf966db827bcee3d873107d6b6669864fb7ca8fbf73a192f5e39191bdb5a",
+      "headers": {
+        "Content-Length": "10835856",
+        "Last-Modified": "Fri, 25 Mar 2022 22:07:01 GMT",
+        "ETag": "\"b83437b72f7a13f2d00da079288769df\"",
+        "Content-Type": "application/gzip"
+      }
+    },
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/inputs/qasper-source/qasper-test-and-evaluator-v0.3.tgz",
+      "url": "https://qasper-dataset.s3.us-west-2.amazonaws.com/qasper-test-and-evaluator-v0.3.tgz",
+      "final_url": "https://qasper-dataset.s3.us-west-2.amazonaws.com/qasper-test-and-evaluator-v0.3.tgz",
+      "bytes": 3865061,
+      "sha256": "72a52a41193e2838b8074f80ac074b94f956b84886c36a61c58a7df4171bdd72",
+      "headers": {
+        "Content-Length": "3865061",
+        "Last-Modified": "Fri, 25 Mar 2022 22:06:49 GMT",
+        "ETag": "\"91e3efe0f6e2c787ed8b7d366ab85582\"",
+        "Content-Type": "application/gzip"
+      }
+    },
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/inputs/qasper-source/README.md",
+      "url": "https://huggingface.co/datasets/allenai/qasper/raw/main/README.md",
+      "final_url": "https://huggingface.co/datasets/allenai/qasper/raw/main/README.md",
+      "bytes": 9639,
+      "sha256": "da348d3f8277f8a93ca397941f6a525433e282858b1c0562aed3f667d8e55b05",
+      "headers": {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Length": "9639",
+        "X-Repo-Commit": "fdc9d8214fbab5dd782958601db4d678e6934a54",
+        "ETag": "\"81d9b74c7fcea81c566f529dac8e4858978f0952\""
+      }
+    }
+  ],
+  "finished_epoch": 1797185165.899896,
+  "license_card_archive": {
+    "original_acquisition_path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/inputs/qasper-source/README.md",
+    "retained_path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/inputs/qasper-source/license-card.txt",
+    "sha256": "61abbadfe4e1d74fec62a4bca89d9680161a148ece58b37904d1686b8737b4c5",
+    "reason": "verbatim upstream asset is text evidence, not a repository Markdown document"
+  }
+}

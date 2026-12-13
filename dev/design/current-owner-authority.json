@@ -245,10 +245,13 @@
         "dev/adr/ADR-0.8.25-eligibility-and-frozen-reads.md",
         "dev/adr/ADR-0.8.25-frozen-pagination-and-operational-state.md",
         "dev/adr/ADR-0.8.32-frozen-read-additive-stability-and-evidence-eligibility.md",
+        "dev/adr/ADR-0.8.37-bounded-ce-observations-windows.md",
         "dev/interfaces/rust.md"
       ],
       "implementation_witness": [
+        "src/rust/crates/fathomdb-engine/src/ce_observation.rs",
         "src/rust/crates/fathomdb-engine/src/lib.rs",
+        "src/rust/crates/fathomdb-engine/src/rerank/observed.rs",
         "src/rust/crates/fathomdb-engine/tests/test_hooks_core/slice18_retrieval_result_limits.rs"
       ],
       "evidence_only": []

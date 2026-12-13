@@ -100,6 +100,7 @@ pub(crate) struct SearchReaderWork {
     expand_depth: Option<u32>,
     snippet: Option<SnippetOptions>,
     graph_options: Option<Box<GraphArmOptions>>,
+    ce_options: Option<Box<crate::ce_observation::CeSearchOptions>>,
 }
 
 impl SearchReaderWork {
@@ -112,6 +113,15 @@ impl SearchReaderWork {
     /// Attaches opt-in graph-arm seeding and edge-traversal controls.
     pub(crate) fn with_graph_options(mut self, graph_options: Option<GraphArmOptions>) -> Self {
         self.graph_options = graph_options.filter(|opts| !opts.is_default()).map(Box::new);
+        self
+    }
+
+    pub(crate) fn with_ce_options(
+        mut self,
+        options: Option<crate::ce_observation::CeSearchOptions>,
+    ) -> Self {
+        self.ce_options =
+            options.filter(crate::ce_observation::CeSearchOptions::is_requested).map(Box::new);
         self
     }
 
@@ -164,6 +174,7 @@ impl SearchReaderWork {
             expand_depth,
             snippet: None,
             graph_options: None,
+            ce_options: None,
         }
     }
 
@@ -244,6 +255,7 @@ impl SearchReaderWork {
             expand_depth: None,
             snippet: None,
             graph_options: None,
+            ce_options: None,
         }
     }
 }
@@ -294,6 +306,7 @@ pub(crate) trait SearchOriginCapture: Sized {
         expanded: Option<SearchExpandResult>,
         degradations: Vec<ArmDegradation>,
         snippets: Option<Vec<SnippetV1>>,
+        ce_observations: Option<crate::ce_observation::CeObservations>,
     ) -> Result<Self::Output, SearchReaderError>;
 }
 
@@ -325,6 +338,7 @@ impl SearchOriginCapture for EvidenceCapture {
         _expanded: Option<SearchExpandResult>,
         degradations: Vec<ArmDegradation>,
         _snippets: Option<Vec<SnippetV1>>,
+        ce_observations: Option<crate::ce_observation::CeObservations>,
     ) -> Result<Self::Output, SearchReaderError> {
         #[cfg(any(test, feature = "test-hooks"))]
         self.before_sidecar.fire();
@@ -337,6 +351,7 @@ impl SearchOriginCapture for EvidenceCapture {
             degradations,
             snippets: None,
             hints: None,
+            ce_observations,
         };
         evidence::build_search_result(
             connection,

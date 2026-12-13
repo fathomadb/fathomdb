@@ -134,6 +134,18 @@ pub enum ModeArg {
     Hybrid,
 }
 
+/// Closed bounded CE window controls, intentionally unsupported by MCP search.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CeWindowArgs {
+    /// SDK sampled window cap; MCP refuses requests using this capability.
+    #[schemars(range(min = 1, max = 4))]
+    pub max_windows: u32,
+    /// SDK whole-query pair cap; MCP refuses requests using this capability.
+    #[schemars(range(min = 1, max = 160))]
+    pub max_total_pairs: u32,
+}
+
 /// `search` arguments.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -185,6 +197,12 @@ pub struct SearchArgs {
     pub freeze: Option<bool>,
     /// Reuse a previously minted `frozen_context` handle for exact frozen search.
     pub frozen_context: Option<String>,
+    /// CE observations are unsupported: use an SDK CE route. False preserves defaults.
+    #[serde(default, deserialize_with = "deserialize_search_view_flag")]
+    #[schemars(with = "bool", default = "bool::default")]
+    pub ce_observations: Option<bool>,
+    /// CE windows are unsupported: use an SDK CE route with explicit rerank depth.
+    pub ce_windows: Option<CeWindowArgs>,
 }
 
 /// `fetch` arguments.
@@ -1171,8 +1189,22 @@ enum SearchExecOutcome {
     Drifted,
 }
 
+fn reject_unsupported_ce(args: &SearchArgs) -> Result<(), ToolError> {
+    if let Some(windows) = &args.ce_windows {
+        if !(1..=4).contains(&windows.max_windows) || !(1..=160).contains(&windows.max_total_pairs)
+        {
+            return Err(ToolError::bad_argument("bounded CE window controls require SDK routes; max_windows 1..=4 and max_total_pairs 1..=160"));
+        }
+    }
+    if args.ce_observations == Some(true) || args.ce_windows.is_some() {
+        return Err(ToolError::bad_argument("CE observations/window reranking require SDK ordinary, frozen or evidence search; MCP search exposes no CE depth/pool controls"));
+    }
+    Ok(())
+}
+
 pub(crate) async fn search(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outcome {
     let args: SearchArgs = parse(arguments)?;
+    reject_unsupported_ce(&args)?;
     let store = resolve_store(ctx, args.store.as_deref())?;
     let max_tokens = max_tokens(ctx, args.max_tokens)?;
     let policy = ctx.shared.registry.store_policy(&store)?;
@@ -1190,6 +1222,8 @@ pub(crate) async fn search(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
                     && args.include_superseded.is_none()
                     && args.include_inactive.is_none()
                     && args.limit.is_none()
+                    && args.ce_observations.is_none()
+                    && args.ce_windows.is_none()
                     && args.explain.is_none()
                     && args.freeze.is_none()
                     && args.frozen_context.is_none();
@@ -2921,5 +2955,30 @@ mod compact_render_tests {
             assert_eq!(actual.structured, expected);
             assert_eq!(whole, (2 * json.len()).div_ceil(4) as u64);
         }
+    }
+}
+
+#[cfg(test)]
+mod ce_controls_tests {
+    use super::*;
+
+    #[test]
+    fn mcp_ce_controls_are_recognized_and_explicitly_refused_with_sdk_guidance() {
+        for value in [
+            serde_json::json!({"ce_observations": true}),
+            serde_json::json!({"ce_windows": {"max_windows": 2, "max_total_pairs": 40}}),
+        ] {
+            let args: SearchArgs = serde_json::from_value(value).unwrap();
+            let error = reject_unsupported_ce(&args).unwrap_err();
+            assert_eq!(error.code, "bad_argument");
+            assert!(error.message.contains("SDK"));
+        }
+        for value in [serde_json::json!({}), serde_json::json!({"ce_observations": false})] {
+            let args: SearchArgs = serde_json::from_value(value).unwrap();
+            assert!(reject_unsupported_ce(&args).is_ok());
+        }
+        assert!(serde_json::from_value::<SearchArgs>(serde_json::json!({"ce_observations": null}))
+            .is_err());
+        assert!(serde_json::from_value::<SearchArgs>(serde_json::json!({"ce_windows": {"max_windows": 2, "max_total_pairs": 40, "stride": 10}})).is_err());
     }
 }

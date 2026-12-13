@@ -50,9 +50,10 @@ pub use engine::Engine;
 mod maintenance;
 pub use error::{CudaErrorDetails, Error, ErrorKind, Result};
 pub use fathomdb_engine::{
-    CleanupResult, ErasureBlocker, ErasureLogicalState, ErasurePhase, ErasureServiceState,
-    ErasureStatus, MaintenanceError, PhysicalErasurePolicy, PhysicalErasureSelector, QueueResult,
-    WithdrawResult,
+    CeHitObservation, CeObservations, CePhase, CePoolSummary, CeScoreStatus, CeSearchOptions,
+    CeWindowOptions, CeWinnerSpan, CleanupResult, ErasureBlocker, ErasureLogicalState,
+    ErasurePhase, ErasureServiceState, ErasureStatus, MaintenanceError, PhysicalErasurePolicy,
+    PhysicalErasureSelector, QueueResult, WithdrawResult,
 };
 pub use maintenance::ErasureMaintenance;
 pub use options::{

@@ -104,6 +104,7 @@ pub(crate) fn read_projected_text_in_tx(
                 degradations: Vec::new(),
                 snippets: None,
                 hints: None,
+                ce_observations: None,
             });
         }
     }
@@ -151,6 +152,7 @@ pub(crate) fn read_projected_text_in_tx(
             degradations: Vec::new(),
             snippets: None,
             hints: None,
+            ce_observations: None,
         });
     }
     #[cfg(feature = "test-hooks")]
@@ -201,6 +203,7 @@ pub(crate) fn read_projected_text_in_tx(
         degradations: Vec::new(),
         snippets: None,
         hints: None,
+        ce_observations: None,
     })
 }
 
@@ -355,6 +358,7 @@ fn read_historical_projected_text(
         degradations: Vec::new(),
         snippets: None,
         hints: None,
+        ce_observations: None,
     })
 }
 

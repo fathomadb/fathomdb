@@ -1,3 +1,4 @@
+import { validateCeOptions, type CeWindowOptions } from "./ce.js";
 import type { NativeEngine } from "./binding.js";
 // Private evidence owner for the TypeScript SDK package root.
 import {
@@ -118,6 +119,8 @@ export interface EvidenceSearchRequestV1 {
   graphEdgeKinds?: readonly string[];
   graphEdgePredicates?: readonly PropertyPredicate[];
   hints?: boolean;
+  ceObservations?: boolean;
+  ceWindows?: CeWindowOptions;
 }
 
 export interface EvidenceResolveRequestV1 {
@@ -896,6 +899,8 @@ export async function searchWithEvidence(nativeEngine: NativeEngine, request: Ev
       "graphEdgeKinds",
       "graphEdgePredicates",
       "hints",
+      "ceObservations",
+      "ceWindows",
     ]);
     if (request.schemaVersion !== 1) {
       evidenceRequestError("unsupported_schema_version", "/schemaVersion");
@@ -941,6 +946,7 @@ export async function searchWithEvidence(nativeEngine: NativeEngine, request: Ev
     if (request.hints !== undefined && typeof request.hints !== "boolean") {
       throw new TypeError(`hints must be a boolean, got ${typeof request.hints}`);
     }
+    const ceWindowsJson = validateCeOptions(request.ceObservations, request.ceWindows, request.rerankDepth ?? 0);
     const graphOptions = validateAndEncodeGraphArmOptions({
       graphSeed: request.graphSeed,
       graphSeedK: request.graphSeedK,
@@ -959,6 +965,8 @@ export async function searchWithEvidence(nativeEngine: NativeEngine, request: Ev
         limit,
         graphOptions,
         request.hints,
+        request.ceObservations,
+        ceWindowsJson,
       ),
     );
     return mapNativeEvidenceSearch(result);

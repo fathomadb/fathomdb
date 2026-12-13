@@ -227,3 +227,5 @@ export type { PhysicalErasureSelector, ErasureLogicalState, ErasurePhase, Erasur
   ErasureStatus, QueueResult, WithdrawResult, CleanupResult } from "./maintenance.js";
 
 export type { StoredHeadCoverageV1, StoredHeadCoverageProfile, StoredHeadCoverageFraction, StoredHeadCoverageAvailable, StoredHeadCoverageUnavailable } from "./coverage.js";
+
+export type { CeWindowOptions, CeWinnerSpan, CeHitObservation, CePoolSummary, CeObservations, CeScoreStatus, CePhase } from "./ce.js";

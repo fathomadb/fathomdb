@@ -449,6 +449,7 @@ export interface NativeSearchResult {
   snippets?: NativeSnippetV1[] | null;
   /** Opt-in agent search hints sidecar; absent or null unless requested. */
   hints?: NativeHint[] | null;
+  ceObservationsJson?: string | null;
 }
 
 export interface NativeEvidenceSidecarEntryV1 {
@@ -979,6 +980,8 @@ export interface NativeEngine {
     snippet?: NativeSnippetOptions,
     graphOptions?: NativeGraphArmOptionsInput,
     hints?: boolean,
+    ceObservations?: boolean,
+    ceWindowsJson?: string,
   ): Promise<NativeSearchResult>;
   searchWithEvidence(
     query: string,
@@ -991,6 +994,8 @@ export interface NativeEngine {
     limit?: number,
     graphOptions?: NativeGraphArmOptionsInput,
     hints?: boolean,
+    ceObservations?: boolean,
+    ceWindowsJson?: string,
   ): Promise<NativeEvidenceSearchResultV1>;
   resolveEvidence(
     evidenceRef: string,
@@ -1027,6 +1032,8 @@ export interface NativeEngine {
     snippet?: NativeSnippetOptions,
     graphOptions?: NativeGraphArmOptionsInput,
     hints?: boolean,
+    ceObservations?: boolean,
+    ceWindowsJson?: string,
   ): Promise<NativeSearchResult>;
   // 0.8.18 Slice 5 (#5 vector-equivalence probe) — text-only/FTS-only path +
   // degraded-state observability.

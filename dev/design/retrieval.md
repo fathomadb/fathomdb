@@ -338,3 +338,29 @@ Ranked retrieval exposes an explicit, bounded result cardinality (steward ledger
 
 Historical 0.6.0 stage and two-branch descriptions remain available in Git but
 are not current authority.
+
+## Actual CE observations and sampled original-byte windows (0.8.37)
+
+[ADR-0.8.37](../adr/ADR-0.8.37-bounded-ce-observations-windows.md) governs the
+opt-in scoring carrier. `SearchReaderWork` carries immutable CE options through
+ordinary, frozen and evidence paths into one fusion kernel. `CeQueryContext`
+retains measured raw logits, status and exact sampled winner spans by full
+`RecordKey` within the same authorized reader snapshot. Seed and final CE
+populations are summarized before output truncation; work counters distinguish
+cache reuse, unique pairs and scorer API calls. Existing query/error events,
+slow detection, telemetry and explanation finalization use the shared wrapper.
+
+When controls are absent, the existing head-only scorer and offset-free
+`encode_batch_fast` path remain authoritative. Explicit window preparation
+uses a bounded tokenizer clone, original UTF-8 offsets and actual packed-length
+checks. Whole-query pair reservation precedes inference; graph reservations
+include conservative seed/final bounds without speculative cache credit.
+Failed/partial/unavailable inference cannot claim a sampled winner. Version
+locators distinguish node, edge and ownerless FTS namespaces; body digests and
+half-open byte ranges witness exact scored substrings. They do not replace
+artifact evidence authority or the stored-vector `SnippetV1.scored_bytes`.
+
+The fixed candidate policy has no automatic quality/promotion implication.
+Default remains head-only; no global exact ranking or engine abstention rule is
+introduced. The [shared contract](../interfaces/contracts/search-filter.md#6-opt-in-ce-observations-and-sampled-windows-0837)
+owns names, bounds, errors and the intentional MCP refusal.

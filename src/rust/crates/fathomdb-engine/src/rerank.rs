@@ -1,7 +1,10 @@
 use super::*;
-#[cfg(any(feature = "default-reranker", test, feature = "test-hooks"))]
+mod observed;
 use crate::fusion::RecordKey;
 use crate::fusion::{FusionHit, RankedHit};
+#[cfg(test)]
+use observed::{rerank_observed_with_scorer, score_pool_observed, summarize_pool, CePairScore};
+pub(crate) use observed::{try_rerank_observed, CeQueryContext};
 #[cfg(any(feature = "default-reranker", test, feature = "test-hooks"))]
 use std::collections::HashMap;
 
@@ -29,6 +32,16 @@ fn test_ce_scorers() -> &'static std::sync::Mutex<HashMap<String, TestCeScorerFn
     TEST_CE_SCORERS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
 }
 
+#[cfg(test)]
+type TestCeWindowPlannerFn =
+    std::sync::Arc<dyn Fn(&str, &str, u32) -> Vec<(u32, u32)> + Send + Sync>;
+#[cfg(test)]
+fn test_ce_windows() -> &'static std::sync::Mutex<HashMap<String, TestCeWindowPlannerFn>> {
+    static WINDOWS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, TestCeWindowPlannerFn>>> =
+        std::sync::OnceLock::new();
+    WINDOWS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
 /// RAII guard that uninstalls a query-scoped test cross-encoder scorer on drop.
 #[cfg(any(test, feature = "test-hooks"))]
 #[doc(hidden)]
@@ -40,6 +53,10 @@ pub struct TestCeScorerGuard {
 impl Drop for TestCeScorerGuard {
     fn drop(&mut self) {
         if let Ok(mut map) = test_ce_scorers().lock() {
+            map.remove(&self.query);
+        }
+        #[cfg(test)]
+        if let Ok(mut map) = test_ce_windows().lock() {
             map.remove(&self.query);
         }
     }
@@ -78,6 +95,19 @@ impl CeScorer for ClosureCeScorer {
         passages: &[&str],
     ) -> Result<Vec<f32>, Option<RerankerDevicePolicyError>> {
         Ok((self.0)(query, passages))
+    }
+
+    #[cfg(test)]
+    fn window_spans(
+        &self,
+        query: &str,
+        passage: &str,
+        max_windows: u32,
+    ) -> Result<Vec<(u32, u32)>, observed::CeObservationError> {
+        let planner = test_ce_windows().lock().unwrap().get(query).cloned().ok_or_else(|| {
+            observed::CeObservationError::Request("test window planner unavailable".into())
+        })?;
+        Ok(planner(query, passage, max_windows))
     }
 
     fn forced_cuda_runtime_error(&self) -> Option<RerankerDevicePolicyError> {
@@ -555,6 +585,15 @@ trait CeScorer {
         passages: &[&str],
     ) -> Result<Vec<f32>, Option<RerankerDevicePolicyError>>;
 
+    fn window_spans(
+        &self,
+        _query: &str,
+        _passage: &str,
+        _max_windows: u32,
+    ) -> Result<Vec<(u32, u32)>, observed::CeObservationError> {
+        Err(observed::CeObservationError::Request("window preparation unavailable".into()))
+    }
+
     fn forced_cuda_runtime_error(&self) -> Option<RerankerDevicePolicyError>;
 }
 
@@ -605,6 +644,22 @@ impl CeScorer for fathomdb_embedder::CandleTinyBertReranker {
         passages: &[&str],
     ) -> Result<Vec<f32>, Option<RerankerDevicePolicyError>> {
         self.score_batch(query, passages).map_err(|error| self.cuda_pool_error(&error))
+    }
+
+    fn window_spans(
+        &self,
+        query: &str,
+        passage: &str,
+        max_windows: u32,
+    ) -> Result<Vec<(u32, u32)>, observed::CeObservationError> {
+        fathomdb_embedder::CandleTinyBertReranker::window_spans(self, query, passage, max_windows)
+            .map_err(|error| match error {
+                fathomdb_embedder::RerankerWindowError::Tokenizer(_)
+                | fathomdb_embedder::RerankerWindowError::InvalidOffsets => {
+                    observed::CeObservationError::InvalidOutput
+                }
+                error => observed::CeObservationError::Request(error.to_string()),
+            })
     }
 
     fn forced_cuda_runtime_error(&self) -> Option<RerankerDevicePolicyError> {

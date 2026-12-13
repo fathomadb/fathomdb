@@ -83,6 +83,7 @@ from fathomdb.types import (
     SearchExpandResult,
     SearchFilter,
     SearchResult,
+    CeWindowOptions,
     SnippetOptions,
     SourceDependencyRegistrationV1,
     SourceDependencyV1,
@@ -442,6 +443,8 @@ class Engine:
         graph_edge_kinds: Sequence[str] | None = None,
         graph_edge_predicates: Sequence[PropertyPredicate] | None = None,
         hints: bool = False,
+        ce_observations: bool = False,
+        ce_windows: CeWindowOptions | None = None,
     ) -> SearchResult:
         """Hybrid search with optional CE reranking and optional graph-BFS arm.
 
@@ -514,6 +517,8 @@ class Engine:
             graph_edge_kinds=graph_edge_kinds,
             graph_edge_predicates=graph_edge_predicates,
             hints=hints,
+            ce_observations=ce_observations,
+            ce_windows=ce_windows,
         )
 
     def freeze_read_context(self, context: ReadContextV1) -> FrozenReadContextV1:
@@ -541,6 +546,8 @@ class Engine:
         graph_edge_kinds: Sequence[str] | None = None,
         graph_edge_predicates: Sequence[PropertyPredicate] | None = None,
         hints: bool = False,
+        ce_observations: bool = False,
+        ce_windows: CeWindowOptions | None = None,
     ) -> SearchResult:
         """Search under an Engine-authenticated frozen context.
 
@@ -566,6 +573,8 @@ class Engine:
             graph_edge_kinds=graph_edge_kinds,
             graph_edge_predicates=graph_edge_predicates,
             hints=hints,
+            ce_observations=ce_observations,
+            ce_windows=ce_windows,
         )
 
     def search_with_evidence(

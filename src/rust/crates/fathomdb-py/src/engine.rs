@@ -1,5 +1,17 @@
 use super::*;
 
+fn ce_options_from_json(
+    observations: bool,
+    windows_json: Option<&str>,
+) -> PyResult<fathomdb_engine::CeSearchOptions> {
+    let windows = windows_json.map(serde_json::from_str).transpose().map_err(|_| {
+        engine_error_to_py(RustEngineError::InvalidArgument {
+            msg: "invalid closed CE window options".into(),
+        })
+    })?;
+    Ok(fathomdb_engine::CeSearchOptions { observations, windows })
+}
+
 // ===== Engine =========================================================
 
 pub(super) fn optional_engine_config_value(
@@ -438,7 +450,7 @@ impl PyEngine {
         query, context, rerank_depth=0, use_graph_arm=false, alpha=0.3,
         pool_n=None, explain=false, limit=10, snippet=None,
         graph_seed="graph_fts", graph_seed_k=10, graph_edge_kinds=None, graph_edge_predicates=None,
-        hints=false
+        hints=false, ce_observations=false, ce_windows_json=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn search_frozen(
@@ -458,7 +470,10 @@ impl PyEngine {
         graph_edge_kinds: Option<Vec<String>>,
         graph_edge_predicates: Option<&Bound<'_, PyList>>,
         hints: bool,
+        ce_observations: bool,
+        ce_windows_json: Option<&str>,
     ) -> PyResult<PySearchResult> {
+        let ce_options = ce_options_from_json(ce_observations, ce_windows_json)?;
         let pool_n = pool_n.unwrap_or(rerank_depth);
         let engine = Arc::clone(&self.inner);
         let query = query.to_string();
@@ -471,7 +486,7 @@ impl PyEngine {
             graph_edge_predicates,
         )?;
         call_engine(py, move || {
-            engine.search_frozen_with_hints(
+            engine.search_frozen_with_ce_options(
                 &query,
                 &context,
                 usize::try_from(rerank_depth).unwrap_or(usize::MAX),
@@ -483,6 +498,7 @@ impl PyEngine {
                 snippet.as_ref(),
                 &graph_options,
                 hints,
+                &ce_options,
             )
         })
         .map(PySearchResult::from_rust)
@@ -493,7 +509,7 @@ impl PyEngine {
         query, context, rerank_depth=0, use_graph_arm=false, alpha=0.3,
         pool_n=0, include_explanation=false, limit=10,
         graph_seed="graph_fts", graph_seed_k=10, graph_edge_kinds=None, graph_edge_predicates=None,
-        hints=false
+        hints=false, ce_observations=false, ce_windows_json=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn search_with_evidence(
@@ -512,7 +528,10 @@ impl PyEngine {
         graph_edge_kinds: Option<Vec<String>>,
         graph_edge_predicates: Option<&Bound<'_, PyList>>,
         hints: bool,
+        ce_observations: bool,
+        ce_windows_json: Option<&str>,
     ) -> PyResult<PyEvidenceSearchResultV1> {
+        let ce_options = ce_options_from_json(ce_observations, ce_windows_json)?;
         let rerank_depth = u32::try_from(rerank_depth).map_err(|_| {
             engine_error_to_py(RustEngineError::InvalidArgument {
                 msg: "rerank_depth must be in 0..=4294967295".to_string(),
@@ -534,18 +553,23 @@ impl PyEngine {
             graph_edge_kinds,
             graph_edge_predicates,
         )?;
-        let request = RustEvidenceSearchRequestV1::new(query.to_string(), context.inner.clone())
-            .with_rerank_depth(rerank_depth)
-            .with_use_graph_arm(use_graph_arm)
-            .with_alpha(alpha)
-            .with_pool_n(pool_n)
-            .with_explain(include_explanation)
-            .with_limit(limit)
-            .with_graph_seed(graph_options.graph_seed)
-            .with_graph_seed_k(graph_options.graph_seed_k)
-            .with_graph_edge_kinds(graph_options.graph_edge_kinds)
-            .with_graph_edge_predicates(graph_options.graph_edge_predicates)
-            .with_hints(hints);
+        let mut request =
+            RustEvidenceSearchRequestV1::new(query.to_string(), context.inner.clone())
+                .with_rerank_depth(rerank_depth)
+                .with_use_graph_arm(use_graph_arm)
+                .with_alpha(alpha)
+                .with_pool_n(pool_n)
+                .with_explain(include_explanation)
+                .with_limit(limit)
+                .with_graph_seed(graph_options.graph_seed)
+                .with_graph_seed_k(graph_options.graph_seed_k)
+                .with_graph_edge_kinds(graph_options.graph_edge_kinds)
+                .with_graph_edge_predicates(graph_options.graph_edge_predicates)
+                .with_hints(hints)
+                .with_ce_observations(ce_options.observations);
+        if let Some(windows) = ce_options.windows {
+            request = request.with_ce_windows(windows);
+        }
         let engine = Arc::clone(&self.inner);
         call_engine(py, move || engine.search_with_evidence(&request)).map(Into::into)
     }
@@ -740,7 +764,7 @@ impl PyEngine {
                      alpha=None, pool_n=None, explain=false, attributes=None, view=None, limit=10,
                      snippet=None, property_predicates=None,
                      graph_seed="graph_fts", graph_seed_k=10, graph_edge_kinds=None, graph_edge_predicates=None,
-                     hints=false)
+                     hints=false, ce_observations=false, ce_windows_json=None)
     )]
     fn search(
         &self,
@@ -785,7 +809,10 @@ impl PyEngine {
         graph_edge_kinds: Option<Vec<String>>,
         graph_edge_predicates: Option<&Bound<'_, PyList>>,
         hints: bool,
+        ce_observations: bool,
+        ce_windows_json: Option<&str>,
     ) -> PyResult<PySearchResult> {
+        let ce_options = ce_options_from_json(ce_observations, ce_windows_json)?;
         validate_ffi_string_py(query)?;
         // G10 filter strings cross the FFI exactly like `query` and the write
         // fields, so they go through the same validation gate
@@ -844,7 +871,7 @@ impl PyEngine {
         // `explain` is a parameter of it, so the explain/non-explain split no
         // longer duplicates the argument list (and cannot drift on `view`).
         let result = call_engine(py, move || {
-            engine.search_reranked_view_with_hints(
+            engine.search_reranked_view_with_ce_options(
                 &query,
                 filter,
                 rerank_depth,
@@ -857,6 +884,7 @@ impl PyEngine {
                 snippet.as_ref(),
                 &graph_options,
                 hints,
+                &ce_options,
             )
         })?;
         Ok(PySearchResult::from_rust(result))

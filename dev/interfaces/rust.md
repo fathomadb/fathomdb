@@ -31,8 +31,8 @@ Python/TypeScript verb set. Three load-bearing properties hold (enforced by
 `src/rust/crates/fathomdb/tests/governed_surface.rs`, `tests/reexports.rs`, and
 byte-frozen `tests/no_recovery_surface.rs`):
 
-1. **Positive allowlist (`GOVERNED_SURFACE_ALLOWLIST`, `47` types):** The facade
-   re-exports the 47 compile-time-pinned governed types (`Engine`,
+1. **Positive allowlist (`GOVERNED_SURFACE_ALLOWLIST`, `55` types):** The facade
+   re-exports the 55 compile-time-pinned governed types (`Engine`,
    `OpenedEngine`, `OpenReport`, `BackupReport`, `CompactReport`,
    `WriteReceipt`, `SearchResult`, `PreparedWrite`,
    `EngineError`, `EngineOpenError`, `CorruptionDetail`, `CorruptionKind`,
@@ -117,3 +117,9 @@ byte-frozen `tests/no_recovery_surface.rs`):
   numerical embedder admission on production opens, no automatic schema
   migration on `Engine::open`, no `restore` operation, and no global `fusion_mode`
   switch.
+
+## CE observation/window delta (0.8.37)
+
+The facade re-exports the CE control and receipt types. Its existing search entry points expose explicit opt-in observations/windows, sharing the default path and frozen authority contracts.
+
+The shared [CE contract](contracts/search-filter.md#6-opt-in-ce-observations-and-sampled-windows-0837) owns bounds, statuses, exact bytes, phase statistics, error semantics and qualification limits.

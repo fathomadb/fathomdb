@@ -755,9 +755,7 @@ impl Engine {
         #[cfg(feature = "default-reranker")]
         if let Err(error) = fathomdb_embedder::resolve_default_reranker_device_from_env() {
             pending_lock.cleanup_if_created();
-            return Err(EngineOpenError::RerankerDevicePolicy(
-                crate::RerankerDevicePolicyError::from(error),
-            ));
+            return Err(EngineOpenError::RerankerDevicePolicy(error));
         }
         match choice {
             EmbedderChoice::Default => Self::open_default_embedder(

@@ -1,3 +1,15 @@
+fn ce_options_from_json(
+    observations: Option<bool>,
+    windows_json: Option<String>,
+) -> Result<fathomdb_engine::CeSearchOptions> {
+    let windows = windows_json.as_deref().map(serde_json::from_str).transpose().map_err(|_| {
+        engine_error_to_napi(RustEngineError::InvalidArgument {
+            msg: "invalid closed CE window options".into(),
+        })
+    })?;
+    Ok(fathomdb_engine::CeSearchOptions { observations: observations.unwrap_or(false), windows })
+}
+
 use super::*;
 
 // ===== Engine =========================================================
@@ -461,7 +473,10 @@ impl Engine {
         snippet: Option<SnippetOptionsInput>,
         graph_options: Option<GraphArmOptionsInput>,
         hints: Option<bool>,
+        ce_observations: Option<bool>,
+        ce_windows_json: Option<String>,
     ) -> Result<SearchResult> {
+        let ce_options = ce_options_from_json(ce_observations, ce_windows_json)?;
         let context = frozen_context_to_rust(context)?;
         let depth = usize::try_from(rerank_depth.unwrap_or(0)).unwrap_or(usize::MAX);
         let graph_arm = use_graph_arm.unwrap_or(false);
@@ -475,7 +490,7 @@ impl Engine {
         let hints = hints.unwrap_or(false);
         let engine = Arc::clone(&self.inner);
         let result = call_engine(move || {
-            engine.search_frozen_with_hints(
+            engine.search_frozen_with_ce_options(
                 &query,
                 &context,
                 depth,
@@ -487,6 +502,7 @@ impl Engine {
                 snippet.as_ref(),
                 &graph_options,
                 hints,
+                &ce_options,
             )
         })
         .await?;
@@ -508,7 +524,10 @@ impl Engine {
         limit: Option<i64>,
         graph_options: Option<GraphArmOptionsInput>,
         hints: Option<bool>,
+        ce_observations: Option<bool>,
+        ce_windows_json: Option<String>,
     ) -> Result<EvidenceSearchResultV1> {
+        let ce_options = ce_options_from_json(ce_observations, ce_windows_json)?;
         let rerank_depth = u32::try_from(rerank_depth.unwrap_or(0)).map_err(|_| {
             engine_error_to_napi(RustEngineError::InvalidArgument {
                 msg: "rerank_depth must be in 0..=4294967295".to_string(),
@@ -525,7 +544,7 @@ impl Engine {
             })
         })?;
         let graph_options = graph_arm_options_input_to_rust(graph_options)?;
-        let request = RustEvidenceSearchRequestV1::new(query, frozen_context_to_rust(context)?)
+        let mut request = RustEvidenceSearchRequestV1::new(query, frozen_context_to_rust(context)?)
             .with_rerank_depth(rerank_depth)
             .with_use_graph_arm(use_graph_arm.unwrap_or(false))
             .with_alpha(alpha.unwrap_or(0.3))
@@ -536,7 +555,11 @@ impl Engine {
             .with_graph_seed_k(graph_options.graph_seed_k)
             .with_graph_edge_kinds(graph_options.graph_edge_kinds)
             .with_graph_edge_predicates(graph_options.graph_edge_predicates)
-            .with_hints(hints.unwrap_or(false));
+            .with_hints(hints.unwrap_or(false))
+            .with_ce_observations(ce_options.observations);
+        if let Some(windows) = ce_options.windows {
+            request = request.with_ce_windows(windows);
+        }
         let engine = Arc::clone(&self.inner);
         call_engine(move || engine.search_with_evidence(&request)).await.map(Into::into)
     }
@@ -655,7 +678,10 @@ impl Engine {
         snippet: Option<SnippetOptionsInput>,
         graph_options: Option<GraphArmOptionsInput>,
         hints: Option<bool>,
+        ce_observations: Option<bool>,
+        ce_windows_json: Option<String>,
     ) -> Result<SearchResult> {
+        let ce_options = ce_options_from_json(ce_observations, ce_windows_json)?;
         validate_ffi_string_napi(&query)?;
         if query.trim().is_empty() {
             return Err(typed_error(
@@ -693,7 +719,7 @@ impl Engine {
         // fix-2: ONE call — `explain` is a parameter of the full-arity view entry
         // point, so the two arms can no longer drift on `view`.
         let result = call_engine(move || {
-            engine.search_reranked_view_with_hints(
+            engine.search_reranked_view_with_ce_options(
                 &query,
                 filter,
                 depth,
@@ -706,6 +732,7 @@ impl Engine {
                 snippet.as_ref(),
                 &graph_options,
                 hints,
+                &ce_options,
             )
         })
         .await?;

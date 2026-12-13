@@ -234,3 +234,941 @@ fn cached_ce_rerank_scores_two_arm_hits_once_and_only_scores_new_graph_hits_in_p
         ce_rerank_with_scorer_and_cache(&scorer, "q", &pass2_hits, 0.9, 10, &mut cache).unwrap();
     assert_eq!(scorer.seen.lock().unwrap().as_slice(), ["body-a", "body-b", "body-g"]);
 }
+
+#[test]
+fn ce_observations_distinguish_measured_zero_from_neutral_failure() {
+    let scorer = FakeScorer::auto(Err(None), vec![Ok(0.0), Err(None)]);
+    let scores = score_pool_observed(&scorer, "q", &["measured", "failed"]).unwrap();
+    assert_eq!(scores[0].raw_logit, Some(0.0));
+    assert_eq!(scores[0].ce_score, 0.5);
+    assert_eq!(scores[0].status, CeScoreStatus::Measured);
+    assert_eq!(scores[1].raw_logit, None);
+    assert_eq!(scores[1].ce_score, 0.5);
+    assert_eq!(scores[1].status, CeScoreStatus::FailedFallback);
+}
+
+#[test]
+fn ce_observations_summarize_measured_full_pool_including_losing_candidates() {
+    let scores = vec![
+        CePairScore::measured(-4.0),
+        CePairScore::measured(0.0),
+        CePairScore::measured(8.0),
+        CePairScore::failed(),
+    ];
+    let summary = summarize_pool(CePhase::Final, &scores, 4, 0);
+    assert_eq!(summary.population, 4);
+    assert_eq!(summary.measured, 3);
+    assert_eq!(summary.failed, 1);
+    assert_eq!(summary.raw_min, Some(-4.0));
+    assert_eq!(summary.raw_max, Some(8.0));
+    assert_eq!(summary.raw_mean, Some(4.0 / 3.0));
+    assert!(!summary.complete);
+}
+
+#[test]
+fn ce_observations_reject_nonfinite_and_wrong_length_model_output() {
+    let nonfinite = FakeScorer::auto(Ok(vec![f32::NAN]), vec![]);
+    assert!(score_pool_observed(&nonfinite, "q", &["a"]).is_err());
+    let missing = FakeScorer::auto(Ok(vec![1.0]), vec![]);
+    assert!(score_pool_observed(&missing, "q", &["a", "b"]).is_err());
+}
+
+#[test]
+fn ce_observations_share_query_cache_but_keep_distinct_full_phase_populations() {
+    use crate::fusion::{FusionHit, FusionOwnership};
+    let make = |cursor: u64, body: &str| FusionHit {
+        hit: SearchHit {
+            id: IdSpace::logical(format!("record-{cursor}")),
+            write_cursor: cursor,
+            kind: "doc".into(),
+            body: body.into(),
+            score: 1.0 / cursor as f64,
+            branch: SoftFallbackBranch::Text,
+            source_id: None,
+            ce_score: None,
+            properties: None,
+        },
+        ownership: FusionOwnership::CanonicalNode,
+    };
+    let seed = vec![make(1, "a"), make(2, "b")];
+    let final_pool = vec![make(2, "b"), make(3, "g")];
+    let first = FakeScorer::auto(Ok(vec![0.0, 2.0]), vec![]);
+    let second = FakeScorer::auto(Ok(vec![4.0]), vec![]);
+    let mut context = CeQueryContext::new(2);
+    rerank_observed_with_scorer(&first, "q", &seed, 1.0, 2, CePhase::GraphSeed, &mut context)
+        .unwrap();
+    let final_hits = rerank_observed_with_scorer(
+        &second,
+        "q",
+        &final_pool,
+        1.0,
+        2,
+        CePhase::Final,
+        &mut context,
+    )
+    .unwrap();
+    let observation = context.finish(&final_hits[..1]);
+    assert_eq!(observation.per_hit.len(), 1);
+    assert_eq!(observation.per_hit[0].raw_logit, Some(4.0));
+    assert_eq!(observation.pools.len(), 2);
+    let pool = &observation.pools[1];
+    assert_eq!((pool.population, pool.measured, pool.cache_hits, pool.attempted), (2, 2, 1, 1));
+    assert_eq!((pool.raw_min, pool.raw_max, pool.raw_mean), (Some(2.0), Some(4.0), Some(3.0)));
+    assert_eq!(observation.unique_pairs_attempted, 3);
+    assert_eq!(observation.scorer_batch_calls, 2);
+    assert_eq!(observation.scorer_pair_calls, 0);
+    assert!(observation.complete);
+}
+
+#[test]
+fn ce_observations_unavailable_runtime_never_fabricates_a_neutral_model_score() {
+    use crate::fusion::{FusionHit, FusionOwnership};
+    let hit = FusionHit {
+        hit: SearchHit {
+            id: IdSpace::logical("record-a"),
+            write_cursor: 1,
+            kind: "doc".into(),
+            body: "body".into(),
+            score: 1.0,
+            branch: SoftFallbackBranch::Text,
+            source_id: None,
+            ce_score: None,
+            properties: None,
+        },
+        ownership: FusionOwnership::CanonicalNode,
+    };
+    let mut context = CeQueryContext::new(1);
+    context.unavailable(CePhase::Final, std::slice::from_ref(&hit));
+    let observation = context.finish(std::slice::from_ref(&hit));
+    assert_eq!(observation.per_hit[0].status, CeScoreStatus::ModelUnavailable);
+    assert_eq!(observation.per_hit[0].raw_logit, None);
+    assert_eq!(observation.per_hit[0].ce_score, None);
+    assert_eq!(observation.pools[0].unscored, 1);
+    assert_eq!(observation.pools[0].raw_mean, None);
+    assert_eq!(observation.unique_pairs_attempted, 0);
+    assert!(!observation.complete);
+}
+
+#[test]
+fn ce_observations_are_opt_in_and_capture_full_pool_before_result_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let opened = Engine::open(dir.path().join("ce.sqlite")).unwrap();
+    let engine = &opened.engine;
+    let query = "ceobservedneedle";
+    let rows: Vec<PreparedWrite> = ["low", "mid", "high"]
+        .into_iter()
+        .map(|name| PreparedWrite::Node {
+            kind: "doc".into(),
+            body: format!("{query} {name}"),
+            logical_id: Some(name.into()),
+            source_id: SourceId::new(format!("source-{name}")).unwrap(),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: Some(100),
+            valid_until: Some(4_000_000_000),
+            properties: None,
+        })
+        .collect();
+    engine.write(&rows).unwrap();
+    let _guard = install_test_ce_scorer_for_test(
+        query,
+        std::sync::Arc::new(|_, bodies| {
+            bodies
+                .iter()
+                .map(|body| {
+                    if body.ends_with("high") {
+                        4.0
+                    } else if body.ends_with("mid") {
+                        2.0
+                    } else {
+                        0.0
+                    }
+                })
+                .collect()
+        }),
+    );
+    let view = ReadView { valid_as_of: Some(1_700_000_000), ..ReadView::default() };
+    let plain = engine
+        .search_reranked_view_with_limit(query, None, 0, false, 0.3, 0, false, &view, 1)
+        .unwrap();
+    assert!(plain.ce_observations.is_none());
+    let options = CeSearchOptions { observations: true, windows: None };
+    let result = engine
+        .search_reranked_view_with_ce_options(
+            query,
+            None,
+            3,
+            false,
+            1.0,
+            3,
+            false,
+            &view,
+            1,
+            None,
+            &GraphArmOptions::default(),
+            false,
+            &options,
+        )
+        .unwrap();
+    assert_eq!(result.results.len(), 1);
+    assert_eq!(result.results[0].body, "ceobservedneedle high");
+    let receipt = result.ce_observations.unwrap();
+    assert_eq!(receipt.per_hit[0].raw_logit, Some(4.0));
+    assert_eq!(receipt.pools[0].population, 3);
+    assert_eq!(receipt.pools[0].raw_min, Some(0.0));
+    assert_eq!(receipt.pools[0].raw_mean, Some(2.0));
+    assert_eq!(receipt.unique_pairs_attempted, 3);
+}
+
+#[test]
+fn ce_observations_frozen_route_uses_same_scores_without_weakening_token_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let opened = Engine::open(dir.path().join("frozen-ce.sqlite")).unwrap();
+    let engine = &opened.engine;
+    let query = "frozenceobservedneedle";
+    engine
+        .write(&[PreparedWrite::Node {
+            kind: "doc".into(),
+            body: query.into(),
+            logical_id: Some("frozen-hit".into()),
+            source_id: SourceId::new("frozen-source").unwrap(),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: Some(100),
+            valid_until: Some(4_000_000_000),
+            properties: None,
+        }])
+        .unwrap();
+    let context = ReadContextV1::new(
+        ReadView { valid_as_of: Some(1_700_000_000), ..ReadView::default() },
+        SearchFilter::default(),
+    )
+    .unwrap();
+    let frozen = engine.freeze_read_context(&context).unwrap();
+    let _guard = install_test_ce_scorer_for_test(
+        query,
+        std::sync::Arc::new(|_, bodies| vec![0.0; bodies.len()]),
+    );
+    let options = CeSearchOptions { observations: true, windows: None };
+    let result = engine
+        .search_frozen_with_ce_options(
+            query,
+            &frozen,
+            1,
+            false,
+            1.0,
+            1,
+            false,
+            1,
+            None,
+            &GraphArmOptions::default(),
+            false,
+            &options,
+        )
+        .unwrap();
+    assert_eq!(result.ce_observations.unwrap().per_hit[0].raw_logit, Some(0.0));
+    let mut tampered = frozen;
+    tampered.token.push('x');
+    let invalid = CeSearchOptions {
+        observations: true,
+        windows: Some(CeWindowOptions { max_windows: 0, max_total_pairs: 0 }),
+    };
+    assert!(matches!(
+        engine.search_frozen_with_ce_options(
+            query,
+            &tampered,
+            1,
+            false,
+            1.0,
+            1,
+            false,
+            1,
+            None,
+            &GraphArmOptions::default(),
+            false,
+            &invalid
+        ),
+        Err(EngineError::FrozenRead(_))
+    ));
+}
+
+#[test]
+fn ce_observations_preserve_search_observability_on_success_and_failure() {
+    #[derive(Default)]
+    struct Events(Mutex<Vec<(crate::lifecycle::Phase, crate::lifecycle::EventCategory)>>);
+    impl crate::lifecycle::Subscriber for Events {
+        fn on_event(&self, event: &crate::lifecycle::Event) {
+            self.0.lock().unwrap().push((event.phase, event.category));
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let opened = Engine::open(dir.path().join("observability.sqlite")).unwrap();
+    let engine = &opened.engine;
+    let events = std::sync::Arc::new(Events::default());
+    let _subscription = engine.subscribe(events.clone());
+    let options = CeSearchOptions { observations: true, windows: None };
+    let before = engine.counters();
+    let result = engine
+        .search_reranked_view_with_ce_options(
+            "observationlifecycle",
+            None,
+            0,
+            false,
+            0.3,
+            0,
+            true,
+            &ReadView::default(),
+            10,
+            None,
+            &GraphArmOptions::default(),
+            false,
+            &options,
+        )
+        .unwrap();
+    assert!(!result.explanation.unwrap().correlation_id.is_empty());
+    assert_eq!(engine.counters().queries, before.queries + 1);
+    use crate::lifecycle::{EventCategory, Phase};
+    let observed = events.0.lock().unwrap().clone();
+    assert!(observed.contains(&(Phase::Started, EventCategory::Search)));
+    assert!(observed.contains(&(Phase::Finished, EventCategory::Search)));
+    let failed = engine.search_reranked_view_with_ce_options(
+        "",
+        None,
+        0,
+        false,
+        0.3,
+        0,
+        true,
+        &ReadView::default(),
+        10,
+        None,
+        &GraphArmOptions::default(),
+        false,
+        &options,
+    );
+    assert!(failed.is_err());
+    assert_ne!(engine.counters().errors_by_code, before.errors_by_code);
+    assert!(events.0.lock().unwrap().contains(&(Phase::Failed, EventCategory::Search)));
+}
+
+#[test]
+fn ce_observations_version_locators_do_not_alias_physical_namespaces() {
+    use crate::fusion::{FusionHit, FusionOwnership};
+    let base = SearchHit {
+        id: IdSpace::logical("same-public-id"),
+        write_cursor: 7,
+        kind: "doc".into(),
+        body: "old body".into(),
+        score: 1.0,
+        branch: SoftFallbackBranch::Text,
+        source_id: None,
+        ce_score: None,
+        properties: None,
+    };
+    let hits = vec![
+        FusionHit { hit: base.clone(), ownership: FusionOwnership::CanonicalNode },
+        FusionHit { hit: base.clone(), ownership: FusionOwnership::CanonicalEdge },
+        FusionHit { hit: base.clone(), ownership: FusionOwnership::OwnerlessNodeFts { rowid: 7 } },
+        FusionHit {
+            hit: SearchHit { write_cursor: 8, body: "new body".into(), ..base },
+            ownership: FusionOwnership::CanonicalNode,
+        },
+    ];
+    let mut context = CeQueryContext::new(1);
+    context.unavailable(CePhase::Final, &hits);
+    let receipt = context.finish(&hits);
+    let versions: std::collections::HashSet<_> =
+        receipt.per_hit.iter().map(|hit| &hit.record_version).collect();
+    assert_eq!(versions.len(), 4);
+    assert!(receipt.per_hit.iter().all(|hit| hit.record_id == "l:same-public-id"));
+}
+
+struct LiteralWindowScorer {
+    calls: std::sync::atomic::AtomicUsize,
+    fail: bool,
+}
+
+impl CeScorer for LiteralWindowScorer {
+    fn score_pair(&self, _: &str, _: &str) -> Outcome<f32> {
+        panic!("window batches must never retry unreserved per-pair inference")
+    }
+    fn score_pairs(&self, _: &str, passages: &[&str]) -> Outcome<Vec<f32>> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if self.fail {
+            Err(None)
+        } else {
+            Ok(vec![2.0; passages.len()])
+        }
+    }
+    fn forced_cuda_runtime_error(&self) -> Option<RerankerDevicePolicyError> {
+        None
+    }
+    fn window_spans(
+        &self,
+        _: &str,
+        passage: &str,
+        _: u32,
+    ) -> Result<Vec<(u32, u32)>, observed::CeObservationError> {
+        Ok(if passage == "aé中🦀z" { vec![(0, 3), (3, 11)] } else { vec![(0, 2), (2, 5)] })
+    }
+}
+
+fn literal_window_hits() -> Vec<crate::fusion::FusionHit> {
+    use crate::fusion::{FusionHit, FusionOwnership};
+    ["aé中🦀z", "other"]
+        .iter()
+        .enumerate()
+        .map(|(i, body)| FusionHit {
+            hit: SearchHit {
+                id: IdSpace::logical("same-public-id"),
+                write_cursor: i as u64 + 1,
+                kind: "doc".into(),
+                body: (*body).into(),
+                score: 1.0,
+                branch: SoftFallbackBranch::Text,
+                source_id: None,
+                ce_score: None,
+                properties: None,
+            },
+            ownership: FusionOwnership::CanonicalNode,
+        })
+        .collect()
+}
+
+#[test]
+fn ce_windows_reserve_all_pairs_before_forward_and_tie_on_earliest_original_span() {
+    let hits = literal_window_hits();
+    let scorer = LiteralWindowScorer { calls: 0.into(), fail: false };
+    let mut insufficient = CeQueryContext::new_windows(
+        2,
+        CeWindowOptions { max_windows: 2, max_total_pairs: 3 },
+        None,
+    );
+    assert!(rerank_observed_with_scorer(
+        &scorer,
+        "q",
+        &hits,
+        1.0,
+        2,
+        CePhase::Final,
+        &mut insufficient
+    )
+    .is_err());
+    assert_eq!(scorer.calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+    let mut context = CeQueryContext::new_windows(
+        2,
+        CeWindowOptions { max_windows: 2, max_total_pairs: 4 },
+        None,
+    );
+    let ranked =
+        rerank_observed_with_scorer(&scorer, "q", &hits, 1.0, 2, CePhase::Final, &mut context)
+            .unwrap();
+    assert_eq!(ranked[0].write_cursor, 1);
+    let receipt = context.finish(&ranked);
+    assert_eq!(receipt.unique_pairs_attempted, 4);
+    assert_eq!(receipt.reserved_pairs, 4);
+    let winner = receipt.per_hit[0].winner_span.as_ref().unwrap();
+    assert_eq!((winner.start_byte, winner.end_byte), (0, 3));
+    assert_eq!(&hits[0].body[winner.start_byte as usize..winner.end_byte as usize], "aé");
+    assert_eq!(
+        winner.body_sha256,
+        crate::identity::hex_encode(&sha2::Sha256::digest(hits[0].body.as_bytes()))
+    );
+    assert_ne!(receipt.per_hit[0].record_version, receipt.per_hit[1].record_version);
+    assert!(receipt.complete);
+}
+
+#[test]
+fn ce_windows_batch_failure_never_claims_a_winner_or_retries_pairs() {
+    let hits = literal_window_hits();
+    let scorer = LiteralWindowScorer { calls: 0.into(), fail: true };
+    let mut context = CeQueryContext::new_windows(
+        2,
+        CeWindowOptions { max_windows: 2, max_total_pairs: 4 },
+        None,
+    );
+    let ranked =
+        rerank_observed_with_scorer(&scorer, "q", &hits, 1.0, 2, CePhase::Final, &mut context)
+            .unwrap();
+    let receipt = context.finish(&ranked);
+    assert_eq!(scorer.calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(receipt.unique_pairs_attempted, 4);
+    assert_eq!(receipt.scorer_pair_calls, 0);
+    assert!(receipt.per_hit.iter().all(|hit| hit.raw_logit.is_none()
+        && hit.winner_span.is_none()
+        && hit.status == CeScoreStatus::FailedFallback));
+    assert!(!receipt.complete);
+}
+
+#[test]
+fn ce_windows_graph_reservation_counts_both_phases_without_speculative_cache_credit() {
+    let seed = literal_window_hits();
+    let mut discovered = seed[1].clone();
+    discovered.hit.write_cursor = 3;
+    let final_pool = vec![seed[1].clone(), discovered];
+    let scorer = LiteralWindowScorer { calls: 0.into(), fail: false };
+    let mut refused = CeQueryContext::new_windows(
+        2,
+        CeWindowOptions { max_windows: 2, max_total_pairs: 6 },
+        Some(8),
+    );
+    assert!(rerank_observed_with_scorer(
+        &scorer,
+        "q",
+        &seed,
+        1.0,
+        2,
+        CePhase::GraphSeed,
+        &mut refused
+    )
+    .is_err());
+    assert_eq!(scorer.calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+    let mut context = CeQueryContext::new_windows(
+        2,
+        CeWindowOptions { max_windows: 2, max_total_pairs: 8 },
+        Some(8),
+    );
+    rerank_observed_with_scorer(&scorer, "q", &seed, 1.0, 2, CePhase::GraphSeed, &mut context)
+        .unwrap();
+    let ranked = rerank_observed_with_scorer(
+        &scorer,
+        "q",
+        &final_pool,
+        1.0,
+        2,
+        CePhase::Final,
+        &mut context,
+    )
+    .unwrap();
+    let receipt = context.finish(&ranked);
+    assert_eq!(receipt.reserved_pairs, 8);
+    assert_eq!(receipt.unique_pairs_attempted, 6);
+    assert_eq!(receipt.scorer_batch_calls, 2);
+    assert_eq!(receipt.pools[1].cache_hits, 1);
+    assert_eq!(receipt.pools[1].population, 2);
+}
+
+#[test]
+fn ce_windows_same_logical_id_new_revision_cannot_reuse_old_body_witness() {
+    let hits = literal_window_hits();
+    let scorer = LiteralWindowScorer { calls: 0.into(), fail: false };
+    let mut context = CeQueryContext::new_windows(
+        2,
+        CeWindowOptions { max_windows: 2, max_total_pairs: 4 },
+        None,
+    );
+    let ranked =
+        rerank_observed_with_scorer(&scorer, "q", &hits, 1.0, 2, CePhase::Final, &mut context)
+            .unwrap();
+    let receipt = context.finish(&ranked);
+    assert_eq!(receipt.per_hit[0].record_id, receipt.per_hit[1].record_id);
+    assert_ne!(receipt.per_hit[0].record_version, receipt.per_hit[1].record_version);
+    assert_ne!(
+        receipt.per_hit[0].winner_span.as_ref().unwrap().body_sha256,
+        receipt.per_hit[1].winner_span.as_ref().unwrap().body_sha256
+    );
+    assert_eq!(receipt.unique_pairs_attempted, 4);
+}
+
+fn ce_window_route_fixture(query: &str) -> (tempfile::TempDir, OpenedEngine) {
+    let dir = tempfile::tempdir().unwrap();
+    let opened = Engine::open(dir.path().join("windows.sqlite")).unwrap();
+    let mut writes: Vec<PreparedWrite> = (1..=4)
+        .map(|index| {
+            PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                kind: "doc".into(),
+                body: if index == 4 {
+                    "graph target".into()
+                } else {
+                    format!("{query} head{index} | late café 中🦀")
+                },
+                logical_id: Some(format!("window-{index}")),
+                source_id: SourceId::new("ce-route-source").unwrap(),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: Some(100),
+                valid_until: Some(4_000_000_000),
+                provenance: WriteProvenanceV1::canonical(
+                    ArtifactRevisionId::new(format!("window-r{index}")).unwrap(),
+                    SourceVersionId::new(format!("window-v{index}")).unwrap(),
+                ),
+                properties: None,
+            })
+        })
+        .collect();
+    writes.push(PreparedWrite::Edge {
+        kind: "link".into(),
+        from: "window-1".into(),
+        to: "window-4".into(),
+        source_id: SourceId::new("ce-route-source").unwrap(),
+        logical_id: None,
+        body: None,
+        t_valid: Some(100),
+        t_invalid: Some(4_000_000_000),
+        confidence: None,
+        extractor_model_id: None,
+        temporal_fallback: None,
+        properties: None,
+    });
+    opened.engine.write(&writes).unwrap();
+    (dir, opened)
+}
+
+#[test]
+fn ce_windows_actual_current_frozen_evidence_routes_and_disabled_offset_tripwire() {
+    let query = "cewindowroutes";
+    let (_dir, opened) = ce_window_route_fixture(query);
+    let engine = &opened.engine;
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = calls.clone();
+    let _scorer = install_test_ce_scorer_for_test(
+        query,
+        std::sync::Arc::new(move |_, bodies| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            bodies.iter().map(|body| if body.starts_with("late") { 5.0 } else { 1.0 }).collect()
+        }),
+    );
+    test_ce_windows().lock().unwrap().insert(
+        query.into(),
+        std::sync::Arc::new(|_, body, _| {
+            let marker = body.find(" | ").unwrap();
+            vec![(0, marker as u32), ((marker + 3) as u32, body.len() as u32)]
+        }),
+    );
+    let view = ReadView { valid_as_of: Some(1_700_000_000), ..ReadView::default() };
+    let frozen = engine
+        .freeze_read_context(&ReadContextV1::new(view, SearchFilter::default()).unwrap())
+        .unwrap();
+    let windows = CeWindowOptions { max_windows: 2, max_total_pairs: 6 };
+    let options = CeSearchOptions { observations: false, windows: Some(windows.clone()) };
+    let current = engine
+        .search_reranked_view_with_ce_options(
+            query,
+            None,
+            3,
+            false,
+            1.0,
+            3,
+            false,
+            &view,
+            1,
+            None,
+            &GraphArmOptions::default(),
+            false,
+            &options,
+        )
+        .unwrap();
+    let fixed = engine
+        .search_frozen_with_ce_options(
+            query,
+            &frozen,
+            3,
+            false,
+            1.0,
+            3,
+            false,
+            1,
+            None,
+            &GraphArmOptions::default(),
+            false,
+            &options,
+        )
+        .unwrap();
+    let evidence = engine
+        .search_with_evidence(
+            &EvidenceSearchRequestV1::new(query.into(), frozen.clone())
+                .with_rerank_depth(3)
+                .with_pool_n(3)
+                .with_alpha(1.0)
+                .with_limit(1)
+                .with_ce_windows(windows),
+        )
+        .unwrap();
+    for result in [current, fixed, evidence.search_result] {
+        let receipt = result.ce_observations.unwrap();
+        assert_eq!(receipt.policy_id, "uniform_original_utf8_v1");
+        assert_eq!(receipt.unique_pairs_attempted, 6);
+        assert_eq!(receipt.pools[0].population, 3);
+        assert_eq!(receipt.pools[0].attempted, 6);
+        assert_eq!(receipt.per_hit[0].raw_logit, Some(5.0));
+        let span = receipt.per_hit[0].winner_span.as_ref().unwrap();
+        assert_eq!(
+            &result.results[0].body[span.start_byte as usize..span.end_byte as usize],
+            "late café 中🦀"
+        );
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 3);
+    let mut tampered = frozen;
+    tampered.token.push('x');
+    assert!(matches!(
+        engine.search_frozen_with_ce_options(
+            query,
+            &tampered,
+            3,
+            false,
+            1.0,
+            3,
+            false,
+            1,
+            None,
+            &GraphArmOptions::default(),
+            false,
+            &options
+        ),
+        Err(EngineError::FrozenRead(_))
+    ));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 3);
+    test_ce_windows().lock().unwrap().insert(
+        query.into(),
+        std::sync::Arc::new(|_, _, _| panic!("head/O8-only route requested offsets")),
+    );
+    let head = engine
+        .search_reranked_view_with_ce_options(
+            query,
+            None,
+            3,
+            false,
+            1.0,
+            3,
+            false,
+            &view,
+            1,
+            None,
+            &GraphArmOptions::default(),
+            false,
+            &CeSearchOptions { observations: true, windows: None },
+        )
+        .unwrap();
+    assert_eq!(head.ce_observations.unwrap().policy_id, "head_v1");
+    let disabled = engine
+        .search_reranked_view_with_ce_options(
+            query,
+            None,
+            0,
+            false,
+            1.0,
+            3,
+            false,
+            &view,
+            1,
+            None,
+            &GraphArmOptions::default(),
+            false,
+            &CeSearchOptions::default(),
+        )
+        .unwrap();
+    assert!(disabled.ce_observations.is_none());
+}
+
+#[test]
+fn ce_windows_actual_graph_phase_bounds_and_final_only_admission_on_both_hydration_routes() {
+    use crate::slice30_observer::RankProbeRoute;
+    let query = "cewindowgraph";
+    let (_dir, opened) = ce_window_route_fixture(query);
+    let engine = &opened.engine;
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = calls.clone();
+    let _scorer = install_test_ce_scorer_for_test(
+        query,
+        std::sync::Arc::new(move |_, bodies| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            vec![2.0; bodies.len()]
+        }),
+    );
+    test_ce_windows().lock().unwrap().insert(
+        query.into(),
+        std::sync::Arc::new(|_, body, _| vec![(0, 1), (1, body.len() as u32)]),
+    );
+    let view = ReadView { valid_as_of: Some(1_700_000_000), ..ReadView::default() };
+    let observer = engine.begin_slice30_observation(1024).unwrap();
+    for (index, route) in
+        [RankProbeRoute::Optimized, RankProbeRoute::Reference].into_iter().enumerate()
+    {
+        let mut graph =
+            GraphArmOptions { graph_seed: GraphSeedMode::FusedTopK, ..GraphArmOptions::default() };
+        let denied = CeSearchOptions {
+            observations: false,
+            windows: Some(CeWindowOptions { max_windows: 2, max_total_pairs: 15 }),
+        };
+        let before = calls.load(std::sync::atomic::Ordering::Relaxed);
+        let refusal = observer.with_rank_probe(index as u64 * 10, route, || {
+            engine.search_reranked_view_with_ce_options(
+                query, None, 4, true, 1.0, 4, false, &view, 1, None, &graph, false, &denied,
+            )
+        });
+        assert!(matches!(refusal, Err(EngineError::InvalidArgument { .. })));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), before);
+        let accepted = CeSearchOptions {
+            observations: false,
+            windows: Some(CeWindowOptions { max_windows: 2, max_total_pairs: 16 }),
+        };
+        let result = observer
+            .with_rank_probe(index as u64 * 10 + 1, route, || {
+                engine.search_reranked_view_with_ce_options(
+                    query, None, 4, true, 1.0, 4, false, &view, 1, None, &graph, false, &accepted,
+                )
+            })
+            .unwrap();
+        let receipt = result.ce_observations.unwrap();
+        assert_eq!(receipt.reserved_pairs, 16);
+        assert_eq!(
+            receipt.pools.iter().map(|pool| pool.phase).collect::<Vec<_>>(),
+            vec![CePhase::GraphSeed, CePhase::Final]
+        );
+        assert_eq!(receipt.pools[1].population, 4);
+        assert_eq!(receipt.pools[1].cache_hits, 3);
+        assert_eq!(receipt.unique_pairs_attempted, 8);
+        graph.graph_seed = GraphSeedMode::GraphFts;
+        graph.graph_edge_kinds = vec!["fixture-excluded-link".into()];
+        let exact = CeSearchOptions {
+            observations: false,
+            windows: Some(CeWindowOptions { max_windows: 2, max_total_pairs: 6 }),
+        };
+        let result = observer
+            .with_rank_probe(index as u64 * 10 + 2, route, || {
+                engine.search_reranked_view_with_ce_options(
+                    query, None, 100, true, 1.0, 100, false, &view, 1, None, &graph, false, &exact,
+                )
+            })
+            .unwrap();
+        let receipt = result.ce_observations.unwrap();
+        assert_eq!(receipt.reserved_pairs, 6);
+        assert_eq!(
+            receipt.pools.iter().map(|pool| pool.phase).collect::<Vec<_>>(),
+            vec![CePhase::Final]
+        );
+    }
+}
+
+#[cfg(not(feature = "default-reranker"))]
+#[test]
+fn ce_windows_feature_off_actual_route_reports_unavailable_without_inference_witness() {
+    let query = "cewindowfeatureoff";
+    let (_dir, opened) = ce_window_route_fixture(query);
+    let options = CeSearchOptions {
+        observations: false,
+        windows: Some(CeWindowOptions { max_windows: 2, max_total_pairs: 6 }),
+    };
+    let result = opened
+        .engine
+        .search_reranked_view_with_ce_options(
+            query,
+            None,
+            3,
+            false,
+            1.0,
+            3,
+            false,
+            &ReadView { valid_as_of: Some(1_700_000_000), ..ReadView::default() },
+            1,
+            None,
+            &GraphArmOptions::default(),
+            false,
+            &options,
+        )
+        .unwrap();
+    let receipt = result.ce_observations.unwrap();
+    assert_eq!(receipt.per_hit[0].status, CeScoreStatus::ModelUnavailable);
+    assert!(receipt.per_hit[0].raw_logit.is_none());
+    assert!(receipt.per_hit[0].ce_score.is_none());
+    assert!(receipt.per_hit[0].winner_span.is_none());
+    assert_eq!(receipt.pools[0].unscored, 3);
+    assert_eq!(receipt.unique_pairs_attempted, 0);
+    assert_eq!(receipt.scorer_batch_calls, 0);
+    assert!(!receipt.complete);
+}
+
+#[test]
+fn ce_windows_actual_route_refuses_late_oversize_candidate_and_graph_overflow_before_scoring() {
+    let query = "cewindowbounds";
+    let (_dir, opened) = ce_window_route_fixture(query);
+    let engine = &opened.engine;
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = calls.clone();
+    let _scorer = install_test_ce_scorer_for_test(
+        query,
+        std::sync::Arc::new(move |_, bodies| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            vec![0.0; bodies.len()]
+        }),
+    );
+    test_ce_windows().lock().unwrap().insert(
+        query.into(),
+        std::sync::Arc::new(|_, _, _| panic!("refused input reached window preparation")),
+    );
+    let view = ReadView { valid_as_of: Some(1_700_000_000), ..ReadView::default() };
+    let options = CeSearchOptions {
+        observations: false,
+        windows: Some(CeWindowOptions { max_windows: 2, max_total_pairs: 8 }),
+    };
+    let graph =
+        GraphArmOptions { graph_seed: GraphSeedMode::FusedTopK, ..GraphArmOptions::default() };
+    assert!(matches!(
+        engine.search_reranked_view_with_ce_options(
+            query,
+            None,
+            3,
+            true,
+            1.0,
+            usize::MAX,
+            false,
+            &view,
+            1,
+            None,
+            &graph,
+            false,
+            &options
+        ),
+        Err(EngineError::InvalidArgument { .. })
+    ));
+    engine
+        .write(&[PreparedWrite::Node {
+            kind: "doc".into(),
+            body: format!("{query} {}", "x".repeat(65_537)),
+            logical_id: Some("oversize".into()),
+            source_id: SourceId::new("oversize").unwrap(),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: Some(100),
+            valid_until: Some(4_000_000_000),
+            properties: None,
+        }])
+        .unwrap();
+    assert!(matches!(
+        engine.search_reranked_view_with_ce_options(
+            query,
+            None,
+            4,
+            false,
+            1.0,
+            4,
+            false,
+            &view,
+            1,
+            None,
+            &GraphArmOptions::default(),
+            false,
+            &options
+        ),
+        Err(EngineError::InvalidArgument { .. })
+    ));
+    assert!(matches!(
+        engine.search_reranked_view_with_ce_options(
+            &" ".repeat(4097),
+            None,
+            4,
+            false,
+            1.0,
+            4,
+            false,
+            &view,
+            1,
+            None,
+            &GraphArmOptions::default(),
+            false,
+            &options
+        ),
+        Err(EngineError::InvalidArgument { .. })
+    ));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+}

@@ -81,7 +81,7 @@ error type across Rust, Python, and TypeScript:
 1. **Core, facade & three SDK implementations in lockstep:**
    - Core & facade: `src/rust/crates/fathomdb-engine/`, `src/rust/crates/fathomdb/src/lib.rs`,
      and facade pins `src/rust/crates/fathomdb/tests/{governed_surface.rs,reexports.rs,no_recovery_surface.rs}`
-     (`GOVERNED_SURFACE_ALLOWLIST` `47` types).
+     (`GOVERNED_SURFACE_ALLOWLIST` `55` types).
    - Rust SDK: `src/rust/crates/fathomdb-sdk/` and compile-time surface pin
      `src/rust/crates/fathomdb-sdk/tests/surface.rs` (`SHARED_ERROR_CLASSES: [&str; 49]`).
    - Python SDK: `src/rust/crates/fathomdb-py/`, `src/python/fathomdb/`,

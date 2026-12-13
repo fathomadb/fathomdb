@@ -116,3 +116,9 @@ The lower-level `fathomdb` facade keeps its separate contract in
 | `embed-metal`, `rerank-metal` | Enables Apple Metal execution on macOS. |
 | `slice30-observer` *(private, doc-hidden)* | Forwards only `fathomdb-engine/slice30-observer` for `Engine::begin_slice30_observation`; never enables `test-hooks`. |
 | `slice50-measurement` *(private)* | Forwards only `fathomdb-engine/slice50-measurement`; adds no public operation or option. |
+
+## CE observation/window delta (0.8.37)
+
+Rust `SearchOptions` / `FrozenSearchOptions` gain `ce_observations: bool` and `ce_windows: Option<CeWindowOptions>`; evidence requests use the same controls. The eight CE receipt/control types are re-exported. Defaults are false/None.
+
+The shared [CE contract](contracts/search-filter.md#6-opt-in-ce-observations-and-sampled-windows-0837) owns bounds, statuses, exact bytes, phase statistics, error semantics and qualification limits.

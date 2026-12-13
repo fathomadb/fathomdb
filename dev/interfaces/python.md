@@ -27,7 +27,8 @@ owned by [`dev/interfaces/contracts/`](README.md):
 ## 1. Packaging, default embedder & build-boundary posture
 
 - **Built-in embedder compiled in:** Released Python wheels (`fathomdb`) are
-  compiled with `default-embedder` (and `default-reranker`), so
+  compiled with `default-embedder`; ordinary release CPU wheels do not enable
+  `default-reranker`. CE requires an existing CE-capable compiled profile. Thus
   `Engine.open(path, use_default_embedder=True)` works out of the box without
   rebuilding; `use_default_embedder=False` (default) opens provider-free for
   lexical/graph/operational workloads.
@@ -109,3 +110,20 @@ owned by [`dev/interfaces/contracts/`](README.md):
 - No raw SQL execution, no custom Python numerical embedder callback injection,
   no automatic schema migration on default `Engine.open` (opt-in only via
   `migrate=True` + explicit `migrate_backup_dir`, § 2), and no `test-hooks` symbols.
+
+## CE observation/window delta (0.8.37)
+
+Python ordinary/frozen search keywords and `EvidenceSearchRequestV1` gain `ce_observations=False`, `ce_windows: CeWindowOptions | None=None`. Frozen dataclasses expose typed CE receipts; absent sidecar is None. Bool-as-int is refused for integer window bounds.
+
+The shared [CE contract](contracts/search-filter.md#6-opt-in-ce-observations-and-sampled-windows-0837) owns bounds, statuses, exact bytes, phase statistics, error semantics and qualification limits.
+
+### CE compiled-profile availability
+
+Ordinary release CPU wheels supply `pyo3/extension-module,default-embedder`.
+If `OpenReport.reranker_compiled` is false, explicit CE observations/windows
+return `model_unavailable`, no raw score/winner and zero inference work.
+Development `pyproject.toml` defaults and Slice 20 qualification may explicitly
+enable `default-reranker`; their source/features/digests are distinct from
+shipping CPU wheels. CUDA reranking has its own profile. Runtime
+`rerank_available` additionally reports cached local model readiness; options
+cannot turn a feature-off artifact into a CE executor.

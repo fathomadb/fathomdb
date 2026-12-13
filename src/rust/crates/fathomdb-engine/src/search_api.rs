@@ -127,6 +127,81 @@ impl Engine {
         })
     }
 
+    /// Frozen ranked search with explicit CE observations/window controls.
+    ///
+    /// Authenticates the frozen eligibility/read-state before validating scoring
+    /// controls. Ranking options do not replace or weaken the authenticated scope.
+    /// Returns the same typed request/device/model-output errors as ordinary search.
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_frozen_with_ce_options(
+        &self,
+        query: &str,
+        frozen: &FrozenReadContextV1,
+        rerank_depth: usize,
+        use_graph_arm: bool,
+        alpha: f64,
+        pool_n: usize,
+        explain: bool,
+        limit: usize,
+        snippet: Option<&SnippetOptions>,
+        graph_options: &GraphArmOptions,
+        hints: bool,
+        ce_options: &crate::ce_observation::CeSearchOptions,
+    ) -> Result<SearchResult, EngineError> {
+        if !ce_options.is_requested() {
+            return self.search_frozen_with_hints(
+                query,
+                frozen,
+                rerank_depth,
+                use_graph_arm,
+                alpha,
+                pool_n,
+                explain,
+                limit,
+                snippet,
+                graph_options,
+                hints,
+            );
+        }
+        let _operation = self.ensure_open()?;
+        let scope = self.scope_predicate();
+        let binding = {
+            let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
+            let connection = connection.as_ref().ok_or(EngineError::Closing)?;
+            frozen_read::authenticate(connection, frozen, &scope)?
+        };
+        ce_options.validate(rerank_depth)?;
+        ce_options.validate_query(query)?;
+        let limit = validate_search_result_limit(limit)?;
+        validate_snippet(snippet)?;
+        graph_options.validate()?;
+        let mut result = self
+            .search_inner_with_frozen_binding_expansion_ce(
+                query,
+                Some(frozen.context.eligibility.clone()),
+                rerank_depth,
+                use_graph_arm,
+                alpha,
+                pool_n,
+                explain,
+                frozen.context.view,
+                limit,
+                Some(binding),
+                None,
+                snippet.copied(),
+                Some(graph_options.clone()),
+                Some(ce_options.clone()),
+            )?
+            .0;
+        if result.explanation.is_some() {
+            self.finalize_search_observability(query, &mut result);
+        }
+        if hints {
+            result.hints = Some(self.compute_search_hints(&result, limit));
+        }
+        Ok(result)
+    }
+
     /// [`search_frozen`][Engine::search_frozen] with optional EP-17
     /// match-centred snippets. Snippet options are presentation: they are not
     /// eligibility and are not part of the frozen context.
@@ -257,6 +332,12 @@ impl Engine {
             frozen_read::authenticate(connection, &request.context, &scope)
                 .map_err(|_| EngineError::Evidence(EvidenceErrorV1::unavailable()))?
         };
+        let ce_options = crate::ce_observation::CeSearchOptions {
+            observations: request.ce_observations,
+            windows: request.ce_windows.clone(),
+        };
+        ce_options.validate(request.rerank_depth as usize)?;
+        ce_options.validate_query(&request.query)?;
         let result_limit = request.limit as usize;
         let candidate_limit = self
             .projection_runtime
@@ -291,7 +372,8 @@ impl Engine {
                 request.context.context.clone(),
             ),
         )
-        .with_graph_options(Some(request.graph_arm_options()));
+        .with_graph_options(Some(request.graph_arm_options()))
+        .with_ce_options(Some(ce_options));
         let (response_tx, response_rx) = mpsc::sync_channel::<EvidenceReaderResponse>(1);
         self.reader_pool
             .dispatch(ReaderRequest::search_evidence(
@@ -757,6 +839,42 @@ impl Engine {
         snippet: Option<SnippetOptions>,
         graph_options: Option<GraphArmOptions>,
     ) -> Result<(SearchResult, GraphFrontierStats, Option<SearchExpandResult>), EngineError> {
+        self.search_inner_with_frozen_binding_expansion_ce(
+            query,
+            filter,
+            rerank_depth,
+            use_graph_arm,
+            alpha,
+            pool_n,
+            explain,
+            view,
+            result_limit,
+            frozen_binding,
+            expand_depth,
+            snippet,
+            graph_options,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn search_inner_with_frozen_binding_expansion_ce(
+        &self,
+        query: &str,
+        filter: Option<SearchFilter>,
+        rerank_depth: usize,
+        use_graph_arm: bool,
+        alpha: f64,
+        pool_n: usize,
+        explain: bool,
+        view: ReadView,
+        result_limit: usize,
+        frozen_binding: Option<frozen_read::FrozenReadBinding>,
+        expand_depth: Option<u32>,
+        snippet: Option<SnippetOptions>,
+        graph_options: Option<GraphArmOptions>,
+        ce_options: Option<crate::ce_observation::CeSearchOptions>,
+    ) -> Result<(SearchResult, GraphFrontierStats, Option<SearchExpandResult>), EngineError> {
         #[cfg(any(test, feature = "slice30-observer"))]
         let _observation_scope = crate::slice30_observer::enter_engine(&self.wal_attribution);
         #[cfg(any(test, feature = "slice30-observer"))]
@@ -885,7 +1003,8 @@ impl Engine {
                 expand_depth,
             )
             .with_snippet(snippet)
-            .with_graph_options(graph_options),
+            .with_graph_options(graph_options)
+            .with_ce_options(ce_options),
             response_tx,
         );
         let search_result = {
@@ -910,6 +1029,7 @@ impl Engine {
             mut expanded,
             frozen_degradations,
             snippets,
+            ce_observations,
         ) = match search_result {
             Ok(result) => result,
             // fix-3 (codex §9 [P2]) — an undeclared `filterable` attribute is caught
@@ -963,6 +1083,7 @@ impl Engine {
                 degradations,
                 snippets,
                 hints: None,
+                ce_observations,
             },
             graph_stats,
             expanded,
@@ -1047,6 +1168,69 @@ impl Engine {
             view,
             DEFAULT_SEARCH_RESULT_LIMIT,
         )
+    }
+
+    /// Ranked search with opt-in actual CE observations and bounded window controls.
+    ///
+    /// Defaults preserve the ordinary head-only path. Window requests imply
+    /// observations. Request bounds are validated before candidate/model work;
+    /// malformed scorer output is `WriteValidation`, device errors keep their kind.
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_reranked_view_with_ce_options(
+        &self,
+        query: &str,
+        filter: Option<SearchFilter>,
+        rerank_depth: usize,
+        use_graph_arm: bool,
+        alpha: f64,
+        pool_n: usize,
+        explain: bool,
+        view: &ReadView,
+        limit: usize,
+        snippet: Option<&SnippetOptions>,
+        graph_options: &GraphArmOptions,
+        hints: bool,
+        ce_options: &crate::ce_observation::CeSearchOptions,
+    ) -> Result<SearchResult, EngineError> {
+        if !ce_options.is_requested() {
+            return self.search_reranked_view_with_hints(
+                query,
+                filter,
+                rerank_depth,
+                use_graph_arm,
+                alpha,
+                pool_n,
+                explain,
+                view,
+                limit,
+                snippet,
+                graph_options,
+                hints,
+            );
+        }
+        ce_options.validate(rerank_depth)?;
+        ce_options.validate_query(query)?;
+        let limit = validate_search_result_limit(limit)?;
+        validate_snippet(snippet)?;
+        graph_options.validate()?;
+        let mut result = self.search_reranked_with_explain_ce(
+            query,
+            filter,
+            rerank_depth,
+            use_graph_arm,
+            alpha,
+            pool_n,
+            explain,
+            *view,
+            limit,
+            snippet.copied(),
+            Some(graph_options.clone()),
+            Some(ce_options.clone()),
+        )?;
+        if hints {
+            result.hints = Some(self.compute_search_hints(&result, limit));
+        }
+        Ok(result)
     }
 
     /// Full-arity hybrid search under a [`ReadView`] with an explicit ranked-result limit.
@@ -1561,6 +1745,7 @@ impl Engine {
             _expanded,
             _degradations,
             snippets,
+            _ce_observations,
         ) = match search_result {
             Ok(result) => result,
             // fix-3 (codex §9 [P2]) — carry the reader-snapshot validation verdict
@@ -1595,6 +1780,7 @@ impl Engine {
             degradations: Vec::new(),
             snippets,
             hints: None,
+            ce_observations: None,
         };
         #[cfg(any(test, feature = "slice30-observer"))]
         response_phase.success();
@@ -1706,11 +1892,43 @@ impl Engine {
         snippet: Option<SnippetOptions>,
         graph_options: Option<GraphArmOptions>,
     ) -> Result<SearchResult, EngineError> {
+        self.search_reranked_with_explain_ce(
+            query,
+            filter,
+            rerank_depth,
+            use_graph_arm,
+            alpha,
+            pool_n,
+            explain,
+            view,
+            limit,
+            snippet,
+            graph_options,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn search_reranked_with_explain_ce(
+        &self,
+        query: &str,
+        filter: Option<SearchFilter>,
+        rerank_depth: usize,
+        use_graph_arm: bool,
+        alpha: f64,
+        pool_n: usize,
+        explain: bool,
+        view: ReadView,
+        limit: usize,
+        snippet: Option<SnippetOptions>,
+        graph_options: Option<GraphArmOptions>,
+        ce_options: Option<crate::ce_observation::CeSearchOptions>,
+    ) -> Result<SearchResult, EngineError> {
         let _operation = self.ensure_open()?;
         self.emit_event(lifecycle::Phase::Started, lifecycle::EventCategory::Search, None);
         let started = Instant::now();
         let outcome = self
-            .search_inner_with_frozen_binding_and_stats(
+            .search_inner_with_frozen_binding_expansion_ce(
                 query,
                 filter,
                 rerank_depth,
@@ -1721,8 +1939,10 @@ impl Engine {
                 view,
                 limit,
                 None,
+                None,
                 snippet,
                 graph_options,
+                ce_options,
             )
             .map(|(result, _stats, _expanded)| result);
         self.detect_slow(started, lifecycle::EventCategory::Search);

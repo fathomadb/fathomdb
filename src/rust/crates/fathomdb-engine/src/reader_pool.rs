@@ -644,6 +644,7 @@ pub(crate) type ReaderResponse = Result<
         Option<SearchExpandResult>,
         Vec<ArmDegradation>,
         Option<Vec<SnippetV1>>,
+        Option<crate::ce_observation::CeObservations>,
     ),
     SearchReaderError,
 >;

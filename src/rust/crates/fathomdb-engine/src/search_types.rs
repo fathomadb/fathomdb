@@ -397,6 +397,8 @@ pub struct SearchResult {
     /// Opt-in agent hints derived from this search page (`hints = true`);
     /// `None` when hints were not requested (zero allocation).
     pub hints: Option<Vec<crate::hints::Hint>>,
+    /// Actual CE score/pool observations, present only for an explicit request.
+    pub ce_observations: Option<crate::ce_observation::CeObservations>,
 }
 
 /// 0.8.8 EXP-OBS (Slice 5) — the opt-in retrieval explanation payload returned

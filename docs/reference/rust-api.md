@@ -301,3 +301,28 @@ operations).
 - [TypeScript API](typescript-api.md)
 - [CLI](cli.md)
 - [Errors](errors.md)
+
+## 0.8.37 development: actual CE scores and sampled windows
+
+The 0.8.37 implementation adds opt-in actual raw-score receipts and bounded
+sampled-window scoring to ordinary, frozen and evidence-bearing SDK search.
+Default head scoring remains unchanged. Enable observations alone to inspect
+actual logits without changing the scoring policy; windows imply observations.
+
+The facade re-exports `CeSearchOptions`, `CeWindowOptions` and the CE receipt
+types for its explicit search option entry points.
+
+Window bounds are 1–4 windows/candidate, 1–160 pairs/query, 4096 query UTF-8
+bytes before tokenization, 128 query tokens, 64KiB original body bytes and
+16,384 body tokens. Every offered query/window pair fits 512 packed positions.
+Over-budget or invalid input is refused. Winner offsets are original half-open
+UTF-8 bytes with exact body SHA-256, distinct from stored-vector snippet head
+coverage. Best means the highest measured logit among sampled windows.
+
+Receipts distinguish measured zero, neutral failure, model unavailable, disabled
+and out-of-pool status. Full seed/final pool summaries include losing candidates;
+query work counters distinguish cache reuse and scorer API calls. Missing scores
+are null/None, never fabricated zeroes. Version locators are store/snapshot-local,
+not artifact provenance. No global exact-ranking, general answer-quality or
+engine-abstention guarantee follows. MCP explicitly refuses these controls and
+directs clients to SDK CE routes.

@@ -120,3 +120,59 @@ Design authority: [`retrieval.md`](../../design/retrieval.md) and
 - **`engine.embed(text)`:** Direct 384-dim L2-normalized embedding via the
   handle's configured runtime embedder (`Overloaded` on full queue,
   `EmbedderNotConfigured` when no embedder is enabled).
+
+## 6. Opt-in CE observations and sampled windows (0.8.37)
+
+Existing hybrid search, frozen search and evidence search accept
+`ce_observations: bool = false` and `ce_windows: CeWindowOptions | None = None`.
+TypeScript uses `ceObservations` / `ceWindows`. Window options are closed and
+require both `max_windows` (`1..=4`) and `max_total_pairs` (`1..=160`), camelCase
+in TypeScript. Windows require positive rerank depth and imply observations.
+Direct lexical/projected-text reads do not accept CE controls.
+
+`SearchResult.ce_observations` is absent/None unless requested. The receipt has
+`schema_version=1`, `policy_id`, `rerank_enabled`, ordered `per_hit`, phase
+`pools`, `unique_pairs_attempted`, `scorer_batch_calls`, `scorer_pair_calls`,
+`reserved_pairs` and `complete`. TypeScript uses camelCase. Per-hit fields are
+`result_index`, public prefixed `record_id`, `entity_class`, store/snapshot-local
+opaque `record_version`, `raw_logit`, `ce_score`, `status` and optional
+`winner_span`. Status is `measured | failed_fallback | model_unavailable |
+disabled | out_of_pool`. A measured logit zero is distinct from neutral
+fallback. Non-measured raw values are null, never fabricated zeroes.
+
+Each full admitted phase pool (`graph_seed | final`) reports `population`,
+new-pair `attempted`, fully measured candidate `measured`, candidate `failed`,
+`unscored`, `cache_hits`, measured
+finite `raw_min` / `raw_max` / `raw_mean` and `complete`, before output limit.
+For windows, raw statistics summarize each fully scored candidate's sampled
+maximum, not all individual window logits. Graph phase populations are separate;
+whole-query work is counted separately.
+Counters describe scorer API requests, not provider model-forward counts.
+Default head-only scoring, blending, stable ordering and appended raw RRF tail
+remain unchanged; head and tail scores have different numeric scales.
+
+Window policy `uniform_original_utf8_v1` samples deterministic original-token
+positions, includes head/tail for caps above one, snaps to full word boundaries
+and deduplicates identical spans. Exact packed-fit short bodies use one pair
+without offset encoding. Bounds are `64KiB` original bytes/candidate, `16,384`
+body offset tokens, `4096` query UTF-8 bytes checked before tokenizer cloning/encoding,
+`128` query tokens and `512` actual packed tokens including
+specials. Re-tokenize each original substring to verify packed fit; never
+silently truncate an offered window. Winner is maximum actual sampled logit,
+with earliest byte start/end on ties. Winner fields are half-open original
+`start_byte` / `end_byte` and `body_sha256`, distinct from vector-head
+`SnippetV1.scored_bytes`. The opaque version locator is not a global artifact
+revision ID or provenance; record classes have disjoint namespaces.
+
+Freeze the CE pool before scoring and reserve all unique sampled pairs before
+non-graph inference. Graph routes reserve conservative bounded phase totals
+before seed inference without assuming future cache hits. Exceeding any input
+or pair envelope fails as `InvalidArgument`; no successful partial-budget
+receipt is returned. Wrong-length/nonfinite scorer output fails as
+`WriteValidation`; CUDA policy failures preserve their kinds. Ordinary O1 batch
+failure does not retry pairs beyond the reservation and cannot claim a winner.
+No-model/disabled outcomes report unscored status, not inference.
+
+This is bounded sampled scoring, with no global exact-ranking, exhaustive-window,
+quality-improvement or engine-abstention guarantee. Decision and qualification
+boundaries: [ADR-0.8.37](../../adr/ADR-0.8.37-bounded-ce-observations-windows.md).

@@ -4068,8 +4068,801 @@
         "path": "fathomdb.engine.Engine.erase_sources",
         "signature": "def erase_sources(self, source_ids: Sequence[str]) -> EraseReport"
       }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeHitObservation",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CeHitObservation"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeHitObservation.ce_score",
+        "kind": "python-attribute",
+        "signature": "ce_score: float | None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeHitObservation.entity_class",
+        "kind": "python-attribute",
+        "signature": "entity_class: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeHitObservation.raw_logit",
+        "kind": "python-attribute",
+        "signature": "raw_logit: float | None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeHitObservation.record_id",
+        "kind": "python-attribute",
+        "signature": "record_id: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeHitObservation.record_version",
+        "kind": "python-attribute",
+        "signature": "record_version: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeHitObservation.result_index",
+        "kind": "python-attribute",
+        "signature": "result_index: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeHitObservation.status",
+        "kind": "python-attribute",
+        "signature": "status: CeScoreStatus"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeHitObservation.winner_span",
+        "kind": "python-attribute",
+        "signature": "winner_span: CeWinnerSpan | None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeObservations",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CeObservations"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeObservations.complete",
+        "kind": "python-attribute",
+        "signature": "complete: bool"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeObservations.per_hit",
+        "kind": "python-attribute",
+        "signature": "per_hit: list[CeHitObservation]"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeObservations.policy_id",
+        "kind": "python-attribute",
+        "signature": "policy_id: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeObservations.pools",
+        "kind": "python-attribute",
+        "signature": "pools: list[CePoolSummary]"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeObservations.rerank_enabled",
+        "kind": "python-attribute",
+        "signature": "rerank_enabled: bool"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeObservations.reserved_pairs",
+        "kind": "python-attribute",
+        "signature": "reserved_pairs: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeObservations.schema_version",
+        "kind": "python-attribute",
+        "signature": "schema_version: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeObservations.scorer_batch_calls",
+        "kind": "python-attribute",
+        "signature": "scorer_batch_calls: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeObservations.scorer_pair_calls",
+        "kind": "python-attribute",
+        "signature": "scorer_pair_calls: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeObservations.unique_pairs_attempted",
+        "kind": "python-attribute",
+        "signature": "unique_pairs_attempted: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CePhase",
+        "kind": "python-value",
+        "signature": "CePhase = Literal['graph_seed', 'final']"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CePoolSummary",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CePoolSummary"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CePoolSummary.attempted",
+        "kind": "python-attribute",
+        "signature": "attempted: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CePoolSummary.cache_hits",
+        "kind": "python-attribute",
+        "signature": "cache_hits: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CePoolSummary.complete",
+        "kind": "python-attribute",
+        "signature": "complete: bool"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CePoolSummary.failed",
+        "kind": "python-attribute",
+        "signature": "failed: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CePoolSummary.measured",
+        "kind": "python-attribute",
+        "signature": "measured: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CePoolSummary.phase",
+        "kind": "python-attribute",
+        "signature": "phase: CePhase"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CePoolSummary.population",
+        "kind": "python-attribute",
+        "signature": "population: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CePoolSummary.raw_max",
+        "kind": "python-attribute",
+        "signature": "raw_max: float | None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CePoolSummary.raw_mean",
+        "kind": "python-attribute",
+        "signature": "raw_mean: float | None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CePoolSummary.raw_min",
+        "kind": "python-attribute",
+        "signature": "raw_min: float | None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CePoolSummary.unscored",
+        "kind": "python-attribute",
+        "signature": "unscored: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeScoreStatus",
+        "kind": "python-value",
+        "signature": "CeScoreStatus = Literal['measured', 'failed_fallback', 'model_unavailable', 'disabled', 'out_of_pool']"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeWindowOptions",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CeWindowOptions"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeWindowOptions.max_total_pairs",
+        "kind": "python-attribute",
+        "signature": "max_total_pairs: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeWindowOptions.max_windows",
+        "kind": "python-attribute",
+        "signature": "max_windows: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeWinnerSpan",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CeWinnerSpan"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeWinnerSpan.body_sha256",
+        "kind": "python-attribute",
+        "signature": "body_sha256: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeWinnerSpan.end_byte",
+        "kind": "python-attribute",
+        "signature": "end_byte: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.CeWinnerSpan.start_byte",
+        "kind": "python-attribute",
+        "signature": "start_byte: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.EvidenceSearchRequestV1.ce_observations",
+        "kind": "python-attribute",
+        "signature": "ce_observations: bool = False"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.EvidenceSearchRequestV1.ce_windows",
+        "kind": "python-attribute",
+        "signature": "ce_windows: CeWindowOptions | None = None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.SearchResult.ce_observations",
+        "kind": "python-attribute",
+        "signature": "ce_observations: CeObservations | None = None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeHitObservation",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CeHitObservation"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeHitObservation.ce_score",
+        "kind": "python-attribute",
+        "signature": "ce_score: float | None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeHitObservation.entity_class",
+        "kind": "python-attribute",
+        "signature": "entity_class: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeHitObservation.raw_logit",
+        "kind": "python-attribute",
+        "signature": "raw_logit: float | None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeHitObservation.record_id",
+        "kind": "python-attribute",
+        "signature": "record_id: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeHitObservation.record_version",
+        "kind": "python-attribute",
+        "signature": "record_version: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeHitObservation.result_index",
+        "kind": "python-attribute",
+        "signature": "result_index: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeHitObservation.status",
+        "kind": "python-attribute",
+        "signature": "status: CeScoreStatus"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeHitObservation.winner_span",
+        "kind": "python-attribute",
+        "signature": "winner_span: CeWinnerSpan | None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeObservations",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CeObservations"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeObservations.complete",
+        "kind": "python-attribute",
+        "signature": "complete: bool"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeObservations.per_hit",
+        "kind": "python-attribute",
+        "signature": "per_hit: list[CeHitObservation]"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeObservations.policy_id",
+        "kind": "python-attribute",
+        "signature": "policy_id: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeObservations.pools",
+        "kind": "python-attribute",
+        "signature": "pools: list[CePoolSummary]"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeObservations.rerank_enabled",
+        "kind": "python-attribute",
+        "signature": "rerank_enabled: bool"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeObservations.reserved_pairs",
+        "kind": "python-attribute",
+        "signature": "reserved_pairs: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeObservations.schema_version",
+        "kind": "python-attribute",
+        "signature": "schema_version: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeObservations.scorer_batch_calls",
+        "kind": "python-attribute",
+        "signature": "scorer_batch_calls: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeObservations.scorer_pair_calls",
+        "kind": "python-attribute",
+        "signature": "scorer_pair_calls: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeObservations.unique_pairs_attempted",
+        "kind": "python-attribute",
+        "signature": "unique_pairs_attempted: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CePhase",
+        "kind": "python-value",
+        "signature": "CePhase = Literal['graph_seed', 'final']"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CePoolSummary",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CePoolSummary"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CePoolSummary.attempted",
+        "kind": "python-attribute",
+        "signature": "attempted: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CePoolSummary.cache_hits",
+        "kind": "python-attribute",
+        "signature": "cache_hits: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CePoolSummary.complete",
+        "kind": "python-attribute",
+        "signature": "complete: bool"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CePoolSummary.failed",
+        "kind": "python-attribute",
+        "signature": "failed: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CePoolSummary.measured",
+        "kind": "python-attribute",
+        "signature": "measured: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CePoolSummary.phase",
+        "kind": "python-attribute",
+        "signature": "phase: CePhase"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CePoolSummary.population",
+        "kind": "python-attribute",
+        "signature": "population: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CePoolSummary.raw_max",
+        "kind": "python-attribute",
+        "signature": "raw_max: float | None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CePoolSummary.raw_mean",
+        "kind": "python-attribute",
+        "signature": "raw_mean: float | None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CePoolSummary.raw_min",
+        "kind": "python-attribute",
+        "signature": "raw_min: float | None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CePoolSummary.unscored",
+        "kind": "python-attribute",
+        "signature": "unscored: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeScoreStatus",
+        "kind": "python-value",
+        "signature": "CeScoreStatus = Literal['measured', 'failed_fallback', 'model_unavailable', 'disabled', 'out_of_pool']"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeWindowOptions",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CeWindowOptions"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeWindowOptions.max_total_pairs",
+        "kind": "python-attribute",
+        "signature": "max_total_pairs: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeWindowOptions.max_windows",
+        "kind": "python-attribute",
+        "signature": "max_windows: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeWinnerSpan",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CeWinnerSpan"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeWinnerSpan.body_sha256",
+        "kind": "python-attribute",
+        "signature": "body_sha256: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeWinnerSpan.end_byte",
+        "kind": "python-attribute",
+        "signature": "end_byte: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.CeWinnerSpan.start_byte",
+        "kind": "python-attribute",
+        "signature": "start_byte: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.EvidenceSearchRequestV1.ce_observations",
+        "kind": "python-attribute",
+        "signature": "ce_observations: bool = False"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.EvidenceSearchRequestV1.ce_windows",
+        "kind": "python-attribute",
+        "signature": "ce_windows: CeWindowOptions | None = None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 20,
+      "declaration": {
+        "path": "fathomdb.types.SearchResult.ce_observations",
+        "kind": "python-attribute",
+        "signature": "ce_observations: CeObservations | None = None"
+      }
     }
   ],
   "native_stub_sha256": "4f3939dbb5bff1f0616cdc3520d1d7d9bcf7f946d9c2d1421d1e7b7f8a2f7dac",
-  "slice85_authority": "Owner-approved 2026-11-04 explicit-maintenance contract (steward-ledger seq-363) and current completion instruction; exact reviewed maintenance declarations only. Frozen pre-move baseline and every previous registry entry remain unchanged."
+  "slice85_authority": "Owner-approved 2026-11-04 explicit-maintenance contract (steward-ledger seq-363) and current completion instruction; exact reviewed maintenance declarations only. Frozen pre-move baseline and every previous registry entry remain unchanged.",
+  "slice20_ce_authority": "Owner seq-428 approved O8/O1 existing-search options and CE receipt/window types; exact additive declarations only, no governed verb changes. Frozen baseline, prior registry rows and normalized native-stub digest remain unchanged."
 }

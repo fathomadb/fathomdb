@@ -94,3 +94,15 @@ fn retrieval_result_shape_exports_compile() {
     }
     let _: fn(&SearchHit, &SnippetV1, SnippetOptions) = name_fields;
 }
+
+#[test]
+fn ce_observation_and_window_types_resolve_through_facade() {
+    let _ = std::any::type_name::<fathomdb::CeSearchOptions>();
+    let _ = std::any::type_name::<fathomdb::CeWindowOptions>();
+    let _ = std::any::type_name::<fathomdb::CeObservations>();
+    let _ = std::any::type_name::<fathomdb::CeHitObservation>();
+    let _ = std::any::type_name::<fathomdb::CePoolSummary>();
+    let _ = std::any::type_name::<fathomdb::CeWinnerSpan>();
+    let _ = std::any::type_name::<fathomdb::CeScoreStatus>();
+    let _ = std::any::type_name::<fathomdb::CePhase>();
+}

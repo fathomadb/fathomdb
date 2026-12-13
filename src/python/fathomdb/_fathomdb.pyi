@@ -201,6 +201,7 @@ class SearchResult:
     snippets: list[SnippetV1] | None
     # Opt-in agent search hints sidecar when `hints=True`; None otherwise.
     hints: list[Hint] | None
+    ce_observations_json: str | None
 
 class SnippetV1:
     scored_bytes: int | None
@@ -594,6 +595,8 @@ class Engine:
         graph_edge_kinds: list[str] | None = ...,
         graph_edge_predicates: list[tuple[str, str, Any]] | None = ...,
         hints: bool = ...,
+        ce_observations: bool = ...,
+        ce_windows_json: str | None = ...,
     ) -> SearchResult: ...
     def search_with_evidence(
         self,
@@ -610,6 +613,8 @@ class Engine:
         graph_edge_kinds: list[str] | None = ...,
         graph_edge_predicates: list[tuple[str, str, Any]] | None = ...,
         hints: bool = ...,
+        ce_observations: bool = ...,
+        ce_windows_json: str | None = ...,
     ) -> EvidenceSearchResultV1: ...
     def resolve_evidence(
         self,
@@ -691,6 +696,8 @@ class Engine:
         graph_edge_kinds: list[str] | None = ...,
         graph_edge_predicates: list[tuple[str, str, Any]] | None = ...,
         hints: bool = ...,
+        ce_observations: bool = ...,
+        ce_windows_json: str | None = ...,
     ) -> SearchResult: ...
     def search_projected_text(
         self,

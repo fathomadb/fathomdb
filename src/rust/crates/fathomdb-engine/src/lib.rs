@@ -143,6 +143,7 @@ pub use projection_runtime::{
 };
 #[cfg(feature = "test-hooks")]
 pub use projection_runtime::{ProjectionScanForTest, ProjectionScanPageForTest};
+mod ce_observation;
 mod projection_worker;
 mod properties;
 mod provenance;
@@ -152,6 +153,10 @@ mod read_api;
 mod reader_pool;
 mod reader_transaction;
 mod record_lifecycle;
+pub use ce_observation::{
+    CeHitObservation, CeObservations, CePhase, CePoolSummary, CeScoreStatus, CeSearchOptions,
+    CeWindowOptions, CeWinnerSpan,
+};
 mod rerank;
 mod runtime_configuration;
 mod runtime_lifecycle;

@@ -1,0 +1,295 @@
+use rusqlite::types::Value;
+use rusqlite::Connection;
+
+use super::*;
+use crate::collapse::arena::Arena;
+use crate::collapse::eligibility::Eligibility;
+use crate::collapse::keys::Declarations;
+use crate::collapse::sources::LexicalInput;
+use crate::search::SearchReaderError;
+use crate::{EngineError, GroupingSourceDiagnostics, GroupingStageDiagnostics};
+
+const LIMIT: u64 = 100_000;
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn collect(
+    connection: &Connection,
+    input: &LexicalInput<'_>,
+    declarations: &Declarations,
+    arena: &mut Arena,
+    vector: &[f32],
+    sources: &mut Vec<GroupingSourceDiagnostics>,
+    stages: &mut Vec<GroupingStageDiagnostics>,
+    explain: bool,
+) -> Result<(), SearchReaderError> {
+    let dimensions: (i64,Option<i64>,bool)=connection.query_row(
+        "SELECT dimension,length(mean_vec),model_blob IS NOT NULL FROM _fathomdb_embedder_profiles WHERE profile='default'",[],
+        |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
+    )?;
+    if dimensions.0 <= 0 || dimensions.0 as usize != vector.len() {
+        return Err(SearchReaderError::Evidence(crate::collapse::bound_error()));
+    }
+    if dimensions.2 || dimensions.1.is_some_and(|len| len < 0 || len != dimensions.0 * 4) {
+        return Err(SearchReaderError::Evidence(EngineError::Storage));
+    }
+    let transient = vector
+        .len()
+        .checked_mul(8)
+        .and_then(|bytes| bytes.checked_add(vector.len().div_ceil(8)))
+        .ok_or_else(|| SearchReaderError::Evidence(crate::collapse::bound_error()))?;
+    if transient > 32_768 {
+        return Err(SearchReaderError::Evidence(crate::collapse::bound_error()));
+    }
+    let meta = PackedVectorStore::load_meta(connection).map_err(packed)?;
+    validate_vector_f32(vector, meta.dim).map_err(packed)?;
+    let mut binary = vec![0u8; meta.dim.div_ceil(8)];
+    quantize_with_optional_mean(vector, meta.mean_vec.as_deref(), &mut binary);
+    let mut eligibility = Eligibility::new(connection, input)?;
+    let mut observed = 0u64;
+    let complete = if crate::filter::filter_needs_preselection(
+        Some(connection),
+        input.filter,
+        &input.view.view,
+    )? {
+        let filter =
+            input.filter.ok_or_else(|| SearchReaderError::Evidence(EngineError::Storage))?;
+        let (sql, params) = crate::filter::build_vector_preselection_sql(
+            Some(connection),
+            filter,
+            &input.view.view,
+            input.scope,
+        )?;
+        let sql = format!("SELECT eligible.rowid,loc.chunk_id,loc.slot FROM ({sql}) eligible JOIN _fathomdb_vector_row_loc loc ON loc.rowid=eligible.rowid ORDER BY eligible.rowid ASC");
+        let mut statement = connection.prepare(&sql)?;
+        let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+        let mut complete = false;
+        while observed < LIMIT {
+            let Some(row) = rows.next()? else {
+                complete = true;
+                break;
+            };
+            let rowid: i64 = row.get(0)?;
+            let chunk_id: i64 = row.get(1)?;
+            let slot: usize = row.get(2)?;
+            observed += 1;
+            let (_, _, _, chunk) = PackedVectorStore::load_chunk_row_with_meta(
+                connection,
+                chunk_id,
+                meta.chunk_rows,
+                binary.len(),
+            )
+            .map_err(packed)?;
+            if slot >= chunk.row_count
+                || (chunk.active_mask[slot >> 3] >> (slot & 7)) & 1 == 0
+                || chunk.lc_blob[slot] != 0
+            {
+                continue;
+            }
+            let Some(identity) = eligibility.lookup(rowid)? else {
+                continue;
+            };
+            let distance = hamming_distance(
+                &chunk.bin_blob[slot * binary.len()..(slot + 1) * binary.len()],
+                &binary,
+            );
+            declarations
+                .with_value(connection, input.options, identity, |scope, value| {
+                    arena
+                        .offer_scalar(0, 256, identity, scope, value, f64::from(distance))
+                        .map(|_| ())
+                })
+                .map_err(SearchReaderError::Evidence)?;
+        }
+        complete
+    } else {
+        let mut params = Vec::new();
+        let mut scope = String::new();
+        input.scope.append_sql_values("scope", &mut scope, &mut params);
+        let mut sql=format!("SELECT chunk_id,row_count,rowids_blob,bin_blob,active_mask,lifecycle_blob,valid_from_blob,valid_until_blob,created_at_blob,statuses_blob FROM _fathomdb_vector_chunks WHERE live_count>0 AND {scope}");
+        if let Some(filter) = input.filter {
+            if let Some(kind) = &filter.kind {
+                params.push(Value::Text(kind.clone()));
+                sql.push_str(&format!(" AND kind=?{}", params.len()));
+            }
+            if let Some(source) = &filter.source_type {
+                params.push(Value::Text(source.clone()));
+                sql.push_str(&format!(" AND source_type=?{}", params.len()));
+            }
+            if let Some(after) = filter.created_after {
+                params.push(Value::Integer(after));
+                sql.push_str(&format!(" AND max_created_at>=?{}", params.len()));
+            }
+        }
+        if !input.view.view.include_out_of_window {
+            params.push(Value::Integer(input.view.edge_now()));
+            let p = params.len();
+            sql.push_str(&format!(" AND min_valid_from<=?{p} AND max_valid_until>=?{p}"));
+        }
+        sql.push_str(" ORDER BY chunk_id ASC");
+        let mut statement = connection.prepare(&sql)?;
+        let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
+        let mut complete = false;
+        'chunks: while observed < LIMIT {
+            let Some(row) = rows.next()? else {
+                complete = true;
+                break;
+            };
+            let chunk_id: i64 = row.get(0)?;
+            let count: i64 = row.get(1)?;
+            if count <= 0 || count as usize > meta.chunk_rows {
+                return Err(SearchReaderError::Evidence(EngineError::Storage));
+            }
+            let count = count as usize;
+            let rowids = blob(row, 2)?;
+            let bits = blob(row, 3)?;
+            let mask = blob(row, 4)?;
+            let lifecycle = blob(row, 5)?;
+            let from = blob(row, 6)?;
+            let until = blob(row, 7)?;
+            let created = blob(row, 8)?;
+            let statuses = blob(row, 9)?;
+            validate_chunk_blobs(
+                chunk_id,
+                count,
+                meta.chunk_rows,
+                binary.len(),
+                rowids,
+                bits,
+                mask,
+                lifecycle,
+                from,
+                until,
+                created,
+                statuses,
+            )
+            .map_err(packed)?;
+            for slot in 0..count {
+                if observed == LIMIT {
+                    break 'chunks;
+                }
+                observed += 1;
+                if (mask[slot >> 3] >> (slot & 7)) & 1 == 0 || lifecycle[slot] != 0 {
+                    continue;
+                }
+                let rowid =
+                    i64::from_le_bytes(rowids[slot * 8..(slot + 1) * 8].try_into().unwrap());
+                let Some(identity) = eligibility.lookup(rowid)? else {
+                    continue;
+                };
+                let distance = hamming_distance(
+                    &bits[slot * binary.len()..(slot + 1) * binary.len()],
+                    &binary,
+                );
+                declarations
+                    .with_value(connection, input.options, identity, |scope, value| {
+                        arena
+                            .offer_scalar(0, 256, identity, scope, value, f64::from(distance))
+                            .map(|_| ())
+                    })
+                    .map_err(SearchReaderError::Evidence)?;
+            }
+        }
+        complete
+    };
+    let retained = arena.records(0).count() as u32;
+    let groups = arena.source_groups(0) as u32;
+    sources.push(GroupingSourceDiagnostics {
+        source: "vector".into(),
+        eligible_observations: None,
+        retained_candidates: retained,
+        resident_groups: groups,
+        domain_complete: complete,
+        stop_reason: if complete { "domain_end".into() } else { "observation_budget".into() },
+    });
+    stages.push(GroupingStageDiagnostics {
+        stage: "vector_hamming".into(),
+        considered: None,
+        retained,
+        resident_groups: groups,
+        pruned: None,
+    });
+    if meta.quant_mode == QuantMode::Bin1Sq8F32 {
+        let stride = sq8_stride_for_dim(meta.dim).map_err(packed)?;
+        for index in 0u16..256 {
+            let Some(descriptor) = arena.descriptor(index) else {
+                continue;
+            };
+            let distance=connection.query_row(
+                "SELECT c.row_count,l.slot,s.sq8_blob FROM _fathomdb_vector_row_loc l JOIN _fathomdb_vector_chunks c ON c.chunk_id=l.chunk_id JOIN _fathomdb_vector_chunk_sq8 s ON s.chunk_id=l.chunk_id WHERE l.rowid=?1",[descriptor.identity.locator],|row| {
+                    let count:usize=row.get(0)?;let slot:usize=row.get(1)?;let blob=row.get_ref(2)?.as_blob()?;
+                    if slot>=count || count.checked_mul(stride)!=Some(blob.len()) {return Ok(None);}
+                    Ok(l2_distance_sq8_blob(&blob[slot*stride..(slot+1)*stride],vector))
+                },
+            )?.ok_or_else(||SearchReaderError::Evidence(EngineError::Storage))?;
+            arena
+                .set_vector_metric(index, f64::from(distance), None)
+                .map_err(SearchReaderError::Evidence)?;
+        }
+        arena.sort_source(0);
+        stages.push(GroupingStageDiagnostics {
+            stage: "vector_sq8".into(),
+            considered: Some(u64::from(retained)),
+            retained,
+            resident_groups: groups,
+            pruned: Some(0),
+        });
+    }
+    for index in 0u16..256 {
+        let Some(descriptor) = arena.descriptor(index) else {
+            continue;
+        };
+        let (distance, cosine) = connection
+            .query_row(
+                "SELECT embedding FROM _fathomdb_vector_f32 WHERE rowid=?1",
+                [descriptor.identity.locator],
+                |row| {
+                    let blob = row.get_ref(0)?.as_blob()?;
+                    if blob.len() != meta.dim * 4
+                        || blob
+                            .chunks_exact(4)
+                            .any(|bytes| !f32::from_le_bytes(bytes.try_into().unwrap()).is_finite())
+                    {
+                        return Ok(None);
+                    }
+                    let distance = l2_distance_f32_le_bytes(blob, vector);
+                    let cosine = if explain {
+                        cosine_distance_f32_le_bytes(blob, vector)
+                            .map(|distance| (1.0 - distance).clamp(-1.0, 1.0))
+                    } else {
+                        None
+                    };
+                    Ok(Some((distance, cosine)))
+                },
+            )?
+            .ok_or_else(|| SearchReaderError::Evidence(EngineError::Storage))?;
+        if !distance.is_finite() {
+            return Err(SearchReaderError::Evidence(EngineError::Storage));
+        }
+        arena
+            .set_vector_metric(index, f64::from(distance), cosine)
+            .map_err(SearchReaderError::Evidence)?;
+    }
+    arena.sort_source(0);
+    stages.push(GroupingStageDiagnostics {
+        stage: "vector_f32".into(),
+        considered: Some(u64::from(retained)),
+        retained,
+        resident_groups: groups,
+        pruned: Some(0),
+    });
+    Ok(())
+}
+
+fn packed(_error: PackedVecError) -> SearchReaderError {
+    SearchReaderError::Evidence(EngineError::Storage)
+}
+
+fn blob<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> Result<&'a [u8], SearchReaderError> {
+    row.get_ref(index)?.as_blob().map_err(|error| {
+        SearchReaderError::Sqlite(rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Blob,
+            Box::new(error),
+        ))
+    })
+}

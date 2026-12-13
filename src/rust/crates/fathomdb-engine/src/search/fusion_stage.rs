@@ -416,6 +416,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                 options,
             },
             declarations,
+            raw_query,
             query_vector,
             final_limit,
             rerank_depth,
@@ -423,6 +424,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
             alpha,
             ce_options,
         )?;
+        let grouped_observations = grouped.observations;
         let result = capture.finish(
             &tx,
             scope,
@@ -435,7 +437,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
             None,
             degradations,
             None,
-            None,
+            grouped_observations,
             Some(grouped.grouping),
         )?;
         tx.commit()?;

@@ -1,6 +1,8 @@
 //! ADR107 bounded group-aware candidate ownership and public controls.
 
 pub(crate) mod arena;
+pub(crate) mod ce;
+pub(crate) mod eligibility;
 pub(crate) mod hydrate;
 pub(crate) mod keys;
 pub(crate) mod query;

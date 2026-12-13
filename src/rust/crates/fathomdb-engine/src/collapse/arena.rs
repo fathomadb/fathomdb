@@ -37,6 +37,11 @@ pub(crate) struct Descriptor {
     pub(crate) metric: f64,
     pub(crate) vector_rank: u16,
     pub(crate) text_rank: u16,
+    pub(crate) vector_cosine: Option<f64>,
+    pub(crate) ce_status: Option<crate::CeScoreStatus>,
+    pub(crate) raw_logit: Option<f64>,
+    pub(crate) ce_score: Option<f64>,
+    pub(crate) winner_span: Option<(u32, u32)>,
     key: u16,
     layer: u16,
 }
@@ -220,6 +225,11 @@ impl Arena {
             layer,
             vector_rank: 0,
             text_rank: 0,
+            vector_cosine: None,
+            ce_status: None,
+            raw_logit: None,
+            ce_score: None,
+            winner_span: None,
         });
         self.keys[key].as_mut().unwrap().refs += 1;
         Ok(true)
@@ -277,6 +287,27 @@ impl Arena {
             .filter_map(Option::as_ref)
     }
 
+    pub(crate) fn set_vector_metric(
+        &mut self,
+        index: u16,
+        metric: f64,
+        cosine: Option<f64>,
+    ) -> Result<(), EngineError> {
+        if !metric.is_finite() {
+            return Err(bound_error());
+        }
+        let descriptor = self.slots[index as usize].as_mut().ok_or(EngineError::Storage)?;
+        descriptor.metric = metric;
+        descriptor.vector_cosine = cosine;
+        let key = descriptor.key;
+        let start = (index as usize / SOURCE_SLOTS) * SOURCE_SLOTS;
+        self.relayer(start, start + SOURCE_SLOTS, key);
+        Ok(())
+    }
+    pub(crate) fn descriptor_mut(&mut self, slot: u16) -> Option<&mut Descriptor> {
+        self.slots.get_mut(slot as usize)?.as_mut()
+    }
+
     pub(crate) fn descriptor(&self, index: u16) -> Option<Descriptor> {
         self.slots.get(index as usize).copied().flatten()
     }
@@ -287,6 +318,18 @@ impl Arena {
         a.metric
             .total_cmp(&b.metric)
             .then_with(|| (b.vector_rank > 0).cmp(&(a.vector_rank > 0)))
+            .then_with(|| {
+                scope_of(&self.keys[a.key as usize].as_ref().unwrap().bytes)
+                    .cmp(scope_of(&self.keys[b.key as usize].as_ref().unwrap().bytes))
+            })
+            .then_with(|| a.identity.cmp(&b.identity))
+    }
+
+    pub(crate) fn compare_ce(&self, a: u16, b: u16) -> Ordering {
+        let a = self.slots[a as usize].unwrap();
+        let b = self.slots[b as usize].unwrap();
+        a.metric
+            .total_cmp(&b.metric)
             .then_with(|| {
                 scope_of(&self.keys[a.key as usize].as_ref().unwrap().bytes)
                     .cmp(scope_of(&self.keys[b.key as usize].as_ref().unwrap().bytes))

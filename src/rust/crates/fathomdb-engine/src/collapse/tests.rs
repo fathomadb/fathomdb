@@ -229,3 +229,268 @@ fn compact_survivor_ranks_credit_actual_children_and_one_merged_text_arm() {
     assert_eq!(arena.live_descriptors(), 3);
     assert_eq!(arena.live_groups(), 2);
 }
+
+#[test]
+fn vector_group_alternatives_survive_hamming_sq8_and_exact_f32_recuts() {
+    use crate::{
+        Engine, InitialState, PreparedWrite, ProjectionRole, ProjectionSpec, ProjectionVector,
+        PropertyEntityClass, SourceId, TestEmbedderChoice,
+    };
+    use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+    struct Geometry;
+    impl Embedder for Geometry {
+        fn identity(&self) -> EmbedderIdentity {
+            EmbedderIdentity::new("grouped-geometry", "1", 8)
+        }
+        fn embed(&self, input: &str) -> Result<Vector, EmbedderError> {
+            let almost_one = 0.9999f32.sqrt();
+            let pair = if input.contains("one") {
+                [0.01, almost_one]
+            } else if input.contains("two") {
+                [almost_one, -0.01]
+            } else if input.contains("three") {
+                [0.6, 0.8]
+            } else {
+                [0.8, 0.6]
+            };
+            let mut vector = vec![0.0; 8];
+            vector[..2].copy_from_slice(&pair);
+            Ok(vector)
+        }
+    }
+    for quant_mode in ["bin1_f32", "bin1_sq8_f32"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("geometry.sqlite");
+        let engine = Engine::open_with_test_choice_for_test(
+            &path,
+            TestEmbedderChoice::Caller(Arc::new(Geometry)),
+        )
+        .unwrap()
+        .engine;
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            connection
+                .execute(
+                    "UPDATE _fathomdb_embedder_profiles SET quant_mode=?1 WHERE profile='default'",
+                    [quant_mode]
+                )
+                .unwrap(),
+            1
+        );
+        let declaration = |name: &str| ProjectionSpec {
+            name: name.into(),
+            roles: BTreeSet::from([ProjectionRole::Filterable]),
+            source: None,
+            fts: None,
+            vector: None,
+            entity_class: PropertyEntityClass::Node,
+        };
+        engine
+            .configure_projections(
+                &[
+                    declaration("parent"),
+                    declaration("gate"),
+                    ProjectionSpec {
+                        name: "body".into(),
+                        roles: BTreeSet::from([ProjectionRole::Searchable]),
+                        source: None,
+                        fts: None,
+                        vector: Some(ProjectionVector {
+                            embedder: None,
+                            dense_readiness: None,
+                            kinds: Some(vec!["chunk".into()]),
+                        }),
+                        entity_class: PropertyEntityClass::Node,
+                    },
+                ],
+                &[],
+            )
+            .unwrap();
+        let node = |id: &str, parent: &str| PreparedWrite::Node {
+            kind: "chunk".into(),
+            body: format!("needle {id}"),
+            source_id: SourceId::new("grouped-vector").unwrap(),
+            logical_id: Some(id.into()),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(BTreeMap::from([
+                ("parent".into(), PropertyValue::String(parent.into())),
+                ("gate".into(), PropertyValue::Int(1)),
+            ])),
+        };
+        engine.write(&[node("one", "a"), node("two", "a"), node("three", "b")]).unwrap();
+        engine.drain(30_000).unwrap();
+        let cursor = |id: &str| {
+            connection
+                .query_row(
+                    "SELECT write_cursor FROM canonical_nodes WHERE logical_id=?1",
+                    [id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        for preselected in [false, true] {
+            let mut filter = crate::SearchFilter::default();
+            if preselected {
+                filter.property_predicates.push(crate::PropertyPredicate {
+                    key: "gate".into(),
+                    op: crate::PropertyComparisonOp::Eq,
+                    value: PropertyValue::Int(1),
+                });
+            }
+            let options = crate::CollapseOptions::new("parent").unwrap();
+            let declarations =
+                crate::collapse::keys::Declarations::load(&connection, &options, true).unwrap();
+            let scope = crate::scope::ScopePredicate::unscoped();
+            let input = crate::collapse::sources::LexicalInput {
+                expression: "needle",
+                filter: preselected.then_some(&filter),
+                view: crate::ReadView::default().freeze(),
+                scope: &scope,
+                options: &options,
+            };
+            let mut arena = Arena::new(1).unwrap();
+            let mut sources = Vec::new();
+            let mut stages = Vec::new();
+            crate::packed_vector::grouped::collect(
+                &connection,
+                &input,
+                &declarations,
+                &mut arena,
+                &Geometry.embed("needle").unwrap(),
+                &mut sources,
+                &mut stages,
+                true,
+            )
+            .unwrap();
+            let result = ids(&mut arena);
+            assert_eq!(result, [cursor("three"), cursor("two"), cursor("one")]);
+            assert_eq!(sources[0].eligible_observations, None);
+            assert!(sources[0].domain_complete);
+            assert_eq!(sources[0].stop_reason, "domain_end");
+            assert!(stages[0].considered.is_none() && stages[0].pruned.is_none());
+            assert!(stages.iter().any(|stage| stage.stage == "vector_f32"));
+            assert_eq!(
+                stages.iter().any(|stage| stage.stage == "vector_sq8"),
+                quant_mode == "bin1_sq8_f32"
+            );
+        }
+        engine.close().unwrap();
+    }
+}
+
+#[test]
+fn grouped_ce_admission_is_diverse_once_and_receipts_follow_emitted_children() {
+    use crate::{
+        Engine, InitialState, PreparedWrite, ProjectionRole, ProjectionSpec, PropertyEntityClass,
+        SourceId, TestEmbedderChoice,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::{Arc, Mutex};
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open_with_test_choice_for_test(
+        dir.path().join("ce-groups.sqlite"),
+        TestEmbedderChoice::Caller(Arc::new(fathomdb_embedder::NoopEmbedder::default())),
+    )
+    .unwrap()
+    .engine;
+    engine
+        .configure_projections(
+            &[ProjectionSpec {
+                name: "parent".into(),
+                roles: BTreeSet::from([ProjectionRole::Filterable]),
+                source: None,
+                fts: None,
+                vector: None,
+                entity_class: PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .unwrap();
+    let node = |id: &str, parent: &str| PreparedWrite::Node {
+        kind: "chunk".into(),
+        body: format!("needle {id}"),
+        source_id: SourceId::new("ce-groups").unwrap(),
+        logical_id: Some(id.into()),
+        state: InitialState::Active,
+        reason: None,
+        valid_from: None,
+        valid_until: None,
+        properties: Some(BTreeMap::from([("parent".into(), PropertyValue::String(parent.into()))])),
+    };
+    engine.write(&[node("a1", "a"), node("a2", "a"), node("b", "b"), node("c", "c")]).unwrap();
+    engine.drain(30_000).unwrap();
+    let calls = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+    let counted = calls.clone();
+    let _scorer = crate::rerank::install_test_ce_scorer_for_test(
+        "needle",
+        Arc::new(move |_, bodies| {
+            counted.lock().unwrap().push(bodies.iter().map(|body| (*body).to_owned()).collect());
+            bodies
+                .iter()
+                .map(|body| {
+                    if body.ends_with("a2") {
+                        10.0
+                    } else if body.ends_with("c") {
+                        5.0
+                    } else {
+                        0.0
+                    }
+                })
+                .collect()
+        }),
+    );
+    let search = |pool| {
+        engine
+            .search_reranked_view_with_ce_options(
+                "needle",
+                None,
+                4,
+                false,
+                1.0,
+                pool,
+                false,
+                &crate::ReadView::default(),
+                10,
+                None,
+                &crate::GraphArmOptions::default(),
+                false,
+                &crate::CeSearchOptions { observations: true, windows: None },
+                Some(&crate::CollapseOptions::new("parent").unwrap()),
+            )
+            .unwrap()
+    };
+    let first = search(3);
+    assert_eq!(calls.lock().unwrap()[0], ["needle a1", "needle b", "needle c"]);
+    assert_eq!(
+        first.results.iter().map(|hit| hit.id.to_prefixed()).collect::<Vec<_>>(),
+        ["l:c", "l:a1", "l:b"]
+    );
+    let receipt = first.ce_observations.unwrap();
+    assert_eq!(receipt.unique_pairs_attempted, 3);
+    assert_eq!(receipt.pools[0].population, 3);
+    assert_eq!(receipt.pools[0].measured, 3);
+    assert!(receipt.complete);
+    assert!(first
+        .grouping
+        .unwrap()
+        .stages
+        .iter()
+        .any(|stage| stage.stage == "ce_admission" && stage.retained == 3));
+    let second = search(4);
+    assert_eq!(second.results[0].id.to_prefixed(), "l:a2");
+    assert_eq!(second.ce_observations.as_ref().unwrap().per_hit[0].raw_logit, Some(10.0));
+    for (index, (observation, hit)) in
+        second.ce_observations.unwrap().per_hit.iter().zip(&second.results).enumerate()
+    {
+        assert_eq!(observation.result_index, index as u32);
+        assert_eq!(observation.record_id, hit.id.to_prefixed());
+        assert_eq!(observation.status, crate::CeScoreStatus::Measured);
+    }
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    engine.close().unwrap();
+}

@@ -1,6 +1,6 @@
 use rusqlite::Connection;
 
-use super::arena::{Arena, SLOTS};
+use super::arena::Arena;
 use super::hydrate::{hydrate, TextLedger};
 use super::keys::Declarations;
 use super::sources::{body_sources, LexicalInput};
@@ -12,6 +12,7 @@ use crate::{CeSearchOptions, EngineError, GroupingDiagnostics, GroupingStageDiag
 pub(crate) struct GroupedOutput {
     pub(crate) hits: Vec<FusionHit>,
     pub(crate) grouping: GroupingDiagnostics,
+    pub(crate) observations: Option<crate::CeObservations>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -19,22 +20,32 @@ pub(crate) fn run(
     connection: &Connection,
     input: &LexicalInput<'_>,
     declarations: &Declarations,
+    raw_query: &str,
     query_vector: Option<&[f32]>,
     limit: usize,
     rerank_depth: usize,
-    _pool_n: usize,
-    _alpha: f64,
-    _ce_options: Option<&CeSearchOptions>,
+    pool_n: usize,
+    alpha: f64,
+    ce_options: Option<&CeSearchOptions>,
 ) -> Result<GroupedOutput, SearchReaderError> {
     let options: &CollapseOptions = input.options;
     let mut arena = Arena::new(options.max_per_group).map_err(SearchReaderError::Evidence)?;
     let mut sources = Vec::with_capacity(4);
     let mut stages = Vec::with_capacity(11);
-    if query_vector.is_some() {
-        return Err(SearchReaderError::Evidence(EngineError::Vector));
+    if let Some(vector) = query_vector {
+        crate::packed_vector::grouped::collect(
+            connection,
+            input,
+            declarations,
+            &mut arena,
+            vector,
+            &mut sources,
+            &mut stages,
+            false,
+        )?;
     }
     body_sources(connection, input, declarations, &mut arena, &mut sources, &mut stages)?;
-    let text_before = arena.live_descriptors();
+    let text_before = arena.records(1).count() + arena.records(2).count();
     arena.merge_text().map_err(SearchReaderError::Evidence)?;
     let text = arena.records(3).count();
     stages.push(GroupingStageDiagnostics {
@@ -54,15 +65,83 @@ pub(crate) fn run(
         resident_groups: arena.live_groups() as u32,
         pruned: Some((fused_before - fused) as u64),
     });
-    if rerank_depth > 0 {
-        return Err(SearchReaderError::Evidence(EngineError::Vector));
+    let mut ledger = TextLedger::new();
+    let mut ranking = super::ce::Ranking::new(&arena);
+    ranking
+        .apply(
+            connection,
+            raw_query,
+            &mut arena,
+            rerank_depth,
+            pool_n,
+            alpha,
+            ce_options,
+            &mut ledger,
+            &mut stages,
+        )
+        .map_err(SearchReaderError::Evidence)?;
+    finish_ranked(
+        connection,
+        arena,
+        options,
+        limit,
+        sources,
+        stages,
+        query_vector.is_some(),
+        ranking,
+        ledger,
+        rerank_depth,
+        ce_options,
+    )
+}
+
+pub(crate) fn finish(
+    connection: &Connection,
+    arena: Arena,
+    options: &CollapseOptions,
+    limit: usize,
+    sources: Vec<crate::GroupingSourceDiagnostics>,
+    stages: Vec<GroupingStageDiagnostics>,
+    vector_active: bool,
+) -> Result<GroupedOutput, SearchReaderError> {
+    let ranking = super::ce::Ranking::new(&arena);
+    finish_ranked(
+        connection,
+        arena,
+        options,
+        limit,
+        sources,
+        stages,
+        vector_active,
+        ranking,
+        TextLedger::new(),
+        0,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_ranked(
+    connection: &Connection,
+    mut arena: Arena,
+    options: &CollapseOptions,
+    limit: usize,
+    sources: Vec<crate::GroupingSourceDiagnostics>,
+    mut stages: Vec<GroupingStageDiagnostics>,
+    vector_active: bool,
+    mut ranking: super::ce::Ranking,
+    mut ledger: TextLedger,
+    rerank_depth: usize,
+    ce_options: Option<&CeSearchOptions>,
+) -> Result<GroupedOutput, SearchReaderError> {
+    if !(1..=100).contains(&limit) {
+        return Err(SearchReaderError::Evidence(super::bound_error()));
     }
-    let mut order = [0u16; SLOTS];
-    let count = arena.order(&mut order);
+    let count = ranking.count;
     let mut selected = [0u16; 100];
     let mut selected_count = 0;
     let mut groups = 0;
-    for slot in &order[..count] {
+    for slot in &ranking.order[..count] {
         let siblings =
             selected[..selected_count].iter().filter(|old| arena.same_group(**old, *slot)).count();
         if siblings >= options.max_per_group as usize {
@@ -77,7 +156,6 @@ pub(crate) fn run(
             groups += 1;
         }
     }
-    let mut ledger = TextLedger::new();
     ledger
         .reserve(
             selected_count
@@ -86,12 +164,23 @@ pub(crate) fn run(
         )
         .map_err(SearchReaderError::Evidence)?;
     let mut hits = Vec::with_capacity(selected_count);
+    let mut observations = ce_options
+        .filter(|options| options.is_requested())
+        .map(|options| ranking.receipt(rerank_depth, options.windows.is_some()));
     for slot in &selected[..selected_count] {
         let descriptor = arena
             .descriptor(*slot)
             .ok_or_else(|| SearchReaderError::Evidence(EngineError::Storage))?;
-        let hit =
-            hydrate(connection, descriptor, &mut ledger).map_err(SearchReaderError::Evidence)?;
+        let hit = hydrate(connection, descriptor, &mut ledger, ranking.take_body(*slot))
+            .map_err(SearchReaderError::Evidence)?;
+        if let Some(observations) = observations.as_mut() {
+            observations.per_hit.push(super::ce::observation(
+                descriptor,
+                &hit,
+                hits.len(),
+                rerank_depth,
+            ));
+        }
         arena.remove(*slot as usize);
         hits.push(hit);
     }
@@ -106,6 +195,7 @@ pub(crate) fn run(
     let pruned = stages.iter().any(|stage| stage.pruned.is_some_and(|pruned| pruned > 0));
     Ok(GroupedOutput {
         hits,
+        observations,
         grouping: GroupingDiagnostics {
             schema_version: 1,
             policy_id: "grouped_v1".into(),
@@ -114,7 +204,7 @@ pub(crate) fn run(
             stages,
             returned_rows: selected_count as u32,
             returned_groups: groups,
-            selection_pruned: Some(pruned),
+            selection_pruned: if vector_active { None } else { Some(pruned) },
             source_domains_complete: complete,
         },
     })

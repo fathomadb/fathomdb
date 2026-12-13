@@ -378,6 +378,7 @@ impl SearchOriginCapture for EvidenceCapture {
     }
 }
 
+#[derive(Debug)]
 pub(crate) enum SearchReaderError {
     Sqlite(rusqlite::Error),
     Evidence(EngineError),

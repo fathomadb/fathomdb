@@ -28,6 +28,7 @@ pub(crate) fn hydrate(
     connection: &Connection,
     descriptor: Descriptor,
     ledger: &mut TextLedger,
+    cached_body: Option<String>,
 ) -> Result<FusionHit, EngineError> {
     let sql = match descriptor.identity.class {
         0 => "SELECT kind,body,logical_id,source_id,properties FROM canonical_nodes WHERE write_cursor=?1",
@@ -51,7 +52,7 @@ pub(crate) fn hydrate(
                 // Upper reservations cover existing DOM/property normalization and one-at-a-time snippet staging.
                 let reserve = body
                     .len()
-                    .checked_mul(3)
+                    .checked_mul(if cached_body.is_some() { 2 } else { 3 })
                     .and_then(|bytes| {
                         metadata.checked_mul(4).and_then(|metadata| bytes.checked_add(metadata))
                     })
@@ -82,7 +83,7 @@ pub(crate) fn hydrate(
                     hit: SearchHit {
                         id: derive_stable_id(logical, body),
                         kind: kind.into(),
-                        body: body.into(),
+                        body: cached_body.unwrap_or_else(|| body.into()),
                         write_cursor: if descriptor.identity.class == 2 {
                             connection
                                 .query_row(
@@ -97,7 +98,7 @@ pub(crate) fn hydrate(
                         score: -descriptor.metric,
                         branch,
                         source_id: source.map(str::to_owned),
-                        ce_score: None,
+                        ce_score: descriptor.ce_score,
                         properties,
                     },
                     ownership,

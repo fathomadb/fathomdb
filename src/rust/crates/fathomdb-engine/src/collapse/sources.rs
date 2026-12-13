@@ -63,7 +63,19 @@ pub(crate) fn body_sources(
          ORDER BY bm25(search_index),COALESCE(cn.scope,''),CASE WHEN {owned} THEN 0 ELSE 2 END, \
          CASE WHEN {owned} THEN search_index.write_cursor ELSE search_index.rowid END"
     );
-    collect(connection, input, declarations, arena, 1, "node_fts", &sql, &params, sources, stages)?;
+    collect(
+        connection,
+        input,
+        declarations,
+        arena,
+        1,
+        "node_fts",
+        0,
+        &sql,
+        &params,
+        sources,
+        stages,
+    )?;
     drop(sql);
     drop(params);
 
@@ -86,7 +98,19 @@ pub(crate) fn body_sources(
          WHERE search_index_edges MATCH ?1 AND ?2 IS NOT NULL AND {scope}{existence}{validity}{dependency}{filter} \
          ORDER BY bm25(search_index_edges),ce.scope,sei.write_cursor"
     );
-    collect(connection, input, declarations, arena, 2, "edge_fts", &sql, &params, sources, stages)?;
+    collect(
+        connection,
+        input,
+        declarations,
+        arena,
+        2,
+        "edge_fts",
+        0,
+        &sql,
+        &params,
+        sources,
+        stages,
+    )?;
     Ok(())
 }
 
@@ -98,6 +122,7 @@ fn collect(
     arena: &mut Arena,
     source: usize,
     name: &str,
+    expression_index: usize,
     sql: &str,
     params: &[Value],
     sources: &mut Vec<GroupingSourceDiagnostics>,
@@ -123,7 +148,7 @@ fn collect(
     let expression: &dyn ToSql = &input.expression;
     let mut rows = query.query(rusqlite::params_from_iter(params.iter().enumerate().map(
         |(index, value)| {
-            if index == 0 {
+            if index == expression_index {
                 expression
             } else {
                 value as &dyn ToSql
@@ -178,7 +203,7 @@ fn collect(
     Ok(())
 }
 
-fn preflight(input: &LexicalInput<'_>) -> Result<(), SearchReaderError> {
+pub(crate) fn preflight(input: &LexicalInput<'_>) -> Result<(), SearchReaderError> {
     let mut size = input.scope.read_scopes().iter().map(|scope| scope.len() + 64).sum::<usize>();
     if let Some(filter) = input.filter {
         for value in [&filter.kind, &filter.source_type, &filter.status].into_iter().flatten() {
@@ -208,4 +233,65 @@ fn preflight(input: &LexicalInput<'_>) -> Result<(), SearchReaderError> {
         return Err(SearchReaderError::Evidence(bound_error()));
     }
     Ok(())
+}
+
+pub(crate) fn property_source(
+    connection: &Connection,
+    input: &LexicalInput<'_>,
+    declarations: &Declarations,
+    name: &str,
+    arena: &mut Arena,
+    sources: &mut Vec<GroupingSourceDiagnostics>,
+    stages: &mut Vec<GroupingStageDiagnostics>,
+) -> Result<(), SearchReaderError> {
+    use rusqlite::OptionalExtension;
+    preflight(input)?;
+    if name.len() > 4096 {
+        return Err(SearchReaderError::Evidence(bound_error()));
+    }
+    let declared=connection.query_row("SELECT roles,fts_tokenizer IS NOT NULL FROM _fathomdb_projection_registry WHERE entity_class='node' AND name=?1",[name],|row| {
+        let roles=row.get_ref(0)?.as_str()?;
+        Ok(roles.split(',').any(|role|role.trim()=="searchable") && row.get::<_,bool>(1)?)
+    }).optional()?.unwrap_or(false);
+    if !declared {
+        return Err(SearchReaderError::InvalidFilter(
+            "projected search requires a declared property FTS field".into(),
+        ));
+    }
+    if let Some(filter) = input.filter {
+        crate::filter::validate_filter_attributes_on_snapshot(connection, filter)?;
+    }
+    let mut params =
+        vec![Value::Text(name.into()), Value::Null, Value::Integer(input.view.edge_now())];
+    let mut scope = String::new();
+    input.scope.append_sql_values("n.scope", &mut scope, &mut params);
+    let existence = input.view.node_sql("n", 3);
+    let dependency = dependency_closure::read_eligibility_sql(
+        "n",
+        false,
+        false,
+        input.view.view.include_out_of_window,
+        3,
+    );
+    let filter = filter::append_node_eligibility_sql_view(
+        connection,
+        input.filter,
+        "n",
+        &mut params,
+        &input.view.view,
+    )?;
+    let sql=format!("SELECT p.write_cursor,p.rowid,bm25(property_search_index),1 FROM property_search_index p CROSS JOIN canonical_nodes n ON n.write_cursor=p.write_cursor WHERE p.attr_name=?1 AND property_search_index MATCH ?2 AND ?3 IS NOT NULL AND {scope}{existence}{dependency}{filter} ORDER BY bm25(property_search_index),n.scope,p.write_cursor,p.rowid");
+    collect(
+        connection,
+        input,
+        declarations,
+        arena,
+        3,
+        "property_fts",
+        1,
+        &sql,
+        &params,
+        sources,
+        stages,
+    )
 }

@@ -246,3 +246,80 @@ fn active_world_time_and_frozen_context_are_not_rejected_as_history() {
     assert_eq!(grouped.results.len(), 2);
     engine.close().unwrap();
 }
+
+#[test]
+fn active_projected_property_search_groups_before_its_rank_limit() {
+    let (_dir, engine) = store();
+    engine
+        .configure_projections(
+            &[ProjectionSpec {
+                name: "title".into(),
+                roles: BTreeSet::from([ProjectionRole::Searchable]),
+                source: None,
+                fts: Some(fathomdb_sdk::ProjectionFts { tokenizer: None }),
+                vector: None,
+                entity_class: PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .unwrap();
+    let document = |id: &str, parent: &str| {
+        let mut item = node(id, Some(PropertyValue::String(parent.into())));
+        if let PreparedWrite::Node { body, .. } = &mut item {
+            *body = r#"{"title":"needle common evidence"}"#.into();
+        }
+        item
+    };
+    let mut writes: Vec<_> = (0..300).map(|i| document(&format!("a{i:03}"), "a")).collect();
+    writes.extend([document("b", "b"), document("c", "c")]);
+    engine.write(&writes).unwrap();
+    engine.drain(30_000).unwrap();
+    let mut options = fathomdb_sdk::ProjectedTextSearchOptions::default();
+    options.collapse = Some(collapse());
+    let result = engine.search_projected_text("needle", "title", options.clone()).unwrap();
+    assert_eq!(
+        result.results.iter().map(|hit| hit.id.to_prefixed()).collect::<Vec<_>>(),
+        ["l:a000", "l:b", "l:c"]
+    );
+    let receipt = result.grouping.unwrap();
+    assert_eq!(receipt.sources.len(), 1);
+    assert_eq!(receipt.sources[0].source, "property_fts");
+    assert!(receipt.source_domains_complete);
+    options.view.include_inactive = true;
+    assert_eq!(
+        engine.search_projected_text("needle", "title", options).unwrap_err().kind(),
+        ErrorKind::InvalidArgument
+    );
+    engine.close().unwrap();
+}
+
+#[test]
+fn zero_depth_grouped_observations_keep_physical_positions_without_admitting_ce() {
+    let (_dir, engine) = store();
+    engine
+        .write(&[
+            node("a1", Some(PropertyValue::String("a".into()))),
+            node("a2", Some(PropertyValue::String("a".into()))),
+            node("b", Some(PropertyValue::String("b".into()))),
+        ])
+        .unwrap();
+    engine.drain(30_000).unwrap();
+    let mut options = SearchOptions::default();
+    options.collapse = Some(collapse());
+    options.ce_observations = true;
+    options.pool_n = Some(10_000);
+    let result = engine.search("needle", options).unwrap();
+    let receipt = result.ce_observations.unwrap();
+    assert_eq!(receipt.unique_pairs_attempted, 0);
+    assert_eq!(receipt.reserved_pairs, 0);
+    assert!(receipt.pools.is_empty());
+    assert_eq!(receipt.per_hit.len(), result.results.len());
+    for (position, (observation, hit)) in receipt.per_hit.iter().zip(&result.results).enumerate() {
+        assert_eq!(observation.result_index, position as u32);
+        assert_eq!(observation.record_id, hit.id.to_prefixed());
+        assert_eq!(observation.status, fathomdb_sdk::CeScoreStatus::Disabled);
+        assert!(observation.record_version.starts_with("node:"));
+    }
+    assert!(result.grouping.unwrap().stages.iter().all(|stage| stage.stage != "ce_admission"));
+    engine.close().unwrap();
+}

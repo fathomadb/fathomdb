@@ -148,10 +148,10 @@ inaccessible in the current sandbox; no CUDA performance cell is proved.
 Slice10 is closed locally at receipt commit `98c733adc` under seq-426. Review
 [the single final handback](gate-2/slice-10-final-handback.md), including proposed
 short-body M02/M03caps71.2/111.5ms and the concrete [Slice20](slice-20/plan.md) and
-[Slice30](slice-30/plan.md) Gate2 contracts. Those two owner approvals are open and
-independently answerable. No further Slice10 measurement is scheduled; long-body
-and no-answer inputs belong to Slice20 pilot setup. Feature execution remains
-held until its concrete contract approval. Do not reopen Gate1 or assume publication.
+[Slice30](slice-30/plan.md) Gate2 contracts. Those two owner approvals are closed at seq-428; O8/O1 implementation and
+bounded Candle profiling/tuning may proceed under their concrete contracts. No further Slice10 measurement is scheduled; long-body
+and no-answer inputs belong to Slice20 pilot setup. Only Slice20/30 execution is approved at seq-428; later slices retain their
+concrete Gate2 boundaries. Do not reopen Gate1 or assume publication.
 
 <!-- BEGIN GENERATED release-state:0.8.37:plan-immediate-next -->
 **IMMEDIATE NEXT: Slice 20** (`SCORES-AND-WINDOWS`) — O8 score receipt then bounded O1 windows/winner spans

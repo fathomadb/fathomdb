@@ -1,6 +1,6 @@
 {
   "schema_version": "fathomdb.release037.gate2-plan.v1",
-  "status": "SLICE10_FINAL_MECHANICAL_CONTROLS_COMPLETE_FEATURE_CONTRACT_REVIEW",
+  "status": "G2_S20_S30_SHORT_CONTROLS_APPROVED",
   "execution_authorized": false,
   "owner_decision_refs": {
     "R0": "dev/steward/steward-ledger.jsonl seq-419",
@@ -66,7 +66,7 @@
     }
   ],
   "ceiling_review_approved": false,
-  "feature_treatments_authorized": false,
+  "feature_treatments_authorized": true,
   "interpretation": "No null value is permission, no zero/missing result is a pass. Unsupported cells remain blocked; partial baseline does not unlock all treatments.",
   "initial_gate2_approval": "dev/steward/steward-ledger.jsonl seq-424",
   "provenance_sha256": "b7863ede1bbca9f0d29c96188130e15875f077f3053d4426922b20c22a7a3b9e",
@@ -85,7 +85,9 @@
       "observed_peak_rss_bytes": 322281472,
       "absolute_memory_ceiling_bytes": null,
       "ranking_oracle_status": "unverified",
-      "status": "PROPOSED_FOR_GATE2_SLICE20_30_CONTRACTS"
+      "status": "APPROVED_SHORT_CONTROL_ONLY",
+      "approval": "dev/steward/steward-ledger.jsonl seq-428",
+      "approved_absolute_p95_ms": 71.2
     },
     {
       "cell": "M03",
@@ -98,8 +100,15 @@
       "observed_peak_rss_bytes": 322334720,
       "absolute_memory_ceiling_bytes": null,
       "ranking_oracle_status": "unverified",
-      "status": "PROPOSED_FOR_GATE2_SLICE20_30_CONTRACTS"
+      "status": "APPROVED_SHORT_CONTROL_ONLY",
+      "approval": "dev/steward/steward-ledger.jsonl seq-428",
+      "approved_absolute_p95_ms": 111.5
     }
   ],
-  "long_body_and_no_answer_inputs_owner": "Slice20 pilot setup"
+  "long_body_and_no_answer_inputs_owner": "Slice20 pilot setup",
+  "feature_execution_scope": [
+    20,
+    30
+  ],
+  "short_control_ceiling_approval": "dev/steward/steward-ledger.jsonl seq-428"
 }

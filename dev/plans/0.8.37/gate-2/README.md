@@ -10,7 +10,7 @@ date: 2026-12-12
 Gate 1 is recorded at seq-419 through seq-423. Initial Slice 10 scope is approved at seq-424.
 The reviewed manifests at commit `3e7c22db2` are digest-bound in
 [approval record](../slice-10/approval.json). Baseline execution is complete; no further Slice10 measurements.
-Concrete Slice20/30 feature contracts and proposed control caps await owner review.
+Concrete Slice20/30 feature contracts and narrow control caps are approved at seq-428.
 
 - [Review scope](review.md): exact approval boundary and evidence still missing.
 - [Independent review](independent-review.md): APPROVE, no remaining P1/P2.
@@ -31,7 +31,7 @@ Read-only planning rehashed corpus payloads, SDK fixture files, BGE and TinyBERT
 Initial approved execution built the owned CPU wheel/CLI, implemented and
 reviewed both RED-first benchmark prerequisites, passed a real CE proof and
 measured B01 plus one10k readiness checkpoint. See [execution receipts](../slice-10/receipts.json).
-No quality treatment ran; feature treatments remain held.
+No quality treatment ran in Slice10. Seq-428 approves Slice20/30 implementation and their scoped study budgets.
 Previously used performance fixtures do not establish untouched held-out quality.
 
 [Bounded handoff](../slice-10/status.md), [partial ceiling review](ceilings-review.md)

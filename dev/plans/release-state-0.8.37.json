@@ -1,6 +1,6 @@
 {
   "release": "0.8.37",
-  "release_kind": "Slice10 closed locally with final mechanical CPU receipts; Slice20/30 concrete Gate2 contracts ready for independent owner approval; future-slice requirements incorporated; feature execution and publication held.",
+  "release_kind": "Gate2 Slice20 O8/O1 and Slice30 bounded Candle approved at seq-428; implementation active with isolated writers and serialized measurements; publication held.",
   "board": "dev/plans/runs/STATUS-0.8.37.md",
   "plan": "dev/plans/0.8.37/plan.md",
   "master": "dev/plans/0.8.37/plan.md",
@@ -27,7 +27,7 @@
       "depends_on": [
         10
       ],
-      "status": "NOT_STARTED",
+      "status": "IN_PROGRESS",
       "design_refs": [
         "dev/plans/0.8.37/plan.md",
         "dev/plans/0.8.37/prework/slice-3.md",
@@ -41,7 +41,7 @@
       "depends_on": [
         10
       ],
-      "status": "NOT_STARTED",
+      "status": "IN_PROGRESS",
       "design_refs": [
         "dev/plans/0.8.37/plan.md",
         "dev/plans/0.8.37/research/cpu-audit.md",
@@ -212,30 +212,29 @@
         "topic": "Subsequent slice planning requirements and deep Slice 70 alignment audit",
         "source": "dev/steward/steward-ledger.jsonl seq-427",
         "status": "RULED_REQUIREMENTS_NOT_EXECUTION"
-      }
-    ],
-    "unruled": [
+      },
       {
         "id": "G2-S20",
         "topic": "Approve concrete O8/O1 contract and pilot setup, with proposed short-control caps M02 71.2ms/M03 111.5ms",
-        "status": "READY_FOR_REVIEW",
-        "source": "dev/plans/0.8.37/slice-20/plan.md",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-428",
         "supporting_source": "dev/plans/0.8.37/gate-2/slice-10-final-handback.md",
         "halts_run": false,
-        "halts_feature_work": true,
-        "execution_authorized": false
+        "halts_feature_work": false,
+        "execution_authorized": true
       },
       {
         "id": "G2-S30",
         "topic": "Approve bounded Candle profiling/tuning contract and budget, with proposed short-control caps and explicit default-promotion guards",
-        "status": "READY_FOR_REVIEW",
-        "source": "dev/plans/0.8.37/slice-30/plan.md",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-428",
         "supporting_source": "dev/plans/0.8.37/gate-2/slice-10-final-handback.md",
         "halts_run": false,
-        "halts_feature_work": true,
-        "execution_authorized": false
+        "halts_feature_work": false,
+        "execution_authorized": true
       }
-    ]
+    ],
+    "unruled": []
   },
   "publish_gate": {
     "status": "HELD",
@@ -321,17 +320,22 @@
     "publication_authorized": false
   },
   "gate2": {
-    "status": "SLICE10_CLOSED_SLICE20_30_GATE2_READY",
+    "status": "SLICE20_AND_30_APPROVED",
     "review": "dev/plans/0.8.37/gate-2/review.md",
     "baseline_execution_authorized": true,
-    "feature_treatment_execution_authorized": false,
-    "absolute_ceilings_status": "LEXICAL_3_7_PROVISIONAL_M02_71_2_M03_111_5_PROPOSED_MEMORY_WINDOW_DEFERRED",
+    "feature_treatment_execution_authorized": true,
+    "absolute_ceilings_status": "APPROVED_SHORT_CONTROL_M02_71_2_M03_111_5_LONG_WINDOW_MEMORY_DESIGN_LOCKS_IN_SLICE",
     "source": "dev/steward/steward-ledger.jsonl seq-424",
     "benchmark_tooling_execution_authorized": true,
     "followup_source": "dev/steward/steward-ledger.jsonl seq-425",
     "mechanical_protocol_preparation_authorized": true,
     "mechanical_protocol_execution_authorized": false,
-    "mechanical_protocol_approval": "dev/steward/steward-ledger.jsonl seq-426"
+    "mechanical_protocol_approval": "dev/steward/steward-ledger.jsonl seq-426",
+    "feature_execution_scope": [
+      20,
+      30
+    ],
+    "source_scope_approval": "dev/steward/steward-ledger.jsonl seq-428"
   },
   "slice10_execution": {
     "approval": "dev/steward/steward-ledger.jsonl seq-424",
@@ -403,5 +407,26 @@
         "dev/plans/0.8.37/prework/slice-9-triage.md"
       ]
     }
-  ]
+  ],
+  "slice20_execution": {
+    "approval": "dev/steward/steward-ledger.jsonl seq-428",
+    "status": "O8_FIRST_IMPLEMENTATION",
+    "pilot_wall_seconds": 7200,
+    "paid_usd": 0,
+    "max_windows": 4,
+    "max_total_pairs": 160,
+    "window_policy_selection": "AFTER_LONG_BODY_AND_NO_ANSWER_INPUT_LOCK",
+    "publication_authorized": false
+  },
+  "slice30_execution": {
+    "approval": "dev/steward/steward-ledger.jsonl seq-428",
+    "status": "BOUNDED_PROFILE_SETUP",
+    "configs": 4,
+    "repetitions_per_config": 3,
+    "campaign_wall_seconds": 3600,
+    "tuning_engineering_days_max": 2,
+    "paid_usd": 0,
+    "target_twenty_percent_release_blocker": false,
+    "default_promotion": "STRICT_EQUIVALENCE_AND_BOUNDED_RSS_BOTH_IDLE_AND_CONTENTION_QUERY_GUARDS"
+  }
 }

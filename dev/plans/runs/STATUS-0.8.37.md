@@ -5,7 +5,7 @@ campaign/closureseq-426; subsequent planning requirementsseq-427.
 
 ## Current state
 
-<!-- BEGIN GENERATED release-state:0.8.37:status-current-state -->**Next is Slice 20 (SCORES-AND-WINDOWS), NOT_STARTED.** Completed on local `dev/0.8.37` per release state: 10 (`98c733adcb1becb82454ef86f5e098131c1e8f5f`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.37:status-current-state -->
+<!-- BEGIN GENERATED release-state:0.8.37:status-current-state -->**Next is Slice 20 (SCORES-AND-WINDOWS), IN_PROGRESS.** Completed on local `dev/0.8.37` per release state: 10 (`98c733adcb1becb82454ef86f5e098131c1e8f5f`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.37:status-current-state -->
 
 ## Current authority
 
@@ -17,8 +17,8 @@ campaign/closureseq-426; subsequent planning requirementsseq-427.
 - New runner scoped42tests/Ruff/Pyright/Markdown/state pass; broad17baseline
   experiment failures reproduce on unchangedHEAD. Product full pass remains
   clean606a99e61 (68suites passed,2skipped); no full rerun under seq-426.
-- Open owner gates: G2-S20 and G2-S30, independently approvable with proposed
-  caps/budgets. Feature execution remains held. Long/no-answer inputs are20pilot
+- G2-S20 and G2-S30 are approved at seq-428, including narrow71.2/111.5ms
+  control caps and scoped budgets. Both implementations are active. Long/no-answer inputs are20pilot
   setup, not an extension of10. No further Slice10 measurements or10k retry.
 - Standalone [40](../0.8.37/slice-40/plan.md), [50](../0.8.37/slice-50/plan.md),
   [60](../0.8.37/slice-60/plan.md), [70](../0.8.37/slice-70/plan.md) incorporate
@@ -26,18 +26,18 @@ campaign/closureseq-426; subsequent planning requirementsseq-427.
 
 ## Next action
 
-<!-- BEGIN GENERATED release-state:0.8.37:status-next-action -->**Commission Slice 20 (SCORES-AND-WINDOWS)** — O8 score receipt then bounded O1 windows/winner spans. **Remaining ladder:** 20 → 30 → 40 → 50 → 60 → 70.<!-- END GENERATED release-state:0.8.37:status-next-action -->
+<!-- BEGIN GENERATED release-state:0.8.37:status-next-action -->**Continue Slice 20 (SCORES-AND-WINDOWS)** — O8 score receipt then bounded O1 windows/winner spans. **Remaining ladder:** 20 → 30 → 40 → 50 → 60 → 70.<!-- END GENERATED release-state:0.8.37:status-next-action -->
 
-Review the two prepared Gate2 contracts. Do not reopen settled Gate1/seq-426
-rulings or start features under the completed experiment campaign approval.
+Proceed under seq-428 with O8-first/O1 and bounded Candle work. Serialize CPU
+measurements and retain separate writer checkouts; later-slice/publication holds remain.
 
 ## Implementation ladder
 
 | Slice | Title | Status |
 | --- | --- | --- |
 | 10 | Baseline, owned setup and evidence-derived acceptance manifests | COMPLETE_ON_RELEASE_BRANCH `98c733adcb1becb82454ef86f5e098131c1e8f5f` |
-| 20 | O8 score receipt then bounded O1 windows/winner spans | NOT_STARTED; Gate2 ready |
-| 30 | Bounded profiling/tuning and identity-preserving receipts;20%target | NOT_STARTED; Gate2 ready |
+| 20 | O8 score receipt then bounded O1 windows/winner spans | IN_PROGRESS; seq-428 |
+| 30 | Bounded profiling/tuning and identity-preserving receipts;20%target | IN_PROGRESS; seq-428 |
 | 40 | Independent40A evidence helper then40B group-aware bounded O4 | NOT_STARTED |
 | 50 | Compatible no-provider query-vector input | NOT_STARTED |
 | 60 | Four bounded nonblocking measurement checkpoints | NOT_STARTED |

@@ -7,6 +7,8 @@ date: 2026-12-13
 
 # Slice10 final handback
 
+**CURRENT RULING: seq-428 approves G2-S20/G2-S30, narrow71.2/111.5ms control ceilings and their scoped budgets. The proposal/history below is retained as the reviewed contract; those approvals are closed. Publication and later-slice scope remain separate.**
+
 Seq-426 is fulfilled: the reviewed mechanical runner completed its sole campaign
 in110.33seconds of the20-minuteCPU/$0 budget on clean candidate `a46560ecc`.
 The fresh1k store was fully ready in42.748265seconds; all11processes exited0,

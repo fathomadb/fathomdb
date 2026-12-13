@@ -37,7 +37,7 @@ No further Slice10 measurement is scheduled. See [one handback](../gate-2/slice-
 preserve source/hash/counter evidence and limitations. Both per-cell unindexed
 DATA_PLANE classifications validate directly; claims/comparisons are empty.
 
-G2-S20 and G2-S30 are the open owner approvals. [Slice20](../slice-20/plan.md) locks
+G2-S20 and G2-S30 are closed at seq-428; implementation and their scoped budgets are approved. [Slice20](../slice-20/plan.md) locks
 long-body/no-answer inputs before window policy selection; [Slice30](../slice-30/plan.md)
 locks bounded tuning/default promotion, including both idle and contention p95.
-Feature work and publication remain held until their applicable approvals.
+Slice20/30 work may proceed under seq-428. Later-slice and publication approvals remain separate.

@@ -7,6 +7,8 @@ date: 2026-12-12
 
 # Evidence-derived ceiling review
 
+**CURRENT RULING: seq-428 approves G2-S20/G2-S30, narrow71.2/111.5ms control ceilings and their scoped budgets. The proposal/history below is retained as the reviewed contract; those approvals are closed. Publication and later-slice scope remain separate.**
+
 Initial Slice10 scope is approved at seq-424. This addendum reports that bounded
 execution; it does not ask for the same approval again. No feature treatment,
 quality claim or public publication has been authorized.

@@ -327,6 +327,16 @@
         "sha256": "71a891223022f64014566eae2caf4505ed49e15a93c5189b5ea6eb0182bb0100",
         "plan_id": "slice95-release-fidelity-postrun-v1"
       }
+    },
+    {
+      "run_id": "sdk-release037-s10-b01-b01-python-b10f8299690f45ccb53ddd1d8b6fcc99-20261213T0053Z-58955a04",
+      "record_sha256": "61689553c8f7dd57fdabe027771c5491267b04f319628c71351a22ae95b67a8d",
+      "reason": "missing_plan_in_immutable_postcutover_record",
+      "measurement_plan": {
+        "path": "experiments/configs/measurement-classification/release037-s10-b01-postrun.measurement-plan.v3.json",
+        "sha256": "2b87870f0d90df53270d34ee0222a20d7636c45857b63041a689f9a9d2ce7eec",
+        "plan_id": "release037-s10-b01-postrun-v1"
+      }
     }
   ],
   "external_artifact_locator_amendments": [

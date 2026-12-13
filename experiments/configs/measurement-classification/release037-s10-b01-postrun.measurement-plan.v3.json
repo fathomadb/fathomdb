@@ -1,0 +1,218 @@
+{
+  "schema_version": "measurement.plan.v3",
+  "plan_id": "release037-s10-b01-postrun-v1",
+  "components": [
+    {
+      "id": "corpus",
+      "name": "Pinned genuine sdk-1k synthetic lexical fixture; no quality inference",
+      "kind": "corpus_gold"
+    },
+    {
+      "id": "engine",
+      "name": "Python Engine.search_text_only limit10 current source-bound CPU control",
+      "kind": "fathomdb_engine_search"
+    },
+    {
+      "id": "storage",
+      "name": "Fixture creation and committed lexical store",
+      "kind": "fathomdb_storage"
+    },
+    {
+      "id": "metric",
+      "name": "Deterministic timing percentiles, mean CI, rate and observed storage/RSS counters",
+      "kind": "deterministic_metric"
+    }
+  ],
+  "call_paths": [
+    {
+      "id": "lexical-path",
+      "operation": "Engine.search_text_only",
+      "source_artifact_ids": [
+        "runner",
+        "driver",
+        "record",
+        "metrics",
+        "execution"
+      ]
+    }
+  ],
+  "comparisons": [],
+  "metric_bindings": [
+    {
+      "id": "p50_ms",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/p50_ms",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "lexical-calls"
+      ]
+    },
+    {
+      "id": "ci95_low_ms",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/ci95_low_ms",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "lexical-calls"
+      ]
+    },
+    {
+      "id": "ci95_high_ms",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/ci95_high_ms",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "lexical-calls"
+      ]
+    },
+    {
+      "id": "p95_ms",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/p95_ms",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "lexical-calls"
+      ]
+    },
+    {
+      "id": "p99_ms",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/p99_ms",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "lexical-calls"
+      ]
+    },
+    {
+      "id": "queries_per_s",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/queries_per_s",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "lexical-calls"
+      ]
+    },
+    {
+      "id": "ingest_to_ready_ms",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/ingest_to_ready_ms",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "storage",
+        "metric"
+      ],
+      "execution_witness_ids": []
+    },
+    {
+      "id": "database_bytes",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/database_bytes",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "storage",
+        "metric"
+      ],
+      "execution_witness_ids": []
+    },
+    {
+      "id": "driver_peak_rss_bytes",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/driver_peak_rss_bytes",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "storage",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "lexical-calls"
+      ]
+    }
+  ],
+  "measurement_roots": [
+    {
+      "source_artifact_id": "metrics",
+      "json_pointers": [
+        "/p50_ms",
+        "/ci95_low_ms",
+        "/ci95_high_ms",
+        "/p95_ms",
+        "/p99_ms",
+        "/queries_per_s",
+        "/ingest_to_ready_ms",
+        "/database_bytes",
+        "/driver_peak_rss_bytes"
+      ]
+    }
+  ],
+  "metric_exclusions": [
+    {
+      "source_artifact_id": "metrics",
+      "json_pointer": "/result_sha256",
+      "reason": "identifier_or_hash"
+    },
+    {
+      "source_artifact_id": "metrics",
+      "json_pointer": "/execution_witness_sha256",
+      "reason": "identifier_or_hash"
+    },
+    {
+      "source_artifact_id": "metrics",
+      "json_pointer": "/status",
+      "reason": "run_control"
+    }
+  ],
+  "claims": [],
+  "execution_witness_bindings": []
+}

@@ -1,0 +1,16 @@
+{
+  "case_id": "b01",
+  "execution_config_sha256": "316450e37542ae032374f44700ca4726b8abcf94d6f26138c596cddc46540a58",
+  "host": {
+    "cores": 24,
+    "machine": "x86_64",
+    "system": "Linux"
+  },
+  "receipt_config_sha256": "58955a0456fa92568c0b6fcd52087ab5e5091f6846bf40d26e8d6545106debd4",
+  "result_locator": "/tmp/fathomdb-037-s10-run-b01/b01-python/result.json",
+  "result_sha256": "3cb48490a910054f0c2a78fc3b4b717f3b68d0ed2c04b848d1c28c237cc50f51",
+  "schema_version": "sdk.execution.v1",
+  "sdk": "python",
+  "status": "complete",
+  "suite_attempt_id": "b10f8299690f45ccb53ddd1d8b6fcc99"
+}

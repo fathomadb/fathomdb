@@ -1,0 +1,300 @@
+{
+  "schema_version": "measurement.classification.v2",
+  "classifier_version": "1",
+  "classification_id": "321881ace5aa95867ae4e88735bfc96a56fa10230fe33d34fccb4cef446f786e",
+  "run_id": "sdk-release037-s10-b01-b01-python-b10f8299690f45ccb53ddd1d8b6fcc99-20261213T0053Z-58955a04",
+  "outcome": "complete",
+  "blocked_reason": null,
+  "measurement_plan_id": "release037-s10-b01-postrun-v1",
+  "source_artifacts": [
+    {
+      "id": "metrics",
+      "locator_kind": "repository_path",
+      "locator": "experiments/runs/sdk-release037-s10-b01-b01-python-b10f8299690f45ccb53ddd1d8b6fcc99-20261213T0053Z-58955a04/metrics.json",
+      "role": "metrics_payload",
+      "sha256": "c893aaccffec69e6791da0dd3f9c4e89610ad62eebec619746ca2dbc6c1872f0",
+      "measurement_root_json_pointers": [
+        "/p50_ms",
+        "/ci95_low_ms",
+        "/ci95_high_ms",
+        "/p95_ms",
+        "/p99_ms",
+        "/queries_per_s",
+        "/ingest_to_ready_ms",
+        "/database_bytes",
+        "/driver_peak_rss_bytes"
+      ]
+    },
+    {
+      "id": "record",
+      "locator_kind": "repository_path",
+      "locator": "experiments/runs/sdk-release037-s10-b01-b01-python-b10f8299690f45ccb53ddd1d8b6fcc99-20261213T0053Z-58955a04/record.json",
+      "role": "record",
+      "sha256": "61689553c8f7dd57fdabe027771c5491267b04f319628c71351a22ae95b67a8d",
+      "measurement_root_json_pointers": []
+    },
+    {
+      "id": "configuration",
+      "locator_kind": "repository_path",
+      "locator": "experiments/runs/sdk-release037-s10-b01-b01-python-b10f8299690f45ccb53ddd1d8b6fcc99-20261213T0053Z-58955a04/config.resolved.yaml",
+      "role": "configuration",
+      "sha256": "87a9b5782345f9dd7bca203550baaea0db0f569392142ea49c26db95091a3799",
+      "measurement_root_json_pointers": []
+    },
+    {
+      "id": "execution",
+      "locator_kind": "repository_path",
+      "locator": "experiments/runs/sdk-release037-s10-b01-b01-python-b10f8299690f45ccb53ddd1d8b6fcc99-20261213T0053Z-58955a04/classification-execution.v1.json",
+      "role": "checkpoint",
+      "sha256": "fbca0f0652f458cacf8b1c781c6237b11a586608aeb84e46a4ab6052deb5abae",
+      "measurement_root_json_pointers": []
+    },
+    {
+      "id": "runner",
+      "locator_kind": "repository_path",
+      "locator": "experiments/runs/sdk-release037-s10-b01-b01-python-b10f8299690f45ccb53ddd1d8b6fcc99-20261213T0053Z-58955a04/measured-sdk_benchmark.py.txt",
+      "role": "implementation",
+      "sha256": "e0e9e7b4f6a2de25fee993eacf25599cd3ca70cb69fe76d55b149fe02921da33",
+      "measurement_root_json_pointers": []
+    },
+    {
+      "id": "driver",
+      "locator_kind": "git_blob",
+      "locator": "3d29332eaa76e5afa280b72047362af799b4f3a2:experiments/sdk_drivers/python_driver.py",
+      "role": "implementation",
+      "sha256": "64c9c074f8023c9576c80b4ce1a0330035a9a1e9c4878121133ea4cbb44ca77c",
+      "measurement_root_json_pointers": []
+    },
+    {
+      "id": "recorder",
+      "locator_kind": "git_blob",
+      "locator": "3d29332eaa76e5afa280b72047362af799b4f3a2:experiments/_lib.py",
+      "role": "implementation",
+      "sha256": "4066299e8c2bd989b5374cd86bf51e7a93f1688856ebba9c4951d608503709f8",
+      "measurement_root_json_pointers": []
+    }
+  ],
+  "components": [
+    {
+      "id": "corpus",
+      "name": "Pinned genuine sdk-1k synthetic lexical fixture; no quality inference",
+      "kind": "corpus_gold"
+    },
+    {
+      "id": "engine",
+      "name": "Python Engine.search_text_only limit10 current source-bound CPU control",
+      "kind": "fathomdb_engine_search"
+    },
+    {
+      "id": "storage",
+      "name": "Fixture creation and committed lexical store",
+      "kind": "fathomdb_storage"
+    },
+    {
+      "id": "metric",
+      "name": "Deterministic timing percentiles, mean CI, rate and observed storage/RSS counters",
+      "kind": "deterministic_metric"
+    }
+  ],
+  "call_paths": [
+    {
+      "id": "lexical-path",
+      "operation": "Engine.search_text_only",
+      "source_artifact_ids": [
+        "runner",
+        "driver",
+        "record",
+        "metrics",
+        "execution"
+      ]
+    }
+  ],
+  "execution_witnesses": [
+    {
+      "id": "lexical-calls",
+      "arm_id": null,
+      "call_path_id": "lexical-path",
+      "component_id": "engine",
+      "engine_search_state": "executed",
+      "call_count": 100,
+      "count_semantics": "lower_bound",
+      "evidence_kind": "source_result",
+      "source_artifact_ids": [
+        "metrics",
+        "execution",
+        "runner",
+        "driver",
+        "record"
+      ]
+    }
+  ],
+  "metrics": [
+    {
+      "id": "p50_ms",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/p50_ms",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "lexical-calls"
+      ]
+    },
+    {
+      "id": "ci95_low_ms",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/ci95_low_ms",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "lexical-calls"
+      ]
+    },
+    {
+      "id": "ci95_high_ms",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/ci95_high_ms",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "lexical-calls"
+      ]
+    },
+    {
+      "id": "p95_ms",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/p95_ms",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "lexical-calls"
+      ]
+    },
+    {
+      "id": "p99_ms",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/p99_ms",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "lexical-calls"
+      ]
+    },
+    {
+      "id": "queries_per_s",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/queries_per_s",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "lexical-calls"
+      ]
+    },
+    {
+      "id": "ingest_to_ready_ms",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/ingest_to_ready_ms",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "storage",
+        "metric"
+      ],
+      "execution_witness_ids": []
+    },
+    {
+      "id": "database_bytes",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/database_bytes",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "storage",
+        "metric"
+      ],
+      "execution_witness_ids": []
+    },
+    {
+      "id": "driver_peak_rss_bytes",
+      "source_artifact_id": "metrics",
+      "json_pointer": "/driver_peak_rss_bytes",
+      "value_type": "number",
+      "allowed_values": [],
+      "layer": "data_plane",
+      "contributing_component_ids": [
+        "corpus",
+        "engine",
+        "storage",
+        "metric"
+      ],
+      "execution_witness_ids": [
+        "lexical-calls"
+      ]
+    }
+  ],
+  "metric_exclusions": [
+    {
+      "source_artifact_id": "metrics",
+      "json_pointer": "/result_sha256",
+      "reason": "identifier_or_hash"
+    },
+    {
+      "source_artifact_id": "metrics",
+      "json_pointer": "/execution_witness_sha256",
+      "reason": "identifier_or_hash"
+    },
+    {
+      "source_artifact_id": "metrics",
+      "json_pointer": "/status",
+      "reason": "run_control"
+    }
+  ],
+  "comparisons": [],
+  "claims": [],
+  "migration": {
+    "kind": "native",
+    "manifest_path": null,
+    "manifest_entry_sha256": null,
+    "measurement_plan_id": "release037-s10-b01-postrun-v1",
+    "measurement_plan_sha256": "2b87870f0d90df53270d34ee0222a20d7636c45857b63041a689f9a9d2ce7eec"
+  }
+}

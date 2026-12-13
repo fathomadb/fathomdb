@@ -13,13 +13,18 @@ shippable;40B policy lock is mandatory before RED tests or runtime edits.
 Publication and later-slice gates remain held. The tables retain the reviewed
 proposal details as the execution contract, not new open questions.
 
+Owner seq-430 amends40B to active-only CPV grouping, an at-least-one
+reachable-class declaration rule and truthful public vector traversal status.
+The amended ADR107/40B contract supersedes the original table where noted;
+40A scope and both budgets remain unchanged.
+
 ## Owner rulings — all recommendations approved
 
 | ID | Open decision | Recommendation |
 | --- | --- | --- |
 | G2-40A-SURFACE | New helper versus changing pack_context; MCP exposure | Separate shared Rust/Python/TS stateless helper and verified CE-source mapping adapter; no new governed engine verb or MCP tool. Existing MCP fetch output lacks an exact locator and may be clipped. |
 | G2-40A-POLICY | Whole spans versus automatic clipping | Preserve order/duplicate arity; render a whole selected span or explicitly omit that slot, then try later slots. No silent compression. Approve50slots,64KiB maximum rendered output and the detailed bounded-input envelope. |
-| G2-40B-SEMANTICS | Row limit, group identity, missing values, invalid keys and CE order | Rows remain the limit; default1row/group, configurable1..100. Namespace by scope/entity class/typed scalar, not kind; missing values are singletons. Require filterable declarations, preserve tagged types and CE-head-before-RRF-tail order. |
+| G2-40B-SEMANTICS | Row limit, group identity, missing values, invalid keys and CE order | Rows remain the limit; default1row/group, configurable1..100. Namespace by scope/entity class/typed scalar, not kind; missing values are singletons. Require at least one reachable filterable declaration; other classes are missing singletons. Preserve tagged types and CE-head-before-RRF-tail order. |
 | G2-40B-BINDING | Reusable frozen eligibility versus query-bound token redesign | Preserve existing frozen context reuse. Put collapse in each request and stored continuation; options cannot be replaced during replay. No new authenticated query-bound artifact. |
 | G2-40B-GRAPH | Whether grouping must also support graph traversal now | Explicitly refuse collapse with GraphArm/search_expand in .37. Lexical/vector/hybrid+CE and frozen/evidence/MCP equivalents are included; graph needs a separate bounded design. |
 | G2-S40A / G2-S40B | Authorize either/both concrete contracts and budgets | Approve independently, with the finite policy/stop rules below and in each contract. 40B must not stall40A. |

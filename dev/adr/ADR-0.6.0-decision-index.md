@@ -120,7 +120,7 @@ unindexed ADRs assigned `#78`–`#98`, `0.8.32` ADRs assigned `#99`–`#103`, an
 | 105 | 0.8.36 | architecture | Path A packed-BLOB vector storage & pure-Rust `fathomdb-vector-simd` exact scan (`SCHEMA_VERSION = 41`, unified `_fathomdb_embedder_profiles`, `5` `OptInVector` `_fathomdb_vector_*` tables, `Bin1F32` default + opt-in sibling `_fathomdb_vector_chunk_sq8`, CLI-only `legacy-vec0-migrate`, `--rebuild-vectors` / `CorruptionLocator::TableRow`) | accepted (HITL Gate 1 `H1`–`H5`, 2026-12-07); amends #11b, #104; supersedes #3 and `vec0` placement in #13 at 0.8.36 Phase 2 | [ADR-0.8.36-path-a-vector-storage.md](ADR-0.8.36-path-a-vector-storage.md) |
 | 106 | 0.8.37 | interface | Actual CE observations and bounded sampled original-byte windows; default head path, frozen authority and truthful phase/work receipts preserved; MCP explicitly refuses unsupported controls | accepted (seq-428) | [ADR-0.8.37-bounded-ce-observations-windows.md](ADR-0.8.37-bounded-ce-observations-windows.md) |
 
-| 107 | 0.8.37 | interface | Group-aware bounded grouping policy/API/ownership lock | accepted (seq-429; independent pre-RED policy APPROVE after FIX1) | [ADR-0.8.37-group-aware-bounded-grouping.md](ADR-0.8.37-group-aware-bounded-grouping.md) |
+| 107 | 0.8.37 | interface | Group-aware bounded grouping policy/API/ownership lock | accepted (seq-429 original lock; seq-430 active-only/declaration/exhaustion amendment independently approved) | [ADR-0.8.37-group-aware-bounded-grouping.md](ADR-0.8.37-group-aware-bounded-grouping.md) |
 
 ## Proposed / Pending Ratification ADRs
 

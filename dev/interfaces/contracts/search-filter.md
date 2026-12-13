@@ -176,3 +176,12 @@ No-model/disabled outcomes report unscored status, not inference.
 This is bounded sampled scoring, with no global exact-ranking, exhaustive-window,
 quality-improvement or engine-abstention guarantee. Decision and qualification
 boundaries: [ADR-0.8.37](../../adr/ADR-0.8.37-bounded-ce-observations-windows.md).
+
+## Exact source helper separation (0.8.37 candidate)
+
+`pack_evidence` and `map_ce_winner_to_evidence` are standalone package helpers
+with [exact source-map contracts](graph-evidence.md#stateless-exact-evidence-packaging-0837-candidate).
+They add no Engine method, retrieval control, CE inference or authorization.
+`pack_context` retains its Unicode-scalar/item-text budget and excludes framing;
+the exact evidence helper separately budgets the complete rendered UTF-8 text.
+A mechanically correct package makes no answer-quality or attribution claim.

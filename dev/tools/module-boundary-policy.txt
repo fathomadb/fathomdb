@@ -63,6 +63,9 @@ governed evidence::codec
 governed evidence::graph
 governed evidence::ranked
 reported evidence::tests
+reported evidence_pack
+reported evidence_pack::codec
+reported evidence_pack::codec::tests
 reported export_manifest
 governed filter
 reported filter::slice85_boundary_tests

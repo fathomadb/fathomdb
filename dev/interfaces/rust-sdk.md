@@ -11,7 +11,7 @@ status: locked
 
 Decision: [`ADR-0.8.27-rust-sdk-parity.md`](../adr/ADR-0.8.27-rust-sdk-parity.md).
 `fathomdb-sdk` is the Rust peer of the Python ([`python.md`](python.md)) and
-TypeScript ([`typescript.md`](typescript.md)) SDKs across all **`61` live
+TypeScript ([`typescript.md`](typescript.md)) SDKs across all **`63` live
 governed operations** ([`docs/generated/sdk-operation-map.md`](../../docs/generated/sdk-operation-map.md),
 enforced by `scripts/check-sdk-surface-parity.py` and
 `src/rust/crates/fathomdb-sdk/tests/surface.rs`).
@@ -100,7 +100,7 @@ The lower-level `fathomdb` facade keeps its separate contract in
     `operational_collection`, `visibility_state`).
   - `graph::*` (`expand`, `neighbors`, `search_expand`).
   - `admin::configure`.
-- **Shared non-command members (outside the 61-op map):** `open_report`,
+- **Shared non-command members (outside the 63-op map):** `open_report`,
   `config`, `drain(timeout_ms)`, `enable_telemetry`, `last_telemetry_query_id`,
   `record_feedback`, `counters`, `set_profiling`, `set_slow_threshold_ms`,
   `attach_subscriber`.
@@ -122,3 +122,18 @@ The lower-level `fathomdb` facade keeps its separate contract in
 Rust `SearchOptions` / `FrozenSearchOptions` gain `ce_observations: bool` and `ce_windows: Option<CeWindowOptions>`; evidence requests use the same controls. The eight CE receipt/control types are re-exported. Defaults are false/None.
 
 The shared [CE contract](contracts/search-filter.md#6-opt-in-ce-observations-and-sampled-windows-0837) owns bounds, statuses, exact bytes, phase statistics, error semantics and qualification limits.
+
+## Exact evidence helper delta (0.8.37 candidate)
+
+The package exports `pack_evidence(&[EvidencePackInput], &EvidencePackOptions)`
+and `map_ce_winner_to_evidence(&SearchHit, &CeHitObservation,
+&EvidenceSidecarEntryV1, &ResolvedEvidenceV1)`, returning SDK `Result` values.
+The five added carriers are `EvidencePackInput`, `EvidencePackOptions`,
+`EvidencePack`, `EvidencePackEntry` and `CeEvidenceMapping`; options require an
+explicit byte budget and do not implement an inferred prompt-budget default.
+See [shared contract](contracts/graph-evidence.md#stateless-exact-evidence-packaging-0837-candidate).
+These two governed package operations bring the shared live census to63;
+there is no new Engine method or facade-type export. Core typed input uses the
+existing `EvidenceRefV1`/`ResolvedEvidenceV1`/`SourceLocator` carriers. Rust source
+coordinates remain `u64`; all source bytes, including valid control scalars,
+remain unchanged inside the pure renderer.

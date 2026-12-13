@@ -339,6 +339,8 @@ fn _fathomdb(py: Python<'_>, m: Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(release_models, &m)?)?;
     // 0.8.28 Slice 41 — context pack JSON wire (wrapped by fathomdb._sdk_context_pack).
     m.add_function(wrap_pyfunction!(_pack_context_json, &m)?)?;
+    m.add_function(wrap_pyfunction!(_pack_evidence_json, &m)?)?;
+    m.add_function(wrap_pyfunction!(_map_ce_winner_to_evidence_json, &m)?)?;
     m.add_function(wrap_pyfunction!(_encode_round_body_json, &m)?)?;
     m.add_function(wrap_pyfunction!(_decode_round_body_json, &m)?)?;
     m.add_function(wrap_pyfunction!(snippet_for, &m)?)?;

@@ -251,3 +251,34 @@ registered. It does not return an arbitrary dependency chain. For graph-arm
 hits, evidence identifies the final contributing edge rather than a complete
 traversal path. Normal nondisclosure rules collapse unauthorized, stale,
 foreign, or unavailable evidence to the same public outcome.
+
+## Exact source packaging in the 0.8.37 source candidate
+
+After resolving evidence with an SDK, `pack_evidence` (Python/Rust) or
+`packEvidence` (TypeScript) can render whole selected source excerpts with a
+structured source map and an explicit total UTF-8 byte budget. Labels and
+separators count toward that budget. Oversized excerpts are omitted in place;
+later fitting excerpts remain eligible. No source rewriting or automatic
+clipping occurs, and duplicate inputs retain separate positional labels.
+
+```python
+from fathomdb import EvidencePackInput, EvidencePackOptions, pack_evidence
+
+# reference and resolved come from the authorized frozen resolver above.
+package = pack_evidence(
+    [EvidencePackInput(evidence_ref=reference, resolved=resolved)],
+    EvidencePackOptions(budget_bytes=8192),
+)
+```
+
+Use `package.entries` to map generated labels and rendered byte ranges back to
+exact canonical-source revision/ranges. Labels and copied source hashes grant no
+authority. A stateless helper cannot authenticate caller-created resolved values
+or detect later erasure/revocation; resolve under the desired authority first.
+
+`map_ce_winner_to_evidence` / `mapCeWinnerToEvidence` maps a measured CE span only
+when the scored artifact body equals the resolved evidence bytes. Derived facts
+can be unmappable; explicit reasons never substitute a larger source span.
+Existing `pack_context` retains its separate scalar/item budget. MCP fetch can
+shorten text and omits the source locator, so its output is unsuitable for this
+exact helper. Packaging alone makes no improved-answer claim.

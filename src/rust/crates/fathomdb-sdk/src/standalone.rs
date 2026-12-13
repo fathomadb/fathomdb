@@ -348,3 +348,32 @@ pub fn search_hints(facts: &SearchFacts<'_>, out: &mut Vec<Hint>) {
 pub fn snippet_for(body: &str, spans: &[(u32, u32)], options: &SnippetOptions) -> SnippetV1 {
     fathomdb_engine::snippet_for(body, spans, options)
 }
+
+/// Render exact previously resolved source selections under a full UTF-8 byte budget.
+/// Order and duplicate arity survive; oversized spans are omitted, never clipped.
+/// This pure helper cannot authenticate references or detect subsequent revocation.
+///
+/// # Errors
+/// `InvalidArgument` for inconsistent source bytes or fixed input/output admission.
+pub fn pack_evidence(
+    inputs: &[crate::EvidencePackInput],
+    options: &crate::EvidencePackOptions,
+) -> Result<crate::EvidencePack> {
+    fathomdb_engine::pack_evidence(inputs, options).map_err(Error::from)
+}
+
+/// Map a measured CE winner only when its artifact body equals resolved evidence bytes.
+/// Returns an explicit unmappable reason without substituting another source span.
+/// This structural join does not authenticate caller-created values.
+///
+/// # Errors
+/// `InvalidArgument` for malformed or oversized input; mapping mismatches are outcomes.
+pub fn map_ce_winner_to_evidence(
+    hit: &SearchHit,
+    observation: &crate::CeHitObservation,
+    sidecar: &crate::EvidenceSidecarEntryV1,
+    resolved: &crate::ResolvedEvidenceV1,
+) -> Result<crate::CeEvidenceMapping> {
+    fathomdb_engine::map_ce_winner_to_evidence(hit, observation, sidecar, resolved)
+        .map_err(Error::from)
+}

@@ -1324,3 +1324,13 @@ def release_models() -> None:
     generation loss are unaffected. Healthy later calls may reload.
     """
     ...
+
+
+def _pack_evidence_json(request: str) -> str:
+    """Closed private transport of the stateless exact-source helper."""
+    ...
+
+
+def _map_ce_winner_to_evidence_json(request: str) -> str:
+    """Closed private transport of the verified CE-source mapper."""
+    ...

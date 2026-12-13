@@ -229,3 +229,6 @@ export type { PhysicalErasureSelector, ErasureLogicalState, ErasurePhase, Erasur
 export type { StoredHeadCoverageV1, StoredHeadCoverageProfile, StoredHeadCoverageFraction, StoredHeadCoverageAvailable, StoredHeadCoverageUnavailable } from "./coverage.js";
 
 export type { CeWindowOptions, CeWinnerSpan, CeHitObservation, CePoolSummary, CeObservations, CeScoreStatus, CePhase } from "./ce.js";
+
+export { packEvidence, mapCeWinnerToEvidence } from "./evidence-pack.js";
+export type { EvidencePackInput, EvidencePackOptions, EvidencePack, EvidencePackEntry, CeEvidenceMapping } from "./evidence-pack.js";

@@ -41,6 +41,9 @@ mod error;
 mod guard;
 mod options;
 mod standalone;
+pub use fathomdb_engine::{
+    CeEvidenceMapping, EvidencePack, EvidencePackEntry, EvidencePackInput, EvidencePackOptions,
+};
 
 pub mod admin;
 pub mod graph;
@@ -61,9 +64,9 @@ pub use options::{
     RerankOptions, SearchExpandOptions, SearchFilterArg, SearchOptions, TextSearchOptions,
 };
 pub use standalone::{
-    context_item_from_hit, decode_round_body, embed_batch_cls, encode_round_body, pack_context,
-    release_models, rerank, search_hints, snippet_for, ContextHitOptions, RerankPassage,
-    RerankResult,
+    context_item_from_hit, decode_round_body, embed_batch_cls, encode_round_body,
+    map_ce_winner_to_evidence, pack_context, pack_evidence, release_models, rerank, search_hints,
+    snippet_for, ContextHitOptions, RerankPassage, RerankResult,
 };
 
 // Shared request, result and payload types: the `fathomdb` facade's

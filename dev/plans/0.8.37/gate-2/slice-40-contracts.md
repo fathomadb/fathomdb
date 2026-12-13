@@ -1,17 +1,19 @@
 ---
 title: Gate 2 Slice 40A and 40B contracts and open decisions
-status: READY_FOR_REVIEW
+status: APPROVED
 target_release: 0.8.37
 date: 2026-12-13
 ---
 
 # Gate 2 — Slice 40A / 40B
 
-**Proposed only.** The requested planning is complete; execution awaits the
-owner's G2-S40A and/or G2-S40B ruling. Scope is based on completed local20/30,
-not their earlier drafts. Gate1 bounded-only scope is already settled.
+**APPROVED at seq-429.** The owner approved G2-S40A/G2-S40B with every
+recommended decision and proposed budget below. Keep40A independently
+shippable;40B policy lock is mandatory before RED tests or runtime edits.
+Publication and later-slice gates remain held. The tables retain the reviewed
+proposal details as the execution contract, not new open questions.
 
-## Decisions requiring an owner ruling
+## Owner rulings — all recommendations approved
 
 | ID | Open decision | Recommendation |
 | --- | --- | --- |
@@ -28,7 +30,7 @@ unmappable CE spans, typed snapshot lookup for numeric grouping, streaming befor
 unbounded intermediates, child identity through fusion, bounded caches and
 truthful exhaustion are required by the proposed contracts.
 
-## Proposed budgets
+## Approved budgets
 
 | Budget | [40A contract](../slice-40/40a-contract.md) | [40B contract](../slice-40/40b-contract.md) |
 | --- | --- | --- |
@@ -40,7 +42,7 @@ truthful exhaustion are required by the proposed contracts.
 | Input/runtime envelope | <=50slots; caller-selected1..65,536rendered bytes;8MiB canonical bodies +8MiB other evidence/CE text;256KiB identity input;512KiB map output;128MiB serialized bridge cap | 1024live candidate descriptors/group entries;1MiB canonical keys,4KiB/key;16MiB retained text/output;zero stale heap entries;100k vector slots +100k eligible rows per three lexical sources |
 | CE budget | No model campaign needed | Existing max4windows /160total pairs; one frozen group-diverse CE pool, no refill |
 
-All figures are proposals, not measured performance or existing limits. Timeboxes
+All figures are approved execution/design limits, not measured performance. Timeboxes
 are stop/report limits, not permission to narrow promised parity. Warmups,
 fixture setup and campaign retries consume campaign time. Verification is
 separate; spent10/20/30 budgets do not carry forward. Scope redesign or a spent
@@ -79,4 +81,5 @@ engineering-document release alignment remains70. Publication remains held.
 Independent combined plan/design review and scoped Markdown/state validation
 are recorded in [the review report](slice-40-review.md). This planning package
 does not run models, benchmarks or the full workspace verifier. The release
-state retains Slice40 NOT_STARTED until owner execution approval is recorded.
+state now records Slice40 IN_PROGRESS, with40B implementation held until its
+independent policy lock passes.

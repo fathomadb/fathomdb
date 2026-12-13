@@ -1,6 +1,6 @@
 ---
 title: Slice 40B Gate 2 bounded grouping contract
-status: PROPOSED
+status: ACTIVE
 target_release: 0.8.37
 date: 2026-12-13
 ---
@@ -9,7 +9,7 @@ date: 2026-12-13
 
 ## Authority, scope and prerequisites
 
-Proposed contract pending **G2-S40B**, not implementation authority. Gate1seq-419
+**G2-S40B APPROVED** at dev/steward/steward-ledger.jsonl seq-429; policy lock precedes RED/runtime edits. Gate1seq-419
 already approves bounded grouping only. Do not reopen Exact mode, loaded
 QueryOnly or production ORT. Slice20 is complete locally on `e485ed071`; preserve
 its truthful raw-score/cache/window admission contract and unchanged defaults.
@@ -163,7 +163,7 @@ rules after seeing a performance/quality run or regenerate oracles to match
 implementation. If no deterministic policy satisfies the envelopes, stop with
 that design finding rather than treating any capped result as acceptable.
 
-## Proposed fixed policy: grouped_v1
+## Approved fixed policy envelope: grouped_v1
 
 These are design caps, not measured capacities or claims about process RSS.
 Policy version is engine-owned and diagnostic, not an unimplemented public mode.
@@ -246,7 +246,7 @@ accepted bounded-grouping ADR in the same slice. Exact pins, registry and EARP
 changes need their reviewed delta before code. No parity or security debt is
 handed to Slice70. Scope/authorization/schema redesign stops for fresh review.
 
-## Proposed execution and measurement budget
+## Approved execution and measurement budget
 
 - **Engineering:**64hours total, including RED/property tests, streaming/typed
   lookup, all SDK/MCP parity, docs and independent review fixes. Review the

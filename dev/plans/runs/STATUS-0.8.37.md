@@ -5,7 +5,7 @@ campaign/closureseq-426; subsequent planning requirementsseq-427.
 
 ## Current state
 
-<!-- BEGIN GENERATED release-state:0.8.37:status-current-state -->**Next is Slice 40 (GROUPING-AND-EVIDENCE), NOT_STARTED.** Completed on local `dev/0.8.37` per release state: 10 (`98c733adcb1becb82454ef86f5e098131c1e8f5f`) · 20 (`e485ed07105a5497dfbdd07ff5ff278ca0f18312`) · 30 (`e485ed07105a5497dfbdd07ff5ff278ca0f18312`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.37:status-current-state -->
+<!-- BEGIN GENERATED release-state:0.8.37:status-current-state -->**Next is Slice 40 (GROUPING-AND-EVIDENCE), IN_PROGRESS.** Completed on local `dev/0.8.37` per release state: 10 (`98c733adcb1becb82454ef86f5e098131c1e8f5f`) · 20 (`e485ed07105a5497dfbdd07ff5ff278ca0f18312`) · 30 (`e485ed07105a5497dfbdd07ff5ff278ca0f18312`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.37:status-current-state -->
 
 ## Current authority
 
@@ -26,16 +26,17 @@ campaign/closureseq-426; subsequent planning requirementsseq-427.
   All-feature/platform qualification remains open for70; publication stays held.
 - Standalone [40](../0.8.37/slice-40/plan.md), [50](../0.8.37/slice-50/plan.md),
   [60](../0.8.37/slice-60/plan.md), [70](../0.8.37/slice-70/plan.md) retain seq-427
-  requirements. [40A/40B contracts](../0.8.37/gate-2/slice-40-contracts.md) now propose concrete
-  semantics and budgets. G2-S40A/G2-S40B are unruled; execution remains held.
+  requirements. [40A/40B contracts](../0.8.37/gate-2/slice-40-contracts.md) record approved
+  semantics and budgets. G2-S40A/G2-S40B are approved at seq-429;40A surface/RED setup and40B
+  pre-RED policy lock are next.
 
 ## Next action
 
-<!-- BEGIN GENERATED release-state:0.8.37:status-next-action -->**Commission Slice 40 (GROUPING-AND-EVIDENCE)** — Group-aware bounded O4 and mechanically gated evidence helper. **Remaining ladder:** 40 → 50 → 60 → 70.<!-- END GENERATED release-state:0.8.37:status-next-action -->
+<!-- BEGIN GENERATED release-state:0.8.37:status-next-action -->**Continue Slice 40 (GROUPING-AND-EVIDENCE)** — Group-aware bounded O4 and mechanically gated evidence helper. **Remaining ladder:** 40 → 50 → 60 → 70.<!-- END GENERATED release-state:0.8.37:status-next-action -->
 
-Review the concrete [40A/40B Gate2 package](../0.8.37/gate-2/slice-40-contracts.md)
-and record separate owner rulings before implementation. Later-slice/publication
-holds remain.
+Execute the approved [40A/40B Gate2 package](../0.8.37/gate-2/slice-40-contracts.md)
+with40A independently closable and40B policy lock before RED/runtime edits.
+Later-slice/publication holds remain.
 
 ## Implementation ladder
 
@@ -44,7 +45,7 @@ holds remain.
 | 10 | Baseline, owned setup and evidence-derived acceptance manifests | COMPLETE_ON_RELEASE_BRANCH `98c733adcb1becb82454ef86f5e098131c1e8f5f` |
 | 20 | O8 score receipt then bounded O1 windows/winner spans | COMPLETE_ON_RELEASE_BRANCH `e485ed07105a5497dfbdd07ff5ff278ca0f18312` |
 | 30 | Bounded profiling/tuning and identity-preserving receipts;20%target | COMPLETE_ON_RELEASE_BRANCH `e485ed07105a5497dfbdd07ff5ff278ca0f18312` |
-| 40 | Independent40A evidence helper then40B group-aware bounded O4 | NOT_STARTED |
+| 40 | Independent40A evidence helper then40B group-aware bounded O4 | IN_PROGRESS |
 | 50 | Compatible no-provider query-vector input | NOT_STARTED |
 | 60 | Four bounded nonblocking measurement checkpoints | NOT_STARTED |
 | 70 | Integrated qualification and two-part deep alignment audit | NOT_STARTED |

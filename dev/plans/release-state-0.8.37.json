@@ -414,7 +414,7 @@
   ],
   "slice20_execution": {
     "approval": "dev/steward/steward-ledger.jsonl seq-428",
-    "status": "IMPLEMENTATION_INTEGRATED_PENDING_INDEPENDENT_FULL_NATIVE_GATE",
+    "status": "EARP_CATALOG_FIX_INTEGRATED_PENDING_FULL_REVERIFY",
     "pilot_wall_seconds": 7200,
     "paid_usd": 0,
     "max_windows": 4,
@@ -430,7 +430,9 @@
     "verification": "dev/plans/0.8.37/slice-20/verification.json",
     "independent_code_review": "dev/plans/0.8.37/slice-20/code-review.md",
     "all_features_check": "HOST_BLOCKED_APPLE_ONLY_OBJC2_AND_MISSING_NVCC",
-    "qualification_record_review": "dev/plans/0.8.37/slice-20/qualification-record-review.md"
+    "qualification_record_review": "dev/plans/0.8.37/slice-20/qualification-record-review.md",
+    "earp_fix_commit": "c65229196f127da0bdb7a70285277b567e32458e",
+    "native_scoped_verification": "dev/plans/0.8.37/slice-20/native-scoped-verification.json"
   },
   "slice30_execution": {
     "approval": "dev/steward/steward-ledger.jsonl seq-428",

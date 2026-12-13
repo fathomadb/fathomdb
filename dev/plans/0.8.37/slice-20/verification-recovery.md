@@ -36,3 +36,21 @@ run is a full pass. Preserve both attempts and their exact failure evidence in
    necessary uncovered CE-enabled qualification checks. Close the slices only
    against actual results. Platform all-feature failure and unrun quality/resource
    pilot remain explicit; defaults and publication holds remain unchanged.
+
+## Catalog integration found by the complete run
+
+Attempt3 completed with67suite passes, one Python-suite failure and two skips.
+The native nonce was valid; the aggregate was not a pass. The existing EARP
+signature-coverage test caught the omitted CE catalog entries. The
+[independently reviewed fix](earp-fix-review.md) adds two real SDK capabilities
+with correct observability/semantic classes and documents the closed config
+subset. Original assertions and config/runner admission remain unchanged.
+Affected checks pass363tests with one existing opt-in skip.
+
+Required actual two-core3×2stress and seven feature-enabled tokenizer tests
+passed independently on8650332c. Their exact Rust/config/test object identities
+match the Python-only catalog integration; see
+[native scoped evidence](native-scoped-verification.json). Do not label these
+scoped passes or the failed aggregate as a new full gate. Prepare the owned
+artifact against the next clean candidate and rerun the unchanged full verifier
+with new immutable attempt4artifacts; retain platform and quality limits.

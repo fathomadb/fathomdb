@@ -9,8 +9,9 @@ date: 2026-12-12
 
 Initial scope is approved at seq-424. Owned CPU setup and both test-first
 benchmark prerequisites are implemented and independently reviewed. The bounded
-measurements are recorded; Slice 10 remains open for incomplete combined
-verification and deferred broader ceilings. No product feature or publication was performed.
+measurements are recorded; full verification now passes on the named clean
+candidate. Slice 10 remains open for deferred broader ceilings and the proposed
+mechanical protocol. No product feature or publication was performed.
 
 - Owned noneditable 0.8.36 CPU wheel/CLI: product source/manifests/lock match the
   published tag, with disclosed Markdown and benchmark-only differences.
@@ -38,22 +39,24 @@ verification and deferred broader ceilings. No product feature or publication wa
   Long-body performance input provenance and held-out quality labels are distinct
   requirements. Both measurement-attempt budgets are spent.
 
-The final strict verifier on clean candidate `f45fd003f` reached the original
-90-minute aggregate deadline and stopped with exit 124. Lint, typecheck and
-security passed; no full-green claim. Focused tests passed 94, with2 skipped and
-2 deselected. Explicit real CE proof passed 1. Independent canonical native Python
-verification passed 1,890, with37 skipped, and its genuine nonce-bound receipt
-validated. Source code is unchanged by this documentation/metadata handoff.
+The original90-minute aggregate verification budget ended with exit124 on
+`f45fd003f`. Under seq-425, one clean full run passed on
+`606a99e616cd7349c952afabdc145d826eeeafb6` in1,832.33seconds (30m32s):
+68/70suites passed,2skipped,0excluded, exit0. The candidate and tracked state
+remained unchanged throughout. Its fresh native receipt validated against the
+actual candidate and module. See [extension receipt](verification-extension-receipt.json).
+This pass applies to that exact candidate; subsequent receipt-only metadata is
+scoped-validated. Earlier focused results and timeout remain in the history.
 
 Earlier metadata/native-provenance failures were fixed without changing test
 oracles or weakening checks. The data-plane classification now binds exact source
 and immutable output hashes; its retrospective status and dirty measured source
-are disclosed. Full verification still needs a completed clean-candidate run.
+are disclosed. The completed extension supplies the clean-candidate full verification result.
 
 See [receipts](receipts.json), [partial ceiling review](../gate-2/ceilings-review.md)
 and [verification budget decision](../gate-2/verification-budget-review.md).
 G2-CAPS and G2-VERIFY-BUDGET are closed at seq-425. The lexical-only3.7ms ceiling
-is provisional, broader ceilings are deferred, and one clean full verifier run
-has a45-minute extension. Preparation of the [mechanical hybrid/CE proposal](../gate-2/mechanical-hybrid-ce-protocol.md)
+is provisional, broader ceilings are deferred, and the one clean verifier run
+completed within its45-minute extension. Preparation of the [mechanical hybrid/CE proposal](../gate-2/mechanical-hybrid-ce-protocol.md)
 is authorized; its implementation and measurement budget remain unapproved.
 Feature treatments and publication remain held.

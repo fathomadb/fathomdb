@@ -1,0 +1,37 @@
+{
+  "candidate": "606a99e616cd7349c952afabdc145d826eeeafb6",
+  "source": "dev/steward/steward-ledger.jsonl seq-425",
+  "budget_seconds": 2700,
+  "argv": [
+    "timeout",
+    "--kill-after=5",
+    "2700",
+    "bash",
+    "scripts/agent-verify.sh"
+  ],
+  "started_epoch": 1797178003.538838,
+  "tracked_candidate_frozen": true,
+  "log": "/tmp/fathomdb-037-seq425-full-verify.log",
+  "exit": 0,
+  "finished_epoch": 1797179835.8663397,
+  "final_candidate": "606a99e616cd7349c952afabdc145d826eeeafb6",
+  "final_status": "",
+  "elapsed_seconds": 1832.3275017738342,
+  "log_sha256": "41e3da5806e1d7445ba52891db782775fe2cb277e4747df01fd20d24f35dc6f2",
+  "native_receipt": {
+    "candidate_sha": "606a99e616cd7349c952afabdc145d826eeeafb6",
+    "module_path": "/mnt/data/worktrees/fathomdb-0.8.37/src/python/fathomdb/_fathomdb.abi3.so",
+    "module_sha256": "e7d71fd24f5f24a15e9a4fa7a0059d68ee0904ee79b42dbb059aa8aa9bc15a78",
+    "nonce": "agent-test-779477",
+    "schema": "fathomdb.python-test-hooks-receipt/v1"
+  },
+  "native_receipt_validation_exit": 0,
+  "schema_version": "release037.verification-extension.receipt.v1",
+  "suites_passed": 68,
+  "suites_total": 70,
+  "suites_skipped": 2,
+  "suites_excluded": 0,
+  "source_changes_during_run": false,
+  "scope": "Full agent verifier on named clean candidate; later receipt-only metadata edits require scoped validation, not a full-tested HEAD claim",
+  "new_measurements": 0
+}

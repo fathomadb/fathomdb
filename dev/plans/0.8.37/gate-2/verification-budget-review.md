@@ -8,8 +8,10 @@ date: 2026-12-12
 # Verification budget review
 
 The initial approved [campaign](manifests/campaign.json) allocates 5,400 seconds
-(90 minutes) for verification. That original wall budget has ended. The final
-clean-candidate strict verifier stopped with exit 124; no full-green claim is made.
+(90 minutes) for verification. That original wall budget has ended. The original final
+clean-candidate strict verifier stopped with exit 124; no full-green claim was
+made for that attempt. The extension result below supersedes its incomplete
+status without changing the historical receipt.
 No source test executables remained running after timeout.
 
 The code candidate is `f45fd003f5555119bb5e09399c6169cbd17ffd52`. Strict lint,
@@ -25,9 +27,11 @@ measurement classification. The original immutable benchmark output was preserve
 no oracle, expected test result or gate was weakened. See [receipts](../slice-10/receipts.json).
 
 G2-VERIFY-BUDGET is closed at seq-425. One clean full verifier run has a separate
-2,700-second wall budget. Commit the reviewed amendment and ruling metadata first,
-then freeze tracked files throughout verification so native candidate receipts
-remain valid. Record the actual candidate, command, exit and elapsed time.
+2,700-second wall budget. The reviewed amendment and ruling metadata were
+committed before verification; tracked files stayed frozen throughout the run.
+The full verifier passed on clean candidate `606a99e616cd7349c952afabdc145d826eeeafb6`
+in1,832.33seconds:exit0,68suites passed,2skipped,0excluded. Its genuine
+nonce-bound native receipt validated. See [extension receipt](../slice-10/verification-extension-receipt.json).
 Measurement attempts remain spent; Gate 1 remains closed. See the
 [mechanical protocol proposal](mechanical-hybrid-ce-protocol.md) for preparation
 only; implementation and measurements require a reviewed amendment and new budget.

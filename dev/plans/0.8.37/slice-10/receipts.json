@@ -133,30 +133,15 @@
     "affected_suite_result": "94 passed, 2 skipped, 2 deselected; real CE proof separately 1 passed",
     "new_helper_typecheck_exit": 0,
     "direct_driver_typecheck": "6 pre-existing diagnostics also reproduced on HEAD source in temporary control; not green",
-    "full_gate": "INCOMPLETE_ORIGINAL_90_MINUTE_BUDGET",
+    "full_gate": "PASS_SEQ425_EXTENSION",
     "markdown_exit": 0,
     "invalid_combined_test_setup": "FATHOMDB_S10_CE_PROOF=1 intentionally triggers benchmark environment rejection in four unrelated coordinator tests; do not relax the environment checker. Rerun broader suite without the opt-in flag.",
-    "budget_total_seconds": 5400,
-    "budget_policy": "All remaining full verification, including rerun, must finish within the original wall-clock budget",
-    "first_full_run": "Known failed metadata and dirty-candidate preconditions; corrections independently reviewed and focused tests pass. Clean committed final rerun pending.",
     "clean_candidate_lint_attempt": {
       "candidate": "3d29332eaa76e5afa280b72047362af799b4f3a2",
       "exit": 1,
       "reason": "generated contributor-map source digest stale after statistics-suite registration",
       "resolution": "Canonical generator refreshed only the agent-test.sh source-sha256 comment; no gate weakened"
     },
-    "final_clean_candidate_run": {
-      "candidate": "f45fd003f5555119bb5e09399c6169cbd17ffd52",
-      "remaining_budget_seconds": 1672,
-      "started_epoch": 1797126643.5334368,
-      "argv": [
-        "bash",
-        "scripts/agent-verify.sh"
-      ],
-      "exit": 124,
-      "finished_epoch": 1797128315.5355172
-    },
-    "full_gate_log_sha256": "43dde3d4b323bfd60b961d66918e362488f7b89d203b788dc2362bd662bd083f",
     "independent_native_run": {
       "candidate": "f45fd003f5555119bb5e09399c6169cbd17ffd52",
       "argv": [
@@ -187,11 +172,29 @@
       "nonce": "slice10-f45fd003f555",
       "schema": "fathomdb.python-test-hooks-receipt/v1"
     },
-    "full_green_claim": false,
+    "full_green_claim": true,
     "strict_lint": "PASS after generated-doc refresh and source-bound measurement classification",
-    "typecheck_and_security": "PASS in final clean-candidate run before test timeout",
+    "typecheck_and_security": "PASS in completed seq-425 extension on clean candidate 606a99e616cd7349c952afabdc145d826eeeafb6",
     "measurement_classification": "PASS portable tree; independently reviewed; original record/metrics/config unchanged; all nine scalar metrics DATA_PLANE; claims/comparisons empty",
-    "source_candidate_note": "Full and native runs targeted f45fd003f5555119bb5e09399c6169cbd17ffd52. Subsequent handoff edits are documentation/metadata only; do not claim their new HEAD was full-tested."
+    "source_candidate_note": "Full verifier passed clean candidate 606a99e616cd7349c952afabdc145d826eeeafb6. Subsequent changes only record the result in documentation/metadata; they are scoped-validated, not claimed as the exact full-tested HEAD.",
+    "original_budget_full_gate": "INCOMPLETE_ORIGINAL_90_MINUTE_BUDGET",
+    "full_green_candidate": "606a99e616cd7349c952afabdc145d826eeeafb6",
+    "extension_run": "dev/plans/0.8.37/slice-10/verification-extension-receipt.json",
+    "original_budget_total_seconds": 5400,
+    "original_budget_policy": "All remaining full verification, including rerun, must finish within the original wall-clock budget",
+    "original_first_full_run": "Failed metadata and dirty-candidate preconditions; corrections independently reviewed and focused tests passed before later clean retries.",
+    "original_final_clean_candidate_run": {
+      "candidate": "f45fd003f5555119bb5e09399c6169cbd17ffd52",
+      "remaining_budget_seconds": 1672,
+      "started_epoch": 1797126643.5334368,
+      "argv": [
+        "bash",
+        "scripts/agent-verify.sh"
+      ],
+      "exit": 124,
+      "finished_epoch": 1797128315.5355172
+    },
+    "original_full_gate_log_sha256": "43dde3d4b323bfd60b961d66918e362488f7b89d203b788dc2362bd662bd083f"
   },
   "feature_treatments_authorized": false,
   "ceiling_review_approved": false,
@@ -548,5 +551,7 @@
     "load_end": "9.11 11.31 8.08 9/4339 4116538",
     "executed_script_readiness_predicate_limitation": "Nonvector not_declared projection would incorrectly reject a hypothetical ready case; independently observed pending2832 and dense embedding conclusively establish this failed checkpoint. No rerun.",
     "rss_observer": "Linux resource.getrusage(RUSAGE_SELF).ru_maxrss * 1024 in the standalone process; no separate procfs VmHWM observation. This reported high-water mark is not a memory ceiling."
-  }
+  },
+  "lexical_ceiling_ruling": "dev/steward/steward-ledger.jsonl seq-425",
+  "lexical_ceiling_provisionally_approved": true
 }

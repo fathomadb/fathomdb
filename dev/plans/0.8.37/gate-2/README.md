@@ -36,5 +36,6 @@ Previously used performance fixtures do not establish untouched held-out quality
 
 [Bounded handoff](../slice-10/status.md), [partial ceiling review](ceilings-review.md)
 and [approved verification extension](verification-budget-review.md) record
-the actual outcome. Full combined verification timed out; component passes do
-not constitute a full-green result.
+the actual outcome. Original verification timed out; the seq-425extension
+subsequently passed the full gate on clean candidate `606a99e61` in30m32s.
+See [verification receipt](../slice-10/verification-extension-receipt.json).

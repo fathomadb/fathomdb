@@ -20,13 +20,14 @@ are authorized. Feature treatments and publication remain held.
   limit 10 controls lack matching pinned oracles, and memory caps lack scratch
   limits. One 10k attempt missed the 300 s deadline; observations afterward found
   7,168 vector cursors, 2,832 pending and 0 failed.
-- Full strict verification stopped at the original 90 minute budget (exit 124),
-  after lint/typecheck/security passed. Benchmark tests: 94 passed; independent native
-  Python tests: 1,890 passed with a validated real receipt. No full-green claim.
+- Full strict verification passed on clean candidate `606a99e61` within the
+  seq-425extension:30m32s, exit0,68suites passed,2skipped. Its fresh native
+  receipt validated. The original budget timeout remains in history; see
+  [extension receipt](../0.8.37/slice-10/verification-extension-receipt.json).
 - [Partial caps](../0.8.37/gate-2/ceilings-review.md) and
   [verification extension](../0.8.37/gate-2/verification-budget-review.md) are ruled at seq-425.
-  Broader ceilings are deferred. Prepare the [mechanical hybrid/CE proposal](../0.8.37/gate-2/mechanical-hybrid-ce-protocol.md),
-  then run the clean verifier within45minutes. No new measurement attempt;
+  Broader ceilings are deferred. The reviewed [mechanical hybrid/CE proposal](../0.8.37/gate-2/mechanical-hybrid-ce-protocol.md)
+  is prepared; implementation and its new campaign budget await review. No new measurement attempt;
   feature treatments and publication remain held.
 - Independent [plan review](../0.8.37/gate-2/independent-review.md) returned
   APPROVE with no remaining P1/P2; scoped Markdown and metadata validation pass.

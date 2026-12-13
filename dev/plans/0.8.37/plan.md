@@ -149,8 +149,9 @@ H1-H5 and R0-R4 are closed. Review the concrete [Slice 10 plan](slice-10/plan.md
 and [Gate 2 manifests](gate-2/README.md). Initial Gate2 permission covers only
 bounded setup/current-baseline work; numeric absolute ceilings cannot exist
 until measured. Seq-425 retains3.7ms provisionally for lexical-only use and defers
-broader ceilings. Complete the approved45-minute verification extension and prepare
-the [mechanical hybrid/CE amendment](gate-2/mechanical-hybrid-ce-protocol.md).
+broader ceilings. The approved verification extension passed on clean candidate
+`606a99e61`; the [mechanical hybrid/CE amendment](gate-2/mechanical-hybrid-ce-protocol.md)
+is prepared and independently reviewed, awaiting implementation/campaign approval.
 Feature treatments remain held. Do not reopen Gate1 or assume publication approval.
 
 <!-- BEGIN GENERATED release-state:0.8.37:plan-immediate-next -->

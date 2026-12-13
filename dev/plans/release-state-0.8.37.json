@@ -248,13 +248,15 @@
     "slice10_code": "APPROVE_AFTER_FIX1",
     "slice10_code_report": "dev/plans/0.8.37/slice-10/code-review.md",
     "mechanical_protocol": "APPROVE_PROPOSAL_ONLY",
-    "mechanical_protocol_report": "dev/plans/0.8.37/gate-2/mechanical-protocol-review.md"
+    "mechanical_protocol_report": "dev/plans/0.8.37/gate-2/mechanical-protocol-review.md",
+    "slice10_extension_handoff": "APPROVE_RESULT_ONLY",
+    "slice10_extension_handoff_report": "dev/plans/0.8.37/slice-10/verification-extension-review.md"
   },
   "planning_validation": {
     "markdown_gate": "PASS",
     "cuda_usage_review": "PARTIAL",
     "report": "dev/plans/0.8.37/prework/validation.md",
-    "slice10_full_gate": "INCOMPLETE_EXIT_124"
+    "slice10_full_gate": "PASS_606a99e616cd7349c952afabdc145d826eeeafb6"
   },
   "priority_policy": {
     "source": "dev/steward/steward-ledger.jsonl seq-418",
@@ -277,7 +279,7 @@
     "publication_authorized": false
   },
   "gate2": {
-    "status": "PROVISIONAL_LEXICAL_CEILING_VERIFICATION_EXTENSION_APPROVED",
+    "status": "PROVISIONAL_LEXICAL_CEILING_VERIFICATION_PASSED_PROTOCOL_PROPOSED",
     "review": "dev/plans/0.8.37/gate-2/review.md",
     "baseline_execution_authorized": true,
     "feature_treatment_execution_authorized": false,
@@ -290,23 +292,28 @@
   },
   "slice10_execution": {
     "approval": "dev/steward/steward-ledger.jsonl seq-424",
-    "status": "VERIFICATION_EXTENSION_APPROVED_PROTOCOL_PREPARATION",
+    "status": "FULL_VERIFICATION_PASS_BROADER_CEILINGS_DEFERRED_PROTOCOL_PROPOSED",
     "receipts": "dev/plans/0.8.37/slice-10/receipts.json",
     "B01": "COMPLETE_VERIFIED",
     "B02": "BLOCKED_ORACLE_CONTRACT",
     "B03": "BLOCKED_ORACLE_CONTRACT",
     "B04": "CHECKPOINT_NOT_MET_POST_DEADLINE_7168_VECTOR_CURSORS_2832_PENDING",
-    "full_verification": "TIMEOUT_EXIT_124_ORIGINAL_BUDGET",
+    "full_verification": "PASS_CLEAN_CANDIDATE_SEQ425_EXTENSION",
     "performance_attempts_remaining": 0,
     "readiness_attempts_remaining": 0,
-    "verified_code_candidate": "f45fd003f5555119bb5e09399c6169cbd17ffd52",
+    "verified_code_candidate": "606a99e616cd7349c952afabdc145d826eeeafb6",
     "independent_python_native": "PASS_1890_TESTS_37_SKIPPED_RECEIPT_VALIDATED",
     "verification_extension": {
       "source": "dev/steward/steward-ledger.jsonl seq-425",
       "wall_seconds": 2700,
       "clean_full_runs": 1,
-      "status": "APPROVED_NOT_STARTED",
-      "new_measurement_attempts": 0
+      "status": "COMPLETE_PASS",
+      "new_measurement_attempts": 0,
+      "exit": 0,
+      "elapsed_seconds": 1832.3275017738342,
+      "candidate": "606a99e616cd7349c952afabdc145d826eeeafb6",
+      "receipt": "dev/plans/0.8.37/slice-10/verification-extension-receipt.json",
+      "clean_full_runs_remaining": 0
     }
   },
   "prework": [

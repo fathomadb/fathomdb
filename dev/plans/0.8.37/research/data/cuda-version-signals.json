@@ -1,0 +1,108 @@
+{
+  "retrieved_on": "2026-12-12",
+  "review_status": "PARTIAL_READ_ONLY_COLLECTION_NOT_QUALIFICATION",
+  "llama": {
+    "retrieved_on": "2026-12-12",
+    "source": "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=1",
+    "label": "REPORTED",
+    "tag": "b13171",
+    "published_at": "2026-12-11T06:49:18Z",
+    "assets": [
+      {
+        "id": 864128021,
+        "name": "llama-b13171-bin-ubuntu-cuda-12.8-x64.tar.gz",
+        "download_count": 9267,
+        "created_at": "2026-12-11T06:51:33Z",
+        "updated_at": "2026-12-11T06:51:43Z"
+      },
+      {
+        "id": 864128609,
+        "name": "llama-b13171-bin-ubuntu-cuda-13.5-arm64.tar.gz",
+        "download_count": 555,
+        "created_at": "2026-12-11T06:51:44Z",
+        "updated_at": "2026-12-11T06:51:52Z"
+      },
+      {
+        "id": 864129057,
+        "name": "llama-b13171-bin-ubuntu-cuda-13.5-x64.tar.gz",
+        "download_count": 2409,
+        "created_at": "2026-12-11T06:51:53Z",
+        "updated_at": "2026-12-11T06:52:02Z"
+      },
+      {
+        "id": 864132931,
+        "name": "llama-b13171-bin-win-cuda-12.4-x64.zip",
+        "download_count": 24781,
+        "created_at": "2026-12-11T06:53:06Z",
+        "updated_at": "2026-12-11T06:53:18Z"
+      },
+      {
+        "id": 864133518,
+        "name": "llama-b13171-bin-win-cuda-13.5-arm64.zip",
+        "download_count": 855,
+        "created_at": "2026-12-11T06:53:19Z",
+        "updated_at": "2026-12-11T06:53:27Z"
+      },
+      {
+        "id": 864133954,
+        "name": "llama-b13171-bin-win-cuda-13.5-x64.zip",
+        "download_count": 20833,
+        "created_at": "2026-12-11T06:53:28Z",
+        "updated_at": "2026-12-11T06:53:36Z"
+      }
+    ],
+    "note": "One matched release only; download counts are not users or installed fleet. Runtime bundles excluded; do not mix arm64 and x64 shares."
+  },
+  "derived_x64_download_share": {
+    "label": "INFERRED",
+    "cuda12": 34048,
+    "cuda13": 23242,
+    "cuda12_share": 0.5943096526444406,
+    "cuda13_share": 0.4056903473555594,
+    "caveat": "Single latest prerelease b13171, approximately one day exposure. Different OS/toolkit builds and automation confound demand; not unique users/fleet/adoption trend."
+  },
+  "signals": [
+    {
+      "label": "REPORTED",
+      "source": "https://developer.nvidia.com/embedded/jetpack-archive",
+      "jetpack_7_2_2_l4t": "39.2.2",
+      "jetpack_7_2_2_supported": [
+        "Thor",
+        "Orin family"
+      ],
+      "jetpack_6_2_3_l4t": "36.5.2",
+      "jetpack_6_2_3_supported": [
+        "AGX Orin",
+        "Orin NX",
+        "Orin Nano"
+      ],
+      "interpretation": "Platform availability, not fleet shares or migration qualification."
+    },
+    {
+      "label": "REPORTED",
+      "source": "https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html",
+      "default_cuda13_from_ort": "1.27",
+      "cuda13_toolkit": "13.0",
+      "alternate_cuda12_toolkit": "12.8",
+      "interpretation": "Published peer package policy, not installed share. FathomDB ORT remains CPU eval-only."
+    },
+    {
+      "label": "REPORTED",
+      "source": "https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html",
+      "cuda13_min_driver_major": 580,
+      "cuda12_min_driver_major": 525,
+      "caveat": "Generic major-family minima do not establish FathomDB PTX/artifact driver floor."
+    },
+    {
+      "label": "UNMEASURED",
+      "signal": "PyPI torch requires_dist default CUDA",
+      "source": "https://pypi.org/pypi/torch/json",
+      "reason": "Shell DNS unavailable; native web fetch did not yield reliably parsed requires_dist metadata."
+    },
+    {
+      "label": "UNMEASURED",
+      "signal": "ClickPy monthly CUDA runtime shares / pypistats cross-check / JetPack download shares / distro-cloud defaults / latest candle-cudarc support",
+      "reason": "Not collected within bounded review. No current fleet-share inference."
+    }
+  ]
+}

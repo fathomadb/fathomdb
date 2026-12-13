@@ -61,3 +61,14 @@ Hard-won operational rules governing day-to-day agent execution in FathomDB.
   architecture is done; address only concrete defects and preserve existing
   `ROW_OWNED_PROJECTIONS` / `TABLE_MANIFEST` invariants rather than reopening
   erasure design in future release plans.
+
+- **Feasibility is not release scope:** Before recommending a new exhaustive
+  retrieval executor, evaluate group-aware candidate collection in the existing
+  bounded pipeline and require evidence of the unmet need. Keep constant pass
+  count, latency, global memory bounds, output quotas and intermediate candidate
+  quotas as distinct claims; none implies the others.
+
+- **Separate selection from probability ordering:** Capability delivery and
+  measured downstream benefit are different forecast events. Likelihood tiers
+  order selected work after technical dependencies; they do not select release
+  scope or promote an easier, lower-value alternative into the product.

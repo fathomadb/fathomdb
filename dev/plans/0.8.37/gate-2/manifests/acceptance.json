@@ -1,0 +1,110 @@
+{
+  "schema_version": "fathomdb.release037.gate2-plan.v1",
+  "status": "DRAFT_FOR_GATE2_REVIEW",
+  "execution_authorized": false,
+  "owner_decision_refs": {
+    "R0": "dev/steward/steward-ledger.jsonl seq-419",
+    "R1": "dev/steward/steward-ledger.jsonl seq-420",
+    "R2": "dev/steward/steward-ledger.jsonl seq-421",
+    "R3": "dev/steward/steward-ledger.jsonl seq-422",
+    "R4": "dev/steward/steward-ledger.jsonl seq-423"
+  },
+  "kind": "acceptance",
+  "measurement_boundary": "mechanical core acceptance separate from empirical promotion and claim metrics",
+  "hard_capability_gates": {
+    "O8": [
+      "actual raw logits and measured/fallback status",
+      "full declared pool population before final truncation",
+      "cache reuse and no duplicate forward",
+      "disabled ranking preserved and SDK parity"
+    ],
+    "O1": [
+      "finite per-candidate and per-query window/pair budgets",
+      "original UTF-8 winner spans distinct from stored-vector scored_bytes",
+      "deterministic tie/failure semantics",
+      "preserve unsupported/off-path behavior"
+    ],
+    "O4": [
+      "group-aware collection before relevant lossy caps and CE pool selection",
+      "bounded global candidates/key bytes; internal child quota distinct from output max_per_group",
+      "eligibility/type/missing/tie semantics and evidence positional alignment",
+      "no exact-global guarantee"
+    ],
+    "evidence_helper": [
+      "emitted label to entry mapping is bijective; duplicate source refs allowed",
+      "exact ref/revision/UTF-8 span recovery",
+      "whole-rendered budget includes headers/separators",
+      "no authorization leakage and all SDK parity"
+    ],
+    "precomputed_query": [
+      "existing supported stored profile compatibility only",
+      "finite vectors, correct dimension and declared norm/mean-centering rules",
+      "identity is compatibility metadata, not cryptographic provenance",
+      "no probe enrollment/cache mutation or false verification from absent provider",
+      "scope/frozen read binding and no embedding model requirement; CE separately explicit"
+    ],
+    "Candle": [
+      "bounded profiling/tuning and measured receipts",
+      "preserve strict existing identity/equivalence/readiness/deadline behavior"
+    ]
+  },
+  "owner_locked_no_answer": {
+    "source": "dev/steward/steward-ledger.jsonl seq-422",
+    "calibration_answerable_recall_target": 0.95,
+    "heldout_far_increase_max": 0.03,
+    "margin_units": "absolute probability;3 percentage points",
+    "threshold_rule": "for control and each candidate policy calibrate separately on same development positives; choose highest threshold accepting at least95%; ties accepted together; missing scores non-acceptance",
+    "freeze_thresholds_before_holdout": true,
+    "calibration_infeasible_if_scoreable_fraction_below_target": true,
+    "heldout_recall_reported_not_forced_to_95": true,
+    "auroc_role": "diagnostic",
+    "engine_abstention_verdict": false,
+    "required_diagnostics": [
+      "heldout actual recall",
+      "score availability/failures",
+      "paired uncertainty",
+      "AUROC and its scoreability limitation"
+    ]
+  },
+  "proposed_inference_for_gate2": {
+    "status": "PROPOSED_STATISTICAL_RULE_NOT_PREVIOUSLY_OWNER_LOCKED",
+    "primary_policy": "choose one window policy on dev, freeze then test once; other caps diagnostic unless multiplicity budget prospectively assigned",
+    "point_rule": "observed delta_FAR <=0.03",
+    "evidence_rule": "pass only if one-sided95% upper_delta<=0.03; lower_delta>0.03 fail; otherwise inconclusive",
+    "primary_iid_family_rule": "one query per independently sampled source family; otherwise preregister cluster-aware analysis",
+    "paired_upper": "Clopper-Pearson upper(p01,error=.025) minus lower(p10,error=.025); converse for lower",
+    "zero_discordance": "retain finite-sample uncertainty; never ordinary zero-width percentile bootstrap",
+    "auroc_missing": "report on scoreable subset with availability; never silently omit failures from FAR/recall denominators",
+    "approval_required": true
+  },
+  "proposed_latency": {
+    "status": "PROPOSED_PENDING_BASELINE_AND_GATE2_CEILINGS_REVIEW",
+    "operation": "whole query including offsets, queue, model and span/result packaging",
+    "p95_definition": "nearest rank sorted[ceil(.95*n)-1]",
+    "p95_interval": "paired cluster resampling of query IDs with all repetitions;10000 seeded draws; not runner mean CI",
+    "long_cap2_multiplier": 2.0,
+    "long_cap4_multiplier": 3.0,
+    "short_one_window_multiplier": 1.02,
+    "feature_disabled_multiplier": 1.02,
+    "absolute_ms": null,
+    "absolute_formula": "ceil_to_0.1ms(multiplier*baseline_one_sided95_upper_p95_ms)",
+    "relative_inference": "one-sided95% ratio upper<=limit pass; lower>limit fail; else inconclusive at fixed budget",
+    "rss_ceiling_bytes": null,
+    "rss_formula": "baseline upper observed peak plus design-derived maximum scratch allocation; no treatment-peak fitting",
+    "deadline_is_not_p95": true,
+    "p95_analysis_implementation": "PLANNED_RED_FIRST experiments/benchmark_statistics.py; not implemented in planning diff"
+  },
+  "nonblocking": {
+    "candle_improvement_fraction": 0.2,
+    "candle_primary_tuning_metric_proposal": "useful engine ingest-to-ready items/s on nominated CPU/workload; isolated embedding and query latency secondary, no post-hoc switch",
+    "ten_k_ready_deadline_seconds": 300,
+    "ten_k_target_useful_items_per_second": 40,
+    "graph": "adapter-first; +3pp is diagnostic until credible paired held-out residual gap",
+    "attribution_claim": "helper mechanical shipping independent; >=5pp attribution and <=2pp accuracy/grounding loss proposed against corrected adapter control",
+    "int8": "standalone measurements and ADR evidence; no production integration or future release slot assigned"
+  },
+  "statistics_primary_sources": [
+    "https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.bootstrap.html",
+    "https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats._result_classes.BinomTestResult.proportion_ci.html"
+  ]
+}

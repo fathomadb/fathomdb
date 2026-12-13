@@ -1,0 +1,59 @@
+---
+title: 0.8.37 cpu-audit
+status: PROPOSED
+target_release: 0.8.37
+date: 2026-12-12
+---
+
+# 0.8.37 CPU and thin-device feasibility audit
+
+Date: 2026-12-12. Baseline: `0fee614bf5d1bcd6df61f917656dee2f6a2d5324`, read-only `/mnt/data/worktrees/fathomdb-0.8.37`. No tests, performance runs, installs, exports, or model downloads performed. Estimates are subjective planning judgments conditional on an adequately staffed release, bounded target hardware/workloads, and prerequisite owner decisions; they are not statistical confidence intervals.
+
+## Assessment
+
+| Goal and exact success meaning | Likelihood | Evidence / main uncertainty | Recommendation |
+| --- | --- | --- | --- |
+| Improve current Candle CPU ingest/query efficiency by at least 20% on a declared matched workload, without changing model identity or retrieval behavior | 70–85% | True batching already exists but engine batch inference is opt-in; threading/padding contention is plausible, not measured on 0.8.36 | Include a profiling-and-tuning pilot; commit to measurement and a non-regression gate before promising magnitude |
+| Achieve all stated CPU targets: 3–5× query embedding speedup, 15–20 ms warm embedding, 30–50+ useful ingested items/s | 35–55% | Optimized/quantized ORT is technically plausible; current measurements are old end-to-end .35 numbers, ORT is evaluation-only, and no int8 runtime/profile has been qualified | Treat as conditional stretch objective; decide after a matched current baseline and standalone pilot |
+| Remove the 10k CPU campaign's 300 s drain timeout by actual throughput at unchanged timeout and complete dense readiness | 50–70% | Batching/tuning may improve throughput, but at 30 items/s 10k takes 333 s even before overhead; minimum is >33.3 useful rows/s and practical target >=40 | Separate this success criterion from mere 30 items/s ingestion and from extending the timeout |
+| Ship int8 ORT as a drop-in replacement under the existing Candle identity and strict existing-store equivalence contract | <10% | Quantization and backend/pooling drift are incompatible with assuming zero sign flips and L2 <=1e-5; current ONNX already has distinct identity | Reject this formulation; preserve numeric verification, use explicit opt-in new profile/identity and approved rebuild/fresh-store path if admitted |
+| Expose identity-checked precomputed query vectors for an existing dense store opened with `embedder=None`, preserving eligibility/frozen-read behavior and rejecting invalid/mismatched vectors | 75–90% after contract approval; 45–65% unconditionally within this release | The storage scanner already accepts &[f32], but ordinary search always obtains it from dispatch; profile identity matching cannot authenticate caller vector provenance, and None currently bypasses numeric probes because no dense arm runs | Include a bounded design/pilot with explicit application-trust and identity semantics; do not describe it as free plumbing |
+| Add loaded built-in provider query-only mode that disables projection inference while retaining query inference and truthful pending work | 70–85% after contract approval | Distinct from provider-free precomputed-vector search; scheduler and dense readiness currently share has_embedder/dense-arm decisions | Decide whether this is actually required in addition to the precomputed route; otherwise avoid two modes in one release |
+
+The targets are correlated. A 15–20 ms query embedding target does not imply 15–20 ms whole-query latency, especially with Best-Window CE. Batching helps projection throughput, not necessarily single-query latency. BGE input length and CPU ISA must be part of the target; a universal 15 ms promise across 512-token inputs and all Tier-1 CPUs is unsupported.
+
+## Source witnesses
+
+- `src/rust/crates/fathomdb-embedder/src/candle_bge.rs`: F32 single-input inference, pinned tokenizer, Mean pooling and L2 normalization. the same file: real padded batch forward; longest sequence determines padded length. Existing comment calls CPU batching a modest win.
+- `src/rust/crates/fathomdb-engine/src/projection_worker.rs`: engine batch inference requires `FATHOMDB_PROJECTION_BATCH=1|true|on`. the same file uses one absolute deadline for the batch, then row fallback on failure. Larger batches can hurt padding, resident memory, query contention and deadline tails.
+- `src/rust/crates/fathomdb-engine/src/projection_runtime.rs`: projection commit batch is 64. `runtime_configuration.rs`: projection threads default 2, dispatch workers default 5, provider timeout default 30 s. Dispatch workers share an Arc provider; more dispatch workers are not independent model instances (`embed_dispatch/core.rs`).
+- `src/rust/crates/fathomdb-embedder/tests/candle_bge.rs`: batch parity checks four inputs using max-absolute tolerance 1e-4. This does not establish the stricter existing-store compatibility requirement of zero binary flips and L2 <=1e-5 (`fathomdb-engine/src/vector_equivalence.rs`). Profile/mean-centering and reopen checks must be included in any changed batching/threading validation.
+- `src/rust/crates/fathomdb-engine/src/open.rs`: production provider choice is only Default/None. Caller injection exists solely behind test/evaluation gates (evaluation-only branch). Accepted `dev/adr/ADR-0.8.28-vector-compatibility-open-policy.md` explicitly excludes caller-specified engine embedders pre-1.x. A new FathomDB-owned CPU profile needs a narrow owner-ratified successor/amendment; the proposed scope alone does not authorize changing this policy.
+- `src/rust/crates/fathomdb-embedder/src/ort_bge.rs`: ORT loads caller-provisioned assets and derives a distinct identity revision from actual model/tokenizer digests; default pooling is CLS, unlike production Candle Mean. the same file implements single-row inference; it has no true batch override and serializes session inference through a Mutex. Do not assume existing ORT provides batched ingest or matches production pooling.
+- `src/rust/crates/fathomdb-engine/src/search_api.rs`: ordinary hybrid query vector comes from engine embed dispatch. `search/vector_arm.rs`: scanner &[f32] seam exists. Frozen search computes query vectors through its runtime too (`search/fusion_stage.rs`). All routes need one validated request representation to avoid bypasses.
+- `src/rust/crates/fathomdb-engine/src/vector_equivalence.rs`: no-provider open skips numeric probes under the current no-dense-query assumption. A new None-mode dense query route must explicitly replace this assumption, not silently bypass existing checks.
+- `experiments/sdk_benchmark.py`: 300 s drain campaign deadline. `docs/benchmarks/index.md` records .35 end-to-end retrieval latency (~64 ms NFCorpus, ~93 ms 10k) and 7–10 items/s. Those are not an isolated embedding latency measurement or a post-.36 baseline. .36 changed tokenization, hydration, vector storage and indexes.
+
+## Pins, assets and shipping boundary
+
+- `fathomdb-embedder/Cargo.toml`: exact Candle fork packages 0.13.0 and cudarc-fathomdb 0.21.0 are the qualified cohort. Root patches/.cargo HTTPS mirrors pin exact source revisions. Retain unless a demonstrated defect requires change; threading experiments do not inherently need a version upgrade.
+- ORT Rust binding is exactly `2.0.0-rc.10`, `load-dynamic`, optional and non-default; rc.12 previously had an ort/ort-sys VitisAI mismatch. Stable upgrade is tracked separately. No default native ORT downloads/linking occur.
+- `dev/tools/onnx/README.md` and exporter provide a deterministic FP32 ONNX export of the pinned BGE revision, not int8. A cached 133,111,201-byte FP32 graph and native `libonnxruntime.so.1.26.0` exist on this host (inventory only, not loaded/verified by this audit). Worktree must own its own environment; never borrow primary checkout's venv for verification.
+- New int8 assets require reproducible quantization, asset digests, pooling/normalization/truncation parity, explicit identity and cache/probe semantics, supported-OS/ISA native runtime distribution, licensing/SBOM and driverless/feature-off behavior. This is a packaging decision, potentially escalating that slice from Standard to Full ceremony.
+- External source, retrieved 2026-12-12: [ONNX Runtime quantization guidance](https://onnxruntime.ai/docs/how-to/quantization.html) recommends dynamic quantization for transformers but documents architecture-sensitive accuracy/performance, including U8S8 saturation on AVX2/non-VNNI. This supports a pilot, not the claimed numerical speedup. No external performance figure was imported.
+
+## Cheapest staged experiments and stop/go
+
+1. **Current baseline, 0.5–1 day.** Same pinned .36 release binary/SDK, corpus digest, CPU affinity, ISA, threading and input-length buckets; isolate tokenizer, forward pass, queue wait, SQL/storage, whole query and ingest-to-ready. Warm/cold separated. Alternate control/treatment under current host load. Report p50/p95, CPU-time, RSS and useful rows/s, not write acknowledgements.
+2. **Candle pilot, 1–2 days.** Existing batch switch, batches 1/4/8/16/32/64, length buckets, Rayon 1/2/4/8 and projection workers 1/2, bounded candidate grid rather than exhaustive factorial. Verify vectors, centered sign bits and retrieval eligibility; reopen old stores with uncached compatibility checks. Go on >=20% win with no quality loss and declared p95/RSS budget; otherwise stop tuning and preserve measured best default.
+3. **ORT standalone pilot, 1–2 days after approved local asset preparation.** Reuse verified FP32 export then quantized variants with Mean pooling matched to production. Compare per-length speed, fidelity/recall, saturation controls, session threads and batches. No integration until speed meets the target on declared hardware and quality floors are accepted. If quantized vectors violate strict equivalence, do not weaken old-store thresholds; evaluate as new identity on fresh/rebuilt stores. Bound quality loss prospectively with owner-approved noninferiority margins and valid held-out qrels.
+4. **10k readiness pilot, 0.5–1 day.** >=40 useful rows/s gives 250 s ideal time and ~50 s reserve at 300 s timeout. Assert actual pending/failed counts and search-ready vectors at success; preserve cancellation/close and stalled-provider tests. Raising timeout alone is not a throughput fix.
+5. **Thin-device contract spike, 1–2 design days plus 3–6 implementation/verification days once approved.** Resolve loaded QueryOnly vs None+external vector. Validate dimension, finite values, norm policy, full profile identity and uncentered/mean-centering semantics; caller-supplied identity is metadata, not proof of provenance. Define stale model/mean behavior, frozen-context binding, no background projection, no baseline enrollment mutation, source eligibility, scopes and SDK parity. Reference-route equal-result tests use vectors generated by the supported provider before closing/reopening in None mode; reject wrong identity/dimension/NaN/zero norm and historical/frozen mismatch.
+
+## Draft acceptance additions
+
+- CPU performance claims name hardware/ISA, input-length distribution, current baseline SHA, complete operation boundary, exact assets and paired measurement method.
+- Existing-store compatibility remains zero binary flips and uncentered L2 <=1e-5. New quantized identity cannot mix with Candle vectors accidentally.
+- Feature-off and ordinary None opens remain ML-free/no-network; int8 opt-in never silently changes default pooling/model identity.
+- 10k campaign at unchanged 300 s completes dense readiness with no hidden backlog; target useful throughput >=40/s on nominated workload or explicitly record unmet stretch objective.
+- Precomputed vector route must preserve scope, eligibility, frozen snapshots, mean-centering and language parity, and must document that metadata identity checks do not authenticate external computation.

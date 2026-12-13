@@ -1,0 +1,188 @@
+{
+  "schema_version": "fathomdb.release037.gate2-plan.v1",
+  "status": "DRAFT_FOR_GATE2_REVIEW",
+  "execution_authorized": false,
+  "owner_decision_refs": {
+    "R0": "dev/steward/steward-ledger.jsonl seq-419",
+    "R1": "dev/steward/steward-ledger.jsonl seq-420",
+    "R2": "dev/steward/steward-ledger.jsonl seq-421",
+    "R3": "dev/steward/steward-ledger.jsonl seq-422",
+    "R4": "dev/steward/steward-ledger.jsonl seq-423"
+  },
+  "kind": "inputs",
+  "measurement_boundary": "read-only file hash/count inventory; no inference or held-out quality claims",
+  "verified_at_planning": [
+    {
+      "path": "/home/coreyt/.cache/fathomdb-comp/0.8.35/track1/10k/corpus.json",
+      "bytes": 17333908,
+      "sha256": "a4b03561e53615f8c53a5a349a2e9a525831fafc33f96222731d0cbb74315cca",
+      "verification": "ACTUAL_FILE_HASH",
+      "json_top_level": "list",
+      "top_level_count": 10000
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb-comp/0.8.35/track1/10k/gold.json",
+      "bytes": 4503,
+      "sha256": "1b1ff80330f1ee69f122c487e77925caa308fe94cd937c516bacb29cc10b7809",
+      "verification": "ACTUAL_FILE_HASH",
+      "json_top_level": "dict",
+      "top_level_count": 100
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb-comp/0.8.35/track1/10k/manifest.json",
+      "bytes": 441,
+      "sha256": "ec5ea7052d40c57cd0ec1289df0342d2da09b28abdb0c64c87a4a3e4245e1666",
+      "verification": "ACTUAL_FILE_HASH"
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb-comp/0.8.35/track1/10k/queries.json",
+      "bytes": 13165,
+      "sha256": "47e4bfc102015ac35f23212345e9ce90314277316d7b39fee9bae6869c939f6b",
+      "verification": "ACTUAL_FILE_HASH",
+      "json_top_level": "list",
+      "top_level_count": 100
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb-comp/0.8.35/track1/nfcorpus/corpus.json",
+      "bytes": 5900997,
+      "sha256": "1895269ad24ec66b3a1fef9de806e6369b1f8f8376ec063f809097a41a315022",
+      "verification": "ACTUAL_FILE_HASH",
+      "json_top_level": "list",
+      "top_level_count": 3633
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb-comp/0.8.35/track1/nfcorpus/gold.json",
+      "bytes": 164980,
+      "sha256": "6b226d8849aa2e080edafe3d3ca778931fc8ab68e420f28e7ece7ae26a55e105",
+      "verification": "ACTUAL_FILE_HASH",
+      "json_top_level": "dict",
+      "top_level_count": 323
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb-comp/0.8.35/track1/nfcorpus/manifest.json",
+      "bytes": 7442,
+      "sha256": "c2abd951fdba912d0a0fd9bfd5fdbb47ebf209ce51fcd06ff841f4b4006b4266",
+      "verification": "ACTUAL_FILE_HASH"
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb-comp/0.8.35/track1/nfcorpus/queries.json",
+      "bytes": 16632,
+      "sha256": "a352f9ad9b20b8bc75fe37488c681030f1fe31675e733b6e9665d1296bbbe383",
+      "verification": "ACTUAL_FILE_HASH",
+      "json_top_level": "list",
+      "top_level_count": 323
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb/embedders/0b2926f8a9b1/config.json",
+      "bytes": 743,
+      "sha256": "094f8e891b932f2000c92cfc663bac4c62069f5d8af5b5278c4306aef3084750",
+      "verification": "ACTUAL_FILE_HASH"
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb/embedders/0b2926f8a9b1/model.safetensors",
+      "bytes": 133466304,
+      "sha256": "3c9f31665447c8911517620762200d2245a2518d6e7208acc78cd9db317e21ad",
+      "verification": "ACTUAL_FILE_HASH"
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb/embedders/0b2926f8a9b1/tokenizer.json",
+      "bytes": 711396,
+      "sha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+      "verification": "ACTUAL_FILE_HASH"
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb/reranker/0290849b0459/config.json",
+      "bytes": 787,
+      "sha256": "2144195e107cd7ea61556478e7add12986ebfbc3085f924fc0b90c2410604879",
+      "verification": "ACTUAL_FILE_HASH"
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb/reranker/0290849b0459/model.safetensors",
+      "bytes": 17552980,
+      "sha256": "a0e7364ddf91ff7028f1102e1b91ac7a72e3db4061241bd84efe45c72c9af03a",
+      "verification": "ACTUAL_FILE_HASH"
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb/reranker/0290849b0459/tokenizer.json",
+      "bytes": 711396,
+      "sha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+      "verification": "ACTUAL_FILE_HASH"
+    }
+  ],
+  "sdk_fixture_files": [
+    {
+      "path": "/home/coreyt/.cache/fathomdb-comp/0.8.35/track4/scale-1k.json",
+      "sha256": "07251e0b461caebb081c4a1314d3e5d7cce0246958bed7855f8d7fcf6929bf10",
+      "keys": [
+        "corpus",
+        "gold",
+        "oracle_mode",
+        "oracles",
+        "projections",
+        "provenance_mode",
+        "queries",
+        "schema_version",
+        "scope_policy"
+      ],
+      "corpus_count": 1000,
+      "query_count": 20
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb-comp/0.8.35/track4/scale-10k.json",
+      "sha256": "ce805de9ad56a1f0e4ef6b5cb0ea357d58495ae0f507b3bb7ffdd1d63c30f81e",
+      "keys": [
+        "corpus",
+        "gold",
+        "oracle_mode",
+        "oracles",
+        "projections",
+        "provenance_mode",
+        "queries",
+        "schema_version",
+        "scope_policy"
+      ],
+      "corpus_count": 10000,
+      "query_count": 20
+    }
+  ],
+  "baseline_performance_sets": [
+    {
+      "id": "sdk-1k",
+      "fixture": "/home/coreyt/.cache/fathomdb-comp/0.8.35/track4/scale-1k.json",
+      "sha256": "07251e0b461caebb081c4a1314d3e5d7cce0246958bed7855f8d7fcf6929bf10",
+      "documents": 1000,
+      "queries": 20,
+      "role": "latency/mechanical control only; previously used synthetic fixture, not untouched IR proof"
+    },
+    {
+      "id": "sdk-10k",
+      "fixture": "/home/coreyt/.cache/fathomdb-comp/0.8.35/track4/scale-10k.json",
+      "sha256": "ce805de9ad56a1f0e4ef6b5cb0ea357d58495ae0f507b3bb7ffdd1d63c30f81e",
+      "documents": 10000,
+      "queries": 20,
+      "role": "non-blocking genuine10k readiness checkpoint; query cell only on actual ready success"
+    }
+  ],
+  "quality_sets": {
+    "status": "NEEDS_LICENSED_CURATED_SPLIT_LOCK",
+    "development_positive_budget": 250,
+    "development_negative_budget": 250,
+    "heldout_positive_budget": 500,
+    "heldout_negative_budget": 500,
+    "unit": "one primary query per prospectively disjoint source/query family",
+    "counts_are_power_guarantee": false,
+    "development_ids_sha256": null,
+    "heldout_ids_sha256": null,
+    "labels_sha256": null,
+    "license_or_permission_receipt": null,
+    "rules": [
+      "no agent-generated relevance or answerability gold",
+      "no consumed REASON-01 or private old-release cohort as untouched proof",
+      "no held-out treatment results during policy selection",
+      "do not duplicate cases to reach sample budget",
+      "insufficient independent labels means quality evidence remains BLOCKED or INCONCLUSIVE"
+    ]
+  },
+  "model_checks": "rehash cached BGE and TinyBERT and compare loader pins; no network fetch required if verified cache intact",
+  "fixture_rule": "No --smoke for performance; assert actual corpus counts. Do not run broad fixture staging that generates 50k/100k tiers."
+}

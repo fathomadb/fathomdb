@@ -1,0 +1,271 @@
+{
+  "release": "0.8.37",
+  "release_kind": "Gate 1 scope approved at seq-419..423; reviewed Gate 2 Slice 10 baseline/setup package ready for owner review; no execution or public publication authorized.",
+  "board": "dev/plans/runs/STATUS-0.8.37.md",
+  "plan": "dev/plans/0.8.37/plan.md",
+  "master": "dev/plans/0.8.37/plan.md",
+  "active_ref": "refs/heads/dev/0.8.37",
+  "baseline_ref": "origin/main",
+  "schema_version": 41,
+  "ladder": [
+    {
+      "slice": 8,
+      "short": "GOAL-FEASIBILITY",
+      "title": "Complete scoped audits and likelihood assessment; prepare Gate 1 triage",
+      "depends_on": [],
+      "status": "PREWORK_COMPLETE",
+      "design_refs": [
+        "dev/plans/0.8.37/plan.md",
+        "dev/plans/0.8.37/prework/slice-0.md"
+      ]
+    },
+    {
+      "slice": 9,
+      "short": "FEASIBILITY-TRIAGE",
+      "title": "Gate 1 H1-H5 and R0-R4 ruled; prepare reviewed Gate 2 package",
+      "depends_on": [
+        8
+      ],
+      "status": "GATE1_APPROVED",
+      "design_refs": [
+        "dev/plans/0.8.37/prework/slice-8-feasibility.md",
+        "dev/plans/0.8.37/prework/slice-9-triage.md"
+      ]
+    },
+    {
+      "slice": 10,
+      "short": "BASELINE-AND-MANIFESTS",
+      "title": "Baseline, owned setup and evidence-derived acceptance manifests",
+      "depends_on": [],
+      "status": "AWAITING_GATE2_APPROVAL",
+      "design_refs": [
+        "dev/plans/0.8.37/slice-10/plan.md",
+        "dev/plans/0.8.37/gate-2/review.md"
+      ]
+    },
+    {
+      "slice": 20,
+      "short": "SCORES-AND-WINDOWS",
+      "title": "O8 score receipt then bounded O1 windows/winner spans",
+      "depends_on": [
+        10
+      ],
+      "status": "PLANNED",
+      "design_refs": [
+        "dev/plans/0.8.37/plan.md",
+        "dev/plans/0.8.37/prework/slice-3.md"
+      ]
+    },
+    {
+      "slice": 30,
+      "short": "CANDLE-TUNING",
+      "title": "Bounded profiling/tuning and identity-preserving receipts; 20% target",
+      "depends_on": [
+        10
+      ],
+      "status": "PLANNED",
+      "design_refs": [
+        "dev/plans/0.8.37/plan.md",
+        "dev/plans/0.8.37/research/cpu-audit.md"
+      ]
+    },
+    {
+      "slice": 40,
+      "short": "GROUPING-AND-EVIDENCE",
+      "title": "Group-aware bounded O4 and mechanically gated evidence helper",
+      "depends_on": [
+        20
+      ],
+      "status": "PLANNED",
+      "design_refs": [
+        "dev/plans/0.8.37/plan.md",
+        "dev/plans/0.8.37/research/group-aware-bounded-grouping.md"
+      ]
+    },
+    {
+      "slice": 50,
+      "short": "PRECOMPUTED-QUERY",
+      "title": "Compatible no-provider query-vector input",
+      "depends_on": [
+        10
+      ],
+      "status": "PLANNED",
+      "design_refs": [
+        "dev/plans/0.8.37/plan.md",
+        "dev/plans/0.8.37/research/cpu-audit.md"
+      ]
+    },
+    {
+      "slice": 60,
+      "short": "MEASUREMENT-CHECKPOINTS",
+      "title": "Adapter-first graph, claim evaluations, 10k/300s and standalone int8 measurements",
+      "depends_on": [
+        10,
+        20,
+        30,
+        40
+      ],
+      "status": "PLANNED",
+      "design_refs": [
+        "dev/plans/0.8.37/plan.md",
+        "dev/plans/0.8.37/prework/gate-1-amendment-analysis.md"
+      ]
+    },
+    {
+      "slice": 70,
+      "short": "QUALIFICATION-AND-CLOSURE",
+      "title": "Qualify selected core, documentation and prepare separately authorized publication",
+      "depends_on": [
+        20,
+        30,
+        40,
+        50,
+        60
+      ],
+      "status": "PLANNED",
+      "design_refs": [
+        "dev/plans/0.8.37/plan.md"
+      ]
+    }
+  ],
+  "landed": [],
+  "remaining_ladder": [
+    10,
+    20,
+    30,
+    40,
+    50,
+    60,
+    70
+  ],
+  "next_slice": 10,
+  "decisions": {
+    "ruled": [
+      {
+        "id": "PRIORITY-037",
+        "topic": "Likelihood tier ordering, secondary to technical dependencies",
+        "source": "dev/steward/steward-ledger.jsonl seq-418"
+      },
+      {
+        "id": "H1",
+        "topic": "Release completion boundary: core versus all-goal blockers",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-419",
+        "supporting_sources": [
+          "dev/steward/steward-ledger.jsonl seq-420"
+        ],
+        "record": "dev/plans/0.8.37/prework/gate-1-rulings.md"
+      },
+      {
+        "id": "H2",
+        "topic": "Group-aware bounded grouping in .37 versus broader exact-global commitment",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-419",
+        "supporting_sources": [],
+        "record": "dev/plans/0.8.37/prework/gate-1-rulings.md"
+      },
+      {
+        "id": "H3",
+        "topic": "CPU/ORT profile and numeric commitments",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-419",
+        "supporting_sources": [],
+        "record": "dev/plans/0.8.37/prework/gate-1-rulings.md"
+      },
+      {
+        "id": "H4",
+        "topic": "Thin-device vector-input versus loaded QueryOnly design",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-419",
+        "supporting_sources": [
+          "dev/steward/steward-ledger.jsonl seq-421"
+        ],
+        "record": "dev/plans/0.8.37/prework/gate-1-rulings.md"
+      },
+      {
+        "id": "H5",
+        "topic": "Minimum gains, allowed quality losses and opt-in latency budget",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-419",
+        "supporting_sources": [
+          "dev/steward/steward-ledger.jsonl seq-420",
+          "dev/steward/steward-ledger.jsonl seq-422",
+          "dev/steward/steward-ledger.jsonl seq-423"
+        ],
+        "record": "dev/plans/0.8.37/prework/gate-1-rulings.md"
+      }
+    ],
+    "unruled": [
+      {
+        "id": "G2-S10",
+        "topic": "Approve reviewed Slice 10 baseline/setup plan and prerequisite manifests; treatment ceilings return with evidence",
+        "status": "PENDING",
+        "source": "dev/plans/0.8.37/gate-2/review.md",
+        "halts_run": true
+      }
+    ]
+  },
+  "publish_gate": {
+    "status": "HELD",
+    "publication_authorized": false,
+    "scope": "Planning only; explicit HITL authorization required for publication."
+  },
+  "release_readiness": {
+    "status": "PLANNING",
+    "publication_authorized": false,
+    "pages_publication_authorized": false
+  },
+  "generated_views": [
+    {
+      "id": "status-current-state",
+      "file": "dev/plans/runs/STATUS-0.8.37.md",
+      "location": "Current state"
+    }
+  ],
+  "planning_review": {
+    "status": "APPROVE_PLANNING_ONLY",
+    "report": "dev/plans/0.8.37/prework/review-gate-1.md",
+    "date": "2026-12-12",
+    "implementation_authorized": false,
+    "priority_amendment": "APPROVE_PLANNING_ONLY",
+    "priority_amendment_report": "dev/plans/0.8.37/prework/review-priority-amendment.md",
+    "grouping_recommendation": "APPROVE_PROPOSAL_ONLY",
+    "grouping_recommendation_report": "dev/plans/0.8.37/prework/review-group-aware-proposal.md",
+    "gate1_amendment_analysis": "APPROVE_PROPOSAL_ONLY",
+    "gate1_amendment_report": "dev/plans/0.8.37/prework/review-gate-1-amendments.md",
+    "slice10_gate2": "APPROVE_PLANNING_ONLY",
+    "slice10_gate2_report": "dev/plans/0.8.37/gate-2/independent-review.md"
+  },
+  "planning_validation": {
+    "markdown_gate": "PASS",
+    "cuda_usage_review": "PARTIAL",
+    "report": "dev/plans/0.8.37/prework/validation.md"
+  },
+  "priority_policy": {
+    "source": "dev/steward/steward-ledger.jsonl seq-418",
+    "schedule": "dev/plans/0.8.37/prework/priority-order.md",
+    "range_assignment": "Midpoint for scheduling only; agent assumption, retains full uncertainty",
+    "dependencies_first": true,
+    "implementation_authorized": false
+  },
+  "gate1": {
+    "status": "APPROVED",
+    "sources": {
+      "R0": "dev/steward/steward-ledger.jsonl seq-419",
+      "R1": "dev/steward/steward-ledger.jsonl seq-420",
+      "R2": "dev/steward/steward-ledger.jsonl seq-421",
+      "R3": "dev/steward/steward-ledger.jsonl seq-422",
+      "R4": "dev/steward/steward-ledger.jsonl seq-423"
+    },
+    "scope_approved": true,
+    "slice10_execution_authorized": false,
+    "publication_authorized": false
+  },
+  "gate2": {
+    "status": "READY_FOR_OWNER_REVIEW",
+    "review": "dev/plans/0.8.37/gate-2/review.md",
+    "baseline_execution_authorized": false,
+    "feature_treatment_execution_authorized": false,
+    "absolute_ceilings_status": "PENDING_SLICE10_BASELINE_EVIDENCE"
+  }
+}

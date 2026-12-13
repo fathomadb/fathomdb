@@ -58,3 +58,20 @@ Latency inputs and quality labels are distinct: a long-body performance control
 needs fixed source/model/token-length provenance, not answerability labels.
 Independent held-out labels remain necessary for R3 and quality claims. Neither
 requirement is silently substituted for the other.
+
+## Final mechanical M02/M03 controls
+
+Seq-426 authorizes the distinct mechanical contract and closes Slice10 measurement
+after its single campaign. Both cells completed: M02p95=66.406262ms, upper=69.714900ms,
+proposed ceiling71.2ms; M03p95=99.129646ms, upper=109.233567ms, proposed ceiling111.5ms.
+Each has20query blocks,5repetitions,100timed calls and200warmups. All600calls
+returned10unique eligible IDs including the literal target. M03had3000finite
+returned CE scores, none equal to the neutral0.5 value. Raw model-forward/fallback
+status and losing-pool population remain unobserved until O8. Ranking is unverified.
+
+Observed VmHWM peaks322,281,472/322,334,720bytes are not memory ceilings.
+See [one handback](slice-10-final-handback.md), [receipt](../slice-10/mechanical-campaign-receipt.json)
+and [independent review](../slice-10/mechanical-evidence-review.md). Accept these
+proposed short-body caps with the concrete Slice20/30 Gate2 contracts; longer-body,
+no-answer and feature scratch setup move into those slices rather than extending
+Slice10. Original B02/B03 exact-oracle cells remain blocked historical results.

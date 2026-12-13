@@ -1,6 +1,6 @@
 {
   "schema_version": "fathomdb.release037.gate2-plan.v1",
-  "status": "LEXICAL_CEILING_PROVISIONAL_BROADER_DEFERRED",
+  "status": "SLICE10_FINAL_MECHANICAL_CONTROLS_COMPLETE_FEATURE_CONTRACT_REVIEW",
   "execution_authorized": false,
   "owner_decision_refs": {
     "R0": "dev/steward/steward-ledger.jsonl seq-419",
@@ -10,7 +10,7 @@
     "R4": "dev/steward/steward-ledger.jsonl seq-423"
   },
   "kind": "baseline-lock",
-  "measurement_boundary": "Verified B01 lexical control only; other cap cells blocked",
+  "measurement_boundary": "B01 provisionally approved lexical-only; M02/M03 mechanically verified references proposed for feature contracts; long/window/memory caps deferred to affected feature pilots",
   "baseline_receipts_sha256": "836acbd575d45d25effb3a3e78513de1b77ee5a3e69e84522ef13402afe41d79",
   "resolved_manifest_bundle_sha256": null,
   "host_lock_sha256": "01828f5c656e6cf07703890ebc6bd0a4e048d1f446055c8ffc695b7e4d5ad83d",
@@ -71,5 +71,35 @@
   "initial_gate2_approval": "dev/steward/steward-ledger.jsonl seq-424",
   "provenance_sha256": "b7863ede1bbca9f0d29c96188130e15875f077f3053d4426922b20c22a7a3b9e",
   "partial_ceiling_ruling": "dev/steward/steward-ledger.jsonl seq-425",
-  "lexical_ceiling_provisionally_approved": true
+  "lexical_ceiling_provisionally_approved": true,
+  "mechanical_campaign_receipt": "dev/plans/0.8.37/slice-10/mechanical-campaign-receipt.json",
+  "mechanical_cap_cells": [
+    {
+      "cell": "M02",
+      "operation": "Engine.search",
+      "rerank_depth": 0,
+      "pool_n": null,
+      "p95_ms": 66.406262,
+      "upper_p95_ms": 69.7149,
+      "proposed_absolute_p95_ms": 71.2,
+      "observed_peak_rss_bytes": 322281472,
+      "absolute_memory_ceiling_bytes": null,
+      "ranking_oracle_status": "unverified",
+      "status": "PROPOSED_FOR_GATE2_SLICE20_30_CONTRACTS"
+    },
+    {
+      "cell": "M03",
+      "operation": "Engine.search",
+      "rerank_depth": 20,
+      "pool_n": 20,
+      "p95_ms": 99.129646,
+      "upper_p95_ms": 109.233567,
+      "proposed_absolute_p95_ms": 111.5,
+      "observed_peak_rss_bytes": 322334720,
+      "absolute_memory_ceiling_bytes": null,
+      "ranking_oracle_status": "unverified",
+      "status": "PROPOSED_FOR_GATE2_SLICE20_30_CONTRACTS"
+    }
+  ],
+  "long_body_and_no_answer_inputs_owner": "Slice20 pilot setup"
 }

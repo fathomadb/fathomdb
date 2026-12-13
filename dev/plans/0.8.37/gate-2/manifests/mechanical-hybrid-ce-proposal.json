@@ -1,7 +1,7 @@
 {
   "schema_version": "release037.mechanical-baseline.plan-proposal.v1",
-  "status": "APPROVED_WITH_AMENDMENTS",
-  "execution_authorized": true,
+  "status": "COMPLETE_SINGLE_APPROVED_CAMPAIGN",
+  "execution_authorized": false,
   "implementation_authorized_by_this_document": true,
   "preserve_exact_oracle_suite": true,
   "ranking_oracle_status": "unverified",
@@ -91,5 +91,7 @@
   "rss_observer": "Linux procfs VmHWM; ru_maxrss diagnostic only",
   "approval": "dev/steward/steward-ledger.jsonl seq-426",
   "verification": "SCOPED_ONLY",
-  "final_slice10_measurement": true
+  "final_slice10_measurement": true,
+  "campaign_attempts_remaining": 0,
+  "receipt": "dev/plans/0.8.37/slice-10/mechanical-campaign-receipt.json"
 }

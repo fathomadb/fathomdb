@@ -1,0 +1,11 @@
+{
+  "p95_ms": 99.129646,
+  "p95_lower_ms": 94.759815,
+  "p95_upper_ms": 109.233567,
+  "process_peak_rss_bytes": 322334720,
+  "timed_calls": 100,
+  "warmup_calls": 200,
+  "literal_target_pass_calls": 300,
+  "returned_hit_checks": 3000,
+  "returned_ce_score_checks": 3000
+}

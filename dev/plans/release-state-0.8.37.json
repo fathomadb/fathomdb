@@ -214,7 +214,28 @@
         "status": "RULED_REQUIREMENTS_NOT_EXECUTION"
       }
     ],
-    "unruled": []
+    "unruled": [
+      {
+        "id": "G2-S20",
+        "topic": "Approve concrete O8/O1 contract and pilot setup, with proposed short-control caps M02 71.2ms/M03 111.5ms",
+        "status": "READY_FOR_REVIEW",
+        "source": "dev/plans/0.8.37/slice-20/plan.md",
+        "supporting_source": "dev/plans/0.8.37/gate-2/slice-10-final-handback.md",
+        "halts_run": false,
+        "halts_feature_work": true,
+        "execution_authorized": false
+      },
+      {
+        "id": "G2-S30",
+        "topic": "Approve bounded Candle profiling/tuning contract and budget, with proposed short-control caps and explicit default-promotion guards",
+        "status": "READY_FOR_REVIEW",
+        "source": "dev/plans/0.8.37/slice-30/plan.md",
+        "supporting_source": "dev/plans/0.8.37/gate-2/slice-10-final-handback.md",
+        "halts_run": false,
+        "halts_feature_work": true,
+        "execution_authorized": false
+      }
+    ]
   },
   "publish_gate": {
     "status": "HELD",
@@ -265,13 +286,16 @@
     "future_slice_plans": "APPROVE_PROPOSALS_ONLY",
     "future_slice_plans_report": "dev/plans/0.8.37/gate-2/future-plans-review.md",
     "mechanical_runner": "APPROVE_AFTER_FIX1",
-    "mechanical_runner_report": "dev/plans/0.8.37/slice-10/mechanical-code-review.md"
+    "mechanical_runner_report": "dev/plans/0.8.37/slice-10/mechanical-code-review.md",
+    "slice10_final_handoff": "APPROVE_EVIDENCE_AND_CLOSURE",
+    "slice10_final_handoff_report": "dev/plans/0.8.37/slice-10/final-handoff-review.md"
   },
   "planning_validation": {
     "markdown_gate": "PASS",
     "cuda_usage_review": "PARTIAL",
     "report": "dev/plans/0.8.37/prework/validation.md",
-    "slice10_full_gate": "PASS_606a99e616cd7349c952afabdc145d826eeeafb6"
+    "slice10_full_gate": "PASS_606a99e616cd7349c952afabdc145d826eeeafb6",
+    "slice10_mechanical_scoped_checks": "PASS_AFFECTED_42_RUFF_PYRIGHT_MD_STATE_BROAD_17_BASELINE_REDS_DISCLOSED"
   },
   "priority_policy": {
     "source": "dev/steward/steward-ledger.jsonl seq-418",
@@ -294,21 +318,21 @@
     "publication_authorized": false
   },
   "gate2": {
-    "status": "MECHANICAL_FINAL_CAMPAIGN_APPROVED",
+    "status": "SLICE10_FINAL_MEASUREMENTS_COMPLETE_FEATURE_CONTRACTS_READY",
     "review": "dev/plans/0.8.37/gate-2/review.md",
     "baseline_execution_authorized": true,
     "feature_treatment_execution_authorized": false,
-    "absolute_ceilings_status": "LEXICAL_3_7_MS_PROVISIONAL_BROADER_DEFERRED",
+    "absolute_ceilings_status": "LEXICAL_3_7_PROVISIONAL_M02_71_2_M03_111_5_PROPOSED_MEMORY_WINDOW_DEFERRED",
     "source": "dev/steward/steward-ledger.jsonl seq-424",
     "benchmark_tooling_execution_authorized": true,
     "followup_source": "dev/steward/steward-ledger.jsonl seq-425",
     "mechanical_protocol_preparation_authorized": true,
-    "mechanical_protocol_execution_authorized": true,
+    "mechanical_protocol_execution_authorized": false,
     "mechanical_protocol_approval": "dev/steward/steward-ledger.jsonl seq-426"
   },
   "slice10_execution": {
     "approval": "dev/steward/steward-ledger.jsonl seq-424",
-    "status": "FULL_VERIFICATION_PASS_BROADER_CEILINGS_DEFERRED_PROTOCOL_PROPOSED",
+    "status": "COMPLETE_READY_FOR_STATE_CLOSE",
     "receipts": "dev/plans/0.8.37/slice-10/receipts.json",
     "B01": "COMPLETE_VERIFIED",
     "B02": "BLOCKED_ORACLE_CONTRACT",
@@ -333,14 +357,21 @@
     },
     "mechanical_campaign": {
       "source": "dev/steward/steward-ledger.jsonl seq-426",
-      "status": "IMPLEMENTATION",
+      "status": "COMPLETE_VERIFIED",
       "wall_seconds": 1200,
-      "attempts_remaining": 1,
+      "attempts_remaining": 0,
       "paid_usd": 0,
       "verification": "SCOPED_ONLY_NO_FULL_WORKSPACE_RERUN",
       "expected_id_required": true,
-      "final_slice10_measurement": true
-    }
+      "final_slice10_measurement": true,
+      "exit": 0,
+      "elapsed_seconds": 110.33423924446106,
+      "candidate": "a46560ecc28e9927aaecaa54407d594b85320fed",
+      "receipt": "dev/plans/0.8.37/slice-10/mechanical-campaign-receipt.json"
+    },
+    "M02": "COMPLETE_MECHANICALLY_VERIFIED_RANKING_UNVERIFIED",
+    "M03": "COMPLETE_MECHANICALLY_VERIFIED_RANKING_UNVERIFIED",
+    "long_body_no_answer_inputs": "DEFERRED_TO_SLICE20_PILOT_SETUP_SEQ426"
   },
   "prework": [
     {

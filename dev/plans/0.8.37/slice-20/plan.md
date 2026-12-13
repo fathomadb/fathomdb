@@ -74,3 +74,20 @@ Mechanical capability can finish without a claimed quality gain. O8 truthful obs
 - Absolute cap for each approved workload =ceil0.1ms(multiplier*its measured one-sided upper head p95), frozen and returned for review before its treatment. Record observed RSS separately; before treatment calculate checked maximum offset/window/body/score scratch bytes and propose RSS baseline observation+that bound as an operational ceiling, not a population guarantee. Token/window batches remain<=32. If no credible scratch bound or matched control exists, the resource-pilot cell is blocked, not the entire mechanical design.
 
 Proposed authorization/budgets: implementation4–8engineering days as forecast; separately approve owned affected/full verification budget. Pilot setup is permitted within Slice20 but measurement needs fixed input/resource-lock review; propose one CPU campaign<=120minutes total,<=2GiB local inputs/stores+2GiB receipts,$0,no model downloads/no GPU/10k attempt. Stop at missing inputs, wrong identity, false spans, budget breach, unexpected numerical error or fixed sample exhaustion. Default remains head; shipping/promotion decisions state exactly which mechanical and empirical gates passed or remain unavailable.
+
+## Final Slice10 mechanical control references — proposed caps
+
+| CPU control | p95 | One-sided upper p95 | Proposed absolute p95 ceiling | Observed process VmHWM |
+| --- | --- | --- | --- | --- |
+| M02 hybrid, CE disabled | 66.406262ms | 69.714900ms | 71.2ms | 322,281,472bytes |
+| M03 hybrid, CE20/pool20 | 99.129646ms | 109.233567ms | 111.5ms | 322,334,720bytes |
+
+Source: [final mechanical receipts](../slice-10/mechanical-campaign-receipt.json),
+clean candidate `a46560ecc28e9927aaecaa54407d594b85320fed`. Formula is
+`ceil_to_0.1ms(1.02 * upper_p95)`. These are proposed short-body,1k,limit10
+control caps for Gate2 acceptance, not ratified general SLOs. Ranking remains
+unverified. They do not prove a paired2% regression budget, long-window latency
+or memory bounds. Memory ceilings stay null; design scratch bounds belong to
+the affected feature slice. The separately approved lexical-only3.7ms reference
+remains unchanged. Freeze matched controls/inputs before any treatment, and retain
+the slice's explicit paired-ratio uncertainty/inconclusive rules.

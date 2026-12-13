@@ -553,5 +553,14 @@
     "rss_observer": "Linux resource.getrusage(RUSAGE_SELF).ru_maxrss * 1024 in the standalone process; no separate procfs VmHWM observation. This reported high-water mark is not a memory ceiling."
   },
   "lexical_ceiling_ruling": "dev/steward/steward-ledger.jsonl seq-425",
-  "lexical_ceiling_provisionally_approved": true
+  "lexical_ceiling_provisionally_approved": true,
+  "final_mechanical_campaign": {
+    "approval": "dev/steward/steward-ledger.jsonl seq-426",
+    "receipt": "dev/plans/0.8.37/slice-10/mechanical-campaign-receipt.json",
+    "status": "COMPLETE_MECHANICALLY_VERIFIED",
+    "ranking_oracle_status": "unverified",
+    "proposed_M02_p95_ceiling_ms": 71.2,
+    "proposed_M03_p95_ceiling_ms": 111.5,
+    "new_measurements_remaining": 0
+  }
 }

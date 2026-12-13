@@ -36,3 +36,36 @@ Stage failing tests for any actual code correction before implementation. Reuse 
 >=20% primary useful-throughput improvement is a target, not a release blocker (seq-420). Select only configurations passing strict correctness and predeclared resource/latency constraints; report every attempted config and paired control deltas/uncertainty. No post-hoc primary-metric switch. Default-on promotion requires zero binary sign flips and uncentered L2<=1e-5 on an UNCACHED reopen of an existing .36 store, repeatable positive evidence, bounded RSS, and nonregressed p95 for BOTH matched M02 and M03. Proposed quantitative p95 evidence rule is upper paired candidate/control ratio<=1.02, lower>1.02 reject promotion, otherwise inconclusive (fixed samples); this2% margin is a prospective proposal, not an already owner-locked Candle SLO. No phase/operation may be silently substituted. Absent/inconclusive evidence leaves default unchanged; document any opt-in or negative result explicitly. No automatic gate is satisfied by an old .35 number, mean latency or increased timeout.
 
 Proposed tuning timebox:1–2engineering days, then close honestly even if the20% target is unmet. Proposed new measurement budget: <=4configs×3fresh1k stores, one CPU campaign<=60minutes including failed cells and controls, fixed seed83730, one declared four-core profile,$0,2GiB stores+2GiB raw receipts,no extra samples/configurations or10k retry. Use first-write-to-ready300s maximum per1k cell inside that campaign (not a promise to achieve10k/300). Before tuning, freeze operational per-cell RSS/scratch and query-p95 bounds from its own controls/design; memory unknown stays blocked for default promotion. Ship no numerical improvement claim if20% is not supported, but close Slice30 when bounded study and preserved-identity engineering acceptance are complete.
+
+### Interactive contention guard before default promotion
+
+Measure both ready/idle queries and queries overlapping a fixed background
+projection backlog; an after-drain-only p95 cannot demonstrate contention safety.
+In Slice30 setup, freeze a matched mixed fixture, write size/order, query schedule
+and filter/read view. Keep the original query-eligible1k documents isolated by
+an existing declared kind/property filter while projecting a separately identified
+background cohort in the same runtime. Verify eligibility and expected literal
+targets throughout; record backlog/projection counts at query boundaries. Compare
+C0 and each candidate under the same predeclared mixed workload, including failed
+or incomplete cells, within the four-config/three-repetition/60-minute ceiling.
+Do not treat different dense populations, variable padding inputs or unconstrained
+extra threads as a matched query-latency control. If a stable mixed control cannot
+be established, default-on contention safety stays unproved and defaults remain
+unchanged; bounded profiling can still close. This setup is Slice30 work.
+
+## Final Slice10 mechanical control references — proposed caps
+
+| CPU control | p95 | One-sided upper p95 | Proposed absolute p95 ceiling | Observed process VmHWM |
+| --- | --- | --- | --- | --- |
+| M02 hybrid, CE disabled | 66.406262ms | 69.714900ms | 71.2ms | 322,281,472bytes |
+| M03 hybrid, CE20/pool20 | 99.129646ms | 109.233567ms | 111.5ms | 322,334,720bytes |
+
+Source: [final mechanical receipts](../slice-10/mechanical-campaign-receipt.json),
+clean candidate `a46560ecc28e9927aaecaa54407d594b85320fed`. Formula is
+`ceil_to_0.1ms(1.02 * upper_p95)`. These are proposed short-body,1k,limit10
+control caps for Gate2 acceptance, not ratified general SLOs. Ranking remains
+unverified. They do not prove a paired2% regression budget, long-window latency
+or memory bounds. Memory ceilings stay null; design scratch bounds belong to
+the affected feature slice. The separately approved lexical-only3.7ms reference
+remains unchanged. Freeze matched controls/inputs before any treatment, and retain
+the slice's explicit paired-ratio uncertainty/inconclusive rules.

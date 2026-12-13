@@ -1,0 +1,75 @@
+{
+  "attempt": 4,
+  "candidate": "e485ed07105a5497dfbdd07ff5ff278ca0f18312",
+  "branch": "dev/0.8.37",
+  "status_before": "",
+  "node": "v26.13.1",
+  "npm": "11.20.0",
+  "command": [
+    "timeout",
+    "--signal=TERM",
+    "--kill-after=30s",
+    "3600",
+    "./scripts/agent-verify.sh"
+  ],
+  "started_utc": "2026-12-13T20:49:37.092298+00:00",
+  "status": "PASSED_FULL_GATE",
+  "log": "/tmp/fathomdb-037-s20-independent-full-verify-attempt4.log",
+  "scope": "full default all unchanged",
+  "wall_timeout_seconds": 3600,
+  "owned_native_before": {
+    "path": "/mnt/data/worktrees/fathomdb-0.8.37/.venv/lib/python3.12/site-packages/fathomdb/_fathomdb.abi3.so",
+    "sha256": "1da521b3f81051e69b23b5f11dd461ebecc469dc0bac77faeaa73a7b5b46d825"
+  },
+  "source_wrapper_sha256": "1057964a4d79b59bec6d7cb01ad8ecce7f4cd9f6b6916c925d6b63f2223db7f9",
+  "installed_wrapper_sha256": "1057964a4d79b59bec6d7cb01ad8ecce7f4cd9f6b6916c925d6b63f2223db7f9",
+  "prior_three_nonpasses_preserved": true,
+  "native_source_equality_to_scoped_proofs": {
+    "src/rust": "6b3f3b8a8c22bebf45fa84180f88b4e2c3f89ea6",
+    "src/inspector": "59fa50289013757cf7bfd2929cf55c2f816c8b52",
+    "Cargo.toml": "53c57ead5bebb667c454041a8cc1f499edf5ae45",
+    "Cargo.lock": "d9e244ab433bfa226f5165bd5d4d7e6d2a6651ed",
+    "tests": "fff4f4b134de52b78af9840d23f848fa33dafc86",
+    "scripts/check-low-core-concurrency.sh": "99dd3d8a9ed99ec72967d2d751279b9a2ea36e8c"
+  },
+  "scoped_native_proof": "/tmp/fathomdb-037-s20-independent-rust-scoped.json",
+  "pid": 1579165,
+  "exit_code": 0,
+  "elapsed_seconds": 1784.9442751089991,
+  "finished_utc": "2026-12-13T21:19:22.036719+00:00",
+  "candidate_after": "e485ed07105a5497dfbdd07ff5ff278ca0f18312",
+  "status_after": "",
+  "source_unchanged": true,
+  "raw_log_sha256": "2a99f68d089f2857efa03f2648ff6c125534a30d0aa9532530cfa09dfc27ece9",
+  "full_gate_pass": true,
+  "suite_counts": {
+    "registered": 70,
+    "passed": 68,
+    "failed": 0,
+    "skipped": 2,
+    "excluded": 0
+  },
+  "nonce": "agent-test-1595638",
+  "nonce_validation_exit_code": 0,
+  "nonce_validation_log": "/tmp/fathomdb-037-s20-independent-attempt4-nonce-validation.log",
+  "nonce_validation_log_sha256": "a3ceb6bf4457a2b6cf0bb06049737e35f855f5a991ba545e0ace2587885b1ddd",
+  "python_receipt_archive": "/tmp/fathomdb-037-s20-independent-attempt4-python-receipt.json",
+  "python_receipt_sha256": "e17e4c4c36318b8bb2f10640ecb7cfc919fa8d95a01681adbcf0b2ee0fa4b666",
+  "termination_checks": {
+    "process_group": {
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": ""
+    },
+    "test_parent_children": {
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": ""
+    }
+  },
+  "execution_ownership_released": true,
+  "remaining_check": null,
+  "python_redundant_probe_executed": false,
+  "ce_napi_qualification": "/tmp/fathomdb-037-s20-independent-ce-napi.json",
+  "final_nonce_validation_exit_code": 0
+}

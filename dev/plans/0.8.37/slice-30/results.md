@@ -84,9 +84,10 @@ The runner's [RED-first verification](verification.json) and
 [independent code review](runner-review.md) preceded measurement. [Independent final evidence review](evidence-review.md) approves the recorded
 study and unchanged-default disposition; its [reductions](independent-audit.json)
 reproduce all12stores,14,400calls and statistics. Release state records the
-completed measurement without claiming integrated native qualification.
+completed measurement and the separately verified Linux CPU integration below.
 Before integrated rebuilding, the [measured installed control was retained](control-runtime-retention.json)
 with all30files rehashed (25,869,652bytes). This preserves the qualified native
-and installed metadata, not the missing historical wheel archive. The full
-native qualification remains pending the integrated Slice20 candidate;
-this bounded experiment pass is not a new full-workspace green claim.
+and installed metadata, not the missing historical wheel archive. The integrated Linux CPU full verifier passed on
+`e485ed07105a5497dfbdd07ff5ff278ca0f18312` (68suites pass,2skip,0excluded);
+see [qualification](verification.json). The all-feature/platform limitation stays
+open for Slice70; this does not establish cross-platform or release readiness.

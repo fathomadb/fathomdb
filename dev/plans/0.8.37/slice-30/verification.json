@@ -17,7 +17,20 @@
   "ruff_exit": 0,
   "pyright_exit": 0,
   "independent_review": "APPROVE_AFTER_FIX1",
-  "full_native_qualification": "PENDING_COMBINED_SLICE20_INTEGRATION",
+  "full_native_qualification": {
+    "status": "PASS_LINUX_CPU_INTEGRATED_GATE",
+    "candidate": "e485ed07105a5497dfbdd07ff5ff278ca0f18312",
+    "exit": 0,
+    "suite_counts": {
+      "registered": 70,
+      "passed": 68,
+      "failed": 0,
+      "skipped": 2,
+      "excluded": 0
+    },
+    "receipt": "dev/plans/0.8.37/slice-20/full-verification.json",
+    "all_platform_compile": "NOT_PASSED_HOST_LIMITATION_RECORDED_IN_SLICE20"
+  },
   "campaign": {
     "status": "COMPLETE",
     "exit": 0,
@@ -37,5 +50,13 @@
     "release_state_views_exit": 0,
     "release_state_regression_exit": 0,
     "board_currency_regression_exit": 0
+  },
+  "local_closure_review": "dev/plans/0.8.37/slice-20/closure-review.md",
+  "closure_scoped_checks": {
+    "markdown_exit": 0,
+    "release_state_views_exit": 0,
+    "dev_hygiene_exit": 0,
+    "state_regression_exit": 0,
+    "board_regression_exit": 0
   }
 }

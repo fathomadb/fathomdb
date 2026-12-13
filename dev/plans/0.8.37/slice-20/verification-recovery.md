@@ -1,6 +1,6 @@
 ---
 title: Slice 20 verification preparation recovery
-status: ACTIVE
+status: COMPLETE
 target_release: 0.8.37
 date: 2026-12-13
 ---
@@ -54,3 +54,10 @@ match the Python-only catalog integration; see
 scoped passes or the failed aggregate as a new full gate. Prepare the owned
 artifact against the next clean candidate and rerun the unchanged full verifier
 with new immutable attempt4artifacts; retain platform and quality limits.
+
+## Final outcome
+
+Attempt4 passed the unchanged full verifier on clean `e485ed071` in29m44.94s:
+68suites passed,2skipped,0excluded, fresh nonce validated. The CE-enabled Node
+qualification then passed7/7with0skips; final nonce validation remained green.
+The earlier stopped/failed attempts stay nonpasses. See [verification](verification.json).

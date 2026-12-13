@@ -154,9 +154,9 @@ and no-answer inputs belong to Slice20 pilot setup. Only Slice20/30 execution is
 concrete Gate2 boundaries. Do not reopen Gate1 or assume publication.
 
 <!-- BEGIN GENERATED release-state:0.8.37:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 20** (`SCORES-AND-WINDOWS`) — O8 score receipt then bounded O1 windows/winner spans
+**IMMEDIATE NEXT: Slice 40** (`GROUPING-AND-EVIDENCE`) — Group-aware bounded O4 and mechanically gated evidence helper
 
-**Remaining ladder:** 20 → 30 → 40 → 50 → 60 → 70.<!-- END GENERATED release-state:0.8.37:plan-immediate-next -->
+**Remaining ladder:** 40 → 50 → 60 → 70.<!-- END GENERATED release-state:0.8.37:plan-immediate-next -->
 
 ## Subsequent slice plan locks — seq-427
 

@@ -5,47 +5,44 @@ campaign/closureseq-426; subsequent planning requirementsseq-427.
 
 ## Current state
 
-<!-- BEGIN GENERATED release-state:0.8.37:status-current-state -->**Next is Slice 20 (SCORES-AND-WINDOWS), IN_PROGRESS.** Completed on local `dev/0.8.37` per release state: 10 (`98c733adcb1becb82454ef86f5e098131c1e8f5f`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.37:status-current-state -->
+<!-- BEGIN GENERATED release-state:0.8.37:status-current-state -->**Next is Slice 40 (GROUPING-AND-EVIDENCE), NOT_STARTED.** Completed on local `dev/0.8.37` per release state: 10 (`98c733adcb1becb82454ef86f5e098131c1e8f5f`) · 20 (`e485ed07105a5497dfbdd07ff5ff278ca0f18312`) · 30 (`e485ed07105a5497dfbdd07ff5ff278ca0f18312`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.37:status-current-state -->
 
 ## Current authority
 
-- Slice10 closed locally at `98c733adc`; no origin/main landing claim.
-  [One final handback](../0.8.37/gate-2/slice-10-final-handback.md) includes actual
-  receipts and concrete [20](../0.8.37/slice-20/plan.md)/[30](../0.8.37/slice-30/plan.md) contracts.
-- M02/M03 complete:600calls,600target checks, no exact-ranking claim; proposed
-  approved narrow ceilings71.2/111.5ms at seq-428. Lexical3.7ms remains provisional; memory caps null.
-- New runner scoped42tests/Ruff/Pyright/Markdown/state pass; broad17baseline
-  experiment failures reproduce on unchangedHEAD. Product full pass remains
-  clean606a99e61 (68suites passed,2skipped); no full rerun under seq-426.
-- G2-S20 and G2-S30 are approved at seq-428, including narrow71.2/111.5ms
-  control caps and scoped budgets. Both implementations are active. Long/no-answer inputs are20pilot
-  setup, not an extension of10. No further Slice10 measurements or10k retry.
-- Candle study completed12/12fresh stores and14,400calls in21m40.52s/$0.
-  [Results](../0.8.37/slice-30/results.md) retain3.71–4.02x median short1k
-  throughput point estimates; defaults unchanged because memory/contention
-  promotion gates are unproved. [Independent evidence review](../0.8.37/slice-30/evidence-review.md) approves the recorded study; integrated qualification remains pending.
-- Slice20 O8/O1 and in-slice SDK parity are integrated at `29d03190e` after
-  independent source approval. Clean integrated native qualification is pending.
-  The all-feature attempt is host-blocked by Apple-only objc2 and missingnvcc. [Input lock](../0.8.37/slice-20/input-lock.md)
-  preceded window-policy selection; no quality or default-promotion claim.
+- Gate1seq-419..423 and G2-S20/G2-S30seq-428 are implemented within their scopes.
+  Slices10/20/30 are complete locally, with no origin/main or publication claim.
+- [Slice20](../0.8.37/slice-20/status.md): O8 raw receipts and bounded O1 original
+  UTF-8 winner spans, Rust/Python/TS parity and intentional MCP refusal; default
+  head behavior and shipping feature profiles are unchanged.
+- Clean `e485ed071` passed the full verifier:68/70suites,2skips,0exclusions,
+ 29m44.94s; fresh native nonce validated. Actual two-core3×2stress and7tokenizer
+  tests pass; CE-enabled Node qualification7/7,0skips. See
+  [independent verification](../0.8.37/slice-20/independent-verification-report.md).
+- [Slice30](../0.8.37/slice-30/status.md):12fresh stores/14,400calls in21m40.52s/$0;
+  short1k median30.03→111.29–120.76items/s. Identity preserved, defaults unchanged;
+  sustained-contention and memory promotion guards remain unproved.
+- M02/M03 narrow approved control ceilings remain71.2/111.5ms; lexical3.7ms stays
+  provisional. Long-window/resource and R3 quality promotion are not claimed.
+  All-feature/platform qualification remains open for70; publication stays held.
 - Standalone [40](../0.8.37/slice-40/plan.md), [50](../0.8.37/slice-50/plan.md),
-  [60](../0.8.37/slice-60/plan.md), [70](../0.8.37/slice-70/plan.md) incorporate
-  seq-427; deep version/engineering alignment is explicit in70. Publication held.
+  [60](../0.8.37/slice-60/plan.md), [70](../0.8.37/slice-70/plan.md) retain seq-427
+  requirements. Slice40's contract/semantics/budget gate is not yet approved;
+  next commission is planning/design, not automatic implementation.
 
 ## Next action
 
-<!-- BEGIN GENERATED release-state:0.8.37:status-next-action -->**Continue Slice 20 (SCORES-AND-WINDOWS)** — O8 score receipt then bounded O1 windows/winner spans. **Remaining ladder:** 20 → 30 → 40 → 50 → 60 → 70.<!-- END GENERATED release-state:0.8.37:status-next-action -->
+<!-- BEGIN GENERATED release-state:0.8.37:status-next-action -->**Commission Slice 40 (GROUPING-AND-EVIDENCE)** — Group-aware bounded O4 and mechanically gated evidence helper. **Remaining ladder:** 40 → 50 → 60 → 70.<!-- END GENERATED release-state:0.8.37:status-next-action -->
 
-Proceed under seq-428 with O8-first/O1 and bounded Candle work. Serialize CPU
-measurements and retain separate writer checkouts; later-slice/publication holds remain.
+Prepare the reviewed Slice40A/40B execution contracts and collect its Gate2
+approval before implementation. Later-slice/publication holds remain.
 
 ## Implementation ladder
 
 | Slice | Title | Status |
 | --- | --- | --- |
 | 10 | Baseline, owned setup and evidence-derived acceptance manifests | COMPLETE_ON_RELEASE_BRANCH `98c733adcb1becb82454ef86f5e098131c1e8f5f` |
-| 20 | O8 score receipt then bounded O1 windows/winner spans | IN_PROGRESS; seq-428 |
-| 30 | Bounded profiling/tuning and identity-preserving receipts;20%target | IN_PROGRESS; measurement complete, evidence/integrated qualification pending |
+| 20 | O8 score receipt then bounded O1 windows/winner spans | COMPLETE_ON_RELEASE_BRANCH `e485ed07105a5497dfbdd07ff5ff278ca0f18312` |
+| 30 | Bounded profiling/tuning and identity-preserving receipts;20%target | COMPLETE_ON_RELEASE_BRANCH `e485ed07105a5497dfbdd07ff5ff278ca0f18312` |
 | 40 | Independent40A evidence helper then40B group-aware bounded O4 | NOT_STARTED |
 | 50 | Compatible no-provider query-vector input | NOT_STARTED |
 | 60 | Four bounded nonblocking measurement checkpoints | NOT_STARTED |

@@ -60,8 +60,22 @@
     "log_sha256": "7669c427c5ddd8d9c44f6999af9b067c7315139b253b9fab42af16a619e24539"
   },
   "full_native_gate": {
-    "status": "EARP_FIX_INTEGRATED_FULL_REVERIFY_PENDING",
+    "status": "PASS",
+    "candidate": "e485ed07105a5497dfbdd07ff5ff278ca0f18312",
     "command": "./scripts/agent-verify.sh",
+    "exit": 0,
+    "elapsed_seconds": 1784.9442751089991,
+    "suite_counts": {
+      "registered": 70,
+      "passed": 68,
+      "failed": 0,
+      "skipped": 2,
+      "excluded": 0
+    },
+    "nonce": "agent-test-1595638",
+    "nonce_validation_exit": 0,
+    "report": "dev/plans/0.8.37/slice-20/full-verification.json",
+    "source_unchanged": true,
     "new_gate_waiver": false
   },
   "quality_campaign": "NOT_STARTED_RESOURCE_LOCK_PENDING",
@@ -184,5 +198,64 @@
     "integration_record_review": "dev/plans/0.8.37/slice-20/earp-integration-review.md",
     "metadata_markdown_state_hygiene_exit": 0
   },
-  "native_scoped_proofs": "dev/plans/0.8.37/slice-20/native-scoped-verification.json"
+  "native_scoped_proofs": "dev/plans/0.8.37/slice-20/native-scoped-verification.json",
+  "final_ce_napi": {
+    "status": "PASS",
+    "tests": 7,
+    "skipped": 0,
+    "report": "dev/plans/0.8.37/slice-20/ce-napi-verification.json",
+    "shipping_features_changed": false
+  },
+  "final_artifacts": [
+    {
+      "path": "data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-full-verify-attempt4.json",
+      "sha256": "e827c4c34d19cecf4e1e9f23e356d55e387d5d8467d734a7edac4a80587061be"
+    },
+    {
+      "path": "data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-full-verify-attempt4.log",
+      "sha256": "2a99f68d089f2857efa03f2648ff6c125534a30d0aa9532530cfa09dfc27ece9"
+    },
+    {
+      "path": "data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-ce-napi.json",
+      "sha256": "6223e4add76cd3accea07ae6de071602a315ab382cfa4b5ae87c58ed1ce9866e"
+    },
+    {
+      "path": "data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-attempt4-nonce-validation.log",
+      "sha256": "a3ceb6bf4457a2b6cf0bb06049737e35f855f5a991ba545e0ace2587885b1ddd"
+    },
+    {
+      "path": "data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-attempt4-python-receipt.json",
+      "sha256": "e17e4c4c36318b8bb2f10640ecb7cfc919fa8d95a01681adbcf0b2ee0fa4b666"
+    },
+    {
+      "path": "data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-attempt4-final-nonce-validation.log",
+      "sha256": "a3ceb6bf4457a2b6cf0bb06049737e35f855f5a991ba545e0ace2587885b1ddd"
+    },
+    {
+      "path": "data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-ce-napi-tests.log",
+      "sha256": "882d5526f334dc06664860c895da9d86c68eb580e16148f4f247e62f2edb22c1"
+    },
+    {
+      "path": "data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-ce-napi-build.log",
+      "sha256": "e64431ba0cd2b4a7205b09e91e6af125859c12a99882040a2bb8bd6a1f5dc53c"
+    },
+    {
+      "path": "data/0.8.37/slice-20/verification/fathomdb-037-s20-independent-ce-napi-loaded-artifact.log",
+      "sha256": "41121e62eed5b48e51faeb888567c04ca0dc3ca33785bd77c06305bdcf36a46e"
+    }
+  ],
+  "retained_nonce_module": {
+    "original_path": "/mnt/data/worktrees/fathomdb-0.8.37/src/python/fathomdb/_fathomdb.abi3.so",
+    "archive": "data/0.8.37/slice-20/verification/attempt4-python-1da521b3f81051e69b23b5f11dd461ebecc469dc0bac77faeaa73a7b5b46d825.abi3.so",
+    "sha256": "1da521b3f81051e69b23b5f11dd461ebecc469dc0bac77faeaa73a7b5b46d825"
+  },
+  "closure_scope": "MECHANICAL_CAPABILITY_COMPLETE_ON_LOCAL_RELEASE_BRANCH; QUALITY_AND_PLATFORM_QUALIFICATION_HELD",
+  "local_closure_review": "dev/plans/0.8.37/slice-20/closure-review.md",
+  "closure_scoped_checks": {
+    "markdown_exit": 0,
+    "release_state_views_exit": 0,
+    "dev_hygiene_exit": 0,
+    "state_regression_exit": 0,
+    "board_regression_exit": 0
+  }
 }

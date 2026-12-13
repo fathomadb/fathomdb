@@ -1,0 +1,117 @@
+{
+  "candidate": "e485ed07105a5497dfbdd07ff5ff278ca0f18312",
+  "status": "passed",
+  "purpose": "single functional qualification of existing seven-case CE NAPI testfile, no quality/performance claim",
+  "started_utc": "2026-12-13T21:20:57.250095+00:00",
+  "standard_native": {
+    "path": "/mnt/data/worktrees/fathomdb-0.8.37/src/ts/fathomdb.linux-x64-gnu.node",
+    "sha256": "45c25bb834cc56354a4c62ccb50e2886b8cc309acb7cb97a1ddd364d56298c72",
+    "archive": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/verification/attempt4-standard-45c25bb834cc56354a4c62ccb50e2886b8cc309acb7cb97a1ddd364d56298c72.node",
+    "archive_sha256": "45c25bb834cc56354a4c62ccb50e2886b8cc309acb7cb97a1ddd364d56298c72"
+  },
+  "cached_assets": [
+    {
+      "path": "/home/coreyt/.cache/fathomdb/embedders/0b2926f8a9b1/config.json",
+      "sha256": "094f8e891b932f2000c92cfc663bac4c62069f5d8af5b5278c4306aef3084750"
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb/embedders/0b2926f8a9b1/model.safetensors",
+      "sha256": "3c9f31665447c8911517620762200d2245a2518d6e7208acc78cd9db317e21ad"
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb/embedders/0b2926f8a9b1/tokenizer.json",
+      "sha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb/reranker/0290849b0459/config.json",
+      "sha256": "2144195e107cd7ea61556478e7add12986ebfbc3085f924fc0b90c2410604879"
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb/reranker/0290849b0459/model.safetensors",
+      "sha256": "a0e7364ddf91ff7028f1102e1b91ac7a72e3db4061241bd84efe45c72c9af03a"
+    },
+    {
+      "path": "/home/coreyt/.cache/fathomdb/reranker/0290849b0459/tokenizer.json",
+      "sha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+    }
+  ],
+  "checks": [
+    {
+      "name": "build",
+      "command": [
+        "npm",
+        "exec",
+        "--offline",
+        "--",
+        "napi",
+        "build",
+        "--platform",
+        "--release",
+        "--cargo-cwd",
+        "../rust/crates/fathomdb-napi",
+        "--features",
+        "default-embedder,default-reranker",
+        "--js",
+        "false"
+      ],
+      "cwd": "/mnt/data/worktrees/fathomdb-0.8.37/src/ts",
+      "log": "/tmp/fathomdb-037-s20-independent-ce-napi-build.log",
+      "status": "passed",
+      "pid": 1982362,
+      "exit_code": 0,
+      "elapsed_seconds": 29.2361000410001,
+      "log_sha256": "e64431ba0cd2b4a7205b09e91e6af125859c12a99882040a2bb8bd6a1f5dc53c"
+    },
+    {
+      "name": "tests",
+      "command": [
+        "node",
+        "--test",
+        "--test-reporter=tap",
+        "dist/tests/ce-observations.test.js"
+      ],
+      "cwd": "/mnt/data/worktrees/fathomdb-0.8.37/src/ts",
+      "log": "/tmp/fathomdb-037-s20-independent-ce-napi-tests.log",
+      "status": "passed",
+      "pid": 1983767,
+      "exit_code": 0,
+      "elapsed_seconds": 0.6480508719996578,
+      "log_sha256": "882d5526f334dc06664860c895da9d86c68eb580e16148f4f247e62f2edb22c1"
+    }
+  ],
+  "shipping_feature_flags_changed": false,
+  "qualified_native": {
+    "path": "/mnt/data/worktrees/fathomdb-0.8.37/src/ts/fathomdb.linux-x64-gnu.node",
+    "sha256": "6e64283787c08d9630a2c485a079949f7c5b3678f110e7987776ff925ede278f",
+    "explicit_features": "default-embedder,default-reranker",
+    "archive": "data/0.8.37/slice-20/verification/attempt4-qualified-6e64283787c08d9630a2c485a079949f7c5b3678f110e7987776ff925ede278f.node",
+    "archive_sha256": "6e64283787c08d9630a2c485a079949f7c5b3678f110e7987776ff925ede278f"
+  },
+  "counts": {
+    "tests": 7,
+    "pass": 7,
+    "fail": 0,
+    "skipped": 0,
+    "cancelled": 0
+  },
+  "candidate_after": "e485ed07105a5497dfbdd07ff5ff278ca0f18312",
+  "status_after": "",
+  "compiled_test": {
+    "path": "/mnt/data/worktrees/fathomdb-0.8.37/src/ts/dist/tests/ce-observations.test.js",
+    "sha256": "05f26c022b54636f1d445037b4b6c5e3080fb8fa483135915dd45fad8cb5b061"
+  },
+  "source_unchanged": true,
+  "actual_loaded_native": [
+    {
+      "path": "/mnt/data/worktrees/fathomdb-0.8.37/src/ts/fathomdb.linux-x64-gnu.node",
+      "sha256": "6e64283787c08d9630a2c485a079949f7c5b3678f110e7987776ff925ede278f"
+    }
+  ],
+  "loaded_artifact_probe_exit_code": 0,
+  "loaded_artifact_probe_log": "/tmp/fathomdb-037-s20-independent-ce-napi-loaded-artifact.log",
+  "loaded_artifact_probe_log_sha256": "41121e62eed5b48e51faeb888567c04ca0dc3ca33785bd77c06305bdcf36a46e",
+  "final_nonce_validation_exit_code": 0,
+  "final_nonce_validation_log": "/tmp/fathomdb-037-s20-independent-attempt4-final-nonce-validation.log",
+  "final_nonce_validation_log_sha256": "a3ceb6bf4457a2b6cf0bb06049737e35f855f5a991ba545e0ace2587885b1ddd",
+  "execution_ownership_released": true
+}

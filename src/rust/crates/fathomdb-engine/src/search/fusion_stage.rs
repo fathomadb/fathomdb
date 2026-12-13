@@ -275,8 +275,15 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         #[cfg(any(test, feature = "test-hooks"))]
         frozen_after_validation_hook::fire(attribution);
     }
-    let _grouping_declarations = collapse
-        .map(|options| crate::collapse::keys::Declarations::load(&tx, options, true))
+    let grouping_declarations = collapse
+        .map(|options| {
+            options.validate_view(&view.view)?;
+            crate::collapse::keys::Declarations::load(
+                &tx,
+                options,
+                filter.is_none_or(|filter| filter.attributes.is_empty()),
+            )
+        })
         .transpose()
         .map_err(SearchReaderError::Evidence)?;
     let mut degradations = Vec::new();
@@ -398,6 +405,42 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         } else {
             false
         };
+    if let (Some(options), Some(declarations)) = (collapse, grouping_declarations.as_ref()) {
+        let grouped = crate::collapse::query::run(
+            &tx,
+            &crate::collapse::sources::LexicalInput {
+                expression: &compiled.match_expression,
+                filter,
+                view,
+                scope,
+                options,
+            },
+            declarations,
+            query_vector,
+            final_limit,
+            rerank_depth,
+            pool_n,
+            alpha,
+            ce_options,
+        )?;
+        let result = capture.finish(
+            &tx,
+            scope,
+            cursor,
+            None,
+            grouped.hits,
+            GraphFrontierStats::default(),
+            None,
+            None,
+            None,
+            degradations,
+            None,
+            None,
+            Some(grouped.grouping),
+        )?;
+        tx.commit()?;
+        return Ok(result);
+    }
     let VectorArmOutput { hits: vector_results, cosines: vector_cosines } = execute_vector_arm(
         &tx,
         query_vector,

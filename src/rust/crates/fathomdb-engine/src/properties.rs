@@ -160,7 +160,7 @@ pub struct OperationalCollectionInfo {
     pub created_at: i64,
 }
 
-pub(crate) fn is_valid_property_key(key: &str) -> bool {
+fn is_valid_property_key(key: &str) -> bool {
     !key.is_empty() && !key.contains(['\0', '\x1e'])
 }
 

@@ -41,7 +41,10 @@ pub(crate) fn read_projected_text_in_tx(
     let frozen = view.freeze();
     let tx = begin_attributed_reader_tx(reader, attribution, worker_idx)?;
     let _grouping_declarations = collapse
-        .map(|options| crate::collapse::keys::Declarations::load(&tx, options, false))
+        .map(|options| {
+            options.validate_view(&view)?;
+            crate::collapse::keys::Declarations::load(&tx, options, false)
+        })
         .transpose()
         .map_err(SearchReaderError::Evidence)?;
     let registry = load_projection_registry(&tx)?;

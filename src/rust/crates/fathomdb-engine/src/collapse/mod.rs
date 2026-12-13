@@ -1,8 +1,10 @@
 //! ADR107 bounded group-aware candidate ownership and public controls.
 
 pub(crate) mod arena;
-pub(crate) mod decode;
+pub(crate) mod hydrate;
 pub(crate) mod keys;
+pub(crate) mod query;
+pub(crate) mod sources;
 
 use crate::EngineError;
 use serde::{Deserialize, Serialize};
@@ -12,7 +14,7 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct CollapseOptions {
-    /// Declared filterable property name; undeclared/non-filterable keys refuse.
+    /// Property filterable on at least one reachable class; other classes are singletons.
     pub collapse_by: String,
     /// Maximum returned rows in one typed group (`1..=100`, default one).
     pub max_per_group: u32,
@@ -31,6 +33,14 @@ impl CollapseOptions {
         self.max_per_group = max_per_group;
         self.validate()?;
         Ok(self)
+    }
+
+    pub(crate) fn validate_view(&self, view: &crate::ReadView) -> Result<(), EngineError> {
+        self.validate()?;
+        if view.include_superseded || view.include_inactive {
+            return Err(bound_error());
+        }
+        Ok(())
     }
 
     /// Validate syntax and the fixed quota envelope without accessing a store.
@@ -67,8 +77,8 @@ pub struct GroupingDiagnostics {
     pub returned_groups: u32,
     /// Whether selection pruned an offer; unknown whenever vector is active.
     pub selection_pruned: Option<bool>,
-    /// Whether all active domains ended; unknown whenever vector is active.
-    pub source_domains_complete: Option<bool>,
+    /// Conjunction of truthful traversal completion for all active sources.
+    pub source_domains_complete: bool,
 }
 
 /// Authorized source observations; private vector traversal is uniformly unknown.
@@ -84,9 +94,9 @@ pub struct GroupingSourceDiagnostics {
     pub retained_candidates: u32,
     /// Current resident groups, never distinct groups ever seen.
     pub resident_groups: u32,
-    /// Domain traversal status; always null for vector.
-    pub domain_complete: Option<bool>,
-    /// `domain_end`, `observation_budget`, or vector's `not_disclosed`.
+    /// Whether source EOF was observed before the observation cap.
+    pub domain_complete: bool,
+    /// Truthful source stop: `domain_end` or `observation_budget`.
     pub stop_reason: String,
 }
 

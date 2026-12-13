@@ -1,63 +1,8 @@
-//! ADR107 hand-derived collector and exact borrowed-decoder witnesses.
+//! ADR107 amended active-only collector and traversal-status witnesses.
 
 use crate::collapse::arena::{Arena, PhysicalIdentity};
-use crate::collapse::decode::{decode_body_scalar, decode_properties_scalar};
-use crate::{EngineError, PropertyValue};
+use crate::PropertyValue;
 use proptest::prelude::*;
-
-fn int(i: i64) -> Option<PropertyValue> {
-    Some(PropertyValue::Int(i))
-}
-
-#[test]
-fn nested_duplicate_ancestors_replace_the_entire_previous_subtree() {
-    assert_eq!(decode_body_scalar(r#"{"a":{"b":1},"a":{"c":2}}"#, &["a", "b"]).unwrap(), None);
-    assert_eq!(decode_body_scalar(r#"{"a":1,"a":{"b":2}}"#, &["a", "b"]).unwrap(), int(2));
-    assert_eq!(decode_body_scalar(r#"{"a":{"b":2},"a":false}"#, &["a", "b"]).unwrap(), None);
-    assert_eq!(decode_body_scalar(r#"{"a.b\"":{"c\\d":3}}"#, &["a.b\"", "c\\d"]).unwrap(), int(3));
-}
-
-#[test]
-fn decoder_preserves_number_tags_and_rejects_partial_body_results() {
-    assert_eq!(
-        decode_body_scalar(r#"{"n":9007199254740993}"#, &["n"]).unwrap(),
-        int(9_007_199_254_740_993)
-    );
-    assert!(
-        matches!(decode_body_scalar(r#"{"n":1.0}"#, &["n"]).unwrap(), Some(PropertyValue::Float(v)) if v.to_bits() == 1.0f64.to_bits())
-    );
-    assert!(
-        matches!(decode_body_scalar(r#"{"n":-0.0}"#, &["n"]).unwrap(), Some(PropertyValue::Float(v)) if v.to_bits() == 0.0f64.to_bits())
-    );
-    assert_eq!(decode_body_scalar(r#"{"n":3,"bad":}"#, &["n"]).unwrap(), None);
-    assert_eq!(decode_body_scalar("[1,2,3]", &["n"]).unwrap(), None);
-}
-
-#[test]
-fn stored_properties_validate_the_final_last_wins_map() {
-    assert_eq!(decode_properties_scalar(r#"{"n":{},"n":2}"#, "n").unwrap(), int(2));
-    assert_eq!(decode_properties_scalar(r#"{"x":{},"n":2,"x":true}"#, "n").unwrap(), int(2));
-    assert!(matches!(
-        decode_properties_scalar(r#"{"n":2,"x":{}}"#, "n"),
-        Err(EngineError::Storage)
-    ));
-    assert!(matches!(
-        decode_properties_scalar(r#"{"n":2,"x":false,"x":[]}"#, "n"),
-        Err(EngineError::Storage)
-    ));
-    assert!(decode_properties_scalar("{", "n").is_err());
-}
-
-#[test]
-fn decoder_bounds_escape_scratch_before_serde_and_borrows_long_ignored_strings() {
-    let escaped = format!("{{\"unused\":\"{}\",\"n\":1}}", "\\u0061".repeat(20_000));
-    assert!(matches!(
-        decode_body_scalar(&escaped, &["n"]),
-        Err(EngineError::InvalidArgument { .. })
-    ));
-    let borrowed = format!("{{\"unused\":\"{}\",\"n\":1}}", "a".repeat(100_000));
-    assert_eq!(decode_body_scalar(&borrowed, &["n"]).unwrap(), int(1));
-}
 
 fn identity(locator: i64) -> PhysicalIdentity {
     PhysicalIdentity { class: 0, locator }
@@ -167,10 +112,120 @@ fn equal_metrics_use_scope_before_physical_locator_for_admission() {
 }
 
 #[test]
-fn final_duplicate_can_replace_a_borrowed_oversized_selected_string() {
-    let value = "x".repeat(5000);
-    let body = format!("{{\"a\":{{\"n\":\"{value}\"}},\"a\":{{\"n\":2}}}}");
-    assert_eq!(decode_body_scalar(&body, &["a", "n"]).unwrap(), int(2));
-    let props = format!("{{\"n\":\"{value}\",\"n\":2}}");
-    assert_eq!(decode_properties_scalar(&props, "n").unwrap(), int(2));
+fn amended_vector_traversal_status_is_truthful_boolean_with_withheld_counts() {
+    let source: crate::GroupingSourceDiagnostics = serde_json::from_str(
+        r#"{"source":"vector","eligible_observations":null,"retained_candidates":2,"resident_groups":2,"domain_complete":false,"stop_reason":"observation_budget"}"#,
+    ).unwrap();
+    assert!(!source.domain_complete);
+    assert_eq!(source.eligible_observations, None);
+    assert_eq!(source.stop_reason, "observation_budget");
+    let summary: crate::GroupingDiagnostics = serde_json::from_str(
+        r#"{"schema_version":1,"policy_id":"grouped_v1","max_per_group":1,"sources":[],"stages":[],"returned_rows":0,"returned_groups":0,"selection_pruned":null,"source_domains_complete":false}"#,
+    ).unwrap();
+    assert!(!summary.source_domains_complete);
+}
+
+#[test]
+fn amended_undeclared_edge_class_keeps_its_inline_values_as_missing_singletons() {
+    use crate::{
+        Engine, InitialState, PreparedWrite, ProjectionRole, ProjectionSpec, PropertyEntityClass,
+        SourceId, TestEmbedderChoice,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open_with_test_choice_for_test(
+        dir.path().join("node-edge-groups.sqlite"),
+        TestEmbedderChoice::Caller(Arc::new(fathomdb_embedder::NoopEmbedder::default())),
+    )
+    .unwrap()
+    .engine;
+    engine
+        .configure_projections(
+            &[ProjectionSpec {
+                name: "parent".into(),
+                roles: BTreeSet::from([ProjectionRole::Filterable]),
+                source: None,
+                fts: None,
+                vector: None,
+                entity_class: PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .unwrap();
+    let props = || Some(BTreeMap::from([("parent".into(), PropertyValue::String("a".into()))]));
+    let node = |id: &str| PreparedWrite::Node {
+        kind: "chunk".into(),
+        body: "needle common evidence".into(),
+        source_id: SourceId::new("s40-grouping").unwrap(),
+        logical_id: Some(id.into()),
+        state: InitialState::Active,
+        reason: None,
+        valid_from: None,
+        valid_until: None,
+        properties: props(),
+    };
+    let edge = |id: &str, kind: &str| PreparedWrite::Edge {
+        kind: kind.into(),
+        from: "a1".into(),
+        to: "a2".into(),
+        source_id: SourceId::new("s40-grouping").unwrap(),
+        logical_id: Some(id.into()),
+        body: Some("needle common evidence".into()),
+        t_valid: None,
+        t_invalid: None,
+        confidence: None,
+        extractor_model_id: None,
+        temporal_fallback: None,
+        properties: props(),
+    };
+    engine.write(&[node("a1"), node("a2"), edge("e1", "rel-one"), edge("e2", "rel-two")]).unwrap();
+    engine.drain(30_000).unwrap();
+    let result = engine
+        .search_reranked_view_with_ce_options(
+            "needle",
+            None,
+            0,
+            false,
+            0.3,
+            0,
+            false,
+            &crate::ReadView::default(),
+            10,
+            None,
+            &crate::GraphArmOptions::default(),
+            false,
+            &crate::CeSearchOptions::default(),
+            Some(&crate::CollapseOptions::new("parent").unwrap()),
+        )
+        .unwrap();
+    let ids: BTreeSet<_> = result.results.iter().map(|hit| hit.id.to_prefixed()).collect();
+    assert_eq!(ids, BTreeSet::from(["l:a1".to_string(), "l:e1".to_string(), "l:e2".to_string()]));
+    engine.close().unwrap();
+}
+
+#[test]
+fn compact_survivor_ranks_credit_actual_children_and_one_merged_text_arm() {
+    let mut arena = Arena::new(1).unwrap();
+    offer(&mut arena, 256, 1, "a", 1.);
+    offer(&mut arena, 256, 3, "b", 2.);
+    arena
+        .offer(1, 256, identity(2), "scope", Some(&PropertyValue::String("a".into())), -2.)
+        .unwrap();
+    arena
+        .offer(1, 256, identity(3), "scope", Some(&PropertyValue::String("b".into())), -1.)
+        .unwrap();
+    arena.merge_text().unwrap();
+    arena.fuse().unwrap();
+    let mut order = [0u16; 1024];
+    let count = arena.order(&mut order);
+    let records: Vec<_> =
+        order[..count].iter().map(|slot| arena.descriptor(*slot).unwrap()).collect();
+    assert_eq!(records.iter().map(|record| record.identity.locator).collect::<Vec<_>>(), [3, 2, 1]);
+    assert!((-records[0].metric - 0.125).abs() < 1e-12);
+    assert!((-records[1].metric - 3.0 / 31.0).abs() < 1e-12);
+    assert_eq!((records[0].vector_rank, records[0].text_rank), (2, 2));
+    assert_eq!((records[1].vector_rank, records[1].text_rank), (0, 1));
+    assert_eq!(arena.live_descriptors(), 3);
+    assert_eq!(arena.live_groups(), 2);
 }

@@ -1,0 +1,211 @@
+use rusqlite::types::Value;
+use rusqlite::{Connection, ToSql};
+
+use crate::dependency_closure;
+use crate::filter::{self, SearchFilter};
+use crate::scope::ScopePredicate;
+use crate::search::SearchReaderError;
+use crate::temporal::{edge_validity_sql_for_view, FrozenView};
+use crate::{GroupingSourceDiagnostics, GroupingStageDiagnostics};
+
+use super::arena::{Arena, PhysicalIdentity};
+use super::keys::Declarations;
+use super::{bound_error, CollapseOptions};
+
+const OBSERVATIONS: u64 = 100_000;
+
+pub(crate) struct LexicalInput<'a> {
+    pub(crate) expression: &'a str,
+    pub(crate) filter: Option<&'a SearchFilter>,
+    pub(crate) view: FrozenView,
+    pub(crate) scope: &'a ScopePredicate,
+    pub(crate) options: &'a CollapseOptions,
+}
+
+pub(crate) fn body_sources(
+    connection: &Connection,
+    input: &LexicalInput<'_>,
+    declarations: &Declarations,
+    arena: &mut Arena,
+    sources: &mut Vec<GroupingSourceDiagnostics>,
+    stages: &mut Vec<GroupingStageDiagnostics>,
+) -> Result<(), SearchReaderError> {
+    preflight(input)?;
+    let mut params = vec![Value::Null, Value::Integer(input.view.edge_now())];
+    let mut scope = String::new();
+    input.scope.append_sql_values("+cn.scope", &mut scope, &mut params);
+    let scope = if input.scope.is_unscoped() {
+        format!(" AND ({scope} OR cn.write_cursor IS NULL)")
+    } else {
+        format!(" AND {scope} AND cn.source_id IS NOT NULL")
+    };
+    let filter = filter::append_node_eligibility_sql_view(
+        connection,
+        input.filter,
+        "cn",
+        &mut params,
+        &input.view.view,
+    )?;
+    let existence = input.view.view.ownerless_existence_sql("cn");
+    let validity = input.view.validity_sql("cn", 2);
+    let dependency = dependency_closure::read_eligibility_sql(
+        "cn",
+        false,
+        false,
+        input.view.view.include_out_of_window,
+        2,
+    );
+    let owned = "cn.write_cursor IS NOT NULL AND search_index.body IS cn.body AND search_index.kind IS cn.kind";
+    let sql = format!(
+        "SELECT search_index.write_cursor,search_index.rowid,bm25(search_index),{owned} AS owned \
+         FROM search_index LEFT JOIN canonical_nodes cn ON cn.write_cursor=search_index.write_cursor \
+         WHERE search_index MATCH ?1 AND ?2 IS NOT NULL {scope}{existence}{validity}{dependency}{filter} \
+         ORDER BY bm25(search_index),COALESCE(cn.scope,''),CASE WHEN {owned} THEN 0 ELSE 2 END, \
+         CASE WHEN {owned} THEN search_index.write_cursor ELSE search_index.rowid END"
+    );
+    collect(connection, input, declarations, arena, 1, "node_fts", &sql, &params, sources, stages)?;
+    drop(sql);
+    drop(params);
+
+    let mut params = vec![Value::Null, Value::Integer(input.view.edge_now())];
+    let mut scope = String::new();
+    input.scope.append_sql_values("+ce.scope", &mut scope, &mut params);
+    let filter = filter::append_edge_eligibility_sql(input.filter, "ce", &mut params);
+    let existence = input.view.view.edge_existence_sql("ce");
+    let validity = edge_validity_sql_for_view("ce", 2, &input.view.view);
+    let dependency = dependency_closure::read_eligibility_sql(
+        "ce",
+        false,
+        false,
+        input.view.view.include_out_of_window,
+        2,
+    );
+    let sql = format!(
+        "SELECT sei.write_cursor,sei.rowid,bm25(search_index_edges),1 \
+         FROM search_index_edges sei CROSS JOIN canonical_edges ce ON ce.write_cursor=sei.write_cursor \
+         WHERE search_index_edges MATCH ?1 AND ?2 IS NOT NULL AND {scope}{existence}{validity}{dependency}{filter} \
+         ORDER BY bm25(search_index_edges),ce.scope,sei.write_cursor"
+    );
+    collect(connection, input, declarations, arena, 2, "edge_fts", &sql, &params, sources, stages)?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect(
+    connection: &Connection,
+    input: &LexicalInput<'_>,
+    declarations: &Declarations,
+    arena: &mut Arena,
+    source: usize,
+    name: &str,
+    sql: &str,
+    params: &[Value],
+    sources: &mut Vec<GroupingSourceDiagnostics>,
+    stages: &mut Vec<GroupingStageDiagnostics>,
+) -> Result<(), SearchReaderError> {
+    let working = sql
+        .len()
+        .checked_add(
+            params
+                .iter()
+                .map(|value| match value {
+                    Value::Text(text) => text.capacity(),
+                    _ => 0,
+                })
+                .sum::<usize>(),
+        )
+        .ok_or_else(bound_error)
+        .map_err(SearchReaderError::Evidence)?;
+    if working > 16_384 {
+        return Err(SearchReaderError::Evidence(bound_error()));
+    }
+    let mut query = connection.prepare(sql)?;
+    let expression: &dyn ToSql = &input.expression;
+    let mut rows = query.query(rusqlite::params_from_iter(params.iter().enumerate().map(
+        |(index, value)| {
+            if index == 0 {
+                expression
+            } else {
+                value as &dyn ToSql
+            }
+        },
+    )))?;
+    let mut observations = 0;
+    let mut complete = false;
+    while observations < OBSERVATIONS {
+        let Some(row) = rows.next()? else {
+            complete = true;
+            break;
+        };
+        observations += 1;
+        let cursor: i64 = row.get(0)?;
+        let rowid: i64 = row.get(1)?;
+        let metric: f64 = row.get(2)?;
+        let owned: bool = row.get(3)?;
+        let identity = PhysicalIdentity {
+            class: if source == 2 {
+                1
+            } else if owned {
+                0
+            } else {
+                2
+            },
+            locator: if owned || source == 2 { cursor } else { rowid },
+        };
+        declarations
+            .with_value(connection, input.options, identity, |scope, value| {
+                arena.offer_scalar(source, 256, identity, scope, value, metric).map(|_| ())
+            })
+            .map_err(SearchReaderError::Evidence)?;
+    }
+    let retained = arena.records(source).count() as u32;
+    let groups = arena.source_groups(source) as u32;
+    sources.push(GroupingSourceDiagnostics {
+        source: name.into(),
+        eligible_observations: Some(observations),
+        retained_candidates: retained,
+        resident_groups: groups,
+        domain_complete: complete,
+        stop_reason: if complete { "domain_end".into() } else { "observation_budget".into() },
+    });
+    stages.push(GroupingStageDiagnostics {
+        stage: name.into(),
+        considered: Some(observations),
+        retained,
+        resident_groups: groups,
+        pruned: Some(observations - u64::from(retained)),
+    });
+    Ok(())
+}
+
+fn preflight(input: &LexicalInput<'_>) -> Result<(), SearchReaderError> {
+    let mut size = input.scope.read_scopes().iter().map(|scope| scope.len() + 64).sum::<usize>();
+    if let Some(filter) = input.filter {
+        for value in [&filter.kind, &filter.source_type, &filter.status].into_iter().flatten() {
+            size = size
+                .checked_add(value.len() + 256)
+                .ok_or_else(bound_error)
+                .map_err(SearchReaderError::Evidence)?;
+        }
+        for (key, value) in &filter.attributes {
+            size = size
+                .checked_add(key.len() + value.len() + 512)
+                .ok_or_else(bound_error)
+                .map_err(SearchReaderError::Evidence)?;
+        }
+        for predicate in &filter.property_predicates {
+            let scalar = match &predicate.value {
+                crate::PropertyValue::String(value) => value.len(),
+                _ => 32,
+            };
+            size = size
+                .checked_add(predicate.key.len() + scalar + 1024)
+                .ok_or_else(bound_error)
+                .map_err(SearchReaderError::Evidence)?;
+        }
+    }
+    if size > 8192 {
+        return Err(SearchReaderError::Evidence(bound_error()));
+    }
+    Ok(())
+}

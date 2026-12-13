@@ -179,3 +179,70 @@ proptest! {
         prop_assert!(unknown.is_err());
     }
 }
+
+#[test]
+fn node_only_declaration_suffices_for_a_route_that_can_return_edges() {
+    let dir = TempDir::new().unwrap();
+    let engine = Engine::open(dir.path().join("node-only.sqlite"), OpenOptions::default()).unwrap();
+    engine.configure_projections(&[projection(PropertyEntityClass::Node)], &[]).unwrap();
+    engine
+        .write(&[
+            node("a1", Some(PropertyValue::String("a".into()))),
+            node("a2", Some(PropertyValue::String("a".into()))),
+        ])
+        .unwrap();
+    engine.drain(30_000).unwrap();
+    let mut options = SearchOptions::default();
+    options.collapse = Some(collapse());
+    let grouped = engine.search("needle", options).unwrap();
+    assert_eq!(grouped.results.len(), 1);
+    engine.close().unwrap();
+}
+
+#[test]
+fn grouped_lifecycle_relaxations_refuse_but_ungrouped_history_remains_supported() {
+    let (_dir, engine) = store();
+    engine.write(&[node("revision", Some(PropertyValue::String("a".into())))]).unwrap();
+    engine.write(&[node("revision", Some(PropertyValue::String("b".into())))]).unwrap();
+    engine.drain(30_000).unwrap();
+    for view in [
+        ReadView { include_superseded: true, ..ReadView::default() },
+        ReadView { include_inactive: true, ..ReadView::default() },
+    ] {
+        let mut options = TextSearchOptions::default();
+        options.view = view;
+        options.collapse = Some(collapse());
+        assert_eq!(
+            engine.search_text_only("needle", options).unwrap_err().kind(),
+            ErrorKind::InvalidArgument
+        );
+    }
+    let mut historical = TextSearchOptions::default();
+    historical.view.include_superseded = true;
+    let ungrouped = engine.search_text_only("needle", historical).unwrap();
+    assert_eq!(ungrouped.results.len(), 2);
+    assert!(ungrouped.grouping.is_none());
+    engine.close().unwrap();
+}
+
+#[test]
+fn active_world_time_and_frozen_context_are_not_rejected_as_history() {
+    let (_dir, engine) = store();
+    engine
+        .write(&[
+            node("a1", Some(PropertyValue::String("a".into()))),
+            node("a2", Some(PropertyValue::String("a".into()))),
+            node("b", Some(PropertyValue::String("b".into()))),
+        ])
+        .unwrap();
+    engine.drain(30_000).unwrap();
+    let view = ReadView { valid_as_of: Some(1_700_000_000), ..ReadView::default() };
+    let frozen = engine
+        .freeze_read_context(&ReadContextV1::new(view, SearchFilter::default()).unwrap())
+        .unwrap();
+    let mut options = FrozenSearchOptions::default();
+    options.collapse = Some(collapse());
+    let grouped = engine.search_frozen("needle", &frozen, options).unwrap();
+    assert_eq!(grouped.results.len(), 2);
+    engine.close().unwrap();
+}

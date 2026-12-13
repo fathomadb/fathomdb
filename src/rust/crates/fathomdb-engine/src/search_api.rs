@@ -172,7 +172,7 @@ impl Engine {
             frozen_read::authenticate(connection, frozen, &scope)?
         };
         if let Some(collapse) = collapse {
-            collapse.validate()?;
+            collapse.validate_view(&frozen.context.view)?;
             if use_graph_arm {
                 return Err(crate::collapse::bound_error());
             }
@@ -341,7 +341,7 @@ impl Engine {
                 .map_err(|_| EngineError::Evidence(EvidenceErrorV1::unavailable()))?
         };
         if let Some(collapse) = &request.collapse {
-            collapse.validate()?;
+            collapse.validate_view(&request.context.context.view)?;
             if request.use_graph_arm {
                 return Err(crate::collapse::bound_error());
             }
@@ -896,6 +896,9 @@ impl Engine {
         let _observation_scope = crate::slice30_observer::enter_engine(&self.wal_attribution);
         #[cfg(any(test, feature = "slice30-observer"))]
         let observation = crate::slice30_observer::span("api_hybrid");
+        if let Some(collapse) = &collapse {
+            collapse.validate_view(&view)?;
+        }
         let _operation = self.ensure_open()?;
         let is_frozen = frozen_binding.is_some();
         if !is_frozen && query.trim().is_empty() {
@@ -1230,7 +1233,7 @@ impl Engine {
             );
         }
         if let Some(collapse) = collapse {
-            collapse.validate()?;
+            collapse.validate_view(view)?;
             if use_graph_arm {
                 return Err(crate::collapse::bound_error());
             }
@@ -1730,7 +1733,7 @@ impl Engine {
         let limit = validate_search_result_limit(limit)?;
         validate_snippet(snippet)?;
         if let Some(collapse) = collapse {
-            collapse.validate()?;
+            collapse.validate_view(view)?;
         }
         let _operation = self.ensure_open()?;
         if query.trim().is_empty() {
@@ -1875,7 +1878,7 @@ impl Engine {
     ) -> Result<SearchResult, EngineError> {
         let limit = validate_search_result_limit(limit)?;
         if let Some(collapse) = collapse {
-            collapse.validate()?;
+            collapse.validate_view(view)?;
         }
         let _operation = self.ensure_open()?;
         if query.trim().is_empty() {

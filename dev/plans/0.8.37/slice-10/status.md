@@ -9,8 +9,8 @@ date: 2026-12-12
 
 Initial scope is approved at seq-424. Owned CPU setup and both test-first
 benchmark prerequisites are implemented and independently reviewed. The bounded
-measurements are recorded; Slice 10 remains open for partial ceiling review and
-incomplete combined verification. No product feature or publication was performed.
+measurements are recorded; Slice 10 remains open for incomplete combined
+verification and deferred broader ceilings. No product feature or publication was performed.
 
 - Owned noneditable 0.8.36 CPU wheel/CLI: product source/manifests/lock match the
   published tag, with disclosed Markdown and benchmark-only differences.
@@ -52,5 +52,8 @@ are disclosed. Full verification still needs a completed clean-candidate run.
 
 See [receipts](receipts.json), [partial ceiling review](../gate-2/ceilings-review.md)
 and [verification budget decision](../gate-2/verification-budget-review.md).
-G2-CAPS and G2-VERIFY-BUDGET remain open. No feature treatment or release
-publication is commissioned by these receipts.
+G2-CAPS and G2-VERIFY-BUDGET are closed at seq-425. The lexical-only3.7ms ceiling
+is provisional, broader ceilings are deferred, and one clean full verifier run
+has a45-minute extension. Preparation of the [mechanical hybrid/CE proposal](../gate-2/mechanical-hybrid-ce-protocol.md)
+is authorized; its implementation and measurement budget remain unapproved.
+Feature treatments and publication remain held.

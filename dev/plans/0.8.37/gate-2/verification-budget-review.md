@@ -1,6 +1,6 @@
 ---
 title: Slice 10 verification budget decision
-status: PROPOSED
+status: APPROVED
 target_release: 0.8.37
 date: 2026-12-12
 ---
@@ -24,9 +24,10 @@ metadata, clean-candidate native provenance, generated contributor-map digest an
 measurement classification. The original immutable benchmark output was preserved;
 no oracle, expected test result or gate was weakened. See [receipts](../slice-10/receipts.json).
 
-G2-VERIFY-BUDGET remains pending; the asynchronous question has no owner answer.
-Recommendation: allow up to 45 additional minutes for one clean full verifier run.
-The alternative is to retain the original cap and leave combined verification
-incomplete. This adds no benchmark attempt, model download, feature treatment,
-production ORT, hard consumer SLO or publication permission. Measurement attempt
-budgets remain spent and Gate 1 rulings remain closed.
+G2-VERIFY-BUDGET is closed at seq-425. One clean full verifier run has a separate
+2,700-second wall budget. Commit the reviewed amendment and ruling metadata first,
+then freeze tracked files throughout verification so native candidate receipts
+remain valid. Record the actual candidate, command, exit and elapsed time.
+Measurement attempts remain spent; Gate 1 remains closed. See the
+[mechanical protocol proposal](mechanical-hybrid-ce-protocol.md) for preparation
+only; implementation and measurements require a reviewed amendment and new budget.

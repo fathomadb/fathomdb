@@ -19,7 +19,8 @@ feature treatments await the evidence-derived cap review.
 - [Inputs](manifests/inputs.json): real file hashes/counts and missing quality assets.
 - [Baseline](manifests/baseline.json): declared control cells, sampling and real CLI shape.
 - [Acceptance](manifests/acceptance.json): owner-locked rules versus proposed methods.
-- [Baseline lock](manifests/baseline-lock.json): deliberately unmeasured evidence/caps.
+- [Baseline lock](manifests/baseline-lock.json): provisional lexical ceiling; broader caps deferred.
+- [Mechanical hybrid/CE protocol](mechanical-hybrid-ce-protocol.md): preparation authorized at seq-425; implementation and measurement budget pending review.
 
 These JSON files are **planning manifests**, schema tag
 `fathomdb.release037.gate2-plan.v1`. They are not inputs accepted by the existing
@@ -34,6 +35,6 @@ No quality treatment ran; feature treatments remain held.
 Previously used performance fixtures do not establish untouched held-out quality.
 
 [Bounded handoff](../slice-10/status.md), [partial ceiling review](ceilings-review.md)
-and [pending verification-budget decision](verification-budget-review.md) record
+and [approved verification extension](verification-budget-review.md) record
 the actual outcome. Full combined verification timed out; component passes do
 not constitute a full-green result.

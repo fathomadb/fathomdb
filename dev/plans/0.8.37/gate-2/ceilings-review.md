@@ -1,6 +1,6 @@
 ---
 title: Slice 10 partial latency and memory ceiling review
-status: PROPOSED
+status: PARTIALLY_APPROVED
 target_release: 0.8.37
 date: 2026-12-12
 ---
@@ -34,10 +34,10 @@ The readiness script's mixed-projection predicate would misclassify a hypothetic
 fully ready store; actual pending work and embedding status independently prove
 this checkpoint was not met. Its outcome is not reversed or rerun.
 
-## Remaining decision and inputs
+## Ruling and remaining inputs
 
-G2-CAPS remains open. Recommendation: retain3.7ms as a lexical-only candidate
-reference and defer general feature-ceiling ratification. The missing prerequisites
+G2-CAPS is closed at seq-425: the lexical-only3.7ms ceiling is provisional;
+broader ceilings are deferred. Feature treatments remain held. The missing prerequisites
 are an independent exact oracle for the approved hybrid/CE limit10 controls,
 fixed long-body performance inputs, independent no-answer quality inputs, and bounded feature scratch-allocation
 designs. An alternative measurement contract would require an explicit amendment;
@@ -47,11 +47,11 @@ Memory limits remain null rather than converting a measured peak into a promise.
 The10k miss is nonblocking under R0/R1 and does not justify changing300seconds,
 production ORT scope or any other settled Gate1 ruling.
 
-A practical follow-up for owner consideration is a separately labelled mechanical
-performance contract for hybrid/CE: fixed eligible corpus/profile/read view,
+Preparation of the separately labelled [mechanical performance proposal](mechanical-hybrid-ce-protocol.md)
+is authorized at seq-425. Its proposed hybrid/CE contract uses a fixed eligible corpus/profile/read view,
 expected result count, unique eligible IDs and finite CE scores, with ranking
-quality explicitly unverified. Preserve the current exact-oracle suite. This
-would require a reviewed protocol amendment and a new bounded campaign budget;
+quality explicitly unverified. Preserve the current exact-oracle suite. Implementation/execution
+requires a reviewed protocol amendment and a new bounded campaign budget;
 it is not implemented, executed or implied by the current receipts.
 
 Latency inputs and quality labels are distinct: a long-body performance control

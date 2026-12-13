@@ -16,7 +16,7 @@ are authorized. Feature treatments and publication remain held.
 - Owned Python/Node/TS setup and CPU wheel/CLI builds are complete. The two
   benchmark prerequisites passed independent review and affected tests; real CE
   forwarding passed against the owned wheel. See [receipts](../0.8.37/slice-10/receipts.json).
-- B01 lexical baseline is verified; its candidate ceiling is3.7ms. Hybrid/CE
+- B01 lexical baseline is verified; its lexical-only ceiling is provisionally3.7ms at seq-425. Hybrid/CE
   limit 10 controls lack matching pinned oracles, and memory caps lack scratch
   limits. One 10k attempt missed the 300 s deadline; observations afterward found
   7,168 vector cursors, 2,832 pending and 0 failed.
@@ -24,7 +24,9 @@ are authorized. Feature treatments and publication remain held.
   after lint/typecheck/security passed. Benchmark tests: 94 passed; independent native
   Python tests: 1,890 passed with a validated real receipt. No full-green claim.
 - [Partial caps](../0.8.37/gate-2/ceilings-review.md) and
-  [verification budget](../0.8.37/gate-2/verification-budget-review.md) await review;
+  [verification extension](../0.8.37/gate-2/verification-budget-review.md) are ruled at seq-425.
+  Broader ceilings are deferred. Prepare the [mechanical hybrid/CE proposal](../0.8.37/gate-2/mechanical-hybrid-ce-protocol.md),
+  then run the clean verifier within45minutes. No new measurement attempt;
   feature treatments and publication remain held.
 - Independent [plan review](../0.8.37/gate-2/independent-review.md) returned
   APPROVE with no remaining P1/P2; scoped Markdown and metadata validation pass.

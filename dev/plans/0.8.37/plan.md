@@ -148,8 +148,10 @@ inaccessible in the current sandbox; no CUDA performance cell is proved.
 H1-H5 and R0-R4 are closed. Review the concrete [Slice 10 plan](slice-10/plan.md)
 and [Gate 2 manifests](gate-2/README.md). Initial Gate2 permission covers only
 bounded setup/current-baseline work; numeric absolute ceilings cannot exist
-until measured. Present the baseline-lock addendum at the same Gate2 boundary
-before feature treatments. Do not reopen Gate1 or assume approval of publication.
+until measured. Seq-425 retains3.7ms provisionally for lexical-only use and defers
+broader ceilings. Complete the approved45-minute verification extension and prepare
+the [mechanical hybrid/CE amendment](gate-2/mechanical-hybrid-ce-protocol.md).
+Feature treatments remain held. Do not reopen Gate1 or assume publication approval.
 
 <!-- BEGIN GENERATED release-state:0.8.37:plan-immediate-next -->
 **IMMEDIATE NEXT: Slice 10** (`BASELINE-AND-MANIFESTS`) — Baseline, owned setup and evidence-derived acceptance manifests

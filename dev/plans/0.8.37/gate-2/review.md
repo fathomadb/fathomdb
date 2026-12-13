@@ -25,6 +25,13 @@ plan. Its baseline-lock/absolute-ceiling addendum returns to the same Gate 2
 boundary before feature-treatment experiments or activation. No extra release
 framework or blanket future treatment permission is introduced.
 
+## Follow-up ruling
+
+Seq-425 closes the verification-budget and partial-cap decisions. See the
+[verification extension](verification-budget-review.md), [provisional lexical-only ceiling](ceilings-review.md)
+and preparation-only [mechanical protocol amendment](mechanical-hybrid-ce-protocol.md).
+Broader caps remain deferred; no new measurement attempts or feature treatments.
+
 ## Already settled
 
 H1-H5/R0-R4 are closed at seq-419..423. Do not reopen core scope, Candle target

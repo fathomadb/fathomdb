@@ -120,6 +120,10 @@ source/test/executable changes also require `agent-verify.sh` per AGENTS.md.
 Provision the checkout-owned developer environment first; a full-gate preflight
 failure is a blocker, not permission to borrow system/foreign Python. Add a
 90-minute verification budget separate from the build and measurement budgets.
+That original budget ended with an incomplete verifier. Seq-425 authorizes one
+additional clean full run within45minutes; [extension record](../gate-2/verification-budget-review.md).
+The [mechanical hybrid/CE amendment](../gate-2/mechanical-hybrid-ce-protocol.md) is preparation-only.
+Measurement attempts remain spent.
 No product/native identity change follows from benchmark-only work.
 
 ## Execution steps — only after initial Gate 2 approval

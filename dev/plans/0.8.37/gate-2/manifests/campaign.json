@@ -1,6 +1,6 @@
 {
   "schema_version": "fathomdb.release037.gate2-plan.v1",
-  "status": "INITIAL_BASELINE_PROTOCOL_APPROVED_PENDING_EVIDENCE",
+  "status": "ORIGINAL_MEASUREMENT_ATTEMPTS_SPENT_VERIFICATION_EXTENSION_APPROVED",
   "execution_authorized": true,
   "owner_decision_refs": {
     "R0": "dev/steward/steward-ledger.jsonl seq-419",
@@ -51,7 +51,7 @@
   ],
   "permissions": {
     "setup_and_baseline_after_gate2": true,
-    "execute_now": true,
+    "execute_now": false,
     "feature_code_or_treatments": false,
     "paid_model_calls": false,
     "production_ort": false,
@@ -60,7 +60,9 @@
     "benchmark_tooling_after_gate2_under_TDD": [
       "existing engine.search CE argument forwarding",
       "offline query-cluster p95 analysis"
-    ]
+    ],
+    "mechanical_protocol_preparation": true,
+    "mechanical_protocol_execution": false
   },
   "proposed_host": {
     "profile": "windchill3-cpu-avx2",
@@ -130,7 +132,13 @@
     "performance_campaign_attempts": 1,
     "paid_usd": 0,
     "retry_policy": "one diagnostic correction for invalid setup; no expand-until-pass sampling",
-    "verification_wall_seconds": 5400
+    "verification_wall_seconds": 5400,
+    "verification_extension": {
+      "source": "dev/steward/steward-ledger.jsonl seq-425",
+      "wall_seconds": 2700,
+      "clean_full_runs": 1,
+      "new_measurement_attempts": 0
+    }
   },
   "output_root": "data/0.8.37/slice-10",
   "raw_outputs_tracked": false,
@@ -141,5 +149,9 @@
     "sdk.driver.v2"
   ],
   "planning_manifest_is_runner_input": false,
-  "initial_gate2_approval": "dev/steward/steward-ledger.jsonl seq-424"
+  "initial_gate2_approval": "dev/steward/steward-ledger.jsonl seq-424",
+  "attempts_remaining": {
+    "performance": 0,
+    "readiness": 0
+  }
 }

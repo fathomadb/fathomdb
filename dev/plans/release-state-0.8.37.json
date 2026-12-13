@@ -1,6 +1,6 @@
 {
   "release": "0.8.37",
-  "release_kind": "Initial Gate 2 bounded execution recorded at seq-424; partial ceilings ready for review; full verification timed out at original budget; no feature treatments or publication authorized.",
+  "release_kind": "Slice 10 verification extension and provisional lexical-only ceiling ruled at seq-425; mechanical hybrid/CE protocol preparation authorized; broader ceilings deferred; feature treatments and publication held.",
   "board": "dev/plans/runs/STATUS-0.8.37.md",
   "plan": "dev/plans/0.8.37/plan.md",
   "master": "dev/plans/0.8.37/plan.md",
@@ -176,23 +176,32 @@
         "status": "RULED",
         "source": "dev/steward/steward-ledger.jsonl seq-424",
         "halts_run": false
-      }
-    ],
-    "unruled": [
+      },
       {
         "id": "G2-CAPS",
         "topic": "Review evidence-derived Slice 10 absolute latency and memory ceilings before feature treatments",
-        "status": "READY_FOR_PARTIAL_EVIDENCE_REVIEW",
-        "source": "dev/plans/0.8.37/gate-2/ceilings-review.md",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-425",
         "halts_run": false,
-        "halts_feature_treatments": true
+        "halts_feature_treatments": true,
+        "disposition": "3.7 ms provisional lexical-only; broader ceilings deferred; feature treatments held"
       },
       {
         "id": "G2-VERIFY-BUDGET",
         "topic": "Allow up to 45 additional minutes for one clean full verifier run; no new benchmark or feature work",
-        "status": "PENDING_OWNER",
-        "source": "dev/plans/0.8.37/gate-2/verification-budget-review.md",
-        "halts_run": true
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-425",
+        "halts_run": false
+      }
+    ],
+    "unruled": [
+      {
+        "id": "G2-MECHANICAL-PROTOCOL",
+        "topic": "Review prepared mechanical hybrid/CE protocol, implementation scope and proposed new bounded campaign budget",
+        "status": "PROPOSAL_PREPARED",
+        "source": "dev/plans/0.8.37/gate-2/mechanical-hybrid-ce-protocol.md",
+        "halts_run": false,
+        "halts_new_measurements": true
       }
     ]
   },
@@ -237,7 +246,9 @@
     "slice10_gate2": "APPROVE_PLANNING_ONLY",
     "slice10_gate2_report": "dev/plans/0.8.37/gate-2/independent-review.md",
     "slice10_code": "APPROVE_AFTER_FIX1",
-    "slice10_code_report": "dev/plans/0.8.37/slice-10/code-review.md"
+    "slice10_code_report": "dev/plans/0.8.37/slice-10/code-review.md",
+    "mechanical_protocol": "APPROVE_PROPOSAL_ONLY",
+    "mechanical_protocol_report": "dev/plans/0.8.37/gate-2/mechanical-protocol-review.md"
   },
   "planning_validation": {
     "markdown_gate": "PASS",
@@ -266,17 +277,20 @@
     "publication_authorized": false
   },
   "gate2": {
-    "status": "PARTIAL_CEILINGS_READY_VERIFICATION_BUDGET_EXHAUSTED",
+    "status": "PROVISIONAL_LEXICAL_CEILING_VERIFICATION_EXTENSION_APPROVED",
     "review": "dev/plans/0.8.37/gate-2/review.md",
     "baseline_execution_authorized": true,
     "feature_treatment_execution_authorized": false,
-    "absolute_ceilings_status": "PARTIAL_LEXICAL_PROPOSAL_OTHER_CAPS_BLOCKED",
+    "absolute_ceilings_status": "LEXICAL_3_7_MS_PROVISIONAL_BROADER_DEFERRED",
     "source": "dev/steward/steward-ledger.jsonl seq-424",
-    "benchmark_tooling_execution_authorized": true
+    "benchmark_tooling_execution_authorized": true,
+    "followup_source": "dev/steward/steward-ledger.jsonl seq-425",
+    "mechanical_protocol_preparation_authorized": true,
+    "mechanical_protocol_execution_authorized": false
   },
   "slice10_execution": {
     "approval": "dev/steward/steward-ledger.jsonl seq-424",
-    "status": "PARTIAL_EVIDENCE_READY_FULL_VERIFICATION_INCOMPLETE",
+    "status": "VERIFICATION_EXTENSION_APPROVED_PROTOCOL_PREPARATION",
     "receipts": "dev/plans/0.8.37/slice-10/receipts.json",
     "B01": "COMPLETE_VERIFIED",
     "B02": "BLOCKED_ORACLE_CONTRACT",
@@ -286,7 +300,14 @@
     "performance_attempts_remaining": 0,
     "readiness_attempts_remaining": 0,
     "verified_code_candidate": "f45fd003f5555119bb5e09399c6169cbd17ffd52",
-    "independent_python_native": "PASS_1890_TESTS_37_SKIPPED_RECEIPT_VALIDATED"
+    "independent_python_native": "PASS_1890_TESTS_37_SKIPPED_RECEIPT_VALIDATED",
+    "verification_extension": {
+      "source": "dev/steward/steward-ledger.jsonl seq-425",
+      "wall_seconds": 2700,
+      "clean_full_runs": 1,
+      "status": "APPROVED_NOT_STARTED",
+      "new_measurement_attempts": 0
+    }
   },
   "prework": [
     {

@@ -1,0 +1,91 @@
+{
+  "schema_version": "release037.mechanical-baseline.plan-proposal.v1",
+  "status": "PREPARATION_ONLY_REQUIRES_REVIEW_AND_NEW_BUDGET",
+  "execution_authorized": false,
+  "implementation_authorized_by_this_document": false,
+  "preserve_exact_oracle_suite": true,
+  "ranking_oracle_status": "unverified",
+  "quality_claims": false,
+  "product": "source-bound 0.8.36 CPU-only current behavior",
+  "fixture_sha256": "07251e0b461caebb081c4a1314d3e5d7cce0246958bed7855f8d7fcf6929bf10",
+  "corpus_rows": 1000,
+  "queries": 20,
+  "view": {
+    "valid_as_of": 1700000000
+  },
+  "limit": 10,
+  "graph_arm": false,
+  "cells": [
+    {
+      "id": "M02",
+      "operation": "Engine.search",
+      "rerank_depth": 0,
+      "pool_n": null,
+      "ce_score_required": false
+    },
+    {
+      "id": "M03",
+      "operation": "Engine.search",
+      "rerank_depth": 20,
+      "pool_n": 20,
+      "ce_score_required": true
+    }
+  ],
+  "sampling": {
+    "seed": 83710,
+    "warmups_per_query_per_repetition": 2,
+    "repetitions": 5,
+    "timed_calls_per_cell": 100,
+    "query_blocks_per_cell": 20,
+    "total_search_calls": 600,
+    "concurrency": 1
+  },
+  "mechanical_checks": [
+    "fixed ready generation and eligible fixture state",
+    "exactly 10 unique eligible logical IDs",
+    "finite final scores",
+    "no unexpected fallback/degradation",
+    "M03 all 10 returned CE scores nonnull finite in [0,1]",
+    "M02 CE scores absent"
+  ],
+  "scored_pool_and_forward_count": "UNOBSERVABLE_NOT_INFERRED_FROM_CONFIGURED_20",
+  "stats": {
+    "reuse": "benchmark_statistics.analyze_p95",
+    "seed": 83710,
+    "resamples": 10000,
+    "existing_cli_accepts_new_receipt": false
+  },
+  "budget_proposal": {
+    "requires_explicit_approval": true,
+    "measurement_wall_seconds": 1200,
+    "setup_first_write_to_ready_seconds": 300,
+    "per_query_watchdog_seconds": 30,
+    "fresh_store_attempts": 1,
+    "campaign_attempts": 1,
+    "store_bytes": 2147483648,
+    "raw_bytes": 2147483648,
+    "paid_usd": 0
+  },
+  "exclusions": [
+    "model downloads",
+    "production changes",
+    "new feature treatments",
+    "int8",
+    "thread/batch tuning",
+    "10k retry",
+    "new gold or relaxed exact-oracle suite",
+    "semantic-control/end-to-end claims"
+  ],
+  "ceilings": {
+    "lexical_reference_ms": 3.7,
+    "reference_status": "PROVISIONAL_LEXICAL_ONLY",
+    "hybrid_ce": null,
+    "window": null,
+    "memory": null,
+    "approval_required_after_evidence": true
+  },
+  "preparation_source": "dev/steward/steward-ledger.jsonl seq-425",
+  "planning_manifest_is_runner_input": false,
+  "source_candidate_requires_clean_commit": true,
+  "rss_observer": "Linux procfs VmHWM; ru_maxrss diagnostic only"
+}

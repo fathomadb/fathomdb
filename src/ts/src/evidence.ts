@@ -7,7 +7,7 @@ import {
   type NativeEvidenceSearchResultV1,
   type NativeResolvedEvidenceV1,
 } from "./binding.js";
-import { DependencyTraceError, EvidenceError, FrozenReadError, InvalidArgumentError } from "./errors.js";
+import { ClosingError, DependencyTraceError, EvidenceError, FrozenReadError, InvalidArgumentError } from "./errors.js";
 import { intercept } from "./native-call.js";
 import {
   decodeNativeProperties,
@@ -24,9 +24,11 @@ import {
 import {
   nativeFrozenContext,
   validateAndEncodeGraphArmOptions,
+  validateQueryVector,
   validateRankedResultLimit,
   type GraphArmSeedSource,
   type GraphSeedMode,
+  type QueryVectorInput,
 } from "./search.js";
 
 import {
@@ -123,6 +125,7 @@ export interface EvidenceSearchRequestV1 {
   hints?: boolean;
   ceObservations?: boolean;
   ceWindows?: CeWindowOptions;
+  queryVector?: QueryVectorInput;
 }
 
 export interface EvidenceResolveRequestV1 {
@@ -904,12 +907,20 @@ export async function searchWithEvidence(nativeEngine: NativeEngine, request: Ev
       "ceObservations",
       "ceWindows",
       "collapse",
+      "queryVector",
     ]);
     if (request.schemaVersion !== 1) {
       evidenceRequestError("unsupported_schema_version", "/schemaVersion");
     }
-    validateFfiString(request.query);
     validateEvidenceFrozenContext(request.context);
+    const nativeContext = nativeFrozenContext(request.context);
+    try {
+      await intercept(() => nativeEngine.validateFrozenReadContext(nativeContext));
+    } catch (error) {
+      if (error instanceof ClosingError) throw error;
+      evidenceRequestError("evidence_unavailable", "/evidenceRef");
+    }
+    validateFfiString(request.query);
     const limit = validateRankedResultLimit("limit", request.limit);
     if (request.rerankDepth !== undefined) {
       if (request.rerankDepth < 0) {
@@ -956,10 +967,12 @@ export async function searchWithEvidence(nativeEngine: NativeEngine, request: Ev
       graphEdgeKinds: request.graphEdgeKinds,
       graphEdgePredicates: request.graphEdgePredicates,
     });
+    const collapseJson = validateCollapse(request.collapse);
+    const queryVectorJson = validateQueryVector(request.queryVector);
     const result = await intercept(() =>
       nativeEngine.searchWithEvidence(
         request.query,
-        nativeFrozenContext(request.context),
+        nativeContext,
         request.rerankDepth,
         request.useGraphArm,
         request.alpha,
@@ -970,7 +983,8 @@ export async function searchWithEvidence(nativeEngine: NativeEngine, request: Ev
         request.hints,
         request.ceObservations,
         ceWindowsJson,
-        validateCollapse(request.collapse),
+        collapseJson,
+        queryVectorJson,
       ),
     );
     return mapNativeEvidenceSearch(result);

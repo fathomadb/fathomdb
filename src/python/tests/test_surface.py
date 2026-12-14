@@ -23,6 +23,8 @@ from fathomdb import (
     CounterSnapshot,
     Engine,
     EngineConfig,
+    QueryVectorInput,
+    QueryVectorRepresentation,
     ScopePolicy,
     SearchResult,
     SoftFallback,
@@ -427,3 +429,15 @@ def test_scope_policy_config_and_open_kwargs(tmp_path) -> None:
     except ValueError:
         return
     raise AssertionError("Engine.open must reject config + scope_policy kwarg together")
+
+
+def test_query_vector_input_surface_and_defaults() -> None:
+    qv = QueryVectorInput(
+        embedder_name="fathomdb-bge-small-en-v1.5",
+        embedder_revision="5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
+        dimension=384,
+        values=(1.0,) + (0.0,) * 383,
+    )
+    assert qv.profile == "default"
+    assert qv.representation == "uncentered_normalized_f32"
+    assert QueryVectorRepresentation is not None

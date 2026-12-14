@@ -15,12 +15,15 @@ from fathomdb._sdk_search import (
     _validate_ranked_result_limit,
 )
 from fathomdb.errors import (
+    ClosingError,
     DependencyTraceError,
+    EngineError,
     EvidenceError,
     InvalidArgumentError,
     WriteValidationError,
 )
 from fathomdb._sdk_grouping import validate_collapse
+from fathomdb._sdk_query_vector import validate_query_vector
 from fathomdb._sdk_ce import validate_ce_options
 from fathomdb.types import (
     EVIDENCE_RESOLVE_MANY_MAX,
@@ -652,12 +655,27 @@ def search_with_evidence(
 ) -> EvidenceSearchResultV1:
     if not isinstance(request, EvidenceSearchRequestV1):
         raise TypeError("request must be an EvidenceSearchRequestV1")
-    if request.schema_version != 1:
+    if isinstance(request.schema_version, bool) or request.schema_version != 1:
         raise EvidenceError(
             "unsupported_schema_version at /schemaVersion",
             reason="unsupported_schema_version",
             field_path="/schemaVersion",
         )
+    if not isinstance(request.context, FrozenReadContextV1):
+        raise TypeError(
+            f"context must be a FrozenReadContextV1, got {type(request.context).__name__!r}"
+        )
+    native_context = _to_native_frozen_context(request.context)
+    try:
+        self._native.validate_frozen_read_context(native_context)
+    except ClosingError:
+        raise
+    except EngineError as err:
+        raise EvidenceError(
+            "evidence_unavailable at /evidenceRef",
+            reason="evidence_unavailable",
+            field_path="/evidenceRef",
+        ) from err
     _validate_ranked_result_limit("limit", request.limit)
     if not isinstance(request.rerank_depth, int) or isinstance(request.rerank_depth, bool):
         raise TypeError("rerank_depth must be a non-negative integer")
@@ -690,7 +708,8 @@ def search_with_evidence(
         request.graph_edge_kinds,
         request.graph_edge_predicates,
     )
-    native_context = _to_native_frozen_context(request.context)
+    collapse_json = validate_collapse(request.collapse)
+    query_vector_json = validate_query_vector(request.query_vector)
     native = self._native.search_with_evidence(
         request.query,
         native_context,
@@ -707,7 +726,8 @@ def search_with_evidence(
         hints=request.hints,
         ce_observations=request.ce_observations,
         ce_windows_json=ce_windows_json,
-        collapse_json=validate_collapse(request.collapse),
+        collapse_json=collapse_json,
+        query_vector_json=query_vector_json,
     )
     return _map_native_evidence_search(native)
 

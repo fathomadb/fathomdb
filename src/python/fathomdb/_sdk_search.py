@@ -18,6 +18,7 @@ from fathomdb.errors import (
 )
 from fathomdb.filter import Filter
 from fathomdb._sdk_grouping import map_native_grouping, validate_collapse
+from fathomdb._sdk_query_vector import validate_query_vector
 from fathomdb._sdk_ce import map_native_ce_observations, validate_ce_options
 
 # 0.8.20 Slice 15b fix-2 — reuse the read namespace's dataclass -> native
@@ -40,6 +41,7 @@ from fathomdb.types import (
     PerHitExplain,
     PropertyPredicate,
     QueryTrace,
+    QueryVectorInput,
     ReadContextV1,
     ReadView,
     SearchFilter,
@@ -691,6 +693,7 @@ def search(
     ce_observations: bool = False,
     ce_windows: CeWindowOptions | None = None,
     collapse: CollapseOptions | None = None,
+    query_vector: QueryVectorInput | None = None,
 ) -> SearchResult:
     # FIX-3: reject bool and non-int before the negative check.
     # bool is a subclass of int in Python so it passes isinstance(x, int);
@@ -736,6 +739,7 @@ def search(
     # path; lower to the SearchFilter sugar (typed-rejects a Json term, D3).
     if isinstance(filter, Filter):
         filter = filter.to_search_filter()
+    query_vector_json = validate_query_vector(query_vector)
     if filter is None:
         result = self._native.search(
             query,
@@ -755,6 +759,7 @@ def search(
             ce_observations=ce_observations,
             ce_windows_json=ce_windows_json,
             collapse_json=validate_collapse(collapse),
+            query_vector_json=query_vector_json,
         )
     else:
         result = self._native.search(
@@ -784,6 +789,7 @@ def search(
             ce_observations=ce_observations,
             ce_windows_json=ce_windows_json,
             collapse_json=validate_collapse(collapse),
+            query_vector_json=query_vector_json,
         )
     return _map_native_search_result(result)
 
@@ -836,6 +842,7 @@ def search_frozen(
     ce_observations: bool = False,
     ce_windows: CeWindowOptions | None = None,
     collapse: CollapseOptions | None = None,
+    query_vector: QueryVectorInput | None = None,
 ) -> SearchResult:
     if not isinstance(context, FrozenReadContextV1):
         raise TypeError(f"context must be a FrozenReadContextV1, got {type(context).__name__!r}")
@@ -883,7 +890,8 @@ def search_frozen(
         hints=hints,
         ce_observations=ce_observations,
         ce_windows_json=ce_windows_json,
-            collapse_json=validate_collapse(collapse),
+        collapse_json=validate_collapse(collapse),
+        query_vector_json=validate_query_vector(query_vector),
     )
     return _map_native_search_result(native)
 

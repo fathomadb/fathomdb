@@ -76,6 +76,7 @@ from fathomdb.types import (
     ProjectionSpec,
     ProjectionTarget,
     PropertyPredicate,
+    QueryVectorInput,
     ReadContextV1,
     ReadView,
     ResolvedEvidenceV1,
@@ -447,6 +448,7 @@ class Engine:
         ce_observations: bool = False,
         ce_windows: CeWindowOptions | None = None,
         collapse: CollapseOptions | None = None,
+        query_vector: QueryVectorInput | None = None,
     ) -> SearchResult:
         """Hybrid search with optional CE reranking and optional graph-BFS arm.
 
@@ -522,6 +524,7 @@ class Engine:
             ce_observations=ce_observations,
             ce_windows=ce_windows,
             collapse=collapse,
+            query_vector=query_vector,
         )
 
     def freeze_read_context(self, context: ReadContextV1) -> FrozenReadContextV1:
@@ -552,6 +555,7 @@ class Engine:
         ce_observations: bool = False,
         ce_windows: CeWindowOptions | None = None,
         collapse: CollapseOptions | None = None,
+        query_vector: QueryVectorInput | None = None,
     ) -> SearchResult:
         """Search under an Engine-authenticated frozen context.
 
@@ -580,6 +584,7 @@ class Engine:
             ce_observations=ce_observations,
             ce_windows=ce_windows,
             collapse=collapse,
+            query_vector=query_vector,
         )
 
     def search_with_evidence(

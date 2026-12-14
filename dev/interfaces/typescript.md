@@ -164,3 +164,44 @@ The helpers use one shared Rust kernel and call no model. See
   SQL before delivery and has no post-admission rejection stage, its exact
   known-work count is `0` (not a counterfactual census, not an estimate of
   SQL-filtered edges, and not group/quota/cap pruning).
+
+## Precomputed query vector delta (0.8.37 Slice 50)
+
+- **Exported TypeScript types (`src/ts/src/index.ts`, type-only exports):**
+  `QueryVectorRepresentation = "uncentered_normalized_f32"` and
+  `QueryVectorInput` (`{ profile?: string; embedderName: string;
+  embedderRevision: string; dimension: number; representation?:
+  QueryVectorRepresentation; values: readonly number[] }`). No runtime helper
+  function or governed operation is added (`63` live canonical operations
+  preserved).
+- **Supported & refused routes:** Optional `queryVector?: QueryVectorInput` is
+  accepted on `SearchOptions` (`Engine.search`), `FrozenSearchOptions`
+  (`Engine.searchFrozen`), and `EvidenceSearchRequestV1`
+  (`Engine.searchWithEvidence`), composing cleanly with `collapse` and
+  provider-free opens (`useDefaultEmbedder: false`). Passing `queryVector` to
+  `Engine.searchTextOnly` or `Engine.searchProjectedText` rejects with
+  `InvalidArgumentError`.
+- **Fail-closed validation & numerical contract:** Only the supported default
+  stored cohort (`profile: "default"` when omitted or explicit,
+  `"fathomdb-bge-small-en-v1.5"`,
+  `"5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"`, `dimension: 384`) is admitted.
+  `queryVector` is a closed object (`assertKnownKeys` rejects unknown fields,
+  arrays, and explicit `null`); `values` must be a JS `Array` of `384` finite
+  numbers without `Math.fround` (`f64 -> f32`) overflow, with positive finite
+  `f64` L2 norm within `1.0 ± 1e-4`. `-0` is canonicalized to `+0`; FathomDB
+  never silently renormalizes or subtracts `mean_vec` at the input boundary.
+  Empty `query` text still rejects with `WriteValidationError`; corrupt stored
+  `_fathomdb_embedder_profiles` metadata rejects with `StorageError`.
+- **Error precedence & authentication:** `Engine.searchFrozen` authenticates and
+  validates `FrozenReadContextV1` (`FrozenReadError`) BEFORE validating options
+  or `queryVector`. `Engine.searchWithEvidence` validates closed request keys,
+  checks `schemaVersion !== 1` (`EvidenceError`, reason
+  `"unsupported_schema_version"`), validates closed context keys, and
+  authenticates/validates `context` (mapping non-`ClosingError` failures to
+  `EvidenceError`, reason `"evidence_unavailable"`) BEFORE validating `query`,
+  options, or `queryVector`. Raw-SQL mutations of `_fathomdb_embedder_profiles`
+  invalidate prior frozen contexts and `EvidenceRefV1` tokens.
+- **Compatibility metadata, not provenance:** Profile identity fields select and
+  check compatibility with the stored profile; they do not cryptographically
+  prove how an external vector was computed, and provider-free queries never
+  mutate stored profiles or projection backlog state.

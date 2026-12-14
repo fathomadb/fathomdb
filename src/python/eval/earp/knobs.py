@@ -217,6 +217,20 @@ CATALOG: tuple[KnobEntry, ...] = (
         ),
     ),
     KnobEntry(
+        name="query_vector",
+        classification=KnobClass.SEMANTIC,
+        call_path="Engine.search(query_vector=)",
+        witness="query_trace.embedder_id",
+        reason=(
+            "Compatible caller-supplied precomputed query vector targeting the "
+            "stored default profile; enables dense vector retrieval without a "
+            "runtime embedder across ordinary, frozen, and evidence search routes "
+            "and alters dense candidate rankings. EARP v1 does not expose this "
+            "config key: its closed schema rejects it rather than forwarding an "
+            "unconverted JSON dict as QueryVectorInput."
+        ),
+    ),
+    KnobEntry(
         name="limit",
         classification=KnobClass.SEMANTIC,
         call_path="Engine.search(limit=)",

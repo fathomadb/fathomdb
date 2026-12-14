@@ -599,6 +599,7 @@ class Engine:
         ce_observations: bool = ...,
         ce_windows_json: str | None = ...,
         collapse_json: str | None = ...,
+        query_vector_json: str | None = ...,
     ) -> SearchResult: ...
     def search_with_evidence(
         self,
@@ -618,6 +619,7 @@ class Engine:
         ce_observations: bool = ...,
         ce_windows_json: str | None = ...,
         collapse_json: str | None = ...,
+        query_vector_json: str | None = ...,
     ) -> EvidenceSearchResultV1: ...
     def resolve_evidence(
         self,
@@ -703,6 +705,7 @@ class Engine:
         ce_observations: bool = ...,
         ce_windows_json: str | None = ...,
         collapse_json: str | None = ...,
+        query_vector_json: str | None = ...,
     ) -> SearchResult: ...
     def search_projected_text(
         self,

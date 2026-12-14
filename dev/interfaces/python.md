@@ -174,3 +174,42 @@ Private native JSON bridges do not add an engine method or model call.
   SQL before delivery and has no post-admission rejection stage, its exact
   known-work count is `0` (not a counterfactual census, not an estimate of
   SQL-filtered edges, and not group/quota/cap pruning).
+
+## Precomputed query vector delta (0.8.37 Slice 50)
+
+- **Exported types (`fathomdb.__all__` / `fathomdb.types`):**
+  `QueryVectorRepresentation = Literal["uncentered_normalized_f32"]` and frozen
+  `@dataclass(frozen=True, slots=True) QueryVectorInput(embedder_name: str,
+  embedder_revision: str, dimension: int, values: tuple[float, ...], profile:
+  str = "default", representation: QueryVectorRepresentation =
+  "uncentered_normalized_f32")`. No governed operation is added (`63` live
+  canonical operations preserved).
+- **Supported & excluded routes:** Optional `query_vector: QueryVectorInput |
+  None = None` is accepted on `Engine.search`, `Engine.search_frozen`, and
+  `EvidenceSearchRequestV1` (`Engine.search_with_evidence`), composing cleanly
+  with `collapse` and provider-free opens (`use_default_embedder=False`). It is
+  intentionally excluded from `Engine.search_text_only`,
+  `Engine.search_projected_text`, `graph.search_expand`, and
+  `Engine.search_expand_frozen`.
+- **Fail-closed validation & numerical contract:** Only the supported default
+  stored cohort (`profile="default"`, `"fathomdb-bge-small-en-v1.5"`,
+  `"5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"`, `dimension=384`) is admitted.
+  The wrapper and private `64 KiB` JSON bridge reject non-`QueryVectorInput`
+  values, unknown fields, booleans, non-sequence `values`, `NaN`/`±Inf`,
+  `float -> f32` overflow, zero norm, and `float64` L2 norm outside
+  `1.0 ± 1e-4` with `InvalidArgumentError`. `-0.0` is canonicalized to `+0.0`;
+  FathomDB never silently renormalizes or subtracts `mean_vec` at the input
+  boundary. Empty `query` text still raises `WriteValidationError`; corrupt
+  stored `_fathomdb_embedder_profiles` metadata raises `StorageError`.
+- **Error precedence & authentication:** `Engine.search_frozen` authenticates
+  and validates `FrozenReadContextV1` (`FrozenReadError`) BEFORE validating
+  options or `query_vector`. `Engine.search_with_evidence` checks
+  `schema_version != 1` (`EvidenceError`, reason `"unsupported_schema_version"`)
+  and authenticates/validates `context` (mapping non-`ClosingError` failures to
+  `EvidenceError`, reason `"evidence_unavailable"`) BEFORE validating options or
+  `query_vector`. Raw-SQL mutations of `_fathomdb_embedder_profiles` invalidate
+  prior frozen contexts and `EvidenceRefV1` tokens.
+- **Compatibility metadata, not provenance:** Profile identity fields select and
+  check compatibility with the stored profile; they do not cryptographically
+  prove how an external vector was computed, and provider-free queries never
+  mutate stored profiles or projection backlog state.

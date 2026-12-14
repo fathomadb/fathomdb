@@ -579,7 +579,9 @@ class Engine:
         max_relations: int = 100,
         max_work_units: int = 101,
     ) -> str: ...
-    def validate_frozen_read_context(self, context: FrozenReadContextV1) -> None: ...
+    def validate_frozen_read_context(
+        self, context: FrozenReadContextV1, graph_or_edge: bool = False
+    ) -> None: ...
     def search_frozen(
         self,
         query: str,

@@ -566,3 +566,79 @@ test("slice50 provider-free search matches provider baseline with collapse and h
     await noneEngine.close();
   }
 });
+
+test("slice50 graph-or-edge frozen drift precedes option and queryVector validation", async () => {
+  const dbPath = freshDbPath();
+  const engine = await Engine.open(dbPath, { useDefaultEmbedder: false });
+  try {
+    await engine.write([
+      {
+        kind: "Doc",
+        body: "alpha glacier beacon",
+        logicalId: "doc-1",
+        sourceId: "src:doc-1",
+        validFrom: 100,
+        validUntil: 4_000_000_000,
+        provenance: {
+          schemaVersion: 1,
+          role: "canonical",
+          artifactRevisionId: "rev-doc-1",
+          sourceVersionId: "sv:doc-1",
+        },
+      },
+    ]);
+    const frozen = await engine.freezeReadContext({
+      schemaVersion: 1,
+      view: { validAsOf: 1_700_000_000 },
+      eligibility: { kind: "Doc" },
+    });
+
+    // Disjoint edge write drifts GraphOrEdge surfaces while leaving SearchNoGraph valid.
+    await engine.write([
+      {
+        edge: {
+          kind: "supports",
+          from: "doc-1",
+          to: "doc-1",
+          sourceId: "src:edge-1",
+        },
+      },
+    ]);
+
+    // Positive contrast: non-graph searchFrozen succeeds.
+    const ok = await engine.searchFrozen("alpha", frozen, { useGraphArm: false });
+    assert.ok(ok.results.length > 0);
+
+    // (a) searchExpandFrozen with collapse fails closed with state_drifted first.
+    await assert.rejects(
+      engine.searchExpandFrozen("alpha", frozen, 1, {
+        collapse: { collapseBy: "doc_id" },
+      }),
+      (err: unknown) => err instanceof FrozenReadError && err.reason === "state_drifted",
+    );
+
+    // (b) searchFrozen with useGraphArm=true and invalid queryVector fails closed with state_drifted first.
+    const badQv = validQv({ values: new Array(DEFAULT_DIM).fill(0) });
+    await assert.rejects(
+      engine.searchFrozen("alpha", frozen, { useGraphArm: true, queryVector: badQv }),
+      (err: unknown) => err instanceof FrozenReadError && err.reason === "state_drifted",
+    );
+
+    // (c) searchWithEvidence with useGraphArm=true and collapse fails closed with evidence_unavailable first.
+    await assert.rejects(
+      engine.searchWithEvidence({
+        schemaVersion: 1,
+        query: "alpha",
+        context: frozen,
+        useGraphArm: true,
+        collapse: { collapseBy: "doc_id" },
+      }),
+      (err: unknown) =>
+        err instanceof EvidenceError &&
+        err.reason === "evidence_unavailable" &&
+        err.fieldPath === "/evidenceRef",
+    );
+  } finally {
+    await engine.close();
+  }
+});

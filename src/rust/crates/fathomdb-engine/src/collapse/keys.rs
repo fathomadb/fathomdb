@@ -13,10 +13,11 @@ impl Declarations {
     pub(crate) fn load(
         connection: &Connection,
         options: &CollapseOptions,
+        nodes_reachable: bool,
         edges_reachable: bool,
     ) -> Result<Self, EngineError> {
         options.validate()?;
-        let node = filterable(connection, "node", &options.collapse_by)?;
+        let node = nodes_reachable && filterable(connection, "node", &options.collapse_by)?;
         let edge = edges_reachable && filterable(connection, "edge", &options.collapse_by)?;
         if !node && !edge {
             return Err(EngineError::InvalidFilter {

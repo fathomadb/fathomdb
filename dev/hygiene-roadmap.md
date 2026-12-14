@@ -41,6 +41,7 @@ result was found in the supported query cells. **Critical: none established.**
 | 10 | Low | **Vector and ranking fidelity.** Exact-f32 Recall@10 was 0.933 baseline versus 0.931 candidate with differing index states; one required document moved from rank 2 to 3 without leaving top 10. | Control index mean/layout before attributing a version regression. |
 | 11 | Low | **Exceptional fallback truthfulness.** A poisoned lock can lose a precise refusal reason; legacy row-flattening and exceptional allocation/panic paths remain bounded concerns without a supported-path failure. | Re-audit if schema admission or these paths change. |
 | 12 | Low | **Comparator completeness.** Matched Mem0 speed, a same-SDK Rust baseline, some provider/model cells and external generated-answer quality lack qualified runs. | Qualify when a release or product claim depends on them. |
+| 13 | Low | **Legacy `0.6.0` AC coverage backlog (`0.8.37` AC audit).** Eight pre-existing `0.6.0` acceptance criteria lack active executable bindings or have drifted harnesses: `AC-014`, `AC-015`/`AC-016`, `AC-023a`/`AC-023b`, `AC-024b`, `AC-034c` (`dm-flakey` KVM binding), `AC-035`, `AC-045`, and `AC-050b`. | Triage for `0.8.39` / hygiene pass (bind, supersede, or formally retire each criterion). |
 
 **Evidence retention:** the three raw archives have verified copies outside the
 feature worktree but only on the same host. An off-host backup or reviewed

@@ -50,5 +50,5 @@ see [Contributing](../contributing/index.md). Package versions are omitted.
 <!-- source-sha256: scripts/agent-build.sh bae6ec55fe6cd875141e56df1c4386a3ef6e99caf2ede309642cc30294eb1f94 -->
 <!-- source-sha256: scripts/agent-lint.sh 2787b7f2fd867f0206d2f8b501ac8f5971d7a7803e253f6214b33c928de90591 -->
 <!-- source-sha256: scripts/agent-typecheck.sh 0f5ac7194180965b69da61ffeedadfc1748fa605946777f1cd2bf6442fc211a8 -->
-<!-- source-sha256: scripts/agent-test.sh e5a2272edfa9974bcbb7d8fdf37aff6e317925d85563942581ab68a3811d0e17 -->
+<!-- source-sha256: scripts/agent-test.sh 2fba92414d236e28f192d540a1c80be99ea781ad95e582a3dbbac7959e212bd1 -->
 <!-- source-sha256: scripts/agent-verify.sh 276e66a9d721ae80dd854040838a50cb4364c9330f261cd6fdeca25fec3106d0 -->

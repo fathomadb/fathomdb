@@ -550,6 +550,17 @@ def test_python_declarations_match_pre_move_baseline_with_approved_deltas() -> N
     query_vector_method_stub = "\n        query_vector_json: str | None = ...,"
     assert stub.count(query_vector_method_stub) == 3
     stub = stub.replace(query_vector_method_stub, "", 3)
+    # Reverse the approved 0.8.37 F-01 private frozen-preflight surface kwarg.
+    f01_validate_stub_new = (
+        "    def validate_frozen_read_context(\n"
+        "        self, context: FrozenReadContextV1, graph_or_edge: bool = False\n"
+        "    ) -> None: ...\n"
+    )
+    f01_validate_stub_old = (
+        "    def validate_frozen_read_context(self, context: FrozenReadContextV1) -> None: ...\n"
+    )
+    assert stub.count(f01_validate_stub_new) == 1
+    stub = stub.replace(f01_validate_stub_new, f01_validate_stub_old, 1)
     # Reverse only the approved S40B private native bridge field/kwargs.
     grouping_receipt_stub = "    grouping_json: str | None\n"
     collapse_method_stub = "\n        collapse_json: str | None = ...,"

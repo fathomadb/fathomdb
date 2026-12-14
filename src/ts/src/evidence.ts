@@ -926,7 +926,11 @@ export async function searchWithEvidence(nativeEngine: NativeEngine, request: Ev
     let nativeContext: ReturnType<typeof nativeFrozenContext>;
     try {
       nativeContext = nativeFrozenContext(request.context);
-      await intercept(() => nativeEngine.validateFrozenReadContext(nativeContext));
+      const graphOrEdge =
+        request !== null &&
+        typeof request === "object" &&
+        (request as { useGraphArm?: unknown }).useGraphArm === true;
+      await intercept(() => nativeEngine.validateFrozenReadContext(nativeContext, graphOrEdge));
     } catch (error) {
       if (error instanceof ClosingError) throw error;
       if (error instanceof EvidenceError) throw error;

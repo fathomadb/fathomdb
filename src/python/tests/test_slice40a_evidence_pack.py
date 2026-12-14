@@ -156,3 +156,27 @@ def test_user_iterator_exception_is_not_swallowed() -> None:
         yield item("x")
     with pytest.raises(RuntimeError,match="caller iterator failure"):
         f.pack_evidence(broken(),f.EvidencePackOptions(1))
+
+
+def test_pack_evidence_rejects_strings_bytes_mappings_and_non_iterable_getitem() -> None:
+    class NonIterableGetItem:
+        def __getitem__(self, key: int) -> f.EvidencePackInput:
+            raise KeyError(key)
+
+    for bad_inputs in [
+        "",
+        "abc",
+        b"",
+        bytearray(),
+        memoryview(b""),
+        {},
+        {"a": item("x")},
+        123,
+        NonIterableGetItem(),
+    ]:
+        with pytest.raises(InvalidArgumentError):
+            f.pack_evidence(bad_inputs, f.EvidencePackOptions(64))  # type: ignore[arg-type]
+
+    # Generator input remains supported.
+    packed = f.pack_evidence((item(s) for s in ["alpha", "beta"]), f.EvidencePackOptions(64))
+    assert packed.text == "[e1]\nalpha\n\n[e2]\nbeta"

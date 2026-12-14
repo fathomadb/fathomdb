@@ -1301,7 +1301,11 @@ export async function freezeReadContext(nativeEngine: NativeEngine, context: Rea
 
 export async function searchFrozen(nativeEngine: NativeEngine, query: string, context: FrozenReadContextV1, options: FrozenSearchOptions = {}): Promise<SearchResult> {
     const nativeContext = nativeFrozenContext(context);
-    await intercept(() => nativeEngine.validateFrozenReadContext(nativeContext));
+    const graphOrEdge =
+      options !== null &&
+      typeof options === "object" &&
+      (options as { useGraphArm?: unknown }).useGraphArm === true;
+    await intercept(() => nativeEngine.validateFrozenReadContext(nativeContext, graphOrEdge));
     validateFfiString(query);
     validateReadContext(context.context);
     assertKnownKeys(
@@ -1397,7 +1401,7 @@ export async function searchFrozen(nativeEngine: NativeEngine, query: string, co
 
 export async function searchExpandFrozen(nativeEngine: NativeEngine, query: string, context: FrozenReadContextV1, depth: number, options: SearchExpandOptions = {}): Promise<SearchExpandResult> {
     const nativeContext = nativeFrozenContext(context);
-    await intercept(() => nativeEngine.validateFrozenReadContext(nativeContext));
+    await intercept(() => nativeEngine.validateFrozenReadContext(nativeContext, true));
     validateFfiString(query);
     validateReadContext(context.context);
     assertKnownKeys(

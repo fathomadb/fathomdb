@@ -344,7 +344,8 @@ fn vector_group_alternatives_survive_hamming_sq8_and_exact_f32_recuts() {
             }
             let options = crate::CollapseOptions::new("parent").unwrap();
             let declarations =
-                crate::collapse::keys::Declarations::load(&connection, &options, true).unwrap();
+                crate::collapse::keys::Declarations::load(&connection, &options, true, true)
+                    .unwrap();
             let scope = crate::scope::ScopePredicate::unscoped();
             let input = crate::collapse::sources::LexicalInput {
                 expression: "needle",
@@ -1187,7 +1188,7 @@ fn grouped_vector_preflight_refuses_corrupt_or_oversized_quant_mode_before_load_
     let connection = rusqlite::Connection::open(&path).unwrap();
     let options = crate::CollapseOptions::new("parent").unwrap();
     let declarations =
-        crate::collapse::keys::Declarations::load(&connection, &options, true).unwrap();
+        crate::collapse::keys::Declarations::load(&connection, &options, true, true).unwrap();
     let scope = crate::scope::ScopePredicate::unscoped();
     let input = crate::collapse::sources::LexicalInput {
         expression: "quantguardneedle",
@@ -2079,7 +2080,7 @@ fn grouped_exact_100000_observation_cap_has_no_lookahead_on_lexical_and_vector_s
     let mut connection = rusqlite::Connection::open(&path).unwrap();
     let options = crate::CollapseOptions::new("parent").unwrap();
     let declarations =
-        crate::collapse::keys::Declarations::load(&connection, &options, true).unwrap();
+        crate::collapse::keys::Declarations::load(&connection, &options, true, true).unwrap();
     let scope = crate::scope::ScopePredicate::unscoped();
     let query_vec = EightDim.embed("exactcap100k").unwrap();
 
@@ -2345,7 +2346,7 @@ fn grouped_no_default_cpv_lookup_and_envelope_overflow_and_cancellation() {
     // Cancellation witness: SQLite progress-handler interrupt cancels grouped query cleanly without panic.
     let options = CollapseOptions::new("parent").unwrap();
     let declarations =
-        crate::collapse::keys::Declarations::load(&connection, &options, true).unwrap();
+        crate::collapse::keys::Declarations::load(&connection, &options, true, true).unwrap();
     let scope = crate::scope::ScopePredicate::unscoped();
     let input = crate::collapse::sources::LexicalInput {
         expression: "nodefaultcpvneedle",
@@ -2382,5 +2383,295 @@ fn grouped_no_default_cpv_lookup_and_envelope_overflow_and_cancellation() {
         ),
         "interrupted SQLite connection must fail closed with OperationInterrupted"
     );
+    engine.close().unwrap();
+}
+
+#[test]
+fn f02_reachable_class_declaration_and_pre_embed_filter_validation() {
+    use crate::{
+        CollapseOptions, Engine, EngineError, InitialState, PreparedWrite, ProjectionFts,
+        ProjectionRole, ProjectionSpec, PropertyEntityClass, ReadView, SearchFilter, SourceId,
+        TestEmbedderChoice,
+    };
+    use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    struct CountingEmbedder(Arc<AtomicUsize>);
+    impl Embedder for CountingEmbedder {
+        fn identity(&self) -> EmbedderIdentity {
+            EmbedderIdentity::new("counting-f02", "1", 8)
+        }
+        fn embed(&self, _input: &str) -> Result<Vector, EmbedderError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        }
+    }
+
+    let embed_calls = Arc::new(AtomicUsize::new(0));
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open_with_test_choice_for_test(
+        dir.path().join("f02-reachable-class.sqlite"),
+        TestEmbedderChoice::Caller(Arc::new(CountingEmbedder(Arc::clone(&embed_calls)))),
+    )
+    .unwrap()
+    .engine;
+
+    engine
+        .configure_projections(
+            &[
+                ProjectionSpec {
+                    name: "edge_only_key".into(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    source: None,
+                    fts: None,
+                    vector: None,
+                    entity_class: PropertyEntityClass::Edge,
+                },
+                ProjectionSpec {
+                    name: "node_only_key".into(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    source: None,
+                    fts: None,
+                    vector: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+                ProjectionSpec {
+                    name: "title".into(),
+                    roles: BTreeSet::from([ProjectionRole::Searchable]),
+                    source: None,
+                    fts: Some(ProjectionFts { tokenizer: None }),
+                    vector: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+            ],
+            &[],
+        )
+        .unwrap();
+
+    engine
+        .write(&[PreparedWrite::Node {
+            kind: "note".into(),
+            body: "needle alpha body".into(),
+            source_id: SourceId::new("src-f02").unwrap(),
+            logical_id: Some("n1".into()),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(BTreeMap::from([
+                ("node_only_key".into(), PropertyValue::String("g1".into())),
+                ("title".into(), PropertyValue::String("needle title".into())),
+            ])),
+        }])
+        .unwrap();
+    engine.drain(30_000).unwrap();
+    embed_calls.store(0, Ordering::SeqCst);
+
+    // (a) Edge-only Filterable key + source_type="note" (only nodes reachable) -> InvalidFilter, 0 embeds.
+    let err_a = engine
+        .search_reranked_view_with_ce_options(
+            "needle",
+            Some(SearchFilter { source_type: Some("note".into()), ..SearchFilter::default() }),
+            0,
+            false,
+            0.3,
+            0,
+            false,
+            &ReadView::default(),
+            10,
+            None,
+            &crate::GraphArmOptions::default(),
+            false,
+            &crate::CeSearchOptions::default(),
+            Some(&CollapseOptions::new("edge_only_key").unwrap()),
+        )
+        .unwrap_err();
+    assert!(matches!(err_a, EngineError::InvalidFilter { .. }), "got {err_a:?}");
+    assert_eq!(embed_calls.load(Ordering::SeqCst), 0);
+
+    // (b1) Node-only Filterable key + source_type="edge_fact" on hybrid -> InvalidFilter, 0 embeds.
+    let err_b1 = engine
+        .search_reranked_view_with_ce_options(
+            "needle",
+            Some(SearchFilter { source_type: Some("edge_fact".into()), ..SearchFilter::default() }),
+            0,
+            false,
+            0.3,
+            0,
+            false,
+            &ReadView::default(),
+            10,
+            None,
+            &crate::GraphArmOptions::default(),
+            false,
+            &crate::CeSearchOptions::default(),
+            Some(&CollapseOptions::new("node_only_key").unwrap()),
+        )
+        .unwrap_err();
+    assert!(matches!(err_b1, EngineError::InvalidFilter { .. }), "got {err_b1:?}");
+    assert_eq!(embed_calls.load(Ordering::SeqCst), 0);
+
+    // (b2) Node-only Filterable key + source_type="edge_fact" on text-only -> InvalidFilter.
+    let err_b2 = engine
+        .search_text_only_filtered_with_snippets(
+            "needle",
+            Some(SearchFilter { source_type: Some("edge_fact".into()), ..SearchFilter::default() }),
+            &ReadView::default(),
+            10,
+            None,
+            Some(&CollapseOptions::new("node_only_key").unwrap()),
+        )
+        .unwrap_err();
+    assert!(matches!(err_b2, EngineError::InvalidFilter { .. }), "got {err_b2:?}");
+
+    // (b3) Node-only Filterable key + source_type="edge_fact" on search_projected_text -> InvalidFilter.
+    let err_b3 = engine
+        .search_projected_text_with_limit(
+            "needle",
+            "title",
+            Some(SearchFilter { source_type: Some("edge_fact".into()), ..SearchFilter::default() }),
+            &ReadView::default(),
+            10,
+            Some(&CollapseOptions::new("node_only_key").unwrap()),
+        )
+        .unwrap_err();
+    assert!(matches!(err_b3, EngineError::InvalidFilter { .. }), "got {err_b3:?}");
+
+    // (c) Valid collapse + undeclared filter attribute -> InvalidFilter BEFORE embedder inference.
+    let err_c = engine
+        .search_reranked_view_with_ce_options(
+            "needle",
+            Some(SearchFilter {
+                attributes: vec![("undeclared_attr".into(), "x".into())],
+                ..SearchFilter::default()
+            }),
+            0,
+            false,
+            0.3,
+            0,
+            false,
+            &ReadView::default(),
+            10,
+            None,
+            &crate::GraphArmOptions::default(),
+            false,
+            &crate::CeSearchOptions::default(),
+            Some(&CollapseOptions::new("node_only_key").unwrap()),
+        )
+        .unwrap_err();
+    assert!(matches!(err_c, EngineError::InvalidFilter { .. }), "got {err_c:?}");
+    assert_eq!(embed_calls.load(Ordering::SeqCst), 0);
+
+    engine.close().unwrap();
+}
+
+#[test]
+fn f03_grouped_ce_windows_fails_closed_when_reranker_offline() {
+    use crate::{
+        CeSearchOptions, CeWindowOptions, CollapseOptions, Engine, EngineError, InitialState,
+        PreparedWrite, ProjectionRole, ProjectionSpec, PropertyEntityClass, ReadView, SourceId,
+        TestEmbedderChoice,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open_with_test_choice_for_test(
+        dir.path().join("f03-offline-ce-windows.sqlite"),
+        TestEmbedderChoice::Caller(Arc::new(fathomdb_embedder::NoopEmbedder::default())),
+    )
+    .unwrap()
+    .engine;
+
+    engine
+        .configure_projections(
+            &[ProjectionSpec {
+                name: "parent".into(),
+                roles: BTreeSet::from([ProjectionRole::Filterable]),
+                source: None,
+                fts: None,
+                vector: None,
+                entity_class: PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .unwrap();
+
+    let writes: Vec<_> = (0..4)
+        .map(|i| PreparedWrite::Node {
+            kind: "note".into(),
+            body: format!("glacier beacon group {i}"),
+            source_id: SourceId::new("src-f03").unwrap(),
+            logical_id: Some(format!("doc-{i}")),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(BTreeMap::from([(
+                "parent".into(),
+                PropertyValue::String(format!("g-{i}")),
+            )])),
+        })
+        .collect();
+    engine.write(&writes).unwrap();
+    engine.drain(30_000).unwrap();
+
+    // (a) 4 matching groups, pool_n = 4, max_total_pairs = 2 -> InvalidArgument even without reranker.
+    let err_a = engine
+        .search_reranked_view_with_ce_options(
+            "glacier",
+            None,
+            4,
+            false,
+            0.3,
+            4,
+            false,
+            &ReadView::default(),
+            10,
+            None,
+            &crate::GraphArmOptions::default(),
+            false,
+            &CeSearchOptions {
+                observations: false,
+                windows: Some(CeWindowOptions { max_windows: 2, max_total_pairs: 2 }),
+            },
+            Some(&CollapseOptions::new("parent").unwrap()),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err_a, EngineError::InvalidArgument { .. }),
+        "expected InvalidArgument for pool_n=4 > max_total_pairs=2 offline, got {err_a:?}"
+    );
+
+    // (b) 0 hits + 4097-byte query + CeWindowOptions::default() -> InvalidArgument even without reranker.
+    let oversized_query = "q".repeat(4097);
+    let err_b = engine
+        .search_reranked_view_with_ce_options(
+            &oversized_query,
+            None,
+            4,
+            false,
+            0.3,
+            4,
+            false,
+            &ReadView::default(),
+            10,
+            None,
+            &crate::GraphArmOptions::default(),
+            false,
+            &CeSearchOptions {
+                observations: false,
+                windows: Some(CeWindowOptions { max_windows: 2, max_total_pairs: 160 }),
+            },
+            Some(&CollapseOptions::new("parent").unwrap()),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err_b, EngineError::InvalidArgument { .. }),
+        "expected InvalidArgument for 4097B query on 0-hit grouped ce_windows, got {err_b:?}"
+    );
+
     engine.close().unwrap();
 }

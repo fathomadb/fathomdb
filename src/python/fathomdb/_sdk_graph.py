@@ -769,7 +769,7 @@ def search_expand_frozen(
     if not isinstance(context, FrozenReadContextV1):
         raise TypeError(f"context must be a FrozenReadContextV1, got {type(context).__name__!r}")
     native_context = _to_native_frozen_context(context)
-    self._native.validate_frozen_read_context(native_context)
+    self._native.validate_frozen_read_context(native_context, True)
     if not isinstance(depth, int) or isinstance(depth, bool):
         raise TypeError("depth must be an integer in 0..=3")
     if not 0 <= depth <= 3:

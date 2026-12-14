@@ -486,7 +486,8 @@ if [ -n "$python_bin" ] && "$python_bin" -c 'import pytest' >/dev/null 2>&1; the
     tests/experiments/test_slice25_mcp_driver.py
     tests/experiments/test_slice30_ws2.py
     tests/experiments/test_slice35_virtual_mutation_audit.py
-    tests/experiments/test_slice40_ws2.py)
+    tests/experiments/test_slice40_ws2.py
+    experiments/tests/test_slice60_checkpoints.py)
 else
   experiment_track_runner_skip_reason="pytest not installed"
 fi
@@ -552,8 +553,9 @@ run_tier_suite heavy test-heavy-engine-slice-suites bash -c '
   cargo test --locked --release --jobs 1 -p fathomdb-engine --no-default-features --features cuda-pool-observer --lib cuda_pool_observation::tests:: -- --test-threads=1
   cargo test --locked --release --no-run -p fathomdb-engine --no-default-features --features slice50-measurement,slice30-observer --lib
   cargo test --locked --release --jobs 1 -p fathomdb-engine --no-default-features --features slice50-measurement,slice30-observer --lib search::paired50_tests:: -- --test-threads=1 --nocapture
-  cargo test --locked --release --no-run -p fathomdb-engine --features slice30-observer,test-hooks --test slice30_g_observer
+  cargo test --locked --release --no-run -p fathomdb-engine --features slice30-observer,test-hooks --test slice30_g_observer --test slice50_query_vector
   cargo test --locked --release --jobs 1 -p fathomdb-engine --features slice30-observer,test-hooks --test slice30_g_observer -- --test-threads=1 --nocapture
+  cargo test --locked --release --jobs 1 -p fathomdb-engine --features slice30-observer,test-hooks --test slice50_query_vector slice30_observer_records_not_run_precomputed_query_vector_without_dispatch -- --test-threads=1
   cargo test --locked --release --no-run -p fathomdb-engine --no-default-features --features slice30-observer,test-hooks --lib --test slice30_d_suite --test slice30_d_overlap --example slice30_d_measure
   cargo test --locked --release --jobs 1 -p fathomdb-engine --no-default-features --features slice30-observer,test-hooks --lib slice30_observer::transport_tests:: -- --test-threads=1
   cargo test --locked --release --jobs 1 -p fathomdb-engine --no-default-features --features slice30-observer,test-hooks --test slice30_d_suite --test slice30_d_overlap --example slice30_d_measure -- --test-threads=1

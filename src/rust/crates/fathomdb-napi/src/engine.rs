@@ -498,10 +498,18 @@ impl Engine {
 
     /// Validate a frozen context before JavaScript converts dynamic controls.
     #[napi]
-    pub async fn validate_frozen_read_context(&self, context: FrozenReadContextV1) -> Result<()> {
+    pub async fn validate_frozen_read_context(
+        &self,
+        context: FrozenReadContextV1,
+        graph_or_edge: Option<bool>,
+    ) -> Result<()> {
         let context = frozen_context_to_rust(context)?;
         let engine = Arc::clone(&self.inner);
-        call_engine(move || engine.validate_frozen_read_context_for_binding(&context)).await
+        let graph_or_edge = graph_or_edge.unwrap_or(false);
+        call_engine(move || {
+            engine.validate_frozen_read_context_for_binding_surface(&context, graph_or_edge)
+        })
+        .await
     }
 
     /// Execute one canonical JSON graph-expansion request.
@@ -587,17 +595,19 @@ impl Engine {
     ) -> Result<SearchResult> {
         let context = frozen_context_to_rust(context)?;
         let engine = Arc::clone(&self.inner);
+        let graph_arm = use_graph_arm.unwrap_or(false);
         let check_engine = Arc::clone(&engine);
         let check_context = context.clone();
-        call_engine(move || check_engine.validate_frozen_read_context_for_binding(&check_context))
-            .await?;
+        call_engine(move || {
+            check_engine.validate_frozen_read_context_for_binding_surface(&check_context, graph_arm)
+        })
+        .await?;
         let ce_options = ce_options_from_json(ce_observations, ce_windows_json)?;
         let collapse =
             collapse_options_from_json(collapse_json.as_deref()).map_err(engine_error_to_napi)?;
         let query_vector =
             query_vector_from_json(query_vector_json.as_deref()).map_err(engine_error_to_napi)?;
         let depth = usize::try_from(rerank_depth.unwrap_or(0)).unwrap_or(usize::MAX);
-        let graph_arm = use_graph_arm.unwrap_or(false);
         let alpha = alpha.unwrap_or(0.3);
         let pool_n =
             pool_n.map(|value| usize::try_from(value).unwrap_or(usize::MAX)).unwrap_or(depth);
@@ -655,10 +665,13 @@ impl Engine {
                 field_path: "/evidenceRef".to_string(),
             }))
         })?;
+        let graph_arm = use_graph_arm.unwrap_or(false);
         let check_engine = Arc::clone(&engine);
         let check_context = context.clone();
         call_engine(move || {
-            match check_engine.validate_frozen_read_context_for_binding(&check_context) {
+            match check_engine
+                .validate_frozen_read_context_for_binding_surface(&check_context, graph_arm)
+            {
                 Ok(()) => Ok(()),
                 Err(RustEngineError::Closing) => Err(RustEngineError::Closing),
                 Err(_) => Err(RustEngineError::Evidence(fathomdb_engine::EvidenceErrorV1 {
@@ -792,7 +805,7 @@ impl Engine {
             let check_engine = Arc::clone(&engine);
             let check_context = context.clone();
             call_engine(move || {
-                check_engine.validate_frozen_read_context_for_binding(&check_context)
+                check_engine.validate_frozen_read_context_for_binding_surface(&check_context, true)
             })
             .await?;
             refuse_expand_collapse(collapse_json.as_deref()).map_err(engine_error_to_napi)?;

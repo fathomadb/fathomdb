@@ -401,19 +401,28 @@ fn read_search_in_tx<C: SearchOriginCapture>(
     if let Some((canonical, profile)) = validated_precomputed.as_ref() {
         capture.record_query_vector_binding(canonical.vector_hash(), profile.profile_mean_hash);
     }
+    let nodes_reachable =
+        filter.is_none_or(|filter| filter.source_type.as_deref() != Some("edge_fact"));
+    let edges_reachable = filter.is_none_or(|filter| {
+        filter.attributes.is_empty()
+            && filter.property_predicates.is_empty()
+            && filter.source_type.as_deref().is_none_or(|source_type| source_type == "edge_fact")
+    });
     let grouping_declarations = collapse
         .map(|options| {
             options.validate_view(&view.view)?;
             crate::collapse::keys::Declarations::load(
                 &tx,
                 options,
-                filter.is_none_or(|filter| {
-                    filter.attributes.is_empty() && filter.property_predicates.is_empty()
-                }),
+                nodes_reachable,
+                edges_reachable,
             )
         })
         .transpose()
         .map_err(SearchReaderError::Evidence)?;
+    if let Some(filter) = filter {
+        validate_filter_attributes_on_snapshot(&tx, filter)?;
+    }
     let (compiled, query_vector) = if let Some(runtime) = frozen_query_runtime {
         owned_compiled = compile_text_query_with(raw_query, stop_words);
         if let Some((canonical, _)) = validated_precomputed.as_ref() {
@@ -447,9 +456,6 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         let observation = crate::slice30_observer::span("observer_snapshot_capture");
         let authority = frozen_read::slice30_authority_for_test(&tx);
         observation.snapshot_result(&authority, &view, cursor);
-    }
-    if let Some(filter) = filter {
-        validate_filter_attributes_on_snapshot(&tx, filter)?;
     }
     let has_source_dependencies = dependency_closure::has_source_dependencies(&tx, scope)?;
     let history_incomplete = if (view.view.include_superseded || view.view.include_inactive)

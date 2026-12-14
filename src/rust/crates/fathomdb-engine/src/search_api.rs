@@ -37,18 +37,28 @@ impl Engine {
         &self,
         frozen: &FrozenReadContextV1,
     ) -> Result<(), EngineError> {
+        self.validate_frozen_read_context_for_binding_surface(frozen, false)
+    }
+
+    /// Binding-only preflight parameterized by whether the consuming surface
+    /// touches graph/edge state (`GraphOrEdge`) or node-only preflight (`Preflight`).
+    #[doc(hidden)]
+    pub fn validate_frozen_read_context_for_binding_surface(
+        &self,
+        frozen: &FrozenReadContextV1,
+        graph_or_edge: bool,
+    ) -> Result<(), EngineError> {
         let _operation = self.ensure_open()?;
         let scope = self.scope_predicate();
         let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
         let connection = connection.as_ref().ok_or(EngineError::Closing)?;
         let binding = frozen_read::authenticate(connection, frozen, &scope)?;
-        frozen_read::validate_snapshot(
-            connection,
-            &frozen.context,
-            &binding,
-            &scope,
-            frozen_read::ReadSurface::Preflight,
-        )?;
+        let surface = if graph_or_edge {
+            frozen_read::ReadSurface::GraphOrEdge
+        } else {
+            frozen_read::ReadSurface::Preflight
+        };
+        frozen_read::validate_snapshot(connection, &frozen.context, &binding, &scope, surface)?;
         Ok(())
     }
 

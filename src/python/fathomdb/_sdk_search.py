@@ -847,7 +847,7 @@ def search_frozen(
     if not isinstance(context, FrozenReadContextV1):
         raise TypeError(f"context must be a FrozenReadContextV1, got {type(context).__name__!r}")
     native_context = _to_native_frozen_context(context)
-    self._native.validate_frozen_read_context(native_context)
+    self._native.validate_frozen_read_context(native_context, use_graph_arm is True)
     if not isinstance(rerank_depth, int) or isinstance(rerank_depth, bool):
         raise TypeError("rerank_depth must be a non-negative integer")
     if rerank_depth < 0:

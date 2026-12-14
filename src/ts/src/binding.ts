@@ -960,7 +960,10 @@ export interface NativeEngine {
   readMutationProjectionStatus(request: unknown): Promise<NativeMutationProjectionStatusV1>;
   readEmbeddingReadiness(): Promise<NativeEmbeddingReadiness>;
   freezeReadContext(context: NativeReadContextV1): Promise<NativeFrozenReadContextV1>;
-  validateFrozenReadContext(context: NativeFrozenReadContextV1): Promise<void>;
+  validateFrozenReadContext(
+    context: NativeFrozenReadContextV1,
+    graphOrEdge?: boolean,
+  ): Promise<void>;
   graphExpand(requestJson: string): Promise<string>;
   traceDependency(
     rootRevisionId: string,

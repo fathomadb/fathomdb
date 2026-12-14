@@ -667,7 +667,9 @@ def search_with_evidence(
         )
     try:
         native_context = _to_native_frozen_context(request.context)
-        self._native.validate_frozen_read_context(native_context)
+        self._native.validate_frozen_read_context(
+            native_context, getattr(request, "use_graph_arm", False) is True
+        )
     except ClosingError:
         raise
     except EngineError as err:

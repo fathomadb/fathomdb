@@ -1692,13 +1692,22 @@ jobs:
         run: |
           cargo test -p fathomdb-engine --features default-embedder \
             --test eu5b_lockflip
+      - name: Network-hitting Slice 50 query-vector tests (engine, sdk, mcp)
+        run: |
+          cargo test -p fathomdb-engine --features default-embedder \
+            --test slice50_query_vector real_default_embedder_capture_matches_reopen_none_search_frozen_and_evidence
+          cargo test -p fathomdb-sdk --features default-embedder \
+            --test slice50_query_vector sdk_default_embedder_capture_matches_reopen_none_equality
+          cargo test -p fathomdb-mcp --features default-embedder \
+            --test slice50_query_vector default_embedder_capture_and_provider_free_reopen_match_exactly
       - name: Network-hitting Python SDK tests
         run: |
           .venv/bin/python -m pytest \
             src/python/tests/test_use_default_embedder.py \
             src/python/tests/test_embed.py \
             src/python/tests/test_functional_graph_arm.py::test_edge_body_enables_edge_fact_seeding \
-            src/python/tests/test_slice20c_flush_barrier.py::test_a_no_embedder_session_leaves_an_enrolled_kinds_write_recoverable
+            src/python/tests/test_slice20c_flush_barrier.py::test_a_no_embedder_session_leaves_an_enrolled_kinds_write_recoverable \
+            src/python/tests/test_slice50_query_vector.py::test_real_db_provider_free_matches_provider_baseline_collapse_and_backlog
       - name: Network-hitting EU-5b tests (cli warm-cache)
         run: |
           cargo test -p fathomdb-cli --features default-embedder \

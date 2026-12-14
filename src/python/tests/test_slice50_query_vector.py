@@ -24,6 +24,7 @@ from fathomdb import (
     QueryVectorInput,
     ReadContextV1,
     ReadView,
+    SearchFilter,
     read,
 )
 from fathomdb._sdk_query_vector import validate_query_vector
@@ -606,3 +607,78 @@ def test_real_db_provider_free_matches_provider_baseline_collapse_and_backlog(
     finally:
         conn.close()
     assert profile_after == profile_before
+
+
+def test_graph_or_edge_frozen_drift_precedes_option_and_query_vector_validation(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "py-s50-graph-drift.sqlite"
+    engine = Engine.open(str(db_path), use_default_embedder=False)
+    try:
+        engine.write(
+            [
+                {
+                    "kind": "Doc",
+                    "body": "alpha glacier beacon",
+                    "logical_id": "doc-1",
+                    "source_id": "src-doc-1",
+                    "valid_from": 100,
+                    "valid_until": 4_000_000_000,
+                    "provenance": {
+                        "schema_version": 1,
+                        "role": "canonical",
+                        "artifact_revision_id": "rev-doc-1",
+                        "source_version_id": "sv-doc-1",
+                    },
+                }
+            ]
+        )
+        frozen = engine.freeze_read_context(
+            ReadContextV1(
+                view=ReadView(valid_as_of=1_700_000_000),
+                eligibility=SearchFilter(kind="Doc"),
+            )
+        )
+        # Disjoint edge write drifts GraphOrEdge surfaces while leaving SearchNoGraph valid.
+        engine.write(
+            [
+                {
+                    "edge": {
+                        "kind": "supports",
+                        "from": "doc-1",
+                        "to": "doc-1",
+                        "source_id": "src-edge-1",
+                    }
+                }
+            ]
+        )
+
+        # Positive contrast: non-graph search_frozen succeeds.
+        ok = engine.search_frozen("alpha", frozen, use_graph_arm=False)
+        assert ok.results
+
+        # (a) search_expand_frozen with collapse fails closed with StateDrifted first.
+        with pytest.raises(FrozenReadError) as expand_exc:
+            engine.search_expand_frozen("alpha", frozen, 1, collapse=CollapseOptions("doc_id"))
+        assert expand_exc.value.reason == "state_drifted"
+
+        # (b) search_frozen with use_graph_arm=True and bad query_vector fails closed with StateDrifted first.
+        bad_qv = _valid_qv(tuple([0.0] * DEFAULT_DIM))
+        with pytest.raises(FrozenReadError) as frozen_exc:
+            engine.search_frozen("alpha", frozen, use_graph_arm=True, query_vector=bad_qv)
+        assert frozen_exc.value.reason == "state_drifted"
+
+        # (c) search_with_evidence with use_graph_arm=True and collapse fails closed with EvidenceUnavailable first.
+        with pytest.raises(EvidenceError) as ev_exc:
+            engine.search_with_evidence(
+                EvidenceSearchRequestV1(
+                    query="alpha",
+                    context=frozen,
+                    use_graph_arm=True,
+                    collapse=CollapseOptions("doc_id"),
+                )
+            )
+        assert ev_exc.value.reason == "evidence_unavailable"
+        assert ev_exc.value.field_path == "/evidenceRef"
+    finally:
+        engine.close()

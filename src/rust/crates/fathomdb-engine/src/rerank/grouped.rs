@@ -18,6 +18,12 @@ pub(crate) fn score(
     if bodies.len() > 160 {
         return Err(crate::collapse::bound_error());
     }
+    if let Some(windows) = windows {
+        windows.validate()?;
+        if query.len() > 4096 || bodies.len() > windows.max_total_pairs as usize {
+            return Err(crate::collapse::bound_error());
+        }
+    }
     #[cfg(any(test, feature = "test-hooks"))]
     if let Some(scorer) = test_ce_scorers().lock().ok().and_then(|map| map.get(query).cloned()) {
         return score_with(&ClosureCeScorer(scorer), query, bodies, windows);

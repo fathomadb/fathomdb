@@ -501,14 +501,18 @@ impl PyEngine {
     }
 
     /// Validate a frozen context before Python converts dynamic controls.
+    #[pyo3(signature = (context, graph_or_edge=false))]
     fn validate_frozen_read_context(
         &self,
         py: Python<'_>,
         context: &PyFrozenReadContextV1,
+        graph_or_edge: bool,
     ) -> PyResult<()> {
         let engine = Arc::clone(&self.inner);
         let context = context.inner.clone();
-        call_engine(py, move || engine.validate_frozen_read_context_for_binding(&context))
+        call_engine(py, move || {
+            engine.validate_frozen_read_context_for_binding_surface(&context, graph_or_edge)
+        })
     }
 
     /// Execute one canonical JSON graph-expansion request.
@@ -589,7 +593,8 @@ impl PyEngine {
         let check_engine = Arc::clone(&engine);
         let check_context = context.clone();
         call_engine(py, move || {
-            check_engine.validate_frozen_read_context_for_binding(&check_context)
+            check_engine
+                .validate_frozen_read_context_for_binding_surface(&check_context, use_graph_arm)
         })?;
         let ce_options = ce_options_from_json(ce_observations, ce_windows_json)?;
         let collapse = collapse_options_from_json(collapse_json).map_err(engine_error_to_py)?;
@@ -658,7 +663,9 @@ impl PyEngine {
         let check_engine = Arc::clone(&engine);
         let check_context = context.inner.clone();
         call_engine(py, move || {
-            match check_engine.validate_frozen_read_context_for_binding(&check_context) {
+            match check_engine
+                .validate_frozen_read_context_for_binding_surface(&check_context, use_graph_arm)
+            {
                 Ok(()) => Ok(()),
                 Err(RustEngineError::Closing) => Err(RustEngineError::Closing),
                 Err(_) => Err(RustEngineError::Evidence(fathomdb_engine::EvidenceErrorV1 {
@@ -797,7 +804,7 @@ impl PyEngine {
             let check_engine = Arc::clone(&engine);
             let check_context = context.clone();
             call_engine(py, move || {
-                check_engine.validate_frozen_read_context_for_binding(&check_context)
+                check_engine.validate_frozen_read_context_for_binding_surface(&check_context, true)
             })?;
             refuse_expand_collapse(collapse_json).map_err(engine_error_to_py)?;
         }

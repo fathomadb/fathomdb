@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -208,8 +208,10 @@ def pack_evidence(inputs: Iterable[EvidencePackInput], options: EvidencePackOpti
     budget = _count(options.budget_bytes, "budget_bytes", 65536)
     if budget == 0:
         raise InvalidArgumentError("budget_bytes must be positive")
-    if not isinstance(inputs, Iterable) and not hasattr(type(inputs), "__getitem__"):
-        raise InvalidArgumentError("inputs must be iterable")
+    if isinstance(inputs, (str, bytes, bytearray, memoryview, Mapping)) or not isinstance(
+        inputs, Iterable
+    ):
+        raise InvalidArgumentError("inputs must be an iterable of EvidencePackInput")
     admission = _Admission()
     items = []
     for index, item in enumerate(inputs):

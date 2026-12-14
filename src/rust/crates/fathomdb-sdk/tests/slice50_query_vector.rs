@@ -3,10 +3,11 @@
 //! precedence, and provider-capture -> `use_default_embedder: false` equality.
 
 use fathomdb_sdk::{
-    ArtifactRevisionId, Engine, ErrorKind, EvidenceResolveRequestV1, EvidenceSearchRequestV1,
-    FrozenSearchOptions, InitialState, OpenOptions, PreparedWrite, ProvenancedNodeV1,
-    QueryVectorInput, QueryVectorRepresentation, ReadContextV1, ReadView, SearchFilter,
-    SearchOptions, SourceId, SourceVersionId, WriteProvenanceV1,
+    ArtifactRevisionId, CollapseOptions, Engine, EngineError, Error, ErrorKind,
+    EvidenceErrorReasonV1, EvidenceResolveRequestV1, EvidenceSearchRequestV1,
+    FrozenReadErrorReason, FrozenSearchOptions, InitialState, OpenOptions, PreparedWrite,
+    ProvenancedNodeV1, QueryVectorInput, QueryVectorRepresentation, ReadContextV1, ReadView,
+    SearchExpandOptions, SearchFilter, SearchOptions, SourceId, SourceVersionId, WriteProvenanceV1,
 };
 
 const DEFAULT_NAME: &str = "fathomdb-bge-small-en-v1.5";
@@ -143,6 +144,112 @@ fn sdk_query_vector_validation_and_frozen_evidence_precedence() {
     assert_eq!(
         engine.search_frozen("", &frozen, drifted_fopts).unwrap_err().kind(),
         ErrorKind::FrozenRead
+    );
+
+    engine.close().unwrap();
+}
+
+#[test]
+fn graph_or_edge_frozen_drift_precedes_option_and_query_vector_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sdk-s50-graph-drift.sqlite");
+    let engine = Engine::open(&path, OpenOptions::default()).unwrap();
+
+    engine
+        .write(&[PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+            kind: "Doc".into(),
+            body: "alpha glacier beacon".into(),
+            logical_id: Some("doc-1".into()),
+            source_id: SourceId::new("src-1").unwrap(),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: Some(100),
+            valid_until: Some(4_000_000_000),
+            properties: None,
+            provenance: WriteProvenanceV1::canonical(
+                ArtifactRevisionId::new("rev-1").unwrap(),
+                SourceVersionId::new("sv-1").unwrap(),
+            ),
+        })])
+        .unwrap();
+
+    let mut eligibility = SearchFilter::default();
+    eligibility.kind = Some("Doc".into());
+    let frozen = engine
+        .freeze_read_context(
+            &ReadContextV1::new(
+                ReadView { valid_as_of: Some(1_700_000_000), ..ReadView::default() },
+                eligibility,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+    // Disjoint edge write drifts GraphOrEdge surfaces while leaving SearchNoGraph valid.
+    engine
+        .write(&[PreparedWrite::Edge {
+            kind: "supports".into(),
+            from: "doc-1".into(),
+            to: "doc-1".into(),
+            source_id: SourceId::new("src-edge").unwrap(),
+            logical_id: Some("edge-1".into()),
+            body: None,
+            t_valid: None,
+            t_invalid: None,
+            confidence: None,
+            extractor_model_id: None,
+            temporal_fallback: None,
+            properties: None,
+        }])
+        .unwrap();
+
+    // Positive contrast: non-graph search_frozen still succeeds under kind="Doc".
+    let ok = engine.search_frozen("alpha", &frozen, FrozenSearchOptions::default()).unwrap();
+    assert!(!ok.results.is_empty());
+
+    // (a) search_expand_frozen with unsupported collapse fails closed with StateDrifted first.
+    let expand_opts = SearchExpandOptions {
+        collapse: Some(CollapseOptions::new("doc_id").unwrap()),
+        ..SearchExpandOptions::default()
+    };
+    let expand_err = engine.search_expand_frozen("alpha", &frozen, 1, expand_opts).unwrap_err();
+    assert!(
+        matches!(
+            expand_err,
+            Error::Engine(EngineError::FrozenRead(ref fr))
+                if fr.reason == FrozenReadErrorReason::StateDrifted
+        ),
+        "expected FrozenRead(StateDrifted), got {expand_err:?}"
+    );
+
+    // (b) search_frozen with use_graph_arm=true and invalid query_vector fails closed with StateDrifted first.
+    let bad_qv =
+        QueryVectorInput::new(DEFAULT_NAME, DEFAULT_REVISION, DEFAULT_DIM, vec![0.0_f32; 384]);
+    let mut graph_fopts = FrozenSearchOptions::default();
+    graph_fopts.use_graph_arm = true;
+    graph_fopts.query_vector = Some(bad_qv);
+    let frozen_err = engine.search_frozen("alpha", &frozen, graph_fopts).unwrap_err();
+    assert!(
+        matches!(
+            frozen_err,
+            Error::Engine(EngineError::FrozenRead(ref fr))
+                if fr.reason == FrozenReadErrorReason::StateDrifted
+        ),
+        "expected FrozenRead(StateDrifted), got {frozen_err:?}"
+    );
+
+    // (c) search_with_evidence with use_graph_arm=true and collapse fails closed with EvidenceUnavailable first.
+    let mut ev_req =
+        EvidenceSearchRequestV1::new("alpha".into(), frozen.clone()).with_use_graph_arm(true);
+    ev_req.collapse = Some(CollapseOptions::new("doc_id").unwrap());
+    let ev_err = engine.search_with_evidence(&ev_req).unwrap_err();
+    assert!(
+        matches!(
+            ev_err,
+            Error::Engine(EngineError::Evidence(ref ev))
+                if ev.reason == EvidenceErrorReasonV1::EvidenceUnavailable
+        ),
+        "expected Evidence(EvidenceUnavailable), got {ev_err:?}"
     );
 
     engine.close().unwrap();

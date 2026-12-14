@@ -46,6 +46,16 @@ impl Ranking {
         ledger: &mut TextLedger,
         stages: &mut Vec<GroupingStageDiagnostics>,
     ) -> Result<(), EngineError> {
+        if let Some(windows) = options.and_then(|options| options.windows.as_ref()) {
+            windows.validate()?;
+            if query.len() > 4096
+                || (depth > 0
+                    && pool_n > 0
+                    && pool_n.min(self.count) > windows.max_total_pairs as usize)
+            {
+                return Err(bound_error());
+            }
+        }
         if depth == 0 || pool_n == 0 || self.count == 0 {
             return Ok(());
         }

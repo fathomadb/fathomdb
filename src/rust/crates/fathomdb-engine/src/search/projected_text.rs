@@ -40,10 +40,12 @@ pub(crate) fn read_projected_text_in_tx(
     let compiled = compile_text_query_with(query, stop_words);
     let frozen = view.freeze();
     let tx = begin_attributed_reader_tx(reader, attribution, worker_idx)?;
+    let nodes_reachable =
+        filter.is_none_or(|filter| filter.source_type.as_deref() != Some("edge_fact"));
     let grouping_declarations = collapse
         .map(|options| {
             options.validate_view(&view)?;
-            crate::collapse::keys::Declarations::load(&tx, options, false)
+            crate::collapse::keys::Declarations::load(&tx, options, nodes_reachable, false)
         })
         .transpose()
         .map_err(SearchReaderError::Evidence)?;

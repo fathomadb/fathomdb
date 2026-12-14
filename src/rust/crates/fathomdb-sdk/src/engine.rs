@@ -413,7 +413,7 @@ impl Engine {
             ce_windows,
             query_vector,
         } = options;
-        self.core.validate_frozen_read_context_for_binding(context)?;
+        self.core.validate_frozen_read_context_for_binding_surface(context, use_graph_arm)?;
         if let Some(collapse) = &collapse {
             collapse.validate()?;
         }
@@ -455,7 +455,7 @@ impl Engine {
         depth: u32,
         options: SearchExpandOptions,
     ) -> Result<SearchExpandResult> {
-        self.core.validate_frozen_read_context_for_binding(context)?;
+        self.core.validate_frozen_read_context_for_binding_surface(context, true)?;
         if options.collapse.is_some() {
             return Err(crate::Error::invalid_argument(
                 "grouping with graph expansion is unsupported",
@@ -484,7 +484,10 @@ impl Engine {
             })
             .into());
         }
-        match self.core.validate_frozen_read_context_for_binding(&request.context) {
+        match self.core.validate_frozen_read_context_for_binding_surface(
+            &request.context,
+            request.use_graph_arm,
+        ) {
             Ok(()) => {}
             Err(EngineError::Closing) => return Err(EngineError::Closing.into()),
             Err(_) => {

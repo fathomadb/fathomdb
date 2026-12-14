@@ -331,12 +331,11 @@ pub struct SearchHit {
     pub score: f64,
     pub branch: SoftFallbackBranch,
     pub source_id: Option<String>,
-    /// 0.8.5 (EXP-0) — per-candidate cross-encoder score `ce_norm =
-    /// sigmoid(ce_logit) ∈ [0,1]`. `Some` ONLY for hits inside the reranked pool
-    /// (the top `pool_n` when the CE model is loaded); `None` for the unreranked
-    /// remainder, the `rerank_depth == 0` identity path, an empty list, and the
-    /// no-CE-model soft-fallback. Additive + nullable: it never participates in
-    /// ranking, so default-path ordering/scores stay byte-stable.
+    /// Normalized cross-encoder score used by the admitted CE blend. Grouped
+    /// search may select a diverse nonprefix pool. `None` means outside the
+    /// admitted pool, disabled reranking, or unavailable CE. Ordinary inference
+    /// fallback may expose its neutral score; observations distinguish that
+    /// fallback from a measured logit. This field does not itself enable CE.
     pub ce_score: Option<f64>,
     /// Optional typed scalar property map stored outside `body`.
     pub properties: Option<PropertyMap>,

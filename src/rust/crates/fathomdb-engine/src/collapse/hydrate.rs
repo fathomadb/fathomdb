@@ -32,7 +32,8 @@ pub(crate) fn hydrate(
 ) -> Result<FusionHit, EngineError> {
     let sql = match descriptor.identity.class {
         0 => "SELECT kind,body,logical_id,source_id,properties FROM canonical_nodes WHERE write_cursor=?1",
-        1 => "SELECT 'edge_fact',body,logical_id,source_id,properties FROM canonical_edges WHERE write_cursor=?1",
+        1 if descriptor.vector_rank>0 => "SELECT 'edge_fact',body,logical_id,source_id,properties FROM canonical_edges WHERE write_cursor=?1",
+        1 => "SELECT kind,body,logical_id,source_id,properties FROM canonical_edges WHERE write_cursor=?1",
         2 => "SELECT si.kind,si.body,cn.logical_id,cn.source_id,cn.properties FROM search_index si LEFT JOIN canonical_nodes cn ON cn.write_cursor=si.write_cursor WHERE si.rowid=?1",
         _ => return Err(EngineError::Storage),
     };
@@ -72,10 +73,10 @@ pub(crate) fn hydrate(
                     1 => FusionOwnership::CanonicalEdge,
                     _ => FusionOwnership::OwnerlessNodeFts { rowid: descriptor.identity.locator },
                 };
-                let branch = if descriptor.vector_rank > 0 {
-                    SoftFallbackBranch::Vector
-                } else if descriptor.identity.class == 1 {
+                let branch = if descriptor.identity.class == 1 {
                     SoftFallbackBranch::TextEdge
+                } else if descriptor.vector_rank > 0 {
+                    SoftFallbackBranch::Vector
                 } else {
                     SoftFallbackBranch::Text
                 };

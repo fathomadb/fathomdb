@@ -83,7 +83,7 @@ pub struct GroupingDiagnostics {
     pub source_domains_complete: bool,
 }
 
-/// Authorized source observations; private vector traversal is uniformly unknown.
+/// Authorized source observations with truthful traversal status and withheld vector counts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]

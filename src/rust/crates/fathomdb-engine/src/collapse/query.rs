@@ -15,6 +15,7 @@ pub(crate) struct GroupedOutput {
     pub(crate) observations: Option<crate::CeObservations>,
     pub(crate) contributions: Option<Vec<crate::evidence::EvidenceContributionV1>>,
     pub(crate) vector_cosines: Vec<Option<f64>>,
+    pub(crate) vector_membership: [bool; 100],
     pub(crate) ledger: TextLedger,
 }
 
@@ -188,6 +189,7 @@ fn finish_ranked(
         .map_err(SearchReaderError::Evidence)?;
     let mut contributions = track_contributions.then(|| Vec::with_capacity(selected_count));
     let mut vector_cosines = if explain { Vec::with_capacity(selected_count) } else { Vec::new() };
+    let mut vector_membership = [false; 100];
     let mut hits = Vec::with_capacity(selected_count);
     let mut observations = ce_options
         .filter(|options| options.is_requested())
@@ -222,6 +224,7 @@ fn finish_ranked(
         if explain {
             vector_cosines.push(descriptor.vector_cosine);
         }
+        vector_membership[hits.len()] = descriptor.vector_rank > 0;
         arena.remove(*slot as usize);
         hits.push(hit);
     }
@@ -239,6 +242,7 @@ fn finish_ranked(
         observations,
         contributions,
         vector_cosines,
+        vector_membership,
         ledger,
         grouping: GroupingDiagnostics {
             schema_version: 1,

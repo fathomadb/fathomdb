@@ -771,3 +771,262 @@ fn diverse_ce_admission_keeps_vector_membership_preference_on_equal_fused_scores
     assert_eq!(arena.descriptor(768).unwrap().ce_status, None);
     engine.close().unwrap();
 }
+
+fn lexical_contract_store(name: &str) -> (tempfile::TempDir, crate::Engine, rusqlite::Connection) {
+    use crate::{ProjectionRole, ProjectionSpec, PropertyEntityClass, TestEmbedderChoice};
+    use std::{collections::BTreeSet, sync::Arc};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(format!("{name}.sqlite"));
+    let engine = crate::Engine::open_with_test_choice_for_test(
+        &path,
+        TestEmbedderChoice::Caller(Arc::new(fathomdb_embedder::NoopEmbedder::default())),
+    )
+    .unwrap()
+    .engine;
+    let spec = |entity_class| ProjectionSpec {
+        name: "parent".into(),
+        roles: BTreeSet::from([ProjectionRole::Filterable]),
+        source: None,
+        fts: None,
+        vector: None,
+        entity_class,
+    };
+    engine
+        .configure_projections(
+            &[spec(PropertyEntityClass::Node), spec(PropertyEntityClass::Edge)],
+            &[],
+        )
+        .unwrap();
+    let connection = rusqlite::Connection::open(path).unwrap();
+    (dir, engine, connection)
+}
+fn lexical_node(id: &str, body: &str) -> crate::PreparedWrite {
+    crate::PreparedWrite::Node {
+        kind: "chunk".into(),
+        body: body.into(),
+        source_id: crate::SourceId::new("lexical-contract").unwrap(),
+        logical_id: Some(id.into()),
+        state: crate::InitialState::Active,
+        reason: None,
+        valid_from: None,
+        valid_until: None,
+        properties: None,
+    }
+}
+fn grouped_lexical(
+    engine: &crate::Engine,
+    query: &str,
+) -> Result<crate::SearchResult, crate::EngineError> {
+    engine.search_text_only_filtered_with_snippets(
+        query,
+        None,
+        &crate::ReadView::default(),
+        10,
+        None,
+        Some(&crate::CollapseOptions::new("parent").unwrap()),
+    )
+}
+
+#[test]
+fn grouped_canonical_fts_conflicts_refuse_instead_of_becoming_ownerless() {
+    for edge in [false, true] {
+        for column in ["body", "kind"] {
+            let (_dir, engine, connection) = lexical_contract_store("canonical-corrupt");
+            engine.write(&[lexical_node("a", "seed one"), lexical_node("b", "seed two")]).unwrap();
+            let write = if edge {
+                crate::PreparedWrite::Edge {
+                    kind: "link".into(),
+                    from: "a".into(),
+                    to: "b".into(),
+                    source_id: crate::SourceId::new("lexical-contract").unwrap(),
+                    logical_id: Some("target".into()),
+                    body: Some("groupedcorruption original".into()),
+                    t_valid: None,
+                    t_invalid: None,
+                    confidence: None,
+                    extractor_model_id: None,
+                    temporal_fallback: None,
+                    properties: None,
+                }
+            } else {
+                lexical_node("target", "groupedcorruption original")
+            };
+            let receipt = engine.write(&[write]).unwrap();
+            let table = if edge { "search_index_edges" } else { "search_index" };
+            let value = if column == "body" { "groupedcorruption forged" } else { "forged-kind" };
+            connection
+                .execute(
+                    &format!("UPDATE {table} SET {column}=?1 WHERE write_cursor=?2"),
+                    rusqlite::params![value, receipt.row_cursors[0]],
+                )
+                .unwrap();
+            assert!(
+                matches!(
+                    grouped_lexical(&engine, "groupedcorruption"),
+                    Err(crate::EngineError::Storage)
+                ),
+                "{table}.{column}"
+            );
+            engine.close().unwrap();
+        }
+    }
+}
+
+#[test]
+fn grouped_losing_ownerless_blob_refuses_before_the_diversity_cut() {
+    let (_dir, engine, connection) = lexical_contract_store("losing-blob");
+    let writes: Vec<_> =
+        (0..300).map(|index| lexical_node(&format!("valid{index}"), "losingmalformed")).collect();
+    engine.write(&writes).unwrap();
+    let long = format!("losingmalformed {}", "noise ".repeat(1000));
+    connection.execute("INSERT INTO search_index(rowid,body,kind,write_cursor) VALUES(10001,CAST(?1 AS BLOB),'chunk',999999)",[long]).unwrap();
+    assert!(matches!(
+        grouped_lexical(&engine, "losingmalformed"),
+        Err(crate::EngineError::Storage)
+    ));
+    engine.close().unwrap();
+}
+
+#[test]
+fn grouped_ownerless_keeps_snippets_and_o8_but_refuses_explain_and_evidence() {
+    let (_dir, engine, connection) = lexical_contract_store("ownerless-boundary");
+    engine.write(&[lexical_node("seed", "unmatched seed")]).unwrap();
+    let body = format!("{} ownerlessneedle {}", "before ".repeat(30), "after ".repeat(30));
+    for rowid in [-12i64, 10001] {
+        connection.execute("INSERT INTO search_index(rowid,body,kind,write_cursor) VALUES(?1,?2,'chunk',999999)",rusqlite::params![rowid,&body]).unwrap();
+    }
+    let snippet = crate::SnippetOptions {
+        max_bytes: 80,
+        highlights: true,
+        ..crate::SnippetOptions::default()
+    };
+    let result = engine
+        .search_text_only_filtered_with_snippets(
+            "ownerlessneedle",
+            None,
+            &crate::ReadView::default(),
+            10,
+            Some(&snippet),
+            Some(&crate::CollapseOptions::new("parent").unwrap()),
+        )
+        .unwrap();
+    assert_eq!(result.results.len(), 2);
+    assert_eq!(result.grouping.as_ref().unwrap().returned_groups, 2);
+    assert!(result
+        .results
+        .iter()
+        .all(|hit| hit.id.space == crate::IdSpaceKind::Content && hit.source_id.is_none()));
+    assert!(result.snippets.as_ref().unwrap().iter().all(|value| !value.spans.is_empty()));
+    let search = |explain| {
+        engine.search_reranked_view_with_ce_options(
+            "ownerlessneedle",
+            None,
+            0,
+            false,
+            0.3,
+            0,
+            explain,
+            &crate::ReadView::default(),
+            10,
+            None,
+            &crate::GraphArmOptions::default(),
+            false,
+            &crate::CeSearchOptions { observations: true, windows: None },
+            Some(&crate::CollapseOptions::new("parent").unwrap()),
+        )
+    };
+    let result = search(false).unwrap();
+    let receipt = result.ce_observations.unwrap();
+    assert_eq!(
+        receipt.per_hit.iter().map(|hit| hit.record_version.as_str()).collect::<Vec<_>>(),
+        ["ownerless_node_fts:-12", "ownerless_node_fts:10001"]
+    );
+    assert!(matches!(search(true), Err(crate::EngineError::Storage)));
+    let frozen = engine
+        .freeze_read_context(
+            &crate::ReadContextV1::new(crate::ReadView::default(), crate::SearchFilter::default())
+                .unwrap(),
+        )
+        .unwrap();
+    let mut request = crate::EvidenceSearchRequestV1::new("ownerlessneedle".into(), frozen);
+    request.collapse = Some(crate::CollapseOptions::new("parent").unwrap());
+    assert!(matches!(engine.search_with_evidence(&request), Err(crate::EngineError::Evidence(_))));
+    engine.close().unwrap();
+}
+
+#[test]
+fn grouped_lexical_edge_kind_and_confidence_match_its_canonical_owner() {
+    use crate::{
+        EmbedderChoice, Engine, PreparedWrite, ProjectionRole, ProjectionSpec, PropertyEntityClass,
+        SourceId,
+    };
+    use std::collections::BTreeSet;
+    let dir = tempfile::tempdir().unwrap();
+    let engine =
+        Engine::open_with_choice(dir.path().join("edge-kind.sqlite"), EmbedderChoice::None)
+            .unwrap()
+            .engine;
+    let spec = |entity_class| ProjectionSpec {
+        name: "parent".into(),
+        roles: BTreeSet::from([ProjectionRole::Filterable]),
+        source: None,
+        fts: None,
+        vector: None,
+        entity_class,
+    };
+    engine
+        .configure_projections(
+            &[spec(PropertyEntityClass::Node), spec(PropertyEntityClass::Edge)],
+            &[],
+        )
+        .unwrap();
+    engine.write(&[lexical_node("a", "seed one"), lexical_node("b", "seed two")]).unwrap();
+    let edge = |id: &str, confidence| PreparedWrite::Edge {
+        kind: "link".into(),
+        from: if id == "high" { "b" } else { "a" }.into(),
+        to: if id == "high" { "a" } else { "b" }.into(),
+        source_id: SourceId::new("lexical-contract").unwrap(),
+        logical_id: Some(id.into()),
+        body: Some("edgekindneedle evidence".into()),
+        t_valid: None,
+        t_invalid: None,
+        confidence: Some(confidence),
+        extractor_model_id: None,
+        temporal_fallback: None,
+        properties: None,
+    };
+    engine.write(&[edge("low", 0.1), edge("high", 0.9)]).unwrap();
+    let text = grouped_lexical(&engine, "edgekindneedle").unwrap();
+    assert!(text
+        .results
+        .iter()
+        .all(|hit| hit.kind == "link" && hit.branch == crate::SoftFallbackBranch::TextEdge));
+    engine.set_importance_reweight_enabled_for_test(true);
+    let result = engine
+        .search_reranked_view_with_ce_options(
+            "edgekindneedle",
+            None,
+            0,
+            false,
+            0.3,
+            0,
+            true,
+            &crate::ReadView::default(),
+            10,
+            None,
+            &crate::GraphArmOptions::default(),
+            false,
+            &crate::CeSearchOptions::default(),
+            Some(&crate::CollapseOptions::new("parent").unwrap()),
+        )
+        .unwrap();
+    assert_eq!(
+        result.results.iter().map(|hit| hit.id.to_prefixed()).collect::<Vec<_>>(),
+        ["l:high", "l:low"]
+    );
+    assert!((result.results[0].score - 3. / 32. * 0.9).abs() < 1e-12);
+    assert!((result.results[1].score - 3. / 31. * 0.1).abs() < 1e-12);
+    assert_eq!(result.explanation.as_ref().unwrap().per_hit[0].confidence, Some(0.9));
+    assert_eq!(result.explanation.as_ref().unwrap().per_hit[1].confidence, Some(0.1));
+    engine.close().unwrap();
+}

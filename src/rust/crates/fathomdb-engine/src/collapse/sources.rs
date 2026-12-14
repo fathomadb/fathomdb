@@ -55,9 +55,11 @@ pub(crate) fn body_sources(
         input.view.view.include_out_of_window,
         2,
     );
-    let owned = "cn.write_cursor IS NOT NULL AND search_index.body IS cn.body AND search_index.kind IS cn.kind";
+    let owned = "cn.write_cursor IS NOT NULL";
     let sql = format!(
-        "SELECT search_index.write_cursor,search_index.rowid,bm25(search_index),{owned} AS owned \
+        "SELECT search_index.write_cursor,search_index.rowid,bm25(search_index),{owned} AS owned, \
+         search_index.body,search_index.kind,cn.write_cursor IS NULL OR search_index.body IS cn.body, \
+         cn.write_cursor IS NULL OR search_index.kind IS cn.kind \
          FROM search_index LEFT JOIN canonical_nodes cn ON cn.write_cursor=search_index.write_cursor \
          WHERE search_index MATCH ?1 AND ?2 IS NOT NULL {scope}{existence}{validity}{dependency}{filter} \
          ORDER BY bm25(search_index),COALESCE(cn.scope,''),CASE WHEN {owned} THEN 0 ELSE 2 END, \
@@ -95,7 +97,7 @@ pub(crate) fn body_sources(
         2,
     );
     let sql = format!(
-        "SELECT sei.write_cursor,sei.rowid,bm25(search_index_edges),1 \
+        "SELECT sei.write_cursor,sei.rowid,bm25(search_index_edges),1,sei.body,sei.kind,sei.body IS ce.body,sei.kind IS ce.kind \
          FROM search_index_edges sei CROSS JOIN canonical_edges ce ON ce.write_cursor=sei.write_cursor \
          WHERE search_index_edges MATCH ?1 AND ?2 IS NOT NULL AND {scope}{existence}{validity}{dependency}{filter} \
          ORDER BY bm25(search_index_edges),ce.scope,sei.write_cursor"
@@ -169,6 +171,11 @@ fn collect(
         let rowid: i64 = row.get(1)?;
         let metric: f64 = row.get(2)?;
         let owned: bool = row.get(3)?;
+        row.get_ref(4)?.as_str().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        row.get_ref(5)?.as_str().map_err(|_| rusqlite::Error::InvalidQuery)?;
+        if !row.get::<_, bool>(6)? || !row.get::<_, bool>(7)? || (owned && cursor <= 0) {
+            return Err(rusqlite::Error::InvalidQuery.into());
+        }
         let identity = PhysicalIdentity {
             class: if source == 2 {
                 1
@@ -292,7 +299,7 @@ pub(crate) fn property_source(
         &mut params,
         &input.view.view,
     )?;
-    let sql=format!("SELECT p.write_cursor,p.rowid,bm25(property_search_index),1 FROM property_search_index p CROSS JOIN canonical_nodes n ON n.write_cursor=p.write_cursor WHERE p.attr_name=?1 AND property_search_index MATCH ?2 AND ?3 IS NOT NULL AND {scope}{existence}{dependency}{filter} ORDER BY bm25(property_search_index),n.scope,p.write_cursor,p.rowid");
+    let sql=format!("SELECT p.write_cursor,p.rowid,bm25(property_search_index),1,n.body,n.kind,1,1 FROM property_search_index p CROSS JOIN canonical_nodes n ON n.write_cursor=p.write_cursor WHERE p.attr_name=?1 AND property_search_index MATCH ?2 AND ?3 IS NOT NULL AND {scope}{existence}{dependency}{filter} ORDER BY bm25(property_search_index),n.scope,p.write_cursor,p.rowid");
     collect(
         connection,
         input,

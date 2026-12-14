@@ -608,8 +608,11 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                 if let Some(entry)=entry {rows.insert(hit.key(),entry);}
             }
             let mut snippets=snippets_for_hits(&tx,&grouped.hits,&rows,&compiled.match_expression,&compiled.terms,options)?;
-            for (hit,value) in grouped.hits.iter().zip(&mut snippets) {
-                if hit.branch==SoftFallbackBranch::Vector {value.scored_bytes=scored_extent(&tx,hit.key(),&hit.body).map_err(SearchReaderError::Evidence)?;}
+            for (index, (hit, value)) in grouped.hits.iter().zip(&mut snippets).enumerate() {
+                if grouped.vector_membership[index] {
+                    value.scored_bytes = scored_extent(&tx, hit.key(), &hit.body)
+                        .map_err(SearchReaderError::Evidence)?;
+                }
             }
             Ok::<_,SearchReaderError>(snippets)
         }).transpose()?;

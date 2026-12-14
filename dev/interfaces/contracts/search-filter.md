@@ -194,6 +194,13 @@ authority. Group identity is scope + physical class + tagged scalar, excluding
 kind. Strings retain exact UTF-8 bytes; Int and Float remain distinct, Bool is
 not Int, exact signed i64 is preserved, and Float signed zero normalizes.
 Missing and ownerless rows are separate physical singletons.
+Ownerless means no canonical node owns that FTS locator; a conflicting canonical
+FTS body/kind is `Storage`, including a losing authorized candidate. Ownerless
+ordinary results, snippets and CE observations remain supported. If a final
+ownerless hit requires full explain, the whole request retains the existing
+`Storage` refusal because no canonical lifecycle exists. Evidence creation for
+an ownerless hit retains `EvidenceUnavailable`; no lifecycle/provenance is
+borrowed from a node or edge with a colliding cursor.
 
 Only active lifecycle requests (`include_superseded=false` and
 `include_inactive=false`) support collapse; widening either flag returns

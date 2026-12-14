@@ -101,6 +101,9 @@ impl GroupingDiagnostics {
     pub(crate) fn take_sequence_witness(&mut self) -> Option<[u8; 32]> {
         self.sequence_witness.take()
     }
+    pub(crate) fn publish_evidence_witness(&mut self, witness: Option<[u8; 32]>) {
+        self.sequence_witness = witness;
+    }
 }
 impl PartialEq for GroupingDiagnostics {
     fn eq(&self, other: &Self) -> bool {

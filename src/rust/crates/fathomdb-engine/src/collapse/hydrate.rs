@@ -141,8 +141,7 @@ pub(crate) fn reserve_evidence(
                 let mut metadata = 0usize;
                 for index in 2..16 {
                     metadata = metadata
-                        .checked_add(row.get_ref(index)?.as_str_or_null()?.map_or(0, str::len))
-                        .unwrap_or(usize::MAX);
+                        .saturating_add(row.get_ref(index)?.as_str_or_null()?.map_or(0, str::len));
                 }
                 // Source-cache residency and temporary source validation coexist with the
                 // output. Metadata/property upper reservations cover owned decoding,

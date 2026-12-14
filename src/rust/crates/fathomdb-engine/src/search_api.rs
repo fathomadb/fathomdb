@@ -458,16 +458,12 @@ impl Engine {
         let mut connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
         let connection = connection.as_mut().ok_or(EngineError::Closing)?;
         let tx = connection.transaction().map_err(|_| EngineError::Storage)?;
-        let binding = frozen_read::authenticate(&tx, &request.context, &scope)
-            .map_err(|_| EngineError::Evidence(EvidenceErrorV1::unavailable()))?;
-        frozen_read::validate_snapshot(
+        let binding = evidence::authority::authenticate(
             &tx,
-            &request.context.context,
-            &binding,
+            &request.context,
             &scope,
             frozen_read::ReadSurface::EvidenceNode,
-        )
-        .map_err(|_| EngineError::Evidence(EvidenceErrorV1::unavailable()))?;
+        )?;
         let result = evidence::resolve(&tx, request, &binding, &scope)?;
         #[cfg(any(test, feature = "test-hooks"))]
         self.evidence_before_resolve_return_hook.fire();
@@ -479,14 +475,7 @@ impl Engine {
             } else {
                 frozen_read::ReadSurface::EvidenceNode
             };
-        frozen_read::validate_snapshot(
-            &tx,
-            &request.context.context,
-            &binding,
-            &scope,
-            post_surface,
-        )
-        .map_err(|_| EngineError::Evidence(EvidenceErrorV1::unavailable()))?;
+        evidence::authority::checkpoint(&tx, &request.context, &binding, &scope, post_surface)?;
         tx.commit().map_err(|_| EngineError::Storage)?;
         Ok(result)
     }
@@ -555,16 +544,12 @@ impl Engine {
         let mut connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
         let connection = connection.as_mut().ok_or(EngineError::Closing)?;
         let tx = connection.transaction().map_err(|_| EngineError::Storage)?;
-        let binding = frozen_read::authenticate(&tx, context, &scope)
-            .map_err(|_| EngineError::Evidence(EvidenceErrorV1::unavailable()))?;
-        frozen_read::validate_snapshot(
+        let binding = evidence::authority::authenticate(
             &tx,
-            &context.context,
-            &binding,
+            context,
             &scope,
             frozen_read::ReadSurface::EvidenceNode,
-        )
-        .map_err(|_| EngineError::Evidence(EvidenceErrorV1::unavailable()))?;
+        )?;
         let items = evidence::resolve_many_raw(&tx, raw_refs, context, &binding, &scope)?;
         #[cfg(any(test, feature = "test-hooks"))]
         self.evidence_before_resolve_return_hook.fire();
@@ -581,8 +566,7 @@ impl Engine {
         } else {
             frozen_read::ReadSurface::EvidenceNode
         };
-        frozen_read::validate_snapshot(&tx, &context.context, &binding, &scope, post_surface)
-            .map_err(|_| EngineError::Evidence(EvidenceErrorV1::unavailable()))?;
+        evidence::authority::checkpoint(&tx, context, &binding, &scope, post_surface)?;
         tx.commit().map_err(|_| EngineError::Storage)?;
         Ok(items)
     }

@@ -1324,3 +1324,208 @@ fn grouped_recency_uses_the_bounded_population_before_ce_and_output() {
         assert!((current.score - expected).abs() < 1e-12);
     }
 }
+
+#[test]
+fn grouped_evidence_mint_witness_ignores_nonce_and_binds_payload_and_current_key() {
+    let query = "groupedmintproof";
+    let (dir, opened) = ce_window_route_fixture(query);
+    let engine = &opened.engine;
+    engine
+        .configure_projections(
+            &[crate::ProjectionSpec {
+                name: "parent".into(),
+                roles: std::collections::BTreeSet::from([crate::ProjectionRole::Filterable]),
+                source: None,
+                fts: None,
+                vector: None,
+                entity_class: crate::PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .unwrap();
+    engine.drain(30_000).unwrap();
+    let view = ReadView { valid_as_of: Some(1_700_000_000), ..ReadView::default() };
+    let frozen = engine
+        .freeze_read_context(&ReadContextV1::new(view, SearchFilter::default()).unwrap())
+        .unwrap();
+    let mut request = EvidenceSearchRequestV1::new(query.into(), frozen.clone()).with_limit(2);
+    request.collapse = Some(crate::CollapseOptions::new("parent").unwrap());
+    let first = engine.search_with_evidence(&request).unwrap();
+    let second = engine.search_with_evidence(&request).unwrap();
+    let first_grouping = first.search_result.grouping.as_ref().unwrap();
+    assert!(first_grouping.same_grouped_sequence(first_grouping));
+    assert!(first_grouping.same_grouped_sequence(second.search_result.grouping.as_ref().unwrap()));
+    assert_ne!(first.evidence[0].evidence_ref, second.evidence[0].evidence_ref);
+    let ordinary = engine
+        .search_frozen_with_ce_options(
+            query,
+            &frozen,
+            0,
+            false,
+            0.3,
+            0,
+            false,
+            2,
+            None,
+            &GraphArmOptions::default(),
+            false,
+            &CeSearchOptions::default(),
+            request.collapse.as_ref(),
+        )
+        .unwrap();
+    assert!(!first_grouping.same_grouped_sequence(ordinary.grouping.as_ref().unwrap()));
+    engine.set_recency_reweight_enabled_for_test(true);
+    let changed = engine.search_with_evidence(&request).unwrap();
+    assert_eq!(
+        first.search_result.results.iter().map(|hit| &hit.id).collect::<Vec<_>>(),
+        changed.search_result.results.iter().map(|hit| &hit.id).collect::<Vec<_>>()
+    );
+    assert!(!first_grouping.same_grouped_sequence(changed.search_result.grouping.as_ref().unwrap()));
+    engine.set_recency_reweight_enabled_for_test(false);
+    let restored = engine.search_with_evidence(&request).unwrap();
+    assert!(first_grouping.same_grouped_sequence(restored.search_result.grouping.as_ref().unwrap()));
+    let connection = rusqlite::Connection::open(dir.path().join("windows.sqlite")).unwrap();
+    let original: String = connection
+        .query_row(
+            "SELECT value FROM _fathomdb_open_state WHERE key='_fathomdb_read_context_key'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE _fathomdb_open_state SET value=?1 WHERE key='_fathomdb_read_context_key'",
+            [crate::identity::hex_encode(&[29u8; 32])],
+        )
+        .unwrap();
+    assert!(
+        matches!(engine.search_with_evidence(&request),Err(EngineError::Evidence(error)) if error.reason==crate::EvidenceErrorReasonV1::EvidenceUnavailable)
+    );
+    connection
+        .execute(
+            "UPDATE _fathomdb_open_state SET value=?1 WHERE key='_fathomdb_read_context_key'",
+            [original],
+        )
+        .unwrap();
+    let valid_again = engine.search_with_evidence(&request).unwrap();
+    assert!(
+        first_grouping.same_grouped_sequence(valid_again.search_result.grouping.as_ref().unwrap())
+    );
+}
+
+#[test]
+fn grouped_edge_mint_withholds_stronger_proof_on_all_edge_partition_drift() {
+    let query = "groupededgemintproof";
+    let dir = tempfile::tempdir().unwrap();
+    let opened = Engine::open_with_test_choice_for_test(
+        dir.path().join("windows.sqlite"),
+        crate::TestEmbedderChoice::Caller(std::sync::Arc::new(
+            fathomdb_embedder::NoopEmbedder::default(),
+        )),
+    )
+    .unwrap();
+    let engine = &opened.engine;
+    let writes: Vec<_> = (1..=3)
+        .map(|index| {
+            PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                kind: "doc".into(),
+                body: format!("sourceforedgemint canonical {index}"),
+                logical_id: Some(format!("window-{index}")),
+                source_id: SourceId::new("ce-route-source").unwrap(),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: Some(100),
+                valid_until: Some(4_000_000_000),
+                properties: None,
+                provenance: WriteProvenanceV1::canonical(
+                    ArtifactRevisionId::new(format!("window-r{index}")).unwrap(),
+                    SourceVersionId::new(format!("window-v{index}")).unwrap(),
+                ),
+            })
+        })
+        .collect();
+    engine.write(&writes).unwrap();
+    engine
+        .configure_projections(
+            &[crate::ProjectionSpec {
+                name: "parent".into(),
+                roles: std::collections::BTreeSet::from([crate::ProjectionRole::Filterable]),
+                source: None,
+                fts: None,
+                vector: None,
+                entity_class: crate::PropertyEntityClass::Edge,
+            }],
+            &[],
+        )
+        .unwrap();
+    let connection = rusqlite::Connection::open(dir.path().join("windows.sqlite")).unwrap();
+    let source_body: String = connection
+        .query_row("SELECT body FROM canonical_nodes WHERE logical_id='window-1'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    engine
+        .write(&[PreparedWrite::ProvenancedEdge(crate::ProvenancedEdgeV1 {
+            kind: "link".into(),
+            from: "window-1".into(),
+            to: "window-2".into(),
+            source_id: SourceId::new("ce-route-source").unwrap(),
+            logical_id: Some("proof-edge".into()),
+            body: Some(query.into()),
+            t_valid: Some(100),
+            t_invalid: Some(4_000_000_000),
+            confidence: None,
+            extractor_model_id: None,
+            temporal_fallback: None,
+            properties: None,
+            provenance: WriteProvenanceV1::derived(
+                ArtifactRevisionId::new("proof-edge-r1").unwrap(),
+                SourceVersionId::new("window-v1").unwrap(),
+                crate::SourceRevisionId::new("window-r1").unwrap(),
+                crate::SourceLocator::whole_body(),
+                crate::CanonicalHash::sha256(crate::canonical_body_hash(&source_body)).unwrap(),
+            ),
+        })])
+        .unwrap();
+    engine.drain(30_000).unwrap();
+    let mut filter = SearchFilter::default();
+    filter.kind = Some("link".into());
+    let frozen = engine
+        .freeze_read_context(
+            &ReadContextV1::new(
+                ReadView { valid_as_of: Some(1_700_000_000), ..ReadView::default() },
+                filter,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let mut request = EvidenceSearchRequestV1::new(query.into(), frozen.clone());
+    request.collapse = Some(crate::CollapseOptions::new("parent").unwrap());
+    let first = engine.search_with_evidence(&request).unwrap();
+    assert_eq!(first.search_result.results.len(), 1);
+    let grouping = first.search_result.grouping.as_ref().unwrap();
+    assert!(grouping.same_grouped_sequence(grouping));
+    engine
+        .write(&[PreparedWrite::Edge {
+            kind: "other".into(),
+            from: "window-2".into(),
+            to: "window-3".into(),
+            source_id: SourceId::new("ce-route-source").unwrap(),
+            logical_id: Some("unrelated-proof-edge".into()),
+            body: None,
+            t_valid: Some(100),
+            t_invalid: Some(4_000_000_000),
+            confidence: None,
+            extractor_model_id: None,
+            temporal_fallback: None,
+            properties: None,
+        }])
+        .unwrap();
+    let after = engine.search_with_evidence(&request).unwrap();
+    assert_eq!(first.search_result.results, after.search_result.results);
+    let unavailable = after.search_result.grouping.as_ref().unwrap();
+    assert!(!unavailable.same_grouped_sequence(unavailable));
+    assert!(
+        matches!(engine.resolve_evidence(&crate::EvidenceResolveRequestV1 {schema_version:1,evidence_ref:first.evidence[0].evidence_ref.clone(),context:frozen}),Err(EngineError::Evidence(error)) if error.reason==crate::EvidenceErrorReasonV1::EvidenceUnavailable)
+    );
+}

@@ -15,11 +15,13 @@ use crate::search_types::{
 };
 use crate::Engine;
 
+pub(crate) mod authority;
 mod codec;
 mod graph;
 mod ranked;
 #[cfg(test)]
 mod tests;
+mod witness;
 
 pub use codec::encode_resolved_graph_evidence_v1;
 pub(crate) use graph::{

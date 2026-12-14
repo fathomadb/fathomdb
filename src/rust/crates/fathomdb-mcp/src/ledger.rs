@@ -300,6 +300,15 @@ pub(crate) fn canonical_search_owned_bytes(c: &CanonicalSearch) -> usize {
     if let Some(collapse) = &c.collapse {
         bytes = bytes.saturating_add(collapse.collapse_by.capacity());
     }
+    if let Some(qv) = &c.query_vector {
+        bytes = bytes
+            .saturating_add(qv.profile.capacity())
+            .saturating_add(qv.embedder_name.capacity())
+            .saturating_add(qv.embedder_revision.capacity())
+            .saturating_add(qv.representation.capacity())
+            .saturating_add(qv.vector_sha256.capacity())
+            .saturating_add(qv.value_bits.capacity().saturating_mul(size_of::<u32>()));
+    }
     bytes
 }
 
@@ -1285,5 +1294,53 @@ mod tests {
             planned,
             GROUPED_OUTPUT_SCRATCH_BYTES
         ));
+    }
+
+    #[test]
+    fn canonical_search_owned_bytes_charges_query_vector_buffer_and_strings() {
+        use crate::shape::{
+            CanonicalQueryVector, DEFAULT_EMBEDDER_DIMENSION, DEFAULT_EMBEDDER_NAME,
+            DEFAULT_EMBEDDER_REVISION,
+        };
+
+        let mut base = CanonicalSearch {
+            query: "river".into(),
+            mode: "hybrid",
+            kind: None,
+            source_type: None,
+            status: None,
+            created_after: None,
+            attributes: Vec::new(),
+            as_of: None,
+            include_superseded: false,
+            include_inactive: false,
+            limit: 10,
+            explain: false,
+            collapse: None,
+            query_vector: None,
+        };
+        let without_qv = canonical_search_owned_bytes(&base);
+
+        let mut values = vec![0.0_f64; DEFAULT_EMBEDDER_DIMENSION as usize];
+        values[0] = 1.0;
+        let qv = CanonicalQueryVector::validate(
+            None,
+            DEFAULT_EMBEDDER_NAME,
+            DEFAULT_EMBEDDER_REVISION,
+            DEFAULT_EMBEDDER_DIMENSION,
+            None,
+            &values,
+        )
+        .unwrap();
+        let expected_added = qv.profile.capacity()
+            + qv.embedder_name.capacity()
+            + qv.embedder_revision.capacity()
+            + qv.representation.capacity()
+            + qv.vector_sha256.capacity()
+            + qv.value_bits.capacity() * size_of::<u32>();
+        assert!(expected_added >= 384 * 4 + 150, "expected ~1.6 KiB+, got {expected_added}");
+        base.query_vector = Some(qv);
+        let with_qv = canonical_search_owned_bytes(&base);
+        assert_eq!(with_qv - without_qv, expected_added);
     }
 }

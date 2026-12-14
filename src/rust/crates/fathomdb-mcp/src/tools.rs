@@ -47,7 +47,7 @@ use crate::session::{
     fold_response_refs, Continuation, FrozenEntry, GroupedState, GroupedStateLease,
     ResponseContext, ResponseLookup, Session,
 };
-use crate::shape::{self, CanonicalCollapse, CanonicalSearch};
+use crate::shape::{self, CanonicalCollapse, CanonicalQueryVector, CanonicalSearch};
 
 /// The engine's ranked-result cap (`MAX_RANKED_LIMIT`).
 pub(crate) const MAX_RANKED: usize = 100;
@@ -179,6 +179,27 @@ pub struct CollapseArgs {
     pub max_per_group: u32,
 }
 
+/// Compatible caller-supplied precomputed query vector targeting an existing
+/// supported stored embedder profile (`0.8.37` Slice 50).
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QueryVectorArg {
+    /// Stored embedder profile key; defaults to `"default"`.
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// Expected stored embedder identity name (must match the stored default profile).
+    pub embedder_name: String,
+    /// Expected stored embedder identity revision (must match the stored default profile).
+    pub embedder_revision: String,
+    /// Expected stored vector dimension (must match the stored default profile).
+    pub dimension: u32,
+    /// Declared centering and normalization representation; defaults to `"uncentered_normalized_f32"`.
+    #[serde(default)]
+    pub representation: Option<String>,
+    /// Uncentered, finite, L2-normalized `f32` query vector components (`||v||_2` within `1.0 ± 1e-4`).
+    pub values: Vec<f64>,
+}
+
 /// `search` arguments.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -187,7 +208,8 @@ pub struct SearchArgs {
     pub store: Option<String>,
     /// Query text. Required unless `continuation` is given.
     pub query: Option<String>,
-    /// `text` (lexical only) or `hybrid`; defaults to the operator's search_mode.
+    /// `text` (lexical only) or `hybrid`; defaults to the operator's search_mode
+    /// (or `hybrid` when `query_vector` is supplied).
     pub mode: Option<ModeArg>,
     /// Exact kind filter.
     pub kind: Option<String>,
@@ -240,6 +262,10 @@ pub struct SearchArgs {
     #[serde(default, deserialize_with = "deserialize_collapse_arg")]
     #[schemars(with = "CollapseArgs")]
     pub collapse: Option<CollapseArgs>,
+    /// Optional compatible precomputed query vector (`{embedder_name, embedder_revision, dimension, values, profile?, representation?}`). Null is invalid.
+    #[serde(default, deserialize_with = "deserialize_query_vector_arg")]
+    #[schemars(with = "QueryVectorArg")]
+    pub query_vector: Option<QueryVectorArg>,
 }
 
 /// `fetch` arguments.
@@ -349,6 +375,13 @@ where
     D: serde::Deserializer<'de>,
 {
     CollapseArgs::deserialize(deserializer).map(Some)
+}
+
+fn deserialize_query_vector_arg<'de, D>(deserializer: D) -> Result<Option<QueryVectorArg>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    QueryVectorArg::deserialize(deserializer).map(Some)
 }
 
 fn parse<T: DeserializeOwned>(arguments: Map<String, Value>) -> Result<T, ToolError> {
@@ -831,6 +864,7 @@ fn search_degradations(
     mode: SearchMode,
     run: &SearchRun,
     embedder_usable: bool,
+    has_query_vector: bool,
 ) -> Vec<Degradation> {
     let mut degradation = Vec::new();
     if mode == SearchMode::Hybrid {
@@ -840,7 +874,7 @@ fn search_degradations(
                 reason: "soft_fallback".to_string(),
             });
         }
-        if !embedder_usable {
+        if !embedder_usable && !has_query_vector {
             degradation.push(Degradation {
                 arm: "vector".to_string(),
                 reason: "embedder_unavailable".to_string(),
@@ -1330,9 +1364,13 @@ async fn search_grouped(
     }
 
     // On continuation replay of a frozen/evidence grouped route, authenticate original
-    // frozen authority from session BEFORE hitting the engine.
+    // frozen authority and query-vector digest from session BEFORE hitting the engine.
     let (reused_frozen, is_replay) = match &replay_lease {
         Some(lease) => {
+            let current_qv_digest = canonical.query_vector.as_ref().map(|qv| qv.vector_digest);
+            if lease.state.query_vector_sha256 != current_qv_digest {
+                return Err(continuation_stale(&policy));
+            }
             let replayed_frozen = match &lease.state.frozen_handle {
                 Some(fh) => {
                     let entry = ctx
@@ -1408,6 +1446,9 @@ async fn search_grouped(
                         .with_limit(MAX_RANKED as u32)
                         .with_explain(canonical_explain);
                 ev_req.collapse = Some(collapse_opts);
+                if let Some(qv) = &request.query_vector {
+                    ev_req = ev_req.with_query_vector(qv.to_sdk_input());
+                }
                 let mut ev_res = match engine.search_with_evidence(&ev_req) {
                     Ok(res) => res,
                     Err(err) if is_state_drifted(&err) => {
@@ -1463,6 +1504,8 @@ async fn search_grouped(
                     options.view = view;
                     options.limit = MAX_RANKED;
                     options.snippet = snippet;
+                    options.query_vector =
+                        request.query_vector.as_ref().map(CanonicalQueryVector::to_sdk_input);
                     hooks.before_search(true);
                     engine.search(&request.query, options)?
                 }
@@ -1517,6 +1560,7 @@ async fn search_grouped(
         mode,
         &run,
         answered.info.embedder_usable,
+        canonical.query_vector.is_some(),
     ));
     let evidence_entries_ref = frozen_res.as_ref().map(|(_, entries)| entries.as_slice());
     let material = compute_stable_material(
@@ -1664,6 +1708,7 @@ async fn search_grouped(
                 grouping: run.grouping.take().expect("grouping verified present"),
                 material,
                 canonical_explain,
+                query_vector_sha256: canonical.query_vector.as_ref().map(|qv| qv.vector_digest),
                 frozen_handle: frozen_handle.clone(),
                 frozen_token_digest: fresh_frozen_token_digest,
                 original_evidence_refs: original_refs_for_initial,
@@ -1934,6 +1979,7 @@ pub(crate) async fn search(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
                 && args.ce_observations.is_none()
                 && args.ce_windows.is_none()
                 && args.collapse.is_none()
+                && args.query_vector.is_none()
                 && args.explain.is_none()
                 && args.freeze.is_none()
                 && args.frozen_context.is_none();
@@ -1999,9 +2045,29 @@ pub(crate) async fn search(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
             if query.trim().is_empty() {
                 return Err(ToolError::bad_argument("query must be a non-empty string"));
             }
+            if matches!(args.mode, Some(ModeArg::Text)) && args.query_vector.is_some() {
+                return Err(ToolError::bad_argument(
+                    "query_vector is incompatible with mode \"text\"; omit mode or pass mode \"hybrid\"",
+                ));
+            }
+            let canonical_qv = args
+                .query_vector
+                .as_ref()
+                .map(|qv| {
+                    CanonicalQueryVector::validate(
+                        qv.profile.as_deref(),
+                        &qv.embedder_name,
+                        &qv.embedder_revision,
+                        qv.dimension,
+                        qv.representation.as_deref(),
+                        &qv.values,
+                    )
+                })
+                .transpose()?;
             let mode = match args.mode {
                 Some(ModeArg::Text) => SearchMode::Text,
                 Some(ModeArg::Hybrid) => SearchMode::Hybrid,
+                None if canonical_qv.is_some() => SearchMode::Hybrid,
                 None => ctx.shared.config.search_mode,
             };
             let limit = args.limit.unwrap_or(10);
@@ -2025,6 +2091,7 @@ pub(crate) async fn search(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
                     collapse_by: c.collapse_by,
                     max_per_group: c.max_per_group,
                 }),
+                query_vector: canonical_qv,
             };
             let instant = reused_frozen
                 .as_ref()
@@ -2113,10 +2180,13 @@ pub(crate) async fn search(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
                     }
                 };
                 hooks.before_search(mode == SearchMode::Hybrid);
-                let ev_req =
+                let mut ev_req =
                     EvidenceSearchRequestV1::new(request.query.clone(), frozen_ctx.clone())
                         .with_limit(run_limit as u32)
                         .with_explain(explain);
+                if let Some(qv) = &request.query_vector {
+                    ev_req = ev_req.with_query_vector(qv.to_sdk_input());
+                }
                 let mut ev_res = match engine.search_with_evidence(&ev_req) {
                     Ok(res) => res,
                     Err(err) if is_state_drifted(&err) => {
@@ -2169,6 +2239,8 @@ pub(crate) async fn search(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
                     options.view = view;
                     options.limit = run_limit;
                     options.snippet = snippet;
+                    options.query_vector =
+                        request.query_vector.as_ref().map(CanonicalQueryVector::to_sdk_input);
                     hooks.before_search(true);
                     engine.search(&request.query, options)?
                 }
@@ -2213,6 +2285,7 @@ pub(crate) async fn search(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
         mode,
         &run,
         answered.info.embedder_usable,
+        canonical.query_vector.is_some(),
     ));
     let query_id = match (&run.explanation, telemetry && mode == SearchMode::Hybrid) {
         (Some(explanation), true) if explanation.correlation_id.starts_with('q') => {
@@ -3394,17 +3467,40 @@ mod degradation_tests {
     fn hybrid_search_reports_embedder_overloaded_degradation() {
         let run = SearchRun::from_result(overloaded_hybrid_result());
         assert_eq!(
-            search_degradations(SearchMode::Hybrid, &run, true),
+            search_degradations(SearchMode::Hybrid, &run, true, false),
             vec![entry("vector", "embedder_absent"), entry("vector", "embedder_overloaded")]
         );
         assert_eq!(
-            shape::canonical_degradation(search_degradations(SearchMode::Hybrid, &run, false)),
+            shape::canonical_degradation(search_degradations(
+                SearchMode::Hybrid,
+                &run,
+                false,
+                false
+            )),
             vec![
                 entry("vector", "embedder_absent"),
                 entry("vector", "embedder_overloaded"),
                 entry("vector", "embedder_unavailable")
             ],
             "the existing entries stay"
+        );
+        // With query_vector supplied, ONLY adapter-synthesized embedder_unavailable is suppressed;
+        // engine-emitted run.soft_fallback and run.degradations are still forwarded.
+        let mut with_fallback = run;
+        with_fallback.soft_fallback = Some(SoftFallbackBranch::Text);
+        assert_eq!(
+            shape::canonical_degradation(search_degradations(
+                SearchMode::Hybrid,
+                &with_fallback,
+                false,
+                true
+            )),
+            vec![
+                entry("text", "soft_fallback"),
+                entry("vector", "embedder_absent"),
+                entry("vector", "embedder_overloaded"),
+            ],
+            "only embedder_unavailable is suppressed when query_vector is present"
         );
     }
 }

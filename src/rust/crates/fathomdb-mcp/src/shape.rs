@@ -2,12 +2,14 @@
 //! output — snippets, the budget estimator, completeness, deterministic
 //! handles and text rendering. No I/O, no clock, no rmcp.
 
+use fathomdb_sdk::{QueryVectorInput, QueryVectorRepresentation};
 use serde::Serialize;
 #[cfg(test)]
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::config::SearchMode;
+use crate::error::ToolError;
 use crate::output::{Completeness, Degradation};
 
 /// Cut `body` to at most `cap` characters on a character boundary. Returns
@@ -115,6 +117,206 @@ pub fn canonical_degradation(mut entries: Vec<Degradation>) -> Vec<Degradation> 
     entries
 }
 
+/// Default stored embedder profile key targeted by precomputed query vectors.
+pub(crate) const DEFAULT_QUERY_VECTOR_PROFILE: &str = "default";
+/// Default supported stored embedder identity name.
+pub(crate) const DEFAULT_EMBEDDER_NAME: &str = "fathomdb-bge-small-en-v1.5";
+/// Default supported stored embedder identity revision.
+pub(crate) const DEFAULT_EMBEDDER_REVISION: &str = "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a";
+/// Default supported vector dimension.
+pub(crate) const DEFAULT_EMBEDDER_DIMENSION: u32 = 384;
+/// Maximum allowed deviation of the `f64`-computed L2 norm from `1.0`.
+pub(crate) const QUERY_VECTOR_L2_NORM_TOLERANCE: f64 = 1e-4_f64;
+const MAX_QUERY_VECTOR_STRING_BYTES: usize = 4096;
+const QUERY_VECTOR_HASH_DOMAIN: &[u8] = b"fathomdb.query_vector.v1\0";
+
+/// Validated, canonicalized precomputed query vector stored with a search request.
+///
+/// Negative zero (`-0.0_f32`) is cleared to `+0.0_f32` before hashing and storing
+/// `value_bits` so semantically equal vectors share identical commitments and
+/// handles. Only metadata plus `vector_sha256` are serialized into `CanonicalSearch`
+/// handle digests; `value_bits` is retained in memory for continuation replay and
+/// accounted in `ledger::canonical_search_owned_bytes`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct CanonicalQueryVector {
+    pub profile: String,
+    pub embedder_name: String,
+    pub embedder_revision: String,
+    pub dimension: u32,
+    pub representation: String,
+    pub vector_sha256: String,
+    #[serde(skip_serializing)]
+    pub vector_digest: [u8; 32],
+    #[serde(skip_serializing)]
+    pub value_bits: Vec<u32>,
+}
+
+fn validate_qv_metadata_string(value: &str) -> Result<(), ToolError> {
+    if value.is_empty()
+        || value.len() > MAX_QUERY_VECTOR_STRING_BYTES
+        || value.as_bytes().contains(&0)
+        || value.as_bytes().contains(&0x1e)
+    {
+        return Err(ToolError::bad_argument(
+            "query_vector metadata strings must be non-empty, <= 4096 bytes, and contain no NUL or record-separator bytes",
+        ));
+    }
+    Ok(())
+}
+
+fn update_qv_str(hasher: &mut Sha256, value: &str) {
+    let len = u32::try_from(value.len()).unwrap_or(u32::MAX);
+    hasher.update(len.to_be_bytes());
+    hasher.update(value.as_bytes());
+}
+
+fn compute_query_vector_digest(
+    profile: &str,
+    embedder_name: &str,
+    embedder_revision: &str,
+    dimension: u32,
+    representation: &str,
+    value_bits: &[u32],
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(QUERY_VECTOR_HASH_DOMAIN);
+    update_qv_str(&mut hasher, profile);
+    update_qv_str(&mut hasher, embedder_name);
+    update_qv_str(&mut hasher, embedder_revision);
+    hasher.update(dimension.to_be_bytes());
+    update_qv_str(&mut hasher, representation);
+    let byte_len = u32::try_from(value_bits.len().saturating_mul(4)).unwrap_or(u32::MAX);
+    hasher.update(byte_len.to_be_bytes());
+    for &bits in value_bits {
+        hasher.update(bits.to_le_bytes());
+    }
+    hasher.finalize().into()
+}
+
+fn encode_hex_lower(bytes: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+impl CanonicalQueryVector {
+    /// Validate and canonicalize caller-supplied query vector fields fail-closed.
+    ///
+    /// Never echoes raw vector values or caller metadata strings in errors.
+    /// Never silently renormalizes or mean-centers `values`.
+    pub(crate) fn validate(
+        profile: Option<&str>,
+        embedder_name: &str,
+        embedder_revision: &str,
+        dimension: u32,
+        representation: Option<&str>,
+        values: &[f64],
+    ) -> Result<Self, ToolError> {
+        let profile = profile.unwrap_or(DEFAULT_QUERY_VECTOR_PROFILE);
+        let rep_str =
+            representation.unwrap_or(QueryVectorRepresentation::UncenteredNormalizedF32.as_str());
+
+        validate_qv_metadata_string(profile)?;
+        validate_qv_metadata_string(embedder_name)?;
+        validate_qv_metadata_string(embedder_revision)?;
+        validate_qv_metadata_string(rep_str)?;
+
+        if profile != DEFAULT_QUERY_VECTOR_PROFILE {
+            return Err(ToolError::bad_argument("query_vector.profile must be \"default\""));
+        }
+        let rep = QueryVectorRepresentation::from_str_opt(rep_str).ok_or_else(|| {
+            ToolError::bad_argument(
+                "query_vector.representation must be \"uncentered_normalized_f32\"",
+            )
+        })?;
+        if embedder_name != DEFAULT_EMBEDDER_NAME
+            || embedder_revision != DEFAULT_EMBEDDER_REVISION
+            || dimension != DEFAULT_EMBEDDER_DIMENSION
+        {
+            return Err(ToolError::bad_argument(
+                "query_vector identity or dimension is outside the supported default cohort",
+            ));
+        }
+        let expected_len = DEFAULT_EMBEDDER_DIMENSION as usize;
+        if values.len() != expected_len {
+            return Err(ToolError::bad_argument(
+                "query_vector.values length does not match query_vector.dimension",
+            ));
+        }
+
+        let mut value_bits = Vec::with_capacity(expected_len);
+        let mut sum_sq: f64 = 0.0;
+        for &raw in values {
+            if !raw.is_finite() {
+                return Err(ToolError::bad_argument(
+                    "query_vector.values must contain finite f32-representable numbers",
+                ));
+            }
+            let narrowed = raw as f32;
+            if !narrowed.is_finite() {
+                return Err(ToolError::bad_argument(
+                    "query_vector.values must contain finite f32-representable numbers",
+                ));
+            }
+            let canonical = if narrowed == 0.0 { 0.0_f32 } else { narrowed };
+            let cf = f64::from(canonical);
+            sum_sq += cf * cf;
+            value_bits.push(canonical.to_bits());
+        }
+
+        let norm = sum_sq.sqrt();
+        if norm == 0.0
+            || !norm.is_finite()
+            || (norm - 1.0_f64).abs() > QUERY_VECTOR_L2_NORM_TOLERANCE
+        {
+            return Err(ToolError::bad_argument(
+                "query_vector.values must have L2 norm within 1.0 +/- 1e-4",
+            ));
+        }
+
+        let vector_digest = compute_query_vector_digest(
+            profile,
+            embedder_name,
+            embedder_revision,
+            dimension,
+            rep.as_str(),
+            &value_bits,
+        );
+        let vector_sha256 = encode_hex_lower(&vector_digest);
+
+        Ok(Self {
+            profile: profile.to_string(),
+            embedder_name: embedder_name.to_string(),
+            embedder_revision: embedder_revision.to_string(),
+            dimension,
+            representation: rep.as_str().to_string(),
+            vector_sha256,
+            vector_digest,
+            value_bits,
+        })
+    }
+
+    /// Construct the governed SDK [`QueryVectorInput`] from canonical validated bits.
+    #[must_use]
+    pub(crate) fn to_sdk_input(&self) -> QueryVectorInput {
+        let rep = QueryVectorRepresentation::from_str_opt(&self.representation)
+            .expect("validated query vector representation");
+        let values: Vec<f32> = self.value_bits.iter().copied().map(f32::from_bits).collect();
+        QueryVectorInput::new(
+            self.embedder_name.clone(),
+            self.embedder_revision.clone(),
+            self.dimension,
+            values,
+        )
+        .with_profile(self.profile.clone())
+        .with_representation(rep)
+    }
+}
+
 /// Canonical bounded grouping parameters stored with a search request.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct CanonicalCollapse {
@@ -146,6 +348,9 @@ pub struct CanonicalSearch {
     /// Optional bounded grouping parameters; omitted from serialization when absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collapse: Option<CanonicalCollapse>,
+    /// Optional compatible precomputed query vector; omitted from serialization when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query_vector: Option<CanonicalQueryVector>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -349,5 +554,169 @@ mod tests {
     #[test]
     fn length_prefixing_separates_parts() {
         assert_ne!(handle('c', 1, &["ab", "c"]), handle('c', 1, &["a", "bc"]));
+    }
+
+    fn unit_vec_384_f64() -> Vec<f64> {
+        let mut v = vec![0.0_f64; DEFAULT_EMBEDDER_DIMENSION as usize];
+        v[0] = 1.0;
+        v
+    }
+
+    #[test]
+    fn canonical_query_vector_normalizes_neg_zero_and_rejects_bad_inputs_without_leaks() {
+        let pos = unit_vec_384_f64();
+        let mut neg = pos.clone();
+        neg[1] = -0.0_f64;
+        neg[2] = -1e-50_f64; // underflows f32 to -0.0_f32 -> canonicalized to +0.0_f32
+
+        let c_pos = CanonicalQueryVector::validate(
+            None,
+            DEFAULT_EMBEDDER_NAME,
+            DEFAULT_EMBEDDER_REVISION,
+            DEFAULT_EMBEDDER_DIMENSION,
+            None,
+            &pos,
+        )
+        .unwrap();
+        let c_neg = CanonicalQueryVector::validate(
+            Some("default"),
+            DEFAULT_EMBEDDER_NAME,
+            DEFAULT_EMBEDDER_REVISION,
+            DEFAULT_EMBEDDER_DIMENSION,
+            Some("uncentered_normalized_f32"),
+            &neg,
+        )
+        .unwrap();
+
+        assert_eq!(c_pos.vector_digest, c_neg.vector_digest);
+        assert_eq!(c_pos.vector_sha256, c_neg.vector_sha256);
+        assert_eq!(c_pos.value_bits, c_neg.value_bits);
+        assert!(!c_neg.value_bits.contains(&(-0.0_f32).to_bits()));
+
+        // Verify JSON serialization omits raw value_bits while committing to vector_sha256.
+        let json = serde_json::to_string(&c_pos).unwrap();
+        assert!(json.contains(&c_pos.vector_sha256), "{json}");
+        assert!(!json.contains("value_bits"), "{json}");
+
+        // Reject f64 -> f32 overflow, NaN, Inf, zero norm, bad norm, wrong cohort, bad rep, bad profile, NUL/RS.
+        let mut overflow = unit_vec_384_f64();
+        overflow[3] = 1e300_f64;
+        let mut nan = unit_vec_384_f64();
+        nan[3] = f64::NAN;
+        let mut inf = unit_vec_384_f64();
+        inf[3] = f64::INFINITY;
+        let mut bad_norm = unit_vec_384_f64();
+        bad_norm[0] = 1.0002;
+        let zero = vec![0.0_f64; DEFAULT_EMBEDDER_DIMENSION as usize];
+
+        let sentinel_model = "unlisted-internal-model-alpha";
+        let sentinel_rev = "unlisted-revision-alpha";
+        let cases: Vec<Result<CanonicalQueryVector, ToolError>> = vec![
+            CanonicalQueryVector::validate(
+                None,
+                DEFAULT_EMBEDDER_NAME,
+                DEFAULT_EMBEDDER_REVISION,
+                DEFAULT_EMBEDDER_DIMENSION,
+                None,
+                &overflow,
+            ),
+            CanonicalQueryVector::validate(
+                None,
+                DEFAULT_EMBEDDER_NAME,
+                DEFAULT_EMBEDDER_REVISION,
+                DEFAULT_EMBEDDER_DIMENSION,
+                None,
+                &nan,
+            ),
+            CanonicalQueryVector::validate(
+                None,
+                DEFAULT_EMBEDDER_NAME,
+                DEFAULT_EMBEDDER_REVISION,
+                DEFAULT_EMBEDDER_DIMENSION,
+                None,
+                &inf,
+            ),
+            CanonicalQueryVector::validate(
+                None,
+                DEFAULT_EMBEDDER_NAME,
+                DEFAULT_EMBEDDER_REVISION,
+                DEFAULT_EMBEDDER_DIMENSION,
+                None,
+                &zero,
+            ),
+            CanonicalQueryVector::validate(
+                None,
+                DEFAULT_EMBEDDER_NAME,
+                DEFAULT_EMBEDDER_REVISION,
+                DEFAULT_EMBEDDER_DIMENSION,
+                None,
+                &bad_norm,
+            ),
+            CanonicalQueryVector::validate(
+                Some("unlisted-profile-alpha"),
+                DEFAULT_EMBEDDER_NAME,
+                DEFAULT_EMBEDDER_REVISION,
+                DEFAULT_EMBEDDER_DIMENSION,
+                None,
+                &pos,
+            ),
+            CanonicalQueryVector::validate(
+                None,
+                sentinel_model,
+                sentinel_rev,
+                DEFAULT_EMBEDDER_DIMENSION,
+                None,
+                &pos,
+            ),
+            CanonicalQueryVector::validate(
+                None,
+                DEFAULT_EMBEDDER_NAME,
+                DEFAULT_EMBEDDER_REVISION,
+                768,
+                None,
+                &pos,
+            ),
+            CanonicalQueryVector::validate(
+                None,
+                DEFAULT_EMBEDDER_NAME,
+                DEFAULT_EMBEDDER_REVISION,
+                DEFAULT_EMBEDDER_DIMENSION,
+                Some("centered_normalized_f32"),
+                &pos,
+            ),
+            CanonicalQueryVector::validate(
+                None,
+                "bad\0model",
+                DEFAULT_EMBEDDER_REVISION,
+                DEFAULT_EMBEDDER_DIMENSION,
+                None,
+                &pos,
+            ),
+            CanonicalQueryVector::validate(
+                None,
+                DEFAULT_EMBEDDER_NAME,
+                "bad\x1erev",
+                DEFAULT_EMBEDDER_DIMENSION,
+                None,
+                &pos,
+            ),
+            CanonicalQueryVector::validate(
+                None,
+                DEFAULT_EMBEDDER_NAME,
+                DEFAULT_EMBEDDER_REVISION,
+                DEFAULT_EMBEDDER_DIMENSION,
+                None,
+                &[1.0_f64; 16],
+            ),
+        ];
+        for res in cases {
+            let err = res.unwrap_err();
+            assert_eq!(err.code, "bad_argument");
+            assert!(!err.message.contains(sentinel_model), "{}", err.message);
+            assert!(!err.message.contains(sentinel_rev), "{}", err.message);
+            assert!(!err.message.contains("unlisted-profile-alpha"), "{}", err.message);
+            assert!(!err.message.contains("1e300"), "{}", err.message);
+            assert!(!err.message.contains("1.0002"), "{}", err.message);
+        }
     }
 }

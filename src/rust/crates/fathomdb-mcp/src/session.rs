@@ -38,6 +38,7 @@ pub(crate) struct GroupedState {
     pub(crate) grouping: GroupingDiagnostics,
     pub(crate) material: [u8; 32],
     pub(crate) canonical_explain: bool,
+    pub(crate) query_vector_sha256: Option<[u8; 32]>,
     pub(crate) frozen_handle: Option<String>,
     pub(crate) frozen_token_digest: Option<[u8; 32]>,
     pub(crate) original_evidence_refs: Option<Vec<String>>,
@@ -649,6 +650,7 @@ mod tests {
             limit: 10,
             explain: false,
             collapse: Some(CanonicalCollapse { collapse_by: "doc_id".into(), max_per_group: 1 }),
+            query_vector: None,
         }
     }
 
@@ -663,6 +665,7 @@ mod tests {
             grouping: grouping.clone(),
             material: [7u8; 32],
             canonical_explain: false,
+            query_vector_sha256: None,
             frozen_handle: Some("f1-0000000000000000".into()),
             frozen_token_digest: Some([3u8; 32]),
             original_evidence_refs: refs,
@@ -852,5 +855,76 @@ mod tests {
         assert!(session4.continuation("s1", "a", "c1-b-0003").is_none());
         assert!(session4.continuation("s1", "a", "c1-b-0004").is_some());
         assert!(session4.continuation("s1", "a", "c1-b-0259").is_some());
+    }
+
+    #[test]
+    fn grouped_state_binds_query_vector_sha256_and_charges_canonical_vector_bytes() {
+        use crate::shape::{
+            CanonicalQueryVector, DEFAULT_EMBEDDER_DIMENSION, DEFAULT_EMBEDDER_NAME,
+            DEFAULT_EMBEDDER_REVISION,
+        };
+
+        let (vis, grouping) = real_vis_and_grouping();
+        let mut values = vec![0.0_f64; DEFAULT_EMBEDDER_DIMENSION as usize];
+        values[0] = 1.0;
+        let qv = CanonicalQueryVector::validate(
+            None,
+            DEFAULT_EMBEDDER_NAME,
+            DEFAULT_EMBEDDER_REVISION,
+            DEFAULT_EMBEDDER_DIMENSION,
+            None,
+            &values,
+        )
+        .unwrap();
+        let expected_digest = qv.vector_digest;
+
+        let plain_session = Session::new(None);
+        plain_session
+            .put_grouped_continuation(
+                "s1",
+                "a",
+                "c1-plain".into(),
+                1,
+                canonical_grouped("qv"),
+                1,
+                0,
+                None,
+                Some(make_state(&vis, &grouping, 0)),
+            )
+            .unwrap();
+        let plain_bytes = plain_session.grouped_bytes_live();
+
+        let mut args_with_qv = canonical_grouped("qv");
+        args_with_qv.query_vector = Some(qv);
+        let mut state_with_qv = make_state(&vis, &grouping, 0);
+        state_with_qv.query_vector_sha256 = Some(expected_digest);
+
+        let qv_session = Session::new(None);
+        qv_session
+            .put_grouped_continuation(
+                "s1",
+                "a",
+                "c1-plain".into(),
+                1,
+                args_with_qv,
+                1,
+                0,
+                None,
+                Some(state_with_qv),
+            )
+            .unwrap();
+        let qv_bytes = qv_session.grouped_bytes_live();
+        assert!(
+            qv_bytes >= plain_bytes + (DEFAULT_EMBEDDER_DIMENSION as usize) * 4,
+            "session ledger must charge CanonicalQueryVector buffer: plain={plain_bytes}, qv={qv_bytes}"
+        );
+
+        let stored = qv_session.continuation("s1", "a", "c1-plain").unwrap();
+        let lease = stored.grouped.unwrap();
+        assert_eq!(lease.state.query_vector_sha256, Some(expected_digest));
+        assert_eq!(
+            stored.args.query_vector.as_ref().map(|v| v.vector_digest),
+            lease.state.query_vector_sha256
+        );
     }
 }

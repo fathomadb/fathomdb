@@ -5,6 +5,10 @@ target_release: 0.8.37
 date: 2026-12-13
 ---
 
+> Historical review of483b64c89. Owner seq-430 supersedes its all-class,
+> vector-status-redaction and historical-decoder/corpus requirements.
+> Current execution follows the amended ADR107/40B contract and amendment review.
+
 # Slice40B pre-RED normative-policy review
 
 **APPROVE after the single FIX1 — no remaining P0, P1 or P2 findings.**

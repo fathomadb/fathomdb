@@ -4860,6 +4860,285 @@
         "kind": "python-attribute",
         "signature": "ce_observations: CeObservations | None = None"
       }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-class",
+        "path": "fathomdb.EvidencePackInput",
+        "signature": "@dataclass(frozen=True) class EvidencePackInput"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EvidencePackInput.evidence_ref",
+        "signature": "evidence_ref: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EvidencePackInput.resolved",
+        "signature": "resolved: ResolvedEvidenceV1"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EvidencePackInput.selection",
+        "signature": "selection: SourceLocator | None = None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-class",
+        "path": "fathomdb.EvidencePackOptions",
+        "signature": "@dataclass(frozen=True) class EvidencePackOptions"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EvidencePackOptions.budget_bytes",
+        "signature": "budget_bytes: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-class",
+        "path": "fathomdb.EvidencePackEntry",
+        "signature": "@dataclass(frozen=True) class EvidencePackEntry"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EvidencePackEntry.status",
+        "signature": "status: Literal['emitted', 'budget_exceeded', 'empty_span']"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EvidencePackEntry.input_index",
+        "signature": "input_index: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EvidencePackEntry.label",
+        "signature": "label: str | None = None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EvidencePackEntry.evidence_ref",
+        "signature": "evidence_ref: str | None = None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EvidencePackEntry.artifact_revision_id",
+        "signature": "artifact_revision_id: str | None = None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EvidencePackEntry.source_id",
+        "signature": "source_id: str | None = None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EvidencePackEntry.source_version_id",
+        "signature": "source_version_id: str | None = None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EvidencePackEntry.source_revision_id",
+        "signature": "source_revision_id: str | None = None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EvidencePackEntry.canonical_source_hash",
+        "signature": "canonical_source_hash: str | None = None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EvidencePackEntry.source_start_byte",
+        "signature": "source_start_byte: int | None = None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EvidencePackEntry.source_end_byte",
+        "signature": "source_end_byte: int | None = None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EvidencePackEntry.rendered_start_byte",
+        "signature": "rendered_start_byte: int | None = None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EvidencePackEntry.rendered_end_byte",
+        "signature": "rendered_end_byte: int | None = None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-class",
+        "path": "fathomdb.EvidencePack",
+        "signature": "@dataclass(frozen=True) class EvidencePack"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EvidencePack.text",
+        "signature": "text: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EvidencePack.bytes_used",
+        "signature": "bytes_used: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EvidencePack.entries",
+        "signature": "entries: tuple[EvidencePackEntry, ...]"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-class",
+        "path": "fathomdb.CeEvidenceMapping",
+        "signature": "@dataclass(frozen=True) class CeEvidenceMapping"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.CeEvidenceMapping.status",
+        "signature": "status: Literal['mapped', 'unmappable']"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.CeEvidenceMapping.source_start_byte",
+        "signature": "source_start_byte: int | None = None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.CeEvidenceMapping.source_end_byte",
+        "signature": "source_end_byte: int | None = None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.CeEvidenceMapping.reason",
+        "signature": "reason: str | None = None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-function",
+        "path": "fathomdb.pack_evidence",
+        "signature": "def pack_evidence(inputs: Iterable[EvidencePackInput], options: EvidencePackOptions) -> EvidencePack"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-function",
+        "path": "fathomdb.map_ce_winner_to_evidence",
+        "signature": "def map_ce_winner_to_evidence(hit: SearchHit, observation: CeHitObservation, sidecar: EvidenceSidecarEntryV1, resolved: ResolvedEvidenceV1) -> CeEvidenceMapping"
+      }
     }
   ],
   "native_stub_sha256": "4f3939dbb5bff1f0616cdc3520d1d7d9bcf7f946d9c2d1421d1e7b7f8a2f7dac",

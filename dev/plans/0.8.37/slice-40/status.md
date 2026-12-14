@@ -13,8 +13,8 @@ capability, test pass or campaign result is claimed by activation.
 
 | Part | Current work | Boundary |
 | --- | --- | --- |
-| 40A | Surface review approved; core Rust/SDK RED→GREEN, Python/TS binding parity underway in isolated llm/0.8.37-s40a | Not yet integrated/full verified; independently shippable |
-| 40B | ADR107 independently approved after FIX1, before any40B RED/reference/runtime work | Ready to commission isolated RED-first implementation within seq-429 limits |
+| 40A | Surface review approved; core Rust/SDK and scoped Python/TS RED→GREEN; code-review FIX1 approved; clean feature468744b8f in final native setup in isolated llm/0.8.37-s40a | No remaining review findings; full verification before landing; independently shippable |
+| 40B | Paused at clean private WIP e65b81471 for owner seq-430 targeted scope amendment | Amended ADR/contract passed independent review; resume narrowed RED→GREEN after amendment commit |
 
 40A checkout: `/home/coreyt/.codex/worktrees/s40a/fathomdb`. Coordinator checkout:
 `/mnt/data/worktrees/fathomdb-0.8.37`. One writer per checkout; read-only reviewers
@@ -27,5 +27,84 @@ independent code/policy reviews and native verification remain separate.
 
 The [40B policy review](40b-policy-review.md) closes the pre-RED design checkpoint;
 [ADR107](../../../adr/ADR-0.8.37-group-aware-bounded-grouping.md) is the single
-normative policy. Exact vector traversal/eligibility counters remain internal;
-public vector and aggregate aliases use uniform unknown/redacted values.
+normative policy. Exact vector eligible/Hamming scan counts remain internal. Per seq-430,
+public vector domain_complete and stop_reason, and aggregate
+source_domains_complete, report truthful completion; withheld counts stay null.
+
+40B writer checkout: `/home/coreyt/.codex/worktrees/s40b/fathomdb`, branch
+`llm/0.8.37-s40b`, cut from policy lock `483b64c891`. Exact core/SDK and
+language-native receipts will be attached to each clean reviewed candidate;
+current inner-loop passes do not close either part. A first dirty40A native
+hash is an observation only because new files were initially untracked; final
+qualification requires a staged/clean source-bound rebuild and fresh nonce.
+
+Owner seq-430: finish/verify/land40A independently as-is; then remove its
+writer checkout after preserving receipts.40B pauses for the three targeted
+ADR/contract amendments: at-least-one declaration, public truthful vector
+exhaustion, active-only CPV authority with historical grouped refusal. Remove
+the40B checkout once it is merged. Future50+ placement preference is recorded
+in the ruling; no new50+ checkout is commissioned by it. Budgets unchanged.
+
+[Independent amendment review](40b-amendment-review.md) approves seq-430 scope.
+40A clean feature `468744b8f` is not merged or full-verified yet; qualify it
+first, preserve receipts outside its checkout, then land as-is and remove it.
+
+Original40A full qualification at468744b8f completed as
+[NONPASS](40a-full-attempt1.md):62passed/6failed/2skipped/0excluded,70registered.
+Failures are release-baseline ancestry, governance counts/content provenance,
+experiment registry classifications, generated-doc census and CLI PATH setup.
+The helper implementation is unchanged. Strict security, full Rust, actual
+low-core, heavy engine/SDK, TS and hermetic NAPI passed; Python1905passed,
+6CLI-setup failures and37skips. Actual OS exit was not captured after an outer
+supervisor143; canonical failure summary is preserved without inventing an exit.
+All artifacts are retained outside the writer checkout. Qualification-only
+repair and independent scoped checks precede any requested replacement full run;
+the original one-candidate limit is not silently extended. During that repair stage, Root's committed
+release ref stayed840da50dd while the feature reconciled its ancestry; seq-432
+requires a new committed approval baseline before the replacement gate.
+
+Reviewed clean qualification-repaired C2 is `da7b97fc7` (source helpers identical
+to C1), with scoped checks green and all original failures retained. The replacement
+ruling was pending at C2 handoff; seq-432 below now approves one <=60minute
+CPU/$0 full run inside the original4hour ceiling (~120minutes remained at
+handoff). Pre-launch guards are in progress; no replacement attempt has
+started. C2 has not landed; cleanup awaits its verified merge.
+
+40B private core checkpoint `949b8f80c` has amended active-only/CPV admission,
+truthful vector completion and targeted bin/SQ8 full/preselected and initial
+group-diverse CE witnesses green. It remains incomplete: evidence/explain/snippet
+integration, resource aggregation, native/Python/TS/MCP parity and final review
+are open. No40B full gate, campaign or integration has been claimed.
+
+Owner seq-431 requires a pause after both40A and40B complete verification,
+independent review, integration into dev/0.8.37 and corresponding worktree
+cleanup. Do not start Slice50 or later. This stop boundary adds no budget,
+replacement-full-run exception or publication authorization. At seq-431 the40A
+replacement ruling was still open; seq-432 below supplies that narrow exception.
+
+Owner seq-432 APPROVES exactly one replacement40A full gate, <=60wall minutes
+CPU/$0 inside the existing4hour allowance, with no new campaign or extra budget.
+Commit this ruling and pending metadata on dev/0.8.37, merge that exact baseline
+into A preserving468744b8f and unchanged src/Cargo trees, then freeze dev until
+completion. Verify owned Python/CLI PATH before launch; heavy40B builds/tests
+are paused. The complete verifier supervisor must run detached with closed tool
+pipes and persist exact PID/start/finish/OS-exit/raw-log receipts outside A.
+Require written exit status plus exited PID; stop its process group at60minutes
+and report incomplete if needed. A clean green qualifies landing and immediate
+worktree removal, then resume40B only to the seq-431 pause boundary.
+
+40A is COMPLETE_ON_RELEASE_BRANCH at merge `4874b7ac1a` (seq-433). Its full
+qualified candidate `5f1f7cf23` exited0:68passed,2canonical skips,0failed and
+0excluded; the entire landed tree equals that candidate. See the
+[replacement qualification](40a-full-attempt2.md) and exact
+[receipt](40a-full-attempt2.json). Both host PIDs exited and all483 retained
+files passed independent size/hash checks outside the checkout. The40A worktree
+was removed immediately after verified merge. Original attempt1 remains NONPASS;
+the single replacement allowance is consumed, with no further full run approved.
+Linux CPU qualification is not an all-platform or publication claim.
+
+40B remains paused while the release checkout refreshes its owned artifacts,
+then resumes its current core work. Reviewed continuation and byte-ledger
+refinements must be recorded before their RED tests/runtime. Slice40 remains
+IN_PROGRESS until40B closes; seq-431 still requires stopping after both parts
+and cleanup, with no Slice50+ work.

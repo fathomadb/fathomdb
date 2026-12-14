@@ -23,7 +23,7 @@ def test_registry_covers_each_live_governed_operation():
         if operation["state"] == "live"
     }
     registry = sdk_registry.load_registry()
-    assert len(live) == 61
+    assert len(live) == 63
     assert registry["engine.erase_sources"]["disposition"] == "excluded_with_reason"
     assert live <= set(registry)
     for operation_id in live:
@@ -52,3 +52,12 @@ def test_registry_rejects_new_operation_without_descriptor(tmp_path: Path):
     path.write_text(json.dumps(parity))
     with pytest.raises(ValueError, match="registry.*drift"):
         sdk_registry.load_registry(path)
+
+
+@pytest.mark.parametrize("operation_id", ("pack_evidence", "map_ce_winner_to_evidence"))
+def test_pure_evidence_helpers_are_explicitly_not_database_measurements(operation_id: str):
+    entry = sdk_registry.load_registry()[operation_id]
+    assert entry["disposition"] == "excluded_with_reason"
+    assert entry["reason"] == "pure client helper; not a database query benchmark"
+    for field in ("input_schema", "supported_input_schemas", "timing_boundary", "normalizer", "readiness"):
+        assert entry[field] is None

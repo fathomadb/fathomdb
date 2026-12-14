@@ -1102,6 +1102,8 @@ export interface NativeModule {
   releaseModels(): Promise<void>;
   /** 0.8.28 Slice 41 — context pack JSON wire (wrapped by `packContext`). */
   packContextJson(request: string): string;
+  packEvidenceJson(request: string): string;
+  mapCeWinnerToEvidenceJson(request: string): string;
   encodeRoundBodyJson(parts: string): string;
   decodeRoundBodyJson(body: string): string;
   /** EP-17 pure snippet selector (Python: `snippet_for`). */

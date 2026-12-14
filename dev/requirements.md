@@ -712,3 +712,20 @@ under `docs/archive/0.5.x/` per Phase 1a disposition where applicable),
 an accepted ADR, or a memory id. Citations are not exhaustive — they
 identify the originating source, not every place an outcome is restated.
 For numerical targets, the cited ADR is authoritative.
+
+## 0.8.37 exact evidence packaging requirements
+
+- **R37-EVIDENCE** (N37-EVIDENCE): preserve immutable ref/revision/source identity
+  and exact UTF-8 source/rendered ranges for every emitted whole selection.
+- **R37-EVIDENCE-BUDGET** (N37-EVIDENCE): cap complete rendered bytes and raw
+  arity/source/text/identity/map/transport sizes; preserve positional omissions.
+- **R37-EVIDENCE-AUTH** (N37-EVIDENCE): operate only on caller-supplied resolved
+  data without claiming authentication or detecting subsequent revocation;
+  preserve the real resolver's nondisclosing scope/lifecycle refusals.
+- **R37-EVIDENCE-CE** (N37-EVIDENCE): translate measured winners only with a
+  coherent positional identity/revision join and byte-identical artifact/evidence
+  text; report unmappable without substituting a larger span.
+
+Normative [contract](interfaces/contracts/graph-evidence.md#stateless-exact-evidence-packaging-0837-candidate)
+includes SDK parity and intentional MCP exclusion. Attribution/answer-quality
+claims are separate measured outcomes, not this capability's acceptance gate.

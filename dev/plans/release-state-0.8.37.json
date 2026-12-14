@@ -253,6 +253,31 @@
         "execution_authorized": true,
         "halts_feature_work": false,
         "source": "dev/steward/steward-ledger.jsonl seq-429"
+      },
+      {
+        "id": "G2-S40B-AMENDMENT",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-430",
+        "topic": "At-least-one entity declaration, truthful vector exhaustion, active-only CPV grouping; remove JSON/history rewrites; preserve independent40A landing and requested worktree cleanup",
+        "execution_authorized": true
+      },
+      {
+        "id": "STOP-AFTER-S40",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-431",
+        "topic": "Pause after both40A and40B complete verification, independent review, dev/0.8.37 integration and corresponding worktree cleanup; do not start Slice50 or later",
+        "adds_budget_or_full_run_exception": false,
+        "publication_authorized": false
+      },
+      {
+        "id": "G2-S40A-REPLACEMENT-FULL",
+        "status": "RULED",
+        "topic": "One replacement40A full run <=60wall minutes CPU/$0 within existing4hour verification cap; commit/merge frozen baseline, owned PATH, pause heavy40B, detached supervisor and exact exit receipts required",
+        "record": "dev/plans/0.8.37/slice-40/40a-contract.md",
+        "execution_authorized": true,
+        "halts_feature_work": false,
+        "halts_full_verification": false,
+        "source": "dev/steward/steward-ledger.jsonl seq-432"
       }
     ],
     "unruled": []
@@ -322,7 +347,9 @@
     "slice40_activation": "APPROVE_NO_P0_P1_P2",
     "slice40_activation_report": "dev/plans/0.8.37/slice-40/activation-review.md",
     "slice40b_policy": "APPROVE_AFTER_FIX1_NO_P0_P1_P2_PRE_RED",
-    "slice40b_policy_report": "dev/plans/0.8.37/slice-40/40b-policy-review.md"
+    "slice40b_policy_report": "dev/plans/0.8.37/slice-40/40b-policy-review.md",
+    "slice40b_scope_amendment": "APPROVE_NO_P0_P1_P2",
+    "slice40b_scope_amendment_report": "dev/plans/0.8.37/slice-40/40b-amendment-review.md"
   },
   "planning_validation": {
     "markdown_gate": "PASS",
@@ -356,7 +383,7 @@
     "publication_authorized": false
   },
   "gate2": {
-    "status": "SLICE40_EXECUTION_AUTHORIZED_POLICY_LOCK_APPROVED",
+    "status": "40A_COMPLETE_40B_CORE_AUTHORIZED_OWNER_PAUSE_AFTER40",
     "review": "dev/plans/0.8.37/gate-2/review.md",
     "baseline_execution_authorized": true,
     "feature_treatment_execution_authorized": true,
@@ -503,24 +530,85 @@
     "independently_closable": true,
     "publication_authorized": false,
     "40A": {
-      "status": "CORE_RED_GREEN_BINDINGS_IN_PROGRESS",
+      "status": "COMPLETE_ON_RELEASE_BRANCH",
       "engineering_hours": 40,
       "campaign_wall_seconds": 900,
       "verification_wall_seconds": 14400,
-      "paid_usd": 0
+      "paid_usd": 0,
+      "branch": "llm/0.8.37-s40a",
+      "worktree": null,
+      "feature_sha": "468744b8f0504b4fc75a9e8e01903ea14f238134",
+      "full_attempt1": "dev/plans/0.8.37/slice-40/40a-full-attempt1.json",
+      "full_candidate_count_used": 2,
+      "full_gate_pass": true,
+      "cleanup_pending_verified_merge": false,
+      "qualification_repair_sha": "da7b97fc7fb6b2e604c8e107ccc56de5a911e63e",
+      "product_source_unchanged_from_c1": true,
+      "replacement_full_run_authorized": false,
+      "replacement_approval": "dev/steward/steward-ledger.jsonl seq-432",
+      "replacement_full_run_max_wall_seconds": 3600,
+      "replacement_full_runs_authorized": 1,
+      "maximum_full_candidates": 2,
+      "heavy_40B_paused": true,
+      "qualified_sha": "5f1f7cf23f8c2e0325147a728f29291b05c8e3de",
+      "landed_sha": "4874b7ac1a37812c97b4de4d22153268a429b71f",
+      "landing_record": "dev/steward/steward-ledger.jsonl seq-433",
+      "full_attempt2": "dev/plans/0.8.37/slice-40/40a-full-attempt2.json",
+      "full_gate_log": "/mnt/data/fathomdb/0.8.37/slice-40a-qualification/5f1f7cf23f8c2e0325147a728f29291b05c8e3de/verifier-attempt2/rawverify.log",
+      "full_gate_exit_code": 0,
+      "qualification_platform": "LINUX_CPU",
+      "replacement_full_runs_used": 1,
+      "worktree_removed": true,
+      "removed_worktree": "/home/coreyt/.codex/worktrees/s40a/fathomdb",
+      "remaining_verification_minutes_at_verifier_handoff_estimate": 72.8
     },
     "40B": {
-      "status": "POLICY_LOCK_APPROVED_READY_FOR_RED",
+      "status": "PAUSED_PENDING_RELEASE_CHECKOUT_REFRESH_THEN_CORE_RESUME",
       "engineering_hours": 64,
       "policy_lock_checkpoint_hours": 16,
-      "policy_lock_status": "APPROVED_PRE_RED",
+      "policy_lock_status": "AMENDED_POLICY_APPROVED_BEFORE_MORE_RUNTIME",
       "campaign_wall_seconds": 2700,
       "max_timed_requests": 500,
       "verification_wall_seconds": 14400,
       "paid_usd": 0,
       "policy_id": "grouped_v1",
       "policy_adr": "dev/adr/ADR-0.8.37-group-aware-bounded-grouping.md",
-      "policy_review": "dev/plans/0.8.37/slice-40/40b-policy-review.md"
+      "policy_review": "dev/plans/0.8.37/slice-40/40b-policy-review.md",
+      "policy_lock_sha": "483b64c89193ed2c73f269639e16a81b1efc39ab",
+      "branch": "llm/0.8.37-s40b",
+      "worktree": "/home/coreyt/.codex/worktrees/s40b/fathomdb",
+      "scope_amendment": "dev/steward/steward-ledger.jsonl seq-430",
+      "active_lifecycle_only": true,
+      "include_superseded": false,
+      "include_inactive": false,
+      "key_authority": "canonical_property_values",
+      "declaration_rule": "AT_LEAST_ONE_REACHABLE_FILTERABLE_CLASS",
+      "vector_domain_status": "PUBLIC_TRUTHFUL_BOOLEAN_AND_STOP_REASON",
+      "amendment_review": "dev/plans/0.8.37/slice-40/40b-amendment-review.md",
+      "private_core_checkpoint_sha": "949b8f80c0a276a57dbaf57daa274ab02b9a9b9f",
+      "private_checkpoint_integratable": false,
+      "full_gate_pass": false,
+      "cleanup_pending_verified_merge": true,
+      "design_refinements_reviewed": [
+        "private physical and evidence continuation witness",
+        "shared native and MCP output byte ledger"
+      ]
+    },
+    "cleanup_after_merge": [
+      "/home/coreyt/.codex/worktrees/s40a/fathomdb",
+      "/home/coreyt/.codex/worktrees/s40b/fathomdb"
+    ],
+    "owner_requested_slice50plus_worktree_root": "/mnt/data/worktrees",
+    "pause_after_completion": {
+      "owner_source": "dev/steward/steward-ledger.jsonl seq-431",
+      "required": true,
+      "conditions": [
+        "40A verified and merged",
+        "40B verified and merged",
+        "corresponding worktrees removed"
+      ],
+      "later_slice_execution_authorized": false,
+      "status": "PENDING_BOTH_SUBSLICES_COMPLETE"
     }
   }
 }

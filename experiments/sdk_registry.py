@@ -80,6 +80,8 @@ _EXCLUDED = {
     "decode_round_body": "pure client helper; not a database query benchmark",
     "encode_round_body": "pure client helper; not a database query benchmark",
     "pack_context": "pure client helper; not a database query benchmark",
+    "pack_evidence": "pure client helper; not a database query benchmark",
+    "map_ce_winner_to_evidence": "pure client helper; not a database query benchmark",
 }
 
 _EXTRAS: dict[str, tuple[str, str, str, str]] = {

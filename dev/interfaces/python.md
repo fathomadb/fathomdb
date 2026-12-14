@@ -11,7 +11,7 @@ status: locked
 
 Authoritative contract for the Python `fathomdb` package (`src/python/fathomdb`
 and the PyO3 native extension `fathomdb._fathomdb` from `src/rust/crates/fathomdb-py`)
-covering all **`61` live governed operations**
+covering all **`63` live governed operations**
 ([`docs/generated/sdk-operation-map.md`](../../docs/generated/sdk-operation-map.md)).
 
 Shared operation semantics, defaults, validation rules, and error categories are
@@ -127,3 +127,17 @@ enable `default-reranker`; their source/features/digests are distinct from
 shipping CPU wheels. CUDA reranking has its own profile. Runtime
 `rerank_available` additionally reports cached local model readiness; options
 cannot turn a feature-off artifact into a CE executor.
+
+## Exact evidence helper delta (0.8.37 candidate)
+
+`pack_evidence(inputs: Iterable[EvidencePackInput], options: EvidencePackOptions)`
+and `map_ce_winner_to_evidence(hit, observation, sidecar, resolved)` are
+synchronous standalone helpers. Five frozen dataclasses mirror the shared
+`EvidencePackInput`, `EvidencePackOptions`, `EvidencePack`, `EvidencePackEntry`
+and `CeEvidenceMapping` values. Emitted output byte coordinates are Python ints;
+existing `SourceLocator` input dictionaries require canonical decimal strings.
+Iteration stops at the51st raw slot before materializing an unbounded iterable.
+The wrappers preflight bounded strings before wire copies; lone surrogates,
+boolean/fractional counts and invalid decimal locators refuse
+`InvalidArgumentError`. See [shared contract](contracts/graph-evidence.md#stateless-exact-evidence-packaging-0837-candidate).
+Private native JSON bridges do not add an engine method or model call.

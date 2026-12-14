@@ -241,3 +241,12 @@ Vector-active `selection_pruned` may be null. Grouped explain
 `trace.vector_hits` equals retained vector candidates, never raw/eligible scan
 counts. Source `domain_end` means that source's prescribed finite domain ended,
 not that approximation losses elsewhere disappeared.
+
+## Exact source helper separation (0.8.37 candidate)
+
+`pack_evidence` and `map_ce_winner_to_evidence` are standalone package helpers
+with [exact source-map contracts](graph-evidence.md#stateless-exact-evidence-packaging-0837-candidate).
+They add no Engine method, retrieval control, CE inference or authorization.
+`pack_context` retains its Unicode-scalar/item-text budget and excludes framing;
+the exact evidence helper separately budgets the complete rendered UTF-8 text.
+A mechanically correct package makes no answer-quality or attribution claim.

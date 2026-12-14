@@ -493,3 +493,17 @@ This file commits no knobs that are not already committed by an upstream ADR. It
 ## 16. Critic + lock protocol
 
 Per `plan.md` Phase 3 step 4, this draft is critic-passed by `architecture-inspector` (cross-cutting design with strong ADR coupling). Findings applied; HITL gate before status flip to `locked`.
+
+## Exact evidence packaging (0.8.37 candidate)
+
+The shared pure engine kernel in `evidence_pack.rs` owns UTF-8 source extraction,
+structural SHA/locator validation, framing-inclusive rendering and CE-source
+mapping. The Rust application SDK wraps errors; Python and TypeScript convert
+only reviewed identity/body fields over two closed bounded JSON bridges.
+Unrelated resolved properties/dependencies/explanations remain caller-owned and
+are not cloned into this transport. The existing `context_pack` kernel and
+curated lower-level facade surface are unchanged. The shared governed manifest
+adds two package operations (63live,105signed spellings) without an Engine
+method or new authority. Source locators remain distinct from CE artifact-body
+coordinates; unmappable derived bodies fail explicitly. Each language preflights
+raw arity and text/identity size before additional wire copies.

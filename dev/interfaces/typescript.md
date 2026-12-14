@@ -11,7 +11,7 @@ status: locked
 
 Authoritative contract for the TypeScript / Node.js `fathomdb` package
 (`src/ts/src/` + napi-rs native addon `src/rust/crates/fathomdb-napi`) covering
-all **`61` live governed operations**
+all **`63` live governed operations**
 ([`docs/generated/sdk-operation-map.md`](../../docs/generated/sdk-operation-map.md)).
 
 Shared operation semantics, defaults, validation rules, and error categories are
@@ -38,7 +38,7 @@ owned by [`dev/interfaces/contracts/`](README.md):
   optional platform package (`fathomdb-linux-x64-gnu`, `fathomdb-linux-arm64-gnu`,
   `fathomdb-darwin-x64`, `fathomdb-darwin-arm64`, `fathomdb-win32-x64-msvc`);
   unsupported hosts throw `UnsupportedPlatformError`.
-- **Parity pins:** `src/ts/tests/sdk-surface-parity.test.ts` (`61/61` governed
+- **Parity pins:** `src/ts/tests/sdk-surface-parity.test.ts` (`63/63` governed
   ops, `ENGINE_NON_COMMAND`, `PACKAGE_NON_COMMAND`), `src/ts/tests/surface.test.ts`,
   and `scripts/check-sdk-surface-parity.py` enforce exact contract parity.
 
@@ -117,3 +117,14 @@ metadata does not claim CE ran. CE-capable profiles require the existing
 artifact explicitly with `default-embedder,default-reranker` to prove real winner
 mapping; its digest/features are recorded separately and do not expand shipping
 CPU flags. Consult runtime `rerankAvailable` before expecting local CE execution.
+
+## Exact evidence helper delta (0.8.37 candidate)
+
+`packEvidence(inputs, options)` and `mapCeWinnerToEvidence(hit, observation,
+sidecar, resolved)` are synchronous package functions with the five shared
+carrier names. Output entries and CE mappings are closed discriminated unions;
+canonical-source coordinates use decimal strings, rendered offsets and bounded
+counts use safe numbers. Unknown helper input/options/locator fields, unsafe
+counts and unpaired surrogates refuse `InvalidArgumentError` before wire copies.
+The helpers use one shared Rust kernel and call no model. See
+[shared contract](contracts/graph-evidence.md#stateless-exact-evidence-packaging-0837-candidate).

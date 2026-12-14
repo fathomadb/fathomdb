@@ -181,3 +181,12 @@ SDK ordinary/frozen/evidence CE routes. MCP has no caller CE depth/pool
 admission contract. Omitted/false observations preserve default behavior;
 no option is silently ignored and no CE receipt is fabricated. Unknown nested
 window keys and null boolean observations are invalid.
+
+## Exact-source helper boundary (0.8.37 candidate)
+
+The SDK-only `pack_evidence` / `packEvidence` and CE-source mapper have no MCP
+tool or implicit fetch mode. Existing fetch output omits `SourceLocator` and
+may shorten both canonical body and evidence text to its envelope, so it cannot
+serve as exact helper input. SDK callers resolve evidence under the desired
+frozen authority and package locally. MCP refusal/continuation contracts remain
+unchanged.

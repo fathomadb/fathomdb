@@ -52,6 +52,11 @@ pub use collapse::{
     CollapseOptions, GroupingDiagnostics, GroupingSourceDiagnostics, GroupingStageDiagnostics,
 };
 mod context_pack;
+mod evidence_pack;
+pub use evidence_pack::{
+    map_ce_winner_to_evidence, map_ce_winner_to_evidence_json, pack_evidence, pack_evidence_json,
+    CeEvidenceMapping, EvidencePack, EvidencePackEntry, EvidencePackInput, EvidencePackOptions,
+};
 #[cfg(feature = "cuda-pool-observer")]
 mod cuda_pool_observation;
 pub(crate) mod migration_runner;

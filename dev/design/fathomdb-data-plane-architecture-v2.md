@@ -575,3 +575,16 @@ published `2026-12-08`, commit `48bd26010`), while `dev/0.8.36` develops Schema
 `41` Path A ahead of `0.8.36` release-state activation. Historical release notes
 retain their original scope; historical allocations and activation evidence
 remain in their release plans and Git history.
+
+## Stateless exact evidence packaging (0.8.37 candidate)
+
+Authorized evidence resolution remains the existing Engine/frozen boundary.
+After successful resolution, an application can invoke `pack_evidence` or map a
+measured CE-winning artifact-body span to source bytes using the stateless SDK
+helpers. Their shared Rust kernel validates structural source consistency and
+bounded rendering; it does not access SQLite, mint tokens, authenticate supplied
+values or detect later revocation. Byte-identical artifact/evidence text is
+required for CE-source translation. See the
+[shared source-map contract](../interfaces/contracts/graph-evidence.md#stateless-exact-evidence-packaging-0837-candidate).
+No governed Engine operation, storage schema, projection or read admission path
+is added.

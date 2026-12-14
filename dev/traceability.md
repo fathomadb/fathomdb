@@ -97,3 +97,18 @@ complete:
 Deep traceability to every explicit `T-*` id and concrete fixture file remains
 deferred until the test fixtures and scaffold paths stabilize during
 implementation.
+
+## 0.8.37 exact evidence helper trace
+
+| Need | Requirement | Acceptance | Actual test owner / ID |
+| --- | --- | --- | --- |
+| N37-EVIDENCE | R37-EVIDENCE | AC37-EVIDENCE-MAP | `fathomdb-engine/tests/slice40a_evidence_pack.rs::exact_utf8_span_and_framing_are_in_the_byte_budget`, `property_unicode_source_and_rendered_map_roundtrip` |
+| N37-EVIDENCE | R37-EVIDENCE-BUDGET | AC37-EVIDENCE-BUDGET | Same suite: `hard_arity_identity_and_body_admission_is_not_render_admission`, `closed_json_codec_keeps_decimal_source_offsets_and_refuses_bad_types` |
+| N37-EVIDENCE | R37-EVIDENCE-AUTH | AC37-EVIDENCE-RESOLVE | Same suite: `real_db_authorized_frozen_duplicate_resolution_then_erasure_refusal`, `real_derived_source_mapping_and_foreign_frozen_authority_are_separate` |
+| N37-EVIDENCE | R37-EVIDENCE-CE | AC37-EVIDENCE-CE-MAP | Same suite: `ce_mapping_translates_only_exact_resolved_source_bytes`, `ce_metadata_admission_includes_winner_hash_even_for_unmappable_inputs` |
+
+[Shared contract](interfaces/contracts/graph-evidence.md#stateless-exact-evidence-packaging-0837-candidate),
+[bindings design](design/bindings.md#exact-evidence-packaging-0837-candidate)
+and the application-SDK/Python/TypeScript suites above bind this candidate
+capability. Slice40A's verification receipt records actual passing candidates
+and native identities; this trace is not an answer-quality claim.

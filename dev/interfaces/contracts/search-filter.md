@@ -269,3 +269,41 @@ They add no Engine method, retrieval control, CE inference or authorization.
 `pack_context` retains its Unicode-scalar/item-text budget and excludes framing;
 the exact evidence helper separately budgets the complete rendered UTF-8 text.
 A mechanically correct package makes no answer-quality or attribution claim.
+
+## 8. Compatible precomputed query vector input (0.8.37)
+
+Authority: [`ADR-0.8.28` Slice 50 amendment](../../adr/ADR-0.8.28-vector-compatibility-open-policy.md#0837-slice-50-additive-amendment--compatible-precomputed-query-input-r2--seq-421).
+Ordinary hybrid search (`search`), frozen search (`search_frozen`), and
+evidence search (`search_with_evidence`) accept an optional closed
+`query_vector` (`queryVector` in TypeScript) carrying:
+
+- `profile` (`"default"`), `embedder_name`, `embedder_revision`, `dimension` (`384`),
+- `representation`: closed enum `QueryVectorRepresentation::UncenteredNormalizedF32`
+  (wire `"uncentered_normalized_f32"`),
+- `values`: 384 finite, uncentered, L2-normalized `f32` components.
+
+Direct lexical routes (`search_text_only`, `search_projected_text`) and
+`search_expand` intentionally omit `query_vector`.
+
+- **Validation & fail-closed boundaries:** Unknown fields/representations fail
+  closed (`InvalidArgument`). Strings must be non-empty, `<= 4096` bytes, and
+  free of `\0`/`\x1e`. `-0.0_f32` canonicalizes to `+0.0_f32`. L2 norm is
+  computed in `f64` and must be finite, positive, and within `1.0 ± 1e-4` (no
+  silent renormalization or caller-side centering). Non-empty `query` text
+  remains required (`WriteValidation`) for lexical FTS5 recall, snippets, and
+  optional CE. Before any vector scan, the reader snapshot validates the stored
+  `'default'` row in `_fathomdb_embedder_profiles` (missing/malformed metadata,
+  bad `mean_vec`, or `NULL` `mean_vec` at `>= 256` vector rows -> `Storage`;
+  well-formed unsupported historical cohort or mismatched identity ->
+  `InvalidArgument`).
+- **Path A split, zero dispatch, zero mutation:** Reuses existing
+  `search/vector_arm.rs`, `PackedVectorStore`, and `collapse::query` scanners
+  (uncentered `f32` for SQ8/L2/cosine; stored `mean_vec` applied only to 1-bit
+  binary quantization when pinned). Bypasses runtime query embedding dispatch
+  with zero model loads/downloads, zero `EmbedderAbsent` degradations, and zero
+  durable writes. Preexisting dense backlogs remain truthfully `Blocked`.
+- **Metadata disclaimer & optional CE:** Profile metadata is compatibility
+  metadata, not cryptographic provenance of external computation. Dense-only
+  queries (`rerank_depth == 0`) are ML-free; explicit CE (`rerank_depth > 0` /
+  `ce_windows`) uses `query` text and may load the reranker without loading an
+  embedder.

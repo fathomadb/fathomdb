@@ -1,9 +1,9 @@
 ---
 title: ADR-0.8.28-vector-compatibility-open-policy
-date: 2026-11-01
+date: 2026-12-13
 target_release: 0.8.28
-desc: Close production provider gaps and reject open on actual verification refusal while preserving TC-68 cache behavior
-status: accepted by owner seq-359; scope corrected by seq-357; implementation and separate code review pending
+desc: Close production provider gaps and reject open on actual verification refusal while preserving TC-68 cache behavior; amended in 0.8.37 Slice 50 for compatible precomputed query vectors
+status: accepted by owner seq-359; scope corrected by seq-357; narrow additive 0.8.37 Slice 50 amendment accepted (R2 / seq-421)
 ---
 
 # Vector compatibility admission and deliberate access
@@ -164,3 +164,43 @@ atomicity, cleanup and no-provider profile validation. Retain current mean,
 loader/device/global precision behavior. Independent code review and the final
 strict full gate apply to approved code work; Markdown-only design work uses
 scoped validators. The narrowed implementation is authorized at `seq-359`; excluded redesigns remain unauthorized.
+
+## 0.8.37 Slice 50 additive amendment — compatible precomputed query input (`R2` / `seq-421`)
+
+An ordinary store opened with `EmbedderChoice::None` (or `Default`) may execute
+dense retrieval over its existing supported packed vectors using a compatible
+caller-supplied precomputed query vector (`QueryVectorInput` with
+`QueryVectorRepresentation::UncenteredNormalizedF32`) without loading,
+downloading, or invoking an embedding provider.
+
+- **Preserved invariants:** Production `Default`/`None` provider admission,
+  TC-68 marker/cache cadence, refusal taxonomy, Path A uncentered f32 /
+  mean-centered binary quantization split, and truthful `Blocked` reporting for
+  preexisting dense backlogs remain unchanged. No schema change, custom provider
+  admission, vector write/ingestion route, or profile enrollment is introduced.
+- **Supported cohort only:** Only the current default supported stored profile
+  (`profile = "default"`, `fathomdb-bge-small-en-v1.5`, pinned revision,
+  `dimension = 384`) is admissible. Unsupported historical profiles remain
+  inspectable under `None` but reject precomputed query execution fail-closed
+  with `InvalidArgument` before any vector scan.
+- **Compatibility metadata, not provenance:** Profile metadata (`profile`,
+  `embedder_name`, `embedder_revision`, `dimension`) and declared representation
+  are **compatibility metadata, not cryptographic provenance** of how an external
+  vector was computed (for example, a caller-centered-and-renormalized vector can
+  satisfy shape and norm checks). The skipped open-time numerical probe under
+  `EmbedderChoice::None` does **not** certify a supplied vector as passed;
+  query-boundary validation (dimension, finite values, `-0.0 -> +0.0`
+  canonicalization, `f64` L2 norm within `1.0 ± 1e-4` with zero silent
+  renormalization, and snapshot `_fathomdb_embedder_profiles` + `mean_vec` +
+  `MEAN_VEC_PIN_THRESHOLD = 256` integrity validation) closes the query boundary
+  before any vector scan.
+- **Zero mutation & authenticated frozen/evidence binding:** Precomputed queries
+  run strictly read-only on `query_only=ON` reader snapshots and never enroll,
+  synthesize, recompute, or mutate profile/mean/reference/queue state.
+  `FrozenReadContextV1` remains generic and hashes raw `_fathomdb_embedder_profiles`
+  snapshot state on Schema `>= 41`; `EvidenceRefV1` authenticates both the
+  canonical query-vector digest and stored profile/mean interpretation.
+- **Optional CE remains separate:** Provider-free dense-only queries
+  (`rerank_depth = 0`) are ML-free. Explicit cross-encoder reranking
+  (`rerank_depth > 0` / `ce_windows`) still uses query text and may load the
+  reranker without loading an embedding model.

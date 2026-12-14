@@ -197,3 +197,32 @@ cleared to `None` rather than falling back to a physical-only proof, preserving
 ordinary SDK mint/error behavior while failing closed in grouped MCP replay.
 `EvidenceRefV1` retains its `<= 2,048 B` grammar and guarantees internal buffer
 capacity `<= 2,048 B` without adding any public helper.
+
+## Precomputed query vectors under frozen and evidence authority (0.8.37)
+
+- **Generic `FrozenReadContextV1` reuse & trigger-bypass protection:**
+  `FrozenReadContextV1` stays query-independent (`492 B` unscoped / `556 B`
+  scoped) and reusable across ordinary and distinct `query_vector` searches. On
+  Schema `>= 41`, `SERVING_DOMAIN_V4` hashes raw snapshot
+  `_fathomdb_embedder_profiles` (`profile = 'default'`) state bytes (failing
+  closed to `StateUnavailable` on malformed column types), so both managed and
+  raw-SQL trigger-bypass mutations of `mean_vec`, `chunk_rows`, `quant_mode`,
+  or profile identity invalidate tokens (`FrozenRead(StateDrifted)` on
+  `search_frozen`, `Evidence(EvidenceUnavailable)` on `search_with_evidence`).
+- **Explicit error precedence:**
+  - `search_frozen` authenticates and validates `FrozenReadContextV1` FIRST
+    (before `query_vector`, `query` text, and option guards) -> `FrozenRead`.
+  - `search_with_evidence` checks `schema_version != 1 -> Evidence(UnsupportedSchemaVersion)`
+    FIRST, then authenticates and validates the frozen context mapped to
+    `Evidence(EvidenceUnavailable)` BEFORE `query_vector`, `query` text, and
+    option guards.
+- **`EvidenceRefV1` (`fdbev1.`) & `MintWitness` binding:** When
+  `EvidenceSearchRequestV1.query_vector` is `None`, tokens are byte-identical
+  (`0` extra bytes). When `Some`, each token appends HMAC-covered trailing
+  `0x51 || request_commitment[32] || profile_mean_commitment[32]` (`+65 B` raw,
+  worst-case `1,006 B <= 2,048 B`), and grouped `MintWitness::begin` streams
+  `0x00` / `0x01 || request_commitment || profile_mean_commitment`.
+  `resolve_evidence` and `resolve_evidence_many` validate stored profile/mean
+  state (cached once per `resolve_many_raw` transaction) and verify
+  `profile_mean_commitment` in constant time, refusing only affected slots with
+  `EvidenceUnavailable` on mismatch or corruption.

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use super::codec::{
     decode_token, encode_token, keyed, locator_bytes, protect_generation, random_nonce, slice,
-    Payload,
+    Payload, QueryVectorEvidenceBinding,
 };
 use super::{
     EvidenceArmV1, EvidenceArtifactClassV1, EvidenceArtifactLifecycleV1, EvidenceContributionV1,
@@ -40,6 +40,8 @@ const SOURCE_DOMAIN: &[u8] = b"fathomdb.evidence.source.v1\0";
 const LOCATOR_DOMAIN: &[u8] = b"fathomdb.evidence.locator.v1\0";
 const HASH_DOMAIN: &[u8] = b"fathomdb.evidence.hash.v1\0";
 const GRAPH_EDGE_DOMAIN: &[u8] = b"fathomdb.evidence.graph-edge.v1\0";
+const QUERY_VECTOR_REQUEST_DOMAIN: &[u8] = b"fathomdb.evidence.query_vector_request.v1\0";
+const PROFILE_MEAN_DOMAIN: &[u8] = b"fathomdb.evidence.profile_mean.v1\0";
 
 #[derive(Clone, Debug)]
 pub(super) struct StoredEvidence {
@@ -131,6 +133,7 @@ pub(crate) fn build_search_result(
     graph_origins: &std::collections::HashMap<u64, CapturedGraphOrigin>,
     ownership: &[crate::fusion::FusionOwnership],
     contributions: Option<Vec<EvidenceContributionV1>>,
+    query_vector_hashes: Option<([u8; 32], [u8; 32])>,
 ) -> Result<EvidenceSearchResultV1, EngineError> {
     // Evidence must never expose the weaker physical-only proof.
     let physical_sequence =
@@ -164,6 +167,11 @@ pub(crate) fn build_search_result(
     let context_bytes = frozen_read::validate_context(&frozen.context)?;
     let database_commitment = keyed(&key, DATABASE_DOMAIN, database_id.as_bytes());
     let context_commitment = keyed(&key, CONTEXT_DOMAIN, &context_bytes);
+    let query_vector_binding =
+        query_vector_hashes.map(|(vector_hash, profile_mean_hash)| QueryVectorEvidenceBinding {
+            request_commitment: keyed(&key, QUERY_VECTOR_REQUEST_DOMAIN, &vector_hash),
+            profile_mean_commitment: keyed(&key, PROFILE_MEAN_DOMAIN, &profile_mean_hash),
+        });
     let mut witness = physical_sequence.and_then(|physical| {
         super::witness::MintWitness::begin(
             connection,
@@ -175,6 +183,7 @@ pub(crate) fn build_search_result(
             ownership,
             &database_commitment,
             &context_commitment,
+            query_vector_binding,
         )
         .ok()
     });
@@ -320,6 +329,7 @@ pub(crate) fn build_search_result(
             contribution,
             graph_origin,
             graph_edge_commitment,
+            query_vector_binding,
         };
         let token = encode_token(&key, &payload)?;
         if witness.as_mut().is_some_and(|witness| {
@@ -382,6 +392,7 @@ pub(crate) fn resolve(
     let context_bytes = frozen_read::validate_context(&request.context.context)?;
     let database_commitment = keyed(&key, DATABASE_DOMAIN, database_id.as_bytes());
     let context_commitment = keyed(&key, CONTEXT_DOMAIN, &context_bytes);
+    let mut profile_mean_cache: Option<Result<[u8; 32], ()>> = None;
     resolve_single_ref(
         connection,
         &key,
@@ -392,6 +403,7 @@ pub(crate) fn resolve(
         expected_binding,
         scope,
         None,
+        &mut profile_mean_cache,
     )
 }
 
@@ -413,6 +425,7 @@ pub(crate) fn resolve_many_raw(
         Result<ResolvedEvidenceV1, EvidenceErrorReasonV1>,
     > = std::collections::HashMap::with_capacity(raw_refs.len());
     let mut source_cache = BoundedSourceCache::default();
+    let mut profile_mean_cache: Option<Result<[u8; 32], ()>> = None;
     let mut out = Vec::with_capacity(raw_refs.len());
 
     for (index, &raw_ref) in raw_refs.iter().enumerate() {
@@ -430,6 +443,7 @@ pub(crate) fn resolve_many_raw(
                     expected_binding,
                     scope,
                     Some(&mut source_cache),
+                    &mut profile_mean_cache,
                 ) {
                     Ok(resolved) => Ok(resolved),
                     Err(EngineError::Evidence(error)) => {
@@ -473,6 +487,7 @@ fn resolve_single_ref(
     expected_binding: &frozen_read::FrozenReadBinding,
     scope: &crate::scope::ScopePredicate,
     mut source_cache: Option<&mut BoundedSourceCache>,
+    profile_mean_cache: &mut Option<Result<[u8; 32], ()>>,
 ) -> Result<ResolvedEvidenceV1, EngineError> {
     let payload = decode_token(key, raw_ref)?;
     if payload.database_commitment != *database_commitment
@@ -480,6 +495,25 @@ fn resolve_single_ref(
         || payload.effective_valid_at != context.effective_valid_at
     {
         return Err(EvidenceErrorV1::unavailable().into());
+    }
+    if let Some(binding) = payload.query_vector_binding {
+        let cached = match *profile_mean_cache {
+            Some(result) => result,
+            None => {
+                let computed = crate::query_vector::validate_snapshot_default_profile(connection)
+                    .map(|validated| validated.profile_mean_hash)
+                    .map_err(|_| ());
+                *profile_mean_cache = Some(computed);
+                computed
+            }
+        };
+        let Ok(profile_mean_hash) = cached else {
+            return Err(EvidenceErrorV1::unavailable().into());
+        };
+        let expected_commitment = keyed(key, PROFILE_MEAN_DOMAIN, &profile_mean_hash);
+        if !frozen_read::constant_time_eq(&binding.profile_mean_commitment, &expected_commitment) {
+            return Err(EvidenceErrorV1::unavailable().into());
+        }
     }
     if payload.artifact_class == EvidenceArtifactClassV1::Edge
         || payload.arm == EvidenceArmV1::GraphArm

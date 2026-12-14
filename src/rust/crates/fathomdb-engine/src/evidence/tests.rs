@@ -4,7 +4,8 @@ use crate::frozen_read;
 use rusqlite::Connection;
 
 use super::codec::{
-    decode_token, encode_payload, encode_token, keyed, protect_generation, random_nonce, Payload,
+    decode_payload, decode_token, encode_payload, encode_token, keyed, protect_generation,
+    random_nonce, Payload, QueryVectorEvidenceBinding,
 };
 use super::graph::{
     decode_graph_evidence_reference, frame_graph_selector, graph_evidence_authority,
@@ -179,6 +180,7 @@ proptest! {
             },
             graph_origin: None,
             graph_edge_commitment: None,
+            query_vector_binding: None,
         };
 
         let token = encode_token(&key, &payload).unwrap();
@@ -198,6 +200,55 @@ proptest! {
             }))
         );
         prop_assert!(is_unavailable);
+
+        // With QueryVectorEvidenceBinding: +65 raw bytes (+130 hex chars), round-trips,
+        // and any tag/truncation/extra-byte tail mutation fails closed with EvidenceUnavailable.
+        let mut bound_payload = payload.clone();
+        bound_payload.query_vector_binding = Some(QueryVectorEvidenceBinding {
+            request_commitment: keyed(&key, b"test-qv-req", &seed),
+            profile_mean_commitment: keyed(&key, b"test-qv-mean", &seed),
+        });
+        let raw_plain = encode_payload(&payload);
+        let raw_bound = encode_payload(&bound_payload);
+        prop_assert_eq!(raw_bound.len(), raw_plain.len() + 65);
+        prop_assert_eq!(raw_bound[raw_plain.len()], 0x51);
+        let bound_token = encode_token(&key, &bound_payload).unwrap();
+        prop_assert!(bound_token.len() <= TOKEN_MAX_BYTES);
+        let decoded_bound = decode_token(&key, &bound_token).unwrap();
+        prop_assert_eq!(decoded_bound.query_vector_binding, bound_payload.query_vector_binding);
+
+        // Wrong tag byte fails closed.
+        let mut bad_tag = raw_bound.clone();
+        bad_tag[raw_plain.len()] = 0x52;
+        let bad_tag_rejected = matches!(
+            decode_payload(&bad_tag),
+            Err(EngineError::Evidence(EvidenceErrorV1 {
+                reason: EvidenceErrorReasonV1::EvidenceUnavailable,
+                ..
+            }))
+        );
+        prop_assert!(bad_tag_rejected);
+        // Truncated tail (1..65 bytes after plain payload) fails closed.
+        let truncated = &raw_bound[..raw_plain.len() + 33];
+        let truncated_rejected = matches!(
+            decode_payload(truncated),
+            Err(EngineError::Evidence(EvidenceErrorV1 {
+                reason: EvidenceErrorReasonV1::EvidenceUnavailable,
+                ..
+            }))
+        );
+        prop_assert!(truncated_rejected);
+        // Trailing byte after valid 65-byte tail fails closed.
+        let mut extra = raw_bound.clone();
+        extra.push(0x00);
+        let extra_rejected = matches!(
+            decode_payload(&extra),
+            Err(EngineError::Evidence(EvidenceErrorV1 {
+                reason: EvidenceErrorReasonV1::EvidenceUnavailable,
+                ..
+            }))
+        );
+        prop_assert!(extra_rejected);
     }
 
     #[test]
@@ -458,8 +509,13 @@ fn evidence_ref_capacity_is_strictly_bounded_for_max_tokens_and_oversized_inputs
             seed_source: crate::search_types::GraphArmSeedSource::EdgeFts,
         }),
         graph_edge_commitment: Some([9; 32]),
+        query_vector_binding: Some(QueryVectorEvidenceBinding {
+            request_commitment: [10; 32],
+            profile_mean_commitment: [11; 32],
+        }),
     };
     let encoded = encode_token(&key, &payload).unwrap();
+    assert!(encoded.len() <= 1006, "worst-case bound token len {} exceeded 1006", encoded.len());
     assert!(encoded.len() <= TOKEN_MAX_BYTES);
     assert!(
         encoded.capacity() <= TOKEN_MAX_BYTES,

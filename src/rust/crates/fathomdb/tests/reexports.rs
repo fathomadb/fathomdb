@@ -82,6 +82,8 @@ fn re_exports_compile() {
     let _ = std::any::type_name::<fathomdb::WriteOptions>();
     let _ = std::any::type_name::<fathomdb::BackupReport>();
     let _ = std::any::type_name::<fathomdb::CompactReport>();
+    let _ = std::any::type_name::<fathomdb::QueryVectorInput>();
+    let _ = std::any::type_name::<fathomdb::QueryVectorRepresentation>();
 }
 
 #[test]

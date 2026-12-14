@@ -26,6 +26,7 @@ use crate::graph_expand::{search_expand_on_snapshot, SearchExpandResult};
 use crate::projection_generation::{
     self, ProjectionGenerationOriginV1, ProjectionReadinessV1, ProjectionRuntimeStateV1,
 };
+use crate::query_vector::{validate_snapshot_profile_and_mean, CanonicalQueryVector};
 use crate::reader_transaction::begin_attributed_reader_tx;
 use crate::rerank::{
     try_rerank_observed, try_rerank_ranked, try_rerank_ranked_with_cache, CeQueryContext,
@@ -221,6 +222,7 @@ pub(crate) fn read_search_work_in_tx<C: SearchOriginCapture>(
         default_scope_cache,
         work.compiled.as_ref(),
         work.query_vector.as_deref(),
+        work.precomputed_query_vector.as_deref(),
         work.result_limit,
         work.candidate_limit,
         work.direct_text_candidate_limit,
@@ -259,6 +261,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
     default_scope_cache: &mut crate::scope::DefaultScopeCache,
     compiled: Option<&CompiledQuery>,
     query_vector: Option<&[f32]>,
+    precomputed_query_vector: Option<&CanonicalQueryVector>,
     final_limit: usize,
     candidate_limit: usize,
     direct_text_candidate_limit: Option<usize>,
@@ -334,23 +337,10 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         #[cfg(any(test, feature = "test-hooks"))]
         frozen_after_validation_hook::fire(attribution);
     }
-    let grouping_declarations = collapse
-        .map(|options| {
-            options.validate_view(&view.view)?;
-            crate::collapse::keys::Declarations::load(
-                &tx,
-                options,
-                filter.is_none_or(|filter| {
-                    filter.attributes.is_empty() && filter.property_predicates.is_empty()
-                }),
-            )
-        })
-        .transpose()
-        .map_err(SearchReaderError::Evidence)?;
     let mut degradations = Vec::new();
     let owned_compiled;
     let owned_query_vector;
-    let (compiled, query_vector) = if let Some(runtime) = frozen_query_runtime {
+    let validated_precomputed = if let Some(runtime) = frozen_query_runtime {
         validate_search_result_limit(final_limit)
             .map_err(|error| SearchReaderError::InvalidArgument(error.to_string()))?;
         if expand_depth.is_some_and(|depth| depth > 3) {
@@ -385,17 +375,70 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         if raw_query.trim().is_empty() || raw_query.as_bytes().contains(&0) {
             return Err(SearchReaderError::WriteValidation);
         }
+        let _ = runtime;
+        precomputed_query_vector
+            .map(|canonical| {
+                validate_snapshot_profile_and_mean(&tx, canonical)
+                    .map(|profile| (canonical, profile))
+            })
+            .transpose()
+            .map_err(|err| match err {
+                EngineError::InvalidArgument { msg } => SearchReaderError::InvalidArgument(msg),
+                other => SearchReaderError::Evidence(other),
+            })?
+    } else {
+        precomputed_query_vector
+            .map(|canonical| {
+                validate_snapshot_profile_and_mean(&tx, canonical)
+                    .map(|profile| (canonical, profile))
+            })
+            .transpose()
+            .map_err(|err| match err {
+                EngineError::InvalidArgument { msg } => SearchReaderError::InvalidArgument(msg),
+                other => SearchReaderError::Evidence(other),
+            })?
+    };
+    if let Some((canonical, profile)) = validated_precomputed.as_ref() {
+        capture.record_query_vector_binding(canonical.vector_hash(), profile.profile_mean_hash);
+    }
+    let grouping_declarations = collapse
+        .map(|options| {
+            options.validate_view(&view.view)?;
+            crate::collapse::keys::Declarations::load(
+                &tx,
+                options,
+                filter.is_none_or(|filter| {
+                    filter.attributes.is_empty() && filter.property_predicates.is_empty()
+                }),
+            )
+        })
+        .transpose()
+        .map_err(SearchReaderError::Evidence)?;
+    let (compiled, query_vector) = if let Some(runtime) = frozen_query_runtime {
         owned_compiled = compile_text_query_with(raw_query, stop_words);
-        owned_query_vector =
-            search_query_vector(&runtime.embed_dispatch, raw_query, &mut degradations)
-                .map_err(SearchReaderError::Evidence)?;
-        (&owned_compiled, owned_query_vector.as_deref())
+        if let Some((canonical, _)) = validated_precomputed.as_ref() {
+            (&owned_compiled, Some(canonical.values()))
+        } else {
+            owned_query_vector =
+                search_query_vector(&runtime.embed_dispatch, raw_query, &mut degradations)
+                    .map_err(SearchReaderError::Evidence)?;
+            (&owned_compiled, owned_query_vector.as_deref())
+        }
     } else {
         (
             compiled.ok_or_else(|| SearchReaderError::Sqlite(rusqlite::Error::InvalidQuery))?,
-            query_vector,
+            validated_precomputed
+                .as_ref()
+                .map(|(canonical, _)| canonical.values())
+                .or(query_vector),
         )
     };
+    let validated_embedder_id = validated_precomputed.as_ref().map(|(_, profile)| {
+        format!(
+            "{}@{} (dim={})",
+            profile.identity.name, profile.identity.revision, profile.identity.dimension
+        )
+    });
     let cursor = load_projection_cursor_for_search(&tx)?;
     #[cfg(test)]
     let rank_probe = crate::slice30_observer::rank_probe_route();
@@ -581,7 +624,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                     alpha,
                     use_graph_arm: false,
                     recency: recency_enabled,
-                    embedder_id: String::new(),
+                    embedder_id: validated_embedder_id.clone().unwrap_or_default(),
                     ce_active: per_hit.iter().any(|hit| hit.ce_score.is_some()),
                     vector_hits: vector_retained,
                     text_hits: text_retained,
@@ -1227,7 +1270,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                 alpha,
                 use_graph_arm,
                 recency: recency_enabled,
-                embedder_id: String::new(),
+                embedder_id: validated_embedder_id.unwrap_or_default(),
                 ce_active,
                 vector_hits: exp_vector_n,
                 text_hits: exp_text_n,

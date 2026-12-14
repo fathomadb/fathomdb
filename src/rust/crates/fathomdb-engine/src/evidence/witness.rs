@@ -2,7 +2,7 @@ use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
 use super::authority;
-use super::codec::Payload;
+use super::codec::{Payload, QueryVectorEvidenceBinding};
 use super::{EvidenceArmV1, EvidenceErrorV1, SCHEMA_VERSION};
 use crate::errors::EngineError;
 use crate::frozen_read::{FrozenReadBinding, FrozenReadContextV1, ReadSurface};
@@ -86,6 +86,7 @@ impl MintWitness {
         ownership: &[FusionOwnership],
         database_commitment: &[u8; 32],
         context_commitment: &[u8; 32],
+        query_vector_binding: Option<QueryVectorEvidenceBinding>,
     ) -> Result<Self, EngineError> {
         let binding =
             authority::authenticate_surface(connection, context, scope, ReadSurface::EvidenceNode)?;
@@ -107,6 +108,14 @@ impl MintWitness {
         hash.bytes(&count.to_le_bytes());
         hash.bytes(database_commitment);
         hash.bytes(context_commitment);
+        match query_vector_binding {
+            None => hash.bytes(&[0]),
+            Some(binding) => {
+                hash.bytes(&[1]);
+                hash.bytes(&binding.request_commitment);
+                hash.bytes(&binding.profile_mean_commitment);
+            }
+        }
         hash.text(generation.as_str())?;
         Ok(Self { hash, binding, edges, count, seen: 0 })
     }
@@ -259,6 +268,14 @@ fn stable_payload(
     if let Some(commitment) = &payload.graph_edge_commitment {
         hash.bytes(commitment);
     }
+    match payload.query_vector_binding {
+        None => hash.bytes(&[0]),
+        Some(binding) => {
+            hash.bytes(&[1]);
+            hash.bytes(&binding.request_commitment);
+            hash.bytes(&binding.profile_mean_commitment);
+        }
+    }
     hash.text(generation.as_str())
 }
 
@@ -295,6 +312,7 @@ mod tests {
             },
             graph_origin: None,
             graph_edge_commitment: None,
+            query_vector_binding: None,
         }
     }
     fn witness_digest(payload: &Payload, generation: &str, key: &[u8]) -> [u8; 32] {
@@ -336,6 +354,12 @@ mod tests {
                 })
             },
             |p| p.graph_edge_commitment = Some([11; 32]),
+            |p| {
+                p.query_vector_binding = Some(QueryVectorEvidenceBinding {
+                    request_commitment: [12; 32],
+                    profile_mean_commitment: [13; 32],
+                })
+            },
         ];
         for edit in edits {
             let mut changed = original.clone();
@@ -490,6 +514,7 @@ mod tests {
             &[FusionOwnership::CanonicalEdge],
             &[2; 32],
             &[3; 32],
+            None,
         )
         .is_err());
 
@@ -504,6 +529,7 @@ mod tests {
             &[FusionOwnership::CanonicalEdge],
             &[2; 32],
             &[3; 32],
+            None,
         )
         .unwrap();
         let mut bad_payload = payload();
@@ -541,6 +567,7 @@ mod tests {
             &[FusionOwnership::CanonicalEdge],
             &[2; 32],
             &[3; 32],
+            None,
         )
         .unwrap();
         let mut ok_payload = payload();
@@ -582,6 +609,7 @@ mod tests {
             &[FusionOwnership::CanonicalEdge],
             &[2; 32],
             &[3; 32],
+            None,
         )
         .unwrap();
         engine

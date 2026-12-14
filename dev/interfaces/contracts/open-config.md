@@ -101,7 +101,12 @@ immutable snapshot of requested open settings.
   (zero-based), `cause_code`, `cause_message`, `provider_kind`, and optional
   `provider_error`. Persisted TC-68 markers allow cached acceptance across
   restarts (not a fresh process re-check). Explicit subsequent `None`-provider
-  open permits text-only access on admissible stores.
+  open permits text-only access and compatible precomputed-vector dense search
+  against existing supported stored profiles (`profile = "default"`,
+  `fathomdb-bge-small-en-v1.5`, pinned revision, `dim = 384`;
+  [`ADR-0.8.28` Slice 50 amendment](../../adr/ADR-0.8.28-vector-compatibility-open-policy.md#0837-slice-50-additive-amendment--compatible-precomputed-query-input-r2--seq-421))
+  without loading/downloading an embedding provider, enrolling profiles,
+  completing dense backlogs, or attesting external vector provenance.
 - **TC-5 benchmark-only boundary:** Benchmark-only controls are excluded from
   shipped SDKs; `test-hooks` never ships in published wheels or packages.
 

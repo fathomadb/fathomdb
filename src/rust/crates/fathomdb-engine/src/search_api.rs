@@ -149,7 +149,49 @@ impl Engine {
         ce_options: &crate::ce_observation::CeSearchOptions,
         collapse: Option<&crate::collapse::CollapseOptions>,
     ) -> Result<SearchResult, EngineError> {
-        if !ce_options.is_requested() && collapse.is_none() {
+        self.search_frozen_with_query_vector(
+            query,
+            frozen,
+            rerank_depth,
+            use_graph_arm,
+            alpha,
+            pool_n,
+            explain,
+            limit,
+            snippet,
+            graph_options,
+            hints,
+            ce_options,
+            collapse,
+            None,
+        )
+    }
+
+    /// Frozen ranked search with optional CE observations/windows, bounded grouping,
+    /// and compatible caller-supplied precomputed query vector.
+    ///
+    /// Authenticates and validates the frozen read context before validating query
+    /// text, ranking controls, or `query_vector` so forged or drifted tokens fail
+    /// closed with [`EngineError::FrozenRead`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_frozen_with_query_vector(
+        &self,
+        query: &str,
+        frozen: &FrozenReadContextV1,
+        rerank_depth: usize,
+        use_graph_arm: bool,
+        alpha: f64,
+        pool_n: usize,
+        explain: bool,
+        limit: usize,
+        snippet: Option<&SnippetOptions>,
+        graph_options: &GraphArmOptions,
+        hints: bool,
+        ce_options: &crate::ce_observation::CeSearchOptions,
+        collapse: Option<&crate::collapse::CollapseOptions>,
+        query_vector: Option<&QueryVectorInput>,
+    ) -> Result<SearchResult, EngineError> {
+        if !ce_options.is_requested() && collapse.is_none() && query_vector.is_none() {
             return self.search_frozen_with_hints(
                 query,
                 frozen,
@@ -166,10 +208,17 @@ impl Engine {
         }
         let _operation = self.ensure_open()?;
         let scope = self.scope_predicate();
+        let surface = if use_graph_arm {
+            frozen_read::ReadSurface::GraphOrEdge
+        } else {
+            frozen_read::ReadSurface::SearchNoGraph
+        };
         let binding = {
             let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
             let connection = connection.as_ref().ok_or(EngineError::Closing)?;
-            frozen_read::authenticate(connection, frozen, &scope)?
+            let binding = frozen_read::authenticate(connection, frozen, &scope)?;
+            frozen_read::validate_snapshot(connection, &frozen.context, &binding, &scope, surface)?;
+            binding
         };
         if let Some(collapse) = collapse {
             collapse.validate_view(&frozen.context.view)?;
@@ -182,6 +231,9 @@ impl Engine {
         let limit = validate_search_result_limit(limit)?;
         validate_snippet(snippet)?;
         graph_options.validate()?;
+        if query.trim().is_empty() || query.as_bytes().contains(&0) {
+            return Err(EngineError::WriteValidation);
+        }
         let mut result = self
             .search_inner_with_frozen_binding_expansion_ce(
                 query,
@@ -199,13 +251,14 @@ impl Engine {
                 Some(graph_options.clone()),
                 Some(ce_options.clone()),
                 collapse.cloned(),
+                query_vector,
             )?
             .0;
         if result.explanation.is_some() {
             self.finalize_search_observability(query, &mut result);
         }
         if hints {
-            result.hints = Some(self.compute_search_hints(&result, limit));
+            result.hints = Some(self.compute_search_hints(&result, limit, query_vector.is_some()));
         }
         Ok(result)
     }
@@ -309,7 +362,7 @@ impl Engine {
             Some(graph_options.clone()),
         )?;
         if hints {
-            result.hints = Some(self.compute_search_hints(&result, limit));
+            result.hints = Some(self.compute_search_hints(&result, limit, false));
         }
         Ok(result)
     }
@@ -334,11 +387,25 @@ impl Engine {
         }
         let _operation = self.ensure_open()?;
         let scope = self.scope_predicate();
+        let surface = if request.use_graph_arm {
+            frozen_read::ReadSurface::GraphOrEdge
+        } else {
+            frozen_read::ReadSurface::SearchNoGraph
+        };
         let binding = {
             let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
             let connection = connection.as_ref().ok_or(EngineError::Closing)?;
-            frozen_read::authenticate(connection, &request.context, &scope)
-                .map_err(|_| EngineError::Evidence(EvidenceErrorV1::unavailable()))?
+            let binding = frozen_read::authenticate(connection, &request.context, &scope)
+                .map_err(|_| EngineError::Evidence(EvidenceErrorV1::unavailable()))?;
+            frozen_read::validate_snapshot(
+                connection,
+                &request.context.context,
+                &binding,
+                &scope,
+                surface,
+            )
+            .map_err(|_| EngineError::Evidence(EvidenceErrorV1::unavailable()))?;
+            binding
         };
         if let Some(collapse) = &request.collapse {
             collapse.validate_view(&request.context.context.view)?;
@@ -352,7 +419,14 @@ impl Engine {
         };
         ce_options.validate(request.rerank_depth as usize)?;
         ce_options.validate_query(&request.query)?;
-        let result_limit = request.limit as usize;
+        let result_limit = validate_search_result_limit(request.limit as usize)?;
+        let graph_options = request.graph_arm_options();
+        graph_options.validate()?;
+        if request.query.trim().is_empty() || request.query.as_bytes().contains(&0) {
+            return Err(EngineError::WriteValidation);
+        }
+        let canonical_query_vector =
+            request.query_vector.as_ref().map(CanonicalQueryVector::validate).transpose()?;
         let candidate_limit = self
             .projection_runtime
             .shared
@@ -386,9 +460,10 @@ impl Engine {
                 request.context.context.clone(),
             ),
         )
-        .with_graph_options(Some(request.graph_arm_options()))
+        .with_graph_options(Some(graph_options))
         .with_ce_options(Some(ce_options))
-        .with_collapse(request.collapse.clone());
+        .with_collapse(request.collapse.clone())
+        .with_precomputed_query_vector(canonical_query_vector);
         let (response_tx, response_rx) = mpsc::sync_channel::<EvidenceReaderResponse>(1);
         self.reader_pool
             .dispatch(ReaderRequest::search_evidence(
@@ -422,16 +497,21 @@ impl Engine {
             }
         };
         if let Some(explanation) = result.search_result.explanation.as_mut() {
-            let identity = &self.runtime_embedder_identity;
-            explanation.trace.embedder_id =
-                format!("{}@{} (dim={})", identity.name, identity.revision, identity.dimension);
+            if explanation.trace.embedder_id.is_empty() {
+                let identity = &self.runtime_embedder_identity;
+                explanation.trace.embedder_id =
+                    format!("{}@{} (dim={})", identity.name, identity.revision, identity.dimension);
+            }
         }
         if result.search_result.explanation.is_some() {
             self.finalize_search_observability(&request.query, &mut result.search_result);
         }
         if request.hints {
-            result.search_result.hints =
-                Some(self.compute_search_hints(&result.search_result, result_limit));
+            result.search_result.hints = Some(self.compute_search_hints(
+                &result.search_result,
+                result_limit,
+                request.query_vector.is_some(),
+            ));
         }
         Ok(result)
     }
@@ -854,6 +934,7 @@ impl Engine {
             graph_options,
             None,
             None,
+            None,
         )
     }
 
@@ -875,6 +956,7 @@ impl Engine {
         graph_options: Option<GraphArmOptions>,
         ce_options: Option<crate::ce_observation::CeSearchOptions>,
         collapse: Option<crate::collapse::CollapseOptions>,
+        precomputed_query_vector: Option<&QueryVectorInput>,
     ) -> Result<(SearchResult, GraphFrontierStats, Option<SearchExpandResult>), EngineError> {
         #[cfg(any(test, feature = "slice30-observer"))]
         let _observation_scope = crate::slice30_observer::enter_engine(&self.wal_attribution);
@@ -885,9 +967,11 @@ impl Engine {
         }
         let _operation = self.ensure_open()?;
         let is_frozen = frozen_binding.is_some();
-        if !is_frozen && query.trim().is_empty() {
+        if !is_frozen && (query.trim().is_empty() || query.as_bytes().contains(&0)) {
             return Err(EngineError::WriteValidation);
         }
+        let precomputed_query_vector =
+            precomputed_query_vector.map(CanonicalQueryVector::validate).transpose()?;
 
         // 0.8.20 Slice 15e fix-2 finding 1 [P2] — every filter attribute name is
         // validated against the declared `filterable` registry set BEFORE any arm
@@ -915,7 +999,16 @@ impl Engine {
             crate::slice30_observer::not_run("query_compile", "frozen_reader_runtime");
             crate::slice30_observer::not_run(
                 "query_embedding_dispatch_wall",
-                "frozen_reader_runtime",
+                if precomputed_query_vector.is_some() {
+                    "precomputed_query_vector"
+                } else {
+                    "frozen_reader_runtime"
+                },
+            );
+        } else if precomputed_query_vector.is_some() {
+            crate::slice30_observer::not_run(
+                "query_embedding_dispatch_wall",
+                "precomputed_query_vector",
             );
         }
         let compiled = (!is_frozen && collapse.is_none()).then(|| {
@@ -942,7 +1035,8 @@ impl Engine {
         // mean_vec must be pinned. NoopEmbedder collapses to
         // `query_vector_bin == query_vector` until EU-5b.
         let mut degradations = Vec::new();
-        let query_vector = if is_frozen || collapse.is_some() {
+        let query_vector = if is_frozen || collapse.is_some() || precomputed_query_vector.is_some()
+        {
             None
         } else {
             #[cfg(any(test, feature = "slice30-observer"))]
@@ -1009,7 +1103,8 @@ impl Engine {
             .with_snippet(snippet)
             .with_graph_options(graph_options)
             .with_ce_options(ce_options)
-            .with_collapse(collapse),
+            .with_collapse(collapse)
+            .with_precomputed_query_vector(precomputed_query_vector),
             response_tx,
         );
         let search_result = {
@@ -1075,8 +1170,11 @@ impl Engine {
         // trace's `embedder_id` here, where `self.runtime_embedder_identity` is in
         // scope. Only on the explain path (`explanation` is `Some`).
         let explanation = explanation.map(|mut exp| {
-            let id = &self.runtime_embedder_identity;
-            exp.trace.embedder_id = format!("{}@{} (dim={})", id.name, id.revision, id.dimension);
+            if exp.trace.embedder_id.is_empty() {
+                let id = &self.runtime_embedder_identity;
+                exp.trace.embedder_id =
+                    format!("{}@{} (dim={})", id.name, id.revision, id.dimension);
+            }
             exp
         });
 
@@ -1200,7 +1298,51 @@ impl Engine {
         ce_options: &crate::ce_observation::CeSearchOptions,
         collapse: Option<&crate::collapse::CollapseOptions>,
     ) -> Result<SearchResult, EngineError> {
-        if !ce_options.is_requested() && collapse.is_none() {
+        self.search_reranked_view_with_query_vector(
+            query,
+            filter,
+            rerank_depth,
+            use_graph_arm,
+            alpha,
+            pool_n,
+            explain,
+            view,
+            limit,
+            snippet,
+            graph_options,
+            hints,
+            ce_options,
+            collapse,
+            None,
+        )
+    }
+
+    /// Ranked search with optional CE observations/windows, bounded grouping, and
+    /// compatible caller-supplied precomputed query vector.
+    ///
+    /// When `query_vector` is `Some`, bypasses runtime query embedding and
+    /// validates the vector against the stored `'default'` profile before any
+    /// vector scan.
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_reranked_view_with_query_vector(
+        &self,
+        query: &str,
+        filter: Option<SearchFilter>,
+        rerank_depth: usize,
+        use_graph_arm: bool,
+        alpha: f64,
+        pool_n: usize,
+        explain: bool,
+        view: &ReadView,
+        limit: usize,
+        snippet: Option<&SnippetOptions>,
+        graph_options: &GraphArmOptions,
+        hints: bool,
+        ce_options: &crate::ce_observation::CeSearchOptions,
+        collapse: Option<&crate::collapse::CollapseOptions>,
+        query_vector: Option<&QueryVectorInput>,
+    ) -> Result<SearchResult, EngineError> {
+        if !ce_options.is_requested() && collapse.is_none() && query_vector.is_none() {
             return self.search_reranked_view_with_hints(
                 query,
                 filter,
@@ -1241,9 +1383,10 @@ impl Engine {
             Some(graph_options.clone()),
             Some(ce_options.clone()),
             collapse.cloned(),
+            query_vector,
         )?;
         if hints {
-            result.hints = Some(self.compute_search_hints(&result, limit));
+            result.hints = Some(self.compute_search_hints(&result, limit, query_vector.is_some()));
         }
         Ok(result)
     }
@@ -1391,12 +1534,17 @@ impl Engine {
             Some(graph_options.clone()),
         )?;
         if hints {
-            result.hints = Some(self.compute_search_hints(&result, limit));
+            result.hints = Some(self.compute_search_hints(&result, limit, false));
         }
         Ok(result)
     }
 
-    fn compute_search_hints(&self, result: &SearchResult, limit: usize) -> Vec<crate::hints::Hint> {
+    fn compute_search_hints(
+        &self,
+        result: &SearchResult,
+        limit: usize,
+        has_precomputed_query_vector: bool,
+    ) -> Vec<crate::hints::Hint> {
         let first = result.degradations.first().map(|entry| {
             let arm = match entry.arm {
                 SoftFallbackBranch::Vector => crate::hints::HintArm::Vector,
@@ -1413,7 +1561,7 @@ impl Engine {
             };
             (arm, cause)
         });
-        let hybrid_available = self.runtime_embedder.is_some()
+        let hybrid_available = (self.runtime_embedder.is_some() || has_precomputed_query_vector)
             && !result.degradations.iter().any(|entry| entry.arm == SoftFallbackBranch::Vector);
         let facts = crate::hints::SearchFacts::new(
             result.results.len(),
@@ -1934,6 +2082,7 @@ impl Engine {
             graph_options,
             None,
             None,
+            None,
         )
     }
 
@@ -1953,6 +2102,7 @@ impl Engine {
         graph_options: Option<GraphArmOptions>,
         ce_options: Option<crate::ce_observation::CeSearchOptions>,
         collapse: Option<crate::collapse::CollapseOptions>,
+        precomputed_query_vector: Option<&QueryVectorInput>,
     ) -> Result<SearchResult, EngineError> {
         let _operation = self.ensure_open()?;
         self.emit_event(lifecycle::Phase::Started, lifecycle::EventCategory::Search, None);
@@ -1974,6 +2124,7 @@ impl Engine {
                 graph_options,
                 ce_options,
                 collapse,
+                precomputed_query_vector,
             )
             .map(|(result, _stats, _expanded)| result);
         self.detect_slow(started, lifecycle::EventCategory::Search);
@@ -2140,6 +2291,7 @@ use crate::graph_expand::{self, SearchExpandResult};
 use crate::identity::{ArtifactRevisionId, CanonicalHash, SourceRevisionId};
 use crate::lifecycle;
 use crate::projection_generation::ProjectionRuntimeStateV1;
+use crate::query_vector::{CanonicalQueryVector, QueryVectorInput};
 use crate::reader_pool::{EvidenceReaderResponse, ReaderRequest, ReaderResponse};
 use crate::record_lifecycle::LifecycleState;
 #[cfg(feature = "test-hooks")]

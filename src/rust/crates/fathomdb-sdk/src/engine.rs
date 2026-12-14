@@ -7,13 +7,14 @@ use fathomdb_engine::{
     ActuationBatchV1, ActuationReceiptV1, BackupReport, ClosureLookupV1, ClosureStatusV1,
     CompactReport, ConsolidateAxis, ConsolidateReceipt, CounterSnapshot, DependencyDerivedLookupV1,
     DependencyListV1, DependencySourceLookupV1, DependencyTraceRequestV1, DependencyTraceResultV1,
-    EmbedderChoice, Engine as CoreEngine, EngineConfig, EngineError, EvidenceResolveManyItemV1,
-    EvidenceResolveManyRequestV1, EvidenceResolveRequestV1, EvidenceSearchRequestV1,
-    EvidenceSearchResultV1, ExciseReport, ExtractDocument, FrozenReadContextV1, GraphArmOptions,
-    GraphEvidenceResolveRequestV1, IngestWithExtractorReceipt, LifecycleState, OpenReport,
-    PreparedWrite, ProjectionDelta, ProjectionSpec, ProjectionTarget, ReadContextV1,
-    ResolvedEvidenceV1, ResolvedGraphEvidenceV1, SearchExpandResult, SearchResult,
-    SourceDependencyRegistrationV1, SourceDependencyV1, Subscription, WriteOptions, WriteReceipt,
+    EmbedderChoice, Engine as CoreEngine, EngineConfig, EngineError, EvidenceErrorReasonV1,
+    EvidenceErrorV1, EvidenceResolveManyItemV1, EvidenceResolveManyRequestV1,
+    EvidenceResolveRequestV1, EvidenceSearchRequestV1, EvidenceSearchResultV1, ExciseReport,
+    ExtractDocument, FrozenReadContextV1, GraphArmOptions, GraphEvidenceResolveRequestV1,
+    IngestWithExtractorReceipt, LifecycleState, OpenReport, PreparedWrite, ProjectionDelta,
+    ProjectionSpec, ProjectionTarget, ReadContextV1, ResolvedEvidenceV1, ResolvedGraphEvidenceV1,
+    SearchExpandResult, SearchResult, SourceDependencyRegistrationV1, SourceDependencyV1,
+    Subscription, WriteOptions, WriteReceipt,
 };
 
 use crate::error::{Error, Result};
@@ -294,6 +295,7 @@ impl Engine {
             hints,
             ce_observations,
             ce_windows,
+            query_vector,
         } = options;
         if let Some(collapse) = &collapse {
             collapse.validate()?;
@@ -308,7 +310,7 @@ impl Engine {
         graph_options.graph_seed_k = graph_seed_k;
         graph_options.graph_edge_kinds = graph_edge_kinds;
         graph_options.graph_edge_predicates = graph_edge_predicates;
-        Ok(self.core.search_reranked_view_with_ce_options(
+        Ok(self.core.search_reranked_view_with_query_vector(
             query,
             filter,
             rerank_depth,
@@ -326,6 +328,7 @@ impl Engine {
                 windows: ce_windows,
             },
             collapse.as_ref(),
+            query_vector.as_ref(),
         )?)
     }
 
@@ -408,6 +411,7 @@ impl Engine {
             hints,
             ce_observations,
             ce_windows,
+            query_vector,
         } = options;
         self.core.validate_frozen_read_context_for_binding(context)?;
         if let Some(collapse) = &collapse {
@@ -422,7 +426,7 @@ impl Engine {
         graph_options.graph_seed_k = graph_seed_k;
         graph_options.graph_edge_kinds = graph_edge_kinds;
         graph_options.graph_edge_predicates = graph_edge_predicates;
-        Ok(self.core.search_frozen_with_ce_options(
+        Ok(self.core.search_frozen_with_query_vector(
             query,
             context,
             rerank_depth,
@@ -439,6 +443,7 @@ impl Engine {
                 windows: ce_windows,
             },
             collapse.as_ref(),
+            query_vector.as_ref(),
         )?)
     }
 
@@ -472,6 +477,24 @@ impl Engine {
         &self,
         request: &EvidenceSearchRequestV1,
     ) -> Result<EvidenceSearchResultV1> {
+        if request.schema_version != 1 {
+            return Err(EngineError::Evidence(EvidenceErrorV1 {
+                reason: EvidenceErrorReasonV1::UnsupportedSchemaVersion,
+                field_path: "/schemaVersion".to_string(),
+            })
+            .into());
+        }
+        match self.core.validate_frozen_read_context_for_binding(&request.context) {
+            Ok(()) => {}
+            Err(EngineError::Closing) => return Err(EngineError::Closing.into()),
+            Err(_) => {
+                return Err(EngineError::Evidence(EvidenceErrorV1 {
+                    reason: EvidenceErrorReasonV1::EvidenceUnavailable,
+                    field_path: "/evidenceRef".to_string(),
+                })
+                .into());
+            }
+        }
         guard::ranked_limit("limit", request.limit as usize)?;
         guard::text(&request.query)?;
         guard::graph_arm_options(

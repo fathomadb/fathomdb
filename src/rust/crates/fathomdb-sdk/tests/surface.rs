@@ -32,14 +32,14 @@ use fathomdb_sdk::{
     PageRequestV1, PageV1, Predicate, PreparedWrite, ProjectedTextSearchOptions, ProjectionDelta,
     ProjectionGenerationStatusV1, ProjectionRuntimeStatus, ProjectionSpec, ProjectionTarget,
     PropertyComparisonOp, PropertyEntityClass, PropertyMap, PropertyPredicate, PropertyValue,
-    ReadContextV1, ReadView, ReleaseThreshold, RerankOptions, RerankPassage, RerankResult,
-    RerankerDeviceResolution, ResolvedEvidenceV1, ResolvedGraphEvidenceV1, Result,
-    RuntimeConfiguration, RuntimeConfigurationError, RuntimeSqliteMode, ScopePolicy,
-    ScopePolicyError, SearchExpandOptions, SearchExpandResult, SearchFilter, SearchFilterArg,
-    SearchHit, SearchOptions, SearchResult, SourceDependencyRegistrationV1, SourceDependencyV1,
-    SourceId, Subscriber, SubscriberEvent, TextSearchOptions, TraversalDirection,
-    VisibilityStateV1, WriteOptions, WriteReceipt, EVIDENCE_RESOLVE_MANY_MAX, MAX_READ_SCOPES,
-    MAX_SCOPE_TOKEN_BYTES,
+    QueryVectorInput, QueryVectorRepresentation, ReadContextV1, ReadView, ReleaseThreshold,
+    RerankOptions, RerankPassage, RerankResult, RerankerDeviceResolution, ResolvedEvidenceV1,
+    ResolvedGraphEvidenceV1, Result, RuntimeConfiguration, RuntimeConfigurationError,
+    RuntimeSqliteMode, ScopePolicy, ScopePolicyError, SearchExpandOptions, SearchExpandResult,
+    SearchFilter, SearchFilterArg, SearchHit, SearchOptions, SearchResult,
+    SourceDependencyRegistrationV1, SourceDependencyV1, SourceId, Subscriber, SubscriberEvent,
+    TextSearchOptions, TraversalDirection, VisibilityStateV1, WriteOptions, WriteReceipt,
+    EVIDENCE_RESOLVE_MANY_MAX, MAX_READ_SCOPES, MAX_SCOPE_TOKEN_BYTES,
 };
 
 #[test]
@@ -90,6 +90,12 @@ fn engine_search_signatures() {
     let _ = std::any::type_name::<fathomdb_sdk::GroupingDiagnostics>();
     let _ = std::any::type_name::<fathomdb_sdk::GroupingSourceDiagnostics>();
     let _ = std::any::type_name::<fathomdb_sdk::GroupingStageDiagnostics>();
+    let _ = std::any::type_name::<QueryVectorInput>();
+    let _ = std::any::type_name::<QueryVectorRepresentation>();
+    let _: fn(QueryVectorRepresentation) -> &'static str = QueryVectorRepresentation::as_str;
+    let _: fn(&str) -> Option<QueryVectorRepresentation> = QueryVectorRepresentation::from_str_opt;
+    let _: fn(EvidenceSearchRequestV1, QueryVectorInput) -> EvidenceSearchRequestV1 =
+        EvidenceSearchRequestV1::with_query_vector;
     let _: fn(&fathomdb_sdk::GroupingDiagnostics, &fathomdb_sdk::GroupingDiagnostics) -> bool =
         fathomdb_sdk::GroupingDiagnostics::same_grouped_sequence;
     let _: fn(&Engine, &str, SearchOptions) -> Result<SearchResult> = Engine::search;
@@ -197,6 +203,7 @@ fn option_defaults_match_python_and_typescript() {
     assert!(search.graph_edge_kinds.is_empty());
     assert!(search.graph_edge_predicates.is_empty());
     assert!(!search.hints);
+    assert_eq!(search.query_vector, None);
 
     let text = TextSearchOptions::default();
     assert_eq!((text.view, text.limit), (ReadView::default(), 10));
@@ -217,6 +224,7 @@ fn option_defaults_match_python_and_typescript() {
     assert!(frozen.graph_edge_kinds.is_empty());
     assert!(frozen.graph_edge_predicates.is_empty());
     assert!(!frozen.hints);
+    assert_eq!(frozen.query_vector, None);
 
     assert_eq!(SearchExpandOptions::default().search_limit, 10);
 

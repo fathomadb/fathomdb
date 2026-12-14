@@ -14,6 +14,7 @@ use crate::fusion::FusionHit;
 use crate::graph_expand::{self, SearchExpandResult};
 use crate::projection_generation::ProjectionRuntimeStateV1;
 use crate::projection_runtime::PROJECTION_CURSOR_KEY;
+use crate::query_vector::CanonicalQueryVector;
 use crate::search_types::{
     ArmDegradation, CapturedGraphOrigin, Explanation, GraphArmOptions, GraphFrontierStats,
     SearchResult, SoftFallback, MAX_SEARCH_RESULT_LIMIT,
@@ -50,6 +51,7 @@ pub(crate) struct EvidenceCapture {
     frozen: FrozenReadContextV1,
     include_explanation: bool,
     graph_origins: HashMap<u64, CapturedGraphOrigin>,
+    query_vector_hashes: Option<([u8; 32], [u8; 32])>,
     #[cfg(any(test, feature = "test-hooks"))]
     before_sidecar: Arc<evidence_linearization_hooks::OwnedHook>,
 }
@@ -68,6 +70,7 @@ impl EvidenceCapture {
             frozen,
             include_explanation,
             graph_origins: HashMap::new(),
+            query_vector_hashes: None,
             #[cfg(any(test, feature = "test-hooks"))]
             before_sidecar,
         }
@@ -83,6 +86,7 @@ pub(crate) struct SearchReaderWork {
     pub(crate) d27_owner: Option<crate::embed_dispatch::d27_observation::Owner>,
     compiled: Option<fathomdb_query::CompiledQuery>,
     query_vector: Option<Vec<f32>>,
+    precomputed_query_vector: Option<Box<CanonicalQueryVector>>,
     result_limit: usize,
     candidate_limit: usize,
     direct_text_candidate_limit: Option<usize>,
@@ -137,6 +141,14 @@ impl SearchReaderWork {
         self
     }
 
+    pub(crate) fn with_precomputed_query_vector(
+        mut self,
+        precomputed: Option<CanonicalQueryVector>,
+    ) -> Self {
+        self.precomputed_query_vector = precomputed.map(Box::new);
+        self
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn hybrid(
         compiled: Option<fathomdb_query::CompiledQuery>,
@@ -166,6 +178,7 @@ impl SearchReaderWork {
             d27_owner: crate::embed_dispatch::d27_observation::current_owner(),
             compiled,
             query_vector,
+            precomputed_query_vector: None,
             result_limit,
             candidate_limit,
             direct_text_candidate_limit: None,
@@ -248,6 +261,7 @@ impl SearchReaderWork {
             d27_owner: crate::embed_dispatch::d27_observation::current_owner(),
             compiled: Some(compiled),
             query_vector: None,
+            precomputed_query_vector: None,
             result_limit,
             candidate_limit,
             direct_text_candidate_limit: Some(MAX_SEARCH_RESULT_LIMIT),
@@ -306,6 +320,13 @@ pub(crate) trait SearchOriginCapture: Sized {
 
     fn record_graph_origin(&mut self, _node_cursor: u64, _origin: CapturedGraphOrigin) {}
 
+    fn record_query_vector_binding(
+        &mut self,
+        _vector_hash: [u8; 32],
+        _profile_mean_hash: [u8; 32],
+    ) {
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn finish(
         self,
@@ -338,6 +359,10 @@ impl SearchOriginCapture for EvidenceCapture {
 
     fn record_graph_origin(&mut self, node_cursor: u64, origin: CapturedGraphOrigin) {
         self.graph_origins.entry(node_cursor).or_insert(origin);
+    }
+
+    fn record_query_vector_binding(&mut self, vector_hash: [u8; 32], profile_mean_hash: [u8; 32]) {
+        self.query_vector_hashes = Some((vector_hash, profile_mean_hash));
     }
 
     fn finish(
@@ -379,6 +404,7 @@ impl SearchOriginCapture for EvidenceCapture {
             &self.graph_origins,
             &ownership,
             contributions,
+            self.query_vector_hashes,
         )
         .map_err(SearchReaderError::Evidence)
     }

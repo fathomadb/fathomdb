@@ -105,8 +105,8 @@ error type across Rust, Python, and TypeScript:
      change: `scripts/check-sdk-surface-parity.py` (`RUST_NON_COMMAND`,
      `RUST_QUALIFICATION_DIAGNOSTICS`, `RUST_ENGINE_TRAITS`,
      `RUST_NAMESPACE_FILES`), `scripts/tests/test_check_governed_surface_pin.sh`
-     (`101`/`5`/`5`/`2`), and `scripts/tests/test_check_sdk_surface_parity.py`
-     (`101`/`61`).
+     (`105`/`5`/`5`/`2`), and `scripts/tests/test_check_sdk_surface_parity.py`
+     (`105`/`63`).
 3. **Full 7-layer typed error taxonomy chain (whenever adding/changing an error):**
    1. `dev/design/errors.md` (`49` classes = `1` base + `48` leaf)
    2. `src/rust/crates/fathomdb-engine/src/errors.rs` + `src/rust/crates/fathomdb-engine/tests/default_core/error_taxonomy.rs`

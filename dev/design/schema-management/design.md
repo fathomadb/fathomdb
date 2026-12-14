@@ -15,25 +15,36 @@ desc: Engineering design note defining how FathomDB manages on-disk SQLite schem
 
 ---
 
-## 1. Current Baseline & Concrete Gaps on `HEAD` (Schema `39`)
+## 1. Historical Pre-`0.8.34` Baseline (Schema `39`) & Current Schema `41` State
 
-As of `0.8.32`/`0.8.33` (`SCHEMA_VERSION = 39`), FathomDB already ships:
+> **Current state (`0.8.36` / `0.8.37`, `SCHEMA_VERSION = 41`):** All seven
+> pre-`0.8.34` gaps cataloged below are **closed**. FathomDB ships
+> `MigrationChainRunner` (`37..=40 -> 41`, `40` `TABLE_MANIFEST` tables,
+> `_fathomdb_schema_migrations` audit ledger, `O_NOFOLLOW`/`FILE_ATTRIBUTE_REPARSE_POINT`
+> lock hardening, atomic `.part` backups, streaming `fathomdb.logical-export/v2`,
+> Rust-backed `scripts/agent-lint-migrations.sh`, `ADR-0.8.34 #104`, and
+> `ADR-0.8.36 #105` Path A vector storage with CLI-only `legacy-vec0-migrate`).
+> The historical pre-`0.8.34` (Schema `39`) baseline below is preserved for
+> provenance.
+
+Prior to `0.8.34` (as of `0.8.32`/`0.8.33`, `SCHEMA_VERSION = 39`), FathomDB
+shipped:
 
 - Exact-version fail-closed runtime open (`DatabaseAdmission::CurrentOnly` in `fathomdb-engine/src/open.rs`) refusing `< 39` and `> 39`.
 - Single-source `fathomdb_schema::TABLE_MANIFEST` (`36` tables: `31` regular + `5` virtual) and `60` classified read-visibility triggers across `20` tables (`dev/design/migrations.md`).
 - Offline operator root `fathomdb migrate --backup-dir <dir> <db>` implementing `migrate_37_to_38` and `migrate_38_to_39` in `fathomdb-engine/src/operator/migrate.rs` with committed golden fixtures (`dev/fixtures/golden-0.8.30-schema37.sqlite` [`620 KiB`] and `golden-0.8.31-schema38.sqlite` [`984 KiB`]).
 - An internal single-JSON logical export seam in `fathomdb-engine/src/logical_export.rs` (`LOGICAL_EXPORT_FORMAT_V1 = "fathomdb.logical-export/v1"`, `#[serde(deny_unknown_fields)]`, covered by `AC32-BACKUP-REBUILD-01..04` and fuzz targets).
-- An unpopulated legacy `_fathomdb_migrations(step_id, applied_at_ms)` table created in Step 2 (`fathomdb-schema/src/lib.rs`) that `apply_one` never writes to.
+- An unpopulated legacy `_fathomdb_migrations(step_id, applied_at_ms)` table created in Step 2 (`fathomdb-schema/src/lib.rs`) that `apply_one` never wrote to.
 
-Seven verified gaps prevent the current `HEAD` implementation from scaling into FathomDB's permanent multi-release practice:
+Seven verified pre-`0.8.34` gaps motivated the standing migration architecture (all now resolved):
 
-1. **Per-pair CLI hardcoding & redundant backups:** `fathomdb-cli/src/lib.rs` manually calls `migrate_38_to_39`, catches `UnsupportedVersion`, and chains `migrate_37_to_38` + `migrate_38_to_39` — creating two full backups and running WAL truncation and full `PRAGMA integrity_check` twice.
-2. **Dead migration table & no audit lineage:** `_fathomdb_migrations` is empty; no record exists of which transitions ran, their DDL SHA-256 checksums, applying binary version, or pre-migration backup digest.
-3. **`.lock` mutation on refusals & missing symlink/reparse hardening:** `open.rs` calls `pending_lock.cleanup_if_created()` only on `DatabaseNotFound` (leaking a 0-byte `.lock` on `IncompatibleSchemaVersion` when `.lock` was absent); `operator/migrate.rs` calls `pending_lock.initialize()` (truncating and writing PID into `.lock`) *before* read-only preflights; and shared `acquire_lock_without_metadata_mutation` / `inspect_data_plane_integrity` omit `O_NOFOLLOW | O_CLOEXEC` (Unix) and `FILE_ATTRIBUTE_REPARSE_POINT` checks (Windows).
-4. **Preflight vs. Stage 7 divergence & missing connection hardening:** Live `count_edge_endpoint_preflight` ignores `n.state = 'active'` and `n.scope = ep.scope`, whereas Stage 7 `semantic_section` (`collect_operator_edge_endpoint_findings`) enforces both. Migration connections also omit `PRAGMA secure_delete = ON`, `PRAGMA synchronous = FULL`, and `PRAGMA foreign_keys = OFF` + Stage 6 `PRAGMA foreign_key_check`.
-5. **Backup dir collision & non-atomic backup write:** `precheck_backup_dir` compares directory path to file path (failing to block `--backup-dir == canonical_db.parent()`) and writes `<backup>.sqlite` directly in place instead of `.part` -> verify -> `fsync` -> rename.
-6. **Single-JSON RAM-bound export seam:** `logical_export.rs` (`v1`) buffers all canonical node bodies in RAM and has no streaming public `fathomdb export` / `fathomdb import` CLI container (`v2`) for Tier C structural reshapes.
-7. **Stale `.sql` linter blind spot:** `scripts/agent-lint-migrations.py` scans 11 stale `migrations/001..013.sql` files rather than validating the live macro-expanded Rust `STEP_*_SQL` constants in `fathomdb-schema`.
+1. **Per-pair CLI hardcoding & redundant backups:** `fathomdb-cli/src/lib.rs` manually called `migrate_38_to_39`, caught `UnsupportedVersion`, and chained `migrate_37_to_38` + `migrate_38_to_39` — creating two full backups and running WAL truncation and full `PRAGMA integrity_check` twice.
+2. **Dead migration table & no audit lineage:** `_fathomdb_migrations` was empty; no record existed of which transitions ran, their DDL SHA-256 checksums, applying binary version, or pre-migration backup digest.
+3. **`.lock` mutation on refusals & missing symlink/reparse hardening:** `open.rs` called `pending_lock.cleanup_if_created()` only on `DatabaseNotFound` (leaking a 0-byte `.lock` on `IncompatibleSchemaVersion` when `.lock` was absent); `operator/migrate.rs` called `pending_lock.initialize()` *before* read-only preflights; and shared `acquire_lock_without_metadata_mutation` / `inspect_data_plane_integrity` omitted `O_NOFOLLOW | O_CLOEXEC` (Unix) and `FILE_ATTRIBUTE_REPARSE_POINT` checks (Windows).
+4. **Preflight vs. Stage 7 divergence & missing connection hardening:** `count_edge_endpoint_preflight` ignored `n.state = 'active'` and `n.scope = ep.scope`, whereas Stage 7 `semantic_section` (`collect_operator_edge_endpoint_findings`) enforced both. Migration connections also omitted `PRAGMA secure_delete = ON`, `PRAGMA synchronous = FULL`, and `PRAGMA foreign_keys = OFF` + Stage 6 `PRAGMA foreign_key_check`.
+5. **Backup dir collision & non-atomic backup write:** `precheck_backup_dir` compared directory path to file path (failing to block `--backup-dir == canonical_db.parent()`) and wrote `<backup>.sqlite` directly in place instead of `.part` -> verify -> `fsync` -> rename.
+6. **Single-JSON RAM-bound export seam:** `logical_export.rs` (`v1`) buffered all canonical node bodies in RAM and had no streaming public `fathomdb export` / `fathomdb import` CLI container (`v2`) for Tier C structural reshapes.
+7. **Stale `.sql` linter blind spot:** the retired SQL linter scanned 11 stale `001..013.sql` files rather than validating the live macro-expanded Rust `STEP_*_SQL` constants in `fathomdb-schema` (now enforced by `scripts/agent-lint-migrations.sh`).
 
 ---
 
@@ -232,7 +243,7 @@ fathomdb import --in <DIR_OR_TAR> [--reuse-vectors] [--auto-vacuum incremental|n
 | :--- | :--- | :--- |
 | **Supported Upgrade Floor** | Standing forward chain from **`SCHEMA_VERSION = 37` (`0.8.30`)** to current `SCHEMA_VERSION`. Prototype stores `< 37` remain unsupported. | Standing **`N-2` published schema formats** via offline `fathomdb migrate`, plus unbounded longevity via `fathomdb.logical-export/v2`. |
 | **Downgrade Policy** | Forward-only. Downgrading restores the verified pre-migration backup via `fathomdb migrate --restore`. | Forward-only. Verified pre-chain backup is mandatory. |
-| **Runtime Open Admission** | Default `Engine::open` stays `CurrentOnly`. Any opt-in SDK `Engine.open(..., migrate=True)` remains gated on `0.8.34` Open HITL Decision #1. | Same default (`CurrentOnly`). |
+| **Runtime Open Admission** | Default `Engine::open` stays `CurrentOnly`. Opt-in SDK `Engine.open(..., migrate=True)` is accepted under `ADR-0.8.34 #104` (`HITL-1`) for `>= 41` forward steps, with `< 41` legacy `vec0` upgrades restricted fail-closed to CLI `fathomdb migrate` per `ADR-0.8.36 #105` (`H2`). | Same default (`CurrentOnly`). |
 | **ADR Scope** | `supersedes_in_part: ADR-0.8.26` (lifts only the no-migration clause for offline `fathomdb migrate`; keeps `CurrentOnly` default open and no-parallel-V1/V2 API governance). | Full `1.0` SemVer & format-compatibility ADR. |
 
 ---
@@ -259,7 +270,7 @@ Use the existing committed SHA-256-pinned fixtures under `dev/fixtures/`:
 
 1. Full-chain upgrade + semantic oracle (`v37 -> current`, `v38 -> current`, `v39 -> current`).
 2. Bootstrap-vs-migrated normalized schema equality (matching `_fathomdb_projection_registry` + `EmbedderIdentity`).
-3. Per-step fault injection (`arm_migrate_before_version_stamp_hook_for_test` on every step in `chain`, asserting exact rollback, `SELECT count(*) FROM vector_default` health on reopen, and clean resume).
+3. Per-step fault injection (`arm_migrate_before_version_stamp_hook_for_test` on every step in `chain`, asserting exact rollback, `SELECT count(*) FROM vector_default` health on reopen for `< 41` steps when `vec0` exists or `PackedVectorStore::verify_integrity` on `41`, and clean resume).
 4. QEMU/KVM `dm-flakey` power-loss cut-point test mid-`fathomdb migrate` under `synchronous = FULL` (extending `0.8.32`'s `AC32-DMFLAKEY` harness).
 5. `SCHEMA_VERSION + 1` and `< 37` refusal with exact `.sqlite`/`-wal`/`-shm`/`.lock` byte/existence preservation.
 6. Actual packaged wheel smoke in `.github/workflows/ci.yml` and `.github/workflows/release.yml` (`build-python-cli`): build `fathomdb-cli` wheel via `maturin build`, install into a `PATH`-stripped venv (zero `cargo`), and execute `fathomdb migrate` against the golden fixture matrix.
@@ -268,7 +279,7 @@ Use the existing committed SHA-256-pinned fixtures under `dev/fixtures/`:
 
 Rather than duplicating SQL lexing in Python over macro-heavy Rust files (`concat!(..., visibility_coalescing_trigger_sql!())`):
 
-1. Retire the 11 stale `src/rust/crates/fathomdb-schema/migrations/001..013.sql` duplicate files.
+1. Retired the 11 stale duplicate `.sql` migration files (`001..013.sql`, removed from `fathomdb-schema`).
 2. Have `scripts/agent-lint-migrations.sh` invoke a fast deterministic Rust lint binary/test in `fathomdb-schema` over the **actual expanded `MIGRATIONS` & `UPGRADE_STEPS` strings**, enforcing:
    - `TC-11` `check_migration_logical_id_pin`,
    - `check_migration_accretion` (`CREATE TABLE` / `ADD COLUMN` offset by `DROP TABLE` / `DROP COLUMN` or `-- MIGRATION-ACCRETION-EXEMPTION:`),

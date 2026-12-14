@@ -1,14 +1,16 @@
 ---
-title: MCP adapter design (production read+write, 0.8.32)
-date: 2026-11-26
+title: MCP adapter design (production read+write, 0.8.32–0.8.37)
+date: 2026-12-14
 status: ACTIVE
-desc: Module structure, lifecycle implementation, rmcp confinement, opt-in scoped write safety (SC-01..SC-10, AC32-MCP-SAFETY-01..09), frozen evidence, and 3-channel distribution design for fathomdb-mcp. Contract in dev/interfaces/mcp.md; semantics in requirements.md.
+desc: Module structure, lifecycle implementation, rmcp confinement, opt-in scoped write safety (SC-01..SC-10, AC32-MCP-SAFETY-01..09), frozen evidence, 0.8.37 bounded grouping and query_vector binding, and 3-channel distribution design for fathomdb-mcp. Contract in dev/interfaces/mcp.md; semantics in requirements.md.
 inputs:
   - dev/adr/ADR-0.8.32-mcp-read-write-and-distribution.md
   - dev/adr/ADR-0.8.32-caller-scope-isolation.md
   - dev/adr/ADR-0.8.32-durability-sync-mode-and-power-loss-oracle.md
+  - dev/adr/ADR-0.8.37-bounded-ce-observations-windows.md
+  - dev/adr/ADR-0.8.37-group-aware-bounded-grouping.md
+  - dev/adr/ADR-0.8.28-vector-compatibility-open-policy.md
   - dev/design/mcp-adapter/requirements.md
-  - dev/design/mcp-adapter/architecture.md
   - dev/interfaces/mcp.md
   - src/rust/crates/fathomdb-sdk/src/{engine,read,graph,options,error}.rs
   - src/rust/crates/fathomdb-engine/src/{telemetry,read,graph_expand/execution,actuation}.rs
@@ -67,8 +69,8 @@ exposed via `fathomdb[mcp]`) build with `--features default-embedder`
 | `thiserror` | 1 or 2, matching the workspace | — | Error type. |
 | `sha2` | already in the lockfile | — | Deterministic response and continuation handles (MR-043). |
 
-Features: `default-embedder` (forwards to the SDK), `test-seams` (adapter-only
-delay and block hooks, MR-003.1, MR-033.1). Dev-dependencies add
+Features: `default-embedder` and `embed-cuda` (forward to `fathomdb-sdk`), and
+`test-seams` (adapter-only delay and block hooks, MR-003.1, MR-033.1). Dev-dependencies add
 `jsonschema` (MR-071.1) and `proptest`. A manifest test asserts that no
 `fathomdb-*` crate other than `fathomdb-sdk`, and no `rusqlite`, appears in
 `[dependencies]` (MR-070.2).
@@ -80,8 +82,10 @@ delay and block hooks, MR-003.1, MR-033.1). Dev-dependencies add
 | `actuate` | Governed opt-in write (`actuate` / `put_latest_state`) validation, CAS boundary checks, idempotent replay, and strict SDK actuation dispatch | No |
 | `config` | Parse and validate the JSON config (`SC-01`–`SC-10`); resolve the registry of names to paths and `ScopePolicy` | No |
 | `error` | Adapter error taxonomy, secret-scrubbed templates, and `fathomdb_sdk::Error` mapping | No |
+| `grouped` | `0.8.37` Slice 40B/50 bounded `collapse` execution, `GroupedState` 1 MiB/16 MiB continuations, `query_vector` canonical digest binding, and managed/FTS drift checks | No |
 | `hints` | Deterministic, data-free `hints` sidecar generation (`MR-072`) | No |
 | `hooks` | Internal lifecycle/telemetry observer hooks | No |
+| `ledger` | Shared 16 MiB bounded output byte ledger for grouped and standard search rendering | No |
 | `names` | Store-name grammar and resolution, rejecting paths (MR-005.3) | No |
 | `output` | Compact text and structured JSON envelope formatting and budget rendering | No |
 | `registry` | Store slots, lifecycle state machine, epochs, idle clock, open limit (fixed at 1), LRU choice; owns `Engine`s | No |
@@ -222,7 +226,26 @@ search event).
     `empty_not_ready` (empty with a degradation entry, or `dense_disabled` in
     hybrid), `complete` (count < limit and no degradation), `limit_reached`, or
     `cut_by_budget`. It adds `degradation` from `soft_fallback` and
-    `dense_disabled_reason`, and fixes `verdict: unavailable`.
+    `dense_disabled_reason`, and omits `verdict` (`verdict: None` in both
+    compact text and structured JSON; `orient` reports
+    `not_in_this_release: ["verdict", "kinds", "counts"]`).
+  - **`0.8.37` `search` controls (`ce_*`, `collapse`, `query_vector`):**
+    - *Slice 20 (`ADR #106`):* `ce_observations` and `ce_windows` parameters are
+      explicitly refused before SDK dispatch (`tests/ce_controls.rs`).
+    - *Slice 40B (`ADR #107`):* optional `collapse` (`grouped.rs`) executes
+      group-aware bounded grouping over active-only declared filterable
+      properties, enforces the shared 16 MiB output byte ledger (`ledger.rs`)
+      and 1 MiB `GroupedState` continuation cap, reports `dropped_edge_hits`
+      and truthful `domain_complete`/`stop_reason`/`source_domains_complete`,
+      and refuses managed write/erase/epoch or raw FTS rowid drift across
+      continuations (`tests/grouped_search.rs`).
+    - *Slice 50 (`ADR #67` amendment):* optional `query_vector` binds
+      `"fathomdb.query_vector.v1\0"` SHA-256 and canonical `value_bits` into
+      `CanonicalSearch` / `GroupedState`, refuses `mode = "text"` and
+      `continuation + query_vector` before scan, and enforces post-mint
+      `mean_vec` / managed-write drift checks (`tests/slice50_query_vector.rs`).
+    - *Slice 40A:* stateless `pack_evidence` / `map_ce_winner_to_evidence`
+      helpers remain intentionally excluded from `fathomdb-mcp`.
   - Then the budget pass: drop trailing results until
     the selected format's final-byte predicate holds (interface §3). If any were dropped, set
     `cut_by_budget` and store a continuation.
@@ -362,7 +385,7 @@ returns an rmcp client.
 | 4 | `tests/lifecycle.rs` | Lazy open, `not_ready` during open with test seam (MR-003.1/.2), open failure without exit and retry (MR-003.3, MR-006.6), lock conflict (MR-004.2), idle close at the timeout and never at 0 (MR-005.4), one-open-at-a-time switch (MR-005.7), reopen re-applies settings (MR-006.1/.2), epoch handling, close after a failed drain releases the lock (F-44), and a stall test: a call blocked past its deadline while idle expiry fires does not delay a call to another store beyond its deadline (F-42) |
 | 4b | `tests/stores.rs` | Three stores return their own records (MR-005.1), listing has no paths (MR-005.2), no creation without `create` (MR-005.5), handle from another store rejected (MR-005.6), embedded mode with two host engines (MR-004.1) |
 | 5 | `tests/bridge.rs` | A panic on the blocking thread is `internal/panic` and frees its admission permit |
-| 5b | `tests/admission.rs` | Admission queue (MR-033.2; `dev/design/agent-access/queue-admission.md` § 9): FIFO wait for a permit, `busy/admission` reasons `queue_full` and `deadline`, no start check, queued and cancelled calls, `busy/store_switch`, progress while queued; started calls run to completion, `timeout/deadline` at the run limit from the permit and the adapter keeps serving (MR-033.1), abandoned and stuck counts, cancel of a running call, shutdown with waiters |
+| 5b | `tests/admission.rs` | Admission queue (MR-033.2; historical queue-admission design preserved in Git history): FIFO wait for a permit, `busy/admission` reasons `queue_full` and `deadline`, no start check, queued and cancelled calls, `busy/store_switch`, progress while queued; started calls run to completion, `timeout/deadline` at the run limit from the permit and the adapter keeps serving (MR-033.1), abandoned and stuck counts, cancel of a running call, shutdown with waiters |
 | 6 | `tests/search.rs` | Text and hybrid paths, closed direct-text filters, `as_of` and `validity_instant` (MR-023), snippet cap (MR-040.1), completeness values (MR-030.1, MR-032), continuation exact on an unchanged store and stale on a new epoch (MR-041.2/.5), budget fits (MR-041.1/.3), references contain the logical id and are stable across restarts (MR-042.1/.3) |
 | 7 | `tests/fetch_expand.rs` & `tests/mcp_frozen_evidence.rs` | Fetch order and per-item errors (MR-052), `l:` only (MR-042.2), malformed versus missing reference (MR-054.2), same content as SDK (MR-040.2, MR-070.1), `as_of` on fetch (MR-023.1), expand bounds (MR-053), scoped frozen-evidence equivalence across `search`/`fetch`/`expand`, reopen durability, and `ADR #103` partitioned drift isolation |
 | 8 | `tests/feedback.rs` | `telemetry_disabled` (MR-024.2), `text_mode`, recorded with the right query id under concurrent hybrid searches (MR-024.1/.6), available in read-only mode (MR-024.4), wrong store or foreign refs rejected (MR-024.5), `store_reopened` (MR-006.5), unique ids per sink file across epochs (MR-024.7), output unchanged after feedback (MR-024.3) |

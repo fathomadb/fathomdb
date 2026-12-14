@@ -160,8 +160,9 @@ identity path preserves input ordering and scores. Validation and forced-device
 errors occur before or at the owned reranker boundary and do not silently fall
 back from forced CUDA.
 
-Standalone `rerank` is a live governed package operation in Python and
-TypeScript. It accepts caller passages and reuses the same bounded reranker
+Standalone `rerank` is a live governed package operation in Rust SDK
+(`fathomdb-sdk::rerank`), Python, and TypeScript. It accepts caller passages
+and reuses the same bounded reranker
 mechanism, but it does not query SQLite and does not imply that ordinary search
 always reranks. The executable operation map and binding surface oracle are
 governed by `src/conformance/governed-operation-parity.json` and
@@ -185,7 +186,8 @@ On Schema `39+` databases ([ADR-0.8.32 `#103`](../adr/ADR-0.8.32-frozen-read-add
 `_fathomdb_scope_visibility_watermarks` (`WITHOUT ROWID`),
 `_fathomdb_read_visibility_state.(global_struct_gen, global_struct_nonce)`,
 universal `serving_digest` (`SERVING_DOMAIN_V4` over `global_struct`, sorted
-`current_generation`, and `(scope, 'scope_destructive')`), and `34 B`/`66 B`
+`current_generation`, `(scope, 'scope_destructive')`, and on Schema `>= 41`
+the `_fathomdb_embedder_profiles` snapshot hash), and `34 B`/`66 B`
 trailing `0x53 0x39` surface tags (`492`–`556 B` total `fdbfr1` token vs.
 `1,024 B` cap; Schema `< 39` retains legacy global encoding bit-for-bit).
 `validate_snapshot` always returns the global monotonic
@@ -240,15 +242,17 @@ vector-scored `TextEdge` `edge_fact` hits), `PerHitExplain` (`#[non_exhaustive]`
 extending the historical 0.8.8 explain/telemetry ADR §A.4 Q1 specifically for
 `vector_cosine` under `Gate1-D10` while keeping EP-13
 `vector_distance`/`text_bm25` deferred) carries additive
-`vector_cosine: Option<f64>`, computed as finite `1.0 - vec_distance_cosine`
-clamped to `[-1.0, 1.0]` over uncentered f32 vectors in the same search snapshot
-(covering unit-normalized built-in embeddings as well as non-unit-norm
-test/unnormalized vectors without restoring custom production provider admission
-per `ADR-0.8.28`). Zero-norm, `NULL`, or `NaN` cosine distances and any hit with
-`vector_rank == None` (single- or multi-arm) report `None` (never `0.0`).
-`vec_distance_cosine` is not evaluated when `explain = false`, and `explain = true`
-preserves L2 ordering. `SearchHit`, `fathomdb-mcp` `PerHitOut`, and the
-HMAC-authenticated `EvidenceContributionV1` wire codec remain unchanged.
+`vector_cosine: Option<f64>`, computed in Rust by `fathomdb-vector-simd` /
+`search/vector_arm.rs::cosine_similarity_from_distance` as finite
+`1.0 - cosine_distance` clamped to `[-1.0, 1.0]` over uncentered f32 vectors in
+the same search snapshot (covering unit-normalized built-in embeddings as well
+as non-unit-norm test/unnormalized vectors without restoring custom production
+provider admission per `ADR-0.8.28`). Zero-norm, `NULL`, or `NaN` cosine
+distances and any hit with `vector_rank == None` (single- or multi-arm) report
+`None` (never `0.0`). `vector_cosine` is not evaluated when `explain = false`,
+and `explain = true` preserves L2 ordering. `SearchHit`, `fathomdb-mcp`
+`PerHitOut`, and the HMAC-authenticated `EvidenceContributionV1` wire codec
+remain unchanged.
 
 Snapshot projection-generation status needed by `search(..., explain=true)`,
 `search_frozen(..., explain=true)`, `search_with_evidence(include_explanation=true)`,
@@ -267,7 +271,7 @@ the internal `canonical_nodes` aggregation (`node_sql`) is skipped whenever
 `search_with_evidence` is invoked with `include_explanation = false`,
 lightweight `EvidenceContributionV1` capture is decoupled from full
 `explain = true`, skipping status-cache/snapshot checks, structural explain
-hydration, and `vec_distance_cosine` SQL evaluation while producing
+hydration, and Path A `vector_cosine` evaluation while producing
 bit-identical `EvidenceContributionV1` payloads.
 
 Compact ranked evidence is also opt-in and resolves under its authenticated

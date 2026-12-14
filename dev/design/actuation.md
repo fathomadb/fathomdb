@@ -3,7 +3,7 @@ title: Actuation Subsystem Design
 date: 2026-11-26
 target_release: 0.8.32
 desc: Atomic caller-decided semantic batches, prospective validation, compact receipts, replay, and lifecycle effects
-blast_radius: fathomdb-engine actuation; Rust/Python/TypeScript bindings; schema-39 receipt tables
+blast_radius: fathomdb-engine actuation; Rust/Python/TypeScript bindings; Schema 39+ (current Schema 41) receipt tables
 status: ACTIVE
 ---
 
@@ -29,7 +29,8 @@ their declared durable effects.
 
 There is no V2 type, parser, method, router, redirect, or historical V1 reader.
 The current request, digest, receipt, replay, and integrity rules apply to
-Schema 39 databases (migrated from Schema 38 or created fresh).
+Schema `39+` databases (current Schema `41`, migrated via `fathomdb migrate` or
+created fresh).
 
 ## Admission and prospective validation
 

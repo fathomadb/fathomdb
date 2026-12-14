@@ -46,7 +46,7 @@ known provider-free rebuild defect remains deferred. No automatic None fallback,
 rebuild orchestration or diagnostic command is introduced.
 
 > **Requirement traceability (Steward, 2026-07-28; added after independent audit).** CONSULTED BY
-> **`R-20-VC` / TC-68** (0.8.20 Slice 22) — `_fathomdb_embedder_profiles.identity_name` and the
+> **`R-20-VC` / TC-68** (0.8.20 Slice 22) — `_fathomdb_embedder_profiles.(name, revision, dimension)` and the
 > fail-closed profile pin define what an *embedder identity* is, and therefore what TC-68's fingerprint
 > must key on. Ruling ADR: `dev/adr/ADR-0.6.0-vector-identity-embedder-owned.md` — `(model_identity,
 > model_version, dimension, normalization)`. A fingerprint over the embedder NAME alone would silently
@@ -94,8 +94,8 @@ for durable projection capacity waits and retry accounting.
 
 The 0.7.1 EMBEDDER-UNDEFER campaign extends this document with:
 
-- §0 — mean-centering sub-design (forward-cited from EU-0 outcome,
-  `dev/notes/0.7.1-default-embedder-research.md` §5.3); and
+- §0 — mean-centering sub-design (forward-cited from historical EU-0 research,
+  archived in Git history); and
 - §§1–10 — the EMB-5 loader sub-design called out by
   `ADR-0.6.0-default-embedder.md:106-109`.
 
@@ -125,7 +125,7 @@ or cross-format upgrade support; current admission is defined above and in
 
 ### §0.1 Why it exists
 
-EU-0 (`dev/notes/0.7.1-default-embedder-research.md` §2.2, §5.1) measured
+EU-0 (historical `0.7.1` research, archived in Git history) measured
 that bge-small-en-v1.5's sign-bit quantization loss is bias-correctable:
 subtracting the corpus-mean f32 vector from each embedding before the sign
 step lifts recall@10 by **+5.0 pp** at K=64 (paired-bootstrap 95% CI
@@ -152,11 +152,10 @@ mean_vec BLOB NULL
   pre-pin window described in §0.3) remain readable; `NULL` means "no
   pinned mean — write/query paths fall through to the no-centering
   branch."
-- **Migration**: this column is added by **migration step 10** in
-  `fathomdb-schema/src/lib.rs:115` (advancing from the current step 9
-  added by PVQ). The migration is a single `ALTER TABLE
-  _fathomdb_embedder_profiles ADD COLUMN mean_vec BLOB` — pure additive,
-  no backfill.
+- **Migration**: this column was originally added by historical **migration
+  step 10** in `src/rust/crates/fathomdb-schema/src/schema/migrations.rs`
+  (pure additive `ALTER TABLE _fathomdb_embedder_profiles ADD COLUMN mean_vec
+  BLOB`, no backfill).
 - **Invariant**: when `mean_vec IS NOT NULL`, its byte length MUST equal
   `4 × embedder_identity.dimension`. The engine asserts this on read in
   debug builds (`debug_assert_eq!`). Release builds fall back to
@@ -265,8 +264,8 @@ notification above a 200k cap) that recomputed the mean mid-ingest. **PR-2bc
 S2 carved it out and deferred it to 0.8.x:** its recall premise was refuted
 (the mean is a non-lever, +1.9pp; `drift_cos_before = 1.0000` showed the pin
 was already correct), its topic-drift benefit is unmeasured, and it was
-permanent hot-commit-path complexity. The carved-out design is parked in
-`dev/plans/prompts/0.8.x-auto-mean-drift-DEFERRED.md`, to be revived only on a
+permanent hot-commit-path complexity. The carved-out design is preserved in Git
+history (formerly `0.8.x-auto-mean-drift-DEFERRED.md`), to be revived only on a
 measured production drift case the manual verb cannot cover.
 
 **Explicitly NOT covered:** full reindex (re-embedding documents) and
@@ -323,7 +322,7 @@ distance.
 The pre-pin window holds the first up-to-255 documents in a brand-new
 workspace. During that window, the projection worker has nonetheless
 sign-quantized each f32 vector under a placeholder "no-centering" rule
-so that vector visibility remains immediate per `design/engine.md:230`.
+so that vector visibility remains immediate per `design/engine.md`.
 This would, naively, leave those first ≤255 rows with sign-quant bits
 that do not match the rest of the workspace's centered bits.
 
@@ -385,7 +384,7 @@ Queue f32-only writes in a staging table, and on pin, batch-quantize the
 backlog with the pinned mean. **Rejected** because it delays the
 search-readiness of newly-ingested documents until pin, violating the
 implicit "write → search-visible" latency contract from
-`design/engine.md:230`. The re-quantize pass above achieves correctness
+`design/engine.md`. The re-quantize pass above achieves correctness
 without that latency penalty.
 
 **Alternative considered: accept the asymmetry (no re-quantize).**
@@ -396,7 +395,7 @@ argument for accepting the asymmetry.
 
 ### §0.6 Visibility
 
-`OpenReport` (`fathomdb-engine/src/lib.rs:548-554`) gains two booleans
+`OpenReport` (`src/rust/crates/fathomdb-engine/src/open.rs`) exposes two booleans
 that together describe the workspace's mean-centering state. They are
 deliberately split into a **static identity capability** and a **dynamic
 workspace state** so that callers do not have to derive one from the
@@ -408,10 +407,10 @@ pub struct OpenReport {
 
     /// Static: does this embedder identity REQUIRE mean-centering as
     /// part of its sign-quantization pipeline? True iff the identity
-    /// recorded in `_fathomdb_embedder_profiles.identity_name` is one
-    /// whose pinned protocol uses MC (true for the 0.7.1 default
+    /// recorded in `_fathomdb_embedder_profiles.(name, revision, dimension)`
+    /// is one whose pinned protocol uses MC (true for the default
     /// `fathomdb-bge-small-en-v1.5`; false for `fathomdb-noop` and any
-    /// caller-supplied embedder that does not opt in).
+    /// non-MC identity).
     ///
     /// This bool does NOT change over the workspace's lifetime — it is
     /// determined by the embedder identity, which is itself fail-closed
@@ -508,13 +507,9 @@ deserialization is a remote-code-execution risk we will not absorb for
 the default embedder).
 
 **Per-file sha256 pins** are exposed as `&'static str` constants in
-`fathomdb-embedder`:
-
-```rust
-pub(crate) const BGE_SMALL_CONFIG_SHA256:     &str = "<64 hex>";
-pub(crate) const BGE_SMALL_TOKENIZER_SHA256:  &str = "<64 hex>";
-pub(crate) const BGE_SMALL_WEIGHTS_SHA256:    &str = "<64 hex>";
-```
+`src/rust/crates/fathomdb-embedder/src/default_embedder.rs` (the exact pinned
+64-hex digests live in source and are verified against every downloaded or
+cached artifact before load).
 
 **Source of the sha values.** For LFS-tracked files (the safetensors
 blob), HF's `resolve` endpoint returns the file's git-LFS SHA256 in the

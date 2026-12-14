@@ -25,8 +25,8 @@ The binary exposes five roots:
 - `fathomdb recover --accept-data-loss <action> <db_path>` for CLI
   data-loss-authorized operator recovery;
 - `fathomdb migrate --backup-dir <dir> [--json] <db_path>` for offline
-  Schema `37..=39 -> 40` upgrades (plus `--plan` and `--restore`) with
-  pre-upgrade SHA-256 backup verification; and
+  Schema `37..=40 -> 41` upgrades (plus `--plan`, `--allow-current`, and
+  `--restore`) with pre-upgrade SHA-256 backup verification; and
 - `fathomdb export` / `fathomdb import` for streaming `fathomdb.logical-export/v2`
   archival and restore.
 

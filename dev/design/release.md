@@ -45,12 +45,11 @@ verify Axis E sits at its independently declared version.
 
 ## First-tag CUDA route bootstrap
 
-GitHub cannot add a selected-workflow tag ref before that tag exists. For the
-authorized first `v0.8.28`, `v0.8.29`, or `v0.8.30` push, explicitly set
-`FATHOMDB_RELEASE_TAG_BOOTSTRAP` to that exact tag on the normal `git push`
-command. Slice 20 qualifies the `v0.8.30` source guard. Slice 80 owns
-production routing and separately authorized publication.
-The unchanged pre-push hook runs the guard: bootstrap requires a confirmed
+GitHub cannot add a selected-workflow tag ref before that tag exists. For an
+authorized first `v<version>` tag push, run
+`bash scripts/release/configure-tag-cuda-route.sh --pre-tag v<version>` (or
+explicitly set `FATHOMDB_RELEASE_TAG_BOOTSTRAP=v<version>` on the normal
+`git push` command). The unchanged pre-push hook runs the guard: bootstrap requires a confirmed
 remote HTTP404 for that exact tag, the restricted selected GPU group allowing
 `release.yml@refs/heads/main`, the exact environment tag policy and nonempty
 required reviewers. It reports bootstrap readiness with GPU approval held.
@@ -147,10 +146,10 @@ bump** on `main`. The canonical sequence for either kind of tag:
    in lockstep. Skips Axis-E (`fathomdb-embedder-api/Cargo.toml`).
    Targets: `0.6.1-rc.1`, `0.6.1-rc.2`, …, `0.6.1` (GA).
 2. `cargo update --workspace` — refresh `Cargo.lock` so the in-
-   workspace path-dep entries pin to the new versions. The build
-   step in `release.yml` does not pass `--locked` (L179), so a
-   stale lockfile would silently regenerate during CI; refreshing
-   here keeps the diff atomic with the bump commit.
+   workspace path-dep entries pin to the new versions. Some release build
+   steps in `release.yml` (e.g., `build-cli` / `build-mcp`) do not pass
+   `--locked`, so a stale lockfile would silently regenerate during CI;
+   refreshing here keeps the diff atomic with the bump commit.
 3. `CHANGELOG.md` — add or rename the section heading to match the
    new workspace version (e.g. `## 0.6.1-rc.1 - 2026-05-25` or
    `## 0.6.1 - 2026-05-NN`). `verify-release-gates.sh:123` matches
@@ -186,15 +185,15 @@ consumer of a copy of `fathomdb-embedder` with `tegra-pool` and **no
 `[patch]` table**, so every crate comes from crates.io
 (`dev/adr/ADR-0.8.28-tegra-private-cuda-pool.md`, amendment of 2026-10-13).
 Step (a), on any host with crates.io access, checks that `cudarc-fathomdb`
-0.20.0, the three Candle fork crates 0.12.0 and `candle-kernels` 0.10.2
-resolve from the registry and that no upstream `cudarc` 0.19.x or 0.20.x
-does (ug-cuda's `cudarc` 0.17.8 is allowed; `--resolve-only` runs only this).
-On the Jetson it then (b) builds and links the consumer, with `LIBRARY_PATH` naming the CUDA library directory
-(registry `candle-kernels` links `libcudart` dynamically), and (c) runs the
-copied `tegra_fragmented_va_cuda` test. crates.io consumers get a dynamic
-`libcudart`; REQ-068's CPU-loadable guarantee covers only FathomDB-built
-artifacts, which patch `candle-kernels` to the Candle fork. It is not part
-of `scripts/agent-verify.sh`.
+`0.21.0` and all four Candle fork crates `0.13.0` (`candle-core-fathomdb`,
+`candle-nn-fathomdb`, `candle-transformers-fathomdb`, and
+`candle-kernels-fathomdb`) resolve from the registry and that neither upstream
+`cudarc` (`0.19.x`/`0.20.x`) nor upstream `candle-kernels` resolves (ug-cuda's
+`cudarc` `0.17.8` is allowed; `--resolve-only` runs only this).
+On the Jetson it then (b) builds and links the consumer, with `LIBRARY_PATH`
+naming the CUDA library directory (the published `candle-kernels-fathomdb`
+crate links `cudart_static` statically per ADR-0.8.25), and (c) runs the
+copied `tegra_fragmented_va_cuda` test. It is not part of `scripts/agent-verify.sh`.
 
 ### Historical new-crate bootstrap
 
@@ -324,8 +323,8 @@ remain evidence (see historical 0.8.30 slice-20 repair plan in Git history).
 
 ## Sources
 
-- `dev/plans/ci-deferred.md` enumerates the pre-0.6.0 workflows being
-  restored.
+- Historical pre-0.6.0 deferred CI workflow records are preserved in Git
+  history (formerly `dev/plans/ci-deferred.md`).
 - `ADR-0.6.0-crate-topology` (incl. 2026-04-27 sibling amendment + 2026-05-11
   CLI-via-facade amendment) owns the crate set.
 - `ADR-0.6.0-embedder-protocol` owns the `fathomdb-embedder-api` trait

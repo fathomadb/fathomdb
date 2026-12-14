@@ -42,12 +42,15 @@ slice status (`../../plans/0.8.28/features/slice-85/status.md`, historical, prun
 
 ## Format and policy
 
-Slice85 introduced format36 with additive fresh-schema queue/receipt tables.
-The [format37 successor](../../adr/ADR-0.8.28-transactional-visibility-coalescing.md)
-retains that layout and contract while adding transaction-owned visibility coalescing.
-Current-only admission accepts format 37 and refuses format 36 and earlier,
-or future formats, before opening a mutating connection; no production upgrade
-route is added. Migration-test hooks remain test-only.
+Historical `0.8.28` Slice 85 introduced format 36 with additive fresh-schema
+queue/receipt tables, and the
+[format 37 successor](../../adr/ADR-0.8.28-transactional-visibility-coalescing.md)
+retained that layout and contract while adding transaction-owned visibility
+coalescing. Current `0.8.36`/`0.8.37` default `CurrentOnly` admission accepts
+**Schema `41`** and refuses earlier or future formats before opening a mutating
+connection; standing offline `fathomdb migrate` (`37..=40 -> 41`, preserving
+`phase = 'queued'` requests per `ADR-0.8.34 #104` and `ADR-0.8.36 #105`) owns
+the upgrade path. Migration-test hooks remain test-only.
 Policy metadata is required even for Autonomous, has exact supported version and
 value, and is validated before boot reconciliation or worker startup. Missing,
 unknown or malformed metadata is corruption. EngineConfig has optional explicit

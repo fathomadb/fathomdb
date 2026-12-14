@@ -10,8 +10,8 @@ different scales, with different jobs:
 
 | Tier | File | Runs | N | Job |
 |---|---|---|---|---|
-| **Devloop** | `crates/fathomdb-engine/tests/test_hooks_search_eval/perf_gates_devloop.rs` | always, in `cargo test` | ≈1000 | fast inner-loop signal (seconds) |
-| **Canonical** | `crates/fathomdb-engine/tests/perf_gates.rs` | `AGENT_LONG=1` only | 10k binding / 100k / 1M | ship verdict |
+| **Devloop** | `src/rust/crates/fathomdb-engine/tests/test_hooks_search_eval/perf_gates_devloop.rs` | always, in `cargo test` | ≈1000 | fast inner-loop signal (seconds) |
+| **Canonical** | `src/rust/crates/fathomdb-engine/tests/perf_gates.rs` | `AGENT_LONG=1` only | 10k binding / 100k / 1M | ship verdict |
 
 The devloop tier is the subject of 0.7.2 PR-6. The canonical tier is the
 ADR-locked release verdict (PR-3); this doc explains how the two relate so a
@@ -70,8 +70,8 @@ once-per-release real-corpus verdict.
 ## Why two tiers
 
 The canonical gates are slow: the real-embedder N=1M measurement is infeasible
-on CI (~166 h of serialized BGE seed; see
-`dev/plans/runs/0.7.2-PR-3-output.json`), so they are `AGENT_LONG`-gated and run
+on CI (~166 h of serialized BGE seed; historical `0.7.2` PR-3 output preserved
+in Git history), so they are `AGENT_LONG`-gated and run
 as a once-per-release local exercise. That leaves the inner dev loop with **no
 perf signal at all** between releases — a latency or vector-wiring regression
 could land and sit unnoticed until the next canonical run.
@@ -93,7 +93,7 @@ invariants BLOCK**:
 
 | Signal | Disposition | Catches | Why this disposition |
 |---|---|---|---|
-| `assert_vec0_row_count_matches_ingest` | **hard assert (BLOCK)** | batch-collapse (`4a95cfd`) | deterministic correctness — a collapsed batch leaves `vector_default` short of the doc count; no flap risk |
+| `assert_vec0_row_count_matches_ingest` (legacy helper name checking Path A packed-vector row count) | **hard assert (BLOCK)** | batch-collapse (`4a95cfd`) | deterministic correctness — a collapsed batch leaves the vector index short of the doc count; no flap risk |
 | `assert_fts_index_populated` | **hard assert (BLOCK)** | FTS path not wired | deterministic correctness |
 | latency p50 ≤ 50 ms / p99 ≤ 150 ms (synthetic) | **notify-only WARN** | gradual latency drift | small-N sample noise should not fail `cargo test`; PR-7 turns the trend into a CI gate |
 | **catastrophic ceiling** p50 > 500 ms / p99 > 1500 ms (10× soft; synthetic) | **hard assert (BLOCK)** | scanner-throughput (`53a270d`) | an orders-of-magnitude inflation is unambiguously a regression, not noise |
@@ -118,11 +118,12 @@ run-to-run wobble never does.
 ### RED-shows evidence
 
 Both named regressions were re-introduced (symptom-injected at the gate seam) in
-a throwaway run and confirmed to RED-fail — see
-`dev/plans/runs/0.7.2-PR-6-output.json` (`red_shows_experiment`):
+a throwaway run and confirmed to RED-fail (historical `0.7.2` PR-6
+`red_shows_experiment` output preserved in Git history):
 
 - batch-collapse → `assert_vec0_row_count_matches_ingest` panics
-  (*"vector_default has 1 rows but 1000 … docs were ingested"*).
+  (historically *"vector_default has 1 rows..."*; on Schema `41` Path A asserts
+  `_fathomdb_vector_rows` / packed-vector count matches ingested docs).
 - scanner-throughput → `enforce_catastrophic_ceiling` panics
   (*"DEVLOOP CATASTROPHIC (013): p50=616ms > 500ms"*).
 
@@ -234,7 +235,7 @@ measurements and flag regressions with low false-positive rates:
 
 - `dev/adr/ADR-0.7.0-text-query-latency-gates-revised.md` — the tiered canonical
   budget (10k binding; 100k/1M post-1.0 ANN work).
-- `crates/fathomdb-engine/tests/support/corpus_harness.rs` — PR-5 `CorpusFixture`
+- `src/rust/crates/fathomdb-engine/tests/support/corpus_harness.rs` — PR-5 `CorpusFixture`
   - embed cache the devloop tier consumes.
 - `dev/perf-history/` + the perf-regression check (PR-7) — turns the
   `DEVLOOP_NUMBERS` trend into a regression gate.

@@ -395,12 +395,13 @@ corruption kind.
 
 ### `OpenStage`
 
-The complete 0.6.0 `OpenStage` enum for corruption detail is exactly:
+The complete `OpenStage` enum for corruption detail is exactly five variants:
 
 - `WalReplay`
 - `HeaderProbe`
 - `SchemaProbe`
 - `EmbedderIdentity`
+- `ProjectionGeneration`
 
 Per ADR-0.6.0-corruption-open-behavior, `LockAcquisition` is not an
 `OpenStage` member. Lock contention is surfaced via a separate typed
@@ -408,18 +409,20 @@ Per ADR-0.6.0-corruption-open-behavior, `LockAcquisition` is not an
 
 ### `Engine.open` corruption table
 
-`Engine.open` in 0.6.0 exposes exactly four corruption-emitting stages and four
-open-path corruption kinds.
+`Engine.open` exposes five corruption-emitting stages and five open-path
+corruption kinds (`ProjectionGeneration` / `ProjectionGenerationDrift` added
+in `0.8.25`, see [`recovery-0.8.25.md`](recovery-0.8.25.md#projection-generation)).
 
-| `OpenStage`        | `CorruptionKind`        | Typical `CorruptionLocator`                                                                                                               | `RecoveryHint.code`           | `RecoveryHint.doc_anchor`                    |
-| ------------------ | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | -------------------------------------------- |
-| `WalReplay`        | `WalReplayFailure`      | `PageId { page: u32 }`, `FileOffset { offset: u64 }`, `OpaqueSqliteError { sqlite_extended_code: i32 }`                                   | `E_CORRUPT_WAL_REPLAY`        | `design/recovery.md#wal-replay-failures`     |
-| `HeaderProbe`      | `HeaderMalformed`       | `FileOffset { offset: u64 }`, `OpaqueSqliteError { sqlite_extended_code: i32 }`                                                           | `E_CORRUPT_HEADER`            | `design/recovery.md#header-malformed`        |
-| `SchemaProbe`      | `SchemaInconsistent`    | `TableRow { table: &'static str, rowid: i64 }`, `MigrationStep { from: u32, to: u32 }`, `OpaqueSqliteError { sqlite_extended_code: i32 }` | `E_CORRUPT_SCHEMA`            | `design/recovery.md#schema-inconsistent`     |
-| `EmbedderIdentity` | `EmbedderIdentityDrift` | `TableRow { table: &'static str, rowid: i64 }`, `OpaqueSqliteError { sqlite_extended_code: i32 }`                                         | `E_CORRUPT_EMBEDDER_IDENTITY` | `design/recovery.md#embedder-identity-drift` |
+| `OpenStage`            | `CorruptionKind`            | Typical `CorruptionLocator`                                                                                                               | `RecoveryHint.code`               | `RecoveryHint.doc_anchor`                            |
+| ---------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- | ---------------------------------------------------- |
+| `WalReplay`            | `WalReplayFailure`          | `PageId { page: u32 }`, `FileOffset { offset: u64 }`, `OpaqueSqliteError { sqlite_extended_code: i32 }`                                   | `E_CORRUPT_WAL_REPLAY`            | `design/recovery.md#wal-replay-failures`             |
+| `HeaderProbe`          | `HeaderMalformed`           | `FileOffset { offset: u64 }`, `OpaqueSqliteError { sqlite_extended_code: i32 }`                                                           | `E_CORRUPT_HEADER`                | `design/recovery.md#header-malformed`                |
+| `SchemaProbe`          | `SchemaInconsistent`        | `TableRow { table: &'static str, rowid: i64 }`, `MigrationStep { from: u32, to: u32 }`, `OpaqueSqliteError { sqlite_extended_code: i32 }` | `E_CORRUPT_SCHEMA`                | `design/recovery.md#schema-inconsistent`             |
+| `EmbedderIdentity`     | `EmbedderIdentityDrift`     | `TableRow { table: &'static str, rowid: i64 }`, `OpaqueSqliteError { sqlite_extended_code: i32 }`                                         | `E_CORRUPT_EMBEDDER_IDENTITY`     | `design/recovery.md#embedder-identity-drift`         |
+| `ProjectionGeneration` | `ProjectionGenerationDrift` | `TableRow { table: &'static str, rowid: i64 }`, `OpaqueSqliteError { sqlite_extended_code: i32 }`                                         | `E_CORRUPT_PROJECTION_GENERATION` | `design/recovery-0.8.25.md#projection-generation`    |
 
-The table above is the only canonical materialized join for the open-path
-corruption contract in 0.6.0.
+The table above is the canonical materialized join for the open-path
+corruption contract.
 
 ### `CorruptionLocator` ownership
 

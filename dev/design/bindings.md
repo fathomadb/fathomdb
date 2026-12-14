@@ -9,30 +9,37 @@ status: locked
 
 # Bindings — Design
 
-## Current profile (0.8.28)
+## Current profile (0.8.37)
 
 Rust, Python, and TypeScript expose one changed-in-place V1 actuation grammar
-with the same five operation capabilities and compact receipt semantics. Thin
-bindings normalize field spelling and validate conversion coherence; they do
-not reinterpret prospective endpoint validation, digest/replay, lifecycle,
-erasure, or projection behavior owned by `design/actuation.md`.
+with the same six operation capabilities (`0.8.32` added `PutLatestState`) and
+compact receipt semantics. Thin bindings normalize field spelling and validate
+conversion coherence; they do not reinterpret prospective endpoint validation,
+digest/replay, lifecycle, erasure, or projection behavior owned by
+`design/actuation.md`.
 
 Graph evidence is an opt-in sidecar on the existing graph operation. Binding
 conversion preserves distinct target and terminal-edge selectors and rejects
 incoherent resolved identity fields. It does not turn point resolution into
 ranked search or add a parallel graph API.
 
-All bindings apply the schema-37 fresh-database admission rule and map a
-noncurrent nonempty database to their typed incompatible-schema open error.
-`data-plane-integrity` remains CLI-only and is absent from governed Python and
-TypeScript surfaces.
+All bindings apply the current Schema `41` (`CurrentOnly` default) admission
+rule and map a noncurrent nonempty database to their typed incompatible-schema
+open error unless opt-in SDK `OpenOptions { migrate, migrate_backup_dir }`
+(`ADR-0.8.34 #104` / `ADR-0.8.36 #105` H2 `< 41` CLI-only carve-out) is
+requested. `data-plane-integrity` remains CLI-only and is absent from governed
+Python and TypeScript surfaces.
 
-The .28 additions preserve three-SDK spelling/default parity for context pack,
-query stop words, independent historical-view flags, metadata/property filters,
-filtered direct body FTS and explicit erasure maintenance. Detailed contracts
-remain in the interfaces and maintained retrieval/maintenance owners. Rust's
-application SDK is distinct from the lower-level facade; PyO3/NAPI remain native
-transport bindings, not three interchangeable ABI implementations.
+The `0.8.28`–`0.8.37` additions preserve three-SDK spelling/default parity for
+context pack, query stop words, independent historical-view flags,
+metadata/property filters, filtered direct body FTS, explicit erasure
+maintenance, bounded CE observations/windows (`0.8.37` Slice 20), stateless
+exact evidence packaging (`0.8.37` Slice 40A), group-aware bounded grouping
+(`0.8.37` Slice 40B), and compatible provider-free `QueryVectorInput`
+(`0.8.37` Slice 50). Detailed contracts remain in the interfaces and maintained
+retrieval/maintenance owners. Rust's application SDK is distinct from the
+lower-level facade; PyO3/NAPI remain native transport bindings, not three
+interchangeable ABI implementations.
 
 This file is **cross-cutting**. It commits to invariants that hold _across_ every public binding (Python, TypeScript, CLI) collectively, plus the protocol that connects each binding to the underlying Rust engine. Per-binding signatures, examples, and error cases live in `interfaces/{python,ts,cli}.md`; this file does not duplicate those.
 
@@ -93,7 +100,7 @@ Rust is a stable public facade contract. Under the signed Q5 = BIND-RUST it is
 positive-allowlist/parity pin executes at reserved-gap Slice 27.
 `interfaces/rust.md` owns the Rust facade shape.
 
-CLI is a separate, non-SDK surface (per ADR-0.6.0-cli-scope, architecture.md § 1: "Does NOT mirror full SDK 5-verb surface"). CLI exposes a structurally distinct operator command set (`fathomdb doctor <verb>` and `fathomdb recover`). CLI parity with SDK is NOT required and NOT promised; adding an SDK verb does not imply adding a CLI command.
+CLI is a separate, non-SDK surface (per ADR-0.6.0-cli-scope, architecture.md § 1: "Does NOT mirror full SDK 5-verb surface"). CLI exposes a structurally distinct operator command set (`fathomdb doctor <verb>`, `fathomdb recover`, `fathomdb migrate`, `fathomdb export`, and `fathomdb import`). CLI parity with SDK is NOT required and NOT promised; adding an SDK verb does not imply adding a CLI command.
 
 The SDK surface MUST NOT contain any name in `{recover, restore, repair, fix, rebuild}` (REQ-037, REQ-054, REQ-031d). These verbs exist exclusively on the CLI surface. (The `doctor` CLI namespace is likewise SDK-absent, but by virtue of the positive verb allowlist — it is never added to the SDK surface — not via this recovery-name denylist, so it is not a member of this set.)
 
@@ -170,7 +177,7 @@ Per ADR-0.6.0-vector-identity-embedder-owned + ADR-0.6.0-embedder-protocol, vect
 
 - A DB written by Python with embedder identity `E` and re-opened by TypeScript MUST resolve the same `EmbedderIdentity`. Bindings do not pin or override identity at open.
 - Identity-mismatch surfaces uniformly as `EmbedderIdentityMismatch` (per § 3 mapping). Bindings do not auto-rebuild on mismatch (consistent with ADR-0.6.0-corruption-open-behavior's no-auto-recover posture for open failures).
-- A Rust caller-supplied embedder declares its `EmbedderIdentity` per ADR-0.6.0-embedder-protocol. Python and TypeScript currently select the pinned default embedder or none; neither injects a custom engine provider. Bindings do _not_ synthesize identity from binding metadata.
+- Per `ADR-0.8.28-vector-compatibility-open-policy.md` (`#67`), production admission across Rust, Python, and TypeScript accepts the pinned built-in default embedder (`EmbedderChoice::Default`) or `EmbedderChoice::None` (with `0.8.37` Slice 50 adding compatible provider-free `QueryVectorInput` under `None`); custom caller-supplied production embedders are closed. Bindings do _not_ synthesize identity from binding metadata.
 - REQ-047 (embedder version-skew detection) is satisfied at link/resolution time by the semver-pinned `fathomdb-embedder-api` trait crate (architecture.md § 1) plus the embedder-owned `EmbedderIdentity` carried in stored vectors. Bindings do NOT perform runtime version-skew checks; they consume the typed mismatch error surfaced by the engine.
 
 ## 6. SDK symmetry, CLI boundary, and config classes
@@ -198,7 +205,9 @@ Examples:
 - Python `run_in_executor` usage — caller-side runtime pattern, not an engine
   knob.
 - NAPI's Tokio `spawn_blocking` handoff — a binding implementation detail,
-  separate from the five canonical engine settings.
+  separate from the canonical engine settings (`embedder_pool_size`,
+  `scheduler_runtime_threads`, `embed_timeout_ms`, `slow_query_threshold_ms`,
+  `sync_mode`, and open-time policy knobs).
 
 CLI inherits engine defaults unless `interfaces/cli.md` explicitly grants a
 flag. That inheritance posture does not weaken the SDK symmetry rule because
@@ -497,16 +506,39 @@ This file commits no knobs that are not already committed by an upstream ADR. It
 
 Per `plan.md` Phase 3 step 4, this draft is critic-passed by `architecture-inspector` (cross-cutting design with strong ADR coupling). Findings applied; HITL gate before status flip to `locked`.
 
-## Exact evidence packaging (0.8.37 candidate)
+## 0.8.37 Cross-Binding Contracts (Slices 20, 40A, 40B, 50)
 
-The shared pure engine kernel in `evidence_pack.rs` owns UTF-8 source extraction,
-structural SHA/locator validation, framing-inclusive rendering and CE-source
-mapping. The Rust application SDK wraps errors; Python and TypeScript convert
-only reviewed identity/body fields over two closed bounded JSON bridges.
-Unrelated resolved properties/dependencies/explanations remain caller-owned and
-are not cloned into this transport. The existing `context_pack` kernel and
-curated lower-level facade surface are unchanged. The shared governed manifest
-adds two package operations (63live,105signed spellings) without an Engine
-method or new authority. Source locators remain distinct from CE artifact-body
-coordinates; unmappable derived bodies fail explicitly. Each language preflights
-raw arity and text/identity size before additional wire copies.
+- **Bounded CE observations & windows (Slice 20, `ADR #106`):** Rust (`fathomdb`
+  facade + `fathomdb-sdk`), Python (`_sdk_search.py`), and TypeScript
+  (`search.ts`) expose `CeWindowOptions` / `CeSearchOptions` / `CeObservations`
+  with exact UTF-8 winning spans, finite raw logits, and fail-closed validation;
+  `fathomdb-mcp` explicitly refuses CE window/observation controls before search.
+- **Stateless exact evidence packaging (Slice 40A):** The shared pure engine
+  kernel in `evidence_pack.rs` owns UTF-8 source extraction, structural
+  SHA/locator validation, framing-inclusive rendering, and CE-source mapping
+  (`pack_evidence`, `map_ce_winner_to_evidence`). The Rust application SDK wraps
+  errors; Python (`_sdk_evidence_pack.py`) and TypeScript (`evidence-pack.ts`)
+  convert only reviewed identity/body fields over two closed bounded JSON
+  bridges without cloning unrelated resolved properties/dependencies/explanations.
+  `context_pack` and the curated lower-level facade are unchanged; the governed
+  manifest adds two package operations (`63` live, `105` signed spellings, pin
+  `468744b8f`) without an Engine method, and `fathomdb-mcp` intentionally
+  excludes these stateless helpers. Each language preflights raw arity and
+  text/identity size before additional wire copies.
+- **Group-aware bounded grouping (Slice 40B, `ADR #107`):** `CollapseOptions`
+  and `GroupingDiagnostics` (`GroupingSourceDiagnostics`,
+  `GroupingStageDiagnostics`) marshal across Rust (`4` facade allowlist types
+  `55 -> 59`), Python (`fathomdb-py/src/grouped_output.rs`), TypeScript
+  (`src/ts/src/search.ts`), and MCP (`fathomdb-mcp/src/grouped.rs`, `ledger.rs`
+  shared 16 MiB output byte ledger) with active-only CPV authority, truthful
+  `domain_complete`/`stop_reason`/`source_domains_complete`, and reusable frozen
+  eligibility.
+- **Compatible precomputed query vectors (Slice 50, `ADR #67` amendment):**
+  `QueryVectorInput` and `QueryVectorRepresentation` (`2` facade allowlist types
+  `59 -> 61`, `0` governed-op/pin delta) marshal across Rust, Python
+  (`_sdk_search.py` / `_sdk_evidence.py`), TypeScript (`search.ts` /
+  `evidence.ts`), and MCP (`fathomdb-mcp/src/tools.rs`, `grouped.rs`) under
+  `EmbedderChoice::None` with fail-closed validation, `-0.0 -> +0.0`
+  canonicalization, `SERVING_DOMAIN_V4` profile hashing, `0x51` 65-byte
+  `EvidenceRefV1` commitment binding, and strict frozen/evidence context-auth
+  precedence.

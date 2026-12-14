@@ -27,10 +27,10 @@ clarifies the earlier draft:
 Authoritative table split:
 
 - `append_only_log` collections store rows in `operational_mutations` (scoped
-  by `scope` in Schema 39; single-scope default `scope = ""`).
+  by `scope` in Schema `39+`, current Schema `41`; single-scope default `scope = ""`).
 - `latest_state` collections store rows in `operational_state`, keyed by
-  `(scope, collection_name, record_key)` in Schema 39 (originally
-  `(collection_name, record_key)` in single-scope schemas `< 39`).
+  `(scope, collection_name, record_key)` in Schema `39+` (current Schema `41`;
+  originally `(collection_name, record_key)` in single-scope schemas `< 39`).
 
 Operational store data includes current operational state such as connector
 health, scheduler cursors, queue state, heartbeats, counters, singleton state
@@ -95,7 +95,8 @@ surface and reopens the op-store ADR.
 `latest_state` collections are authoritative current-state maps.
 
 - Each accepted write upserts exactly one row in `operational_state`, keyed by
-  `(scope, collection_name, record_key)` in Schema 39 (`scope = ""` by default).
+  `(scope, collection_name, record_key)` in Schema `39+` (current Schema `41`;
+  `scope = ""` by default).
 - The row in `operational_state` is the authoritative latest state.
 - There is no derived `operational_current` table and no background rebuild
   step for current-state reads.
@@ -150,8 +151,8 @@ The contract:
 - each returned `OpStoreRow` carries `{ id, collection, record_key, op_kind,
   payload (the stored payload_json), schema_id, write_cursor }`.
 
-**Index-driven pagination (Slice 33 / G3 / F4-READ; Schema 39 scoped index).**
-In Schema 39, the scoped read-back SELECT uses
+**Index-driven pagination (Slice 33 / G3 / F4-READ; Schema `39+` scoped index).**
+In Schema `39+` (current Schema `41`), the scoped read-back SELECT uses
 `WHERE scope IN (...) AND collection_name = ? AND id > ? ORDER BY id LIMIT ?`,
 backed by the scope-leading composite index
 `operational_mutations_scope_collection_id_idx` on
@@ -176,7 +177,8 @@ path, no schema change). It serializes the `OpStoreRow` page inline under the
 doctor `--json` envelope (`{ "verb": "dump-mutations", …, "rows": […],
 "next_after_id" }`). It is **CLI-only** — the operator mirror of this seam, with no
 SDK-parity obligation (the SDK `read.*` verbs remain the separate application
-surface). See `dev/interfaces/cli.md` and `dev/design/slice-34-cli-op-store-readback-design.md`.
+surface). See `dev/interfaces/cli.md` (historical Slice 34 design note preserved
+in Git history).
 
 ## Projection-failure ownership
 

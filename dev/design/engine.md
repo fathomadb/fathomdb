@@ -106,17 +106,21 @@ Canonical node and edge identity has two forms:
   position and is also the current row-identity carrier.
 
 Callers do not supply a separate canonical `row_id`. Anonymous inserts may
-leave `logical_id` null. For governed rows in Schema 39, the active uniqueness
-constraint is on `(scope, logical_id)` (default single-scope `scope = ''`),
-separately for nodes and edges; `kind` is payload classification, not part of
-identity. A new revision may therefore change kind while superseding the prior
-active revision with the same `(scope, logical_id)`.
+leave `logical_id` null. For governed rows (Schema `39+`, current Schema `41`),
+the active uniqueness constraint is on `(scope, logical_id)` (default
+single-scope `scope = ''`), separately for nodes and edges; `kind` is payload
+classification, not part of identity. A new revision may therefore change kind
+while superseding the prior active revision with the same `(scope, logical_id)`.
 
 Supersession appends the new physical revision and marks the previous active
 revision inactive in the same transaction. Edges reference logical endpoint
-IDs; a missing or superseded active endpoint is counted, not silently repaired.
-There is no public restore operation. `purge` and source erasure are deletion
-operations and cannot reactivate history.
+IDs; under default `Engine::write` and `Engine::actuate` (`ADR-0.8.31 #74`,
+`ADR-0.8.32 #100`), missing, superseded, or cross-scope active endpoints fail
+closed and roll back the batch atomically (`dangling_edge_endpoints == 0`).
+Only opt-in `write_with_options(..., BulkNonStrict)` admits and counts
+same-scope dangling endpoints (while still refusing cross-scope endpoints with
+`ScopeViolation`). There is no public restore operation. `purge` and source
+erasure are deletion operations and cannot reactivate history.
 
 Search results expose a typed public `IdSpace`, which is distinct from the
 internal positional `write_cursor`. The two must not be conflated in binding or
@@ -139,8 +143,10 @@ Each written row receives its own monotonically increasing cursor. The
 
 - `row_cursors`, one-to-one with input order;
 - `cursor`, the batch high-water cursor (the final row cursor); and
-- `dangling_edge_endpoints`, the informational count of edge endpoints that
-  did not resolve to an active node at commit time.
+- `dangling_edge_endpoints`, `0` under default strict `Engine::write` /
+  `Engine::actuate` (`ADR #74`/`#100`), or the informational count of
+  same-scope dangling edge endpoints admitted under opt-in
+  `write_with_options(..., BulkNonStrict)`.
 
 Projection jobs are published only after the canonical transaction commits.
 No public partial-success batch contract exists.
@@ -235,8 +241,10 @@ new stores to Autonomous; an explicit conflicting request refuses open.
 [`Explicit maintenance`](explicit-maintenance-erasure/contract.md) owns queue,
 exclusive-window, durable-debt and fence semantics. Its owned maintenance handle
 excludes ordinary readers/writers/admin/projection work; closing it releases
-temporary ownership without forgiving activated debt. Current storage is Schema 39
-for both policies, with no migration-on-open or immediate-revocation/deadline guarantee.
+temporary ownership without forgiving activated debt. Current storage is Schema `41`
+for both policies, with default `CurrentOnly` open admission (opt-in SDK
+`OpenOptions::migrate` per `ADR-0.8.34 #104` / `ADR-0.8.36 #105` H2 `< 41`
+CLI-only carve-out) and no immediate-revocation/deadline guarantee.
 
 The reader pool remains eight dedicated workers and is not controlled by
 either executor setting. The primary writer and projection `commit_gate`
@@ -304,8 +312,8 @@ releases SQLite owners and the lock, then drains provider-only workers under
 the same one-deadline rule. Cleanup does not replace the original open error.
 
 Historical dedicated-writer-thread, caller `row_id`, per-kind vector-table,
-single-cursor-per-batch, restore, and public migration-on-open descriptions are
-retained in Git history but are not current 0.8.32 authority.
+single-cursor-per-batch, restore, and unconditional migration-on-open
+descriptions are retained in Git history and are not current `0.8.37` authority.
 
 ## Transactional visibility coalescing
 

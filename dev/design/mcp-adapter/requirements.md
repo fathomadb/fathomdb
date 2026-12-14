@@ -7,7 +7,6 @@ inputs:
   - dev/adr/ADR-0.8.32-mcp-read-write-and-distribution.md
   - dev/adr/ADR-0.8.32-caller-scope-isolation.md
   - dev/adr/ADR-0.8.32-durability-sync-mode-and-power-loss-oracle.md
-  - dev/design/mcp-adapter/agent-needs.md
   - dev/adr/ADR-0.6.0-cli-scope.md
   - dev/adr/ADR-0.6.0-async-surface.md
   - dev/adr/ADR-0.6.0-database-lock-mechanism-reader-pool-revision.md
@@ -405,8 +404,8 @@ response names what ran, what did not, and why. Meets AN-007.
 Meets AN-012.
 
 - MR-033.1 The deadline bounds waiting and starting; a started call runs to
-  completion and returns its result (owner decision 2026-10-18;
-  `dev/design/agent-access/queue-admission.md` § 6.1). With an engine call
+  completion and returns its result (owner decision 2026-10-18; historical
+  queue-admission design preserved in Git history). With an engine call
   blocked past the run limit by the bridge's test seam, the tool returns a
   typed timeout at the run limit, measured from the call's admission, and the
   adapter keeps serving other calls. A client cancel answers the call at once
@@ -415,7 +414,7 @@ Meets AN-012.
 - MR-033.2 The number of engine calls in flight never exceeds the adapter's
   admission cap **[ADR]**; excess calls wait, in arrival order, while their
   deadline allows, then return a typed busy result (owner decision
-  2026-10-18; `dev/design/agent-access/queue-admission.md` § 6.1). In
+  2026-10-18; historical queue-admission design preserved in Git history). In
   standalone mode the default cap is below the engine reader-pool size; in
   embedded mode the host sets it, because the host shares the same pool.
 
@@ -626,7 +625,7 @@ outputSchema and structuredContent; input contracts are identical.
 **MR-072 — Hints sidecar.** Results carry a `hints` array of suggested next
 calls authored by FathomDB, so an agent can act on a cut, an empty or degraded
 search, or a default store without inferring it from flags
-(ADR-0.8.29-agent-hints-sidecar; `dev/design/agent-access/hints-sidecar.md`).
+(`ADR-0.8.29-agent-hints-sidecar`).
 Meets AN-009.
 
 - MR-072.1 Data-free: every hint string is a closed-enum word, an adapter

@@ -117,8 +117,9 @@ supply the fork/kernel overrides; repository Cargo config is source-only and
 config patches remain unsupported. HTTPS fetch availability is separate from
 offline source qualification. The
 registry-only Tegra probe checks the current candidate cohort without root
-patches. Its public-registry resolution remains OPEN until those exact package
-versions are published; staged normalized archives prove a separate local
+patches (`cudarc-fathomdb 0.21.0` and `candle-*-fathomdb 0.13.0` are published
+on crates.io per `seq-413`; any future unpublished candidate bump remains OPEN
+until those exact package versions are published). Staged normalized archives prove a separate local
 consumer route. Historical published-floor receipts retain their original
 versions and checksums; they are not evidence of the new candidate's visibility. `scripts/governed-
 surface-pin.json` pins repository contract content rather than an external

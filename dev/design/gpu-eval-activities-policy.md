@@ -9,8 +9,9 @@ status: ACTIVE
 > **Historical runtime-policy wording below is superseded by Slice 70.** This
 > document remains the internal eval-allocation policy only. Current product
 > embedding configuration, initialization, fallback, diagnostics, and artifact
-> semantics are owned by
-> `0.8.23-slice-70-dual-runtime-device-policy.md` (historical, pruned).
+> semantics are owned by `dev/adr/ADR-0.8.23-dual-runtime-device-policy.md` and
+> `dev/adr/ADR-0.8.28-cuda-version-support-policy.md` (historical Slice 70 draft
+> preserved in Git history).
 
 ## Rule
 

@@ -23,8 +23,9 @@ authority is malformed or contradictory. A live status read reports the same
 condition as `FDB_PROJECTION_GENERATION` with reason
 `projection_generation_corrupt` and field path `/projectionGeneration`.
 
-Do not edit generation tables, projection terminals, vector sidecars, or vec0
-rows directly. Preserve the database and diagnostic output. If canonical rows
+Do not edit generation tables, projection terminals, vector sidecars, or Path A
+packed-vector tables (`_fathomdb_vector_*`) directly. Preserve the database and
+diagnostic output. If canonical rows
 remain trustworthy, the governed recovery is an operator-authorized
 `fathomdb recover --accept-data-loss --rebuild-projections`; it mints a new
 generation and rebuilds the in-place physical projections. If generation

@@ -1,6 +1,6 @@
 ---
 title: Path A (and Path B) Vector Layer — Acceptance, V&V, and Equivalence Plan
-status: PROPOSED
+status: COMPLETE
 date: 2026-12-08
 target_release: 0.8.36
 blast_radius: fathomdb-vector-simd; fathomdb-engine; fathomdb-cli; fathomdb-inspector; REQ-011, REQ-025c, REQ-028b, REQ-028c, REQ-040, REQ-044, AC-027c, AC-027d, AC-050c, AC-072, AC-075, AC-080, SM-REQ-02, SM-REQ-07, SM-REQ-11, SM-REQ-12, D2-REQ-01, D2-REQ-02, D2-REQ-03, INS-04, INS-08.4, INS-09.3

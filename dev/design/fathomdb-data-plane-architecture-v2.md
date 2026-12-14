@@ -452,10 +452,10 @@ pre-queries omit `property_predicates`, while Rust `visible_artifact` in
 unchanged by `#269` Option A). On `GraphArm` hits, `SearchHit.source_id`
 intentionally preserves the traversed edge's legacy `source_id`, whereas
 `ResolvedEvidenceV1.source_id` resolves the returned node artifact's canonical
-provenance source. When `search_with_evidence` runs with
-`include_explanation = false`, lightweight `EvidenceContributionV1` capture is
-decoupled from full `explain = true` so status-cache, structural explanation,
-and `vec_distance_cosine` work is skipped.
+provenance source. When `search_with_evidence` runs with `include_explanation = false`,
+lightweight `EvidenceContributionV1` capture is decoupled from full
+`explain = true` so status-cache, structural explanation, and Path A
+cosine-similarity (`vector_cosine`) work is skipped.
 
 Combined graph expansion reuses the existing graph store. Its 0.8.25 governed
 request supports query or explicit seeds, incoming/outgoing/both directions,
@@ -470,8 +470,9 @@ contributions, fallback/degraded state, projection/graph origin,
 dependency/lifecycle status, and privacy-safe operation correlation. In 0.8.32
 (`Gate1-D10`, extending `0.8.8-explain-and-telemetry-adr.md` §A.4 Q1
 specifically for `vector_cosine`), `PerHitExplain` additionally exposes raw
-pre-RRF `vector_cosine: Option<f64>` (`1.0 - vec_distance_cosine` on uncentered
-f32 vectors; `Some` iff scored by `execute_vector_arm` / `vector_rank.is_some()`,
+pre-RRF `vector_cosine: Option<f64>` (computed in Rust by `fathomdb-vector-simd`
+/ `search/vector_arm.rs::cosine_similarity_from_distance` as `1.0 - cosine_distance`
+on uncentered f32 vectors; `Some` iff scored by `execute_vector_arm` / `vector_rank.is_some()`,
 `None` on zero-norm/`NULL`/`NaN` or vector-absent hits, finite clamped to
 `[-1.0, 1.0]`) while keeping `SearchHit`, `EvidenceContributionV1`, and
 `fathomdb-mcp` `PerHitOut` unchanged. Pooled reader explanation/evidence and

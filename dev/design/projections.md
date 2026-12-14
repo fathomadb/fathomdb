@@ -32,8 +32,9 @@ advance only on structural changes such as `mean_vec` pin updates, projection
 registry/kind-enrolment changes, or generation transitions.
 
 The immutable serving generation binds declaration identity and membership.
-Jobs capture that generation, revalidate it before terminal/sidecar/vec0
-publication, and discard stale results after a generation transition. Receipt
+Jobs capture that generation, revalidate it before terminal/sidecar/Path A
+packed-vector (`_fathomdb_vector_*`) publication, and discard stale results
+after a generation transition. Receipt
 correlation stores the generation current at commit and is never rebound to a
 later generation. Generation status and receipt-keyed mutation status are pure
 reads; they report corruption or unavailability and never repair state.
@@ -57,7 +58,8 @@ pending cursors are correlation metadata, not a second work queue.
 
 Canonical and FTS visibility are immediate at write commit. Vector visibility
 is governed by terminal projection state and tracked per `(scope, kind)` via
-`vector_ready:<kind>` / `vector_ready_all` watermarks in Schema 39.
+`vector_ready:<kind>` / `vector_ready_all` watermarks in Schema `39+` (current
+Schema `41`).
 
 ## Terminal states
 

@@ -72,13 +72,14 @@ opens must honor the persisted mode; a mismatching explicit open request refuses
 before mutation. Reopen cannot silently re-enable background cleanup.
 
 **Old-binary safety is a release prerequisite.** Pre-Slice-85 format-35 binaries do
-not know these queue/fence rules. A policy key alone is unsafe. The concrete
-implementation introduced fresh-store format36; the current format37 successor
-retains this contract and adds transactional visibility coalescing, so earlier binaries refuse the
-new file before mutation. The feature release
-refuses prior-format files; no data migration, metadata-only opt-in of existing
-files or dual-format compatibility shim is included. Autonomous and explicit
-profiles both use that new admitted format. New-file initialization always writes
+not know these queue/fence rules. A policy key alone is unsafe. The original
+`0.8.28` implementation introduced fresh-store format 36 (followed by format 37
+with transactional visibility coalescing) so earlier binaries refused the new
+file before mutation, with no data migration or metadata-only opt-in from
+format `<= 35`. Current `0.8.36`/`0.8.37` admission is **Schema `41`** with
+standing offline `fathomdb migrate` (`37..=40 -> 41`, preserving `phase = 'queued'`
+requests per `ADR-0.8.34 #104` and `ADR-0.8.36 #105`). Autonomous and explicit
+profiles both use the current admitted schema. New-file initialization always writes
 validated policy metadata; missing policy in that format is corruption, not an
 Autonomous fallback. HITL explicitly approved this deployment cost on 2026-11-04. An
 alternative minimum-reader mechanism is acceptable only if existing older binaries

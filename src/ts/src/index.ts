@@ -232,3 +232,5 @@ export type { CeWindowOptions, CeWinnerSpan, CeHitObservation, CePoolSummary, Ce
 
 export { packEvidence, mapCeWinnerToEvidence } from "./evidence-pack.js";
 export type { EvidencePackInput, EvidencePackOptions, EvidencePack, EvidencePackEntry, CeEvidenceMapping } from "./evidence-pack.js";
+
+export type { CollapseOptions, GroupingDiagnostics, GroupingSourceDiagnostics, GroupingStageDiagnostics } from "./grouping.js";

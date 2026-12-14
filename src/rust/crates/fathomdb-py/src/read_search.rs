@@ -483,13 +483,25 @@ pub(super) struct PySearchResult {
     hints: Option<Vec<PyHint>>,
     /// Private bridge for the typed Python CE receipt.
     ce_observations_json: Option<String>,
+    grouping_json: Option<String>,
 }
 
 impl PySearchResult {
     pub(super) fn from_rust(r: RustSearchResult) -> Self {
+        #[cfg(test)]
+        CONVERSION_ENTRIES.set(CONVERSION_ENTRIES.get() + 1);
         Self {
             ce_observations_json: r.ce_observations.as_ref().map(|receipt| {
-                serde_json::to_string(receipt).expect("fixed CE receipt is serializable")
+                if r.grouping.is_some() {
+                    crate::grouped_output::encode_json(receipt, crate::grouped_output::LIMIT)
+                        .expect("admitted fixed CE receipt")
+                } else {
+                    serde_json::to_string(receipt).expect("fixed CE receipt is serializable")
+                }
+            }),
+            grouping_json: r.grouping.as_ref().map(|receipt| {
+                crate::grouped_output::encode_json(receipt, crate::grouped_output::LIMIT)
+                    .expect("admitted grouping receipt")
             }),
             projection_cursor: r.projection_cursor,
             soft_fallback: r.soft_fallback.as_ref().map(PySoftFallback::from_rust),
@@ -916,4 +928,23 @@ mod degradation_tests {
             .map(|entries| entries.into_iter().map(|e| (e.arm, e.reason)).collect::<Vec<_>>());
         assert_eq!(words, Some(vec![("vector".into(), "embedder_timeout".into())]));
     }
+}
+
+#[cfg(test)]
+thread_local! { static CONVERSION_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+pub(crate) fn conversion_entries() -> usize {
+    CONVERSION_ENTRIES.get()
+}
+
+pub(super) fn convert_search_result(result: RustSearchResult) -> PyResult<PySearchResult> {
+    crate::grouped_output::admit_search(&result).map_err(engine_error_to_py)?;
+    Ok(PySearchResult::from_rust(result))
+}
+
+pub(super) fn convert_evidence_result(
+    result: RustEvidenceSearchResultV1,
+) -> PyResult<PyEvidenceSearchResultV1> {
+    crate::grouped_output::admit_evidence(&result).map_err(engine_error_to_py)?;
+    Ok(result.into())
 }

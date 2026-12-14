@@ -200,7 +200,8 @@ def test_package_boundary_matches_pre_move_baseline() -> None:
         "graph_edge_kinds: 'Sequence[str] | None' = None, "
         "graph_edge_predicates: 'Sequence[PropertyPredicate] | None' = None, "
         "hints: 'bool' = False, ce_observations: 'bool' = False, "
-        "ce_windows: 'CeWindowOptions | None' = None) -> 'SearchResult'"
+        "ce_windows: 'CeWindowOptions | None' = None, "
+        "collapse: 'CollapseOptions | None' = None) -> 'SearchResult'"
     )
 
 
@@ -484,6 +485,40 @@ def test_python_declarations_match_pre_move_baseline_with_approved_deltas() -> N
                     "ce_windows: CeWindowOptions | None=None) -> SearchResult",
                 ),
             }
+    # Seq-429/430 (0.8.37 Slice 40B) adds optional bounded collapse to existing search
+    # and search_expand routes without adding any governed operation.
+    for namespace in ("fathomdb", "fathomdb.engine"):
+        for method in ("search", "search_frozen", "search_text_only", "search_projected_text"):
+            path_name = f"{namespace}.Engine.{method}"
+            old = expected[path_name]
+            tail = ") -> SearchResult"
+            assert old["signature"].count(tail) == 1
+            expected[path_name] = {
+                **old,
+                "signature": old["signature"].replace(
+                    tail,
+                    ", collapse: CollapseOptions | None=None) -> SearchResult",
+                ),
+            }
+        expand_frozen_path = f"{namespace}.Engine.search_expand_frozen"
+        old_ef = expected[expand_frozen_path]
+        assert old_ef["signature"].count(") -> SearchExpandResult") == 1
+        expected[expand_frozen_path] = {
+            **old_ef,
+            "signature": old_ef["signature"].replace(
+                ") -> SearchExpandResult",
+                ", collapse: CollapseOptions | None=None) -> SearchExpandResult",
+            ),
+        }
+    expand_row = expected["fathomdb.graph.search_expand"]
+    assert expand_row["signature"].count(") -> SearchExpandResult") == 1
+    expected["fathomdb.graph.search_expand"] = {
+        **expand_row,
+        "signature": expand_row["signature"].replace(
+            ") -> SearchExpandResult",
+            ", collapse: CollapseOptions | None=None) -> SearchExpandResult",
+        ),
+    }
     observed = {row["path"]: row for row in declarations}
     assert len(declarations) == len(observed) == len(expected) == (
         1132 + len(declared) - 8 + 1 - 12 + 2 * len(EP03_EP17_TYPE_DECLARATIONS) + 1
@@ -495,6 +530,18 @@ def test_python_declarations_match_pre_move_baseline_with_approved_deltas() -> N
     evidence_pack_stub = '\n\ndef _pack_evidence_json(request: str) -> str:\n    """Closed private transport of the stateless exact-source helper."""\n    ...\n\n\ndef _map_ce_winner_to_evidence_json(request: str) -> str:\n    """Closed private transport of the verified CE-source mapper."""\n    ...\n'
     assert stub.endswith(evidence_pack_stub)
     stub = stub[:-len(evidence_pack_stub)]
+    # Reverse only the approved S40B private native bridge field/kwargs.
+    grouping_receipt_stub = "    grouping_json: str | None\n"
+    collapse_method_stub = "\n        collapse_json: str | None = ...,"
+    collapse_expand_stub = "\n    collapse_json: str | None = ...,"
+    assert stub.count(grouping_receipt_stub) == 1
+    assert stub.count(collapse_method_stub) == 6
+    assert stub.count(collapse_expand_stub) == 1
+    stub = (
+        stub.replace(grouping_receipt_stub, "", 1)
+        .replace(collapse_method_stub, "", 6)
+        .replace(collapse_expand_stub, "", 1)
+    )
     # Reverse only the approved S20 private native bridge fields/kwargs.
     ce_receipt_stub = "    ce_observations_json: str | None\n"
     ce_option_stub = (

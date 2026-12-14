@@ -1,6 +1,7 @@
 // Private graph owner for the TypeScript SDK package root.
 import { native, type NativeSearchExpandResult } from "./binding.js";
 import { GraphExpansionError, InvalidArgumentError } from "./errors.js";
+import { validateCollapse } from "./grouping.js";
 import {
   decodeNativeProperties,
   parseLosslessJson,
@@ -1158,6 +1159,7 @@ export const graph = {
     if (filter?.kind !== undefined) validateFfiString(filter.kind);
     if (filter?.status !== undefined) validateFfiString(filter.status);
     const searchLimit = validateRankedResultLimit("searchLimit", options?.searchLimit);
+    const collapseJson = validateCollapse(options?.collapse);
     const r = await intercept(() =>
       native.searchExpand(
         engine._native,
@@ -1169,6 +1171,7 @@ export const graph = {
         filter?.status,
         searchLimit,
         options?.view,
+        collapseJson,
       ),
     );
     return mapNativeGraphSearchExpandResult(r);

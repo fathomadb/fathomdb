@@ -1,3 +1,4 @@
+import { mapNativeGrouping, validateCollapse, type CollapseOptions, type GroupingDiagnostics } from "./grouping.js";
 import { mapNativeCeObservations, validateCeOptions, type CeObservations, type CeWindowOptions } from "./ce.js";
 import type { NativeEngine } from "./binding.js";
 // Private search owner for the TypeScript SDK package root.
@@ -215,6 +216,7 @@ export interface Hint {
  * `snippet` (EP-17) is presentation, not part of the frozen context.
  */
 export interface FrozenSearchOptions {
+  collapse?: CollapseOptions;
   rerankDepth?: number;
   useGraphArm?: boolean;
   alpha?: number;
@@ -235,6 +237,7 @@ export interface FrozenSearchOptions {
  * Shared read-view and presentation options for non-graph search paths.
  */
 export type BaseSearchOptions = ReadView & {
+  collapse?: CollapseOptions;
   limit?: number;
   snippet?: SnippetOptions;
 };
@@ -266,6 +269,8 @@ export type TextSearchOptions = BaseSearchOptions & { filter?: SearchFilter };
 export interface SearchExpandOptions {
   searchLimit?: number;
   view?: ReadView;
+  /** Optional bounded grouping; graph expansion refuses a present value. */
+  collapse?: CollapseOptions;
 }
 
 export function validateRankedResultLimit(name: string, limit: number | undefined): number {
@@ -444,6 +449,7 @@ export function splitSearchOptions(options: SearchOptions | undefined): {
   hints: boolean | undefined;
   ceObservations: boolean | undefined;
   ceWindows: CeWindowOptions | undefined;
+  collapseJson: string | undefined;
 } {
   if (options === undefined) {
     return {
@@ -454,6 +460,7 @@ export function splitSearchOptions(options: SearchOptions | undefined): {
       hints: undefined,
       ceObservations: undefined,
       ceWindows: undefined,
+      collapseJson: undefined,
     };
   }
   const {
@@ -466,6 +473,7 @@ export function splitSearchOptions(options: SearchOptions | undefined): {
     hints,
     ceObservations,
     ceWindows,
+    collapse,
     ...view
   } = options;
   if (hints !== undefined && typeof hints !== "boolean") {
@@ -486,6 +494,7 @@ export function splitSearchOptions(options: SearchOptions | undefined): {
     hints,
     ceObservations,
     ceWindows,
+    collapseJson: validateCollapse(collapse),
   };
 }
 
@@ -530,6 +539,7 @@ export function mapNativeSearchResult(r: NativeSearchResult): SearchResult {
     ...mapNativeSnippets(r.snippets),
     ...mapNativeHints(r.hints),
     ...mapNativeCeObservations(r.ceObservationsJson),
+    ...mapNativeGrouping(r.groupingJson),
   };
 }
 
@@ -741,7 +751,17 @@ export interface QueryTrace {
   vectorHits: number;
   textHits: number;
   graphHits: number;
-  /** Edge-FTS candidates excluded only by a node-scoped attribute predicate. */
+  /**
+   * Route-qualified edge-FTS counter on `Explanation.trace`. Without `collapse`,
+   * this is the legacy counterfactual census of edge-FTS candidates excluded
+   * only by a node-scoped attribute predicate. On successful grouped queries
+   * (`grouping.policyId === "grouped_v1"`), this counts edge-FTS candidates
+   * delivered to the grouped collector and then rejected by a node-scoped
+   * attribute predicate: because `grouped_v1` enforces eligibility in SQL before
+   * delivery and has no post-admission rejection stage, its exact known-work
+   * count is `0` (not a counterfactual census, not an estimate of SQL-filtered
+   * edges, and not group/quota/cap pruning).
+   */
   droppedEdgeHits: number;
   /**
    * SHA-256 (lowercase hex) of the engine's effective query stop words, sorted
@@ -1063,6 +1083,8 @@ export interface Explanation {
 }
 
 export interface SearchResult {
+  /** Bounded grouping diagnostics, present only for grouped requests. */
+  grouping?: GroupingDiagnostics;
   projectionCursor: number;
   softFallback: SoftFallback | null;
   results: SearchHit[];
@@ -1149,6 +1171,7 @@ export async function searchFrozen(nativeEngine: NativeEngine, query: string, co
         "hints",
         "ceObservations",
         "ceWindows",
+        "collapse",
       ],
       "FrozenSearchOptions",
     );
@@ -1209,6 +1232,7 @@ export async function searchFrozen(nativeEngine: NativeEngine, query: string, co
         options.hints,
         options.ceObservations,
         ceWindowsJson,
+        validateCollapse(options.collapse),
       ),
     );
     return mapNativeSearchResult(result);
@@ -1224,15 +1248,16 @@ export async function searchExpandFrozen(nativeEngine: NativeEngine, query: stri
       ["schemaVersion", "effectiveValidAt", "context", "token"],
       "FrozenReadContextV1",
     );
-    assertKnownKeys(options, ["searchLimit"], "SearchExpandOptions");
+    assertKnownKeys(options, ["searchLimit", "collapse"], "SearchExpandOptions");
     if (!Number.isInteger(depth) || depth < 0 || depth > 3) {
       throw new InvalidArgumentError(
         `searchExpandFrozen depth must be an integer between 0 and 3; got ${depth}`,
       );
     }
     validateRankedResultLimit("searchLimit", options.searchLimit);
+    const collapseJson = validateCollapse(options.collapse);
     const result = await intercept(() =>
-      nativeEngine.searchExpandFrozen(query, nativeContext, depth, options.searchLimit),
+      nativeEngine.searchExpandFrozen(query, nativeContext, depth, options.searchLimit, collapseJson),
     );
     return mapNativeSearchExpandFrozenResult(result);
   }
@@ -1325,6 +1350,7 @@ export async function search(nativeEngine: NativeEngine, query: string, filter?:
         searchOptions.hints,
         searchOptions.ceObservations,
         ceWindowsJson,
+        searchOptions.collapseJson,
       ),
     );
     return mapNativeSearchResult(r);
@@ -1353,32 +1379,9 @@ export async function searchTextOnly(nativeEngine: NativeEngine, query: string, 
     const searchOptions = splitSearchOptions(view);
     const nativeFilter = toNativeSearchFilter(filter);
     const r = await intercept(() =>
-      nativeEngine.searchTextOnly(query, searchOptions.view, searchOptions.limit, nativeFilter, searchOptions.snippet),
+      nativeEngine.searchTextOnly(query, searchOptions.view, searchOptions.limit, nativeFilter, searchOptions.snippet, searchOptions.collapseJson),
     );
-    const branch = r.softFallback?.branch;
-    return {
-      projectionCursor: r.projectionCursor,
-      softFallback:
-        branch === "vector" || branch === "text" || branch === "text_edge" || branch === "graph_arm"
-          ? { branch: branch as SoftFallbackBranch }
-          : null,
-      results: r.results.map((h) => ({
-        id: { space: h.id.space, value: h.id.value },
-        kind: h.kind,
-        body: h.body,
-        score: h.score,
-        branch:
-          h.branch === "vector" || h.branch === "text_edge" || h.branch === "graph_arm"
-            ? (h.branch as SoftFallbackBranch)
-            : "text",
-        sourceId: h.sourceId ?? null,
-        ceScore: h.ceScore ?? null,
-        properties: decodeNativeProperties(h.properties),
-      })),
-      explanation: null,
-      ...mapNativeDegradations(r.degradations),
-      ...mapNativeSnippets(r.snippets),
-    };
+    return mapNativeSearchResult(r);
   }
 
 export async function searchProjectedText(nativeEngine: NativeEngine, query: string, name: string, filter?: SearchFilter, view?: BaseSearchOptions): Promise<SearchResult> {
@@ -1417,23 +1420,10 @@ export async function searchProjectedText(nativeEngine: NativeEngine, query: str
         nativeFilter,
         searchOptions.view,
         searchOptions.limit,
+        searchOptions.collapseJson,
       ),
     );
-    return {
-      projectionCursor: r.projectionCursor,
-      softFallback: null,
-      results: r.results.map((h) => ({
-        id: { space: h.id.space, value: h.id.value },
-        kind: h.kind,
-        body: h.body,
-        score: h.score,
-        branch: "text" as SoftFallbackBranch,
-        sourceId: h.sourceId ?? null,
-        ceScore: h.ceScore ?? null,
-        properties: decodeNativeProperties(h.properties),
-      })),
-      explanation: null,
-    };
+    return mapNativeSearchResult(r);
   }
 
 /** Maps the native `searchExpandFrozen` result to the public shape. */

@@ -141,3 +141,36 @@ The wrappers preflight bounded strings before wire copies; lone surrogates,
 boolean/fractional counts and invalid decimal locators refuse
 `InvalidArgumentError`. See [shared contract](contracts/graph-evidence.md#stateless-exact-evidence-packaging-0837-candidate).
 Private native JSON bridges do not add an engine method or model call.
+
+## Bounded grouping delta (0.8.37 Slice 40B)
+
+- **Exported frozen dataclasses (`fathomdb.__all__` / `fathomdb.types`):**
+  `CollapseOptions(collapse_by: str, max_per_group: int = 1)`,
+  `GroupingDiagnostics`, `GroupingSourceDiagnostics`, and
+  `GroupingStageDiagnostics`. No governed operation or public budget knob is
+  added (`63` live canonical operations preserved).
+- **Supported & refused routes:** Optional `collapse: CollapseOptions | None = None`
+  is accepted on `Engine.search`, `Engine.search_frozen`,
+  `Engine.search_text_only`, `Engine.search_projected_text`, and
+  `EvidenceSearchRequestV1` (`Engine.search_with_evidence`). Successful grouped
+  queries populate `SearchResult.grouping`; ungrouped queries keep `None`.
+  Combining `collapse` with `use_graph_arm=True`, `graph.search_expand`,
+  `Engine.search_expand_frozen`, `ReadView(include_superseded=True)`, or
+  `ReadView(include_inactive=True)` refuses with `InvalidArgumentError`
+  (preserving frozen-token authentication precedence and leaving active frozen
+  contexts reusable). Standalone `graph.expand` / `graph.neighbors` preserve
+  closed argument lists, and lexical routes preserve CE refusals.
+- **Validation & shared 16 MiB bridge envelope:** `collapse_by` must be
+  non-empty valid UTF-8 (`<= 4096` bytes, no NUL or `0x1E` RS); `max_per_group`
+  must be an integer in `1..=100` (booleans, floats, and `None` refuse). The
+  private JSON transport enforces a `32 KiB` pre-serde cap and a shared `16 MiB`
+  pre-copy bridge phase admission check before native cloning or JSON encoding.
+- **`QueryTrace.dropped_edge_hits` route qualification:** Preserves its `int`
+  (`u32`) carrier. Without `collapse`, it keeps the legacy counterfactual census
+  of edge-FTS candidates excluded only by a node-scoped attribute predicate. On
+  successful grouped queries (`grouping.policy_id == "grouped_v1"`), it counts
+  edge-FTS candidates delivered to the grouped collector and then rejected by a
+  node-scoped attribute predicate: because `grouped_v1` enforces eligibility in
+  SQL before delivery and has no post-admission rejection stage, its exact
+  known-work count is `0` (not a counterfactual census, not an estimate of
+  SQL-filtered edges, and not group/quota/cap pruning).

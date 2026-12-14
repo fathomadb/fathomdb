@@ -202,6 +202,7 @@ class SearchResult:
     # Opt-in agent search hints sidecar when `hints=True`; None otherwise.
     hints: list[Hint] | None
     ce_observations_json: str | None
+    grouping_json: str | None
 
 class SnippetV1:
     scored_bytes: int | None
@@ -597,6 +598,7 @@ class Engine:
         hints: bool = ...,
         ce_observations: bool = ...,
         ce_windows_json: str | None = ...,
+        collapse_json: str | None = ...,
     ) -> SearchResult: ...
     def search_with_evidence(
         self,
@@ -615,6 +617,7 @@ class Engine:
         hints: bool = ...,
         ce_observations: bool = ...,
         ce_windows_json: str | None = ...,
+        collapse_json: str | None = ...,
     ) -> EvidenceSearchResultV1: ...
     def resolve_evidence(
         self,
@@ -638,6 +641,7 @@ class Engine:
         context: FrozenReadContextV1,
         depth: int,
         limit: int = ...,
+        collapse_json: str | None = ...,
     ) -> SearchExpandResult: ...
     # Write items are loose mappings, not typed structs, so the stub cannot
     # express their shape. A NODE item accepts:
@@ -698,6 +702,7 @@ class Engine:
         hints: bool = ...,
         ce_observations: bool = ...,
         ce_windows_json: str | None = ...,
+        collapse_json: str | None = ...,
     ) -> SearchResult: ...
     def search_projected_text(
         self,
@@ -711,6 +716,7 @@ class Engine:
         view: ReadView | None = ...,
         limit: int = ...,
         property_predicates: list[tuple[str, str, Any]] | None = ...,
+        collapse_json: str | None = ...,
     ) -> SearchResult: ...
     # 0.8.18 Slice 5 (R-VEQ-4) — text-only / FTS-only path; takes the same
     # optional validity view as `search` (0.8.20 Slice 15b fix-2).
@@ -722,6 +728,7 @@ class Engine:
         attributes: list[tuple[str, str]] | None = ...,
         snippet: object | None = ...,
         property_predicates: list[tuple[str, str, Any]] | None = ...,
+        collapse_json: str | None = ...,
     ) -> SearchResult: ...
     # 0.8.8 Slice 15 (OPP-9) — opt-in local telemetry capture.
     def enable_telemetry(self, sink_path: str) -> None: ...
@@ -992,6 +999,7 @@ def search_expand(
     status: str | None = ...,
     search_limit: int = ...,
     view: ReadView | None = ...,
+    collapse_json: str | None = ...,
 ) -> SearchExpandResult:
     """G6 — FTS/vector search followed by bounded BFS expansion.
 

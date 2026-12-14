@@ -203,6 +203,20 @@ CATALOG: tuple[KnobEntry, ...] = (
         ),
     ),
     KnobEntry(
+        name="collapse",
+        classification=KnobClass.SEMANTIC,
+        call_path="Engine.search(collapse=)",
+        witness="search_result.grouping.policy_id",
+        reason=(
+            "Bounded per-group row quota over a declared filterable property; "
+            "alters candidate admission and returned rows across ordinary, frozen, "
+            "text, projected-text, and evidence search routes. Public grouping "
+            "diagnostics are OBSERVABILITY. EARP v1 does not expose this config "
+            "key: its closed schema rejects it rather than forwarding an "
+            "unconverted JSON dict as CollapseOptions."
+        ),
+    ),
+    KnobEntry(
         name="limit",
         classification=KnobClass.SEMANTIC,
         call_path="Engine.search(limit=)",

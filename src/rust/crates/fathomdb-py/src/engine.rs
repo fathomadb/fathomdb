@@ -12,6 +12,47 @@ fn ce_options_from_json(
     Ok(fathomdb_engine::CeSearchOptions { observations, windows })
 }
 
+pub(crate) fn collapse_options_from_json(
+    raw: Option<&str>,
+) -> std::result::Result<Option<fathomdb_engine::CollapseOptions>, fathomdb_engine::EngineError> {
+    raw.map(|raw| {
+        if raw.len() > 32 * 1024 {
+            return Err(fathomdb_engine::EngineError::InvalidArgument {
+                msg: "collapse transport exceeds 32KiB".into(),
+            });
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Input {
+            collapse_by: String,
+            #[serde(default = "default_quota")]
+            max_per_group: u32,
+        }
+        fn default_quota() -> u32 {
+            1
+        }
+        let input: Input = serde_json::from_str(raw).map_err(|_| {
+            fathomdb_engine::EngineError::InvalidArgument {
+                msg: "invalid closed collapse options".into(),
+            }
+        })?;
+        fathomdb_engine::CollapseOptions::new(input.collapse_by)?
+            .with_max_per_group(input.max_per_group)
+    })
+    .transpose()
+}
+
+pub(crate) fn refuse_expand_collapse(
+    raw: Option<&str>,
+) -> std::result::Result<(), fathomdb_engine::EngineError> {
+    if collapse_options_from_json(raw)?.is_some() {
+        return Err(fathomdb_engine::EngineError::InvalidArgument {
+            msg: "grouping with graph expansion is unsupported".into(),
+        });
+    }
+    Ok(())
+}
+
 // ===== Engine =========================================================
 
 pub(super) fn optional_engine_config_value(
@@ -450,7 +491,7 @@ impl PyEngine {
         query, context, rerank_depth=0, use_graph_arm=false, alpha=0.3,
         pool_n=None, explain=false, limit=10, snippet=None,
         graph_seed="graph_fts", graph_seed_k=10, graph_edge_kinds=None, graph_edge_predicates=None,
-        hints=false, ce_observations=false, ce_windows_json=None
+        hints=false, ce_observations=false, ce_windows_json=None, collapse_json=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn search_frozen(
@@ -472,8 +513,10 @@ impl PyEngine {
         hints: bool,
         ce_observations: bool,
         ce_windows_json: Option<&str>,
+        collapse_json: Option<&str>,
     ) -> PyResult<PySearchResult> {
         let ce_options = ce_options_from_json(ce_observations, ce_windows_json)?;
+        let collapse = collapse_options_from_json(collapse_json).map_err(engine_error_to_py)?;
         let pool_n = pool_n.unwrap_or(rerank_depth);
         let engine = Arc::clone(&self.inner);
         let query = query.to_string();
@@ -499,10 +542,10 @@ impl PyEngine {
                 &graph_options,
                 hints,
                 &ce_options,
-                None,
+                collapse.as_ref(),
             )
         })
-        .map(PySearchResult::from_rust)
+        .and_then(crate::read_search::convert_search_result)
     }
 
     /// Search and attach one authenticated evidence reference per result.
@@ -510,7 +553,7 @@ impl PyEngine {
         query, context, rerank_depth=0, use_graph_arm=false, alpha=0.3,
         pool_n=0, include_explanation=false, limit=10,
         graph_seed="graph_fts", graph_seed_k=10, graph_edge_kinds=None, graph_edge_predicates=None,
-        hints=false, ce_observations=false, ce_windows_json=None
+        hints=false, ce_observations=false, ce_windows_json=None, collapse_json=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn search_with_evidence(
@@ -531,8 +574,10 @@ impl PyEngine {
         hints: bool,
         ce_observations: bool,
         ce_windows_json: Option<&str>,
+        collapse_json: Option<&str>,
     ) -> PyResult<PyEvidenceSearchResultV1> {
         let ce_options = ce_options_from_json(ce_observations, ce_windows_json)?;
+        let collapse = collapse_options_from_json(collapse_json).map_err(engine_error_to_py)?;
         let rerank_depth = u32::try_from(rerank_depth).map_err(|_| {
             engine_error_to_py(RustEngineError::InvalidArgument {
                 msg: "rerank_depth must be in 0..=4294967295".to_string(),
@@ -568,11 +613,15 @@ impl PyEngine {
                 .with_graph_edge_predicates(graph_options.graph_edge_predicates)
                 .with_hints(hints)
                 .with_ce_observations(ce_options.observations);
+        if let Some(collapse) = collapse {
+            request.collapse = Some(collapse);
+        }
         if let Some(windows) = ce_options.windows {
             request = request.with_ce_windows(windows);
         }
         let engine = Arc::clone(&self.inner);
-        call_engine(py, move || engine.search_with_evidence(&request)).map(Into::into)
+        let result = call_engine(py, move || engine.search_with_evidence(&request))?;
+        crate::read_search::convert_evidence_result(result)
     }
 
     /// Resolve one authenticated evidence reference under an equivalent context.
@@ -638,7 +687,7 @@ impl PyEngine {
     }
 
     /// Search and expand under a frozen context.
-    #[pyo3(signature = (query, context, depth, limit=10))]
+    #[pyo3(signature = (query, context, depth, limit=10, collapse_json=None))]
     fn search_expand_frozen(
         &self,
         py: Python<'_>,
@@ -646,10 +695,19 @@ impl PyEngine {
         context: &PyFrozenReadContextV1,
         depth: i64,
         limit: i64,
+        collapse_json: Option<&str>,
     ) -> PyResult<PySearchExpandResult> {
         let engine = Arc::clone(&self.inner);
-        let query = query.to_string();
         let context = context.inner.clone();
+        if collapse_json.is_some() {
+            let check_engine = Arc::clone(&engine);
+            let check_context = context.clone();
+            call_engine(py, move || {
+                check_engine.validate_frozen_read_context_for_binding(&check_context)
+            })?;
+            refuse_expand_collapse(collapse_json).map_err(engine_error_to_py)?;
+        }
+        let query = query.to_string();
         call_engine(py, move || {
             engine.search_expand_frozen(
                 &query,
@@ -765,7 +823,7 @@ impl PyEngine {
                      alpha=None, pool_n=None, explain=false, attributes=None, view=None, limit=10,
                      snippet=None, property_predicates=None,
                      graph_seed="graph_fts", graph_seed_k=10, graph_edge_kinds=None, graph_edge_predicates=None,
-                     hints=false, ce_observations=false, ce_windows_json=None)
+                     hints=false, ce_observations=false, ce_windows_json=None, collapse_json=None)
     )]
     fn search(
         &self,
@@ -812,8 +870,10 @@ impl PyEngine {
         hints: bool,
         ce_observations: bool,
         ce_windows_json: Option<&str>,
+        collapse_json: Option<&str>,
     ) -> PyResult<PySearchResult> {
         let ce_options = ce_options_from_json(ce_observations, ce_windows_json)?;
+        let collapse = collapse_options_from_json(collapse_json).map_err(engine_error_to_py)?;
         validate_ffi_string_py(query)?;
         // G10 filter strings cross the FFI exactly like `query` and the write
         // fields, so they go through the same validation gate
@@ -886,14 +946,14 @@ impl PyEngine {
                 &graph_options,
                 hints,
                 &ce_options,
-                None,
+                collapse.as_ref(),
             )
         })?;
-        Ok(PySearchResult::from_rust(result))
+        crate::read_search::convert_search_result(result)
     }
 
     /// Lexically search exactly one declared `searchable→FTS` projection.
-    #[pyo3(signature = (query, name, source_type=None, kind=None, created_after=None, status=None, attributes=None, view=None, limit=10, property_predicates=None))]
+    #[pyo3(signature = (query, name, source_type=None, kind=None, created_after=None, status=None, attributes=None, view=None, limit=10, property_predicates=None, collapse_json=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_projected_text(
         &self,
@@ -908,7 +968,9 @@ impl PyEngine {
         view: Option<&PyReadView>,
         limit: usize,
         property_predicates: Option<&Bound<'_, PyList>>,
+        collapse_json: Option<&str>,
     ) -> PyResult<PySearchResult> {
+        let collapse = collapse_options_from_json(collapse_json).map_err(engine_error_to_py)?;
         validate_ffi_string_py(query)?;
         validate_ffi_string_py(name)?;
         let source_type = extract_opt_validated_str(source_type.as_ref())?;
@@ -943,9 +1005,16 @@ impl PyEngine {
         let query = query.to_string();
         let name = name.to_string();
         let result = call_engine(py, move || {
-            engine.search_projected_text_with_limit(&query, &name, filter, &view, limit, None)
+            engine.search_projected_text_with_limit(
+                &query,
+                &name,
+                filter,
+                &view,
+                limit,
+                collapse.as_ref(),
+            )
         })?;
-        Ok(PySearchResult::from_rust(result))
+        crate::read_search::convert_search_result(result)
     }
 
     /// 0.8.18 Slice 5 (#5 vector-equivalence probe, R-VEQ-4) — the explicit
@@ -959,7 +1028,7 @@ impl PyEngine {
     ///
     /// EP-17 — `snippet` (a `fathomdb.SnippetOptions`) fills
     /// `SearchResult.snippets`; `None` leaves it `None`.
-    #[pyo3(signature = (query, view=None, limit=10, *, source_type=None, kind=None, created_after=None, status=None, attributes=None, snippet=None, property_predicates=None))]
+    #[pyo3(signature = (query, view=None, limit=10, *, source_type=None, kind=None, created_after=None, status=None, attributes=None, snippet=None, property_predicates=None, collapse_json=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_text_only(
         &self,
@@ -974,7 +1043,9 @@ impl PyEngine {
         attributes: Option<Vec<(String, String)>>,
         snippet: Option<PySnippetOptionsArg>,
         property_predicates: Option<&Bound<'_, PyList>>,
+        collapse_json: Option<&str>,
     ) -> PyResult<PySearchResult> {
+        let collapse = collapse_options_from_json(collapse_json).map_err(engine_error_to_py)?;
         validate_ffi_string_py(query)?;
         let source_type = extract_opt_validated_str(source_type.as_ref())?;
         let kind = extract_opt_validated_str(kind.as_ref())?;
@@ -1014,10 +1085,10 @@ impl PyEngine {
                 &view,
                 limit,
                 snippet.as_ref(),
-                None,
+                collapse.as_ref(),
             )
         })?;
-        Ok(PySearchResult::from_rust(result))
+        crate::read_search::convert_search_result(result)
     }
 
     fn close(&self, py: Python<'_>) -> PyResult<()> {

@@ -109,7 +109,7 @@ pub(super) fn crossed_boundary_since(
 /// plus expanded nodes reachable by traversal that are not already in the hit set.
 #[pyfunction]
 #[pyo3(
-    signature = (engine, query, depth, source_type=None, kind=None, created_after=None, status=None, search_limit=10, view=None)
+    signature = (engine, query, depth, source_type=None, kind=None, created_after=None, status=None, search_limit=10, view=None, collapse_json=None)
 )]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn search_expand(
@@ -123,7 +123,9 @@ pub(super) fn search_expand(
     status: Option<Bound<'_, PyAny>>,
     search_limit: usize,
     view: Option<&PyReadView>,
+    collapse_json: Option<&str>,
 ) -> PyResult<PySearchExpandResult> {
+    crate::engine::refuse_expand_collapse(collapse_json).map_err(engine_error_to_py)?;
     let query = extract_validated_str(query)?;
     // Use extract_opt_validated_str (same path as Engine.search) so lone UTF-16
     // surrogates are caught by the FFI guard before reaching the engine.

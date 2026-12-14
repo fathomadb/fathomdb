@@ -28,9 +28,11 @@ from fathomdb._fathomdb import NodeRecord as _NativeNodeRecord
 from fathomdb._fathomdb import SearchHit as _NativeSearchHit
 from fathomdb._fathomdb import graph_neighbors as _native_graph_neighbors
 from fathomdb._fathomdb import search_expand as _native_search_expand
+from fathomdb._sdk_grouping import validate_collapse
 from fathomdb._sdk_search import _map_native_degradations
 from fathomdb.read import _to_native_view
 from fathomdb.types import (
+    CollapseOptions,
     CurrentGraphReadContextV1,
     ExpandedNode,
     FrozenGraphReadContextV1,
@@ -63,8 +65,9 @@ def _to_node_record(native: _NativeNodeRecord) -> NodeRecord:
 
 
 def _to_search_hit(native: _NativeSearchHit) -> SearchHit:
+    native_id = native.id
     return SearchHit(
-        id=IdSpace(space=native.id.space, value=native.id.value),
+        id=IdSpace(space=native_id.space, value=native_id.value),
         kind=native.kind,
         body=native.body,
         score=native.score,
@@ -128,6 +131,7 @@ def search_expand(
     status: str | None = None,
     search_limit: int = 10,
     view: ReadView | None = None,
+    collapse: CollapseOptions | None = None,
 ) -> SearchExpandResult:
     """G6 — FTS/vector search followed by bounded BFS expansion.
 
@@ -176,6 +180,7 @@ def search_expand(
         raise InvalidArgumentError(
             f"graph.search_expand search_limit must be an integer in 1..=100, got {search_limit!r}"
         )
+    collapse_json = validate_collapse(collapse)
     native_result = _native_search_expand(
         engine._native,
         query,
@@ -186,6 +191,7 @@ def search_expand(
         status,
         search_limit,
         _to_native_view(view),
+        collapse_json,
     )
     return _to_search_expand_result(native_result)
 

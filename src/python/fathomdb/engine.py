@@ -84,6 +84,7 @@ from fathomdb.types import (
     SearchFilter,
     SearchResult,
     CeWindowOptions,
+    CollapseOptions,
     SnippetOptions,
     SourceDependencyRegistrationV1,
     SourceDependencyV1,
@@ -445,6 +446,7 @@ class Engine:
         hints: bool = False,
         ce_observations: bool = False,
         ce_windows: CeWindowOptions | None = None,
+        collapse: CollapseOptions | None = None,
     ) -> SearchResult:
         """Hybrid search with optional CE reranking and optional graph-BFS arm.
 
@@ -519,6 +521,7 @@ class Engine:
             hints=hints,
             ce_observations=ce_observations,
             ce_windows=ce_windows,
+            collapse=collapse,
         )
 
     def freeze_read_context(self, context: ReadContextV1) -> FrozenReadContextV1:
@@ -548,6 +551,7 @@ class Engine:
         hints: bool = False,
         ce_observations: bool = False,
         ce_windows: CeWindowOptions | None = None,
+        collapse: CollapseOptions | None = None,
     ) -> SearchResult:
         """Search under an Engine-authenticated frozen context.
 
@@ -575,6 +579,7 @@ class Engine:
             hints=hints,
             ce_observations=ce_observations,
             ce_windows=ce_windows,
+            collapse=collapse,
         )
 
     def search_with_evidence(
@@ -611,9 +616,12 @@ class Engine:
         depth: int,
         *,
         limit: int = 10,
+        collapse: CollapseOptions | None = None,
     ) -> SearchExpandResult:
         """Search and expand while enforcing one frozen read context."""
-        return _sdk_graph.search_expand_frozen(self, query, context, depth, limit=limit)
+        return _sdk_graph.search_expand_frozen(
+            self, query, context, depth, limit=limit, collapse=collapse
+        )
 
     def search_projected_text(
         self,
@@ -623,6 +631,7 @@ class Engine:
         *,
         view: ReadView | None = None,
         limit: int = 10,
+        collapse: CollapseOptions | None = None,
     ) -> SearchResult:
         """Search one declared ``searchable`` property-FTS projection.
 
@@ -630,11 +639,12 @@ class Engine:
         is never accepted from a query caller. This path does not body-scan,
         invoke vector search, or fuse scores.
         """
-        return _sdk_search.search_projected_text(self, query, name, filter, view=view, limit=limit)
+        return _sdk_search.search_projected_text(self, query, name, filter, view=view, limit=limit, collapse=collapse)
 
     def search_text_only(
         self, query: str, view: ReadView | None = None, *, limit: int = 10,
         filter: SearchFilter | None = None, snippet: SnippetOptions | None = None,
+        collapse: CollapseOptions | None = None,
     ) -> SearchResult:
         """0.8.18 Slice 5 (#5 vector-equivalence probe) — text-only / FTS-only search.
 
@@ -652,7 +662,7 @@ class Engine:
         ``snippet`` (EP-17) fills ``SearchResult.snippets`` with one
         match-centred ``SnippetV1`` per hit; ``None`` leaves it ``None``.
         """
-        return _sdk_search.search_text_only(self, query, view, limit=limit, filter=filter, snippet=snippet)
+        return _sdk_search.search_text_only(self, query, view, limit=limit, filter=filter, snippet=snippet, collapse=collapse)
 
     def enable_telemetry(self, sink_path: str) -> None:
         """0.8.8 Slice 15 (OPP-9) — enable opt-in local telemetry capture to a

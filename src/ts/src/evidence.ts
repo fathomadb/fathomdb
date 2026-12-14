@@ -1,3 +1,4 @@
+import { validateCollapse, type CollapseOptions } from "./grouping.js";
 import { validateCeOptions, type CeWindowOptions } from "./ce.js";
 import type { NativeEngine } from "./binding.js";
 // Private evidence owner for the TypeScript SDK package root.
@@ -105,6 +106,7 @@ export type EvidenceErrorReasonV1 =
   | "evidence_incomplete";
 
 export interface EvidenceSearchRequestV1 {
+  collapse?: CollapseOptions;
   schemaVersion: 1;
   query: string;
   context: FrozenReadContextV1;
@@ -901,6 +903,7 @@ export async function searchWithEvidence(nativeEngine: NativeEngine, request: Ev
       "hints",
       "ceObservations",
       "ceWindows",
+      "collapse",
     ]);
     if (request.schemaVersion !== 1) {
       evidenceRequestError("unsupported_schema_version", "/schemaVersion");
@@ -967,6 +970,7 @@ export async function searchWithEvidence(nativeEngine: NativeEngine, request: Ev
         request.hints,
         request.ceObservations,
         ceWindowsJson,
+        validateCollapse(request.collapse),
       ),
     );
     return mapNativeEvidenceSearch(result);

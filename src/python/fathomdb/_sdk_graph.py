@@ -7,6 +7,7 @@ import math
 import re
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
+from fathomdb._sdk_grouping import validate_collapse
 from fathomdb._sdk_search import (
     _map_native_degradations,
     _map_native_node,
@@ -20,6 +21,7 @@ from fathomdb.errors import (
     InvalidArgumentError,
 )
 from fathomdb.types import (
+    CollapseOptions,
     EvidenceArtifactLifecycleV1,
     ExpandedNode,
     FrozenReadContextV1,
@@ -762,6 +764,7 @@ def search_expand_frozen(
     depth: int,
     *,
     limit: int = 10,
+    collapse: CollapseOptions | None = None,
 ) -> SearchExpandResult:
     if not isinstance(context, FrozenReadContextV1):
         raise TypeError(f"context must be a FrozenReadContextV1, got {type(context).__name__!r}")
@@ -772,11 +775,13 @@ def search_expand_frozen(
     if not 0 <= depth <= 3:
         raise InvalidArgumentError(f"depth must be an integer in 0..=3, got {depth!r}")
     _validate_ranked_result_limit("limit", limit)
+    collapse_json = validate_collapse(collapse)
     native = self._native.search_expand_frozen(
         query,
         native_context,
         depth,
         limit=limit,
+        collapse_json=collapse_json,
     )
     return _map_native_search_expand_result(native)
 

@@ -1029,6 +1029,7 @@ class EvidenceSearchRequestV1:
     hints: bool = False
     ce_observations: bool = False
     ce_windows: CeWindowOptions | None = None
+    collapse: CollapseOptions | None = None
 
 
 @dataclass(frozen=True)
@@ -1383,8 +1384,16 @@ class QueryTrace:
     vector_hits: int
     text_hits: int
     graph_hits: int
-    #: Edge-FTS candidates excluded only by a node-scoped attribute predicate.
-    #: Present on the opt-in ``explain=True`` sidecar so the exclusion is visible.
+    #: Route-qualified edge-FTS counter on the opt-in ``explain=True`` sidecar.
+    #: Without ``collapse``, this is the legacy counterfactual census of
+    #: edge-FTS candidates excluded only by a node-scoped attribute predicate.
+    #: On successful grouped queries (``grouping.policy_id == "grouped_v1"``),
+    #: this counts edge-FTS candidates delivered to the grouped collector and
+    #: then rejected by a node-scoped attribute predicate: because grouped_v1
+    #: enforces eligibility in SQL before delivery and has no post-admission
+    #: rejection stage, its exact known-work count is ``0`` (not a counterfactual
+    #: census, not an estimate of SQL-filtered edges, and not group/quota/cap
+    #: pruning).
     dropped_edge_hits: int
     #: SHA-256 (lowercase hex) of the engine's effective query stop words,
     #: sorted and joined by newline; ``DEFAULT_STOP_WORDS_SHA256`` for the
@@ -1536,6 +1545,52 @@ class CeObservations:
 
 
 @dataclass(frozen=True)
+class CollapseOptions:
+    """Bounded grouping on a filterable property; the quota counts returned rows."""
+
+    collapse_by: str
+    max_per_group: int = 1
+
+
+@dataclass(frozen=True)
+class GroupingSourceDiagnostics:
+    """Authorized source traversal, without claiming exact global ranking."""
+
+    source: str
+    eligible_observations: int | None
+    retained_candidates: int
+    resident_groups: int
+    domain_complete: bool
+    stop_reason: str
+
+
+@dataclass(frozen=True)
+class GroupingStageDiagnostics:
+    """An executed selection stage; withheld counters remain None."""
+
+    stage: str
+    considered: int | None
+    retained: int
+    resident_groups: int
+    pruned: int | None
+
+
+@dataclass(frozen=True)
+class GroupingDiagnostics:
+    """Redacted bounded-selection receipt with no physical authority or group keys."""
+
+    schema_version: int
+    policy_id: str
+    max_per_group: int
+    sources: list[GroupingSourceDiagnostics]
+    stages: list[GroupingStageDiagnostics]
+    returned_rows: int
+    returned_groups: int
+    selection_pruned: bool | None
+    source_domains_complete: bool
+
+
+@dataclass(frozen=True)
 class SearchResult:
     """Result returned by ordinary, frozen, or evidence-bearing search."""
 
@@ -1555,6 +1610,8 @@ class SearchResult:
     hints: list[Hint] | None = None
     #: Actual CE receipt; None unless requested or window scoring is requested.
     ce_observations: CeObservations | None = None
+    #: Bounded grouping receipt, present only when collapse was requested.
+    grouping: GroupingDiagnostics | None = None
 
 
 @dataclass(frozen=True)
@@ -1970,6 +2027,10 @@ __all__ = [
     "ReadContextV1",
     "FrozenReadContextV1",
     "CeWindowOptions",
+    "CollapseOptions",
+    "GroupingDiagnostics",
+    "GroupingSourceDiagnostics",
+    "GroupingStageDiagnostics",
     "CeWinnerSpan",
     "CeHitObservation",
     "CePoolSummary",

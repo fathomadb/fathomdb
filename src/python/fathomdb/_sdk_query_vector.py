@@ -42,10 +42,8 @@ def validate_query_vector(value: QueryVectorInput | None) -> str | None:
     """
     if value is None:
         return None
-    if not isinstance(value, QueryVectorInput):
+    if type(value) is not QueryVectorInput:
         raise InvalidArgumentError("query_vector must be QueryVectorInput or None")
-    if getattr(value, "__dict__", None):
-        raise InvalidArgumentError("query_vector must not contain unknown fields")
 
     profile = _validate_metadata_string("query_vector.profile", value.profile)
     embedder_name = _validate_metadata_string("query_vector.embedder_name", value.embedder_name)

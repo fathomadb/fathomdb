@@ -665,8 +665,8 @@ def search_with_evidence(
         raise TypeError(
             f"context must be a FrozenReadContextV1, got {type(request.context).__name__!r}"
         )
-    native_context = _to_native_frozen_context(request.context)
     try:
+        native_context = _to_native_frozen_context(request.context)
         self._native.validate_frozen_read_context(native_context)
     except ClosingError:
         raise

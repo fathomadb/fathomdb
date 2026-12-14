@@ -249,6 +249,25 @@ test("slice50 real-DB provider-free search, precedence, lexical refusals, and ta
         err.fieldPath === "/evidenceRef",
     );
 
+    // Malformed nested ReadContextV1(schemaVersion: 99) must also map to
+    // EvidenceError(evidence_unavailable) BEFORE option/queryVector validation.
+    await assert.rejects(
+      engine.searchWithEvidence({
+        schemaVersion: 1,
+        query: "",
+        context: {
+          ...frozen,
+          context: { ...frozen.context, schemaVersion: 99 },
+        },
+        limit: 0,
+        queryVector: badQv,
+      } as never),
+      (err: unknown) =>
+        err instanceof EvidenceError &&
+        err.reason === "evidence_unavailable" &&
+        err.fieldPath === "/evidenceRef",
+    );
+
     // Drifted frozen context precedence BEFORE option & queryVector validation.
     await engine.write([provenancedNode("doc-drift", "drift trigger note", "rev-drift")]);
     await assert.rejects(

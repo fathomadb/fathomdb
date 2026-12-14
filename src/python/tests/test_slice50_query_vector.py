@@ -192,9 +192,21 @@ def test_validate_query_vector_refusals_and_unknown_keys() -> None:
             extra=1,
         )
 
-    # Subclass smuggling extra __dict__ keys is rejected fail-closed.
+    # Both __dict__-based and __slots__-based subclasses are rejected fail-closed.
     class _SneakyQv(QueryVectorInput):
         pass
+
+    class _SlottedSneakyQv(QueryVectorInput):
+        __slots__ = ("extra",)
+
+        def __init__(self) -> None:
+            super().__init__(
+                embedder_name=DEFAULT_NAME,
+                embedder_revision=DEFAULT_REVISION,
+                dimension=DEFAULT_DIM,
+                values=_unit_vec_384(),
+            )
+            object.__setattr__(self, "extra", 1)
 
     sneaky = _SneakyQv(
         embedder_name=DEFAULT_NAME,
@@ -205,6 +217,8 @@ def test_validate_query_vector_refusals_and_unknown_keys() -> None:
     object.__setattr__(sneaky, "extra", 1)
     with pytest.raises(InvalidArgumentError):
         validate_query_vector(sneaky)
+    with pytest.raises(InvalidArgumentError):
+        validate_query_vector(_SlottedSneakyQv())
 
     # Non-QueryVectorInput values (including raw dicts) are rejected.
     for raw in ({"embedder_name": DEFAULT_NAME}, "vec", 123, []):
@@ -336,6 +350,25 @@ def test_real_db_provider_free_validation_precedence_and_corrupt_profile(tmp_pat
             )
         assert bad_ctx.value.reason == "evidence_unavailable"
         assert bad_ctx.value.field_path == "/evidenceRef"
+
+        # Malformed nested ReadContextV1(schema_version=99) must also map to
+        # EvidenceError(evidence_unavailable) BEFORE option/query_vector validation.
+        bad_nested_ctx = FrozenReadContextV1(
+            effective_valid_at=frozen.effective_valid_at,
+            context=ReadContextV1(schema_version=99),
+            token=frozen.token,
+        )
+        with pytest.raises(EvidenceError) as bad_nested:
+            engine.search_with_evidence(
+                EvidenceSearchRequestV1(
+                    query="",
+                    context=bad_nested_ctx,
+                    limit=0,
+                    query_vector=bad_qv,
+                )
+            )
+        assert bad_nested.value.reason == "evidence_unavailable"
+        assert bad_nested.value.field_path == "/evidenceRef"
 
         # Drifted frozen context precedence BEFORE option & query_vector validation.
         engine.write([_provenanced_node("doc-drift", "drift trigger note", "rev-drift")])

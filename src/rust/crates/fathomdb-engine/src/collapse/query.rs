@@ -13,6 +13,9 @@ pub(crate) struct GroupedOutput {
     pub(crate) hits: Vec<FusionHit>,
     pub(crate) grouping: GroupingDiagnostics,
     pub(crate) observations: Option<crate::CeObservations>,
+    pub(crate) contributions: Option<Vec<crate::evidence::EvidenceContributionV1>>,
+    pub(crate) vector_cosines: Vec<Option<f64>>,
+    pub(crate) ledger: TextLedger,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -27,6 +30,10 @@ pub(crate) fn run(
     pool_n: usize,
     alpha: f64,
     ce_options: Option<&CeSearchOptions>,
+    recency: bool,
+    importance: bool,
+    contributions: bool,
+    explain: bool,
 ) -> Result<GroupedOutput, SearchReaderError> {
     let options: &CollapseOptions = input.options;
     let mut arena = Arena::new(options.max_per_group).map_err(SearchReaderError::Evidence)?;
@@ -41,7 +48,7 @@ pub(crate) fn run(
             vector,
             &mut sources,
             &mut stages,
-            false,
+            explain,
         )?;
     }
     body_sources(connection, input, declarations, &mut arena, &mut sources, &mut stages)?;
@@ -65,6 +72,7 @@ pub(crate) fn run(
         resident_groups: arena.live_groups() as u32,
         pruned: Some((fused_before - fused) as u64),
     });
+    reweight(connection, &mut arena, recency, importance, contributions)?;
     let mut ledger = TextLedger::new();
     let mut ranking = super::ce::Ranking::new(&arena);
     ranking
@@ -92,6 +100,8 @@ pub(crate) fn run(
         ledger,
         rerank_depth,
         ce_options,
+        contributions,
+        explain,
     )
 }
 
@@ -117,6 +127,8 @@ pub(crate) fn finish(
         TextLedger::new(),
         0,
         None,
+        false,
+        false,
     )
 }
 
@@ -133,6 +145,8 @@ fn finish_ranked(
     mut ledger: TextLedger,
     rerank_depth: usize,
     ce_options: Option<&CeSearchOptions>,
+    track_contributions: bool,
+    explain: bool,
 ) -> Result<GroupedOutput, SearchReaderError> {
     if !(1..=100).contains(&limit) {
         return Err(SearchReaderError::Evidence(super::bound_error()));
@@ -163,6 +177,17 @@ fn finish_ranked(
                 .ok_or_else(|| SearchReaderError::Evidence(super::bound_error()))?,
         )
         .map_err(SearchReaderError::Evidence)?;
+    ledger
+        .reserve(
+            selected_count
+                * (std::mem::size_of::<crate::evidence::EvidenceContributionV1>()
+                    + std::mem::size_of::<Option<f64>>()
+                    + std::mem::size_of::<crate::CeHitObservation>()
+                    + 512),
+        )
+        .map_err(SearchReaderError::Evidence)?;
+    let mut contributions = track_contributions.then(|| Vec::with_capacity(selected_count));
+    let mut vector_cosines = if explain { Vec::with_capacity(selected_count) } else { Vec::new() };
     let mut hits = Vec::with_capacity(selected_count);
     let mut observations = ce_options
         .filter(|options| options.is_requested())
@@ -181,6 +206,22 @@ fn finish_ranked(
                 rerank_depth,
             ));
         }
+        if let Some(contributions) = contributions.as_mut() {
+            contributions.push(crate::evidence::EvidenceContributionV1 {
+                schema_version: 1,
+                vector_rank: descriptor.vector_rank.checked_sub(1).map(u32::from),
+                text_rank: descriptor.text_rank.checked_sub(1).map(u32::from),
+                graph_rank: None,
+                fused_score: descriptor.fused_score,
+                ce_score: descriptor.ce_score,
+                blended_score: hit.score,
+                importance: descriptor.importance,
+                confidence: descriptor.confidence,
+            });
+        }
+        if explain {
+            vector_cosines.push(descriptor.vector_cosine);
+        }
         arena.remove(*slot as usize);
         hits.push(hit);
     }
@@ -196,6 +237,9 @@ fn finish_ranked(
     Ok(GroupedOutput {
         hits,
         observations,
+        contributions,
+        vector_cosines,
+        ledger,
         grouping: GroupingDiagnostics {
             schema_version: 1,
             policy_id: "grouped_v1".into(),
@@ -208,4 +252,67 @@ fn finish_ranked(
             source_domains_complete: complete,
         },
     })
+}
+
+fn reweight(
+    connection: &Connection,
+    arena: &mut Arena,
+    recency: bool,
+    importance: bool,
+    capture: bool,
+) -> Result<(), SearchReaderError> {
+    let mut order = [0u16; super::arena::SLOTS];
+    let count = arena.order(&mut order);
+    let mut min = u64::MAX;
+    let mut max = 0;
+    for slot in &order[..count] {
+        let descriptor = arena
+            .descriptor_mut(*slot)
+            .ok_or(crate::EngineError::Storage)
+            .map_err(SearchReaderError::Evidence)?;
+        if descriptor.identity.class == 2 {
+            descriptor.write_cursor = connection.query_row(
+                "SELECT write_cursor FROM search_index WHERE rowid=?1",
+                [descriptor.identity.locator],
+                |row| row.get(0),
+            )?;
+        }
+        min = min.min(descriptor.write_cursor);
+        max = max.max(descriptor.write_cursor);
+        if importance || capture {
+            match descriptor.identity.class {
+                0 => {
+                    descriptor.importance = connection.query_row(
+                        "SELECT importance FROM canonical_nodes WHERE write_cursor=?1",
+                        [descriptor.identity.locator],
+                        |row| row.get(0),
+                    )?
+                }
+                1 => {
+                    descriptor.confidence = connection.query_row(
+                        "SELECT confidence FROM canonical_edges WHERE write_cursor=?1",
+                        [descriptor.identity.locator],
+                        |row| row.get(0),
+                    )?
+                }
+                _ => {}
+            }
+        }
+    }
+    for slot in &order[..count] {
+        let descriptor = arena.descriptor_mut(*slot).unwrap();
+        let mut score = -descriptor.metric;
+        if recency && max > min {
+            score += 0.002 * (descriptor.write_cursor - min) as f64 / (max - min) as f64;
+        }
+        if importance {
+            score *= descriptor.importance.unwrap_or(1.) * descriptor.confidence.unwrap_or(1.);
+        }
+        if !score.is_finite() {
+            return Err(SearchReaderError::Evidence(crate::EngineError::Storage));
+        }
+        descriptor.metric = -score;
+        descriptor.fused_score = score;
+    }
+    Ok(())
 }

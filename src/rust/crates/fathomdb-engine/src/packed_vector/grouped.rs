@@ -37,7 +37,14 @@ pub(crate) fn collect(
         .checked_mul(8)
         .and_then(|bytes| bytes.checked_add(vector.len().div_ceil(8)))
         .ok_or_else(|| SearchReaderError::Evidence(crate::collapse::bound_error()))?;
-    if transient > 32_768 {
+    let working = crate::collapse::sources::working_bound(input)?;
+    // Source buffers coexist with profile preparation and one incoming key; leave
+    // an additional 8KiB for index/lookup temporaries within the shared 64KiB.
+    if transient
+        .checked_add(working)
+        .and_then(|bytes| bytes.checked_add(8192))
+        .is_none_or(|bytes| bytes > 65536)
+    {
         return Err(SearchReaderError::Evidence(crate::collapse::bound_error()));
     }
     let meta = PackedVectorStore::load_meta(connection).map_err(packed)?;
@@ -63,6 +70,9 @@ pub(crate) fn collect(
         let mut statement = connection.prepare(&sql)?;
         let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
         let mut complete = false;
+        let mut last_chunk = None;
+        let mut last_chunk_id = None;
+        let mut last_rowid = None;
         while observed < LIMIT {
             let Some(row) = rows.next()? else {
                 complete = true;
@@ -71,14 +81,26 @@ pub(crate) fn collect(
             let rowid: i64 = row.get(0)?;
             let chunk_id: i64 = row.get(1)?;
             let slot: usize = row.get(2)?;
+            if last_rowid == Some(rowid) {
+                continue;
+            }
+            last_rowid = Some(rowid);
             observed += 1;
-            let (_, _, _, chunk) = PackedVectorStore::load_chunk_row_with_meta(
-                connection,
-                chunk_id,
-                meta.chunk_rows,
-                binary.len(),
-            )
-            .map_err(packed)?;
+            if last_chunk_id != Some(chunk_id) {
+                drop(last_chunk.take());
+                let (_, _, _, chunk) = PackedVectorStore::load_chunk_row_with_meta(
+                    connection,
+                    chunk_id,
+                    meta.chunk_rows,
+                    binary.len(),
+                )
+                .map_err(packed)?;
+                last_chunk = Some(chunk);
+                last_chunk_id = Some(chunk_id);
+            }
+            let chunk = last_chunk
+                .as_ref()
+                .ok_or_else(|| SearchReaderError::Evidence(EngineError::Storage))?;
             if slot >= chunk.row_count
                 || (chunk.active_mask[slot >> 3] >> (slot & 7)) & 1 == 0
                 || chunk.lc_blob[slot] != 0

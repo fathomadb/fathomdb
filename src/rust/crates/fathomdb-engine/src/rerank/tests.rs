@@ -1188,3 +1188,139 @@ fn ce_windows_actual_route_refuses_late_oversize_candidate_and_graph_overflow_be
     ));
     assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
+
+#[test]
+fn grouped_windows_freeze_pair_plans_and_preserve_evidence_and_explain_positions() {
+    let query = "groupedwindowreceipts";
+    let (_dir, opened) = ce_window_route_fixture(query);
+    let engine = &opened.engine;
+    engine
+        .configure_projections(
+            &[crate::ProjectionSpec {
+                name: "parent".into(),
+                roles: std::collections::BTreeSet::from([crate::ProjectionRole::Filterable]),
+                source: None,
+                fts: None,
+                vector: None,
+                entity_class: crate::PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .unwrap();
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = calls.clone();
+    let _scorer = install_test_ce_scorer_for_test(
+        query,
+        std::sync::Arc::new(move |_, bodies| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            bodies.iter().map(|body| if body.starts_with("late") { 5. } else { 1. }).collect()
+        }),
+    );
+    test_ce_windows().lock().unwrap().insert(
+        query.into(),
+        std::sync::Arc::new(|_, body, _| {
+            let marker = body.find(" | ").unwrap();
+            vec![(0, marker as u32), ((marker + 3) as u32, body.len() as u32)]
+        }),
+    );
+    let view = ReadView { valid_as_of: Some(1_700_000_000), ..ReadView::default() };
+    let frozen = engine
+        .freeze_read_context(&ReadContextV1::new(view.clone(), SearchFilter::default()).unwrap())
+        .unwrap();
+    let mut request = EvidenceSearchRequestV1::new(query.into(), frozen)
+        .with_rerank_depth(3)
+        .with_pool_n(3)
+        .with_alpha(1.)
+        .with_limit(2)
+        .with_ce_windows(CeWindowOptions { max_windows: 2, max_total_pairs: 5 });
+    request.collapse = Some(crate::CollapseOptions::new("parent").unwrap());
+    assert!(matches!(
+        engine.search_with_evidence(&request),
+        Err(EngineError::InvalidArgument { .. })
+    ));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+    request.ce_windows = Some(CeWindowOptions { max_windows: 2, max_total_pairs: 6 });
+    request.include_explanation = true;
+    let result = engine.search_with_evidence(&request).unwrap();
+    let receipt = result.search_result.ce_observations.as_ref().unwrap();
+    assert_eq!(receipt.unique_pairs_attempted, 6);
+    assert_eq!(receipt.reserved_pairs, 6);
+    assert_eq!(receipt.pools[0].population, 3);
+    assert_eq!(receipt.per_hit.len(), 2);
+    assert_eq!(result.evidence.len(), 2);
+    for (index, (hit, observation)) in
+        result.search_result.results.iter().zip(&receipt.per_hit).enumerate()
+    {
+        assert_eq!(observation.result_index, index as u32);
+        let span = observation.winner_span.as_ref().unwrap();
+        assert_eq!(&hit.body[span.start_byte as usize..span.end_byte as usize], "late café 中🦀");
+        assert_eq!(
+            result.search_result.explanation.as_ref().unwrap().per_hit[index].id,
+            hit.write_cursor
+        );
+        assert!(result.search_result.explanation.as_ref().unwrap().per_hit[index]
+            .text_rank
+            .is_some());
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
+fn grouped_recency_uses_the_bounded_population_before_ce_and_output() {
+    let query = "groupedrecencyweights";
+    let (_dir, opened) = ce_window_route_fixture(query);
+    let engine = &opened.engine;
+    engine
+        .configure_projections(
+            &[crate::ProjectionSpec {
+                name: "parent".into(),
+                roles: std::collections::BTreeSet::from([crate::ProjectionRole::Filterable]),
+                source: None,
+                fts: None,
+                vector: None,
+                entity_class: crate::PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .unwrap();
+    let search = || {
+        engine
+            .search_reranked_view_with_ce_options(
+                query,
+                None,
+                0,
+                false,
+                0.3,
+                0,
+                false,
+                &ReadView::default(),
+                10,
+                None,
+                &GraphArmOptions::default(),
+                false,
+                &CeSearchOptions::default(),
+                Some(&crate::CollapseOptions::new("parent").unwrap()),
+            )
+            .unwrap()
+    };
+    engine.set_recency_reweight_enabled_for_test(false);
+    let before = search();
+    assert_eq!(
+        before.results.iter().map(|hit| hit.id.to_prefixed()).collect::<Vec<_>>(),
+        ["l:window-1", "l:window-2", "l:window-3"]
+    );
+    engine.set_recency_reweight_enabled_for_test(true);
+    let after = search();
+    assert_eq!(
+        after.results.iter().map(|hit| hit.id.to_prefixed()).collect::<Vec<_>>(),
+        ["l:window-1", "l:window-2", "l:window-3"]
+    );
+    let min = before.results.iter().map(|hit| hit.write_cursor).min().unwrap();
+    let max = before.results.iter().map(|hit| hit.write_cursor).max().unwrap();
+    for old in &before.results {
+        let current =
+            after.results.iter().find(|hit| hit.write_cursor == old.write_cursor).unwrap();
+        let expected = old.score + 0.002 * (old.write_cursor - min) as f64 / (max - min) as f64;
+        assert!((current.score - expected).abs() < 1e-12);
+    }
+}

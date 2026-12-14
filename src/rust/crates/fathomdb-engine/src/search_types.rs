@@ -496,7 +496,9 @@ pub struct QueryTrace {
     pub embedder_id: String,
     /// The CE cross-encoder actually reranked the pool (model loaded + depth>0).
     pub ce_active: bool,
-    /// Per-arm input hit counts (pre-fusion).
+    /// Per-arm input hit counts (pre-fusion). Grouped search reports the retained
+    /// vector candidates, matching grouping source `retained_candidates`; this is
+    /// neither the physical scan count nor the withheld eligible observation count.
     pub vector_hits: u32,
     pub text_hits: u32,
     pub graph_hits: u32,

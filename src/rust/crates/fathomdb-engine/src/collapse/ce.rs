@@ -62,7 +62,11 @@ impl Ranking {
                     .filter(|other| arena.same_group(**other, slot))
                     .count()
             };
-            layer(*a).cmp(&layer(*b)).then_with(|| arena.compare_ce(*a, *b))
+            layer(*a).cmp(&layer(*b)).then_with(|| {
+                let position =
+                    |slot| self.order[..self.count].iter().position(|old| *old == slot).unwrap();
+                position(*a).cmp(&position(*b))
+            })
         });
         self.slots[..n].copy_from_slice(&diverse[..n]);
         // Admission membership is fixed once, then returned to its original fused order.

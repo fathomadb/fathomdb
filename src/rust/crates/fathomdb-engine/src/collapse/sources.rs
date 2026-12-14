@@ -78,6 +78,8 @@ pub(crate) fn body_sources(
     )?;
     drop(sql);
     drop(params);
+    drop(scope);
+    drop(filter);
 
     let mut params = vec![Value::Null, Value::Integer(input.view.edge_now())];
     let mut scope = String::new();
@@ -204,6 +206,10 @@ fn collect(
 }
 
 pub(crate) fn preflight(input: &LexicalInput<'_>) -> Result<(), SearchReaderError> {
+    working_bound(input).map(|_| ())
+}
+
+pub(crate) fn working_bound(input: &LexicalInput<'_>) -> Result<usize, SearchReaderError> {
     let mut size = input.scope.read_scopes().iter().map(|scope| scope.len() + 64).sum::<usize>();
     if let Some(filter) = input.filter {
         for value in [&filter.kind, &filter.source_type, &filter.status].into_iter().flatten() {
@@ -229,10 +235,16 @@ pub(crate) fn preflight(input: &LexicalInput<'_>) -> Result<(), SearchReaderErro
                 .map_err(SearchReaderError::Evidence)?;
         }
     }
-    if size > 8192 {
+    // Eight copies cover simultaneous SQL/parameter construction, including filter-group
+    // temporaries. Static clauses and parameter/header growth consume the fixed base.
+    let upper = size
+        .checked_mul(8)
+        .and_then(|size| size.checked_add(8192))
+        .ok_or_else(|| SearchReaderError::Evidence(bound_error()))?;
+    if upper > 49152 {
         return Err(SearchReaderError::Evidence(bound_error()));
     }
-    Ok(())
+    Ok(upper)
 }
 
 pub(crate) fn property_source(

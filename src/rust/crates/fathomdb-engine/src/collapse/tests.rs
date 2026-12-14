@@ -378,6 +378,46 @@ fn vector_group_alternatives_survive_hamming_sq8_and_exact_f32_recuts() {
                 stages.iter().any(|stage| stage.stage == "vector_sq8"),
                 quant_mode == "bin1_sq8_f32"
             );
+            let public = engine
+                .search_reranked_view_with_ce_options(
+                    "needle",
+                    preselected.then_some(filter.clone()),
+                    0,
+                    false,
+                    0.3,
+                    0,
+                    true,
+                    &crate::ReadView::default(),
+                    10,
+                    None,
+                    &crate::GraphArmOptions::default(),
+                    false,
+                    &crate::CeSearchOptions::default(),
+                    Some(&options),
+                )
+                .unwrap();
+            let grouping = public.grouping.as_ref().unwrap();
+            let vector = grouping.sources.iter().find(|source| source.source == "vector").unwrap();
+            assert!(vector.retained_candidates > 0);
+            assert_eq!(
+                public.explanation.as_ref().unwrap().trace.vector_hits,
+                vector.retained_candidates
+            );
+            assert!(vector.eligible_observations.is_none());
+            assert!(grouping
+                .stages
+                .iter()
+                .find(|stage| stage.stage == "vector_hamming")
+                .unwrap()
+                .considered
+                .is_none());
+            assert!(public
+                .explanation
+                .as_ref()
+                .unwrap()
+                .per_hit
+                .iter()
+                .all(|hit| hit.vector_cosine.is_some()));
         }
         engine.close().unwrap();
     }
@@ -492,5 +532,242 @@ fn grouped_ce_admission_is_diverse_once_and_receipts_follow_emitted_children() {
         assert_eq!(observation.status, crate::CeScoreStatus::Measured);
     }
     assert_eq!(calls.lock().unwrap().len(), 2);
+    engine.close().unwrap();
+}
+
+#[test]
+fn node_only_property_filter_cannot_borrow_an_unreachable_edge_declaration() {
+    use crate::{
+        Engine, InitialState, PreparedWrite, ProjectionRole, ProjectionSpec, PropertyEntityClass,
+        SourceId, TestEmbedderChoice,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open_with_test_choice_for_test(
+        dir.path().join("reachable.sqlite"),
+        TestEmbedderChoice::Caller(Arc::new(fathomdb_embedder::NoopEmbedder::default())),
+    )
+    .unwrap()
+    .engine;
+    let declaration = |name: &str, entity_class| ProjectionSpec {
+        name: name.into(),
+        roles: BTreeSet::from([ProjectionRole::Filterable]),
+        source: None,
+        fts: None,
+        vector: None,
+        entity_class,
+    };
+    engine
+        .configure_projections(
+            &[
+                declaration("parent", PropertyEntityClass::Edge),
+                declaration("gate", PropertyEntityClass::Node),
+            ],
+            &[],
+        )
+        .unwrap();
+    engine
+        .write(&[PreparedWrite::Node {
+            kind: "chunk".into(),
+            body: "reachablenode".into(),
+            source_id: SourceId::new("reachability").unwrap(),
+            logical_id: Some("n".into()),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(BTreeMap::from([("gate".into(), PropertyValue::Int(1))])),
+        }])
+        .unwrap();
+    let mut filter = crate::SearchFilter::default();
+    filter.property_predicates.push(crate::PropertyPredicate {
+        key: "gate".into(),
+        op: crate::PropertyComparisonOp::Eq,
+        value: PropertyValue::Int(1),
+    });
+    let error = engine
+        .search_reranked_view_with_ce_options(
+            "reachablenode",
+            Some(filter),
+            0,
+            false,
+            0.3,
+            0,
+            false,
+            &crate::ReadView::default(),
+            10,
+            None,
+            &crate::GraphArmOptions::default(),
+            false,
+            &crate::CeSearchOptions::default(),
+            Some(&crate::CollapseOptions::new("parent").unwrap()),
+        )
+        .unwrap_err();
+    assert!(matches!(error, crate::EngineError::InvalidFilter { .. }));
+    engine.close().unwrap();
+}
+
+#[test]
+fn grouped_evidence_source_body_shares_the_request_text_envelope_before_copy() {
+    use crate::provenance::SourceLocator;
+    use crate::{
+        ArtifactRevisionId, CanonicalHash, Engine, InitialState, PreparedWrite, ProjectionRole,
+        ProjectionSpec, PropertyEntityClass, ProvenancedNodeV1, SourceId, SourceRevisionId,
+        SourceVersionId, TestEmbedderChoice, WriteProvenanceV1,
+    };
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open_with_test_choice_for_test(
+        dir.path().join("source-budget.sqlite"),
+        TestEmbedderChoice::Caller(Arc::new(fathomdb_embedder::NoopEmbedder::default())),
+    )
+    .unwrap()
+    .engine;
+    engine
+        .configure_projections(
+            &[ProjectionSpec {
+                name: "parent".into(),
+                roles: BTreeSet::from([ProjectionRole::Filterable]),
+                source: None,
+                fts: None,
+                vector: None,
+                entity_class: PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .unwrap();
+    let source_body = "x".repeat(17 * 1024 * 1024);
+    let hash = crate::canonical_body_hash(&source_body);
+    let node = |id: &str, body: String, provenance| {
+        PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+            logical_id: Some(id.into()),
+            kind: "document".into(),
+            body,
+            source_id: SourceId::new("source-budget").unwrap(),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+            provenance,
+        })
+    };
+    engine
+        .write(&[
+            node(
+                "root",
+                source_body,
+                WriteProvenanceV1::canonical(
+                    ArtifactRevisionId::new("root-r1").unwrap(),
+                    SourceVersionId::new("v1").unwrap(),
+                ),
+            ),
+            node(
+                "claim",
+                "budgetsourceclaim".into(),
+                WriteProvenanceV1::derived(
+                    ArtifactRevisionId::new("claim-r1").unwrap(),
+                    SourceVersionId::new("v1").unwrap(),
+                    SourceRevisionId::new("root-r1").unwrap(),
+                    SourceLocator::whole_body(),
+                    CanonicalHash::sha256(hash).unwrap(),
+                ),
+            ),
+        ])
+        .unwrap();
+    let frozen = engine
+        .freeze_read_context(
+            &crate::ReadContextV1::new(crate::ReadView::default(), crate::SearchFilter::default())
+                .unwrap(),
+        )
+        .unwrap();
+    let mut request = crate::EvidenceSearchRequestV1::new("budgetsourceclaim".into(), frozen);
+    request.collapse = Some(crate::CollapseOptions::new("parent").unwrap());
+    assert!(matches!(
+        engine.search_with_evidence(&request),
+        Err(crate::EngineError::InvalidArgument { .. })
+    ));
+    engine.close().unwrap();
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+    #[test]
+    fn collapse_options_closed_codec_roundtrips_valid_unicode_names(
+        name in "[a-zA-Zé中🦀 ]{1,32}", quota in 1u32..=100,
+    ) {
+        let options=crate::CollapseOptions::new(name).unwrap().with_max_per_group(quota).unwrap();
+        let encoded=serde_json::to_string(&options).unwrap();
+        let decoded:crate::CollapseOptions=serde_json::from_str(&encoded).unwrap();
+        prop_assert_eq!(&decoded,&options);
+        let mut unknown=serde_json::to_value(&options).unwrap();
+        unknown.as_object_mut().unwrap().insert("mode".into(),serde_json::Value::String("exact".into()));
+        prop_assert!(serde_json::from_value::<crate::CollapseOptions>(unknown).is_err());
+    }
+}
+
+#[test]
+fn diverse_ce_admission_keeps_vector_membership_preference_on_equal_fused_scores() {
+    use crate::{Engine, InitialState, PreparedWrite, SourceId, TestEmbedderChoice};
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ce-tie.sqlite");
+    let engine = Engine::open_with_test_choice_for_test(
+        &path,
+        TestEmbedderChoice::Caller(Arc::new(fathomdb_embedder::NoopEmbedder::default())),
+    )
+    .unwrap()
+    .engine;
+    let node = |id: &str| PreparedWrite::Node {
+        kind: "chunk".into(),
+        body: format!("cetie {id}"),
+        source_id: SourceId::new("ce-tie").unwrap(),
+        logical_id: Some(id.into()),
+        state: InitialState::Active,
+        reason: None,
+        valid_from: None,
+        valid_until: None,
+        properties: None,
+    };
+    engine.write(&[node("text"), node("vector")]).unwrap();
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let cursor = |id: &str| {
+        connection
+            .query_row(
+                "SELECT write_cursor FROM canonical_nodes WHERE logical_id=?1",
+                [id],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    let text = cursor("text");
+    let vector = cursor("vector");
+    let mut arena = Arena::new(1).unwrap();
+    arena.offer(0, 256, identity(vector), "scope", None, -0.01).unwrap();
+    arena.offer(3, 256, identity(text), "scope", None, -0.01).unwrap();
+    arena.descriptor_mut(0).unwrap().vector_rank = 1;
+    arena.descriptor_mut(768).unwrap().text_rank = 1;
+    let _scorer = crate::rerank::install_test_ce_scorer_for_test(
+        "cetie",
+        Arc::new(|_, bodies| vec![1.; bodies.len()]),
+    );
+    let mut ranking = crate::collapse::ce::Ranking::new(&arena);
+    ranking
+        .apply(
+            &connection,
+            "cetie",
+            &mut arena,
+            1,
+            1,
+            1.,
+            None,
+            &mut crate::collapse::hydrate::TextLedger::new(),
+            &mut Vec::new(),
+        )
+        .unwrap();
+    assert_eq!(arena.descriptor(0).unwrap().ce_status, Some(crate::CeScoreStatus::Measured));
+    assert_eq!(arena.descriptor(768).unwrap().ce_status, None);
     engine.close().unwrap();
 }

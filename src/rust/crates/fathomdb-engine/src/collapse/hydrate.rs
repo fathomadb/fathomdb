@@ -108,3 +108,60 @@ pub(crate) fn hydrate(
         })
         .map_err(|_| EngineError::Storage)?
 }
+
+pub(crate) fn reserve_evidence(
+    connection: &Connection,
+    hits: &[FusionHit],
+    ledger: &mut TextLedger,
+) -> Result<(), EngineError> {
+    use rusqlite::OptionalExtension;
+    for hit in hits {
+        let (class, table, state) = match hit.ownership {
+            FusionOwnership::CanonicalNode => ("node", "canonical_nodes", "own.state"),
+            FusionOwnership::CanonicalEdge => ("edge", "canonical_edges", "NULL"),
+            FusionOwnership::OwnerlessNodeFts { .. } => continue,
+        };
+        let sql = format!(
+            "SELECT sn.body,own.properties,ar.revision_id,ar.scope,ar.completeness,\
+             sl.source_id,sl.source_version_id,sl.source_revision_id,sl.locator_kind,\
+             sl.hash_digest,sn.kind,sn.state,own.logical_id,own.kind,{state},own.source_id \
+             FROM _fathomdb_artifact_revisions ar \
+             JOIN {table} own ON own.write_cursor=ar.write_cursor AND own.scope=ar.scope \
+             LEFT JOIN _fathomdb_source_links sl ON sl.scope=ar.scope AND sl.artifact_revision_id=ar.revision_id \
+             LEFT JOIN _fathomdb_artifact_revisions sar ON sar.scope=ar.scope AND sar.revision_id=sl.source_revision_id \
+                  AND sar.artifact_class='node' AND sar.artifact_role='canonical_source' \
+             LEFT JOIN canonical_nodes sn ON sn.scope=sar.scope AND sn.write_cursor=sar.write_cursor \
+             WHERE ar.artifact_class=?1 AND ar.write_cursor=?2"
+        );
+        connection
+            .query_row(&sql, rusqlite::params![class, hit.write_cursor], |row| {
+                let source = row.get_ref(0)?.as_str_or_null()?.map_or(0, str::len);
+                let properties = row.get_ref(1)?.as_str_or_null()?.map_or(0, str::len);
+                let mut metadata = 0usize;
+                for index in 2..16 {
+                    metadata = metadata
+                        .checked_add(row.get_ref(index)?.as_str_or_null()?.map_or(0, str::len))
+                        .unwrap_or(usize::MAX);
+                }
+                // Source-cache residency and temporary source validation coexist with the
+                // output. Metadata/property upper reservations cover owned decoding,
+                // commitments and bounded evidence-token staging before those copies occur.
+                let bytes = source
+                    .checked_mul(2)
+                    .and_then(|bytes| {
+                        properties
+                            .checked_mul(64)
+                            .and_then(|properties| bytes.checked_add(properties))
+                    })
+                    .and_then(|bytes| {
+                        metadata.checked_mul(64).and_then(|metadata| bytes.checked_add(metadata))
+                    })
+                    .and_then(|bytes| bytes.checked_add(8192));
+                Ok(bytes.ok_or_else(bound_error).and_then(|bytes| ledger.reserve(bytes)))
+            })
+            .optional()
+            .map_err(|_| EngineError::Storage)?
+            .transpose()?;
+    }
+    Ok(())
+}

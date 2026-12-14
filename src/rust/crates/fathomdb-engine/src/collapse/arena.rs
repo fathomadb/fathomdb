@@ -35,6 +35,10 @@ pub(crate) struct PhysicalIdentity {
 pub(crate) struct Descriptor {
     pub(crate) identity: PhysicalIdentity,
     pub(crate) metric: f64,
+    pub(crate) fused_score: f64,
+    pub(crate) write_cursor: u64,
+    pub(crate) importance: Option<f64>,
+    pub(crate) confidence: Option<f64>,
     pub(crate) vector_rank: u16,
     pub(crate) text_rank: u16,
     pub(crate) vector_cosine: Option<f64>,
@@ -66,13 +70,22 @@ impl Arena {
             return Err(bound_error());
         }
         Ok(Self {
-            slots: Box::new([None; SLOTS]),
-            keys: Box::new(std::array::from_fn(|_| None)),
+            slots: {
+                let mut slots = Vec::with_capacity(SLOTS);
+                slots.resize_with(SLOTS, || None);
+                slots.into_boxed_slice().try_into().map_err(|_| bound_error())?
+            },
+            keys: {
+                let mut keys = Vec::with_capacity(SLOTS);
+                keys.resize_with(SLOTS, || None);
+                keys.into_boxed_slice().try_into().map_err(|_| bound_error())?
+            },
             key_bytes: 0,
             m: max_per_group.max(2) as u16,
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn offer(
         &mut self,
         source: usize,
@@ -221,6 +234,10 @@ impl Arena {
         self.slots[index] = Some(Descriptor {
             identity,
             metric,
+            fused_score: -metric,
+            write_cursor: if identity.class == 2 { 0 } else { identity.locator as u64 },
+            importance: None,
+            confidence: None,
             key: key as u16,
             layer,
             vector_rank: 0,
@@ -484,9 +501,11 @@ impl Arena {
     pub(crate) fn live_descriptors(&self) -> usize {
         self.slots.iter().filter(|slot| slot.is_some()).count()
     }
+    #[cfg(test)]
     pub(crate) fn owned_key_capacity(&self) -> usize {
         self.key_bytes
     }
+    #[cfg(test)]
     pub(crate) fn stale_entries(&self) -> usize {
         0
     }

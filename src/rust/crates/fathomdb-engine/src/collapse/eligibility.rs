@@ -40,6 +40,11 @@ impl<'a> Eligibility<'a> {
         );
         let sql=format!("SELECT 1 FROM canonical_nodes cn WHERE cn.write_cursor=?1 AND ?2 IS NOT NULL AND {scope}{existence}{dependency}{filter}");
         let node = connection.prepare_cached(&sql)?;
+        drop(sql);
+        drop(scope);
+        drop(existence);
+        drop(filter);
+        drop(dependency);
         let mut edge_params = vec![Value::Null, Value::Integer(input.view.edge_now())];
         let mut scope = String::new();
         input.scope.append_sql_values("ce.scope", &mut scope, &mut edge_params);

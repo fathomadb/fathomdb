@@ -1,7 +1,7 @@
 ---
 title: Rust Facade Interface (fathomdb)
-date: 2026-12-08
-target_release: 0.8.36
+date: 2026-12-13
+target_release: 0.8.37
 desc: Public contract of the lower-level fathomdb Rust facade crate (governed allowlist, operator/legacy-vec0-migrate feature gates, and Rust-specific deltas)
 blast_radius: src/rust/crates/fathomdb/**; dev/design/bindings.md; dev/design/lifecycle.md; dev/design/retrieval.md
 status: locked
@@ -31,8 +31,8 @@ Python/TypeScript verb set. Three load-bearing properties hold (enforced by
 `src/rust/crates/fathomdb/tests/governed_surface.rs`, `tests/reexports.rs`, and
 byte-frozen `tests/no_recovery_surface.rs`):
 
-1. **Positive allowlist (`GOVERNED_SURFACE_ALLOWLIST`, `55` types):** The facade
-   re-exports the 55 compile-time-pinned governed types (`Engine`,
+1. **Positive allowlist (`GOVERNED_SURFACE_ALLOWLIST`, `59` types):** The facade
+   re-exports the 59 compile-time-pinned governed types (`Engine`,
    `OpenedEngine`, `OpenReport`, `BackupReport`, `CompactReport`,
    `WriteReceipt`, `SearchResult`, `PreparedWrite`,
    `EngineError`, `EngineOpenError`, `CorruptionDetail`, `CorruptionKind`,
@@ -45,7 +45,10 @@ byte-frozen `tests/no_recovery_surface.rs`):
    `ProjectionRuntimeStatusEntry`, `ProjectionRuntimeUnavailabilityReason`,
    `ProjectionStatusDenseReadiness`, `ArmDegradation`, `DegradationReason`,
    `SearchHit`, `IdSpace`, `IdSpaceKind`, `SnippetOptions`, `SnippetAnchor`,
-   `SnippetV1`), alongside explicitly documented additive facade re-exports
+   `SnippetV1`, `CeHitObservation`, `CeObservations`, `CePhase`,
+   `CePoolSummary`, `CeScoreStatus`, `CeSearchOptions`, `CeWindowOptions`,
+   `CeWinnerSpan`, `CollapseOptions`, `GroupingDiagnostics`,
+   `GroupingSourceDiagnostics`, `GroupingStageDiagnostics`), alongside explicitly documented additive facade re-exports
    (`EngineConfig`, `OpenOptions`, `SyncMode`, `ScopePolicy`, `WriteOptions`,
    `EndpointValidationMode`, `ProjectionSpec`, `ProjectionRole`,
    `ProjectionDelta`, `DenseReadiness`, and V1 request/response structs).
@@ -123,3 +126,12 @@ byte-frozen `tests/no_recovery_surface.rs`):
 The facade re-exports the CE control and receipt types. Its existing search entry points expose explicit opt-in observations/windows, sharing the default path and frozen authority contracts.
 
 The shared [CE contract](contracts/search-filter.md#6-opt-in-ce-observations-and-sampled-windows-0837) owns bounds, statuses, exact bytes, phase statistics, error semantics and qualification limits.
+
+## Bounded grouping delta (0.8.37)
+
+The four grouping types join the curated facade allowlist (`55` to `59`),
+without a new engine operation. Applicable existing full-arity search methods
+accept optional `collapse`; absence preserves their original paths. The shared
+[grouping contract](contracts/search-filter.md#7-opt-in-group-aware-bounded-search-0837)
+owns active-only admission, finite work, diagnostics, ties and intentional
+refusals. `Exact` mode and graph grouping are absent.

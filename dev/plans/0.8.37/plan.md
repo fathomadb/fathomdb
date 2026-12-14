@@ -7,15 +7,7 @@ date: 2026-12-13
 
 # FathomDB 0.8.37 release plan
 
-**Gate1 and G2-S10/S20/S30/S40A/S40B are approved.** R0-R4 are recorded at
-seq-419..423, 20/30 at seq-428, 40A/40B at seq-429, 40B scope amendment at
-seq-430, owner pause after Slice 40 at seq-431, 40A replacement full run at
-seq-432, 40A landing at seq-433, and session handoff at seq-434. Slices
-10/20/30 and Slice 40A (`4874b7ac1` / `f29c2e883`) are complete locally.
-Slice 40B is paused at owner handoff (`a663c7765`) with an adversarially
-reviewed parallel continuation plan ([Slice 40 plan](slice-40/plan.md),
-[plan review](slice-40/40b-execution-plan-review.md)). Later-slice execution
-and publication remain held.
+**All slices (`10`–`70`) are complete, locally qualified, and merged on `dev/0.8.37` and `main` (`PREP_COMPLETE_PUBLISH_HELD`, `seq-439`, `seq-440`).** Gate 1 rulings `R0`–`R4` (`seq-419..423`), Slices `10`/`20`/`30` (`seq-424..428`), Slice `40` (`40A` `seq-433`, `40B` `seq-435`), owner completion authorization (`seq-436`), Slice `50` (`seq-437`), Slice `60` (`seq-438`), and Slice `70` (`seq-439`, `seq-440`) are all landed. Cross-OS `CI` (`49263286768`, all 5 platforms) and `CodeQL` (`49263285301`) passed on `main`. Actual `v0.8.37` tag push, registry publish, and Docs Pages deployment remain held for owner review (`publication_authorized: false`, `pages_publication_authorized: false`).
 
 ## Release parameters and authority
 
@@ -38,8 +30,10 @@ and publication remain held.
   stale-baseline and packaging issues are included in scoped reports.
 - [Canonical workflow](../prompts/RELEASE-AND-SLICE-PLANNING-TEMPLATE.md),
   [scope](scope.md), and state `dev/plans/release-state-0.8.37.json` govern.
-- Public docs target stays 0.8.36. No version bump, canonical contract rewrite,
-  exact governed-pin delta or public tag is part of this planning diff.
+- Public docs target is `0.8.37` (`dev/plans/release-state-0.8.37.json`
+  `public_docs_target_release: "0.8.37"`), while published truth
+  (`dev/platform-capabilities.json` `"release": "0.8.36"` and `"newest published
+  release: 0.8.36"`) remains `0.8.36` until authorized publication.
 
 ## Findings and approved commitments
 
@@ -108,8 +102,8 @@ future release placement is not assigned by this proposal.
 Serialize shared score/cache/search and release-state edits. Read-only research
 and reviews can run in parallel; any concurrent writer gets its own preflighted
 worktree under `/mnt/data/worktrees/` with strict non-overlapping crate/file
-ownership. Slices 10/20/30 and Slice 40A are complete locally; Slice 40B is in
-progress and paused at handoff `a663c7765` pending continuation.
+ownership. Slices `10`, `20`, `30`, `40` (`40A` + `40B`), `50`, `60`, and `70`
+are complete and merged on `dev/0.8.37` and `main` (`PREP_COMPLETE_PUBLISH_HELD`).
 
 ## Draft requirements, design and verification
 
@@ -140,29 +134,25 @@ Markdown and release-state validators; no full-workspace green claim.
 
 ## CUDA version review
 
-Read the required [review procedure](../../design/cuda-version-support-review.md)
-and accepted policy. [Delegated review](research/cuda-version-adoption.md) and
-[raw records](research/data/cuda-version-signals.json) preserve fresh signals,
-source URLs, retrieval date and REPORTED/INFERRED/UNMEASURED labels. Collection
-is **partial**, not a completed usage/support qualification. Missing monthly
-usage/cross-check and platform signals remain explicit prework. A one-release
-asset-download share is not fleet adoption. Current release builds remain
-CUDA 12.6; the accepted CUDA 13 tier-1-next artifact action needs disposition.
-
-Proposed action: retain current importance ratings, 12.6 floor and immutable
-hosts; no policy/artifact change without fuller evidence and owner ratification.
-Complete the missing review before finalizing the release plan. GPU was
-inaccessible in the current sandbox; no CUDA performance cell is proved.
+Closed honestly in [`slice-70/cuda-review-closure.md`](slice-70/cuda-review-closure.md):
+external collection remains **`PARTIAL`** (`REPORTED`/`INFERRED`/`UNMEASURED`
+labels preserved verbatim). Local `windchill3` RTX 3090 (`GPU 0`, `sm_86`, R580
+`580.196.07`, `/usr/local/cuda-12.6` `nvcc V12.6.68`) `--features
+embed-cuda,rerank-cuda` qualification passed (`ce_windows` `7/7`, `rerank::tests`
+`30/30`, `slice50_query_vector::real_default_embedder` `1/1`), while
+`scripts/test-feature-complete.sh` stays offline-blocked on cached FP32
+`model.onnx` digest mismatch. Recommended owner disposition: retain `ADR-0.8.28`
+CUDA `12.6` floor and immutable hosts unchanged in `0.8.37` and explicitly defer
+CUDA `13.0` artifacts to a separately scoped future release.
 
 ## Next action and approval boundary
 
-Slices 10/20/30 (`98c733adcb` / `e485ed071`) and Slice 40 (`40A` `4874b7ac1` +
-`40B` `13b91d98f7`, qualified `f8de835b7` exit 0: 69/70 PASS, 1 canonical skip,
-0 failed, 2-core 3x2 PASS, CE NAPI 11/11 PASS) are complete on `dev/0.8.37`
-(`seq-435`). Owner `seq-436` lifts the `seq-431` post-Slice-40 pause and
-authorizes completing **Slices 50, 60, and 70** through full qualification and
-pre-publish cross-OS CI readiness, holding actual `v0.8.37` tag push, registry
-publish, and Docs Pages deployment for owner review (`publication_authorized: false`).
+All slices (`10`–`70`) are locally qualified (`b23eca398`), merged on
+`dev/0.8.37` and `main`, and verified green across hosted cross-OS `CI`
+(`49263286768`, all 5 platforms) and `CodeQL` (`49263285301`). Actual `v0.8.37`
+tag push, registry publish, and Docs Pages deployment remain held for owner
+review and explicit CUDA-13-deferral / publication authorization
+(`publication_authorized: false`, `pages_publication_authorized: false`).
 
 <!-- BEGIN GENERATED release-state:0.8.37:plan-immediate-next -->
 **IMMEDIATE NEXT: Slice 70** (`QUALIFICATION-AND-CLOSURE`) — Qualify selected core, documentation and prepare separately authorized publication
@@ -171,11 +161,10 @@ publish, and Docs Pages deployment for owner review (`publication_authorized: fa
 
 ## Subsequent slice plan locks — seq-427
 
-Standalone proposed plans now exist for [20](slice-20/plan.md), [30](slice-30/plan.md),
-[40](slice-40/plan.md), [50](slice-50/plan.md), [60](slice-60/plan.md) and [70](slice-70/plan.md).
-20/30 are complete locally under seq-428;40A/40B are approved under seq-429.
-50/60/70 await their applicable Gate2 execution approval. The master ladder and technical dependencies remain
-unchanged.
+Standalone plans exist for [20](slice-20/plan.md), [30](slice-30/plan.md),
+[40](slice-40/plan.md), [50](slice-50/plan.md), [60](slice-60/plan.md), and
+[70](slice-70/plan.md). All seven slices (`10`–`70`) are complete and qualified
+under `seq-424..440`; publication remains held for explicit owner authorization.
 
 - Slice 20 preserves the offset-free head default, adds whole-query pair and
   per-candidate window caps, deterministic exact UTF-8 winners, locks long/no-answer
@@ -183,11 +172,9 @@ unchanged.
 - Slice 30 timeboxes identity-preserving tuning and default promotion behind
   strict uncached old-store equivalence, bounded RSS and both interactive p95
   controls. B04 post-deadline partial counters are not completed useful throughput.
-- Slice 40 separates stateless evidence helper 40A (complete locally at
-  `4874b7ac1`, worktree removed) from group-aware bounded 40B (policy/amendment/
-  continuation/byte-ledger locked; paused at handoff `a663c7765`; continuation
-  governed by [Slice 40 plan](slice-40/plan.md) and
-  [40b-execution-plan-review.md](slice-40/40b-execution-plan-review.md)).
+- Slice 40 delivered stateless evidence helper 40A (`4874b7ac1`) and group-aware
+  bounded 40B (`13b91d98f`, `f8de835b7`, plus bounded CPU campaign on `b23eca398`
+  passing `M02 <= 71.2 ms` and `M03 <= 111.5 ms`).
 - Slice 50 closes supported-profile query validation/frozen digest binding with
   an additive compatibility ADR amendment; Standard ceremony, no new runtime.
 - Slice 60 separates adapter controls and four finite checkpoints; standalone

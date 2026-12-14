@@ -9,8 +9,8 @@ date: 2026-12-14
 
 Reconciles active engineering baseline, architecture, subsystem owners,
 lifecycle/authority catalogs, ADR decision index, interfaces, roadmap, and
-program sequencing against the compiled `0.8.37` candidate (`dev/0.8.37`,
-base `a0ffcb458`, Schema `41`).
+program sequencing against the compiled `0.8.37` candidate (`dev/0.8.37` /
+`main`, qualified candidate `b23eca398`, Schema `41`).
 
 ## 1. Verified Live Code & Manifest Counts (Computed Directly from Source)
 
@@ -51,7 +51,8 @@ base `a0ffcb458`, Schema `41`).
 
 ## 3. Dedicated Adversarial Review Status
 
-- **Part B author reconciliation:** Completed on `llm/0.8.37-s70-part-b` (`2026-12-14`).
-- **Independent read-only adversarial review (R37-QUAL-REVIEW):** Pending
-  dedicated reviewer pass across combined Part A + Part B candidate before
-  full qualification and HITL publication request.
+- **Part B author reconciliation:** Completed on `llm/0.8.37-s70-part-b` (`1a8fac6a0`, `2026-12-14`).
+- **Independent read-only adversarial review (`R37-QUAL-REVIEW`):** **`APPROVE`**
+  (`808b6b10` on `llm/0.8.37-s70-rc` @ `3077a5431ec37108de5c5ecdf5a4ee42ec721c2a`;
+  initial `REQUEST_CHANGES` on `093f0aa33` remediated in `3077a5431`; 15/15
+  read-only gates and 68/68 named test witnesses verified).

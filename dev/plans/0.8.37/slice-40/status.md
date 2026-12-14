@@ -7,20 +7,28 @@ date: 2026-12-13
 
 # Slice 40 execution
 
-Owner authority: seq-429 approves both contracts, recommended decisions and
-budgets. Publication and later-slice execution remain held. No40A/40B product
-capability, test pass or campaign result is claimed by activation.
+Owner authority: `seq-429` approves both contracts, recommended decisions, and
+budgets; `seq-435` closes 40B on `dev/0.8.37`; `seq-436` authorizes completing
+Slices 50–70 while holding publication.
 
 | Part | Current work | Boundary |
 | --- | --- | --- |
 | 40A | COMPLETE_ON_RELEASE_BRANCH at `4874b7ac1a`; replacement full exited 0; worktree removed | Independently shipped locally; no further 40A full authorized |
-| 40B | COMPLETE_ON_RELEASE_BRANCH at `13b91d98f7` (qualified `f8de835b7`; 4 adversarial reviews APPROVED, full verifier exit 0: 69/70 PASS / 1 canonical SKIP / 0 FAIL / 0 excluded in 37m 26.5s, 2-core 3x2 PASS, CE NAPI 11/11 PASS) | Merged locally on `dev/0.8.37` (seq-435); worktree removal deferred per owner no-`rm` rule |
+| 40B | COMPLETE_ON_RELEASE_BRANCH at `13b91d98f7` (qualified `f8de835b7`; 4 adversarial reviews APPROVED, full verifier exit 0: 69/70 PASS / 1 canonical SKIP / 0 FAIL / 0 excluded in 37m 26.5s, 2-core 3x2 PASS, CE NAPI 11/11 PASS; bounded CPU campaign PASS on `b23eca398`) | Merged on `dev/0.8.37` and `main` (`seq-435`, `seq-440`); worktree removal deferred per owner no-`rm` rule |
 
-Removed40A checkout: `/home/coreyt/.codex/worktrees/s40a/fathomdb`. Coordinator checkout:
-`/mnt/data/worktrees/fathomdb-0.8.37`. One writer per checkout; read-only reviewers
-may share either. Budgets and stop rules are the approved
+Removed 40A checkout: `/home/coreyt/.codex/worktrees/s40a/fathomdb`. Coordinator
+checkout: `/mnt/data/worktrees/fathomdb-0.8.37`. One writer per checkout;
+read-only reviewers may share either. Budgets and stop rules are the approved
 [40A](40a-contract.md) / [40B](40b-contract.md) contracts. No prior campaign
-allowance is reused. CPU campaigns have not started.
+allowance is reused.
+
+## Bounded 40B CPU Campaign Receipt (`b23eca398`, `seq-440`)
+
+- **Prospective manifest:** [`40b-campaign-manifest.json`](40b-campaign-manifest.json) (`400/500` timed requests, CPUs `0,1,2,3`, `$0`, `CUDA_VISIBLE_DEVICES=""`).
+- **Receipt:** [`data/0.8.37/slice-40/40b-cpu-campaign.json`](../../../../data/0.8.37/slice-40/40b-cpu-campaign.json) (`61.08 s` total wall, `invariants_ok: true` across all 8 cells, observed `VmHWM` `287.99 MiB`):
+  - `M02_disabled_hybrid_1k`: p50 `52.93 ms`, p95 **`53.68 ms`** (`95% CI [53.45, 53.70]`) — **PASS** (`<= 71.2 ms` ceiling).
+  - `M03_disabled_ce_head_1k`: p50 `75.68 ms`, p95 **`83.18 ms`** (`95% CI [80.16, 83.46]`) — **PASS** (`<= 111.5 ms` ceiling).
+  - Grouped diagnostics (`collapse_by = "group_id"`, `max_per_group = 2`, 40% top-group skew): `G01` lexical `1k` p95 `5.42 ms`, `G02` hybrid `1k` p95 `72.18 ms`, `G03` CE head `1k` p95 `98.32 ms`, `G04` CE window `1k` (`max_windows = 2`, `max_total_pairs = 40`) p95 `99.90 ms`, `G05` disabled lexical `10k` p95 `4.06 ms` vs `G06` grouped lexical `10k` p95 `30.36 ms`.
 
 The following chronological notes retain earlier states; the current table and
 final handoff supersede their present-tense wording.

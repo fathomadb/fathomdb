@@ -1,7 +1,7 @@
 {
   "release": "0.8.37",
   "public_docs_target_release": "0.8.37",
-  "release_kind": "All slices (10/20/30/40/50/60/70) complete and locally qualified on dev/0.8.37 (PREP_COMPLETE_PUBLISH_HELD); publication and v0.8.37 tag push held for owner review (seq-436, seq-439).",
+  "release_kind": "All slices (10/20/30/40/50/60/70) complete, locally + cross-OS main CI qualified, and completeness-audit P1 gaps closed on dev/0.8.37 (PREP_COMPLETE_PUBLISH_HELD); publication and v0.8.37 tag push held for owner review (seq-436, seq-439, seq-440).",
   "board": "dev/plans/runs/STATUS-0.8.37.md",
   "plan": "dev/plans/0.8.37/plan.md",
   "master": "dev/plans/0.8.37/plan.md",
@@ -69,7 +69,8 @@
         "dev/plans/0.8.37/slice-40/40b-surface-lock.md",
         "dev/plans/0.8.37/slice-40/40b-continuation-lock.md",
         "dev/plans/0.8.37/slice-40/40b-binding-byte-ledger.md",
-        "dev/plans/0.8.37/slice-40/40b-execution-plan-review.md"
+        "dev/plans/0.8.37/slice-40/40b-execution-plan-review.md",
+        "dev/plans/0.8.37/slice-40/40b-campaign-manifest.json"
       ],
       "sha": "13b91d98f7c36ee90b09624d256d63e030333ff9"
     },
@@ -318,10 +319,10 @@
   "publish_gate": {
     "status": "HELD",
     "publication_authorized": false,
-    "scope": "Explicit HITL publication authorization remains required; completed local Slice20/30 work does not authorize a release/tag/publication."
+    "scope": "Explicit HITL publication authorization remains required; completed Slices 10-70 preparation and cross-OS main CI do not authorize v0.8.37 tag push, registry publish, or Docs Pages deploy (seq-436, seq-439, seq-440)."
   },
   "release_readiness": {
-    "status": "IMPLEMENTATION_IN_PROGRESS",
+    "status": "PREP_COMPLETE_PUBLISH_HELD",
     "publication_authorized": false,
     "pages_publication_authorized": false
   },
@@ -418,7 +419,7 @@
     "publication_authorized": false
   },
   "gate2": {
-    "status": "40A_COMPLETE_40B_PAUSED_OWNER_SESSION_HANDOFF",
+    "status": "ALL_SLICES_COMPLETE_PRE_PUBLISH_HELD",
     "review": "dev/plans/0.8.37/gate-2/review.md",
     "baseline_execution_authorized": true,
     "feature_treatment_execution_authorized": true,
@@ -427,17 +428,19 @@
     "benchmark_tooling_execution_authorized": true,
     "followup_source": "dev/steward/steward-ledger.jsonl seq-425",
     "mechanical_protocol_preparation_authorized": true,
-    "mechanical_protocol_execution_authorized": false,
+    "mechanical_protocol_execution_authorized": true,
     "mechanical_protocol_approval": "dev/steward/steward-ledger.jsonl seq-426",
     "feature_execution_scope": [
       20,
       30,
-      40
+      40,
+      50
     ],
     "source_scope_approval": "dev/steward/steward-ledger.jsonl seq-428",
     "slice40_contracts": "dev/plans/0.8.37/gate-2/slice-40-contracts.md",
     "slice40_execution_authorized": true,
-    "slice40_approval": "dev/steward/steward-ledger.jsonl seq-429"
+    "slice40_approval": "dev/steward/steward-ledger.jsonl seq-429",
+    "complete_pre_publish_approval": "dev/steward/steward-ledger.jsonl seq-436"
   },
   "slice10_execution": {
     "approval": "dev/steward/steward-ledger.jsonl seq-424",
@@ -584,7 +587,7 @@
       "replacement_full_run_max_wall_seconds": 3600,
       "replacement_full_runs_authorized": 1,
       "maximum_full_candidates": 2,
-      "heavy_40B_paused": true,
+      "heavy_40B_paused": false,
       "qualified_sha": "5f1f7cf23f8c2e0325147a728f29291b05c8e3de",
       "landed_sha": "4874b7ac1a37812c97b4de4d22153268a429b71f",
       "landing_record": "dev/steward/steward-ledger.jsonl seq-433",
@@ -633,7 +636,11 @@
       "private_core_checkpoint_sha": "f713e2abb907ea79cd6c4b26eee0ad32954958f2",
       "private_checkpoint_integratable": false,
       "full_gate_pass": true,
-      "cleanup_pending_verified_merge": true,
+      "cleanup_pending_verified_merge": false,
+      "worktree_cleanup_status": "RETAINED_AWAITING_OWNER_RM_PERMISSION",
+      "cpu_campaign_manifest": "dev/plans/0.8.37/slice-40/40b-campaign-manifest.json",
+      "cpu_campaign_receipt": "data/0.8.37/slice-40/40b-cpu-campaign.json",
+      "cpu_campaign_status": "PASS_M02_53_68MS_M03_83_18MS_ALL_INVARIANTS_OK",
       "design_refinements_reviewed": [
         "private physical and evidence continuation witness",
         "shared native and MCP output byte ledger"
@@ -641,19 +648,19 @@
       "continuation_lock": "dev/plans/0.8.37/slice-40/40b-continuation-lock.md",
       "binding_byte_ledger": "dev/plans/0.8.37/slice-40/40b-binding-byte-ledger.md",
       "refinement_code_started": true,
-      "heavy_builds_paused": true,
+      "heavy_builds_paused": false,
       "refinement_policy_review": "dev/plans/0.8.37/slice-40/40b-policy-integration-review.md",
       "surface_lock": "dev/plans/0.8.37/slice-40/40b-surface-lock.md",
       "bindings": {
         "branch": "llm/0.8.37-s40b-bindings",
         "worktree": "/home/coreyt/.codex/worktrees/s40b-bindings/fathomdb",
         "base_sha": "ecb4ce8845d77d2783f24a7e07b032e4ec70b35c",
-        "status": "STAGED_UNREVIEWED_UNCOMMITTED_26_PATHS",
+        "status": "MERGED_IN_40B_13b91d98f",
         "dedicated_target": "/mnt/data/worktrees/s40b-bindings-target",
         "initial_setup_check_allocation_seconds": 3600,
         "staged_patch": "/mnt/data/fathomdb/0.8.37/slice-40b-handoff/2026-12-13/fathomdb-s40b-bindings-paused.patch",
         "staged_patch_sha256": "5e310b4bdfa0a8d8aca8d8bbc7e312b74c3210d73faa9a13856346a43222e250",
-        "installed_native_status": "STALE_RELATIVE_TO_FINAL_STAGED_SOURCE"
+        "installed_native_status": "REBUILT_AND_VERIFIED_ON_0_8_37"
       },
       "verification_budget_snapshot": {
         "core_actor_used_seconds_estimate": 2100,
@@ -687,7 +694,7 @@
           "worktree": "/mnt/data/worktrees/s40b-mcp",
           "branch": "llm/0.8.37-s40b-mcp",
           "target_dir": "/mnt/data/worktrees/s40b-mcp-target",
-          "status": "NOT_STARTED_PRE_WAVE_LOCKED",
+          "status": "MERGED_IN_40B_13b91d98f",
           "verification_cap_seconds": 1800
         },
         "integration_pre_full_cap_seconds": 1500
@@ -713,8 +720,8 @@
         "40B verified and merged",
         "corresponding worktrees removed"
       ],
-      "later_slice_execution_authorized": false,
-      "status": "PENDING_BOTH_SUBSLICES_COMPLETE",
+      "later_slice_execution_authorized": true,
+      "status": "SUPERSEDED_BY_SEQ_436_AND_COMPLETED",
       "renderer_review": "dev/plans/0.8.37/slice-40/owner-pause-review.md",
       "renderer_receipt": "dev/plans/0.8.37/slice-40/owner-pause-receipt.json"
     }
@@ -791,6 +798,13 @@
     "local_release_dry_run": "PASS_5_OF_5",
     "pinned_override_rot": "PASS",
     "mkdocs_strict": "PASS",
+    "hosted_main_ci_run": "49263286768",
+    "hosted_codeql_run": "49263285301",
+    "hosted_pages_auth_skip_run": "49263286668",
+    "agent_long_receipt": "/mnt/data/fathomdb/0.8.37/slice-70-qualification/b23eca3987d54658c77819cd52aa0d532315e0cc/p1-2-receipt.json",
+    "agent_long_status": "PASS_AC021_60S_AC059B_AC034AB",
+    "cuda_o1_status": "LOCAL_RTX3090_CUDA12_6_PASS_FEATURE_COMPLETE_ONNX_OFFLINE_BLOCKED",
+    "completeness_audit_closure": "dev/steward/steward-ledger.jsonl seq-440",
     "cuda_13_disposition": "DEFER_TO_FUTURE_RELEASE_PENDING_OWNER_RATIFICATION",
     "publication_authorized": false,
     "pages_publication_authorized": false

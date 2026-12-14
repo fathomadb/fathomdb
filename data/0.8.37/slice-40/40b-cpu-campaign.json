@@ -1,0 +1,112 @@
+{
+  "candidate_sha": "b23eca3987d54658c77819cd52aa0d532315e0cc",
+  "cost_usd": 0.0,
+  "cpus": "0,1,2,3",
+  "cells": {
+    "M02_disabled_hybrid_1k": {
+      "n": 50,
+      "p50_ms": 52.93,
+      "p95_ms": 53.679,
+      "p95_ci95_ms": [
+        53.453,
+        53.704
+      ],
+      "mean_ms": 52.604,
+      "max_ms": 53.704,
+      "invariants_ok": true
+    },
+    "G02_grouped_hybrid_1k": {
+      "n": 50,
+      "p50_ms": 71.095,
+      "p95_ms": 72.178,
+      "p95_ci95_ms": [
+        71.745,
+        72.453
+      ],
+      "mean_ms": 70.751,
+      "max_ms": 72.453,
+      "invariants_ok": true
+    },
+    "M03_disabled_ce_head_1k": {
+      "n": 50,
+      "p50_ms": 75.677,
+      "p95_ms": 83.175,
+      "p95_ci95_ms": [
+        80.16,
+        83.457
+      ],
+      "mean_ms": 76.154,
+      "max_ms": 83.457,
+      "invariants_ok": true
+    },
+    "G03_grouped_ce_head_1k": {
+      "n": 50,
+      "p50_ms": 92.556,
+      "p95_ms": 98.324,
+      "p95_ci95_ms": [
+        95.227,
+        100.002
+      ],
+      "mean_ms": 92.595,
+      "max_ms": 100.002,
+      "invariants_ok": true
+    },
+    "G04_grouped_ce_window_1k": {
+      "n": 50,
+      "p50_ms": 93.829,
+      "p95_ms": 99.899,
+      "p95_ci95_ms": [
+        98.096,
+        101.37
+      ],
+      "mean_ms": 94.146,
+      "max_ms": 101.37,
+      "invariants_ok": true
+    },
+    "G01_grouped_lexical_1k": {
+      "n": 50,
+      "p50_ms": 3.95,
+      "p95_ms": 5.422,
+      "p95_ci95_ms": [
+        4.159,
+        5.889
+      ],
+      "mean_ms": 4.081,
+      "max_ms": 5.889,
+      "invariants_ok": true
+    },
+    "G05_disabled_lexical_10k": {
+      "n": 50,
+      "p50_ms": 3.665,
+      "p95_ms": 4.062,
+      "p95_ci95_ms": [
+        3.93,
+        4.329
+      ],
+      "mean_ms": 3.696,
+      "max_ms": 4.329,
+      "invariants_ok": true
+    },
+    "G06_grouped_lexical_10k": {
+      "n": 50,
+      "p50_ms": 30.104,
+      "p95_ms": 30.36,
+      "p95_ci95_ms": [
+        30.249,
+        30.507
+      ],
+      "mean_ms": 30.071,
+      "max_ms": 30.507,
+      "invariants_ok": true
+    }
+  },
+  "prep_1k_seconds": 36.164,
+  "prep_10k_seconds": 1.037,
+  "total_timed_requests": 400,
+  "total_elapsed_seconds": 61.083,
+  "observed_vm_hwm_mib": 287.99,
+  "ceiling_checks": {
+    "M02_p95_le_71_2ms": true,
+    "M03_p95_le_111_5ms": true
+  }
+}

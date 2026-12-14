@@ -1,0 +1,138 @@
+{
+  "schema_version": 1,
+  "slice": "40B",
+  "candidate_sha": "b23eca3987d54658c77819cd52aa0d532315e0cc",
+  "native_receipt": {
+    "schema": "fathomdb.owned-python/v1",
+    "source_sha": "093f0aa337621514f08f4e8de39054782159f016",
+    "source_delta_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "lock_sha256": "edf0169ded0572f126ba1a5d189f7b37a564c4aeaf4f34bb7ea7410fc28fd9c8",
+    "features": "pyo3/extension-module,default-embedder,default-reranker",
+    "compatibility": null,
+    "wheel": "/tmp/fathomdb-owned-python-o85tmcc6/fathomdb-0.8.37-cp310-abi3-manylinux_2_39_x86_64.whl",
+    "wheel_sha256": "8b556869ec79674e94132adeeaf0c5a050e773b310c311d1d6af852dd09e7675",
+    "interpreter": "/mnt/data/worktrees/s70-rc/.venv/bin/python",
+    "native": {
+      "prefix": "/mnt/data/worktrees/s70-rc/.venv",
+      "module": "/mnt/data/worktrees/s70-rc/.venv/lib/python3.12/site-packages/fathomdb/_fathomdb.abi3.so",
+      "sha256": "0f61b6b567f056f350c5793830c8a5c146f934002c59d20d2cb97d273dd6d1c1",
+      "python": "3.12.3 (main, Nov 25 2026, 18:13:16) [GCC 13.3.0]",
+      "abi": "cpython-312-x86_64-linux-gnu"
+    }
+  },
+  "host_affinity": "0,1,2,3",
+  "device_policy": {
+    "CUDA_VISIBLE_DEVICES": "",
+    "FATHOMDB_EMBED_DEVICE": "cpu",
+    "FATHOMDB_RERANK_DEVICE": "cpu"
+  },
+  "seed": 20261214,
+  "spend_usd_cap": 0.0,
+  "wall_minutes_cap": 45,
+  "max_timed_requests": 500,
+  "planned_timed_requests": 400,
+  "warmup_per_cell": 5,
+  "fixtures": {
+    "skew_1k": {
+      "rows": 1000,
+      "top_group_share": 0.4,
+      "tail_groups": 20,
+      "embedder": "default"
+    },
+    "skew_10k": {
+      "rows": 10000,
+      "top_group_share": 0.4,
+      "tail_groups": 20,
+      "embedder": "none_lexical"
+    }
+  },
+  "cells": [
+    {
+      "id": "M02_disabled_hybrid_1k",
+      "fixture": "skew_1k",
+      "collapse": null,
+      "rerank_depth": 0,
+      "ce_windows": null,
+      "timed_n": 50,
+      "ceiling_p95_ms": 71.2
+    },
+    {
+      "id": "G02_grouped_hybrid_1k",
+      "fixture": "skew_1k",
+      "collapse": {
+        "collapse_by": "group_id",
+        "max_per_group": 2
+      },
+      "rerank_depth": 0,
+      "ce_windows": null,
+      "timed_n": 50,
+      "diagnostic_only": true
+    },
+    {
+      "id": "M03_disabled_ce_head_1k",
+      "fixture": "skew_1k",
+      "collapse": null,
+      "rerank_depth": 10,
+      "ce_windows": null,
+      "timed_n": 50,
+      "ceiling_p95_ms": 111.5
+    },
+    {
+      "id": "G03_grouped_ce_head_1k",
+      "fixture": "skew_1k",
+      "collapse": {
+        "collapse_by": "group_id",
+        "max_per_group": 2
+      },
+      "rerank_depth": 10,
+      "ce_windows": null,
+      "timed_n": 50,
+      "diagnostic_only": true
+    },
+    {
+      "id": "G04_grouped_ce_window_1k",
+      "fixture": "skew_1k",
+      "collapse": {
+        "collapse_by": "group_id",
+        "max_per_group": 2
+      },
+      "rerank_depth": 10,
+      "ce_windows": {
+        "max_windows": 2,
+        "max_total_pairs": 40
+      },
+      "timed_n": 50,
+      "diagnostic_only": true
+    },
+    {
+      "id": "G01_grouped_lexical_1k",
+      "fixture": "skew_1k",
+      "route": "search_text_only_or_fts",
+      "collapse": {
+        "collapse_by": "group_id",
+        "max_per_group": 2
+      },
+      "timed_n": 50,
+      "diagnostic_only": true
+    },
+    {
+      "id": "G05_disabled_lexical_10k",
+      "fixture": "skew_10k",
+      "collapse": null,
+      "rerank_depth": 0,
+      "timed_n": 50,
+      "diagnostic_only": true
+    },
+    {
+      "id": "G06_grouped_lexical_10k",
+      "fixture": "skew_10k",
+      "collapse": {
+        "collapse_by": "group_id",
+        "max_per_group": 2
+      },
+      "rerank_depth": 0,
+      "timed_n": 50,
+      "diagnostic_only": true
+    }
+  ]
+}

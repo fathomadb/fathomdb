@@ -2,11 +2,11 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug)]
-pub(super) struct CePairScore {
-    pub(super) raw_logit: Option<f64>,
-    pub(super) ce_score: f64,
-    pub(super) status: CeScoreStatus,
-    pub(super) winner_span: Option<CeWinnerSpan>,
+pub(crate) struct CePairScore {
+    pub(crate) raw_logit: Option<f64>,
+    pub(crate) ce_score: f64,
+    pub(crate) status: CeScoreStatus,
+    pub(crate) winner_span: Option<CeWinnerSpan>,
 }
 
 #[cfg(any(feature = "default-reranker", test, feature = "test-hooks"))]
@@ -48,7 +48,7 @@ pub(super) fn score_pool_observed<S: CeScorer + ?Sized>(
 }
 
 #[cfg(any(feature = "default-reranker", test, feature = "test-hooks"))]
-fn score_pool_observed_counted<S: CeScorer + ?Sized>(
+pub(super) fn score_pool_observed_counted<S: CeScorer + ?Sized>(
     scorer: &S,
     query: &str,
     passages: &[&str],
@@ -116,12 +116,12 @@ pub(crate) struct CeQueryContext {
     scores: HashMap<RecordKey, CePairScore>,
     final_members: HashSet<RecordKey>,
     pools: Vec<CePoolSummary>,
-    unique_pairs: u32,
-    batch_calls: u32,
-    pair_calls: u32,
+    pub(super) unique_pairs: u32,
+    pub(super) batch_calls: u32,
+    pub(super) pair_calls: u32,
     windows: Option<CeWindowOptions>,
     pre_reserved: Option<u32>,
-    reserved_pairs: u32,
+    pub(super) reserved_pairs: u32,
 }
 
 impl CeQueryContext {
@@ -305,10 +305,22 @@ fn score_window_candidates<S: CeScorer + ?Sized>(
     windows: &CeWindowOptions,
     context: &mut CeQueryContext,
 ) -> Result<(Vec<CePairScore>, u32), CeObservationError> {
+    let bodies: Vec<&str> = missing.iter().map(|hit| hit.body.as_str()).collect();
+    score_window_bodies(scorer, query, &bodies, windows, context)
+}
+
+#[cfg(any(feature = "default-reranker", test, feature = "test-hooks"))]
+pub(super) fn score_window_bodies<S: CeScorer + ?Sized>(
+    scorer: &S,
+    query: &str,
+    bodies: &[&str],
+    windows: &CeWindowOptions,
+    context: &mut CeQueryContext,
+) -> Result<(Vec<CePairScore>, u32), CeObservationError> {
     windows
         .validate()
         .map_err(|_| CeObservationError::Request("invalid CE window bounds".into()))?;
-    if query.len() > 4096 || missing.iter().any(|hit| hit.body.len() > 65_536) {
+    if query.len() > 4096 || bodies.iter().any(|body| body.len() > 65_536) {
         return Err(CeObservationError::Request("CE window query/body byte bound exceeded".into()));
     }
     if context.pre_reserved.is_some_and(|pairs| pairs > windows.max_total_pairs) {
@@ -316,10 +328,10 @@ fn score_window_candidates<S: CeScorer + ?Sized>(
             "CE window phase reservation exceeds max_total_pairs".into(),
         ));
     }
-    let plans: Vec<Vec<(u32, u32)>> = missing
+    let plans: Vec<Vec<(u32, u32)>> = bodies
         .iter()
-        .map(|hit| {
-            let mut spans = scorer.window_spans(query, &hit.body, windows.max_windows)?;
+        .map(|body| {
+            let mut spans = scorer.window_spans(query, body, windows.max_windows)?;
             if spans.is_empty() || spans.len() > windows.max_windows as usize {
                 return Err(CeObservationError::InvalidOutput);
             }
@@ -327,9 +339,9 @@ fn score_window_candidates<S: CeScorer + ?Sized>(
             spans.dedup();
             if spans.iter().any(|&(start, end)| {
                 start > end
-                    || end as usize > hit.body.len()
-                    || !hit.body.is_char_boundary(start as usize)
-                    || !hit.body.is_char_boundary(end as usize)
+                    || end as usize > body.len()
+                    || !body.is_char_boundary(start as usize)
+                    || !body.is_char_boundary(end as usize)
             }) {
                 return Err(CeObservationError::InvalidOutput);
             }
@@ -352,11 +364,11 @@ fn score_window_candidates<S: CeScorer + ?Sized>(
         return Err(CeObservationError::Request("CE window pairs exceed max_total_pairs".into()));
     }
     context.reserved_pairs = reservation;
-    let passages: Vec<&str> = missing
+    let passages: Vec<&str> = bodies
         .iter()
         .zip(&plans)
-        .flat_map(|(hit, spans)| {
-            spans.iter().map(|&(start, end)| &hit.body[start as usize..end as usize])
+        .flat_map(|(body, spans)| {
+            spans.iter().map(|&(start, end)| &body[start as usize..end as usize])
         })
         .collect();
     context.unique_pairs = total;
@@ -374,14 +386,14 @@ fn score_window_candidates<S: CeScorer + ?Sized>(
                 return Err(CeObservationError::Reranker(error));
             }
             // Retrying would spend unreserved inference pairs. No partial winner survives.
-            return Ok((vec![CePairScore::failed(); missing.len()], attempted));
+            return Ok((vec![CePairScore::failed(); bodies.len()], attempted));
         }
     };
     let mut offset = 0;
-    let scores = missing
+    let scores = bodies
         .iter()
         .zip(plans)
-        .map(|(hit, spans)| {
+        .map(|(body, spans)| {
             let mut winner = 0;
             for index in 1..spans.len() {
                 if logits[offset + index] > logits[offset + winner] {
@@ -393,7 +405,7 @@ fn score_window_candidates<S: CeScorer + ?Sized>(
             score.winner_span = Some(CeWinnerSpan {
                 start_byte: spans[winner].0,
                 end_byte: spans[winner].1,
-                body_sha256: crate::identity::hex_encode(&Sha256::digest(hit.body.as_bytes())),
+                body_sha256: crate::identity::hex_encode(&Sha256::digest(body.as_bytes())),
             });
             score
         })
@@ -444,7 +456,7 @@ pub(crate) fn try_rerank_observed(
 }
 
 #[cfg(any(feature = "default-reranker", test, feature = "test-hooks"))]
-fn observed_error(error: CeObservationError) -> EngineError {
+pub(super) fn observed_error(error: CeObservationError) -> EngineError {
     match error {
         CeObservationError::InvalidOutput => EngineError::WriteValidation,
         CeObservationError::Request(msg) => EngineError::InvalidArgument { msg },

@@ -1,7 +1,7 @@
 ---
 title: Search, Filtering, Read Namespace & Context Contract
-date: 2026-12-08
-target_release: 0.8.36
+date: 2026-12-13
+target_release: 0.8.37
 desc: Cross-language contract for search, search_text_only, Filter/Predicate, read.*, ReadView, limits, snippets, stop words, pack_context, stored-head coverage, and hints
 blast_radius: fathomdb-query; fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-mcp
 status: locked
@@ -176,6 +176,78 @@ No-model/disabled outcomes report unscored status, not inference.
 This is bounded sampled scoring, with no global exact-ranking, exhaustive-window,
 quality-improvement or engine-abstention guarantee. Decision and qualification
 boundaries: [ADR-0.8.37](../../adr/ADR-0.8.37-bounded-ce-observations-windows.md).
+
+## 7. Opt-in group-aware bounded search (0.8.37)
+
+Authority: [ADR107](../../adr/ADR-0.8.37-group-aware-bounded-grouping.md).
+`collapse` is absent by default; absence bypasses all grouping machinery.
+The closed options carry `collapse_by` / `collapseBy` and `max_per_group` /
+`maxPerGroup` (`1..=100`, default one). The existing search `limit` counts
+returned rows, including when the group quota exceeds one. No `mode` or exact
+ranking guarantee is exposed.
+
+Admission requires a filterable declaration on at least one reachable canonical
+class. Otherwise `InvalidFilter` occurs before scanning/model work. A reachable
+class without that declaration yields missing singletons; it does not borrow
+another class's values. Active `canonical_property_values` is the only scalar
+authority. Group identity is scope + physical class + tagged scalar, excluding
+kind. Strings retain exact UTF-8 bytes; Int and Float remain distinct, Bool is
+not Int, exact signed i64 is preserved, and Float signed zero normalizes.
+Missing and ownerless rows are separate physical singletons.
+Ownerless means no canonical node owns that FTS locator; a conflicting canonical
+FTS body/kind is `Storage`, including a losing authorized candidate. Ownerless
+ordinary results, snippets and CE observations remain supported. If a final
+ownerless hit requires full explain, the whole request retains the existing
+`Storage` refusal because no canonical lifecycle exists. Evidence creation for
+an ownerless hit retains `EvidenceUnavailable`; no lifecycle/provenance is
+borrowed from a node or edge with a colliding cursor.
+
+Only active lifecycle requests (`include_superseded=false` and
+`include_inactive=false`) support collapse; widening either flag returns
+`InvalidArgument` before retrieval/model work. World-time `valid_as_of` and
+active frozen contexts remain supported. Applicable ordinary hybrid, body
+lexical, projected-property lexical and frozen/evidence routes share the
+contract. GraphArm and `search_expand` with collapse refuse `InvalidArgument`;
+there is no historical grouped executor, Exact mode or new governed operation.
+
+Eligibility precedes all lossy quotas. Group-aware Hamming, optional SQ8, f32,
+node/edge/property FTS, merged-text, fusion and CE stages retain bounded
+alternatives, using internal admission allowance `max(2,max_per_group)`.
+Node and edge bodies form one text arm; projected-property FTS is separate.
+Arm survivor ranks compact once before unchanged RRF (`k=30`, vector weight one,
+text weight three). Diversity layers select capacity; stage scores order the
+export. Deterministic stage order and full scope/class/physical-record ties do
+not imply input-permutation or layout invariance.
+
+One shared arena owns at most1024 thin descriptors and1024 live keys, with
+four256 source reservations, at most1MiB owned key capacity,4096 encoded
+bytes/key,64KiB new grouped scratch and16MiB shared owned text/result/staging.
+Exceeding a required key/text/work envelope fails content-free
+`InvalidArgument`; results are not silently shortened. Vector enumeration
+charges at most100000 physical slots; each lexical source charges at most100000
+eligible rows. Exact-cap termination is conservatively incomplete without
+lookahead. SQLite/model/chunk allocations are excluded from these logical
+bounds, which are not an RSS or latency guarantee.
+
+Positive-depth CE fixes a diverse population once, refuses effective admission
+above160, preserves original fused scores, and reserves every actual sampled
+pair before inference. Existing O1 max4 windows and max160 pairs still apply.
+No refill follows scoring or final quota shortfall. A blended head sorts by
+blend then physical tie; the unreranked tail follows in its original order
+without comparing their numeric scales. Wholly unavailable CE restores fused
+order. Depth zero bypasses CE admission/permutation/reservation even with an
+unused oversized `pool_n`. Companion receipts/snippets/explanations/evidence
+remain aligned to final emitted physical positions.
+
+`SearchResult.grouping` reports `policy_id="grouped_v1"`, row/group totals,
+executed stages and per-source finite-domain status. `source_domains_complete`
+is the Boolean AND of active source completion; it is not a global top-K proof.
+Vector completion/stop reason is truthful Boolean/domain-end-or-budget status,
+while vector eligible observations and Hamming considered/pruned remain null.
+Vector-active `selection_pruned` may be null. Grouped explain
+`trace.vector_hits` equals retained vector candidates, never raw/eligible scan
+counts. Source `domain_end` means that source's prescribed finite domain ended,
+not that approximation losses elsewhere disappeared.
 
 ## Exact source helper separation (0.8.37 candidate)
 

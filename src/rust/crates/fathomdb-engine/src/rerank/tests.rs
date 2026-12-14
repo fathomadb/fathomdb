@@ -408,6 +408,7 @@ fn ce_observations_are_opt_in_and_capture_full_pool_before_result_limit() {
             &GraphArmOptions::default(),
             false,
             &options,
+            None,
         )
         .unwrap();
     assert_eq!(result.results.len(), 1);
@@ -464,6 +465,7 @@ fn ce_observations_frozen_route_uses_same_scores_without_weakening_token_binding
             &GraphArmOptions::default(),
             false,
             &options,
+            None,
         )
         .unwrap();
     assert_eq!(result.ce_observations.unwrap().per_hit[0].raw_logit, Some(0.0));
@@ -486,7 +488,8 @@ fn ce_observations_frozen_route_uses_same_scores_without_weakening_token_binding
             None,
             &GraphArmOptions::default(),
             false,
-            &invalid
+            &invalid,
+            None
         ),
         Err(EngineError::FrozenRead(_))
     ));
@@ -523,6 +526,7 @@ fn ce_observations_preserve_search_observability_on_success_and_failure() {
             &GraphArmOptions::default(),
             false,
             &options,
+            None,
         )
         .unwrap();
     assert!(!result.explanation.unwrap().correlation_id.is_empty());
@@ -545,6 +549,7 @@ fn ce_observations_preserve_search_observability_on_success_and_failure() {
         &GraphArmOptions::default(),
         false,
         &options,
+        None,
     );
     assert!(failed.is_err());
     assert_ne!(engine.counters().errors_by_code, before.errors_by_code);
@@ -856,6 +861,7 @@ fn ce_windows_actual_current_frozen_evidence_routes_and_disabled_offset_tripwire
             &GraphArmOptions::default(),
             false,
             &options,
+            None,
         )
         .unwrap();
     let fixed = engine
@@ -872,6 +878,7 @@ fn ce_windows_actual_current_frozen_evidence_routes_and_disabled_offset_tripwire
             &GraphArmOptions::default(),
             false,
             &options,
+            None,
         )
         .unwrap();
     let evidence = engine
@@ -913,7 +920,8 @@ fn ce_windows_actual_current_frozen_evidence_routes_and_disabled_offset_tripwire
             None,
             &GraphArmOptions::default(),
             false,
-            &options
+            &options,
+            None
         ),
         Err(EngineError::FrozenRead(_))
     ));
@@ -937,6 +945,7 @@ fn ce_windows_actual_current_frozen_evidence_routes_and_disabled_offset_tripwire
             &GraphArmOptions::default(),
             false,
             &CeSearchOptions { observations: true, windows: None },
+            None,
         )
         .unwrap();
     assert_eq!(head.ce_observations.unwrap().policy_id, "head_v1");
@@ -955,6 +964,7 @@ fn ce_windows_actual_current_frozen_evidence_routes_and_disabled_offset_tripwire
             &GraphArmOptions::default(),
             false,
             &CeSearchOptions::default(),
+            None,
         )
         .unwrap();
     assert!(disabled.ce_observations.is_none());
@@ -993,7 +1003,7 @@ fn ce_windows_actual_graph_phase_bounds_and_final_only_admission_on_both_hydrati
         let before = calls.load(std::sync::atomic::Ordering::Relaxed);
         let refusal = observer.with_rank_probe(index as u64 * 10, route, || {
             engine.search_reranked_view_with_ce_options(
-                query, None, 4, true, 1.0, 4, false, &view, 1, None, &graph, false, &denied,
+                query, None, 4, true, 1.0, 4, false, &view, 1, None, &graph, false, &denied, None,
             )
         });
         assert!(matches!(refusal, Err(EngineError::InvalidArgument { .. })));
@@ -1006,6 +1016,7 @@ fn ce_windows_actual_graph_phase_bounds_and_final_only_admission_on_both_hydrati
             .with_rank_probe(index as u64 * 10 + 1, route, || {
                 engine.search_reranked_view_with_ce_options(
                     query, None, 4, true, 1.0, 4, false, &view, 1, None, &graph, false, &accepted,
+                    None,
                 )
             })
             .unwrap();
@@ -1028,6 +1039,7 @@ fn ce_windows_actual_graph_phase_bounds_and_final_only_admission_on_both_hydrati
             .with_rank_probe(index as u64 * 10 + 2, route, || {
                 engine.search_reranked_view_with_ce_options(
                     query, None, 100, true, 1.0, 100, false, &view, 1, None, &graph, false, &exact,
+                    None,
                 )
             })
             .unwrap();
@@ -1065,6 +1077,7 @@ fn ce_windows_feature_off_actual_route_reports_unavailable_without_inference_wit
             &GraphArmOptions::default(),
             false,
             &options,
+            None,
         )
         .unwrap();
     let receipt = result.ce_observations.unwrap();
@@ -1117,7 +1130,8 @@ fn ce_windows_actual_route_refuses_late_oversize_candidate_and_graph_overflow_be
             None,
             &graph,
             false,
-            &options
+            &options,
+            None
         ),
         Err(EngineError::InvalidArgument { .. })
     ));
@@ -1148,7 +1162,8 @@ fn ce_windows_actual_route_refuses_late_oversize_candidate_and_graph_overflow_be
             None,
             &GraphArmOptions::default(),
             false,
-            &options
+            &options,
+            None
         ),
         Err(EngineError::InvalidArgument { .. })
     ));
@@ -1166,9 +1181,351 @@ fn ce_windows_actual_route_refuses_late_oversize_candidate_and_graph_overflow_be
             None,
             &GraphArmOptions::default(),
             false,
-            &options
+            &options,
+            None
         ),
         Err(EngineError::InvalidArgument { .. })
     ));
     assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+#[test]
+fn grouped_windows_freeze_pair_plans_and_preserve_evidence_and_explain_positions() {
+    let query = "groupedwindowreceipts";
+    let (_dir, opened) = ce_window_route_fixture(query);
+    let engine = &opened.engine;
+    engine
+        .configure_projections(
+            &[crate::ProjectionSpec {
+                name: "parent".into(),
+                roles: std::collections::BTreeSet::from([crate::ProjectionRole::Filterable]),
+                source: None,
+                fts: None,
+                vector: None,
+                entity_class: crate::PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .unwrap();
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = calls.clone();
+    let _scorer = install_test_ce_scorer_for_test(
+        query,
+        std::sync::Arc::new(move |_, bodies| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            bodies.iter().map(|body| if body.starts_with("late") { 5. } else { 1. }).collect()
+        }),
+    );
+    test_ce_windows().lock().unwrap().insert(
+        query.into(),
+        std::sync::Arc::new(|_, body, _| {
+            let marker = body.find(" | ").unwrap();
+            vec![(0, marker as u32), ((marker + 3) as u32, body.len() as u32)]
+        }),
+    );
+    let view = ReadView { valid_as_of: Some(1_700_000_000), ..ReadView::default() };
+    let frozen = engine
+        .freeze_read_context(&ReadContextV1::new(view.clone(), SearchFilter::default()).unwrap())
+        .unwrap();
+    let mut request = EvidenceSearchRequestV1::new(query.into(), frozen)
+        .with_rerank_depth(3)
+        .with_pool_n(3)
+        .with_alpha(1.)
+        .with_limit(2)
+        .with_ce_windows(CeWindowOptions { max_windows: 2, max_total_pairs: 5 });
+    request.collapse = Some(crate::CollapseOptions::new("parent").unwrap());
+    assert!(matches!(
+        engine.search_with_evidence(&request),
+        Err(EngineError::InvalidArgument { .. })
+    ));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+    request.ce_windows = Some(CeWindowOptions { max_windows: 2, max_total_pairs: 6 });
+    request.include_explanation = true;
+    let result = engine.search_with_evidence(&request).unwrap();
+    let receipt = result.search_result.ce_observations.as_ref().unwrap();
+    assert_eq!(receipt.unique_pairs_attempted, 6);
+    assert_eq!(receipt.reserved_pairs, 6);
+    assert_eq!(receipt.pools[0].population, 3);
+    assert_eq!(receipt.per_hit.len(), 2);
+    assert_eq!(result.evidence.len(), 2);
+    for (index, (hit, observation)) in
+        result.search_result.results.iter().zip(&receipt.per_hit).enumerate()
+    {
+        assert_eq!(observation.result_index, index as u32);
+        let span = observation.winner_span.as_ref().unwrap();
+        assert_eq!(&hit.body[span.start_byte as usize..span.end_byte as usize], "late café 中🦀");
+        assert_eq!(
+            result.search_result.explanation.as_ref().unwrap().per_hit[index].id,
+            hit.write_cursor
+        );
+        assert!(result.search_result.explanation.as_ref().unwrap().per_hit[index]
+            .text_rank
+            .is_some());
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
+fn grouped_recency_uses_the_bounded_population_before_ce_and_output() {
+    let query = "groupedrecencyweights";
+    let (_dir, opened) = ce_window_route_fixture(query);
+    let engine = &opened.engine;
+    engine
+        .configure_projections(
+            &[crate::ProjectionSpec {
+                name: "parent".into(),
+                roles: std::collections::BTreeSet::from([crate::ProjectionRole::Filterable]),
+                source: None,
+                fts: None,
+                vector: None,
+                entity_class: crate::PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .unwrap();
+    let search = || {
+        engine
+            .search_reranked_view_with_ce_options(
+                query,
+                None,
+                0,
+                false,
+                0.3,
+                0,
+                false,
+                &ReadView::default(),
+                10,
+                None,
+                &GraphArmOptions::default(),
+                false,
+                &CeSearchOptions::default(),
+                Some(&crate::CollapseOptions::new("parent").unwrap()),
+            )
+            .unwrap()
+    };
+    engine.set_recency_reweight_enabled_for_test(false);
+    let before = search();
+    assert_eq!(
+        before.results.iter().map(|hit| hit.id.to_prefixed()).collect::<Vec<_>>(),
+        ["l:window-1", "l:window-2", "l:window-3"]
+    );
+    engine.set_recency_reweight_enabled_for_test(true);
+    let after = search();
+    assert_eq!(
+        after.results.iter().map(|hit| hit.id.to_prefixed()).collect::<Vec<_>>(),
+        ["l:window-1", "l:window-2", "l:window-3"]
+    );
+    let min = before.results.iter().map(|hit| hit.write_cursor).min().unwrap();
+    let max = before.results.iter().map(|hit| hit.write_cursor).max().unwrap();
+    for old in &before.results {
+        let current =
+            after.results.iter().find(|hit| hit.write_cursor == old.write_cursor).unwrap();
+        let expected = old.score + 0.002 * (old.write_cursor - min) as f64 / (max - min) as f64;
+        assert!((current.score - expected).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn grouped_evidence_mint_witness_ignores_nonce_and_binds_payload_and_current_key() {
+    let query = "groupedmintproof";
+    let (dir, opened) = ce_window_route_fixture(query);
+    let engine = &opened.engine;
+    engine
+        .configure_projections(
+            &[crate::ProjectionSpec {
+                name: "parent".into(),
+                roles: std::collections::BTreeSet::from([crate::ProjectionRole::Filterable]),
+                source: None,
+                fts: None,
+                vector: None,
+                entity_class: crate::PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .unwrap();
+    engine.drain(30_000).unwrap();
+    let view = ReadView { valid_as_of: Some(1_700_000_000), ..ReadView::default() };
+    let frozen = engine
+        .freeze_read_context(&ReadContextV1::new(view, SearchFilter::default()).unwrap())
+        .unwrap();
+    let mut request = EvidenceSearchRequestV1::new(query.into(), frozen.clone()).with_limit(2);
+    request.collapse = Some(crate::CollapseOptions::new("parent").unwrap());
+    let first = engine.search_with_evidence(&request).unwrap();
+    let second = engine.search_with_evidence(&request).unwrap();
+    let first_grouping = first.search_result.grouping.as_ref().unwrap();
+    assert!(first_grouping.same_grouped_sequence(first_grouping));
+    assert!(first_grouping.same_grouped_sequence(second.search_result.grouping.as_ref().unwrap()));
+    assert_ne!(first.evidence[0].evidence_ref, second.evidence[0].evidence_ref);
+    let ordinary = engine
+        .search_frozen_with_ce_options(
+            query,
+            &frozen,
+            0,
+            false,
+            0.3,
+            0,
+            false,
+            2,
+            None,
+            &GraphArmOptions::default(),
+            false,
+            &CeSearchOptions::default(),
+            request.collapse.as_ref(),
+        )
+        .unwrap();
+    assert!(!first_grouping.same_grouped_sequence(ordinary.grouping.as_ref().unwrap()));
+    engine.set_recency_reweight_enabled_for_test(true);
+    let changed = engine.search_with_evidence(&request).unwrap();
+    assert_eq!(
+        first.search_result.results.iter().map(|hit| &hit.id).collect::<Vec<_>>(),
+        changed.search_result.results.iter().map(|hit| &hit.id).collect::<Vec<_>>()
+    );
+    assert!(!first_grouping.same_grouped_sequence(changed.search_result.grouping.as_ref().unwrap()));
+    engine.set_recency_reweight_enabled_for_test(false);
+    let restored = engine.search_with_evidence(&request).unwrap();
+    assert!(first_grouping.same_grouped_sequence(restored.search_result.grouping.as_ref().unwrap()));
+    let connection = rusqlite::Connection::open(dir.path().join("windows.sqlite")).unwrap();
+    let original: String = connection
+        .query_row(
+            "SELECT value FROM _fathomdb_open_state WHERE key='_fathomdb_read_context_key'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE _fathomdb_open_state SET value=?1 WHERE key='_fathomdb_read_context_key'",
+            [crate::identity::hex_encode(&[29u8; 32])],
+        )
+        .unwrap();
+    assert!(
+        matches!(engine.search_with_evidence(&request),Err(EngineError::Evidence(error)) if error.reason==crate::EvidenceErrorReasonV1::EvidenceUnavailable)
+    );
+    connection
+        .execute(
+            "UPDATE _fathomdb_open_state SET value=?1 WHERE key='_fathomdb_read_context_key'",
+            [original],
+        )
+        .unwrap();
+    let valid_again = engine.search_with_evidence(&request).unwrap();
+    assert!(
+        first_grouping.same_grouped_sequence(valid_again.search_result.grouping.as_ref().unwrap())
+    );
+}
+
+#[test]
+fn grouped_edge_mint_withholds_stronger_proof_on_all_edge_partition_drift() {
+    let query = "groupededgemintproof";
+    let dir = tempfile::tempdir().unwrap();
+    let opened = Engine::open_with_test_choice_for_test(
+        dir.path().join("windows.sqlite"),
+        crate::TestEmbedderChoice::Caller(std::sync::Arc::new(
+            fathomdb_embedder::NoopEmbedder::default(),
+        )),
+    )
+    .unwrap();
+    let engine = &opened.engine;
+    let writes: Vec<_> = (1..=3)
+        .map(|index| {
+            PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                kind: "doc".into(),
+                body: format!("sourceforedgemint canonical {index}"),
+                logical_id: Some(format!("window-{index}")),
+                source_id: SourceId::new("ce-route-source").unwrap(),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: Some(100),
+                valid_until: Some(4_000_000_000),
+                properties: None,
+                provenance: WriteProvenanceV1::canonical(
+                    ArtifactRevisionId::new(format!("window-r{index}")).unwrap(),
+                    SourceVersionId::new(format!("window-v{index}")).unwrap(),
+                ),
+            })
+        })
+        .collect();
+    engine.write(&writes).unwrap();
+    engine
+        .configure_projections(
+            &[crate::ProjectionSpec {
+                name: "parent".into(),
+                roles: std::collections::BTreeSet::from([crate::ProjectionRole::Filterable]),
+                source: None,
+                fts: None,
+                vector: None,
+                entity_class: crate::PropertyEntityClass::Edge,
+            }],
+            &[],
+        )
+        .unwrap();
+    let connection = rusqlite::Connection::open(dir.path().join("windows.sqlite")).unwrap();
+    let source_body: String = connection
+        .query_row("SELECT body FROM canonical_nodes WHERE logical_id='window-1'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    engine
+        .write(&[PreparedWrite::ProvenancedEdge(crate::ProvenancedEdgeV1 {
+            kind: "link".into(),
+            from: "window-1".into(),
+            to: "window-2".into(),
+            source_id: SourceId::new("ce-route-source").unwrap(),
+            logical_id: Some("proof-edge".into()),
+            body: Some(query.into()),
+            t_valid: Some(100),
+            t_invalid: Some(4_000_000_000),
+            confidence: None,
+            extractor_model_id: None,
+            temporal_fallback: None,
+            properties: None,
+            provenance: WriteProvenanceV1::derived(
+                ArtifactRevisionId::new("proof-edge-r1").unwrap(),
+                SourceVersionId::new("window-v1").unwrap(),
+                crate::SourceRevisionId::new("window-r1").unwrap(),
+                crate::SourceLocator::whole_body(),
+                crate::CanonicalHash::sha256(crate::canonical_body_hash(&source_body)).unwrap(),
+            ),
+        })])
+        .unwrap();
+    engine.drain(30_000).unwrap();
+    let mut filter = SearchFilter::default();
+    filter.kind = Some("link".into());
+    let frozen = engine
+        .freeze_read_context(
+            &ReadContextV1::new(
+                ReadView { valid_as_of: Some(1_700_000_000), ..ReadView::default() },
+                filter,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let mut request = EvidenceSearchRequestV1::new(query.into(), frozen.clone());
+    request.collapse = Some(crate::CollapseOptions::new("parent").unwrap());
+    let first = engine.search_with_evidence(&request).unwrap();
+    assert_eq!(first.search_result.results.len(), 1);
+    let grouping = first.search_result.grouping.as_ref().unwrap();
+    assert!(grouping.same_grouped_sequence(grouping));
+    engine
+        .write(&[PreparedWrite::Edge {
+            kind: "other".into(),
+            from: "window-2".into(),
+            to: "window-3".into(),
+            source_id: SourceId::new("ce-route-source").unwrap(),
+            logical_id: Some("unrelated-proof-edge".into()),
+            body: None,
+            t_valid: Some(100),
+            t_invalid: Some(4_000_000_000),
+            confidence: None,
+            extractor_model_id: None,
+            temporal_fallback: None,
+            properties: None,
+        }])
+        .unwrap();
+    let after = engine.search_with_evidence(&request).unwrap();
+    assert_eq!(first.search_result.results, after.search_result.results);
+    let unavailable = after.search_result.grouping.as_ref().unwrap();
+    assert!(!unavailable.same_grouped_sequence(unavailable));
+    assert!(
+        matches!(engine.resolve_evidence(&crate::EvidenceResolveRequestV1 {schema_version:1,evidence_ref:first.evidence[0].evidence_ref.clone(),context:frozen}),Err(EngineError::Evidence(error)) if error.reason==crate::EvidenceErrorReasonV1::EvidenceUnavailable)
+    );
 }

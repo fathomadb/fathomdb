@@ -762,7 +762,14 @@ fn measure_historical_property_cost() {
         ] {
             let warm = opened
                 .engine
-                .search_projected_text_with_limit("history", "summary", None, &selected_view, 10)
+                .search_projected_text_with_limit(
+                    "history",
+                    "summary",
+                    None,
+                    &selected_view,
+                    10,
+                    None,
+                )
                 .unwrap();
             assert_eq!(warm.results.len(), 10);
             let before = rss_kib();
@@ -793,6 +800,7 @@ fn measure_historical_property_cost() {
                                     None,
                                     &selected_view,
                                     10,
+                                    None,
                                 )
                                 .unwrap();
                             assert_eq!(result.results.len(), 10);

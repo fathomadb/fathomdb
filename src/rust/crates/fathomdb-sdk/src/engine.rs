@@ -277,6 +277,7 @@ impl Engine {
     /// Ranked hybrid search.
     pub fn search(&self, query: &str, options: SearchOptions) -> Result<SearchResult> {
         let SearchOptions {
+            collapse,
             filter,
             rerank_depth,
             use_graph_arm,
@@ -294,6 +295,9 @@ impl Engine {
             ce_observations,
             ce_windows,
         } = options;
+        if let Some(collapse) = &collapse {
+            collapse.validate()?;
+        }
         guard::ranked_limit("limit", limit)?;
         let alpha = guard::alpha(alpha)?;
         guard::text(query)?;
@@ -321,6 +325,7 @@ impl Engine {
                 observations: ce_observations,
                 windows: ce_windows,
             },
+            collapse.as_ref(),
         )?)
     }
 
@@ -347,6 +352,7 @@ impl Engine {
             &options.view,
             options.limit,
             options.snippet.as_ref(),
+            options.collapse.as_ref(),
         )?)
     }
 
@@ -369,6 +375,7 @@ impl Engine {
             options.filter,
             &options.view,
             options.limit,
+            options.collapse.as_ref(),
         )?)
     }
 
@@ -386,6 +393,7 @@ impl Engine {
         options: FrozenSearchOptions,
     ) -> Result<SearchResult> {
         let FrozenSearchOptions {
+            collapse,
             rerank_depth,
             use_graph_arm,
             alpha,
@@ -402,6 +410,9 @@ impl Engine {
             ce_windows,
         } = options;
         self.core.validate_frozen_read_context_for_binding(context)?;
+        if let Some(collapse) = &collapse {
+            collapse.validate()?;
+        }
         guard::ranked_limit("limit", limit)?;
         let alpha = guard::alpha(alpha)?;
         guard::text(query)?;
@@ -427,6 +438,7 @@ impl Engine {
                 observations: ce_observations,
                 windows: ce_windows,
             },
+            collapse.as_ref(),
         )?)
     }
 
@@ -438,6 +450,12 @@ impl Engine {
         depth: u32,
         options: SearchExpandOptions,
     ) -> Result<SearchExpandResult> {
+        if options.collapse.is_some() {
+            return Err(crate::Error::invalid_argument(
+                "grouping with graph expansion is unsupported",
+            ));
+        }
+
         if options.view.is_some() {
             return Err(Error::invalid_argument(
                 "Engine::search_expand_frozen takes its ReadView from FrozenReadContextV1; SearchExpandOptions.view must be None",

@@ -35,10 +35,55 @@ pub(crate) fn read_projected_text_in_tx(
     stop_words: &StopWordSet,
     attribution: &Arc<WalAttributionCollector>,
     worker_idx: usize,
+    collapse: Option<&crate::CollapseOptions>,
 ) -> ProjectedTextReaderResponse {
     let compiled = compile_text_query_with(query, stop_words);
     let frozen = view.freeze();
     let tx = begin_attributed_reader_tx(reader, attribution, worker_idx)?;
+    let grouping_declarations = collapse
+        .map(|options| {
+            options.validate_view(&view)?;
+            crate::collapse::keys::Declarations::load(&tx, options, false)
+        })
+        .transpose()
+        .map_err(SearchReaderError::Evidence)?;
+    if let (Some(options), Some(declarations)) = (collapse, grouping_declarations.as_ref()) {
+        let mut arena = crate::collapse::arena::Arena::new(options.max_per_group)
+            .map_err(SearchReaderError::Evidence)?;
+        let mut sources = Vec::with_capacity(1);
+        let mut stages = Vec::with_capacity(2);
+        crate::collapse::sources::property_source(
+            &tx,
+            &crate::collapse::sources::LexicalInput {
+                expression: &compiled.match_expression,
+                filter,
+                view: frozen,
+                scope,
+                options,
+            },
+            declarations,
+            name,
+            &mut arena,
+            &mut sources,
+            &mut stages,
+        )?;
+        let grouped =
+            crate::collapse::query::finish(&tx, arena, options, limit, sources, stages, false)?;
+        let cursor = load_projection_cursor(&tx)?;
+        let result = SearchResult {
+            projection_cursor: cursor,
+            soft_fallback: None,
+            results: grouped.hits.into_iter().map(|hit| hit.hit).collect(),
+            explanation: None,
+            degradations: Vec::new(),
+            snippets: None,
+            hints: None,
+            ce_observations: None,
+            grouping: Some(grouped.grouping),
+        };
+        tx.commit()?;
+        return Ok(result);
+    }
     let registry = load_projection_registry(&tx)?;
     let declared =
         registry.get(&(PropertyEntityClass::Node, name.to_string())).ok_or_else(|| {
@@ -97,6 +142,7 @@ pub(crate) fn read_projected_text_in_tx(
         )? {
             let projection_cursor = load_projection_cursor(&tx)?;
             return Ok(SearchResult {
+                grouping: None,
                 projection_cursor,
                 soft_fallback: None,
                 results,
@@ -145,6 +191,7 @@ pub(crate) fn read_projected_text_in_tx(
         }
         let projection_cursor = load_projection_cursor(&tx)?;
         return Ok(SearchResult {
+            grouping: None,
             projection_cursor,
             soft_fallback: None,
             results,
@@ -196,6 +243,7 @@ pub(crate) fn read_projected_text_in_tx(
     }
     let projection_cursor = load_projection_cursor(&tx)?;
     Ok(SearchResult {
+        grouping: None,
         projection_cursor,
         soft_fallback: None,
         results,
@@ -351,6 +399,7 @@ fn read_historical_projected_text(
         results.push(hit);
     }
     Ok(SearchResult {
+        grouping: None,
         projection_cursor: load_projection_cursor(tx)?,
         soft_fallback: None,
         results,

@@ -499,6 +499,7 @@ impl PyEngine {
                 &graph_options,
                 hints,
                 &ce_options,
+                None,
             )
         })
         .map(PySearchResult::from_rust)
@@ -885,6 +886,7 @@ impl PyEngine {
                 &graph_options,
                 hints,
                 &ce_options,
+                None,
             )
         })?;
         Ok(PySearchResult::from_rust(result))
@@ -941,7 +943,7 @@ impl PyEngine {
         let query = query.to_string();
         let name = name.to_string();
         let result = call_engine(py, move || {
-            engine.search_projected_text_with_limit(&query, &name, filter, &view, limit)
+            engine.search_projected_text_with_limit(&query, &name, filter, &view, limit, None)
         })?;
         Ok(PySearchResult::from_rust(result))
     }
@@ -1012,6 +1014,7 @@ impl PyEngine {
                 &view,
                 limit,
                 snippet.as_ref(),
+                None,
             )
         })?;
         Ok(PySearchResult::from_rust(result))

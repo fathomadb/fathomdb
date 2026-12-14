@@ -1,8 +1,8 @@
 ---
 title: Rust SDK Interface (fathomdb-sdk)
-date: 2026-12-01
-target_release: 0.8.34
-desc: Public contract of fathomdb-sdk and its Rust-specific deltas over shared capability contracts for 0.8.34
+date: 2026-12-13
+target_release: 0.8.37
+desc: Public contract of fathomdb-sdk and its Rust-specific deltas over shared capability contracts for 0.8.37
 blast_radius: src/rust/crates/fathomdb-sdk; src/conformance/governed-operation-parity.json; scripts/check-sdk-surface-parity.py
 status: locked
 ---
@@ -122,6 +122,23 @@ The lower-level `fathomdb` facade keeps its separate contract in
 Rust `SearchOptions` / `FrozenSearchOptions` gain `ce_observations: bool` and `ce_windows: Option<CeWindowOptions>`; evidence requests use the same controls. The eight CE receipt/control types are re-exported. Defaults are false/None.
 
 The shared [CE contract](contracts/search-filter.md#6-opt-in-ce-observations-and-sampled-windows-0837) owns bounds, statuses, exact bytes, phase statistics, error semantics and qualification limits.
+
+## Bounded grouping delta (0.8.37)
+
+`SearchOptions`, `TextSearchOptions`, `ProjectedTextSearchOptions` and
+`FrozenSearchOptions` gain `collapse: Option<CollapseOptions>`, default `None`.
+`EvidenceSearchRequestV1` carries the same option. `SearchExpandOptions` also
+carries it so `Some` can fail explicitly with `InvalidArgument`; GraphArm and
+`search_expand` cannot silently ignore grouping. No operation is added.
+
+The SDK re-exports `CollapseOptions`, `GroupingDiagnostics`,
+`GroupingSourceDiagnostics` and `GroupingStageDiagnostics`. Construct with
+`CollapseOptions::new(name)?`, optionally call `with_max_per_group(1..=100)?`.
+`SearchResult.grouping` is `None` on ungrouped searches and a finite-domain
+receipt on grouped searches. See the shared
+[grouping contract](contracts/search-filter.md#7-opt-in-group-aware-bounded-search-0837).
+Frozen contexts continue to authenticate eligibility; they do not claim exact
+ranking or global grouping. Profile/model identity and CE controls are unchanged.
 
 ## Exact evidence helper delta (0.8.37 candidate)
 

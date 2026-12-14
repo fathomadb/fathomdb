@@ -190,6 +190,7 @@ fn search_limits(
                     filter.clone(),
                     &ReadView::default(),
                     *limit,
+                    None,
                 )
                 .expect("projected search")
         })
@@ -694,6 +695,7 @@ fn cohort_prefilter_timing_report() {
                                 Some(flt.clone()),
                                 &ReadView::default(),
                                 10,
+                                None,
                             )
                             .expect("search");
                         if timed {

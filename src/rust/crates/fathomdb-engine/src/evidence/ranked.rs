@@ -132,6 +132,9 @@ pub(crate) fn build_search_result(
     ownership: &[crate::fusion::FusionOwnership],
     contributions: Option<Vec<EvidenceContributionV1>>,
 ) -> Result<EvidenceSearchResultV1, EngineError> {
+    // Evidence must never expose the weaker physical-only proof.
+    let physical_sequence =
+        search_result.grouping.as_mut().and_then(crate::GroupingDiagnostics::take_sequence_witness);
     let contributions = contributions.ok_or_else(|| {
         EvidenceErrorV1::new(EvidenceErrorReasonV1::EvidenceCorrupt, "/explanation")
     })?;
@@ -161,6 +164,20 @@ pub(crate) fn build_search_result(
     let context_bytes = frozen_read::validate_context(&frozen.context)?;
     let database_commitment = keyed(&key, DATABASE_DOMAIN, database_id.as_bytes());
     let context_commitment = keyed(&key, CONTEXT_DOMAIN, &context_bytes);
+    let mut witness = physical_sequence.and_then(|physical| {
+        super::witness::MintWitness::begin(
+            connection,
+            frozen,
+            scope,
+            &key,
+            &generation,
+            physical,
+            ownership,
+            &database_commitment,
+            &context_commitment,
+        )
+        .ok()
+    });
     let mut evidence = Vec::with_capacity(search_result.results.len());
     let mut source_cache = BoundedSourceCache::default();
     for (index, (hit, contribution)) in search_result.results.iter().zip(contributions).enumerate()
@@ -194,6 +211,11 @@ pub(crate) fn build_search_result(
         } else {
             None
         };
+        if witness.as_ref().is_some_and(|witness| {
+            witness.before_subject(connection, frozen, scope, ownership[index]).is_err()
+        }) {
+            witness = None;
+        }
         let stored = load_stored_with_cache(
             connection,
             scope,
@@ -300,6 +322,13 @@ pub(crate) fn build_search_result(
             graph_edge_commitment,
         };
         let token = encode_token(&key, &payload)?;
+        if witness.as_mut().is_some_and(|witness| {
+            witness
+                .subject(connection, frozen, scope, &stored, &payload, &generation, index)
+                .is_err()
+        }) {
+            witness = None;
+        }
         evidence.push(EvidenceSidecarEntryV1 {
             schema_version: SCHEMA_VERSION,
             result_index: u32::try_from(index).map_err(|_| EngineError::Storage)?,
@@ -309,6 +338,11 @@ pub(crate) fn build_search_result(
     }
     if !include_explanation {
         search_result.explanation = None;
+    }
+    let proof =
+        witness.and_then(|witness| witness.finish(connection, frozen, scope, &generation).ok());
+    if let Some(grouping) = search_result.grouping.as_mut() {
+        grouping.publish_evidence_witness(proof);
     }
     Ok(EvidenceSearchResultV1 { schema_version: SCHEMA_VERSION, search_result, evidence })
 }
@@ -432,14 +466,13 @@ fn resolve_single_ref(
     if payload.artifact_class == EvidenceArtifactClassV1::Edge
         || payload.arm == EvidenceArmV1::GraphArm
     {
-        frozen_read::validate_snapshot(
+        super::authority::checkpoint(
             connection,
-            &context.context,
+            context,
             expected_binding,
             scope,
             frozen_read::ReadSurface::EvidenceGraph,
-        )
-        .map_err(|_| EngineError::Evidence(EvidenceErrorV1::unavailable()))?;
+        )?;
     }
     let stored = load_stored_with_cache(
         connection,
@@ -537,33 +570,13 @@ fn resolve_single_ref(
             }
             _ => return Err(EvidenceErrorV1::unavailable().into()),
         };
-    let (source_state, artifact_lifecycle) = authorize_intrinsic_lifecycle(
+    let (source_state, artifact_lifecycle) = authorize_stored_subject(
         connection,
         &stored,
         payload.artifact_class,
-        &context.context.view,
+        payload.write_cursor,
+        context,
     )?;
-    let eligibility = &context.context.eligibility;
-    let artifact_eligible = match payload.artifact_class {
-        EvidenceArtifactClassV1::Node => text_hit_passes_filter_view(
-            connection,
-            payload.write_cursor,
-            &stored.artifact_kind,
-            Some(eligibility),
-            &context.context.view,
-        ),
-        EvidenceArtifactClassV1::Edge => edge_fts_hit_passes_filter(
-            connection,
-            payload.write_cursor,
-            &stored.artifact_kind,
-            Some(eligibility),
-        ),
-    }
-    .map_err(|_| EngineError::Storage)?;
-    if !artifact_eligible {
-        return Err(EvidenceErrorV1::unavailable().into());
-    }
-    authorize_source_access(connection, &stored, eligibility)?;
     if stored.completeness != "complete" {
         return Err(
             EvidenceErrorV1::new(EvidenceErrorReasonV1::EvidenceIncomplete, "/provenance").into()
@@ -626,6 +639,35 @@ fn resolve_single_ref(
         dependency,
         properties: stored.artifact_properties,
     })
+}
+
+pub(super) fn authorize_stored_subject(
+    connection: &Connection,
+    stored: &StoredEvidence,
+    class: EvidenceArtifactClassV1,
+    cursor: u64,
+    context: &FrozenReadContextV1,
+) -> Result<(LifecycleState, EvidenceArtifactLifecycleV1), EngineError> {
+    let state = authorize_intrinsic_lifecycle(connection, stored, class, &context.context.view)?;
+    let eligibility = &context.context.eligibility;
+    let artifact_eligible = match class {
+        EvidenceArtifactClassV1::Node => text_hit_passes_filter_view(
+            connection,
+            cursor,
+            &stored.artifact_kind,
+            Some(eligibility),
+            &context.context.view,
+        ),
+        EvidenceArtifactClassV1::Edge => {
+            edge_fts_hit_passes_filter(connection, cursor, &stored.artifact_kind, Some(eligibility))
+        }
+    }
+    .map_err(|_| EngineError::Storage)?;
+    if !artifact_eligible {
+        return Err(EvidenceErrorV1::unavailable().into());
+    }
+    authorize_source_access(connection, stored, eligibility)?;
+    Ok(state)
 }
 
 fn authorize_source_access(

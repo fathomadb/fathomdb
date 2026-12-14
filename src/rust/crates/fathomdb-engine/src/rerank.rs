@@ -1,4 +1,5 @@
 use super::*;
+pub(crate) mod grouped;
 mod observed;
 use crate::fusion::RecordKey;
 use crate::fusion::{FusionHit, RankedHit};

@@ -22,8 +22,16 @@
     {
       "path": "dev/design/bindings.md",
       "profile": "current",
-      "semantic_authority": ["dev/interfaces/rust.md"],
-      "implementation_witness": ["src/rust/crates/fathomdb-napi/src/lib.rs"],
+      "semantic_authority": [
+        "dev/adr/ADR-0.8.28-vector-compatibility-open-policy.md",
+        "dev/adr/ADR-0.8.37-group-aware-bounded-grouping.md",
+        "dev/interfaces/rust.md"
+      ],
+      "implementation_witness": [
+        "src/rust/crates/fathomdb-engine/src/evidence_pack.rs",
+        "src/rust/crates/fathomdb-napi/src/lib.rs",
+        "src/rust/crates/fathomdb-py/src/grouped_output.rs"
+      ],
       "evidence_only": []
     },
     {
@@ -43,8 +51,15 @@
     {
       "path": "dev/design/embedder.md",
       "profile": "current",
-      "semantic_authority": ["dev/adr/ADR-0.6.0-embedder-protocol.md"],
-      "implementation_witness": ["src/rust/crates/fathomdb-embedder/src/lib.rs"],
+      "semantic_authority": [
+        "dev/adr/ADR-0.6.0-embedder-protocol.md",
+        "dev/adr/ADR-0.8.28-vector-compatibility-open-policy.md",
+        "dev/adr/ADR-0.8.37-bounded-ce-observations-windows.md"
+      ],
+      "implementation_witness": [
+        "src/rust/crates/fathomdb-embedder/src/ce_windows.rs",
+        "src/rust/crates/fathomdb-embedder/src/lib.rs"
+      ],
       "evidence_only": []
     },
     {
@@ -53,11 +68,17 @@
       "semantic_authority": [
         "dev/adr/ADR-0.8.26-breaking-v1-contract-and-fresh-database-boundary.md",
         "dev/adr/ADR-0.8.28-transactional-visibility-coalescing.md",
+        "dev/adr/ADR-0.8.28-vector-compatibility-open-policy.md",
         "dev/adr/ADR-0.8.32-caller-scope-isolation.md",
         "dev/adr/ADR-0.8.32-durability-sync-mode-and-power-loss-oracle.md",
-        "dev/adr/ADR-0.8.32-frozen-read-additive-stability-and-evidence-eligibility.md"
+        "dev/adr/ADR-0.8.32-frozen-read-additive-stability-and-evidence-eligibility.md",
+        "dev/adr/ADR-0.8.36-path-a-vector-storage.md"
       ],
-      "implementation_witness": ["src/rust/crates/fathomdb-engine/src/lib.rs"],
+      "implementation_witness": [
+        "src/rust/crates/fathomdb-engine/src/lib.rs",
+        "src/rust/crates/fathomdb-engine/src/query_vector.rs",
+        "src/rust/crates/fathomdb-engine/tests/slice50_query_vector.rs"
+      ],
       "evidence_only": []
     },
     {
@@ -100,15 +121,21 @@
       "path": "dev/design/fathomdb-data-plane-architecture-v2.md",
       "profile": "current",
       "semantic_authority": [
+        "dev/adr/ADR-0.8.28-vector-compatibility-open-policy.md",
         "dev/adr/ADR-0.8.32-caller-scope-isolation.md",
         "dev/adr/ADR-0.8.32-frozen-read-additive-stability-and-evidence-eligibility.md",
         "dev/adr/ADR-0.8.32-mcp-read-write-and-distribution.md",
+        "dev/adr/ADR-0.8.36-path-a-vector-storage.md",
+        "dev/adr/ADR-0.8.37-bounded-ce-observations-windows.md",
+        "dev/adr/ADR-0.8.37-group-aware-bounded-grouping.md",
         "dev/interfaces/rust.md",
         "dev/requirements.md"
       ],
       "implementation_witness": [
         "scripts/check-architecture-authority.py",
+        "src/rust/crates/fathomdb-engine/src/evidence_pack.rs",
         "src/rust/crates/fathomdb-engine/src/open.rs",
+        "src/rust/crates/fathomdb-engine/src/query_vector.rs",
         "src/rust/crates/fathomdb-schema/src/lib.rs"
       ],
       "evidence_only": []
@@ -131,16 +158,23 @@
       "path": "dev/design/mcp-adapter/design.md",
       "profile": "current",
       "semantic_authority": [
+        "dev/adr/ADR-0.8.28-vector-compatibility-open-policy.md",
         "dev/adr/ADR-0.8.32-caller-scope-isolation.md",
         "dev/adr/ADR-0.8.32-durability-sync-mode-and-power-loss-oracle.md",
         "dev/adr/ADR-0.8.32-frozen-read-additive-stability-and-evidence-eligibility.md",
         "dev/adr/ADR-0.8.32-mcp-read-write-and-distribution.md",
+        "dev/adr/ADR-0.8.37-bounded-ce-observations-windows.md",
+        "dev/adr/ADR-0.8.37-group-aware-bounded-grouping.md",
         "dev/interfaces/mcp.md"
       ],
       "implementation_witness": [
+        "src/rust/crates/fathomdb-mcp/src/grouped.rs",
         "src/rust/crates/fathomdb-mcp/src/lib.rs",
+        "src/rust/crates/fathomdb-mcp/tests/ce_controls.rs",
+        "src/rust/crates/fathomdb-mcp/tests/grouped_search.rs",
         "src/rust/crates/fathomdb-mcp/tests/manifest.rs",
         "src/rust/crates/fathomdb-mcp/tests/mcp_lifecycle_leaks.rs",
+        "src/rust/crates/fathomdb-mcp/tests/slice50_query_vector.rs",
         "src/rust/crates/fathomdb-mcp/tests/startup_conflicts.rs"
       ],
       "evidence_only": []
@@ -244,13 +278,18 @@
         "dev/adr/ADR-0.8.25-compact-source-evidence.md",
         "dev/adr/ADR-0.8.25-eligibility-and-frozen-reads.md",
         "dev/adr/ADR-0.8.25-frozen-pagination-and-operational-state.md",
+        "dev/adr/ADR-0.8.28-vector-compatibility-open-policy.md",
         "dev/adr/ADR-0.8.32-frozen-read-additive-stability-and-evidence-eligibility.md",
         "dev/adr/ADR-0.8.37-bounded-ce-observations-windows.md",
+        "dev/adr/ADR-0.8.37-group-aware-bounded-grouping.md",
         "dev/interfaces/rust.md"
       ],
       "implementation_witness": [
         "src/rust/crates/fathomdb-engine/src/ce_observation.rs",
+        "src/rust/crates/fathomdb-engine/src/collapse/tests.rs",
         "src/rust/crates/fathomdb-engine/src/lib.rs",
+        "src/rust/crates/fathomdb-engine/src/query_vector.rs",
+        "src/rust/crates/fathomdb-engine/src/rerank/grouped.rs",
         "src/rust/crates/fathomdb-engine/src/rerank/observed.rs",
         "src/rust/crates/fathomdb-engine/tests/test_hooks_core/slice18_retrieval_result_limits.rs"
       ],
@@ -261,10 +300,14 @@
       "profile": "current",
       "semantic_authority": [
         "dev/adr/ADR-0.6.0-vector-index-location.md",
-        "dev/adr/ADR-0.8.36-path-a-vector-storage.md"
+        "dev/adr/ADR-0.8.28-vector-compatibility-open-policy.md",
+        "dev/adr/ADR-0.8.36-path-a-vector-storage.md",
+        "dev/adr/ADR-0.8.37-group-aware-bounded-grouping.md"
       ],
       "implementation_witness": [
+        "src/rust/crates/fathomdb-engine/src/packed_vector/grouped.rs",
         "src/rust/crates/fathomdb-engine/src/packed_vector/mod.rs",
+        "src/rust/crates/fathomdb-engine/src/query_vector.rs",
         "src/rust/crates/fathomdb-engine/tests/test_hooks_search_eval/vector_contracts.rs",
         "src/rust/crates/fathomdb-vector-simd/src/lib.rs"
       ],

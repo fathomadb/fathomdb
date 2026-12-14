@@ -27,10 +27,21 @@ authoritative:
   `doctor` verbs (including authorized non-lossy `recompute-mean` and `compact`)
   across five CLI roots (`doctor`, `recover`, `migrate`, `export`, `import`)
   per `ADR-0.8.26 #55` and `ADR-0.8.34 #104`.
+- **`AC-074` (Rust facade governed surface):** The original `17`-type `0.8.0`
+  Rust facade allowlist is superseded by the live `61`-type
+  `GOVERNED_SURFACE_ALLOWLIST` in
+  `src/rust/crates/fathomdb/tests/governed_surface.rs` (including Slice 50's
+  `QueryVectorInput` and `QueryVectorRepresentation`).
 - **`AC-079` (governed surface allowlist):** The original `30`-member `0.6.0`
   allowlist baseline is superseded by `scripts/governed-surface-pin.json`
-  (`105` allowlist members / `63` live governed operations under owner-approved
-  G2-S40A seq-429, with the exact two-package-helper surface reviewed before RED).
+  (`105` allowlist members / `63` live governed operations, `5` core, `5`
+  `recovery_denylist`, `2` `runtime_controls`, `49` shared error classes,
+  pinned at `468744b8f` with `0` byte delta through Slice 50).
+- **Schema `41` Path A vector storage (`AC-044`, `AC-055`, `AC-066`):** Historical
+  `vec0` / `sqlite-vec` wording in locked `0.6.0` criteria is superseded by
+  pure-Rust packed-BLOB `_fathomdb_vector_*` tables per `ADR-0.8.36 #105`
+  (default SDK builds ship zero `sqlite-vec`; pre-41 `vec0` stores fail closed
+  with `IncompatibleSchemaVersionError` directing offline `fathomdb migrate`).
 
 Format:
 
@@ -770,7 +781,7 @@ grant, the live layers are an environmental downgrade and never a pass.
 
 **Requirement ref:** REQ-040
 **Test id:** T-044
-**Assertion:** `fathomdb recover --accept-data-loss --rebuild-projections --json` against a DB whose FTS5 + vec0 shadow tables have been corrupted with a P-AC044-SENTINEL-LEN random per-test sentinel produces correct FTS5 + vector results AND post-recovery shadow-table page bytes contain zero occurrences of the sentinel.
+**Assertion:** `fathomdb recover --accept-data-loss --rebuild-projections --json` against a DB whose FTS5 + vec0 *(Schema 41 Path A: `_fathomdb_vector_*`)* shadow/projection tables have been corrupted with a P-AC044-SENTINEL-LEN random per-test sentinel produces correct FTS5 + vector results AND post-recovery projection page bytes contain zero occurrences of the sentinel.
 **Measurement:** Seed DB; corrupt shadow tables with 16-byte random sentinel; run `fathomdb recover --accept-data-loss --rebuild-projections --json`; assert correct query results; grep raw shadow-table pages for sentinel; assert zero matches.
 **Fixture:** sentinel-corruption fixture.
 
@@ -907,6 +918,11 @@ grant, the live layers are an environmental downgrade and never a pass.
 **Fixture:** dry-run-with-injected-failure (test-plan.md fixture spec — pending; release-finalize script name pending in release-policy.md).
 
 ## AC-055: `sqlite-vec` validated at open with vector rows present
+
+> **Historical pre-Schema-41 criterion:** Superseded on Schema `41` by Path A
+> pure-Rust `_fathomdb_vector_*` storage (`ADR-0.8.36 #105`); default SDK builds
+> ship zero `sqlite-vec`, and legacy pre-41 `vec0` stores fail closed at open
+> with `IncompatibleSchemaVersionError` directing offline `fathomdb migrate`.
 
 **Requirement ref:** REQ-051
 **Test id:** T-055
@@ -1079,7 +1095,7 @@ Added 2026-05-02 as an HITL amendment to the locked corpus per
 
 **Requirement ref:** REQ-062
 **Test id:** T-066
-**Assertion:** A stub embedder returning a vector of length `dim - 1` (where `dim` is the configured embedder dimension) causes the in-flight write to fail with `EmbedderDimensionMismatchError`; the vec0 partition table for the affected source has zero new rows after rollback; a follow-up write with a correct-length vector succeeds.
+**Assertion:** A stub embedder returning a vector of length `dim - 1` (where `dim` is the configured embedder dimension) causes the in-flight write to fail with `EmbedderDimensionMismatchError`; the vec0 *(Schema 41 Path A: `_fathomdb_vector_*`)* storage for the affected source has zero new rows after rollback; a follow-up write with a correct-length vector succeeds.
 **Measurement:** Open engine with stub embedder; submit one write; assert exception class; query `SELECT count(*)` against vec0 partition for the source rowid; assert unchanged. Replace stub with correct-dim variant; submit write; assert success.
 **Fixture:** dimension-mismatch stub embedder (test-plan.md fixture spec — pending).
 
@@ -1287,6 +1303,22 @@ Every REQ in `requirements.md` has ≥1 AC:
 | REQ-068  | AC-082a/b/c/d           |
 | R-20-AC | AC-079                |
 | R-20-E1, R-20-E5 | AC-080       |
+| R37-SCORES | AC37-SCORES        |
+| R37-LONG | AC37-LONG            |
+| R37-CPU | AC37-CPU              |
+| R37-EVIDENCE | AC37-EVIDENCE-MAP |
+| R37-EVIDENCE-BUDGET | AC37-EVIDENCE-BUDGET |
+| R37-EVIDENCE-AUTH | AC37-EVIDENCE-RESOLVE |
+| R37-EVIDENCE-CE | AC37-EVIDENCE-CE-MAP |
+| R37-GROUP | AC37-GROUP-COLLECT  |
+| R37-GROUP-BOUND | AC37-GROUP-BOUND |
+| R37-GROUP-FROZEN | AC37-GROUP-FROZEN |
+| R37-THIN-QUERY | AC37-THIN-QUERY |
+| R37-THIN-VALIDATE | AC37-THIN-VALIDATE |
+| R37-THIN-STATE | AC37-THIN-STATE |
+| R37-THIN-FROZEN | AC37-THIN-FROZEN |
+| R37-GRAPH-CONTROL, R37-ATTRIBUTION-CONTROL, R37-RISK-CURVE, R37-READY-CHECKPOINT, R37-INT8-COMPARAND | AC37-S60-DISP (non-blocking dispositions) |
+| R37-QUAL-VERSION, R37-QUAL-TRACE, R37-QUAL-DESIGN, R37-QUAL-CUDA, R37-QUAL-REVIEW | AC37-QUAL-VERSION, AC37-QUAL-TRACE, AC37-QUAL-DESIGN, AC37-QUAL-CUDA, AC37-QUAL-REVIEW |
 
 ## Lock-blocking dependencies
 
@@ -1466,16 +1498,27 @@ observations for each binding, bound to the installed artifact digests.
 **Fixture:** trusted CUDA runner with a selected-device UUID and explicit CPU
 policy for Python and npm consumers.
 
-## 0.8.37 exact evidence packaging acceptance
+## 0.8.37 release acceptance and dispositions
 
-| Criterion | Requirement | Witness |
-| --- | --- | --- |
-| AC37-EVIDENCE-MAP | R37-EVIDENCE | `exact_utf8_span_and_framing_are_in_the_byte_budget`; `property_unicode_source_and_rendered_map_roundtrip` |
-| AC37-EVIDENCE-BUDGET | R37-EVIDENCE-BUDGET | `omit_whole_spans_continue_later_and_keep_positional_duplicate_labels`; `hard_arity_identity_and_body_admission_is_not_render_admission`; `closed_json_codec_keeps_decimal_source_offsets_and_refuses_bad_types` |
-| AC37-EVIDENCE-RESOLVE | R37-EVIDENCE-AUTH | `real_db_authorized_frozen_duplicate_resolution_then_erasure_refusal`; `real_derived_source_mapping_and_foreign_frozen_authority_are_separate` |
-| AC37-EVIDENCE-CE-MAP | R37-EVIDENCE-CE | `ce_mapping_translates_only_exact_resolved_source_bytes`; `ce_metadata_admission_includes_winner_hash_even_for_unmappable_inputs` |
+| Criterion | Requirement | Slice | Candidate passing test witness / disposition |
+| --- | --- | --- | --- |
+| `AC37-SCORES` | `R37-SCORES` | 20 | `fathomdb-engine/src/rerank/tests.rs::a_successful_batch_returns_its_logits`, `an_ordinary_batch_failure_keeps_the_per_pair_neutral_fallback`; `src/python/tests/test_ce_observations.py::test_ce_observations_disabled_scores_are_not_fabricated`; `src/ts/tests/ce-observations.test.ts` (`CE receipts preserve disabled status...`); `fathomdb-mcp/tests/ce_controls.rs::ce_controls_are_explicitly_refused_by_real_handler_before_search` |
+| `AC37-LONG` | `R37-LONG` | 20 | `fathomdb-embedder/src/ce_windows/tests.rs::ce_windows_sample_uniform_original_spans_and_do_not_mutate_head_tokenizer`, `ce_windows_unicode_spans_recover_original_substrings_with_full_packed_fit`, `ce_windows_refuse_every_declared_preparation_bound`; `fathomdb/tests/reexports.rs::ce_observation_and_window_types_resolve_through_facade`; `src/python/tests/test_ce_observations.py::test_ce_short_fit_winner_is_exact_original_body_on_all_routes`; `src/ts/tests/ce-observations.test.ts` (`CE short-fit winner uses exact original UTF-8 body...`) |
+| `AC37-CPU` | `R37-CPU` | 30 | Fixed 4-setting × 3-store 1k study completed (`dev/plans/0.8.37/slice-30/{results.md,verification.json}`: `L2 = 0`, 12/12 reopen probes, 14,400 SDK calls); **production defaults and model identity unchanged** due to explicit promotion barriers |
+| `AC37-EVIDENCE-MAP` | `R37-EVIDENCE` | 40A | `fathomdb-engine/tests/slice40a_evidence_pack.rs::exact_utf8_span_and_framing_are_in_the_byte_budget`, `property_unicode_source_and_rendered_map_roundtrip`; `src/python/tests/test_slice40a_evidence_pack.py::test_property_source_rendered_roundtrip` |
+| `AC37-EVIDENCE-BUDGET` | `R37-EVIDENCE-BUDGET` | 40A | `fathomdb-engine/tests/slice40a_evidence_pack.rs::omit_whole_spans_continue_later_and_keep_positional_duplicate_labels`, `hard_arity_identity_and_body_admission_is_not_render_admission`, `closed_json_codec_keeps_decimal_source_offsets_and_refuses_bad_types`; `fathomdb-sdk/tests/slice40a_evidence_pack.rs::approved_stateless_functions_and_value_types_resolve_through_application_sdk` |
+| `AC37-EVIDENCE-RESOLVE` | `R37-EVIDENCE-AUTH` | 40A | `fathomdb-engine/tests/slice40a_evidence_pack.rs::real_db_authorized_frozen_duplicate_resolution_then_erasure_refusal`, `real_derived_source_mapping_and_foreign_frozen_authority_are_separate`; `src/python/tests/test_slice40a_evidence_pack.py::test_real_frozen_resolver_and_erasure_keep_authority` |
+| `AC37-EVIDENCE-CE-MAP` | `R37-EVIDENCE-CE` | 40A | `fathomdb-engine/tests/slice40a_evidence_pack.rs::ce_mapping_translates_only_exact_resolved_source_bytes`, `ce_metadata_admission_includes_winner_hash_even_for_unmappable_inputs`; `src/ts/tests/slice40a-evidence-pack.test.ts` (`CE adapter maps verified exact bytes...`) |
+| `AC37-GROUP-COLLECT` | `R37-GROUP` | 40B | `fathomdb-engine/src/collapse/tests.rs::layer_collector_prioritizes_first_children_and_exports_metric_order`; `fathomdb-sdk/tests/slice40_bounded_grouping.rs::lexical_duplicate_skew_preserves_b_and_c_beyond_the_old_shortlist`, `limit_counts_rows_and_missing_records_are_distinct_singletons`, `numeric_tags_boolean_and_signed_zero_have_the_locked_identity`; `src/python/tests/test_slice40b_grouping.py::test_collapse_codec_is_closed_and_preserves_utf8`; `src/ts/tests/slice40b-grouping.test.ts` |
+| `AC37-GROUP-BOUND` | `R37-GROUP-BOUND` | 40B | `fathomdb-engine/src/collapse/tests.rs::bounded_collector_never_retains_more_than_capacity_or_internal_quota`, `amended_vector_traversal_status_is_truthful_boolean_with_withheld_counts`; `fathomdb-sdk/tests/slice40_bounded_grouping.rs::undeclared_key_and_grouped_graph_refuse_instead_of_ignoring_the_option`; `fathomdb-mcp/tests/grouped_search.rs::grouped_collapse_input_validation_schema_and_output_contract` |
+| `AC37-GROUP-FROZEN` | `R37-GROUP-FROZEN` | 40B | `fathomdb-sdk/tests/slice40_bounded_grouping.rs::reusable_frozen_eligibility_can_change_collapse_and_zero_ce_ignores_large_pool`; `fathomdb-mcp/tests/grouped_search.rs::grouped_continuation_refuses_managed_write_erase_and_epoch_drift`, `grouped_continuation_refuses_raw_ownerless_fts_rowid_swap_with_unchanged_visibility`; `src/python/tests/test_slice40b_grouping.py::test_grouping_routes_refusals_and_reusable_frozen_context` |
+| `AC37-THIN-QUERY` | `R37-THIN-QUERY` | 50 | `fathomdb-engine/tests/slice50_query_vector.rs::provider_capture_reopen_none_equality_uncentered_and_mean_pinned_both_quant_modes`, `slice30_observer_records_not_run_precomputed_query_vector_without_dispatch`; `fathomdb-sdk/tests/slice50_query_vector.rs::sdk_default_embedder_capture_matches_reopen_none_equality`; `fathomdb-mcp/tests/slice50_query_vector.rs::default_embedder_capture_and_provider_free_reopen_match_exactly`; `src/python/tests/test_slice50_query_vector.py::test_real_db_provider_free_matches_provider_baseline_collapse_and_backlog`; `src/ts/tests/slice50-query-vector.test.ts` |
+| `AC37-THIN-VALIDATE` | `R37-THIN-VALIDATE` | 50 | `fathomdb-engine/tests/slice50_query_vector.rs::fail_closed_validation_refusals_perform_zero_vector_scans`, `corrupt_profile_mean_and_null_mean_above_threshold_return_storage_before_scan`; `fathomdb-mcp/tests/slice50_query_vector.rs::query_vector_schema_validation_and_fail_closed_refusals_without_leaks`, `stored_non_default_cohort_refuses_fail_closed_without_leaks`; `src/python/tests/test_slice50_query_vector.py::test_property_negative_zero_canonicalization_and_idempotence`, `test_property_norm_tolerance_boundary_and_no_silent_renormalization` |
+| `AC37-THIN-STATE` | `R37-THIN-STATE` | 50 | `fathomdb-engine/tests/slice50_query_vector.rs::zero_durable_mutation_and_preexisting_blocked_backlog_truthfulness` |
+| `AC37-THIN-FROZEN` | `R37-THIN-FROZEN` | 50 | `fathomdb-engine/tests/slice50_query_vector.rs::frozen_reuse_trigger_bypass_tampering_evidence_binding_and_precedence`; `fathomdb-sdk/tests/slice50_query_vector.rs::sdk_query_vector_validation_and_frozen_evidence_precedence`; `fathomdb-mcp/tests/slice50_query_vector.rs::frozen_and_grouped_query_vector_refuse_post_mint_mean_vec_drift_without_leaks`, `grouped_and_frozen_query_vector_refuse_post_mint_managed_write_drift` |
+| `AC37-S60-DISP` | `R37-GRAPH-CONTROL`, `R37-ATTRIBUTION-CONTROL`, `R37-RISK-CURVE`, `R37-READY-CHECKPOINT`, `R37-INT8-COMPARAND` | 60 | **Non-blocking dispositions (zero product code modified):** `experiments/tests/test_slice60_checkpoints.py` (7 tests) + `$0` offline receipts in `data/0.8.37/slice-60/` (`60A` `INCONCLUSIVE`, `60B-1` packaging `PASS` / answer-quality `UNAVAILABLE`, `60B-2` primary `win_4` `INCONCLUSIVE` / diagnostic `win_2` `PASS`, `60C` `UNMET`, `60D` `UNAVAILABLE` / `NO_GO_FOR_0_8_37_PRODUCTION_INTEGRATION`) |
+| `AC37-QUAL-VERSION`, `AC37-QUAL-TRACE`, `AC37-QUAL-DESIGN`, `AC37-QUAL-CUDA`, `AC37-QUAL-REVIEW` | `R37-QUAL-*` | 70 | Part A version/public-surface checks (`scripts/set-version.sh --check-files`, `scripts/check-public-doc-truth.py`, `scripts/generate-public-docs.py --check`, `scripts/check-sdk-surface-parity.py`, `scripts/check-governed-surface-pin.sh`), Part B engineering-doc/catalog/CUDA closure checks (`scripts/agent-lint-md.sh`, `scripts/check-architecture-authority.py`, `scripts/check-design-lifecycle.py`, `scripts/check-traceability-contracts.py`, `scripts/check-agents-md-paths.py`, `scripts/check-release-state-views.sh`, `scripts/check-release-contract-truth.py`), full `scripts/agent-verify.sh` + `scripts/check-low-core-concurrency.sh`, and dedicated independent read-only adversarial review |
 
-Rust witnesses live in `fathomdb-engine/tests/slice40a_evidence_pack.rs`;
-Python `test_slice40a_evidence_pack.py` and TypeScript
-`slice40a-evidence-pack.test.ts` exercise owned native SDK parity and real DBs.
-No attribution, grounding, latency or RSS improvement follows from these tests.
+Mechanical correctness tests do not claim held-out answer-quality, attribution,
+or unmeasured throughput improvements; empirical outcomes remain honestly
+labeled in Slice 30 and Slice 60 receipts.

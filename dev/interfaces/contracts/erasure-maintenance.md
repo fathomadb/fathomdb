@@ -1,7 +1,7 @@
 ---
 title: Erasure, Purge & Maintenance Contract
-date: 2026-12-08
-target_release: 0.8.36
+date: 2026-12-14
+target_release: 0.8.37
 desc: Cross-language contract for purge, erase_source, explicit physical-erasure maintenance, Day-2 backup/compact, and recovery-denylist exclusion
 blast_radius: fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-cli
 status: locked

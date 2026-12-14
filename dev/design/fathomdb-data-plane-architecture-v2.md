@@ -3,13 +3,13 @@ title: FathomDB data-plane architecture v2
 status: ACTIVE
 architecture_version: 2.2
 implementation_status: active source authority for the integrated profile
-target_release: 0.8.36
+target_release: 0.8.37
 baseline: dev/design/fathomdb-data-plane-architecture-v1.md
 approval_status: APPROVED
 approved_by: 0.8.25 Slice 6 HITL seq-272..274
 activation_gate: 0.8.25 Slice 7 S7-07 GREEN
 activated_on: 2026-09-02
-last_reconciled: 2026-12-08 0.8.36 post-Slice-51 reconciliation (14 workspace members, Schema 41 Path A live, 40 TABLE_MANIFEST tables, 60 governed ops, standing migration + Day-2 maintenance)
+last_reconciled: 2026-12-14 0.8.37 Slice 70 reconciliation (14 workspace members, Schema 41 Path A live, 40 TABLE_MANIFEST tables, 20 vis-trigger tables / 60 triggers, 63 governed ops / 105 allowlist, 49 error classes, 61 facade types, O8/O1 CE, 40A evidence pack, O4 bounded grouping, S50 precomputed query input)
 ---
 
 # FathomDB data-plane architecture v2
@@ -46,10 +46,13 @@ The current Rust workspace has **fourteen** members: `fathomdb`, `fathomdb-sdk`,
 the publishable `fathomdb-mcp` binary, the internal `fathomdb-tc5-benchmark`, and
 `fathomdb-inspector` (`src/inspector/`). The dedicated
 Rust application SDK is a peer of the Python and TypeScript SDKs, with the
-60 live governed operation endpoints (`99` allowlist members in
-`scripts/governed-surface-pin.json`) across `Engine` (including hot `backup`
-and bounded `compact` per `ADR-0.8.34 #104`), `read`, `graph`, `admin` and
-root-level `rerank`. The standalone `embed_batch_cls` and explicit `release_models` operations
+63 live governed operation endpoints (`105` allowlist members in
+`scripts/governed-surface-pin.json`, `5` core, `5` `recovery_denylist`, `2`
+`runtime_controls`, `49` shared error classes, and `61` governed `fathomdb`
+facade types) across `Engine` (including hot `backup`, bounded `compact` per
+`ADR-0.8.34 #104`, and batch `erase_sources`), `read`, `graph`, `admin`, and
+package-level helpers (`rerank`, `pack_context`, `pack_evidence`,
+`map_ce_winner_to_evidence`). The standalone `embed_batch_cls` and explicit `release_models` operations
 remain outside that signed map. Arguments and defaults follow the accepted
 [Rust SDK translations](../adr/ADR-0.8.27-rust-sdk-parity.md), including the
 TypeScript resolution where Python and TypeScript differ. Calls are
@@ -569,22 +572,60 @@ reuses, amends, or supersedes them.
 Run `python3 scripts/release-current.py` to find the current release state
 and its allocation. The [engineering index](../README.md#where-the-live-work-is)
 links the plan and board conventions. Accepted ADRs and maintained interface
-contracts define semantics. The [.35 release notes](../../docs/release-notes/0.8.35.md)
-describe the latest published registry and Tegra Pages delivery (`v0.8.35`,
-published `2026-12-08`, commit `48bd26010`), while `dev/0.8.36` develops Schema
-`41` Path A ahead of `0.8.36` release-state activation. Historical release notes
-retain their original scope; historical allocations and activation evidence
-remain in their release plans and Git history.
+contracts define semantics. Published `0.8.36` (Schema `41` Path A, `40`
+`TABLE_MANIFEST` tables, `20` visibility-trigger tables / `60` triggers) is the
+latest published release baseline while `dev/0.8.37` prepares the `0.8.37`
+candidate (`O8`/`O1` CE observations/windows, `40A` exact evidence packaging,
+`O4` bounded grouping, and Slice 50 provider-free `QueryVectorInput`).
+Historical release notes retain their original scope; historical allocations
+and activation evidence remain in their release plans and Git history.
 
-## Stateless exact evidence packaging (0.8.37 candidate)
+## 0.8.37 data-plane additions (O8/O1, 40A, O4, precomputed query input)
 
-Authorized evidence resolution remains the existing Engine/frozen boundary.
-After successful resolution, an application can invoke `pack_evidence` or map a
-measured CE-winning artifact-body span to source bytes using the stateless SDK
-helpers. Their shared Rust kernel validates structural source consistency and
-bounded rendering; it does not access SQLite, mint tokens, authenticate supplied
-values or detect later revocation. Byte-identical artifact/evidence text is
-required for CE-source translation. See the
-[shared source-map contract](../interfaces/contracts/graph-evidence.md#stateless-exact-evidence-packaging-0837-candidate).
-No governed Engine operation, storage schema, projection or read admission path
-is added.
+- **O8 CE observations & O1 bounded multi-window CE (Slice 20, `ADR #106`):**
+  `SearchReaderWork` carries opt-in `CeWindowOptions` (`1..=4` original UTF-8
+  windows, `1..=160` whole-query pair budget) into the shared fusion/rerank
+  kernel (`CeQueryContext`), preserving offset-free head-only defaults,
+  recording actual finite raw logits and pre-limit phase populations, and
+  explicitly refusing CE controls on MCP and non-CE lexical routes.
+- **Slice 30 bounded Candle study (defaults unchanged):** Fixed 4-setting ×
+  3-store 1k study verified exact `0.8.36` byte/L2 equivalence (`L2 = 0`,
+  `12/12` reopen probes), while leaving production defaults and model identity
+  unchanged because promotion barriers stayed explicit.
+- **Stateless exact evidence packaging (Slice 40A):** Authorized evidence
+  resolution remains the existing Engine/frozen boundary. After successful
+  resolution, an application can invoke `pack_evidence` or
+  `map_ce_winner_to_evidence` via the stateless SDK helpers (`evidence_pack.rs`).
+  Their shared Rust kernel validates structural source consistency and bounded
+  UTF-8 rendering; it does not access SQLite, mint tokens, authenticate
+  supplied values, or detect later revocation. Byte-identical artifact/evidence
+  text is required for CE-source translation. See the
+  [shared source-map contract](../interfaces/contracts/graph-evidence.md#stateless-exact-evidence-packaging-0837-candidate).
+  No governed Engine operation, storage schema, projection, or read admission
+  path is added.
+- **O4 group-aware bounded grouping (Slice 40B, `ADR #107`):** Opt-in
+  `GroupBySpec` inserts bounded group-diverse collectors (`collapse/`,
+  `packed_vector/grouped.rs`, `rerank/grouped.rs`) before lexical, vector,
+  fusion, and CE cutoffs over active-only `canonical_property_values` keys with
+  at least one reachable filterable class, keeping ungrouped paths unchanged,
+  reporting truthful `domain_complete` / `stop_reason` /
+  `source_domains_complete` with withheld internal counts `null`, and carrying
+  collapse state across reusable `FrozenReadContextV1` requests and MCP
+  continuations (refusing historical grouped views, undeclared keys, and
+  grouped `search_expand*` / `GraphArm`).
+- **Compatible precomputed query input (Slice 50, `ADR #67` Slice 50
+  amendment):** When an existing default-profile dense store (`profile =
+  "default"`, `fathomdb-bge-small-en-v1.5`, pinned revision, `384`-d
+  `uncentered_normalized_f32`) is opened with `EmbedderChoice::None`, callers
+  may supply `QueryVectorInput` on dense/hybrid ordinary, frozen, evidence, and
+  grouped SDK/MCP routes with zero embedder loads/dispatch or durable mutations,
+  `-0.0 -> +0.0` canonicalization, fail-closed validation before scan,
+  `_fathomdb_embedder_profiles` snapshot hashing inside `SERVING_DOMAIN_V4`
+  (Schema `>= 41`), optional `+65 B` `EvidenceRefV1` commitment suffix, and MCP
+  `CanonicalSearch`/`GroupedState` digest binding. Loaded `QueryOnly` mode
+  remains excluded (`R2`/`seq-421`).
+- **Slice 60 empirical checkpoints (non-blocking dispositions):** Offline `$0`
+  checkpoints closed honestly (`60A` `INCONCLUSIVE`, `60B-1` packaging `PASS` /
+  answer-quality `UNAVAILABLE`, `60B-2` primary `win_4` `INCONCLUSIVE` /
+  diagnostic `win_2` `PASS`, `60C` `UNMET`, `60D` `UNAVAILABLE` /
+  `NO_GO_FOR_0_8_37_PRODUCTION_INTEGRATION`) with zero product code modified.

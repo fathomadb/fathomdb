@@ -56,11 +56,14 @@ Per-binding _signatures_ still belong in `interfaces/{python,ts,cli}.md`. This f
 
 Both Python and TypeScript SDK public application-command surfaces MUST equal
 the live canonical-operation set. The raw-byte-pinned signed source remains
-`src/conformance/governed-surface-allowlist.json`; its 69 historical member
-tokens are not rewritten. `src/conformance/governed-operation-parity.json` is
-the executable companion map that groups those tokens into canonical operation
-identities and records each binding's locator and idiomatic runtime spelling.
-The companion currently defines 44 live canonical operations.
+`src/conformance/governed-surface-allowlist.json` (`105` signed allowlist
+spellings, `5` core, `5` `recovery_denylist`, `2` `runtime_controls`, pinned in
+`scripts/governed-surface-pin.json`). `src/conformance/governed-operation-parity.json`
+is the executable companion map that groups those tokens into canonical
+operation identities and records each binding's locator and idiomatic runtime
+spelling. The companion currently defines **`63` live canonical operations**
+(alongside `49` shared error classes and `61` governed `fathomdb` Rust facade
+types).
 
 The executable oracle introspects all governed command locations: package
 exports, `Engine` static and instance methods, and the `admin`, `read`, and

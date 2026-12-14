@@ -41,8 +41,8 @@ default automatic migration) and `REQ-037`/`AC-041` remain intact via companion
 `[project.scripts]` empty).
 Current release-local needs/requirements and accepted measurement replacements
 live in the canonical active release selected by `scripts/release-current.py`
-(currently [`dev/plans/0.8.35/plan.md`](plans/0.8.35/plan.md), with active
-branch development in [`dev/plans/0.8.36/plan.md`](plans/0.8.36/plan.md)).
+(published `0.8.36` / Schema `41` is the latest published baseline; active
+branch development is [`dev/plans/0.8.37/plan.md`](plans/0.8.37/plan.md)).
 Historical migration fixtures do not establish a default automatic upgrade
 path; global acceptance IDs/thresholds in `dev/acceptance.md` are unchanged.
 
@@ -264,9 +264,45 @@ systems:
   without external services; this reinforces the "offline + embedded" posture.
   See sqlite-vec overview: <https://builders.mozilla.org/project/sqlite-vec/>
 
-## 0.8.37 exact evidence packaging need
+## 0.8.37 release needs and dispositions
 
-**N37-EVIDENCE:** SDK callers need bounded prompt excerpts whose rendered bytes
-map exactly to immutable resolved source revision/ranges, without confusing
-presentation labels, CE artifact-body spans or packaging with authorization or
-answer quality. The stateless helper remains independent of grouped retrieval.
+- **N37-SCORES / N37-LONG (Slice 20 — O8/O1, shipped):** Callers need actual
+  finite cross-encoder raw logits, truthful inference/fallback status, pre-limit
+  phase populations, and opt-in bounded multi-window CE scoring (`1..=4`
+  original-byte windows, `1..=160` whole-query pair budget) with deterministic
+  earliest-span ties and exact body/revision witnesses while keeping default
+  offset-free head-only scoring unchanged.
+- **N37-CPU (Slice 30 — Candle profiling/tuning, completed with defaults
+  unchanged):** Callers need measured, identity-preserving CPU embedding
+  throughput/latency receipts without silent vector drift. The bounded 4-setting
+  × 3-store study completed with exact byte/L2 equivalence (`L2 = 0`), but
+  promotion barriers (drain eligibility, mixed CE burst p95, null memory
+  ceiling) stayed explicit, so no production default or model identity changed.
+- **N37-EVIDENCE (Slice 40A — exact evidence packaging, shipped):** SDK callers
+  need bounded prompt excerpts whose rendered bytes map exactly to immutable
+  resolved source revision/ranges, without confusing presentation labels, CE
+  artifact-body spans or packaging with authorization or answer quality. The
+  stateless helper remains independent of grouped retrieval.
+- **N37-GROUP (Slice 40B — O4 group-aware bounded grouping, shipped):** Callers
+  need useful group diversity over typed declared property keys (`GroupBySpec`,
+  active-only CPV authority, bounded key/candidate memory, truthful
+  `domain_complete` / `stop_reason` / `source_domains_complete` completion)
+  before arm/fusion/CE truncation, without claiming unconditional exhaustive
+  Exact-mode guarantees ([`ADR-0.8.37-group-aware-bounded-grouping.md`](adr/ADR-0.8.37-group-aware-bounded-grouping.md)).
+- **N37-THIN (Slice 50 — compatible precomputed query input, shipped):** Callers
+  opening an existing supported default-profile dense store with
+  `EmbedderChoice::None` need to supply a compatible `QueryVectorInput`
+  (`384`-d `uncentered_normalized_f32`) for provider-free dense/hybrid search
+  with zero embedder loads or mutations, cryptographic frozen/evidence/MCP
+  binding, and fail-closed validation (loaded `QueryOnly` mode remains excluded
+  by `R2`/`seq-421`; [`ADR-0.8.28-vector-compatibility-open-policy.md`](adr/ADR-0.8.28-vector-compatibility-open-policy.md)
+  Slice 50 amendment).
+- **N37-GRAPH & empirical checkpoints (Slice 60 — non-blocking dispositions, no
+  engine feature added):** Adapter-first graph (`60A` -> `INCONCLUSIVE`),
+  span attribution/packaging (`60B-1` -> packaging `PASS`, answer-quality
+  `UNAVAILABLE` at `$0`), R3 risk/coverage (`60B-2` -> primary `win_4`
+  `INCONCLUSIVE`, diagnostic `win_2` `PASS`, no engine abstention verdict),
+  10k/300s readiness (`60C` -> `UNMET`, `7,808/10,000` at `300.00s`), and
+  standalone int8 ORT pilot (`60D` -> `UNAVAILABLE`,
+  `NO_GO_FOR_0_8_37_PRODUCTION_INTEGRATION`) closed honestly without modifying
+  product code.

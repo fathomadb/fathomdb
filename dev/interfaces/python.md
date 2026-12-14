@@ -80,7 +80,8 @@ owned by [`dev/interfaces/contracts/`](README.md):
     `attach_logging_handler` (binding-owned delivery worker detached before
     native close; see [`bindings.md`](../design/bindings.md)).
   - Package-level helpers: `rerank`, `pack_context`, `encode_round_body`,
-    `decode_round_body`, `context_item_from_hit`, `release_models`.
+    `decode_round_body`, `context_item_from_hit`, `pack_evidence`,
+    `map_ce_winner_to_evidence`, `release_models`.
 
 ## 3. Python error hierarchy (`49` shared classes + panic)
 

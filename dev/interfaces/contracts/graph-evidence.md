@@ -1,7 +1,7 @@
 ---
 title: Graph Traversal, Frozen Reads & Evidence Contract
-date: 2026-12-09
-target_release: 0.8.36
+date: 2026-12-14
+target_release: 0.8.37
 desc: Cross-language contract for graph.{expand,neighbors,search_expand}, historical as_of graphs, freeze_read_context, partitioned additive stability, and ranked/graph evidence resolution
 blast_radius: fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-mcp
 status: locked

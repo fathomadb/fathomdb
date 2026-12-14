@@ -1,7 +1,7 @@
 ---
 title: Engine Subsystem Design
-date: 2026-11-26
-target_release: 0.8.32
+date: 2026-12-14
+target_release: 0.8.37
 desc: Current open, connection, write, projection, cursor, identity, and close design
 blast_radius: fathomdb-engine runtime/writer/reader; interfaces/*.md; requirements and acceptance engine intersections
 status: ACTIVE
@@ -17,7 +17,7 @@ Public language spelling remains in `dev/interfaces/`; error variants remain in
 
 ## Open path
 
-Public 0.8.36 open is `CurrentOnly` by default (with opt-in
+Public `0.8.36`/`0.8.37` open is `CurrentOnly` by default (with opt-in
 `OpenOptions::create_if_missing` defaulting to `true`; setting `false` refuses
 missing or zero-length paths with `DatabaseNotFound` before embedder/CUDA
 initialization and without creating lock/database files). A missing or
@@ -29,7 +29,14 @@ tables); every other version returns `IncompatibleSchemaVersion` before product
 mutation. Standing upgrades from `37..=40 -> 41` run offline via `fathomdb
 migrate` (`legacy-vec0-migrate`, `ADR #104` + `ADR #105` `H2` carve-out);
 in-process SDK opt-in `migrate = true` refuses `< 41` stores with
-`IncompatibleSchemaVersion` directing callers to `fathomdb migrate`.
+`IncompatibleSchemaVersion` directing callers to `fathomdb migrate`. In
+`0.8.37` (Slice 50, `ADR #67` amendment), opening an existing supported
+default-profile dense store with `EmbedderChoice::None` remains read-only with
+respect to embedder profiles (never enrolling or mutating profiles or means)
+while permitting compatible `QueryVectorInput` dense/hybrid queries;
+`SERVING_DOMAIN_V4` hashes `_fathomdb_embedder_profiles` (`profile = 'default'`)
+for Schema `>= 41` so managed or raw-SQL profile/mean mutations surface as
+`StateDrifted`.
 
 Admission canonicalizes the database namespace, acquires the persistent
 sidecar lock, configures SQLite for WAL operation without

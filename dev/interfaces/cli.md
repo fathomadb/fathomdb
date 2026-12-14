@@ -1,15 +1,15 @@
 ---
 title: CLI Public Interface
-date: 2026-12-08
-target_release: 0.8.36
-desc: Current 0.8.36 operator CLI surface (doctor, recover, migrate, export, import, exit codes, JSON wrapping)
+date: 2026-12-14
+target_release: 0.8.37
+desc: Current 0.8.37 operator CLI surface (doctor, recover, migrate, export, import, exit codes, JSON wrapping)
 blast_radius: src/rust/crates/fathomdb-cli/src/lib.rs; dev/design/recovery.md; dev/design/errors.md
 status: locked
 ---
 
 # CLI Interface
 
-Public CLI surface for the `0.8.36` operator binary (`fathomdb`). Recovery
+Public CLI surface for the `0.8.37` operator binary (`fathomdb`). Recovery
 semantics are owned by [`recovery.md`](../design/recovery.md); shared open,
 erasure, and error theory live in [`contracts/open-config.md`](contracts/open-config.md),
 [`contracts/erasure-maintenance.md`](contracts/erasure-maintenance.md), and
@@ -95,7 +95,7 @@ writing output; `dump-mutations` exits `0` on empty/unknown collections with
 `unerasable_rows > 0` (`_legacy:pre-0.8.20` is erasable via CLI recovery and is
 not an issue).
 
-### `doctor gpu` contract (Slice 70)
+### `doctor gpu` contract (0.8.23 Slice 70)
 
 `doctor gpu` emits one canonical compact stdout JSON object with keys in exact
 order: `schema_version` (`"fathomdb.doctor.gpu.v1"`), `policy`, `cuda_compiled`,

@@ -1,7 +1,7 @@
 ---
 status: ACTIVE
 scope: post-0.8.36
-updated: 2026-12-10
+updated: 2026-12-14
 ---
 
 # FathomDB Roadmap
@@ -32,13 +32,22 @@ decision.
   admission fix. See [0.8.36 plan](plans/0.8.36/plan.md),
   [state](plans/release-state-0.8.36.json), and
   [board](plans/runs/STATUS-0.8.36.md).
-- **Next proposed public release (`0.8.37`):** Retrieval quality, attribution,
-  and CPU embedding acceleration — long-document, multi-hop & multi-session
-  recall (`O1` opt-in bounded Best-Window CE + winning UTF-8 byte span, `O4`
-  `collapse_by`/`max_per_group`, relevance-interleaved `graph.expand`), compact
-  ID-tagged span packaging, `O8` raw CE logits/pool stats, and CPU neural
-  embedding acceleration + `EmbedderMode::QueryOnly` over `0.8.36`'s `&[f32]`
-  seam. See [0.8.37 scope](plans/0.8.37/scope.md).
+- **Active release candidate (`0.8.37`, Schema `41` unchanged):** Retrieval
+  precision, bounded grouping, exact evidence packaging, and provider-free
+  precomputed queries: `O8` actual raw CE logits/pool stats & `O1` opt-in
+  bounded Best-Window CE (`ADR #106`, Slice 20), bounded Candle CPU study with
+  unchanged production defaults (Slice 30), stateless exact UTF-8 evidence
+  packaging `pack_evidence` / `map_ce_winner_to_evidence` (Slice 40A), `O4`
+  group-aware bounded grouping `GroupBySpec` (`ADR #107`, Slice 40B), and
+  compatible default-profile `QueryVectorInput` under `EmbedderChoice::None`
+  (`ADR #67` Slice 50 amendment, Slice 50). Explicitly **excluded** from
+  `0.8.37`: loaded `EmbedderMode::QueryOnly` (`R2`/`seq-421`), exhaustive
+  Exact grouping, production ORT/int8 shipping, and engine graph-ranking
+  changes (Slice 60 checkpoints closed non-blocking: `60A` `INCONCLUSIVE`,
+  `60B-1` packaging `PASS` / answer-quality `UNAVAILABLE`, `60B-2` primary
+  `win_4` `INCONCLUSIVE` / diagnostic `win_2` `PASS`, `60C` `UNMET`, `60D`
+  `UNAVAILABLE` / `NO_GO_FOR_0_8_37_PRODUCTION_INTEGRATION`). See
+  [0.8.37 plan](plans/0.8.37/plan.md) and [0.8.37 scope](plans/0.8.37/scope.md).
 - An open todo does not automatically become roadmap scope. Work enters this
   map only when backed by a schedule, draft scope, or explicit backlog record.
 
@@ -63,7 +72,7 @@ decision.
 | **Next public OSS release** | **Rolled forward** | Public OSS readiness, MkDocs overhaul, architecture guides, CI-tested recipes, and MSRV evaluation ([rolled-forward scope](plans/0.8.33/rolled-forward-public-oss-scope.md)). |
 | **`0.8.35`** | **Published (`v0.8.35`)** | Publishable scale/latency benchmarking (`docs/benchmarks/index.md`), runner upgrades, competitive evaluations on frozen `0.8.34` Schema `40` surface, and 6 pre-1.0 verification hardening harnesses ([plan](plans/0.8.35/plan.md), [status](plans/runs/STATUS-0.8.35.md)). |
 | **`0.8.36`** | **Published (`v0.8.36`)** | Two-phase release (`2026-12-10`, Schema `40 -> 41`): **Phase 1** repo cleanup, residual `fathomdb-engine/tests/` standalone-to-grouped consolidation, targeted `0.8.35` benchmark & security-audit fixes; **Phase 2** **Path A Rust vector storage & SIMD kernel** replacing `sqlite-vec`/`vec0` with normal SQLite packed-`BLOB` tables + published `fathomdb-vector-simd` (`Bin1F32` default + optional `Bin1Sq8F32`), indexed `canonical_property_values` driving on `read.canonical_page`/`read.list`, Python/TS `FilterTerm::Property` parity, and physical-erasure admission fix ([plan](plans/0.8.36/plan.md), [status](plans/runs/STATUS-0.8.36.md)). |
-| **`0.8.37`** | **Proposed** | **Retrieval quality, attribution & CPU embedding acceleration** (built directly on `0.8.36` Path A `&[f32]` seam): **long-document, multi-hop & multi-session retrieval** (opt-in bounded **Best-Window CE + winning UTF-8 byte span** wired to `EP-17`, general `filterable`-property `collapse_by` / `max_per_group` in search, `graph.expand` relevance-interleaved hop scoring), compact ID-tagged span packaging (`resolve_evidence_many` / `EP-17`), `O8` raw un-sigmoided CE logits & rerank-pool summary stats in opt-in `Explanation`/`QueryTrace`, and **CPU neural embedding acceleration** (Candle threading/batching, int8 `ort`/BGE-small CPU profile, `EmbedderMode::QueryOnly` over `&[f32]` seam) ([0.8.37 scope](plans/0.8.37/scope.md)). |
+| **`0.8.37`** | **In Qualification (`dev/0.8.37`)** | **Retrieval precision, bounded grouping, exact evidence packaging & provider-free queries** (Schema `41` unchanged): `O8` actual raw CE logits/pool stats & `O1` opt-in bounded Best-Window CE (`ADR #106`, Slice 20); bounded Candle CPU study with unchanged defaults (Slice 30); stateless exact UTF-8 evidence packaging `pack_evidence` / `map_ce_winner_to_evidence` (Slice 40A); `O4` group-aware bounded grouping `GroupBySpec` (`ADR #107`, Slice 40B); compatible provider-free `QueryVectorInput` under `EmbedderChoice::None` (`ADR #67` Slice 50 amendment, Slice 50); and Slice 60 non-blocking empirical dispositions (`60A` `INCONCLUSIVE`, `60B-1` packaging `PASS` / quality `UNAVAILABLE`, `60B-2` `win_4` `INCONCLUSIVE` / `win_2` `PASS`, `60C` `UNMET`, `60D` `UNAVAILABLE`). Loaded `QueryOnly` (`R2`/`seq-421`), Exact grouping, and production ORT are excluded ([0.8.37 plan](plans/0.8.37/plan.md), [status](plans/runs/STATUS-0.8.37.md)). |
 | **`0.8.38`** | **Proposed** | **Live multi-process operations, Stage 1 replication & bounded WAL checkpointing** (built directly on `0.8.36` Path A without `vec0`): cross-process read-only coexistence (`Engine::open_readonly` / shared reader lock) enabling live out-of-process CLI `doctor safe-export` and concurrent `fathomdb-mcp` reads, Stage 1 single-writer replication (`Engine::backup` snapshots and opt-in Litestream-compatible WAL/checkpoint mode), and coordinated post-`drain()` WAL checkpointing bounding `-wal` growth ([0.8.38 scope](plans/0.8.38/scope.md), [backup & reclamation decisions](notes/production-readiness/hot-backup-and-disk-reclamation-decisions.md)). |
 | **`0.8.39` / `0.9.0`** | **Proposed / Planning** | **Low-latency observability, expanded property filtering & pre-`0.9.0` SDK polish**: low-latency observability (`PR-14` / `Item 8`, hot-path latency-gated), Multi-device Need 1 (`read.catalog()`, expanded structured `properties` filtering including `PropertyPredicate` `in` operator and bounded OR groups on `0.8.36` Path A attrs), plus `PR-15`/`PR-16`/Vercel UI SDK research ([0.8.39 scope](plans/0.8.39/scope.md), [0.9.0 backlog](plans/0.9.0/backlog.md), `seq-404`). |
 | **Post-1.0, pre-2.1** | **Backlog** | **Path B** beyond Path A's `~2–4M` single-partition envelope: **IVF-Flat over SQLite `BLOB`s (Partitioned Path A)** reusing the packed-`BLOB` + Rust SIMD kernel; plus **Multi-device Need 2 Stage 2** (`PR-21` + `PR-19`: transport-agnostic logical delta sync over `DurableAuthority` tables, `replica_id` + HLC, replica-local derived vector/FTS indexes). |

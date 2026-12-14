@@ -1,7 +1,7 @@
 ---
 title: Interface Contracts Index
-date: 2026-12-08
-target_release: 0.8.36
+date: 2026-12-14
+target_release: 0.8.37
 desc: Routing index for FathomDB shared capability contracts, language deltas, CLI, wire, and MCP interfaces
 status: ACTIVE
 ---

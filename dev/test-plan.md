@@ -17,22 +17,24 @@ are owned by accepted [ADRs](adr/ADR-0.6.0-decision-index.md), maintained
 [interfaces](interfaces/README.md) (shared capability contracts under
 `interfaces/contracts/` and thin deltas including [rust.md](interfaces/rust.md)),
 and the [active architecture](design/fathomdb-data-plane-architecture-v2.md).
-The current `0.8.36` workspace admits Schema `41` (Path A packed-BLOB vectors,
-`40`-table `TABLE_MANIFEST`; published `0.8.35` ships Schema `40`) with offline
+The current `0.8.37` workspace (published baseline `0.8.36` / Schema `41`)
+admits Schema `41` (Path A packed-BLOB vectors, `40`-table `TABLE_MANIFEST`,
+`20` visibility-trigger tables / `60` triggers, `63`-op / `105`-allowlist SDK,
+`49` shared error classes, `61` Rust facade types) with offline
 `fathomdb migrate` (`37..=40 -> 41`, CLI-only `legacy-vec0-migrate`) and opt-in
 `Engine.open(..., migrate=True, migrate_backup_dir=...)` (`ADR-0.8.34 #104`,
 amended by `ADR-0.8.36 #105` so `< 41 -> >= 41` upgrades are CLI-only),
 `logical_id`-alone active identity, engine-enforced caller `scope`,
 built-in-provider-or-none admission, hot `Engine.backup()`, bounded
 `Engine.compact()`, streaming `fathomdb.logical-export/v2`, and explicit
-maintenance as documented there. Release `0.8.35` (published `2026-12-08`,
-`48bd26010`) shipped audited cross-platform competitive and SDK/MCP benchmark
-suites (`experiments/`, `tests/experiments/`), and `0.8.36` executes Phase 1
-repo/security/benchmark fixes and engine integration-test consolidation
-(`Slices 10–20`) followed by Phase 2 Path A Rust vector storage and SIMD
-equivalence/verification (`Schema 40 -> 41`, `Slices 30–70`). Current
+maintenance as documented there. Release `0.8.37` adds O8/O1 CE score receipts
+and opt-in bounded multi-window CE (Slice 20), bounded Candle profiling with
+unchanged defaults (Slice 30), stateless exact evidence packaging (Slice 40A),
+O4 group-aware bounded grouping (`ADR-0.8.37 #107`, Slice 40B), compatible
+provider-free `QueryVectorInput` (`ADR-0.8.28 #67` Slice 50 amendment, Slice
+50), and four non-blocking empirical checkpoints (Slice 60). Current
 release-local needs and requirements live in the
-[0.8.36 release plan](plans/0.8.36/plan.md).
+[0.8.37 release plan](plans/0.8.37/plan.md).
 Historical migration fixtures do not establish a general public upgrade path;
 global acceptance IDs and thresholds are unchanged.
 
@@ -284,17 +286,19 @@ external-database exit path, and `fathomdb-inspector`.
 | --- | --- | --- | --- |
 | Benchmark runner, 4 drivers & scoreboards (`R35-01`, `R35-02`) | `sdk.experiment.v2` / `competitive.experiment.v3` schema validation, 2-root identical-treatment-hash repeatability, 60-op SDK vs. 9-tool MCP driver parity, cross-platform RSS, `$0` dry-run + `<= $50` budget guard, and paired bootstrap 95% CIs | `.venv/bin/python -m pytest tests/experiments/test_sdk_benchmark.py tests/experiments/test_sdk_benchmark_v2.py tests/experiments/test_competitive_runner.py tests/experiments/test_competitive_runner_v3.py tests/experiments/test_sdk_python_driver.py tests/experiments/test_sdk_typescript_driver.py tests/experiments/test_mcp_agent_loop.py tests/experiments/test_sdk_registry.py tests/experiments/test_sdk_scoreboard.py`; `cargo test --offline --manifest-path experiments/sdk_drivers/rust/Cargo.toml` | `scripts/agent-test.sh` (`test-program-experiment-harness`, `test-rust-benchmark-driver`) + `.github/workflows/ci.yml` (`verify-fast`) |
 
-## 0.8.37 exact evidence helper verification
+## 0.8.37 Slice 20–70 verification bindings
 
-`AC37-EVIDENCE-MAP`, `AC37-EVIDENCE-BUDGET`, `AC37-EVIDENCE-RESOLVE` and
-`AC37-EVIDENCE-CE-MAP` run in
-`src/rust/crates/fathomdb-engine/tests/slice40a_evidence_pack.rs` (Unicode
-property tests and real databases), application SDK
-`src/rust/crates/fathomdb-sdk/tests/slice40a_evidence_pack.rs`, Python
-`src/python/tests/test_slice40a_evidence_pack.py` (Hypothesis), and TypeScript
-`src/ts/tests/slice40a-evidence-pack.test.ts`. Exact additive declaration/stub
-and live-operation conformance remain under the existing SDK parity gates.
-Test IDs are enumerated in [acceptance](acceptance.md#0837-exact-evidence-packaging-acceptance).
-Scoped evidence and final clean candidate/native provenance live in the Slice40A
-verification receipt; source/full-workspace qualification remains distinct from
-these test results. No quality campaign is required for mechanical acceptance.
+| Slice / Feature | Acceptance IDs | Candidate executable test suites & commands | Qualification tier |
+| --- | --- | --- | --- |
+| Slice 20 — O8 CE receipts & O1 bounded multi-window CE | `AC37-SCORES`, `AC37-LONG` | `fathomdb-embedder/src/ce_windows/tests.rs` (7 tests), `fathomdb-engine/src/rerank/tests.rs` (31 tests), `fathomdb/tests/reexports.rs::ce_observation_and_window_types_resolve_through_facade`, `fathomdb-mcp/tests/ce_controls.rs::ce_controls_are_explicitly_refused_by_real_handler_before_search`, `src/python/tests/test_ce_observations.py` (4 tests), `src/ts/tests/ce-observations.test.ts` (3 tests, incl. CE-enabled NAPI) | `scripts/agent-verify.sh` + CE-enabled NAPI |
+| Slice 30 — Bounded Candle study (defaults unchanged) | `AC37-CPU` | Fixed 4-setting × 3-store 1k study receipt (`dev/plans/0.8.37/slice-30/results.md`, `verification.json`: `L2 = 0`, 12/12 reopen probes, 14,400 SDK calls; defaults unchanged) | Bounded study receipt + `scripts/agent-verify.sh` |
+| Slice 40A — Stateless exact evidence packaging | `AC37-EVIDENCE-MAP`, `AC37-EVIDENCE-BUDGET`, `AC37-EVIDENCE-RESOLVE`, `AC37-EVIDENCE-CE-MAP` | `fathomdb-engine/tests/slice40a_evidence_pack.rs` (12 tests, incl. `proptest`), `fathomdb-sdk/tests/slice40a_evidence_pack.rs` (1 test), `src/python/tests/test_slice40a_evidence_pack.py` (9 tests, incl. Hypothesis), `src/ts/tests/slice40a-evidence-pack.test.ts` (6 tests) | `scripts/agent-verify.sh` + SDK parity/pin gates |
+| Slice 40B — O4 group-aware bounded grouping | `AC37-GROUP-COLLECT`, `AC37-GROUP-BOUND`, `AC37-GROUP-FROZEN` | `fathomdb-engine/src/collapse/tests.rs` (28 tests), `fathomdb-sdk/tests/slice40_bounded_grouping.rs` (12 tests), `fathomdb-mcp/tests/grouped_search.rs` (14 tests), `src/python/tests/test_slice40b_grouping.py` (6 tests), `src/ts/tests/slice40b-grouping.test.ts` (3 tests) | `scripts/agent-verify.sh` + 2-core stress + CE NAPI |
+| Slice 50 — Compatible precomputed `QueryVectorInput` | `AC37-THIN-QUERY`, `AC37-THIN-VALIDATE`, `AC37-THIN-STATE`, `AC37-THIN-FROZEN` | `fathomdb-engine/tests/slice50_query_vector.rs` (8 tests), `fathomdb-sdk/tests/slice50_query_vector.rs` (2 tests), `fathomdb-mcp/tests/slice50_query_vector.rs` (6 tests), `src/python/tests/test_slice50_query_vector.py` (6 tests, incl. Hypothesis), `src/ts/tests/slice50-query-vector.test.ts` (3 tests) | `scripts/agent-verify.sh` + 2-core stress + `$0` pilot receipt |
+| Slice 60 — Four bounded empirical checkpoints (non-blocking) | `AC37-S60-DISP` | `experiments/tests/test_slice60_checkpoints.py` (7 tests), `tests/experiments/test_slice20_track1.py`, `tests/experiments/test_slice20_track3.py`; offline `$0` receipts under `data/0.8.37/slice-60/` (`60A` `INCONCLUSIVE`, `60B-1` packaging `PASS` / quality `UNAVAILABLE`, `60B-2` `win_4` `INCONCLUSIVE` / `win_2` `PASS`, `60C` `UNMET`, `60D` `UNAVAILABLE`) | Harness unit tests + empirical receipts (no product code changed) |
+| Slice 70 — Integrated qualification, deep alignment & CUDA closure | `AC37-QUAL-VERSION`, `AC37-QUAL-TRACE`, `AC37-QUAL-DESIGN`, `AC37-QUAL-CUDA`, `AC37-QUAL-REVIEW` | `scripts/set-version.sh --check-files`, `scripts/check-public-doc-truth.py`, `scripts/generate-public-docs.py --check`, `scripts/check-sdk-surface-parity.py`, `scripts/check-governed-surface-pin.sh`, `scripts/agent-lint-md.sh`, `scripts/agent-lint-docs.sh`, `scripts/check-architecture-authority.py`, `scripts/check-design-lifecycle.py`, `scripts/check-traceability-contracts.py`, `scripts/check-agents-md-paths.py`, `scripts/check-release-state-views.sh`, `scripts/check-release-contract-truth.py`, `scripts/agent-verify.sh`, `scripts/check-low-core-concurrency.sh` | Pre-CI alignment + full local & cross-OS CI candidate gate |
+
+Test IDs are enumerated in [acceptance](acceptance.md#0837-release-acceptance-and-dispositions).
+Exact native-artifact provenance and qualification exits live in each slice's
+verification receipt; empirical quality/throughput claims remain distinct from
+mechanical correctness gates.

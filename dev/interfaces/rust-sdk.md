@@ -35,7 +35,8 @@ The lower-level `fathomdb` facade keeps its separate contract in
   structs, `SearchFilterArg`, `Error`, `ErrorKind`, `Result`, standalone
   helpers (`rerank`, `embed_batch_cls`, `release_models`, `snippet_for`,
   `search_hints`, `pack_context`, `encode_round_body`, `decode_round_body`,
-  `context_item_from_hit`), shared DTO re-exports, and the namespace modules
+  `context_item_from_hit`, `pack_evidence`, `map_ce_winner_to_evidence`),
+  shared DTO re-exports, and the namespace modules
   `read`, `graph`, and `admin`.
 - `Engine` owns its core `fathomdb_engine::Engine` privately — no `Deref`, no
   core accessor, no public fields, no trait impls beyond `Drop` and `Debug`, no

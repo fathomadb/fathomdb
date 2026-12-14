@@ -1104,3 +1104,1277 @@ proptest! {
         prop_assert!(hash.push(0,b"scope",PhysicalIdentity {class:0,locator:0}).is_err(), "zero canonical cursor must be refused");
     }
 }
+
+#[test]
+fn grouped_vector_preflight_refuses_corrupt_or_oversized_quant_mode_before_load_meta() {
+    use crate::{
+        Engine, InitialState, PreparedWrite, ProjectionRole, ProjectionSpec, ProjectionVector,
+        PropertyEntityClass, SourceId, TestEmbedderChoice,
+    };
+    use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+
+    struct TinyEmbedder;
+    impl Embedder for TinyEmbedder {
+        fn identity(&self) -> EmbedderIdentity {
+            EmbedderIdentity::new("tiny-quant-guard", "1", 8)
+        }
+        fn embed(&self, _input: &str) -> Result<Vector, EmbedderError> {
+            Ok(vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("quant-guard.sqlite");
+    let engine = Engine::open_with_test_choice_for_test(
+        &path,
+        TestEmbedderChoice::Caller(Arc::new(TinyEmbedder)),
+    )
+    .unwrap()
+    .engine;
+    engine
+        .configure_projections(
+            &[
+                ProjectionSpec {
+                    name: "parent".into(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    source: None,
+                    fts: None,
+                    vector: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+                ProjectionSpec {
+                    name: "body".into(),
+                    roles: BTreeSet::from([ProjectionRole::Searchable]),
+                    source: None,
+                    fts: None,
+                    vector: Some(ProjectionVector {
+                        embedder: None,
+                        dense_readiness: None,
+                        kinds: Some(vec!["chunk".into()]),
+                    }),
+                    entity_class: PropertyEntityClass::Node,
+                },
+            ],
+            &[],
+        )
+        .unwrap();
+    engine
+        .write(&[PreparedWrite::Node {
+            kind: "chunk".into(),
+            body: "quantguardneedle".into(),
+            source_id: SourceId::new("quant-guard").unwrap(),
+            logical_id: Some("q1".into()),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(BTreeMap::from([(
+                "parent".into(),
+                PropertyValue::String("g1".into()),
+            )])),
+        }])
+        .unwrap();
+    engine.drain(30_000).unwrap();
+
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let options = crate::CollapseOptions::new("parent").unwrap();
+    let declarations =
+        crate::collapse::keys::Declarations::load(&connection, &options, true).unwrap();
+    let scope = crate::scope::ScopePredicate::unscoped();
+    let input = crate::collapse::sources::LexicalInput {
+        expression: "quantguardneedle",
+        filter: None,
+        view: crate::ReadView::default().freeze(),
+        scope: &scope,
+        options: &options,
+    };
+    let query_vec = TinyEmbedder.embed("quantguardneedle").unwrap();
+    let db_key = path.to_string_lossy().to_string();
+
+    // Positive control: valid bin1_f32 enters load_meta exactly once.
+    crate::packed_vector::reset_load_meta_entries_for_test(&db_key);
+    let mut arena = Arena::new(1).unwrap();
+    crate::packed_vector::grouped::collect(
+        &connection,
+        &input,
+        &declarations,
+        &mut arena,
+        &query_vec,
+        &mut Vec::new(),
+        &mut Vec::new(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(crate::packed_vector::load_meta_entries_for_test(&db_key), 1);
+
+    // Corrupt cases: oversized text, unsupported short tag, and non-text BLOB.
+    let huge = "x".repeat(128 * 1024);
+    for (label, sql, param) in [
+        (
+            "oversized_text",
+            "UPDATE _fathomdb_embedder_profiles SET quant_mode=?1 WHERE profile='default'",
+            rusqlite::types::Value::Text(huge),
+        ),
+        (
+            "unknown_tag",
+            "UPDATE _fathomdb_embedder_profiles SET quant_mode=?1 WHERE profile='default'",
+            rusqlite::types::Value::Text("pq8_unsupported".into()),
+        ),
+        (
+            "blob_type",
+            "UPDATE _fathomdb_embedder_profiles SET quant_mode=?1 WHERE profile='default'",
+            rusqlite::types::Value::Blob(b"bin1_f32".to_vec()),
+        ),
+    ] {
+        connection.execute(sql, [param]).unwrap();
+        crate::packed_vector::reset_load_meta_entries_for_test(&db_key);
+        let mut arena = Arena::new(1).unwrap();
+        let err = crate::packed_vector::grouped::collect(
+            &connection,
+            &input,
+            &declarations,
+            &mut arena,
+            &query_vec,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, crate::search::SearchReaderError::Evidence(crate::EngineError::Storage)),
+            "{label}: expected Storage error, got {err:?}"
+        );
+        assert_eq!(
+            crate::packed_vector::load_meta_entries_for_test(&db_key),
+            0,
+            "{label}: load_meta must not be entered before quant_mode is validated"
+        );
+    }
+
+    // Restore valid quant_mode before close.
+    connection
+        .execute(
+            "UPDATE _fathomdb_embedder_profiles SET quant_mode='bin1_f32' WHERE profile='default'",
+            [],
+        )
+        .unwrap();
+    engine.close().unwrap();
+}
+
+#[test]
+fn grouped_dropped_edge_hits_contract_distinguishes_legacy_census_skips_census_and_propagates_decode_errors(
+) {
+    use crate::{
+        InitialState, PreparedWrite, ProjectionRole, ProjectionSpec, PropertyEntityClass,
+        SearchFilter, SourceId,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let (_dir, engine, connection) = lexical_contract_store("dropped-edge-contract");
+    engine
+        .configure_projections(
+            &[ProjectionSpec {
+                name: "env".into(),
+                roles: BTreeSet::from([ProjectionRole::Filterable]),
+                source: None,
+                fts: None,
+                vector: None,
+                entity_class: PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .unwrap();
+    let query = "droppededgewitness";
+    engine
+        .write(&[
+            PreparedWrite::Node {
+                kind: "chunk".into(),
+                body: format!("{query} node body"),
+                source_id: SourceId::new("dropped-edge").unwrap(),
+                logical_id: Some("n1".into()),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: Some(BTreeMap::from([
+                    ("parent".into(), PropertyValue::String("g1".into())),
+                    ("env".into(), PropertyValue::String("prod".into())),
+                ])),
+            },
+            PreparedWrite::Node {
+                kind: "chunk".into(),
+                body: "unmatched endpoint".into(),
+                source_id: SourceId::new("dropped-edge").unwrap(),
+                logical_id: Some("n2".into()),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            },
+            PreparedWrite::Edge {
+                kind: "rel".into(),
+                from: "n1".into(),
+                to: "n2".into(),
+                source_id: SourceId::new("dropped-edge").unwrap(),
+                logical_id: Some("e1".into()),
+                body: Some(format!("{query} edge body")),
+                t_valid: None,
+                t_invalid: None,
+                confidence: None,
+                extractor_model_id: None,
+                temporal_fallback: None,
+                properties: None,
+            },
+        ])
+        .unwrap();
+    engine.drain(30_000).unwrap();
+
+    let match_expr =
+        fathomdb_query::compile_text_query_with(query, &fathomdb_query::StopWordSet::default())
+            .match_expression;
+    let mut attr_filter = SearchFilter::default();
+    attr_filter.attributes.push(("env".into(), "prod".into()));
+    let collapse = crate::CollapseOptions::new("parent").unwrap();
+
+    // (a) Legacy ungrouped explain search enters counterfactual census and reports dropped_edge_hits == 1.
+    crate::search::reset_dropped_edge_census_calls_for_test(&match_expr);
+    let legacy = engine
+        .search_reranked_view_with_ce_options(
+            query,
+            Some(attr_filter.clone()),
+            0,
+            false,
+            0.3,
+            0,
+            true,
+            &crate::ReadView::default(),
+            10,
+            None,
+            &crate::GraphArmOptions::default(),
+            false,
+            &crate::CeSearchOptions::default(),
+            None,
+        )
+        .unwrap();
+    assert!(legacy.grouping.is_none());
+    assert_eq!(legacy.explanation.as_ref().unwrap().trace.dropped_edge_hits, 1);
+    assert_eq!(crate::search::dropped_edge_census_calls_for_test(&match_expr), 1);
+
+    // (b) Grouped explain search reports known-post-admission-work 0 with explicit grouped_v1
+    // context and NEVER enters the legacy counterfactual census query.
+    crate::search::reset_dropped_edge_census_calls_for_test(&match_expr);
+    let grouped = engine
+        .search_reranked_view_with_ce_options(
+            query,
+            Some(attr_filter),
+            0,
+            false,
+            0.3,
+            0,
+            true,
+            &crate::ReadView::default(),
+            10,
+            None,
+            &crate::GraphArmOptions::default(),
+            false,
+            &crate::CeSearchOptions::default(),
+            Some(&collapse),
+        )
+        .unwrap();
+    assert_eq!(grouped.grouping.as_ref().unwrap().policy_id, "grouped_v1");
+    assert_eq!(grouped.explanation.as_ref().unwrap().trace.dropped_edge_hits, 0);
+    assert_eq!(crate::search::dropped_edge_census_calls_for_test(&match_expr), 0);
+
+    // (c) Empty/no-attribute grouped explain preserves grouped_v1 context and u32 0.
+    let no_attr = engine
+        .search_reranked_view_with_ce_options(
+            query,
+            None,
+            0,
+            false,
+            0.3,
+            0,
+            true,
+            &crate::ReadView::default(),
+            10,
+            None,
+            &crate::GraphArmOptions::default(),
+            false,
+            &crate::CeSearchOptions::default(),
+            Some(&collapse),
+        )
+        .unwrap();
+    assert_eq!(no_attr.grouping.as_ref().unwrap().policy_id, "grouped_v1");
+    assert_eq!(no_attr.explanation.as_ref().unwrap().trace.dropped_edge_hits, 0);
+    assert_eq!(crate::search::dropped_edge_census_calls_for_test(&match_expr), 0);
+
+    // (d) Grouped row/query decode error propagates as Err(Storage), never collapsing to 0.
+    connection
+        .execute(
+            "UPDATE search_index_edges SET body=CAST(body AS BLOB) WHERE write_cursor=(SELECT write_cursor FROM canonical_edges WHERE logical_id='e1')",
+            [],
+        )
+        .unwrap();
+    let decode_err = engine
+        .search_reranked_view_with_ce_options(
+            query,
+            None,
+            0,
+            false,
+            0.3,
+            0,
+            true,
+            &crate::ReadView::default(),
+            10,
+            None,
+            &crate::GraphArmOptions::default(),
+            false,
+            &crate::CeSearchOptions::default(),
+            Some(&collapse),
+        )
+        .unwrap_err();
+    assert!(matches!(decode_err, crate::EngineError::Storage));
+    assert_eq!(crate::search::dropped_edge_census_calls_for_test(&match_expr), 0);
+    engine.close().unwrap();
+}
+
+#[test]
+fn grouped_scratch_envelope_is_quantified_and_bounded_under_64kib_across_collector_sql_and_ce() {
+    use crate::collapse::ce::Ranking;
+    use crate::collapse::sources::{sql_params_working_bytes, working_bound, LexicalInput};
+    use crate::collapse::witness::PhysicalSequence;
+    use crate::{
+        CePoolSummary, CollapseOptions, GroupingSourceDiagnostics, GroupingStageDiagnostics,
+        PropertyComparisonOp, PropertyPredicate, ReadView, SearchFilter,
+    };
+    use rusqlite::types::Value;
+    use std::mem::size_of;
+
+    // Transparently excluded per ADR-0.8.37 §11: SQLite internal VM/sort allocations,
+    // embedder/reranker model weights, and packed vector chunk buffers.
+    const SCRATCH_BUDGET: usize = 65_536;
+
+    // 1. Collector / arena / witness fixed scratch upper bound.
+    let collector_scratch = 4096 // incoming key [u8; 4096]
+        + 1024 * size_of::<u16>() // order [u16; 1024]
+        + 100 * size_of::<u16>() // selected [u16; 100]
+        + 100 * size_of::<bool>() // vector_membership [bool; 100]
+        + 4 * size_of::<GroupingSourceDiagnostics>()
+        + 11 * size_of::<GroupingStageDiagnostics>()
+        + size_of::<PhysicalSequence>();
+    assert!(
+        collector_scratch <= 16_384,
+        "collector scratch {collector_scratch} exceeded 16 KiB partition"
+    );
+
+    // 2. Adversarial SQL / parameter working bound vs actual built capacities.
+    let (_dir, engine, connection) = lexical_contract_store("scratch-sql");
+    engine
+        .configure_projections(
+            &[crate::ProjectionSpec {
+                name: "tag".into(),
+                roles: std::collections::BTreeSet::from([crate::ProjectionRole::Filterable]),
+                source: None,
+                fts: None,
+                vector: None,
+                entity_class: crate::PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .unwrap();
+    let options = CollapseOptions::new("parent").unwrap();
+    let view = ReadView::default().freeze();
+    let scope = crate::scope::ScopePredicate::unscoped();
+
+    // Oversized filter refuses BEFORE SQL construction.
+    let mut oversized_filter = SearchFilter::default();
+    for i in 0..6 {
+        oversized_filter.property_predicates.push(PropertyPredicate {
+            key: "tag".into(),
+            op: PropertyComparisonOp::Eq,
+            value: PropertyValue::String(format!("{i:02}-{}", "x".repeat(512))),
+        });
+    }
+    let oversized_input = LexicalInput {
+        expression: "scratchneedle",
+        filter: Some(&oversized_filter),
+        view,
+        scope: &scope,
+        options: &options,
+    };
+    assert!(working_bound(&oversized_input).is_err());
+
+    // Maximal accepted filter stays strictly within working_bound and 64 KiB total scratch.
+    let mut max_filter = SearchFilter {
+        kind: Some("k".repeat(128)),
+        source_type: Some("s".repeat(128)),
+        status: Some("active".into()),
+        created_after: Some(1_700_000_000),
+        attributes: vec![("tag".into(), "a".repeat(200)), ("parent".into(), "b".repeat(200))],
+        property_predicates: vec![
+            PropertyPredicate {
+                key: "tag".into(),
+                op: PropertyComparisonOp::Eq,
+                value: PropertyValue::String("p".repeat(200)),
+            },
+            PropertyPredicate {
+                key: "parent".into(),
+                op: PropertyComparisonOp::Eq,
+                value: PropertyValue::String("q".repeat(200)),
+            },
+        ],
+    };
+    let max_input = LexicalInput {
+        expression: "scratchneedle",
+        filter: Some(&max_filter),
+        view,
+        scope: &scope,
+        options: &options,
+    };
+    let predicted = working_bound(&max_input).unwrap();
+    assert!(predicted <= 49_152);
+
+    let mut node_params = vec![Value::Null, Value::Integer(view.edge_now())];
+    let mut node_scope = String::new();
+    scope.append_sql_values("+cn.scope", &mut node_scope, &mut node_params);
+    let node_filter_sql = crate::filter::append_node_eligibility_sql_view(
+        &connection,
+        Some(&max_filter),
+        "cn",
+        &mut node_params,
+        &view.view,
+    )
+    .unwrap();
+    let node_sql = format!(
+        "SELECT search_index.write_cursor,search_index.rowid,bm25(search_index),cn.write_cursor IS NOT NULL AS owned,\
+         search_index.body,search_index.kind,cn.write_cursor IS NULL OR search_index.body IS cn.body,\
+         cn.write_cursor IS NULL OR search_index.kind IS cn.kind \
+         FROM search_index LEFT JOIN canonical_nodes cn ON cn.write_cursor=search_index.write_cursor \
+         WHERE search_index MATCH ?1 AND ?2 IS NOT NULL AND ({node_scope} OR cn.write_cursor IS NULL){node_filter_sql}"
+    );
+    let node_working =
+        sql_params_working_bytes(node_sql.capacity(), node_params.capacity(), &node_params)
+            .unwrap();
+    assert!(
+        node_working <= 16_384 && node_working <= predicted,
+        "node_working={node_working}, predicted={predicted}"
+    );
+    assert!(
+        node_working + collector_scratch <= SCRATCH_BUDGET,
+        "node_working ({node_working}) + collector ({collector_scratch}) > {SCRATCH_BUDGET}"
+    );
+
+    // 3. Adversarial CE max-admission (n=160, max_windows=4, max_total_pairs=160) scratch bound.
+    // Owned CE bodies are accounted to the 16 MiB TextLedger, not the 64 KiB scratch envelope.
+    let ce_scratch_upper = size_of::<Ranking>()
+        + 1024 * size_of::<u16>() // diverse / next index array
+        + 160 * size_of::<&str>() // bodies slice vec
+        + 160 * size_of::<Vec<(u32, u32)>>() // outer plans vec
+        + 160 * 4 * size_of::<(u32, u32)>() // inner spans up to 4 per candidate
+        + 160 * size_of::<&str>() // exact-capacity passages vec (<= max_total_pairs)
+        + 160 * size_of::<f32>() // logits vec
+        + 160 * (size_of::<crate::CeWinnerSpan>() + 32 + 64) // CePairScore + 64B hex sha256
+        + size_of::<CePoolSummary>();
+    assert!(
+        ce_scratch_upper <= SCRATCH_BUDGET,
+        "quantified CE max-admission scratch {ce_scratch_upper} exceeded {SCRATCH_BUDGET}"
+    );
+
+    // Live 160-candidate CE admission succeeds, while 161 refuses before scoring.
+    max_filter.kind = None;
+    let writes: Vec<_> = (0..165)
+        .map(|i| crate::PreparedWrite::Node {
+            kind: "chunk".into(),
+            body: format!("cescratch160 doc-{i:03}"),
+            source_id: crate::SourceId::new("scratch-ce").unwrap(),
+            logical_id: Some(format!("c{i:03}")),
+            state: crate::InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(std::collections::BTreeMap::from([(
+                "parent".into(),
+                PropertyValue::Int(i),
+            )])),
+        })
+        .collect();
+    engine.write(&writes).unwrap();
+    engine.drain(30_000).unwrap();
+    let scorer_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let scorer_calls_ref = scorer_calls.clone();
+    let _scorer = crate::rerank::install_test_ce_scorer_for_test(
+        "cescratch160",
+        std::sync::Arc::new(move |_, bodies| {
+            scorer_calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            vec![1.0; bodies.len()]
+        }),
+    );
+    let ok_160 = engine
+        .search_reranked_view_with_ce_options(
+            "cescratch160",
+            None,
+            160,
+            false,
+            0.5,
+            160,
+            false,
+            &ReadView::default(),
+            10,
+            None,
+            &crate::GraphArmOptions::default(),
+            false,
+            &crate::CeSearchOptions { observations: true, windows: None },
+            Some(&options),
+        )
+        .unwrap();
+    assert_eq!(ok_160.ce_observations.as_ref().unwrap().unique_pairs_attempted, 160);
+    assert_eq!(scorer_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let err_161 = engine
+        .search_reranked_view_with_ce_options(
+            "cescratch160",
+            None,
+            161,
+            false,
+            0.5,
+            161,
+            false,
+            &ReadView::default(),
+            10,
+            None,
+            &crate::GraphArmOptions::default(),
+            false,
+            &crate::CeSearchOptions::default(),
+            Some(&options),
+        )
+        .unwrap_err();
+    assert!(matches!(err_161, crate::EngineError::InvalidArgument { .. }));
+    assert_eq!(
+        scorer_calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "161-candidate admission must refuse before invoking CE scorer"
+    );
+    engine.close().unwrap();
+}
+
+#[test]
+fn grouped_evidence_source_precopy_counter_and_16mib_coexistence_proof() {
+    use crate::provenance::SourceLocator;
+    use crate::{
+        ArtifactRevisionId, CanonicalHash, Engine, InitialState, PreparedWrite, ProjectionRole,
+        ProjectionSpec, PropertyEntityClass, ProvenancedNodeV1, SourceDependencyRegistrationV1,
+        SourceId, SourceRevisionId, SourceVersionId, TestEmbedderChoice, WriteProvenanceV1,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open_with_test_choice_for_test(
+        dir.path().join("source-coexistence.sqlite"),
+        TestEmbedderChoice::Caller(Arc::new(fathomdb_embedder::NoopEmbedder::default())),
+    )
+    .unwrap()
+    .engine;
+    engine
+        .configure_projections(
+            &[ProjectionSpec {
+                name: "parent".into(),
+                roles: BTreeSet::from([ProjectionRole::Filterable]),
+                source: None,
+                fts: None,
+                vector: None,
+                entity_class: PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .unwrap();
+
+    let pnode = |id: &str, body: String, props: Option<BTreeMap<String, PropertyValue>>, prov| {
+        PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+            logical_id: Some(id.into()),
+            kind: "document".into(),
+            body,
+            source_id: SourceId::new("coexist-src").unwrap(),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: props,
+            provenance: prov,
+        })
+    };
+
+    // (a) 17 MiB source behind a short claim refuses BEFORE entering source loader.
+    let huge_body = "h".repeat(17 * 1024 * 1024);
+    let huge_hash = crate::canonical_body_hash(&huge_body);
+    engine
+        .write(&[
+            pnode(
+                "huge-root",
+                huge_body,
+                None,
+                WriteProvenanceV1::canonical(
+                    ArtifactRevisionId::new("huge-root-r1").unwrap(),
+                    SourceVersionId::new("v1").unwrap(),
+                ),
+            ),
+            pnode(
+                "huge-claim",
+                "precopyhugeclaim".into(),
+                None,
+                WriteProvenanceV1::derived(
+                    ArtifactRevisionId::new("huge-claim-r1").unwrap(),
+                    SourceVersionId::new("v1").unwrap(),
+                    SourceRevisionId::new("huge-root-r1").unwrap(),
+                    SourceLocator::whole_body(),
+                    CanonicalHash::sha256(huge_hash).unwrap(),
+                ),
+            ),
+        ])
+        .unwrap();
+
+    // (b) Coexistence within 16 MiB: 3 MiB source + 1.5 MiB derived body + properties + dependency + explain + token.
+    let fit_source = "f".repeat(3 * 1024 * 1024);
+    let fit_hash = crate::canonical_body_hash(&fit_source);
+    let fit_claim_body = format!("coexistfitclaim {}", "c".repeat(1_500_000));
+    engine
+        .write(&[
+            pnode(
+                "fit-root",
+                fit_source,
+                None,
+                WriteProvenanceV1::canonical(
+                    ArtifactRevisionId::new("fit-root-r1").unwrap(),
+                    SourceVersionId::new("v2").unwrap(),
+                ),
+            ),
+            pnode(
+                "fit-claim",
+                fit_claim_body,
+                Some(BTreeMap::from([("parent".into(), PropertyValue::String("grp-fit".into()))])),
+                WriteProvenanceV1::derived(
+                    ArtifactRevisionId::new("fit-claim-r1").unwrap(),
+                    SourceVersionId::new("v2").unwrap(),
+                    SourceRevisionId::new("fit-root-r1").unwrap(),
+                    SourceLocator::utf8_bytes(0, 64),
+                    CanonicalHash::sha256(fit_hash).unwrap(),
+                ),
+            ),
+        ])
+        .unwrap();
+    engine
+        .register_source_dependency(
+            SourceDependencyRegistrationV1::new("dep-fit-1", "fit-root-r1", "fit-claim-r1")
+                .unwrap(),
+        )
+        .unwrap();
+
+    // (c) Coexistence OVERFLOW: 4 MiB claim body (*3 = 12 MiB) + 3 MiB source (*2 = 6 MiB) = 18 MiB > 16 MiB,
+    // even though neither body alone exceeds 16 MiB. Must refuse BEFORE entering source loader.
+    let overflow_source = "o".repeat(3 * 1024 * 1024);
+    let overflow_hash = crate::canonical_body_hash(&overflow_source);
+    let overflow_claim = format!("coexistoverflowclaim {}", "z".repeat(4 * 1024 * 1024));
+    engine
+        .write(&[
+            pnode(
+                "overflow-root",
+                overflow_source,
+                None,
+                WriteProvenanceV1::canonical(
+                    ArtifactRevisionId::new("overflow-root-r1").unwrap(),
+                    SourceVersionId::new("v3").unwrap(),
+                ),
+            ),
+            pnode(
+                "overflow-claim",
+                overflow_claim,
+                Some(BTreeMap::from([("parent".into(), PropertyValue::String("grp-ovf".into()))])),
+                WriteProvenanceV1::derived(
+                    ArtifactRevisionId::new("overflow-claim-r1").unwrap(),
+                    SourceVersionId::new("v3").unwrap(),
+                    SourceRevisionId::new("overflow-root-r1").unwrap(),
+                    SourceLocator::whole_body(),
+                    CanonicalHash::sha256(overflow_hash).unwrap(),
+                ),
+            ),
+        ])
+        .unwrap();
+    engine.drain(30_000).unwrap();
+
+    let frozen = engine
+        .freeze_read_context(
+            &crate::ReadContextV1::new(crate::ReadView::default(), crate::SearchFilter::default())
+                .unwrap(),
+        )
+        .unwrap();
+    let collapse = crate::CollapseOptions::new("parent").unwrap();
+
+    // Check (a): 17 MiB refused BEFORE source loader copy.
+    crate::evidence::reset_source_loader_entries_for_test("huge-root-r1");
+    let mut req_huge =
+        crate::EvidenceSearchRequestV1::new("precopyhugeclaim".into(), frozen.clone());
+    req_huge.collapse = Some(collapse.clone());
+    assert!(matches!(
+        engine.search_with_evidence(&req_huge),
+        Err(crate::EngineError::InvalidArgument { .. })
+    ));
+    assert_eq!(
+        crate::evidence::source_loader_entries_for_test("huge-root-r1"),
+        0,
+        "17 MiB canonical source must be refused before load_canonical_source_artifact_row copies it"
+    );
+
+    // Check (b): Coexistence within 16 MiB succeeds with source loader entered exactly once.
+    crate::evidence::reset_source_loader_entries_for_test("fit-root-r1");
+    let mut req_fit = crate::EvidenceSearchRequestV1::new("coexistfitclaim".into(), frozen.clone());
+    req_fit.collapse = Some(collapse.clone());
+    req_fit.include_explanation = true;
+    let fit_res = engine.search_with_evidence(&req_fit).unwrap();
+    assert_eq!(fit_res.evidence.len(), 1);
+    assert_eq!(crate::evidence::source_loader_entries_for_test("fit-root-r1"), 1);
+    let fit_grouping = fit_res.search_result.grouping.as_ref().unwrap();
+    assert!(fit_grouping.same_grouped_sequence(fit_grouping));
+    let resolved = engine
+        .resolve_evidence(&crate::EvidenceResolveRequestV1 {
+            schema_version: 1,
+            evidence_ref: fit_res.evidence[0].evidence_ref.clone(),
+            context: frozen.clone(),
+        })
+        .unwrap();
+    assert_eq!(resolved.dependency.as_ref().unwrap().dependency_id.as_str(), "dep-fit-1");
+
+    // Check (c): Combined output + source coexistence overflow refuses BEFORE source loader copy.
+    crate::evidence::reset_source_loader_entries_for_test("overflow-root-r1");
+    let mut req_ovf = crate::EvidenceSearchRequestV1::new("coexistoverflowclaim".into(), frozen);
+    req_ovf.collapse = Some(collapse);
+    req_ovf.include_explanation = true;
+    assert!(matches!(
+        engine.search_with_evidence(&req_ovf),
+        Err(crate::EngineError::InvalidArgument { .. })
+    ));
+    assert_eq!(
+        crate::evidence::source_loader_entries_for_test("overflow-root-r1"),
+        0,
+        "combined 16 MiB ledger overflow must refuse before source loader copies canonical source"
+    );
+    engine.close().unwrap();
+}
+
+#[test]
+fn grouped_scope_and_eligibility_precede_observable_key_and_row_errors() {
+    use crate::{
+        InitialState, PreparedWrite, ProjectionRole, ProjectionSpec, PropertyEntityClass, ReadView,
+        SearchFilter, SourceId, TestEmbedderChoice,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("eligibility-precedence.sqlite");
+    let engine = crate::Engine::open_with_test_choice_for_test(
+        &path,
+        TestEmbedderChoice::Caller(Arc::new(fathomdb_embedder::NoopEmbedder::default())),
+    )
+    .unwrap()
+    .engine;
+    engine
+        .configure_projections(
+            &[ProjectionSpec {
+                name: "parent".into(),
+                roles: BTreeSet::from([ProjectionRole::Filterable]),
+                source: None,
+                fts: None,
+                vector: None,
+                entity_class: PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .unwrap();
+
+    let mk_node = |id: &str, kind: &str, state: InitialState, until: Option<i64>, parent: &str| {
+        PreparedWrite::Node {
+            kind: kind.into(),
+            body: format!("eligprecedence {id}"),
+            source_id: SourceId::new("elig-prec").unwrap(),
+            logical_id: Some(id.into()),
+            state,
+            reason: None,
+            valid_from: None,
+            valid_until: until,
+            properties: Some(BTreeMap::from([(
+                "parent".into(),
+                PropertyValue::String(parent.into()),
+            )])),
+        }
+    };
+    let r_ok =
+        engine.write(&[mk_node("eligible", "chunk", InitialState::Active, None, "ok")]).unwrap();
+    let r_sup = engine
+        .write(&[mk_node("superseded-n", "chunk", InitialState::Active, None, "s1")])
+        .unwrap();
+    engine.write(&[mk_node("superseded-n", "chunk", InitialState::Active, None, "s2")]).unwrap();
+    let r_inact =
+        engine.write(&[mk_node("inactive-n", "chunk", InitialState::Pending, None, "in")]).unwrap();
+    let r_kind =
+        engine.write(&[mk_node("wrong-kind", "other", InitialState::Active, None, "wk")]).unwrap();
+    let r_exp = engine
+        .write(&[mk_node("expired-n", "chunk", InitialState::Active, Some(100), "ex")])
+        .unwrap();
+    let r_scope =
+        engine.write(&[mk_node("other-scope", "chunk", InitialState::Active, None, "os")]).unwrap();
+    engine.drain(30_000).unwrap();
+
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    // Move `other-scope` to a different scope so a default-scoped query cannot see it.
+    connection
+        .execute(
+            "UPDATE canonical_nodes SET scope='forbidden' WHERE write_cursor=?1",
+            [r_scope.row_cursors[0]],
+        )
+        .unwrap();
+    // Poison CPV rows of EVERY ineligible node with >4096-byte strings, invalid boolean, or NUL.
+    let huge = "p".repeat(5000);
+    for (cursor, vtype, text, bool_val) in [
+        (r_sup.row_cursors[0], "string", Some(huge.as_str()), None::<i64>),
+        (r_inact.row_cursors[0], "boolean", None, Some(2)),
+        (r_kind.row_cursors[0], "string", Some("nul\0byte"), None),
+        (r_exp.row_cursors[0], "string", Some(huge.as_str()), None),
+        (r_scope.row_cursors[0], "string", Some("nul\0byte"), None),
+    ] {
+        connection
+            .execute(
+                "UPDATE canonical_property_values SET value_type=?1, text_val=?2, bool_val=?3 WHERE entity_class='node' AND write_cursor=?4 AND attr_name='parent'",
+                rusqlite::params![vtype, text, bool_val, cursor],
+            )
+            .unwrap();
+    }
+    // Also poison the superseded node's FTS row with a BLOB body.
+    connection
+        .execute(
+            "UPDATE search_index SET body=CAST(body AS BLOB) WHERE write_cursor=?1",
+            [r_sup.row_cursors[0]],
+        )
+        .unwrap();
+
+    let filter = SearchFilter { kind: Some("chunk".into()), ..SearchFilter::default() };
+    let view = ReadView { valid_as_of: Some(1_700_000_000), ..ReadView::default() };
+    let collapse = crate::CollapseOptions::new("parent").unwrap();
+    let res = engine
+        .search_text_only_filtered_with_snippets(
+            "eligprecedence",
+            Some(filter.clone()),
+            &view,
+            10,
+            None,
+            Some(&collapse),
+        )
+        .unwrap();
+    let ids: Vec<_> = res.results.iter().map(|h| h.id.to_prefixed()).collect();
+    assert_eq!(ids, ["l:eligible", "l:superseded-n"]);
+
+    // Now poison the ELIGIBLE node's CPV row: >4096 bytes -> InvalidArgument, invalid bool -> Storage.
+    connection
+        .execute(
+            "UPDATE canonical_property_values SET text_val=?1 WHERE entity_class='node' AND write_cursor=?2 AND attr_name='parent'",
+            rusqlite::params![huge, r_ok.row_cursors[0]],
+        )
+        .unwrap();
+    assert!(matches!(
+        engine.search_text_only_filtered_with_snippets(
+            "eligprecedence",
+            Some(filter.clone()),
+            &view,
+            10,
+            None,
+            Some(&collapse),
+        ),
+        Err(crate::EngineError::InvalidArgument { .. })
+    ));
+    connection
+        .execute(
+            "UPDATE canonical_property_values SET value_type='string', text_val=?1, bool_val=NULL WHERE entity_class='node' AND write_cursor=?2 AND attr_name='parent'",
+            rusqlite::params!["nul\0byte", r_ok.row_cursors[0]],
+        )
+        .unwrap();
+    assert!(matches!(
+        engine.search_text_only_filtered_with_snippets(
+            "eligprecedence",
+            Some(filter),
+            &view,
+            10,
+            None,
+            Some(&collapse),
+        ),
+        Err(crate::EngineError::Storage)
+    ));
+    engine.close().unwrap();
+}
+
+#[test]
+fn grouped_exact_100000_observation_cap_has_no_lookahead_on_lexical_and_vector_sources() {
+    use crate::{
+        Engine, ProjectionRole, ProjectionSpec, ProjectionVector, PropertyEntityClass,
+        TestEmbedderChoice,
+    };
+    use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    struct EightDim;
+    impl Embedder for EightDim {
+        fn identity(&self) -> EmbedderIdentity {
+            EmbedderIdentity::new("exact-cap-8d", "1", 8)
+        }
+        fn embed(&self, _input: &str) -> Result<Vector, EmbedderError> {
+            Ok(vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("exact-100k.sqlite");
+    let engine = Engine::open_with_test_choice_for_test(
+        &path,
+        TestEmbedderChoice::Caller(Arc::new(EightDim)),
+    )
+    .unwrap()
+    .engine;
+    engine
+        .configure_projections(
+            &[
+                ProjectionSpec {
+                    name: "parent".into(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    source: None,
+                    fts: None,
+                    vector: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+                ProjectionSpec {
+                    name: "body".into(),
+                    roles: BTreeSet::from([ProjectionRole::Searchable]),
+                    source: None,
+                    fts: None,
+                    vector: Some(ProjectionVector {
+                        embedder: None,
+                        dense_readiness: None,
+                        kinds: Some(vec!["chunk".into()]),
+                    }),
+                    entity_class: PropertyEntityClass::Node,
+                },
+            ],
+            &[],
+        )
+        .unwrap();
+    engine.drain(30_000).unwrap();
+
+    let mut connection = rusqlite::Connection::open(&path).unwrap();
+    let options = crate::CollapseOptions::new("parent").unwrap();
+    let declarations =
+        crate::collapse::keys::Declarations::load(&connection, &options, true).unwrap();
+    let scope = crate::scope::ScopePredicate::unscoped();
+    let query_vec = EightDim.embed("exactcap100k").unwrap();
+
+    // Part A: Vector exact 100,000 slots across 400 chunks x 250 slots (<= DEFAULT_CHUNK_ROWS=256)
+    // plus poisoned chunk 401.
+    let chunk_rows: usize = 250;
+    let rowids_blob = vec![0u8; chunk_rows * 8];
+    let bin_blob = vec![0u8; chunk_rows]; // 8 dim -> 1 byte per slot
+    let active_mask = vec![0u8; chunk_rows.div_ceil(8)]; // tombstoned slots still charge vector budget!
+    let lifecycle_blob = vec![0u8; chunk_rows];
+    let ts_blob = vec![0u8; chunk_rows * 8];
+    let statuses_blob = vec![0u8; chunk_rows * 2];
+    {
+        let tx = connection.transaction().unwrap();
+        let mut stmt = tx
+            .prepare(
+                "INSERT INTO _fathomdb_vector_chunks(\
+                 chunk_id,scope,kind,source_type,row_count,live_count,\
+                 min_valid_from,max_valid_until,min_created_at,max_created_at,\
+                 rowids_blob,bin_blob,active_mask,lifecycle_blob,\
+                 valid_from_blob,valid_until_blob,created_at_blob,statuses_blob)\
+                 VALUES(?1,'','chunk','doc',?2,1,0,?9,0,?9,\
+                        ?3,?4,?5,?6,?7,?7,?7,?8)",
+            )
+            .unwrap();
+        for cid in 1..=400_i64 {
+            stmt.execute(rusqlite::params![
+                cid,
+                chunk_rows as i64,
+                &rowids_blob,
+                &bin_blob,
+                &active_mask,
+                &lifecycle_blob,
+                &ts_blob,
+                &statuses_blob,
+                i64::MAX
+            ])
+            .unwrap();
+        }
+        // Chunk 401 has a corrupt 1-byte rowids_blob: if lookahead reads chunk 401, collect() errors!
+        stmt.execute(rusqlite::params![
+            401_i64,
+            1_i64,
+            b"X".as_slice(),
+            b"X".as_slice(),
+            b"X".as_slice(),
+            b"X".as_slice(),
+            b"X".as_slice(),
+            b"X".as_slice(),
+            i64::MAX
+        ])
+        .unwrap();
+        drop(stmt);
+        tx.commit().unwrap();
+    }
+    let input = crate::collapse::sources::LexicalInput {
+        expression: "exactcap100k",
+        filter: None,
+        view: crate::ReadView::default().freeze(),
+        scope: &scope,
+        options: &options,
+    };
+    let mut arena = Arena::new(1).unwrap();
+    let mut sources = Vec::new();
+    let mut stages = Vec::new();
+    crate::packed_vector::grouped::collect(
+        &connection,
+        &input,
+        &declarations,
+        &mut arena,
+        &query_vec,
+        &mut sources,
+        &mut stages,
+        false,
+    )
+    .unwrap();
+    assert_eq!(sources[0].source, "vector");
+    assert_eq!(sources[0].eligible_observations, None);
+    assert!(!sources[0].domain_complete);
+    assert_eq!(sources[0].stop_reason, "observation_budget");
+
+    // Drop poisoned chunk 401 and replace chunk 400 with 249 valid slots -> 99,999 total => domain_end!
+    let r249: usize = 249;
+    connection
+        .execute("DELETE FROM _fathomdb_vector_chunks WHERE chunk_id IN (400, 401)", [])
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO _fathomdb_vector_chunks(\
+             chunk_id,scope,kind,source_type,row_count,live_count,\
+             min_valid_from,max_valid_until,min_created_at,max_created_at,\
+             rowids_blob,bin_blob,active_mask,lifecycle_blob,\
+             valid_from_blob,valid_until_blob,created_at_blob,statuses_blob)\
+             VALUES(400,'','chunk','doc',?1,1,0,?8,0,?8,?2,?3,?4,?5,?6,?6,?6,?7)",
+            rusqlite::params![
+                r249 as i64,
+                vec![0u8; r249 * 8],
+                vec![0u8; r249],
+                vec![0u8; r249.div_ceil(8)],
+                vec![0u8; r249],
+                vec![0u8; r249 * 8],
+                vec![0u8; r249 * 2],
+                i64::MAX
+            ],
+        )
+        .unwrap();
+    let mut arena = Arena::new(1).unwrap();
+    let mut sources = Vec::new();
+    let mut stages = Vec::new();
+    crate::packed_vector::grouped::collect(
+        &connection,
+        &input,
+        &declarations,
+        &mut arena,
+        &query_vec,
+        &mut sources,
+        &mut stages,
+        false,
+    )
+    .unwrap();
+    assert!(sources[0].domain_complete);
+    assert_eq!(sources[0].stop_reason, "domain_end");
+
+    // Part B: Lexical node_fts exact 100,000 rows + poisoned row 100,001 (worse BM25, BLOB body).
+    {
+        let tx = connection.transaction().unwrap();
+        let mut stmt = tx
+            .prepare(
+                "INSERT INTO search_index(rowid,body,kind,write_cursor) VALUES(?1,?2,'chunk',?3)",
+            )
+            .unwrap();
+        for i in 1..=100_000_i64 {
+            stmt.execute(rusqlite::params![i, "exactcap100k", 900_000_000 + i]).unwrap();
+        }
+        // Row 100,001 has worse BM25 (longer doc) AND BLOB body: any lookahead fails with Storage!
+        stmt.execute(rusqlite::params![
+            100_001_i64,
+            b"exactcap100k pad1 pad2 pad3 pad4 pad5 pad6 pad7 pad8".as_slice(),
+            900_100_001_i64
+        ])
+        .unwrap();
+        drop(stmt);
+        tx.commit().unwrap();
+    }
+    let at_cap = grouped_lexical(&engine, "exactcap100k").unwrap();
+    let at_cap_grp = at_cap.grouping.as_ref().unwrap();
+    let node_src = at_cap_grp.sources.iter().find(|s| s.source == "node_fts").unwrap();
+    assert_eq!(node_src.eligible_observations, Some(100_000));
+    assert!(!node_src.domain_complete);
+    assert_eq!(node_src.stop_reason, "observation_budget");
+    assert!(!at_cap_grp.source_domains_complete);
+
+    // Delete poisoned row 100,001 and one valid row -> 99,999 rows => domain_end!
+    connection.execute("DELETE FROM search_index WHERE rowid IN (100000, 100001)", []).unwrap();
+    let under_cap = grouped_lexical(&engine, "exactcap100k").unwrap();
+    let under_grp = under_cap.grouping.as_ref().unwrap();
+    let node_src = under_grp.sources.iter().find(|s| s.source == "node_fts").unwrap();
+    assert_eq!(node_src.eligible_observations, Some(99_999));
+    assert!(node_src.domain_complete);
+    assert_eq!(node_src.stop_reason, "domain_end");
+    assert!(under_grp.source_domains_complete);
+    engine.close().unwrap();
+}
+
+#[test]
+fn grouped_no_default_cpv_lookup_and_envelope_overflow_and_cancellation() {
+    use crate::collapse::hydrate::TextLedger;
+    use crate::{
+        CollapseOptions, InitialState, PreparedWrite, ProjectionRole, ProjectionSpec,
+        PropertyEntityClass, SourceId,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let (_dir, engine, mut connection) = lexical_contract_store("cpv-overflow-cancel");
+    engine
+        .configure_projections(
+            &[ProjectionSpec {
+                name: "searchable_only".into(),
+                roles: BTreeSet::from([ProjectionRole::Searchable]),
+                source: None,
+                fts: Some(crate::ProjectionFts { tokenizer: None }),
+                vector: None,
+                entity_class: PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .unwrap();
+
+    // Write two nodes with inline properties AND JSON body carrying `"parent":"same"`.
+    let mk = |id: &str| PreparedWrite::Node {
+        kind: "chunk".into(),
+        body: r#"{"parent":"same","text":"nodefaultcpvneedle"}"#.into(),
+        source_id: SourceId::new("cpv-only").unwrap(),
+        logical_id: Some(id.into()),
+        state: InitialState::Active,
+        reason: None,
+        valid_from: None,
+        valid_until: None,
+        properties: Some(BTreeMap::from([("parent".into(), PropertyValue::String("same".into()))])),
+    };
+    engine.write(&[mk("n1"), mk("n2")]).unwrap();
+    engine.drain(30_000).unwrap();
+
+    // Delete CPV rows: grouping MUST treat both as distinct missing singletons (never fall back
+    // to canonical_nodes.properties JSON, body JSON, or any default value).
+    connection
+        .execute("DELETE FROM canonical_property_values WHERE attr_name='parent'", [])
+        .unwrap();
+    let res = grouped_lexical(&engine, "nodefaultcpvneedle").unwrap();
+    assert_eq!(res.results.len(), 2);
+    assert_eq!(res.grouping.as_ref().unwrap().returned_groups, 2);
+
+    // Non-filterable Searchable-only declaration refuses with InvalidFilter.
+    let err = engine
+        .search_text_only_filtered_with_snippets(
+            "nodefaultcpvneedle",
+            None,
+            &crate::ReadView::default(),
+            10,
+            None,
+            Some(&CollapseOptions::new("searchable_only").unwrap()),
+        )
+        .unwrap_err();
+    assert!(matches!(err, crate::EngineError::InvalidFilter { .. }));
+
+    // Quota, name, TextLedger overflow, and 1 MiB Arena key-bytes overflow refusals.
+    assert!(CollapseOptions::new("").is_err());
+    assert!(CollapseOptions::new("bad\0name").is_err());
+    assert!(CollapseOptions::new("bad\x1ename").is_err());
+    assert!(CollapseOptions::new("a".repeat(4097)).is_err());
+    assert!(CollapseOptions::new("parent").unwrap().with_max_per_group(0).is_err());
+    assert!(CollapseOptions::new("parent").unwrap().with_max_per_group(101).is_err());
+    let mut ledger = TextLedger::new();
+    assert!(matches!(ledger.reserve(usize::MAX), Err(crate::EngineError::InvalidArgument { .. })));
+    let mut arena = Arena::new(1).unwrap();
+    let mut overflowed = false;
+    for source in 0..4 {
+        for slot in 0..256_i64 {
+            let key = format!("{source:02}-{slot:03}-{}", "k".repeat(3900));
+            match arena.offer(
+                source,
+                256,
+                identity(source as i64 * 1000 + slot + 1),
+                "scope",
+                Some(&PropertyValue::String(key)),
+                slot as f64,
+            ) {
+                Ok(_) => {}
+                Err(crate::EngineError::InvalidArgument { .. }) => {
+                    overflowed = true;
+                    break;
+                }
+                Err(other) => panic!("unexpected error on 1 MiB key-byte overflow: {other:?}"),
+            }
+        }
+        if overflowed {
+            break;
+        }
+    }
+    assert!(overflowed, "300+ distinct 3900B keys must hit the 1 MiB owned key-bytes ceiling");
+    assert!(arena.owned_key_capacity() <= 1_048_576);
+
+    // Cancellation witness: SQLite progress-handler interrupt cancels grouped query cleanly without panic.
+    let options = CollapseOptions::new("parent").unwrap();
+    let declarations =
+        crate::collapse::keys::Declarations::load(&connection, &options, true).unwrap();
+    let scope = crate::scope::ScopePredicate::unscoped();
+    let input = crate::collapse::sources::LexicalInput {
+        expression: "nodefaultcpvneedle",
+        filter: None,
+        view: crate::ReadView::default().freeze(),
+        scope: &scope,
+        options: &options,
+    };
+    let _ = connection.progress_handler(1, Some(|| true));
+    let cancelled = crate::collapse::query::run(
+        &connection,
+        &input,
+        &declarations,
+        "nodefaultcpvneedle",
+        None,
+        10,
+        0,
+        0,
+        0.3,
+        None,
+        false,
+        false,
+        false,
+        false,
+    );
+    let _ = connection.progress_handler(0, None::<fn() -> bool>);
+    assert!(
+        matches!(
+            cancelled,
+            Err(crate::search::SearchReaderError::Sqlite(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error { code: rusqlite::ErrorCode::OperationInterrupted, .. },
+                _
+            )))
+        ),
+        "interrupted SQLite connection must fail closed with OperationInterrupted"
+    );
+    engine.close().unwrap();
+}

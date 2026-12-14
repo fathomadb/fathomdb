@@ -501,9 +501,21 @@ pub struct QueryTrace {
     pub vector_hits: u32,
     pub text_hits: u32,
     pub graph_hits: u32,
-    /// Edge-FTS candidates rejected only because an attribute predicate is
-    /// node-scoped. Present on the opt-in explanation so this deliberate
-    /// filtering never looks like an absent corpus.
+    /// Route-qualified count of edge-FTS candidates rejected by a node-scoped
+    /// attribute/property predicate:
+    ///
+    /// - **Ungrouped (`SearchResult.grouping.is_none()`):** legacy counterfactual
+    ///   census of matching edge-FTS rows rejected only because an attribute or
+    ///   property predicate is node-scoped, preserving existing saturation and
+    ///   decode-error behavior.
+    /// - **Grouped (`grouping.policy_id == "grouped_v1"`):** known-post-admission-work
+    ///   count of edge-FTS candidates delivered to the grouped collector and then
+    ///   rejected by a node-scoped attribute predicate. Because `grouped_v1`
+    ///   enforces edge eligibility in SQL before delivery and has no post-admission
+    ///   attribute-rejection stage, its exact known-work count is `0`. This is
+    ///   neither the legacy counterfactual census nor an unknown encoded as zero,
+    ///   is not a count or estimate of SQL-filtered edges, does not imply that no
+    ///   matching/excluded edges exist, and excludes group/quota/cap pruning.
     pub dropped_edge_hits: u32,
     /// SHA-256 (lowercase hex) of the engine's effective query stop words,
     /// sorted by Unicode scalar value and joined by `"\n"`;

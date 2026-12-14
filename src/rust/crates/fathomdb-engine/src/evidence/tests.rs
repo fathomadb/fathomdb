@@ -412,3 +412,66 @@ fn historical_request_commitment_binds_as_of_cursor_and_epoch_distinctly() {
     assert_ne!(c_cur_1, c_epoch);
     assert_ne!(c_none, c_epoch);
 }
+
+#[test]
+fn evidence_ref_capacity_is_strictly_bounded_for_max_tokens_and_oversized_inputs() {
+    let mut oversized = String::with_capacity(65_536);
+    oversized.push_str(&"a".repeat(TOKEN_MAX_BYTES));
+    assert!(oversized.capacity() > TOKEN_MAX_BYTES);
+    let bounded = EvidenceRefV1::new(oversized).unwrap();
+    assert_eq!(bounded.as_str().len(), TOKEN_MAX_BYTES);
+    assert!(
+        bounded.0.capacity() <= TOKEN_MAX_BYTES,
+        "EvidenceRefV1 capacity {} exceeded TOKEN_MAX_BYTES ({})",
+        bounded.0.capacity(),
+        TOKEN_MAX_BYTES
+    );
+
+    let key = [0x42; 32];
+    let payload = Payload {
+        artifact_class: EvidenceArtifactClassV1::Edge,
+        write_cursor: u64::MAX,
+        effective_valid_at: i64::MAX,
+        database_commitment: [1; 32],
+        context_commitment: [2; 32],
+        artifact_commitment: [3; 32],
+        source_commitment: [4; 32],
+        locator_commitment: [5; 32],
+        hash_commitment: [6; 32],
+        generation_nonce: [7; 16],
+        generation_ciphertext: vec![0xab; 64],
+        arm: EvidenceArmV1::GraphArm,
+        contribution: EvidenceContributionV1 {
+            schema_version: SCHEMA_VERSION,
+            vector_rank: Some(u32::MAX),
+            text_rank: Some(u32::MAX),
+            graph_rank: Some(u32::MAX),
+            fused_score: 0.123456789,
+            ce_score: Some(0.987654321),
+            blended_score: 0.555555555,
+            importance: Some(0.8),
+            confidence: Some(0.9),
+        },
+        graph_origin: Some(crate::search_types::CapturedGraphOrigin::Traversal {
+            edge_cursor: u64::MAX,
+            hop_count: u32::MAX,
+            seed_source: crate::search_types::GraphArmSeedSource::EdgeFts,
+        }),
+        graph_edge_commitment: Some([9; 32]),
+    };
+    let encoded = encode_token(&key, &payload).unwrap();
+    assert!(encoded.len() <= TOKEN_MAX_BYTES);
+    assert!(
+        encoded.capacity() <= TOKEN_MAX_BYTES,
+        "encode_token capacity {} exceeded TOKEN_MAX_BYTES ({})",
+        encoded.capacity(),
+        TOKEN_MAX_BYTES
+    );
+    let ev_ref = EvidenceRefV1::new(encoded).unwrap();
+    assert!(
+        ev_ref.0.capacity() <= TOKEN_MAX_BYTES,
+        "wrapped EvidenceRefV1 capacity {} exceeded TOKEN_MAX_BYTES ({})",
+        ev_ref.0.capacity(),
+        TOKEN_MAX_BYTES
+    );
+}

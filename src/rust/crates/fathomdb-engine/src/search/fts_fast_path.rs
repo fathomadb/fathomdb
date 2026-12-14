@@ -1004,6 +1004,30 @@ pub(super) fn collect_edge_fts_candidates(
     Ok(candidates)
 }
 
+#[cfg(test)]
+fn dropped_edge_census_counter_map(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, usize>> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, usize>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+#[cfg(test)]
+pub(crate) fn reset_dropped_edge_census_calls_for_test(match_expression: &str) {
+    if let Ok(mut map) = dropped_edge_census_counter_map().lock() {
+        map.remove(match_expression);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn dropped_edge_census_calls_for_test(match_expression: &str) -> usize {
+    dropped_edge_census_counter_map()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(match_expression).copied())
+        .unwrap_or(0)
+}
+
 pub(super) fn count_dropped_edge_hits(
     tx: &Connection,
     compiled: &CompiledQuery,
@@ -1018,6 +1042,10 @@ pub(super) fn count_dropped_edge_hits(
         }))
     {
         return Ok(0);
+    }
+    #[cfg(test)]
+    if let Ok(mut map) = dropped_edge_census_counter_map().lock() {
+        *map.entry(compiled.match_expression.clone()).or_insert(0) += 1;
     }
     let mut non_attribute_filter = filter.cloned().unwrap_or_default();
     non_attribute_filter.attributes.clear();

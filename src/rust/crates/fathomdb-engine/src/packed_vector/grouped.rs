@@ -22,14 +22,35 @@ pub(crate) fn collect(
     stages: &mut Vec<GroupingStageDiagnostics>,
     explain: bool,
 ) -> Result<(), SearchReaderError> {
-    let dimensions: (i64,Option<i64>,bool)=connection.query_row(
-        "SELECT dimension,length(mean_vec),model_blob IS NOT NULL FROM _fathomdb_embedder_profiles WHERE profile='default'",[],
-        |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
+    let profile: (i64, Option<i64>, bool, bool, bool) = connection.query_row(
+        "SELECT dimension, \
+                CASE WHEN typeof(mean_vec)='blob' THEN length(mean_vec) WHEN mean_vec IS NULL THEN NULL ELSE -1 END, \
+                model_blob IS NOT NULL, \
+                typeof(quant_mode)='text' AND length(quant_mode)<=32, \
+                CASE WHEN typeof(quant_mode)='text' AND length(quant_mode)<=32 THEN quant_mode ELSE NULL END \
+         FROM _fathomdb_embedder_profiles WHERE profile='default'",
+        [],
+        |row| {
+            let dim: i64 = row.get(0)?;
+            let mean_len: Option<i64> = row.get(1)?;
+            let has_model_blob: bool = row.get(2)?;
+            let quant_bounded: bool = row.get(3)?;
+            let quant_supported = if quant_bounded {
+                row.get_ref(4)?.as_str_or_null()?.is_some_and(|tag| QuantMode::parse(tag).is_ok())
+            } else {
+                false
+            };
+            Ok((dim, mean_len, has_model_blob, quant_bounded, quant_supported))
+        },
     )?;
-    if dimensions.0 <= 0 || dimensions.0 as usize != vector.len() {
+    if profile.0 <= 0 || profile.0 as usize != vector.len() {
         return Err(SearchReaderError::Evidence(crate::collapse::bound_error()));
     }
-    if dimensions.2 || dimensions.1.is_some_and(|len| len < 0 || len != dimensions.0 * 4) {
+    if profile.2
+        || !profile.3
+        || !profile.4
+        || profile.1.is_some_and(|len| len < 0 || len != profile.0 * 4)
+    {
         return Err(SearchReaderError::Evidence(EngineError::Storage));
     }
     let transient = vector
@@ -67,6 +88,15 @@ pub(crate) fn collect(
             input.scope,
         )?;
         let sql = format!("SELECT eligible.rowid,loc.chunk_id,loc.slot FROM ({sql}) eligible JOIN _fathomdb_vector_row_loc loc ON loc.rowid=eligible.rowid ORDER BY eligible.rowid ASC");
+        if crate::collapse::sources::sql_params_working_bytes(
+            sql.capacity(),
+            params.capacity(),
+            &params,
+        )
+        .is_none_or(|bytes| bytes > 16_384)
+        {
+            return Err(SearchReaderError::Evidence(crate::collapse::bound_error()));
+        }
         let mut statement = connection.prepare(&sql)?;
         let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
         let mut complete = false;
@@ -128,6 +158,7 @@ pub(crate) fn collect(
         let mut scope = String::new();
         input.scope.append_sql_values("scope", &mut scope, &mut params);
         let mut sql=format!("SELECT chunk_id,row_count,rowids_blob,bin_blob,active_mask,lifecycle_blob,valid_from_blob,valid_until_blob,created_at_blob,statuses_blob FROM _fathomdb_vector_chunks WHERE live_count>0 AND {scope}");
+        drop(scope);
         if let Some(filter) = input.filter {
             if let Some(kind) = &filter.kind {
                 params.push(Value::Text(kind.clone()));
@@ -148,6 +179,15 @@ pub(crate) fn collect(
             sql.push_str(&format!(" AND min_valid_from<=?{p} AND max_valid_until>=?{p}"));
         }
         sql.push_str(" ORDER BY chunk_id ASC");
+        if crate::collapse::sources::sql_params_working_bytes(
+            sql.capacity(),
+            params.capacity(),
+            &params,
+        )
+        .is_none_or(|bytes| bytes > 16_384)
+        {
+            return Err(SearchReaderError::Evidence(crate::collapse::bound_error()));
+        }
         let mut statement = connection.prepare(&sql)?;
         let mut rows = statement.query(rusqlite::params_from_iter(params.iter()))?;
         let mut complete = false;

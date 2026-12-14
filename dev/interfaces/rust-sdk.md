@@ -137,6 +137,13 @@ The SDK re-exports `CollapseOptions`, `GroupingDiagnostics`,
 `SearchResult.grouping` is `None` on ungrouped searches and a finite-domain
 receipt on grouped searches. See the shared
 [grouping contract](contracts/search-filter.md#7-opt-in-group-aware-bounded-search-0837).
+When explain is enabled, `QueryTrace.dropped_edge_hits` keeps its `u32` type and
+is route-qualified by `SearchResult.grouping`: ungrouped searches preserve the
+legacy counterfactual edge-FTS census and decode-error semantics, whereas
+`grouped_v1` reports the exact known-post-admission-work count of edge-FTS
+candidates delivered to the grouped collector and then rejected by a node-scoped
+attribute predicate (`0`, because edge eligibility runs in SQL before delivery;
+distinct from the legacy counterfactual census and never an empty-corpus claim).
 Frozen contexts continue to authenticate eligibility; they do not claim exact
 ranking or global grouping. Profile/model identity and CE controls are unchanged.
 

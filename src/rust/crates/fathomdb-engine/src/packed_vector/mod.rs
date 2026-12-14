@@ -1038,6 +1038,8 @@ impl PackedVectorStore {
     }
 
     pub(crate) fn load_meta(conn: &Connection) -> Result<MetaConfig, PackedVecError> {
+        #[cfg(test)]
+        record_load_meta_entry_for_test(conn);
         let row = conn
             .query_row(
                 "SELECT dimension, chunk_rows, quant_mode, mean_vec, model_blob
@@ -3689,6 +3691,33 @@ impl PackedVectorStore {
             next_after_chunk_id: if has_more { Some(last_chunk_id) } else { None },
         })
     }
+}
+
+#[cfg(test)]
+fn load_meta_counter_map() -> &'static std::sync::Mutex<std::collections::HashMap<String, usize>> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, usize>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+#[cfg(test)]
+fn record_load_meta_entry_for_test(conn: &Connection) {
+    let key = conn.path().unwrap_or("").to_string();
+    if let Ok(mut map) = load_meta_counter_map().lock() {
+        *map.entry(key).or_insert(0) += 1;
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn reset_load_meta_entries_for_test(db_path: &str) {
+    if let Ok(mut map) = load_meta_counter_map().lock() {
+        map.remove(db_path);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn load_meta_entries_for_test(db_path: &str) -> usize {
+    load_meta_counter_map().lock().ok().and_then(|map| map.get(db_path).copied()).unwrap_or(0)
 }
 
 #[cfg(test)]

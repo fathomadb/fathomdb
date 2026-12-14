@@ -1225,7 +1225,7 @@ fn grouped_windows_freeze_pair_plans_and_preserve_evidence_and_explain_positions
     );
     let view = ReadView { valid_as_of: Some(1_700_000_000), ..ReadView::default() };
     let frozen = engine
-        .freeze_read_context(&ReadContextV1::new(view.clone(), SearchFilter::default()).unwrap())
+        .freeze_read_context(&ReadContextV1::new(view, SearchFilter::default()).unwrap())
         .unwrap();
     let mut request = EvidenceSearchRequestV1::new(query.into(), frozen)
         .with_rerank_depth(3)
@@ -1488,8 +1488,7 @@ fn grouped_edge_mint_withholds_stronger_proof_on_all_edge_partition_drift() {
         })])
         .unwrap();
     engine.drain(30_000).unwrap();
-    let mut filter = SearchFilter::default();
-    filter.kind = Some("link".into());
+    let filter = SearchFilter { kind: Some("link".into()), ..SearchFilter::default() };
     let frozen = engine
         .freeze_read_context(
             &ReadContextV1::new(
@@ -1528,4 +1527,296 @@ fn grouped_edge_mint_withholds_stronger_proof_on_all_edge_partition_drift() {
     assert!(
         matches!(engine.resolve_evidence(&crate::EvidenceResolveRequestV1 {schema_version:1,evidence_ref:first.evidence[0].evidence_ref.clone(),context:frozen}),Err(EngineError::Evidence(error)) if error.reason==crate::EvidenceErrorReasonV1::EvidenceUnavailable)
     );
+}
+
+#[test]
+fn grouped_evidence_mint_witness_covers_drift_mutation_errors_and_no_extra_source_load() {
+    let query = "broadmintwitness";
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("broad-mint.sqlite");
+    let opened = Engine::open_with_test_choice_for_test(
+        &path,
+        crate::TestEmbedderChoice::Caller(std::sync::Arc::new(
+            fathomdb_embedder::NoopEmbedder::default(),
+        )),
+    )
+    .unwrap();
+    let engine = &opened.engine;
+    engine
+        .configure_projections(
+            &[crate::ProjectionSpec {
+                name: "parent".into(),
+                roles: std::collections::BTreeSet::from([crate::ProjectionRole::Filterable]),
+                source: None,
+                fts: None,
+                vector: None,
+                entity_class: crate::PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .unwrap();
+    let source_body = "shared canonical source body for broad mint verification";
+    let source_hash = crate::canonical_body_hash(source_body);
+    engine
+        .write(&[
+            PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                kind: "doc".into(),
+                body: source_body.into(),
+                logical_id: Some("src-root".into()),
+                source_id: SourceId::new("broad-mint-src").unwrap(),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: Some(100),
+                valid_until: Some(4_000_000_000),
+                properties: None,
+                provenance: WriteProvenanceV1::canonical(
+                    ArtifactRevisionId::new("shared-src-r1").unwrap(),
+                    SourceVersionId::new("v1").unwrap(),
+                ),
+            }),
+            PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                kind: "claim".into(),
+                body: format!("{query} claim one"),
+                logical_id: Some("claim-1".into()),
+                source_id: SourceId::new("broad-mint-src").unwrap(),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: Some(100),
+                valid_until: Some(4_000_000_000),
+                properties: Some(std::collections::BTreeMap::from([(
+                    "parent".into(),
+                    crate::PropertyValue::String("g1".into()),
+                )])),
+                provenance: WriteProvenanceV1::derived(
+                    ArtifactRevisionId::new("claim-1-r1").unwrap(),
+                    SourceVersionId::new("v1").unwrap(),
+                    crate::SourceRevisionId::new("shared-src-r1").unwrap(),
+                    crate::SourceLocator::utf8_bytes(0, 16),
+                    crate::CanonicalHash::sha256(source_hash.clone()).unwrap(),
+                ),
+            }),
+            PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                kind: "claim".into(),
+                body: format!("{query} claim two"),
+                logical_id: Some("claim-2".into()),
+                source_id: SourceId::new("broad-mint-src").unwrap(),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: Some(100),
+                valid_until: Some(4_000_000_000),
+                properties: Some(std::collections::BTreeMap::from([(
+                    "parent".into(),
+                    crate::PropertyValue::String("g2".into()),
+                )])),
+                provenance: WriteProvenanceV1::derived(
+                    ArtifactRevisionId::new("claim-2-r1").unwrap(),
+                    SourceVersionId::new("v1").unwrap(),
+                    crate::SourceRevisionId::new("shared-src-r1").unwrap(),
+                    crate::SourceLocator::utf8_bytes(7, 25),
+                    crate::CanonicalHash::sha256(source_hash).unwrap(),
+                ),
+            }),
+        ])
+        .unwrap();
+    engine
+        .register_source_dependency(
+            crate::SourceDependencyRegistrationV1::new(
+                "dep-broad-1",
+                "shared-src-r1",
+                "claim-1-r1",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    engine.drain(30_000).unwrap();
+
+    let filter = SearchFilter { kind: Some("claim".into()), ..SearchFilter::default() };
+    let frozen = engine
+        .freeze_read_context(
+            &ReadContextV1::new(
+                ReadView { valid_as_of: Some(1_700_000_000), ..ReadView::default() },
+                filter,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let mut request = EvidenceSearchRequestV1::new(query.into(), frozen.clone()).with_limit(5);
+    request.collapse = Some(crate::CollapseOptions::new("parent").unwrap());
+
+    // (a) No-extra-body-lookup witness: 2 claims sharing 1 canonical source enter source loader ONCE.
+    crate::evidence::reset_source_loader_entries_for_test("shared-src-r1");
+    let first = engine.search_with_evidence(&request).unwrap();
+    assert_eq!(first.evidence.len(), 2);
+    assert_eq!(
+        crate::evidence::source_loader_entries_for_test("shared-src-r1"),
+        1,
+        "MintWitness must borrow StoredEvidence without extra source-body lookups"
+    );
+    let first_grp = first.search_result.grouping.as_ref().unwrap();
+    assert!(first_grp.same_grouped_sequence(first_grp));
+
+    // (b) Node-partition drift: writing an unrelated kind leaves the frozen `kind='claim'`
+    // EvidenceNode partition valid (matching witness preserved), whereas writing a node in the
+    // frozen `kind='claim'` partition invalidates the frozen read surface with EvidenceUnavailable.
+    engine
+        .write(&[PreparedWrite::Node {
+            kind: "other".into(),
+            body: "unrelated kind write".into(),
+            source_id: SourceId::new("broad-mint-src").unwrap(),
+            logical_id: Some("unrelated-other-node".into()),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+        }])
+        .unwrap();
+    let after_other = engine.search_with_evidence(&request).unwrap();
+    assert_eq!(first.search_result.results, after_other.search_result.results);
+    assert!(first_grp.same_grouped_sequence(after_other.search_result.grouping.as_ref().unwrap()));
+
+    engine
+        .write(&[PreparedWrite::Node {
+            kind: "claim".into(),
+            body: "unrelated partition write".into(),
+            source_id: SourceId::new("broad-mint-src").unwrap(),
+            logical_id: Some("unrelated-claim-node".into()),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+        }])
+        .unwrap();
+    assert!(matches!(
+        engine.search_with_evidence(&request),
+        Err(EngineError::Evidence(e)) if e.reason == crate::EvidenceErrorReasonV1::EvidenceUnavailable
+    ));
+
+    // (c) Required-error preservation on hash, locator, link, dependency, and lifecycle mutations.
+    // Reopen after raw SQL tamper so visibility is recomputed cleanly before freezing, verifying
+    // grouped evidence mint preserves exact required errors and ordering.
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let orig_hash: String = connection
+        .query_row(
+            "SELECT hash_digest FROM _fathomdb_source_links WHERE artifact_revision_id='claim-1-r1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let saved_link: (String, String, String, String, Option<i64>, Option<i64>, String) = connection
+        .query_row(
+            "SELECT scope,source_id,source_version_id,source_revision_id,start_byte,end_byte,hash_digest \
+             FROM _fathomdb_source_links WHERE artifact_revision_id='claim-1-r1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+        )
+        .unwrap();
+    drop(connection);
+    opened.engine.close().unwrap();
+
+    let run_after_sql = |sql: &str, restore: &str| {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(sql).unwrap();
+        drop(conn);
+        let reopened = Engine::open_with_test_choice_for_test(
+            &path,
+            crate::TestEmbedderChoice::Caller(std::sync::Arc::new(
+                fathomdb_embedder::NoopEmbedder::default(),
+            )),
+        )
+        .unwrap()
+        .engine;
+        let fresh_frozen = reopened
+            .freeze_read_context(
+                &ReadContextV1::new(
+                    ReadView { valid_as_of: Some(1_700_000_000), ..ReadView::default() },
+                    SearchFilter { kind: Some("claim".into()), ..SearchFilter::default() },
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let mut req = EvidenceSearchRequestV1::new(query.into(), fresh_frozen).with_limit(5);
+        req.collapse = Some(crate::CollapseOptions::new("parent").unwrap());
+        let outcome = reopened.search_with_evidence(&req);
+        reopened.close().unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(restore).unwrap();
+        outcome
+    };
+
+    // Corrupt hash_digest -> EvidenceCorrupt.
+    let res = run_after_sql(
+        &format!(
+            "UPDATE _fathomdb_source_links SET hash_digest='{}' WHERE artifact_revision_id='claim-1-r1';",
+            "0".repeat(64)
+        ),
+        &format!(
+            "UPDATE _fathomdb_source_links SET hash_digest='{orig_hash}' WHERE artifact_revision_id='claim-1-r1';"
+        ),
+    );
+    assert!(
+        matches!(res, Err(EngineError::Evidence(ref e)) if e.reason == crate::EvidenceErrorReasonV1::EvidenceCorrupt),
+        "expected EvidenceCorrupt on hash mutation, got {res:?}"
+    );
+
+    // Corrupt locator end_byte beyond source length -> EvidenceCorrupt.
+    let res = run_after_sql(
+        "UPDATE _fathomdb_source_links SET end_byte=999999 WHERE artifact_revision_id='claim-1-r1';",
+        "UPDATE _fathomdb_source_links SET end_byte=16 WHERE artifact_revision_id='claim-1-r1';",
+    );
+    assert!(
+        matches!(res, Err(EngineError::Evidence(ref e)) if e.reason == crate::EvidenceErrorReasonV1::EvidenceCorrupt),
+        "expected EvidenceCorrupt on locator mutation, got {res:?}"
+    );
+
+    // Corrupt dependency row grammar -> EvidenceCorrupt.
+    let res = run_after_sql(
+        "UPDATE _fathomdb_source_dependencies SET dependency_id='_bad-dep' WHERE dependency_id='dep-broad-1';",
+        "UPDATE _fathomdb_source_dependencies SET dependency_id='dep-broad-1' WHERE dependency_id='_bad-dep';",
+    );
+    assert!(
+        matches!(res, Err(EngineError::Evidence(ref e)) if e.reason == crate::EvidenceErrorReasonV1::EvidenceCorrupt),
+        "expected EvidenceCorrupt on dependency mutation, got {res:?}"
+    );
+
+    // Source lifecycle archived alongside corrupt locator -> EvidenceUnavailable (intrinsic lifecycle precedes corrupt locator).
+    let res = run_after_sql(
+        "UPDATE canonical_nodes SET state='archived' WHERE logical_id='src-root';\
+         UPDATE _fathomdb_source_links SET end_byte=999999 WHERE artifact_revision_id='claim-1-r1';",
+        "UPDATE canonical_nodes SET state='active' WHERE logical_id='src-root';\
+         UPDATE _fathomdb_source_links SET end_byte=16 WHERE artifact_revision_id='claim-1-r1';",
+    );
+    assert!(
+        matches!(res, Err(EngineError::Evidence(ref e)) if e.reason == crate::EvidenceErrorReasonV1::EvidenceUnavailable),
+        "expected EvidenceUnavailable when archived source precedes corrupt locator, got {res:?}"
+    );
+
+    // Missing source link -> EvidenceIncomplete.
+    let restore_link = format!(
+        "INSERT INTO _fathomdb_source_links(\
+         schema_version,scope,artifact_revision_id,source_id,source_version_id,source_revision_id,\
+         locator_kind,start_byte,end_byte,hash_algorithm,hash_digest) \
+         VALUES(1,'{}','claim-1-r1','{}','{}','{}','utf8_bytes',{},{},'sha256','{}');",
+        saved_link.0,
+        saved_link.1,
+        saved_link.2,
+        saved_link.3,
+        saved_link.4.unwrap(),
+        saved_link.5.unwrap(),
+        saved_link.6
+    );
+    let res = run_after_sql(
+        "DELETE FROM _fathomdb_source_links WHERE artifact_revision_id='claim-1-r1';",
+        &restore_link,
+    );
+    assert!(
+        matches!(res, Err(EngineError::Evidence(ref e)) if e.reason == crate::EvidenceErrorReasonV1::EvidenceIncomplete),
+        "expected EvidenceIncomplete on missing source link, got {res:?}"
+    );
+
+    // Restored state succeeds again with valid stronger witness.
+    let restored = run_after_sql("", "").unwrap();
+    let restored_grp = restored.search_result.grouping.as_ref().unwrap();
+    assert!(restored_grp.same_grouped_sequence(restored_grp));
 }

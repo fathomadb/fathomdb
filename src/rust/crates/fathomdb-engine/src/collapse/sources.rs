@@ -65,6 +65,11 @@ pub(crate) fn body_sources(
          ORDER BY bm25(search_index),COALESCE(cn.scope,''),CASE WHEN {owned} THEN 0 ELSE 2 END, \
          CASE WHEN {owned} THEN search_index.write_cursor ELSE search_index.rowid END"
     );
+    drop(scope);
+    drop(filter);
+    drop(existence);
+    drop(validity);
+    drop(dependency);
     collect(
         connection,
         input,
@@ -74,14 +79,14 @@ pub(crate) fn body_sources(
         "node_fts",
         0,
         &sql,
+        sql.capacity(),
         &params,
+        params.capacity(),
         sources,
         stages,
     )?;
     drop(sql);
     drop(params);
-    drop(scope);
-    drop(filter);
 
     let mut params = vec![Value::Null, Value::Integer(input.view.edge_now())];
     let mut scope = String::new();
@@ -102,6 +107,11 @@ pub(crate) fn body_sources(
          WHERE search_index_edges MATCH ?1 AND ?2 IS NOT NULL AND {scope}{existence}{validity}{dependency}{filter} \
          ORDER BY bm25(search_index_edges),ce.scope,sei.write_cursor"
     );
+    drop(scope);
+    drop(filter);
+    drop(existence);
+    drop(validity);
+    drop(dependency);
     collect(
         connection,
         input,
@@ -111,11 +121,31 @@ pub(crate) fn body_sources(
         "edge_fts",
         0,
         &sql,
+        sql.capacity(),
         &params,
+        params.capacity(),
         sources,
         stages,
     )?;
     Ok(())
+}
+
+pub(crate) fn sql_params_working_bytes(
+    sql_capacity: usize,
+    params_capacity: usize,
+    params: &[Value],
+) -> Option<usize> {
+    let params_vec = params_capacity.checked_mul(std::mem::size_of::<Value>())?;
+    let mut heap = sql_capacity.checked_add(params_vec)?;
+    for value in params {
+        let extra = match value {
+            Value::Text(text) => text.capacity(),
+            Value::Blob(blob) => blob.capacity(),
+            _ => 0,
+        };
+        heap = heap.checked_add(extra)?;
+    }
+    Some(heap)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -128,21 +158,13 @@ fn collect(
     name: &str,
     expression_index: usize,
     sql: &str,
+    sql_capacity: usize,
     params: &[Value],
+    params_capacity: usize,
     sources: &mut Vec<GroupingSourceDiagnostics>,
     stages: &mut Vec<GroupingStageDiagnostics>,
 ) -> Result<(), SearchReaderError> {
-    let working = sql
-        .len()
-        .checked_add(
-            params
-                .iter()
-                .map(|value| match value {
-                    Value::Text(text) => text.capacity(),
-                    _ => 0,
-                })
-                .sum::<usize>(),
-        )
+    let working = sql_params_working_bytes(sql_capacity, params_capacity, params)
         .ok_or_else(bound_error)
         .map_err(SearchReaderError::Evidence)?;
     if working > 16_384 {
@@ -300,6 +322,10 @@ pub(crate) fn property_source(
         &input.view.view,
     )?;
     let sql=format!("SELECT p.write_cursor,p.rowid,bm25(property_search_index),1,n.body,n.kind,1,1 FROM property_search_index p CROSS JOIN canonical_nodes n ON n.write_cursor=p.write_cursor WHERE p.attr_name=?1 AND property_search_index MATCH ?2 AND ?3 IS NOT NULL AND {scope}{existence}{dependency}{filter} ORDER BY bm25(property_search_index),n.scope,p.write_cursor,p.rowid");
+    drop(scope);
+    drop(existence);
+    drop(dependency);
+    drop(filter);
     collect(
         connection,
         input,
@@ -309,7 +335,9 @@ pub(crate) fn property_source(
         "property_fts",
         1,
         &sql,
+        sql.capacity(),
         &params,
+        params.capacity(),
         sources,
         stages,
     )

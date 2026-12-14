@@ -30,6 +30,8 @@ pub(crate) use graph::{
     GraphEvidenceDirection, GraphEvidenceDisclosure,
 };
 pub(crate) use ranked::{build_search_result, resolve, resolve_many_raw};
+#[cfg(test)]
+pub(crate) use ranked::{reset_source_loader_entries_for_test, source_loader_entries_for_test};
 
 pub(super) const SCHEMA_VERSION: u32 = 1;
 /// Maximum number of evidence references accepted in a single
@@ -169,9 +171,12 @@ impl EvidenceRefV1 {
     /// Authentication and database binding are checked by
     /// [`crate::Engine::resolve_evidence`].
     pub fn new(value: impl Into<String>) -> Result<Self, EvidenceErrorV1> {
-        let value = value.into();
+        let mut value = value.into();
         if value.is_empty() || value.len() > TOKEN_MAX_BYTES {
             return Err(EvidenceErrorV1::unavailable());
+        }
+        if value.capacity() > TOKEN_MAX_BYTES {
+            value = value.as_str().to_owned();
         }
         Ok(Self(value))
     }
@@ -190,9 +195,12 @@ pub struct GraphEvidenceRefV1(String);
 impl GraphEvidenceRefV1 {
     /// Construct an opaque graph-evidence reference carrier.
     pub fn new(value: impl Into<String>) -> Result<Self, EvidenceErrorV1> {
-        let value = value.into();
+        let mut value = value.into();
         if value.is_empty() || value.len() > TOKEN_MAX_BYTES {
             return Err(EvidenceErrorV1::unavailable());
+        }
+        if value.capacity() > TOKEN_MAX_BYTES {
+            value = value.as_str().to_owned();
         }
         Ok(Self(value))
     }

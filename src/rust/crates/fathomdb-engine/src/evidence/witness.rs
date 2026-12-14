@@ -366,4 +366,201 @@ mod tests {
             prop_assert_eq!(hash.finish(),crate::frozen_read::hmac_sha256(&key,b"fathomdb.grouped.test.v1\0",&bytes));
         }
     }
+
+    #[test]
+    fn mint_witness_phased_pre_post_generation_and_graph_origin_drift_withhold_proof() {
+        use crate::{
+            ArtifactRevisionId, CanonicalHash, Engine, InitialState, PreparedWrite,
+            ProvenancedEdgeV1, ProvenancedNodeV1, ReadContextV1, ReadView, SearchFilter, SourceId,
+            SourceRevisionId, SourceVersionId, TestEmbedderChoice, WriteProvenanceV1,
+        };
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("witness-phased.sqlite");
+        let engine = Engine::open_with_test_choice_for_test(
+            &path,
+            TestEmbedderChoice::Caller(Arc::new(fathomdb_embedder::NoopEmbedder::default())),
+        )
+        .unwrap()
+        .engine;
+        let body = "phased witness canonical source";
+        let hash = crate::canonical_body_hash(body);
+        engine
+            .write(&[
+                PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                    kind: "doc".into(),
+                    body: body.into(),
+                    logical_id: Some("n1".into()),
+                    source_id: SourceId::new("witness-phased").unwrap(),
+                    state: InitialState::Active,
+                    reason: None,
+                    valid_from: Some(100),
+                    valid_until: Some(4_000_000_000),
+                    properties: None,
+                    provenance: WriteProvenanceV1::canonical(
+                        ArtifactRevisionId::new("n1-r1").unwrap(),
+                        SourceVersionId::new("v1").unwrap(),
+                    ),
+                }),
+                PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                    kind: "doc".into(),
+                    body: "endpoint two".into(),
+                    logical_id: Some("n2".into()),
+                    source_id: SourceId::new("witness-phased").unwrap(),
+                    state: InitialState::Active,
+                    reason: None,
+                    valid_from: Some(100),
+                    valid_until: Some(4_000_000_000),
+                    properties: None,
+                    provenance: WriteProvenanceV1::canonical(
+                        ArtifactRevisionId::new("n2-r1").unwrap(),
+                        SourceVersionId::new("v2").unwrap(),
+                    ),
+                }),
+                PreparedWrite::ProvenancedEdge(ProvenancedEdgeV1 {
+                    kind: "rel".into(),
+                    from: "n1".into(),
+                    to: "n2".into(),
+                    source_id: SourceId::new("witness-phased").unwrap(),
+                    logical_id: Some("e1".into()),
+                    body: Some("edge body".into()),
+                    t_valid: Some(100),
+                    t_invalid: Some(4_000_000_000),
+                    confidence: None,
+                    extractor_model_id: None,
+                    temporal_fallback: None,
+                    properties: None,
+                    provenance: WriteProvenanceV1::derived(
+                        ArtifactRevisionId::new("e1-r1").unwrap(),
+                        SourceVersionId::new("v1").unwrap(),
+                        SourceRevisionId::new("n1-r1").unwrap(),
+                        crate::SourceLocator::whole_body(),
+                        CanonicalHash::sha256(hash).unwrap(),
+                    ),
+                }),
+            ])
+            .unwrap();
+        engine.drain(30_000).unwrap();
+
+        let frozen = engine
+            .freeze_read_context(
+                &ReadContextV1::new(
+                    ReadView { valid_as_of: Some(1_700_000_000), ..ReadView::default() },
+                    SearchFilter::default(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let scope = ScopePredicate::unscoped();
+        let (_, key) = crate::frozen_read::page_cursor_material(&conn).unwrap();
+        let generation = crate::projection_generation::current_generation_id(&conn).unwrap();
+        let missing_gen =
+            ProjectionGenerationId::new("pgen1:deadbeefdeadbeefdeadbeefdeadbeef").unwrap();
+        let edge_cursor: u64 = conn
+            .query_row("SELECT write_cursor FROM canonical_edges WHERE logical_id='e1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let stored_edge = super::super::ranked::load_stored(
+            &conn,
+            &scope,
+            super::super::EvidenceArtifactClassV1::Edge,
+            edge_cursor,
+            frozen.effective_valid_at,
+            false,
+        )
+        .unwrap();
+
+        // (a) Unavailable/deleted generation refuses MintWitness::begin.
+        assert!(MintWitness::begin(
+            &conn,
+            &frozen,
+            &scope,
+            &key,
+            &missing_gen,
+            [1; 32],
+            &[FusionOwnership::CanonicalEdge],
+            &[2; 32],
+            &[3; 32],
+        )
+        .is_err());
+
+        // (b) Unexpected GraphArm / graph_origin / graph_edge_commitment refuses MintWitness::subject.
+        let mut witness = MintWitness::begin(
+            &conn,
+            &frozen,
+            &scope,
+            &key,
+            &generation,
+            [1; 32],
+            &[FusionOwnership::CanonicalEdge],
+            &[2; 32],
+            &[3; 32],
+        )
+        .unwrap();
+        let mut bad_payload = payload();
+        bad_payload.artifact_class = super::super::EvidenceArtifactClassV1::Edge;
+        bad_payload.write_cursor = edge_cursor;
+        bad_payload.arm = EvidenceArmV1::GraphArm;
+        assert!(witness
+            .subject(&conn, &frozen, &scope, &stored_edge, &bad_payload, &generation, 0)
+            .is_err());
+
+        // (c) Post-subject generation unavailability refuses MintWitness::finish.
+        let mut witness = MintWitness::begin(
+            &conn,
+            &frozen,
+            &scope,
+            &key,
+            &generation,
+            [1; 32],
+            &[FusionOwnership::CanonicalEdge],
+            &[2; 32],
+            &[3; 32],
+        )
+        .unwrap();
+        let mut ok_payload = payload();
+        ok_payload.artifact_class = super::super::EvidenceArtifactClassV1::Edge;
+        ok_payload.write_cursor = edge_cursor;
+        ok_payload.arm = EvidenceArmV1::TextEdge;
+        witness.before_subject(&conn, &frozen, &scope, FusionOwnership::CanonicalEdge).unwrap();
+        witness.subject(&conn, &frozen, &scope, &stored_edge, &ok_payload, &generation, 0).unwrap();
+        assert!(witness.finish(&conn, &frozen, &scope, &missing_gen).is_err());
+
+        // (d) Phased pre/post edge write race between begin and before_subject/finish refuses.
+        let witness = MintWitness::begin(
+            &conn,
+            &frozen,
+            &scope,
+            &key,
+            &generation,
+            [1; 32],
+            &[FusionOwnership::CanonicalEdge],
+            &[2; 32],
+            &[3; 32],
+        )
+        .unwrap();
+        engine
+            .write(&[PreparedWrite::Edge {
+                kind: "other".into(),
+                from: "n2".into(),
+                to: "n1".into(),
+                source_id: SourceId::new("witness-phased").unwrap(),
+                logical_id: Some("race-edge".into()),
+                body: None,
+                t_valid: None,
+                t_invalid: None,
+                confidence: None,
+                extractor_model_id: None,
+                temporal_fallback: None,
+                properties: None,
+            }])
+            .unwrap();
+        assert!(witness
+            .before_subject(&conn, &frozen, &scope, FusionOwnership::CanonicalEdge)
+            .is_err());
+        engine.close().unwrap();
+    }
 }

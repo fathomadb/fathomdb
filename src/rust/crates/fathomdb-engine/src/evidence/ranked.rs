@@ -333,7 +333,7 @@ pub(crate) fn build_search_result(
             schema_version: SCHEMA_VERSION,
             result_index: u32::try_from(index).map_err(|_| EngineError::Storage)?,
             artifact_revision_id: stored.artifact_revision_id,
-            evidence_ref: EvidenceRefV1(token),
+            evidence_ref: EvidenceRefV1::new(token)?,
         });
     }
     if !include_explanation {
@@ -1158,11 +1158,43 @@ pub(super) fn validate_source_bytes(stored: &StoredEvidence) -> Result<String, E
     validate_source_bytes_cached(stored, None)
 }
 
+#[cfg(test)]
+fn source_loader_counter_map() -> &'static std::sync::Mutex<HashMap<String, usize>> {
+    static MAP: std::sync::OnceLock<std::sync::Mutex<HashMap<String, usize>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+#[cfg(test)]
+fn record_source_loader_entry_for_test(source_revision_id: &str) {
+    if let Ok(mut map) = source_loader_counter_map().lock() {
+        *map.entry(source_revision_id.to_owned()).or_insert(0) += 1;
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn reset_source_loader_entries_for_test(source_revision_id: &str) {
+    if let Ok(mut map) = source_loader_counter_map().lock() {
+        map.remove(source_revision_id);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn source_loader_entries_for_test(source_revision_id: &str) -> usize {
+    source_loader_counter_map()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(source_revision_id).copied())
+        .unwrap_or(0)
+}
+
 fn load_canonical_source_artifact_row(
     connection: &Connection,
     row_scope: &str,
     source_revision_id: &str,
 ) -> Result<SourceArtifactRow, EngineError> {
+    #[cfg(test)]
+    record_source_loader_entry_for_test(source_revision_id);
     let source: Option<SourceArtifactRow> = connection
         .prepare_cached(
             "SELECT n.body,n.state,n.superseded_at,n.write_cursor,n.kind,n.valid_from,n.valid_until,\

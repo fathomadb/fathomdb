@@ -92,22 +92,34 @@ pub(super) fn summarize_pool(
     attempted: u32,
     cache_hits: u32,
 ) -> CePoolSummary {
-    let measured: Vec<f64> = scores.iter().filter_map(|score| score.raw_logit).collect();
-    let failed =
-        scores.iter().filter(|score| score.status == CeScoreStatus::FailedFallback).count() as u32;
+    let mut measured = 0_u32;
+    let mut raw_min: Option<f64> = None;
+    let mut raw_max: Option<f64> = None;
+    let mut sum = 0.0_f64;
+    let mut failed = 0_u32;
+    for score in scores {
+        if let Some(logit) = score.raw_logit {
+            measured += 1;
+            raw_min = Some(raw_min.map_or(logit, |cur| cur.min(logit)));
+            raw_max = Some(raw_max.map_or(logit, |cur| cur.max(logit)));
+            sum += logit;
+        }
+        if score.status == CeScoreStatus::FailedFallback {
+            failed += 1;
+        }
+    }
     CePoolSummary {
         phase,
         population: scores.len() as u32,
         attempted,
-        measured: measured.len() as u32,
+        measured,
         failed,
         unscored: 0,
         cache_hits,
-        raw_min: measured.iter().copied().reduce(f64::min),
-        raw_max: measured.iter().copied().reduce(f64::max),
-        raw_mean: (!measured.is_empty())
-            .then(|| measured.iter().sum::<f64>() / measured.len() as f64),
-        complete: failed == 0 && measured.len() == scores.len(),
+        raw_min,
+        raw_max,
+        raw_mean: (measured > 0).then(|| sum / f64::from(measured)),
+        complete: failed == 0 && measured as usize == scores.len(),
     }
 }
 
@@ -364,13 +376,12 @@ pub(super) fn score_window_bodies<S: CeScorer + ?Sized>(
         return Err(CeObservationError::Request("CE window pairs exceed max_total_pairs".into()));
     }
     context.reserved_pairs = reservation;
-    let passages: Vec<&str> = bodies
-        .iter()
-        .zip(&plans)
-        .flat_map(|(body, spans)| {
-            spans.iter().map(|&(start, end)| &body[start as usize..end as usize])
-        })
-        .collect();
+    let mut passages: Vec<&str> = Vec::with_capacity(attempted as usize);
+    for (body, spans) in bodies.iter().zip(&plans) {
+        for &(start, end) in spans {
+            passages.push(&body[start as usize..end as usize]);
+        }
+    }
     context.unique_pairs = total;
     context.batch_calls += 1;
     let logits = match scorer.score_pairs(query, &passages) {

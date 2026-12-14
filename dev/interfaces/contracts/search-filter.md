@@ -246,8 +246,20 @@ Vector completion/stop reason is truthful Boolean/domain-end-or-budget status,
 while vector eligible observations and Hamming considered/pruned remain null.
 Vector-active `selection_pruned` may be null. Grouped explain
 `trace.vector_hits` equals retained vector candidates, never raw/eligible scan
-counts. Source `domain_end` means that source's prescribed finite domain ended,
-not that approximation losses elsewhere disappeared.
+counts. Grouped explain `trace.dropped_edge_hits` keeps its `u32` carrier and is
+explicitly route-qualified by `SearchResult.grouping`: without `collapse`, it
+preserves the legacy counterfactual census of edge-FTS matches excluded by
+node-scoped attribute/property predicates (including existing saturation and
+row-decode error propagation); under `grouping.policy_id="grouped_v1"`, it
+counts edge-FTS candidates delivered to the grouped collector and then rejected
+by a node-scoped attribute predicate (`0`, because `grouped_v1` enforces edge
+eligibility in SQL before delivery and never enters the legacy counterfactual
+census). Grouped `0` is an exact known-post-admission-work count, not an unknown
+encoded as zero, not a count/estimate of SQL-filtered edges, not group/quota/cap
+pruning, and not an assertion that no matching/excluded edges exist; grouped
+row/query decode failures still propagate as errors. Source `domain_end` means
+that source's prescribed finite domain ended, not that approximation losses
+elsewhere disappeared.
 
 ## Exact source helper separation (0.8.37 candidate)
 

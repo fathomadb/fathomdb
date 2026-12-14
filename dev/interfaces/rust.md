@@ -135,3 +135,14 @@ accept optional `collapse`; absence preserves their original paths. The shared
 [grouping contract](contracts/search-filter.md#7-opt-in-group-aware-bounded-search-0837)
 owns active-only admission, finite work, diagnostics, ties and intentional
 refusals. `Exact` mode and graph grouping are absent.
+
+`QueryTrace.vector_hits` and `QueryTrace.dropped_edge_hits` keep their existing
+`u32` fields and are route-qualified by `SearchResult.grouping`. When `grouping`
+is `None`, `dropped_edge_hits` preserves the legacy counterfactual edge-FTS
+census, saturation, and decode-error semantics. Under
+`grouping.policy_id == "grouped_v1"`, `vector_hits` equals retained vector
+candidates and `dropped_edge_hits` counts edge-FTS candidates delivered to the
+grouped collector and then rejected by a node-scoped attribute predicate (exact
+known-post-admission-work count `0`, never entering the legacy counterfactual
+census, never encoding an unknown as zero, and never implying that no
+SQL-filtered edges exist).

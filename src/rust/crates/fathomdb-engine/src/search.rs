@@ -31,12 +31,15 @@ use std::sync::Arc;
 
 pub(crate) use bm25f::bm25f_search_inner;
 pub(crate) use fts_fast_path::prepare_search_statement;
-#[cfg(test)]
-pub(crate) use fts_fast_path::retain_complete_rank_boundary_candidates;
 #[cfg(feature = "test-hooks")]
 pub(crate) use fts_fast_path::{
     append_json_witness_for_test, record_slice71_profile_statement_for_test,
     set_slice41_sql_trace_enabled, slice41_sql_trace, slice71_search_statement_trace,
+};
+#[cfg(test)]
+pub(crate) use fts_fast_path::{
+    dropped_edge_census_calls_for_test, reset_dropped_edge_census_calls_for_test,
+    retain_complete_rank_boundary_candidates,
 };
 pub(crate) use fusion_stage::{read_search_work_in_tx, NoEvidenceCapture};
 #[cfg(any(test, feature = "test-hooks"))]

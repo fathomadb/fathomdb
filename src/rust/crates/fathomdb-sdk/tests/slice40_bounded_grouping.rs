@@ -274,8 +274,10 @@ fn active_projected_property_search_groups_before_its_rank_limit() {
     writes.extend([document("b", "b"), document("c", "c")]);
     engine.write(&writes).unwrap();
     engine.drain(30_000).unwrap();
-    let mut options = fathomdb_sdk::ProjectedTextSearchOptions::default();
-    options.collapse = Some(collapse());
+    let mut options = fathomdb_sdk::ProjectedTextSearchOptions {
+        collapse: Some(collapse()),
+        ..Default::default()
+    };
     let result = engine.search_projected_text("needle", "title", options.clone()).unwrap();
     assert_eq!(
         result.results.iter().map(|hit| hit.id.to_prefixed()).collect::<Vec<_>>(),
@@ -321,5 +323,216 @@ fn zero_depth_grouped_observations_keep_physical_positions_without_admitting_ce(
         assert!(observation.record_version.starts_with("node:"));
     }
     assert!(result.grouping.unwrap().stages.iter().all(|stage| stage.stage != "ce_admission"));
+    engine.close().unwrap();
+}
+
+#[test]
+fn grouped_route_matrix_covers_all_supported_and_refused_sdk_operations() {
+    use fathomdb_sdk::{
+        ArtifactRevisionId, EvidenceSearchRequestV1, ProjectedTextSearchOptions, ProjectionFts,
+        ProvenancedNodeV1, SearchExpandOptions, SourceVersionId, WriteProvenanceV1,
+    };
+
+    let (_dir, engine) = store();
+    engine
+        .configure_projections(
+            &[
+                ProjectionSpec {
+                    name: "title".into(),
+                    roles: BTreeSet::from([ProjectionRole::Searchable]),
+                    source: None,
+                    fts: Some(ProjectionFts { tokenizer: None }),
+                    vector: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+                ProjectionSpec {
+                    name: "edge_only_key".into(),
+                    roles: BTreeSet::from([ProjectionRole::Filterable]),
+                    source: None,
+                    fts: None,
+                    vector: None,
+                    entity_class: PropertyEntityClass::Edge,
+                },
+            ],
+            &[],
+        )
+        .unwrap();
+    engine
+        .write(&[
+            PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                logical_id: Some("m1".into()),
+                kind: "chunk".into(),
+                body: r#"{"title":"matrixneedle one"}"#.into(),
+                source_id: SourceId::new("route-matrix").unwrap(),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: Some(BTreeMap::from([(
+                    "parent".into(),
+                    PropertyValue::String("grp".into()),
+                )])),
+                provenance: WriteProvenanceV1::canonical(
+                    ArtifactRevisionId::new("m1-r1").unwrap(),
+                    SourceVersionId::new("v1").unwrap(),
+                ),
+            }),
+            PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                logical_id: Some("m2".into()),
+                kind: "chunk".into(),
+                body: r#"{"title":"matrixneedle two"}"#.into(),
+                source_id: SourceId::new("route-matrix").unwrap(),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: Some(BTreeMap::from([(
+                    "parent".into(),
+                    PropertyValue::String("grp".into()),
+                )])),
+                provenance: WriteProvenanceV1::canonical(
+                    ArtifactRevisionId::new("m2-r1").unwrap(),
+                    SourceVersionId::new("v2").unwrap(),
+                ),
+            }),
+        ])
+        .unwrap();
+    engine.drain(30_000).unwrap();
+
+    let active_frozen = engine
+        .freeze_read_context(
+            &ReadContextV1::new(ReadView::default(), SearchFilter::default()).unwrap(),
+        )
+        .unwrap();
+
+    // 1. All five supported routes return grouped_v1 and respect quota 1.
+    let mut s_opt = SearchOptions::default();
+    s_opt.collapse = Some(collapse());
+    let s_res = engine.search("matrixneedle", s_opt).unwrap();
+    assert_eq!(s_res.results.len(), 1);
+    assert_eq!(s_res.grouping.as_ref().unwrap().policy_id, "grouped_v1");
+
+    let mut t_opt = TextSearchOptions::default();
+    t_opt.collapse = Some(collapse());
+    let t_res = engine.search_text_only("matrixneedle", t_opt).unwrap();
+    assert_eq!(t_res.results.len(), 1);
+    assert_eq!(t_res.grouping.as_ref().unwrap().policy_id, "grouped_v1");
+
+    let p_opt = ProjectedTextSearchOptions { collapse: Some(collapse()), ..Default::default() };
+    let p_res = engine.search_projected_text("matrixneedle", "title", p_opt).unwrap();
+    assert_eq!(p_res.results.len(), 1);
+    assert_eq!(p_res.grouping.as_ref().unwrap().policy_id, "grouped_v1");
+
+    let mut f_opt = FrozenSearchOptions::default();
+    f_opt.collapse = Some(collapse());
+    let f_res = engine.search_frozen("matrixneedle", &active_frozen, f_opt).unwrap();
+    assert_eq!(f_res.results.len(), 1);
+    assert_eq!(f_res.grouping.as_ref().unwrap().policy_id, "grouped_v1");
+
+    let mut ev_req = EvidenceSearchRequestV1::new("matrixneedle".into(), active_frozen.clone());
+    ev_req.collapse = Some(collapse());
+    let ev_res = engine.search_with_evidence(&ev_req).unwrap();
+    assert_eq!(ev_res.search_result.results.len(), 1);
+    assert_eq!(ev_res.search_result.grouping.as_ref().unwrap().policy_id, "grouped_v1");
+
+    // 2. GraphArm and search_expand / search_expand_frozen refusals (InvalidArgument).
+    let mut g_search = SearchOptions::default();
+    g_search.use_graph_arm = true;
+    g_search.collapse = Some(collapse());
+    assert_eq!(
+        engine.search("matrixneedle", g_search).unwrap_err().kind(),
+        ErrorKind::InvalidArgument
+    );
+
+    let mut g_frozen = FrozenSearchOptions::default();
+    g_frozen.use_graph_arm = true;
+    g_frozen.collapse = Some(collapse());
+    assert_eq!(
+        engine.search_frozen("matrixneedle", &active_frozen, g_frozen).unwrap_err().kind(),
+        ErrorKind::InvalidArgument
+    );
+
+    let mut g_ev = EvidenceSearchRequestV1::new("matrixneedle".into(), active_frozen.clone());
+    g_ev.use_graph_arm = true;
+    g_ev.collapse = Some(collapse());
+    assert_eq!(engine.search_with_evidence(&g_ev).unwrap_err().kind(), ErrorKind::InvalidArgument);
+
+    let expand_opt = SearchExpandOptions { collapse: Some(collapse()), ..Default::default() };
+    assert_eq!(
+        fathomdb_sdk::graph::search_expand(&engine, "matrixneedle", 1, None, expand_opt.clone())
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidArgument
+    );
+    assert_eq!(
+        engine
+            .search_expand_frozen("matrixneedle", &active_frozen, 1, expand_opt)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidArgument
+    );
+
+    // 3. Active-only refusals (include_superseded / include_inactive) across all 5 supported routes.
+    for view in [
+        ReadView { include_superseded: true, ..ReadView::default() },
+        ReadView { include_inactive: true, ..ReadView::default() },
+    ] {
+        let mut s_opt = SearchOptions::default();
+        s_opt.view = view;
+        s_opt.collapse = Some(collapse());
+        assert_eq!(
+            engine.search("matrixneedle", s_opt).unwrap_err().kind(),
+            ErrorKind::InvalidArgument
+        );
+
+        let mut t_opt = TextSearchOptions::default();
+        t_opt.view = view;
+        t_opt.collapse = Some(collapse());
+        assert_eq!(
+            engine.search_text_only("matrixneedle", t_opt).unwrap_err().kind(),
+            ErrorKind::InvalidArgument
+        );
+
+        let p_opt =
+            ProjectedTextSearchOptions { view, collapse: Some(collapse()), ..Default::default() };
+        assert_eq!(
+            engine.search_projected_text("matrixneedle", "title", p_opt).unwrap_err().kind(),
+            ErrorKind::InvalidArgument
+        );
+
+        let hist_frozen = engine
+            .freeze_read_context(&ReadContextV1::new(view, SearchFilter::default()).unwrap())
+            .unwrap();
+        let mut f_opt = FrozenSearchOptions::default();
+        f_opt.collapse = Some(collapse());
+        assert_eq!(
+            engine.search_frozen("matrixneedle", &hist_frozen, f_opt).unwrap_err().kind(),
+            ErrorKind::InvalidArgument
+        );
+
+        let mut ev_req = EvidenceSearchRequestV1::new("matrixneedle".into(), hist_frozen);
+        ev_req.collapse = Some(collapse());
+        assert_eq!(
+            engine.search_with_evidence(&ev_req).unwrap_err().kind(),
+            ErrorKind::InvalidArgument
+        );
+    }
+
+    // 4. Unreachable edge-only key on node-only projected_text and non-filterable key refuse InvalidFilter.
+    let edge_only_proj = ProjectedTextSearchOptions {
+        collapse: Some(CollapseOptions::new("edge_only_key").unwrap()),
+        ..Default::default()
+    };
+    assert_eq!(
+        engine.search_projected_text("matrixneedle", "title", edge_only_proj).unwrap_err().kind(),
+        ErrorKind::InvalidFilter
+    );
+    let mut non_filterable = SearchOptions::default();
+    non_filterable.collapse = Some(CollapseOptions::new("title").unwrap());
+    assert_eq!(
+        engine.search("matrixneedle", non_filterable).unwrap_err().kind(),
+        ErrorKind::InvalidFilter
+    );
+
     engine.close().unwrap();
 }

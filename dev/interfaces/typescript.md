@@ -1,8 +1,8 @@
 ---
 title: TypeScript SDK Interface (fathomdb)
-date: 2026-12-01
-target_release: 0.8.34
-desc: Public contract of the TypeScript/Node fathomdb package and its TypeScript-specific deltas over shared capability contracts for 0.8.34
+date: 2026-12-13
+target_release: 0.8.37
+desc: Public contract of the TypeScript/Node fathomdb package and its TypeScript-specific deltas over shared capability contracts for 0.8.37
 blast_radius: src/rust/crates/fathomdb-napi/**; src/ts/src/**; src/ts/tests/**
 status: locked
 ---

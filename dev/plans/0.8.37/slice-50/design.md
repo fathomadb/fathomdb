@@ -259,9 +259,9 @@ transaction:
   `embedder_revision: String`, `dimension: u32`, `representation: Option<String>`
   default `"uncentered_normalized_f32"`, `values: Vec<f64>`).
 - Refusals:
-  - Add `&& args.query_vector.is_none()` to `only_paging` (`tools.rs:1923-1940`)
+  - Add `&& args.query_vector.is_none()` to `only_paging` (`tools.rs:1968-1991`)
     so `continuation + query_vector` rejects with `ToolError::bad_argument`.
-  - Update `seams.rs:702-723` (`parse_tool_arguments_for_fuzz` `"search"`).
+  - Update `seams.rs:720-738` (`parse_tool_arguments_for_fuzz` `"search"`).
   - `mode == Some(ModeArg::Text) && query_vector.is_some()` ->
     `ToolError::bad_argument`.
 - Default mode: `query_vector.is_some() && mode.is_none()` selects

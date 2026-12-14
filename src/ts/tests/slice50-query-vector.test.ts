@@ -249,24 +249,50 @@ test("slice50 real-DB provider-free search, precedence, lexical refusals, and ta
         err.fieldPath === "/evidenceRef",
     );
 
-    // Malformed nested ReadContextV1(schemaVersion: 99) must also map to
+    // Malformed nested ReadContextV1(schemaVersion: 99), invalid nested
+    // propertyPredicates, and null nested containers must all map to
     // EvidenceError(evidence_unavailable) BEFORE option/queryVector validation.
-    await assert.rejects(
-      engine.searchWithEvidence({
-        schemaVersion: 1,
-        query: "",
+    for (const malformedContext of [
+      {
+        ...frozen,
+        context: { ...frozen.context, schemaVersion: 99 },
+      },
+      {
+        ...frozen,
         context: {
-          ...frozen,
-          context: { ...frozen.context, schemaVersion: 99 },
+          ...frozen.context,
+          eligibility: {
+            ...frozen.context.eligibility,
+            propertyPredicates: [{ key: "", op: "eq", value: 1 }],
+          },
         },
-        limit: 0,
-        queryVector: badQv,
-      } as never),
-      (err: unknown) =>
-        err instanceof EvidenceError &&
-        err.reason === "evidence_unavailable" &&
-        err.fieldPath === "/evidenceRef",
-    );
+      },
+      {
+        ...frozen,
+        context: null,
+      },
+      {
+        ...frozen,
+        context: {
+          ...frozen.context,
+          eligibility: null,
+        },
+      },
+    ]) {
+      await assert.rejects(
+        engine.searchWithEvidence({
+          schemaVersion: 1,
+          query: "",
+          context: malformedContext,
+          limit: 0,
+          queryVector: badQv,
+        } as never),
+        (err: unknown) =>
+          err instanceof EvidenceError &&
+          err.reason === "evidence_unavailable" &&
+          err.fieldPath === "/evidenceRef",
+      );
+    }
 
     // Drifted frozen context precedence BEFORE option & queryVector validation.
     await engine.write([provenancedNode("doc-drift", "drift trigger note", "rev-drift")]);

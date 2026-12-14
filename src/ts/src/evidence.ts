@@ -376,22 +376,32 @@ function validateFrozenPropertyPredicates(
   });
 }
 
+function assertEvidenceObject(value: unknown): asserts value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    evidenceRequestError("evidence_unavailable", "/evidenceRef");
+  }
+}
+
 export function validateEvidenceFrozenContext(context: FrozenReadContextV1): void {
+  assertEvidenceObject(context);
   assertKnownEvidenceKeys(
     context,
     ["schemaVersion", "effectiveValidAt", "context", "token"],
     "/context",
   );
+  assertEvidenceObject(context.context);
   assertKnownEvidenceKeys(
     context.context,
     ["schemaVersion", "view", "eligibility"],
     "/context/context",
   );
+  assertEvidenceObject(context.context.view);
   assertKnownEvidenceKeys(
     context.context.view,
     ["includeSuperseded", "includeInactive", "includeOutOfWindow", "validAsOf"],
     "/context/context/view",
   );
+  assertEvidenceObject(context.context.eligibility);
   assertKnownEvidenceKeys(
     context.context.eligibility,
     ["sourceType", "kind", "createdAfter", "status", "attributes", "propertyPredicates"],
@@ -401,7 +411,7 @@ export function validateEvidenceFrozenContext(context: FrozenReadContextV1): voi
     context.context.eligibility.propertyPredicates,
     "/context/context/eligibility/propertyPredicates",
     (entry, path) => assertKnownEvidenceKeys(entry, ["key", "op", "value"], path),
-    (path) => frozenTraceRequestError("context_invalid", path),
+    () => evidenceRequestError("evidence_unavailable", "/evidenceRef"),
   );
 }
 
@@ -913,11 +923,13 @@ export async function searchWithEvidence(nativeEngine: NativeEngine, request: Ev
       evidenceRequestError("unsupported_schema_version", "/schemaVersion");
     }
     validateEvidenceFrozenContext(request.context);
-    const nativeContext = nativeFrozenContext(request.context);
+    let nativeContext: ReturnType<typeof nativeFrozenContext>;
     try {
+      nativeContext = nativeFrozenContext(request.context);
       await intercept(() => nativeEngine.validateFrozenReadContext(nativeContext));
     } catch (error) {
       if (error instanceof ClosingError) throw error;
+      if (error instanceof EvidenceError) throw error;
       evidenceRequestError("evidence_unavailable", "/evidenceRef");
     }
     validateFfiString(request.query);

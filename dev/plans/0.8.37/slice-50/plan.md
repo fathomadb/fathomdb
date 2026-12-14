@@ -1,6 +1,6 @@
 ---
 title: FathomDB 0.8.37 Slice 50 compatible precomputed query input
-status: PROPOSED
+status: APPROVED
 target_release: 0.8.37
 date: 2026-12-13
 ---

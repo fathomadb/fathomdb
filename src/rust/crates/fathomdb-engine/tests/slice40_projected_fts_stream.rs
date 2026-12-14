@@ -227,6 +227,7 @@ fn search_limits(
                     filter.clone(),
                     &ReadView::default(),
                     *limit,
+                    None,
                 )
                 .expect("projected search")
         })

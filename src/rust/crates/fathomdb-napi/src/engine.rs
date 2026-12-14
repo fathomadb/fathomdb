@@ -11,6 +11,46 @@ fn ce_options_from_json(
 }
 
 use super::*;
+pub(crate) fn collapse_options_from_json(
+    raw: Option<&str>,
+) -> std::result::Result<Option<fathomdb_engine::CollapseOptions>, fathomdb_engine::EngineError> {
+    raw.map(|raw| {
+        if raw.len() > 32 * 1024 {
+            return Err(fathomdb_engine::EngineError::InvalidArgument {
+                msg: "collapse transport exceeds 32KiB".into(),
+            });
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Input {
+            collapse_by: String,
+            #[serde(default = "default_quota")]
+            max_per_group: u32,
+        }
+        fn default_quota() -> u32 {
+            1
+        }
+        let input: Input = serde_json::from_str(raw).map_err(|_| {
+            fathomdb_engine::EngineError::InvalidArgument {
+                msg: "invalid closed collapse options".into(),
+            }
+        })?;
+        fathomdb_engine::CollapseOptions::new(input.collapse_by)?
+            .with_max_per_group(input.max_per_group)
+    })
+    .transpose()
+}
+
+pub(crate) fn refuse_expand_collapse(
+    raw: Option<&str>,
+) -> std::result::Result<(), fathomdb_engine::EngineError> {
+    if collapse_options_from_json(raw)?.is_some() {
+        return Err(fathomdb_engine::EngineError::InvalidArgument {
+            msg: "grouping with graph expansion is unsupported".into(),
+        });
+    }
+    Ok(())
+}
 
 // ===== Engine =========================================================
 
@@ -475,8 +515,11 @@ impl Engine {
         hints: Option<bool>,
         ce_observations: Option<bool>,
         ce_windows_json: Option<String>,
+        collapse_json: Option<String>,
     ) -> Result<SearchResult> {
         let ce_options = ce_options_from_json(ce_observations, ce_windows_json)?;
+        let collapse =
+            collapse_options_from_json(collapse_json.as_deref()).map_err(engine_error_to_napi)?;
         let context = frozen_context_to_rust(context)?;
         let depth = usize::try_from(rerank_depth.unwrap_or(0)).unwrap_or(usize::MAX);
         let graph_arm = use_graph_arm.unwrap_or(false);
@@ -503,10 +546,11 @@ impl Engine {
                 &graph_options,
                 hints,
                 &ce_options,
+                collapse.as_ref(),
             )
         })
         .await?;
-        Ok(SearchResult::from_rust(result))
+        crate::read_search::convert_search_result(result)
     }
 
     /// Search under a frozen context and attach one evidence reference per hit.
@@ -526,8 +570,11 @@ impl Engine {
         hints: Option<bool>,
         ce_observations: Option<bool>,
         ce_windows_json: Option<String>,
+        collapse_json: Option<String>,
     ) -> Result<EvidenceSearchResultV1> {
         let ce_options = ce_options_from_json(ce_observations, ce_windows_json)?;
+        let collapse =
+            collapse_options_from_json(collapse_json.as_deref()).map_err(engine_error_to_napi)?;
         let rerank_depth = u32::try_from(rerank_depth.unwrap_or(0)).map_err(|_| {
             engine_error_to_napi(RustEngineError::InvalidArgument {
                 msg: "rerank_depth must be in 0..=4294967295".to_string(),
@@ -557,11 +604,15 @@ impl Engine {
             .with_graph_edge_predicates(graph_options.graph_edge_predicates)
             .with_hints(hints.unwrap_or(false))
             .with_ce_observations(ce_options.observations);
+        if let Some(collapse) = collapse {
+            request.collapse = Some(collapse);
+        }
         if let Some(windows) = ce_options.windows {
             request = request.with_ce_windows(windows);
         }
         let engine = Arc::clone(&self.inner);
-        call_engine(move || engine.search_with_evidence(&request)).await.map(Into::into)
+        let result = call_engine(move || engine.search_with_evidence(&request)).await?;
+        crate::read_search::convert_evidence_result(result)
     }
 
     /// Resolve exact source bytes under an equivalent frozen context.
@@ -633,11 +684,21 @@ impl Engine {
         context: FrozenReadContextV1,
         depth: i64,
         limit: Option<i64>,
+        collapse_json: Option<String>,
     ) -> Result<SearchExpandResult> {
         let context = frozen_context_to_rust(context)?;
+        let engine = Arc::clone(&self.inner);
+        if collapse_json.is_some() {
+            let check_engine = Arc::clone(&engine);
+            let check_context = context.clone();
+            call_engine(move || {
+                check_engine.validate_frozen_read_context_for_binding(&check_context)
+            })
+            .await?;
+            refuse_expand_collapse(collapse_json.as_deref()).map_err(engine_error_to_napi)?;
+        }
         let depth = u32::try_from(depth).unwrap_or(u32::MAX);
         let limit = usize::try_from(limit.unwrap_or(10)).unwrap_or(usize::MAX);
-        let engine = Arc::clone(&self.inner);
         let result =
             call_engine(move || engine.search_expand_frozen(&query, &context, depth, limit))
                 .await?;
@@ -680,8 +741,11 @@ impl Engine {
         hints: Option<bool>,
         ce_observations: Option<bool>,
         ce_windows_json: Option<String>,
+        collapse_json: Option<String>,
     ) -> Result<SearchResult> {
         let ce_options = ce_options_from_json(ce_observations, ce_windows_json)?;
+        let collapse =
+            collapse_options_from_json(collapse_json.as_deref()).map_err(engine_error_to_napi)?;
         validate_ffi_string_napi(&query)?;
         if query.trim().is_empty() {
             return Err(typed_error(
@@ -733,10 +797,11 @@ impl Engine {
                 &graph_options,
                 hints,
                 &ce_options,
+                collapse.as_ref(),
             )
         })
         .await?;
-        Ok(SearchResult::from_rust(result))
+        crate::read_search::convert_search_result(result)
     }
 
     /// Lexically search one declared property-FTS projection only.
@@ -748,7 +813,10 @@ impl Engine {
         filter: Option<SearchFilterInput>,
         view: Option<ReadViewInput>,
         limit: Option<u32>,
+        collapse_json: Option<String>,
     ) -> Result<SearchResult> {
+        let collapse =
+            collapse_options_from_json(collapse_json.as_deref()).map_err(engine_error_to_napi)?;
         validate_ffi_string_napi(&query)?;
         validate_ffi_string_napi(&name)?;
         let filter = search_filter_input_to_rust(filter)?;
@@ -756,10 +824,17 @@ impl Engine {
         let limit = limit.unwrap_or(10) as usize;
         let engine = Arc::clone(&self.inner);
         let result = call_engine(move || {
-            engine.search_projected_text_with_limit(&query, &name, filter, &view, limit)
+            engine.search_projected_text_with_limit(
+                &query,
+                &name,
+                filter,
+                &view,
+                limit,
+                collapse.as_ref(),
+            )
         })
         .await?;
-        Ok(SearchResult::from_rust(result))
+        crate::read_search::convert_search_result(result)
     }
 
     /// 0.8.18 Slice 5 (#5 vector-equivalence probe, R-VEQ-4) — the explicit
@@ -781,7 +856,10 @@ impl Engine {
         limit: Option<u32>,
         filter: Option<SearchFilterInput>,
         snippet: Option<SnippetOptionsInput>,
+        collapse_json: Option<String>,
     ) -> Result<SearchResult> {
+        let collapse =
+            collapse_options_from_json(collapse_json.as_deref()).map_err(engine_error_to_napi)?;
         validate_ffi_string_napi(&query)?;
         if query.trim().is_empty() {
             return Err(typed_error(
@@ -802,10 +880,11 @@ impl Engine {
                 &view,
                 limit,
                 snippet.as_ref(),
+                collapse.as_ref(),
             )
         })
         .await?;
-        Ok(SearchResult::from_rust(result))
+        crate::read_search::convert_search_result(result)
     }
 
     #[napi(ts_return_type = "Promise<void>")]

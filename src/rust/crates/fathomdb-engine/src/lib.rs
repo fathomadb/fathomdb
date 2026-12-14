@@ -45,8 +45,12 @@
 //! `EngineError` are `#[non_exhaustive]` or documented as additive.
 
 mod actuation;
+mod collapse;
 mod connection_runtime;
 mod consolidation;
+pub use collapse::{
+    CollapseOptions, GroupingDiagnostics, GroupingSourceDiagnostics, GroupingStageDiagnostics,
+};
 mod context_pack;
 mod evidence_pack;
 pub use evidence_pack::{

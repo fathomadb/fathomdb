@@ -294,6 +294,7 @@ fn reader_page_cache_timing_report() {
                 Some(filter),
                 &ReadView::default(),
                 10,
+                None,
             )
             .expect("c01 projected search");
         unsafe { std::env::remove_var("FATHOMDB_FTS_COHORT_PREFILTER_FOR_TEST") };

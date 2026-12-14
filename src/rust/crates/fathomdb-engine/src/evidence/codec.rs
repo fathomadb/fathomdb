@@ -174,15 +174,34 @@ fn corrupt_locator() -> EngineError {
 pub(super) fn encode_token(key: &[u8], payload: &Payload) -> Result<String, EngineError> {
     let bytes = encode_payload(payload);
     let mac = frozen_read::hmac_sha256(key, TOKEN_DOMAIN, &bytes);
-    let token = format!(
-        "{TOKEN_PREFIX}.{}.{}",
-        frozen_read::hex_encode(&bytes),
-        frozen_read::hex_encode(&mac)
-    );
-    if token.len() > TOKEN_MAX_BYTES {
+    let exact_len = TOKEN_PREFIX
+        .len()
+        .checked_add(1)
+        .and_then(|len| len.checked_add(bytes.len().checked_mul(2)?))
+        .and_then(|len| len.checked_add(1))
+        .and_then(|len| len.checked_add(mac.len().checked_mul(2)?))
+        .ok_or_else(EvidenceErrorV1::unavailable)?;
+    if exact_len > TOKEN_MAX_BYTES {
         return Err(EvidenceErrorV1::unavailable().into());
     }
+    let mut token = String::with_capacity(exact_len);
+    token.push_str(TOKEN_PREFIX);
+    token.push('.');
+    push_hex(&mut token, &bytes);
+    token.push('.');
+    push_hex(&mut token, &mac);
+    if token.capacity() > TOKEN_MAX_BYTES {
+        token = token.as_str().to_owned();
+    }
     Ok(token)
+}
+
+fn push_hex(out: &mut String, bytes: &[u8]) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for &byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
 }
 
 pub(super) fn encode_payload(payload: &Payload) -> Vec<u8> {

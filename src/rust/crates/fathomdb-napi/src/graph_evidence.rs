@@ -113,7 +113,10 @@ pub async fn search_expand(
     status: Option<String>,
     search_limit: Option<u32>,
     view: Option<ReadViewInput>,
+    collapse_json: Option<String>,
 ) -> Result<SearchExpandResult> {
+    crate::engine::refuse_expand_collapse(collapse_json.as_deref())
+        .map_err(engine_error_to_napi)?;
     validate_ffi_string_napi(&query)?;
     let filter =
         if source_type.is_some() || kind.is_some() || created_after.is_some() || status.is_some() {

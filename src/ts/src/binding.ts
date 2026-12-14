@@ -450,6 +450,7 @@ export interface NativeSearchResult {
   /** Opt-in agent search hints sidecar; absent or null unless requested. */
   hints?: NativeHint[] | null;
   ceObservationsJson?: string | null;
+  groupingJson?: string | null;
 }
 
 export interface NativeEvidenceSidecarEntryV1 {
@@ -982,6 +983,7 @@ export interface NativeEngine {
     hints?: boolean,
     ceObservations?: boolean,
     ceWindowsJson?: string,
+    collapseJson?: string,
   ): Promise<NativeSearchResult>;
   searchWithEvidence(
     query: string,
@@ -996,6 +998,7 @@ export interface NativeEngine {
     hints?: boolean,
     ceObservations?: boolean,
     ceWindowsJson?: string,
+    collapseJson?: string,
   ): Promise<NativeEvidenceSearchResultV1>;
   resolveEvidence(
     evidenceRef: string,
@@ -1015,6 +1018,7 @@ export interface NativeEngine {
     context: NativeFrozenReadContextV1,
     depth: number,
     limit?: number,
+    collapseJson?: string | null,
   ): Promise<NativeSearchExpandResult>;
   search(
     query: string,
@@ -1034,6 +1038,7 @@ export interface NativeEngine {
     hints?: boolean,
     ceObservations?: boolean,
     ceWindowsJson?: string,
+    collapseJson?: string,
   ): Promise<NativeSearchResult>;
   // 0.8.18 Slice 5 (#5 vector-equivalence probe) — text-only/FTS-only path +
   // degraded-state observability.
@@ -1043,6 +1048,7 @@ export interface NativeEngine {
     limit?: number,
     filter?: NativeSearchFilter,
     snippet?: NativeSnippetOptions,
+    collapseJson?: string,
   ): Promise<NativeSearchResult>;
   searchProjectedText(
     query: string,
@@ -1050,6 +1056,7 @@ export interface NativeEngine {
     filter?: NativeSearchFilter,
     view?: NativeReadView,
     limit?: number,
+    collapseJson?: string,
   ): Promise<NativeSearchResult>;
   close(): Promise<void>;
   drain(timeoutMs: number): Promise<void>;
@@ -1206,6 +1213,7 @@ export interface NativeModule {
     status?: string,
     searchLimit?: number,
     view?: NativeReadView,
+    collapseJson?: string | null,
   ): Promise<NativeSearchExpandResult>;
   forcePanicForTest?: () => void;
   forcePanicInAccessorForTest?: () => void;

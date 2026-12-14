@@ -5139,9 +5139,514 @@
         "path": "fathomdb.map_ce_winner_to_evidence",
         "signature": "def map_ce_winner_to_evidence(hit: SearchHit, observation: CeHitObservation, sidecar: EvidenceSidecarEntryV1, resolved: ResolvedEvidenceV1) -> CeEvidenceMapping"
       }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-class",
+        "path": "fathomdb.CollapseOptions",
+        "signature": "@dataclass(frozen=True) class CollapseOptions"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.CollapseOptions.collapse_by",
+        "signature": "collapse_by: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.CollapseOptions.max_per_group",
+        "signature": "max_per_group: int = 1"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EvidenceSearchRequestV1.collapse",
+        "signature": "collapse: CollapseOptions | None = None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-class",
+        "path": "fathomdb.GroupingDiagnostics",
+        "signature": "@dataclass(frozen=True) class GroupingDiagnostics"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.GroupingDiagnostics.max_per_group",
+        "signature": "max_per_group: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.GroupingDiagnostics.policy_id",
+        "signature": "policy_id: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.GroupingDiagnostics.returned_groups",
+        "signature": "returned_groups: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.GroupingDiagnostics.returned_rows",
+        "signature": "returned_rows: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.GroupingDiagnostics.schema_version",
+        "signature": "schema_version: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.GroupingDiagnostics.selection_pruned",
+        "signature": "selection_pruned: bool | None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.GroupingDiagnostics.source_domains_complete",
+        "signature": "source_domains_complete: bool"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.GroupingDiagnostics.sources",
+        "signature": "sources: list[GroupingSourceDiagnostics]"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.GroupingDiagnostics.stages",
+        "signature": "stages: list[GroupingStageDiagnostics]"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-class",
+        "path": "fathomdb.GroupingSourceDiagnostics",
+        "signature": "@dataclass(frozen=True) class GroupingSourceDiagnostics"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.GroupingSourceDiagnostics.domain_complete",
+        "signature": "domain_complete: bool"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.GroupingSourceDiagnostics.eligible_observations",
+        "signature": "eligible_observations: int | None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.GroupingSourceDiagnostics.resident_groups",
+        "signature": "resident_groups: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.GroupingSourceDiagnostics.retained_candidates",
+        "signature": "retained_candidates: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.GroupingSourceDiagnostics.source",
+        "signature": "source: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.GroupingSourceDiagnostics.stop_reason",
+        "signature": "stop_reason: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-class",
+        "path": "fathomdb.GroupingStageDiagnostics",
+        "signature": "@dataclass(frozen=True) class GroupingStageDiagnostics"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.GroupingStageDiagnostics.considered",
+        "signature": "considered: int | None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.GroupingStageDiagnostics.pruned",
+        "signature": "pruned: int | None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.GroupingStageDiagnostics.resident_groups",
+        "signature": "resident_groups: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.GroupingStageDiagnostics.retained",
+        "signature": "retained: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.GroupingStageDiagnostics.stage",
+        "signature": "stage: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.SearchResult.grouping",
+        "signature": "grouping: GroupingDiagnostics | None = None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-class",
+        "path": "fathomdb.types.CollapseOptions",
+        "signature": "@dataclass(frozen=True) class CollapseOptions"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.CollapseOptions.collapse_by",
+        "signature": "collapse_by: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.CollapseOptions.max_per_group",
+        "signature": "max_per_group: int = 1"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.EvidenceSearchRequestV1.collapse",
+        "signature": "collapse: CollapseOptions | None = None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-class",
+        "path": "fathomdb.types.GroupingDiagnostics",
+        "signature": "@dataclass(frozen=True) class GroupingDiagnostics"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.GroupingDiagnostics.max_per_group",
+        "signature": "max_per_group: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.GroupingDiagnostics.policy_id",
+        "signature": "policy_id: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.GroupingDiagnostics.returned_groups",
+        "signature": "returned_groups: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.GroupingDiagnostics.returned_rows",
+        "signature": "returned_rows: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.GroupingDiagnostics.schema_version",
+        "signature": "schema_version: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.GroupingDiagnostics.selection_pruned",
+        "signature": "selection_pruned: bool | None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.GroupingDiagnostics.source_domains_complete",
+        "signature": "source_domains_complete: bool"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.GroupingDiagnostics.sources",
+        "signature": "sources: list[GroupingSourceDiagnostics]"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.GroupingDiagnostics.stages",
+        "signature": "stages: list[GroupingStageDiagnostics]"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-class",
+        "path": "fathomdb.types.GroupingSourceDiagnostics",
+        "signature": "@dataclass(frozen=True) class GroupingSourceDiagnostics"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.GroupingSourceDiagnostics.domain_complete",
+        "signature": "domain_complete: bool"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.GroupingSourceDiagnostics.eligible_observations",
+        "signature": "eligible_observations: int | None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.GroupingSourceDiagnostics.resident_groups",
+        "signature": "resident_groups: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.GroupingSourceDiagnostics.retained_candidates",
+        "signature": "retained_candidates: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.GroupingSourceDiagnostics.source",
+        "signature": "source: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.GroupingSourceDiagnostics.stop_reason",
+        "signature": "stop_reason: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-class",
+        "path": "fathomdb.types.GroupingStageDiagnostics",
+        "signature": "@dataclass(frozen=True) class GroupingStageDiagnostics"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.GroupingStageDiagnostics.considered",
+        "signature": "considered: int | None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.GroupingStageDiagnostics.pruned",
+        "signature": "pruned: int | None"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.GroupingStageDiagnostics.resident_groups",
+        "signature": "resident_groups: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.GroupingStageDiagnostics.retained",
+        "signature": "retained: int"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.GroupingStageDiagnostics.stage",
+        "signature": "stage: str"
+      }
+    },
+    {
+      "release": "0.8.37",
+      "slice": "40B",
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.SearchResult.grouping",
+        "signature": "grouping: GroupingDiagnostics | None = None"
+      }
     }
   ],
   "native_stub_sha256": "4f3939dbb5bff1f0616cdc3520d1d7d9bcf7f946d9c2d1421d1e7b7f8a2f7dac",
   "slice85_authority": "Owner-approved 2026-11-04 explicit-maintenance contract (steward-ledger seq-363) and current completion instruction; exact reviewed maintenance declarations only. Frozen pre-move baseline and every previous registry entry remain unchanged.",
-  "slice20_ce_authority": "Owner seq-428 approved O8/O1 existing-search options and CE receipt/window types; exact additive declarations only, no governed verb changes. Frozen baseline, prior registry rows and normalized native-stub digest remain unchanged."
+  "slice20_ce_authority": "Owner seq-428 approved O8/O1 existing-search options and CE receipt/window types; exact additive declarations only, no governed verb changes. Frozen baseline, prior registry rows and normalized native-stub digest remain unchanged.",
+  "slice40b_grouping_authority": "Owner G2-S40B seq-429/seq-430 approved CollapseOptions, GroupingDiagnostics, GroupingSourceDiagnostics, GroupingStageDiagnostics and optional collapse/grouping on existing search routes; exact additive declarations only, no governed verb changes. Frozen baseline, prior registry rows and normalized native-stub digest remain unchanged."
 }

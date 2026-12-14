@@ -216,6 +216,7 @@ pub(crate) enum ReaderRequest {
     /// the writer connection. It shares the snapshot-local filter validation of
     /// the hybrid search path.
     SearchProjectedText {
+        collapse: Option<Box<crate::collapse::CollapseOptions>>,
         query: String,
         name: String,
         filter: Option<Box<SearchFilter>>,
@@ -407,8 +408,10 @@ impl ReaderRequest {
         limit: usize,
         view: ReadView,
         respond: SyncSender<ProjectedTextReaderResponse>,
+        collapse: Option<crate::collapse::CollapseOptions>,
     ) -> Self {
         Self::SearchProjectedText {
+            collapse: collapse.map(Box::new),
             query,
             name,
             filter: filter.map(Box::new),
@@ -645,6 +648,7 @@ pub(crate) type ReaderResponse = Result<
         Vec<ArmDegradation>,
         Option<Vec<SnippetV1>>,
         Option<crate::ce_observation::CeObservations>,
+        Option<crate::collapse::GroupingDiagnostics>,
     ),
     SearchReaderError,
 >;
@@ -732,7 +736,15 @@ fn reader_worker_loop(
                 );
                 let _ = respond.send(result);
             }
-            ReaderRequest::SearchProjectedText { query, name, filter, limit, view, respond } => {
+            ReaderRequest::SearchProjectedText {
+                query,
+                name,
+                filter,
+                limit,
+                view,
+                respond,
+                collapse,
+            } => {
                 let result = read_projected_text_in_tx(
                     &mut connection,
                     &query,
@@ -744,6 +756,7 @@ fn reader_worker_loop(
                     &stop_words,
                     &wal_attribution,
                     worker_idx,
+                    collapse.as_deref(),
                 );
                 finish_reader_request(
                     &connection,
@@ -1922,6 +1935,7 @@ mod historical_property_lifecycle_tests {
             10,
             ReadView { include_superseded: true, ..ReadView::default() },
             respond,
+            None,
         );
         assert!(engine.reader_pool.dispatch(request).is_ok());
         pause.wait_ready(Duration::from_secs(5)).unwrap();

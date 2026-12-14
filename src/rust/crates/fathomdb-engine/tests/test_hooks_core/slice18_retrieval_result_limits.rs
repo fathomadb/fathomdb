@@ -104,6 +104,7 @@ fn ranked_search_families_default_to_ten_and_honor_requested_k() {
                     None,
                     &ReadView::default(),
                     limit,
+                    None,
                 )
                 .expect("projected")
                 .results
@@ -145,6 +146,7 @@ fn ranked_search_limits_reject_out_of_range_requests() {
                 None,
                 &ReadView::default(),
                 limit,
+                None,
             ),
             Err(EngineError::InvalidArgument { .. })
         ));
@@ -230,7 +232,14 @@ fn projected_text_limit_is_applied_after_metadata_filtering() {
     let mut filter = fathomdb_engine::SearchFilter::default();
     filter.kind = Some("keep".to_string());
     let result = engine
-        .search_projected_text_with_limit("needle", "title", Some(filter), &ReadView::default(), 20)
+        .search_projected_text_with_limit(
+            "needle",
+            "title",
+            Some(filter),
+            &ReadView::default(),
+            20,
+            None,
+        )
         .expect("projected search");
     assert_eq!(result.results.len(), 20, "filtered candidates must not consume the public budget");
     assert!(result.results.iter().all(|hit| hit.kind == "keep"));

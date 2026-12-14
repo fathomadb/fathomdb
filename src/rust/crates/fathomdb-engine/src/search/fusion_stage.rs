@@ -46,7 +46,7 @@ use crate::test_hooks::{frozen_after_validation_hook, reader_search_hook};
 use crate::vector_spans::scored_extent;
 use crate::wal_attribution::WalAttributionCollector;
 use fathomdb_query::{compile_text_query_with, CompiledQuery, StopWordSet};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -68,6 +68,7 @@ impl SearchOriginCapture for NoEvidenceCapture {
         Vec<ArmDegradation>,
         Option<Vec<SnippetV1>>,
         Option<crate::ce_observation::CeObservations>,
+        Option<crate::collapse::GroupingDiagnostics>,
     );
 
     fn finish(
@@ -84,6 +85,7 @@ impl SearchOriginCapture for NoEvidenceCapture {
         degradations: Vec<ArmDegradation>,
         snippets: Option<Vec<SnippetV1>>,
         ce_observations: Option<crate::ce_observation::CeObservations>,
+        grouping: Option<crate::collapse::GroupingDiagnostics>,
     ) -> Result<Self::Output, SearchReaderError> {
         Ok((
             cursor,
@@ -95,6 +97,7 @@ impl SearchOriginCapture for NoEvidenceCapture {
             degradations,
             snippets,
             ce_observations,
+            grouping,
         ))
     }
 }
@@ -120,6 +123,65 @@ fn structural_lifecycle_state(
         "deleted" => Ok(StructuralLifecycleStateV1::NodeDeleted),
         _ => Err(rusqlite::Error::InvalidQuery),
     }
+}
+
+fn structural_for_hit(
+    tx: &Connection,
+    h: &FusionHit,
+    soft_fallback: &Option<SoftFallback>,
+    projection_status: Option<&crate::projection_generation::ProjectionGenerationStatusV1>,
+    graph_bound: bool,
+    edge_now: i64,
+) -> rusqlite::Result<StructuralInclusionV1> {
+    let projection_origin = match h.branch {
+        SoftFallbackBranch::Vector => StructuralProjectionOriginV1::CurrentDenseGeneration,
+        SoftFallbackBranch::GraphArm => StructuralProjectionOriginV1::GraphTraversal,
+        SoftFallbackBranch::Text | SoftFallbackBranch::TextEdge => {
+            StructuralProjectionOriginV1::SynchronousBodyFts
+        }
+    };
+    let lifecycle_state = structural_lifecycle_state(tx, h)?;
+    let mut degradation_codes = match (&soft_fallback, h.branch) {
+        (Some(_), SoftFallbackBranch::Text) => {
+            vec![StructuralDegradationCodeV1::SoftFallbackText]
+        }
+        (Some(_), SoftFallbackBranch::TextEdge) => {
+            vec![StructuralDegradationCodeV1::SoftFallbackTextEdge]
+        }
+        _ => Vec::new(),
+    };
+    if let Some(status) = projection_status {
+        let code = if status.origin == ProjectionGenerationOriginV1::LegacyUnverified {
+            Some(StructuralDegradationCodeV1::ProjectionLegacyUnverified)
+        } else {
+            match status.readiness {
+                ProjectionReadinessV1::Blocked => {
+                    Some(StructuralDegradationCodeV1::ProjectionBlocked)
+                }
+                _ => None,
+            }
+        };
+        if let Some(code) = code {
+            degradation_codes.push(code);
+        }
+    }
+    if graph_bound {
+        degradation_codes.push(StructuralDegradationCodeV1::GraphBoundReached);
+    }
+    degradation_codes.sort_unstable();
+    degradation_codes.dedup();
+    Ok(StructuralInclusionV1 {
+        schema_version: 1,
+        inclusion_state: if degradation_codes.is_empty() {
+            StructuralInclusionStateV1::Included
+        } else {
+            StructuralInclusionStateV1::Degraded
+        },
+        projection_origin,
+        dependency_state: structural_dependency_state(tx, h.write_cursor, edge_now)?,
+        lifecycle_state,
+        degradation_codes,
+    })
 }
 
 #[cfg(test)]
@@ -182,6 +244,7 @@ pub(crate) fn read_search_work_in_tx<C: SearchOriginCapture>(
         work.snippet.as_ref(),
         work.graph_options.as_deref(),
         work.ce_options.as_deref(),
+        work.collapse.as_ref(),
         status_cache,
         status_slot,
         attribution,
@@ -219,6 +282,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
     snippet: Option<&SnippetOptions>,
     graph_options: Option<&GraphArmOptions>,
     ce_options: Option<&crate::ce_observation::CeSearchOptions>,
+    collapse: Option<&crate::collapse::CollapseOptions>,
     status_cache: &projection_generation::ProjectionGenerationStatusCache,
     status_slot: projection_generation::StatusCacheConnectionSlot,
     attribution: &Arc<WalAttributionCollector>,
@@ -270,6 +334,19 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         #[cfg(any(test, feature = "test-hooks"))]
         frozen_after_validation_hook::fire(attribution);
     }
+    let grouping_declarations = collapse
+        .map(|options| {
+            options.validate_view(&view.view)?;
+            crate::collapse::keys::Declarations::load(
+                &tx,
+                options,
+                filter.is_none_or(|filter| {
+                    filter.attributes.is_empty() && filter.property_predicates.is_empty()
+                }),
+            )
+        })
+        .transpose()
+        .map_err(SearchReaderError::Evidence)?;
     let mut degradations = Vec::new();
     let owned_compiled;
     let owned_query_vector;
@@ -389,6 +466,178 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         } else {
             false
         };
+    if let (Some(options), Some(declarations)) = (collapse, grouping_declarations.as_ref()) {
+        let mut grouped = crate::collapse::query::run(
+            &tx,
+            &crate::collapse::sources::LexicalInput {
+                expression: &compiled.match_expression,
+                filter,
+                view,
+                scope,
+                options,
+            },
+            declarations,
+            raw_query,
+            if vector_eligibility_degraded { None } else { query_vector },
+            final_limit,
+            rerank_depth,
+            pool_n,
+            alpha,
+            ce_options,
+            recency_enabled,
+            importance_enabled,
+            track_contributions,
+            explain,
+        )?;
+        let vector_retained = grouped
+            .grouping
+            .sources
+            .iter()
+            .find(|source| source.source == "vector")
+            .map_or(0, |source| source.retained_candidates);
+        let text_retained = grouped
+            .grouping
+            .stages
+            .iter()
+            .find(|stage| stage.stage == "text_merge")
+            .map_or(0, |stage| stage.retained);
+        let has_vector_kinds = if query_vector.is_some() && vector_retained == 0 {
+            tx.prepare_cached("SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_kinds LIMIT 1)")?
+                .query_row([], |row| row.get::<_, bool>(0))?
+        } else {
+            true
+        };
+        let soft_fallback = detect_vector_soft_fallback(
+            &tx,
+            compiled,
+            query_vector,
+            vector_eligibility_degraded,
+            vector_retained > 0,
+            has_vector_kinds,
+            scope,
+        )?;
+        let projection_status = observed_epoch
+            .map(|epoch| {
+                status_cache
+                    .get_or_compute(
+                        &tx,
+                        status_slot,
+                        epoch,
+                        scope,
+                        projection_runtime_state,
+                        view.edge_now(),
+                        false,
+                    )
+                    .map(|(status, _)| status)
+            })
+            .transpose()
+            .map_err(SearchReaderError::Evidence)?;
+        let explanation = if explain {
+            grouped
+                .ledger
+                .reserve(grouped.hits.len() * (std::mem::size_of::<PerHitExplain>() + 256))
+                .map_err(SearchReaderError::Evidence)?;
+            let contributions = grouped
+                .contributions
+                .as_ref()
+                .ok_or_else(|| SearchReaderError::Evidence(crate::errors::EngineError::Storage))?;
+            let per_hit = grouped
+                .hits
+                .iter()
+                .zip(contributions)
+                .zip(&grouped.vector_cosines)
+                .map(|((hit, contribution), cosine)| {
+                    Ok(PerHitExplain {
+                        id: hit.write_cursor,
+                        arm: hit.branch,
+                        vector_rank: contribution.vector_rank,
+                        text_rank: contribution.text_rank,
+                        graph_rank: None,
+                        fused_score: contribution.fused_score,
+                        ce_score: hit.ce_score,
+                        blended: hit.score,
+                        importance: contribution.importance,
+                        confidence: contribution.confidence,
+                        graph_seed_source: None,
+                        graph_hop_depth: None,
+                        vector_cosine: *cosine,
+                        structural: structural_for_hit(
+                            &tx,
+                            hit,
+                            &soft_fallback,
+                            projection_status.as_ref(),
+                            false,
+                            view.edge_now(),
+                        )?,
+                    })
+                })
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Some(Explanation {
+                trace: QueryTrace {
+                    query_chars: raw_query.chars().count() as u32,
+                    k: final_limit as u32,
+                    rerank_depth: rerank_depth as u32,
+                    pool_n: pool_n as u32,
+                    alpha,
+                    use_graph_arm: false,
+                    recency: recency_enabled,
+                    embedder_id: String::new(),
+                    ce_active: per_hit.iter().any(|hit| hit.ce_score.is_some()),
+                    vector_hits: vector_retained,
+                    text_hits: text_retained,
+                    graph_hits: 0,
+                    dropped_edge_hits: 0,
+                    stop_words_sha256: stop_words.sha256().to_string(),
+                },
+                per_hit,
+                correlation_id: String::new(),
+            })
+        } else {
+            None
+        };
+        let snippets=snippet.map(|options| {
+            // The grouped path has already fixed final physical membership. Only final text owners get FTS point rows.
+            grouped.ledger.reserve(grouped.hits.len()*(std::mem::size_of::<SnippetV1>()+std::mem::size_of::<(RecordKey,(crate::snippet_query::FtsTable,i64))>()+256)).map_err(SearchReaderError::Evidence)?;
+            let mut rows=FtsRows::with_capacity(grouped.hits.len());
+            for hit in &grouped.hits {
+                let entry=match hit.ownership {
+                    FusionOwnership::CanonicalNode=>tx.query_row("SELECT rowid FROM search_index WHERE write_cursor=?1 AND body IS ?2 AND kind IS ?3 ORDER BY rowid LIMIT 1",rusqlite::params![hit.write_cursor,&hit.body,&hit.kind],|row|row.get::<_,i64>(0)).optional()?.map(|row|(crate::snippet_query::FtsTable::Nodes,row)),
+                    FusionOwnership::CanonicalEdge=>tx.query_row("SELECT rowid FROM search_index_edges WHERE write_cursor=?1 ORDER BY rowid LIMIT 1",[hit.write_cursor],|row|row.get::<_,i64>(0)).optional()?.map(|row|(crate::snippet_query::FtsTable::Edges,row)),
+                    FusionOwnership::OwnerlessNodeFts{rowid}=>Some((crate::snippet_query::FtsTable::Nodes,rowid)),
+                };
+                if let Some(entry)=entry {rows.insert(hit.key(),entry);}
+            }
+            let mut snippets=snippets_for_hits(&tx,&grouped.hits,&rows,&compiled.match_expression,&compiled.terms,options)?;
+            for (index, (hit, value)) in grouped.hits.iter().zip(&mut snippets).enumerate() {
+                if grouped.vector_membership[index] {
+                    value.scored_bytes = scored_extent(&tx, hit.key(), &hit.body)
+                        .map_err(SearchReaderError::Evidence)?;
+                }
+            }
+            Ok::<_,SearchReaderError>(snippets)
+        }).transpose()?;
+        if capture_contributions {
+            crate::collapse::hydrate::reserve_evidence(&tx, &grouped.hits, &mut grouped.ledger)
+                .map_err(SearchReaderError::Evidence)?;
+        }
+        let result = capture.finish(
+            &tx,
+            scope,
+            cursor,
+            soft_fallback,
+            grouped.hits,
+            GraphFrontierStats::default(),
+            explanation,
+            grouped.contributions.filter(|_| capture_contributions),
+            None,
+            degradations,
+            snippets,
+            grouped.observations,
+            Some(grouped.grouping),
+        )?;
+        tx.commit()?;
+        return Ok(result);
+    }
     let VectorArmOutput { hits: vector_results, cosines: vector_cosines } = execute_vector_arm(
         &tx,
         query_vector,
@@ -957,67 +1206,14 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                     vector_cosine: exp_vector_cosines
                         .as_ref()
                         .and_then(|m| m.get(&h.key()).copied().flatten()),
-                    structural: {
-                        let projection_origin = match h.branch {
-                            SoftFallbackBranch::Vector => {
-                                StructuralProjectionOriginV1::CurrentDenseGeneration
-                            }
-                            SoftFallbackBranch::GraphArm => {
-                                StructuralProjectionOriginV1::GraphTraversal
-                            }
-                            SoftFallbackBranch::Text | SoftFallbackBranch::TextEdge => {
-                                StructuralProjectionOriginV1::SynchronousBodyFts
-                            }
-                        };
-                        let lifecycle_state = structural_lifecycle_state(&tx, h)?;
-                        let mut degradation_codes = match (&soft_fallback, h.branch) {
-                            (Some(_), SoftFallbackBranch::Text) => {
-                                vec![StructuralDegradationCodeV1::SoftFallbackText]
-                            }
-                            (Some(_), SoftFallbackBranch::TextEdge) => {
-                                vec![StructuralDegradationCodeV1::SoftFallbackTextEdge]
-                            }
-                            _ => Vec::new(),
-                        };
-                        if let Some(status) = projection_status.as_ref() {
-                            let code = if status.origin
-                                == ProjectionGenerationOriginV1::LegacyUnverified
-                            {
-                                Some(StructuralDegradationCodeV1::ProjectionLegacyUnverified)
-                            } else {
-                                match status.readiness {
-                                    ProjectionReadinessV1::Blocked => {
-                                        Some(StructuralDegradationCodeV1::ProjectionBlocked)
-                                    }
-                                    _ => None,
-                                }
-                            };
-                            if let Some(code) = code {
-                                degradation_codes.push(code);
-                            }
-                        }
-                        if graph_stats.bound_reached {
-                            degradation_codes.push(StructuralDegradationCodeV1::GraphBoundReached);
-                        }
-                        degradation_codes.sort_unstable();
-                        degradation_codes.dedup();
-                        StructuralInclusionV1 {
-                            schema_version: 1,
-                            inclusion_state: if degradation_codes.is_empty() {
-                                StructuralInclusionStateV1::Included
-                            } else {
-                                StructuralInclusionStateV1::Degraded
-                            },
-                            projection_origin,
-                            dependency_state: structural_dependency_state(
-                                &tx,
-                                h.write_cursor,
-                                view.edge_now(),
-                            )?,
-                            lifecycle_state,
-                            degradation_codes,
-                        }
-                    },
+                    structural: structural_for_hit(
+                        &tx,
+                        h,
+                        &soft_fallback,
+                        projection_status.as_ref(),
+                        graph_stats.bound_reached,
+                        view.edge_now(),
+                    )?,
                 })
             })
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1123,6 +1319,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         degradations,
         snippets,
         ce_observations,
+        None,
     )?;
     tx.commit()?;
     #[cfg(all(feature = "slice50-measurement", any(test, feature = "slice30-observer")))]

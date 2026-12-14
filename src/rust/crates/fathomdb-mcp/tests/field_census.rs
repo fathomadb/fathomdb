@@ -124,6 +124,16 @@ fn expected(tool: &str) -> BTreeSet<String> {
                 "explanation.per_hit[].",
                 "ref arm vector_rank text_rank graph_rank fused_score ce_score blended",
             );
+            add(
+                &mut out,
+                "grouping.",
+                "schema_version policy_id max_per_group returned_rows returned_groups \
+                 selection_pruned source_domains_complete \
+                 sources[].source sources[].eligible_observations sources[].retained_candidates \
+                 sources[].resident_groups sources[].domain_complete sources[].stop_reason \
+                 stages[].stage stages[].considered stages[].retained \
+                 stages[].resident_groups stages[].pruned",
+            );
             hints(&mut out);
         }
         "fetch" => {

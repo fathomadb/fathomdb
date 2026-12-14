@@ -210,6 +210,7 @@ impl Arguments {
             Self::Projected(args) => CallOptions::Projected {
                 name: args.name.clone(),
                 options: ProjectedTextSearchOptions {
+                    collapse: None,
                     filter: args.filter.as_ref().map(|filter| {
                         let mut search_filter = SearchFilter::default();
                         search_filter.attributes = filter.attributes.clone();

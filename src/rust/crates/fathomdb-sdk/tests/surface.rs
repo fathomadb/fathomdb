@@ -86,6 +86,12 @@ fn engine_write_and_lifecycle_command_signatures() {
 
 #[test]
 fn engine_search_signatures() {
+    let _ = std::any::type_name::<fathomdb_sdk::CollapseOptions>();
+    let _ = std::any::type_name::<fathomdb_sdk::GroupingDiagnostics>();
+    let _ = std::any::type_name::<fathomdb_sdk::GroupingSourceDiagnostics>();
+    let _ = std::any::type_name::<fathomdb_sdk::GroupingStageDiagnostics>();
+    let _: fn(&fathomdb_sdk::GroupingDiagnostics, &fathomdb_sdk::GroupingDiagnostics) -> bool =
+        fathomdb_sdk::GroupingDiagnostics::same_grouped_sequence;
     let _: fn(&Engine, &str, SearchOptions) -> Result<SearchResult> = Engine::search;
     let _: fn(&Engine, &str, TextSearchOptions) -> Result<SearchResult> = Engine::search_text_only;
     let _: fn(&Engine, &str, &str, ProjectedTextSearchOptions) -> Result<SearchResult> =

@@ -31,12 +31,15 @@ use std::sync::Arc;
 
 pub(crate) use bm25f::bm25f_search_inner;
 pub(crate) use fts_fast_path::prepare_search_statement;
-#[cfg(test)]
-pub(crate) use fts_fast_path::retain_complete_rank_boundary_candidates;
 #[cfg(feature = "test-hooks")]
 pub(crate) use fts_fast_path::{
     append_json_witness_for_test, record_slice71_profile_statement_for_test,
     set_slice41_sql_trace_enabled, slice41_sql_trace, slice71_search_statement_trace,
+};
+#[cfg(test)]
+pub(crate) use fts_fast_path::{
+    dropped_edge_census_calls_for_test, reset_dropped_edge_census_calls_for_test,
+    retain_complete_rank_boundary_candidates,
 };
 pub(crate) use fusion_stage::{read_search_work_in_tx, NoEvidenceCapture};
 #[cfg(any(test, feature = "test-hooks"))]
@@ -101,9 +104,18 @@ pub(crate) struct SearchReaderWork {
     snippet: Option<SnippetOptions>,
     graph_options: Option<Box<GraphArmOptions>>,
     ce_options: Option<Box<crate::ce_observation::CeSearchOptions>>,
+    collapse: Option<crate::collapse::CollapseOptions>,
 }
 
 impl SearchReaderWork {
+    pub(crate) fn with_collapse(
+        mut self,
+        collapse: Option<crate::collapse::CollapseOptions>,
+    ) -> Self {
+        self.collapse = collapse;
+        self
+    }
+
     /// Requests EP-17 snippets for the final hits.
     pub(crate) fn with_snippet(mut self, snippet: Option<SnippetOptions>) -> Self {
         self.snippet = snippet;
@@ -175,6 +187,7 @@ impl SearchReaderWork {
             snippet: None,
             graph_options: None,
             ce_options: None,
+            collapse: None,
         }
     }
 
@@ -256,6 +269,7 @@ impl SearchReaderWork {
             snippet: None,
             graph_options: None,
             ce_options: None,
+            collapse: None,
         }
     }
 }
@@ -307,6 +321,7 @@ pub(crate) trait SearchOriginCapture: Sized {
         degradations: Vec<ArmDegradation>,
         snippets: Option<Vec<SnippetV1>>,
         ce_observations: Option<crate::ce_observation::CeObservations>,
+        grouping: Option<crate::collapse::GroupingDiagnostics>,
     ) -> Result<Self::Output, SearchReaderError>;
 }
 
@@ -339,11 +354,13 @@ impl SearchOriginCapture for EvidenceCapture {
         degradations: Vec<ArmDegradation>,
         _snippets: Option<Vec<SnippetV1>>,
         ce_observations: Option<crate::ce_observation::CeObservations>,
+        grouping: Option<crate::collapse::GroupingDiagnostics>,
     ) -> Result<Self::Output, SearchReaderError> {
         #[cfg(any(test, feature = "test-hooks"))]
         self.before_sidecar.fire();
         let ownership: Vec<_> = results.iter().map(|hit| hit.ownership).collect();
         let search_result = SearchResult {
+            grouping,
             projection_cursor: cursor,
             soft_fallback,
             results: results.into_iter().map(|hit| hit.hit).collect(),
@@ -367,6 +384,7 @@ impl SearchOriginCapture for EvidenceCapture {
     }
 }
 
+#[derive(Debug)]
 pub(crate) enum SearchReaderError {
     Sqlite(rusqlite::Error),
     Evidence(EngineError),

@@ -15,11 +15,13 @@ use crate::search_types::{
 };
 use crate::Engine;
 
+pub(crate) mod authority;
 mod codec;
 mod graph;
 mod ranked;
 #[cfg(test)]
 mod tests;
+mod witness;
 
 pub use codec::encode_resolved_graph_evidence_v1;
 pub(crate) use graph::{
@@ -28,6 +30,8 @@ pub(crate) use graph::{
     GraphEvidenceDirection, GraphEvidenceDisclosure,
 };
 pub(crate) use ranked::{build_search_result, resolve, resolve_many_raw};
+#[cfg(test)]
+pub(crate) use ranked::{reset_source_loader_entries_for_test, source_loader_entries_for_test};
 
 pub(super) const SCHEMA_VERSION: u32 = 1;
 /// Maximum number of evidence references accepted in a single
@@ -167,9 +171,12 @@ impl EvidenceRefV1 {
     /// Authentication and database binding are checked by
     /// [`crate::Engine::resolve_evidence`].
     pub fn new(value: impl Into<String>) -> Result<Self, EvidenceErrorV1> {
-        let value = value.into();
+        let mut value = value.into();
         if value.is_empty() || value.len() > TOKEN_MAX_BYTES {
             return Err(EvidenceErrorV1::unavailable());
+        }
+        if value.capacity() > TOKEN_MAX_BYTES {
+            value = value.as_str().to_owned();
         }
         Ok(Self(value))
     }
@@ -188,9 +195,12 @@ pub struct GraphEvidenceRefV1(String);
 impl GraphEvidenceRefV1 {
     /// Construct an opaque graph-evidence reference carrier.
     pub fn new(value: impl Into<String>) -> Result<Self, EvidenceErrorV1> {
-        let value = value.into();
+        let mut value = value.into();
         if value.is_empty() || value.len() > TOKEN_MAX_BYTES {
             return Err(EvidenceErrorV1::unavailable());
+        }
+        if value.capacity() > TOKEN_MAX_BYTES {
+            value = value.as_str().to_owned();
         }
         Ok(Self(value))
     }
@@ -272,6 +282,8 @@ pub struct ResolvedGraphEvidenceV1 {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct EvidenceSearchRequestV1 {
+    /// Optional bounded grouping, applied before candidate and CE cutoffs.
+    pub collapse: Option<crate::collapse::CollapseOptions>,
     pub schema_version: u32,
     pub query: String,
     pub context: FrozenReadContextV1,
@@ -298,6 +310,7 @@ impl EvidenceSearchRequestV1 {
     #[must_use]
     pub fn new(query: String, context: FrozenReadContextV1) -> Self {
         Self {
+            collapse: None,
             schema_version: SCHEMA_VERSION,
             query,
             context,

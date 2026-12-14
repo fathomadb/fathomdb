@@ -73,6 +73,10 @@ const GOVERNED_SURFACE_ALLOWLIST: &[&str] = &[
     "CeSearchOptions",
     "CeWindowOptions",
     "CeWinnerSpan",
+    "CollapseOptions",
+    "GroupingDiagnostics",
+    "GroupingSourceDiagnostics",
+    "GroupingStageDiagnostics",
     "PreparedWrite",
     "EngineError",
     "EngineOpenError",
@@ -161,6 +165,10 @@ fn t_074_rust_governed_surface_resolves() {
     let _ = type_name::<fathomdb::OpenReport>();
     let _ = type_name::<fathomdb::WriteReceipt>();
     let _ = type_name::<fathomdb::SearchResult>();
+    let _ = type_name::<fathomdb::CollapseOptions>();
+    let _ = type_name::<fathomdb::GroupingDiagnostics>();
+    let _ = type_name::<fathomdb::GroupingSourceDiagnostics>();
+    let _ = type_name::<fathomdb::GroupingStageDiagnostics>();
     let _ = type_name::<fathomdb::CeHitObservation>();
     let _ = type_name::<fathomdb::CeObservations>();
     let _ = type_name::<fathomdb::CePhase>();
@@ -224,8 +232,8 @@ fn t_074_rust_governed_surface_resolves() {
 
     assert_eq!(
         GOVERNED_SURFACE_ALLOWLIST.len(),
-        55,
-        "GOVERNED_SURFACE_ALLOWLIST must list exactly the 55 resolved governed types"
+        59,
+        "GOVERNED_SURFACE_ALLOWLIST must list exactly the 59 resolved governed types"
     );
 }
 

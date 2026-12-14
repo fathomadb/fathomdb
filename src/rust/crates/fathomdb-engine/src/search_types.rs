@@ -331,12 +331,11 @@ pub struct SearchHit {
     pub score: f64,
     pub branch: SoftFallbackBranch,
     pub source_id: Option<String>,
-    /// 0.8.5 (EXP-0) — per-candidate cross-encoder score `ce_norm =
-    /// sigmoid(ce_logit) ∈ [0,1]`. `Some` ONLY for hits inside the reranked pool
-    /// (the top `pool_n` when the CE model is loaded); `None` for the unreranked
-    /// remainder, the `rerank_depth == 0` identity path, an empty list, and the
-    /// no-CE-model soft-fallback. Additive + nullable: it never participates in
-    /// ranking, so default-path ordering/scores stay byte-stable.
+    /// Normalized cross-encoder score used by the admitted CE blend. Grouped
+    /// search may select a diverse nonprefix pool. `None` means outside the
+    /// admitted pool, disabled reranking, or unavailable CE. Ordinary inference
+    /// fallback may expose its neutral score; observations distinguish that
+    /// fallback from a measured logit. This field does not itself enable CE.
     pub ce_score: Option<f64>,
     /// Optional typed scalar property map stored outside `body`.
     pub properties: Option<PropertyMap>,
@@ -373,6 +372,8 @@ pub struct GraphFrontierStats {
 // is in-crate (engine + tests); external crates read fields only.
 #[non_exhaustive]
 pub struct SearchResult {
+    /// Bounded grouping receipt, absent when collapse was not requested.
+    pub grouping: Option<crate::collapse::GroupingDiagnostics>,
     pub projection_cursor: u64,
     pub soft_fallback: Option<SoftFallback>,
     pub results: Vec<SearchHit>,
@@ -494,13 +495,27 @@ pub struct QueryTrace {
     pub embedder_id: String,
     /// The CE cross-encoder actually reranked the pool (model loaded + depth>0).
     pub ce_active: bool,
-    /// Per-arm input hit counts (pre-fusion).
+    /// Per-arm input hit counts (pre-fusion). Grouped search reports the retained
+    /// vector candidates, matching grouping source `retained_candidates`; this is
+    /// neither the physical scan count nor the withheld eligible observation count.
     pub vector_hits: u32,
     pub text_hits: u32,
     pub graph_hits: u32,
-    /// Edge-FTS candidates rejected only because an attribute predicate is
-    /// node-scoped. Present on the opt-in explanation so this deliberate
-    /// filtering never looks like an absent corpus.
+    /// Route-qualified count of edge-FTS candidates rejected by a node-scoped
+    /// attribute/property predicate:
+    ///
+    /// - **Ungrouped (`SearchResult.grouping.is_none()`):** legacy counterfactual
+    ///   census of matching edge-FTS rows rejected only because an attribute or
+    ///   property predicate is node-scoped, preserving existing saturation and
+    ///   decode-error behavior.
+    /// - **Grouped (`grouping.policy_id == "grouped_v1"`):** known-post-admission-work
+    ///   count of edge-FTS candidates delivered to the grouped collector and then
+    ///   rejected by a node-scoped attribute predicate. Because `grouped_v1`
+    ///   enforces edge eligibility in SQL before delivery and has no post-admission
+    ///   attribute-rejection stage, its exact known-work count is `0`. This is
+    ///   neither the legacy counterfactual census nor an unknown encoded as zero,
+    ///   is not a count or estimate of SQL-filtered edges, does not imply that no
+    ///   matching/excluded edges exist, and excludes group/quota/cap pruning.
     pub dropped_edge_hits: u32,
     /// SHA-256 (lowercase hex) of the engine's effective query stop words,
     /// sorted by Unicode scalar value and joined by `"\n"`;

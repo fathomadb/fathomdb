@@ -131,6 +131,8 @@ impl SearchFilterArg {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct SearchOptions {
+    /// Optional bounded grouping; graph expansion refuses a present value.
+    pub collapse: Option<crate::CollapseOptions>,
     pub filter: Option<SearchFilterArg>,
     pub rerank_depth: usize,
     pub use_graph_arm: bool,
@@ -155,6 +157,7 @@ pub struct SearchOptions {
 impl Default for SearchOptions {
     fn default() -> Self {
         Self {
+            collapse: None,
             filter: None,
             rerank_depth: 0,
             use_graph_arm: false,
@@ -185,6 +188,8 @@ impl Default for SearchOptions {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct TextSearchOptions {
+    /// Optional bounded grouping; graph expansion refuses a present value.
+    pub collapse: Option<crate::CollapseOptions>,
     /// Closed metadata predicates, applied before candidate collection.
     pub filter: Option<SearchFilter>,
     pub view: ReadView,
@@ -194,13 +199,15 @@ pub struct TextSearchOptions {
 
 impl Default for TextSearchOptions {
     fn default() -> Self {
-        Self { filter: None, view: ReadView::default(), limit: 10, snippet: None }
+        Self { collapse: None, filter: None, view: ReadView::default(), limit: 10, snippet: None }
     }
 }
 
 /// `Engine::search_projected_text` options.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProjectedTextSearchOptions {
+    /// Optional bounded grouping; graph expansion refuses a present value.
+    pub collapse: Option<crate::CollapseOptions>,
     pub filter: Option<SearchFilter>,
     pub view: ReadView,
     pub limit: usize,
@@ -208,7 +215,7 @@ pub struct ProjectedTextSearchOptions {
 
 impl Default for ProjectedTextSearchOptions {
     fn default() -> Self {
-        Self { filter: None, view: ReadView::default(), limit: 10 }
+        Self { collapse: None, filter: None, view: ReadView::default(), limit: 10 }
     }
 }
 
@@ -223,6 +230,8 @@ impl Default for ProjectedTextSearchOptions {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct FrozenSearchOptions {
+    /// Optional bounded grouping; graph expansion refuses a present value.
+    pub collapse: Option<crate::CollapseOptions>,
     pub rerank_depth: usize,
     pub use_graph_arm: bool,
     pub alpha: Option<f64>,
@@ -245,6 +254,7 @@ pub struct FrozenSearchOptions {
 impl Default for FrozenSearchOptions {
     fn default() -> Self {
         Self {
+            collapse: None,
             rerank_depth: 0,
             use_graph_arm: false,
             alpha: None,
@@ -266,6 +276,8 @@ impl Default for FrozenSearchOptions {
 /// `graph::search_expand` / `Engine::search_expand_frozen` options.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchExpandOptions {
+    /// Optional bounded grouping; graph expansion refuses a present value.
+    pub collapse: Option<crate::CollapseOptions>,
     pub search_limit: usize,
     /// Optional lifecycle and validity view (`None` = strict default view).
     /// Accepted by `graph::search_expand`; `Engine::search_expand_frozen` takes
@@ -275,7 +287,7 @@ pub struct SearchExpandOptions {
 
 impl Default for SearchExpandOptions {
     fn default() -> Self {
-        Self { search_limit: 10, view: None }
+        Self { collapse: None, search_limit: 10, view: None }
     }
 }
 

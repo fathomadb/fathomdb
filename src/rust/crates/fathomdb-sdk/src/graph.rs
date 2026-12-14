@@ -38,6 +38,10 @@ pub fn search_expand(
     filter: Option<SearchFilter>,
     options: SearchExpandOptions,
 ) -> Result<SearchExpandResult> {
+    if options.collapse.is_some() {
+        return Err(crate::Error::invalid_argument("grouping with graph expansion is unsupported"));
+    }
+
     guard::ranked_limit("search_limit", options.search_limit)?;
     guard::text(query)?;
     if let Some(filter) = &filter {

@@ -17,6 +17,7 @@ from fathomdb.errors import (
     ProjectionGenerationError,
 )
 from fathomdb.filter import Filter
+from fathomdb._sdk_grouping import map_native_grouping, validate_collapse
 from fathomdb._sdk_ce import map_native_ce_observations, validate_ce_options
 
 # 0.8.20 Slice 15b fix-2 — reuse the read namespace's dataclass -> native
@@ -27,6 +28,7 @@ from fathomdb.read import _to_native_view
 from fathomdb.types import (
     ArmDegradation,
     CeWindowOptions,
+    CollapseOptions,
     DegradationReason,
     Explanation,
     FrozenReadContextV1,
@@ -54,41 +56,75 @@ if TYPE_CHECKING:
     from fathomdb.engine import Engine
 
 
-def _map_native_search_result(result: Any) -> SearchResult:
+def _build_search_hit(
+    hit: Any,
+    *,
+    cached: tuple[Any, Any, Any] | None = None,
+) -> SearchHit:
+    hit_id = hit.id
+    if cached is not None:
+        branch, score, ce_score = cached
+    else:
+        branch = hit.branch
+        score = hit.score
+        ce_score = hit.ce_score
+    return SearchHit(
+        id=IdSpace(space=hit_id.space, value=hit_id.value),
+        kind=hit.kind,
+        body=hit.body,
+        score=score,
+        branch=cast(SoftFallbackBranch, branch),
+        source_id=hit.source_id,
+        ce_score=ce_score,
+        properties=getattr(hit, "properties", None),
+    )
+
+
+def _map_native_search_result(
+    result: Any,
+    *,
+    _native_hits: Sequence[Any] | None = None,
+    _cached_hit_fields: Sequence[tuple[Any, Any, Any]] | None = None,
+) -> SearchResult:
     fallback = result.soft_fallback
     soft = (
         SoftFallback(branch=cast(SoftFallbackBranch, fallback.branch))
         if fallback is not None
         else None
     )
+    native_hits = result.results if _native_hits is None else _native_hits
     native_exp = result.explanation
-    explanation = (
-        _map_candidate_native_explanation(native_exp, result.results)
-        if native_exp is not None
-        else None
-    )
+    cached_fields: Sequence[tuple[Any, Any, Any]] | None = _cached_hit_fields
+    if native_exp is not None:
+        extracted: list[tuple[Any, Any, Any]] | None = None if cached_fields is not None else []
+        explanation = _map_candidate_native_explanation(
+            native_exp,
+            native_hits,
+            _cached_hit_fields=cached_fields,
+            _out_hit_fields=extracted,
+        )
+        if extracted is not None:
+            cached_fields = extracted
+    else:
+        explanation = None
     degradations = _map_native_degradations(result)
+    if cached_fields is not None:
+        mapped_hits = [
+            _build_search_hit(hit, cached=fields)
+            for hit, fields in zip(native_hits, cached_fields, strict=True)
+        ]
+    else:
+        mapped_hits = [_build_search_hit(hit) for hit in native_hits]
     return SearchResult(
         projection_cursor=result.projection_cursor,
         soft_fallback=soft,
-        results=[
-            SearchHit(
-                id=IdSpace(space=hit.id.space, value=hit.id.value),
-                kind=hit.kind,
-                body=hit.body,
-                score=hit.score,
-                branch=cast(SoftFallbackBranch, hit.branch),
-                source_id=hit.source_id,
-                ce_score=hit.ce_score,
-                properties=getattr(hit, "properties", None),
-            )
-            for hit in result.results
-        ],
+        results=mapped_hits,
         explanation=explanation,
         degradations=degradations,
         snippets=_map_native_snippets(result),
         hints=_map_native_hints(result),
         ce_observations=map_native_ce_observations(result),
+        grouping=map_native_grouping(result),
     )
 
 
@@ -245,16 +281,7 @@ def _to_native_frozen_context(context: FrozenReadContextV1) -> Any:
 
 
 def _map_native_search_hit(hit: Any) -> SearchHit:
-    return SearchHit(
-        id=IdSpace(space=hit.id.space, value=hit.id.value),
-        kind=hit.kind,
-        body=hit.body,
-        score=hit.score,
-        branch=cast(SoftFallbackBranch, hit.branch),
-        source_id=hit.source_id,
-        ce_score=hit.ce_score,
-        properties=getattr(hit, "properties", None),
-    )
+    return _build_search_hit(hit)
 
 
 def _map_native_node(node: Any) -> NodeRecord:
@@ -390,18 +417,27 @@ def _map_per_hit_explain(p: Any) -> PerHitExplain:
         ):
             _invalid_explanation(path)
 
-    require_u64(getattr(p, "id", None), "/id")
+    hit_id = getattr(p, "id", None)
+    require_u64(hit_id, "/id")
     arm = getattr(p, "arm", None)
     if arm not in ("vector", "text", "text_edge", "graph_arm"):
         _invalid_explanation("/arm")
-    require_u32(getattr(p, "vector_rank", None), "/vectorRank")
-    require_u32(getattr(p, "text_rank", None), "/textRank")
-    require_u32(getattr(p, "graph_rank", None), "/graphRank")
-    require_finite(getattr(p, "fused_score", None), "/fusedScore")
-    require_finite(getattr(p, "ce_score", None), "/ceScore", optional=True)
-    require_finite(getattr(p, "blended", None), "/blended")
-    require_finite(getattr(p, "importance", None), "/importance", optional=True)
-    require_finite(getattr(p, "confidence", None), "/confidence", optional=True)
+    vector_rank = getattr(p, "vector_rank", None)
+    require_u32(vector_rank, "/vectorRank")
+    text_rank = getattr(p, "text_rank", None)
+    require_u32(text_rank, "/textRank")
+    graph_rank = getattr(p, "graph_rank", None)
+    require_u32(graph_rank, "/graphRank")
+    fused_score = getattr(p, "fused_score", None)
+    require_finite(fused_score, "/fusedScore")
+    ce_score = getattr(p, "ce_score", None)
+    require_finite(ce_score, "/ceScore", optional=True)
+    blended = getattr(p, "blended", None)
+    require_finite(blended, "/blended")
+    importance = getattr(p, "importance", None)
+    require_finite(importance, "/importance", optional=True)
+    confidence = getattr(p, "confidence", None)
+    require_finite(confidence, "/confidence", optional=True)
     graph_seed_source = getattr(p, "graph_seed_source", None)
     if graph_seed_source is not None and graph_seed_source not in (
         "fused_top_k",
@@ -429,16 +465,16 @@ def _map_per_hit_explain(p: Any) -> PerHitExplain:
         _map_structural_explanation(native_structural) if native_structural is not None else None
     )
     return PerHitExplain(
-        id=p.id,
-        arm=cast(SoftFallbackBranch, p.arm),
-        vector_rank=p.vector_rank,
-        text_rank=p.text_rank,
-        graph_rank=p.graph_rank,
-        fused_score=p.fused_score,
-        ce_score=p.ce_score,
-        blended=p.blended,
-        importance=p.importance,
-        confidence=p.confidence,
+        id=cast(int, hit_id),
+        arm=cast(SoftFallbackBranch, arm),
+        vector_rank=vector_rank,
+        text_rank=text_rank,
+        graph_rank=graph_rank,
+        fused_score=cast(float, fused_score),
+        ce_score=ce_score,
+        blended=cast(float, blended),
+        importance=importance,
+        confidence=confidence,
         structural=structural,
         graph_seed_source=cast(GraphArmSeedSource | None, graph_seed_source),
         graph_hop_depth=graph_hop_depth,
@@ -500,7 +536,13 @@ def _invalid_explanation(path: str) -> NoReturn:
     raise ValueError(f"invalid explanation response at {path}")
 
 
-def _map_candidate_native_explanation(value: Any, native_results: Sequence[Any]) -> Explanation:
+def _map_candidate_native_explanation(
+    value: Any,
+    native_results: Sequence[Any],
+    *,
+    _cached_hit_fields: Sequence[tuple[Any, Any, Any]] | None = None,
+    _out_hit_fields: list[tuple[Any, Any, Any]] | None = None,
+) -> Explanation:
     def require_u32(candidate: object, path: str, *, positive: bool = False) -> int:
         if (
             not isinstance(candidate, int)
@@ -523,13 +565,15 @@ def _map_candidate_native_explanation(value: Any, native_results: Sequence[Any])
     alpha = getattr(trace, "alpha", None)
     if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) or not math.isfinite(alpha):
         _invalid_explanation("/trace/alpha")
-    for name, path in (
-        ("use_graph_arm", "/trace/useGraphArm"),
-        ("recency", "/trace/recency"),
-        ("ce_active", "/trace/ceActive"),
-    ):
-        if not isinstance(getattr(trace, name, None), bool):
-            _invalid_explanation(path)
+    use_graph_arm = getattr(trace, "use_graph_arm", None)
+    if not isinstance(use_graph_arm, bool):
+        _invalid_explanation("/trace/useGraphArm")
+    recency = getattr(trace, "recency", None)
+    if not isinstance(recency, bool):
+        _invalid_explanation("/trace/recency")
+    ce_active = getattr(trace, "ce_active", None)
+    if not isinstance(ce_active, bool):
+        _invalid_explanation("/trace/ceActive")
     embedder_id = getattr(trace, "embedder_id", None)
     if not isinstance(embedder_id, str):
         _invalid_explanation("/trace/embedderId")
@@ -546,12 +590,17 @@ def _map_candidate_native_explanation(value: Any, native_results: Sequence[Any])
             ("dropped_edge_hits", "/trace/droppedEdgeHits"),
         )
     ]
-    correlation = getattr(value, "correlation_id", "")
-    if hasattr(value, "correlation_id") and (
-        not isinstance(correlation, str)
-        or not re.fullmatch(r"(?:q[0-9]+|x[0-9a-f]{32})-(?:0|[1-9][0-9]*)", correlation)
-    ):
-        _invalid_explanation("/correlationId")
+    _sentinel = object()
+    raw_correlation = getattr(value, "correlation_id", _sentinel)
+    if raw_correlation is _sentinel:
+        correlation = ""
+    else:
+        if (
+            not isinstance(raw_correlation, str)
+            or not re.fullmatch(r"(?:q[0-9]+|x[0-9a-f]{32})-(?:0|[1-9][0-9]*)", raw_correlation)
+        ):
+            _invalid_explanation("/correlationId")
+        correlation = raw_correlation
     native_per_hit = getattr(value, "per_hit", None)
     if not isinstance(native_per_hit, (list, tuple)) or len(native_per_hit) != len(native_results):
         _invalid_explanation("/perHit")
@@ -569,17 +618,20 @@ def _map_candidate_native_explanation(value: Any, native_results: Sequence[Any])
         if item.id in seen_ids:
             _invalid_explanation(f"{prefix}/id")
         seen_ids.add(item.id)
-        hit_branch = getattr(native_hit, "branch", None)
+        if _cached_hit_fields is not None:
+            hit_branch, hit_score, hit_ce_score = _cached_hit_fields[index]
+        else:
+            hit_branch = getattr(native_hit, "branch", None)
+            hit_score = getattr(native_hit, "score", None)
+            hit_ce_score = getattr(native_hit, "ce_score", None)
         if hit_branch not in allowed_arms:
             _invalid_explanation(f"/results/{index}/branch")
-        hit_score = getattr(native_hit, "score", None)
         if (
             isinstance(hit_score, bool)
             or not isinstance(hit_score, (int, float))
             or not math.isfinite(hit_score)
         ):
             _invalid_explanation(f"/results/{index}/score")
-        hit_ce_score = getattr(native_hit, "ce_score", None)
         if hit_ce_score is not None and (
             isinstance(hit_ce_score, bool)
             or not isinstance(hit_ce_score, (int, float))
@@ -593,6 +645,8 @@ def _map_candidate_native_explanation(value: Any, native_results: Sequence[Any])
             _invalid_explanation(f"{prefix}/blended")
         if item.ce_score != hit_ce_score:
             _invalid_explanation(f"{prefix}/ceScore")
+        if _out_hit_fields is not None:
+            _out_hit_fields.append((hit_branch, hit_score, hit_ce_score))
         mapped.append(item)
     return Explanation(
         trace=QueryTrace(
@@ -601,10 +655,10 @@ def _map_candidate_native_explanation(value: Any, native_results: Sequence[Any])
             rerank_depth=rerank_depth,
             pool_n=pool_n,
             alpha=float(alpha),
-            use_graph_arm=trace.use_graph_arm,
-            recency=trace.recency,
+            use_graph_arm=use_graph_arm,
+            recency=recency,
             embedder_id=embedder_id,
-            ce_active=trace.ce_active,
+            ce_active=ce_active,
             vector_hits=counts[0],
             text_hits=counts[1],
             graph_hits=counts[2],
@@ -636,6 +690,7 @@ def search(
     hints: bool = False,
     ce_observations: bool = False,
     ce_windows: CeWindowOptions | None = None,
+    collapse: CollapseOptions | None = None,
 ) -> SearchResult:
     # FIX-3: reject bool and non-int before the negative check.
     # bool is a subclass of int in Python so it passes isinstance(x, int);
@@ -699,6 +754,7 @@ def search(
             hints=hints,
             ce_observations=ce_observations,
             ce_windows_json=ce_windows_json,
+            collapse_json=validate_collapse(collapse),
         )
     else:
         result = self._native.search(
@@ -727,43 +783,9 @@ def search(
             hints=hints,
             ce_observations=ce_observations,
             ce_windows_json=ce_windows_json,
+            collapse_json=validate_collapse(collapse),
         )
-    fallback = result.soft_fallback
-    soft = (
-        SoftFallback(branch=cast(SoftFallbackBranch, fallback.branch))
-        if fallback is not None
-        else None
-    )
-    # 0.8.8 EXP-OBS (Slice 10) — convert the opt-in native explanation sidecar
-    # into dataclasses; `None` (default explain=False) stays `None`.
-    native_exp = result.explanation
-    explanation = (
-        _map_candidate_native_explanation(native_exp, result.results)
-        if native_exp is not None
-        else None
-    )
-    return SearchResult(
-        projection_cursor=result.projection_cursor,
-        soft_fallback=soft,
-        results=[
-            SearchHit(
-                id=IdSpace(space=hit.id.space, value=hit.id.value),
-                kind=hit.kind,
-                body=hit.body,
-                score=hit.score,
-                branch=cast(SoftFallbackBranch, hit.branch),
-                source_id=hit.source_id,
-                ce_score=hit.ce_score,
-                properties=getattr(hit, "properties", None),
-            )
-            for hit in result.results
-        ],
-        explanation=explanation,
-        degradations=_map_native_degradations(result),
-        snippets=_map_native_snippets(result),
-        hints=_map_native_hints(result),
-        ce_observations=map_native_ce_observations(result),
-    )
+    return _map_native_search_result(result)
 
 
 def freeze_read_context(self: Engine, context: ReadContextV1) -> FrozenReadContextV1:
@@ -813,6 +835,7 @@ def search_frozen(
     hints: bool = False,
     ce_observations: bool = False,
     ce_windows: CeWindowOptions | None = None,
+    collapse: CollapseOptions | None = None,
 ) -> SearchResult:
     if not isinstance(context, FrozenReadContextV1):
         raise TypeError(f"context must be a FrozenReadContextV1, got {type(context).__name__!r}")
@@ -860,6 +883,7 @@ def search_frozen(
         hints=hints,
         ce_observations=ce_observations,
         ce_windows_json=ce_windows_json,
+            collapse_json=validate_collapse(collapse),
     )
     return _map_native_search_result(native)
 
@@ -872,13 +896,14 @@ def search_projected_text(
     *,
     view: ReadView | None = None,
     limit: int = 10,
+    collapse: CollapseOptions | None = None,
 ) -> SearchResult:
     if not isinstance(filter, (SearchFilter, type(None))):
         raise TypeError(f"filter must be a SearchFilter or None, got {type(filter).__name__!r}")
     if not isinstance(view, (ReadView, type(None))):
         raise TypeError(f"view must be a ReadView or None, got {type(view).__name__!r}")
     limit = _validate_ranked_result_limit("limit", limit)
-    kwargs: dict[str, Any] = {"view": _to_native_view(view), "limit": limit}
+    kwargs: dict[str, Any] = {"view": _to_native_view(view), "limit": limit, "collapse_json": validate_collapse(collapse)}
     if filter is not None:
         kwargs.update(
             source_type=filter.source_type,
@@ -892,29 +917,13 @@ def search_projected_text(
             or None,
         )
     result = self._native.search_projected_text(query, name, **kwargs)
-    return SearchResult(
-        projection_cursor=result.projection_cursor,
-        soft_fallback=None,
-        results=[
-            SearchHit(
-                id=IdSpace(space=hit.id.space, value=hit.id.value),
-                kind=hit.kind,
-                body=hit.body,
-                score=hit.score,
-                branch=cast(SoftFallbackBranch, hit.branch),
-                source_id=hit.source_id,
-                ce_score=hit.ce_score,
-                properties=getattr(hit, "properties", None),
-            )
-            for hit in result.results
-        ],
-        explanation=None,
-    )
+    return _map_native_search_result(result)
 
 
 def search_text_only(
     self: Engine, query: str, view: ReadView | None = None, *, limit: int = 10,
     filter: SearchFilter | None = None, snippet: SnippetOptions | None = None,
+    collapse: CollapseOptions | None = None,
 ) -> SearchResult:
     if not isinstance(view, (ReadView, type(None))):
         raise TypeError(f"view must be a ReadView or None, got {type(view).__name__!r}")
@@ -922,7 +931,7 @@ def search_text_only(
     limit = _validate_ranked_result_limit("limit", limit)
     if not isinstance(filter, (SearchFilter, type(None))):
         raise TypeError(f"filter must be a SearchFilter or None, got {type(filter).__name__!r}")
-    kwargs: dict[str, Any] = {"view": _to_native_view(view), "limit": limit}
+    kwargs: dict[str, Any] = {"view": _to_native_view(view), "limit": limit, "collapse_json": validate_collapse(collapse)}
     if filter is not None:
         kwargs.update(
             source_type=filter.source_type,
@@ -936,29 +945,4 @@ def search_text_only(
             or None,
         )
     result = self._native.search_text_only(query, snippet=snippet, **kwargs)
-    fallback = result.soft_fallback
-    soft = (
-        SoftFallback(branch=cast(SoftFallbackBranch, fallback.branch))
-        if fallback is not None
-        else None
-    )
-    return SearchResult(
-        projection_cursor=result.projection_cursor,
-        soft_fallback=soft,
-        results=[
-            SearchHit(
-                id=IdSpace(space=hit.id.space, value=hit.id.value),
-                kind=hit.kind,
-                body=hit.body,
-                score=hit.score,
-                branch=cast(SoftFallbackBranch, hit.branch),
-                source_id=hit.source_id,
-                ce_score=hit.ce_score,
-                properties=getattr(hit, "properties", None),
-            )
-            for hit in result.results
-        ],
-        explanation=None,
-        degradations=_map_native_degradations(result),
-        snippets=_map_native_snippets(result),
-    )
+    return _map_native_search_result(result)

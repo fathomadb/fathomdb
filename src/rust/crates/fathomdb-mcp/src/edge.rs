@@ -142,11 +142,20 @@ impl FathomServer {
                 self.shared.config.result_format == "structured",
             );
         }
+        let request_id_json_bytes = if tool == "search" {
+            crate::ledger::count_json_bytes_bounded(
+                &context.id,
+                crate::ledger::GROUPED_ENVELOPE_BYTES,
+            )
+        } else {
+            None
+        };
         let ctx = Ctx {
             shared: &self.shared,
             session: &self.session,
             progress: progress_fn(&context),
             cancel: cancel_signal(&context),
+            request_id_json_bytes,
         };
         if let Some(progress) = &ctx.progress {
             for _ in 0..self.shared.hooks.progress_burst(tool) {
@@ -234,7 +243,7 @@ fn to_result(outcome: Outcome, structured: bool) -> CallToolResult {
     });
     match outcome {
         Ok(rendered) => {
-            let text = if structured {
+            let text = if structured && !rendered.pre_serialized_structured {
                 serde_json::to_string(&rendered.structured).expect("tool outputs serialize")
             } else {
                 rendered.text
@@ -309,7 +318,7 @@ impl FathomServer {
 
     #[tool(
         name = "search",
-        description = "Search a store. Returns references (l:<logical id>), kinds, snippets of at most the configured snippet_bytes (each with snippet_anchor), provenance and scores in engine rank order, with completeness and degradation labels. mode \"text\" is lexical only; \"hybrid\" adds the vector arm. Optional freeze: true or frozen_context binds exact evidence_refs. Both modes accept kind, source_type, status, created_after and attributes filters. The response fits max_tokens (bytes / 4; default 4000); when cut it carries a continuation: call search again with only that continuation (and optionally store, max_tokens, hints, highlights).",
+        description = "Search a store. Returns references (l:<logical id>), kinds, snippets of at most the configured snippet_bytes (each with snippet_anchor), provenance and scores in engine rank order, with completeness and degradation labels. mode \"text\" is lexical only; \"hybrid\" adds the vector arm. Optional collapse ({collapse_by, max_per_group?}) bounds per-group rows over a fixed-100 list. Optional freeze: true or frozen_context binds exact evidence_refs. Both modes accept kind, source_type, status, created_after and attributes filters. The response fits max_tokens (bytes / 4; default 4000); when cut it carries a continuation: call search again with only that continuation (and optionally store, max_tokens, hints, highlights).",
         input_schema = input::<SearchArgs>(),
         output_schema = output::<SearchOutput>(),
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
@@ -450,10 +459,100 @@ impl ServerHandler for FathomServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rmcp::model::{JsonRpcResponse, JsonRpcVersion2_0, NumberOrString};
 
     #[test]
     fn instructions_stay_within_1200_byte_cap() {
         assert!(INSTRUCTIONS_READ_ONLY.len() <= 1200, "{}", INSTRUCTIONS_READ_ONLY.len());
         assert!(INSTRUCTIONS_READ_WRITE.len() <= 1200, "{}", INSTRUCTIONS_READ_WRITE.len());
+    }
+
+    #[test]
+    fn stdio_frame_34_byte_serializer_equivalence_across_ids_and_content() {
+        let ids: Vec<NumberOrString> = vec![
+            NumberOrString::Number(0),
+            NumberOrString::Number(1),
+            NumberOrString::Number(-1),
+            NumberOrString::Number(i64::MIN),
+            NumberOrString::Number(i64::MAX),
+            NumberOrString::String("".into()),
+            NumberOrString::String("simple-id-42".into()),
+            NumberOrString::String("ctrl-\u{0000}\u{0001}\u{0008}\u{000c}\n\r\t\"\\-é-😀".into()),
+        ];
+        let payloads = [
+            serde_json::json!({
+                "store": "a",
+                "text": "plain ascii",
+                "num": 42,
+            }),
+            serde_json::json!({
+                "store": "a\"\\b",
+                "snippet": "control:\u{0001}\u{001f}\n\r\t\"\\é😀",
+                "nested": {"arr": ["\u{0000}", "\u{0008}", "\u{000c}", true, null]},
+            }),
+        ];
+        for id in &ids {
+            let id_len = crate::ledger::count_json_bytes_bounded(id, usize::MAX).unwrap();
+            assert_eq!(id_len, serde_json::to_string(id).unwrap().len());
+            for payload in &payloads {
+                // 1. Compact text mode (`structured_content = None`).
+                let compact_text = format!(
+                    "search store=\"a\" | {}",
+                    payload["snippet"].as_str().unwrap_or("plain\u{0001}\"\\\n\té😀")
+                );
+                let esc_text_len =
+                    crate::ledger::count_str_json_escaped_bytes(&compact_text, usize::MAX).unwrap();
+                let p_text = crate::ledger::call_tool_result_text_bytes(esc_text_len).unwrap();
+                let f_text = crate::ledger::stdio_frame_bytes(id_len, p_text).unwrap();
+
+                let result_text = CallToolResult::success(vec![ContentBlock::text(compact_text)]);
+                let actual_p_text = serde_json::to_vec(&result_text).unwrap().len();
+                assert_eq!(p_text, actual_p_text, "text CallToolResult P mismatch for id={id:?}");
+
+                let frame_text = JsonRpcResponse {
+                    jsonrpc: JsonRpcVersion2_0,
+                    id: id.clone(),
+                    result: result_text,
+                };
+                let mut actual_frame = serde_json::to_vec(&frame_text).unwrap();
+                actual_frame.push(b'\n');
+                assert_eq!(
+                    f_text,
+                    actual_frame.len(),
+                    "F = I + P + 34 mismatch in text mode for id={id:?}"
+                );
+
+                // 2. Structured mode (`structured_content = Some(payload)`).
+                let s_len = crate::ledger::count_json_bytes_bounded(payload, usize::MAX).unwrap();
+                let esc_s_len =
+                    crate::ledger::count_json_escaped_bytes(payload, usize::MAX).unwrap();
+                let p_struct =
+                    crate::ledger::call_tool_result_structured_bytes(esc_s_len, s_len).unwrap();
+                let f_struct = crate::ledger::stdio_frame_bytes(id_len, p_struct).unwrap();
+
+                let json_text = serde_json::to_string(payload).unwrap();
+                let mut result_struct =
+                    CallToolResult::success(vec![ContentBlock::text(json_text)]);
+                result_struct.structured_content = Some(payload.clone());
+                let actual_p_struct = serde_json::to_vec(&result_struct).unwrap().len();
+                assert_eq!(
+                    p_struct, actual_p_struct,
+                    "structured CallToolResult P mismatch for id={id:?}"
+                );
+
+                let frame_struct = JsonRpcResponse {
+                    jsonrpc: JsonRpcVersion2_0,
+                    id: id.clone(),
+                    result: result_struct,
+                };
+                let mut actual_frame_struct = serde_json::to_vec(&frame_struct).unwrap();
+                actual_frame_struct.push(b'\n');
+                assert_eq!(
+                    f_struct,
+                    actual_frame_struct.len(),
+                    "F = I + P + 34 mismatch in structured mode for id={id:?}"
+                );
+            }
+        }
     }
 }

@@ -20,6 +20,7 @@ from fathomdb.errors import (
     InvalidArgumentError,
     WriteValidationError,
 )
+from fathomdb._sdk_grouping import validate_collapse
 from fathomdb._sdk_ce import validate_ce_options
 from fathomdb.types import (
     EVIDENCE_RESOLVE_MANY_MAX,
@@ -371,33 +372,50 @@ def _decode_dependency_trace_response(encoded: str) -> DependencyTraceResultV1:
 
 
 def _map_native_evidence_search(result: Any) -> EvidenceSearchResultV1:
-    _require_evidence_schema(result.schema_version, "/schemaVersion")
-    if len(result.evidence) != len(result.search_result.results):
+    schema_version = result.schema_version
+    _require_evidence_schema(schema_version, "/schemaVersion")
+    native_evidence = result.evidence
+    native_search = result.search_result
+    native_hits = native_search.results
+    if len(native_evidence) != len(native_hits):
         _evidence_response_error("evidence_corrupt", "/evidence")
-    for index, item in enumerate(result.evidence):
-        _require_evidence_schema(item.schema_version, f"/evidence/{index}/schemaVersion")
-        _require_u32(item.result_index, f"/evidence/{index}/resultIndex", optional=False)
-        if item.result_index != index:
+    validated_evidence: list[tuple[Any, int, int]] = []
+    for index, item in enumerate(native_evidence):
+        item_schema = item.schema_version
+        _require_evidence_schema(item_schema, f"/evidence/{index}/schemaVersion")
+        result_index = item.result_index
+        _require_u32(result_index, f"/evidence/{index}/resultIndex", optional=False)
+        if result_index != index:
             _evidence_response_error("evidence_corrupt", f"/evidence/{index}/resultIndex")
-    for index, hit in enumerate(result.search_result.results):
+        validated_evidence.append((item, item_schema, result_index))
+    cached_hit_fields: list[tuple[Any, Any, Any]] = []
+    for index, hit in enumerate(native_hits):
+        branch = hit.branch
+        score = hit.score
+        ce_score = hit.ce_score
         _require_evidence_variant(
-            hit.branch,
+            branch,
             {"vector", "text", "text_edge", "graph_arm"},
             f"/searchResult/results/{index}/branch",
         )
-        _require_finite(hit.score, f"/searchResult/results/{index}/score", optional=False)
-        _require_finite(hit.ce_score, f"/searchResult/results/{index}/ceScore")
+        _require_finite(score, f"/searchResult/results/{index}/score", optional=False)
+        _require_finite(ce_score, f"/searchResult/results/{index}/ceScore")
+        cached_hit_fields.append((branch, score, ce_score))
     return EvidenceSearchResultV1(
-        schema_version=result.schema_version,
-        search_result=_map_native_search_result(result.search_result),
+        schema_version=schema_version,
+        search_result=_map_native_search_result(
+            native_search,
+            _native_hits=native_hits,
+            _cached_hit_fields=cached_hit_fields,
+        ),
         evidence=tuple(
             EvidenceSidecarEntryV1(
-                schema_version=item.schema_version,
-                result_index=item.result_index,
+                schema_version=item_schema,
+                result_index=result_index,
                 artifact_revision_id=item.artifact_revision_id,
                 evidence_ref=item.evidence_ref,
             )
-            for item in result.evidence
+            for item, item_schema, result_index in validated_evidence
         ),
     )
 
@@ -689,6 +707,7 @@ def search_with_evidence(
         hints=request.hints,
         ce_observations=request.ce_observations,
         ce_windows_json=ce_windows_json,
+        collapse_json=validate_collapse(request.collapse),
     )
     return _map_native_evidence_search(native)
 

@@ -542,6 +542,7 @@ def test_cli_exits_nonzero_on_a_bad_config(tmp_path: Path) -> None:
     [
         ("ce_observations", KnobClass.OBSERVABILITY, "search_result.ce_observations"),
         ("ce_windows", KnobClass.SEMANTIC, "search_result.ce_observations.policy_id"),
+        ("collapse", KnobClass.SEMANTIC, "search_result.grouping.policy_id"),
     ],
 )
 def test_ce_catalog_entries_classify_actual_sdk_controls(
@@ -559,6 +560,7 @@ def test_ce_catalog_entries_classify_actual_sdk_controls(
     [
         ("ce_observations", True),
         ("ce_windows", {"max_windows": 2, "max_total_pairs": 160}),
+        ("collapse", {"collapse_by": "doc_id", "max_per_group": 2}),
     ],
 )
 def test_ce_sdk_controls_remain_unexposed_in_closed_earp_v1_config(

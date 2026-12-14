@@ -128,3 +128,39 @@ counts use safe numbers. Unknown helper input/options/locator fields, unsafe
 counts and unpaired surrogates refuse `InvalidArgumentError` before wire copies.
 The helpers use one shared Rust kernel and call no model. See
 [shared contract](contracts/graph-evidence.md#stateless-exact-evidence-packaging-0837-candidate).
+
+## Bounded grouping delta (0.8.37 Slice 40B)
+
+- **Exported TypeScript types (`src/ts/src/index.ts`, type-only exports):**
+  `CollapseOptions` (`{ collapseBy: string; maxPerGroup?: number }`),
+  `GroupingDiagnostics`, `GroupingSourceDiagnostics`, and
+  `GroupingStageDiagnostics`. No runtime helper function, governed operation, or
+  public budget knob is added (`63` live canonical operations preserved).
+- **Supported & refused routes:** Optional `collapse?: CollapseOptions` is
+  accepted on `Engine.search`, `Engine.searchFrozen`, `Engine.searchTextOnly`,
+  `Engine.searchProjectedText`, and `EvidenceSearchRequestV1`
+  (`Engine.searchWithEvidence`). Successful grouped queries populate
+  `SearchResult.grouping`; ungrouped queries omit `grouping`. Combining
+  `collapse` with `useGraphArm: true`, `graph.searchExpand`,
+  `Engine.searchExpandFrozen`, `includeSuperseded: true`, or
+  `includeInactive: true` rejects with `InvalidArgumentError` (preserving
+  frozen-token authentication precedence and leaving active frozen contexts
+  reusable). Standalone `graph.expand` / `graph.neighbors` preserve closed
+  argument schemas, and lexical routes preserve CE refusals.
+- **Validation & shared 16 MiB bridge envelope:** `collapse` is a closed object
+  (unknown keys, arrays, and explicit `null` reject with `InvalidArgumentError`).
+  `collapseBy` must be non-empty valid UTF-8 (`<= 4096` bytes, no NUL, `0x1E`
+  RS, or lone UTF-16 surrogates); `maxPerGroup` defaults to `1` only when
+  omitted (`undefined`) and must be a safe integer in `1..=100` (explicit
+  `null`, booleans, floats, and unsafe integers reject). The private JSON
+  transport enforces a `32 KiB` pre-serde cap and a shared `16 MiB` pre-copy
+  bridge phase admission check before native cloning or JSON encoding.
+- **`QueryTrace.droppedEdgeHits` route qualification:** Preserves its `number`
+  (`u32`) carrier. Without `collapse`, it keeps the legacy counterfactual census
+  of edge-FTS candidates excluded only by a node-scoped attribute predicate. On
+  successful grouped queries (`grouping.policyId === "grouped_v1"`), it counts
+  edge-FTS candidates delivered to the grouped collector and then rejected by a
+  node-scoped attribute predicate: because `grouped_v1` enforces eligibility in
+  SQL before delivery and has no post-admission rejection stage, its exact
+  known-work count is `0` (not a counterfactual census, not an estimate of
+  SQL-filtered edges, and not group/quota/cap pruning).

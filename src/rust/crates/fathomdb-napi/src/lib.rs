@@ -65,3 +65,8 @@ pub use write::*;
 mod test_support;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use test_support::*;
+
+#[cfg(test)]
+mod grouped_output_tests;
+
+mod grouped_output;

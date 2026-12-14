@@ -403,3 +403,8 @@ fn _fathomdb(py: Python<'_>, m: Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ScopeViolationError", py.get_type::<ScopeViolationError>())?;
     Ok(())
 }
+
+#[cfg(test)]
+mod grouped_output_tests;
+
+mod grouped_output;

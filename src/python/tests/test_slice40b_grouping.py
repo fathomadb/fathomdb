@@ -333,6 +333,7 @@ def test_grouping_routes_refusals_and_reusable_frozen_context(db_path: str) -> N
                     name="title",
                     roles=frozenset({ProjectionRole.SEARCHABLE}),
                     entity_class="node",
+                    fts=True,
                 ),
             ]
         )

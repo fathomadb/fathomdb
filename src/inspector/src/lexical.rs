@@ -306,6 +306,7 @@ impl Reader {
                 &view,
                 query.limit,
                 Some(&options),
+                None,
             ),
             Route::Property => self.session.engine()?.search_projected_text_with_limit(
                 &query.query,
@@ -313,6 +314,7 @@ impl Reader {
                 filter,
                 &view,
                 query.limit,
+                None,
             ),
             Route::Bm25f => unreachable!(),
         }

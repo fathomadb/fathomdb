@@ -1,7 +1,7 @@
 # Inspector concepts
 
 These concepts describe the data and observations in Inspector
-(targeting FathomDB 0.8.36 / Schema 41 Path A). Installed technical checks cover
+(targeting FathomDB 0.8.37 / Schema 41 Path A). Installed technical checks cover
 the selected `D4 = B` Ubuntu 24.04 pairing; the unperformed human study remains
 removed by owner decision.
 

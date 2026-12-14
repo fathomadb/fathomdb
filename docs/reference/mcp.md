@@ -1,8 +1,10 @@
 # MCP Server Reference (`fathomdb-mcp`)
 
-> **Release 0.8.36, pre-1.0 beta.**
-> `fathomdb-mcp` opens stores strictly `CurrentOnly` (no automatic migration;
-> upgrade legacy pre-Schema-`41` stores offline via `fathomdb migrate`).
+> **Release 0.8.37, pre-1.0 beta.**
+> Registry publication for `0.8.37` remains pending (newest published release:
+> `0.8.36`). `fathomdb-mcp` opens stores strictly `CurrentOnly` (no automatic
+> migration; upgrade legacy pre-Schema-`41` stores offline via
+> `fathomdb migrate`).
 
 Client-facing reference for the `fathomdb-mcp` stdio server and Rust embedding
 library. The normative wire specification lives in `dev/interfaces/mcp.md`
@@ -92,7 +94,7 @@ store with `allow_writes: true` + writable `scope`) expose **9 tools**.
 | `list_stores` | Read + Write | List addressable store names and readiness (never filesystem paths). |
 | `use_store` | Read + Write | Set session default store. |
 | `orient` | Read + Write | Report projections (keyed by `(entity_class, name)`), projection status, embedding readiness, and `vector_coverage`. |
-| `search` | Read + Write | Lexical or hybrid search with closed filters, continuations, explanations, highlights, and optional `freeze` / `frozen_context` exact evidence. |
+| `search` | Read + Write | Lexical or hybrid search with closed filters, continuations, explanations, highlights, optional `collapse` bounded grouping (`grouped_v1`), optional `query_vector` provider-free hybrid search, and optional `freeze` / `frozen_context` exact evidence. |
 | `fetch` | Read + Write | Logical-ref retrieval (`l:<id>`) or exact frozen-evidence resolution (`frozen_context` + `evidence_refs` / `graph_evidence_refs`). |
 | `expand` | Read + Write | Bounded graph expansion with optional `frozen_context` and `include_evidence_refs`. |
 | `feedback` | Read + Write | Record agent relevance labels against a cached hybrid `response_id`. |
@@ -102,6 +104,35 @@ store with `allow_writes: true` + writable `scope`) expose **9 tools**.
 Store-bound responses populate `state` from `read::visibility_state` (`EP-01`):
 `database_id`, `generation`, `nonce`, `canonical_write_boundary`, and
 `projection_cursor`.
+
+### `0.8.37` `search` controls & intentional boundaries
+
+- **Bounded grouping (`collapse` / `grouped_v1`):** `search` accepts optional
+  closed `collapse: { collapse_by: string, max_per_group?: int (1..=100, default 1) }`.
+  Grouped responses emit `grouping` (`policy_id = "grouped_v1"`, truthful
+  `domain_complete` / `stop_reason` / `source_domains_complete`, explicit `null`
+  for withheld internal vector/Hamming scan counts, never exposing private
+  witness state) and route-qualify `explanation.trace.dropped_edge_hits` (`0`
+  post-admission collector rejections under `grouped_v1`, distinct from the
+  ungrouped counterfactual census). Pairing `collapse` with
+  `include_superseded: true` or `include_inactive: true`, passing `null`, or
+  supplying unknown keys fails closed with `invalid_request/bad_argument`.
+- **Precomputed query vectors (`query_vector`):** `search` accepts optional
+  closed `query_vector: { profile?: "default", embedder_name, embedder_revision,
+  dimension: 384, representation?: "uncentered_normalized_f32", values: number[] }`
+  for the default `fathomdb-bge-small-en-v1.5` cohort, defaulting `mode` to
+  `"hybrid"` even on `use_default_embedder: false` stores without synthesizing
+  an `embedder_unavailable` degradation. Non-finite values, `f64 -> f32`
+  overflow, L2 norms outside `1.0 ± 1e-4`, unsupported cohorts, `mode: "text"`,
+  and `continuation + query_vector` fail closed with
+  `invalid_request/bad_argument` (without echoing raw vectors). `-0.0`
+  canonicalizes to `+0.0` for deterministic `"fathomdb.query_vector.v1\0"`
+  SHA-256 binding in `CanonicalSearch` and `GroupedState`.
+- **CE controls & exact evidence helpers (SDK-only):** Requesting
+  `ce_observations: true` or `ce_windows` on MCP `search` fails closed with
+  `invalid_request/bad_argument` (directing callers to SDK ordinary, frozen, or
+  evidence routes). Stateless `pack_evidence` / `map_ce_winner_to_evidence`
+  helpers are intentionally SDK-only and have no MCP tool.
 
 ## Error classes
 

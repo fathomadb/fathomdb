@@ -7,20 +7,25 @@ with zero `sqlite-vec` in SDK/wheel/npm/MCP builds) in your process: open a
 local database file, write records with provenance, and retrieve them through
 the Python, TypeScript, or Rust application SDK.
 
-## Release 0.8.36
+## Release 0.8.37
 
 FathomDB is pre-1.0 beta; public contracts can change between micro releases.
-**0.8.36** is the current release target (newest published release: `0.8.36`).
-Release `0.8.36` introduces store format **41** with the pure-Rust SIMD Path A
-packed-BLOB vector engine (`fathomdb-vector-simd`), governed batch source
-erasure (`erase_sources` / `eraseSources`), offline CLI migration
-(`37..=40 -> 41` via `fathomdb migrate --backup-dir <dir> <db_path>`),
-streaming logical export/import (`fathomdb.logical-export/v2`), governed Day-2
-hot backup (`Engine::backup`) and online compaction (`Engine::compact`),
-resumable/unbounded data-plane integrity verification, `.lock` symlink/reparse
-hardening, and tested PostgreSQL + `pgvector` exit and multi-DB combine recipes
-alongside audited cross-platform benchmarks (`docs/benchmarks/index.md`). See
-the [0.8.36 release notes](docs/release-notes/0.8.36.md) and the
+**0.8.37** is the current release target (registry publication remains pending;
+newest published release: `0.8.36`).
+Release target `0.8.37` keeps store format **41** (pure-Rust SIMD Path A
+packed-BLOB vector engine via `fathomdb-vector-simd`) and adds opt-in
+cross-encoder score observations and bounded original-byte windows
+(`ce_observations` / `ce_windows`), stateless exact evidence packaging and CE
+winner mapping (`pack_evidence` / `map_ce_winner_to_evidence`, bringing the
+governed SDK surface to `63` operations), opt-in group-aware bounded search
+(`collapse` / `CollapseOptions`, `grouped_v1`), and compatible precomputed
+query-vector search (`QueryVectorInput` / `query_vector`) for provider-free
+opens, alongside governed batch source erasure (`erase_sources` /
+`eraseSources`), offline CLI migration (`37..=40 -> 41`), streaming logical
+export/import (`fathomdb.logical-export/v2`), governed Day-2 hot backup and
+online compaction, and audited cross-platform benchmarks
+(`docs/benchmarks/index.md`). See the
+[0.8.37 release notes](docs/release-notes/0.8.37.md) and the
 [changelog](CHANGELOG.md).
 
 ## What you can build
@@ -29,7 +34,10 @@ See [FathomDB Use Cases](docs/use-cases.md) for practical engineering, workflow,
 business, knowledge management and personal agent examples.
 
 - **Retrieval:** full-text and vector search fused with Reciprocal Rank Fusion,
-  optional cross-encoder reranking, filters, and graph-assisted retrieval.
+  optional cross-encoder reranking with opt-in raw observations and bounded
+  original-byte windows (`ce_observations` / `ce_windows`), opt-in group-aware
+  bounded collapsing (`collapse` / `grouped_v1`), compatible precomputed
+  query-vector search (`query_vector`), filters, and graph-assisted retrieval.
 - **Governed records:** stable identities, lifecycle transitions, validity
   windows, and source-based erasure across records and their derived indexes.
 - **Provenance and dependencies:** versioned sources, immutable dependency
@@ -71,9 +79,9 @@ error classes. See [SDK parity](docs/positions/sdk-parity.md).
 
 | Language | Package and installation | Import | Documentation |
 | --- | --- | --- | --- |
-| Python | `python -m pip install fathomdb==0.8.36` | `from fathomdb import Engine, read, graph, admin` | [Install](docs/install/python.md) · [API](docs/reference/python-api.md) |
-| TypeScript / Node.js | `npm install --save-exact fathomdb@0.8.36` | `import { Engine, read, graph, admin } from "fathomdb"` | [Install](docs/install/typescript.md) · [API](docs/reference/typescript-api.md) |
-| Rust application SDK | `cargo add fathomdb-sdk@=0.8.36` | `use fathomdb_sdk::{Engine, read, graph, admin};` | [Install](docs/install/rust.md#install-the-application-sdk) · [API](docs/reference/rust-sdk.md) |
+| Python | `python -m pip install fathomdb==0.8.37` | `from fathomdb import Engine, read, graph, admin` | [Install](docs/install/python.md) · [API](docs/reference/python-api.md) |
+| TypeScript / Node.js | `npm install --save-exact fathomdb@0.8.37` | `import { Engine, read, graph, admin } from "fathomdb"` | [Install](docs/install/typescript.md) · [API](docs/reference/typescript-api.md) |
+| Rust application SDK | `cargo add fathomdb-sdk@=0.8.37` | `use fathomdb_sdk::{Engine, read, graph, admin};` | [Install](docs/install/rust.md#install-the-application-sdk) · [API](docs/reference/rust-sdk.md) |
 
 The [`fathomdb` Rust crate](docs/reference/rust-api.md) is the
 lower-level engine facade. The application SDK is `fathomdb-sdk`.
@@ -118,12 +126,13 @@ and Windows artifacts are CPU-only. The default `auto` policy uses CPU when
 no usable GPU is available. Retrieval, fusion, graph traversal, and SQLite
 vector stages run on CPU. See the [compatibility matrix](docs/compatibility/index.md)
 for exact versions, ABI floors, and the Node 25/26 contract. Classic Jetson Orin
-uses a separate `0.8.36+tegra` Python wheel and matching 0.8.36 Node addon through
-first-party GitHub Pages, with exact URLs and digests in the
-[retained manifest](scripts/release/tegra-pages-retained.json). Keep the Node
+uses a separate `0.8.37+tegra` Python wheel and matching `0.8.37` Node addon
+target through first-party GitHub Pages (newest published release: `0.8.36`,
+with verified `0.8.36+tegra` / `0.8.36` URLs and digests in the
+[retained manifest](scripts/release/tegra-pages-retained.json)). Keep the Node
 main/addon versions matched; omit the addon to use the generic ARM64 CPU
 package. Earlier verified Tegra artifacts remain available.
-CUDA 13 artifact delivery is deferred beyond 0.8.36 (`0.8.36` retains the CUDA 12.6 + classic Jetson Orin stack).
+CUDA 13 artifact delivery is deferred beyond `0.8.37` (`0.8.37` retains the CUDA 12.6 + classic Jetson Orin stack).
 See [Python installation](docs/install/python.md#jetson-tegra-cuda) and
 [Node installation](docs/install/typescript.md#classic-jetson-orin-with-cuda).
 
@@ -136,15 +145,15 @@ Explicit release drops cached standalone CLS and cross-encoder models while
 engine-owned Mean providers retain their own close lifecycle.
 
 Install the operator CLI from crates.io or via the lockstep `fathomdb-cli` PyPI
-binary wheel (`pip install 'fathomdb[cli]==0.8.36'`, keeping the base `fathomdb`
+binary wheel (`pip install 'fathomdb[cli]==0.8.37'`, keeping the base `fathomdb`
 SDK wheel free of console scripts):
 
 ```bash
-cargo install fathomdb-cli --version '=0.8.36' --locked
+cargo install fathomdb-cli --version '=0.8.37' --locked
 ```
 
-Install the `fathomdb-mcp` stdio server via `pip install 'fathomdb[mcp]==0.8.36'`,
-`cargo install fathomdb-mcp --version '=0.8.36' --locked`, or the 5-target
+Install the `fathomdb-mcp` stdio server via `pip install 'fathomdb[mcp]==0.8.37'`,
+`cargo install fathomdb-mcp --version '=0.8.37' --locked`, or the 5-target
 GitHub Releases binaries.
 
 Use the [CLI reference](docs/reference/cli.md) and

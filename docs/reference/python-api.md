@@ -1,9 +1,10 @@
 # Python API
 
 Module: `fathomdb`. Authoritative spec:
-[`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/dev/interfaces/python.md).
+[`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.37/dev/interfaces/python.md).
 
-> **Release 0.8.36, pre-1.0 beta.**
+> **Release 0.8.37, pre-1.0 beta.**
+> Registry publication for `0.8.37` remains pending (newest published release: `0.8.36`).
 
 ## Representative top-level imports
 
@@ -1136,7 +1137,7 @@ are not frozen across concurrent additive writes). Cross-scope edge endpoints
 raise `WriteValidationError` and cross-scope evidence tokens raise
 `EvidenceError("evidence_unavailable")` (D-01 nondisclosure).
 
-## Day-2 maintenance and opt-in open-time migration (0.8.36, Schema 41)
+## Day-2 maintenance and opt-in open-time migration (0.8.36+, Schema 41)
 
 - **Hot backup (`engine.backup(out_path) -> BackupReport`):** Executes SQLite
   `VACUUM INTO` on a pooled reader connection without acquiring the writer
@@ -1177,11 +1178,13 @@ raise `WriteValidationError` and cross-scope evidence tokens raise
 - [Config knobs](config.md)
 - [Errors](errors.md)
 - [Erasure](../operations/erasure.md)
-- Locked spec: [`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/dev/interfaces/python.md)
+- Locked spec: [`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.37/dev/interfaces/python.md)
 
-## 0.8.37 development: actual CE scores and sampled windows
+## 0.8.37 retrieval, evidence helpers, bounded grouping, and precomputed query vectors
 
-The 0.8.37 implementation adds opt-in actual raw-score receipts and bounded
+### Actual CE scores and sampled windows (`Slice 20`)
+
+The `0.8.37` implementation adds opt-in actual raw-score receipts and bounded
 sampled-window scoring to ordinary, frozen and evidence-bearing SDK search.
 Default head scoring remains unchanged. Enable observations alone to inspect
 actual logits without changing the scoring policy; windows imply observations.
@@ -1215,3 +1218,52 @@ Ordinary release CPU wheels do not enable `default-reranker`; CE receipts report
 A CE-capable compiled profile and ready pinned model are required for execution.
 The CE-enabled development/qualification wheel is distinct from shipping CPU
 wheel features.
+
+### Stateless exact evidence helpers (`Slice 40A`)
+
+`fathomdb.pack_evidence(inputs: Iterable[EvidencePackInput], options: EvidencePackOptions) -> EvidencePack`
+and
+`fathomdb.map_ce_winner_to_evidence(hit, observation, sidecar, resolved) -> CeEvidenceMapping`
+are synchronous standalone governed package helpers (bringing the shared
+governed operation count to `63`), paired with the five frozen dataclasses
+`EvidencePackInput`, `EvidencePackOptions`, `EvidencePack`, `EvidencePackEntry`,
+and `CeEvidenceMapping`. Callers specify an explicit `budget_bytes`; oversized
+spans are omitted whole with exact UTF-8 byte preservation and bijective labels,
+iteration stops at slot `51` before materializing unbounded iterables, and lone
+surrogates, boolean/fractional counts, or malformed decimal locators fail closed
+with `InvalidArgumentError`.
+
+### Group-aware bounded search (`Slice 40B`, `grouped_v1`)
+
+Optional `collapse: CollapseOptions | None = None` (`CollapseOptions(collapse_by: str, max_per_group: int = 1)`
+with `max_per_group` in `1..=100`, rejecting booleans/floats/`None`) is accepted
+on `Engine.search`, `Engine.search_frozen`, `Engine.search_text_only`,
+`Engine.search_projected_text`, and `EvidenceSearchRequestV1`
+(`Engine.search_with_evidence`). Grouped queries populate
+`SearchResult.grouping` (`GroupingDiagnostics`, `GroupingSourceDiagnostics`,
+`GroupingStageDiagnostics`, `policy_id == "grouped_v1"`, truthful vector
+`domain_complete` / `stop_reason` / `source_domains_complete`, withheld
+internal scan counts `None`) and route-qualify `QueryTrace.dropped_edge_hits`
+(`0` post-admission collector rejections under `grouped_v1`). Combining
+`collapse` with `use_graph_arm=True`, `graph.search_expand`,
+`Engine.search_expand_frozen`, `ReadView(include_superseded=True)`, or
+`ReadView(include_inactive=True)` raises `InvalidArgumentError`.
+
+### Compatible precomputed query vectors (`Slice 50`)
+
+Optional `query_vector: QueryVectorInput | None = None`
+(`QueryVectorInput(embedder_name, embedder_revision, dimension, values, profile="default", representation="uncentered_normalized_f32")`,
+`QueryVectorRepresentation = Literal["uncentered_normalized_f32"]`) is accepted
+on `Engine.search`, `Engine.search_frozen`, and `EvidenceSearchRequestV1`
+(`Engine.search_with_evidence`), composing cleanly with `collapse` and
+provider-free opens (`use_default_embedder=False`). Only the supported default
+cohort (`profile="default"`, `"fathomdb-bge-small-en-v1.5"`,
+`"5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"`, `dimension=384`) is admitted.
+Non-finite values, `float -> f32` overflow, zero norm, and `float64` L2 norms
+outside `1.0 ± 1e-4` raise `InvalidArgumentError`; `-0.0` canonicalizes to
+`+0.0` with no silent renormalization or boundary `mean_vec` subtraction.
+`_fathomdb_embedder_profiles` snapshot state is bound into
+`FrozenReadContextV1` and `EvidenceRefV1`, context authentication precedes
+option/`query_vector` validation, and profile identity checks compatibility only
+(not cryptographic provenance). Excluded from `search_text_only`,
+`search_projected_text`, `graph.search_expand`, and `search_expand_frozen`.

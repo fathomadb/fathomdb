@@ -1,6 +1,7 @@
 # Rust API
 
-Crate: `fathomdb` (`0.8.36`). The facade re-exports the supported application
+Crate: `fathomdb` (`0.8.37`; registry publication remains pending — newest
+published release: `0.8.36`). The facade re-exports the supported application
 surface from `fathomdb-engine`; generated item-level documentation is published
 at [`docs.rs/fathomdb`](https://docs.rs/fathomdb/). The locked
 [Rust interface](https://github.com/fathomadb/fathomdb/blob/main/dev/interfaces/rust.md)
@@ -9,7 +10,7 @@ owns the contract and feature-gating details.
 ## Surface model
 
 This facade is not namespace-identical to the Python and TypeScript SDKs;
-for that surface in Rust, use [`fathomdb-sdk`](rust-sdk.md) (`0.8.36`). Application
+for that surface in Rust, use [`fathomdb-sdk`](rust-sdk.md) (`0.8.37`). Application
 operations are inherent `Engine` methods and public carriers are facade
 re-exports. The default feature set contains no recovery-named or raw-SQL
 method. The `operator` feature enables the diagnostic and recovery seam used by
@@ -74,7 +75,7 @@ See [filter semantics](../guides/hybrid-search-filtering.md) for metadata and
 historical-view limits. Application SDK users pass `TextSearchOptions.filter`.
 
 `0.8.28–0.8.30` used format 37, `0.8.31` used format 38, `0.8.32` used format
-39, `0.8.34`/`0.8.35` used format 40, and `0.8.36` uses format 41 Path A
+39, `0.8.34`/`0.8.35` used format 40, and `0.8.36`/`0.8.37` use format 41 Path A
 (`_fathomdb_schema_migrations` ledger + fresh `PRAGMA auto_vacuum = INCREMENTAL`;
 under `ADR-0.8.36` `H2`, `37..=40 -> 41` requires explicit offline
 `fathomdb migrate`, while SDK `migrate = true` refuses `< 41` stores fail-closed
@@ -237,11 +238,11 @@ is built-in default or none, with no caller-provider injection.
   `ReadView { include_superseded: true, .. }` execute an indexed `SEARCH`-only
   SQL lookup without full-table scans.
 
-## 0.8.36 Day-2 maintenance, Schema 41 migration, and `.lock` hardening
+## 0.8.36+ Day-2 maintenance, Schema 41 migration, and `.lock` hardening
 
 - **Schema 40/41 & opt-in open-time migration (`Engine::open_with_choice_config_create_and_migrate`):**
   Fresh/empty stores bootstrap at the release's current schema (`40` in
-  `0.8.35`; Schema `41` Path A in `0.8.36`, with `_fathomdb_schema_migrations`
+  `0.8.35`; Schema `41` Path A in `0.8.36`/`0.8.37`, with `_fathomdb_schema_migrations`
   ledger + `PRAGMA auto_vacuum = INCREMENTAL`). Existing Schema 37–39 stores
   upgraded in place retain `PRAGMA auto_vacuum = NONE` until rebuilt via
   `fathomdb export` / `fathomdb import`. Default opens remain strictly
@@ -302,9 +303,11 @@ operations).
 - [CLI](cli.md)
 - [Errors](errors.md)
 
-## 0.8.37 development: actual CE scores and sampled windows
+## 0.8.37 retrieval, bounded grouping, and precomputed query vectors
 
-The 0.8.37 implementation adds opt-in actual raw-score receipts and bounded
+### Actual CE scores and sampled windows (`Slice 20`)
+
+The `0.8.37` implementation adds opt-in actual raw-score receipts and bounded
 sampled-window scoring to ordinary, frozen and evidence-bearing SDK search.
 Default head scoring remains unchanged. Enable observations alone to inspect
 actual logits without changing the scoring policy; windows imply observations.
@@ -326,3 +329,33 @@ are null/None, never fabricated zeroes. Version locators are store/snapshot-loca
 not artifact provenance. No global exact-ranking, general answer-quality or
 engine-abstention guarantee follows. MCP explicitly refuses these controls and
 directs clients to SDK CE routes.
+
+### Group-aware bounded search (`Slice 40B`, `grouped_v1`)
+
+The facade re-exports `CollapseOptions`, `GroupingDiagnostics`,
+`GroupingSourceDiagnostics`, and `GroupingStageDiagnostics` for opt-in bounded
+grouping (`collapse_by`, `max_per_group` `1..=100`, default `1`) over active
+lifecycle rows keyed authoritatively from `canonical_property_values`. Grouped
+results populate `SearchResult.grouping` (`policy_id = "grouped_v1"`, truthful
+`domain_complete` / `stop_reason` / `source_domains_complete`, withheld
+internal vector scan counts `None`) and route-qualify
+`QueryTrace.dropped_edge_hits` (`0` post-admission collector rejections under
+`grouped_v1`). Combining `collapse` with `use_graph_arm`, `search_expand*`,
+`include_superseded`, or `include_inactive` fails closed with
+`InvalidArgument`. Stateless evidence helpers (`pack_evidence`,
+`map_ce_winner_to_evidence`) live on the application SDK (`fathomdb-sdk`).
+
+### Compatible precomputed query vectors (`Slice 50`)
+
+The facade re-exports `QueryVectorInput` and `QueryVectorRepresentation`
+(`UncenteredNormalizedF32`) for provider-free dense and hybrid search on
+`EmbedderChoice::None` opens against compatible default-cohort stores
+(`profile = "default"`, `"fathomdb-bge-small-en-v1.5"`, `dimension = 384`).
+Non-finite values, `f64 -> f32` overflow, zero norm, and L2 norms outside
+`1.0 ± 1e-4` fail closed (`InvalidArgument`), `-0.0` canonicalizes to `+0.0`
+without silent renormalization or boundary `mean_vec` subtraction, and
+`_fathomdb_embedder_profiles` snapshot state is bound into
+`FrozenReadContextV1` (`SERVING_DOMAIN_V4` on Schema `>= 41`) and
+`EvidenceRefV1`. Profile identity fields check compatibility only (not
+cryptographic provenance); lexical and `search_expand*` routes exclude
+`query_vector`.

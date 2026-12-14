@@ -6,8 +6,9 @@ AArch64/glibc, macOS x64/arm64, and Windows x64. See the
 
 ## Where to go
 
-- [0.8.36 release notes](../release-notes/0.8.36.md) — release changes,
-  compatibility boundaries, and schema migration guidance.
+- [0.8.37 release notes](../release-notes/0.8.37.md) — release candidate changes,
+  compatibility boundaries, and schema migration guidance (newest published
+  release: `0.8.36`).
 
 - [Quickstart](quickstart.md) — install, open, write, search,
   counters, close, exit. ~5 minutes.
@@ -15,9 +16,9 @@ AArch64/glibc, macOS x64/arm64, and Windows x64. See the
 - [Install — TypeScript / Node.js](../install/typescript.md)
 - [Install — Rust](../install/rust.md)
 
-## Release 0.8.36 surface
+## Release 0.8.37 surface
 
-> **Release 0.8.36, pre-1.0 beta.**
+> **Release 0.8.37, pre-1.0 beta.**
 >
 > **Single-scope default:** By default a FathomDB database is **single-scope /
 > single-agent** (one agent per database, `scope = ""`, using the default
@@ -36,8 +37,10 @@ exposes lower-level inherent methods and re-exported types:
 - **Model lifetime** — standalone `release_models` / `releaseModels` releases
   CLS and cross-encoder caches; engine-owned providers close with their engine.
 - **Retrieval** — `search` (hybrid FTS5 + vector, RRF-fused, optional
-  cross-encoder rerank, graph arm, and opt-in agent `hints`), `search_text_only`,
-  `rerank`, `embed`.
+  cross-encoder rerank with opt-in `ce_observations` and bounded `ce_windows`,
+  opt-in group-aware bounded `collapse` under `grouped_v1`, compatible
+  precomputed `query_vector` for provider-free opens, graph arm, and opt-in
+  agent `hints`), `search_text_only`, `rerank`, `embed`.
 - **Reads** — `read.get`, `read.get_many`, `read.list`,
   `read.collection`, `read.operational_collections`,
   `read.operational_collection`, `read.mutations`,
@@ -51,7 +54,8 @@ exposes lower-level inherent methods and re-exported types:
 - **Frozen retrieval and evidence** — authenticated frozen contexts, frozen
   search, single (`resolve_evidence`) and bounded batch
   (`resolve_evidence_many`, `1..=50` with per-slot outcomes) exact source
-  evidence resolution.
+  evidence resolution, plus stateless exact evidence helpers (`pack_evidence`
+  and `map_ce_winner_to_evidence`).
 - **Graph** — `graph.neighbors`, `graph.search_expand`, and the constrained
   `graph.expand` API.
 - **Lifecycle / erasure** — `transition`, `purge`, `erase_source`,
@@ -120,7 +124,7 @@ surface. Rust users can also consume the lower-level `fathomdb` facade crate. Th
   production engine admission selects the pinned built-in default or none.
 - **No default automatic upgrades on `Engine.open`.** By default, a non-empty
   database must already have the compiled schema version (**41** Path A in
-  `0.8.36`; **40** in `0.8.35`; `39` in `0.8.32`); upgrade committed
+  `0.8.36`/`0.8.37`; **40** in `0.8.35`; `39` in `0.8.32`); upgrade committed
   pre-Schema-`41` (`37..=40`) `vec0` stores to Schema `41` offline with
   `fathomdb migrate --backup-dir <dir> <db_path>` (under `ADR-0.8.36` `H2`,
   opt-in SDK `Engine.open(..., migrate=True, migrate_backup_dir=...)` refuses

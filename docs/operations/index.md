@@ -1,6 +1,7 @@
 # Operations
 
-Operations docs cover FathomDB **0.8.36**.
+Operations docs cover FathomDB **0.8.37** (registry publication remains pending;
+newest published release: `0.8.36`).
 
 ## Single-scope default and multi-agent isolation (0.8.32+, Schema 39/40)
 
@@ -106,11 +107,11 @@ projection-worker/runtime connections:
   `sqlite-vec 0.1.9` 280 B `LSan` allocation in `vec0_init` documented
   separately). No general MC/DC or hardware-wide fault-model claim follows.
 
-## Backup, compaction, restore, and rebuild runbook (0.8.36)
+## Backup, compaction, restore, and rebuild runbook (0.8.37)
 
 Because a WAL-mode database can hold committed transactions in `<db>-wal` that
 are not yet checkpointed into the main file, **never back up a live store by
-copying only the main SQLite file**. Release `0.8.36` provides three governed
+copying only the main SQLite file**. Release target `0.8.37` provides three governed
 maintenance tools:
 
 - **Online hot backup (`Engine::backup`):** In-process `VACUUM INTO` snapshot

@@ -1,9 +1,10 @@
 # TypeScript API
 
 Package: `fathomdb`. Authoritative spec:
-[`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/dev/interfaces/typescript.md).
+[`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.37/dev/interfaces/typescript.md).
 
-> **Release 0.8.36, pre-1.0 beta.**
+> **Release 0.8.37, pre-1.0 beta.**
+> Registry publication for `0.8.37` remains pending (newest published release: `0.8.36`).
 
 The TypeScript, Python, and Rust SDKs share the governed operation surface
 and error categories. Language calling conventions differ. See
@@ -1111,7 +1112,7 @@ are not frozen across concurrent additive writes). Cross-scope edge endpoints
 reject with `WriteValidationError` and cross-scope evidence tokens reject with
 `EvidenceError` (`"evidence_unavailable"`) per D-01 nondisclosure.
 
-## Day-2 maintenance and opt-in open-time migration (0.8.36, Schema 41)
+## Day-2 maintenance and opt-in open-time migration (0.8.36+, Schema 41)
 
 - **Hot backup (`engine.backup(outPath): Promise<BackupReport>`):** Executes
   SQLite `VACUUM INTO` on a pooled reader connection without acquiring the
@@ -1149,12 +1150,14 @@ reject with `WriteValidationError` and cross-scope evidence tokens reject with
 - [Config knobs](config.md)
 - [Errors](errors.md)
 - [Erasure](../operations/erasure.md)
-- Locked spec: [`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/dev/interfaces/typescript.md)
+- Locked spec: [`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.37/dev/interfaces/typescript.md)
 - TS↔Python parity matrix: [`dev/notes/12-TX-parity-matrix.md`](https://github.com/fathomadb/fathomdb/blob/main/dev/notes/12-TX-parity-matrix.md)
 
-## 0.8.37 development: actual CE scores and sampled windows
+## 0.8.37 retrieval, evidence helpers, bounded grouping, and precomputed query vectors
 
-The 0.8.37 implementation adds opt-in actual raw-score receipts and bounded
+### Actual CE scores and sampled windows (`Slice 20`)
+
+The `0.8.37` implementation adds opt-in actual raw-score receipts and bounded
 sampled-window scoring to ordinary, frozen and evidence-bearing SDK search.
 Default head scoring remains unchanged. Enable observations alone to inspect
 actual logits without changing the scoring policy; windows imply observations.
@@ -1187,3 +1190,52 @@ Its CE observation/window receipt reports `model_unavailable`, null raw/winner
 and zero inference work. CE execution requires a compiled CE-capable profile
 and ready pinned local model. Slice 20's CE-enabled CPU qualification artifact
 is separate evidence and does not change shipping feature flags.
+
+### Stateless exact evidence helpers (`Slice 40A`)
+
+`packEvidence(inputs, options)` and
+`mapCeWinnerToEvidence(hit, observation, sidecar, resolved)` are synchronous
+standalone governed package functions (bringing the shared governed operation
+count to `63`), paired with the five shared carriers `EvidencePackInput`,
+`EvidencePackOptions`, `EvidencePack`, `EvidencePackEntry`, and
+`CeEvidenceMapping`. Output entries and CE mappings are closed discriminated
+unions with canonical decimal-string source coordinates and safe-number
+rendered offsets; unknown fields, unsafe counts, and unpaired UTF-16 surrogates
+reject with `InvalidArgumentError`.
+
+### Group-aware bounded search (`Slice 40B`, `grouped_v1`)
+
+Optional closed `collapse?: CollapseOptions` (`{ collapseBy: string; maxPerGroup?: number }`,
+default `maxPerGroup = 1`, safe integer `1..=100`; explicit `null`, unknown
+keys, arrays, and lone UTF-16 surrogates reject with `InvalidArgumentError`) is
+accepted on `Engine.search`, `Engine.searchFrozen`, `Engine.searchTextOnly`,
+`Engine.searchProjectedText`, and `EvidenceSearchRequestV1`
+(`Engine.searchWithEvidence`). Grouped results populate `SearchResult.grouping`
+(`GroupingDiagnostics`, `GroupingSourceDiagnostics`, `GroupingStageDiagnostics`,
+`policyId === "grouped_v1"`, truthful vector `domainComplete` / `stopReason` /
+`sourceDomainsComplete`, withheld internal scan counts `null`) and route-qualify
+`QueryTrace.droppedEdgeHits` (`0` post-admission collector rejections under
+`grouped_v1`). Combining `collapse` with `useGraphArm: true`,
+`graph.searchExpand`, `Engine.searchExpandFrozen`, `includeSuperseded: true`,
+or `includeInactive: true` rejects with `InvalidArgumentError`.
+
+### Compatible precomputed query vectors (`Slice 50`)
+
+Optional closed `queryVector?: QueryVectorInput`
+(`{ profile?: string; embedderName: string; embedderRevision: string; dimension: number; representation?: QueryVectorRepresentation; values: readonly number[] }`,
+`QueryVectorRepresentation = "uncentered_normalized_f32"`) is accepted on
+`SearchOptions` (`Engine.search`), `FrozenSearchOptions`
+(`Engine.searchFrozen`), and `EvidenceSearchRequestV1`
+(`Engine.searchWithEvidence`), composing cleanly with `collapse` and
+provider-free opens (`useDefaultEmbedder: false`). Only the supported default
+cohort (`profile: "default"`, `"fathomdb-bge-small-en-v1.5"`,
+`"5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"`, `dimension: 384`) is admitted.
+Unknown keys, explicit `null`, non-finite numbers, `Math.fround` overflow, zero
+norm, and `f64` L2 norms outside `1.0 ± 1e-4` reject with
+`InvalidArgumentError`; `-0` canonicalizes to `+0` with no silent
+renormalization or boundary `mean_vec` subtraction. `_fathomdb_embedder_profiles`
+snapshot state is bound into `FrozenReadContextV1` and `EvidenceRefV1`, context
+authentication precedes option/`queryVector` validation, and profile identity
+checks compatibility only (not cryptographic provenance). Passing `queryVector`
+to `Engine.searchTextOnly` or `Engine.searchProjectedText` rejects with
+`InvalidArgumentError`.

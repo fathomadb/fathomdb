@@ -5,14 +5,15 @@ and agent workloads, built on SQLite.
 
 For the application surface shared with the Python and TypeScript SDKs
 (`Engine`, `read`, `graph`, `admin`, and the same option defaults and error
-categories), use `fathomdb-sdk` (`0.8.36`); follow the [SDK installation route](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/docs/install/rust.md#install-the-application-sdk). This crate remains the lower-level engine facade. It is a thin
+categories), use `fathomdb-sdk` (`0.8.37`); follow the [SDK installation route](https://github.com/fathomadb/fathomdb/blob/release/0.8.37/docs/install/rust.md#install-the-application-sdk). This crate remains the lower-level engine facade. It is a thin
 re-export of the public surface of [`fathomdb-engine`](https://crates.io/crates/fathomdb-engine), so
 you get one dependency and one import path instead of the workspace's internal crate split.
 
 ## Status: pre-1.0, beta
 
-Release **0.8.36** is published (Schema **41** Path A packed-BLOB
-vectors; newest published release: `0.8.36`). The public surface can change
+Release **0.8.37** is the current release target (Schema **41** Path A
+packed-BLOB vectors; registry publication remains pending — newest published
+release: `0.8.36`). The public surface can change
 between minor releases, and scale/stability guarantees are staged for 0.9.x and
 later. Do not read the release engineering maturity of the 0.8.x publish pipeline
 as an API stability promise.
@@ -20,7 +21,7 @@ as an API stability promise.
 ## Install
 
 ```bash
-cargo add fathomdb@=0.8.36
+cargo add fathomdb@=0.8.37
 ```
 
 ## Example
@@ -73,8 +74,12 @@ With default features the crate exposes the *governed application surface*:
   `ActuationOperationV1::PutLatestState`), with mandatory `source_id`
   provenance and optional inline JSON `properties`
 - hybrid retrieval — `search`, `search_filter`, `search_reranked`, `search_explained`,
-  `search_text_only`, opt-in agent search `hints`, frozen reads with bounded
-  `resolve_evidence_many`, and graph-expanded `search_expand`
+  `search_text_only`, opt-in CE observations and bounded original-byte windows
+  (`CeWindowOptions`), opt-in group-aware bounded collapsing (`CollapseOptions`,
+  `GroupingDiagnostics`), compatible precomputed query-vector input
+  (`QueryVectorInput`, `QueryVectorRepresentation`), opt-in agent search `hints`,
+  frozen reads with bounded `resolve_evidence_many`, and graph-expanded
+  `search_expand`
 - read verbs — `read_get`, `read_get_many`, `read_list`, `read_collection`,
   `read_operational_collections`, `read_operational_collection_info`,
   `read_mutations`, `read_visibility_state`, `graph_neighbors`, `graph_expand`,

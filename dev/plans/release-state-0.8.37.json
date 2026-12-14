@@ -1,5 +1,6 @@
 {
   "release": "0.8.37",
+  "public_docs_target_release": "0.8.37",
   "release_kind": "Slices 10/20/30/40/50/60 complete locally on dev/0.8.37; Slice 70 qualification, deep alignment, and pre-publish CI readiness in progress (seq-436); actual publish/tag held.",
   "board": "dev/plans/runs/STATUS-0.8.37.md",
   "plan": "dev/plans/0.8.37/plan.md",

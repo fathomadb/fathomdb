@@ -4,10 +4,11 @@ The `fathomdb` Python SDK is a [PyO3](https://pyo3.rs/) binding over the
 native Rust runtime. Wheels are platform-tagged (no source build
 required on supported platforms).
 
-> **Release 0.8.36, pre-1.0 beta.**
-> Wheels cover Linux x86_64/glibc, Linux AArch64/glibc, macOS x64/arm64, and
-> Windows x64. Other hosts must use the from-source path below. FathomDB is
-> pre-1.0 and the surface is **beta**.
+> **Release 0.8.37, pre-1.0 beta.**
+> Wheels target Linux x86_64/glibc, Linux AArch64/glibc, macOS x64/arm64, and
+> Windows x64 (registry publication for `0.8.37` remains pending; newest
+> published release: `0.8.36`). Other hosts must use the from-source path below.
+> FathomDB is pre-1.0 and the surface is **beta**.
 
 ## Requirements
 
@@ -30,7 +31,7 @@ required on supported platforms).
 | --- | --- | --- | --- | --- | --- |
 | Linux `x86_64-unknown-linux-gnu` | `manylinux_2_28_x86_64` (PyPI) | `2.28` | CPU + CUDA | CPU + CUDA | **yes** (driverless CPU fallback) |
 | Linux `aarch64-unknown-linux-gnu` (generic) | `manylinux_2_28_aarch64` (PyPI) | `2.28` | CPU only | CPU only | no |
-| Linux `aarch64-unknown-linux-gnu` (classic Jetson Orin) | `0.8.36+tegra` (Tegra Pages) | `2.35` | CPU + CUDA | CPU + CUDA | **yes** (`tegra-pool`, JetPack 6 / CUDA 12.6) |
+| Linux `aarch64-unknown-linux-gnu` (classic Jetson Orin) | `0.8.37+tegra` (Tegra Pages) | `2.35` | CPU + CUDA | CPU + CUDA | **yes** (`tegra-pool`, JetPack 6 / CUDA 12.6) |
 | macOS `x86_64-apple-darwin` | `macosx_10_12_x86_64` (PyPI) | N/A | CPU only | CPU only | no |
 | macOS `aarch64-apple-darwin` | `macosx_11_0_arm64` (PyPI) | N/A | CPU only | CPU only | no |
 | Windows `x86_64-pc-windows-msvc` | `win_amd64` (PyPI) | N/A | CPU only | CPU only | no |
@@ -38,10 +39,10 @@ required on supported platforms).
 ## Install the wheel
 
 Use the exact-version install below in a virtual environment for your
-application for `0.8.36`:
+application for `0.8.37` (once published; newest published release: `0.8.36`):
 
 ```bash
-pip install fathomdb==0.8.36
+pip install fathomdb==0.8.37
 ```
 
 ### Operator CLI extra (`fathomdb[cli]`)
@@ -53,11 +54,11 @@ wheel across the same five native targets and linked via the optional `cli`
 extra:
 
 ```bash
-pip install 'fathomdb[cli]==0.8.36'
+pip install 'fathomdb[cli]==0.8.37'
 ```
 
 You can also install the CLI from crates.io via
-`cargo install fathomdb-cli --version '=0.8.36' --locked`. See the
+`cargo install fathomdb-cli --version '=0.8.37' --locked`. See the
 [CLI reference](../reference/cli.md) for offline `fathomdb migrate` upgrades
 (required for legacy pre-Schema-`41` `vec0` stores upgrading to Schema `41`).
 
@@ -69,7 +70,7 @@ wheel across the same five native targets (compiled with
 keeping base `fathomdb`'s `[project.scripts]` strictly empty:
 
 ```bash
-pip install 'fathomdb[mcp]==0.8.36'
+pip install 'fathomdb[mcp]==0.8.37'
 ```
 
 See the [MCP server guide](../guides/mcp-server.md) and
@@ -77,12 +78,12 @@ See the [MCP server guide](../guides/mcp-server.md) and
 
 ## Build from source
 
-Use a trusted `release/0.8.36` checkout and the declared Rust 1.95.0 toolchain.
+Use a trusted `release/0.8.37` checkout and the declared Rust 1.95.0 toolchain.
 For repository development, provision that checkout's own Python environment
 and install its noneditable, source-bound native wheel:
 
 ```bash
-git clone --branch release/0.8.36 https://github.com/fathomadb/fathomdb
+git clone --branch release/0.8.37 https://github.com/fathomadb/fathomdb
 cd fathomdb
 bash scripts/setup-python-owned.sh --provision
 . .venv/bin/activate
@@ -97,16 +98,17 @@ See the [contributor setup](../contributing/index.md#verify-the-change).
 
 ## Jetson / Tegra CUDA
 
-The `0.8.36+tegra` wheel supplies CUDA on classic Jetson Orin. It is distributed
-through first-party GitHub Pages, separately from PyPI; verify its retained
-digest in the manifest before installation.
-The generic 0.8.36 AArch64 wheel remains CPU-only, including on Jetson.
-CUDA 13 artifact delivery is deferred beyond 0.8.36 (`0.8.36` retains the CUDA 12.6 + classic Jetson Orin stack).
+The `0.8.37+tegra` wheel target supplies CUDA on classic Jetson Orin. It is
+distributed through first-party GitHub Pages once published (newest published
+release: `0.8.36`), separately from PyPI; verify its retained digest in the
+manifest before installation.
+The generic 0.8.37 AArch64 wheel remains CPU-only, including on Jetson.
+CUDA 13 artifact delivery is deferred beyond 0.8.37 (`0.8.37` retains the CUDA 12.6 + classic Jetson Orin stack).
 
 On a confirmed classic Jetson Orin (L4T R36 / JetPack 6, CUDA 12.6), install
-the exact 0.8.36 Tegra build from the first-party index. Confirm its
-`0.8.36+tegra` wheel entry and SHA-256 in the
-[retained artifact manifest](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/scripts/release/tegra-pages-retained.json)
+the exact 0.8.37 Tegra build from the first-party index once published. Confirm
+its `0.8.37+tegra` wheel entry and SHA-256 in the
+[retained artifact manifest](https://github.com/fathomadb/fathomdb/blob/release/0.8.37/scripts/release/tegra-pages-retained.json)
 before installation:
 
 ```bash
@@ -114,11 +116,11 @@ python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install --isolated --no-cache-dir --only-binary=:all: \
   --index-url https://fathomadb.github.io/fathomdb/tegra/simple/ \
-  'fathomdb==0.8.36+tegra'
+  'fathomdb==0.8.37+tegra'
 ```
 
 This is a detection-gated, exact-version route: do not use a floating version
-or `--extra-index-url`. The GitHub Pages transport is interim 0.8.36 hosting
+or `--extra-index-url`. The GitHub Pages transport is interim 0.8.37 hosting
 and is published only through the documented exact-SHA workflow. Unsupported JetPack,
 generic AArch64/SBSA, and Thor hosts have no supported Tegra CUDA route. Do not
 use a generic AArch64 CUDA build on classic Tegra; the SDK emits a visible

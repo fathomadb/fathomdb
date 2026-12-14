@@ -4,21 +4,27 @@ FathomDB is a local-first retrieval and graph-oriented data system
 designed for application and agent workloads. This site is the public
 documentation source for users, operators, and SDK consumers.
 
-> **Release 0.8.36, pre-1.0 beta.**
-> The surface may change between micro releases. `0.8.36` is the current
-> release target (newest published release: `0.8.36`) and targets crates.io
+> **Release 0.8.37, pre-1.0 beta.**
+> The surface may change between micro releases. `0.8.37` is the current
+> release target (registry publication remains pending; newest published
+> release: `0.8.36`) and targets crates.io
 > (including `fathomdb-vector-simd` and `fathomdb-mcp`), PyPI (`fathomdb`,
 > `fathomdb-cli`, and `fathomdb-mcp`), npm, GitHub Releases (with 5-target
 > `fathomdb-mcp` archives and FathomDB Inspector `0.3.0`), and first-party
-> GitHub Pages (`0.8.36+tegra` wheel and Node addon). It introduces Schema
-> **41** with the pure-Rust SIMD Path A packed-BLOB vector engine, governed
-> batch source erasure (`erase_sources`), offline multi-version migration
-> (`37..=40 -> 41` via `fathomdb migrate`), streaming
-> `fathomdb.logical-export/v2`, governed Day-2 `backup` / `compact`,
+> GitHub Pages (`0.8.37+tegra` wheel and Node addon). It retains Schema
+> **41** (pure-Rust SIMD Path A packed-BLOB vector engine) and adds opt-in
+> cross-encoder observations and bounded original-byte windows
+> (`ce_observations` / `ce_windows`), stateless exact evidence packaging and
+> CE winner mapping (`pack_evidence` / `map_ce_winner_to_evidence`, `63`
+> governed SDK operations), opt-in group-aware bounded search (`collapse` /
+> `grouped_v1`), and compatible precomputed query-vector input (`query_vector`)
+> for provider-free opens, alongside governed batch source erasure
+> (`erase_sources`), offline multi-version migration (`37..=40 -> 41`),
+> streaming `fathomdb.logical-export/v2`, governed Day-2 `backup` / `compact`,
 > resumable/unbounded data-plane integrity verification, and audited
 > cross-platform [benchmarks](benchmarks/index.md). See
 > [Install](install/python.md) and the
-> [CHANGELOG](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/CHANGELOG.md).
+> [CHANGELOG](https://github.com/fathomadb/fathomdb/blob/release/0.8.37/CHANGELOG.md).
 
 Native Python and Node artifacts cover Linux x86_64/glibc, Linux
 AArch64/glibc, macOS x64/arm64, and Windows x64. See the
@@ -56,14 +62,15 @@ AArch64/glibc, macOS x64/arm64, and Windows x64. See the
 - [Positions](positions/index.md) — consumer-relevant technical
   positions (SDK parity, recovery surface, tokenizer policy,
   embedder identity).
-- [0.8.36 release notes](release-notes/0.8.36.md),
+- [0.8.37 release notes](release-notes/0.8.37.md),
+  [0.8.36 release notes](release-notes/0.8.36.md),
   [0.8.35 release notes](release-notes/0.8.35.md),
   [0.8.34 release notes](release-notes/0.8.34.md),
   [0.8.32 release notes](release-notes/0.8.32.md),
   [0.8.31 release notes](release-notes/0.8.31.md), and earlier
   [0.8.30 release notes](release-notes/0.8.30.md).
 - [Benchmarks](benchmarks/index.md) — audited Tracks 1–4 and TC5 results.
-- [Release changelog](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/CHANGELOG.md) — 0.8.36 changes.
+- [Release changelog](https://github.com/fathomadb/fathomdb/blob/release/0.8.37/CHANGELOG.md) — 0.8.37 changes.
   Earlier detailed changes are recorded in the repo
   [CHANGELOG](https://github.com/fathomadb/fathomdb/blob/main/CHANGELOG.md).
 

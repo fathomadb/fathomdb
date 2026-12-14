@@ -1,6 +1,7 @@
 # MCP Server (`fathomdb-mcp`)
 
-> **Release 0.8.36, pre-1.0 beta.**
+> **Release 0.8.37, pre-1.0 beta.**
+> Registry publication for `0.8.37` remains pending (newest published release: `0.8.36`).
 
 `fathomdb-mcp` exposes FathomDB databases to Model Context Protocol (MCP)
 clients over stdio (or embedded in a Rust host via `fathomdb_mcp::Adapter`). It
@@ -20,10 +21,11 @@ and supports per-store opt-in governed writes bound to an explicit caller
   `feedback`) and refuse direct calls to write tools with
   `invalid_request/writes_disabled` and zero database mutation.
 
-## Installation channels (`0.8.36`)
+## Installation channels (`0.8.37`)
 
-`fathomdb-mcp` targets three synchronized channels for `0.8.36`
-(npm wrapper packaging is deferred):
+`fathomdb-mcp` targets three synchronized channels for `0.8.37`
+(registry publication remains pending — newest published release: `0.8.36`;
+npm wrapper packaging is deferred):
 
 1. **GitHub Releases (5 native targets, includes `--features default-embedder`):**
    Prebuilt stdio binary archives
@@ -79,6 +81,14 @@ extra tools:
 
 1. Call `search` with `"freeze": true` to mint a caller-scoped frozen read
    context and receive a `frozen_context` handle plus per-hit `evidence_ref`s.
+   In `0.8.37`, `search` also accepts optional closed `collapse`
+   (`{ collapse_by, max_per_group?: 1..=100 }` under `grouped_v1`, active rows
+   only) and optional closed `query_vector` (`uncentered_normalized_f32`
+   `384`-d default BGE cohort for provider-free hybrid search, incompatible
+   with `mode: "text"` and `continuation`). CE observation/window controls
+   (`ce_observations: true`, `ce_windows`) fail closed with
+   `invalid_request/bad_argument`, and `pack_evidence` /
+   `map_ce_winner_to_evidence` remain SDK-only.
 2. Optionally pass `"frozen_context"` and `"include_evidence_refs": true` to
    `expand` to obtain `graph_evidence_ref`s.
 3. Call `fetch` with `"frozen_context"` and `"evidence_refs"` (or

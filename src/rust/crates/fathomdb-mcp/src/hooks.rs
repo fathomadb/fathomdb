@@ -15,6 +15,18 @@ impl Hooks {
     }
 
     #[inline]
+    pub(crate) fn on_grouped_output_alloc(&self) {
+        #[cfg(feature = "test-seams")]
+        self.seams.on_grouped_output_alloc();
+    }
+
+    #[inline]
+    pub(crate) fn on_evidence_resolver_call(&self) {
+        #[cfg(feature = "test-seams")]
+        self.seams.on_evidence_resolver_call();
+    }
+
+    #[inline]
     pub(crate) fn before_open(&self, _store: &str) {
         #[cfg(feature = "test-seams")]
         self.seams.before_open(_store);

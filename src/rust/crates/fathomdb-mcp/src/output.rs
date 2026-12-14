@@ -672,6 +672,79 @@ impl TryFrom<fathomdb_sdk::Hint> for Hint {
     }
 }
 
+/// Authorized source receipt for bounded grouping (`ADR-0.8.37` §8).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
+pub struct GroupingSourceOut {
+    pub source: String,
+    pub eligible_observations: Option<u64>,
+    pub retained_candidates: u32,
+    pub resident_groups: u32,
+    pub domain_complete: bool,
+    pub stop_reason: String,
+}
+
+/// Bounded stage receipt for grouping (`ADR-0.8.37` §8).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
+pub struct GroupingStageOut {
+    pub stage: String,
+    pub considered: Option<u64>,
+    pub retained: u32,
+    pub resident_groups: u32,
+    pub pruned: Option<u64>,
+}
+
+/// Public bounded grouping receipt (`ADR-0.8.37` §8). Never carries private
+/// sequence witness bytes, presence, or comparison results.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
+pub struct GroupingOut {
+    pub schema_version: u32,
+    pub policy_id: String,
+    pub max_per_group: u32,
+    pub sources: Vec<GroupingSourceOut>,
+    pub stages: Vec<GroupingStageOut>,
+    pub returned_rows: u32,
+    pub returned_groups: u32,
+    pub selection_pruned: Option<bool>,
+    pub source_domains_complete: bool,
+}
+
+impl From<&fathomdb_sdk::GroupingDiagnostics> for GroupingOut {
+    fn from(value: &fathomdb_sdk::GroupingDiagnostics) -> Self {
+        Self {
+            schema_version: value.schema_version,
+            policy_id: value.policy_id.clone(),
+            max_per_group: value.max_per_group,
+            sources: value
+                .sources
+                .iter()
+                .map(|src| GroupingSourceOut {
+                    source: src.source.clone(),
+                    eligible_observations: src.eligible_observations,
+                    retained_candidates: src.retained_candidates,
+                    resident_groups: src.resident_groups,
+                    domain_complete: src.domain_complete,
+                    stop_reason: src.stop_reason.clone(),
+                })
+                .collect(),
+            stages: value
+                .stages
+                .iter()
+                .map(|stage| GroupingStageOut {
+                    stage: stage.stage.clone(),
+                    considered: stage.considered,
+                    retained: stage.retained,
+                    resident_groups: stage.resident_groups,
+                    pruned: stage.pruned,
+                })
+                .collect(),
+            returned_rows: value.returned_rows,
+            returned_groups: value.returned_groups,
+            selection_pruned: value.selection_pruned,
+            source_domains_complete: value.source_domains_complete,
+        }
+    }
+}
+
 /// `search` result.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct SearchOutput {
@@ -697,6 +770,9 @@ pub struct SearchOutput {
     pub frozen_context: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explanation: Option<ExplanationOut>,
+    /// Bounded grouping receipt, present only when `collapse` was requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grouping: Option<GroupingOut>,
     /// Suggested next calls; absent when there are none or hints are off.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hints: Vec<Hint>,

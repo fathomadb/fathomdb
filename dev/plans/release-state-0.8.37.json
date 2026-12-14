@@ -134,7 +134,7 @@
         "dev/plans/0.8.37/slice-70/cuda-review-closure.md",
         "dev/plans/0.8.37/slice-70/status.md"
       ],
-      "sha": "1df233b0b919bd628b686974bc8606c5eb0d81c0"
+      "sha": "8bd418b76a81d6544b2d63cf5be59f25c026fb76"
     }
   ],
   "landed": [],
@@ -790,15 +790,16 @@
   "slice70_execution": {
     "approval": "dev/steward/steward-ledger.jsonl seq-436",
     "status": "PREP_COMPLETE_PUBLISH_HELD",
-    "qualified_sha": "b23eca3987d54658c77819cd52aa0d532315e0cc",
-    "landed_sha": "1df233b0b919bd628b686974bc8606c5eb0d81c0",
-    "landing_record": "dev/steward/steward-ledger.jsonl seq-439",
+    "qualified_sha": "914d8739b564a6f1edf06e72615004569fa62a81",
+    "landed_sha": "8bd418b76a81d6544b2d63cf5be59f25c026fb76",
+    "landing_record": "dev/steward/steward-ledger.jsonl seq-442",
     "version_inventory": "dev/plans/0.8.37/slice-70/version-inventory.md",
     "alignment_table": "dev/plans/0.8.37/slice-70/alignment-table.md",
     "cuda_review_closure": "dev/plans/0.8.37/slice-70/cuda-review-closure.md",
     "status_doc": "dev/plans/0.8.37/slice-70/status.md",
     "dedicated_alignment_review": "APPROVE_808b6b10_AT_3077a5431",
-    "full_gate_log": "/mnt/data/fathomdb/0.8.37/slice-70-qualification/b23eca3987d54658c77819cd52aa0d532315e0cc/verifier/rawverify.log",
+    "carbon_code_review": "APPROVE_CARBON_MEDIUM_AT_7cf903ca4_F01_TO_F04_CLOSED",
+    "full_gate_log": "/mnt/data/fathomdb/0.8.37/slice-70-qualification/914d8739b564a6f1edf06e72615004569fa62a81/verifier/rawverify.log",
     "full_gate_exit_code": 0,
     "full_gate_suites": "69_PASS_1_CANONICAL_SKIP_0_FAIL_0_EXCLUDED",
     "full_gate_elapsed_seconds": 2156,

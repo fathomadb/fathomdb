@@ -999,6 +999,7 @@ mod tests {
             limit: 10,
             explain: false,
             collapse: Some(CanonicalCollapse { collapse_by: "doc_id".into(), max_per_group: 1 }),
+            query_vector: None,
         };
         let canonical_json = serde_json::to_string(&canonical).unwrap();
         let page = vec![sample_hit(0, "river crossing")];
@@ -1067,6 +1068,7 @@ mod tests {
             limit: 10,
             explain: false,
             collapse: Some(CanonicalCollapse { collapse_by: "doc_id".into(), max_per_group: 1 }),
+            query_vector: None,
         };
         let canonical_json = serde_json::to_string(&canonical).unwrap();
         let page = vec![sample_hit(0, "river")];

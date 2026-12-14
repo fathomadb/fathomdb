@@ -569,6 +569,7 @@ pub fn prepare_search_page(input: &SearchPageInput) -> PreparedSearchPage {
         limit: input.limit,
         explain: false,
         collapse: None,
+        query_vector: None,
     };
     let canonical_json = serde_json::to_string(&canonical).expect("serializes");
     PreparedSearchPage {
@@ -719,6 +720,24 @@ pub fn parse_tool_arguments_for_fuzz(tool_name: &str, raw_json: &str) -> Result<
                 fathomdb_sdk::CollapseOptions::new(&collapse.collapse_by)
                     .and_then(|c| c.with_max_per_group(collapse.max_per_group))
                     .map_err(|err| err.to_string())?;
+            }
+            if args.continuation.is_some() && args.query_vector.is_some() {
+                return Err("continuation cannot be combined with query_vector".to_string());
+            }
+            if matches!(args.mode, Some(crate::tools::ModeArg::Text)) && args.query_vector.is_some()
+            {
+                return Err("query_vector is incompatible with mode \"text\"".to_string());
+            }
+            if let Some(qv) = &args.query_vector {
+                crate::shape::CanonicalQueryVector::validate(
+                    qv.profile.as_deref(),
+                    &qv.embedder_name,
+                    &qv.embedder_revision,
+                    qv.dimension,
+                    qv.representation.as_deref(),
+                    &qv.values,
+                )
+                .map_err(|err| err.message)?;
             }
         }
         "fetch" => {

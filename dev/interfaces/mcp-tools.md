@@ -116,22 +116,34 @@ Closed enums: `action` (`fetch | search | none`), `mode` (`text | hybrid`),
    `cache_cold | state_changed`), `not_in_this_release: ["verdict","kinds","counts"]`,
    and placeholder `kinds`/`counts` (`status: "unavailable"`).
 4. **`search(...)`:** Args: `query` (required non-empty), `mode`
-   (`text | hybrid`), `kind`, `source_type`, `status`, `created_after`,
+   (`text | hybrid`; defaults to operator `search_mode`, or `hybrid` when
+   `query_vector` is supplied even if `use_default_embedder: false`), `kind`,
+   `source_type`, `status`, `created_after`,
    `attributes` (`{k: v}`), `as_of`, `include_superseded`, `include_inactive`,
    `limit` (`1..=100`, default `10`), `max_tokens` (`>= 256`), `explain`,
    `highlights`, `continuation`, optional closed `collapse`
    (`{collapse_by: string, max_per_group?: int 1..=100 default 1}`; `null`,
    unknown fields, invalid names/quotas, and pairing with
    `include_superseded: true` or `include_inactive: true` fail with
-   `invalid_request/bad_argument`), plus frozen-evidence `freeze: bool` and
-   `frozen_context: string` (rejected on continuation calls). Returns
-   `response_id` (`r<epoch>-<16hex>`), `results[]` (`ref` in `l:`/`h:`/`p:`,
+   `invalid_request/bad_argument`), optional closed `query_vector`
+   (`{profile?: string default "default", embedder_name: string, embedder_revision: string, dimension: u32, representation?: string default "uncentered_normalized_f32", values: number[]}`;
+   `null`, unknown keys, pairing with `mode: "text"` or `continuation`,
+   non-finite/`f64 -> f32` overflow values, zero or out-of-tolerance L2 norm
+   outside `1.0 +/- 1e-4`, or unsupported cohort/dimension/representation fail
+   with `invalid_request/bad_argument` without echoing raw vector/model data;
+   `-0.0` canonicalizes to `+0.0` for identical `"fathomdb.query_vector.v1\0"`
+   `vector_sha256` and deterministic handles; suppresses only adapter-synthesized
+   `{arm: "vector", reason: "embedder_unavailable"}` while forwarding all
+   engine-emitted `soft_fallback` and `degradations`), plus frozen-evidence
+   `freeze: bool` and `frozen_context: string` (rejected on continuation calls).
+   Returns `response_id` (`r<epoch>-<16hex>`), `results[]` (`ref` in `l:`/`h:`/`p:`,
    EP-17 snippet/anchor/cut/highlights, optional `scored_bytes`, optional
    `evidence_ref`), `completeness` (`complete | limit_reached | cut_by_budget | empty | empty_not_ready | partial`),
    `degradation`, optional `continuation` (`c<epoch>-<hash>`), optional
    `frozen_context`, `explanation`, optional `grouping` (present only when
    `collapse` was requested; explicit `null` for withheld vector/Hamming counts;
-   never exposes private witness state), and `hints`. Unknown top-level args
+   never exposes private witness state), and `hints` (zero response-schema
+   delta for `query_vector`). Unknown top-level args
    fail with `invalid_request/unknown_argument` (`argument`, sorted
    `accepted[]`). On grouped searches (`grouping.policy_id == "grouped_v1"`),
    `explanation.trace.dropped_edge_hits` counts only edge-FTS candidates

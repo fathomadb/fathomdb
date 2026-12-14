@@ -3134,7 +3134,3 @@ mod tests {
         out
     };
 }
-
-#[cfg(test)]
-#[path = "collapse/tests.rs"]
-mod collapse_tests;

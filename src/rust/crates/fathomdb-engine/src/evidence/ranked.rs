@@ -324,7 +324,25 @@ pub(crate) fn build_search_result(
         let token = encode_token(&key, &payload)?;
         if witness.as_mut().is_some_and(|witness| {
             witness
-                .subject(connection, frozen, scope, &stored, &payload, &generation, index)
+                .subject(
+                    connection,
+                    frozen,
+                    scope,
+                    &stored.artifact_revision_id,
+                    || {
+                        authorize_stored_subject(
+                            connection,
+                            &stored,
+                            payload.artifact_class,
+                            payload.write_cursor,
+                            frozen,
+                        )
+                        .map(|_| ())
+                    },
+                    &payload,
+                    &generation,
+                    index,
+                )
                 .is_err()
         }) {
             witness = None;

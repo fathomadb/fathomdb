@@ -373,7 +373,7 @@ pub struct GraphFrontierStats {
 #[non_exhaustive]
 pub struct SearchResult {
     /// Bounded grouping receipt, absent when collapse was not requested.
-    pub grouping: Option<crate::GroupingDiagnostics>,
+    pub grouping: Option<crate::collapse::GroupingDiagnostics>,
     pub projection_cursor: u64,
     pub soft_fallback: Option<SoftFallback>,
     pub results: Vec<SearchHit>,

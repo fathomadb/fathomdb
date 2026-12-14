@@ -1,11 +1,11 @@
 use rusqlite::Connection;
 
 use super::EvidenceErrorV1;
+use crate::errors::EngineError;
 use crate::frozen_read::{self, FrozenReadBinding, FrozenReadContextV1, ReadSurface};
 use crate::scope::ScopePredicate;
-use crate::EngineError;
 
-pub(crate) fn authenticate(
+pub(crate) fn authenticate_surface(
     connection: &Connection,
     context: &FrozenReadContextV1,
     scope: &ScopePredicate,

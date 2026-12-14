@@ -283,7 +283,7 @@ pub struct ResolvedGraphEvidenceV1 {
 #[non_exhaustive]
 pub struct EvidenceSearchRequestV1 {
     /// Optional bounded grouping, applied before candidate and CE cutoffs.
-    pub collapse: Option<crate::CollapseOptions>,
+    pub collapse: Option<crate::collapse::CollapseOptions>,
     pub schema_version: u32,
     pub query: String,
     pub context: FrozenReadContextV1,

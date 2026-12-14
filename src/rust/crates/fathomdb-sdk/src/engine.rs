@@ -450,6 +450,7 @@ impl Engine {
         depth: u32,
         options: SearchExpandOptions,
     ) -> Result<SearchExpandResult> {
+        self.core.validate_frozen_read_context_for_binding(context)?;
         if options.collapse.is_some() {
             return Err(crate::Error::invalid_argument(
                 "grouping with graph expansion is unsupported",
@@ -461,7 +462,6 @@ impl Engine {
                 "Engine::search_expand_frozen takes its ReadView from FrozenReadContextV1; SearchExpandOptions.view must be None",
             ));
         }
-        self.core.validate_frozen_read_context_for_binding(context)?;
         guard::ranked_limit("search_limit", options.search_limit)?;
         guard::text(query)?;
         Ok(self.core.search_expand_frozen(query, context, depth, options.search_limit)?)

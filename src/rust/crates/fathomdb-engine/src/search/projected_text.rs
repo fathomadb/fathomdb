@@ -35,7 +35,7 @@ pub(crate) fn read_projected_text_in_tx(
     stop_words: &StopWordSet,
     attribution: &Arc<WalAttributionCollector>,
     worker_idx: usize,
-    collapse: Option<&crate::CollapseOptions>,
+    collapse: Option<&crate::collapse::CollapseOptions>,
 ) -> ProjectedTextReaderResponse {
     let compiled = compile_text_query_with(query, stop_words);
     let frozen = view.freeze();

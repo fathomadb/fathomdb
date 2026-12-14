@@ -104,11 +104,14 @@ pub(crate) struct SearchReaderWork {
     snippet: Option<SnippetOptions>,
     graph_options: Option<Box<GraphArmOptions>>,
     ce_options: Option<Box<crate::ce_observation::CeSearchOptions>>,
-    collapse: Option<crate::CollapseOptions>,
+    collapse: Option<crate::collapse::CollapseOptions>,
 }
 
 impl SearchReaderWork {
-    pub(crate) fn with_collapse(mut self, collapse: Option<crate::CollapseOptions>) -> Self {
+    pub(crate) fn with_collapse(
+        mut self,
+        collapse: Option<crate::collapse::CollapseOptions>,
+    ) -> Self {
         self.collapse = collapse;
         self
     }
@@ -318,7 +321,7 @@ pub(crate) trait SearchOriginCapture: Sized {
         degradations: Vec<ArmDegradation>,
         snippets: Option<Vec<SnippetV1>>,
         ce_observations: Option<crate::ce_observation::CeObservations>,
-        grouping: Option<crate::GroupingDiagnostics>,
+        grouping: Option<crate::collapse::GroupingDiagnostics>,
     ) -> Result<Self::Output, SearchReaderError>;
 }
 
@@ -351,7 +354,7 @@ impl SearchOriginCapture for EvidenceCapture {
         degradations: Vec<ArmDegradation>,
         _snippets: Option<Vec<SnippetV1>>,
         ce_observations: Option<crate::ce_observation::CeObservations>,
-        grouping: Option<crate::GroupingDiagnostics>,
+        grouping: Option<crate::collapse::GroupingDiagnostics>,
     ) -> Result<Self::Output, SearchReaderError> {
         #[cfg(any(test, feature = "test-hooks"))]
         self.before_sidecar.fire();

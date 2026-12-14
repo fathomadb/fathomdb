@@ -147,7 +147,7 @@ impl Engine {
         graph_options: &GraphArmOptions,
         hints: bool,
         ce_options: &crate::ce_observation::CeSearchOptions,
-        collapse: Option<&crate::CollapseOptions>,
+        collapse: Option<&crate::collapse::CollapseOptions>,
     ) -> Result<SearchResult, EngineError> {
         if !ce_options.is_requested() && collapse.is_none() {
             return self.search_frozen_with_hints(
@@ -458,7 +458,7 @@ impl Engine {
         let mut connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
         let connection = connection.as_mut().ok_or(EngineError::Closing)?;
         let tx = connection.transaction().map_err(|_| EngineError::Storage)?;
-        let binding = evidence::authority::authenticate(
+        let binding = evidence::authority::authenticate_surface(
             &tx,
             &request.context,
             &scope,
@@ -544,7 +544,7 @@ impl Engine {
         let mut connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
         let connection = connection.as_mut().ok_or(EngineError::Closing)?;
         let tx = connection.transaction().map_err(|_| EngineError::Storage)?;
-        let binding = evidence::authority::authenticate(
+        let binding = evidence::authority::authenticate_surface(
             &tx,
             context,
             &scope,
@@ -874,7 +874,7 @@ impl Engine {
         snippet: Option<SnippetOptions>,
         graph_options: Option<GraphArmOptions>,
         ce_options: Option<crate::ce_observation::CeSearchOptions>,
-        collapse: Option<crate::CollapseOptions>,
+        collapse: Option<crate::collapse::CollapseOptions>,
     ) -> Result<(SearchResult, GraphFrontierStats, Option<SearchExpandResult>), EngineError> {
         #[cfg(any(test, feature = "slice30-observer"))]
         let _observation_scope = crate::slice30_observer::enter_engine(&self.wal_attribution);
@@ -1198,7 +1198,7 @@ impl Engine {
         graph_options: &GraphArmOptions,
         hints: bool,
         ce_options: &crate::ce_observation::CeSearchOptions,
-        collapse: Option<&crate::CollapseOptions>,
+        collapse: Option<&crate::collapse::CollapseOptions>,
     ) -> Result<SearchResult, EngineError> {
         if !ce_options.is_requested() && collapse.is_none() {
             return self.search_reranked_view_with_hints(
@@ -1707,7 +1707,7 @@ impl Engine {
         view: &ReadView,
         limit: usize,
         snippet: Option<&SnippetOptions>,
-        collapse: Option<&crate::CollapseOptions>,
+        collapse: Option<&crate::collapse::CollapseOptions>,
     ) -> Result<SearchResult, EngineError> {
         #[cfg(any(test, feature = "slice30-observer"))]
         let _observation_scope = crate::slice30_observer::enter_engine(&self.wal_attribution);
@@ -1858,7 +1858,7 @@ impl Engine {
         filter: Option<SearchFilter>,
         view: &ReadView,
         limit: usize,
-        collapse: Option<&crate::CollapseOptions>,
+        collapse: Option<&crate::collapse::CollapseOptions>,
     ) -> Result<SearchResult, EngineError> {
         let limit = validate_search_result_limit(limit)?;
         if let Some(collapse) = collapse {
@@ -1952,7 +1952,7 @@ impl Engine {
         snippet: Option<SnippetOptions>,
         graph_options: Option<GraphArmOptions>,
         ce_options: Option<crate::ce_observation::CeSearchOptions>,
-        collapse: Option<crate::CollapseOptions>,
+        collapse: Option<crate::collapse::CollapseOptions>,
     ) -> Result<SearchResult, EngineError> {
         let _operation = self.ensure_open()?;
         self.emit_event(lifecycle::Phase::Started, lifecycle::EventCategory::Search, None);

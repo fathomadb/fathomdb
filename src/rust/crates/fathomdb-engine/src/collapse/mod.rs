@@ -9,6 +9,9 @@ pub(crate) mod query;
 pub(crate) mod sources;
 pub(crate) mod witness;
 
+#[cfg(test)]
+mod tests;
+
 use crate::EngineError;
 use serde::{Deserialize, Serialize};
 

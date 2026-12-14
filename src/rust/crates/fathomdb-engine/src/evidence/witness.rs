@@ -3,14 +3,13 @@ use sha2::{Digest, Sha256};
 
 use super::authority;
 use super::codec::Payload;
-use super::ranked::{authorize_stored_subject, StoredEvidence};
 use super::{EvidenceArmV1, EvidenceErrorV1, SCHEMA_VERSION};
+use crate::errors::EngineError;
 use crate::frozen_read::{FrozenReadBinding, FrozenReadContextV1, ReadSurface};
 use crate::fusion::FusionOwnership;
 use crate::projection_generation::ProjectionGenerationId;
 use crate::scope::ScopePredicate;
-use crate::search_types::CapturedGraphOrigin;
-use crate::{EngineError, GraphArmSeedSource};
+use crate::search_types::{CapturedGraphOrigin, GraphArmSeedSource};
 
 struct HmacStream {
     inner: Sha256,
@@ -89,7 +88,7 @@ impl MintWitness {
         context_commitment: &[u8; 32],
     ) -> Result<Self, EngineError> {
         let binding =
-            authority::authenticate(connection, context, scope, ReadSurface::EvidenceNode)?;
+            authority::authenticate_surface(connection, context, scope, ReadSurface::EvidenceNode)?;
         let edges = ownership.iter().any(|owner| matches!(owner, FusionOwnership::CanonicalEdge));
         if edges {
             authority::checkpoint(
@@ -135,7 +134,8 @@ impl MintWitness {
         connection: &Connection,
         context: &FrozenReadContextV1,
         scope: &ScopePredicate,
-        stored: &StoredEvidence,
+        artifact_revision_id: &str,
+        authorize: impl FnOnce() -> Result<(), EngineError>,
         payload: &Payload,
         generation: &ProjectionGenerationId,
         index: usize,
@@ -146,20 +146,14 @@ impl MintWitness {
         {
             return Err(EvidenceErrorV1::unavailable().into());
         }
-        authorize_stored_subject(
-            connection,
-            stored,
-            payload.artifact_class,
-            payload.write_cursor,
-            context,
-        )?;
+        authorize()?;
         let index = u32::try_from(index).map_err(|_| EngineError::Storage)?;
         if index != self.seen || self.seen >= self.count {
             return Err(EngineError::Storage);
         }
         self.hash.bytes(&index.to_le_bytes()); // occurrence ordinal
         self.hash.bytes(&index.to_le_bytes()); // final sidecar result_index
-        self.hash.text(&stored.artifact_revision_id)?;
+        self.hash.text(artifact_revision_id)?;
         stable_payload(&mut self.hash, payload, generation)?;
         self.seen += 1;
         if matches!(payload.artifact_class, super::EvidenceArtifactClassV1::Edge) {
@@ -303,7 +297,7 @@ mod tests {
             graph_edge_commitment: None,
         }
     }
-    fn digest(payload: &Payload, generation: &str, key: &[u8]) -> [u8; 32] {
+    fn witness_digest(payload: &Payload, generation: &str, key: &[u8]) -> [u8; 32] {
         let mut hash = HmacStream::new(key, b"test.stable-payload.v1\0").unwrap();
         stable_payload(&mut hash, payload, &ProjectionGenerationId::new(generation).unwrap())
             .unwrap();
@@ -312,7 +306,7 @@ mod tests {
     #[test]
     fn stable_payload_binds_every_authority_field_and_only_excludes_fresh_generation_protection() {
         let original = payload();
-        let base = digest(&original, "pgen1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &[9; 32]);
+        let base = witness_digest(&original, "pgen1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &[9; 32]);
         let edits: &[fn(&mut Payload)] = &[
             |p| p.artifact_class = super::super::EvidenceArtifactClassV1::Edge,
             |p| p.write_cursor += 1,
@@ -346,14 +340,26 @@ mod tests {
         for edit in edits {
             let mut changed = original.clone();
             edit(&mut changed);
-            assert_ne!(base, digest(&changed, "pgen1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &[9; 32]));
+            assert_ne!(
+                base,
+                witness_digest(&changed, "pgen1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &[9; 32])
+            );
         }
         let mut fresh = original.clone();
         fresh.generation_nonce = [99; 16];
         fresh.generation_ciphertext = vec![100; 32];
-        assert_eq!(base, digest(&fresh, "pgen1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &[9; 32]));
-        assert_ne!(base, digest(&original, "pgen1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", &[9; 32]));
-        assert_ne!(base, digest(&original, "pgen1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &[10; 32]));
+        assert_eq!(
+            base,
+            witness_digest(&fresh, "pgen1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &[9; 32])
+        );
+        assert_ne!(
+            base,
+            witness_digest(&original, "pgen1:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", &[9; 32])
+        );
+        assert_ne!(
+            base,
+            witness_digest(&original, "pgen1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &[10; 32])
+        );
     }
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(32))]
@@ -505,7 +511,23 @@ mod tests {
         bad_payload.write_cursor = edge_cursor;
         bad_payload.arm = EvidenceArmV1::GraphArm;
         assert!(witness
-            .subject(&conn, &frozen, &scope, &stored_edge, &bad_payload, &generation, 0)
+            .subject(
+                &conn,
+                &frozen,
+                &scope,
+                &stored_edge.artifact_revision_id,
+                || super::super::ranked::authorize_stored_subject(
+                    &conn,
+                    &stored_edge,
+                    bad_payload.artifact_class,
+                    bad_payload.write_cursor,
+                    &frozen,
+                )
+                .map(|_| ()),
+                &bad_payload,
+                &generation,
+                0,
+            )
             .is_err());
 
         // (c) Post-subject generation unavailability refuses MintWitness::finish.
@@ -526,7 +548,27 @@ mod tests {
         ok_payload.write_cursor = edge_cursor;
         ok_payload.arm = EvidenceArmV1::TextEdge;
         witness.before_subject(&conn, &frozen, &scope, FusionOwnership::CanonicalEdge).unwrap();
-        witness.subject(&conn, &frozen, &scope, &stored_edge, &ok_payload, &generation, 0).unwrap();
+        witness
+            .subject(
+                &conn,
+                &frozen,
+                &scope,
+                &stored_edge.artifact_revision_id,
+                || {
+                    super::super::ranked::authorize_stored_subject(
+                        &conn,
+                        &stored_edge,
+                        ok_payload.artifact_class,
+                        ok_payload.write_cursor,
+                        &frozen,
+                    )
+                    .map(|_| ())
+                },
+                &ok_payload,
+                &generation,
+                0,
+            )
+            .unwrap();
         assert!(witness.finish(&conn, &frozen, &scope, &missing_gen).is_err());
 
         // (d) Phased pre/post edge write race between begin and before_subject/finish refuses.

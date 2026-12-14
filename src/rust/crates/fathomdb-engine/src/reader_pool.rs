@@ -216,7 +216,7 @@ pub(crate) enum ReaderRequest {
     /// the writer connection. It shares the snapshot-local filter validation of
     /// the hybrid search path.
     SearchProjectedText {
-        collapse: Option<crate::CollapseOptions>,
+        collapse: Option<crate::collapse::CollapseOptions>,
         query: String,
         name: String,
         filter: Option<Box<SearchFilter>>,
@@ -408,7 +408,7 @@ impl ReaderRequest {
         limit: usize,
         view: ReadView,
         respond: SyncSender<ProjectedTextReaderResponse>,
-        collapse: Option<crate::CollapseOptions>,
+        collapse: Option<crate::collapse::CollapseOptions>,
     ) -> Self {
         Self::SearchProjectedText {
             collapse,
@@ -648,7 +648,7 @@ pub(crate) type ReaderResponse = Result<
         Vec<ArmDegradation>,
         Option<Vec<SnippetV1>>,
         Option<crate::ce_observation::CeObservations>,
-        Option<crate::GroupingDiagnostics>,
+        Option<crate::collapse::GroupingDiagnostics>,
     ),
     SearchReaderError,
 >;

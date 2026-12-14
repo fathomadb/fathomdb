@@ -466,10 +466,53 @@ fn grouped_route_matrix_covers_all_supported_and_refused_sdk_operations() {
     );
     assert_eq!(
         engine
-            .search_expand_frozen("matrixneedle", &active_frozen, 1, expand_opt)
+            .search_expand_frozen("matrixneedle", &active_frozen, 1, expand_opt.clone())
             .unwrap_err()
             .kind(),
         ErrorKind::InvalidArgument
+    );
+
+    // Frozen authentication precedence: malformed and stale contexts refuse FrozenRead before collapse refusal.
+    let mut malformed_frozen = active_frozen.clone();
+    malformed_frozen.token = "fdbfc1.invalid".to_string();
+    assert_eq!(
+        engine
+            .search_expand_frozen("matrixneedle", &malformed_frozen, 1, expand_opt.clone())
+            .unwrap_err()
+            .kind(),
+        ErrorKind::FrozenRead
+    );
+    let stale_frozen = engine
+        .freeze_read_context(
+            &ReadContextV1::new(ReadView::default(), SearchFilter::default()).unwrap(),
+        )
+        .unwrap();
+    engine
+        .write(&[PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+            logical_id: Some("m3-drift".into()),
+            kind: "chunk".into(),
+            body: r#"{"title":"matrixneedle drift"}"#.into(),
+            source_id: SourceId::new("route-matrix").unwrap(),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(BTreeMap::from([(
+                "parent".into(),
+                PropertyValue::String("z".into()),
+            )])),
+            provenance: WriteProvenanceV1::canonical(
+                ArtifactRevisionId::new("m3-r1").unwrap(),
+                SourceVersionId::new("v3").unwrap(),
+            ),
+        })])
+        .unwrap();
+    assert_eq!(
+        engine
+            .search_expand_frozen("matrixneedle", &stale_frozen, 1, expand_opt)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::FrozenRead
     );
 
     // 3. Active-only refusals (include_superseded / include_inactive) across all 5 supported routes.

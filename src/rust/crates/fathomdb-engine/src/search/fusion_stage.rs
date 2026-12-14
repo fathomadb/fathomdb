@@ -68,7 +68,7 @@ impl SearchOriginCapture for NoEvidenceCapture {
         Vec<ArmDegradation>,
         Option<Vec<SnippetV1>>,
         Option<crate::ce_observation::CeObservations>,
-        Option<crate::GroupingDiagnostics>,
+        Option<crate::collapse::GroupingDiagnostics>,
     );
 
     fn finish(
@@ -85,7 +85,7 @@ impl SearchOriginCapture for NoEvidenceCapture {
         degradations: Vec<ArmDegradation>,
         snippets: Option<Vec<SnippetV1>>,
         ce_observations: Option<crate::ce_observation::CeObservations>,
-        grouping: Option<crate::GroupingDiagnostics>,
+        grouping: Option<crate::collapse::GroupingDiagnostics>,
     ) -> Result<Self::Output, SearchReaderError> {
         Ok((
             cursor,
@@ -282,7 +282,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
     snippet: Option<&SnippetOptions>,
     graph_options: Option<&GraphArmOptions>,
     ce_options: Option<&crate::ce_observation::CeSearchOptions>,
-    collapse: Option<&crate::CollapseOptions>,
+    collapse: Option<&crate::collapse::CollapseOptions>,
     status_cache: &projection_generation::ProjectionGenerationStatusCache,
     status_slot: projection_generation::StatusCacheConnectionSlot,
     attribution: &Arc<WalAttributionCollector>,
@@ -540,7 +540,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
             let contributions = grouped
                 .contributions
                 .as_ref()
-                .ok_or_else(|| SearchReaderError::Evidence(crate::EngineError::Storage))?;
+                .ok_or_else(|| SearchReaderError::Evidence(crate::errors::EngineError::Storage))?;
             let per_hit = grouped
                 .hits
                 .iter()

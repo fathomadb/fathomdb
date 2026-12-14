@@ -26,6 +26,16 @@ reported actuation
 reported actuation::tests
 reported ce_observation
 reported ce_observation::tests
+reported collapse
+reported collapse::arena
+reported collapse::ce
+reported collapse::eligibility
+reported collapse::hydrate
+reported collapse::keys
+reported collapse::query
+reported collapse::sources
+reported collapse::tests
+reported collapse::witness
 reported consolidation
 reported context_pack
 reported cuda_pool_observation
@@ -59,9 +69,12 @@ reported physical_reader_admission
 reported physical_erasure::tests
 admitted errors
 governed evidence
+governed evidence::authority
 governed evidence::codec
 governed evidence::graph
 governed evidence::ranked
+governed evidence::witness
+reported evidence::witness::tests
 reported evidence::tests
 reported evidence_pack
 reported evidence_pack::codec
@@ -101,6 +114,7 @@ reported operator
 reported operator::data_plane
 reported operator::migrate
 reported packed_vector
+reported packed_vector::grouped
 reported packed_vector::tests
 reported pagination
 reported pagination::tests
@@ -126,6 +140,7 @@ reported reader_pool::historical_property_lifecycle_tests
 governed reader_transaction
 reported record_lifecycle
 reported rerank
+reported rerank::grouped
 reported rerank::observed
 reported rerank::tests
 admitted root
@@ -289,10 +304,14 @@ admit-type errors EngineError::Evidence evidence EvidenceErrorV1
 admit-type errors EngineError::GraphExpansion graph_expand::types GraphExpansionErrorV1
 local-macro identity caller_identity_newtype 7294cc907f93c51b
 unparsed-macro actuation::tests <module> proptest ddd003ceb259de46
+unparsed-macro collapse::tests <module> proptest 30fb13e48ebeaac9
+unparsed-macro collapse::tests <module> proptest 5bd1bfb2f5769490
+unparsed-macro collapse::tests <module> proptest ab741b28e403bdab
 # Passive observation encoding only; preserve the lossless-u64 property oracle.
 unparsed-macro cuda_pool_observation::tests <module> proptest 1b1e1d90698cb78d
 unparsed-macro data_plane_integrity_cursor::proptest_cursor <module> proptest 835e577f97021f04
 unparsed-macro evidence::tests <module> proptest 174c5b885c19479e
+unparsed-macro evidence::witness::tests <module> proptest 3d65f30200ee159b
 unparsed-macro frozen_read::tests <module> proptest 81ed53be41c8e4d9
 unparsed-macro packed_vector::tests <module> proptest 3c28ba8bfccd54ba
 unparsed-macro pagination::tests <module> proptest b18a9c1d1a2ce7f9

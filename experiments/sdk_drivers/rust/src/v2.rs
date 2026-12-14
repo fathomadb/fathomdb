@@ -1427,7 +1427,7 @@ fn execute_shared_op_on_engine(
                 sf.attributes = attrs;
                 Some(sf)
             };
-            let opts = ProjectedTextSearchOptions { filter, view, limit };
+            let opts = ProjectedTextSearchOptions { collapse: None, filter, view, limit };
             for _ in 0..warmup_count {
                 engine
                     .search_projected_text(&query.text, &name, opts.clone())
@@ -1543,7 +1543,7 @@ fn execute_shared_op_on_engine(
                 .map_err(|m| DriverError::protocol(&m))? as usize;
             let depth = parse_neutral_u64(&args["depth"], "arguments.depth")
                 .map_err(|m| DriverError::protocol(&m))? as u32;
-            let opts = SearchExpandOptions { search_limit: limit, view: None };
+            let opts = SearchExpandOptions { collapse: None, search_limit: limit, view: None };
             for _ in 0..warmup_count {
                 engine
                     .search_expand_frozen(&query.text, frozen, depth, opts.clone())
@@ -1694,7 +1694,7 @@ fn execute_shared_op_on_engine(
                 .map_err(|m| DriverError::protocol(&m))? as usize;
             let depth = parse_neutral_u64(&args["depth"], "arguments.depth")
                 .map_err(|m| DriverError::protocol(&m))? as u32;
-            let opts = SearchExpandOptions { search_limit: limit, view: Some(view) };
+            let opts = SearchExpandOptions { collapse: None, search_limit: limit, view: Some(view) };
             for _ in 0..warmup_count {
                 graph::search_expand(engine, &query.text, depth, None, opts.clone())
                     .map_err(|e| DriverError::sdk(&e))?;

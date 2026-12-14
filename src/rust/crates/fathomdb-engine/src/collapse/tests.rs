@@ -772,34 +772,40 @@ fn diverse_ce_admission_keeps_vector_membership_preference_on_equal_fused_scores
     engine.close().unwrap();
 }
 
-fn lexical_contract_store(name: &str) -> (tempfile::TempDir, crate::Engine, rusqlite::Connection) {
-    use crate::{ProjectionRole, ProjectionSpec, PropertyEntityClass, TestEmbedderChoice};
-    use std::{collections::BTreeSet, sync::Arc};
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join(format!("{name}.sqlite"));
-    let engine = crate::Engine::open_with_test_choice_for_test(
-        &path,
-        TestEmbedderChoice::Caller(Arc::new(fathomdb_embedder::NoopEmbedder::default())),
-    )
-    .unwrap()
-    .engine;
-    let spec = |entity_class| ProjectionSpec {
-        name: "parent".into(),
-        roles: BTreeSet::from([ProjectionRole::Filterable]),
-        source: None,
-        fts: None,
-        vector: None,
-        entity_class,
-    };
-    engine
-        .configure_projections(
-            &[spec(PropertyEntityClass::Node), spec(PropertyEntityClass::Edge)],
-            &[],
+#[cfg(test)]
+mod store_helpers {
+    pub(super) fn lexical_contract_store(
+        name: &str,
+    ) -> (tempfile::TempDir, crate::Engine, rusqlite::Connection) {
+        use crate::{ProjectionRole, ProjectionSpec, PropertyEntityClass, TestEmbedderChoice};
+        use std::{collections::BTreeSet, sync::Arc};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("{name}.sqlite"));
+        let engine = crate::Engine::open_with_test_choice_for_test(
+            &path,
+            TestEmbedderChoice::Caller(Arc::new(fathomdb_embedder::NoopEmbedder::default())),
         )
-        .unwrap();
-    let connection = rusqlite::Connection::open(path).unwrap();
-    (dir, engine, connection)
+        .unwrap()
+        .engine;
+        let spec = |entity_class| ProjectionSpec {
+            name: "parent".into(),
+            roles: BTreeSet::from([ProjectionRole::Filterable]),
+            source: None,
+            fts: None,
+            vector: None,
+            entity_class,
+        };
+        engine
+            .configure_projections(
+                &[spec(PropertyEntityClass::Node), spec(PropertyEntityClass::Edge)],
+                &[],
+            )
+            .unwrap();
+        let connection = rusqlite::Connection::open(path).unwrap();
+        (dir, engine, connection)
+    }
 }
+use store_helpers::lexical_contract_store;
 fn lexical_node(id: &str, body: &str) -> crate::PreparedWrite {
     crate::PreparedWrite::Node {
         kind: "chunk".into(),

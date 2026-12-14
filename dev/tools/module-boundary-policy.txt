@@ -35,6 +35,7 @@ reported collapse::keys
 reported collapse::query
 reported collapse::sources
 reported collapse::tests
+reported collapse::tests::store_helpers
 reported collapse::witness
 reported consolidation
 reported context_pack

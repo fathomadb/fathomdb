@@ -163,7 +163,7 @@ fn overflowing_grouped_result_refuses_before_native_conversion_and_encoder_entry
 }
 
 #[test]
-fn real_db_large_grouped_bodies_below_core_cap_refuse_before_converter_and_release_phase() {
+fn real_db_large_grouped_bodies_under_core_cap_refuse_before_converter_and_release_phase() {
     let dir = tempfile::tempdir().unwrap();
     let engine =
         Engine::open_with_choice(dir.path().join("large-bodies.sqlite"), EmbedderChoice::None)

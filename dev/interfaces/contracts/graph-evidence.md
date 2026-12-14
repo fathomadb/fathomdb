@@ -176,3 +176,24 @@ TypeScript and private JSON use canonical decimal strings. Existing Python
 conversion from new mapping outputs. Rust/Python use snake_case and TypeScript
 camelCase. MCP intentionally adds no tool or mode: fetch omits the locator and
 may shorten bodies, so its records are unsuitable as exact helper input.
+
+## Bounded grouping under frozen and evidence authority (0.8.37 candidate)
+
+`FrozenSearchOptions` and `EvidenceSearchRequestV1` accept optional `collapse`
+(`CollapseOptions`: `collapse_by`, `max_per_group` `1..=100`, default `1`) under
+the active-only `grouped_v1` policy (`ADR-0.8.37`). Active `FrozenReadContextV1`
+contexts remain reusable across different grouping options; `collapse` belongs
+to the individual search request, not the eligibility token. Grouped requests
+with `include_superseded = true` or `include_inactive = true`, or combined with
+`use_graph_arm = true`, `graph.search_expand`, or `search_expand_frozen`, refuse
+`InvalidArgument` (preserving `FrozenReadContextV1` authentication precedence on
+frozen wrappers).
+
+Grouped `search_with_evidence` reuses same-reader phased `EvidenceNode` and
+edge `EvidenceGraph` checks to enrich the private engine-only sequence witness
+(`GroupingDiagnostics::same_grouped_sequence`, omitted from wire/serde/Debug).
+If stronger witness proof is unavailable (e.g., partition drift), the witness is
+cleared to `None` rather than falling back to a physical-only proof, preserving
+ordinary SDK mint/error behavior while failing closed in grouped MCP replay.
+`EvidenceRefV1` retains its `<= 2,048 B` grammar and guarantees internal buffer
+capacity `<= 2,048 B` without adding any public helper.

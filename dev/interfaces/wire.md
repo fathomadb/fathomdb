@@ -166,3 +166,19 @@ integers. Input and output source-map semantics are owned by
 [graph-evidence](contracts/graph-evidence.md#stateless-exact-evidence-packaging-0837-candidate).
 No stored schema, frozen authority token, evidence reference grammar or MCP
 wire operation changes.
+
+## Bounded grouping private transport and witness omission (0.8.37 candidate)
+
+Private PyO3/NAPI search routes append optional closed `collapse_json`
+(`<= 32 KiB` pre-serde, `#[serde(deny_unknown_fields)]`, `collapse_by` +
+optional `max_per_group` `1..=100`) and return optional `grouping_json` when
+grouping is active. Absence preserves existing wire payloads unchanged. Shared
+`16 MiB` pre-copy phase admission covers retained Rust owners, native/host
+copies, and JSON staging across PyO3, NAPI, and owned-stdio MCP (`F = I + P + 34`,
+`3F + 3*min(F, 2 MiB)`).
+
+No Schema `41` table, `FrozenReadContextV1` token field, `fdbev1.` grammar, or
+governed engine verb changes. `EvidenceRefV1` guarantees internal allocation
+capacity `<= 2,048 B`. The private 32-byte `GroupingDiagnostics` sequence
+witness is strictly Rust-internal (`#[serde(skip)]`) and never appears on any
+native, Python, TypeScript, or MCP wire surface.

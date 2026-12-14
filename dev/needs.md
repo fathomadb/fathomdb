@@ -284,7 +284,7 @@ systems:
   artifact-body spans or packaging with authorization or answer quality. The
   stateless helper remains independent of grouped retrieval.
 - **N37-GROUP (Slice 40B — O4 group-aware bounded grouping, shipped):** Callers
-  need useful group diversity over typed declared property keys (`GroupBySpec`,
+  need useful group diversity over typed declared property keys (`CollapseOptions`,
   active-only CPV authority, bounded key/candidate memory, truthful
   `domain_complete` / `stop_reason` / `source_domains_complete` completion)
   before arm/fusion/CE truncation, without claiming unconditional exhaustive

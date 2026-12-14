@@ -1,6 +1,6 @@
 ---
 title: FathomDB 0.8.37 Slice 60 Status & Empirical Checkpoint Receipts
-status: EXECUTED_PENDING_REVIEW
+status: COMPLETE_ON_RELEASE_BRANCH
 target_release: 0.8.37
 date: 2026-12-14
 ---

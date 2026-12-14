@@ -368,7 +368,7 @@ owns names, bounds, errors and the intentional MCP refusal.
 ## Group-aware bounded grouping (0.8.37, Slice 40B)
 
 [`ADR-0.8.37-group-aware-bounded-grouping.md`](../adr/ADR-0.8.37-group-aware-bounded-grouping.md)
-governs opt-in `GroupBySpec` bounded grouping across lexical, vector, fusion,
+governs opt-in `CollapseOptions` (`collapse`) bounded grouping across lexical, vector, fusion,
 and CE reranking stages (`collapse/`, `packed_vector/grouped.rs`,
 `rerank/grouped.rs`). Grouping resolves keys against active-only
 `canonical_property_values` for declared filterable property keys (requiring at

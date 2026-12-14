@@ -766,7 +766,7 @@ claims are separate measured outcomes, not this capability's acceptance gate.
 
 ### Slice 40B — O4 group-aware bounded grouping
 
-- **R37-GROUP** (`N37-GROUP`): Support opt-in `GroupBySpec` bounded grouping
+- **R37-GROUP** (`N37-GROUP`): Support opt-in `CollapseOptions` (`collapse`) bounded grouping
   over declared typed property keys (active-only CPV authority, at least one
   reachable filterable class, distinct missing-key singletons, locked numeric /
   boolean / `-0.0` identity) before lexical, vector, fusion, and CE truncation

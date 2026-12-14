@@ -27,9 +27,9 @@ profiling and empirical checkpoint receipts.
   Added `ce_observations` (`ceObservations`) and `ce_windows` (`ceWindows`,
   `CeWindowOptions` with `1..=4` original UTF-8 byte windows and a `1..=160`
   whole-query pair budget) plus eight typed CE receipt/control carriers
-  (`CeHitObservation`, `CeObservations`, `CePoolSummary`, `CeScoreStatus`,
-  `CeSearchOptions`, `CeWindowOptions`, `CeWinnerSpan`, and related status
-  carriers) across Rust, Python, and TypeScript ordinary, frozen, and evidence
+  (`CeHitObservation`, `CeObservations`, `CePhase`, `CePoolSummary`,
+  `CeScoreStatus`, `CeSearchOptions`, `CeWindowOptions`, and `CeWinnerSpan`)
+  across Rust, Python, and TypeScript ordinary, frozen, and evidence
   search routes. Reports finite raw logits, explicit inference/fallback status
   (`model_unavailable` when `default-reranker` is absent), full pre-limit phase
   populations, deterministic earliest-span ties, and exact body/revision

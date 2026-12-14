@@ -604,7 +604,7 @@ and activation evidence remain in their release plans and Git history.
   No governed Engine operation, storage schema, projection, or read admission
   path is added.
 - **O4 group-aware bounded grouping (Slice 40B, `ADR #107`):** Opt-in
-  `GroupBySpec` inserts bounded group-diverse collectors (`collapse/`,
+  `CollapseOptions` (`collapse`) inserts bounded group-diverse collectors (`collapse/`,
   `packed_vector/grouped.rs`, `rerank/grouped.rs`) before lexical, vector,
   fusion, and CE cutoffs over active-only `canonical_property_values` keys with
   at least one reachable filterable class, keeping ungrouped paths unchanged,

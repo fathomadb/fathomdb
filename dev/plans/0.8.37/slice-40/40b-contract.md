@@ -301,3 +301,20 @@ hash. Platform/all-feature gaps remain explicit qualification cells in70; Linux
 Apple-only objc2 and unavailable nvcc cannot be claimed green. Close40B only
 with actual passing test IDs, resource receipts and review disposition. No
 quality/attribution promotion or publication follows from closure.
+
+## Reviewed continuation and native admission refinement
+
+The [continuation lock](40b-continuation-lock.md) and
+[binding byte ledger](40b-binding-byte-ledger.md) specify the approved scope's
+exact physical-list and shared output-admission obligations. Record these in
+ADR107 and the surface lock before their RED tests/runtime. The only additional
+Rust public contract is a passive doc-hidden GroupingDiagnostics value comparator;
+there is no extra operation, exported type, native/wire field or tuning knob.
+Original-ref validation reuses same-reader authenticated mint checks and never
+adds full-source resolver calls to paging. Additional proof absence is unusable
+comparison state, not broader SDK authorization or a physical-only fallback.
+
+Independent design reviews approve both refinements. Their runtime behavior,
+error/checkpoint equivalence, source/bridge/frame caps and mutation witnesses
+remain unproved until the specified RED-to-GREEN implementation and code review.
+Budgets and the owner pause after both40 parts are unchanged.

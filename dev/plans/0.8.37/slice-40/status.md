@@ -14,7 +14,7 @@ capability, test pass or campaign result is claimed by activation.
 | Part | Current work | Boundary |
 | --- | --- | --- |
 | 40A | COMPLETE_ON_RELEASE_BRANCH at `4874b7ac1a`; replacement full exited 0; worktree removed | Independently shipped locally; no further 40A full authorized |
-| 40B | PAUSED_AT_OWNER_SESSION_HANDOFF (`a663c7765`); clean core `f713e2abb`, 26 staged uncommitted binding paths (`ecb4ce884` + verified patch), MCP unstarted; adversarial parallel continuation plan locked | Partial, unreviewed/unqualified overall; no full or campaign run; active continuation worktrees under `/mnt/data/worktrees/` |
+| 40B | COMPLETE_ON_RELEASE_BRANCH at `13b91d98f7` (qualified `f8de835b7`; 4 adversarial reviews APPROVED, full verifier exit 0: 69/70 PASS / 1 canonical SKIP / 0 FAIL / 0 excluded in 37m 26.5s, 2-core 3x2 PASS, CE NAPI 11/11 PASS) | Merged locally on `dev/0.8.37` (seq-435); worktree removal deferred per owner no-`rm` rule |
 
 Removed40A checkout: `/home/coreyt/.codex/worktrees/s40a/fathomdb`. Coordinator checkout:
 `/mnt/data/worktrees/fathomdb-0.8.37`. One writer per checkout; read-only reviewers
@@ -176,3 +176,24 @@ All adjustments are now recorded in [Slice 40 plan](plan.md),
 accounting remains unchanged (**44m/240m used, 196m remaining, 75m reserved,
 121m unreserved**); no code, build, full verifier, or campaign work has started.
 Paused awaiting go-ahead to launch Pre-wave Setup and Wave 1.
+
+## Slice 40B completion and closeout — seq-435 / seq-436
+
+- Executed three-track parallel continuation under `/mnt/data/worktrees/`
+  (`s40b-core` `5b96dcda1`, `s40b-bindings` `fccc366d1`, `s40b-mcp` `8621a538c`),
+  integrated cleanly in `s40b-integ`, and passed all 4 independent read-only
+  adversarial reviews (Core, Bindings, MCP after FIX-1, Cross-Seam after
+  module-boundary and `search_expand_frozen` auth-precedence fixes).
+- Qualified candidate `f8de835b7bcc90f7aabc7193a07f8bbe7763ea12` passed the
+  detached full verifier with exact waited OS exit `0` (`69/70` suites passed,
+  `1` canonical opt-in skip, `0` failed, `0` excluded, `2246.54s`, AC-036/037/
+  050a/050c clean; raw log at
+  `/mnt/data/fathomdb/0.8.37/slice-40b-qualification/f8de835b7bcc90f7aabc7193a07f8bbe7763ea12/verifier/rawverify.log`),
+  actual 2-core low-core concurrency (`taskset -c 0,1`, 3x2 PASS), and
+  CE-enabled NAPI (`default-embedder,default-reranker`, 11/11 PASS,
+  `SHA256 3077165ea4d453469de9255160a583bcc0b826b621e60bbe079fd13f2ad2d7f1`).
+- Merged to `dev/0.8.37` at `13b91d98f7c36ee90b09624d256d63e030333ff9`
+  (`seq-435`). Owner `seq-436` lifts the `seq-431` post-Slice-40 hold and
+  authorizes Slices 50/60/70 through pre-publish CI readiness while holding
+  actual `v0.8.37` publish/tag for owner review. Worktree directory deletion is
+  deferred per owner no-`rm` constraint.

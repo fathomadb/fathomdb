@@ -1,6 +1,6 @@
 {
   "release": "0.8.37",
-  "release_kind": "Slices10/20/30 and Slice40A complete locally; Slice40B paused at handoff with adversarially reviewed parallel continuation plan on /mnt/data/worktrees; later slices/publication held.",
+  "release_kind": "Slices 10/20/30/40 (40A+40B) complete locally on dev/0.8.37; Slices 50/60/70 authorized through pre-publish CI readiness (seq-436); actual publish/tag held.",
   "board": "dev/plans/runs/STATUS-0.8.37.md",
   "plan": "dev/plans/0.8.37/plan.md",
   "master": "dev/plans/0.8.37/plan.md",
@@ -57,7 +57,7 @@
       "depends_on": [
         20
       ],
-      "status": "IN_PROGRESS",
+      "status": "COMPLETE_ON_RELEASE_BRANCH",
       "design_refs": [
         "dev/plans/0.8.37/plan.md",
         "dev/plans/0.8.37/research/group-aware-bounded-grouping.md",
@@ -69,7 +69,8 @@
         "dev/plans/0.8.37/slice-40/40b-continuation-lock.md",
         "dev/plans/0.8.37/slice-40/40b-binding-byte-ledger.md",
         "dev/plans/0.8.37/slice-40/40b-execution-plan-review.md"
-      ]
+      ],
+      "sha": "13b91d98f7c36ee90b09624d256d63e030333ff9"
     },
     {
       "slice": 50,
@@ -78,7 +79,7 @@
       "depends_on": [
         10
       ],
-      "status": "NOT_STARTED",
+      "status": "IN_PROGRESS",
       "design_refs": [
         "dev/plans/0.8.37/plan.md",
         "dev/plans/0.8.37/research/cpu-audit.md",
@@ -122,12 +123,11 @@
   ],
   "landed": [],
   "remaining_ladder": [
-    40,
     50,
     60,
     70
   ],
-  "next_slice": 40,
+  "next_slice": 50,
   "decisions": {
     "ruled": [
       {
@@ -289,6 +289,14 @@
         "source": "dev/steward/steward-ledger.jsonl seq-434",
         "topic": "Wrap this session and preserve partial40B; all jobs stopped; seq-431 after40 pause unchanged",
         "adds_budget_or_full_run_exception": false,
+        "publication_authorized": false
+      },
+      {
+        "id": "G2-COMPLETE-037-PRE-PUBLISH",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-436",
+        "topic": "Lift seq-431 pause and authorize completing Slices 50, 60, and 70 through full qualification and pre-publish CI readiness; stop before actual publish/tag push for owner review",
+        "execution_authorized": true,
         "publication_authorized": false
       }
     ],
@@ -540,7 +548,7 @@
   },
   "slice40_execution": {
     "approval": "dev/steward/steward-ledger.jsonl seq-429",
-    "status": "IN_PROGRESS",
+    "status": "COMPLETE_ON_RELEASE_BRANCH",
     "independently_closable": true,
     "publication_authorized": false,
     "40A": {
@@ -577,7 +585,17 @@
       "remaining_verification_minutes_at_verifier_handoff_estimate": 72.8
     },
     "40B": {
-      "status": "PAUSED_AT_OWNER_SESSION_HANDOFF",
+      "status": "COMPLETE_ON_RELEASE_BRANCH",
+      "qualified_sha": "f8de835b7bcc90f7aabc7193a07f8bbe7763ea12",
+      "landed_sha": "13b91d98f7c36ee90b09624d256d63e030333ff9",
+      "landing_record": "dev/steward/steward-ledger.jsonl seq-435",
+      "full_gate_log": "/mnt/data/fathomdb/0.8.37/slice-40b-qualification/f8de835b7bcc90f7aabc7193a07f8bbe7763ea12/verifier/rawverify.log",
+      "full_gate_exit_code": 0,
+      "full_gate_suites": "69_PASS_1_CANONICAL_SKIP_0_FAIL_0_EXCLUDED",
+      "full_gate_elapsed_seconds": 2246.54,
+      "low_core_concurrency": "PASS_3X2_CPUS_0_1",
+      "ce_napi_qualification": "PASS_11_TESTS_0_FAIL_SHA256_3077165ea4d453469de9255160a583bcc0b826b621e60bbe079fd13f2ad2d7f1",
+      "qualification_platform": "LINUX_CPU",
       "engineering_hours": 64,
       "policy_lock_checkpoint_hours": 16,
       "policy_lock_status": "AMENDED_POLICY_APPROVED_BEFORE_MORE_RUNTIME",
@@ -601,7 +619,7 @@
       "amendment_review": "dev/plans/0.8.37/slice-40/40b-amendment-review.md",
       "private_core_checkpoint_sha": "f713e2abb907ea79cd6c4b26eee0ad32954958f2",
       "private_checkpoint_integratable": false,
-      "full_gate_pass": false,
+      "full_gate_pass": true,
       "cleanup_pending_verified_merge": true,
       "design_refinements_reviewed": [
         "private physical and evidence continuation witness",
@@ -689,9 +707,9 @@
     }
   },
   "execution_hold": {
-    "active": true,
+    "active": false,
     "after_slice": 40,
-    "source": "dev/steward/steward-ledger.jsonl seq-431",
-    "reason": "Complete approved work through Slice40, then await explicit owner instruction before Slice50 or later."
+    "source": "dev/steward/steward-ledger.jsonl seq-436",
+    "reason": "Lifted by owner seq-436 to complete Slices 50/60/70 through pre-publish readiness; actual publish/tag remains held."
   }
 }

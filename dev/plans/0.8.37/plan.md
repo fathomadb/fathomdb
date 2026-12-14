@@ -156,23 +156,18 @@ inaccessible in the current sandbox; no CUDA performance cell is proved.
 
 ## Next action and approval boundary
 
-Slices 10/20/30 are complete on the local release branch (`98c733adcb` and
-`e485ed071`), and Slice 40A is complete locally (`4874b7ac1` / `f29c2e883`,
-replacement full verifier exit 0, worktree removed). Slice 40B is paused at
-handoff `a663c7765` (clean core `f713e2abb`, 26 staged uncommitted bindings
-paths on `ecb4ce884` with verified binary patch, MCP unstarted; 44m/240m
-verification used, 196m remaining including 75m reserved for the single clean
-full verifier + focused CE/actual 2-core stress; 45m CPU campaign untouched).
-Resume 40B only using the adversarially reviewed parallel continuation plan in
-[Slice 40 plan](slice-40/plan.md) and
-[continuation plan review](slice-40/40b-execution-plan-review.md) under
-`/mnt/data/worktrees/`, then **pause after Slice 40** per `seq-431` (no Slice
-50+, R3 quality promotion, or publication).
+Slices 10/20/30 (`98c733adcb` / `e485ed071`) and Slice 40 (`40A` `4874b7ac1` +
+`40B` `13b91d98f7`, qualified `f8de835b7` exit 0: 69/70 PASS, 1 canonical skip,
+0 failed, 2-core 3x2 PASS, CE NAPI 11/11 PASS) are complete on `dev/0.8.37`
+(`seq-435`). Owner `seq-436` lifts the `seq-431` post-Slice-40 pause and
+authorizes completing **Slices 50, 60, and 70** through full qualification and
+pre-publish cross-OS CI readiness, holding actual `v0.8.37` tag push, registry
+publish, and Docs Pages deployment for owner review (`publication_authorized: false`).
 
 <!-- BEGIN GENERATED release-state:0.8.37:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 40** (`GROUPING-AND-EVIDENCE`) — Group-aware bounded O4 and mechanically gated evidence helper
+**IMMEDIATE NEXT: Slice 50** (`PRECOMPUTED-QUERY`) — Compatible no-provider query-vector input
 
-**Remaining ladder:** 40 → 50 → 60 → 70. **Owner-directed stop after Slice 40:** Complete approved work through Slice40, then await explicit owner instruction before Slice50 or later. (source: `dev/steward/steward-ledger.jsonl seq-431`).<!-- END GENERATED release-state:0.8.37:plan-immediate-next -->
+**Remaining ladder:** 50 → 60 → 70.<!-- END GENERATED release-state:0.8.37:plan-immediate-next -->
 
 ## Subsequent slice plan locks — seq-427
 

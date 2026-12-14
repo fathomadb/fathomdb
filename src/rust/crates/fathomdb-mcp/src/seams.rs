@@ -24,6 +24,8 @@ struct State {
     admitted_held: BTreeMap<String, usize>,
     progress_bursts: BTreeMap<String, u32>,
     search_routes: [usize; 2],
+    grouped_output_allocations: usize,
+    evidence_resolver_calls: usize,
     pre_enqueue: BTreeMap<String, (u64, Arc<PreEnqueueState>)>,
     next_pre_enqueue: u64,
 }
@@ -168,6 +170,18 @@ impl Seams {
         (state.search_routes[0], state.search_routes[1])
     }
 
+    /// Counts how many times grouped shaping entered owned output/DOM/text allocation
+    /// (after passing count-first `max_tokens` and shared 16 MiB ledger admission).
+    pub fn grouped_output_allocations(&self) -> usize {
+        self.state().grouped_output_allocations
+    }
+
+    /// Counts calls into the evidence full-body resolver (`resolve_evidence_many` /
+    /// `resolve_graph_evidence`). Grouped continuation replay must never increment this.
+    pub fn evidence_resolver_calls(&self) -> usize {
+        self.state().evidence_resolver_calls
+    }
+
     /// Observe one ready-to-admit attempt before permit or queue accounting.
     ///
     /// Panics if this store already has an outstanding observation. Dropping
@@ -232,6 +246,14 @@ impl Seams {
 
     pub(crate) fn before_search(&self, hybrid: bool) {
         self.state().search_routes[usize::from(hybrid)] += 1;
+    }
+
+    pub(crate) fn on_grouped_output_alloc(&self) {
+        self.state().grouped_output_allocations += 1;
+    }
+
+    pub(crate) fn on_evidence_resolver_call(&self) {
+        self.state().evidence_resolver_calls += 1;
     }
 
     pub(crate) fn before_open(&self, store: &str) {
@@ -546,6 +568,7 @@ pub fn prepare_search_page(input: &SearchPageInput) -> PreparedSearchPage {
         include_inactive: false,
         limit: input.limit,
         explain: false,
+        collapse: None,
     };
     let canonical_json = serde_json::to_string(&canonical).expect("serializes");
     PreparedSearchPage {
@@ -691,6 +714,11 @@ pub fn parse_tool_arguments_for_fuzz(tool_name: &str, raw_json: &str) -> Result<
                 if max_tokens < 256 {
                     return Err("search max_tokens below 256".to_string());
                 }
+            }
+            if let Some(collapse) = &args.collapse {
+                fathomdb_sdk::CollapseOptions::new(&collapse.collapse_by)
+                    .and_then(|c| c.with_max_per_group(collapse.max_per_group))
+                    .map_err(|err| err.to_string())?;
             }
         }
         "fetch" => {

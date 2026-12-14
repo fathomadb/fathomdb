@@ -42,6 +42,7 @@ exact UTF-8 bytes.
 | `search` | `search store=q epoch=N validity_instant=N mode=<word> hits=N completeness=<word> [kind=q] [continuation=c] [continuation_exact=false] response_id=r tokens=U/M[ cut]`. |
 | search hit | `q arm=<word> score=<x.xxx> [ce=<x.xxx>] [anchor=<word>] [cut] [kind=q] [src=q] [hl=a-b,…] [scored_bytes=N] \| <snippet>` (whole anchor omitted; empty highlights `hl=[]`). |
 | explanations | Indented (2 spaces) `explain: j` after hit (per-hit JSON); `explanation: j` once for trace or unavailable status. |
+| grouping | `grouping: j` once after hit/explanation lines when `collapse` was requested (omitted when ungrouped; never carries private witness fields). |
 | `fetch` | Header (`store/epoch/validity/items/[state=j]/tokens`), then `record q kind=q bytes=N[ cut][ rev=q]` + LF + exact `N` UTF-8 bytes + framing LF. |
 | `fetch` item error | `error q <class>/<code> message=q remedy=q [candidates=j] [detail=q] [busy=j]`. |
 | `expand` | Header + ordered `q kind=q hop=N edge=q[ cut] \| <body>` + degradation + hints. |
@@ -77,6 +78,7 @@ path below in structured mode (`ref` = serde name of reference fields):
 | `orient` coverage | `vector_coverage.{status,population,profile.{key,name,revision,dimension},records,known_records,unknown_records,truncated_known_records,known_body_bytes,unrepresented_known_bytes,unattributed_heads,reason,truncated_known_share.{numerator,denominator},unrepresented_known_byte_share.{numerator,denominator}}` | Compact `coverage: j` line |
 | `search` & hits | `mode`, `response_id`, `completeness`, `continuation`, `continuation_exact`, `frozen_context`; `results[].{ref,kind,snippet,snippet_cut,snippet_anchor,scored_bytes,highlights[][],source_id,score,arm,ce_score,evidence_ref,artifact_revision_id}` | Header + ordered hit rows |
 | `explanation` | `explanation.trace.{query_chars,k,rerank_depth,pool_n,alpha,use_graph_arm,recency,embedder_id,ce_active,vector_hits,text_hits,graph_hits,dropped_edge_hits}`; `explanation.per_hit[].{ref,arm,vector_rank,text_rank,graph_rank,fused_score,ce_score,blended}`; `explanation.{status,reason}` | Compact JSON lines |
+| `grouping` | `grouping.{schema_version,policy_id,max_per_group,returned_rows,returned_groups,selection_pruned,source_domains_complete}`; `grouping.sources[].{source,eligible_observations,retained_candidates,resident_groups,domain_complete,stop_reason}`; `grouping.stages[].{stage,considered,retained,resident_groups,pruned}` | Compact `grouping: j` line (present only when `collapse` active; no private witness fields) |
 | `fetch` | `items[].{ref,record.{kind,body,body_cut,artifact_revision_id?,source_id?,source_version_id?,source_revision_id?,evidence_text?,canonical_source_hash?,artifact_class?,source_lifecycle_state?}}` or `items[].{ref,error}` | Framed UTF-8 body / error row |
 | `expand` / `feedback` | `complete`, `bound`, `frozen_context`, `targets[].{ref,kind,hop_count,terminal_edge_kind,body,body_cut,artifact_revision_id,graph_evidence_ref,terminal_edge_artifact_revision_id,terminal_edge_evidence_ref}`; `status`, `reason` | Header + target rows / status |
 | `actuate` / `put_latest_state` | `operation_id`, `request_sha256`, `outcome`, `affected_revision_ids[]`, `resulting_write_boundary`, `resulting_dependency_generation`, `pending_projection_write_cursors[]` | Compact actuation receipt |
@@ -117,14 +119,26 @@ Closed enums: `action` (`fetch | search | none`), `mode` (`text | hybrid`),
    (`text | hybrid`), `kind`, `source_type`, `status`, `created_after`,
    `attributes` (`{k: v}`), `as_of`, `include_superseded`, `include_inactive`,
    `limit` (`1..=100`, default `10`), `max_tokens` (`>= 256`), `explain`,
-   `highlights`, `continuation`, plus frozen-evidence `freeze: bool` and
+   `highlights`, `continuation`, optional closed `collapse`
+   (`{collapse_by: string, max_per_group?: int 1..=100 default 1}`; `null`,
+   unknown fields, invalid names/quotas, and pairing with
+   `include_superseded: true` or `include_inactive: true` fail with
+   `invalid_request/bad_argument`), plus frozen-evidence `freeze: bool` and
    `frozen_context: string` (rejected on continuation calls). Returns
    `response_id` (`r<epoch>-<16hex>`), `results[]` (`ref` in `l:`/`h:`/`p:`,
    EP-17 snippet/anchor/cut/highlights, optional `scored_bytes`, optional
    `evidence_ref`), `completeness` (`complete | limit_reached | cut_by_budget | empty | empty_not_ready | partial`),
    `degradation`, optional `continuation` (`c<epoch>-<hash>`), optional
-   `frozen_context`, `explanation`, and `hints`. Unknown top-level args fail
-   with `invalid_request/unknown_argument` (`argument`, sorted `accepted[]`).
+   `frozen_context`, `explanation`, optional `grouping` (present only when
+   `collapse` was requested; explicit `null` for withheld vector/Hamming counts;
+   never exposes private witness state), and `hints`. Unknown top-level args
+   fail with `invalid_request/unknown_argument` (`argument`, sorted
+   `accepted[]`). On grouped searches (`grouping.policy_id == "grouped_v1"`),
+   `explanation.trace.dropped_edge_hits` counts only edge-FTS candidates
+   delivered to the grouped collector and then rejected by a node-scoped
+   attribute predicate (exact known-work `0` because grouped SQL applies
+   eligibility before delivery; this is distinct from the ungrouped legacy
+   counterfactual census and does not imply zero SQL-excluded edges exist).
 5. **`fetch(refs, as_of?, include_superseded?, include_inactive?, max_tokens?, frozen_context?, evidence_refs?, graph_evidence_refs?)`:**
    Accepts `1..=50` `l:` refs (non-`l:` -> per-item `unsupported_ref`, missing ->
    `not_found`) and/or frozen `evidence_refs` / `graph_evidence_refs` resolved

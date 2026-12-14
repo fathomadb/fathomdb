@@ -115,6 +115,13 @@ pub fn canonical_degradation(mut entries: Vec<Degradation>) -> Vec<Degradation> 
     entries
 }
 
+/// Canonical bounded grouping parameters stored with a search request.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct CanonicalCollapse {
+    pub collapse_by: String,
+    pub max_per_group: u32,
+}
+
 /// The canonical form of a search request: the arguments with defaults
 /// resolved and the validity instant left out unless the caller pinned it,
 /// so no handle is derived from the clock (MR-043.2).
@@ -136,6 +143,9 @@ pub struct CanonicalSearch {
     pub include_inactive: bool,
     pub limit: usize,
     pub explain: bool,
+    /// Optional bounded grouping parameters; omitted from serialization when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collapse: Option<CanonicalCollapse>,
 }
 
 fn is_false(value: &bool) -> bool {

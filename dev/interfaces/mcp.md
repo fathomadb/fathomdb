@@ -85,12 +85,58 @@ Enforced identically by `--check-config`, `Config::{load,from_json_str,validate}
 ## 3. Continuations, response IDs & `frozen_context`
 
 - Server-side LRU tables retain the last `256` continuations and `256` response
-  IDs per store. Unknown, evicted, cross-store, or cross-epoch handles fail with
-  `invalid_request/stale_handle` (remedy: "re-run the search").
+  IDs per `(store, scope_key)` bucket. Unknown, evicted, cross-store, or
+  cross-epoch handles fail with `invalid_request/stale_handle` on unscoped
+  stores (remedy: "re-run the search") and nondisclosing `not_found/not_found`
+  on scoped stores (`AC32-MCP-SAFETY-04`).
 - Continuation calls accept **only** `store`, `continuation`, `max_tokens`,
-  `hints`, and `highlights` (anything else -> `invalid_request/bad_argument`).
+  `hints`, and `highlights` (anything else, including `collapse` or
+  `collapse: null` -> `invalid_request/bad_argument`).
 - Standalone read-only continuations are exact within an epoch; embedded
   continuations are best-effort and emit `continuation_exact: false`.
+- **Grouped bounded continuations (`ADR-0.8.37` §§8–9):**
+  - Initial grouped search and every grouped continuation replay execute the
+    **same actual SDK route** (`search_text_only` for ordinary text, `search`
+    with graph disabled and unchanged CE behavior for ordinary hybrid, or
+    `search_with_evidence` with the original frozen context for frozen/evidence
+    requests) at fixed engine row limit `100` with canonical server snippet
+    options (`max_bytes = snippet_bytes`, `max_windows = 1`,
+    `head_bytes = snippet_head_bytes`, `highlights = true`,
+    `max_point_queries = 100`) and frozen `explain` behavior. Caller page
+    `highlights`, `hints`, and `max_tokens` are applied only after full-list
+    validation.
+  - Both initial execution and replay capture complete pre/post
+    `VisibilityStateV1` (`schema_version`, `database_id`, `generation`, `nonce`,
+    `canonical_write_boundary`, `projection_cursor`) and require exact equality
+    (`pre == post == original`).
+  - Initial admission requires an engine-minted grouped sequence witness
+    (`grouping.same_grouped_sequence(&grouping) == true`), refusing absence
+    with `conflict/state_drift` without globally invalidating a valid
+    `frozen_context`. Replay requires BOTH `same_grouped_sequence` AND exact
+    server-private streaming stable material commitment equality over the whole
+    fixed-100 list (all emitted hit fields, body length+bytes, exact score/CE
+    `f64` bits, deterministically ordered typed properties, source/revision
+    identity, grouping public fields, degradation/fallback, positional CE
+    observations, evidence artifact revisions, explanations excluding
+    `correlation_id`, and snippets/windows/spans/highlights).
+  - For grouped evidence routes, immutable original engine-minted
+    `evidence_ref`s are retained and rendered on validated replays while
+    freshly randomized refs are discarded (zero full-body resolver calls).
+    Missing/evicted original `frozen_context` or replay drift refuses under
+    scope-private stale/not-found errors without globally invalidating an
+    otherwise valid `frozen_context`. `continuation_exact: false` is preserved
+    where current MCP truthfulness requires it.
+  - **Byte bounds:** Grouped search/continuation responses enforce a shared
+    `16 MiB` request/output/owned-stdio phase envelope before allocating owned
+    output, JSON DOM, or text (`retained_owned + owned_output + 3*F + 3*min(F, 2 MiB) + scratch <= 16 MiB`,
+    where `F = I + P + 34` binds borrowed request-ID JSON bytes `I` without
+    cloning or echoing the ID into errors, `P` is exact `CallToolResult` JSON
+    bytes, and `34` is the pinned `rmcp =3.5.1` stdio framing overhead).
+    Grouped continuation state is bounded to `<= 1 MiB` per entry and
+    `<= 16 MiB` aggregate across the entire session across all `(store, scope_key)`
+    buckets with global LRU eviction and lifetime-aware `Arc` drop accounting
+    (eviction never releases bytes while an in-flight handler still owns the
+    shared allocation).
 - **Frozen contexts (`ADR-0.8.32 #103`):** Drift authority delegates exclusively
   to Schema 41 partitioned watermark validation (surviving idle close/reopen
   epoch bumps and unrelated additive/cross-scope writes). Partitioned drift

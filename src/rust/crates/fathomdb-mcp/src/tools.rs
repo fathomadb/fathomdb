@@ -7,14 +7,14 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use fathomdb_sdk::{
-    graph, read, snippet_for, ArmDegradation, EvidenceErrorReasonV1, EvidenceRefV1,
-    EvidenceResolveManyItemV1, EvidenceResolveManyRequestV1, EvidenceSearchRequestV1,
-    EvidenceSidecarEntryV1, Explanation, FrozenReadContextV1, GraphEvidenceArtifactV1,
-    GraphEvidenceRefV1, GraphEvidenceResolveRequestV1, GraphExpandRequestV1,
-    GraphExpansionDegradationCodeV1, GraphReadContextV1, GraphSeedV1, IdSpace, IdSpaceKind,
-    PerHitExplain, ReadContextV1, ReadView, SearchFilter, SearchFilterArg, SearchHit,
-    SearchOptions, SearchResult, SnippetOptions, SnippetV1, SoftFallbackBranch, TextSearchOptions,
-    TraversalDirection, VisibilityStateV1,
+    graph, read, snippet_for, ArmDegradation, CeObservations, CollapseOptions,
+    EvidenceErrorReasonV1, EvidenceRefV1, EvidenceResolveManyItemV1, EvidenceResolveManyRequestV1,
+    EvidenceSearchRequestV1, EvidenceSidecarEntryV1, Explanation, FrozenReadContextV1,
+    GraphEvidenceArtifactV1, GraphEvidenceRefV1, GraphEvidenceResolveRequestV1,
+    GraphExpandRequestV1, GraphExpansionDegradationCodeV1, GraphReadContextV1, GraphSeedV1,
+    GroupingDiagnostics, IdSpace, IdSpaceKind, PerHitExplain, ReadContextV1, ReadView,
+    SearchFilter, SearchFilterArg, SearchHit, SearchOptions, SearchResult, SnippetOptions,
+    SnippetV1, SoftFallbackBranch, TextSearchOptions, TraversalDirection, VisibilityStateV1,
 };
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -24,20 +24,30 @@ use serde_json::{Map, Value};
 use crate::bridge::{self, Answered};
 use crate::config::{Config, SearchMode};
 use crate::error::ToolError;
+use crate::grouped::{self, GroupedShapeInput, GroupedShaped};
 use crate::hints::{self, SearchPageFacts, SearchPlan};
 use crate::hooks::Hooks;
+use crate::ledger::{
+    canonical_search_owned_bytes, check_grouped_intermediate_phase,
+    compute_evidence_authority_digest, compute_frozen_token_digest, compute_stable_material,
+    count_json_bytes_bounded, grouping_diag_owned_bytes, planned_grouped_page_bytes,
+    planned_original_evidence_refs_bytes, search_run_owned_bytes, visibility_exact_eq,
+    visibility_owned_bytes, DIGEST_SCRATCH_BYTES, GROUPED_ENVELOPE_BYTES,
+    GROUPED_OUTPUT_SCRATCH_BYTES, MAX_GROUPED_ENTRY_BYTES,
+};
 use crate::output::{
     Budget, CoverageOut, Degradation, EmbeddingReadinessOut, Envelope, ExpandOutput,
-    ExplanationOut, FeedbackOutput, FeedbackStatus, FetchItem, FetchOutput, Hit, ListStoresOutput,
-    ModeWord, NotRecordedReason, OrientOutput, PerHitOut, ProjectionDenseRow, ProjectionRow,
-    ProjectionStatusOut, Readiness, RecordOut, SearchOutput, StoreRow, StoreStateOut, Target,
-    TraceOut, Unavailable, UnavailableWord, UseStoreOutput,
+    ExplanationOut, FeedbackOutput, FeedbackStatus, FetchItem, FetchOutput, GroupingOut, Hit,
+    ListStoresOutput, ModeWord, NotRecordedReason, OrientOutput, PerHitOut, ProjectionDenseRow,
+    ProjectionRow, ProjectionStatusOut, Readiness, RecordOut, SearchOutput, StoreRow,
+    StoreStateOut, Target, TraceOut, Unavailable, UnavailableWord, UseStoreOutput,
 };
-use crate::registry::{Admission, Cancel, ProgressFn, Registry, StoreGuard};
+use crate::registry::{Admission, Cancel, ProgressFn, Registry, StoreGuard, StorePolicy};
 use crate::session::{
-    fold_response_refs, Continuation, FrozenEntry, ResponseContext, ResponseLookup, Session,
+    fold_response_refs, Continuation, FrozenEntry, GroupedState, GroupedStateLease,
+    ResponseContext, ResponseLookup, Session,
 };
-use crate::shape::{self, CanonicalSearch};
+use crate::shape::{self, CanonicalCollapse, CanonicalSearch};
 
 /// The engine's ranked-result cap (`MAX_RANKED_LIMIT`).
 pub(crate) const MAX_RANKED: usize = 100;
@@ -66,6 +76,9 @@ pub(crate) struct Ctx<'a> {
     /// Fires when the client cancels the call; a queued call then leaves
     /// the queue.
     pub(crate) cancel: Cancel,
+    /// Exact JSON-encoded byte length `I` of borrowed `context.id` for `search`
+    /// calls (`None` if the request ID alone exceeded 16 MiB).
+    pub(crate) request_id_json_bytes: Option<usize>,
 }
 
 /// A successful result: structured content and its text rendering.
@@ -78,6 +91,10 @@ pub(crate) struct Rendered {
     /// `put_latest_state`) do not accept `max_tokens` and must not turn a
     /// committed receipt or full orientation payload into a post-hoc error.
     pub(crate) enforce_max_tokens: bool,
+    /// When `true`, `text` is already the exact compact JSON serialization of
+    /// `structured` (produced once after count-first grouped admission), so the
+    /// protocol edge moves it directly without re-serializing `structured`.
+    pub(crate) pre_serialized_structured: bool,
 }
 
 impl Rendered {
@@ -146,6 +163,22 @@ pub struct CeWindowArgs {
     pub max_total_pairs: u32,
 }
 
+fn default_max_per_group() -> u32 {
+    1
+}
+
+/// Closed bounded grouping controls (`ADR-0.8.37` §8).
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CollapseArgs {
+    /// Declared filterable property name to group by.
+    pub collapse_by: String,
+    /// Maximum returned rows per typed group (`1..=100`, default `1`).
+    #[serde(default = "default_max_per_group")]
+    #[schemars(range(min = 1, max = 100))]
+    pub max_per_group: u32,
+}
+
 /// `search` arguments.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -203,6 +236,10 @@ pub struct SearchArgs {
     pub ce_observations: Option<bool>,
     /// CE windows are unsupported: use an SDK CE route with explicit rerank depth.
     pub ce_windows: Option<CeWindowArgs>,
+    /// Optional bounded result grouping (`{collapse_by, max_per_group?}`). Null is invalid.
+    #[serde(default, deserialize_with = "deserialize_collapse_arg")]
+    #[schemars(with = "CollapseArgs")]
+    pub collapse: Option<CollapseArgs>,
 }
 
 /// `fetch` arguments.
@@ -305,6 +342,13 @@ where
     D: serde::Deserializer<'de>,
 {
     bool::deserialize(deserializer).map(Some)
+}
+
+fn deserialize_collapse_arg<'de, D>(deserializer: D) -> Result<Option<CollapseArgs>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    CollapseArgs::deserialize(deserializer).map(Some)
 }
 
 fn parse<T: DeserializeOwned>(arguments: Map<String, Value>) -> Result<T, ToolError> {
@@ -458,7 +502,12 @@ pub(crate) fn finish(
         if budget["used_tokens"] == used {
             value["budget"] = budget;
             return (
-                Rendered { structured: value, text, enforce_max_tokens: true },
+                Rendered {
+                    structured: value,
+                    text,
+                    enforce_max_tokens: true,
+                    pre_serialized_structured: false,
+                },
                 shape::estimate_tokens(with + with),
             );
         }
@@ -496,6 +545,7 @@ fn plain(output: &impl Serialize, text: String) -> Rendered {
         structured: serde_json::to_value(output).expect("tool outputs serialize"),
         text,
         enforce_max_tokens: false,
+        pre_serialized_structured: false,
     }
 }
 
@@ -756,6 +806,9 @@ struct SearchRun {
     explanation: Option<Explanation>,
     soft_fallback: Option<SoftFallbackBranch>,
     degradations: Vec<ArmDegradation>,
+    grouping: Option<GroupingDiagnostics>,
+    ce_observations: Option<CeObservations>,
+    projection_cursor: u64,
 }
 
 impl SearchRun {
@@ -766,6 +819,9 @@ impl SearchRun {
             explanation: result.explanation,
             soft_fallback: result.soft_fallback.map(|fallback| fallback.branch),
             degradations: result.degradations,
+            grouping: result.grouping,
+            ce_observations: result.ce_observations,
+            projection_cursor: result.projection_cursor,
         }
     }
 }
@@ -957,6 +1013,12 @@ fn render_search(output: &SearchOutput) -> String {
             serde_json::to_string(&value).expect("explanation serializes")
         ));
     }
+    if let Some(grouping) = &output.grouping {
+        text.push_str(&format!(
+            "\ngrouping: {}",
+            serde_json::to_string(grouping).expect("grouping serializes")
+        ));
+    }
 
     text
 }
@@ -1086,6 +1148,7 @@ pub(crate) fn shape_search_page(input: &SearchShape<'_>) -> Shaped {
             continuation_exact: hosted.then_some(false),
             frozen_context: frozen_context.clone(),
             explanation,
+            grouping: None,
             hints: if with_hints {
                 hints.emit(page, kept, continuation.as_deref(), cut, max_tokens)
             } else {
@@ -1189,6 +1252,26 @@ enum SearchExecOutcome {
     Drifted,
 }
 
+struct GroupedExecData {
+    pre_vis: VisibilityStateV1,
+    post_vis: VisibilityStateV1,
+    run: SearchRun,
+    frozen: Option<(FrozenReadContextV1, Vec<EvidenceSidecarEntryV1>)>,
+}
+
+enum GroupedExecOutcome {
+    Ok(Box<GroupedExecData>),
+    Drifted,
+}
+
+fn continuation_stale(policy: &StorePolicy) -> ToolError {
+    if policy.scope.is_unscoped() {
+        ToolError::stale_handle("continuation")
+    } else {
+        ToolError::not_found()
+    }
+}
+
 fn reject_unsupported_ce(args: &SearchArgs) -> Result<(), ToolError> {
     if let Some(windows) = &args.ce_windows {
         if !(1..=4).contains(&windows.max_windows) || !(1..=160).contains(&windows.max_total_pairs)
@@ -1202,100 +1285,782 @@ fn reject_unsupported_ce(args: &SearchArgs) -> Result<(), ToolError> {
     Ok(())
 }
 
+/// Fixed-100 grouped MCP search and exact-identity continuation replay
+/// (`40b-continuation-lock.md`, `40b-binding-byte-ledger.md`).
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+async fn search_grouped(
+    ctx: &Ctx<'_>,
+    store: String,
+    policy: Arc<StorePolicy>,
+    max_tokens: u32,
+    canonical: CanonicalSearch,
+    collapse_opts: CollapseOptions,
+    offset: usize,
+    validity_instant: i64,
+    continued_epoch: Option<u64>,
+    freeze_req: bool,
+    reused_frozen: Option<(String, FrozenEntry)>,
+    replay_lease: Option<Arc<GroupedStateLease>>,
+    caller_highlights: bool,
+    caller_hints: Option<bool>,
+) -> Outcome {
+    // Fast-fail BEFORE acquiring store / cloning canonical / running engine if borrowed
+    // request ID or live `canonical` + clone / `canonical_json` exceeds the shared 16 MiB envelope.
+    if ctx.request_id_json_bytes.is_none() {
+        return Err(ToolError::bad_argument(
+            "the grouped search response exceeds the 16 MiB request envelope",
+        ));
+    }
+    let canonical_bytes = canonical_search_owned_bytes(&canonical);
+    let replay_lease_bytes = replay_lease.as_ref().map_or(0, |lease| lease.charged_bytes());
+    let Some(canonical_json_len) = count_json_bytes_bounded(&canonical, GROUPED_ENVELOPE_BYTES)
+    else {
+        return Err(ToolError::bad_argument(
+            "the grouped search response exceeds the 16 MiB request envelope",
+        ));
+    };
+    if !check_grouped_intermediate_phase(
+        canonical_bytes.saturating_add(replay_lease_bytes),
+        canonical_bytes.max(canonical_json_len),
+        GROUPED_OUTPUT_SCRATCH_BYTES,
+    ) {
+        return Err(ToolError::bad_argument(
+            "the grouped search response exceeds the 16 MiB request envelope",
+        ));
+    }
+
+    // On continuation replay of a frozen/evidence grouped route, authenticate original
+    // frozen authority from session BEFORE hitting the engine.
+    let (reused_frozen, is_replay) = match &replay_lease {
+        Some(lease) => {
+            let replayed_frozen = match &lease.state.frozen_handle {
+                Some(fh) => {
+                    let entry = ctx
+                        .session
+                        .frozen_context(&store, &policy.scope_key, fh)
+                        .ok_or_else(|| continuation_stale(&policy))?;
+                    let digest = compute_frozen_token_digest(&entry.context);
+                    if lease.state.frozen_token_digest != Some(digest) {
+                        return Err(continuation_stale(&policy));
+                    }
+                    Some((fh.clone(), entry))
+                }
+                None => None,
+            };
+            (replayed_frozen, true)
+        }
+        None => (reused_frozen, false),
+    };
+
+    let mode = canonical.search_mode();
+    let guard = ctx.acquire(&store, ctx.deadline()).await?;
+    if continued_epoch.is_some_and(|epoch| epoch != guard.epoch) {
+        return Err(continuation_stale(&policy));
+    }
+    let telemetry = guard.info.telemetry;
+    let page_limit = canonical.limit.min(MAX_RANKED.saturating_sub(offset));
+    let view = ReadView {
+        include_superseded: canonical.include_superseded,
+        include_inactive: canonical.include_inactive,
+        valid_as_of: Some(validity_instant),
+        ..ReadView::default()
+    };
+    let request = canonical.clone();
+    // Freeze effective explain/telemetry extraction behavior with the canonical route.
+    let canonical_explain = replay_lease
+        .as_ref()
+        .map_or(request.explain || telemetry, |lease| lease.state.canonical_explain);
+
+    // Fix canonical engine snippet options on BOTH initial and replay: validated server
+    // snippet byte/head limits, max_windows=1, highlights=true, max_point_queries=100.
+    let mut snippet_options = SnippetOptions::default();
+    snippet_options.max_bytes = ctx.shared.config.snippet_bytes;
+    snippet_options.max_windows = 1;
+    snippet_options.head_bytes = ctx.shared.config.snippet_head_bytes();
+    snippet_options.highlights = true;
+    snippet_options.max_point_queries = MAX_RANKED as u8;
+    let snippet_for_fallback = snippet_options;
+    let snippet = Some(snippet_options);
+
+    let started_limit = ctx.run_limit();
+    let hooks = ctx.shared.hooks.clone();
+    let existing_frozen = reused_frozen.as_ref().map(|(_, entry)| entry.clone());
+    let (answered, exec) = bridge::call(
+        guard,
+        started_limit,
+        &ctx.cancel,
+        ctx.progress.as_ref(),
+        &ctx.shared.hooks,
+        move |engine| {
+            let pre_vis = read::visibility_state(engine)?;
+            if freeze_req || existing_frozen.is_some() {
+                let frozen_ctx = match existing_frozen {
+                    Some(entry) => entry.context,
+                    None => {
+                        let rc =
+                            ReadContextV1::new(view, search_filter(&request).unwrap_or_default())?;
+                        engine.freeze_read_context(&rc)?
+                    }
+                };
+                hooks.before_search(mode == SearchMode::Hybrid);
+                let mut ev_req =
+                    EvidenceSearchRequestV1::new(request.query.clone(), frozen_ctx.clone())
+                        .with_limit(MAX_RANKED as u32)
+                        .with_explain(canonical_explain);
+                ev_req.collapse = Some(collapse_opts);
+                let mut ev_res = match engine.search_with_evidence(&ev_req) {
+                    Ok(res) => res,
+                    Err(err) if is_state_drifted(&err) => {
+                        return Ok(GroupedExecOutcome::Drifted);
+                    }
+                    Err(err) if err.kind() == fathomdb_sdk::ErrorKind::Evidence => {
+                        if probe_frozen_search_drift(
+                            engine,
+                            &ev_req.query,
+                            &frozen_ctx,
+                            ev_req.use_graph_arm,
+                        ) {
+                            return Ok(GroupedExecOutcome::Drifted);
+                        }
+                        return Err(err);
+                    }
+                    Err(err) => return Err(err),
+                };
+                if ev_res.search_result.snippets.is_none() {
+                    let synthesized: Vec<SnippetV1> = ev_res
+                        .search_result
+                        .results
+                        .iter()
+                        .map(|hit| snippet_for(&hit.body, &[], &snippet_for_fallback))
+                        .collect();
+                    ev_res.search_result.snippets = Some(synthesized);
+                }
+                let post_vis = read::visibility_state(engine)?;
+                return Ok(GroupedExecOutcome::Ok(Box::new(GroupedExecData {
+                    pre_vis,
+                    post_vis,
+                    run: SearchRun::from_result(ev_res.search_result),
+                    frozen: Some((frozen_ctx, ev_res.evidence)),
+                })));
+            }
+
+            let result = match mode {
+                SearchMode::Text => {
+                    let mut options = TextSearchOptions::default();
+                    options.collapse = Some(collapse_opts);
+                    options.filter = search_filter(&request);
+                    options.view = view;
+                    options.limit = MAX_RANKED;
+                    options.snippet = snippet;
+                    hooks.before_search(false);
+                    engine.search_text_only(&request.query, options)?
+                }
+                SearchMode::Hybrid => {
+                    let mut options = SearchOptions::default();
+                    options.collapse = Some(collapse_opts);
+                    options.filter = search_filter(&request).map(SearchFilterArg::Search);
+                    options.explain = canonical_explain;
+                    options.view = view;
+                    options.limit = MAX_RANKED;
+                    options.snippet = snippet;
+                    hooks.before_search(true);
+                    engine.search(&request.query, options)?
+                }
+            };
+            let post_vis = read::visibility_state(engine)?;
+            Ok(GroupedExecOutcome::Ok(Box::new(GroupedExecData {
+                pre_vis,
+                post_vis,
+                run: SearchRun::from_result(result),
+                frozen: None,
+            })))
+        },
+    )
+    .await?;
+
+    let (pre_vis, post_vis, mut run, frozen_res) = match exec {
+        GroupedExecOutcome::Drifted => {
+            return Err(if is_replay {
+                continuation_stale(&policy)
+            } else {
+                ToolError::state_drift()
+            });
+        }
+        GroupedExecOutcome::Ok(data) => (data.pre_vis, data.post_vis, data.run, data.frozen),
+    };
+
+    // 1. Complete pre/post VisibilityStateV1 equality on BOTH ordinary and frozen paths.
+    if !visibility_exact_eq(&pre_vis, &post_vis) {
+        return Err(if is_replay { continuation_stale(&policy) } else { ToolError::state_drift() });
+    }
+
+    // 2. Engine-minted grouping witness check: NEVER accept None or fall back to physical-only!
+    let Some(fresh_grouping) = run.grouping.as_ref() else {
+        return Err(if is_replay { continuation_stale(&policy) } else { ToolError::state_drift() });
+    };
+    if let Some(lease) = &replay_lease {
+        if !visibility_exact_eq(&pre_vis, &lease.state.visibility)
+            || !visibility_exact_eq(&post_vis, &lease.state.visibility)
+            || !lease.state.grouping.same_grouped_sequence(fresh_grouping)
+            || run.hits.len() != lease.state.total_hits
+        {
+            return Err(continuation_stale(&policy));
+        }
+    } else if !fresh_grouping.same_grouped_sequence(fresh_grouping) {
+        // Initial grouped-list admission refuses when witness is None (e.g. EvidenceGraph
+        // partition drift), WITHOUT globally invalidating any existing frozen_context!
+        return Err(ToolError::state_drift());
+    }
+
+    // 3. Canonical degradations and full server-private streaming stable material commitment.
+    let degradation = shape::canonical_degradation(search_degradations(
+        mode,
+        &run,
+        answered.info.embedder_usable,
+    ));
+    let evidence_entries_ref = frozen_res.as_ref().map(|(_, entries)| entries.as_slice());
+    let material = compute_stable_material(
+        &run.hits,
+        &run.snippets,
+        fresh_grouping,
+        run.projection_cursor,
+        run.soft_fallback,
+        &run.degradations,
+        &degradation,
+        run.explanation.as_ref(),
+        run.ce_observations.as_ref(),
+        evidence_entries_ref,
+    )?;
+
+    if let Some(lease) = &replay_lease {
+        if material != lease.state.material {
+            return Err(continuation_stale(&policy));
+        }
+    }
+
+    // 4. Phase A -> B byte admission check while full run bodies and live `canonical` are live.
+    let retained_run_bytes = search_run_owned_bytes(
+        &run.hits,
+        &run.snippets,
+        run.explanation.as_ref(),
+        &run.degradations,
+        run.grouping.as_ref(),
+        run.ce_observations.as_ref(),
+        evidence_entries_ref,
+    );
+    let retained_run_and_canonical =
+        retained_run_bytes.saturating_add(canonical_bytes).saturating_add(replay_lease_bytes);
+
+    let total_hits = run.hits.len();
+    let grouping_out = GroupingOut::from(fresh_grouping);
+    let trace = run.explanation.as_ref().map(trace_out);
+    let query_id = match (&run.explanation, telemetry && mode == SearchMode::Hybrid) {
+        (Some(explanation), true) if explanation.correlation_id.starts_with('q') => {
+            Some(explanation.correlation_id.clone())
+        }
+        _ => None,
+    };
+
+    // 5. Authenticate / preflight immutable original engine-minted evidence refs on evidence
+    //    routes. Defer `put_frozen_context` for newly minted handles until AFTER shaping and
+    //    continuation admission succeed so a refused call never evicts an existing frozen context.
+    let mut newly_minted_frozen: Option<(String, FrozenReadContextV1)> = None;
+    let mut initial_state_exceeds_entry_cap = false;
+    let (frozen_handle, fresh_frozen_token_digest, original_refs_for_initial, fresh_evidence) =
+        match frozen_res {
+            Some((frozen_ctx, entries)) => {
+                let (handle, is_new_mint) = match &reused_frozen {
+                    Some((h, _)) => (h.clone(), false),
+                    None => (
+                        shape::handle(
+                            'f',
+                            answered.epoch,
+                            &[&store, &answered.policy.scope_key, &frozen_ctx.token],
+                        ),
+                        true,
+                    ),
+                };
+                let token_digest = compute_frozen_token_digest(&frozen_ctx);
+                if let Some(lease) = &replay_lease {
+                    let Some(orig_refs) = &lease.state.original_evidence_refs else {
+                        return Err(continuation_stale(&policy));
+                    };
+                    if orig_refs.len() != total_hits {
+                        return Err(continuation_stale(&policy));
+                    }
+                    let expected_auth = compute_evidence_authority_digest(
+                        &store,
+                        &answered.policy.scope_key,
+                        answered.epoch,
+                        &handle,
+                        orig_refs,
+                    );
+                    if lease.state.evidence_authority_digest != Some(expected_auth) {
+                        return Err(continuation_stale(&policy));
+                    }
+                    (Some(handle), Some(token_digest), None, Some(entries))
+                } else {
+                    if is_new_mint {
+                        newly_minted_frozen = Some((handle.clone(), frozen_ctx));
+                    }
+                    // Preflight `original_evidence_refs` bytes BEFORE cloning from `entries`.
+                    let Some(planned_refs_bytes) = planned_original_evidence_refs_bytes(&entries)
+                    else {
+                        return Err(ToolError::bad_argument(
+                            "the grouped search response exceeds the 16 MiB request envelope",
+                        ));
+                    };
+                    let planned_state_bytes = std::mem::size_of::<GroupedStateLease>()
+                        .saturating_add(visibility_owned_bytes(&post_vis))
+                        .saturating_add(grouping_diag_owned_bytes(fresh_grouping))
+                        .saturating_add(handle.len())
+                        .saturating_add(DIGEST_SCRATCH_BYTES)
+                        .saturating_add(planned_refs_bytes);
+                    // Only allocate `orig_refs` if a continuation is even possible (`total_hits > 1`)
+                    // and the entry fits both `1 MiB` and the shared `16 MiB` intermediate phase.
+                    let orig_refs = if total_hits <= 1 {
+                        None
+                    } else if planned_state_bytes > MAX_GROUPED_ENTRY_BYTES {
+                        initial_state_exceeds_entry_cap = true;
+                        None
+                    } else {
+                        if !check_grouped_intermediate_phase(
+                            retained_run_and_canonical,
+                            planned_refs_bytes,
+                            GROUPED_OUTPUT_SCRATCH_BYTES,
+                        ) {
+                            return Err(ToolError::bad_argument(
+                                "the grouped search response exceeds the 16 MiB request envelope",
+                            ));
+                        }
+                        Some(
+                            entries
+                                .iter()
+                                .map(|e| e.evidence_ref.as_str().to_string())
+                                .collect::<Vec<String>>(),
+                        )
+                    };
+                    (Some(handle), Some(token_digest), orig_refs, Some(entries))
+                }
+            }
+            None => (None, None, None, None),
+        };
+
+    // Build initial `GroupedState` (when a continuation is possible and fits <= 1 MiB).
+    let new_grouped_state =
+        if replay_lease.is_none() && total_hits > 1 && !initial_state_exceeds_entry_cap {
+            let auth_digest = match (&frozen_handle, &original_refs_for_initial) {
+                (Some(fh), Some(refs)) => Some(compute_evidence_authority_digest(
+                    &store,
+                    &answered.policy.scope_key,
+                    answered.epoch,
+                    fh,
+                    refs,
+                )),
+                _ => None,
+            };
+            let state = GroupedState {
+                visibility: post_vis.clone(),
+                grouping: run.grouping.take().expect("grouping verified present"),
+                material,
+                canonical_explain,
+                frozen_handle: frozen_handle.clone(),
+                frozen_token_digest: fresh_frozen_token_digest,
+                original_evidence_refs: original_refs_for_initial,
+                evidence_authority_digest: auth_digest,
+                total_hits,
+            };
+            if state.owned_bytes() > MAX_GROUPED_ENTRY_BYTES {
+                initial_state_exceeds_entry_cap = true;
+                None
+            } else {
+                Some(state)
+            }
+        } else {
+            None
+        };
+
+    let new_state_live_bytes = new_grouped_state.as_ref().map_or(0, GroupedState::owned_bytes);
+    let grouped_state_bytes = match (&replay_lease, &new_grouped_state) {
+        (Some(lease), _) => lease.charged_bytes(),
+        (None, Some(_)) => new_state_live_bytes,
+        _ => 0,
+    };
+    let grouped_state_entry_bytes =
+        if initial_state_exceeds_entry_cap { None } else { Some(grouped_state_bytes) };
+
+    // Compute EXACT planned page bytes from `&run.hits[offset..page_end]`, `explanation`,
+    // and `fresh_evidence` / replayed original refs BEFORE allocating `page`.
+    let page_end = offset.saturating_add(page_limit).min(total_hits);
+    let replay_orig_refs =
+        replay_lease.as_ref().and_then(|l| l.state.original_evidence_refs.as_deref());
+    let Some(planned_page_bytes) = planned_grouped_page_bytes(
+        &run.hits,
+        &run.snippets,
+        run.explanation.as_ref(),
+        fresh_evidence.as_deref(),
+        replay_orig_refs,
+        offset,
+        page_end,
+    ) else {
+        return Err(ToolError::bad_argument(
+            "the grouped search response exceeds the 16 MiB request envelope",
+        ));
+    };
+    if !check_grouped_intermediate_phase(
+        retained_run_and_canonical,
+        planned_page_bytes.saturating_add(new_state_live_bytes),
+        GROUPED_OUTPUT_SCRATCH_BYTES,
+    ) {
+        return Err(ToolError::bad_argument(
+            "the grouped search response exceeds the 16 MiB request envelope",
+        ));
+    }
+
+    let mut hits_iter = run.hits.into_iter().enumerate();
+    let mut snippets_iter = run.snippets.into_iter();
+    let mut explain_iter = run.explanation.map(|ex| ex.per_hit.into_iter()).into_iter().flatten();
+    let mut ev_iter = fresh_evidence.into_iter().flatten();
+
+    let mut page = Vec::with_capacity(page_end.saturating_sub(offset));
+    for idx in 0..total_hits {
+        let (_, hit) = hits_iter.next().expect("checked length");
+        let snippet = snippets_iter.next().expect("checked length");
+        let explain = explain_iter.next();
+        let ev_entry = ev_iter.next();
+        if idx < offset || idx >= page_end {
+            continue;
+        }
+        let reference = hit.id.to_prefixed();
+        let per_hit = explain.as_ref().map(|ex| per_hit_out(&reference, ex));
+        let (evidence_ref, artifact_revision_id) = match ev_entry {
+            Some(entry) => {
+                // On replay, discard freshly randomized `entry.evidence_ref` and render
+                // ORIGINAL immutable engine-minted ref from `lease.state.original_evidence_refs`!
+                let orig_ref = match &replay_lease {
+                    Some(lease) => lease
+                        .state
+                        .original_evidence_refs
+                        .as_ref()
+                        .and_then(|refs| refs.get(idx))
+                        .cloned(),
+                    None => Some(entry.evidence_ref.as_str().to_string()),
+                };
+                (orig_ref, Some(entry.artifact_revision_id))
+            }
+            None => (None, None),
+        };
+        page.push((
+            Hit {
+                scored_bytes: snippet.scored_bytes,
+                reference,
+                kind: hit.kind,
+                snippet: snippet.text,
+                snippet_cut: snippet.cut,
+                snippet_anchor: snippet.anchor.as_str().to_string(),
+                highlights: caller_highlights.then_some(snippet.highlights),
+                source_id: hit.source_id,
+                score: hit.score,
+                arm: branch_str(hit.branch).to_string(),
+                ce_score: hit.ce_score,
+                evidence_ref,
+                artifact_revision_id,
+            },
+            hit.write_cursor,
+            per_hit,
+        ));
+    }
+    // Explicitly drop remaining full-run iterators (all 100 hit bodies, properties,
+    // non-page snippets/explanations, fresh randomized evidence refs) BEFORE wire staging!
+    drop(hits_iter);
+    drop(snippets_iter);
+    drop(explain_iter);
+    drop(ev_iter);
+
+    let state = state_for(ctx, &answered, &post_vis);
+    let newly_minted_frozen_bytes = newly_minted_frozen.as_ref().map_or(0, |(h, fc)| {
+        std::mem::size_of::<(String, FrozenReadContextV1)>()
+            .saturating_add(h.capacity())
+            .saturating_add(fc.token.capacity())
+    });
+    let retained_before_cj = grouped::retained_grouped_page_bytes(
+        &page,
+        &grouping_out,
+        &degradation,
+        state.as_ref(),
+        trace.as_ref(),
+        frozen_handle.as_deref(),
+        grouped_state_bytes.saturating_add(newly_minted_frozen_bytes),
+        canonical_bytes,
+        0,
+    );
+    if !check_grouped_intermediate_phase(
+        retained_before_cj,
+        canonical_json_len,
+        GROUPED_OUTPUT_SCRATCH_BYTES,
+    ) {
+        return Err(ToolError::bad_argument(
+            "the grouped search response exceeds the 16 MiB request envelope",
+        ));
+    }
+    let mut cj_buf = Vec::with_capacity(canonical_json_len);
+    serde_json::to_writer(&mut cj_buf, &canonical).expect("serializes");
+    debug_assert_eq!(cj_buf.len(), canonical_json_len);
+    let canonical_json = String::from_utf8(cj_buf).expect("JSON is valid UTF-8");
+    let hybrid_available = answered.info.embedder_usable
+        && (answered.info.hosted || ctx.shared.config.use_default_embedder);
+    let plan = SearchPlan::new(
+        hints::enabled(caller_hints, ctx.shared.config.hints),
+        &SearchPageFacts {
+            page: &page,
+            page_limit,
+            hybrid: mode == SearchMode::Hybrid,
+            degradation: &degradation,
+            hybrid_available,
+        },
+    );
+
+    let retained_bytes = grouped::retained_grouped_page_bytes(
+        &page,
+        &grouping_out,
+        &degradation,
+        state.as_ref(),
+        trace.as_ref(),
+        frozen_handle.as_deref(),
+        grouped_state_bytes.saturating_add(newly_minted_frozen_bytes),
+        canonical_bytes,
+        canonical_json.capacity(),
+    );
+
+    let GroupedShaped { rendered, response_id, continuation, kept } =
+        grouped::shape_grouped_page(&GroupedShapeInput {
+            store: &store,
+            epoch: answered.epoch,
+            validity_instant,
+            state: state.as_ref(),
+            degradation: &degradation,
+            max_tokens,
+            structured: ctx.shared.config.result_format == "structured",
+            canonical: &canonical,
+            canonical_json: &canonical_json,
+            offset,
+            total_hits,
+            page: &page,
+            trace: trace.as_ref(),
+            grouping: &grouping_out,
+            hosted: answered.info.hosted,
+            frozen_context: frozen_handle.as_deref(),
+            hints: &plan,
+            request_id_json_bytes: ctx.request_id_json_bytes,
+            retained_bytes,
+            canonical_bytes,
+            grouped_state_entry_bytes,
+            hooks: &ctx.shared.hooks,
+        })?;
+
+    drop(canonical_json);
+    if let Some(handle) = continuation {
+        ctx.session
+            .put_grouped_continuation(
+                &store,
+                &answered.policy.scope_key,
+                handle,
+                answered.epoch,
+                canonical,
+                offset + kept,
+                validity_instant,
+                replay_lease,
+                new_grouped_state,
+            )
+            .map_err(|_| {
+                ToolError::bad_argument("grouped continuation state exceeds the session byte limit")
+            })?;
+    }
+
+    // Commit newly minted frozen_context ONLY AFTER shaping and continuation admission succeed,
+    // so a refused request never evicts an existing valid frozen_context from the session.
+    if let Some((fh, frozen_ctx)) = newly_minted_frozen {
+        ctx.session.put_frozen_context(
+            &store,
+            &answered.policy.scope_key,
+            fh,
+            FrozenEntry { context: frozen_ctx },
+        );
+    }
+
+    ctx.session.put_response(
+        &store,
+        &answered.policy.scope_key,
+        response_id,
+        ResponseContext {
+            epoch: answered.epoch,
+            mode,
+            query_id,
+            refs: fold_response_refs(
+                page[..kept].iter().map(|(hit, cursor, _)| (hit.reference.clone(), *cursor)),
+            ),
+        },
+    );
+    Ok(rendered)
+}
+
 pub(crate) async fn search(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outcome {
     let args: SearchArgs = parse(arguments)?;
     reject_unsupported_ce(&args)?;
     let store = resolve_store(ctx, args.store.as_deref())?;
     let max_tokens = max_tokens(ctx, args.max_tokens)?;
     let policy = ctx.shared.registry.store_policy(&store)?;
-    let (canonical, offset, validity_instant, continued_epoch, freeze_req, reused_frozen) =
-        match &args.continuation {
-            Some(handle) => {
-                let only_paging = args.query.is_none()
-                    && args.mode.is_none()
-                    && args.kind.is_none()
-                    && args.source_type.is_none()
-                    && args.status.is_none()
-                    && args.created_after.is_none()
-                    && args.attributes.is_none()
-                    && args.as_of.is_none()
-                    && args.include_superseded.is_none()
-                    && args.include_inactive.is_none()
-                    && args.limit.is_none()
-                    && args.ce_observations.is_none()
-                    && args.ce_windows.is_none()
-                    && args.explain.is_none()
-                    && args.freeze.is_none()
-                    && args.frozen_context.is_none();
-                if !only_paging {
-                    return Err(ToolError::bad_argument(
-                        "a continuation call takes only store, continuation, max_tokens, hints \
-                         and highlights",
-                    ));
-                }
-                let entry = ctx
-                    .session
-                    .continuation(&store, &policy.scope_key, handle)
-                    .ok_or_else(|| {
-                        if policy.scope.is_unscoped() {
-                            ToolError::stale_handle("continuation")
-                        } else {
-                            ToolError::not_found()
-                        }
-                    })?;
-                (entry.args, entry.offset, entry.validity_instant, Some(entry.epoch), false, None)
+    let (
+        canonical,
+        offset,
+        validity_instant,
+        continued_epoch,
+        freeze_req,
+        reused_frozen,
+        replay_lease,
+    ) = match &args.continuation {
+        Some(handle) => {
+            let only_paging = args.query.is_none()
+                && args.mode.is_none()
+                && args.kind.is_none()
+                && args.source_type.is_none()
+                && args.status.is_none()
+                && args.created_after.is_none()
+                && args.attributes.is_none()
+                && args.as_of.is_none()
+                && args.include_superseded.is_none()
+                && args.include_inactive.is_none()
+                && args.limit.is_none()
+                && args.ce_observations.is_none()
+                && args.ce_windows.is_none()
+                && args.collapse.is_none()
+                && args.explain.is_none()
+                && args.freeze.is_none()
+                && args.frozen_context.is_none();
+            if !only_paging {
+                return Err(ToolError::bad_argument(
+                    "a continuation call takes only store, continuation, max_tokens, hints \
+                     and highlights",
+                ));
             }
-            None => {
-                let freeze_req = args.freeze.unwrap_or(false);
-                if freeze_req && args.frozen_context.is_some() {
-                    return Err(ToolError::bad_argument(
-                        "pass either freeze or frozen_context, not both",
-                    ));
-                }
-                let reused_frozen = match &args.frozen_context {
-                    Some(handle) => {
-                        let entry = ctx
-                            .session
-                            .frozen_context(&store, &policy.scope_key, handle)
-                            .ok_or_else(ToolError::not_found)?;
-                        Some((handle.clone(), entry))
-                    }
-                    None => None,
-                };
-                let query = args.query.clone().unwrap_or_default();
-                if query.trim().is_empty() {
-                    return Err(ToolError::bad_argument("query must be a non-empty string"));
-                }
-                let mode = match args.mode {
-                    Some(ModeArg::Text) => SearchMode::Text,
-                    Some(ModeArg::Hybrid) => SearchMode::Hybrid,
-                    None => ctx.shared.config.search_mode,
-                };
-                let limit = args.limit.unwrap_or(10);
-                if !(1..=MAX_RANKED as u64).contains(&limit) {
-                    return Err(ToolError::bad_argument("limit must be in 1..=100"));
-                }
-                let canonical = CanonicalSearch {
-                    query,
-                    mode: mode.as_str(),
-                    kind: args.kind.clone(),
-                    source_type: args.source_type.clone(),
-                    status: args.status.clone(),
-                    created_after: args.created_after,
-                    attributes: args.attributes.clone().unwrap_or_default().into_iter().collect(),
-                    as_of: args.as_of,
-                    include_superseded: args.include_superseded.unwrap_or(false),
-                    include_inactive: args.include_inactive.unwrap_or(false),
-                    limit: limit as usize,
-                    explain: args.explain.unwrap_or(false),
-                };
-                let instant = reused_frozen
-                    .as_ref()
-                    .map(|(_, entry)| entry.context.effective_valid_at)
-                    .unwrap_or_else(|| args.as_of.unwrap_or_else(now_secs));
-                (canonical, 0, instant, None, freeze_req, reused_frozen)
+            let entry = ctx
+                .session
+                .continuation(&store, &policy.scope_key, handle)
+                .ok_or_else(|| continuation_stale(&policy))?;
+            (
+                entry.args,
+                entry.offset,
+                entry.validity_instant,
+                Some(entry.epoch),
+                false,
+                None,
+                entry.grouped,
+            )
+        }
+        None => {
+            let collapse_validated = match &args.collapse {
+                Some(c) => Some(
+                    CollapseOptions::new(&c.collapse_by)
+                        .and_then(|o| o.with_max_per_group(c.max_per_group))
+                        .map_err(|_| {
+                            ToolError::bad_argument(
+                                "collapse requires a valid non-empty collapse_by (<= 4096 bytes) \
+                                 and max_per_group in 1..=100",
+                            )
+                        })?,
+                ),
+                None => None,
+            };
+            if collapse_validated.is_some()
+                && (args.include_superseded.unwrap_or(false)
+                    || args.include_inactive.unwrap_or(false))
+            {
+                return Err(ToolError::bad_argument(
+                    "collapse requires include_superseded=false and include_inactive=false",
+                ));
             }
-        };
+            let freeze_req = args.freeze.unwrap_or(false);
+            if freeze_req && args.frozen_context.is_some() {
+                return Err(ToolError::bad_argument(
+                    "pass either freeze or frozen_context, not both",
+                ));
+            }
+            let reused_frozen = match &args.frozen_context {
+                Some(handle) => {
+                    let entry = ctx
+                        .session
+                        .frozen_context(&store, &policy.scope_key, handle)
+                        .ok_or_else(ToolError::not_found)?;
+                    Some((handle.clone(), entry))
+                }
+                None => None,
+            };
+            let query = args.query.clone().unwrap_or_default();
+            if query.trim().is_empty() {
+                return Err(ToolError::bad_argument("query must be a non-empty string"));
+            }
+            let mode = match args.mode {
+                Some(ModeArg::Text) => SearchMode::Text,
+                Some(ModeArg::Hybrid) => SearchMode::Hybrid,
+                None => ctx.shared.config.search_mode,
+            };
+            let limit = args.limit.unwrap_or(10);
+            if !(1..=MAX_RANKED as u64).contains(&limit) {
+                return Err(ToolError::bad_argument("limit must be in 1..=100"));
+            }
+            let canonical = CanonicalSearch {
+                query,
+                mode: mode.as_str(),
+                kind: args.kind.clone(),
+                source_type: args.source_type.clone(),
+                status: args.status.clone(),
+                created_after: args.created_after,
+                attributes: args.attributes.clone().unwrap_or_default().into_iter().collect(),
+                as_of: args.as_of,
+                include_superseded: args.include_superseded.unwrap_or(false),
+                include_inactive: args.include_inactive.unwrap_or(false),
+                limit: limit as usize,
+                explain: args.explain.unwrap_or(false),
+                collapse: collapse_validated.map(|c| CanonicalCollapse {
+                    collapse_by: c.collapse_by,
+                    max_per_group: c.max_per_group,
+                }),
+            };
+            let instant = reused_frozen
+                .as_ref()
+                .map(|(_, entry)| entry.context.effective_valid_at)
+                .unwrap_or_else(|| args.as_of.unwrap_or_else(now_secs));
+            (canonical, 0, instant, None, freeze_req, reused_frozen, None)
+        }
+    };
+
+    // Route all grouped initial and grouped continuation calls to the dedicated
+    // fixed-100 exact-identity & shared 16 MiB count-first path.
+    if let Some(canonical_collapse) = &canonical.collapse {
+        let collapse_opts = CollapseOptions::new(&canonical_collapse.collapse_by)
+            .and_then(|o| o.with_max_per_group(canonical_collapse.max_per_group))
+            .map_err(|_| ToolError::bad_argument("invalid collapse options"))?;
+        if continued_epoch.is_some() && replay_lease.is_none() {
+            return Err(continuation_stale(&policy));
+        }
+        return search_grouped(
+            ctx,
+            store,
+            policy,
+            max_tokens,
+            canonical,
+            collapse_opts,
+            offset,
+            validity_instant,
+            continued_epoch,
+            freeze_req,
+            reused_frozen,
+            replay_lease,
+            args.highlights.unwrap_or(false),
+            args.hints,
+        )
+        .await;
+    }
 
     let mode = canonical.search_mode();
     let guard = ctx.acquire(&store, ctx.deadline()).await?;
@@ -1513,6 +2278,7 @@ pub(crate) async fn search(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
                 args: canonical.clone(),
                 offset: offset + kept,
                 validity_instant,
+                grouped: None,
             },
         );
     }
@@ -1650,6 +2416,7 @@ async fn fetch_evidence(ctx: &Ctx<'_>, store: &str, args: FetchArgs, max_tokens:
 
     let guard = ctx.acquire(store, ctx.deadline()).await?;
     let frozen_ctx = entry.context;
+    let resolver_hooks = ctx.shared.hooks.clone();
     let (answered, exec) = bridge::call(
         guard,
         ctx.run_limit(),
@@ -1679,6 +2446,7 @@ async fn fetch_evidence(ctx: &Ctx<'_>, store: &str, args: FetchArgs, max_tokens:
                         evidence_refs: valid_tokens,
                         context: frozen_ctx.clone(),
                     };
+                    resolver_hooks.on_evidence_resolver_call();
                     let items = match engine.resolve_evidence_many(&req) {
                         Ok(items) => items,
                         Err(err) if is_state_drifted(&err) => {
@@ -1759,6 +2527,7 @@ async fn fetch_evidence(ctx: &Ctx<'_>, store: &str, args: FetchArgs, max_tokens:
                     evidence_ref: token,
                     context: frozen_ctx.clone(),
                 };
+                resolver_hooks.on_evidence_resolver_call();
                 match engine.resolve_graph_evidence(&req) {
                     Ok(ev) => {
                         let (kind, artifact_class) = match &ev.artifact {
@@ -2554,7 +3323,7 @@ fn probe_frozen_expand_drift(
     engine: &fathomdb_sdk::Engine,
     frozen_ctx: &fathomdb_sdk::FrozenReadContextV1,
 ) -> bool {
-    let opts = fathomdb_sdk::SearchExpandOptions { search_limit: 1, view: None };
+    let opts = fathomdb_sdk::SearchExpandOptions { collapse: None, search_limit: 1, view: None };
     matches!(
         engine.search_expand_frozen("probe", frozen_ctx, 0, opts),
         Err(ref err) if is_state_drifted(err)
@@ -2670,6 +3439,7 @@ mod compact_render_tests {
             continuation_exact: None,
             frozen_context: None,
             explanation: None,
+            grouping: None,
             hints: Vec::new(),
         }
     }

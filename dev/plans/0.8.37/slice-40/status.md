@@ -108,3 +108,16 @@ then resumes its current core work. Reviewed continuation and byte-ledger
 refinements must be recorded before their RED tests/runtime. Slice40 remains
 IN_PROGRESS until40B closes; seq-431 still requires stopping after both parts
 and cleanup, with no Slice50+ work.
+
+The release checkout now loads its own production Python/Node helpers on clean
+closure commit f29c2e883; setup receipts and tiny no-model smoke results are
+retained outside the checkout, with no further full gate or campaign.40B core
+work is explicitly resumed. Its reviewed continuation and binding-ledger design
+locks above precede their new RED/runtime work. The owner pause after Slice40
+remains binding.
+
+The [integrated40B policy review](40b-policy-integration-review.md) approves
+the actual ADR/interface/surface-lock integration. The committed lock is required
+before the new continuation/admission seam RED work; proof remains pending.
+Private core checkpoint2019a886 includes A without changing authoritative release
+state or40A operation/pin artifacts; ordinary core follow-up remains in progress.

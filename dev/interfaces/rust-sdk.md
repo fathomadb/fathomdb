@@ -154,3 +154,15 @@ there is no new Engine method or facade-type export. Core typed input uses the
 existing `EvidenceRefV1`/`ResolvedEvidenceV1`/`SourceLocator` carriers. Rust source
 coordinates remain `u64`; all source bytes, including valid control scalars,
 remain unchanged inside the pure renderer.
+
+### Bounded-grouping internal value comparison
+
+Slice40B's GroupingDiagnostics carries engine-only, nonserialized comparison
+state. Its documented doc-hidden same_grouped_sequence(&self,other)->bool value
+method returns true only for two engine-minted matching witnesses; decoding
+loses that state. It does not authenticate callers, requests, eligibility or
+global ranking. Debug and ordinary public diagnostic equality omit the private
+state. MCP combines this passive comparator with request/frozen/visibility and
+complete stable-material proof; it exposes neither bytes nor comparison fields.
+No Engine/namespace/package operation, Python/TS method or wire field is added.
+See the [locked contract](../plans/0.8.37/slice-40/40b-continuation-lock.md).

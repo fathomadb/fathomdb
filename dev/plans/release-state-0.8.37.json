@@ -64,7 +64,10 @@
         "dev/plans/0.8.37/slice-40/plan.md",
         "dev/plans/0.8.37/slice-40/40a-contract.md",
         "dev/plans/0.8.37/slice-40/40b-contract.md",
-        "dev/plans/0.8.37/gate-2/slice-40-contracts.md"
+        "dev/plans/0.8.37/gate-2/slice-40-contracts.md",
+        "dev/plans/0.8.37/slice-40/40b-surface-lock.md",
+        "dev/plans/0.8.37/slice-40/40b-continuation-lock.md",
+        "dev/plans/0.8.37/slice-40/40b-binding-byte-ledger.md"
       ]
     },
     {
@@ -563,7 +566,7 @@
       "remaining_verification_minutes_at_verifier_handoff_estimate": 72.8
     },
     "40B": {
-      "status": "PAUSED_PENDING_RELEASE_CHECKOUT_REFRESH_THEN_CORE_RESUME",
+      "status": "CORE_RED_GREEN_IN_PROGRESS_REFINEMENTS_POLICY_REVIEW_APPROVED",
       "engineering_hours": 64,
       "policy_lock_checkpoint_hours": 16,
       "policy_lock_status": "AMENDED_POLICY_APPROVED_BEFORE_MORE_RUNTIME",
@@ -585,14 +588,20 @@
       "declaration_rule": "AT_LEAST_ONE_REACHABLE_FILTERABLE_CLASS",
       "vector_domain_status": "PUBLIC_TRUTHFUL_BOOLEAN_AND_STOP_REASON",
       "amendment_review": "dev/plans/0.8.37/slice-40/40b-amendment-review.md",
-      "private_core_checkpoint_sha": "949b8f80c0a276a57dbaf57daa274ab02b9a9b9f",
+      "private_core_checkpoint_sha": "2019a886772794caf3aa2999328c5bb54b961e1b",
       "private_checkpoint_integratable": false,
       "full_gate_pass": false,
       "cleanup_pending_verified_merge": true,
       "design_refinements_reviewed": [
         "private physical and evidence continuation witness",
         "shared native and MCP output byte ledger"
-      ]
+      ],
+      "continuation_lock": "dev/plans/0.8.37/slice-40/40b-continuation-lock.md",
+      "binding_byte_ledger": "dev/plans/0.8.37/slice-40/40b-binding-byte-ledger.md",
+      "refinement_code_started": false,
+      "heavy_builds_paused": false,
+      "refinement_policy_review": "dev/plans/0.8.37/slice-40/40b-policy-integration-review.md",
+      "surface_lock": "dev/plans/0.8.37/slice-40/40b-surface-lock.md"
     },
     "cleanup_after_merge": [
       "/home/coreyt/.codex/worktrees/s40a/fathomdb",

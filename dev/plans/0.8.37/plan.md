@@ -156,7 +156,7 @@ scheduled; R3 quality promotion and release hardware qualification stay separate
 <!-- BEGIN GENERATED release-state:0.8.37:plan-immediate-next -->
 **IMMEDIATE NEXT: Slice 40** (`GROUPING-AND-EVIDENCE`) — Group-aware bounded O4 and mechanically gated evidence helper
 
-**Remaining ladder:** 40 → 50 → 60 → 70.<!-- END GENERATED release-state:0.8.37:plan-immediate-next -->
+**Remaining ladder:** 40 → 50 → 60 → 70. **Owner-directed stop after Slice 40:** Complete approved work through Slice40, then await explicit owner instruction before Slice50 or later. (source: `dev/steward/steward-ledger.jsonl seq-431`).<!-- END GENERATED release-state:0.8.37:plan-immediate-next -->
 
 ## Subsequent slice plan locks — seq-427
 

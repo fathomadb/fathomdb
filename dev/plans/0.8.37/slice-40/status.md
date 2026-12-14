@@ -13,14 +13,17 @@ capability, test pass or campaign result is claimed by activation.
 
 | Part | Current work | Boundary |
 | --- | --- | --- |
-| 40A | Surface review approved; core Rust/SDK and scoped Python/TS RED→GREEN; code-review FIX1 approved; clean feature468744b8f in final native setup in isolated llm/0.8.37-s40a | No remaining review findings; full verification before landing; independently shippable |
-| 40B | Paused at clean private WIP e65b81471 for owner seq-430 targeted scope amendment | Amended ADR/contract passed independent review; resume narrowed RED→GREEN after amendment commit |
+| 40A | COMPLETE_ON_RELEASE_BRANCH at4874b7ac1a; replacement full exited0; worktree removed | Independently shipped locally; no further40A full authorized |
+| 40B | PAUSED_AT_OWNER_SESSION_HANDOFF; clean coref713e2abb and26 staged uncommitted binding paths | Partial, unreviewed/unqualified overall; no full or campaign run |
 
-40A checkout: `/home/coreyt/.codex/worktrees/s40a/fathomdb`. Coordinator checkout:
+Removed40A checkout: `/home/coreyt/.codex/worktrees/s40a/fathomdb`. Coordinator checkout:
 `/mnt/data/worktrees/fathomdb-0.8.37`. One writer per checkout; read-only reviewers
 may share either. Budgets and stop rules are the approved
 [40A](40a-contract.md) / [40B](40b-contract.md) contracts. No prior campaign
 allowance is reused. CPU campaigns have not started.
+
+The following chronological notes retain earlier states; the current table and
+final handoff supersede their present-tense wording.
 
 The [activation review](activation-review.md) approves the recorded authority;
 independent code/policy reviews and native verification remain separate.
@@ -121,3 +124,33 @@ the actual ADR/interface/surface-lock integration. The committed lock is require
 before the new continuation/admission seam RED work; proof remains pending.
 Private core checkpoint2019a886 includes A without changing authoritative release
 state or40A operation/pin artifacts; ordinary core follow-up remains in progress.
+
+The [owner-pause renderer repair](owner-pause-review.md) is independently
+reviewed and [scoped-green](owner-pause-receipt.md):115fixture checks pass, with
+old absent/inactive behavior unchanged. The generic execution_hold is ARMED
+after40, so current40work continues; when the genuinely completed40 boundary
+advances to planned50, all3canonical views require explicit owner resumption.
+The source repair joins the single40B full qualifier; no extra40A gate ran.
+
+Core private checkpointecb4ce884 has the genuine final physical witness and
+serde/Debug/comparator tests green. Stronger evidence-mint proof is still being
+implemented. The isolated bindings writer starts at that checkpoint, with new
+Python/TypeScript parity REDs and owned setup; no binding/MCP qualification or
+integration is claimed. Core and binding writers have separate checkouts/targets.
+
+## Owner session handoff — seq-434
+
+All workers and jobs are stopped.40A remains complete and removed.40B core is
+clean atf713e2abb; bindings retain26 staged uncommitted/unreviewed paths on
+ecb4ce884. Neither40B integration nor full qualification is claimed. No MCP
+implementation was commissioned. See the [next-session prompt](NEXT-SESSION-PROMPT.md),
+[core handoff](40b-core-handoff.md) and [bindings handoff](40b-bindings-handoff.md).
+The staged binding binary patch and126 small logs/reports are preserved with
+hashes under `/mnt/data/fathomdb/0.8.37/slice-40b-handoff/2026-12-13/`.
+
+Conservative40B verification accounting is42minutes before final coordinator
+wrap checks, within the original4hours;75minutes remain reserved for one full
+gate and focused CE/actual2-core checks. Campaign allowance is untouched.
+Root's reviewed owner-pause source repair awaits coverage in the single40B
+full qualification, not another40A run. The after40 hold remains ARMED; Slice40
+is IN_PROGRESS,50+ NOT_STARTED, publication held. No work continues this session.

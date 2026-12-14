@@ -281,6 +281,14 @@
         "halts_feature_work": false,
         "halts_full_verification": false,
         "source": "dev/steward/steward-ledger.jsonl seq-432"
+      },
+      {
+        "id": "SESSION-HANDOFF-S40",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-434",
+        "topic": "Wrap this session and preserve partial40B; all jobs stopped; seq-431 after40 pause unchanged",
+        "adds_budget_or_full_run_exception": false,
+        "publication_authorized": false
       }
     ],
     "unruled": []
@@ -386,7 +394,7 @@
     "publication_authorized": false
   },
   "gate2": {
-    "status": "40A_COMPLETE_40B_CORE_AUTHORIZED_OWNER_PAUSE_AFTER40",
+    "status": "40A_COMPLETE_40B_PAUSED_OWNER_SESSION_HANDOFF",
     "review": "dev/plans/0.8.37/gate-2/review.md",
     "baseline_execution_authorized": true,
     "feature_treatment_execution_authorized": true,
@@ -566,7 +574,7 @@
       "remaining_verification_minutes_at_verifier_handoff_estimate": 72.8
     },
     "40B": {
-      "status": "CORE_RED_GREEN_IN_PROGRESS_REFINEMENTS_POLICY_REVIEW_APPROVED",
+      "status": "PAUSED_AT_OWNER_SESSION_HANDOFF",
       "engineering_hours": 64,
       "policy_lock_checkpoint_hours": 16,
       "policy_lock_status": "AMENDED_POLICY_APPROVED_BEFORE_MORE_RUNTIME",
@@ -588,7 +596,7 @@
       "declaration_rule": "AT_LEAST_ONE_REACHABLE_FILTERABLE_CLASS",
       "vector_domain_status": "PUBLIC_TRUTHFUL_BOOLEAN_AND_STOP_REASON",
       "amendment_review": "dev/plans/0.8.37/slice-40/40b-amendment-review.md",
-      "private_core_checkpoint_sha": "2019a886772794caf3aa2999328c5bb54b961e1b",
+      "private_core_checkpoint_sha": "f713e2abb907ea79cd6c4b26eee0ad32954958f2",
       "private_checkpoint_integratable": false,
       "full_gate_pass": false,
       "cleanup_pending_verified_merge": true,
@@ -598,10 +606,35 @@
       ],
       "continuation_lock": "dev/plans/0.8.37/slice-40/40b-continuation-lock.md",
       "binding_byte_ledger": "dev/plans/0.8.37/slice-40/40b-binding-byte-ledger.md",
-      "refinement_code_started": false,
-      "heavy_builds_paused": false,
+      "refinement_code_started": true,
+      "heavy_builds_paused": true,
       "refinement_policy_review": "dev/plans/0.8.37/slice-40/40b-policy-integration-review.md",
-      "surface_lock": "dev/plans/0.8.37/slice-40/40b-surface-lock.md"
+      "surface_lock": "dev/plans/0.8.37/slice-40/40b-surface-lock.md",
+      "bindings": {
+        "branch": "llm/0.8.37-s40b-bindings",
+        "worktree": "/home/coreyt/.codex/worktrees/s40b-bindings/fathomdb",
+        "base_sha": "ecb4ce8845d77d2783f24a7e07b032e4ec70b35c",
+        "status": "STAGED_UNREVIEWED_UNCOMMITTED_26_PATHS",
+        "dedicated_target": "/mnt/data/worktrees/s40b-bindings-target",
+        "initial_setup_check_allocation_seconds": 3600,
+        "staged_patch": "/mnt/data/fathomdb/0.8.37/slice-40b-handoff/2026-12-13/fathomdb-s40b-bindings-paused.patch",
+        "staged_patch_sha256": "5e310b4bdfa0a8d8aca8d8bbc7e312b74c3210d73faa9a13856346a43222e250",
+        "installed_native_status": "STALE_RELATIVE_TO_FINAL_STAGED_SOURCE"
+      },
+      "verification_budget_snapshot": {
+        "core_actor_used_seconds_estimate": 2100,
+        "parent_pause_renderer_charge_seconds_estimate": 120,
+        "full_and_ce_low_core_reserved_seconds": 4500,
+        "budget_total_seconds": 14400,
+        "source": "Stopped actor handoffs plus parent renderer and conservatively two minutes wrap scoped checks; no new allowance",
+        "bindings_actor_used_seconds_estimate": 300,
+        "total_used_seconds_estimate": 2640,
+        "remaining_seconds_estimate": 11760,
+        "coordinator_wrap_charge_seconds_estimate": 120
+      },
+      "handoff": "dev/plans/0.8.37/slice-40/NEXT-SESSION-PROMPT.md",
+      "session_pause_source": "dev/steward/steward-ledger.jsonl seq-434",
+      "all_actor_jobs_stopped": true
     },
     "cleanup_after_merge": [
       "/home/coreyt/.codex/worktrees/s40a/fathomdb",
@@ -617,7 +650,15 @@
         "corresponding worktrees removed"
       ],
       "later_slice_execution_authorized": false,
-      "status": "PENDING_BOTH_SUBSLICES_COMPLETE"
+      "status": "PENDING_BOTH_SUBSLICES_COMPLETE",
+      "renderer_review": "dev/plans/0.8.37/slice-40/owner-pause-review.md",
+      "renderer_receipt": "dev/plans/0.8.37/slice-40/owner-pause-receipt.json"
     }
+  },
+  "execution_hold": {
+    "active": true,
+    "after_slice": 40,
+    "source": "dev/steward/steward-ledger.jsonl seq-431",
+    "reason": "Complete approved work through Slice40, then await explicit owner instruction before Slice50 or later."
   }
 }

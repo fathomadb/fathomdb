@@ -104,7 +104,7 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 MODE="$MODE" QUIET="$QUIET" python3 - <<'PY'
-import json, os, subprocess, sys
+import json, math, os, subprocess, sys
 
 MODE  = os.environ["MODE"]
 QUIET = os.environ["QUIET"] == "1"
@@ -572,6 +572,49 @@ def render_status_live_open_count(st):
     return NUMBER_WORDS.get(len(st["decisions"]["unruled"]),
                             str(len(st["decisions"]["unruled"])))
 
+def execution_hold_facts(st):
+    """Validate an optional owner stop without changing actual ladder progress."""
+    if "execution_hold" not in st:
+        return None
+    hold = st["execution_hold"]
+    fields = {"active", "after_slice", "source", "reason"}
+    if not isinstance(hold, dict) or set(hold) != fields:
+        raise ValueError("`execution_hold` requires exactly active/after_slice/source/reason")
+    if not isinstance(hold["active"], bool):
+        raise ValueError("`execution_hold.active` must be a boolean")
+    after = hold["after_slice"]
+    if (isinstance(after, bool) or not isinstance(after, (int, float))
+            or (isinstance(after, float) and not math.isfinite(after))):
+        raise ValueError("`execution_hold.after_slice` must be a finite slice number")
+    by = _by_slice(st)
+    if after not in by:
+        raise ValueError("`execution_hold.after_slice` names no ladder slice")
+    for name in ("source", "reason"):
+        value = hold[name]
+        if (not isinstance(value, str) or not value.strip()
+                or any(char in value for char in "\x00\r\n\v\f\x85\u2028\u2029")):
+            raise ValueError("`execution_hold.%s` must be a nonempty single-line string" % name)
+    if not hold["active"]:
+        return None
+    order = list(by)
+    nxt = st["next_slice"]
+    reached = nxt is not None and nxt in by and order.index(nxt) > order.index(after)
+    if reached:
+        boundary = by[after]
+        if (boundary.get("status") not in {"COMPLETE_ON_RELEASE_BRANCH", "LANDED"}
+                or not isinstance(boundary.get("sha"), str) or not boundary["sha"].strip()
+                or after in st["remaining_ladder"]):
+            raise ValueError("`execution_hold` has a later next slice before its boundary is complete")
+    return {**hold, "reached": reached}
+
+
+def execution_hold_note(hold):
+    if hold is None or hold["reached"]:
+        return ""
+    return (" **Owner-directed stop after Slice %s:** %s (source: `%s`)."
+            % (_slice_str(hold["after_slice"]), hold["reason"], hold["source"]))
+
+
 def render_plan_immediate_next(st):
     """`plan-<release>.md` §9's IMMEDIATE NEXT pointer (TC-89).
 
@@ -631,9 +674,17 @@ def render_plan_immediate_next(st):
             "`next_slice` is %s but the ladder carries no such slice, so the pointer would "
             "name a slice that does not exist." % _slice_str(nxt))
     entry = by[nxt]
+    hold = execution_hold_facts(st)
+    remaining = " → ".join(_slice_str(n) for n in st["remaining_ladder"])
+    if hold is not None and hold["reached"]:
+        return ("\n**IMMEDIATE NEXT: Pause after Slice %s; await explicit owner instruction.** "
+                "%s (source: `%s`).\n\n**Next planned, execution not authorized: Slice %s** "
+                "(`%s`) — %s; status %s.\n\n**Remaining ladder:** %s."
+                % (_slice_str(hold["after_slice"]), hold["reason"], hold["source"],
+                   _slice_str(nxt), entry["short"], entry["title"], entry["status"], remaining))
     return ("\n**IMMEDIATE NEXT: Slice %s** (`%s`) — %s\n\n**Remaining ladder:** %s."
-            % (_slice_str(nxt), entry["short"], entry["title"],
-               " → ".join(_slice_str(n) for n in st["remaining_ladder"])))
+            % (_slice_str(nxt), entry["short"], entry["title"], remaining)
+            + execution_hold_note(hold))
 
 
 def render_status_current_state(st):
@@ -649,6 +700,13 @@ def render_status_current_state(st):
             "`next_slice` is %s but the ladder carries no such slice, so the STATUS "
             "board would name a slice that does not exist." % _slice_str(nxt))
     entry = by[nxt]
+    hold = execution_hold_facts(st)
+    title = "**Next is Slice %s (%s), %s.**" % (_slice_str(nxt), entry["short"], entry["status"])
+    if hold is not None and hold["reached"]:
+        title = ("**Execution paused after Slice %s. Next planned is Slice %s (%s), %s; "
+                 "execution not authorized.** %s (source: `%s`)."
+                 % (_slice_str(hold["after_slice"]), _slice_str(nxt), entry["short"],
+                    entry["status"], hold["reason"], hold["source"]))
     active_ref = st.get("active_ref")
     if st.get("completion") is None and active_ref is not None:
         allowed_refs = (
@@ -665,17 +723,15 @@ def render_status_current_state(st):
             if item.get("status") in {"COMPLETE_ON_RELEASE_BRANCH", "LANDED"}
         ) or "no slices"
         branch = active_ref.removeprefix("refs/heads/")
-        return ("**Next is Slice %s (%s), %s.** Completed on local `%s` per "
-                "release state: %s — state-owned, not an `origin/main` claim."
-                % (_slice_str(nxt), entry["short"], entry["status"], branch,
-                   completed))
+        return ("%s Completed on local `%s` per release state: %s — state-owned, "
+                "not an `origin/main` claim."
+                % (title, branch, completed) + execution_hold_note(hold))
     landed = " · ".join(
         "%s (`%s`)" % (_slice_str(item["slice"]), item["sha"])
         for item in st["ladder"] if item["slice"] in st["landed"])
     claim, _ = landing_claim(st, sentence=True)
-    return ("**Next is Slice %s (%s), %s.** %s: %s — "
-            "verified reachable, not asserted."
-            % (_slice_str(nxt), entry["short"], entry["status"], claim, landed))
+    return ("%s %s: %s — verified reachable, not asserted."
+            % (title, claim, landed) + execution_hold_note(hold))
 
 
 def render_status_next_action(st):
@@ -693,6 +749,14 @@ def render_status_next_action(st):
     """
     nxt = st["next_slice"]
     entry = _by_slice(st)[nxt]
+    hold = execution_hold_facts(st)
+    if hold is not None and hold["reached"]:
+        return ("**Pause after Slice %s; await explicit owner instruction.** %s "
+                "(source: `%s`). **Next planned, execution not authorized: Slice %s (%s), "
+                "%s.** — %s. **Remaining ladder:** %s."
+                % (_slice_str(hold["after_slice"]), hold["reason"], hold["source"],
+                   _slice_str(nxt), entry["short"], entry["status"], entry["title"],
+                   " → ".join(_slice_str(item) for item in st["remaining_ladder"])))
     action = {
         "REVIEWED_PENDING_INTEGRATION": "Land reviewed Slice",
         "PREP_COMPLETE_PUBLISH_HELD": "Await explicit publication authorization for Slice",
@@ -700,7 +764,8 @@ def render_status_next_action(st):
     }.get(entry["status"], "Commission Slice")
     return ("**%s %s (%s)** — %s. **Remaining ladder:** %s."
             % (action, _slice_str(nxt), entry["short"], entry["title"],
-               " → ".join(_slice_str(item) for item in st["remaining_ladder"])))
+               " → ".join(_slice_str(item) for item in st["remaining_ladder"]))
+            + execution_hold_note(hold))
 
 
 def render_plan_landed_roll_up(st):
@@ -832,6 +897,7 @@ for sp in state_paths:
 
     try:
         validate_ladder_progress(st)
+        execution_hold_facts(st)
     except ValueError as exc:
         bad("FAIL %s: invalid ladder progress — %s" % (sp, exc))
         continue

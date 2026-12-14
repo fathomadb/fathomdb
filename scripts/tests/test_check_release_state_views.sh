@@ -2223,6 +2223,196 @@ else
   fail "candidate schema context: rc=$RC out=$OUT"
 fi
 
+# Owner seq431: an execution hold is separate from ladder progress/publication.
+setup_hold_fixture() {
+  setup_fixture
+  python3 - "$FIX/dev/plans/release-state-9.9.9.json" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1]); s = json.loads(p.read_text())
+s["active_ref"] = "refs/heads/dev/9.9.9"
+s["generated_views"] += [
+    {"id": "plan-immediate-next", "file": "dev/plans/plan-9.9.9.md"},
+    {"id": "status-current-state", "file": "dev/plans/runs/board.md"},
+    {"id": "status-next-action", "file": "dev/plans/runs/board.md"},
+]
+s["ladder"][2]["title"] = "the next planned work"
+s["ladder"][3]["title"] = "the second planned work"
+s["ladder"][4]["title"] = "the third planned work"
+s["ladder"][5]["title"] = "the final planned work"
+s["ladder"][2]["status"] = "NOT_STARTED"
+p.write_text(json.dumps(s, indent=2))
+PY
+  cat >"$FIX/dev/plans/plan-9.9.9.md" <<'MD'
+# Hold fixture
+
+Unchanged prose before.
+
+<!-- BEGIN GENERATED release-state:9.9.9:plan-immediate-next -->
+placeholder
+<!-- END GENERATED release-state:9.9.9:plan-immediate-next -->
+
+Unchanged prose after.
+MD
+  cat >>"$FIX/dev/plans/runs/board.md" <<'MD'
+
+<!-- BEGIN GENERATED release-state:9.9.9:status-current-state -->placeholder<!-- END GENERATED release-state:9.9.9:status-current-state -->
+
+<!-- BEGIN GENERATED release-state:9.9.9:status-next-action -->placeholder<!-- END GENERATED release-state:9.9.9:status-next-action -->
+MD
+  (cd "$FIX" && git add dev)
+  run_gate --write
+  if [ "$RC" -ne 0 ]; then fail "hold fixture baseline: $OUT"; fi
+}
+
+set_hold_fixture() {
+  python3 - "$FIX/dev/plans/release-state-9.9.9.json" "$1" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1]); s = json.loads(p.read_text())
+s["execution_hold"] = {"active": True, "after_slice": json.loads(sys.argv[2]),
+                       "source": "owner seq431", "reason": "Await owner resumption."}
+p.write_text(json.dumps(s, indent=2))
+PY
+}
+
+setup_hold_fixture
+cp "$FIX/dev/plans/plan-9.9.9.md" "$TMPROOT/hold-absent-plan.md"
+cp "$FIX/dev/plans/runs/board.md" "$TMPROOT/hold-absent-board.md"
+set_hold_fixture 5
+run_gate
+if [ "$RC" -ne 0 ] && grep -q 'is STALE' <<<"$OUT" \
+   && grep -q 'plan-immediate-next' <<<"$OUT" \
+   && grep -q 'status-current-state' <<<"$OUT" \
+   && grep -q 'status-next-action' <<<"$OUT"; then
+  pass "execution hold makes all three unpaused views stale"
+else
+  fail "execution hold ignored by next views: rc=$RC out=$OUT"
+fi
+run_gate --write
+run_gate
+if [ "$RC" -eq 0 ] \
+   && grep -qF '**IMMEDIATE NEXT: Pause after Slice 5; await explicit owner instruction.**' "$FIX/dev/plans/plan-9.9.9.md" \
+   && grep -qF '**Next planned, execution not authorized: Slice 10** (`R-B`) — the next planned work; status NOT_STARTED.' "$FIX/dev/plans/plan-9.9.9.md" \
+   && grep -qF '**Execution paused after Slice 5. Next planned is Slice 10 (R-B), NOT_STARTED; execution not authorized.**' "$FIX/dev/plans/runs/board.md" \
+   && grep -qF '**Pause after Slice 5; await explicit owner instruction.**' "$FIX/dev/plans/runs/board.md" \
+   && grep -qF 'Completed on local `dev/9.9.9` per release state: 0 (`aaaa1111`) · 5 (`bbbb2222`)' "$FIX/dev/plans/runs/board.md" \
+   && grep -qF '**Remaining ladder:** 10 → 20 → 30 → 40.' "$FIX/dev/plans/plan-9.9.9.md" \
+   && grep -qF 'Await owner resumption. (source: `owner seq431`).' "$FIX/dev/plans/runs/board.md" \
+   && ! grep -qF 'Commission Slice 10' "$FIX/dev/plans/runs/board.md" \
+   && grep -qF 'Unchanged prose after.' "$FIX/dev/plans/plan-9.9.9.md"; then
+  pass "reached execution hold pauses all three views without changing actual next/branch/remaining facts"
+else
+  fail "reached hold rendering: rc=$RC out=$OUT"
+fi
+# Owner-source drift is still enforced even after a valid hold has rendered.
+python3 - "$FIX/dev/plans/release-state-9.9.9.json" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1]); s = json.loads(p.read_text())
+s["execution_hold"]["source"] = "owner revised ruling"
+p.write_text(json.dumps(s))
+PY
+run_gate
+if [ "$RC" -ne 0 ] && grep -q 'is STALE' <<<"$OUT"; then
+  pass "execution hold source mutation requires view regeneration"
+else
+  fail "hold source drift was hidden: rc=$RC out=$OUT"
+fi
+python3 - "$FIX/dev/plans/release-state-9.9.9.json" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1]); s = json.loads(p.read_text()); s["execution_hold"]["active"] = False
+p.write_text(json.dumps(s))
+PY
+run_gate --write
+if [ "$RC" -eq 0 ] && cmp -s "$TMPROOT/hold-absent-plan.md" "$FIX/dev/plans/plan-9.9.9.md" \
+   && cmp -s "$TMPROOT/hold-absent-board.md" "$FIX/dev/plans/runs/board.md"; then
+  pass "inactive hold preserves absent-hold view bytes exactly"
+else
+  fail "inactive hold changed existing view contract: rc=$RC out=$OUT"
+fi
+
+# Deliberately nonnumeric label order: 20 precedes fractional 5.5 in this ladder.
+setup_hold_fixture
+python3 - "$FIX/dev/plans/release-state-9.9.9.json" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1]); s = json.loads(p.read_text())
+s["ladder"][2]["slice"] = 20; s["ladder"][2]["status"] = "IN_PROGRESS"
+s["ladder"][3]["slice"] = 5.5
+s["next_slice"] = 20; s["remaining_ladder"] = [20, 5.5, 30, 40]
+s["execution_hold"] = {"active": True, "after_slice": 5.5,
+                       "source": "owner seq431", "reason": "Await owner resumption."}
+p.write_text(json.dumps(s))
+PY
+run_gate --write
+run_gate
+if [ "$RC" -eq 0 ] \
+   && grep -qF '**Continue Slice 20 (R-B)**' "$FIX/dev/plans/runs/board.md" \
+   && grep -qF '**Owner-directed stop after Slice 5.5:** Await owner resumption. (source: `owner seq431`).' "$FIX/dev/plans/runs/board.md" \
+   && grep -qF '**IMMEDIATE NEXT: Slice 20**' "$FIX/dev/plans/plan-9.9.9.md" \
+   && ! grep -qF '**Execution paused' "$FIX/dev/plans/runs/board.md"; then
+  pass "armed fractional hold follows ladder order and preserves current lifecycle"
+else
+  fail "armed fractional hold: rc=$RC out=$OUT"
+fi
+python3 - "$FIX/dev/plans/release-state-9.9.9.json" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1]); s = json.loads(p.read_text())
+s["ladder"][2].update(status="COMPLETE_ON_RELEASE_BRANCH", sha="cccc3333")
+s["ladder"][3].update(status="COMPLETE_ON_RELEASE_BRANCH", sha="dddd4444")
+s["next_slice"] = 30; s["remaining_ladder"] = [30, 40]
+p.write_text(json.dumps(s))
+PY
+run_gate
+if [ "$RC" -ne 0 ] && grep -q 'is STALE' <<<"$OUT"; then
+  pass "accurate completion transition invalidates armed hold views"
+else
+  fail "hold transition did not invalidate views: rc=$RC out=$OUT"
+fi
+run_gate --write
+run_gate
+if [ "$RC" -eq 0 ] && grep -qF '**IMMEDIATE NEXT: Pause after Slice 5.5;' "$FIX/dev/plans/plan-9.9.9.md" \
+   && grep -qF 'Next planned is Slice 30 (H7), NOT_STARTED; execution not authorized.' "$FIX/dev/plans/runs/board.md"; then
+  pass "completed fractional boundary pauses before the actual next planned slice"
+else
+  fail "completed fractional hold: rc=$RC out=$OUT"
+fi
+
+for HOLD_CASE in null array unknown active_type missing_source source_line reason_empty after_bool after_string after_missing incomplete missing_sha still_remaining; do
+  setup_hold_fixture
+  python3 - "$FIX/dev/plans/release-state-9.9.9.json" "$HOLD_CASE" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1]); s = json.loads(p.read_text()); case = sys.argv[2]
+hold = {"active": True, "after_slice": 5, "source": "owner seq431", "reason": "Await owner resumption."}
+if case == "null": hold = None
+elif case == "array": hold = []
+elif case == "unknown": hold["mode"] = "auto"
+elif case == "active_type": hold["active"] = 1
+elif case == "missing_source": del hold["source"]
+elif case == "source_line": hold["source"] = "owner\nnew line"
+elif case == "reason_empty": hold["reason"] = " "
+elif case == "after_bool": hold["after_slice"] = True
+elif case == "after_string": hold["after_slice"] = "5"
+elif case == "after_missing": hold["after_slice"] = 999
+elif case == "incomplete": s["ladder"][1]["status"] = "IN_PROGRESS"
+elif case == "missing_sha": s["ladder"][1]["sha"] = None
+elif case == "still_remaining": hold["after_slice"] = 20; s["next_slice"] = 30; s["remaining_ladder"] = [30, 20, 40]
+s["execution_hold"] = hold; p.write_text(json.dumps(s))
+PY
+  before_hold="$(sha256sum "$FIX/dev/plans/plan-9.9.9.md")"
+  run_gate --write
+  after_hold="$(sha256sum "$FIX/dev/plans/plan-9.9.9.md")"
+  if [ "$RC" -ne 0 ] && grep -q 'execution_hold' <<<"$OUT" && [ "$before_hold" = "$after_hold" ]; then
+    pass "malformed/inconsistent hold $HOLD_CASE refuses before writing owned views"
+  else
+    fail "invalid hold $HOLD_CASE silently accepted/written: rc=$RC out=$OUT"
+  fi
+done
+
 if [ "$FAILED" -gt 0 ]; then
   printf '\n%d test(s) failed\n' "$FAILED" >&2
   exit 1

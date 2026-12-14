@@ -1,0 +1,70 @@
+{
+  "base_head": "d137dc67aec92b89a68b033e5a84d67148b47f64",
+  "status": "SCOPED_GREEN_INDEPENDENT_REVIEW_APPROVED_FULL_COVERAGE_PENDING_40B",
+  "staged_binary_diff_sha256": "08d9b21d4f8d480debdca59a61f4d9ed86eb71175e24923a52e1a4c02f35fdbe",
+  "changed_paths": [
+    "scripts/check-release-state-views.sh",
+    "scripts/tests/test_check_release_state_views.sh",
+    "dev/plans/release-state-0.8.37.json",
+    "dev/plans/0.8.37/plan.md",
+    "dev/plans/runs/STATUS-0.8.37.md"
+  ],
+  "red": {
+    "exit_code": 1,
+    "failing_arms_reported": 18,
+    "log": "/tmp/fathomdb-s40-pause-renderer-red.log",
+    "fixture_correction": "Root explicitly approved human titles for later entries ONLY in new setup_hold_fixture; original missing-title RED preserved; no assertions/old fixtures/production fallback changed"
+  },
+  "green": [
+    {
+      "name": "renderer-fixtures",
+      "command": [
+        "bash",
+        "scripts/tests/test_check_release_state_views.sh"
+      ],
+      "exit_code": 0,
+      "wall_seconds": 11.91501509200316,
+      "log": "/tmp/fathomdb-s40-pause-renderer-fixtures-final.log"
+    },
+    {
+      "name": "state-views",
+      "command": [
+        "bash",
+        "scripts/check-release-state-views.sh"
+      ],
+      "exit_code": 0,
+      "wall_seconds": 2.5034788550001394,
+      "log": "/tmp/fathomdb-s40-pause-state-views-final.log"
+    },
+    {
+      "name": "shell",
+      "command": [
+        "bash",
+        "scripts/agent-lint-shell.sh"
+      ],
+      "exit_code": 0,
+      "wall_seconds": 3.5516622150025796,
+      "log": "/tmp/fathomdb-s40-pause-shell-final.log"
+    },
+    {
+      "name": "markdown",
+      "command": [
+        "bash",
+        "scripts/agent-lint-md.sh"
+      ],
+      "exit_code": 0,
+      "wall_seconds": 8.899294712002302,
+      "log": "/tmp/fathomdb-s40-pause-markdown-final.log"
+    }
+  ],
+  "measured_final_scoped_wall_seconds": 26.86945087400818,
+  "proposed_conservative_total_test_budget_charge_seconds": 120,
+  "budget_note": "Final scoped wall measured26.869s; original RED and first GREEN also executed, with retained logs. Conservative120s total host-test charge covers those preliminary fixture runs; no exact CPU/RSS claim. Within existing B4h; no added budget.",
+  "head_unchanged": true,
+  "jobs_running": false,
+  "commit_made": false,
+  "full_gate_run": false,
+  "models_campaigns_paid_calls": 0,
+  "independent_review": "dev/plans/0.8.37/slice-40/owner-pause-review.md",
+  "staged_binary_diff_scope": "Original five-path reviewed patch before final handoff metadata; not the full final staged diff"
+}

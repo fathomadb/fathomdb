@@ -5,7 +5,7 @@ campaign/closureseq-426; subsequent planning requirementsseq-427.
 
 ## Current state
 
-<!-- BEGIN GENERATED release-state:0.8.37:status-current-state -->**Next is Slice 40 (GROUPING-AND-EVIDENCE), IN_PROGRESS.** Completed on local `dev/0.8.37` per release state: 10 (`98c733adcb1becb82454ef86f5e098131c1e8f5f`) · 20 (`e485ed07105a5497dfbdd07ff5ff278ca0f18312`) · 30 (`e485ed07105a5497dfbdd07ff5ff278ca0f18312`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.37:status-current-state -->
+<!-- BEGIN GENERATED release-state:0.8.37:status-current-state -->**Next is Slice 40 (GROUPING-AND-EVIDENCE), IN_PROGRESS.** Completed on local `dev/0.8.37` per release state: 10 (`98c733adcb1becb82454ef86f5e098131c1e8f5f`) · 20 (`e485ed07105a5497dfbdd07ff5ff278ca0f18312`) · 30 (`e485ed07105a5497dfbdd07ff5ff278ca0f18312`) — state-owned, not an `origin/main` claim. **Owner-directed stop after Slice 40:** Complete approved work through Slice40, then await explicit owner instruction before Slice50 or later. (source: `dev/steward/steward-ledger.jsonl seq-431`).<!-- END GENERATED release-state:0.8.37:status-current-state -->
 
 ## Current authority
 
@@ -32,7 +32,7 @@ campaign/closureseq-426; subsequent planning requirementsseq-427.
 
 ## Next action
 
-<!-- BEGIN GENERATED release-state:0.8.37:status-next-action -->**Continue Slice 40 (GROUPING-AND-EVIDENCE)** — Group-aware bounded O4 and mechanically gated evidence helper. **Remaining ladder:** 40 → 50 → 60 → 70.<!-- END GENERATED release-state:0.8.37:status-next-action -->
+<!-- BEGIN GENERATED release-state:0.8.37:status-next-action -->**Continue Slice 40 (GROUPING-AND-EVIDENCE)** — Group-aware bounded O4 and mechanically gated evidence helper. **Remaining ladder:** 40 → 50 → 60 → 70. **Owner-directed stop after Slice 40:** Complete approved work through Slice40, then await explicit owner instruction before Slice50 or later. (source: `dev/steward/steward-ledger.jsonl seq-431`).<!-- END GENERATED release-state:0.8.37:status-next-action -->
 
 Execute the approved [40A/40B Gate2 package](../0.8.37/gate-2/slice-40-contracts.md)
 with40A independently closable and40B policy lock before RED/runtime edits.

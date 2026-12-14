@@ -507,9 +507,11 @@ deserialization is a remote-code-execution risk we will not absorb for
 the default embedder).
 
 **Per-file sha256 pins** are exposed as `&'static str` constants in
-`src/rust/crates/fathomdb-embedder/src/default_embedder.rs` (the exact pinned
-64-hex digests live in source and are verified against every downloaded or
-cached artifact before load).
+`src/rust/crates/fathomdb-embedder/src/loader.rs` (`CONFIG_JSON_SHA256`,
+`MODEL_SAFETENSORS_SHA256`) and
+`src/rust/crates/fathomdb-embedder/src/bge_tokenizer.rs`
+(`TOKENIZER_JSON_SHA256`) and verified against every downloaded or cached
+artifact before load.
 
 **Source of the sha values.** For LFS-tracked files (the safetensors
 blob), HF's `resolve` endpoint returns the file's git-LFS SHA256 in the

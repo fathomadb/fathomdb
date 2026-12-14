@@ -206,8 +206,9 @@ Examples:
   knob.
 - NAPI's Tokio `spawn_blocking` handoff — a binding implementation detail,
   separate from the canonical engine settings (`embedder_pool_size`,
-  `scheduler_runtime_threads`, `embed_timeout_ms`, `slow_query_threshold_ms`,
-  `sync_mode`, and open-time policy knobs).
+  `scheduler_runtime_threads`, `embedder_call_timeout_ms`,
+  `provenance_row_cap`, `slow_threshold_ms`, `sync_mode`, and open-time policy
+  knobs).
 
 CLI inherits engine defaults unless `interfaces/cli.md` explicitly grants a
 flag. That inheritance posture does not weaken the SDK symmetry rule because

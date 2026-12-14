@@ -126,3 +126,26 @@ Hard-won operational rules governing day-to-day agent execution in FathomDB.
   the real-repository self-test: keep raw logs in ignored data or temporary
   storage, with durable path/checksum metadata, and check hygiene before a long
   gate. Never weaken hashes, test assertions or dump policy to recover a run.
+
+- **Freeze the actual full-gate baseline:** Commit coordinator rulings first,
+  merge that exact active release commit into the qualifying feature candidate,
+  then freeze the release ref until qualification finishes. Metadata-only
+  coordinator commits still affect ancestry preflights. Preserve content-pin
+  commits through an ancestry-preserving integration.
+
+- **Keep the full-gate waiter detached:** Detach the entire supervisor with closed
+  tool pipes, not only its test child. Persist the exact waited exit and timestamps
+  outside the checkout. A separate gate process group lets a watchdog stop tests
+  while the supervisor remains alive to reap and write receipts. A log marker
+  alone never proves the OS exit.
+
+- **Check host PIDs in the host namespace:** A sandbox process namespace can
+  report ProcessLookupError for a live detached host process. Use host-namespace
+  inspection and recorded PID start ticks for liveness, signaling and exit proof;
+  never restart or declare completion from sandbox-only absence. Distinguish
+  controller and gate process groups before a deadline signal.
+
+- **Expose checkout-owned tools before the gate:** Prepend the checkout .venv/bin
+  and dedicated Cargo target/debug directory to PATH and verify actual resolution.
+  Some unchanged CLI tests use PATH rather than CARGO_TARGET_DIR. Correct the
+  launch environment instead of weakening their discovery or behavior assertions.

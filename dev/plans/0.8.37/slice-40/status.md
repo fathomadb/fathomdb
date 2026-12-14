@@ -92,3 +92,19 @@ pipes and persist exact PID/start/finish/OS-exit/raw-log receipts outside A.
 Require written exit status plus exited PID; stop its process group at60minutes
 and report incomplete if needed. A clean green qualifies landing and immediate
 worktree removal, then resume40B only to the seq-431 pause boundary.
+
+40A is COMPLETE_ON_RELEASE_BRANCH at merge `4874b7ac1a` (seq-433). Its full
+qualified candidate `5f1f7cf23` exited0:68passed,2canonical skips,0failed and
+0excluded; the entire landed tree equals that candidate. See the
+[replacement qualification](40a-full-attempt2.md) and exact
+[receipt](40a-full-attempt2.json). Both host PIDs exited and all483 retained
+files passed independent size/hash checks outside the checkout. The40A worktree
+was removed immediately after verified merge. Original attempt1 remains NONPASS;
+the single replacement allowance is consumed, with no further full run approved.
+Linux CPU qualification is not an all-platform or publication claim.
+
+40B remains paused while the release checkout refreshes its owned artifacts,
+then resumes its current core work. Reviewed continuation and byte-ledger
+refinements must be recorded before their RED tests/runtime. Slice40 remains
+IN_PROGRESS until40B closes; seq-431 still requires stopping after both parts
+and cleanup, with no Slice50+ work.

@@ -383,7 +383,7 @@
     "publication_authorized": false
   },
   "gate2": {
-    "status": "40A_VERIFY_THEN_LAND_40B_NARROWED_SCOPE_AUTHORIZED",
+    "status": "40A_COMPLETE_40B_CORE_AUTHORIZED_OWNER_PAUSE_AFTER40",
     "review": "dev/plans/0.8.37/gate-2/review.md",
     "baseline_execution_authorized": true,
     "feature_treatment_execution_authorized": true,
@@ -530,30 +530,40 @@
     "independently_closable": true,
     "publication_authorized": false,
     "40A": {
-      "status": "REPLACEMENT_APPROVED_PRELAUNCH_GUARDS",
+      "status": "COMPLETE_ON_RELEASE_BRANCH",
       "engineering_hours": 40,
       "campaign_wall_seconds": 900,
       "verification_wall_seconds": 14400,
       "paid_usd": 0,
       "branch": "llm/0.8.37-s40a",
-      "worktree": "/home/coreyt/.codex/worktrees/s40a/fathomdb",
+      "worktree": null,
       "feature_sha": "468744b8f0504b4fc75a9e8e01903ea14f238134",
       "full_attempt1": "dev/plans/0.8.37/slice-40/40a-full-attempt1.json",
-      "full_candidate_count_used": 1,
-      "full_gate_pass": false,
-      "cleanup_pending_verified_merge": true,
+      "full_candidate_count_used": 2,
+      "full_gate_pass": true,
+      "cleanup_pending_verified_merge": false,
       "qualification_repair_sha": "da7b97fc7fb6b2e604c8e107ccc56de5a911e63e",
       "product_source_unchanged_from_c1": true,
-      "estimated_verification_minutes_remaining": 120,
-      "replacement_full_run_authorized": true,
+      "replacement_full_run_authorized": false,
       "replacement_approval": "dev/steward/steward-ledger.jsonl seq-432",
       "replacement_full_run_max_wall_seconds": 3600,
       "replacement_full_runs_authorized": 1,
       "maximum_full_candidates": 2,
-      "heavy_40B_paused": true
+      "heavy_40B_paused": true,
+      "qualified_sha": "5f1f7cf23f8c2e0325147a728f29291b05c8e3de",
+      "landed_sha": "4874b7ac1a37812c97b4de4d22153268a429b71f",
+      "landing_record": "dev/steward/steward-ledger.jsonl seq-433",
+      "full_attempt2": "dev/plans/0.8.37/slice-40/40a-full-attempt2.json",
+      "full_gate_log": "/mnt/data/fathomdb/0.8.37/slice-40a-qualification/5f1f7cf23f8c2e0325147a728f29291b05c8e3de/verifier-attempt2/rawverify.log",
+      "full_gate_exit_code": 0,
+      "qualification_platform": "LINUX_CPU",
+      "replacement_full_runs_used": 1,
+      "worktree_removed": true,
+      "removed_worktree": "/home/coreyt/.codex/worktrees/s40a/fathomdb",
+      "remaining_verification_minutes_at_verifier_handoff_estimate": 72.8
     },
     "40B": {
-      "status": "HEAVY_BUILDS_TESTS_PAUSED_FOR_40A_REPLACEMENT_GATE",
+      "status": "PAUSED_PENDING_RELEASE_CHECKOUT_REFRESH_THEN_CORE_RESUME",
       "engineering_hours": 64,
       "policy_lock_checkpoint_hours": 16,
       "policy_lock_status": "AMENDED_POLICY_APPROVED_BEFORE_MORE_RUNTIME",
@@ -578,7 +588,11 @@
       "private_core_checkpoint_sha": "949b8f80c0a276a57dbaf57daa274ab02b9a9b9f",
       "private_checkpoint_integratable": false,
       "full_gate_pass": false,
-      "cleanup_pending_verified_merge": true
+      "cleanup_pending_verified_merge": true,
+      "design_refinements_reviewed": [
+        "private physical and evidence continuation witness",
+        "shared native and MCP output byte ledger"
+      ]
     },
     "cleanup_after_merge": [
       "/home/coreyt/.codex/worktrees/s40a/fathomdb",

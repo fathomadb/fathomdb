@@ -7,7 +7,7 @@ import {
   type NativeEvidenceSearchResultV1,
   type NativeResolvedEvidenceV1,
 } from "./binding.js";
-import { DependencyTraceError, EvidenceError, FrozenReadError, InvalidArgumentError } from "./errors.js";
+import { ClosingError, DependencyTraceError, EvidenceError, FrozenReadError, InvalidArgumentError } from "./errors.js";
 import { intercept } from "./native-call.js";
 import {
   decodeNativeProperties,
@@ -24,9 +24,11 @@ import {
 import {
   nativeFrozenContext,
   validateAndEncodeGraphArmOptions,
+  validateQueryVector,
   validateRankedResultLimit,
   type GraphArmSeedSource,
   type GraphSeedMode,
+  type QueryVectorInput,
 } from "./search.js";
 
 import {
@@ -123,6 +125,7 @@ export interface EvidenceSearchRequestV1 {
   hints?: boolean;
   ceObservations?: boolean;
   ceWindows?: CeWindowOptions;
+  queryVector?: QueryVectorInput;
 }
 
 export interface EvidenceResolveRequestV1 {
@@ -373,22 +376,32 @@ function validateFrozenPropertyPredicates(
   });
 }
 
+function assertEvidenceObject(value: unknown): asserts value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    evidenceRequestError("evidence_unavailable", "/evidenceRef");
+  }
+}
+
 export function validateEvidenceFrozenContext(context: FrozenReadContextV1): void {
+  assertEvidenceObject(context);
   assertKnownEvidenceKeys(
     context,
     ["schemaVersion", "effectiveValidAt", "context", "token"],
     "/context",
   );
+  assertEvidenceObject(context.context);
   assertKnownEvidenceKeys(
     context.context,
     ["schemaVersion", "view", "eligibility"],
     "/context/context",
   );
+  assertEvidenceObject(context.context.view);
   assertKnownEvidenceKeys(
     context.context.view,
     ["includeSuperseded", "includeInactive", "includeOutOfWindow", "validAsOf"],
     "/context/context/view",
   );
+  assertEvidenceObject(context.context.eligibility);
   assertKnownEvidenceKeys(
     context.context.eligibility,
     ["sourceType", "kind", "createdAfter", "status", "attributes", "propertyPredicates"],
@@ -398,7 +411,7 @@ export function validateEvidenceFrozenContext(context: FrozenReadContextV1): voi
     context.context.eligibility.propertyPredicates,
     "/context/context/eligibility/propertyPredicates",
     (entry, path) => assertKnownEvidenceKeys(entry, ["key", "op", "value"], path),
-    (path) => frozenTraceRequestError("context_invalid", path),
+    () => evidenceRequestError("evidence_unavailable", "/evidenceRef"),
   );
 }
 
@@ -904,12 +917,22 @@ export async function searchWithEvidence(nativeEngine: NativeEngine, request: Ev
       "ceObservations",
       "ceWindows",
       "collapse",
+      "queryVector",
     ]);
     if (request.schemaVersion !== 1) {
       evidenceRequestError("unsupported_schema_version", "/schemaVersion");
     }
-    validateFfiString(request.query);
     validateEvidenceFrozenContext(request.context);
+    let nativeContext: ReturnType<typeof nativeFrozenContext>;
+    try {
+      nativeContext = nativeFrozenContext(request.context);
+      await intercept(() => nativeEngine.validateFrozenReadContext(nativeContext));
+    } catch (error) {
+      if (error instanceof ClosingError) throw error;
+      if (error instanceof EvidenceError) throw error;
+      evidenceRequestError("evidence_unavailable", "/evidenceRef");
+    }
+    validateFfiString(request.query);
     const limit = validateRankedResultLimit("limit", request.limit);
     if (request.rerankDepth !== undefined) {
       if (request.rerankDepth < 0) {
@@ -956,10 +979,12 @@ export async function searchWithEvidence(nativeEngine: NativeEngine, request: Ev
       graphEdgeKinds: request.graphEdgeKinds,
       graphEdgePredicates: request.graphEdgePredicates,
     });
+    const collapseJson = validateCollapse(request.collapse);
+    const queryVectorJson = validateQueryVector(request.queryVector);
     const result = await intercept(() =>
       nativeEngine.searchWithEvidence(
         request.query,
-        nativeFrozenContext(request.context),
+        nativeContext,
         request.rerankDepth,
         request.useGraphArm,
         request.alpha,
@@ -970,7 +995,8 @@ export async function searchWithEvidence(nativeEngine: NativeEngine, request: Ev
         request.hints,
         request.ceObservations,
         ceWindowsJson,
-        validateCollapse(request.collapse),
+        collapseJson,
+        queryVectorJson,
       ),
     );
     return mapNativeEvidenceSearch(result);

@@ -1674,7 +1674,7 @@ jobs:
         run: |
           set -euo pipefail
           cd src/ts
-          # Run the 7 pure BGE-cache Node suites with bounded concurrency (-P 2)
+          # Run the 8 pure BGE-cache Node suites with bounded concurrency (-P 2)
           # and run release-surface.test.js sequentially afterwards so its
           # `cargo build --release` never contends with concurrent Node workers.
           printf '%s\n' \
@@ -1683,6 +1683,7 @@ jobs:
             dist/tests/functional-embed.test.js \
             dist/tests/slice20c-flush-barrier.test.js \
             dist/tests/slice40-wp40d.test.js \
+            dist/tests/slice50-query-vector.test.js \
             dist/tests/tc67-unsupported-vector-kind-report.test.js \
             dist/tests/use-default-embedder.test.js \
             | xargs -r -n1 -P 2 env RELEASE_SURFACE_TESTS=1 node --test

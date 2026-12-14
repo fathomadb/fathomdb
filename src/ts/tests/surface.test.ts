@@ -18,7 +18,16 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { Engine, ScopePolicy, admin, read, type EngineConfig, type SoftFallback } from "../src/index.js";
+import {
+  Engine,
+  ScopePolicy,
+  admin,
+  read,
+  type EngineConfig,
+  type QueryVectorInput,
+  type QueryVectorRepresentation,
+  type SoftFallback,
+} from "../src/index.js";
 import { freshDbPath } from "./helpers.js";
 
 // The governed SDK surface allowlist (AC-074 / REQ-053) is declared exactly
@@ -392,4 +401,17 @@ test("ScopePolicy config and EngineOpenOptions.scopePolicy snapshot immutably", 
     }),
     TypeError,
   );
+});
+
+test("QueryVectorInput and QueryVectorRepresentation type exports match contract", () => {
+  const rep: QueryVectorRepresentation = "uncentered_normalized_f32";
+  const qv: QueryVectorInput = {
+    embedderName: "fathomdb-bge-small-en-v1.5",
+    embedderRevision: "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
+    dimension: 384,
+    representation: rep,
+    values: [1, ...new Array(383).fill(0)],
+  };
+  assert.equal(qv.representation, "uncentered_normalized_f32");
+  assert.equal(qv.dimension, 384);
 });

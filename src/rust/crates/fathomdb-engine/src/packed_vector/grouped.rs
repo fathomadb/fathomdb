@@ -43,15 +43,21 @@ pub(crate) fn collect(
             Ok((dim, mean_len, has_model_blob, quant_bounded, quant_supported))
         },
     )?;
-    if profile.0 <= 0 || profile.0 as usize != vector.len() {
-        return Err(SearchReaderError::Evidence(crate::collapse::bound_error()));
-    }
-    if profile.2
+    if profile.0 <= 0
+        || profile.0 > MAX_PROFILE_DIMENSION as i64
+        || profile.2
         || !profile.3
         || !profile.4
         || profile.1.is_some_and(|len| len < 0 || len != profile.0 * 4)
     {
         return Err(SearchReaderError::Evidence(EngineError::Storage));
+    }
+    if profile.0 as usize != vector.len() {
+        return Err(SearchReaderError::InvalidArgument(format!(
+            "vector dimension mismatch: expected {}, got {}",
+            profile.0,
+            vector.len()
+        )));
     }
     let transient = vector
         .len()
@@ -342,8 +348,21 @@ pub(crate) fn collect(
     Ok(())
 }
 
-fn packed(_error: PackedVecError) -> SearchReaderError {
-    SearchReaderError::Evidence(EngineError::Storage)
+fn packed(error: PackedVecError) -> SearchReaderError {
+    match error {
+        PackedVecError::Sqlite(e) => SearchReaderError::Sqlite(e),
+        PackedVecError::InvalidDimension(_)
+        | PackedVecError::InvalidInput(_)
+        | PackedVecError::NonFiniteInput { .. }
+        | PackedVecError::DimensionMismatch { .. } => {
+            SearchReaderError::InvalidArgument(error.to_string())
+        }
+        PackedVecError::CorruptMeta(_)
+        | PackedVecError::CorruptChunk { .. }
+        | PackedVecError::CorruptEmbedding { .. }
+        | PackedVecError::DuplicateRowId(_)
+        | PackedVecError::NotFound(_) => SearchReaderError::Evidence(EngineError::Storage),
+    }
 }
 
 fn blob<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> Result<&'a [u8], SearchReaderError> {

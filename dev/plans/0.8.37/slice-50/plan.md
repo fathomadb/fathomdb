@@ -1,6 +1,6 @@
 ---
 title: FathomDB 0.8.37 Slice 50 compatible precomputed query input
-status: PROPOSED
+status: APPROVED
 target_release: 0.8.37
 date: 2026-12-13
 ---
@@ -11,8 +11,8 @@ date: 2026-12-13
 
 R2/seq-421 authorizes only compatible query input against existing supported
 stored profiles; optional CE is separate. Slice 50 depends on closed Slice 10,
-not Slices 20/30/40. This plan is a concrete draft awaiting its plan/design gate;
-it does not commission product code by itself. Follow the [master](../plan.md),
+not Slices 20/30/40. This plan was approved at its plan/design gate
+([`design.md`](design.md)). Follow the [master](../plan.md),
 [cpu audit](../research/cpu-audit.md), cross-cutting checklist and accepted
 `ADR-0.8.28-vector-compatibility-open-policy.md`.
 

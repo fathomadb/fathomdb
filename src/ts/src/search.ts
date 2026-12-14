@@ -211,6 +211,155 @@ export interface Hint {
   cause?: string;
 }
 
+/** Closed declaration of centering and normalization applied to a precomputed query vector. */
+export type QueryVectorRepresentation = "uncentered_normalized_f32";
+
+/**
+ * Caller-supplied precomputed query vector targeting an existing stored
+ * embedder profile.
+ *
+ * `profile`, `embedderName`, `embedderRevision`, and `dimension` select and
+ * check compatibility with the stored profile; they are compatibility
+ * metadata, not cryptographic provenance of how `values` were computed.
+ * `values` must be uncentered, finite, and L2-normalized (`||v||_2` within
+ * `1.0 ± 1e-4` in f64). FathomDB never silently renormalizes or subtracts
+ * `mean_vec` at the input boundary.
+ */
+export interface QueryVectorInput {
+  profile?: string;
+  embedderName: string;
+  embedderRevision: string;
+  dimension: number;
+  representation?: QueryVectorRepresentation;
+  values: readonly number[];
+}
+
+const DEFAULT_QUERY_VECTOR_PROFILE = "default";
+const SUPPORTED_QUERY_VECTOR_REPRESENTATION = "uncentered_normalized_f32";
+const DEFAULT_QUERY_VECTOR_DIMENSION = 384;
+const MAX_QUERY_VECTOR_METADATA_BYTES = 4096;
+const QUERY_VECTOR_L2_NORM_TOLERANCE = 1e-4;
+
+function hasLoneUtf16Surrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 >= value.length) return true;
+      const next = value.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateQueryVectorMetadataString(field: string, value: unknown): string {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    Buffer.byteLength(value, "utf8") > MAX_QUERY_VECTOR_METADATA_BYTES ||
+    value.includes("\u0000") ||
+    value.includes("\u001e") ||
+    hasLoneUtf16Surrogate(value)
+  ) {
+    throw new InvalidArgumentError(
+      `${field} must be nonempty valid UTF-8, at most ${MAX_QUERY_VECTOR_METADATA_BYTES} bytes, without NUL or RS`,
+    );
+  }
+  return value;
+}
+
+/** Validate a caller-supplied precomputed query vector and encode closed JSON. */
+export function validateQueryVector(value: QueryVectorInput | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new InvalidArgumentError("queryVector must be a QueryVectorInput object");
+  }
+  assertKnownKeys(
+    value,
+    ["profile", "embedderName", "embedderRevision", "dimension", "representation", "values"],
+    "QueryVectorInput",
+  );
+  const profile =
+    value.profile === undefined
+      ? DEFAULT_QUERY_VECTOR_PROFILE
+      : validateQueryVectorMetadataString("queryVector.profile", value.profile);
+  if (profile !== DEFAULT_QUERY_VECTOR_PROFILE) {
+    throw new InvalidArgumentError(
+      `queryVector.profile must be ${JSON.stringify(DEFAULT_QUERY_VECTOR_PROFILE)}, got ${JSON.stringify(profile)}`,
+    );
+  }
+  const embedderName = validateQueryVectorMetadataString(
+    "queryVector.embedderName",
+    value.embedderName,
+  );
+  const embedderRevision = validateQueryVectorMetadataString(
+    "queryVector.embedderRevision",
+    value.embedderRevision,
+  );
+  const representation =
+    value.representation === undefined ? SUPPORTED_QUERY_VECTOR_REPRESENTATION : value.representation;
+  if (
+    typeof representation !== "string" ||
+    representation !== SUPPORTED_QUERY_VECTOR_REPRESENTATION
+  ) {
+    throw new InvalidArgumentError(
+      `queryVector.representation must be ${JSON.stringify(SUPPORTED_QUERY_VECTOR_REPRESENTATION)}, got ${JSON.stringify(representation)}`,
+    );
+  }
+  const dimension = value.dimension;
+  if (typeof dimension !== "number" || !Number.isSafeInteger(dimension)) {
+    throw new InvalidArgumentError("queryVector.dimension must be an integer");
+  }
+  if (dimension !== DEFAULT_QUERY_VECTOR_DIMENSION) {
+    throw new InvalidArgumentError(
+      `queryVector.dimension must be ${DEFAULT_QUERY_VECTOR_DIMENSION}, got ${dimension}`,
+    );
+  }
+  if (!Array.isArray(value.values)) {
+    throw new InvalidArgumentError("queryVector.values must be an array of finite numbers");
+  }
+  if (value.values.length !== DEFAULT_QUERY_VECTOR_DIMENSION) {
+    throw new InvalidArgumentError(
+      `queryVector.values length ${value.values.length} does not match dimension ${dimension}`,
+    );
+  }
+  const canonical: number[] = new Array(DEFAULT_QUERY_VECTOR_DIMENSION);
+  let sumSq = 0;
+  for (let i = 0; i < DEFAULT_QUERY_VECTOR_DIMENSION; i += 1) {
+    const raw = value.values[i];
+    if (typeof raw !== "number" || !Number.isFinite(raw)) {
+      throw new InvalidArgumentError(`queryVector.values[${i}] must be a finite number`);
+    }
+    const narrowed = Math.fround(raw);
+    if (!Number.isFinite(narrowed)) {
+      throw new InvalidArgumentError(`queryVector.values[${i}] overflows f32`);
+    }
+    const c = narrowed === 0 ? 0 : narrowed;
+    sumSq += c * c;
+    canonical[i] = c;
+  }
+  const norm = Math.sqrt(sumSq);
+  if (norm === 0 || !Number.isFinite(norm)) {
+    throw new InvalidArgumentError("queryVector.values must have positive finite L2 norm");
+  }
+  if (Math.abs(norm - 1.0) > QUERY_VECTOR_L2_NORM_TOLERANCE) {
+    throw new InvalidArgumentError(
+      `queryVector.values L2 norm ${norm.toFixed(8)} is outside 1.0 ± ${QUERY_VECTOR_L2_NORM_TOLERANCE}`,
+    );
+  }
+  return JSON.stringify({
+    profile,
+    embedder_name: embedderName,
+    embedder_revision: embedderRevision,
+    dimension,
+    representation,
+    values: canonical,
+  });
+}
+
 /**
  * Per-call ranked-search controls that cannot weaken a frozen context.
  * `snippet` (EP-17) is presentation, not part of the frozen context.
@@ -231,6 +380,7 @@ export interface FrozenSearchOptions {
   hints?: boolean;
   ceObservations?: boolean;
   ceWindows?: CeWindowOptions;
+  queryVector?: QueryVectorInput;
 }
 
 /**
@@ -257,6 +407,7 @@ export type SearchOptions = BaseSearchOptions & {
   hints?: boolean;
   ceObservations?: boolean;
   ceWindows?: CeWindowOptions;
+  queryVector?: QueryVectorInput;
 };
 
 /** Alias for {@link SearchOptions} covering per-call hybrid search options. */
@@ -450,6 +601,7 @@ export function splitSearchOptions(options: SearchOptions | undefined): {
   ceObservations: boolean | undefined;
   ceWindows: CeWindowOptions | undefined;
   collapseJson: string | undefined;
+  queryVectorJson: string | undefined;
 } {
   if (options === undefined) {
     return {
@@ -461,6 +613,7 @@ export function splitSearchOptions(options: SearchOptions | undefined): {
       ceObservations: undefined,
       ceWindows: undefined,
       collapseJson: undefined,
+      queryVectorJson: undefined,
     };
   }
   const {
@@ -474,6 +627,7 @@ export function splitSearchOptions(options: SearchOptions | undefined): {
     ceObservations,
     ceWindows,
     collapse,
+    queryVector,
     ...view
   } = options;
   if (hints !== undefined && typeof hints !== "boolean") {
@@ -495,6 +649,7 @@ export function splitSearchOptions(options: SearchOptions | undefined): {
     ceObservations,
     ceWindows,
     collapseJson: validateCollapse(collapse),
+    queryVectorJson: validateQueryVector(queryVector),
   };
 }
 
@@ -1172,6 +1327,7 @@ export async function searchFrozen(nativeEngine: NativeEngine, query: string, co
         "ceObservations",
         "ceWindows",
         "collapse",
+        "queryVector",
       ],
       "FrozenSearchOptions",
     );
@@ -1233,6 +1389,7 @@ export async function searchFrozen(nativeEngine: NativeEngine, query: string, co
         options.ceObservations,
         ceWindowsJson,
         validateCollapse(options.collapse),
+        validateQueryVector(options.queryVector),
       ),
     );
     return mapNativeSearchResult(result);
@@ -1351,6 +1508,7 @@ export async function search(nativeEngine: NativeEngine, query: string, filter?:
         searchOptions.ceObservations,
         ceWindowsJson,
         searchOptions.collapseJson,
+        searchOptions.queryVectorJson,
       ),
     );
     return mapNativeSearchResult(r);
@@ -1368,6 +1526,7 @@ export async function searchTextOnly(nativeEngine: NativeEngine, query: string, 
         "hints",
         "ceObservations",
         "ceWindows",
+        "queryVector",
       ]) {
         if (raw[forbidden] !== undefined) {
           throw new InvalidArgumentError(`searchTextOnly does not accept ${forbidden}`);
@@ -1398,6 +1557,9 @@ export async function searchProjectedText(nativeEngine: NativeEngine, query: str
         validateFfiString(pair[0]);
         validateFfiString(pair[1]);
       }
+    }
+    if (view !== undefined && (view as Record<string, unknown>).queryVector !== undefined) {
+      throw new InvalidArgumentError("searchProjectedText takes no queryVector option");
     }
     const searchOptions = splitSearchOptions(view);
     if (searchOptions.snippet !== undefined) {

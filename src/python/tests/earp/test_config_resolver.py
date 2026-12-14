@@ -543,6 +543,7 @@ def test_cli_exits_nonzero_on_a_bad_config(tmp_path: Path) -> None:
         ("ce_observations", KnobClass.OBSERVABILITY, "search_result.ce_observations"),
         ("ce_windows", KnobClass.SEMANTIC, "search_result.ce_observations.policy_id"),
         ("collapse", KnobClass.SEMANTIC, "search_result.grouping.policy_id"),
+        ("query_vector", KnobClass.SEMANTIC, "query_trace.embedder_id"),
     ],
 )
 def test_ce_catalog_entries_classify_actual_sdk_controls(
@@ -561,6 +562,15 @@ def test_ce_catalog_entries_classify_actual_sdk_controls(
         ("ce_observations", True),
         ("ce_windows", {"max_windows": 2, "max_total_pairs": 160}),
         ("collapse", {"collapse_by": "doc_id", "max_per_group": 2}),
+        (
+            "query_vector",
+            {
+                "embedder_name": "fathomdb-bge-small-en-v1.5",
+                "embedder_revision": "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
+                "dimension": 384,
+                "values": [1.0] + [0.0] * 383,
+            },
+        ),
     ],
 )
 def test_ce_sdk_controls_remain_unexposed_in_closed_earp_v1_config(

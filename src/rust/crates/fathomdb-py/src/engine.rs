@@ -42,6 +42,73 @@ pub(crate) fn collapse_options_from_json(
     .transpose()
 }
 
+pub(crate) fn query_vector_from_json(
+    raw: Option<&str>,
+) -> std::result::Result<Option<fathomdb_engine::QueryVectorInput>, fathomdb_engine::EngineError> {
+    raw.map(|raw| {
+        if raw.len() > 64 * 1024 {
+            return Err(fathomdb_engine::EngineError::InvalidArgument {
+                msg: "query_vector transport exceeds 64KiB".into(),
+            });
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Input {
+            #[serde(default = "default_profile")]
+            profile: String,
+            embedder_name: String,
+            embedder_revision: String,
+            dimension: u32,
+            #[serde(default = "default_representation")]
+            representation: String,
+            values: Vec<f64>,
+        }
+        fn default_profile() -> String {
+            "default".to_string()
+        }
+        fn default_representation() -> String {
+            "uncentered_normalized_f32".to_string()
+        }
+        let input: Input = serde_json::from_str(raw).map_err(|_| {
+            fathomdb_engine::EngineError::InvalidArgument {
+                msg: "invalid closed query_vector options".into(),
+            }
+        })?;
+        let representation =
+            fathomdb_engine::QueryVectorRepresentation::from_str_opt(&input.representation)
+                .ok_or_else(|| fathomdb_engine::EngineError::InvalidArgument {
+                    msg: format!(
+                        "unsupported query_vector.representation {:?}",
+                        input.representation
+                    ),
+                })?;
+        let mut values = Vec::with_capacity(input.values.len());
+        for (idx, raw_val) in input.values.into_iter().enumerate() {
+            if !raw_val.is_finite() {
+                return Err(fathomdb_engine::EngineError::InvalidArgument {
+                    msg: format!("query_vector.values[{idx}] must be finite"),
+                });
+            }
+            let narrowed = raw_val as f32;
+            if !narrowed.is_finite() {
+                return Err(fathomdb_engine::EngineError::InvalidArgument {
+                    msg: format!("query_vector.values[{idx}] overflows f32"),
+                });
+            }
+            values.push(narrowed);
+        }
+        Ok(fathomdb_engine::QueryVectorInput::new(
+            input.embedder_name,
+            input.embedder_revision,
+            input.dimension,
+            values,
+        )
+        .with_profile(input.profile)
+        .with_representation(representation))
+    })
+    .transpose()
+}
+
 pub(crate) fn refuse_expand_collapse(
     raw: Option<&str>,
 ) -> std::result::Result<(), fathomdb_engine::EngineError> {
@@ -491,7 +558,8 @@ impl PyEngine {
         query, context, rerank_depth=0, use_graph_arm=false, alpha=0.3,
         pool_n=None, explain=false, limit=10, snippet=None,
         graph_seed="graph_fts", graph_seed_k=10, graph_edge_kinds=None, graph_edge_predicates=None,
-        hints=false, ce_observations=false, ce_windows_json=None, collapse_json=None
+        hints=false, ce_observations=false, ce_windows_json=None, collapse_json=None,
+        query_vector_json=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn search_frozen(
@@ -514,13 +582,20 @@ impl PyEngine {
         ce_observations: bool,
         ce_windows_json: Option<&str>,
         collapse_json: Option<&str>,
+        query_vector_json: Option<&str>,
     ) -> PyResult<PySearchResult> {
+        let engine = Arc::clone(&self.inner);
+        let context = context.inner.clone();
+        let check_engine = Arc::clone(&engine);
+        let check_context = context.clone();
+        call_engine(py, move || {
+            check_engine.validate_frozen_read_context_for_binding(&check_context)
+        })?;
         let ce_options = ce_options_from_json(ce_observations, ce_windows_json)?;
         let collapse = collapse_options_from_json(collapse_json).map_err(engine_error_to_py)?;
+        let query_vector = query_vector_from_json(query_vector_json).map_err(engine_error_to_py)?;
         let pool_n = pool_n.unwrap_or(rerank_depth);
-        let engine = Arc::clone(&self.inner);
         let query = query.to_string();
-        let context = context.inner.clone();
         let snippet = snippet.map(|options| options.to_rust()).transpose()?;
         let graph_options = py_graph_arm_options_to_rust(
             graph_seed,
@@ -529,7 +604,7 @@ impl PyEngine {
             graph_edge_predicates,
         )?;
         call_engine(py, move || {
-            engine.search_frozen_with_ce_options(
+            engine.search_frozen_with_query_vector(
                 &query,
                 &context,
                 usize::try_from(rerank_depth).unwrap_or(usize::MAX),
@@ -543,6 +618,7 @@ impl PyEngine {
                 hints,
                 &ce_options,
                 collapse.as_ref(),
+                query_vector.as_ref(),
             )
         })
         .and_then(crate::read_search::convert_search_result)
@@ -553,7 +629,8 @@ impl PyEngine {
         query, context, rerank_depth=0, use_graph_arm=false, alpha=0.3,
         pool_n=0, include_explanation=false, limit=10,
         graph_seed="graph_fts", graph_seed_k=10, graph_edge_kinds=None, graph_edge_predicates=None,
-        hints=false, ce_observations=false, ce_windows_json=None, collapse_json=None
+        hints=false, ce_observations=false, ce_windows_json=None, collapse_json=None,
+        query_vector_json=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn search_with_evidence(
@@ -575,9 +652,24 @@ impl PyEngine {
         ce_observations: bool,
         ce_windows_json: Option<&str>,
         collapse_json: Option<&str>,
+        query_vector_json: Option<&str>,
     ) -> PyResult<PyEvidenceSearchResultV1> {
+        let engine = Arc::clone(&self.inner);
+        let check_engine = Arc::clone(&engine);
+        let check_context = context.inner.clone();
+        call_engine(py, move || {
+            match check_engine.validate_frozen_read_context_for_binding(&check_context) {
+                Ok(()) => Ok(()),
+                Err(RustEngineError::Closing) => Err(RustEngineError::Closing),
+                Err(_) => Err(RustEngineError::Evidence(fathomdb_engine::EvidenceErrorV1 {
+                    reason: fathomdb_engine::EvidenceErrorReasonV1::EvidenceUnavailable,
+                    field_path: "/evidenceRef".to_string(),
+                })),
+            }
+        })?;
         let ce_options = ce_options_from_json(ce_observations, ce_windows_json)?;
         let collapse = collapse_options_from_json(collapse_json).map_err(engine_error_to_py)?;
+        let query_vector = query_vector_from_json(query_vector_json).map_err(engine_error_to_py)?;
         let rerank_depth = u32::try_from(rerank_depth).map_err(|_| {
             engine_error_to_py(RustEngineError::InvalidArgument {
                 msg: "rerank_depth must be in 0..=4294967295".to_string(),
@@ -619,7 +711,9 @@ impl PyEngine {
         if let Some(windows) = ce_options.windows {
             request = request.with_ce_windows(windows);
         }
-        let engine = Arc::clone(&self.inner);
+        if let Some(query_vector) = query_vector {
+            request = request.with_query_vector(query_vector);
+        }
         let result = call_engine(py, move || engine.search_with_evidence(&request))?;
         crate::read_search::convert_evidence_result(result)
     }
@@ -823,7 +917,8 @@ impl PyEngine {
                      alpha=None, pool_n=None, explain=false, attributes=None, view=None, limit=10,
                      snippet=None, property_predicates=None,
                      graph_seed="graph_fts", graph_seed_k=10, graph_edge_kinds=None, graph_edge_predicates=None,
-                     hints=false, ce_observations=false, ce_windows_json=None, collapse_json=None)
+                     hints=false, ce_observations=false, ce_windows_json=None, collapse_json=None,
+                     query_vector_json=None)
     )]
     fn search(
         &self,
@@ -871,9 +966,11 @@ impl PyEngine {
         ce_observations: bool,
         ce_windows_json: Option<&str>,
         collapse_json: Option<&str>,
+        query_vector_json: Option<&str>,
     ) -> PyResult<PySearchResult> {
         let ce_options = ce_options_from_json(ce_observations, ce_windows_json)?;
         let collapse = collapse_options_from_json(collapse_json).map_err(engine_error_to_py)?;
+        let query_vector = query_vector_from_json(query_vector_json).map_err(engine_error_to_py)?;
         validate_ffi_string_py(query)?;
         // G10 filter strings cross the FFI exactly like `query` and the write
         // fields, so they go through the same validation gate
@@ -932,7 +1029,7 @@ impl PyEngine {
         // `explain` is a parameter of it, so the explain/non-explain split no
         // longer duplicates the argument list (and cannot drift on `view`).
         let result = call_engine(py, move || {
-            engine.search_reranked_view_with_ce_options(
+            engine.search_reranked_view_with_query_vector(
                 &query,
                 filter,
                 rerank_depth,
@@ -947,6 +1044,7 @@ impl PyEngine {
                 hints,
                 &ce_options,
                 collapse.as_ref(),
+                query_vector.as_ref(),
             )
         })?;
         crate::read_search::convert_search_result(result)

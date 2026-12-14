@@ -1030,6 +1030,7 @@ class EvidenceSearchRequestV1:
     ce_observations: bool = False
     ce_windows: CeWindowOptions | None = None
     collapse: CollapseOptions | None = None
+    query_vector: QueryVectorInput | None = None
 
 
 @dataclass(frozen=True)
@@ -1550,6 +1551,29 @@ class CollapseOptions:
 
     collapse_by: str
     max_per_group: int = 1
+
+
+QueryVectorRepresentation = Literal["uncentered_normalized_f32"]
+
+
+@dataclass(frozen=True, slots=True)
+class QueryVectorInput:
+    """Caller-supplied precomputed query vector targeting an existing stored
+    embedder profile.
+
+    ``profile``, ``embedder_name``, ``embedder_revision``, and ``dimension``
+    select and check compatibility with the stored profile; they are
+    compatibility metadata, not cryptographic provenance of how ``values``
+    were computed. ``values`` must be uncentered, finite, and L2-normalized
+    (``||v||_2`` within ``1.0 ± 1e-4`` in float64).
+    """
+
+    embedder_name: str
+    embedder_revision: str
+    dimension: int
+    values: tuple[float, ...]
+    profile: str = "default"
+    representation: QueryVectorRepresentation = "uncentered_normalized_f32"
 
 
 @dataclass(frozen=True)
@@ -2086,6 +2110,8 @@ __all__ = [
     "PropertyPredicate",
     "PropertyValue",
     "QueryTrace",
+    "QueryVectorInput",
+    "QueryVectorRepresentation",
     "ResolvedEvidenceV1",
     "SearchExpandResult",
     "SearchFilter",

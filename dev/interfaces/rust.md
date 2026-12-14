@@ -31,8 +31,8 @@ Python/TypeScript verb set. Three load-bearing properties hold (enforced by
 `src/rust/crates/fathomdb/tests/governed_surface.rs`, `tests/reexports.rs`, and
 byte-frozen `tests/no_recovery_surface.rs`):
 
-1. **Positive allowlist (`GOVERNED_SURFACE_ALLOWLIST`, `59` types):** The facade
-   re-exports the 59 compile-time-pinned governed types (`Engine`,
+1. **Positive allowlist (`GOVERNED_SURFACE_ALLOWLIST`, `61` types):** The facade
+   re-exports the 61 compile-time-pinned governed types (`Engine`,
    `OpenedEngine`, `OpenReport`, `BackupReport`, `CompactReport`,
    `WriteReceipt`, `SearchResult`, `PreparedWrite`,
    `EngineError`, `EngineOpenError`, `CorruptionDetail`, `CorruptionKind`,
@@ -48,7 +48,8 @@ byte-frozen `tests/no_recovery_surface.rs`):
    `SnippetV1`, `CeHitObservation`, `CeObservations`, `CePhase`,
    `CePoolSummary`, `CeScoreStatus`, `CeSearchOptions`, `CeWindowOptions`,
    `CeWinnerSpan`, `CollapseOptions`, `GroupingDiagnostics`,
-   `GroupingSourceDiagnostics`, `GroupingStageDiagnostics`), alongside explicitly documented additive facade re-exports
+   `GroupingSourceDiagnostics`, `GroupingStageDiagnostics`, `QueryVectorInput`,
+   `QueryVectorRepresentation`), alongside explicitly documented additive facade re-exports
    (`EngineConfig`, `OpenOptions`, `SyncMode`, `ScopePolicy`, `WriteOptions`,
    `EndpointValidationMode`, `ProjectionSpec`, `ProjectionRole`,
    `ProjectionDelta`, `DenseReadiness`, and V1 request/response structs).
@@ -146,3 +147,17 @@ grouped collector and then rejected by a node-scoped attribute predicate (exact
 known-post-admission-work count `0`, never entering the legacy counterfactual
 census, never encoding an unknown as zero, and never implying that no
 SQL-filtered edges exist).
+
+## Precomputed query vector delta (0.8.37)
+
+`QueryVectorInput` and `QueryVectorRepresentation` join the curated facade
+allowlist (`59` to `61`) with zero change to the governed operation census
+(`63`), recovery denylist, or error taxonomy (`49`). Existing
+`Engine::search_reranked_view_with_ce_options` and
+`Engine::search_frozen_with_ce_options` keep their signatures intact;
+`Engine::search_reranked_view_with_query_vector`,
+`Engine::search_frozen_with_query_vector`, and
+`EvidenceSearchRequestV1::{query_vector, with_query_vector}` expose optional
+precomputed query vectors. See the shared
+[precomputed query vector contract](contracts/search-filter.md#8-compatible-precomputed-query-vector-input-0837)
+and [frozen/evidence contract](contracts/graph-evidence.md#precomputed-query-vectors-under-frozen-and-evidence-authority-0837).

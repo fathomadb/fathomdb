@@ -393,7 +393,7 @@ pub(crate) fn validate_snapshot(
     if actual_registry != expected.registry_digest {
         return Err(FrozenReadError::new(FrozenReadErrorReason::StateDrifted, "/token"));
     }
-    let actual_serving = serving_digest_v4(connection, &read_scopes)
+    let actual_serving = serving_digest_v4(connection, &read_scopes, schema_version)
         .map_err(|_| FrozenReadError::new(FrozenReadErrorReason::StateUnavailable, "/token"))?;
     if actual_serving != expected.serving_digest {
         return Err(FrozenReadError::new(FrozenReadErrorReason::StateDrifted, "/token"));
@@ -986,6 +986,7 @@ fn compute_node_partition(
 fn serving_encoding_v4(
     connection: &Connection,
     read_scopes: &[&str],
+    schema_version: u32,
 ) -> Result<Vec<u8>, EngineError> {
     let mut bytes = Vec::from(SERVING_DOMAIN_V4);
     let (gs_gen, gs_nonce) = load_global_struct_state(connection)?;
@@ -1006,14 +1007,19 @@ fn serving_encoding_v4(
         encode_u64(&mut bytes, dest_g);
         encode_string(&mut bytes, &nonce);
     }
+    if schema_version >= 41 {
+        let profile_hash = crate::query_vector::snapshot_default_profile_hash(connection)?;
+        bytes.extend_from_slice(&profile_hash);
+    }
     Ok(bytes)
 }
 
 fn serving_digest_v4(
     connection: &Connection,
     read_scopes: &[&str],
+    schema_version: u32,
 ) -> Result<[u8; 32], EngineError> {
-    Ok(Sha256::digest(serving_encoding_v4(connection, read_scopes)?).into())
+    Ok(Sha256::digest(serving_encoding_v4(connection, read_scopes, schema_version)?).into())
 }
 
 fn binding_for_snapshot(
@@ -1089,7 +1095,7 @@ fn binding_for_snapshot(
         dependency_generation: dep_tag,
         projection_cursor: edge_any_tag,
         registry_digest: projection_registry_digest(connection)?,
-        serving_digest: serving_digest_v4(connection, &read_scopes)?,
+        serving_digest: serving_digest_v4(connection, &read_scopes, schema_version)?,
         context_digest,
         scope_digest: scope.frozen_digest(),
         surface_tags: Some(SurfaceTags {
@@ -1204,7 +1210,7 @@ fn projection_serving_encoding(connection: &Connection) -> Result<Vec<u8>, Engin
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|_| EngineError::Storage)?;
     if schema_version >= 39 {
-        return serving_encoding_v4(connection, &[""]);
+        return serving_encoding_v4(connection, &[""], schema_version);
     }
     let mut bytes = if schema_version >= 33 {
         Vec::from(SERVING_DOMAIN_V3)

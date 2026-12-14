@@ -90,8 +90,9 @@ Enforced identically by `--check-config`, `Config::{load,from_json_str,validate}
   stores (remedy: "re-run the search") and nondisclosing `not_found/not_found`
   on scoped stores (`AC32-MCP-SAFETY-04`).
 - Continuation calls accept **only** `store`, `continuation`, `max_tokens`,
-  `hints`, and `highlights` (anything else, including `collapse` or
-  `collapse: null` -> `invalid_request/bad_argument`).
+  `hints`, and `highlights` (anything else, including `collapse`,
+  `collapse: null`, `query_vector`, or `query_vector: null` ->
+  `invalid_request/bad_argument`).
 - Standalone read-only continuations are exact within an epoch; embedded
   continuations are best-effort and emit `continuation_exact: false`.
 - **Grouped bounded continuations (`ADR-0.8.37` §§8–9):**
@@ -124,8 +125,13 @@ Enforced identically by `--check-config`, `Config::{load,from_json_str,validate}
     freshly randomized refs are discarded (zero full-body resolver calls).
     Missing/evicted original `frozen_context` or replay drift refuses under
     scope-private stale/not-found errors without globally invalidating an
-    otherwise valid `frozen_context`. `continuation_exact: false` is preserved
-    where current MCP truthfulness requires it.
+    otherwise valid `frozen_context`. `GroupedState` additionally binds
+    `query_vector_sha256` (when `query_vector` was supplied) alongside
+    `VisibilityStateV1`, `same_grouped_sequence`, `material`, and frozen/evidence
+    digests (which authenticate stored `_fathomdb_embedder_profiles` / `mean_vec`
+    state through SDK-only frozen/evidence tokens per `MR-070.2`).
+    `continuation_exact: false` is preserved where current MCP truthfulness
+    requires it.
   - **Byte bounds:** Grouped search/continuation responses enforce a shared
     `16 MiB` request/output/owned-stdio phase envelope before allocating owned
     output, JSON DOM, or text (`retained_owned + owned_output + 3*F + 3*min(F, 2 MiB) + scratch <= 16 MiB`,
@@ -136,7 +142,8 @@ Enforced identically by `--check-config`, `Config::{load,from_json_str,validate}
     `<= 16 MiB` aggregate across the entire session across all `(store, scope_key)`
     buckets with global LRU eviction and lifetime-aware `Arc` drop accounting
     (eviction never releases bytes while an in-flight handler still owns the
-    shared allocation).
+    shared allocation); canonical `query_vector` buffer and string capacities
+    are charged inside `canonical_search_owned_bytes` under these same caps.
 - **Frozen contexts (`ADR-0.8.32 #103`):** Drift authority delegates exclusively
   to Schema 41 partitioned watermark validation (surviving idle close/reopen
   epoch bumps and unrelated additive/cross-scope writes). Partitioned drift
@@ -197,3 +204,29 @@ SDK ordinary/frozen/evidence CE routes. MCP has no caller CE depth/pool
 admission contract. Omitted/false observations preserve default behavior;
 no option is silently ignored and no CE receipt is fabricated. Unknown nested
 window keys and null boolean observations are invalid.
+
+## Precomputed `query_vector` (0.8.37 Slice 50)
+
+MCP `search` accepts optional closed `query_vector`
+(`{profile?, embedder_name, embedder_revision, dimension, representation?, values}`;
+`null` and unknown keys are invalid) targeting an existing supported stored
+default embedder profile without requiring a runtime embedder:
+
+- **Mode selection & refusals:** Omitting `mode` when `query_vector` is present
+  defaults to `"hybrid"` even when `use_default_embedder: false`. Combining
+  `query_vector` with `mode: "text"` or with `continuation` fails closed with
+  `invalid_request/bad_argument`. Non-finite numbers, `f64 -> f32` overflow,
+  zero or out-of-tolerance L2 norm (`||v||_2` outside `1.0 +/- 1e-4` in `f64`),
+  wrong dimension/cohort/profile/representation, or empty `query` fail closed
+  with `invalid_request/bad_argument` without echoing raw vector or model bytes.
+- **Canonicalization & handles:** `-0.0` is cleared to `+0.0` before computing
+  the domain-separated `"fathomdb.query_vector.v1\0"` SHA-256 digest so
+  semantically equal vectors produce identical `response_id` and `continuation`
+  handles; input vectors are never silently renormalized or mean-centered.
+- **Degradations & drift:** When `query_vector` is supplied, MCP suppresses
+  only the adapter-synthesized `{arm: "vector", reason: "embedder_unavailable"}`
+  degradation while continuing to forward all engine-emitted `soft_fallback`
+  and `degradations`. Frozen drift probes retain `FrozenSearchOptions::default()`
+  (`query_vector: None`), catching post-mint database and `_fathomdb_embedder_profiles` /
+  `mean_vec` drift cleanly via `conflict/state_drift` (or scope-private
+  `stale_handle` / `not_found` on grouped continuation replay).

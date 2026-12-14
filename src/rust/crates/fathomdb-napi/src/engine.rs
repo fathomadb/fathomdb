@@ -41,6 +41,73 @@ pub(crate) fn collapse_options_from_json(
     .transpose()
 }
 
+pub(crate) fn query_vector_from_json(
+    raw: Option<&str>,
+) -> std::result::Result<Option<fathomdb_engine::QueryVectorInput>, fathomdb_engine::EngineError> {
+    raw.map(|raw| {
+        if raw.len() > 64 * 1024 {
+            return Err(fathomdb_engine::EngineError::InvalidArgument {
+                msg: "query_vector transport exceeds 64KiB".into(),
+            });
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Input {
+            #[serde(default = "default_profile")]
+            profile: String,
+            embedder_name: String,
+            embedder_revision: String,
+            dimension: u32,
+            #[serde(default = "default_representation")]
+            representation: String,
+            values: Vec<f64>,
+        }
+        fn default_profile() -> String {
+            "default".to_string()
+        }
+        fn default_representation() -> String {
+            "uncentered_normalized_f32".to_string()
+        }
+        let input: Input = serde_json::from_str(raw).map_err(|_| {
+            fathomdb_engine::EngineError::InvalidArgument {
+                msg: "invalid closed query_vector options".into(),
+            }
+        })?;
+        let representation =
+            fathomdb_engine::QueryVectorRepresentation::from_str_opt(&input.representation)
+                .ok_or_else(|| fathomdb_engine::EngineError::InvalidArgument {
+                    msg: format!(
+                        "unsupported query_vector.representation {:?}",
+                        input.representation
+                    ),
+                })?;
+        let mut values = Vec::with_capacity(input.values.len());
+        for (idx, raw_val) in input.values.into_iter().enumerate() {
+            if !raw_val.is_finite() {
+                return Err(fathomdb_engine::EngineError::InvalidArgument {
+                    msg: format!("query_vector.values[{idx}] must be finite"),
+                });
+            }
+            let narrowed = raw_val as f32;
+            if !narrowed.is_finite() {
+                return Err(fathomdb_engine::EngineError::InvalidArgument {
+                    msg: format!("query_vector.values[{idx}] overflows f32"),
+                });
+            }
+            values.push(narrowed);
+        }
+        Ok(fathomdb_engine::QueryVectorInput::new(
+            input.embedder_name,
+            input.embedder_revision,
+            input.dimension,
+            values,
+        )
+        .with_profile(input.profile)
+        .with_representation(representation))
+    })
+    .transpose()
+}
+
 pub(crate) fn refuse_expand_collapse(
     raw: Option<&str>,
 ) -> std::result::Result<(), fathomdb_engine::EngineError> {
@@ -516,11 +583,19 @@ impl Engine {
         ce_observations: Option<bool>,
         ce_windows_json: Option<String>,
         collapse_json: Option<String>,
+        query_vector_json: Option<String>,
     ) -> Result<SearchResult> {
+        let context = frozen_context_to_rust(context)?;
+        let engine = Arc::clone(&self.inner);
+        let check_engine = Arc::clone(&engine);
+        let check_context = context.clone();
+        call_engine(move || check_engine.validate_frozen_read_context_for_binding(&check_context))
+            .await?;
         let ce_options = ce_options_from_json(ce_observations, ce_windows_json)?;
         let collapse =
             collapse_options_from_json(collapse_json.as_deref()).map_err(engine_error_to_napi)?;
-        let context = frozen_context_to_rust(context)?;
+        let query_vector =
+            query_vector_from_json(query_vector_json.as_deref()).map_err(engine_error_to_napi)?;
         let depth = usize::try_from(rerank_depth.unwrap_or(0)).unwrap_or(usize::MAX);
         let graph_arm = use_graph_arm.unwrap_or(false);
         let alpha = alpha.unwrap_or(0.3);
@@ -531,9 +606,8 @@ impl Engine {
         let snippet = snippet.map(|options| options.to_rust()).transpose()?;
         let graph_options = graph_arm_options_input_to_rust(graph_options)?;
         let hints = hints.unwrap_or(false);
-        let engine = Arc::clone(&self.inner);
         let result = call_engine(move || {
-            engine.search_frozen_with_ce_options(
+            engine.search_frozen_with_query_vector(
                 &query,
                 &context,
                 depth,
@@ -547,6 +621,7 @@ impl Engine {
                 hints,
                 &ce_options,
                 collapse.as_ref(),
+                query_vector.as_ref(),
             )
         })
         .await?;
@@ -571,10 +646,33 @@ impl Engine {
         ce_observations: Option<bool>,
         ce_windows_json: Option<String>,
         collapse_json: Option<String>,
+        query_vector_json: Option<String>,
     ) -> Result<EvidenceSearchResultV1> {
+        let engine = Arc::clone(&self.inner);
+        let context = frozen_context_to_rust(context).map_err(|_| {
+            engine_error_to_napi(RustEngineError::Evidence(fathomdb_engine::EvidenceErrorV1 {
+                reason: fathomdb_engine::EvidenceErrorReasonV1::EvidenceUnavailable,
+                field_path: "/evidenceRef".to_string(),
+            }))
+        })?;
+        let check_engine = Arc::clone(&engine);
+        let check_context = context.clone();
+        call_engine(move || {
+            match check_engine.validate_frozen_read_context_for_binding(&check_context) {
+                Ok(()) => Ok(()),
+                Err(RustEngineError::Closing) => Err(RustEngineError::Closing),
+                Err(_) => Err(RustEngineError::Evidence(fathomdb_engine::EvidenceErrorV1 {
+                    reason: fathomdb_engine::EvidenceErrorReasonV1::EvidenceUnavailable,
+                    field_path: "/evidenceRef".to_string(),
+                })),
+            }
+        })
+        .await?;
         let ce_options = ce_options_from_json(ce_observations, ce_windows_json)?;
         let collapse =
             collapse_options_from_json(collapse_json.as_deref()).map_err(engine_error_to_napi)?;
+        let query_vector =
+            query_vector_from_json(query_vector_json.as_deref()).map_err(engine_error_to_napi)?;
         let rerank_depth = u32::try_from(rerank_depth.unwrap_or(0)).map_err(|_| {
             engine_error_to_napi(RustEngineError::InvalidArgument {
                 msg: "rerank_depth must be in 0..=4294967295".to_string(),
@@ -591,7 +689,7 @@ impl Engine {
             })
         })?;
         let graph_options = graph_arm_options_input_to_rust(graph_options)?;
-        let mut request = RustEvidenceSearchRequestV1::new(query, frozen_context_to_rust(context)?)
+        let mut request = RustEvidenceSearchRequestV1::new(query, context)
             .with_rerank_depth(rerank_depth)
             .with_use_graph_arm(use_graph_arm.unwrap_or(false))
             .with_alpha(alpha.unwrap_or(0.3))
@@ -610,7 +708,9 @@ impl Engine {
         if let Some(windows) = ce_options.windows {
             request = request.with_ce_windows(windows);
         }
-        let engine = Arc::clone(&self.inner);
+        if let Some(query_vector) = query_vector {
+            request = request.with_query_vector(query_vector);
+        }
         let result = call_engine(move || engine.search_with_evidence(&request)).await?;
         crate::read_search::convert_evidence_result(result)
     }
@@ -742,10 +842,13 @@ impl Engine {
         ce_observations: Option<bool>,
         ce_windows_json: Option<String>,
         collapse_json: Option<String>,
+        query_vector_json: Option<String>,
     ) -> Result<SearchResult> {
         let ce_options = ce_options_from_json(ce_observations, ce_windows_json)?;
         let collapse =
             collapse_options_from_json(collapse_json.as_deref()).map_err(engine_error_to_napi)?;
+        let query_vector =
+            query_vector_from_json(query_vector_json.as_deref()).map_err(engine_error_to_napi)?;
         validate_ffi_string_napi(&query)?;
         if query.trim().is_empty() {
             return Err(typed_error(
@@ -783,7 +886,7 @@ impl Engine {
         // fix-2: ONE call — `explain` is a parameter of the full-arity view entry
         // point, so the two arms can no longer drift on `view`.
         let result = call_engine(move || {
-            engine.search_reranked_view_with_ce_options(
+            engine.search_reranked_view_with_query_vector(
                 &query,
                 filter,
                 depth,
@@ -798,6 +901,7 @@ impl Engine {
                 hints,
                 &ce_options,
                 collapse.as_ref(),
+                query_vector.as_ref(),
             )
         })
         .await?;

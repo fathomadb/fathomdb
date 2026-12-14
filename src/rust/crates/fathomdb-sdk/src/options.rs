@@ -4,8 +4,9 @@
 use std::path::PathBuf;
 
 use fathomdb_engine::{
-    CeWindowOptions, EngineConfig, Filter, GraphSeedMode, Predicate, PropertyPredicate, ReadView,
-    ScopePolicy, SearchFilter, SnippetOptions, SyncMode, TraversalDirection, DEFAULT_GRAPH_SEED_K,
+    CeWindowOptions, EngineConfig, Filter, GraphSeedMode, Predicate, PropertyPredicate,
+    QueryVectorInput, ReadView, ScopePolicy, SearchFilter, SnippetOptions, SyncMode,
+    TraversalDirection, DEFAULT_GRAPH_SEED_K,
 };
 
 use crate::error::Result;
@@ -152,6 +153,8 @@ pub struct SearchOptions {
     pub ce_windows: Option<CeWindowOptions>,
     /// Opt-in agent search hints attached to `SearchResult.hints` (default `false`).
     pub hints: bool,
+    /// Optional compatible caller-supplied precomputed query vector (default `None`).
+    pub query_vector: Option<QueryVectorInput>,
 }
 
 impl Default for SearchOptions {
@@ -174,6 +177,7 @@ impl Default for SearchOptions {
             hints: false,
             ce_observations: false,
             ce_windows: None,
+            query_vector: None,
         }
     }
 }
@@ -249,6 +253,8 @@ pub struct FrozenSearchOptions {
     pub ce_windows: Option<CeWindowOptions>,
     /// Opt-in agent search hints attached to `SearchResult.hints` (default `false`).
     pub hints: bool,
+    /// Optional compatible caller-supplied precomputed query vector (default `None`).
+    pub query_vector: Option<QueryVectorInput>,
 }
 
 impl Default for FrozenSearchOptions {
@@ -269,6 +275,7 @@ impl Default for FrozenSearchOptions {
             hints: false,
             ce_observations: false,
             ce_windows: None,
+            query_vector: None,
         }
     }
 }

@@ -136,6 +136,9 @@ const GOVERNED_SURFACE_ALLOWLIST: &[&str] = &[
     // 0.8.34 Slice 40 (HITL-5 / ADR-0.8.34 #104) — governed Day-2 hot backup & online compaction.
     "BackupReport",
     "CompactReport",
+    // 0.8.37 Slice 50 (R2 / seq-421) — compatible precomputed query vector input DTOs.
+    "QueryVectorInput",
+    "QueryVectorRepresentation",
 ];
 
 /// The permanent five-name recovery denylist. Identical to the single shared
@@ -229,11 +232,14 @@ fn t_074_rust_governed_surface_resolves() {
     // 0.8.34 Slice 40 (HITL-5 / ADR-0.8.34 #104)
     let _ = type_name::<fathomdb::BackupReport>();
     let _ = type_name::<fathomdb::CompactReport>();
+    // 0.8.37 Slice 50 (R2 / seq-421)
+    let _ = type_name::<fathomdb::QueryVectorInput>();
+    let _ = type_name::<fathomdb::QueryVectorRepresentation>();
 
     assert_eq!(
         GOVERNED_SURFACE_ALLOWLIST.len(),
-        59,
-        "GOVERNED_SURFACE_ALLOWLIST must list exactly the 59 resolved governed types"
+        61,
+        "GOVERNED_SURFACE_ALLOWLIST must list exactly the 61 resolved governed types"
     );
 }
 

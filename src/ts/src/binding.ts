@@ -984,6 +984,7 @@ export interface NativeEngine {
     ceObservations?: boolean,
     ceWindowsJson?: string,
     collapseJson?: string,
+    queryVectorJson?: string,
   ): Promise<NativeSearchResult>;
   searchWithEvidence(
     query: string,
@@ -999,6 +1000,7 @@ export interface NativeEngine {
     ceObservations?: boolean,
     ceWindowsJson?: string,
     collapseJson?: string,
+    queryVectorJson?: string,
   ): Promise<NativeEvidenceSearchResultV1>;
   resolveEvidence(
     evidenceRef: string,
@@ -1039,6 +1041,7 @@ export interface NativeEngine {
     ceObservations?: boolean,
     ceWindowsJson?: string,
     collapseJson?: string,
+    queryVectorJson?: string,
   ): Promise<NativeSearchResult>;
   // 0.8.18 Slice 5 (#5 vector-equivalence probe) — text-only/FTS-only path +
   // degraded-state observability.

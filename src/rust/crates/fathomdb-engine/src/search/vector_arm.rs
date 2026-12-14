@@ -119,7 +119,19 @@ pub(super) fn execute_vector_arm(
         let candidate_limit = candidate_limit.max(final_limit).max(TOP_K_BIT_CANDIDATES);
         let map_packed_err = |err: PackedVecError| match err {
             PackedVecError::Sqlite(e) => SearchReaderError::Sqlite(e),
-            _ => SearchReaderError::Sqlite(rusqlite::Error::InvalidQuery),
+            PackedVecError::InvalidDimension(_)
+            | PackedVecError::InvalidInput(_)
+            | PackedVecError::NonFiniteInput { .. }
+            | PackedVecError::DimensionMismatch { .. } => {
+                SearchReaderError::InvalidArgument(err.to_string())
+            }
+            PackedVecError::CorruptMeta(_)
+            | PackedVecError::CorruptChunk { .. }
+            | PackedVecError::CorruptEmbedding { .. }
+            | PackedVecError::DuplicateRowId(_)
+            | PackedVecError::NotFound(_) => {
+                SearchReaderError::Evidence(crate::errors::EngineError::Storage)
+            }
         };
         let needs_preselection = filter_needs_preselection(Some(tx), filter, &view.view)?;
         let scope_owned: Vec<&str> = if store_only_default_scope && scope.is_unscoped() {

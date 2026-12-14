@@ -8,6 +8,7 @@ use crate::identity::{ArtifactRevisionId, CanonicalHash, SourceRevisionId};
 use crate::projection_generation::ProjectionGenerationId;
 use crate::properties::{PropertyMap, PropertyPredicate};
 use crate::provenance::SourceLocator;
+use crate::query_vector::QueryVectorInput;
 use crate::record_lifecycle::LifecycleState;
 use crate::search_types::{
     GraphArmOptions, GraphArmSeedSource, GraphSeedMode, SearchResult, SoftFallbackBranch,
@@ -302,6 +303,8 @@ pub struct EvidenceSearchRequestV1 {
     pub ce_observations: bool,
     /// Optional bounded sampled-window scoring controls.
     pub ce_windows: Option<crate::ce_observation::CeWindowOptions>,
+    /// Optional compatible caller-supplied precomputed query vector.
+    pub query_vector: Option<QueryVectorInput>,
 }
 
 impl EvidenceSearchRequestV1 {
@@ -327,7 +330,15 @@ impl EvidenceSearchRequestV1 {
             hints: false,
             ce_observations: false,
             ce_windows: None,
+            query_vector: None,
         }
+    }
+
+    /// Supply a compatible precomputed query vector for provider-free dense search.
+    #[must_use]
+    pub fn with_query_vector(mut self, query_vector: QueryVectorInput) -> Self {
+        self.query_vector = Some(query_vector);
+        self
     }
 
     /// Request actual CE score/pool observations without changing ranking policy.

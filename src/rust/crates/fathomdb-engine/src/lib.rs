@@ -157,6 +157,7 @@ mod projection_worker;
 mod properties;
 mod provenance;
 mod provider;
+mod query_vector;
 mod read;
 mod read_api;
 mod reader_pool;
@@ -444,6 +445,7 @@ pub use provenance::{
     ProvenancedNodeV1, SourceLocator, TraceEvent, TraceReport, WriteProvenanceV1,
 };
 pub(crate) use provider::{ProviderSession, ProviderTask};
+pub use query_vector::{QueryVectorInput, QueryVectorRepresentation};
 pub use read::{NodeRecord, OpStoreRow, OperationalStateRecordV1, VisibilityStateV1};
 #[cfg(any(test, feature = "test-hooks"))]
 pub use reader_pool::CacheStatusReply;

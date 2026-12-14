@@ -118,9 +118,9 @@ Across cross-SDK V1 JSON objects (`schemaVersion: 1`):
 
 | Token / Object | Bound & wire grammar | Authenticated binding |
 | --- | --- | --- |
-| `FrozenReadContextV1` | `<= 1,024 B` (`492 B` unscoped / `556 B` scoped on Schema `39+`, including Schema `41`); opaque DB-local HMAC token with trailing 34 B `[0x53, 0x39]` `SurfaceTags` (`op_state_tag`, `node_all_tag`, `projection_readiness_tag`, `edge_kind_tag`) | DB ID, SHA-256 of canonicalized `ScopePolicy` (`fathomdb-scope-policy-v1\x00`), `effectiveValidAt`, `ReadContextV1.eligibility`, `SERVING_DOMAIN_V4` universal digest (`global_struct`, `current_generation`, `scope_destructive`), partitioned node/dependency watermarks |
+| `FrozenReadContextV1` | `<= 1,024 B` (`492 B` unscoped / `556 B` scoped on Schema `39+`, including Schema `41`); opaque DB-local HMAC token with trailing 34 B `[0x53, 0x39]` `SurfaceTags` (`op_state_tag`, `node_all_tag`, `projection_readiness_tag`, `edge_kind_tag`) | DB ID, SHA-256 of canonicalized `ScopePolicy` (`fathomdb-scope-policy-v1\x00`), `effectiveValidAt`, `ReadContextV1.eligibility`, `SERVING_DOMAIN_V4` universal digest (`global_struct`, `current_generation`, `scope_destructive`, plus Schema `>= 41` raw `_fathomdb_embedder_profiles` `'default'` state hash), partitioned node/dependency watermarks |
 | `PageV1.nextCursor` | `<= 2,048 B` opaque cursor (`FDB_PAGE`) | DB ID, operation, selector, frozen-context digest, limit, ordering version, last `writeCursor` |
-| Ranked evidence (`fdbev1.`) | `<= 2,048 B` content-free HMAC token (`FDB_EVIDENCE`) | DB ID, frozen `context_digest`, artifact revision, provenance, projection origin, retrieval contribution |
+| Ranked evidence (`fdbev1.`) | `<= 2,048 B` content-free HMAC token (`FDB_EVIDENCE`); optional `+65 B` raw (`+130` hex chars, worst-case `1,006 B <= 2,048 B`) trailing `0x51 \|\| request_commitment[32] \|\| profile_mean_commitment[32]` when `query_vector` is `Some` (`0` extra bytes when `None`) | DB ID, frozen `context_digest`, artifact revision, provenance, projection origin, retrieval contribution, plus optional `query_vector` request & profile/mean commitments |
 | Graph evidence (`fdbgev1.`) | Exact `704` chars: `fdbgev1.` + `696` lower hex (`nonce[16] \|\| ciphertext[300] \|\| mac[32]`); `payload[7]` = `0` (current) or `1` (`as_of`) | DB ID, frozen context, target + terminal-edge revisions, canonical `edgePredicates`/`targetPredicates`, prefix-free `as_of` tags (`2u8 + u64` / `3u8 + i64`) |
 
 - **Partitioned additive stability (`ADR-0.8.32 #103`):** Disjoint-`kind`
@@ -182,3 +182,23 @@ governed engine verb changes. `EvidenceRefV1` guarantees internal allocation
 capacity `<= 2,048 B`. The private 32-byte `GroupingDiagnostics` sequence
 witness is strictly Rust-internal (`#[serde(skip)]`) and never appears on any
 native, Python, TypeScript, or MCP wire surface.
+
+## Precomputed query-vector commitments & `fdbev1.` `0x51` trailer (0.8.37)
+
+- **Canonical digests:**
+  - `vector_digest` = `SHA-256("fathomdb.query_vector.v1\0" || len_prefixed(profile, embedder_name, embedder_revision, u32_be(dimension), representation_wire, canonical_f32_le_bytes))` with `-0.0_f32` canonicalized to `+0.0_f32`.
+  - `profile_mean_digest` = `SHA-256("fathomdb.query_profile_mean.v1\0" || 0x01 || len_prefixed(profile, name, revision, u32_be(dimension), u32_be(chunk_rows), quant_mode, optional_mean_vec_bytes))`.
+- **`SERVING_DOMAIN_V4` (Schema `>= 41`):** Appends a 32-byte SHA-256 hash
+  (`fathomdb.serving_profile_state.v1\0`) over the raw `'default'` row of
+  `_fathomdb_embedder_profiles` (or an explicit domain-tagged absent sentinel
+  if no `'default'` row exists). `FrozenReadContextV1` wire size stays `492 B`
+  unscoped / `556 B` scoped; Schema `31`/`32` normative fixtures are untouched.
+- **`fdbev1.` optional trailing `0x51` binding:** Omitted (`0` bytes) when
+  `query_vector` is `None`. When `Some`, appends HMAC-covered `0x51` (`'Q'`) +
+  `HMAC-SHA256(key, "fathomdb.evidence.query_vector_request.v1\0" || vector_digest)` +
+  `HMAC-SHA256(key, "fathomdb.evidence.profile_mean.v1\0" || profile_mean_digest)`
+  (`+65 B` raw = `+130` hex chars; worst-case `1,006 B <= 2,048 B`). Any
+  unrecognized trailing tag, truncated tail, or extra trailing byte fails closed
+  with `EvidenceUnavailable`. Grouped `MintWitness` streams `0x00` or
+  `0x01 || request_commitment || profile_mean_commitment` into
+  `fathomdb.grouped.evidence-sequence.v1\0`.

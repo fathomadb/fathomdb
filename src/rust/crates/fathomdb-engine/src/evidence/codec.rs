@@ -13,6 +13,13 @@ const TOKEN_PREFIX: &str = "fdbev1";
 const TOKEN_DOMAIN: &[u8] = b"fathomdb.evidence-ref.v1\0";
 const GENERATION_DOMAIN: &[u8] = b"fathomdb.evidence.generation.v1\0";
 const GENERATION_TAIL_DOMAIN: &[u8] = b"fathomdb.evidence.generation-tail.v1\0";
+const QUERY_VECTOR_BINDING_TAG: u8 = 0x51;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct QueryVectorEvidenceBinding {
+    pub(super) request_commitment: [u8; 32],
+    pub(super) profile_mean_commitment: [u8; 32],
+}
 
 /// Encode resolved graph evidence into the canonical V1 JSON object.
 pub fn encode_resolved_graph_evidence_v1(
@@ -126,6 +133,7 @@ pub(super) struct Payload {
     pub(super) contribution: EvidenceContributionV1,
     pub(super) graph_origin: Option<CapturedGraphOrigin>,
     pub(super) graph_edge_commitment: Option<[u8; 32]>,
+    pub(super) query_vector_binding: Option<QueryVectorEvidenceBinding>,
 }
 
 pub(super) fn protect_generation(key: &[u8], nonce: &[u8; 16], value: &[u8]) -> Vec<u8> {
@@ -256,6 +264,11 @@ pub(super) fn encode_payload(payload: &Payload) -> Vec<u8> {
         }
         _ => unreachable!("graph edge origin and commitment are constructed together"),
     }
+    if let Some(binding) = payload.query_vector_binding {
+        bytes.push(QUERY_VECTOR_BINDING_TAG);
+        bytes.extend_from_slice(&binding.request_commitment);
+        bytes.extend_from_slice(&binding.profile_mean_commitment);
+    }
     bytes
 }
 
@@ -285,7 +298,7 @@ pub(super) fn decode_token(key: &[u8], token: &str) -> Result<Payload, EngineErr
     Ok(payload)
 }
 
-fn decode_payload(bytes: &[u8]) -> Result<Payload, EngineError> {
+pub(super) fn decode_payload(bytes: &[u8]) -> Result<Payload, EngineError> {
     let mut cursor = PayloadCursor { bytes, offset: 0 };
     if cursor.u32()? != SCHEMA_VERSION {
         return Err(EvidenceErrorV1::unavailable().into());
@@ -346,6 +359,16 @@ fn decode_payload(bytes: &[u8]) -> Result<Payload, EngineError> {
         }
         _ => return Err(EvidenceErrorV1::unavailable().into()),
     };
+    let query_vector_binding = if cursor.offset == bytes.len() {
+        None
+    } else {
+        if cursor.u8()? != QUERY_VECTOR_BINDING_TAG {
+            return Err(EvidenceErrorV1::unavailable().into());
+        }
+        let request_commitment = cursor.array32()?;
+        let profile_mean_commitment = cursor.array32()?;
+        Some(QueryVectorEvidenceBinding { request_commitment, profile_mean_commitment })
+    };
     if cursor.offset != bytes.len() {
         return Err(EvidenceErrorV1::unavailable().into());
     }
@@ -365,6 +388,7 @@ fn decode_payload(bytes: &[u8]) -> Result<Payload, EngineError> {
         contribution,
         graph_origin,
         graph_edge_commitment,
+        query_vector_binding,
     })
 }
 

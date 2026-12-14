@@ -66,12 +66,15 @@ The lower-level `fathomdb` facade keeps its separate contract in
    `SHARED_ERROR_CLASSES: [&str; 49]` in `fathomdb-sdk/tests/surface.rs`). Where
    Python/TS raise host-language `TypeError`/`ValueError`/`RangeError`, Rust
    returns `ErrorKind::InvalidArgument`. Panics are not caught.
-6. **Validation precedence:** Frozen-context validation runs first on frozen
-   paths, followed by option range checks (`limit` `1..=100`, finite `alpha`),
-   then the AC-068a string transport NUL guard (applied to all strings Python
-   guards except `source_id` which preserves embedded NUL), then core execution.
-   `search_with_evidence` checks `limit` before core `schema_version`; page
-   functions check strings before core `PageError`.
+6. **Validation precedence:** On `search_frozen` and `search_expand_frozen`,
+   frozen-context validation runs first (`FrozenRead`), followed by option range
+   checks (`limit` `1..=100`, finite `alpha`), then the AC-068a string transport
+   NUL guard (applied to all strings Python guards except `source_id` which
+   preserves embedded NUL), then `query_vector` validation and core execution.
+   On `search_with_evidence`, `schema_version != 1` (`Evidence(UnsupportedSchemaVersion)`)
+   runs first, then frozen-context authentication/snapshot validation mapped to
+   `Evidence(EvidenceUnavailable)`, before `limit`, text, graph-option, and
+   `query_vector` validation. Page functions check strings before core `PageError`.
 7. **Python/TS tie-break rule:** Where Python and TypeScript differ,
    `fathomdb-sdk` follows TypeScript: `drain(timeout_ms: u64)` takes
    milliseconds; `graph::search_expand` takes `SearchFilter`;
@@ -173,3 +176,14 @@ state. MCP combines this passive comparator with request/frozen/visibility and
 complete stable-material proof; it exposes neither bytes nor comparison fields.
 No Engine/namespace/package operation, Python/TS method or wire field is added.
 See the [locked contract](../plans/0.8.37/slice-40/40b-continuation-lock.md).
+
+## Precomputed query vector delta (0.8.37)
+
+`SearchOptions`, `FrozenSearchOptions`, and `EvidenceSearchRequestV1` gain
+additive `query_vector: Option<QueryVectorInput>` (default `None`), and the SDK
+re-exports `QueryVectorInput` and `QueryVectorRepresentation` (all constructors
+and builders live inside `impl` blocks with zero new free functions or governed
+operations). `TextSearchOptions`, `ProjectedTextSearchOptions`, and
+`SearchExpandOptions` intentionally omit `query_vector`. See the shared
+[precomputed query vector contract](contracts/search-filter.md#8-compatible-precomputed-query-vector-input-0837)
+and [frozen/evidence contract](contracts/graph-evidence.md#precomputed-query-vectors-under-frozen-and-evidence-authority-0837).

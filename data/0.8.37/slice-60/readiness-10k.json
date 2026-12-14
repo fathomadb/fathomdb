@@ -1,0 +1,389 @@
+{
+  "schema_version": "release037.readiness.v1",
+  "checkpoint": "60C",
+  "requirement": "R37-READY-CHECKPOINT",
+  "attempt": 1,
+  "deadline_seconds": 300.0,
+  "corpus_count": 10000,
+  "query_count": 20,
+  "fixture_path": "/home/coreyt/.cache/fathomdb-comp/0.8.35/track4/scale-10k.json",
+  "fixture_sha256": "ce805de9ad56a1f0e4ef6b5cb0ea357d58495ae0f507b3bb7ffdd1d63c30f81e",
+  "source_binding": {
+    "schema": "fathomdb.owned-python/v1",
+    "source_sha": "2ef501ee5f913fb88c75ab0fedf1f96b4d30d776",
+    "source_delta_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "lock_sha256": "acabf3485337785bf41051563604019710424d55d064d7a1f78089680a35994b",
+    "features": "pyo3/extension-module,default-embedder,default-reranker",
+    "compatibility": null,
+    "wheel": "/tmp/fathomdb-owned-python-o3gngyar/fathomdb-0.8.36-cp310-abi3-manylinux_2_39_x86_64.whl",
+    "wheel_sha256": "a434476c025cedcc0df2fecb4dda8335d1ed4a831662468bbdf7c0ea244d7802",
+    "interpreter": "/mnt/data/worktrees/s60-eval/.venv/bin/python",
+    "native": {
+      "prefix": "/mnt/data/worktrees/s60-eval/.venv",
+      "module": "/mnt/data/worktrees/s60-eval/.venv/lib/python3.12/site-packages/fathomdb/_fathomdb.abi3.so",
+      "sha256": "45a8f654fa08ce12e3f8c9562ba8bc7719752f8e1f7e8c2d5897022454ccf80d",
+      "python": "3.12.3 (main, Nov 25 2026, 18:13:16) [GCC 13.3.0]",
+      "abi": "cpython-312-x86_64-linux-gnu"
+    }
+  },
+  "affinity": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "load_start": "6.86 5.83 5.68 7/3479 219482",
+  "spend_usd": 0.0,
+  "status": "deadline_or_readiness_checkpoint_not_met",
+  "open_report": {
+    "schema_version_before": 0,
+    "schema_version_after": 41,
+    "migration_steps": [
+      {
+        "step_id": 1,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 2,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 3,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 4,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 5,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 6,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 7,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 8,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 9,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 10,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 11,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 12,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 13,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 14,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 15,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 16,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 17,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 18,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 19,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 20,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 21,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 22,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 23,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 24,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 25,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 26,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 27,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 28,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 29,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 30,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 31,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 32,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 33,
+        "duration_ms": 2,
+        "failed": false
+      },
+      {
+        "step_id": 34,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 35,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 36,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 37,
+        "duration_ms": 3,
+        "failed": false
+      },
+      {
+        "step_id": 38,
+        "duration_ms": 7,
+        "failed": false
+      },
+      {
+        "step_id": 39,
+        "duration_ms": 11,
+        "failed": false
+      },
+      {
+        "step_id": 40,
+        "duration_ms": 0,
+        "failed": false
+      },
+      {
+        "step_id": 41,
+        "duration_ms": 4,
+        "failed": false
+      }
+    ],
+    "embedder_warmup_ms": 0,
+    "query_backend": "fathomdb-query + fathomdb-vector-simd",
+    "default_embedder": {
+      "name": "fathomdb-bge-small-en-v1.5",
+      "revision": "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
+      "dimension": 384
+    },
+    "embedder_download_ms": null,
+    "embedder_events": [
+      {
+        "kind": "DefaultEmbedderCacheHit",
+        "file": "config.json",
+        "sha256": "094f8e891b932f2000c92cfc663bac4c62069f5d8af5b5278c4306aef3084750",
+        "cache_path": "/home/coreyt/.cache/fathomdb/embedders/0b2926f8a9b1/config.json"
+      },
+      {
+        "kind": "DefaultEmbedderCacheHit",
+        "file": "tokenizer.json",
+        "sha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+        "cache_path": "/home/coreyt/.cache/fathomdb/embedders/0b2926f8a9b1/tokenizer.json"
+      },
+      {
+        "kind": "DefaultEmbedderCacheHit",
+        "file": "model.safetensors",
+        "sha256": "3c9f31665447c8911517620762200d2245a2518d6e7208acc78cd9db317e21ad",
+        "cache_path": "/home/coreyt/.cache/fathomdb/embedders/0b2926f8a9b1/model.safetensors"
+      }
+    ],
+    "embedder_mean_centering_required": true,
+    "embedder_mean_vec_pinned": false,
+    "embedder_device_resolution": {
+      "requested_policy": "cpu",
+      "cuda_compiled": false,
+      "effective_device": {
+        "kind": "cpu",
+        "cuda_device": null
+      },
+      "reason": null,
+      "visible_cuda_devices": [],
+      "selected_cuda_uuid": null
+    },
+    "reranker_device_resolution": {
+      "requested_policy": "cpu",
+      "cuda_compiled": false,
+      "effective_device": {
+        "kind": "cpu",
+        "cuda_device": null
+      },
+      "reason": null,
+      "visible_cuda_devices": [],
+      "selected_cuda_uuid": null
+    },
+    "embedder_gpu_allocation_witness": null,
+    "stop_words_sha256": "ac9a853797f038a1d05302bb0ebca4ced9fab9f2b02e211148292d260d6e7367",
+    "reranker_compiled": true,
+    "cuda_compiled": false,
+    "rerank_available": true
+  },
+  "vector_declared_projections": [
+    "dense"
+  ],
+  "process_peak_rss_bytes": 1875443712,
+  "process_cpu_seconds": 679.864468377,
+  "database_bytes": 31588358,
+  "write_ack_seconds": 1.2152445140018244,
+  "committed_rows": 10000,
+  "drain_budget_seconds": 298.78475202999834,
+  "drain_error_type": "SchedulerError",
+  "drain_error_message": "scheduler error",
+  "first_write_to_observed_readiness_seconds": 300.00083361300494,
+  "projection_generation": {
+    "schema_version": 1,
+    "generation_id": "pgen1:2e5cad4ab3d9d0b35a3aaa28b22635d0",
+    "declaration_sha256": "599ee77816062b32ff41c7cf7293c2a4580f4d65baeaf83cb65f28ad3431b5c0",
+    "origin": "configuration",
+    "transition_boundary": "0",
+    "effective_at_epoch_s": 1797237367,
+    "observed_boundary": "10000",
+    "ready_through": "7808",
+    "readiness": "processing",
+    "runtime_state": "usable",
+    "pending_count": "2192",
+    "failed_count": "0"
+  },
+  "projection_runtime": {
+    "runtime_embedder_available": true,
+    "runtime_unavailability_reason": "none",
+    "projections": [
+      {
+        "name": "bucket",
+        "dense_readiness": "not_declared",
+        "entity_class": "node"
+      },
+      {
+        "name": "dense",
+        "dense_readiness": "embedding",
+        "entity_class": "node"
+      }
+    ],
+    "vector_unsupported_kinds": [],
+    "vector_coverage": {
+      "profile": {
+        "key": "default",
+        "name": "fathomdb-bge-small-en-v1.5",
+        "revision": "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
+        "dimension": 384
+      },
+      "records": 7808,
+      "known_records": 7808,
+      "unknown_records": 0,
+      "truncated_known_records": 0,
+      "known_body_bytes": 384382,
+      "unrepresented_known_bytes": 0,
+      "unattributed_heads": 0,
+      "truncated_known_share": {
+        "numerator": 0,
+        "denominator": 7808
+      },
+      "unrepresented_known_byte_share": {
+        "numerator": 0,
+        "denominator": 384382
+      },
+      "population": "stored_mapped_spans",
+      "status": "available"
+    }
+  },
+  "canonical_rows_observed_after_timing": 10000,
+  "distinct_vector_write_cursors_observed": 7808,
+  "predicate": {
+    "dense_ready": false,
+    "vector_declared_projections_ready": false,
+    "nonvector_projections_ok": true,
+    "within_deadline": false,
+    "rows_complete": false,
+    "passed": false,
+    "useful_items_per_second": null
+  },
+  "dense_ready": false,
+  "useful_items_per_second": null,
+  "disposition": "UNMET",
+  "load_end": "10.57 9.19 7.21 11/3514 323871"
+}

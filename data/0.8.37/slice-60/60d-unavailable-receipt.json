@@ -1,0 +1,93 @@
+{
+  "schema_version": "fathomdb.release037.slice60d.v1",
+  "checkpoint": "60D",
+  "requirement": "R37-INT8-COMPARAND",
+  "disposition": "UNAVAILABLE",
+  "disposition_reason": "Offline zero-spend prerequisites for standalone int8 ORT quantization and Mean-pooled FP32/int8 parity are unmet without network wheel downloads.",
+  "network_downloads_attempted": false,
+  "spend_usd": 0.0,
+  "source_binding": {
+    "schema": "fathomdb.owned-python/v1",
+    "source_sha": "2ef501ee5f913fb88c75ab0fedf1f96b4d30d776",
+    "source_delta_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "lock_sha256": "acabf3485337785bf41051563604019710424d55d064d7a1f78089680a35994b",
+    "features": "pyo3/extension-module,default-embedder,default-reranker",
+    "compatibility": null,
+    "wheel": "/tmp/fathomdb-owned-python-o3gngyar/fathomdb-0.8.36-cp310-abi3-manylinux_2_39_x86_64.whl",
+    "wheel_sha256": "a434476c025cedcc0df2fecb4dda8335d1ed4a831662468bbdf7c0ea244d7802",
+    "interpreter": "/mnt/data/worktrees/s60-eval/.venv/bin/python",
+    "native": {
+      "prefix": "/mnt/data/worktrees/s60-eval/.venv",
+      "module": "/mnt/data/worktrees/s60-eval/.venv/lib/python3.12/site-packages/fathomdb/_fathomdb.abi3.so",
+      "sha256": "45a8f654fa08ce12e3f8c9562ba8bc7719752f8e1f7e8c2d5897022454ccf80d",
+      "python": "3.12.3 (main, Nov 25 2026, 18:13:16) [GCC 13.3.0]",
+      "abi": "cpython-312-x86_64-linux-gnu"
+    }
+  },
+  "affinity": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "host_isa": {
+    "cpu_model": "AMD Ryzen Threadripper PRO 5945WX 12-Cores",
+    "avx": true,
+    "avx2": true,
+    "fma": true,
+    "avx_vnni": false,
+    "avx512_vnni": false,
+    "is_non_vnni_avx2": true
+  },
+  "ort_dylib": {
+    "path": "/home/coreyt/.cache/fathomdb/onnxruntime/1.26.0/libonnxruntime.so.1.26.0",
+    "exists": true,
+    "sha256": "50775d390eb55e7abd9f6d734da103a04f0e5342ef0a76b1c6ec795544439295"
+  },
+  "fp32_onnx": {
+    "path": "/home/coreyt/.cache/fathomdb/embedders/onnx/bge-small-en-v1.5/model.onnx",
+    "exists": true,
+    "bytes": 133111201,
+    "observed_sha256": "c92689ecdefc35c3b533f68449cf1a50e7a1301736d8031372b0fa70e862c5a5",
+    "pinned_sha256": "4346fadab58746974cd43c20e3dca57ca69be69a3b8d5e69ea35185c5189feda",
+    "digest_matches_pinned": false
+  },
+  "tokenizer": {
+    "path": "/home/coreyt/.cache/fathomdb/embedders/0b2926f8a9b1/tokenizer.json",
+    "exists": true,
+    "sha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"
+  },
+  "int8_onnx_artifacts_found": [],
+  "python_packages": {
+    "onnx_installed": false,
+    "onnxruntime_installed": false
+  },
+  "ort_bge_contract_gaps": {
+    "source_path": "src/rust/crates/fathomdb-embedder/src/ort_bge.rs",
+    "defaults_to_cls_not_mean": true,
+    "hardcodes_batch_size_one": true,
+    "candle_production_pooling": "Mean"
+  },
+  "blockers": [
+    "zero_int8_onnx_artifacts_cached_offline",
+    "cached_fp32_onnx_digest_mismatch_vs_pinned_export_requirements",
+    "onnx_python_wheel_absent_offline",
+    "onnxruntime_python_wheel_absent_offline",
+    "ort_bge_rs_requires_standalone_mean_pooling_and_batch_harness"
+  ],
+  "adr_go_no_go_packet": {
+    "recommendation": "NO_GO_FOR_0_8_37_PRODUCTION_INTEGRATION",
+    "rationale": [
+      "Host CPU (AMD Ryzen Threadripper PRO 5945WX) is non-VNNI AVX2 (no AVX-VNNI / AVX512-VNNI), so U8S8 carries known AVX2 VPMADDUBSW saturation risk requiring a reduced-range/U8U8 control.",
+      "Cached FP32 model.onnx digest (c92689ec...) does not match pinned export-requirements.txt digest (4346fadab...), and zero int8 ONNX artifacts exist offline.",
+      "Offline checkout .venv lacks onnx==1.23.2 and onnxruntime==1.26.0 required for reproducible export and dynamic/QDQ quantization.",
+      "Existing ort_bge.rs defaults to OrtPooling::Cls and single-item [1, len] tensors, whereas production Candle uses attention-mask Mean pooling; a CLS/Mean mismatch invalidates any speed/quality comparison."
+    ],
+    "required_to_unblock_future_pilot": [
+      "Explicit owner authorization for locked offline wheel provisioning (export-requirements.txt + onnxruntime).",
+      "Re-export pinned FP32 BGE-small ONNX matching 4346fadab... and generate separate U8S8 + reduced-range/U8U8 artifacts under distinct standalone profile IDs.",
+      "Build a standalone Mean-pooled, explicitly batched ORT benchmark binary outside production engine admission."
+    ]
+  },
+  "peak_rss_bytes": 175763456
+}

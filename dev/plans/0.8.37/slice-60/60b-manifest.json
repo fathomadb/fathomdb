@@ -1,0 +1,122 @@
+{
+  "schema_version": "fathomdb.release037.slice60-manifest.v1",
+  "checkpoint": "60B",
+  "title": "Span attribution/packaging controls (60B-1) and R3 caller risk/coverage curve (60B-2)",
+  "requirements": [
+    "R37-ATTRIBUTION-CONTROL",
+    "R37-RISK-CURVE"
+  ],
+  "authority": [
+    "dev/steward/steward-ledger.jsonl seq-419",
+    "dev/steward/steward-ledger.jsonl seq-422",
+    "dev/plans/0.8.37/gate-2/manifests/acceptance.json",
+    "dev/plans/0.8.37/slice-20/input-lock.json",
+    "dev/plans/0.8.37/slice-60/plan.md"
+  ],
+  "classification": "nonblocking_empirical_checkpoint",
+  "locked_before_measurement": true,
+  "source_binding": {
+    "branch": "llm/0.8.37-s60-eval",
+    "source_sha": "2ef501ee5f913fb88c75ab0fedf1f96b4d30d776",
+    "source_delta_sha256_at_build": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "lock_sha256": "acabf3485337785bf41051563604019710424d55d064d7a1f78089680a35994b",
+    "owned_native_receipt_path": ".cache/agent/python-native.json",
+    "wheel_sha256": "a434476c025cedcc0df2fecb4dda8335d1ed4a831662468bbdf7c0ea244d7802",
+    "native_module_sha256": "45a8f654fa08ce12e3f8c9562ba8bc7719752f8e1f7e8c2d5897022454ccf80d",
+    "native_features": "pyo3/extension-module,default-embedder,default-reranker",
+    "python_abi": "cpython-312-x86_64-linux-gnu"
+  },
+  "execution_envelope": {
+    "device_policy": {
+      "CUDA_VISIBLE_DEVICES": "",
+      "FATHOMDB_EMBED_DEVICE": "cpu",
+      "FATHOMDB_RERANK_DEVICE": "cpu"
+    },
+    "cpu_affinity": [0, 1, 2, 3],
+    "cpu_model": "AMD Ryzen Threadripper PRO 5945WX 12-Cores",
+    "spend_ceiling_usd": 0.0,
+    "network_downloads_allowed": false,
+    "shared_measurement_ceiling_cpu_seconds": 3600,
+    "max_database_bytes": 2147483648,
+    "seed": 83761
+  },
+  "sub_checkpoints": {
+    "60B-1": {
+      "requirement": "R37-ATTRIBUTION-CONTROL",
+      "dataset": {
+        "name": "nfcorpus",
+        "root": "/home/coreyt/.cache/fathomdb-comp/0.8.35/track1/nfcorpus",
+        "docs": 3633,
+        "queries": 323,
+        "files": {
+          "corpus.json": {
+            "bytes": 5900997,
+            "sha256": "1895269ad24ec66b3a1fef9de806e6369b1f8f8376ec063f809097a41a315022"
+          },
+          "queries.json": {
+            "bytes": 16632,
+            "sha256": "a352f9ad9b20b8bc75fe37488c681030f1fe31675e733b6e9665d1296bbbe383"
+          },
+          "gold.json": {
+            "bytes": 164980,
+            "sha256": "6b226d8849aa2e080edafe3d3ca778931fc8ab68e420f28e7ece7ae26a55e105"
+          }
+        }
+      },
+      "cells": {
+        "old_adapter_baseline": "Unchanged experiments/adapters/fathomdb_track1.py (discards resolved evidence spans, keeps revision_id/source_offset/scope/hit.body).",
+        "span_preserving_control": "Distinct Track 1 adapter control retaining exact evidence_ref, artifact_revision_id, source_id/source_version_id/source_revision_id, canonical_source_hash, locator, evidence_text, and rendered UTF-8 budget.",
+        "pack_evidence_treatment": "Slice 40A fathomdb.pack_evidence helper over the identical frozen-context resolved evidence inputs at fixed rendered UTF-8 budget (8192 bytes).",
+        "answer_quality_cell": {
+          "status": "UNAVAILABLE_PREDECLARED_ZERO_SPEND",
+          "claim_gate": "+5pp attribution with <=2pp accuracy/grounding loss",
+          "reason": "Requires authorized paid ReaderJudgeClient (gemini-4-hydrogen) calls and google-genai package (absent from .venv) or fixed 0.8.37 answer outputs; spend ceiling is $0."
+        }
+      },
+      "output_artifact": "data/0.8.37/slice-60/60b1-packaging.json"
+    },
+    "60B-2": {
+      "requirement": "R37-RISK-CURVE",
+      "dataset": {
+        "name": "qasper_locked_v1",
+        "lock_receipt": "dev/plans/0.8.37/slice-20/input-lock.json",
+        "eligible_domain": "EACH_QUALITY_CASE_OWN_SOURCE_PAPER_ONLY",
+        "files": {
+          "development.jsonl": {
+            "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/inputs/locked-v1/development.jsonl",
+            "rows": 375,
+            "families": 375,
+            "positives": 250,
+            "negatives": 125,
+            "bytes": 9752519,
+            "sha256": "849b71ee1b0db9793a617df935cfab6e351c087f2b68b5f6eaaa3061c8562aa1"
+          },
+          "heldout.jsonl": {
+            "path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/inputs/locked-v1/heldout.jsonl",
+            "rows": 700,
+            "families": 700,
+            "positives": 500,
+            "negatives": 200,
+            "bytes": 18440069,
+            "sha256": "39508033113b914507d60075010f347bcf149d74b0d830856c6462847a08f435"
+          }
+        }
+      },
+      "policies": {
+        "control": "head_only (ce_observations=True, ce_windows=None)",
+        "primary_candidate": "uniform_original_utf8_v1 with CeWindowOptions(max_windows=4, max_total_pairs=4) chosen prospectively before inspecting heldout; secondary diagnostic cap=2 if within budget",
+        "probe_first_gate": "Time 5 development families first; run full 375 dev + 700 heldout only if projected wall time <= 1500s (25 min) within the shared 1 CPU-hr ceiling."
+      },
+      "statistical_protocol": {
+        "calibration_split": "development.jsonl only; never tune on heldout.jsonl",
+        "calibration_answerable_recall_target": 0.95,
+        "threshold_rule": "Highest raw_logit threshold accepting >=95% of dev positives (ties accepted together; missing/unmeasured scores = non-acceptance).",
+        "heldout_far_increase_max": 0.03,
+        "paired_upper_rule": "Clopper-Pearson upper(p01, alpha_two_sided=0.05 -> one-sided 0.025) minus lower(p10, 0.025); pass iff upper_delta <= 0.03, fail iff lower_delta > 0.03, else inconclusive.",
+        "auroc_role": "diagnostic on scoreable subset with explicit scoreability reporting",
+        "engine_abstention_verdict": false
+      },
+      "output_artifact": "data/0.8.37/slice-60/60b2-risk-curve.json"
+    }
+  }
+}

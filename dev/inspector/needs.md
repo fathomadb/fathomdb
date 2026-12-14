@@ -1,15 +1,15 @@
 ---
 title: Inspector user needs
-date: 2026-12-08
+date: 2026-12-14
 product: FathomDB Inspector
 target_release: 0.3.0
-desc: Research and user outcomes for FathomDB-native inspection through FathomDB 0.8.36 / Schema 41
+desc: Research and user outcomes for FathomDB-native inspection through FathomDB 0.8.37 / Schema 41
 status: ACTIVE
 ---
 
 # Inspector user needs
 
-Current delivery scope targets FathomDB `0.8.36` (Schema `41`, `40`-table
+Current delivery scope targets FathomDB `0.8.37` (Schema `41`, unchanged from `0.8.36`; `40`-table
 `TABLE_MANIFEST`-backed Path A admission without `sqlite-vec` and refusing
 Schema `40` and older), building on the `0.8.34`/`0.8.35` (Schema `40`),
 `0.8.32` (Schema `39` / `R32-06`), `0.3.0` (`0.8.31`, Schema `38`), `0.2.1`
@@ -44,7 +44,7 @@ The broader needs inventory is informed by research into existing tools;
 the owner has placed the assessed Need and Should actions in Inspector v0.2.0
 scope. Usability targets and unresolved detailed contracts remain proposals.
 Inspector versions are separate from FathomDB database release numbering.
-Inspector currently targets FathomDB `0.8.36` (Schema `41` Path A, without
+Inspector currently targets FathomDB `0.8.37` (Schema `41` Path A, unchanged from `0.8.36`, without
 `sqlite-vec`), superseding the earlier `0.8.34`/`0.8.35` (Schema `40`), `0.8.32`
 (Schema `39`), `0.3.0` (`0.8.31`, Schema `38`), `0.2.1` (`0.8.30`, Schema `37`),
 and `0.2.0` (`0.8.29`) records; the original preparation material retains its

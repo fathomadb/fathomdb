@@ -1,6 +1,6 @@
 ---
 title: FathomDB 0.8.37 CUDA Version Support Review Closure
-status: PROPOSED
+status: COMPLETE
 target_release: 0.8.37
 date: 2026-12-14
 ---

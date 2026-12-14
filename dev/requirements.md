@@ -683,12 +683,13 @@ finding with a user-visible falsifiable outcome.
   `dev/plans/prompts/0.8.x-IR-1-recall-measure.md`.
 
   **Successor disposition (0.8.25):** this placeholder remains historical and
-  does not become a release threshold. Measurement classification is owned by
-  [Slice 10](plans/0.8.25/features/slice-10/plan.md), representative release
-  verification by [Slice 75](plans/0.8.25/features/slice-75/plan.md), and the
-  deferred/experimental retrieval treatments by the
-  [post-0.8.25 design notes](design/0.8.x-after-0.8.25-design-notes.md) and
-  [experimental review schedule](plans/0.8.29-0.8.33-experimental-review-schedule.md).
+  does not become a release threshold. Measurement classification was owned by
+  historical `0.8.25` Slice 10 (`plans/0.8.25/features/slice-10/plan.md`),
+  representative release verification by historical `0.8.25` Slice 75
+  (`plans/0.8.25/features/slice-75/plan.md`), and deferred/experimental
+  retrieval treatments by the archived post-`0.8.25` design notes
+  (`design/0.8.x-after-0.8.25-design-notes.md`) and experimental review
+  schedule (`plans/0.8.29-0.8.33-experimental-review-schedule.md`).
 
 - **REQ-068 — CUDA-capable Linux artifacts remain CPU-loadable without CUDA.**
   The supported Linux x86_64 Python and npm artifacts that include CUDA support
@@ -788,8 +789,8 @@ claims are separate measured outcomes, not this capability's acceptance gate.
   `384`-d `uncentered_normalized_f32`) to an existing default-profile dense
   store opened with `EmbedderChoice::None` yields identical eligible results
   and ranking as the provider baseline with zero embedder loads, downloads, or
-  dispatch (`slice30_observer::not_run`), and zero `EmbedderAbsent`
-  degradations. Loaded `QueryOnly` remains excluded (`R2`/`seq-421`).
+  dispatch (`Slice30ObservationRecord.status == "not_run"`), and zero
+  `EmbedderAbsent` degradations. Loaded `QueryOnly` remains excluded (`R2`/`seq-421`).
 - **R37-THIN-VALIDATE** (`N37-THIN`): Fail closed before scan on wrong profile,
   wrong dimension, non-finite values, `f64 -> f32` overflow, zero norm,
   `|norm - 1.0| > 1e-4`, invalid representation, lexical/`search_expand*`/MCP
@@ -801,7 +802,7 @@ claims are separate measured outcomes, not this capability's acceptance gate.
   queues, and preserve truthful `Blocked` backlog reporting.
 - **R37-THIN-FROZEN** (`N37-THIN`): Bind `_fathomdb_embedder_profiles` snapshot
   hash into `SERVING_DOMAIN_V4` (`FrozenReadContextV1` stays reusable), append
-  optional `65 B` `request_commitment || profile_mean_commitment` to
+  optional `65 B` `0x51 || request_commitment || profile_mean_commitment` to
   `EvidenceRefV1`, bind `"fathomdb.query_vector.v1\0"` SHA-256 and canonical
   `value_bits` in MCP `CanonicalSearch` / `GroupedState`, and enforce strict
   frozen/evidence context-auth precedence before option validation.
@@ -829,7 +830,9 @@ claims are separate measured outcomes, not this capability's acceptance gate.
   catalogs, and interfaces match compiled code, test behavior, and live counts.
 - **R37-QUAL-CUDA**: Per-release CUDA usage/support review closed honestly with
   raw source/date/status evidence (`MEASURED`/`REPORTED`/`INFERRED`/`UNMEASURED`)
-  and explicit owner disposition of the open CUDA `13.0` artifact action.
+  and owner-ratified disposition (`seq-441`): retain `ADR-0.8.28` CUDA `12.6`
+  floor in `0.8.37` and defer CUDA `13.0` dual-artifact decisions/lane scoping
+  to `0.8.39` (`dev/plans/0.8.39/scope.md`).
 - **R37-QUAL-REVIEW**: Dedicated independent read-only adversarial review of
   Part A and Part B against compiled code/test evidence before HITL publication
   approval.

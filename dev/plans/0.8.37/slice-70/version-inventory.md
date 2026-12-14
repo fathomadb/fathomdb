@@ -35,6 +35,7 @@ Discovered directly from root `Cargo.toml`, every workspace member manifest, `Ca
 
 - Root `Cargo.toml` `[workspace.package].version` is `0.8.37`; all 8 Axis-W `[workspace.dependencies]` pins are `0.8.37`; `fathomdb-embedder-api` pin is `0.8.0`.
 - `Cargo.lock` aligns all 12 Axis-W workspace crates to `0.8.37`, `fathomdb-embedder-api` to `0.8.0`, and `fathomdb-inspector` to `0.3.0`.
+- Standalone `experiments/sdk_drivers/rust/Cargo.lock` aligns all 7 transitive Axis-W local crates to `0.8.37` and `fathomdb-embedder-api` to `0.8.0` (synced in `b23eca398`).
 - Excluded workspace directory: `fuzz` (`exclude = ["fuzz"]` in root `Cargo.toml`).
 
 ## 2. Python Packages & Runtime Surface (PyPI Lockstep)
@@ -79,4 +80,5 @@ The following files intentionally retain `0.8.36` (or earlier versions) and were
 - `newest published release: 0.8.36` prose across public docs and READMEs — enforced by `scripts/check-public-doc-truth.py` against tracked published release states.
 - `scripts/release/tegra-pages-retained.json` (`0.8.36` / `0.8.36+tegra`) — tracks published Tegra Pages artifacts.
 - Historical release notes (`docs/release-notes/0.8.31.md` through `docs/release-notes/0.8.36.md`), Inspector release note (`docs/inspector/releases/0.3.0.md`), and historical benchmarks (`docs/benchmarks/index.md` at `0.8.35`).
+- Unshipped internal evaluation manifest `experiments/pyproject.toml` (`fathomdb-experiments = "0.8.35"`, private non-published benchmark harness, outside Axis W).
 - Historical ADR identifiers and carve-out references (e.g., `ADR-0.8.36` / `H2` / `H3` / `#105`, `ADR-0.8.28`, `ADR-0.8.34`).

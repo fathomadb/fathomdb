@@ -91,7 +91,7 @@ These production-readiness workstreams are explicitly on the roadmap but require
     CE recovers retrieval and abstention gains at `1×` vector storage.
     `_fathomdb_vector_spans` remains single-window (`window_number = 0`) for
     stored-head coverage telemetry, and opt-in Best-Window CE + winning byte
-    span is slotted into `0.8.37`.
+    span landed in `0.8.37` Slice 20.
   - Reference: [vector-scaling-chunking-and-index-hold-note.md](notes/production-readiness/vector-scaling-chunking-and-index-hold-note.md).
 - **Low-latency observability, error ergonomics & SDK polish (Item 8 — dedicated release candidate):**
   - Target a dedicated focused release (candidate `0.8.39` or `0.9.0` pre-`1.0` polish) covering opt-in `QueryTrace` stage `timings_ms` + `GraphFrontierStats`, zero-overhead-when-disabled `Relaxed` atomics / fixed-bucket histograms / `tracing` spans, `errors_by_code` parity in Python/TS, `Error::is_retryable()`, structured `WriteValidationError` diagnostics, WAL/freelist/model/GPU gauges, and SDK lifecycle ergonomics (`py.typed`, Python `Engine` context manager, TypeScript `Symbol.asyncDispose`), strictly gated by matched before/after latency regression tests.
@@ -153,13 +153,13 @@ design, TDD, and verification:
 
 ## Requested (unscheduled)
 
-- **Native parent/group collapsing in `EvidenceSearchRequestV1` (requested `2026-11-29`, slotted in `0.8.37`):**
-  add native property-based group collapsing (`collapse_by` / `max_per_group`
-  over any declared `filterable` property) inside the search/rerank stage so
-  multi-granularity indexes (`chunks → document`, `atomic facts → turn`,
-  `messages → thread`) collapse duplicate children by group key, carry the
-  group's max score and winning child, and guarantee top-`K` distinct groups
-  natively without callers having to guess an over-fetch multiplier.
+- **Exhaustive Exact-mode parent/group collapsing (requested `2026-11-29`; bounded mode landed in `0.8.37` Slice 40B):**
+  group-aware **bounded** collapsing (`CollapseOptions` / `grouped_v1` over any
+  declared `filterable` property, active-only CPV authority, truthful
+  `domain_complete` / `stop_reason` / `source_domains_complete`) landed in
+  `0.8.37` Slice 40B (`ADR #107`, `H2`/`seq-419`). An unconditional exhaustive
+  Exact-mode top-`K` distinct-group guarantee remains explicitly excluded and
+  unscheduled pending measured caller need.
 - **Tier C CI cadence & runner policy (requested `2026-12-04`, undefined release):**
   introduce a 3-tier GitHub Actions execution cadence via GitHub Merge Queue
   (`merge_group`) plus optional high-core / self-hosted runner routing once

@@ -7,7 +7,7 @@ date: 2026-12-13
 
 # FathomDB 0.8.37 release plan
 
-**All slices (`10`–`70`) are complete, locally qualified, and merged on `dev/0.8.37` and `main` (`PREP_COMPLETE_PUBLISH_HELD`, `seq-439`, `seq-440`).** Gate 1 rulings `R0`–`R4` (`seq-419..423`), Slices `10`/`20`/`30` (`seq-424..428`), Slice `40` (`40A` `seq-433`, `40B` `seq-435`), owner completion authorization (`seq-436`), Slice `50` (`seq-437`), Slice `60` (`seq-438`), and Slice `70` (`seq-439`, `seq-440`) are all landed. Cross-OS `CI` (`49263286768`, all 5 platforms) and `CodeQL` (`49263285301`) passed on `main`. Actual `v0.8.37` tag push, registry publish, and Docs Pages deployment remain held for owner review (`publication_authorized: false`, `pages_publication_authorized: false`).
+**All slices (`10`–`70`) are complete, locally qualified, and merged on `dev/0.8.37` and `main` (`PREP_COMPLETE_PUBLISH_HELD`, `seq-439`, `seq-440`, `seq-441`).** Gate 1 rulings `R0`–`R4` (`seq-419..423`), Slices `10`/`20`/`30` (`seq-424..428`), Slice `40` (`40A` `seq-433`, `40B` `seq-435`), owner completion authorization (`seq-436`), Slice `50` (`seq-437`), Slice `60` (`seq-438`), Slice `70` (`seq-439`, `seq-440`), and owner-ratified CUDA `13.0` deferral to `0.8.39` (`seq-441`) are all landed. Cross-OS `CI` (`49263286768`, all 5 platforms) and `CodeQL` (`49263285301`) passed on `main`. Actual `v0.8.37` tag push, registry publish, and Docs Pages deployment remain held for owner publication sign-off (`publication_authorized: false`, `pages_publication_authorized: false`).
 
 ## Release parameters and authority
 
@@ -141,18 +141,20 @@ labels preserved verbatim). Local `windchill3` RTX 3090 (`GPU 0`, `sm_86`, R580
 embed-cuda,rerank-cuda` qualification passed (`ce_windows` `7/7`, `rerank::tests`
 `30/30`, `slice50_query_vector::real_default_embedder` `1/1`), while
 `scripts/test-feature-complete.sh` stays offline-blocked on cached FP32
-`model.onnx` digest mismatch. Recommended owner disposition: retain `ADR-0.8.28`
-CUDA `12.6` floor and immutable hosts unchanged in `0.8.37` and explicitly defer
-CUDA `13.0` artifacts to a separately scoped future release.
+`model.onnx` digest mismatch. Owner-ratified disposition (`seq-441`): retain
+`ADR-0.8.28` CUDA `12.6` floor and immutable hosts unchanged in `0.8.37` and
+move CUDA `13.0` dual-artifact decisions and lane scoping to `0.8.39`
+([`0.8.39/scope.md`](../0.8.39/scope.md)).
 
 ## Next action and approval boundary
 
 All slices (`10`–`70`) are locally qualified (`b23eca398`), merged on
 `dev/0.8.37` and `main`, and verified green across hosted cross-OS `CI`
-(`49263286768`, all 5 platforms) and `CodeQL` (`49263285301`). Actual `v0.8.37`
-tag push, registry publish, and Docs Pages deployment remain held for owner
-review and explicit CUDA-13-deferral / publication authorization
-(`publication_authorized: false`, `pages_publication_authorized: false`).
+(`49263286768`, all 5 platforms) and `CodeQL` (`49263285301`). CUDA `13.0`
+deferral to `0.8.39` is owner-ratified (`seq-441`); actual `v0.8.37` tag push,
+registry publish, and Docs Pages deployment remain held solely for explicit
+owner publication authorization (`publication_authorized: false`,
+`pages_publication_authorized: false`).
 
 <!-- BEGIN GENERATED release-state:0.8.37:plan-immediate-next -->
 **IMMEDIATE NEXT: Slice 70** (`QUALIFICATION-AND-CLOSURE`) — Qualify selected core, documentation and prepare separately authorized publication
@@ -164,7 +166,7 @@ review and explicit CUDA-13-deferral / publication authorization
 Standalone plans exist for [20](slice-20/plan.md), [30](slice-30/plan.md),
 [40](slice-40/plan.md), [50](slice-50/plan.md), [60](slice-60/plan.md), and
 [70](slice-70/plan.md). All seven slices (`10`–`70`) are complete and qualified
-under `seq-424..440`; publication remains held for explicit owner authorization.
+under `seq-424..441`; publication remains held for explicit owner authorization.
 
 - Slice 20 preserves the offset-free head default, adds whole-query pair and
   per-candidate window caps, deterministic exact UTF-8 winners, locks long/no-answer

@@ -43,15 +43,16 @@ date: 2026-12-14
 - **2-Core Concurrency (`taskset -c 0,1 bash scripts/check-low-core-concurrency.sh`):** **exit `0`** (`3x2`, cpus `0,1`; `low-core.log`).
 - **`AGENT_LONG=1` Long-Running Variants (`p1-2-receipt.json`):** **exit `0`** — `ac_021_zero_sqlite_schema_warnings_under_concurrent_reads_and_ddl` (`--features operator`, genuine `60 s` window: `60` add/drop cycles, `60` rebuilds, `sqlite_schema = 0`), `cursor_read_after_write` (`AC-059b`, `4.60 s`), and `durability_soak` (`AC-034a/b`, `24.68 s`).
 - **Local Single-RTX-3090 CUDA `12.6.68` (`GPU 0`, `sm_86`, driver `580.196.07`, `--features embed-cuda,rerank-cuda`, `FATHOMDB_EMBED_DEVICE=cuda:0 FATHOMDB_RERANK_DEVICE=cuda:0 FATHOMDB_REQUIRE_LIVE=1`):** **exit `0`** (`81 s`) — `fathomdb-embedder::ce_windows` (`7/7`), `fathomdb-engine::rerank::tests` (`30/30`), `fathomdb-engine::slice50_query_vector::real_default_embedder` (`1/1`). *Honest gap disclosure:* `scripts/test-feature-complete.sh` remains offline-blocked on cached FP32 `model.onnx` digest mismatch (`c92689ec...` != pinned `4346fadab...`) and absent `onnx` wheel; hosted T4 (`release.yml`) and Jetson Orin (`jetson-tegra-cuda-evidence.yml`) CUDA gates run upon authorized tag/workflow dispatch.
-- **Slice 40B Bounded CPU Campaign (`b23eca398`, `400/500` timed calls, CPUs `0..3`, `\$0`):** **PASS** (`data/0.8.37/slice-40/40b-cpu-campaign.json`: `M02 p95 = 53.68 ms <= 71.2 ms`, `M03 p95 = 83.18 ms <= 111.5 ms`, all 8 cells `invariants_ok: true`, `VmHWM = 287.99 MiB`).
+- **Slice 40B Bounded CPU Campaign (`b23eca398`, `400/500` timed calls, CPUs `0..3`, `$0`):** **PASS** (`data/0.8.37/slice-40/40b-cpu-campaign.json`: `M02 p95 = 53.68 ms <= 71.2 ms`, `M03 p95 = 83.18 ms <= 111.5 ms`, all 8 cells `invariants_ok: true`, `VmHWM = 287.99 MiB`).
 - **Release Dry-Run & Packaging Gates:** `bash scripts/release/local-dry-run.sh` (`5/5` GREEN), `.venv/bin/python scripts/check-pinned-override-rot.py --root .` (exit `0`), `mkdocs build --strict` (`0.71 s`, zero warnings), `bash scripts/check-release-smoke-sdk-compile.sh` (exit `0`).
 - **Hosted Cross-OS CI on `main` (`6cbb933b4`):**
-  - `CI` run `49263286768`: **`success`** across all 26 active jobs and all 5 native platforms (`linux-x64-gnu`, `linux-arm64-gnu`, `win32-x64-msvc`, `darwin-x64`, `darwin-arm64`), `default-embedder-tests`, `windows-wal-attribution`, `inspector-browser-smoke`, `security`, and `docs`.
+  - `CI` run `49263286768`: **`success`** across all 27 passing jobs (1 path-skipped `markdownlint`) and all 5 native platforms (`linux-x64-gnu`, `linux-arm64-gnu`, `win32-x64-msvc`, `darwin-x64`, `darwin-arm64`), `default-embedder-tests`, `windows-wal-attribution`, `inspector-browser-smoke`, `security`, and `docs`.
   - `CodeQL` run `49263285301`: **`success`** (Rust, Python, JS/TS, Actions).
   - `Publish public documentation` run `49263286668`: **`success` (deploy skipped)** — fail-closed check verified `pages_publication_authorized: false`.
 
 ## 6. Held Pre-Publish & Publication Actions (Require Owner Authorization)
 
-1. Owner review & ratification of the CUDA `13.0` deferral disposition (`cuda-review-closure.md`).
-2. Audit npm Trusted Publisher settings for `fathomdb` (`https://www.npmjs.com/package/fathomdb/access`) and crates.io/PyPI OIDC publishers.
-3. Execute `bash scripts/release/configure-tag-cuda-route.sh --pre-tag v0.8.37`, push annotated tag `v0.8.37`, run `configure-tag-cuda-route.sh v0.8.37`, monitor `release.yml`, dispatch `jetson-tegra-cuda-evidence.yml` + `docs-pages.yml` on distinct `RELEASE_SHA` after flipping `pages_publication_authorized: true`, and verify live registry installs + GitHub Release + Docs Pages before declaring `0.8.37` published.
+*(CUDA `13.0` deferral out of `0.8.37` and placement in `0.8.39` is already owner-ratified under `seq-441`.)*
+
+1. Audit npm Trusted Publisher settings for `fathomdb` (`https://www.npmjs.com/package/fathomdb/access`) and crates.io/PyPI OIDC publishers.
+2. Execute `bash scripts/release/configure-tag-cuda-route.sh --pre-tag v0.8.37`, push annotated tag `v0.8.37`, run `configure-tag-cuda-route.sh v0.8.37`, monitor `release.yml`, dispatch `jetson-tegra-cuda-evidence.yml` + `docs-pages.yml` on distinct `RELEASE_SHA` after flipping `pages_publication_authorized: true`, and verify live registry installs + GitHub Release + Docs Pages before declaring `0.8.37` published.

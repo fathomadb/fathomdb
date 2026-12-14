@@ -306,3 +306,12 @@ systems:
   standalone int8 ORT pilot (`60D` -> `UNAVAILABLE`,
   `NO_GO_FOR_0_8_37_PRODUCTION_INTEGRATION`) closed honestly without modifying
   product code.
+- **N37-QUAL (Slice 70 — integrated qualification & CUDA policy closure,
+  pre-publish ready):** Maintainers and consumers need an audited lockstep
+  `0.8.37` surface (preserving Axis E `0.8.0`, private Inspector `0.3.0`, and
+  dynamic Tegra tarball exceptions), traced `Need -> REQ -> AC -> Test`
+  alignment, clean local (`agent-verify.sh`, `AGENT_LONG=1`, 2-core stress,
+  local RTX 3090 CUDA `12.6`) and cross-OS `CI` (`49263286768`) verification,
+  and an explicit CUDA policy disposition (`seq-441` owner-ratified retention
+  of `ADR-0.8.28` CUDA `12.6` in `0.8.37`, moving CUDA `13.0` decisions/lane
+  scoping to `0.8.39`).

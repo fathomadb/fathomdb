@@ -1,15 +1,15 @@
 ---
 title: Inspector requirements
-date: 2026-12-08
+date: 2026-12-14
 product: FathomDB Inspector
 target_release: 0.3.0
-desc: Product requirements and adopted scope through FathomDB 0.8.36 / Schema 41
+desc: Product requirements and adopted scope through FathomDB 0.8.37 / Schema 41
 status: ACTIVE
 ---
 
 # Inspector requirements
 
-Current delivery scope targets FathomDB `0.8.36` (Schema `41`, `40`-table
+Current delivery scope targets FathomDB `0.8.37` (Schema `41`, unchanged from `0.8.36`; `40`-table
 `TABLE_MANIFEST`-backed Path A admission without `sqlite-vec` and refusing
 Schema `40` and older), building on `0.8.34`/`0.8.35` (Schema `40`), `0.8.32`
 (Schema `39` / `R32-06`), Inspector `0.3.0` (`R31-08` /
@@ -509,7 +509,7 @@ forensic reconstruction. Positive Engine display/export is required only when
 a qualified supported Engine legitimately exposes readable retained-erasure
 content. An Autonomous Engine that atomically deletes content has no such
 retained target: report unavailable/not-applicable for that content. Current
-Engine compositions (since `0.8.29`, carried forward through `0.8.36` / Schema
+Engine compositions (since `0.8.29`, carried forward through `0.8.37` / Schema
 `41`) also honor existing ExplicitMaintenance stores: queued intent
 retains its exact frozen cursor scope without logical removal. Legitimately
 retained targets in that scope obey the erasure-content gate and narrow export;

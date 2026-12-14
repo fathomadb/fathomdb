@@ -1030,3 +1030,77 @@ fn grouped_lexical_edge_kind_and_confidence_match_its_canonical_owner() {
     assert_eq!(result.explanation.as_ref().unwrap().per_hit[1].confidence, Some(0.1));
     engine.close().unwrap();
 }
+
+#[test]
+fn engine_minted_physical_witness_detects_ownerless_swap_without_public_or_visibility_drift() {
+    let (_dir, engine, connection) = lexical_contract_store("physical-swap");
+    engine.write(&[lexical_node("seed", "unmatched seed")]).unwrap();
+    engine.drain(30_000).unwrap();
+    connection.execute("INSERT INTO search_index(rowid,body,kind,write_cursor) VALUES(10001,'physicalwitnessneedle','chunk',999999)",[]).unwrap();
+    let before_visibility = engine.read_visibility_state().unwrap();
+    let first = grouped_lexical(&engine, "physicalwitnessneedle").unwrap();
+    let first_grouping = first.grouping.as_ref().unwrap();
+    assert!(first_grouping.same_grouped_sequence(first_grouping));
+    assert!(first_grouping.same_grouped_sequence(&first_grouping.clone()));
+    let encoded = serde_json::to_string(first_grouping).unwrap();
+    let decoded: crate::GroupingDiagnostics = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(first_grouping, &decoded);
+    assert_eq!(format!("{first_grouping:?}"), format!("{decoded:?}"));
+    assert!(!first_grouping.same_grouped_sequence(&decoded));
+    assert!(!decoded.same_grouped_sequence(&decoded));
+    connection.execute("DELETE FROM search_index WHERE rowid=10001", []).unwrap();
+    connection.execute("INSERT INTO search_index(rowid,body,kind,write_cursor) VALUES(-12,'physicalwitnessneedle','chunk',999999)",[]).unwrap();
+    let second = grouped_lexical(&engine, "physicalwitnessneedle").unwrap();
+    assert_eq!(engine.read_visibility_state().unwrap(), before_visibility);
+    assert_eq!(first.results, second.results);
+    assert_eq!(first.grouping, second.grouping);
+    assert!(!first_grouping.same_grouped_sequence(second.grouping.as_ref().unwrap()));
+    let empty = grouped_lexical(&engine, "nothingmatchesthis").unwrap().grouping.unwrap();
+    assert_eq!(empty.returned_rows, 0);
+    assert!(empty.same_grouped_sequence(&empty));
+    assert!(!empty.same_grouped_sequence(first_grouping));
+    engine.close().unwrap();
+}
+
+#[test]
+fn physical_witness_is_not_a_public_material_or_authorization_commitment() {
+    let (_dir, engine, connection) = lexical_contract_store("physical-material");
+    engine.write(&[lexical_node("seed", "unmatched seed")]).unwrap();
+    engine.drain(30_000).unwrap();
+    connection.execute("INSERT INTO search_index(rowid,body,kind,write_cursor) VALUES(10001,'physicalmaterial first','chunk',999999)",[]).unwrap();
+    let first = grouped_lexical(&engine, "physicalmaterial").unwrap();
+    connection
+        .execute("UPDATE search_index SET body='physicalmaterial other' WHERE rowid=10001", [])
+        .unwrap();
+    let second = grouped_lexical(&engine, "physicalmaterial").unwrap();
+    assert_ne!(first.results[0].body, second.results[0].body);
+    assert!(first.grouping.unwrap().same_grouped_sequence(second.grouping.as_ref().unwrap()));
+    engine.close().unwrap();
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+    #[test]
+    fn physical_sequence_codec_distinguishes_scope_class_order_and_multiplicity(
+        scope in "[a-z ]{0,16}", cursor in 1i64..100000,
+    ) {
+        use crate::collapse::witness::PhysicalSequence;
+        let digest=|values:&[(&[u8],PhysicalIdentity)]| {
+            let mut hash=PhysicalSequence::new(values.len()).unwrap();
+            for (ordinal,(scope,identity)) in values.iter().enumerate() {hash.push(ordinal,scope,*identity).unwrap();}
+            hash.finish().unwrap()
+        };
+        let node=PhysicalIdentity {class:0,locator:cursor};
+        let edge=PhysicalIdentity {class:1,locator:cursor};
+        let ownerless=PhysicalIdentity {class:2,locator:-cursor};
+        let a=digest(&[(scope.as_bytes(),node),(scope.as_bytes(),ownerless)]);
+        prop_assert_eq!(a,digest(&[(scope.as_bytes(),node),(scope.as_bytes(),ownerless)]));
+        prop_assert_ne!(a,digest(&[(scope.as_bytes(),ownerless),(scope.as_bytes(),node)]));
+        prop_assert_ne!(a,digest(&[(scope.as_bytes(),node)]));
+        prop_assert_ne!(digest(&[(scope.as_bytes(),node)]),digest(&[(scope.as_bytes(),edge)]));
+        let other=format!("{scope}x");
+        prop_assert_ne!(digest(&[(scope.as_bytes(),node)]),digest(&[(other.as_bytes(),node)]));
+        let mut hash=PhysicalSequence::new(1).unwrap();
+        prop_assert!(hash.push(0,b"scope",PhysicalIdentity {class:0,locator:0}).is_err(), "zero canonical cursor must be refused");
+    }
+}

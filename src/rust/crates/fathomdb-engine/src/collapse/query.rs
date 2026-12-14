@@ -194,10 +194,19 @@ fn finish_ranked(
     let mut observations = ce_options
         .filter(|options| options.is_requested())
         .map(|options| ranking.receipt(rerank_depth, options.windows.is_some()));
-    for slot in &selected[..selected_count] {
+    let mut sequence = super::witness::PhysicalSequence::new(selected_count)
+        .map_err(SearchReaderError::Evidence)?;
+    for (ordinal, slot) in selected[..selected_count].iter().enumerate() {
         let descriptor = arena
             .descriptor(*slot)
             .ok_or_else(|| SearchReaderError::Evidence(EngineError::Storage))?;
+        sequence
+            .push(
+                ordinal,
+                arena.scope_bytes(*slot).map_err(SearchReaderError::Evidence)?,
+                descriptor.identity,
+            )
+            .map_err(SearchReaderError::Evidence)?;
         let hit = hydrate(connection, descriptor, &mut ledger, ranking.take_body(*slot))
             .map_err(SearchReaderError::Evidence)?;
         if let Some(observations) = observations.as_mut() {
@@ -254,6 +263,7 @@ fn finish_ranked(
             returned_groups: groups,
             selection_pruned: if vector_active { None } else { Some(pruned) },
             source_domains_complete: complete,
+            sequence_witness: Some(sequence.finish().map_err(SearchReaderError::Evidence)?),
         },
     })
 }

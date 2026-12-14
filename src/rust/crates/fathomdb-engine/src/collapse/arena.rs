@@ -321,6 +321,12 @@ impl Arena {
         self.relayer(start, start + SOURCE_SLOTS, key);
         Ok(())
     }
+    pub(crate) fn scope_bytes(&self, slot: u16) -> Result<&[u8], EngineError> {
+        let descriptor = self.descriptor(slot).ok_or(EngineError::Storage)?;
+        let key = self.keys[descriptor.key as usize].as_ref().ok_or(EngineError::Storage)?;
+        Ok(scope_of(&key.bytes))
+    }
+
     pub(crate) fn descriptor_mut(&mut self, slot: u16) -> Option<&mut Descriptor> {
         self.slots.get_mut(slot as usize)?.as_mut()
     }

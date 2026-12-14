@@ -132,6 +132,9 @@ pub(crate) fn build_search_result(
     ownership: &[crate::fusion::FusionOwnership],
     contributions: Option<Vec<EvidenceContributionV1>>,
 ) -> Result<EvidenceSearchResultV1, EngineError> {
+    // Evidence must never expose the weaker physical-only proof.
+    let _physical_sequence =
+        search_result.grouping.as_mut().and_then(crate::GroupingDiagnostics::take_sequence_witness);
     let contributions = contributions.ok_or_else(|| {
         EvidenceErrorV1::new(EvidenceErrorReasonV1::EvidenceCorrupt, "/explanation")
     })?;

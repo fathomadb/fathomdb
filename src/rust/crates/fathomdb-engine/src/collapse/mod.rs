@@ -7,6 +7,7 @@ pub(crate) mod hydrate;
 pub(crate) mod keys;
 pub(crate) mod query;
 pub(crate) mod sources;
+pub(crate) mod witness;
 
 use crate::EngineError;
 use serde::{Deserialize, Serialize};
@@ -59,7 +60,7 @@ impl CollapseOptions {
 }
 
 /// Truthful selected-result receipt for bounded grouping, never global exactness.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct GroupingDiagnostics {
@@ -81,6 +82,54 @@ pub struct GroupingDiagnostics {
     pub selection_pruned: Option<bool>,
     /// Conjunction of truthful traversal completion for all active sources.
     pub source_domains_complete: bool,
+    #[serde(skip)]
+    sequence_witness: Option<[u8; 32]>,
+}
+
+impl GroupingDiagnostics {
+    /// Compare two engine-minted grouped sequence witnesses. Missing or decoded
+    /// witnesses never match. This grants no authorization and does not compare
+    /// public material; evidence routes additionally require their mint proof.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn same_grouped_sequence(&self, other: &Self) -> bool {
+        match (&self.sequence_witness, &other.sequence_witness) {
+            (Some(left), Some(right)) => crate::frozen_read::constant_time_eq(left, right),
+            _ => false,
+        }
+    }
+    pub(crate) fn take_sequence_witness(&mut self) -> Option<[u8; 32]> {
+        self.sequence_witness.take()
+    }
+}
+impl PartialEq for GroupingDiagnostics {
+    fn eq(&self, other: &Self) -> bool {
+        self.schema_version == other.schema_version
+            && self.policy_id == other.policy_id
+            && self.max_per_group == other.max_per_group
+            && self.sources == other.sources
+            && self.stages == other.stages
+            && self.returned_rows == other.returned_rows
+            && self.returned_groups == other.returned_groups
+            && self.selection_pruned == other.selection_pruned
+            && self.source_domains_complete == other.source_domains_complete
+    }
+}
+impl Eq for GroupingDiagnostics {}
+impl std::fmt::Debug for GroupingDiagnostics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GroupingDiagnostics")
+            .field("schema_version", &self.schema_version)
+            .field("policy_id", &self.policy_id)
+            .field("max_per_group", &self.max_per_group)
+            .field("sources", &self.sources)
+            .field("stages", &self.stages)
+            .field("returned_rows", &self.returned_rows)
+            .field("returned_groups", &self.returned_groups)
+            .field("selection_pruned", &self.selection_pruned)
+            .field("source_domains_complete", &self.source_domains_complete)
+            .finish()
+    }
 }
 
 /// Authorized source observations with truthful traversal status and withheld vector counts.

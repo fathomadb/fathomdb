@@ -1,0 +1,112 @@
+{
+  "schema_version": "fathomdb.release037.slice60-manifest.v1",
+  "checkpoint": "60A",
+  "title": "Adapter-first graph ordering control vs interleaving",
+  "requirement": "R37-GRAPH-CONTROL",
+  "authority": [
+    "dev/steward/steward-ledger.jsonl seq-419",
+    "dev/plans/0.8.37/slice-60/plan.md"
+  ],
+  "classification": "nonblocking_empirical_checkpoint",
+  "locked_before_measurement": true,
+  "source_binding": {
+    "branch": "llm/0.8.37-s60-eval",
+    "source_sha": "2ef501ee5f913fb88c75ab0fedf1f96b4d30d776",
+    "source_delta_sha256_at_build": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "lock_sha256": "acabf3485337785bf41051563604019710424d55d064d7a1f78089680a35994b",
+    "owned_native_receipt_path": ".cache/agent/python-native.json",
+    "wheel_sha256": "a434476c025cedcc0df2fecb4dda8335d1ed4a831662468bbdf7c0ea244d7802",
+    "native_module_sha256": "45a8f654fa08ce12e3f8c9562ba8bc7719752f8e1f7e8c2d5897022454ccf80d",
+    "native_features": "pyo3/extension-module,default-embedder,default-reranker",
+    "python_abi": "cpython-312-x86_64-linux-gnu"
+  },
+  "execution_envelope": {
+    "device_policy": {
+      "CUDA_VISIBLE_DEVICES": "",
+      "FATHOMDB_EMBED_DEVICE": "cpu",
+      "FATHOMDB_RERANK_DEVICE": "cpu"
+    },
+    "cpu_affinity": [0, 1, 2, 3],
+    "cpu_model": "AMD Ryzen Threadripper PRO 5945WX 12-Cores",
+    "spend_ceiling_usd": 0.0,
+    "network_downloads_allowed": false,
+    "measurement_ceiling_cpu_seconds": 3600,
+    "max_database_bytes": 2147483648,
+    "seed": 83760,
+    "bootstrap_resamples": 10000
+  },
+  "datasets": {
+    "musique_100": {
+      "root": "/mnt/data/worktrees/fathomdb-0.8.35-bench/fixtures/track3/musique_100",
+      "schema_version": "track3.musique.100.v1",
+      "nodes": 1997,
+      "edges": 24130,
+      "queries": 100,
+      "answerable_queries": 50,
+      "abstain_queries": 50,
+      "files": {
+        "corpus.json": {
+          "bytes": 5515340,
+          "sha256": "0b95db8f4757024c76cb6928fb1911e933f539d08ad5423cc80c674291840917"
+        },
+        "queries.json": {
+          "bytes": 25313,
+          "sha256": "5b208016b309fafc14d218dfe166a98adc9765d5f3f05b6ad167dddc318f2fe9"
+        },
+        "gold.json": {
+          "bytes": 17094,
+          "sha256": "e646ede78685fe8a412d1bcacfa59f175a8f0520dc7d80f1db12edb743289485"
+        }
+      },
+      "family_disjointness": "Each MuSiQue query is scoped to its own question-family scope (100 disjoint scopes, 50 answerable / 50 abstain)."
+    },
+    "graph_1to3_hop_temporal": {
+      "root": "/mnt/data/worktrees/fathomdb-0.8.35-bench/fixtures/track3/graph_1to3_hop_temporal",
+      "schema_version": "track3.graph_temporal.1to3hop.v1",
+      "nodes": 30,
+      "edges": 24,
+      "queries": 24,
+      "answerable_queries": 18,
+      "abstain_queries": 6,
+      "files": {
+        "corpus.json": {
+          "bytes": 12181,
+          "sha256": "8208071c0f6e96a2d883630aa197e1858b830b349d286f32d3ea629d0a2bc607"
+        },
+        "queries.json": {
+          "bytes": 10077,
+          "sha256": "9e47600cccb4431952c8a0024944a9b1551b282e309f3ef5b0d9f1c1275c7661"
+        },
+        "gold.json": {
+          "bytes": 3663,
+          "sha256": "53102ebf62f0ce2c905d36fbabaa100780f94c00bcb3697882fcda31e3a32088"
+        }
+      },
+      "family_disjointness": "Explicit-seed 1-3 hop temporal queries across 6 disjoint org scopes; serves as explicit-seed non-regression control."
+    }
+  },
+  "operation_boundary": {
+    "engine_api": "fathomdb.graph.expand(engine, GraphExpandRequestV1)",
+    "direction": "outgoing",
+    "top_k": 10,
+    "max_work_units": "10000",
+    "embedder": "default",
+    "same_candidate_invariant": "Control ('concat') and treatment ('interleave') reorder ONLY the exact same collected candidate IDs from identical GraphExpandRequestV1 calls under identical eligibility, direction, budget, and query, with zero gold access."
+  },
+  "controls_and_treatments": {
+    "control": {
+      "candidate_ordering": "concat",
+      "description": "Unchanged fathomdb_track3 concatenation (*expanded.seeds, *expanded.targets) with first-occurrence deduplication."
+    },
+    "treatment": {
+      "candidate_ordering": "interleave",
+      "description": "Opt-in adapter-only deterministic round-robin interleaving of expanded.seeds and expanded.targets with first-occurrence deduplication; zero gold access, unmodified GraphExpandResultV1."
+    }
+  },
+  "claim_gates": {
+    "diagnostic_target": "+3pp Recall@10 / Complete Support@10 diagnostic comparison on fixed retrieval cohorts with paired 95% bootstrap CI and discordant-case table",
+    "separate_oracle_reporting": true,
+    "small_sample_caution": "A 1-2 question swing on 50 answerable MuSiQue questions cannot support a broad superiority claim or open an engine graph-ranking slice.",
+    "output_artifact": "data/0.8.37/slice-60/60a-results.json"
+  }
+}

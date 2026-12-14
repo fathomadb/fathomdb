@@ -1,0 +1,290 @@
+{
+  "schema_version": "fathomdb.release037.slice60b2.v1",
+  "checkpoint": "60B-2",
+  "requirement": "R37-RISK-CURVE",
+  "source_binding": {
+    "schema": "fathomdb.owned-python/v1",
+    "source_sha": "2ef501ee5f913fb88c75ab0fedf1f96b4d30d776",
+    "source_delta_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "lock_sha256": "acabf3485337785bf41051563604019710424d55d064d7a1f78089680a35994b",
+    "features": "pyo3/extension-module,default-embedder,default-reranker",
+    "compatibility": null,
+    "wheel": "/tmp/fathomdb-owned-python-o3gngyar/fathomdb-0.8.36-cp310-abi3-manylinux_2_39_x86_64.whl",
+    "wheel_sha256": "a434476c025cedcc0df2fecb4dda8335d1ed4a831662468bbdf7c0ea244d7802",
+    "interpreter": "/mnt/data/worktrees/s60-eval/.venv/bin/python",
+    "native": {
+      "prefix": "/mnt/data/worktrees/s60-eval/.venv",
+      "module": "/mnt/data/worktrees/s60-eval/.venv/lib/python3.12/site-packages/fathomdb/_fathomdb.abi3.so",
+      "sha256": "45a8f654fa08ce12e3f8c9562ba8bc7719752f8e1f7e8c2d5897022454ccf80d",
+      "python": "3.12.3 (main, Nov 25 2026, 18:13:16) [GCC 13.3.0]",
+      "abi": "cpython-312-x86_64-linux-gnu"
+    }
+  },
+  "affinity": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "spend_usd": 0.0,
+  "dataset": {
+    "development_path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/inputs/locked-v1/development.jsonl",
+    "development_sha256": "849b71ee1b0db9793a617df935cfab6e351c087f2b68b5f6eaaa3061c8562aa1",
+    "development_rows": 375,
+    "heldout_path": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-20/inputs/locked-v1/heldout.jsonl",
+    "heldout_sha256": "39508033113b914507d60075010f347bcf149d74b0d830856c6462847a08f435",
+    "heldout_rows": 700,
+    "eligible_domain": "EACH_QUALITY_CASE_OWN_SOURCE_PAPER_ONLY"
+  },
+  "window_caps": [
+    4,
+    2
+  ],
+  "probe": {
+    "n_families": 5,
+    "wall_seconds": 1.740711394995742,
+    "cpu_seconds": 3.9424210599999996,
+    "seconds_per_case_wall": 0.3481422789991484,
+    "projected_full_wall_seconds": 374.25294992408453,
+    "projected_full_cpu_seconds": 847.6205279,
+    "max_projected_wall_seconds": 1500.0,
+    "status_counts": {
+      "head_only": {
+        "measured": 5
+      },
+      "win_4": {
+        "measured": 5
+      },
+      "win_2": {
+        "measured": 5
+      }
+    },
+    "pairs_attempted": {
+      "head_only": 5,
+      "win_4": 20,
+      "win_2": 10
+    }
+  },
+  "full_evaluation_ran": true,
+  "primary_policy": "win_4",
+  "disposition": "INCONCLUSIVE",
+  "dev_run_summary": {
+    "wall_seconds": 113.48468726099964,
+    "cpu_seconds": 271.681005125,
+    "status_counts": {
+      "head_only": {
+        "measured": 371,
+        "no_candidate_hit": 4
+      },
+      "win_4": {
+        "measured": 371,
+        "no_candidate_hit": 4
+      },
+      "win_2": {
+        "measured": 371,
+        "no_candidate_hit": 4
+      }
+    },
+    "pairs_attempted": {
+      "head_only": 371,
+      "win_4": 1484,
+      "win_2": 742
+    }
+  },
+  "heldout_run_summary": {
+    "wall_seconds": 212.20663968200097,
+    "cpu_seconds": 507.65336737599995,
+    "status_counts": {
+      "head_only": {
+        "measured": 691,
+        "no_candidate_hit": 9
+      },
+      "win_4": {
+        "measured": 691,
+        "no_candidate_hit": 9
+      },
+      "win_2": {
+        "measured": 691,
+        "no_candidate_hit": 9
+      }
+    },
+    "pairs_attempted": {
+      "head_only": 691,
+      "win_4": 2764,
+      "win_2": 1382
+    }
+  },
+  "evaluations": {
+    "win_4": {
+      "disposition": "INCONCLUSIVE",
+      "dev_calibration": {
+        "control": {
+          "feasible": true,
+          "threshold": -10.420458793640137,
+          "achieved_recall": 0.952,
+          "target_recall": 0.95,
+          "accepted_count": 238,
+          "scoreable_count": 250,
+          "total_positives": 250,
+          "scoreable_fraction": 1.0
+        },
+        "candidate": {
+          "feasible": true,
+          "threshold": -9.69985294342041,
+          "achieved_recall": 0.952,
+          "target_recall": 0.95,
+          "accepted_count": 238,
+          "scoreable_count": 250,
+          "total_positives": 250,
+          "scoreable_fraction": 1.0
+        }
+      },
+      "heldout_recall": {
+        "control": 0.944,
+        "candidate": 0.954,
+        "n_positives": 500
+      },
+      "heldout_delta_far": {
+        "n_negatives": 200,
+        "far_control": 0.895,
+        "far_candidate": 0.905,
+        "delta_far": 0.010000000000000009,
+        "k01_candidate_only_fa": 8,
+        "k10_control_only_fa": 6,
+        "k11_both_fa": 173,
+        "k00_both_reject": 13,
+        "p01_cp_low_025": 0.0174248089944806,
+        "p01_cp_high_025": 0.07729196822601611,
+        "p10_cp_low_025": 0.011087455672254772,
+        "p10_cp_high_025": 0.06415062670502701,
+        "lower_delta": -0.046725817710546416,
+        "upper_delta": 0.06620451255376134,
+        "margin": 0.03,
+        "verdict": "INCONCLUSIVE"
+      },
+      "dev_auroc": {
+        "control": {
+          "auroc": 0.502809917355372,
+          "scoreable_positives": 250,
+          "total_positives": 250,
+          "scoreable_negatives": 121,
+          "total_negatives": 125,
+          "scoreability_fraction": 0.9893333333333333
+        },
+        "candidate": {
+          "auroc": 0.5156363636363637,
+          "scoreable_positives": 250,
+          "total_positives": 250,
+          "scoreable_negatives": 121,
+          "total_negatives": 125,
+          "scoreability_fraction": 0.9893333333333333
+        }
+      },
+      "heldout_auroc": {
+        "control": {
+          "auroc": 0.5694805194805195,
+          "scoreable_positives": 495,
+          "total_positives": 500,
+          "scoreable_negatives": 196,
+          "total_negatives": 200,
+          "scoreability_fraction": 0.9871428571428571
+        },
+        "candidate": {
+          "auroc": 0.5878994021851165,
+          "scoreable_positives": 495,
+          "total_positives": 500,
+          "scoreable_negatives": 196,
+          "total_negatives": 200,
+          "scoreability_fraction": 0.9871428571428571
+        }
+      },
+      "engine_abstention_verdict": false
+    },
+    "win_2": {
+      "disposition": "PASS",
+      "dev_calibration": {
+        "control": {
+          "feasible": true,
+          "threshold": -10.420458793640137,
+          "achieved_recall": 0.952,
+          "target_recall": 0.95,
+          "accepted_count": 238,
+          "scoreable_count": 250,
+          "total_positives": 250,
+          "scoreable_fraction": 1.0
+        },
+        "candidate": {
+          "feasible": true,
+          "threshold": -9.982993125915527,
+          "achieved_recall": 0.952,
+          "target_recall": 0.95,
+          "accepted_count": 238,
+          "scoreable_count": 250,
+          "total_positives": 250,
+          "scoreable_fraction": 1.0
+        }
+      },
+      "heldout_recall": {
+        "control": 0.944,
+        "candidate": 0.946,
+        "n_positives": 500
+      },
+      "heldout_delta_far": {
+        "n_negatives": 200,
+        "far_control": 0.895,
+        "far_candidate": 0.87,
+        "delta_far": -0.025000000000000022,
+        "k01_candidate_only_fa": 1,
+        "k10_control_only_fa": 6,
+        "k11_both_fa": 173,
+        "k00_both_reject": 20,
+        "p01_cp_low_025": 0.00012658102786701839,
+        "p01_cp_high_025": 0.02754189845720563,
+        "p10_cp_low_025": 0.011087455672254772,
+        "p10_cp_high_025": 0.06415062670502701,
+        "lower_delta": -0.06402404567716,
+        "upper_delta": 0.016454442784950857,
+        "margin": 0.03,
+        "verdict": "PASS"
+      },
+      "dev_auroc": {
+        "control": {
+          "auroc": 0.502809917355372,
+          "scoreable_positives": 250,
+          "total_positives": 250,
+          "scoreable_negatives": 121,
+          "total_negatives": 125,
+          "scoreability_fraction": 0.9893333333333333
+        },
+        "candidate": {
+          "auroc": 0.5031404958677685,
+          "scoreable_positives": 250,
+          "total_positives": 250,
+          "scoreable_negatives": 121,
+          "total_negatives": 125,
+          "scoreability_fraction": 0.9893333333333333
+        }
+      },
+      "heldout_auroc": {
+        "control": {
+          "auroc": 0.5694805194805195,
+          "scoreable_positives": 495,
+          "total_positives": 500,
+          "scoreable_negatives": 196,
+          "total_negatives": 200,
+          "scoreability_fraction": 0.9871428571428571
+        },
+        "candidate": {
+          "auroc": 0.5721294578437436,
+          "scoreable_positives": 495,
+          "total_positives": 500,
+          "scoreable_negatives": 196,
+          "total_negatives": 200,
+          "scoreability_fraction": 0.9871428571428571
+        }
+      },
+      "engine_abstention_verdict": false
+    }
+  },
+  "peak_rss_mib": 572.04296875
+}

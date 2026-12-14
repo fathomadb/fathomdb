@@ -1,0 +1,103 @@
+{
+  "schema_version": "fathomdb.release037.slice60b1.v1",
+  "checkpoint": "60B-1",
+  "requirement": "R37-ATTRIBUTION-CONTROL",
+  "packaging_control_disposition": "PASS",
+  "answer_quality_cell_disposition": "UNAVAILABLE",
+  "answer_quality_unavailable_reason": "Zero-spend ($0) offline policy: paid ReaderJudgeClient (gemini-4-hydrogen) calls are unauthorized, google-genai is absent from checkout .venv, and no fixed 0.8.37 answer outputs exist. Claim gate (+5pp attribution, <=2pp accuracy/grounding loss) remains unevaluated without paid cohort approval.",
+  "source_binding": {
+    "schema": "fathomdb.owned-python/v1",
+    "source_sha": "2ef501ee5f913fb88c75ab0fedf1f96b4d30d776",
+    "source_delta_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "lock_sha256": "acabf3485337785bf41051563604019710424d55d064d7a1f78089680a35994b",
+    "features": "pyo3/extension-module,default-embedder,default-reranker",
+    "compatibility": null,
+    "wheel": "/tmp/fathomdb-owned-python-o3gngyar/fathomdb-0.8.36-cp310-abi3-manylinux_2_39_x86_64.whl",
+    "wheel_sha256": "a434476c025cedcc0df2fecb4dda8335d1ed4a831662468bbdf7c0ea244d7802",
+    "interpreter": "/mnt/data/worktrees/s60-eval/.venv/bin/python",
+    "native": {
+      "prefix": "/mnt/data/worktrees/s60-eval/.venv",
+      "module": "/mnt/data/worktrees/s60-eval/.venv/lib/python3.12/site-packages/fathomdb/_fathomdb.abi3.so",
+      "sha256": "45a8f654fa08ce12e3f8c9562ba8bc7719752f8e1f7e8c2d5897022454ccf80d",
+      "python": "3.12.3 (main, Nov 25 2026, 18:13:16) [GCC 13.3.0]",
+      "abi": "cpython-312-x86_64-linux-gnu"
+    }
+  },
+  "affinity": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "spend_usd": 0.0,
+  "wall_seconds": 6.727207780000754,
+  "cpu_seconds": 6.754280637,
+  "peak_rss_mib": 125.70703125,
+  "dataset": {
+    "name": "nfcorpus",
+    "docs": 3633,
+    "queries": 323,
+    "hashes": {
+      "corpus": "1895269ad24ec66b3a1fef9de806e6369b1f8f8376ec063f809097a41a315022",
+      "queries": "a352f9ad9b20b8bc75fe37488c681030f1fe31675e733b6e9665d1296bbbe383",
+      "gold": "6b226d8849aa2e080edafe3d3ca778931fc8ab68e420f28e7ece7ae26a55e105"
+    }
+  },
+  "cells": {
+    "old_adapter_baseline": {
+      "adapter": "experiments/adapters/fathomdb_track1.py (unchanged)",
+      "discards_resolved_spans": true,
+      "elapsed_s": 4.007594044000143,
+      "metrics": {
+        "recall_at_5": 0.1236520682574637,
+        "recall_at_10": 0.15523466750588322,
+        "ndcg_at_10": 0.3265536357844057,
+        "mrr": 0.5303209002899405,
+        "negative_abstention": 0.0,
+        "complete_support_at_10": 0.043343653250773995,
+        "complete_evidence_recall": 0.043343653250773995,
+        "exact_citation_accuracy": 0.018575851393188854,
+        "abstention_precision": 0.0,
+        "abstention_recall": 0.0,
+        "abstention_f1": 0.0,
+        "scope_isolation_violations": 0
+      }
+    },
+    "span_preserving_control": {
+      "ingest_s": 0.9780707680038176,
+      "queries_evaluated": 323,
+      "queries_with_hits": 308,
+      "retained_spans_total": 2680,
+      "exact_utf8_span_verified_queries": 323,
+      "foreign_or_stale_violations": 0,
+      "rendered_bytes_mean": 13346.662538699691,
+      "rendered_bytes_p95": 19038.0,
+      "rendered_bytes_max": 27287,
+      "query_p50_ms": 4.917459,
+      "query_p95_ms": 6.562028
+    },
+    "pack_evidence_treatment": {
+      "helper": "fathomdb.pack_evidence (Slice 40A)",
+      "budget_bytes": 8192,
+      "queries_evaluated": 323,
+      "emitted_entries_total": 1440,
+      "budget_exceeded_entries_total": 1240,
+      "empty_span_entries_total": 0,
+      "bijective_label_queries": 323,
+      "exact_rendered_slices_verified_queries": 323,
+      "foreign_or_stale_violations": 0,
+      "bytes_used_mean": 6691.87306501548,
+      "bytes_used_p95": 8140.0,
+      "bytes_used_max": 8191,
+      "query_plus_pack_p50_ms": 5.349639,
+      "query_plus_pack_p95_ms": 7.004969
+    },
+    "answer_quality_cell": {
+      "disposition": "UNAVAILABLE",
+      "claim_gate": "+5pp attribution, <=2pp accuracy/grounding loss",
+      "google_genai_installed": false,
+      "spend_ceiling_usd": 0.0
+    }
+  },
+  "doctor_sha256": "3b888f6f8a9f5a983fbbb38e2f095f69bddfd3853d5a9e36cfeb1d7464c0a164"
+}

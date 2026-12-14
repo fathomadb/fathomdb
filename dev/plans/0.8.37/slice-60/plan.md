@@ -1,8 +1,8 @@
 ---
 title: FathomDB 0.8.37 Slice 60 bounded empirical checkpoints
-status: PROPOSED
+status: APPROVED
 target_release: 0.8.37
-date: 2026-12-13
+date: 2026-12-14
 ---
 
 # Slice 60 — four non-blocking measurement checkpoints

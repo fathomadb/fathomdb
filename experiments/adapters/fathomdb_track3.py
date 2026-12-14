@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 import shutil
 import statistics
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -106,6 +108,62 @@ def _load_graph_inputs(
             gold = raw_gold
 
     return nodes, edges, queries, gold
+
+
+def order_graph_candidates(
+    seeds: Sequence[Any],
+    targets: Sequence[Any],
+    *,
+    mode: str = "concat",
+) -> list[str]:
+    """Order already-collected graph seeds and targets deterministically without gold access.
+
+    Supported modes:
+    - ``"concat"`` (default, immutable control): ``(*seeds, *targets)`` with first-occurrence
+      deduplication.
+    - ``"interleave"`` (opt-in adapter control): round-robin interleaving of deduplicated
+      seeds and targets with first-occurrence deduplication. Preserves the exact candidate
+      set and cardinality of ``"concat"`` without mutating ``seeds`` or ``targets``.
+    """
+    if mode not in {"concat", "interleave"}:
+        raise ValueError(f"unsupported candidate_ordering mode: {mode!r}")
+
+    if mode == "concat":
+        seen_ids: set[str] = set()
+        ordered: list[str] = []
+        for item_obj in (*seeds, *targets):
+            lid = str(item_obj.logical_id)
+            if lid not in seen_ids:
+                seen_ids.add(lid)
+                ordered.append(lid)
+        return ordered
+
+    seed_ids: list[str] = []
+    seen_seeds: set[str] = set()
+    for item_obj in seeds:
+        lid = str(item_obj.logical_id)
+        if lid not in seen_seeds:
+            seen_seeds.add(lid)
+            seed_ids.append(lid)
+
+    target_ids: list[str] = []
+    seen_targets: set[str] = set()
+    for item_obj in targets:
+        lid = str(item_obj.logical_id)
+        if lid not in seen_seeds and lid not in seen_targets:
+            seen_targets.add(lid)
+            target_ids.append(lid)
+
+    ordered = []
+    seen_out: set[str] = set()
+    for s_id, t_id in itertools.zip_longest(seed_ids, target_ids):
+        if s_id is not None and s_id not in seen_out:
+            seen_out.add(s_id)
+            ordered.append(s_id)
+        if t_id is not None and t_id not in seen_out:
+            seen_out.add(t_id)
+            ordered.append(t_id)
+    return ordered
 
 
 def _format_temporal_query(query_text: str, hops: int, as_of: int | str | None) -> str:
@@ -367,15 +425,14 @@ def run(
                 edge_predicates=edge_preds,
                 target_predicates=tuple(target_preds_list),
             )
+            candidate_ordering = str(settings.get("candidate_ordering", "concat"))
             if hasattr(engine, "_native"):
                 expanded = fathomdb.graph.expand(engine, req)
-                seen_ids: set[str] = set()
-                retrieved_ids: list[str] = []
-                for item_obj in (*expanded.seeds, *expanded.targets):
-                    lid = str(item_obj.logical_id)
-                    if lid not in seen_ids:
-                        seen_ids.add(lid)
-                        retrieved_ids.append(lid)
+                retrieved_ids = order_graph_candidates(
+                    expanded.seeds,
+                    expanded.targets,
+                    mode=candidate_ordering,
+                )
             else:
                 frozen = engine.freeze_read_context(read_ctx)
                 expanded = engine.search_expand_frozen(

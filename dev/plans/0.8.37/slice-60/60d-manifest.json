@@ -1,0 +1,60 @@
+{
+  "schema_version": "fathomdb.release037.slice60-manifest.v1",
+  "checkpoint": "60D",
+  "title": "Standalone int8 ORT embedder pilot (offline asset & ISA verification)",
+  "requirement": "R37-INT8-COMPARAND",
+  "authority": [
+    "dev/steward/steward-ledger.jsonl seq-419",
+    "dev/plans/0.8.37/slice-60/plan.md"
+  ],
+  "classification": "nonblocking_empirical_checkpoint",
+  "locked_before_measurement": true,
+  "source_binding": {
+    "branch": "llm/0.8.37-s60-eval",
+    "source_sha": "2ef501ee5f913fb88c75ab0fedf1f96b4d30d776",
+    "owned_native_receipt_path": ".cache/agent/python-native.json",
+    "wheel_sha256": "a434476c025cedcc0df2fecb4dda8335d1ed4a831662468bbdf7c0ea244d7802",
+    "native_module_sha256": "45a8f654fa08ce12e3f8c9562ba8bc7719752f8e1f7e8c2d5897022454ccf80d"
+  },
+  "execution_envelope": {
+    "device_policy": {
+      "CUDA_VISIBLE_DEVICES": "",
+      "FATHOMDB_EMBED_DEVICE": "cpu",
+      "FATHOMDB_RERANK_DEVICE": "cpu"
+    },
+    "cpu_affinity": [0, 1, 2, 3],
+    "cpu_model": "AMD Ryzen Threadripper PRO 5945WX 12-Cores",
+    "isa_observed": {
+      "avx": true,
+      "avx2": true,
+      "fma": true,
+      "avx_vnni": false,
+      "avx512_vnni": false
+    },
+    "spend_ceiling_usd": 0.0,
+    "network_downloads_allowed": false,
+    "measurement_ceiling_cpu_seconds": 7200
+  },
+  "required_offline_prerequisites": {
+    "pinned_fp32_onnx_sha256": "4346fadab58746974cd43c20e3dca57ca69be69a3b8d5e69ea35185c5189feda",
+    "cached_fp32_onnx_path": "/home/coreyt/.cache/fathomdb/embedders/onnx/bge-small-en-v1.5/model.onnx",
+    "cached_fp32_onnx_sha256": "c92689ecdefc35c3b533f68449cf1a50e7a1301736d8031372b0fa70e862c5a5",
+    "ort_dylib_path": "/home/coreyt/.cache/fathomdb/onnxruntime/1.26.0/libonnxruntime.so.1.26.0",
+    "ort_dylib_sha256": "50775d390eb55e7abd9f6d734da103a04f0e5342ef0a76b1c6ec795544439295",
+    "int8_onnx_artifacts_required": [
+      "U8S8 dynamic/QDQ quantized BGE-small ONNX",
+      "reduced-range or U8U8 non-VNNI AVX2 saturation control"
+    ],
+    "python_quantization_wheels_required": [
+      "onnx==1.23.2",
+      "onnxruntime==1.26.0"
+    ],
+    "standalone_harness_requirements": [
+      "Attention-mask Mean pooling parity with Candle (ort_bge.rs currently defaults to OrtPooling::Cls)",
+      "Explicit batch shape support separate from single-item path (ort_bge.rs currently hardcodes [1, len])",
+      "Distinct standalone profile identity outside Candle production admission"
+    ]
+  },
+  "unavailable_closure_rule": "Under $0 offline policy with network_downloads_allowed=false, missing int8 models, missing onnx/onnxruntime quantization packages in checkout .venv, and cached FP32 digest mismatch close 60D honestly as UNAVAILABLE with a verifiable ADR/go-no-go evidence packet.",
+  "output_artifact": "data/0.8.37/slice-60/60d-unavailable-receipt.json"
+}

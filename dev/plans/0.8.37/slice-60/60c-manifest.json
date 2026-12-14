@@ -1,0 +1,68 @@
+{
+  "schema_version": "fathomdb.release037.slice60-manifest.v1",
+  "checkpoint": "60C",
+  "title": "Single 10k / 300s first-write-to-dense-ready checkpoint",
+  "requirement": "R37-READY-CHECKPOINT",
+  "authority": [
+    "dev/steward/steward-ledger.jsonl seq-419",
+    "dev/steward/steward-ledger.jsonl seq-420",
+    "dev/plans/0.8.37/slice-60/plan.md"
+  ],
+  "classification": "nonblocking_empirical_checkpoint",
+  "locked_before_measurement": true,
+  "source_binding": {
+    "branch": "llm/0.8.37-s60-eval",
+    "source_sha": "2ef501ee5f913fb88c75ab0fedf1f96b4d30d776",
+    "source_delta_sha256_at_build": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "lock_sha256": "acabf3485337785bf41051563604019710424d55d064d7a1f78089680a35994b",
+    "owned_native_receipt_path": ".cache/agent/python-native.json",
+    "wheel_sha256": "a434476c025cedcc0df2fecb4dda8335d1ed4a831662468bbdf7c0ea244d7802",
+    "native_module_sha256": "45a8f654fa08ce12e3f8c9562ba8bc7719752f8e1f7e8c2d5897022454ccf80d",
+    "native_features": "pyo3/extension-module,default-embedder,default-reranker",
+    "python_abi": "cpython-312-x86_64-linux-gnu"
+  },
+  "execution_envelope": {
+    "device_policy": {
+      "CUDA_VISIBLE_DEVICES": "",
+      "FATHOMDB_EMBED_DEVICE": "cpu",
+      "FATHOMDB_RERANK_DEVICE": "cpu"
+    },
+    "cpu_affinity": [0, 1, 2, 3],
+    "cpu_model": "AMD Ryzen Threadripper PRO 5945WX 12-Cores",
+    "spend_ceiling_usd": 0.0,
+    "network_downloads_allowed": false,
+    "attempts_allowed": 1,
+    "deadline_seconds": 300,
+    "max_database_bytes": 2147483648,
+    "database_dir": "/mnt/data/fathomdb/0.8.37/slice-60/60c",
+    "preserved_baseline_receipt": "/mnt/data/worktrees/fathomdb-0.8.37/data/0.8.37/slice-10/readiness-10k.json"
+  },
+  "dataset": {
+    "path": "/home/coreyt/.cache/fathomdb-comp/0.8.35/track4/scale-10k.json",
+    "bytes": 3023641,
+    "sha256": "ce805de9ad56a1f0e4ef6b5cb0ea357d58495ae0f507b3bb7ffdd1d63c30f81e",
+    "corpus_count": 10000,
+    "query_count": 20
+  },
+  "operation_boundary": {
+    "timer_start": "immediately before engine.write(rows)",
+    "timer_includes": "canonical write acknowledgement + engine.drain(timeout_s=remaining)",
+    "readiness_predicate": {
+      "generation_readiness": "ready",
+      "generation_pending_count": "0",
+      "generation_failed_count": "0",
+      "runtime_embedder_available": true,
+      "vector_declared_projections_dense_readiness": "ready",
+      "nonvector_not_declared_projection_allowed": true,
+      "canonical_rows_observed": 10000,
+      "distinct_vector_write_cursors_observed": 10000,
+      "elapsed_seconds_max": 300.0
+    }
+  },
+  "claim_gates": {
+    "ten_k_within_300s_pass": "dense_ready == true and elapsed <= 300.0 and canonical_rows == 10000 and distinct_vector_write_cursors == 10000",
+    "target_useful_items_per_second": 40.0,
+    "no_partial_throughput_rule": "useful_items_per_second must be null whenever within-deadline complete dense readiness is not achieved.",
+    "output_artifact": "data/0.8.37/slice-60/readiness-10k.json"
+  }
+}

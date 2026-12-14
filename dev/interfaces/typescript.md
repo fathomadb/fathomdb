@@ -75,7 +75,8 @@ owned by [`dev/interfaces/contracts/`](README.md):
     `setSlowThresholdMs`, `attachSubscriber` (plus internal `_native` / `map*`
     helpers excluded from Rust SDK).
   - Package-level helpers: `rerank`, `packContext`, `encodeRoundBody`,
-    `decodeRoundBody`, `contextItemFromHit`, `releaseModels`.
+    `decodeRoundBody`, `contextItemFromHit`, `packEvidence`,
+    `mapCeWinnerToEvidence`, `releaseModels`.
 
 ## 3. TypeScript error hierarchy (`49` shared classes + panic)
 

@@ -933,3 +933,23 @@ a correctness requirement.
 
 A process holding the lock past its own death cannot wedge other
 processes — this is a hard guarantee of both supported lock backends.
+
+## `0.8.37` Addendum — CE Window Preparation, Bounded Candle Study & Provider-Free Queries
+
+- **CE multi-window preparation (`src/rust/crates/fathomdb-embedder/src/ce_windows.rs`,
+  Slice 20, `ADR #106`):** Adds opt-in bounded original-UTF-8-byte window
+  sampling (`1..=4` windows, `1..=160` whole-query pair budget) using a cloned
+  tokenizer without mutating the default offset-free head-only path
+  (`encode_batch_fast`).
+- **Bounded Candle CPU study (Slice 30, defaults unchanged):** Evaluated four
+  fixed batch settings across three fresh 1k stores with exact `0.8.36` byte
+  and L2 parity (`L2 = 0`, zero binary flips, 12/12 reopen probes). Because
+  promotion barriers (drain eligibility, mixed CE burst p95, null memory
+  ceiling) stayed explicit, no production default or model identity changed.
+- **Provider-free precomputed query input (Slice 50, `ADR #67` amendment):**
+  When an existing supported default-profile dense store is opened with
+  `EmbedderChoice::None` and queried with `QueryVectorInput`, zero embedder
+  weights are loaded or dispatched (`slice30_observer::not_run`), and optional
+  CE reranking (`rerank_depth > 0`) remains independently loadable only when
+  explicitly requested alongside query text. Loaded `QueryOnly` mode remains
+  excluded (`R2`/`seq-421`).

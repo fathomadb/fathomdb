@@ -1,7 +1,7 @@
 ---
 title: Open, Configuration & Runtime Admission Contract
-date: 2026-12-08
-target_release: 0.8.36
+date: 2026-12-14
+target_release: 0.8.37
 desc: Cross-language open boundary, EngineConfig, ScopePolicy, SyncMode, embedder/CUDA admission, OpenReport, and visibility state
 blast_radius: fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-mcp
 status: locked
@@ -87,7 +87,7 @@ immutable snapshot of requested open settings.
   Arbitrary custom numerical providers are not admitted on production SDKs
   ([`ADR-0.8.28-vector-compatibility-open-policy.md`](../../adr/ADR-0.8.28-vector-compatibility-open-policy.md));
   semantic extractor/consolidator subprocesses are separate.
-- **Runtime device policy (Slice 70):** `FATHOMDB_EMBED_DEVICE` (and
+- **Runtime device policy (0.8.23 Slice 70):** `FATHOMDB_EMBED_DEVICE` (and
   `FATHOMDB_RERANK_DEVICE`) accepts unset/`auto` (automatic CUDA with fallback
   to CPU on unavailable/incompatible evidence), `cpu` (strictly no CUDA calls),
   or forced `cuda:N` (strictly fails open with `EmbedDevicePolicy` /

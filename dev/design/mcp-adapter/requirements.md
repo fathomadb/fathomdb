@@ -693,3 +693,22 @@ Meets AN-009.
 | AN-019 | MR-014 |
 | AN-020 | MR-005, MR-006 |
 | AN-021 | MR-024 |
+
+## `0.8.37` Additive MCP Contracts (Slices 20, 40B, 50)
+
+- **CE control refusal (Slice 20, `ADR #106`):** MCP explicitly refuses
+  unsupported CE observation/window controls before search (`tests/ce_controls.rs`).
+- **Stateless evidence packaging exclusion (Slice 40A):** `pack_evidence` and
+  `map_ce_winner_to_evidence` remain SDK-only stateless package helpers,
+  intentionally excluded from MCP tools.
+- **Bounded grouped search & continuations (Slice 40B, `ADR #107`):** MCP
+  `search` supports opt-in bounded `collapse` with truthful completion
+  diagnostics, `dropped_edge_hits`, and continuation drift refusal across
+  managed writes/erasure/epochs and raw FTS rowid changes
+  (`tests/grouped_search.rs`).
+- **Precomputed `query_vector` (Slice 50, `ADR #67` Slice 50 amendment):** MCP
+  `search` supports compatible default-profile `query_vector` under
+  provider-free hybrid/dense modes (`mode = "text"` and `continuation +
+  query_vector` fail closed), binding `"fathomdb.query_vector.v1\0"` SHA-256
+  and canonical `value_bits` into `CanonicalSearch` / `GroupedState` while
+  preserving `MR-070.2` SDK-only confinement (`tests/slice50_query_vector.rs`).

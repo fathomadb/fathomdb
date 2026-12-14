@@ -13,13 +13,15 @@ This file owns internal fresh-bootstrap step authorship, its per-step event
 contract and the accretion guard. The old public migration loop is retained
 below as history; it is not current admission authority.
 
-## Current public boundary (0.8.36, Schema 41 Path A)
+## Current public boundary (0.8.36 / 0.8.37, Schema 41 Path A)
 
 The migration loop below is a locked historical implementation/design record.
 Public `Engine::open` does not apply automatic migrations by default to a
 nonempty earlier database. Public open accepts a missing/zero-length path and
-internally constructs the current schema at version **41** (`40` in
-`0.8.34`–`0.8.35`, `39` in `0.8.32`, `38` in `0.8.31`, `37` in `0.8.28`–`0.8.30`);
+internally constructs the current schema at version **41** (`0.8.36` and
+`0.8.37` share Schema `41` with zero new schema migrations; prior versions were
+`40` in `0.8.34`–`0.8.35`, `39` in `0.8.32`, `38` in `0.8.31`, `37` in
+`0.8.28`–`0.8.30`);
 any nonempty database with another `user_version` is refused before product
 mutation unless the caller explicitly opts into migration. Quiescent committed
 stores at supported prior versions (`37 -> 38 -> 39 -> 40 -> 41`) with no

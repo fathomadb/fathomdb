@@ -1,6 +1,6 @@
 ---
 title: FathomDB Decision Index
-date: 2026-11-26
+date: 2026-12-14
 target_release: cross-release
 desc: Active and historical index for accepted, superseded, and deferred ADRs
 status: ACTIVE
@@ -16,8 +16,9 @@ release plan and board.
 Numbering preserves historical IDs `#1`–`#76` (with `#67` formatted for
 `ADR-0.8.28-vector-compatibility-open-policy.md`, the duplicate `#66` for
 `ADR-0.8.29-agent-hints-sidecar.md` reassigned to `#77`, previously
-unindexed ADRs assigned `#78`–`#98`, `0.8.32` ADRs assigned `#99`–`#103`, and
-`0.8.34`/`0.8.36` ADRs assigned `#104`–`#105`).
+unindexed ADRs assigned `#78`–`#98`, `0.8.32` ADRs assigned `#99`–`#103`,
+`0.8.34`/`0.8.36` ADRs assigned `#104`–`#105`, and `0.8.37` ADRs assigned
+`#106`–`#107`).
 
 ## Active / Governing ADRs
 

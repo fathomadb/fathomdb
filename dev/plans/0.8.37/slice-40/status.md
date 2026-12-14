@@ -13,8 +13,8 @@ capability, test pass or campaign result is claimed by activation.
 
 | Part | Current work | Boundary |
 | --- | --- | --- |
-| 40A | COMPLETE_ON_RELEASE_BRANCH at4874b7ac1a; replacement full exited0; worktree removed | Independently shipped locally; no further40A full authorized |
-| 40B | PAUSED_AT_OWNER_SESSION_HANDOFF; clean coref713e2abb and26 staged uncommitted binding paths | Partial, unreviewed/unqualified overall; no full or campaign run |
+| 40A | COMPLETE_ON_RELEASE_BRANCH at `4874b7ac1a`; replacement full exited 0; worktree removed | Independently shipped locally; no further 40A full authorized |
+| 40B | PAUSED_AT_OWNER_SESSION_HANDOFF (`a663c7765`); clean core `f713e2abb`, 26 staged uncommitted binding paths (`ecb4ce884` + verified patch), MCP unstarted; adversarial parallel continuation plan locked | Partial, unreviewed/unqualified overall; no full or campaign run; active continuation worktrees under `/mnt/data/worktrees/` |
 
 Removed40A checkout: `/home/coreyt/.codex/worktrees/s40a/fathomdb`. Coordinator checkout:
 `/mnt/data/worktrees/fathomdb-0.8.37`. One writer per checkout; read-only reviewers
@@ -154,3 +154,25 @@ gate and focused CE/actual2-core checks. Campaign allowance is untouched.
 Root's reviewed owner-pause source repair awaits coverage in the single40B
 full qualification, not another40A run. The after40 hold remains ARMED; Slice40
 is IN_PROGRESS,50+ NOT_STARTED, publication held. No work continues this session.
+
+## Takeover and adversarial continuation plan review — 2026-12-13
+
+Session handed off on `dev/0.8.37` at `a663c7765`. Owner confirmed all active
+worktrees live under `/mnt/data/worktrees/`. An independent read-only
+adversarial review of the three-track parallel 40B continuation plan
+([40b-execution-plan-review.md](40b-execution-plan-review.md)) returned
+`REQUEST_CHANGES` on three P0 blockers (`dev/0.8.37` vs `f713e2abb` base
+divergence + `fathomdb-mcp` `SearchExpandOptions` compile break,
+`EvidenceRefV1`/`dropped_edge_hits`/`Cargo.lock` pre-wave seam locks, and
+missing Python EARP + package-boundary/stub files in Track B) plus P1/P2
+adjustments (full Track C MCP scope, `s40b-mcp-target` seeding + explicit
+per-track caps inside the `121m` unreserved balance, quiet-host campaign
+placement, 6-point pre-full-gate checklist, and two-commit closeout order).
+
+All adjustments are now recorded in [Slice 40 plan](plan.md),
+[0.8.37 release plan](../plan.md),
+[STATUS-0.8.37.md](../../runs/STATUS-0.8.37.md), and
+[release-state-0.8.37.json](../../release-state-0.8.37.json). Verification
+accounting remains unchanged (**44m/240m used, 196m remaining, 75m reserved,
+121m unreserved**); no code, build, full verifier, or campaign work has started.
+Paused awaiting go-ahead to launch Pre-wave Setup and Wave 1.

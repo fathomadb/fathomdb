@@ -2,24 +2,33 @@
 title: FathomDB 0.8.37 release plan
 status: ACTIVE
 target_release: 0.8.37
-date: 2026-12-12
+date: 2026-12-13
 ---
 
 # FathomDB 0.8.37 release plan
 
-**Gate1 and G2-S10/S20/S30/S40A/S40B are approved.** R0-R4 are recorded
-at seq-419..423,20/30 at seq-428, and40A/40B at seq-429. Slices10/20/30 are
-complete locally. Execute the [40A/40B contracts](gate-2/slice-40-contracts.md),
-keeping40A independently shippable and40B policy lock before RED/runtime edits.
-Later-slice execution and publication remain held.
+**Gate1 and G2-S10/S20/S30/S40A/S40B are approved.** R0-R4 are recorded at
+seq-419..423, 20/30 at seq-428, 40A/40B at seq-429, 40B scope amendment at
+seq-430, owner pause after Slice 40 at seq-431, 40A replacement full run at
+seq-432, 40A landing at seq-433, and session handoff at seq-434. Slices
+10/20/30 and Slice 40A (`4874b7ac1` / `f29c2e883`) are complete locally.
+Slice 40B is paused at owner handoff (`a663c7765`) with an adversarially
+reviewed parallel continuation plan ([Slice 40 plan](slice-40/plan.md),
+[plan review](slice-40/40b-execution-plan-review.md)). Later-slice execution
+and publication remain held.
 
 ## Release parameters and authority
 
-- Branch `dev/0.8.37`, worktree `/mnt/data/worktrees/fathomdb-0.8.37`.
+- Branch `dev/0.8.37`, coordinator worktree `/mnt/data/worktrees/fathomdb-0.8.37`.
+- All active implementation worktrees (40B continuation tracks and Slice 50+)
+  live under `/mnt/data/worktrees/`; legacy `.codex/worktrees/s40b*` checkouts
+  stay preserved untouched until verified 40B merge and final cleanup.
 - Base `0fee614bf5d1bcd6df61f917656dee2f6a2d5324`, live GitHub main verified
   2026-12-12; published 0.8.36 / Schema 41 remains the product baseline.
-- OpenAI Codex with native specialist auditors and independent reviewer;
-  main thread is the sole writer. No wrapper orchestrator.
+- Started on OpenAI Codex; active session handed off to Antigravity/Gemini
+  using native specialist subagents and independent read-only reviewers;
+  coordinator is the sole writer of release state/boards/ledgers. No wrapper
+  orchestrator.
 - **Standard**: no required schema/durability changes. Elevate affected scope
   to **Full** before native ORT distribution, CUDA/ABI, or admission/security
   changes. The proposed scope does not authorize conflicting ADR changes.
@@ -96,9 +105,11 @@ Loaded QueryOnly, Exact mode/exhaustive retrieval and production ORT are outside
 the approved .37 package per seq-419. Specific
 future release placement is not assigned by this proposal.
 
-Serialize shared score/cache/search edits. Read-only research can run in
-parallel; any concurrent writer needs a separate preflighted worktree. No
-feature implementation has started.
+Serialize shared score/cache/search and release-state edits. Read-only research
+and reviews can run in parallel; any concurrent writer gets its own preflighted
+worktree under `/mnt/data/worktrees/` with strict non-overlapping crate/file
+ownership. Slices 10/20/30 and Slice 40A are complete locally; Slice 40B is in
+progress and paused at handoff `a663c7765` pending continuation.
 
 ## Draft requirements, design and verification
 
@@ -145,13 +156,18 @@ inaccessible in the current sandbox; no CUDA performance cell is proved.
 
 ## Next action and approval boundary
 
-Slices10/20/30 are complete on the local release branch;20/30 share the
-verified product candidate `e485ed071`. Seq-428 approves their execution and
-narrow short-body M02/M03 ceilings71.2/111.5ms. Their closure does not authorize
-later slices or publication. The concrete [40A/40B Gate2 package](gate-2/slice-40-contracts.md)
-now proposes separate surfaces, semantic locks and finite budgets. G2-S40A/G2-S40B are approved at seq-429;40A proceeds independently and40B
-requires its policy lock before RED/runtime edits. No further Slice10 measurements are
-scheduled; R3 quality promotion and release hardware qualification stay separate.
+Slices 10/20/30 are complete on the local release branch (`98c733adcb` and
+`e485ed071`), and Slice 40A is complete locally (`4874b7ac1` / `f29c2e883`,
+replacement full verifier exit 0, worktree removed). Slice 40B is paused at
+handoff `a663c7765` (clean core `f713e2abb`, 26 staged uncommitted bindings
+paths on `ecb4ce884` with verified binary patch, MCP unstarted; 44m/240m
+verification used, 196m remaining including 75m reserved for the single clean
+full verifier + focused CE/actual 2-core stress; 45m CPU campaign untouched).
+Resume 40B only using the adversarially reviewed parallel continuation plan in
+[Slice 40 plan](slice-40/plan.md) and
+[continuation plan review](slice-40/40b-execution-plan-review.md) under
+`/mnt/data/worktrees/`, then **pause after Slice 40** per `seq-431` (no Slice
+50+, R3 quality promotion, or publication).
 
 <!-- BEGIN GENERATED release-state:0.8.37:plan-immediate-next -->
 **IMMEDIATE NEXT: Slice 40** (`GROUPING-AND-EVIDENCE`) — Group-aware bounded O4 and mechanically gated evidence helper
@@ -172,9 +188,11 @@ unchanged.
 - Slice 30 timeboxes identity-preserving tuning and default promotion behind
   strict uncached old-store equivalence, bounded RSS and both interactive p95
   controls. B04 post-deadline partial counters are not completed useful throughput.
-- Slice 40 separates stateless evidence helper40A from group-aware bounded40B;
-  [separate contracts](gate-2/slice-40-contracts.md) propose the six semantic
-  locks, route boundaries and budgets for approval before RED tests.
+- Slice 40 separates stateless evidence helper 40A (complete locally at
+  `4874b7ac1`, worktree removed) from group-aware bounded 40B (policy/amendment/
+  continuation/byte-ledger locked; paused at handoff `a663c7765`; continuation
+  governed by [Slice 40 plan](slice-40/plan.md) and
+  [40b-execution-plan-review.md](slice-40/40b-execution-plan-review.md)).
 - Slice 50 closes supported-profile query validation/frozen digest binding with
   an additive compatibility ADR amendment; Standard ceremony, no new runtime.
 - Slice 60 separates adapter controls and four finite checkpoints; standalone

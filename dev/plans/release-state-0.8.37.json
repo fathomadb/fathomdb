@@ -1,6 +1,6 @@
 {
   "release": "0.8.37",
-  "release_kind": "Slices10/20/30 complete locally; Slice40A execution and Slice40B pre-RED policy lock approved; later slices/publication held.",
+  "release_kind": "Slices10/20/30 and Slice40A complete locally; Slice40B paused at handoff with adversarially reviewed parallel continuation plan on /mnt/data/worktrees; later slices/publication held.",
   "board": "dev/plans/runs/STATUS-0.8.37.md",
   "plan": "dev/plans/0.8.37/plan.md",
   "master": "dev/plans/0.8.37/plan.md",
@@ -67,7 +67,8 @@
         "dev/plans/0.8.37/gate-2/slice-40-contracts.md",
         "dev/plans/0.8.37/slice-40/40b-surface-lock.md",
         "dev/plans/0.8.37/slice-40/40b-continuation-lock.md",
-        "dev/plans/0.8.37/slice-40/40b-binding-byte-ledger.md"
+        "dev/plans/0.8.37/slice-40/40b-binding-byte-ledger.md",
+        "dev/plans/0.8.37/slice-40/40b-execution-plan-review.md"
       ]
     },
     {
@@ -360,7 +361,9 @@
     "slice40b_policy": "APPROVE_AFTER_FIX1_NO_P0_P1_P2_PRE_RED",
     "slice40b_policy_report": "dev/plans/0.8.37/slice-40/40b-policy-review.md",
     "slice40b_scope_amendment": "APPROVE_NO_P0_P1_P2",
-    "slice40b_scope_amendment_report": "dev/plans/0.8.37/slice-40/40b-amendment-review.md"
+    "slice40b_scope_amendment_report": "dev/plans/0.8.37/slice-40/40b-amendment-review.md",
+    "slice40b_continuation_plan": "REQUEST_CHANGES_RESOLVED_IN_UPDATED_PLAN",
+    "slice40b_continuation_plan_report": "dev/plans/0.8.37/slice-40/40b-execution-plan-review.md"
   },
   "planning_validation": {
     "markdown_gate": "PASS",
@@ -633,14 +636,44 @@
         "coordinator_wrap_charge_seconds_estimate": 120
       },
       "handoff": "dev/plans/0.8.37/slice-40/NEXT-SESSION-PROMPT.md",
+      "continuation_plan_review": "dev/plans/0.8.37/slice-40/40b-execution-plan-review.md",
+      "active_worktree_root": "/mnt/data/worktrees",
+      "planned_parallel_tracks": {
+        "shared_base_branch": "llm/0.8.37-s40b-base",
+        "core": {
+          "worktree": "/mnt/data/worktrees/s40b-core",
+          "branch": "llm/0.8.37-s40b-core",
+          "target_dir": "/mnt/data/worktrees/s40b-target",
+          "verification_cap_seconds": 1500
+        },
+        "bindings": {
+          "worktree": "/mnt/data/worktrees/s40b-bindings",
+          "branch": "llm/0.8.37-s40b-bindings-cont",
+          "target_dir": "/mnt/data/worktrees/s40b-bindings-target",
+          "verification_cap_seconds": 1800
+        },
+        "mcp": {
+          "worktree": "/mnt/data/worktrees/s40b-mcp",
+          "branch": "llm/0.8.37-s40b-mcp",
+          "target_dir": "/mnt/data/worktrees/s40b-mcp-target",
+          "status": "NOT_STARTED_PRE_WAVE_LOCKED",
+          "verification_cap_seconds": 1800
+        },
+        "integration_pre_full_cap_seconds": 1500
+      },
       "session_pause_source": "dev/steward/steward-ledger.jsonl seq-434",
       "all_actor_jobs_stopped": true
     },
     "cleanup_after_merge": [
       "/home/coreyt/.codex/worktrees/s40a/fathomdb",
-      "/home/coreyt/.codex/worktrees/s40b/fathomdb"
+      "/home/coreyt/.codex/worktrees/s40b/fathomdb",
+      "/home/coreyt/.codex/worktrees/s40b-bindings/fathomdb",
+      "/mnt/data/worktrees/s40b-core",
+      "/mnt/data/worktrees/s40b-bindings",
+      "/mnt/data/worktrees/s40b-mcp"
     ],
     "owner_requested_slice50plus_worktree_root": "/mnt/data/worktrees",
+    "owner_worktree_root_policy": "/mnt/data/worktrees (all active 40B continuation and 50+ worktrees)",
     "pause_after_completion": {
       "owner_source": "dev/steward/steward-ledger.jsonl seq-431",
       "required": true,

@@ -24,19 +24,36 @@ campaign/closureseq-426; subsequent planning requirementsseq-427.
 - M02/M03 narrow approved control ceilings remain71.2/111.5ms; lexical3.7ms stays
   provisional. Long-window/resource and R3 quality promotion are not claimed.
   All-feature/platform qualification remains open for70; publication stays held.
-- Standalone [40](../0.8.37/slice-40/plan.md), [50](../0.8.37/slice-50/plan.md),
-  [60](../0.8.37/slice-60/plan.md), [70](../0.8.37/slice-70/plan.md) retain seq-427
-  requirements. [40A/40B contracts](../0.8.37/gate-2/slice-40-contracts.md) record approved
-  semantics and budgets. G2-S40A/G2-S40B are approved at seq-429;40A surface/RED setup and40B
-  pre-RED policy lock are next.
+- [Slice 40 status](../0.8.37/slice-40/status.md): **40A is COMPLETE locally**
+  (`4874b7ac1` / `f29c2e883`; replacement full verifier exited 0, 68 PASS / 2
+  canonical SKIP / 0 FAIL / 0 excluded, Linux CPU; worktree removed; no further
+  40A full run authorized). **40B is PAUSED at owner handoff** (`a663c7765`:
+  clean core `f713e2abb`, 26 staged uncommitted bindings paths on `ecb4ce884` +
+  verified binary patch, MCP unstarted). Verification budget: 44m/240m used,
+  196m remaining (75m reserved for single clean full verifier + focused CE/2-core
+  stress; 121m unreserved); 45m CPU campaign untouched.
+- [Slice 40 plan](../0.8.37/slice-40/plan.md) and
+  [40B continuation plan review](../0.8.37/slice-40/40b-execution-plan-review.md)
+  lock the adversarially reviewed three-track parallel continuation under
+  `/mnt/data/worktrees/` (pre-wave shared base, `EvidenceRefV1`/`dropped_edge_hits`/
+  `Cargo.lock`/EARP/package-boundary/MCP locks, target seeding, pre-full-gate
+  6-point checklist, and two-commit closeout).
+- Standalone [50](../0.8.37/slice-50/plan.md), [60](../0.8.37/slice-60/plan.md),
+  and [70](../0.8.37/slice-70/plan.md) retain seq-427 requirements and remain
+  `NOT_STARTED`; owner `seq-431` stop after Slice 40 and publication hold remain
+  active.
 
 ## Next action
 
 <!-- BEGIN GENERATED release-state:0.8.37:status-next-action -->**Continue Slice 40 (GROUPING-AND-EVIDENCE)** — Group-aware bounded O4 and mechanically gated evidence helper. **Remaining ladder:** 40 → 50 → 60 → 70. **Owner-directed stop after Slice 40:** Complete approved work through Slice40, then await explicit owner instruction before Slice50 or later. (source: `dev/steward/steward-ledger.jsonl seq-431`).<!-- END GENERATED release-state:0.8.37:status-next-action -->
 
-Execute the approved [40A/40B Gate2 package](../0.8.37/gate-2/slice-40-contracts.md)
-with40A independently closable and40B policy lock before RED/runtime edits.
-Later-slice/publication holds remain.
+Resume Slice 40B only via the adjusted parallel continuation plan in
+[Slice 40 plan](../0.8.37/slice-40/plan.md) and
+[40b-execution-plan-review.md](../0.8.37/slice-40/40b-execution-plan-review.md)
+(all active worktrees under `/mnt/data/worktrees/`), complete verification,
+independent review, two-commit closeout on `dev/0.8.37`, and worktree cleanup,
+then **pause after Slice 40** (`seq-431`). Later-slice and publication holds
+remain.
 
 ## Implementation ladder
 
@@ -45,7 +62,7 @@ Later-slice/publication holds remain.
 | 10 | Baseline, owned setup and evidence-derived acceptance manifests | COMPLETE_ON_RELEASE_BRANCH `98c733adcb1becb82454ef86f5e098131c1e8f5f` |
 | 20 | O8 score receipt then bounded O1 windows/winner spans | COMPLETE_ON_RELEASE_BRANCH `e485ed07105a5497dfbdd07ff5ff278ca0f18312` |
 | 30 | Bounded profiling/tuning and identity-preserving receipts;20%target | COMPLETE_ON_RELEASE_BRANCH `e485ed07105a5497dfbdd07ff5ff278ca0f18312` |
-| 40 | Independent40A evidence helper then40B group-aware bounded O4 | IN_PROGRESS |
+| 40 | 40A evidence helper (complete locally `4874b7ac1`) + 40B group-aware bounded O4 (paused at handoff `a663c7765`) | IN_PROGRESS |
 | 50 | Compatible no-provider query-vector input | NOT_STARTED |
 | 60 | Four bounded nonblocking measurement checkpoints | NOT_STARTED |
 | 70 | Integrated qualification and two-part deep alignment audit | NOT_STARTED |

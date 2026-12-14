@@ -312,6 +312,14 @@
         "topic": "Lift seq-431 pause and authorize completing Slices 50, 60, and 70 through full qualification and pre-publish CI readiness; stop before actual publish/tag push for owner review",
         "execution_authorized": true,
         "publication_authorized": false
+      },
+      {
+        "id": "CUDA-13-DEFER-TO-039",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-441",
+        "topic": "Ratify keeping 0.8.37 on ADR-0.8.28 CUDA 12.6 floor and move CUDA 13.0 dual-artifact decisions/lane scoping to 0.8.39",
+        "record": "dev/plans/0.8.39/scope.md",
+        "publication_authorized": false
       }
     ],
     "unruled": []
@@ -805,7 +813,7 @@
     "agent_long_status": "PASS_AC021_60S_AC059B_AC034AB",
     "cuda_o1_status": "LOCAL_RTX3090_CUDA12_6_PASS_FEATURE_COMPLETE_ONNX_OFFLINE_BLOCKED",
     "completeness_audit_closure": "dev/steward/steward-ledger.jsonl seq-440",
-    "cuda_13_disposition": "DEFER_TO_FUTURE_RELEASE_PENDING_OWNER_RATIFICATION",
+    "cuda_13_disposition": "DEFER_TO_0_8_39_OWNER_RATIFIED_SEQ_441",
     "publication_authorized": false,
     "pages_publication_authorized": false
   }

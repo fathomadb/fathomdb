@@ -30,7 +30,7 @@ date: 2026-12-14
 
 - **Closure record:** [`cuda-review-closure.md`](cuda-review-closure.md).
 - **Honest Status:** `PARTIAL` (`PARTIAL_READ_ONLY_COLLECTION_NOT_QUALIFICATION`); all `UNMEASURED` items remain transparently labeled.
-- **Policy Disposition for Owner Sign-Off:** Retains `ADR-0.8.28` CUDA `12.6` tier-1 shipping floor (`sm_75` x86_64 / `sm_87` Orin) and immutable test hosts (`windchill3` R580 `580.196.07` + `/usr/local/cuda-12.6` `nvcc V12.6.68`) unchanged in `0.8.37`; explicitly surfaces **CUDA `13.0` artifact deferral** to a separately scoped future release for owner ratification.
+- **Policy Disposition (Owner-Ratified `seq-441`):** Retains `ADR-0.8.28` CUDA `12.6` tier-1 shipping floor (`sm_75` x86_64 / `sm_87` Orin) and immutable test hosts (`windchill3` R580 `580.196.07` + `/usr/local/cuda-12.6` `nvcc V12.6.68`) unchanged in `0.8.37`; **CUDA `13.0` dual-artifact decisions & lane scoping deferred to `0.8.39`** ([`0.8.39/scope.md`](../../0.8.39/scope.md), [`dev/ROADMAP.md`](../../../ROADMAP.md)).
 
 ## 4. Dedicated Independent Adversarial Alignment Review
 

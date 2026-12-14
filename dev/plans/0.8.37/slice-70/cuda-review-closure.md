@@ -45,12 +45,12 @@ installed or modified.
 | CUDA `11.x` | `none` (unsupported) | **Retain unchanged.** Zero evidence supports reopening CUDA 11.x. | No |
 | CUDA `12.6` | `tier 1, shipping floor` | **Retain unchanged in `0.8.37`.** Ships both x86_64 (`sm_75`, driver `>= 560.28.03`) and Jetson Orin (`sm_87`, JetPack 6) artifacts. Matched `llama.cpp` x64 snapshot still shows `59.43%` CUDA 12 share, and pinned Orin host remains on JetPack 6. | No |
 | Other CUDA `12.x` (`12.0`–`12.9`) | `covered by 12.6 build` | **Retain unchanged.** Compatibility cells remain governed by existing CUDA library checks (`ADR-0.8.28` Slice 31 amendment); not re-run in this doc closure. | No |
-| CUDA `13.0` | `tier 1 next` | **Retain importance; explicit `0.8.37` artifact deferral disposition required for owner ratification (see §3).** Peer defaults (ORT `1.27+`) and `40.57%` narrow `llama.cpp` x64 share confirm ongoing relevance, while `0.8.37` ships zero CUDA `13.0` artifact route. | Owner ratification of explicit deferral disposition (no silently dropped action; no unapproved policy rewrite) |
+| CUDA `13.0` | `tier 1 next` | **Retain importance; deferral out of `0.8.37` owner-ratified (`seq-441`) and moved to `0.8.39` (see §3).** Peer defaults (ORT `1.27+`) and `40.57%` narrow `llama.cpp` x64 share confirm ongoing relevance, while `0.8.37` ships zero CUDA `13.0` artifact route. | Owner-ratified (`seq-441`) deferral to `0.8.39`; `ADR-0.8.28` preserved unchanged for `0.8.37` |
 | CUDA `13.2` | `low` | **Retain unchanged.** No separate build; newer peer toolkits do not justify raising the PTX driver floor. | No |
 | CUDA `13.4+` | `compile-check only` | **Retain unchanged.** Never build release artifacts with `13.4+` toolkits. | No |
 | Immutable test hosts (`windchill3` R580 + Orin JetPack 6) | Pinned (`ADR-0.8.28` Decision 7) | **Retain unchanged.** `windchill3` verified on R580 (`580.196.07`) preserving Quadro K620 (`sm_50`); no driver or toolkit changes authorized. | No |
 
-## 3. Explicit CUDA `13.0` Artifact Deferral Disposition (For Owner Ratification at Slice 70 Handback)
+## 3. Explicit CUDA `13.0` Artifact Deferral Disposition (Owner-Ratified `seq-441` → `0.8.39`)
 
 `ADR-0.8.28` (Decision 2, accepted `2026-10-11`) recorded CUDA `13.0` as
 `tier 1 next` ("a second artifact beside 12.6 in the release after 0.8.28").
@@ -58,19 +58,20 @@ Across `0.8.29`–`0.8.37`, no CUDA `13.0` artifact lane was scheduled or
 commissioned, and `0.8.37` is a retrieval/SDK/precomputed-query release with
 unchanged CUDA `12.6` packaging (`scripts/release/cuda-artifact-contract.sh`).
 
-**Recommended disposition for owner ratification at Slice 70 handback:**
+**Owner-ratified disposition (`seq-441`, `2026-12-14`):**
 
-1. **Ratify explicit deferral of the CUDA `13.0` dual-artifact lane out of
-   `0.8.37`** to a separately scoped future release (with dedicated artifact
-   naming, `auto` major selection, CI/runner toolkit provisioning, and full
-   ClickPy/pypistats/PyTorch usage collection).
+1. **CUDA `13.0` dual-artifact decisions and lane scoping are deferred out of
+   `0.8.37` and placed in `0.8.39`** (`dev/plans/0.8.39/scope.md`,
+   `dev/ROADMAP.md`, `dev/plans/0.8.20-0.9.0-PROGRAM-SEQUENCING.md`), informed by
+   the `2026-12-14` CUDA 12/13, Jetson, and Quadro analysis (`windchill3` R580
+   + K620 decoupled without blocking CUDA `13.0`, forks already `13000`-ready,
+   skip `12.8`/`12.9`, resolve `libcublas.so.12 -> .13` packaging UX, complete
+   `UNMEASURED` usage/Blackwell checks, and qualify JetPack 7.2 Orin separately).
 2. **Preserve `ADR-0.8.28` unchanged for `0.8.37`** — CUDA `12.6` remains the
    sole tier-1 shipping floor (`sm_75` x86_64 / `sm_87` Orin), `windchill3`
    stays on R580 (`580.196.07`) with `/usr/local/cuda-12.6`, and CUDA 13-only
    environments continue to receive the typed `cuda_library_unavailable`
    diagnostic with the `nvidia-cublas-cu12`/`nvidia-curand-cu12` remedy
    (`ADR-0.8.28` Slice 31 amendment).
-3. **Record the ratified deferral** via the coordinator's single-writer
-   `dev/plans/release-state-0.8.37.json` and append-only `ledgerwrite` entry
-   during Slice 70 handback closure (not mutating those single-writer files from
-   the Part B documentation branch).
+3. **Recorded in single-writer state and ledger** (`dev/plans/release-state-0.8.37.json`
+   `CUDA-13-DEFER-TO-039` and `dev/steward/steward-ledger.jsonl` `seq-441`).

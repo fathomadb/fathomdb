@@ -32,7 +32,7 @@ process model layered on top:
 - **Records have a lifecycle.** `transition` and `purge` move and hard-erase governed nodes;
   `ReadView` selects existence and world-time validity for the read verbs.
 
-Public open in `0.8.36` creates missing/empty databases at schema **41**
+Public open in `0.8.37` creates missing/empty databases at schema **41**
 (Path A packed-BLOB vectors; `40` in `0.8.34`/`0.8.35`, `39` in `0.8.32`) with
 `PRAGMA auto_vacuum = INCREMENTAL` and defaults to accepting only committed
 Schema **41** for nonempty stores (no default automatic migration; symlink and

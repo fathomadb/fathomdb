@@ -1,8 +1,8 @@
 ---
 title: Path A Vector Layer — Packed SQLite BLOB + Rust SIMD Engine Design
 status: ACTIVE
-date: 2026-12-08
-target_release: 0.8.36
+date: 2026-12-14
+target_release: 0.8.37
 blast_radius: fathomdb-vector-simd; fathomdb-schema; fathomdb-engine; fathomdb-cli; fathomdb-inspector; REQ-011, REQ-025c, REQ-028b, REQ-028c, REQ-040, REQ-044, REQ-051 (superseded by ADR #105), SM-REQ-02, SM-REQ-03, SM-REQ-07, SM-REQ-11, SM-REQ-12, D2-REQ-01, D2-REQ-02, D2-REQ-03, INS-04, INS-08.4, INS-09.3
 ---
 
@@ -127,3 +127,8 @@ Each row packs up to `chunk_rows` vectors sharing `(scope, kind, source_type)`:
 - Per `H4` and `ADR-0.6.0-no-shims-policy`, Slice 50 replaces `--rebuild-vec0` / `Engine::rebuild_vec0` / `RebuildKind::Vec0` with `--rebuild-vectors` / `Engine::rebuild_vectors` / `RebuildKind::Vectors` and removes `CorruptionLocator::Vec0ShadowRow` in favor of `CorruptionLocator::TableRow { table, rowid }` (recorded under `CHANGELOG.md` `### Removed`).
 - `--rebuild-vectors` clears all `5` Path A `_fathomdb_vector_*` tables alongside `_fathomdb_vector_rows` and `_fathomdb_vector_spans` under `PRAGMA secure_delete = ON`, resets projection watermarks, and re-projects deterministically from `canonical_nodes`/`canonical_edges`.
 - `doctor data-plane-integrity` (`10_000`-unit resumable `--resume` and `--unbounded` modes) drives `PackedVectorStore::verify_integrity_chunked` and reports any corrupt chunk/row/attr/SQ8/f32 artifact using `CorruptionLocator::TableRow { table, rowid }`.
+
+### 4.4 `0.8.37` Grouped Path A & Provider-Free Precomputed Queries (Slices 40B & 50)
+
+- **Group-aware Path A scanning (`packed_vector/grouped.rs`, Slice 40B, `ADR #107`):** Grouped vector search streams active-only `canonical_property_values` group keys into bounded group collectors before top-k truncation across both `Bin1F32` and `Bin1Sq8F32` (full and preselected paths), reporting truthful `domain_complete` and `stop_reason` while keeping internal eligible/Hamming scan counts withheld (`null`).
+- **Provider-free precomputed query input (`query_vector.rs`, Slice 50, `ADR #67` amendment):** Reuses the `S8-P1` `&[f32]` seam when an existing supported default-profile store (`profile = "default"`, `fathomdb-bge-small-en-v1.5`, pinned revision, `384`-d `uncentered_normalized_f32`) is opened with `EmbedderChoice::None`. Path A retains canonicalized uncentered `f32` (`-0.0 -> +0.0`) for SQ8/`f32` L2 scoring and subtracts stored `mean_vec` only for 1-bit Hamming quantization when pinned (`>= 256` rows), failing closed with `Storage` if `_fathomdb_embedder_profiles` is corrupt or `mean_vec IS NULL` at `>= 256` rows.

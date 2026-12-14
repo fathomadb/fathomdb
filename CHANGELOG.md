@@ -10,6 +10,88 @@ AC-050c) gates merges against this invariant.
 
 ## Unreleased
 
+## 0.8.37 — 2026-12-14
+
+Release candidate `0.8.37` (Schema **41**, Axis W `0.8.37`, Axis E
+`fathomdb-embedder-api` unchanged at `0.8.0`; registry publication remains
+pending — newest published release: `0.8.36`). Adds opt-in cross-encoder score
+observations and bounded original-byte window sampling, stateless exact evidence
+packaging and CE winner mapping (`63` governed SDK operations), opt-in
+group-aware bounded search (`grouped_v1`), and compatible precomputed
+query-vector search for provider-free opens, accompanied by bounded Candle
+profiling and empirical checkpoint receipts.
+
+### Added
+
+- **Opt-In CE Score Observations & Bounded Original-Byte Windows (`Slice 20`, `O8`/`O1`):**
+  Added `ce_observations` (`ceObservations`) and `ce_windows` (`ceWindows`,
+  `CeWindowOptions` with `1..=4` original UTF-8 byte windows and a `1..=160`
+  whole-query pair budget) plus eight typed CE receipt/control carriers
+  (`CeHitObservation`, `CeObservations`, `CePhase`, `CePoolSummary`,
+  `CeScoreStatus`, `CeSearchOptions`, `CeWindowOptions`, and `CeWinnerSpan`)
+  across Rust, Python, and TypeScript ordinary, frozen, and evidence
+  search routes. Reports finite raw logits, explicit inference/fallback status
+  (`model_unavailable` when `default-reranker` is absent), full pre-limit phase
+  populations, deterministic earliest-span ties, and exact body/revision
+  witnesses while preserving the default head-only path. MCP `search` and
+  non-CE lexical routes fail closed explicitly when CE observation/window
+  controls are requested.
+- **Stateless Exact Evidence Packaging & CE Winner Mapping (`Slice 40A`):**
+  Added governed standalone package helpers `pack_evidence` / `packEvidence` and
+  `map_ce_winner_to_evidence` / `mapCeWinnerToEvidence` (bringing the governed
+  SDK surface from `61` to `63` canonical operations) along with five shared
+  carriers (`EvidencePackInput`, `EvidencePackOptions`, `EvidencePack`,
+  `EvidencePackEntry`, `CeEvidenceMapping`) across Rust (`fathomdb-sdk`),
+  Python (`fathomdb`), and TypeScript (`fathomdb`). Enforces explicit caller
+  byte budgets, whole-span omission, exact UTF-8 byte preservation, and
+  bijective labels with zero model calls; intentionally excluded from MCP.
+- **Opt-In Group-Aware Bounded Search (`Slice 40B`, `ADR #107` / `grouped_v1`):**
+  Added optional `collapse` (`CollapseOptions` with `collapse_by` / `collapseBy`
+  and `max_per_group` / `maxPerGroup` in `1..=100`, default `1`) and finite
+  receipt types (`GroupingDiagnostics`, `GroupingSourceDiagnostics`,
+  `GroupingStageDiagnostics`) across Rust, Python, TypeScript, and MCP
+  (`search`, `search_frozen`, `search_text_only`, `search_projected_text`,
+  `search_with_evidence`, and MCP `search`). Evaluates active-lifecycle keys
+  authoritatively from `canonical_property_values`, reports truthful vector
+  domain completion (`domain_complete`, `stop_reason`,
+  `source_domains_complete`) with withheld internal scan counts kept `null`,
+  and refuses unsupported combinations (`use_graph_arm`, `search_expand*`,
+  `include_superseded`, `include_inactive`) fail-closed with `InvalidArgument`.
+- **Compatible Precomputed Query-Vector Input (`Slice 50`, `ADR-0.8.28` Amendment):**
+  Added optional `query_vector` / `queryVector` (`QueryVectorInput`,
+  `QueryVectorRepresentation = "uncentered_normalized_f32"`) across Rust,
+  Python, TypeScript, and MCP (`search`, `search_frozen`,
+  `search_with_evidence`, and MCP `search`), enabling provider-free dense and
+  hybrid search under `use_default_embedder = false` (or `EmbedderChoice::None`)
+  for the default `fathomdb-bge-small-en-v1.5` (`384`-d) cohort. Enforces strict
+  fail-closed validation (finite values, no `f64 -> f32` overflow, L2 norm
+  within `1.0 ± 1e-4`, `-0.0 -> +0.0` canonicalization, no silent
+  renormalization or boundary `mean_vec` subtraction), folds
+  `_fathomdb_embedder_profiles` snapshot state into `FrozenReadContextV1`
+  (`SERVING_DOMAIN_V4` for Schema `>= 41`) and `EvidenceRefV1`, and binds
+  canonical query-vector SHA-256 into MCP `CanonicalSearch` / `GroupedState`.
+  Profile identity fields remain compatibility metadata rather than
+  cryptographic provenance; lexical routes, `search_expand*`, MCP
+  `mode = "text"`, and MCP `continuation + query_vector` fail closed.
+
+### Changed
+
+- **Route-Qualified `QueryTrace.dropped_edge_hits` under `grouped_v1` (`Slice 40B`):**
+  Preserves the legacy counterfactual edge-FTS census on ungrouped searches
+  while reporting exact post-admission collector rejections (`0`, because
+  grouped SQL enforces eligibility prior to collector delivery) when
+  `grouping.policy_id == "grouped_v1"`.
+- **Bounded Candle Study & Empirical Checkpoints (`Slices 30 & 60`, Defaults Unchanged):**
+  Completed the bounded Candle CPU profiling study (`Slice 30`: bit-identical
+  vector equivalence `L2 = 0`, zero binary flips; production defaults and model
+  identity kept unchanged pending sustained-backlog and memory-ceiling guards)
+  and four bounded non-blocking empirical checkpoints (`Slice 60`: 60A
+  adapter-first graph `INCONCLUSIVE`; 60B-1 packaging controls `PASS` /
+  answer-quality cell `UNAVAILABLE`; 60B-2 R3 risk curve primary `win_4`
+  `INCONCLUSIVE` and diagnostic `win_2` `PASS`; 60C 10k/300s readiness `UNMET`
+  at `7,808/10,000` vector cursors; 60D standalone int8 ORT pilot `UNAVAILABLE`,
+  `NO_GO_FOR_0_8_37_PRODUCTION_INTEGRATION`).
+
 ## 0.8.36 — 2026-12-10
 
 Published `2026-12-10` (tag `v0.8.36`, commit `10d1a1604`, release run

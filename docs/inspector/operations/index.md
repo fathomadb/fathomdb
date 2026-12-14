@@ -1,7 +1,7 @@
 # Inspector operating boundaries
 
 The local Inspector application starts and owns a FathomDB Engine
-(targeting 0.8.36 / Schema 41 Path A) to inspect one existing Schema 41 database
+(targeting 0.8.37 / Schema 41 Path A) to inspect one existing Schema 41 database
 (Schema 40 / `0.8.35` and older databases refuse cleanly). These boundaries
 apply to all implemented record, outside-`body` `properties`, active-`scope`
 (subordinate to `D-01` nondisclosure so hidden-only scopes never appear in

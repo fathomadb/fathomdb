@@ -1,7 +1,7 @@
 ---
 title: Shared Error Taxonomy Contract
-date: 2026-12-09
-target_release: 0.8.36
+date: 2026-12-14
+target_release: 0.8.37
 desc: Cross-language 49-class error taxonomy contract across Rust Engine/SDK, Python, TypeScript, CLI, and MCP
 blast_radius: fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-cli; fathomdb-mcp
 status: locked
@@ -9,7 +9,7 @@ status: locked
 
 # Shared Error Taxonomy Contract
 
-Cross-language error taxonomy for FathomDB `0.8.36`. Semantic authority lives in
+Cross-language error taxonomy for FathomDB `0.8.37`. Semantic authority lives in
 [`dev/design/errors.md`](../../design/errors.md) and
 [`ADR-0.6.0-error-taxonomy.md`](../../adr/ADR-0.6.0-error-taxonomy.md).
 

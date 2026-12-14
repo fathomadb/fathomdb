@@ -158,6 +158,47 @@ mandatory edge-expiry restrictions still apply. Historical attributes use the
 canonical row for that view; incomplete historical dense coverage uses lexical
 fallback. A widened view does not weaken frozen-read authority.
 
+## Group-aware bounded search (`collapse` / `grouped_v1`, 0.8.37)
+
+To cap hits per property group (such as per document or thread) without
+post-filtering an exhausted top-K list, pass opt-in `collapse`
+(`CollapseOptions(collapse_by="doc_id", max_per_group=2)` in Python,
+`{ collapseBy: "doc_id", maxPerGroup: 2 }` in TypeScript,
+`CollapseOptions::new("doc_id")?.with_max_per_group(2)?` in Rust;
+`max_per_group` is `1..=100`, default `1`). Grouping keys are evaluated from
+`canonical_property_values` over active lifecycle rows only.
+
+- Supported routes: `search`, `search_frozen`, `search_text_only`,
+  `search_projected_text`, `search_with_evidence`, and MCP `search`.
+- Refused fail-closed (`InvalidArgumentError`): combining `collapse` with
+  `use_graph_arm`, `search_expand` / `search_expand_frozen`,
+  `include_superseded`, or `include_inactive`.
+- Grouped responses populate `SearchResult.grouping` (`policy_id = "grouped_v1"`,
+  per-source `domain_complete` / `stop_reason`, and aggregate
+  `source_domains_complete`; internal vector scan counts stay `null`/`None`)
+  and route-qualify `QueryTrace.dropped_edge_hits` (`0` post-admission
+  collector rejections under `grouped_v1`).
+
+## Compatible precomputed query vectors (`query_vector`, 0.8.37)
+
+On provider-free opens (`use_default_embedder=False` / `EmbedderChoice::None`),
+callers can run dense and hybrid search against compatible default-cohort
+stores (`profile="default"`, `"fathomdb-bge-small-en-v1.5"`,
+`"5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"`, `dimension=384`,
+`representation="uncentered_normalized_f32"`) by passing `query_vector` /
+`queryVector` (`QueryVectorInput`) on `search`, `search_frozen`,
+`search_with_evidence`, or MCP `search`:
+
+- Input vectors must be finite `384`-d values without `f64 -> f32` overflow and
+  with `float64` L2 norm within `1.0 ± 1e-4` (`-0.0` canonicalizes to `+0.0`;
+  FathomDB never silently renormalizes or subtracts `mean_vec` at the input
+  boundary).
+- Composes with `collapse`, leaves stored profiles and projection backlogs
+  unmutated, and fails closed on lexical routes (`search_text_only`,
+  `search_projected_text`, MCP `mode="text"`), `search_expand*`, and
+  non-default cohorts. Profile identity fields check compatibility only (not
+  cryptographic provenance).
+
 ## Recency reweight (off by default)
 
 A `write_cursor`-derived recency reweight can nudge more-recent records up after

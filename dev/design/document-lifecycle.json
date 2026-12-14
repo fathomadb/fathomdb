@@ -97,7 +97,7 @@
       "topic": "data-plane",
       "role": "architecture",
       "owner": "dev/design/fathomdb-data-plane-architecture-v2.md",
-      "release": "current:0.8.32",
+      "release": "current:0.8.37",
       "successor": null
     },
     {
@@ -133,7 +133,7 @@
       "topic": "mcp-adapter-design",
       "role": "design",
       "owner": "dev/design/mcp-adapter/design.md",
-      "release": "current:0.8.32",
+      "release": "current:0.8.37",
       "successor": null
     },
     {
@@ -142,7 +142,7 @@
       "topic": "mcp-adapter-requirements",
       "role": "requirements",
       "owner": "dev/design/mcp-adapter/requirements.md",
-      "release": "current:0.8.32",
+      "release": "current:0.8.37",
       "successor": null
     },
     {
@@ -241,7 +241,7 @@
       "topic": "vector",
       "role": "design",
       "owner": "dev/design/rust-vec-path-a-design.md",
-      "release": "current:0.8.36",
+      "release": "current:0.8.37",
       "successor": null
     },
     {

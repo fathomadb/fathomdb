@@ -1,7 +1,7 @@
 ---
 title: Wire Format & On-Disk Layout
-date: 2026-12-09
-target_release: 0.8.36
+date: 2026-12-14
+target_release: 0.8.37
 desc: On-disk Schema 41 Path A file layout, TABLE_MANIFEST, migrate boundary, frozen-read 0x53 0x39 trailers, and V1 wire token/envelope grammars
 blast_radius: dev/design/fathomdb-data-plane-architecture-v2.md; dev/design/engine.md; dev/design/migrations.md; dev/design/rust-vec-path-a-design.md
 status: locked

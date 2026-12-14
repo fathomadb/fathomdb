@@ -1,6 +1,6 @@
 # Inspector availability and getting started
 
-Inspector targets FathomDB 0.8.36 (Schema 41 Path A, refusing Schema 40 and
+Inspector targets FathomDB 0.8.37 (Schema 41 Path A, refusing Schema 40 and
 older). The `build-inspector` job
 in `.github/workflows/release.yml` builds, checks ELF `GLIBC <= 2.39`, seals,
 verifies, and attaches `fathomdb-inspector-0.3.0-linux-x86_64.tar.gz` and
@@ -9,7 +9,7 @@ Release. Local candidate builds can also be sealed, verified, and promoted
 with `src/inspector/tools/local-release.py`. [Release notes](../releases/0.3.0.md)
 explain the current boundary and verification steps.
 
-The package builds against FathomDB Engine 0.8.36 source (compiled Schema 41,
+The package builds against FathomDB Engine 0.8.37 source (compiled Schema 41,
 bundled SQLite with zero `sqlite-vec` linkage, `40`-table `TABLE_MANIFEST`-backed
 Path A admission) and admits closed Schema 41
 databases with all external writers stopped. Schema 40 (`0.8.35`) and older

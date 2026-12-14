@@ -1,10 +1,11 @@
 # CLI
 
-Binary: `fathomdb` (`0.8.36`). Operator-only; the CLI does **not** ship application-surface verbs
+Binary: `fathomdb` (`0.8.37`; registry publication remains pending — newest
+published release: `0.8.36`). Operator-only; the CLI does **not** ship application-surface verbs
 like `search`, `get`, or `list`. Use the SDK for those.
 
 Authoritative spec:
-[`dev/interfaces/cli.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/dev/interfaces/cli.md);
+[`dev/interfaces/cli.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.37/dev/interfaces/cli.md);
 recovery semantics owned by `dev/design/recovery.md`.
 
 ## Roots
@@ -21,7 +22,7 @@ The CLI exposes five roots:
   `37..=39 -> 40`; `fathomdb-cli` carries `legacy-vec0-migrate` for offline
   pre-`41` `vec0` -> Schema `41` Path A upgrades).
 - `fathomdb export` / `fathomdb import` — streaming `fathomdb.logical-export/v2`
-  logical export and import roots (`0.8.36`).
+  logical export and import roots (`0.8.37`).
 
 ## Output
 
@@ -132,16 +133,17 @@ Inspection failures use `inspection_unavailable`, `inspection_lock_missing`,
 `database_schema_mismatch`, or `integrity_corrupt` without exposing raw SQLite
 diagnostics.
 
-Install the 0.8.36 CLI at the exact version and confirm its identity:
+Install the 0.8.37 CLI at the exact version (once published; newest published
+release: `0.8.36`) and confirm its identity:
 
 ```bash
-cargo install fathomdb-cli --version '=0.8.36' --locked
+cargo install fathomdb-cli --version '=0.8.37' --locked
 fathomdb --version
 ```
 
 The operator CLI is also packaged as a lockstep `fathomdb-cli` PyPI binary
-wheel installable via `pip install 'fathomdb[cli]==0.8.36'`
-(`pip install fathomdb-cli==0.8.36`) without requiring a Rust toolchain (while
+wheel installable via `pip install 'fathomdb[cli]==0.8.37'`
+(`pip install fathomdb-cli==0.8.37`) without requiring a Rust toolchain (while
 keeping the base `fathomdb` SDK package free of console scripts).
 
 For source builds, use the [Rust install procedure](../install/rust.md).
@@ -205,9 +207,9 @@ version, and whether one is refused. Its JSON record is
 exits `70`; otherwise it exits `0`. See
 [GPU acceleration](../embedder.md#cuda-library-and-gpu-requirements).
 
-For a confirmed classic Jetson/Tegra CUDA host, use the separate 0.8.36
+For a confirmed classic Jetson/Tegra CUDA host, use the separate 0.8.37
 [Python installation route](../install/python.md#jetson-tegra-cuda) after
-manifest verification: `fathomdb==0.8.36+tegra` from
+manifest verification: `fathomdb==0.8.37+tegra` from
 `https://fathomadb.github.io/fathomdb/tegra/simple/`. It uses one index and an
 exact version; do not use a floating requirement or `--extra-index-url`.
 Unsupported targets have no supported Tegra CUDA route.
@@ -467,4 +469,4 @@ See [Python API](python-api.md) / [TypeScript API](typescript-api.md).
 
 - [Errors](errors.md)
 - [Install — Rust / CLI](../install/rust.md)
-- Locked spec: [`dev/interfaces/cli.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.36/dev/interfaces/cli.md)
+- Locked spec: [`dev/interfaces/cli.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.37/dev/interfaces/cli.md)

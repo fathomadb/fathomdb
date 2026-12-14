@@ -41,8 +41,8 @@ default automatic migration) and `REQ-037`/`AC-041` remain intact via companion
 `[project.scripts]` empty).
 Current release-local needs/requirements and accepted measurement replacements
 live in the canonical active release selected by `scripts/release-current.py`
-(currently [`dev/plans/0.8.35/plan.md`](plans/0.8.35/plan.md), with active
-branch development in [`dev/plans/0.8.36/plan.md`](plans/0.8.36/plan.md)).
+(published `0.8.36` / Schema `41` is the latest published baseline; active
+branch development is [`dev/plans/0.8.37/plan.md`](plans/0.8.37/plan.md)).
 Historical migration fixtures do not establish a default automatic upgrade
 path; global acceptance IDs/thresholds in `dev/acceptance.md` are unchanged.
 
@@ -414,7 +414,10 @@ the ADR is authoritative.
 
 - **REQ-040 — Physical recovery rebuilds projections from canonical
   state.** Recovery never trusts recovered FTS5 / sqlite-vec shadow
-  tables. (Specific canonical-table set owned by `design/engine.md`.)
+  tables *(Schema 41 Path A note: superseded by `_fathomdb_vector_*` packed
+  tables per `ADR-0.8.36 #105`; physical recovery still rebuilds all vector and
+  FTS5 projections strictly from canonical rows)*. (Specific canonical-table
+  set owned by `design/engine.md`.)
   _Source:_ `dev/dbim-playbook.md` §7.
 
 - **REQ-041 — Single-file deploy.** Operator deploys one binary +
@@ -493,13 +496,17 @@ the ADR is authoritative.
   _Source:_ `dev/release-policy.md` § Manual Fallback + § Release
   Workflow Shape; ADR-0.6.0-tier1-ci-platforms.
 
-- **REQ-051 — `sqlite-vec` availability validated at open.** Engine
-  validates the `sqlite-vec` extension is available at `Engine.open`
+- **REQ-051 — `sqlite-vec` availability validated at open.** *(Historical
+  pre-Schema-41 requirement; superseded by Schema 41 Path A pure-Rust packed
+  vector storage per `ADR-0.8.36 #105`. Default SDK builds ship zero
+  `sqlite-vec`; legacy pre-41 `vec0` stores fail closed at `Engine.open` with
+  `IncompatibleSchemaVersionError` directing offline `fathomdb migrate`.)*
+  Engine validates the `sqlite-vec` extension is available at `Engine.open`
   whenever the store contains any vector rows; never fails per-query
   under partial extension installs.
   _Source:_ `dev/notes/0.6.0-rewrite-proposal.md` POST 5.
   _Cross-cite:_ ADR-0.6.0-sqlite-vec-acceptance,
-  ADR-0.6.0-vector-index-location.
+  ADR-0.6.0-vector-index-location, ADR-0.8.36-path-a-vector-storage.
 
 - **REQ-052 — Target-native installed package is the release gate.** Release
   evidence is each affected target's exact public package installed into a
@@ -607,14 +614,16 @@ finding with a user-visible falsifiable outcome.
   `design/op-store.md` schema registration.
 
 - **REQ-062 — Embedder-returned vector dimension validated before vec0
-  write.** A wrong-length vector returned by the caller-supplied
-  embedder surfaces as `EmbedderDimensionMismatchError` and produces no
-  vec0 row write; the writer transaction rolls back cleanly.
-  Dimension validation occurs at exactly one boundary, between embedder
-  return and vec0 write.
+  write.** *(Schema 41 Path A note: applies identically at the
+  `_fathomdb_vector_*` write boundary per `ADR-0.8.36 #105`, and symmetrically
+  for precomputed `QueryVectorInput` at the query boundary per Slice 50.)* A
+  wrong-length vector returned by the caller-supplied embedder surfaces as
+  `EmbedderDimensionMismatchError` and produces no vec0 / packed-vector row
+  write; the writer transaction rolls back cleanly. Dimension validation occurs
+  at exactly one boundary, between embedder return and vector storage write.
   _Source:_ `dev/security-review.md` SR-004. _Cross-cite:_
-  `design/embedder.md`; `design/vector.md`; `design/errors.md`
-  `EmbedderDimensionMismatchError`.
+  `design/embedder.md`; `design/vector.md`; `design/rust-vec-path-a-design.md`;
+  `design/errors.md` `EmbedderDimensionMismatchError`.
 
 - **REQ-063 — FFI panics surface as language-native exceptions.** A
   Rust panic raised inside a Python or TypeScript binding entry point
@@ -713,19 +722,114 @@ an accepted ADR, or a memory id. Citations are not exhaustive — they
 identify the originating source, not every place an outcome is restated.
 For numerical targets, the cited ADR is authoritative.
 
-## 0.8.37 exact evidence packaging requirements
+## 0.8.37 shipped requirements and dispositions
 
-- **R37-EVIDENCE** (N37-EVIDENCE): preserve immutable ref/revision/source identity
-  and exact UTF-8 source/rendered ranges for every emitted whole selection.
-- **R37-EVIDENCE-BUDGET** (N37-EVIDENCE): cap complete rendered bytes and raw
+### Slice 20 — O8 CE score receipts and O1 bounded multi-window CE
+
+- **R37-SCORES** (`N37-SCORES`): Cross-encoder reranking reports actual finite
+  raw logits, explicit inference/fallback status (never fabricating scores when
+  CE is disabled or fails), pre-limit phase populations, and query-scoped
+  cache/work accounting across Rust, Python, and TypeScript ordinary, frozen,
+  and evidence routes.
+- **R37-LONG** (`N37-LONG`): Opt-in `CeWindowOptions` samples `1..=4`
+  original-UTF-8-byte windows under a `1..=160` whole-query pair budget with
+  deterministic earliest-span ties and exact body/revision witnesses, keeping
+  default offset-free head-only scoring and RRF head/tail semantics unchanged;
+  MCP and non-CE lexical routes explicitly refuse CE controls before scan.
+
+### Slice 30 — Bounded Candle profiling/tuning (defaults unchanged)
+
+- **R37-CPU** (`N37-CPU`): Evaluate bounded CPU embedding batching settings
+  under strict `0.8.36` byte/L2 equivalence (`L2 = 0`, zero binary flips) and
+  reopen/SDK controls; keep production defaults and model identity unchanged
+  when promotion barriers (drain eligibility, mixed CE burst p95, memory
+  ceiling) are not cleared.
+
+### Slice 40A — Exact evidence packaging
+
+- **R37-EVIDENCE** (`N37-EVIDENCE`): preserve immutable ref/revision/source
+  identity and exact UTF-8 source/rendered ranges for every emitted whole
+  selection.
+- **R37-EVIDENCE-BUDGET** (`N37-EVIDENCE`): cap complete rendered bytes and raw
   arity/source/text/identity/map/transport sizes; preserve positional omissions.
-- **R37-EVIDENCE-AUTH** (N37-EVIDENCE): operate only on caller-supplied resolved
-  data without claiming authentication or detecting subsequent revocation;
-  preserve the real resolver's nondisclosing scope/lifecycle refusals.
-- **R37-EVIDENCE-CE** (N37-EVIDENCE): translate measured winners only with a
-  coherent positional identity/revision join and byte-identical artifact/evidence
-  text; report unmappable without substituting a larger span.
+- **R37-EVIDENCE-AUTH** (`N37-EVIDENCE`): operate only on caller-supplied
+  resolved data without claiming authentication or detecting subsequent
+  revocation; preserve the real resolver's nondisclosing scope/lifecycle
+  refusals.
+- **R37-EVIDENCE-CE** (`N37-EVIDENCE`): translate measured winners only with a
+  coherent positional identity/revision join and byte-identical
+  artifact/evidence text; report unmappable without substituting a larger span.
 
 Normative [contract](interfaces/contracts/graph-evidence.md#stateless-exact-evidence-packaging-0837-candidate)
 includes SDK parity and intentional MCP exclusion. Attribution/answer-quality
 claims are separate measured outcomes, not this capability's acceptance gate.
+
+### Slice 40B — O4 group-aware bounded grouping
+
+- **R37-GROUP** (`N37-GROUP`): Support opt-in `CollapseOptions` (`collapse`) bounded grouping
+  over declared typed property keys (active-only CPV authority, at least one
+  reachable filterable class, distinct missing-key singletons, locked numeric /
+  boolean / `-0.0` identity) before lexical, vector, fusion, and CE truncation
+  across Rust, Python, TypeScript, and MCP while keeping ungrouped paths
+  unchanged (`ADR-0.8.37-group-aware-bounded-grouping.md`).
+- **R37-GROUP-BOUND** (`N37-GROUP`): Enforce bounded collector/key/arena memory
+  and report truthful completion (`domain_complete`, `stop_reason`, aggregate
+  `source_domains_complete`) with withheld internal counters kept `null`;
+  explicitly refuse historical grouped views, undeclared keys, and grouped
+  `search_expand*` / `GraphArm`.
+- **R37-GROUP-FROZEN** (`N37-GROUP`): Preserve reusable query-independent
+  `FrozenReadContextV1`, carry collapse parameters in requests and MCP
+  continuations, and fail closed on managed write/erase/epoch or raw FTS drift.
+
+### Slice 50 — Compatible precomputed query input
+
+- **R37-THIN-QUERY** (`N37-THIN`): Supplying a compatible `QueryVectorInput`
+  (`profile = "default"`, `fathomdb-bge-small-en-v1.5`, pinned revision,
+  `384`-d `uncentered_normalized_f32`) to an existing default-profile dense
+  store opened with `EmbedderChoice::None` yields identical eligible results
+  and ranking as the provider baseline with zero embedder loads, downloads, or
+  dispatch (`slice30_observer::not_run`), and zero `EmbedderAbsent`
+  degradations. Loaded `QueryOnly` remains excluded (`R2`/`seq-421`).
+- **R37-THIN-VALIDATE** (`N37-THIN`): Fail closed before scan on wrong profile,
+  wrong dimension, non-finite values, `f64 -> f32` overflow, zero norm,
+  `|norm - 1.0| > 1e-4`, invalid representation, lexical/`search_expand*`/MCP
+  continuation+`query_vector` routes, or corrupt `_fathomdb_embedder_profiles`
+  / missing `mean_vec` at `>= 256` rows (`Storage`), canonicalizing `-0.0 ->
+  +0.0` without silent renormalization.
+- **R37-THIN-STATE** (`N37-THIN`): Successful or refused precomputed queries
+  never enroll or mutate profiles, means, canonical tables, or projection
+  queues, and preserve truthful `Blocked` backlog reporting.
+- **R37-THIN-FROZEN** (`N37-THIN`): Bind `_fathomdb_embedder_profiles` snapshot
+  hash into `SERVING_DOMAIN_V4` (`FrozenReadContextV1` stays reusable), append
+  optional `65 B` `request_commitment || profile_mean_commitment` to
+  `EvidenceRefV1`, bind `"fathomdb.query_vector.v1\0"` SHA-256 and canonical
+  `value_bits` in MCP `CanonicalSearch` / `GroupedState`, and enforce strict
+  frozen/evidence context-auth precedence before option validation.
+
+### Slice 60 — Non-blocking empirical checkpoints (no engine feature)
+
+- **R37-GRAPH-CONTROL**, **R37-ATTRIBUTION-CONTROL**, **R37-RISK-CURVE**,
+  **R37-READY-CHECKPOINT**, **R37-INT8-COMPARAND**: Executed offline at `$0.00`
+  with zero product code edits and closed honestly per
+  [`dev/plans/0.8.37/slice-60/status.md`](plans/0.8.37/slice-60/status.md)
+  (`60A` `INCONCLUSIVE`, `60B-1` packaging `PASS` / answer-quality
+  `UNAVAILABLE`, `60B-2` primary `win_4` `INCONCLUSIVE` / diagnostic `win_2`
+  `PASS`, `60C` `UNMET`, `60D` `UNAVAILABLE` /
+  `NO_GO_FOR_0_8_37_PRODUCTION_INTEGRATION`).
+
+### Slice 70 — Integrated qualification and deep alignment
+
+- **R37-QUAL-VERSION**: Discovered 14-member package/version inventory,
+  explicit Axis E (`0.8.0`) and private Inspector (`0.3.0`) exceptions, lockstep
+  checks, and pre-CI public-surface audit.
+- **R37-QUAL-TRACE**: Every shipped `0.8.37` need/requirement traces
+  `Need -> REQ -> AC -> actual passing test ID` on the candidate with no
+  contradictory or orphan shipped claims.
+- **R37-QUAL-DESIGN**: Active architecture, subsystem owners, ADR index,
+  catalogs, and interfaces match compiled code, test behavior, and live counts.
+- **R37-QUAL-CUDA**: Per-release CUDA usage/support review closed honestly with
+  raw source/date/status evidence (`MEASURED`/`REPORTED`/`INFERRED`/`UNMEASURED`)
+  and explicit owner disposition of the open CUDA `13.0` artifact action.
+- **R37-QUAL-REVIEW**: Dedicated independent read-only adversarial review of
+  Part A and Part B against compiled code/test evidence before HITL publication
+  approval.

@@ -371,6 +371,9 @@ returns an rmcp client.
 | 10 | `tests/schema.rs` | Every structured result validates against its `outputSchema`; schemas are draft 2020-12 (MR-071) |
 | 11 | `tests/mcp_lifecycle_leaks.rs` | Open/idle-reopen/shutdown FD, thread, and `.lock` lifecycle leak verification (`R32-04`) |
 | 12 | `tests/slice50_fuzz_regressions.rs` | Deterministic stable fuzz regressions for malformed configs, `sync_mode` conflicts, anti-spoof, and forbidden tools (`AC32-FUZZ-03`) |
+| 13 | `tests/ce_controls.rs` | `0.8.37` Slice 20: explicit pre-search refusal of unsupported CE window/observation controls (`ADR #106`) |
+| 14 | `tests/grouped_search.rs` | `0.8.37` Slice 40B: bounded `collapse` schema/output, `dropped_edge_hits`, multipage prefix stability, managed write/erase/epoch and raw FTS rowid drift refusals, zero-resolver grouped evidence continuations (`ADR #107`) |
+| 15 | `tests/slice50_query_vector.rs` | `0.8.37` Slice 50: `query_vector` schema validation, `-0.0 -> +0.0` canonicalization, provider-free parity, `CanonicalSearch`/`GroupedState` digest binding, post-mint `mean_vec`/write drift refusals, `MR-070.2` SDK-only boundary (`ADR #67` Slice 50 amendment) |
 | — | `src/shape/*` unit + `proptest` | Budget never exceeded, snippet on char boundary, continuation pages have no gaps or duplicates, ordering stable |
 
 Not covered by automated tests in this release: MR-001.3 (official
@@ -384,9 +387,13 @@ conformance suite, run manually once and recorded), MR-021 (evaluation run).
 - `fathomdb-engine` / `fathomdb-sdk` / bindings: backed by `ADR-0.8.32` `#99`
   (`Pin C`: `PutLatestState`, `EP-07` `create_if_missing`, `EP-01`
   `read::visibility_state`), `#101` (`SyncMode::{Normal, Full}` on write-enabled
-  stores), `#102` (`ScopePolicy`), and `#103` (Schema 39
-  partitioned frozen-read additive stability) while keeping `fathomdb-mcp`
-  runtime dependencies strictly confined to `fathomdb-sdk` (`MR-070.2`).
+  stores), `#102` (`ScopePolicy`), `#103` (Schema 39+ partitioned frozen-read
+  additive stability), `ADR-0.8.36` `#105` (Schema 41 Path A), `ADR-0.8.37`
+  `#106` (explicit CE-control refusal), `ADR-0.8.37` `#107` (bounded grouped
+  search & continuations in `src/grouped.rs`), and `ADR-0.8.28` `#67` Slice 50
+  amendment (`query_vector` on `search` bound into `CanonicalSearch` and
+  `GroupedState`), while keeping `fathomdb-mcp` runtime dependencies strictly
+  confined to `fathomdb-sdk` (`MR-070.2`, `field_census.rs` unchanged).
 - `scripts/agent-*.sh` & `.github/workflows/release.yml`: covered by workspace
   tests, `MR-070.2` manifest lint, `rmcp` confinement checks, and 3-channel
   packaging/smoke gates.

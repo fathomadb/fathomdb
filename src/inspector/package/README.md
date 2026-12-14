@@ -25,7 +25,7 @@ sha256sum --check SHA256SUMS
 Omit the database path to select it in the local UI. Close the application before
 removing only its owned extraction folder/archive; preserve databases and caches.
 Stop all external writers before attach. Inspector builds against
-FathomDB `0.8.36` Engine source (compiled schema `41`, bundled SQLite,
+FathomDB `0.8.37` Engine source (compiled schema `41`, bundled SQLite,
 `TABLE_MANIFEST`-backed table/column admission and Path A packed-vector
 shape validation) and admits closed Schema `41` databases; Schema `40`
 (`0.8.35`) and older or non-conforming layouts refuse cleanly without mutating

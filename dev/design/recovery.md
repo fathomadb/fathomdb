@@ -1,7 +1,7 @@
 ---
 title: Recovery Subsystem Design
-date: 2026-11-26
-target_release: 0.8.34
+date: 2026-12-14
+target_release: 0.8.37
 desc: Current operator diagnostics, maintenance, export, backup/restore/rebuild, migration, and loss-authorized recovery boundary
 blast_radius: fathomdb-cli; operator feature; requirements REQ-035..REQ-040 and REQ-054; interfaces/cli.md
 status: ACTIVE
@@ -144,7 +144,7 @@ open-time heal and not a separate `regenerate` root.
 Most database-bearing commands use operator-enabled Engine methods and inherit
 the engine's admission lock, primary writer, reader, projection, and close
 rules. Readout does not imply that `Engine::open` itself is immutable: public
-0.8.36 admission accepts only a current schema-41 database or a fresh path (unless explicit opt-in `migrate=true` + `migrate_backup_dir` is requested, subject to the `ADR #105` `< 41` CLI-only carve-out).
+`0.8.36`/`0.8.37` admission accepts only a current schema-41 database or a fresh path (unless explicit opt-in `migrate=true` + `migrate_backup_dir` is requested, subject to the `ADR #105` `< 41` CLI-only carve-out; offline `fathomdb migrate` upgrades `37..=40 -> 41`).
 
 `data-plane-integrity` is the deliberate exception. It does not call
 `Engine::open`, does not start workers, and does not migrate, repair, rebuild,

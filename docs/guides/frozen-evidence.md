@@ -252,7 +252,7 @@ hits, evidence identifies the final contributing edge rather than a complete
 traversal path. Normal nondisclosure rules collapse unauthorized, stale,
 foreign, or unavailable evidence to the same public outcome.
 
-## Exact source packaging in the 0.8.37 source candidate
+## Exact source packaging (`0.8.37`)
 
 After resolving evidence with an SDK, `pack_evidence` (Python/Rust) or
 `packEvidence` (TypeScript) can render whole selected source excerpts with a
@@ -282,3 +282,15 @@ can be unmappable; explicit reasons never substitute a larger source span.
 Existing `pack_context` retains its separate scalar/item budget. MCP fetch can
 shorten text and omits the source locator, so its output is unsuitable for this
 exact helper. Packaging alone makes no improved-answer claim.
+
+### Frozen reads with `collapse` and `query_vector` (`0.8.37`)
+
+Both `search_frozen` and `EvidenceSearchRequestV1` (`search_with_evidence`)
+accept opt-in `collapse` (`CollapseOptions`, `grouped_v1`, active-lifecycle
+views only) and compatible `query_vector` (`QueryVectorInput`,
+`uncentered_normalized_f32` on the default `384`-d BGE cohort). On Schema
+`>= 41`, `FrozenReadContextV1` (`SERVING_DOMAIN_V4`) and `EvidenceRefV1` bind
+the `_fathomdb_embedder_profiles` snapshot hash so profile or `mean_vec`
+mutations invalidate existing frozen contexts and evidence references
+fail-closed (`StateDrifted` / `evidence_unavailable`). Context authentication
+always runs before option or `query_vector` validation.

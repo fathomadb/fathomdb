@@ -1,12 +1,14 @@
 # Rust SDK
 
-Crate: `fathomdb-sdk` (`0.8.36`; import `fathomdb_sdk`). It has the same
+Crate: `fathomdb-sdk` (`0.8.37`; import `fathomdb_sdk`; registry publication
+remains pending — newest published release: `0.8.36`). It has the same
 surface as the Python
 and TypeScript SDKs:
 
 - an `Engine` with the same operations;
 - the `read`, `graph`, and `admin` namespaces;
-- the standalone `rerank`, `embed_batch_cls`, and `release_models` operations;
+- the standalone `rerank`, `embed_batch_cls`, `release_models`,
+  `pack_evidence`, and `map_ce_winner_to_evidence` operations;
 - the same option defaults and error categories, represented by one Rust
   `Error` type and its `ErrorKind`.
 
@@ -321,7 +323,7 @@ is added.
   `read::get` and `read::get_many` with `ReadView { include_superseded: true, .. }`
   use indexed `SEARCH`-only lookup without scanning `canonical_nodes`.
 
-## Day-2 maintenance and opt-in open-time migration (0.8.36, Schema 41)
+## Day-2 maintenance and opt-in open-time migration (0.8.36+, Schema 41)
 
 - **Hot backup (`Engine::backup<P: AsRef<Path>>(&self, out_path: P) -> Result<BackupReport>`):**
   Executes SQLite `VACUUM INTO` on a pooled reader connection without acquiring
@@ -343,7 +345,7 @@ is added.
   until rebuilt via `fathomdb export` and `fathomdb import`.
 - **Opt-in open-time migration (`OpenOptions::with_migrate`):**
   Default `Engine::open` remains strictly `CurrentOnly` (`40` in `0.8.35`;
-  Schema `41` Path A in `0.8.36`). Calling
+  Schema `41` Path A in `0.8.36`/`0.8.37`). Calling
   `OpenOptions::default().with_migrate(backup_dir)` (or setting `migrate = true`
   and `migrate_backup_dir = Some(dir)`) requires a non-empty backup directory
   distinct from the database parent directory. Under `ADR-0.8.36` (`H2`),
@@ -359,9 +361,11 @@ is added.
   pinned default embedder on `OpenOptions`, set field `use_default_embedder:
   true` with `..Default::default()`.)
 
-## 0.8.37 development: actual CE scores and sampled windows
+## 0.8.37 retrieval, evidence helpers, bounded grouping, and precomputed query vectors
 
-The 0.8.37 implementation adds opt-in actual raw-score receipts and bounded
+### Actual CE scores and sampled windows (`Slice 20`)
+
+The `0.8.37` implementation adds opt-in actual raw-score receipts and bounded
 sampled-window scoring to ordinary, frozen and evidence-bearing SDK search.
 Default head scoring remains unchanged. Enable observations alone to inspect
 actual logits without changing the scoring policy; windows imply observations.
@@ -388,3 +392,52 @@ are null/None, never fabricated zeroes. Version locators are store/snapshot-loca
 not artifact provenance. No global exact-ranking, general answer-quality or
 engine-abstention guarantee follows. MCP explicitly refuses these controls and
 directs clients to SDK CE routes.
+
+### Stateless exact evidence helpers (`Slice 40A`)
+
+`fathomdb_sdk::pack_evidence(&[EvidencePackInput], &EvidencePackOptions)` and
+`fathomdb_sdk::map_ce_winner_to_evidence(&SearchHit, &CeHitObservation, &EvidenceSidecarEntryV1, &ResolvedEvidenceV1)`
+are synchronous standalone governed package operations (bringing the shared
+governed operation count to `63`), paired with the five shared carriers
+`EvidencePackInput`, `EvidencePackOptions`, `EvidencePack`, `EvidencePackEntry`,
+and `CeEvidenceMapping`. Callers supply an explicit byte budget; oversized spans
+are omitted whole (never truncated mid-span), exact UTF-8 source bytes are
+preserved verbatim, and no model calls occur. Intentionally excluded from MCP.
+
+### Group-aware bounded search (`Slice 40B`, `grouped_v1`)
+
+`SearchOptions`, `TextSearchOptions`, `ProjectedTextSearchOptions`,
+`FrozenSearchOptions`, and `EvidenceSearchRequestV1` accept additive
+`collapse: Option<CollapseOptions>` (default `None`), and the SDK re-exports
+`CollapseOptions`, `GroupingDiagnostics`, `GroupingSourceDiagnostics`, and
+`GroupingStageDiagnostics`. Build options with `CollapseOptions::new(name)?`
+and optional `.with_max_per_group(1..=100)?` (default `1`). Active lifecycle
+keys are evaluated authoritatively from `canonical_property_values`;
+`SearchResult.grouping` reports `policy_id = "grouped_v1"` and truthful vector
+domain completion (`domain_complete`, `stop_reason`, `source_domains_complete`)
+while withholding internal vector scan counts (`None`), and
+`QueryTrace.dropped_edge_hits` is route-qualified (`0` post-admission collector
+rejections under `grouped_v1`). Combining `collapse` with `use_graph_arm`,
+`SearchExpandOptions` (`search_expand` / `search_expand_frozen`),
+`include_superseded`, or `include_inactive` fails closed with
+`ErrorKind::InvalidArgument`.
+
+### Compatible precomputed query vectors (`Slice 50`)
+
+`SearchOptions`, `FrozenSearchOptions`, and `EvidenceSearchRequestV1` accept
+additive `query_vector: Option<QueryVectorInput>` (default `None`), and the SDK
+re-exports `QueryVectorInput` and `QueryVectorRepresentation`
+(`UncenteredNormalizedF32`). Callers on provider-free opens
+(`use_default_embedder = false`) can run dense/hybrid search against the
+supported default cohort (`profile = "default"`, `"fathomdb-bge-small-en-v1.5"`,
+`"5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"`, `dimension = 384`) without loading
+an in-process embedding model. Non-finite values, `f64 -> f32` overflow, zero
+norm, and L2 norms outside `1.0 ± 1e-4` fail closed with
+`ErrorKind::InvalidArgument`; `-0.0` canonicalizes to `+0.0` with no silent
+renormalization or boundary `mean_vec` subtraction. `_fathomdb_embedder_profiles`
+snapshot state is folded into `FrozenReadContextV1` (`SERVING_DOMAIN_V4` on
+Schema `>= 41`) and `EvidenceRefV1`, and context authentication runs before
+option/`query_vector` validation. Profile identity fields check compatibility
+only (not cryptographic provenance). `TextSearchOptions`,
+`ProjectedTextSearchOptions`, and `SearchExpandOptions` intentionally omit
+`query_vector`.

@@ -1,8 +1,8 @@
 ---
 title: Retrieval Subsystem Design
-date: 2026-11-26
-target_release: 0.8.32
-desc: Current lexical, vector, fusion, reranking, graph, frozen-view, explanation, and evidence pipeline
+date: 2026-12-14
+target_release: 0.8.37
+desc: Current lexical, vector, fusion, reranking, bounded grouping, precomputed query input, graph, frozen-view, explanation, and evidence pipeline
 blast_radius: fathomdb-query; fathomdb-engine retrieval/frozen/evidence/graph paths; SDK search and graph interfaces
 status: ACTIVE
 ---
@@ -364,3 +364,32 @@ The fixed candidate policy has no automatic quality/promotion implication.
 Default remains head-only; no global exact ranking or engine abstention rule is
 introduced. The [shared contract](../interfaces/contracts/search-filter.md#6-opt-in-ce-observations-and-sampled-windows-0837)
 owns names, bounds, errors and the intentional MCP refusal.
+
+## Group-aware bounded grouping (0.8.37, Slice 40B)
+
+[`ADR-0.8.37-group-aware-bounded-grouping.md`](../adr/ADR-0.8.37-group-aware-bounded-grouping.md)
+governs opt-in `CollapseOptions` (`collapse`) bounded grouping across lexical, vector, fusion,
+and CE reranking stages (`collapse/`, `packed_vector/grouped.rs`,
+`rerank/grouped.rs`). Grouping resolves keys against active-only
+`canonical_property_values` for declared filterable property keys (requiring at
+least one reachable filterable class, keeping missing keys as distinct
+singletons, and preserving locked numeric/boolean/`-0.0` identity), caps
+per-group/arena/key memory, and exposes truthful `domain_complete`,
+`stop_reason`, and aggregate `source_domains_complete` while keeping internal
+scan counters `null`. Ungrouped queries remain byte-for-byte unchanged;
+historical grouped views, undeclared keys, and grouped `search_expand*` /
+`GraphArm` fail closed.
+
+## Compatible precomputed query input (0.8.37, Slice 50)
+
+[`ADR-0.8.28-vector-compatibility-open-policy.md`](../adr/ADR-0.8.28-vector-compatibility-open-policy.md)
+(Slice 50 amendment) governs provider-free `QueryVectorInput` on dense and
+hybrid routes (including grouped, frozen, and evidence routes) when an existing
+supported default-profile store is opened with `EmbedderChoice::None`.
+`query_vector.rs` validates profile identity, dimension (`384`), representation
+(`uncentered_normalized_f32`), finiteness, `f64 -> f32` bounds, and unit norm
+tolerance (`|norm - 1.0| <= 1e-4`), canonicalizing `-0.0 -> +0.0` before
+scoring and hashing without silent renormalization. Lexical routes,
+`search_expand*`, and non-default profiles fail closed before scan;
+`_fathomdb_embedder_profiles` snapshot hashes bind into `SERVING_DOMAIN_V4`
+(Schema `>= 41`) and optional `EvidenceRefV1` commitments.

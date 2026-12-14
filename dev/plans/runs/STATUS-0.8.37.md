@@ -5,7 +5,7 @@ campaign/closureseq-426; subsequent planning requirementsseq-427.
 
 ## Current state
 
-<!-- BEGIN GENERATED release-state:0.8.37:status-current-state -->**Next is Slice 60 (MEASUREMENT-CHECKPOINTS), IN_PROGRESS.** Completed on local `dev/0.8.37` per release state: 10 (`98c733adcb1becb82454ef86f5e098131c1e8f5f`) · 20 (`e485ed07105a5497dfbdd07ff5ff278ca0f18312`) · 30 (`e485ed07105a5497dfbdd07ff5ff278ca0f18312`) · 40 (`13b91d98f7c36ee90b09624d256d63e030333ff9`) · 50 (`f0f2579110b1c331ac108cfb686a2f627d691427`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.37:status-current-state -->
+<!-- BEGIN GENERATED release-state:0.8.37:status-current-state -->**Next is Slice 70 (QUALIFICATION-AND-CLOSURE), IN_PROGRESS.** Completed on local `dev/0.8.37` per release state: 10 (`98c733adcb1becb82454ef86f5e098131c1e8f5f`) · 20 (`e485ed07105a5497dfbdd07ff5ff278ca0f18312`) · 30 (`e485ed07105a5497dfbdd07ff5ff278ca0f18312`) · 40 (`13b91d98f7c36ee90b09624d256d63e030333ff9`) · 50 (`f0f2579110b1c331ac108cfb686a2f627d691427`) · 60 (`05a082d16d717e88e65131a7916fa51d89fc4dda`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.37:status-current-state -->
 
 ## Current authority
 
@@ -30,9 +30,9 @@ campaign/closureseq-426; subsequent planning requirementsseq-427.
 
 ## Next action
 
-<!-- BEGIN GENERATED release-state:0.8.37:status-next-action -->**Continue Slice 60 (MEASUREMENT-CHECKPOINTS)** — Adapter-first graph, claim evaluations, 10k/300s and standalone int8 measurements. **Remaining ladder:** 60 → 70.<!-- END GENERATED release-state:0.8.37:status-next-action -->
+<!-- BEGIN GENERATED release-state:0.8.37:status-next-action -->**Continue Slice 70 (QUALIFICATION-AND-CLOSURE)** — Qualify selected core, documentation and prepare separately authorized publication. **Remaining ladder:** 70.<!-- END GENERATED release-state:0.8.37:status-next-action -->
 
-Execute **Slice 60** ([slice-60/plan.md](../0.8.37/slice-60/plan.md)) bounded nonblocking measurement checkpoints, followed by **Slice 70** integrated qualification, deep alignment audit, and pre-publish CI readiness (`seq-436`). Actual `v0.8.37` tag push and registry/Pages publication remain held for owner review.
+Execute **Slice 70** ([slice-70/plan.md](../0.8.37/slice-70/plan.md)) version bump, deep Part A/B alignment audit, CUDA review closure, final integrated qualification, and cross-OS `ci.yml` on `main` (`seq-436`). Actual `v0.8.37` tag push and registry/Pages publication remain held for owner review.
 
 ## Implementation ladder
 
@@ -43,5 +43,5 @@ Execute **Slice 60** ([slice-60/plan.md](../0.8.37/slice-60/plan.md)) bounded no
 | 30 | Bounded profiling/tuning and identity-preserving receipts;20%target | COMPLETE_ON_RELEASE_BRANCH `e485ed07105a5497dfbdd07ff5ff278ca0f18312` |
 | 40 | 40A evidence helper (`4874b7ac1`) + 40B group-aware bounded O4 (`f8de835b7`) | COMPLETE_ON_RELEASE_BRANCH `13b91d98f7c36ee90b09624d256d63e030333ff9` |
 | 50 | Compatible no-provider query-vector input (`b6ed2199a`) | COMPLETE_ON_RELEASE_BRANCH `f0f2579110b1c331ac108cfb686a2f627d691427` |
-| 60 | Four bounded nonblocking measurement checkpoints | IN_PROGRESS |
-| 70 | Integrated qualification and two-part deep alignment audit | NOT_STARTED |
+| 60 | Four bounded nonblocking measurement checkpoints (`9c5b86489`) | COMPLETE_ON_RELEASE_BRANCH `05a082d16d717e88e65131a7916fa51d89fc4dda` |
+| 70 | Integrated qualification and two-part deep alignment audit | IN_PROGRESS |

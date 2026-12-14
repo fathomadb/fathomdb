@@ -34,6 +34,10 @@ from fathomdb._sdk_context_pack import (
     encode_round_body,
     pack_context,
 )
+from fathomdb._sdk_evidence_pack import (
+    EvidencePackInput, EvidencePackOptions, EvidencePack, EvidencePackEntry, CeEvidenceMapping,
+    pack_evidence, map_ce_winner_to_evidence,
+)
 from fathomdb._sdk_search import snippet_for
 from fathomdb.config import EngineConfig, QueryStopWords, ScopePolicy
 from fathomdb.maintenance import (
@@ -367,6 +371,13 @@ __all__ = [
     "errors",
     "graph",
     "pack_context",
+    "EvidencePackInput",
+    "EvidencePackOptions",
+    "EvidencePack",
+    "EvidencePackEntry",
+    "CeEvidenceMapping",
+    "pack_evidence",
+    "map_ce_winner_to_evidence",
     "read",
     "rerank",
     "snippet_for",

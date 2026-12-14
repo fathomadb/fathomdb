@@ -11,7 +11,7 @@ signatures, options, return shapes, or error behavior. Use the maintained
 [TypeScript API](../reference/typescript-api.md), and
 [Rust SDK reference](../reference/rust-sdk.md) for those contracts.
 
-Governed operations: **61**. Each language cell is
+Governed operations: **63**. Each language cell is
 `locator` / `spelling`; `engine_static` is on `Engine`,
 `engine_instance` is on an open handle, `package` is standalone,
 and `read`, `graph`, and `admin` name their respective surfaces.
@@ -60,6 +60,8 @@ and `read`, `graph`, and `admin` name their respective surfaces.
 | `graph.search_expand` | live | `graph` / `search_expand` | `graph` / `searchExpand` | `graph` / `search_expand` |
 | `rerank` | live | `package` / `rerank` | `package` / `rerank` | `package` / `rerank` |
 | `pack_context` | live | `package` / `pack_context` | `package` / `packContext` | `package` / `pack_context` |
+| `pack_evidence` | live | `package` / `pack_evidence` | `package` / `packEvidence` | `package` / `pack_evidence` |
+| `map_ce_winner_to_evidence` | live | `package` / `map_ce_winner_to_evidence` | `package` / `mapCeWinnerToEvidence` | `package` / `map_ce_winner_to_evidence` |
 | `encode_round_body` | live | `package` / `encode_round_body` | `package` / `encodeRoundBody` | `package` / `encode_round_body` |
 | `decode_round_body` | live | `package` / `decode_round_body` | `package` / `decodeRoundBody` | `package` / `decode_round_body` |
 | `context_item_from_hit` | live | `package` / `context_item_from_hit` | `package` / `contextItemFromHit` | `package` / `context_item_from_hit` |

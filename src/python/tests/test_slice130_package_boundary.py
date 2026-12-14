@@ -491,6 +491,10 @@ def test_python_declarations_match_pre_move_baseline_with_approved_deltas() -> N
     assert observed == expected
 
     stub = (package / "_fathomdb.pyi").read_text()
+    # Exact seq-429-approved private bridge delta; historical stub digest stays frozen.
+    evidence_pack_stub = '\n\ndef _pack_evidence_json(request: str) -> str:\n    """Closed private transport of the stateless exact-source helper."""\n    ...\n\n\ndef _map_ce_winner_to_evidence_json(request: str) -> str:\n    """Closed private transport of the verified CE-source mapper."""\n    ...\n'
+    assert stub.endswith(evidence_pack_stub)
+    stub = stub[:-len(evidence_pack_stub)]
     # Reverse only the approved S20 private native bridge fields/kwargs.
     ce_receipt_stub = "    ce_observations_json: str | None\n"
     ce_option_stub = (

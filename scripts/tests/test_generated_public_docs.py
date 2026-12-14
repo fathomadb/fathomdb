@@ -41,7 +41,7 @@ class GeneratedDocs(unittest.TestCase):
         pages = self.generate()
         text = pages[0].read_text()
         operations = json.loads((self.root / 'src/conformance/governed-operation-parity.json').read_text())['operations']
-        self.assertEqual(len(operations), 61)
+        self.assertEqual(len(operations), 63)
         self.assertIn("engine.erase_sources", {operation["id"] for operation in operations})
         self.assertEqual(len([line for line in text.splitlines() if line.startswith('| `')]), len(operations))
         for operation in operations:

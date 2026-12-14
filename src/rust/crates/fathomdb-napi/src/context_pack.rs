@@ -33,3 +33,23 @@ pub fn encode_round_body_json(parts: String) -> Result<String> {
 pub fn decode_round_body_json(body: String) -> Result<String> {
     context_pack_call(|| fathomdb_engine::decode_round_body_json(&body))
 }
+
+/// Closed shared-native transport of the stateless exact-source packer.
+#[napi(js_name = "packEvidenceJson")]
+pub fn pack_evidence_json(request: String) -> Result<String> {
+    evidence_pack_call(|| fathomdb_engine::pack_evidence_json(&request))
+}
+
+/// Closed shared-native transport of the verified structural CE source mapper.
+#[napi(js_name = "mapCeWinnerToEvidenceJson")]
+pub fn map_ce_winner_to_evidence_json(request: String) -> Result<String> {
+    evidence_pack_call(|| fathomdb_engine::map_ce_winner_to_evidence_json(&request))
+}
+
+fn evidence_pack_call(
+    call: impl FnOnce() -> std::result::Result<String, fathomdb_engine::EngineError>,
+) -> Result<String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
+        .map_err(|_| panic_error())?
+        .map_err(|error| typed_error(CODE_INVALID_ARGUMENT, error.to_string(), JsonValue::Null))
+}

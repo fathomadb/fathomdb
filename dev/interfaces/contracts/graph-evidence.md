@@ -118,3 +118,61 @@ evidence wrappers retain their existing argument-validation order.
 No scoring-policy authority token or new governed operation is introduced.
 Receipt/winner identities describe only eligible returned records and exact
 scored bodies. See [CE contract](search-filter.md#6-opt-in-ce-observations-and-sampled-windows-0837).
+
+## Stateless exact evidence packaging (0.8.37 candidate)
+
+`pack_evidence(inputs, options)` / `packEvidence(inputs, options)` renders
+caller-supplied successful `ResolvedEvidenceV1` values without an engine handle.
+Each `EvidencePackInput` pairs its original opaque reference with resolved data
+and an optional canonical-source `SourceLocator` selection contained in the
+resolved locator. Resolve under the desired authority first: structural checks
+cannot authenticate fabricated data or detect subsequent erasure/revocation.
+Refused resolver slots retain nondisclosing refusal and must not become content.
+
+`EvidencePackOptions.budget_bytes` (`budgetBytes`) is required in `1..=65536`.
+The cap covers the entire rendered UTF-8 string: each whole selected source span
+is framed as `[eN]\n`, blocks join with `\n\n`, and no trailing separator is
+added. Labels use original one-based input positions, so omissions leave gaps.
+Selection order and duplicate arity survive. Oversized spans produce positional
+`budget_exceeded` entries; empty spans produce `empty_span`; later fitting slots
+are still considered. No clipping, normalization, rewriting or source escaping
+occurs. Empty input returns empty text and a zero byte count.
+
+`EvidencePack` returns `text`, `bytes_used` and `entries`. Emitted entries carry
+`input_index`, generated label, original ref, artifact/source/version/revision
+identities, full canonical-source SHA-256, canonical-source start/end bytes and
+rendered-excerpt start/end bytes. Omitted entries carry only status/index.
+All ranges are half-open UTF-8 bytes. Machine metadata is separate from rendered
+text; callers embedding it in prompts must count those bytes too. Source text
+containing fake labels has no mapping authority: use structured entries.
+
+Fixed per-call admission is 50 raw slots, 8MiB aggregate canonical bodies,
+8MiB combined supplied evidence/CE-body text, 256KiB ref/identity metadata,
+512KiB serialized source-map metadata and 128MiB private serialized transport.
+Duplicates count toward admission. Bounded iteration and decoded-size checks
+precede extra cloning/hash work. Properties/dependencies/explanations are not
+copied into the helper wire. These bounds make no process-RSS or constant-runtime
+promise. Invalid budget, oversized input or source hash/locator/text/selection
+inconsistency refuses the whole call as `InvalidArgument`, even if that item
+would be omitted for rendering. Existing `pack_context` keeps its scalar budget
+and separate framing contract.
+
+`map_ce_winner_to_evidence(hit, observation, sidecar, resolved)` /
+`mapCeWinnerToEvidence(...)` returns `CeEvidenceMapping`: `mapped` with canonical
+source coordinates, or `unmappable` with `winner_unavailable`,
+`identity_mismatch`, `body_hash_mismatch`, `body_mismatch` or
+`invalid_winner_span`. It checks measured status, finite scores, positional/public
+record identity, sidecar/resolved artifact revision and exact hit-body SHA-256.
+The hit body must equal resolved evidence text byte-for-byte; only then can CE
+body offsets compose with the source locator. Derived summaries/facts may be
+unmappable. No substring heuristic or silent whole-source substitution occurs.
+CE `record_version` remains opaque, separate from artifact revision identity.
+Malformed/oversized inputs refuse `InvalidArgument`; neither helper grants new
+authority. No model is loaded or called.
+
+Rust source coordinates are `u64`; new Python output coordinates are `int`;
+TypeScript and private JSON use canonical decimal strings. Existing Python
+`SourceLocator` input offsets also use decimal strings, requiring explicit
+conversion from new mapping outputs. Rust/Python use snake_case and TypeScript
+camelCase. MCP intentionally adds no tool or mode: fetch omits the locator and
+may shorten bodies, so its records are unsuitable as exact helper input.

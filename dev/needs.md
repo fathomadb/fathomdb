@@ -263,3 +263,10 @@ systems:
 - SQLite vector extensions exist specifically to enable local-first ANN search
   without external services; this reinforces the "offline + embedded" posture.
   See sqlite-vec overview: <https://builders.mozilla.org/project/sqlite-vec/>
+
+## 0.8.37 exact evidence packaging need
+
+**N37-EVIDENCE:** SDK callers need bounded prompt excerpts whose rendered bytes
+map exactly to immutable resolved source revision/ranges, without confusing
+presentation labels, CE artifact-body spans or packaging with authorization or
+answer quality. The stateless helper remains independent of grouped retrieval.

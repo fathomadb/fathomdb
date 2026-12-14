@@ -167,8 +167,19 @@ class ParityValidatorTests(unittest.TestCase):
         ) as handle:
             companion = json.load(handle)
         checker.validate_contract(signed, companion)
-        self.assertEqual(len(signed["allowlist"]), 101)
-        self.assertEqual(len(checker.live_canonical_ids(companion)), 61)
+        self.assertEqual(len(signed["allowlist"]), 105)
+        self.assertEqual(len(checker.live_canonical_ids(companion)), 63)
+        rows = {row["id"]: row for row in companion["operations"]}
+        for snake, camel in (
+            ("pack_evidence", "packEvidence"),
+            ("map_ce_winner_to_evidence", "mapCeWinnerToEvidence"),
+        ):
+            self.assertEqual(rows[snake], {
+                "id": snake, "state": "live", "signed_members": [snake, camel],
+                "python": endpoint("package", snake),
+                "typescript": endpoint("package", camel),
+                "rust": endpoint("package", snake),
+            })
 
     def test_one_sided_removal_fails(self) -> None:
         self.assert_observed_invalid(
@@ -364,7 +375,9 @@ class RustSdkObserverTests(unittest.TestCase):
             checker.validate_observed(companion, "rust", observed),
             checker.live_canonical_ids(companion),
         )
-        self.assertEqual(len(observed), 61)
+        self.assertEqual(len(observed), 63)
+        self.assertIn("package:pack_evidence", observed)
+        self.assertIn("package:map_ce_winner_to_evidence", observed)
 
     def test_cli_observes_rust_crate(self) -> None:
         self.assertEqual(checker.main(["--binding", "rust", "--rust-crate", str(RUST_SDK)]), 0)

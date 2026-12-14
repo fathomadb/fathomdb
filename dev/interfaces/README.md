@@ -8,8 +8,8 @@ status: ACTIVE
 
 # Interface Contracts
 
-Canonical internal contracts for FathomDB `0.8.36` (Schema `41`, `61` live
-governed SDK operations / `101` allowlist members, `49` shared error classes =
+Canonical internal contracts for the `0.8.37` source candidate (Schema `41`, `63` live
+governed SDK operations / `105` allowlist members, `49` shared error classes =
 `1` base + `48` leaf, `20` CLI doctor verbs).
 Shared semantics live once under [`contracts/`](contracts/open-config.md);
 language files carry only per-language spelling, type mapping, and runtime

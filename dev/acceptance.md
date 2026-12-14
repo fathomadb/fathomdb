@@ -29,8 +29,8 @@ authoritative:
   per `ADR-0.8.26 #55` and `ADR-0.8.34 #104`.
 - **`AC-079` (governed surface allowlist):** The original `30`-member `0.6.0`
   allowlist baseline is superseded by `scripts/governed-surface-pin.json`
-  (`99` allowlist members / `60` live governed operations under `ADR-0.8.34
-  #104`).
+  (`105` allowlist members / `63` live governed operations under owner-approved
+  G2-S40A seq-429, with the exact two-package-helper surface reviewed before RED).
 
 Format:
 
@@ -1465,3 +1465,17 @@ in GPU compute processes.
 observations for each binding, bound to the installed artifact digests.
 **Fixture:** trusted CUDA runner with a selected-device UUID and explicit CPU
 policy for Python and npm consumers.
+
+## 0.8.37 exact evidence packaging acceptance
+
+| Criterion | Requirement | Witness |
+| --- | --- | --- |
+| AC37-EVIDENCE-MAP | R37-EVIDENCE | `exact_utf8_span_and_framing_are_in_the_byte_budget`; `property_unicode_source_and_rendered_map_roundtrip` |
+| AC37-EVIDENCE-BUDGET | R37-EVIDENCE-BUDGET | `omit_whole_spans_continue_later_and_keep_positional_duplicate_labels`; `hard_arity_identity_and_body_admission_is_not_render_admission`; `closed_json_codec_keeps_decimal_source_offsets_and_refuses_bad_types` |
+| AC37-EVIDENCE-RESOLVE | R37-EVIDENCE-AUTH | `real_db_authorized_frozen_duplicate_resolution_then_erasure_refusal`; `real_derived_source_mapping_and_foreign_frozen_authority_are_separate` |
+| AC37-EVIDENCE-CE-MAP | R37-EVIDENCE-CE | `ce_mapping_translates_only_exact_resolved_source_bytes`; `ce_metadata_admission_includes_winner_hash_even_for_unmappable_inputs` |
+
+Rust witnesses live in `fathomdb-engine/tests/slice40a_evidence_pack.rs`;
+Python `test_slice40a_evidence_pack.py` and TypeScript
+`slice40a-evidence-pack.test.ts` exercise owned native SDK parity and real DBs.
+No attribution, grounding, latency or RSS improvement follows from these tests.

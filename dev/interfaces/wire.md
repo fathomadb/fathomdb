@@ -154,3 +154,15 @@ Across cross-SDK V1 JSON objects (`schemaVersion: 1`):
   `actuation_receipt_source_refs.ndjson`) and opt-in `--include-vectors` (packed little-endian
   uncentered `vectors.f32.bin`, `vector_rows.ndjson`, `vector_spans.ndjson`, and content-free
   `embed_probe.ndjson`; strictly omits `embedding_bin` and `mean_vec`).
+
+## Stateless evidence helper transport (0.8.37 candidate)
+
+The two private JSON bridges carry only the source identity/body/locator fields
+used by `pack_evidence` and `map_ce_winner_to_evidence`; unrelated resolved
+properties/dependencies are not serialized. Unknown fields and invalid numeric
+representations refuse. Source coordinates use canonical unsigned decimal u64
+strings, preserving zero; bounded counts/rendered byte coordinates use JSON
+integers. Input and output source-map semantics are owned by
+[graph-evidence](contracts/graph-evidence.md#stateless-exact-evidence-packaging-0837-candidate).
+No stored schema, frozen authority token, evidence reference grammar or MCP
+wire operation changes.

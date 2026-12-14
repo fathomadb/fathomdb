@@ -283,3 +283,18 @@ external-database exit path, and `fathomdb-inspector`.
 | Surface / Layer | What gets tested | How it gets tested (canonical commands & suites) | Execution tier |
 | --- | --- | --- | --- |
 | Benchmark runner, 4 drivers & scoreboards (`R35-01`, `R35-02`) | `sdk.experiment.v2` / `competitive.experiment.v3` schema validation, 2-root identical-treatment-hash repeatability, 60-op SDK vs. 9-tool MCP driver parity, cross-platform RSS, `$0` dry-run + `<= $50` budget guard, and paired bootstrap 95% CIs | `.venv/bin/python -m pytest tests/experiments/test_sdk_benchmark.py tests/experiments/test_sdk_benchmark_v2.py tests/experiments/test_competitive_runner.py tests/experiments/test_competitive_runner_v3.py tests/experiments/test_sdk_python_driver.py tests/experiments/test_sdk_typescript_driver.py tests/experiments/test_mcp_agent_loop.py tests/experiments/test_sdk_registry.py tests/experiments/test_sdk_scoreboard.py`; `cargo test --offline --manifest-path experiments/sdk_drivers/rust/Cargo.toml` | `scripts/agent-test.sh` (`test-program-experiment-harness`, `test-rust-benchmark-driver`) + `.github/workflows/ci.yml` (`verify-fast`) |
+
+## 0.8.37 exact evidence helper verification
+
+`AC37-EVIDENCE-MAP`, `AC37-EVIDENCE-BUDGET`, `AC37-EVIDENCE-RESOLVE` and
+`AC37-EVIDENCE-CE-MAP` run in
+`src/rust/crates/fathomdb-engine/tests/slice40a_evidence_pack.rs` (Unicode
+property tests and real databases), application SDK
+`src/rust/crates/fathomdb-sdk/tests/slice40a_evidence_pack.rs`, Python
+`src/python/tests/test_slice40a_evidence_pack.py` (Hypothesis), and TypeScript
+`src/ts/tests/slice40a-evidence-pack.test.ts`. Exact additive declaration/stub
+and live-operation conformance remain under the existing SDK parity gates.
+Test IDs are enumerated in [acceptance](acceptance.md#0837-exact-evidence-packaging-acceptance).
+Scoped evidence and final clean candidate/native provenance live in the Slice40A
+verification receipt; source/full-workspace qualification remains distinct from
+these test results. No quality campaign is required for mechanical acceptance.

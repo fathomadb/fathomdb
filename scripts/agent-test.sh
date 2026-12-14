@@ -486,8 +486,7 @@ if [ -n "$python_bin" ] && "$python_bin" -c 'import pytest' >/dev/null 2>&1; the
     tests/experiments/test_slice25_mcp_driver.py
     tests/experiments/test_slice30_ws2.py
     tests/experiments/test_slice35_virtual_mutation_audit.py
-    tests/experiments/test_slice40_ws2.py
-    experiments/tests/test_slice60_checkpoints.py)
+    tests/experiments/test_slice40_ws2.py)
 else
   experiment_track_runner_skip_reason="pytest not installed"
 fi
@@ -504,7 +503,8 @@ if [ -n "$python_bin" ] && "$python_bin" -c 'import pytest, fathomdb' >/dev/null
     tests/experiments/test_slice25_ws1.py
     tests/experiments/test_slice25_python_driver.py
     tests/experiments/test_slice30_ws1.py
-    tests/experiments/test_slice40_ws1.py)
+    tests/experiments/test_slice40_ws1.py
+    experiments/tests/test_slice60_checkpoints.py)
 else
   experiment_native_runner_skip_reason="pytest or fathomdb wheel not installed"
 fi

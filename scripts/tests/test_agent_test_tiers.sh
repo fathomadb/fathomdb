@@ -272,6 +272,46 @@ expect_group_labels python "test-program-experiment-native test-python test-pyth
 expect_group_labels ts "test-ts test-napi-build-hermetic-executable"
 expect_group_labels heavy-slices "test-heavy-engine-slice-suites test-heavy-sdk-slice-suites test-slice30-g-cli test-tegra-node-early-cuinit test-slice45-fuse-enospc-hardlink test-slice45-lifecycle-soak"
 
+if python3 - "$REPO_ROOT" "$AGENT_TEST" <<'PY'
+import ast, pathlib, re, sys
+
+root = pathlib.Path(sys.argv[1])
+text = pathlib.Path(sys.argv[2]).read_text()
+
+fast_match = re.search(r"experiment_track_runner_command=\(([^)]+)\)", text, re.S)
+native_match = re.search(r"experiment_native_runner_command=\(([^)]+)\)", text, re.S)
+assert fast_match and native_match, "missing experiment runner arrays in scripts/agent-test.sh"
+
+fast_files = [tok for tok in fast_match.group(1).split() if tok.endswith(".py")]
+native_files = [tok for tok in native_match.group(1).split() if tok.endswith(".py")]
+
+offenders = []
+for rel in fast_files:
+    tree = ast.parse((root / rel).read_text())
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            mods = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            mods = [node.module]
+        else:
+            continue
+        if any(m == "fathomdb" or m.startswith("fathomdb.") for m in mods):
+            offenders.append(rel)
+            break
+
+if offenders:
+    print(f"fast experiment suite imports native fathomdb: {offenders}", file=sys.stderr)
+    sys.exit(1)
+if "experiments/tests/test_slice60_checkpoints.py" not in native_files:
+    print("experiments/tests/test_slice60_checkpoints.py missing from experiment_native_runner_command", file=sys.stderr)
+    sys.exit(1)
+PY
+then
+  pass "fast experiment suite has zero native fathomdb imports and Slice 60 checkpoints run in heavy python native suite"
+else
+  fail "fast experiment suite must not import native fathomdb (native experiment tests belong in test-program-experiment-native)"
+fi
+
 if [ "$FAILED" -gt 0 ]; then
   printf '\n%d test(s) failed\n' "$FAILED" >&2
   exit 1

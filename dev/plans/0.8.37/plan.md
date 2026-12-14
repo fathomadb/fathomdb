@@ -165,9 +165,9 @@ pre-publish cross-OS CI readiness, holding actual `v0.8.37` tag push, registry
 publish, and Docs Pages deployment for owner review (`publication_authorized: false`).
 
 <!-- BEGIN GENERATED release-state:0.8.37:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 50** (`PRECOMPUTED-QUERY`) — Compatible no-provider query-vector input
+**IMMEDIATE NEXT: Slice 60** (`MEASUREMENT-CHECKPOINTS`) — Adapter-first graph, claim evaluations, 10k/300s and standalone int8 measurements
 
-**Remaining ladder:** 50 → 60 → 70.<!-- END GENERATED release-state:0.8.37:plan-immediate-next -->
+**Remaining ladder:** 60 → 70.<!-- END GENERATED release-state:0.8.37:plan-immediate-next -->
 
 ## Subsequent slice plan locks — seq-427
 

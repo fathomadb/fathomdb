@@ -1,6 +1,6 @@
 {
   "release": "0.8.37",
-  "release_kind": "Slices 10/20/30/40 (40A+40B) complete locally on dev/0.8.37; Slices 50/60/70 authorized through pre-publish CI readiness (seq-436); actual publish/tag held.",
+  "release_kind": "Slices 10/20/30/40/50 complete locally on dev/0.8.37; Slices 60/70 authorized through pre-publish CI readiness (seq-436); actual publish/tag held.",
   "board": "dev/plans/runs/STATUS-0.8.37.md",
   "plan": "dev/plans/0.8.37/plan.md",
   "master": "dev/plans/0.8.37/plan.md",
@@ -79,12 +79,15 @@
       "depends_on": [
         10
       ],
-      "status": "IN_PROGRESS",
+      "status": "COMPLETE_ON_RELEASE_BRANCH",
       "design_refs": [
         "dev/plans/0.8.37/plan.md",
         "dev/plans/0.8.37/research/cpu-audit.md",
-        "dev/plans/0.8.37/slice-50/plan.md"
-      ]
+        "dev/plans/0.8.37/slice-50/plan.md",
+        "dev/plans/0.8.37/slice-50/design.md",
+        "dev/plans/0.8.37/slice-50/status.md"
+      ],
+      "sha": "f0f2579110b1c331ac108cfb686a2f627d691427"
     },
     {
       "slice": 60,
@@ -96,7 +99,7 @@
         30,
         40
       ],
-      "status": "NOT_STARTED",
+      "status": "IN_PROGRESS",
       "design_refs": [
         "dev/plans/0.8.37/plan.md",
         "dev/plans/0.8.37/prework/gate-1-amendment-analysis.md",
@@ -123,11 +126,10 @@
   ],
   "landed": [],
   "remaining_ladder": [
-    50,
     60,
     70
   ],
-  "next_slice": 50,
+  "next_slice": 60,
   "decisions": {
     "ruled": [
       {
@@ -711,5 +713,23 @@
     "after_slice": 40,
     "source": "dev/steward/steward-ledger.jsonl seq-436",
     "reason": "Lifted by owner seq-436 to complete Slices 50/60/70 through pre-publish readiness; actual publish/tag remains held."
+  },
+  "slice50_execution": {
+    "approval": "dev/steward/steward-ledger.jsonl seq-421, seq-436",
+    "status": "COMPLETE_ON_RELEASE_BRANCH",
+    "design_lock": "dev/plans/0.8.37/slice-50/design.md",
+    "status_doc": "dev/plans/0.8.37/slice-50/status.md",
+    "qualified_sha": "b6ed2199a43a425071331f4b3826ab6a7faefc56",
+    "landed_sha": "f0f2579110b1c331ac108cfb686a2f627d691427",
+    "landing_record": "dev/steward/steward-ledger.jsonl seq-437",
+    "full_gate_log": "/mnt/data/fathomdb/0.8.37/slice-50-qualification/b6ed2199a43a425071331f4b3826ab6a7faefc56/verifier/rawverify.log",
+    "full_gate_exit_code": 0,
+    "full_gate_suites": "69_PASS_1_CANONICAL_SKIP_0_FAIL_0_EXCLUDED",
+    "full_gate_elapsed_seconds": 1791,
+    "low_core_concurrency": "PASS_3X2_CPUS_0_1",
+    "pilot_receipt": "/mnt/data/fathomdb/0.8.37/slice-50-qualification/b6ed2199a43a425071331f4b3826ab6a7faefc56/pilot.json",
+    "paid_usd": 0,
+    "qualification_platform": "LINUX_CPU",
+    "publication_authorized": false
   }
 }

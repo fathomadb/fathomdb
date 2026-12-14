@@ -260,6 +260,24 @@
         "source": "dev/steward/steward-ledger.jsonl seq-430",
         "topic": "At-least-one entity declaration, truthful vector exhaustion, active-only CPV grouping; remove JSON/history rewrites; preserve independent40A landing and requested worktree cleanup",
         "execution_authorized": true
+      },
+      {
+        "id": "STOP-AFTER-S40",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-431",
+        "topic": "Pause after both40A and40B complete verification, independent review, dev/0.8.37 integration and corresponding worktree cleanup; do not start Slice50 or later",
+        "adds_budget_or_full_run_exception": false,
+        "publication_authorized": false
+      },
+      {
+        "id": "G2-S40A-REPLACEMENT-FULL",
+        "status": "RULED",
+        "topic": "One replacement40A full run <=60wall minutes CPU/$0 within existing4hour verification cap; commit/merge frozen baseline, owned PATH, pause heavy40B, detached supervisor and exact exit receipts required",
+        "record": "dev/plans/0.8.37/slice-40/40a-contract.md",
+        "execution_authorized": true,
+        "halts_feature_work": false,
+        "halts_full_verification": false,
+        "source": "dev/steward/steward-ledger.jsonl seq-432"
       }
     ],
     "unruled": []
@@ -512,17 +530,30 @@
     "independently_closable": true,
     "publication_authorized": false,
     "40A": {
-      "status": "APPROVED_CLEAN_FEATURE_NATIVE_SETUP_THEN_FULL_VERIFY",
+      "status": "REPLACEMENT_APPROVED_PRELAUNCH_GUARDS",
       "engineering_hours": 40,
       "campaign_wall_seconds": 900,
       "verification_wall_seconds": 14400,
       "paid_usd": 0,
       "branch": "llm/0.8.37-s40a",
       "worktree": "/home/coreyt/.codex/worktrees/s40a/fathomdb",
-      "feature_sha": "468744b8f0504b4fc75a9e8e01903ea14f238134"
+      "feature_sha": "468744b8f0504b4fc75a9e8e01903ea14f238134",
+      "full_attempt1": "dev/plans/0.8.37/slice-40/40a-full-attempt1.json",
+      "full_candidate_count_used": 1,
+      "full_gate_pass": false,
+      "cleanup_pending_verified_merge": true,
+      "qualification_repair_sha": "da7b97fc7fb6b2e604c8e107ccc56de5a911e63e",
+      "product_source_unchanged_from_c1": true,
+      "estimated_verification_minutes_remaining": 120,
+      "replacement_full_run_authorized": true,
+      "replacement_approval": "dev/steward/steward-ledger.jsonl seq-432",
+      "replacement_full_run_max_wall_seconds": 3600,
+      "replacement_full_runs_authorized": 1,
+      "maximum_full_candidates": 2,
+      "heavy_40B_paused": true
     },
     "40B": {
-      "status": "AMENDMENT_REVIEW_APPROVED_READY_RESUME_RED",
+      "status": "HEAVY_BUILDS_TESTS_PAUSED_FOR_40A_REPLACEMENT_GATE",
       "engineering_hours": 64,
       "policy_lock_checkpoint_hours": 16,
       "policy_lock_status": "AMENDED_POLICY_APPROVED_BEFORE_MORE_RUNTIME",
@@ -543,12 +574,27 @@
       "key_authority": "canonical_property_values",
       "declaration_rule": "AT_LEAST_ONE_REACHABLE_FILTERABLE_CLASS",
       "vector_domain_status": "PUBLIC_TRUTHFUL_BOOLEAN_AND_STOP_REASON",
-      "amendment_review": "dev/plans/0.8.37/slice-40/40b-amendment-review.md"
+      "amendment_review": "dev/plans/0.8.37/slice-40/40b-amendment-review.md",
+      "private_core_checkpoint_sha": "949b8f80c0a276a57dbaf57daa274ab02b9a9b9f",
+      "private_checkpoint_integratable": false,
+      "full_gate_pass": false,
+      "cleanup_pending_verified_merge": true
     },
     "cleanup_after_merge": [
       "/home/coreyt/.codex/worktrees/s40a/fathomdb",
       "/home/coreyt/.codex/worktrees/s40b/fathomdb"
     ],
-    "owner_requested_slice50plus_worktree_root": "/mnt/data/worktrees"
+    "owner_requested_slice50plus_worktree_root": "/mnt/data/worktrees",
+    "pause_after_completion": {
+      "owner_source": "dev/steward/steward-ledger.jsonl seq-431",
+      "required": true,
+      "conditions": [
+        "40A verified and merged",
+        "40B verified and merged",
+        "corresponding worktrees removed"
+      ],
+      "later_slice_execution_authorized": false,
+      "status": "PENDING_BOTH_SUBSLICES_COMPLETE"
+    }
   }
 }

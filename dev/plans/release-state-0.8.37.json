@@ -1,7 +1,7 @@
 {
   "release": "0.8.37",
   "public_docs_target_release": "0.8.37",
-  "release_kind": "Slices 10/20/30/40/50/60 complete locally on dev/0.8.37; Slice 70 qualification, deep alignment, and pre-publish CI readiness in progress (seq-436); actual publish/tag held.",
+  "release_kind": "All slices (10/20/30/40/50/60/70) complete and locally qualified on dev/0.8.37 (PREP_COMPLETE_PUBLISH_HELD); publication and v0.8.37 tag push held for owner review (seq-436, seq-439).",
   "board": "dev/plans/runs/STATUS-0.8.37.md",
   "plan": "dev/plans/0.8.37/plan.md",
   "master": "dev/plans/0.8.37/plan.md",
@@ -124,11 +124,16 @@
         50,
         60
       ],
-      "status": "IN_PROGRESS",
+      "status": "PREP_COMPLETE_PUBLISH_HELD",
       "design_refs": [
         "dev/plans/0.8.37/plan.md",
-        "dev/plans/0.8.37/slice-70/plan.md"
-      ]
+        "dev/plans/0.8.37/slice-70/plan.md",
+        "dev/plans/0.8.37/slice-70/version-inventory.md",
+        "dev/plans/0.8.37/slice-70/alignment-table.md",
+        "dev/plans/0.8.37/slice-70/cuda-review-closure.md",
+        "dev/plans/0.8.37/slice-70/status.md"
+      ],
+      "sha": "1df233b0b919bd628b686974bc8606c5eb0d81c0"
     }
   ],
   "landed": [],
@@ -764,5 +769,30 @@
       "60D": "data/0.8.37/slice-60/60d-unavailable-receipt.json"
     },
     "publication_authorized": false
+  },
+  "publication_authorized": false,
+  "pages_publication_authorized": false,
+  "slice70_execution": {
+    "approval": "dev/steward/steward-ledger.jsonl seq-436",
+    "status": "PREP_COMPLETE_PUBLISH_HELD",
+    "qualified_sha": "b23eca3987d54658c77819cd52aa0d532315e0cc",
+    "landed_sha": "1df233b0b919bd628b686974bc8606c5eb0d81c0",
+    "landing_record": "dev/steward/steward-ledger.jsonl seq-439",
+    "version_inventory": "dev/plans/0.8.37/slice-70/version-inventory.md",
+    "alignment_table": "dev/plans/0.8.37/slice-70/alignment-table.md",
+    "cuda_review_closure": "dev/plans/0.8.37/slice-70/cuda-review-closure.md",
+    "status_doc": "dev/plans/0.8.37/slice-70/status.md",
+    "dedicated_alignment_review": "APPROVE_808b6b10_AT_3077a5431",
+    "full_gate_log": "/mnt/data/fathomdb/0.8.37/slice-70-qualification/b23eca3987d54658c77819cd52aa0d532315e0cc/verifier/rawverify.log",
+    "full_gate_exit_code": 0,
+    "full_gate_suites": "69_PASS_1_CANONICAL_SKIP_0_FAIL_0_EXCLUDED",
+    "full_gate_elapsed_seconds": 2156,
+    "low_core_concurrency": "PASS_3X2_CPUS_0_1",
+    "local_release_dry_run": "PASS_5_OF_5",
+    "pinned_override_rot": "PASS",
+    "mkdocs_strict": "PASS",
+    "cuda_13_disposition": "DEFER_TO_FUTURE_RELEASE_PENDING_OWNER_RATIFICATION",
+    "publication_authorized": false,
+    "pages_publication_authorized": false
   }
 }

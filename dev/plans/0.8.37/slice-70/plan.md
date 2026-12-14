@@ -1,6 +1,6 @@
 ---
 title: FathomDB 0.8.37 Slice 70 integrated qualification and deep alignment
-status: PROPOSED
+status: APPROVED
 target_release: 0.8.37
 date: 2026-12-13
 ---

@@ -1,0 +1,665 @@
+{
+  "schema": "fathomdb.slice40a-independent-full-verification/v1",
+  "candidate": "468744b8f0504b4fc75a9e8e01903ea14f238134",
+  "verdict": "NONPASS",
+  "execution": {
+    "candidate": "468744b8f0504b4fc75a9e8e01903ea14f238134",
+    "source_tree": "28745d23f0048b0e0eef4dadcaf22786d67d2096",
+    "command": [
+      "timeout",
+      "--signal=TERM",
+      "--kill-after=30s",
+      "3600",
+      "./scripts/agent-verify.sh"
+    ],
+    "cwd": "/home/coreyt/.codex/worktrees/s40a/fathomdb",
+    "log": "/tmp/fathomdb-s40a-full-verification.log",
+    "started_utc": "2026-12-13T22:55:31.234194+00:00",
+    "initial_status": "clean",
+    "prior_hook_receipt": null,
+    "environment": {
+      "PATH": "/home/coreyt/.npm/_npx/4800619c973b6eed/node_modules/.bin:/home/coreyt/.npm/_npx/233bbb60a145b4e3/node_modules/node-linux-x64/bin:/home/coreyt/.local/bin:/home/coreyt/.codex/tmp/arg0-linux/codex-arg0pK4zrT:/home/coreyt/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override:/home/coreyt/.local/bin:/home/coreyt/.fly/bin:/usr/local/go/bin:/home/coreyt/.nvm/versions/node/v26.8.2/bin:/home/coreyt/.cargo/bin:/home/coreyt/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin:/snap/bin:/home/coreyt/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/fallback:/usr/lib/chatgpt/resources",
+      "CARGO_TARGET_DIR": "/mnt/data/worktrees/s40a-target",
+      "CARGO_PROFILE_DEV_DEBUG": "0",
+      "CARGO_BUILD_JOBS": "4",
+      "AGENT_VERBOSE": "1"
+    },
+    "tools": {
+      "node": "v26.13.1",
+      "npm": "11.20.0",
+      "rustc": "rustc 1.95.0 (59807616e 2026-04-14)",
+      "cargo": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)"
+    },
+    "pid": 2322765,
+    "process_group": 2322765,
+    "supervisor_recovery": {
+      "original_exec_session_exit_code": 143,
+      "original_gate_survived": true,
+      "method": "read-only strace of original timeout process exit_group; no gate restart or child tracing",
+      "started_utc": "2026-12-13T23:33:53.162850+00:00",
+      "trace": "/tmp/fathomdb-s40a-original-timeout-exit.strace",
+      "strace_exit_code": 1,
+      "trace_text": "",
+      "attachment_result": "OS denied PTRACE_SEIZE; no attachment, no signal, no gate mutation; actual gate exit will remain unknown unless directly observed"
+    },
+    "exit_code": null,
+    "exit_code_known": false,
+    "exit_code_reason": "Outer supervisor exited143 before reaping original detached gate. Original gate completed; OS exit not obtained. No inference made.",
+    "canonical_outcome": "NONPASS",
+    "canonical_final_marker": "FAIL verify at step=test tier=all (2494868ms elapsed)",
+    "elapsed_seconds": 2494.868,
+    "elapsed_method": "canonical unchanged verifier monotonic elapsed marker; OS wait status unavailable",
+    "completion_observed_utc": "2026-12-13T23:38:07.748599+00:00",
+    "final_head": "468744b8f0504b4fc75a9e8e01903ea14f238134",
+    "final_status": "",
+    "log_sha256": "949b477b3cec33a6722f549462acdce1dba7483acf62fc4b55fcbb363bd50222",
+    "owned_process_group_empty": true,
+    "artifact_watchers_stopped": true
+  },
+  "test_suites": {
+    "registered": 70,
+    "ran": 68,
+    "passed": 62,
+    "failed": 6,
+    "skipped": 2,
+    "excluded": 0
+  },
+  "suite_results": [
+    {
+      "state": "PASS",
+      "label": "test-slice30-measurement-tools",
+      "exit_code": 0,
+      "elapsed": "115069ms"
+    },
+    {
+      "state": "FAIL",
+      "label": "test-release-publish-and-smoke",
+      "exit_code": 1,
+      "elapsed": "101117ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-worktree-consolidator",
+      "exit_code": 0,
+      "elapsed": "28983ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-windows-wal-attribution-ci-job",
+      "exit_code": 0,
+      "elapsed": "3737ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-gitleaks-guards",
+      "exit_code": 0,
+      "elapsed": "6577ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-set-version",
+      "exit_code": 0,
+      "elapsed": "7638ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-release-version-surfaces",
+      "exit_code": 0,
+      "elapsed": "49ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-agent-test-tiers",
+      "exit_code": 0,
+      "elapsed": "4472ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-agent-test-collect-all",
+      "exit_code": 0,
+      "elapsed": "1593ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-cargo-publish-if-new",
+      "exit_code": 0,
+      "elapsed": "963ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-check-architecture-authority",
+      "exit_code": 0,
+      "elapsed": "1260ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-check-c1-conformance",
+      "exit_code": 0,
+      "elapsed": "40391ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-check-transcript-hygiene",
+      "exit_code": 0,
+      "elapsed": "5869ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-ci-skip-message-warning",
+      "exit_code": 0,
+      "elapsed": "58ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-staged-ledger-sidecar",
+      "exit_code": 0,
+      "elapsed": "590ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-slice73-windows-napi-ci",
+      "exit_code": 0,
+      "elapsed": "1304ms"
+    },
+    {
+      "state": "PASS",
+      "label": "check-test-target-coverage",
+      "exit_code": 0,
+      "elapsed": "642ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-test-targets",
+      "exit_code": 0,
+      "elapsed": "753ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-track-runner",
+      "exit_code": 0,
+      "elapsed": "2810ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-check-release-state-views",
+      "exit_code": 0,
+      "elapsed": "9787ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-slice130-build-modes",
+      "exit_code": 0,
+      "elapsed": "52ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-rust-workspace-gate",
+      "exit_code": 0,
+      "elapsed": "172ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-ci-rust-workspace-gate",
+      "exit_code": 0,
+      "elapsed": "901ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-default-embedder-ci-contract",
+      "exit_code": 0,
+      "elapsed": "20ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-python-artifact-gate-contract",
+      "exit_code": 0,
+      "elapsed": "164ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-windows-wal-diagnosis-ci-job",
+      "exit_code": 0,
+      "elapsed": "456ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-md-generators",
+      "exit_code": 0,
+      "elapsed": "818ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-bootstrap-heavy",
+      "exit_code": 0,
+      "elapsed": "492ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-napi-build-hermetic",
+      "exit_code": 0,
+      "elapsed": "159ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-cuda-cpu-nonuse",
+      "exit_code": 0,
+      "elapsed": "983ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-python-wheel-contents",
+      "exit_code": 0,
+      "elapsed": "485ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-slice100-checkpoint-operator",
+      "exit_code": 0,
+      "elapsed": "964ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-postgres-pgvector-parity-offline",
+      "exit_code": 0,
+      "elapsed": "50ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-agent-remeasure",
+      "exit_code": 0,
+      "elapsed": "1278ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-setup-python-owned",
+      "exit_code": 0,
+      "elapsed": "1871ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-bootstrap-venv-selection",
+      "exit_code": 0,
+      "elapsed": "2607ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-toolchain-pins",
+      "exit_code": 0,
+      "elapsed": "957ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-shell-and-env-gates",
+      "exit_code": 0,
+      "elapsed": "24415ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-cuda-toolchain-locks",
+      "exit_code": 0,
+      "elapsed": "19780ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-cuda-release-contracts",
+      "exit_code": 0,
+      "elapsed": "36810ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-tegra-artifact-contracts",
+      "exit_code": 0,
+      "elapsed": "11475ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-tegra-pages-contracts",
+      "exit_code": 0,
+      "elapsed": "4676ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-jetson-pages-ci-shape",
+      "exit_code": 0,
+      "elapsed": "11629ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-ci-workflow-contracts",
+      "exit_code": 0,
+      "elapsed": "19862ms"
+    },
+    {
+      "state": "FAIL",
+      "label": "test-docs-and-plan-contracts",
+      "exit_code": 1,
+      "elapsed": "15929ms"
+    },
+    {
+      "state": "FAIL",
+      "label": "test-governance-pins",
+      "exit_code": 1,
+      "elapsed": "19073ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-security-self-tests",
+      "exit_code": 0,
+      "elapsed": "11551ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-infra-policy-self-tests",
+      "exit_code": 0,
+      "elapsed": "438ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-perf-harness-guards",
+      "exit_code": 0,
+      "elapsed": "487ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-slice140-test-seam-boundary",
+      "exit_code": 0,
+      "elapsed": "82567ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-module-boundary-gate-qualification",
+      "exit_code": 0,
+      "elapsed": "213040ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-slice30-m-cli",
+      "exit_code": 0,
+      "elapsed": "155216ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-slice30-g-feature-boundary",
+      "exit_code": 0,
+      "elapsed": "26335ms"
+    },
+    {
+      "state": "FAIL",
+      "label": "test-program-experiment-harness",
+      "exit_code": 1,
+      "elapsed": "15072ms"
+    },
+    {
+      "state": "FAIL",
+      "label": "test-program-experiment-native",
+      "exit_code": 1,
+      "elapsed": "10398ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-ledgerwatch",
+      "exit_code": 0,
+      "elapsed": "541ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-rust-benchmark-driver",
+      "exit_code": 0,
+      "elapsed": "30036ms"
+    },
+    {
+      "state": "SKIP",
+      "label": "test-surrealdb-competitive-driver",
+      "exit_code": 0,
+      "elapsed": "0ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-rust",
+      "exit_code": 0,
+      "elapsed": "1484540ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-check-low-core-concurrency",
+      "exit_code": 0,
+      "elapsed": "16908ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-heavy-engine-slice-suites",
+      "exit_code": 0,
+      "elapsed": "217436ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-heavy-sdk-slice-suites",
+      "exit_code": 0,
+      "elapsed": "56525ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-slice30-g-cli",
+      "exit_code": 0,
+      "elapsed": "29174ms"
+    },
+    {
+      "state": "FAIL",
+      "label": "test-python",
+      "exit_code": 1,
+      "elapsed": "59677ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-python-native-receipt",
+      "exit_code": 0,
+      "elapsed": "88ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-ts",
+      "exit_code": 0,
+      "elapsed": "59650ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-napi-build-hermetic-executable",
+      "exit_code": 0,
+      "elapsed": "15932ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-tegra-node-early-cuinit",
+      "exit_code": 0,
+      "elapsed": "17ms"
+    },
+    {
+      "state": "SKIP",
+      "label": "test-slice45-fuse-enospc-hardlink",
+      "exit_code": 0,
+      "elapsed": "0ms"
+    },
+    {
+      "state": "PASS",
+      "label": "test-slice45-lifecycle-soak",
+      "exit_code": 0,
+      "elapsed": "21792ms"
+    }
+  ],
+  "failed_suites": [
+    "test-release-publish-and-smoke",
+    "test-docs-and-plan-contracts",
+    "test-governance-pins",
+    "test-program-experiment-harness",
+    "test-program-experiment-native",
+    "test-python"
+  ],
+  "python_test_hook_receipt": {
+    "candidate_sha": "468744b8f0504b4fc75a9e8e01903ea14f238134",
+    "module_path": "/home/coreyt/.codex/worktrees/s40a/fathomdb/src/python/fathomdb/_fathomdb.abi3.so",
+    "module_sha256": "db0ac3db8b1a5bce4176268f9adb1f2bdc4be102202882d024ef2441ea22c5f6",
+    "nonce": "agent-test-2351660",
+    "schema": "fathomdb.python-test-hooks-receipt/v1"
+  },
+  "nonce_validations": [
+    {
+      "stage": "before preservation/identity probes",
+      "exit_code": 0,
+      "stdout": "python-native-receipt: candidate=468744b8f0504b4fc75a9e8e01903ea14f238134 module=/home/coreyt/.codex/worktrees/s40a/fathomdb/src/python/fathomdb/_fathomdb.abi3.so sha256=db0ac3db8b1a5bce4176268f9adb1f2bdc4be102202882d024ef2441ea22c5f6\n",
+      "stderr": ""
+    },
+    {
+      "stage": "after preservation/identity probes",
+      "exit_code": 0,
+      "stdout": "python-native-receipt: candidate=468744b8f0504b4fc75a9e8e01903ea14f238134 module=/home/coreyt/.codex/worktrees/s40a/fathomdb/src/python/fathomdb/_fathomdb.abi3.so sha256=db0ac3db8b1a5bce4176268f9adb1f2bdc4be102202882d024ef2441ea22c5f6\n",
+      "stderr": ""
+    }
+  ],
+  "loaded_identities": {
+    "python_owned": {
+      "wrapper_path": "/home/coreyt/.codex/worktrees/s40a/fathomdb/.venv/lib/python3.12/site-packages/fathomdb",
+      "wrapper_sha256": "4751e3bedc39d8a81a0041ac1d14f00206a5465256c25337f6e93aac34be1af4",
+      "native_path": "/home/coreyt/.codex/worktrees/s40a/fathomdb/.venv/lib/python3.12/site-packages/fathomdb/_fathomdb.abi3.so",
+      "native_sha256": "eb1a90dd0f9c2c1fc71220961af488924242a93c01575a33beb640bc93eada7a",
+      "wrapper_files": 22
+    },
+    "python_source": {
+      "wrapper_path": "/home/coreyt/.codex/worktrees/s40a/fathomdb/src/python/fathomdb",
+      "wrapper_sha256": "4751e3bedc39d8a81a0041ac1d14f00206a5465256c25337f6e93aac34be1af4",
+      "native_path": "/home/coreyt/.codex/worktrees/s40a/fathomdb/src/python/fathomdb/_fathomdb.abi3.so",
+      "native_sha256": "db0ac3db8b1a5bce4176268f9adb1f2bdc4be102202882d024ef2441ea22c5f6",
+      "wrapper_files": 22
+    },
+    "typescript": {
+      "entry": "/home/coreyt/.codex/worktrees/s40a/fathomdb/src/ts/dist/src/index.js",
+      "natives": [
+        {
+          "path": "/home/coreyt/.codex/worktrees/s40a/fathomdb/src/ts/fathomdb.linux-x64-gnu.node",
+          "sha256": "ee3069e65ed7045b34f13d615bf4292b5485c3446d9b76d27230963df96c2cb2"
+        }
+      ],
+      "packEvidence": "function",
+      "mapCeWinnerToEvidence": "function",
+      "artifact_profile": "post-gate production release/default-embedder, rebuilt by test-napi-build-hermetic-executable after TS suite",
+      "suite_artifact": {
+        "path": "/mnt/data/fathomdb/0.8.37/slice-40a-qualification/468744b8f0504b4fc75a9e8e01903ea14f238134/verifier/binaries/fathomdb-test-hooks.node",
+        "sha256": "0ff203a52b2ab77d06c2fe0f9a74a61ce02035b5abf95ddae8008d6e07dab528",
+        "bytes": 83002568,
+        "profile": "debug/test-hooks,default-embedder",
+        "provenance": "canonical npm test build:native:debug and subsequent same-profile hermetic precheck; retained dedicated-target debug artifact, not an in-test hash receipt",
+        "post_run_direct_load": {
+          "exports": [
+            "Engine",
+            "ErasureMaintenance",
+            "ErasurePause",
+            "adminConfigure",
+            "adminConfigureRuntime",
+            "crossedBoundarySince",
+            "decodeRoundBodyJson",
+            "embedBatchCls",
+            "encodeRoundBodyJson",
+            "forcePanicForTest",
+            "forcePanicInAccessorForTest",
+            "graphNeighbors",
+            "mapCeWinnerToEvidenceJson",
+            "packContextJson",
+            "packEvidenceJson",
+            "readCanonicalPage",
+            "readCollection",
+            "readGet",
+            "readGetMany",
+            "readList",
+            "readListFilter",
+            "readMutations",
+            "readOperationalCollectionInfo",
+            "readOperationalCollections",
+            "readOperationalState",
+            "readOperationalStatePage",
+            "readVisibilityState",
+            "releaseModels",
+            "rerank",
+            "searchExpand",
+            "snippetFor"
+          ],
+          "engineHooks": "undefined"
+        }
+      },
+      "wrapper_sha256": "585ff8d6e33cc423aca21c6c0449f180474e4a7fb37e4104c2ffcd34ab31570d",
+      "wrapper_files": 407,
+      "wrapper_digest_algorithm": "experiments.sdk_benchmark wrapper_sha256: sorted relative paths + SHA256 bytes of .js/.ts/.json, excluding node_modules/__pycache__/target"
+    }
+  },
+  "preservation_root": "/mnt/data/fathomdb/0.8.37/slice-40a-qualification/468744b8f0504b4fc75a9e8e01903ea14f238134/verifier",
+  "source_unchanged": true,
+  "budget": {
+    "approved_total_seconds": 14400,
+    "implementer_prior_seconds": 3240,
+    "full_gate_seconds": 2494.868,
+    "remaining_seconds": 8394.771516,
+    "full_attempts": 1,
+    "campaigns": 0,
+    "paid_spend": 0,
+    "verifier_total_wall_seconds": 2765.228484,
+    "method": "4h approved total less54min prior implementer use and conservative verifier wall time through final archival; includes gate, supervision/review and archival"
+  },
+  "limitations": [
+    "This full attempt is an honest NONPASS when any registered suite fails; no aggregate green inferred from successful remaining suites.",
+    "No source/test/gate/ref changes or retries performed by the verifier.",
+    "No all-platform, CUDA, quality, latency or release-publication qualification implied."
+  ],
+  "execution_ownership_released": true,
+  "wheel_native_binding_verified": true,
+  "python_test_result": {
+    "passed": 1905,
+    "failed": 6,
+    "skipped": 37,
+    "elapsed_seconds": 21.0,
+    "failures": "all six unchanged CLI lookup assertions in test_slice50_postgres_exit_and_combine.py:43; no CLI behavior reached"
+  },
+  "typescript_test_result": {
+    "registered": 716,
+    "passed": 708,
+    "failed": 0,
+    "skipped": 8,
+    "elapsed_ms": 12232.493699
+  },
+  "failure_assessment": [
+    {
+      "suite": "test-release-publish-and-smoke",
+      "cause": "A C1 is not descendant of shared dev/0.8.37 baseline840da50dd; consequent Slice30 closure preflight failure",
+      "class": "release metadata/ancestry sequencing"
+    },
+    {
+      "suite": "test-docs-and-plan-contracts",
+      "cause": "scripts/tests/test_generated_public_docs.py:44 current-repository count61 expects actual63",
+      "class": "stale approved-surface census oracle"
+    },
+    {
+      "suite": "test-governance-pins",
+      "cause": "current census/exact accumulated allowlist tests remain101/61 versus105/63; pin falsely names de61 as content commit containing new e5f9 blob",
+      "class": "qualification census/provenance defect"
+    },
+    {
+      "suite": "test-program-experiment-harness",
+      "cause": "two approved pure helpers lack explicit disposition in experiments/sdk_registry.py; strict live-operation coverage refuses drift",
+      "class": "executable registry omission"
+    },
+    {
+      "suite": "test-program-experiment-native",
+      "cause": "same strict experiment registry omission",
+      "class": "executable registry omission"
+    },
+    {
+      "suite": "test-python",
+      "cause": "six tests cannot find CLI: custom CARGO_TARGET_DIR binary exists but approved PATH omits dedicated target/debug and unchanged locator checks repository target/PATH",
+      "class": "owned executor setup"
+    }
+  ],
+  "closure_assessment": "REQUEST_CHANGES: C1 is not qualified for landing/closure. Metadata-only reconciliation cannot address executable registry omission and stale current surface census/provenance predicates. Preserve approved helper src objects, repair reviewed exact qualifications/setup, then present concrete clean candidate and targeted GREEN before requesting owner exception for any additional full attempt. No aggregate green inferred.",
+  "process_release": {
+    "original_group_empty": true,
+    "all_artifact_watchers_ended": true,
+    "checkout_cwd_processes": [],
+    "checked_utc": "2026-12-13T23:41:36.462658+00:00"
+  }
+}

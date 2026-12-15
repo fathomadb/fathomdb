@@ -155,18 +155,24 @@ bump** on `main`. The canonical sequence for either kind of tag:
    `## 0.6.1 - 2026-05-NN`). `verify-release-gates.sh:123` matches
    on this heading.
 4. **Pre-CI README & docs version audit (before pushing to `main` / running
-   cross-OS `ci.yml`):** grep across root `README.md`, `src/python/README.md`,
+   cross-OS `ci.yml`):** run
+   `python3 scripts/release/check-version-pins.py --version <X.Y.Z> --expected-published <PREV>`
+   across root `README.md`, `src/python/README.md`,
    `src/python-cli/README.md`, `src/python-mcp/README.md`, `src/ts/README.md`,
    `src/ts/npm/README.md`, `src/inspector/README.md`, every published
    `src/rust/crates/*/README.md`, and `docs/**/*.md` (excluding historical
-   `docs/release-notes/` and `docs/benchmarks/`) for stale prior-release version
-   pins (`cargo add`, `cargo install`, `pip install`), stale schema-version
-   descriptions, and stale `blob/release/<prev>/` links — while keeping
+   `docs/release-notes/`, `docs/inspector/releases/`, and `docs/benchmarks/`)
+   for stale prior-release version pins (`cargo add`, `cargo install`,
+   `pip install`, `npm install`), stale schema-version descriptions, and stale
+   `blob/release/<prev>/` links — while keeping
    `newest published release: <prev>` and `dev/platform-capabilities.json` at
    `<prev>` until publication completes. Validate with `scripts/agent-lint-md.sh`,
    `scripts/agent-lint-docs.sh`, `scripts/check-public-doc-truth.py`, and
    `mkdocs build --strict` so no extra doc commit is needed between green
-   `ci.yml` and tagging.
+   `ci.yml` and tagging. At closeout after publication, run
+   `bash scripts/release/post-release-closeout.sh --apply --prune-merged`
+   (dry-run first) to fast-forward the primary checkout's `main` and prune clean
+   merged release worktrees.
 5. `bash scripts/release/local-dry-run.sh` — runs the validatable
    subset of `release.yml` on the developer host: gates preflight,
    Axis-E published-API drift guard, workspace build, leaf-crate

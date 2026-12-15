@@ -10,13 +10,21 @@ corruption during FathomDB releases.
   `fathomdb-cli`, npm 5 platform packages + main `fathomdb`, GitHub Releases).
   Never push a `v*` tag without explicit HITL publication authorization.
 - **Audit all crate/package READMEs and `docs/` for version numbering BEFORE
-  pushing to `main` / cross-OS `ci.yml`.** `scripts/check-public-doc-truth.py`
-  does not inspect every `src/rust/crates/*/README.md` or `src/ts/npm/README.md`
-  (which get baked into crates.io and npm tarballs). Before pre-CI push/merge,
-  grep all READMEs and `docs/**/*.md` for stale prior-release install pins
-  (`cargo add`, `cargo install`, `pip install`), schema numbers, and
-  `blob/release/<prev>/` links while retaining `newest published release: <prev>`
-  until publication completes (`dev/design/release.md` § "Pre-tag procedure").
+  pushing to `main` / cross-OS `ci.yml`.** Run
+  `python3 scripts/release/check-version-pins.py --version <X.Y.Z> --expected-published <PREV>`
+  (which complements `scripts/check-public-doc-truth.py` by scanning every
+  `src/rust/crates/*/README.md`, `src/python*/README.md`, `src/ts/{,npm/}README.md`,
+  `src/inspector/README.md`, and non-historical `docs/**/*.md` for stale install
+  pins and `blob/release/<prev>/` links while retaining
+  `newest published release: <prev>` until publication completes;
+  `dev/design/release.md` § "Pre-tag procedure").
+- **Align primary `main` and prune merged release worktrees at closeout.**
+  After post-publish verification lands on `origin/main`, run
+  `bash scripts/release/post-release-closeout.sh --apply --prune-merged`
+  (dry-run first without `--apply`; defaults to the common primary checkout)
+  so fresh sessions never read stale `AGENTS.md` / `dev/agent-memory/` from a
+  lagging primary checkout and merged release worktrees do not accumulate
+  hundreds of GB on `/mnt/data/worktrees/`.
 - **Wait for cross-OS `ci.yml` on `main` before tagging.** Ensure macOS and
   Windows build/runtime checks on the release commit pass before cutting an
   immutable `vX.Y.Z` tag.

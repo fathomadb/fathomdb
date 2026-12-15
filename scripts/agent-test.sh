@@ -227,6 +227,9 @@ run_tier_suite fast test-release-publish-and-smoke bash scripts/lib/run-script-b
   scripts/tests/test_platform_capabilities.sh \
   scripts/tests/test_sqlite_dependency_contract.sh \
   scripts/tests/test_release_current.sh \
+  scripts/tests/test_check_version_pins.py \
+  scripts/tests/test_post_release_closeout.sh \
+  scripts/tests/test_prework_fanout_workflow.py \
   dev/release/tests/cargo_skew.sh \
   dev/release/tests/pip_skew.sh
 

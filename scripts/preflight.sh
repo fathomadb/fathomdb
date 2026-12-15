@@ -77,6 +77,12 @@ MAIN_SHA=""
 if git rev-parse --verify 'origin/main^{commit}' >/dev/null 2>&1; then
   MAIN_REF="origin/main"
   MAIN_SHA="$(git rev-parse 'origin/main^{commit}')"
+  if git rev-parse --verify 'main^{commit}' >/dev/null 2>&1; then
+    _behind_count="$(git rev-list --count 'main..origin/main' 2>/dev/null || printf '0')"
+    if [ "${_behind_count:-0}" -gt 0 ]; then
+      warn "local main is ${_behind_count} commit(s) behind origin/main — run bash scripts/release/post-release-closeout.sh --apply to align"
+    fi
+  fi
 elif git rev-parse --verify 'main^{commit}' >/dev/null 2>&1; then
   MAIN_REF="main"
   MAIN_SHA="$(git rev-parse 'main^{commit}')"

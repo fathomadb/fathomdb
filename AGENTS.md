@@ -120,7 +120,7 @@ Do not paraphrase, summarize, or shorten compiler diagnostics — pass them thro
 ## 7. Subagent rules
 
 - **Canonical release & slice workflow:** Follow `dev/plans/prompts/RELEASE-AND-SLICE-PLANNING-TEMPLATE.md` with direct native subagent delegation for your active harness/model pairing (Antigravity/Gemini, Claude Code, Codex). The legacy Steward and Release Orchestrator workflows and skills (`/steward`, `/orchestrate`, `/orch`, `fathomdb-steward`, `fathomdb-orchestrate`) are retired and removed — do **not** route work through Steward/Orchestrator wrappers or spawn `orchestrator`, `sealed-orchestrator`, or `steward`.
-- **Main thread coordinates.** Do not nest orchestrator subagents; the main thread coordinates work directly and delegates research, planning, implementation, review, and verification to specialist subagents.
+- **Main thread coordinates (edit budget).** Do not nest orchestrator subagents; the main thread coordinates work directly and edits only planning, state, or memory docs (or trivial ≤20-line glue), delegating source, test, and multi-file edits to specialist subagents. Use `dev/plans/workflows/prework-fanout.py` for parallel prework fan-out in Antigravity instead of manual polling loops.
 - **Act first within agent-appropriate scope.** Before asking the user about repo state, CI runs, GitHub runners/environments, reachable build hosts, or published registry metadata, inspect them directly with read-only or authorized tools (§ 11). Escalate only true human gates: interactive auth/2FA, HITL architectural/scope rulings, destructive or privileged (`sudo`) host ops, and irreversible `v*` tag publication.
 - **Reviews:** Every plan, design, and slice diff passes an independent read-only adversarial review before landing (per `dev/plans/prompts/RELEASE-AND-SLICE-PLANNING-TEMPLATE.md` Section 0). When an external reviewer is unavailable or rate-limited, fall back to an independent adversarial review subagent rather than stalling (`dev/agent-memory/execution-and-review-traps.md`).
 - **Subagents win for fan-out.** Parallel research, format-strict review, output isolation. Examples: searching across crates, auditing a diff, generating an ADR draft.
@@ -133,7 +133,8 @@ Do not paraphrase, summarize, or shorten compiler diagnostics — pass them thro
 
 - **Cap retry-budget at ~2 same-issue corrections.** Beyond that, stop, externalize the plan to the live release board (`dev/plans/runs/STATUS-<version>.md`) or a `dev/plans/` plan file, `/clear`, restart with the plan in front of you.
 - **Watchdog, ETA & shared-host benchmarks.** Never let a subagent or long local run wait silently >15 minutes without checking progress and giving an ETA. On shared hosts, never stall indefinitely waiting for an idle CPU — use interleaved paired runs / CPU-time controls or confirm running on the current load floor (`dev/agent-memory/execution-and-review-traps.md`).
-- **Clear HITL decisions.** When requesting a human decision, keep the prompt concise, provide concrete options, and state a clear recommendation with justification.
+- **Clear HITL decisions.** When requesting a human decision, use the harness's native multi-choice UI when available, explain items in plain English, provide concrete options, and state a clear recommendation with justification.
+- **Session rotation.** Rotate coordinator sessions after Prework (`0–9`), after every 2–3 execution slices, and before release publication so context stays sharp; persist state on disk in `dev/plans/release-state-<version>.json` and `dev/plans/runs/STATUS-<version>.md`.
 - **Compact-aware.** Anything that must survive compaction goes on disk: ADRs, the release board, `dev/plans/release-state-*.json`, `dev/agent-memory/`, the ledgers, and plan files (§ 9). Do not rely on chat to remember.
 - **Front-load invariants, end-load tasks.** When prompting yourself or constructing context, put rules near the top, the immediate task near the bottom (lost-in-the-middle).
 
@@ -143,7 +144,7 @@ Do not paraphrase, summarize, or shorten compiler diagnostics — pass them thro
 - **Design owners & checklist:** `dev/design/README.md` · `dev/design/cross-cutting-change-checklist.md`
 - **Interfaces:** `dev/interfaces/README.md` · `dev/interfaces/contracts/` · `dev/interfaces/{rust,rust-sdk,python,typescript,cli,wire,mcp,mcp-tools}.md`
 - **Release & slice planning template (canonical):** `dev/plans/prompts/RELEASE-AND-SLICE-PLANNING-TEMPLATE.md` (cross-harness release scaffolding, prework, slice planning, and Slices 20+ execution; supersedes deprecated `PLAN-TEMPLATE.md` and `0.8.0-SLICE-TEMPLATE.md`)
-- **Preflight gate:** `scripts/preflight.sh` (run before every worktree spawn — stale-base + dep-CLOSED + disk)
+- **Preflight & release gates:** `scripts/preflight.sh` (worktree spawn guard) · `scripts/release/check-version-pins.py` (pre-CI README/docs version audit) · `scripts/release/post-release-closeout.sh` (primary `main` fast-forward + clean merged worktree prune) · `dev/plans/workflows/prework-fanout.py` (Antigravity `run_workflow` prework fan-out)
 - **Plans:** `dev/plans/`
 - **Research:** `dev/notes/context-research-agentic-best-practices.md` (the best-practices synthesis this file operationalizes)
 - **Quality planning:** `dev/notes/fathomdb-quality-testing-roadmap.md` (testing maturity, SQLite-method fit, and release-line recommendations; consult for every new release plan)

@@ -1,0 +1,32 @@
+{
+  "name": "fathomdb-prework-fanout",
+  "description": "Parallel read-only release prework fan-out supporting Light, Standard, and Full Ceremony Profiles and aggregating proposals into prework/slice-9-triage.md.",
+  "entry": "prework-fanout.py",
+  "args_schema": {
+    "type": "object",
+    "required": ["release"],
+    "properties": {
+      "release": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^[0-9A-Za-z._-]+$",
+        "description": "Target release version (e.g. 0.8.38)."
+      },
+      "profile": {
+        "type": "string",
+        "enum": ["Light", "Standard", "Full"],
+        "default": "Standard",
+        "description": "Ceremony profile controlling audit fan-out count and model tiers."
+      },
+      "plan_dir": {
+        "type": "string",
+        "description": "Plan directory relative to Cwd or absolute path (defaults to dev/plans/<release>)."
+      },
+      "scope_hint": {
+        "type": "string",
+        "description": "Optional short scope focus appended to every audit prompt."
+      }
+    },
+    "additionalProperties": false
+  }
+}

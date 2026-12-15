@@ -5,9 +5,8 @@ native Rust runtime. Wheels are platform-tagged (no source build
 required on supported platforms).
 
 > **Release 0.8.37, pre-1.0 beta.**
-> Wheels target Linux x86_64/glibc, Linux AArch64/glibc, macOS x64/arm64, and
-> Windows x64 (registry publication for `0.8.37` remains pending; newest
-> published release: `0.8.36`). Other hosts must use the from-source path below.
+> Wheels ship for Linux x86_64/glibc, Linux AArch64/glibc, macOS x64/arm64, and
+> Windows x64 (newest published release: `0.8.37`). Other hosts must use the from-source path below.
 > FathomDB is pre-1.0 and the surface is **beta**.
 
 ## Requirements
@@ -39,7 +38,7 @@ required on supported platforms).
 ## Install the wheel
 
 Use the exact-version install below in a virtual environment for your
-application for `0.8.37` (once published; newest published release: `0.8.36`):
+application (`0.8.37`, newest published release):
 
 ```bash
 pip install fathomdb==0.8.37
@@ -98,9 +97,9 @@ See the [contributor setup](../contributing/index.md#verify-the-change).
 
 ## Jetson / Tegra CUDA
 
-The `0.8.37+tegra` wheel target supplies CUDA on classic Jetson Orin. It is
-distributed through first-party GitHub Pages once published (newest published
-release: `0.8.36`), separately from PyPI; verify its retained digest in the
+The `0.8.37+tegra` wheel supplies CUDA on classic Jetson Orin. It is
+distributed through first-party GitHub Pages (newest published
+release: `0.8.37`), separately from PyPI; verify its retained digest in the
 manifest before installation.
 The generic 0.8.37 AArch64 wheel remains CPU-only, including on Jetson.
 CUDA 13 artifact delivery is deferred beyond 0.8.37 (`0.8.37` retains the CUDA 12.6 + classic Jetson Orin stack).

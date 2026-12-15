@@ -148,18 +148,16 @@ move CUDA `13.0` dual-artifact decisions and lane scoping to `0.8.39`
 
 ## Next action and approval boundary
 
-All slices (`10`–`70`) are locally qualified (`b23eca398`), merged on
-`dev/0.8.37` and `main`, and verified green across hosted cross-OS `CI`
-(`49263286768`, all 5 platforms) and `CodeQL` (`49263285301`). CUDA `13.0`
-deferral to `0.8.39` is owner-ratified (`seq-441`); actual `v0.8.37` tag push,
-registry publish, and Docs Pages deployment remain held solely for explicit
-owner publication authorization (`publication_authorized: false`,
-`pages_publication_authorized: false`).
+**PUBLISHED COMPLETE (`v0.8.37`, `2026-12-14`, tag commit `55d4ae660`).** All
+slices (`10`–`70`), Carbon-Medium adversarial code review fixes (`F-01`–`F-04`),
+and Slice 50/60 test wiring are landed on `main` and published across
+`crates.io`, PyPI, npm (`latest`), GitHub Releases (`27` assets,
+`release.yml` run `49430160208`), and Jetson Tegra Pages (`49434254932`,
+`7/7` green; `seq-444`). CUDA `13.0` deferral to `0.8.39` is owner-ratified
+(`seq-441`). **Remaining ladder:** none.
 
-<!-- BEGIN GENERATED release-state:0.8.37:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 70** (`QUALIFICATION-AND-CLOSURE`) — Qualify selected core, documentation and prepare separately authorized publication
-
-**Remaining ladder:** 70.<!-- END GENERATED release-state:0.8.37:plan-immediate-next -->
+<!-- BEGIN GENERATED release-state:0.8.37:plan-landed-roll-up -->
+**LANDED on `origin/main`, in full:** Slices 10 (`98c733adcb1becb82454ef86f5e098131c1e8f5f`) · 20 (`e485ed07105a5497dfbdd07ff5ff278ca0f18312`) · 30 (`e485ed07105a5497dfbdd07ff5ff278ca0f18312`) · 40 (`13b91d98f7c36ee90b09624d256d63e030333ff9`) · 50 (`f0f2579110b1c331ac108cfb686a2f627d691427`) · 60 (`05a082d16d717e88e65131a7916fa51d89fc4dda`) · 70 (`55d4ae660ab2b01bc25ddce57783329452d54d8b`). SCHEMA is 41; remaining ladder = none.<!-- END GENERATED release-state:0.8.37:plan-landed-roll-up -->
 
 ## Subsequent slice plan locks — seq-427
 

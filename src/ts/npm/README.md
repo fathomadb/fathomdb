@@ -39,8 +39,8 @@ exact-version tarball on the Tegra Pages site, never on the npm registry:
 https://fathomadb.github.io/fathomdb/tegra/packages/fathomdb-linux-arm64-gnu-tegra-<version>.tgz
 ```
 
-The `0.8.37` Pages publication route (registry publication remains pending;
-newest published release: `0.8.36`) targets this tarball alongside its SHA-256.
+The `0.8.37` Pages publication route (newest published release: `0.8.37`)
+publishes this tarball alongside its SHA-256.
 Check that published digest and install the same exact version as `fathomdb`;
 follow the
 [Jetson installation guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.37/docs/install/typescript.md#classic-jetson-orin-with-cuda).

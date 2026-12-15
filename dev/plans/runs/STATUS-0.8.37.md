@@ -5,7 +5,13 @@ campaign/closureseq-426; subsequent planning requirementsseq-427.
 
 ## Current state
 
-<!-- BEGIN GENERATED release-state:0.8.37:status-current-state -->**Next is Slice 70 (QUALIFICATION-AND-CLOSURE), PREP_COMPLETE_PUBLISH_HELD.** Completed on local `dev/0.8.37` per release state: 10 (`98c733adcb1becb82454ef86f5e098131c1e8f5f`) · 20 (`e485ed07105a5497dfbdd07ff5ff278ca0f18312`) · 30 (`e485ed07105a5497dfbdd07ff5ff278ca0f18312`) · 40 (`13b91d98f7c36ee90b09624d256d63e030333ff9`) · 50 (`f0f2579110b1c331ac108cfb686a2f627d691427`) · 60 (`05a082d16d717e88e65131a7916fa51d89fc4dda`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.37:status-current-state -->
+**PUBLISHED COMPLETE — `v0.8.37` (`2026-12-14`, tag commit `55d4ae660`, tag object `11ba7c34e`, `seq-444`).**
+Completed slices on `main`: 10 (`98c733adcb1becb82454ef86f5e098131c1e8f5f`) · 20 (`e485ed07105a5497dfbdd07ff5ff278ca0f18312`) · 30 (`e485ed07105a5497dfbdd07ff5ff278ca0f18312`) · 40 (`13b91d98f7c36ee90b09624d256d63e030333ff9`) · 50 (`f0f2579110b1c331ac108cfb686a2f627d691427`) · 60 (`05a082d16d717e88e65131a7916fa51d89fc4dda`) · 70 (`55d4ae660ab2b01bc25ddce57783329452d54d8b`).
+
+## Publication receipts
+
+- **Release workflow (`release.yml`):** [Run 49430160208](https://github.com/fathomadb/fathomdb/actions/runs/49430160208) — green (`crates.io` `T1–T7` all 10 crates, PyPI `fathomdb`/`fathomdb-cli`/`fathomdb-mcp` 5 wheels each, npm `fathomdb@0.8.37` promoted to `latest` + 5 platform packages, GitHub Release `v0.8.37` with `27` assets, and all cross-OS + local live-registry consumer smokes).
+- **Jetson Orin Tegra Pages (`jetson-tegra-cuda-evidence.yml`):** [Run 49434254932](https://github.com/fathomadb/fathomdb/actions/runs/49434254932) — `7/7` green (`fathomdb-0.8.37+tegra-cp310-abi3-linux_aarch64.whl` SHA-256 `b128d305049d609e96bfaf4ebb183b689155d0cd10b09581e20a74017201c05e`, `fathomdb-linux-arm64-gnu-tegra-0.8.37.tgz` SHA-256 `b2824a8a7c03bee1f8783ead5dbd06c578d78d6d3b8da0a35a8d20f8fb9635e3`, verified live HTTP 200 on GitHub Pages).
 
 ## Current authority
 
@@ -30,18 +36,16 @@ campaign/closureseq-426; subsequent planning requirementsseq-427.
 
 ## Next action
 
-<!-- BEGIN GENERATED release-state:0.8.37:status-next-action -->**Await explicit publication authorization for Slice 70 (QUALIFICATION-AND-CLOSURE)** — Qualify selected core, documentation and prepare separately authorized publication. **Remaining ladder:** 70.<!-- END GENERATED release-state:0.8.37:status-next-action -->
-
-All slices (`10`–`70`) plus the Carbon-Medium adversarial review fixes (`F-01`–`F-04`) and Slice 50/60 CI/runner wiring (`seq-442`) are locally qualified (`914d8739b`) and merged on `dev/0.8.37` (`8bd418b76`) and `main` (`PREP_COMPLETE_PUBLISH_HELD`, `seq-439..442`). CUDA `13.0` deferral to `0.8.39` is owner-ratified (`seq-441`); paused solely for fresh cross-OS `main` CI confirmation and explicit owner publication/tag sign-off before tagging `v0.8.37`. Actual `v0.8.37` tag push and registry/Pages publication remain held (`publication_authorized: false`, `pages_publication_authorized: false`).
+**Published complete (`v0.8.37`, `seq-444`).** Remaining ladder: none.
 
 ## Implementation ladder
 
 | Slice | Title | Status |
 | --- | --- | --- |
-| 10 | Baseline, owned setup and evidence-derived acceptance manifests | COMPLETE_ON_RELEASE_BRANCH `98c733adcb1becb82454ef86f5e098131c1e8f5f` |
-| 20 | O8 score receipt then bounded O1 windows/winner spans | COMPLETE_ON_RELEASE_BRANCH `e485ed07105a5497dfbdd07ff5ff278ca0f18312` |
-| 30 | Bounded profiling/tuning and identity-preserving receipts;20%target | COMPLETE_ON_RELEASE_BRANCH `e485ed07105a5497dfbdd07ff5ff278ca0f18312` |
-| 40 | 40A evidence helper (`4874b7ac1`) + 40B group-aware bounded O4 (`f8de835b7`) | COMPLETE_ON_RELEASE_BRANCH `13b91d98f7c36ee90b09624d256d63e030333ff9` |
-| 50 | Compatible no-provider query-vector input (`b6ed2199a`) | COMPLETE_ON_RELEASE_BRANCH `f0f2579110b1c331ac108cfb686a2f627d691427` |
-| 60 | Four bounded nonblocking measurement checkpoints (`9c5b86489`) | COMPLETE_ON_RELEASE_BRANCH `05a082d16d717e88e65131a7916fa51d89fc4dda` |
-| 70 | Integrated qualification, deep alignment, Carbon review fixes & CUDA closure (`914d8739b`) | PREP_COMPLETE_PUBLISH_HELD `8bd418b76a81d6544b2d63cf5be59f25c026fb76` |
+| 10 | Baseline, owned setup and evidence-derived acceptance manifests | LANDED `98c733adcb1becb82454ef86f5e098131c1e8f5f` |
+| 20 | O8 score receipt then bounded O1 windows/winner spans | LANDED `e485ed07105a5497dfbdd07ff5ff278ca0f18312` |
+| 30 | Bounded profiling/tuning and identity-preserving receipts;20%target | LANDED `e485ed07105a5497dfbdd07ff5ff278ca0f18312` |
+| 40 | 40A evidence helper (`4874b7ac1`) + 40B group-aware bounded O4 (`f8de835b7`) | LANDED `13b91d98f7c36ee90b09624d256d63e030333ff9` |
+| 50 | Compatible no-provider query-vector input (`b6ed2199a`) | LANDED `f0f2579110b1c331ac108cfb686a2f627d691427` |
+| 60 | Four bounded nonblocking measurement checkpoints (`9c5b86489`) | LANDED `05a082d16d717e88e65131a7916fa51d89fc4dda` |
+| 70 | Integrated qualification, deep alignment, Carbon review fixes, CUDA closure & v0.8.37 publish | LANDED `55d4ae660ab2b01bc25ddce57783329452d54d8b` |

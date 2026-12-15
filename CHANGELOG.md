@@ -12,14 +12,15 @@ AC-050c) gates merges against this invariant.
 
 ## 0.8.37 — 2026-12-14
 
-Release candidate `0.8.37` (Schema **41**, Axis W `0.8.37`, Axis E
-`fathomdb-embedder-api` unchanged at `0.8.0`; registry publication remains
-pending — newest published release: `0.8.36`). Adds opt-in cross-encoder score
-observations and bounded original-byte window sampling, stateless exact evidence
-packaging and CE winner mapping (`63` governed SDK operations), opt-in
-group-aware bounded search (`grouped_v1`), and compatible precomputed
-query-vector search for provider-free opens, accompanied by bounded Candle
-profiling and empirical checkpoint receipts.
+Published `2026-12-14` (tag `v0.8.37`, commit `55d4ae660`, release run
+`49430160208`, Tegra run `49434254932`; Schema **41**, Axis W `0.8.37`, Axis E
+`fathomdb-embedder-api` unchanged at `0.8.0`) across `crates.io`, PyPI, npm
+(`latest`), GitHub Releases (`27` assets), and Jetson Tegra Pages. Adds opt-in
+cross-encoder score observations and bounded original-byte window sampling,
+stateless exact evidence packaging and CE winner mapping (`63` governed SDK
+operations), opt-in group-aware bounded search (`grouped_v1`), and compatible
+precomputed query-vector search for provider-free opens, accompanied by bounded
+Candle profiling and empirical checkpoint receipts.
 
 ### Added
 

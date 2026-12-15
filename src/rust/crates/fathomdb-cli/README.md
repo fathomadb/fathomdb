@@ -16,9 +16,8 @@ releases.
 
 ## Install
 
-Install release target `0.8.37` (registry publication remains pending; newest
-published release: `0.8.36`, published `2026-12-10`, commit `10d1a1604`; Schema
-`41`, Path A packed-BLOB vectors):
+Install `0.8.37` (newest published release: `0.8.37`, published `2026-12-14`,
+commit `55d4ae660`; Schema `41`, Path A packed-BLOB vectors):
 
 ```bash
 cargo install fathomdb-cli --version '=0.8.37' --locked

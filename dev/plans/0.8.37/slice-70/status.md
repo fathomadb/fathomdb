@@ -1,14 +1,14 @@
 ---
-title: FathomDB 0.8.37 Slice 70 Status & Pre-Publish Handback
-status: PREP_COMPLETE_PUBLISH_HELD
+title: FathomDB 0.8.37 Slice 70 Status & Publication Closure
+status: PUBLISHED_COMPLETE
 target_release: 0.8.37
 date: 2026-12-14
 ---
 
-# Slice 70 Status — Integrated Qualification, Deep Alignment & Release Preparation
+# Slice 70 Status — Integrated Qualification, Deep Alignment & Publication Closure
 
-**State:** `PREP_COMPLETE_PUBLISH_HELD` (`dev/0.8.37` merge `1df233b0b919bd628b686974bc8606c5eb0d81c0` from qualified candidate `llm/0.8.37-s70-rc` @ `b23eca3987d54658c77819cd52aa0d532315e0cc`; ledger `seq-439`).
-**Publication & Tag Hold:** `publication_authorized: false`, `pages_publication_authorized: false` (`seq-436`). No `v0.8.37` tag push, no `release.yml` publish, and no Docs Pages deployment have been triggered.
+**State:** `PUBLISHED_COMPLETE` (`v0.8.37`, tag commit `55d4ae660ab2b01bc25ddce57783329452d54d8b`, tag object `11ba7c34e009174dcc0d4e887d1264a6ce5716f8`; `release.yml` run `49430160208`, Jetson Tegra run `49434254932`; ledger `seq-443`, `seq-444`).
+**Publication:** Authorized (`seq-443`) and live-verified across `crates.io` (`T1–T7`, all 10 crates), PyPI (`fathomdb`, `fathomdb-cli`, `fathomdb-mcp`), npm (`latest = 0.8.37` + 5 platform packages), GitHub Release `v0.8.37` (`27` assets), `5/5` local live consumer smokes, and Jetson Tegra Pages (`0.8.37+tegra` wheel + Node tarball).
 
 ## 1. Part A — Version & Public Surface Inventory
 

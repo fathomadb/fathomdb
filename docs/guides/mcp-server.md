@@ -1,7 +1,7 @@
 # MCP Server (`fathomdb-mcp`)
 
 > **Release 0.8.37, pre-1.0 beta.**
-> Registry publication for `0.8.37` remains pending (newest published release: `0.8.36`).
+> Published across crates.io, PyPI, and GitHub Releases (newest published release: `0.8.37`).
 
 `fathomdb-mcp` exposes FathomDB databases to Model Context Protocol (MCP)
 clients over stdio (or embedded in a Rust host via `fathomdb_mcp::Adapter`). It
@@ -23,8 +23,8 @@ and supports per-store opt-in governed writes bound to an explicit caller
 
 ## Installation channels (`0.8.37`)
 
-`fathomdb-mcp` targets three synchronized channels for `0.8.37`
-(registry publication remains pending — newest published release: `0.8.36`;
+`fathomdb-mcp` is published across three synchronized channels for `0.8.37`
+(newest published release: `0.8.37`;
 npm wrapper packaging is deferred):
 
 1. **GitHub Releases (5 native targets, includes `--features default-embedder`):**

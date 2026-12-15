@@ -1,7 +1,6 @@
 # CLI
 
-Binary: `fathomdb` (`0.8.37`; registry publication remains pending — newest
-published release: `0.8.36`). Operator-only; the CLI does **not** ship application-surface verbs
+Binary: `fathomdb` (`0.8.37`; newest published release: `0.8.37`). Operator-only; the CLI does **not** ship application-surface verbs
 like `search`, `get`, or `list`. Use the SDK for those.
 
 Authoritative spec:
@@ -133,8 +132,7 @@ Inspection failures use `inspection_unavailable`, `inspection_lock_missing`,
 `database_schema_mismatch`, or `integrity_corrupt` without exposing raw SQLite
 diagnostics.
 
-Install the 0.8.37 CLI at the exact version (once published; newest published
-release: `0.8.36`) and confirm its identity:
+Install the 0.8.37 CLI at the exact version (newest published release: `0.8.37`) and confirm its identity:
 
 ```bash
 cargo install fathomdb-cli --version '=0.8.37' --locked

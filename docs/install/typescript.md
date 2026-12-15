@@ -5,9 +5,8 @@ over the native Rust runtime. The package selects a
 platform-tagged `.node` binary at load time.
 
 > **Release 0.8.37, pre-1.0 beta.**
-> The native release targets Linux x86_64/glibc, Linux AArch64/glibc, macOS
-> x64/arm64, and Windows x64 native packages (registry publication for `0.8.37`
-> remains pending; newest published release: `0.8.36`); other hosts must build
+> The native release ships Linux x86_64/glibc, Linux AArch64/glibc, macOS
+> x64/arm64, and Windows x64 native packages (newest published release: `0.8.37`); other hosts must build
 > from source. FathomDB is pre-1.0 and the surface is **beta**.
 >
 > See [SDK parity](../positions/sdk-parity.md) for language conventions.
@@ -41,7 +40,7 @@ platform-tagged `.node` binary at load time.
 
 ## Install the package
 
-Use the exact pin below for `0.8.37` (once published; newest published release: `0.8.36`):
+Use the exact pin below for `0.8.37` (newest published release: `0.8.37`):
 
 ```bash
 npm install --save-exact fathomdb@0.8.37

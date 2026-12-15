@@ -10,9 +10,9 @@ the Python, TypeScript, or Rust application SDK.
 ## Release 0.8.37
 
 FathomDB is pre-1.0 beta; public contracts can change between micro releases.
-**0.8.37** is the current release target (registry publication remains pending;
-newest published release: `0.8.36`).
-Release target `0.8.37` keeps store format **41** (pure-Rust SIMD Path A
+**0.8.37** is the current published release (`2026-12-14`, tag `v0.8.37`,
+commit `55d4ae660`; newest published release: `0.8.37`).
+Release `0.8.37` keeps store format **41** (pure-Rust SIMD Path A
 packed-BLOB vector engine via `fathomdb-vector-simd`) and adds opt-in
 cross-encoder score observations and bounded original-byte windows
 (`ce_observations` / `ce_windows`), stateless exact evidence packaging and CE
@@ -127,8 +127,8 @@ no usable GPU is available. Retrieval, fusion, graph traversal, and SQLite
 vector stages run on CPU. See the [compatibility matrix](docs/compatibility/index.md)
 for exact versions, ABI floors, and the Node 25/26 contract. Classic Jetson Orin
 uses a separate `0.8.37+tegra` Python wheel and matching `0.8.37` Node addon
-target through first-party GitHub Pages (newest published release: `0.8.36`,
-with verified `0.8.36+tegra` / `0.8.36` URLs and digests in the
+target through first-party GitHub Pages (newest published release: `0.8.37`,
+with verified `0.8.37+tegra` / `0.8.37` URLs and digests in the
 [retained manifest](scripts/release/tegra-pages-retained.json)). Keep the Node
 main/addon versions matched; omit the addon to use the generic ARM64 CPU
 package. Earlier verified Tegra artifacts remain available.

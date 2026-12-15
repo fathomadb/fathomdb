@@ -6,9 +6,9 @@ AArch64/glibc, macOS x64/arm64, and Windows x64. See the
 
 ## Where to go
 
-- [0.8.37 release notes](../release-notes/0.8.37.md) — release candidate changes,
+- [0.8.37 release notes](../release-notes/0.8.37.md) — release changes,
   compatibility boundaries, and schema migration guidance (newest published
-  release: `0.8.36`).
+  release: `0.8.37`).
 
 - [Quickstart](quickstart.md) — install, open, write, search,
   counters, close, exit. ~5 minutes.

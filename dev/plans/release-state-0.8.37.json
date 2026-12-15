@@ -320,19 +320,27 @@
         "topic": "Ratify keeping 0.8.37 on ADR-0.8.28 CUDA 12.6 floor and move CUDA 13.0 dual-artifact decisions/lane scoping to 0.8.39",
         "record": "dev/plans/0.8.39/scope.md",
         "publication_authorized": false
+      },
+      {
+        "id": "PUBLISH-037-AUTHORIZED",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-443",
+        "topic": "Owner authorized FathomDB 0.8.37 multi-registry, GitHub Release, Jetson Tegra, and Docs Pages publication (v0.8.37)",
+        "publication_authorized": true,
+        "pages_publication_authorized": true
       }
     ],
     "unruled": []
   },
   "publish_gate": {
-    "status": "HELD",
-    "publication_authorized": false,
-    "scope": "Explicit HITL publication authorization remains required; completed Slices 10-70 preparation and cross-OS main CI do not authorize v0.8.37 tag push, registry publish, or Docs Pages deploy (seq-436, seq-439, seq-440)."
+    "status": "HITL_AUTHORIZED",
+    "publication_authorized": true,
+    "scope": "Slices 10-70 + Carbon-Medium review fixes (F-01..F-04) + Slice 50/60 test wiring landed on main (d514ca20d); hosted main CI (49397794356), CodeQL (49397788681), cross-OS 5/5 native + default-embedder-tests (49336345851), and local-dry-run.sh (5/5) all green; owner explicitly authorized v0.8.37 tag push, multi-registry publish, Jetson Tegra, and Docs Pages deployment (seq-443, 2026-12-14)."
   },
   "release_readiness": {
-    "status": "PREP_COMPLETE_PUBLISH_HELD",
-    "publication_authorized": false,
-    "pages_publication_authorized": false
+    "status": "HITL_AUTHORIZED",
+    "publication_authorized": true,
+    "pages_publication_authorized": true
   },
   "generated_views": [
     {
@@ -785,14 +793,14 @@
     },
     "publication_authorized": false
   },
-  "publication_authorized": false,
-  "pages_publication_authorized": false,
+  "publication_authorized": true,
+  "pages_publication_authorized": true,
   "slice70_execution": {
-    "approval": "dev/steward/steward-ledger.jsonl seq-436",
-    "status": "PREP_COMPLETE_PUBLISH_HELD",
-    "qualified_sha": "914d8739b564a6f1edf06e72615004569fa62a81",
-    "landed_sha": "8bd418b76a81d6544b2d63cf5be59f25c026fb76",
-    "landing_record": "dev/steward/steward-ledger.jsonl seq-442",
+    "approval": "dev/steward/steward-ledger.jsonl seq-436, seq-443",
+    "status": "HITL_AUTHORIZED",
+    "qualified_sha": "d514ca20d76d0fda9dd30fa1e5fe34f44f5614eb",
+    "landed_sha": "d514ca20d76d0fda9dd30fa1e5fe34f44f5614eb",
+    "landing_record": "dev/steward/steward-ledger.jsonl seq-443",
     "version_inventory": "dev/plans/0.8.37/slice-70/version-inventory.md",
     "alignment_table": "dev/plans/0.8.37/slice-70/alignment-table.md",
     "cuda_review_closure": "dev/plans/0.8.37/slice-70/cuda-review-closure.md",
@@ -807,15 +815,16 @@
     "local_release_dry_run": "PASS_5_OF_5",
     "pinned_override_rot": "PASS",
     "mkdocs_strict": "PASS",
-    "hosted_main_ci_run": "49263286768",
-    "hosted_codeql_run": "49263285301",
-    "hosted_pages_auth_skip_run": "49263286668",
+    "hosted_main_ci_run": "49397794356",
+    "hosted_codeql_run": "49397788681",
+    "hosted_pages_auth_skip_run": "49397794473",
+    "hosted_cross_os_ci_run": "49336345851",
     "agent_long_receipt": "/mnt/data/fathomdb/0.8.37/slice-70-qualification/b23eca3987d54658c77819cd52aa0d532315e0cc/p1-2-receipt.json",
     "agent_long_status": "PASS_AC021_60S_AC059B_AC034AB",
     "cuda_o1_status": "LOCAL_RTX3090_CUDA12_6_PASS_FEATURE_COMPLETE_ONNX_OFFLINE_BLOCKED",
     "completeness_audit_closure": "dev/steward/steward-ledger.jsonl seq-440",
     "cuda_13_disposition": "DEFER_TO_0_8_39_OWNER_RATIFIED_SEQ_441",
-    "publication_authorized": false,
-    "pages_publication_authorized": false
+    "publication_authorized": true,
+    "pages_publication_authorized": true
   }
 }

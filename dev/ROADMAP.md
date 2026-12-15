@@ -1,7 +1,7 @@
 ---
 status: ACTIVE
 scope: post-0.8.36
-updated: 2026-12-14
+updated: 2026-12-15
 ---
 
 # FathomDB Roadmap
@@ -11,7 +11,10 @@ and preserved backlog.
 
 The [product hygiene roadmap](hygiene-roadmap.md) tracks cross-release
 correctness, quality, performance, and qualification risks separately from this
-release schedule.
+release schedule. For historical reference on the December 2026 workflow and
+prompting audit (reference record only, not an execution playbook to follow),
+see the [repo hygiene and prompt collaboration journal](repo-hygiene-and-prompt-collaboration-journal.md)
+(active operator prompting guide: [how-to-prompt-this-repo.md](how-to-prompt-this-repo.md)).
 
 This is a roadmap, not implementation authority. Release placement is owned by
 [`plans/0.8.20-0.9.0-PROGRAM-SEQUENCING.md`](plans/0.8.20-0.9.0-PROGRAM-SEQUENCING.md).
@@ -178,6 +181,23 @@ design, TDD, and verification:
     builds onto the existing self-hosted `windchill3` Linux/Windows runner pool
     (or an 8–16 core GitHub larger runner solely for the `nextest archive`
     builder), keeping untrusted fork PRs strictly on GitHub-hosted runners.
+- **Engineering workflow & release-loop automation follow-ups (proposed `2026-12-15`, unscheduled; reference: [repo hygiene & prompt collaboration journal](repo-hygiene-and-prompt-collaboration-journal.md)):**
+  - **Align `scripts/agent-lint.sh` Ruff scope with `scripts/hooks/pre-commit`:**
+    extend `agent-lint.sh`'s Python Ruff check beyond `src/python` to include
+    `scripts/` and `dev/plans/workflows/` so local lint matches pre-commit.
+  - **Path-scope `cargo clippy` in `scripts/hooks/pre-push`:** skip full
+    14-crate `cargo clippy --workspace --all-targets` when a push range touches
+    zero Rust/Cargo files (docs, plans, and shell/Python-only commits).
+  - **Antigravity `run_workflow` slice execution pipeline
+    (`dev/plans/workflows/slice-pipeline.py`):** encapsulate the repeatable
+    `Design -> Independent Review -> TDD Worker -> Independent Diff Review -> Verifier`
+    micro-loop in a Python workflow script returning only verified diffs and
+    verdicts to the coordinator.
+  - **Single-entrypoint post-tag live verification script
+    (`scripts/release/verify-published.sh <ver>`):** wrap live crates.io /
+    PyPI / npm metadata verification, clean-environment consumer smokes, GitHub
+    Release asset verification, and Docs/Tegra Pages HTTP `200` checks into one
+    prefix-matchable command.
 
 ## Parked work
 

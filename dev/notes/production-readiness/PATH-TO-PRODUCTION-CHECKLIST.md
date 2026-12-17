@@ -1,7 +1,7 @@
 ---
 title: FathomDB Path to Production Readiness Checklist
 status: ACTIVE
-updated: 2026-12-02
+updated: 2026-12-17
 baseline_version: 0.8.30
 baseline_commit: 2d0132a1b
 baseline_score: 2.99
@@ -21,7 +21,7 @@ Living engineering checklist derived from the independent competitive rubric ([R
 | **D2 Schema & Format Evolution (11%)** | **2.4** | `>= 3.0` | `>= 3.8` | **Tier 2 Blocker** |
 | **D3 Concurrency & WAL (11%)** | **3.3** | `>= 3.0` | `>= 3.8` | Meets Tier 2 |
 | **D4 Query, Hybrid & Graph (12%)** | **3.5** | `>= 2.5` | `>= 3.8` | Meets Tier 2 |
-| **D5 Scalability & Compaction (11%)** | **2.7** | `>= 2.5` | `>= 3.5` | Meets Tier 2 floor; fails `HG-7`/`HG-8` for Tier 3 |
+| **D5 Scalability & Compaction (11%)** | **2.7** | `>= 2.5` | `>= 3.5` | Meets Tier 2 floor; `HG-8` cleared in `0.8.36` Path A SIMD (`< 100 ms` to `~4.0M` rows); `HG-7` remains for Tier 3 |
 | **D6 Day-2 Operations (10%)** | **1.8** | `>= 3.0` | `>= 3.8` | **Tier 2 Blocker** |
 | **D7 Governance & Security (9%)** | **2.8** | `>= 2.5` | `>= 3.5` | Meets Tier 2 floor; fails `HG-9` for Tier 3 |
 | **D8 Observability & Errors (6%)** | **3.3** | `>= 2.5` | `>= 3.5` | Meets Tier 2 |
@@ -39,7 +39,7 @@ Living engineering checklist derived from the independent competitive rubric ([R
 - [x] **HG-5 (Concurrency Safety — Tier 1 cap):** Thread-safe in-process; second process fails cleanly with `DatabaseLocked` (exit `71`) without corruption.
 - [x] **HG-6 (Query Correctness — Tier 1 cap):** Pre-KNN `vec0` filtering prevents post-filter collapse on supported filters; FTS5/filter/graph/SSRF injection defenses verified.
 - [ ] **HG-7 (Bounded Resources — Tier 2 cap):** Unblock via `PR-03` (streaming `safe-export` hash), `PR-05` (`auto_vacuum`/compaction + WAL checkpointer), and `PR-12` (streaming `recompute-mean` + `embed_batch` chunking).
-- [ ] **HG-8 (Scale Ceiling — Tier 2 cap):** Unblock via `PR-11` (ANN/DiskANN/partitioned indexing for >=250k–1M vectors).
+- [x] **HG-8 (Scale Ceiling — Tier 2 cap):** Cleared for the `250k–1M` `< 100 ms` scale gate by `0.8.36` Phase 2 Path A packed-`BLOB` Rust SIMD (`fathomdb-vector-simd`, `ADR-0.8.36 #105`: `25.4 ms` p50 @ `1M`, `50.1 ms` p50 @ `2M`, `< 100 ms` p50 crossover `~4.0M` rows, covering Armada's `100k–500k` codebase envelope). Path B Partitioned IVF-Flat / ANN (`> 2–4M` vectors) is formally parked post-`1.0` ([`parked-decisions-2026-12-17.md`](../parked-decisions-2026-12-17.md) `1H-2`).
 - [ ] **HG-9 (Governance & Compliance — Tier 2 cap):** Physical GDPR erasure passes; unblock full Tier 3/4 compliance via `PR-06` (`SR-005`), `PR-19` (encryption at rest), and `PR-20` (tenant/namespace scoping + TTL).
 - [ ] **HG-10 (Verification & Stability — Tier 2 cap):** Unblock via `PR-07` (CI dep audits), `PR-13` (coverage-guided fuzzing + upgrade fixtures), and `PR-18` (1.0 API/format freeze).
 
@@ -100,18 +100,17 @@ Living engineering checklist derived from the independent competitive rubric ([R
   - **Acceptance:** Align writer/runtime `synchronous` policy and expose explicit durability config (`Normal` vs `Full`); add real loopback/tmpfs `ENOSPC` test and vm/dm-flakey or power-loss-model qualification (`AC-034c`); evaluate enabling `PRAGMA foreign_keys = ON`.
   - **Verification:** Passing `ENOSPC` and durability-mode tests in `fathomdb-engine`.
 
-- [ ] **PR-10 — Prebuilt `fathomdb-cli` Binaries, Published `fathomdb-mcp`, & Node LTS Support** `[D9, D10]`
-  - **Gap:** CLI requires Rust 1.95 `cargo install`; `fathomdb-mcp` is `publish = false`; Node `engines` (`>=25 <27`) excludes Node 22/24 LTS.
-  - **Acceptance:** Attach prebuilt `fathomdb` CLI binaries for all 5 generic targets to GitHub Releases (with SHA-256 checksums); graduate `fathomdb-mcp` from `publish = false` once evaluation completes; expand Node N-API support to active LTS lines (Node 22/24+).
-  - **Verification:** Post-publish smoke tests install and execute prebuilt CLI and MCP artifacts on clean runners.
+- [ ] **PR-10 — Prebuilt `fathomdb-cli` Binaries & Node `24 LTS + 26 LTS` 2-Version Window** `[D9, D10]` *(Target: `0.8.39`, `seq-445` `3b`; `fathomdb-mcp` published in `0.8.32`)*
+  - **Gap:** CLI requires Rust 1.95 `cargo install` for non-Python users; Node `engines` (`>=25 <27`) pairs Node 26 with EOL odd-numbered Node 25 and excludes Node 24 LTS.
+  - **Acceptance:** Attach prebuilt `fathomdb` CLI binaries for all 5 generic targets to GitHub Releases (with SHA-256 checksums); after verifying Node 24/26 execution on Jetson Orin (`3b`), enforce the 2-Node-version policy by supporting strictly **Node `24 LTS` + Node `26 LTS`** (retiring EOL Node 25 and excluding Node 22).
+  - **Verification:** Post-publish smoke tests install and execute prebuilt CLI and Node 24/26 artifacts on clean runners.
 
-- [ ] **PR-11 — Vector Scale Curve (10k/100k/250k/500k), `< 100 ms` Forecast, Engine Vector Scaling & Evidence-Gated Chunking** `[D5, D4, HG-8]` *(Roadmap: Needs discussion before planning — see `vector-scaling-chunking-and-index-hold-note.md`)*
-  - **Gap:** Brute-force `sqlite-vec` hits ~147 ms p50 @ 100k and ~1.5–2.3 s @ 1M (prior 1M run hit disk limits); upstream SQLite core will not ship ANN and `sqlite-vec` remains flat/brute-force. Overflow chunking is parked behind [vector-scaling-chunking-and-index-hold-note.md](vector-scaling-chunking-and-index-hold-note.md) tripwires (T1–T3; archived at `2b750478b^:dev/design/overflow-chunking-reevaluation.md`) because prior pooled hybrid recall was flat while scan cost multiplied.
-  - **Acceptance:**
-    1. Run controlled latency/disk/RSS benchmarks at **10k, 100k, 250k, and 500k** vectors (sized to stay within local disk budget) and fit the empirical scaling curve to forecast the exact `< 100 ms` crossing point + run E1 overhead attribution (`2b750478b^:dev/design/1-2M-chunk-scaling-DECISION-BRIEF.md`).
-    2. Decide and implement FathomDB-owned vector acceleration: fast packed/SIMD exact-scan kernel (Path A, targeting `< 100 ms` into 1–2M) and/or engine-owned ANN (IVF/DiskANN/HNSW) for >=500k–1M+ scale with `>= 0.90` recall@10 under filters.
-    3. **Do NOT implement chunked embedding until evidence justifies it:** design a properly powered long-document/paraphrase answer-level test set (evaluating T1–T3 in [vector-scaling-chunking-and-index-hold-note.md](vector-scaling-chunking-and-index-hold-note.md)) to prove where hybrid/answer quality actually improves enough to pay for chunk overhead.
-  - **Verification:** Committed 10k/100k/250k/500k benchmark receipts + `< 100 ms` forecast + E1 attribution report before selecting kernel vs ANN; chunking gated on T1/T3 evidence.
+- [x] **PR-11 — Vector Scale Curve (10k/100k/250k/500k), `< 100 ms` Forecast, Engine Vector Scaling & Evidence-Gated Chunking** `[D5, D4, HG-8]` *(Cleared for pre-`1.0` scale in `0.8.36` Path A + `0.8.37` Best-Window CE; Path B ANN formally parked post-`1.0` per `1H-2` on `2026-12-17`)*
+  - **Gap (historical `0.8.30` baseline):** Brute-force `sqlite-vec` hit ~147 ms p50 @ 100k and ~1.5–2.3 s @ 1M; upstream SQLite core will not ship ANN and `sqlite-vec` remained flat/brute-force. Overflow chunking was parked behind [vector-scaling-chunking-and-index-hold-note.md](vector-scaling-chunking-and-index-hold-note.md) tripwires (T1–T3).
+  - **Resolution (`0.8.36`–`0.8.37` & `2026-12-17` `1H-2` disposition):**
+    1. `experiment/rust_vec` measured packed-`BLOB` Rust SIMD across `10k`–`2M` (384-d), achieving `25.4 ms` p50 @ `1M` and `50.1 ms` p50 @ `2M` (`< 100 ms` p50 crossover `~4.0M` rows) with verified HDF5 recall parity (`0.9898–0.9996` Recall@10 on `yahoo-minilm-384-normalized`, `0.0000` loss under `bin1_sq8_f32`).
+    2. `0.8.36` Phase 2 shipped **Path A** (`fathomdb-vector-simd`, Schema `41`, `ADR-0.8.36 #105`), clearing the `250k–1M` `< 100 ms` scale ceiling (including Armada's `100k–500k` existing-codebase target). **Path B (Partitioned IVF-Flat / ANN beyond `~2–4M` vectors) is formally parked post-`1.0`** ([`parked-decisions-2026-12-17.md`](../parked-decisions-2026-12-17.md) `1H-2`), to revisit when Armada or another consumer requires larger single-file scale.
+    3. Long-document `T1` evaluation closed engine fixed-window overflow chunking (`2026-12-08`, `TC-2a9f89fa`) in favor of caller-owned structure-aware chunking (`p = 0.006`) plus `0.8.37` Slice 20 opt-in bounded Best-Window CE (`ADR #106`) and Slice 40B `CollapseOptions` (`ADR #107`).
 
 - [ ] **PR-12 — Eliminate Remaining RAM / GPU Resource Cliffs** `[D5, HG-7]`
   - **Gap:** `doctor recompute-mean` buffers all vector BLOBs into RAM at once; `CandleBgeEmbedder::embed_batch` lacks internal batch chunking; no `FATHOMDB_OFFLINE=1` env kill-switch; co-resident CUDA context reset (`CudaContextLost`) can crash on `CudaSlice` drop at close.
@@ -193,3 +192,4 @@ Record checklist completions and re-score milestones here:
 | :--- | :--- | :--- | :--- |
 | 2026-11-28 | Baseline established (`v0.8.30`, Format 37, Score `2.99`, Tier 1) | `0.8.30` / `2d0132a1b` | [runs/2026-11-28-v0.8.30/REPORT.md](runs/2026-11-28-v0.8.30/REPORT.md) (233/233 probe tests passed) |
 | 2026-12-02 | Completed `PR-01`..`PR-07`, `HG-3`, `HG-4`, `QW-06`, `QW-08` (Schema 40 standing migration, `logical-export/v2`, `Engine::backup`, `Engine::compact`, resumable/unbounded `data-plane-integrity`, `.lock` hardening, supply-chain CI) | `0.8.34` / Slices 10–60 (`dev/0.8.34`) | Full workspace verification, QEMU/KVM `dm-flakey` mid-migrate cut, and packaged CLI wheel smoke (`dev/plans/0.8.34/slice-50/status.md`) |
+| 2026-12-17 | Marked `HG-8` & `PR-11` cleared for pre-`1.0` `250k–1M` `< 100 ms` scale via `0.8.36` Path A Rust SIMD (`25.4 ms` @ `1M`, `50.1 ms` @ `2M`, `< 100 ms` crossover `~4.0M`) + `0.8.37` Best-Window CE/`CollapseOptions`; formally parked Path B IVF-Flat / ANN post-`1.0` (`1H-2`) | `0.8.36` (`v0.8.36`), `0.8.37` (`v0.8.37`), `seq-445` | `dev/adr/ADR-0.8.36-path-a-vector-storage.md`, `dev/design/rust-vec-path-a-design.md`, and [`parked-decisions-2026-12-17.md`](../parked-decisions-2026-12-17.md) |

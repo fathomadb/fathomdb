@@ -38,6 +38,15 @@
       "successor": null
     },
     {
+      "path": "dev/design/cuda-13-jetson-and-host-transition.md",
+      "class": "proposal",
+      "topic": "cuda-13-jetson-and-host-transition",
+      "role": "design",
+      "owner": "dev/design/cuda-13-jetson-and-host-transition.md",
+      "release": "cross-release",
+      "successor": null
+    },
+    {
       "path": "dev/design/cuda-version-support-review.md",
       "class": "reference",
       "topic": "cuda-version-support-review",

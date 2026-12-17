@@ -2,7 +2,7 @@
 title: FathomDB 0.8.38 release scope — live multi-process operations, Stage 1 replication & bounded WAL checkpointing
 status: PROPOSED
 target_release: 0.8.38
-date: 2026-12-10
+date: 2026-12-17
 ---
 
 # FathomDB `0.8.38` Release Scope
@@ -13,6 +13,10 @@ Live multi-process read-only coexistence, Stage 1 single-writer replication
 (built directly on `0.8.36` Schema `41` Path A normal SQLite tables without
 `sqlite-vec`/`vec0`), and coordinated WAL checkpoint policy bounding post-ingest
 `-wal` growth without starving active readers or replication streams.
+
+> **Owner Scope Lock (`2026-12-15`, `seq-445`):** Keep `0.8.38` strictly scoped
+> to concurrency, Stage 1 backup/replication, and WAL checkpoint bounds below,
+> with **zero retrieval scope** added.
 
 ## Proposed Scope
 

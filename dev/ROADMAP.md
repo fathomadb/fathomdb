@@ -90,8 +90,12 @@ These workstreams require dedicated research or architectural discussion before 
 
 - **Parent/chunk lifecycle & scored-text separation 3-question research spike (`1E`, `seq-445`):**
   - Execute the bounded `0.8.37` research spike in [parent-chunk-and-scored-text-research-2026-12-17.md](notes/parent-chunk-and-scored-text-research-2026-12-17.md): (1) test Schema 41 inline `properties` for `O9` scored-text vs. metadata separation, (2) evaluate `Engine::actuate`'s `1–128` op cap and atomic stale-child retirement for `O5`+`O7`, and (3) measure Pattern 3 vs. Pattern 5 storage/latency crossover against `0.8.37` `O1` Best-Window CE before proposing any `0.9.0` Option 2 gap-fill.
-- **Armada graph use-case & evidence collection (`1F`, `seq-445`):**
-  - While `0.8.39` fixes 50-neighbor silent truncation truthfulness/pagination and FathomDB proposes rejecting Cypher/analytical graph expansion, collaborate with Armada to collect concrete use-case and evidence data before deciding whether any wider governed graph API (such as paged edge reads or higher bounded depth under work-unit caps) is justified.
+- **Armada empirical sizing, graph use-case collection & superseded-vector retention (`1F` / `1H-2`, `seq-445`, `seq-446`):**
+  - **Measured Armada sizing (`2026-12-17` census):** Evidenced 5-repository workspace holds `~21k–30k` nodes (`16,142` broader tracked source/docs), `~50k–100k` relationships, and **`10,546–12,716` (`10k–20k` planning allowance) active 384-d vectors** (`15.45–29.30 MiB` raw `f32`); initial qualification target is **`100k` nodes + `1M` bodyless relationships + `100k` active vectors** (`146.48 MiB` raw `f32`), while `2M` active vectors requires `~30M–110M` LOC (`~60M` LOC at Armada's mix).
+  - **Proposed Armada migration contract:** (1) **no-op-aware writes** via separate canonical-record and embedding fingerprints (reindexing an unchanged workspace produces `0` canonical revisions and `0` new vector rows), (2) **active-only vectors by default** (historical text/graph remain available via Git/canonical records without keeping embeddings for every superseded code revision), and (3) **one FathomDB store per configured workspace** (with repository filters inside the workspace store and one owning Armada service).
+  - **FathomDB `0.9.0` qualification & engine candidates:**
+    1. **High-churn superseded-vector benchmark & retention hygiene:** Benchmark Path A scan latency and disk footprint at `100k` active + `1M–2M` superseded vectors (`_fathomdb_vector_chunks` currently filters `live_count > 0` without a chunk-level `active_count` zone map, and `projection_rebuild.rs` retains historical vector shadows). Evaluate adding a chunk-level `active_count` zone map, an opt-in **active-only vector retention policy** (reclaiming/reusing old vector storage with bounded crash-recoverable cleanup and full `--rebuild-vectors`/recovery/`logical-export/v2` parity), and optional unchanged-body vector reuse when only canonical metadata changes.
+    2. **`100k`-node / `1M`-edge / `100k`-active-vector qualification cell:** Qualify `canonical_edges` indexing, `0.8.39`'s 50-neighbor truncation truthfulness/pagination fix (`1F`), `graph.expand` work-unit ceilings, and `doctor data-plane-integrity` at `1M` bodyless relationships while proposing rejection of Cypher/analytical graph expansion and gathering Armada's non-Cypher access patterns.
 - **January 2027 CUDA `12.6` vs. `13.0`, Jetson Orin AGX & `windchill3` Quadro transition (`3c`, `seq-445`):**
   - Deferred out of December `0.8.39` to **January 2027** to align with upgrading `windchill3`'s Maxwell Quadro K620 display card (`sm_50`). All hardware constraints (including the JetPack 6 -> JetPack 7.2 full-system-wipe barrier on Jetson Orin AGX and `x86_64`/Tegra CUDA-major decoupling), 4 candidate packaging options, and the 5-step January experiment plan are recorded in [cuda-13-jetson-and-host-transition.md](design/cuda-13-jetson-and-host-transition.md) (see also [ADR-0.8.28](adr/ADR-0.8.28-cuda-version-support-policy.md) and [0.8.37 CUDA review closure](plans/0.8.37/slice-70/cuda-review-closure.md)).
 - **Low-latency observability, error ergonomics & SDK polish (Item 8 — slotted in `0.8.39`):**
@@ -220,8 +224,10 @@ summaries, and source references in
   pure browser-resident `wasm32` / OPFS runtime without a local native daemon;
 - **Path B Partitioned IVF-Flat / ANN vector indexing (`1H-2`, parked post-`1.0`):**
   approximate or partitioned vector indexing beyond Path A's `~2–4M` `< 100 ms`
-  exact SIMD envelope (`HG-8` cleared for `250k–1M` and Armada's `100k–500k`
-  codebase target; [vector hold note](notes/production-readiness/vector-scaling-chunking-and-index-hold-note.md));
+  exact SIMD envelope (`HG-8` cleared for `250k–1M`; Armada's `2026-12-17`
+  census confirmed `10k–20k` active vectors today and `100k` qualification
+  headroom under no-op-aware writes, active-only vectors, and workspace-scoped
+  stores; [vector hold note](notes/production-readiness/vector-scaling-chunking-and-index-hold-note.md));
 - **production cross-platform `int8` ONNX Runtime distribution (`1H-3`, parked post-`1.5` conditional on `3a`):**
   shipping native `libonnxruntime` + quantized `int8` models across 5 OS/arch
   targets, gated first on the pre-`0.8.39` `3a` experiment proving pure-Rust

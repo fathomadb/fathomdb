@@ -1,0 +1,237 @@
+{
+  "release": "0.8.38",
+  "public_docs_target_release": "0.8.38",
+  "release_kind": "Active FathomDB 0.8.38 (Full profile — cross-process open_readonly, Stage 1 single-writer replication & GDPR reconciliation, coordinated post-drain WAL checkpoints; zero retrieval scope per seq-445).",
+  "board": "dev/plans/runs/STATUS-0.8.38.md",
+  "plan": "dev/plans/0.8.38/plan.md",
+  "master": "dev/plans/0.8.38/plan.md",
+  "active_ref": "refs/heads/dev/0.8.38",
+  "baseline_ref": "origin/main",
+  "baseline_sha": "d2b4a6f9278dff87dff26b3de4a806c85bf7b91e",
+  "schema_version": 41,
+  "ceremony_profile": "Full",
+  "rotate_after_slices": 2,
+  "prework": [
+    {
+      "slice": 0,
+      "short": "ENV-AND-SCAFFOLD",
+      "title": "Environment audit, preflight, and dev/0.8.38 worktree scaffold",
+      "depends_on": [],
+      "status": "PREWORK_COMPLETE",
+      "design_refs": [
+        "dev/plans/0.8.38/prework/slice-0.md"
+      ]
+    },
+    {
+      "slice": 9,
+      "short": "PREWORK-TRIAGE",
+      "title": "Slices 1-7 parallel prework audits synthesized; Gate 1 partial rulings recorded (seq-447); Spikes A & B mandated before locking G1-LOCK-PROTOCOL and G1-LITESTREAM-GDPR",
+      "depends_on": [
+        0
+      ],
+      "status": "GATE1_PARTIAL_SPIKES_ACTIVE",
+      "design_refs": [
+        "dev/plans/0.8.38/prework/slice-9-triage.md",
+        "dev/plans/0.8.38/prework/review-gate-1.md",
+        "dev/plans/0.8.38/prework/gate-1-rulings.md",
+        "dev/plans/0.8.38/plan.md"
+      ]
+    }
+  ],
+  "ladder": [
+    {
+      "slice": 10,
+      "short": "BASELINE-ADRS-AND-HYGIENE",
+      "title": "Author 0.8.38 ADRs, reconcile post-0.8.37 traceability, harden CI/version-pin/smoke scripts, run online security audit, and clean bounded sediment",
+      "depends_on": [],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.38/plan.md",
+        "dev/plans/0.8.38/prework/slice-9-triage.md"
+      ]
+    },
+    {
+      "slice": 20,
+      "short": "OPEN-READONLY-CORE",
+      "title": "Cross-process Engine::open_readonly, dual-lockfile protocol (Linux/macOS/Windows), mutation-free reader isolation, and cross-OS CI wiring",
+      "depends_on": [
+        10
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.38/plan.md",
+        "dev/plans/0.8.38/prework/slice-4.md"
+      ]
+    },
+    {
+      "slice": 30,
+      "short": "SDK-CLI-MCP-READONLY-PARITY",
+      "title": "Rust/Python/TS open_readonly parity, live CLI doctor safe-export, read-only fathomdb-mcp (SC-11), and Probe 3B multi-process soak",
+      "depends_on": [
+        20
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.38/plan.md",
+        "dev/plans/0.8.38/prework/slice-4.md"
+      ]
+    },
+    {
+      "slice": 40,
+      "short": "STAGE1-REPLICATION-AND-GDPR",
+      "title": "Formalized Engine::backup snapshots and opt-in Litestream WAL mode reconciled with ExplicitMaintenance GDPR physical erasure",
+      "depends_on": [
+        20,
+        30
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.38/plan.md",
+        "dev/notes/production-readiness/hot-backup-and-disk-reclamation-decisions.md"
+      ]
+    },
+    {
+      "slice": 50,
+      "short": "COORDINATED-WAL-CHECKPOINTS",
+      "title": "Explicit wal_autocheckpoint and coordinated post-drain/bulk-ingest WAL checkpoint bounds safe under open_readonly and Litestream",
+      "depends_on": [
+        20,
+        40
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.38/plan.md",
+        "dev/plans/0.8.38/prework/slice-5.md"
+      ]
+    },
+    {
+      "slice": 55,
+      "short": "ALMOST-ESCAPE-HUNT",
+      "title": "Pre-tag adversarial almost-escape-hunt hardening pass across multi-process locks, 2-core concurrency, backup/erasure faults, and cross-OS semantics",
+      "depends_on": [
+        20,
+        30,
+        40,
+        50
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.38/plan.md"
+      ]
+    },
+    {
+      "slice": 60,
+      "short": "QUALIFICATION-DOCS-AND-PREPUBLISH",
+      "title": "Public docs sync, version-pin audit, full local + AGENT_LONG + cross-OS CI qualification, and pre-publish hold awaiting owner authorization",
+      "depends_on": [
+        55
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.38/plan.md"
+      ]
+    }
+  ],
+  "landed": [],
+  "remaining_ladder": [
+    10,
+    20,
+    30,
+    40,
+    50,
+    55,
+    60
+  ],
+  "next_slice": 10,
+  "decisions": {
+    "ruled": [
+      {
+        "id": "SCOPE-LOCK-038",
+        "topic": "0.8.38 scope locked to cross-process open_readonly, Stage 1 backup/Litestream vs GDPR, and coordinated post-drain WAL checkpoints; zero retrieval scope; CUDA 12.6 unchanged",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-445"
+      },
+      {
+        "id": "G1-API-AND-ERROR",
+        "topic": "Explicit Engine::open_readonly/openReadonly (pre-signed governed-surface-pin 63->64 ops, 105->107 allowlist, plus Slice 40 WalReplicationMode), EngineError::ReadOnly 7-layer taxonomy (49->50), RO self.connection + drain() no-op, and MCP SC-10/SC-11 telemetry_dir rule",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-447",
+        "record": "dev/plans/0.8.38/prework/gate-1-rulings.md"
+      },
+      {
+        "id": "G1-SCHEMA-AND-CATALOG",
+        "topic": "Keep Schema 41 unchanged (zero DDL/migration) and postpone read.catalog() to 0.8.39",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-447",
+        "record": "dev/plans/0.8.38/prework/gate-1-rulings.md"
+      },
+      {
+        "id": "G1-LADDER-APPROVAL",
+        "topic": "Approve 7-slice ladder (10, 20, 30, 40, 50, 55, 60) with Full ceremony and 2-slice rotation; execute Spikes A & B before locking open lock/Litestream ADRs",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-447",
+        "record": "dev/plans/0.8.38/prework/gate-1-rulings.md"
+      }
+    ],
+    "unruled": [
+      {
+        "id": "G1-LOCK-PROTOCOL",
+        "topic": "Cross-OS dual-lockfile protocol (<db>.lock writer + never-unlinked <db>.rlock shared reader / exclusive bootstrap & offline maintenance): gated on Spike A internet research, technical spike, and adversarial test",
+        "status": "OPEN_SPIKE_REQUIRED"
+      },
+      {
+        "id": "G1-LITESTREAM-GDPR",
+        "topic": "Opt-in ExternalLitestream WAL mode Option 1 (SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE ON) vs Option 2 (OFF): gated on Spike B comparative test & risk report",
+        "status": "OPEN_SPIKE_REQUIRED"
+      }
+    ]
+  },
+  "publish_gate": {
+    "status": "NOT_STARTED",
+    "publication_authorized": false,
+    "scope": "Gate 1 partial rulings recorded (seq-447); Spikes A and B in progress before locking G1-LOCK-PROTOCOL and G1-LITESTREAM-GDPR."
+  },
+  "release_readiness": {
+    "status": "GATE1_SPIKES_IN_PROGRESS",
+    "publication_authorized": false,
+    "pages_publication_authorized": false
+  },
+  "planning_review": {
+    "status": "APPROVE_AFTER_FIX1_PLANNING_ONLY",
+    "report": "dev/plans/0.8.38/prework/review-gate-1.md",
+    "date": "2026-12-17",
+    "implementation_authorized": false
+  },
+  "gate1": {
+    "status": "PARTIAL_SPIKES_REQUIRED",
+    "source": "dev/steward/steward-ledger.jsonl seq-447",
+    "record": "dev/plans/0.8.38/prework/gate-1-rulings.md",
+    "ruled": [
+      "G1-API-AND-ERROR",
+      "G1-SCHEMA-AND-CATALOG",
+      "G1-LADDER-APPROVAL"
+    ],
+    "spike_gated": [
+      "G1-LOCK-PROTOCOL",
+      "G1-LITESTREAM-GDPR"
+    ],
+    "publication_authorized": false
+  },
+  "generated_views": [
+    {
+      "id": "plan-immediate-next",
+      "file": "dev/plans/0.8.38/plan.md",
+      "location": "Plan section 6 Immediate Next Slice"
+    },
+    {
+      "id": "status-current-state",
+      "file": "dev/plans/runs/STATUS-0.8.38.md",
+      "location": "Board Current state summary"
+    },
+    {
+      "id": "status-next-action",
+      "file": "dev/plans/runs/STATUS-0.8.38.md",
+      "location": "Board Next action summary"
+    }
+  ]
+}

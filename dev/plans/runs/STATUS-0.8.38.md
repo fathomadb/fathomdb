@@ -6,7 +6,7 @@ Baseline `origin/main` commit `d2b4a6f9278dff87dff26b3de4a806c85bf7b91e` (`seq-4
 
 <!-- BEGIN GENERATED release-state:0.8.38:status-current-state -->**Next is Slice 10 (BASELINE-ADRS-AND-HYGIENE), NOT_STARTED.** Completed on local `dev/0.8.38` per release state: no slices — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.38:status-current-state -->
 
-- **Prework (`Slices 0–9`) & Gate 1 (`seq-447`):** Complete and independently reviewed (`APPROVE` after `FIX-1`, [`review-gate-1.md`](../0.8.38/prework/review-gate-1.md)). Owner rulings recorded in [`gate-1-rulings.md`](../0.8.38/prework/gate-1-rulings.md): `G1-API-AND-ERROR`, `G1-SCHEMA-AND-CATALOG`, and `G1-LADDER-APPROVAL` are **RULED**; `G1-LOCK-PROTOCOL` (**Spike A**) and `G1-LITESTREAM-GDPR` (**Spike B**) are gated on internet research, technical spikes, and adversarial tests prior to ADR lock.
+- **Prework (`Slices 0–9`) & Gate 1 (`seq-447`, `seq-448`):** Complete and independently reviewed (`APPROVE` after `FIX-1`, [`review-gate-1.md`](../0.8.38/prework/review-gate-1.md)). All five Gate 1 decisions are **RULED** in [`gate-1-rulings.md`](../0.8.38/prework/gate-1-rulings.md), backed by completed Phase 1 + Phase 2 empirical spikes ([`spike-a-lock-protocol.md`](../0.8.38/research/spike-a-lock-protocol.md), [`spike-b-litestream-close-ckpt.md`](../0.8.38/research/spike-b-litestream-close-ckpt.md)): dual-lockfile `G1-LOCK-PROTOCOL` (with A3/A4/A6/P4 guards) and Option 2 (`SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = 0`) `G1-LITESTREAM-GDPR` (+ `wal_autocheckpoint = 0` on all writable connections + `stat("-wal")` health gauge).
 - **Schema version:** `41` unchanged (owner-ratified `seq-447`).
 - **Publication posture:** `publication_authorized: false`, `pages_publication_authorized: false`; `"newest published release"` stays `0.8.37` until authorized post-tag closeout.
 
@@ -14,7 +14,7 @@ Baseline `origin/main` commit `d2b4a6f9278dff87dff26b3de4a806c85bf7b91e` (`seq-4
 
 <!-- BEGIN GENERATED release-state:0.8.38:status-next-action -->**Commission Slice 10 (BASELINE-ADRS-AND-HYGIENE)** — Author 0.8.38 ADRs, reconcile post-0.8.37 traceability, harden CI/version-pin/smoke scripts, run online security audit, and clean bounded sediment. **Remaining ladder:** 10 → 20 → 30 → 40 → 50 → 55 → 60.<!-- END GENERATED release-state:0.8.38:status-next-action -->
 
-**Spike hold (`seq-447`):** Complete owner-mandated **Spike A** (`G1-LOCK-PROTOCOL` internet research + prototype + adversarial test) and **Spike B** (`G1-LITESTREAM-GDPR` Option 1 vs. Option 2 `NO_CKPT_ON_CLOSE` comparative test + risk analysis) and obtain owner lock before finalizing Slice `10` ADRs or starting Slice `20`.
+**Rotation boundary (`seq-448`):** Gate 1 is closed and ready for post-Prework coordinator session rotation; start a fresh coordinator session to execute Slices `10 + 20` on `/mnt/data/worktrees/fathomdb-0.8.38` (`dev/0.8.38`).
 
 ## Implementation ladder
 

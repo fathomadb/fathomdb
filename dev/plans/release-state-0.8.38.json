@@ -25,15 +25,17 @@
     {
       "slice": 9,
       "short": "PREWORK-TRIAGE",
-      "title": "Slices 1-7 parallel prework audits synthesized; Gate 1 partial rulings recorded (seq-447); Spikes A & B mandated before locking G1-LOCK-PROTOCOL and G1-LITESTREAM-GDPR",
+      "title": "Slices 1-7 parallel prework audits synthesized; Spikes A & B completed; all Gate 1 decisions locked (seq-447, seq-448)",
       "depends_on": [
         0
       ],
-      "status": "GATE1_PARTIAL_SPIKES_ACTIVE",
+      "status": "PREWORK_COMPLETE",
       "design_refs": [
         "dev/plans/0.8.38/prework/slice-9-triage.md",
         "dev/plans/0.8.38/prework/review-gate-1.md",
         "dev/plans/0.8.38/prework/gate-1-rulings.md",
+        "dev/plans/0.8.38/research/spike-a-lock-protocol.md",
+        "dev/plans/0.8.38/research/spike-b-litestream-close-ckpt.md",
         "dev/plans/0.8.38/plan.md"
       ]
     }
@@ -171,50 +173,52 @@
         "status": "RULED",
         "source": "dev/steward/steward-ledger.jsonl seq-447",
         "record": "dev/plans/0.8.38/prework/gate-1-rulings.md"
-      }
-    ],
-    "unruled": [
+      },
       {
         "id": "G1-LOCK-PROTOCOL",
-        "topic": "Cross-OS dual-lockfile protocol (<db>.lock writer + never-unlinked <db>.rlock shared reader / exclusive bootstrap & offline maintenance): gated on Spike A internet research, technical spike, and adversarial test",
-        "status": "OPEN_SPIKE_REQUIRED"
+        "topic": "Lock cross-OS dual-lockfile protocol (<db>.lock writer + never-unlinked <db>.rlock shared reader / exclusive bootstrap & offline maintenance, canonical order .lock -> .rlock) with verified A3/A4/A6/P4 guards (VACUUM INTO via mode=ro + PRAGMA query_only=OFF)",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-448",
+        "record": "dev/plans/0.8.38/research/spike-a-lock-protocol.md"
       },
       {
         "id": "G1-LITESTREAM-GDPR",
-        "topic": "Opt-in ExternalLitestream WAL mode Option 1 (SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE ON) vs Option 2 (OFF): gated on Spike B comparative test & risk report",
-        "status": "OPEN_SPIKE_REQUIRED"
+        "topic": "Lock Option 2 (SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE=0, SQLite default) for opt-in WalReplicationMode::ExternalLitestream + PRAGMA wal_autocheckpoint=0 on all writable connections (writer + projection workers) + stat(-wal) health gauge + ExplicitMaintenance GDPR guard",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-448",
+        "record": "dev/plans/0.8.38/research/spike-b-litestream-close-ckpt.md"
       }
-    ]
+    ],
+    "unruled": []
   },
   "publish_gate": {
     "status": "NOT_STARTED",
     "publication_authorized": false,
-    "scope": "Gate 1 partial rulings recorded (seq-447); Spikes A and B in progress before locking G1-LOCK-PROTOCOL and G1-LITESTREAM-GDPR."
+    "scope": "Gate 1 closed (seq-447, seq-448); ready for post-Prework coordinator rotation into Slice 10. Tag/registry/Pages publication remains held until explicit release-publish-gate authorization."
   },
   "release_readiness": {
-    "status": "GATE1_SPIKES_IN_PROGRESS",
+    "status": "GATE1_APPROVED_EXECUTION_READY",
     "publication_authorized": false,
     "pages_publication_authorized": false
   },
   "planning_review": {
-    "status": "APPROVE_AFTER_FIX1_PLANNING_ONLY",
+    "status": "APPROVE_AFTER_FIX1_AND_SPIKE_CLOSURE",
     "report": "dev/plans/0.8.38/prework/review-gate-1.md",
-    "date": "2026-12-17",
-    "implementation_authorized": false
+    "date": "2026-12-18",
+    "implementation_authorized": true
   },
   "gate1": {
-    "status": "PARTIAL_SPIKES_REQUIRED",
-    "source": "dev/steward/steward-ledger.jsonl seq-447",
+    "status": "APPROVED",
+    "source": "dev/steward/steward-ledger.jsonl seq-447, seq-448",
     "record": "dev/plans/0.8.38/prework/gate-1-rulings.md",
     "ruled": [
       "G1-API-AND-ERROR",
       "G1-SCHEMA-AND-CATALOG",
-      "G1-LADDER-APPROVAL"
-    ],
-    "spike_gated": [
+      "G1-LADDER-APPROVAL",
       "G1-LOCK-PROTOCOL",
       "G1-LITESTREAM-GDPR"
     ],
+    "spike_gated": [],
     "publication_authorized": false
   },
   "generated_views": [

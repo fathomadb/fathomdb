@@ -1,6 +1,5 @@
 {
   "release": "0.8.38",
-  "public_docs_target_release": "0.8.38",
   "release_kind": "Active FathomDB 0.8.38 (Full profile — cross-process open_readonly, Stage 1 single-writer replication & GDPR reconciliation, coordinated post-drain WAL checkpoints; zero retrieval scope per seq-445).",
   "board": "dev/plans/runs/STATUS-0.8.38.md",
   "plan": "dev/plans/0.8.38/plan.md",

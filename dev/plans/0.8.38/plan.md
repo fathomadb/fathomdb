@@ -26,7 +26,7 @@ date: 2026-12-18
   - No `PR-14` observability/SDK polish, `F3` `in`/OR filters, `1F` 50-neighbor graph pagination, or `PR-10` Node 24/26 LTS / prebuilt CLI (`0.8.39`).
   - No CUDA `13.0` changes (deferred to January 2027 per [`cuda-13-jetson-and-host-transition.md`](../../design/cuda-13-jetson-and-host-transition.md)).
   - No Path B IVF-Flat / ANN, Stage 2 multi-writer logical delta sync, or any item parked in [`parked-decisions-2026-12-17.md`](../../notes/parked-decisions-2026-12-17.md).
-- **Public docs truth boundary:** `public_docs_target_release` is `"0.8.38"`, while `"newest published release: 0.8.37"` and `dev/platform-capabilities.json` remain `0.8.37` until authorized post-tag publication closeout (conducted after owner `$release-publish-gate` approval; note prework references to `Slice 70` consolidate cleanly into `Slice 60` + post-tag closeout).
+- **Public docs truth boundary:** Omit `public_docs_target_release` from `release-state-0.8.38.json` during Slices `10`–`55` (keeping `check-public-doc-truth.py` aligned with `0.8.37` docs), set `"public_docs_target_release": "0.8.38"` when Slice `60` updates public docs, and keep `"newest published release: 0.8.37"` and `dev/platform-capabilities.json` at `0.8.37` until authorized post-tag publication closeout (conducted after owner `$release-publish-gate` approval; note prework references to `Slice 70` consolidate cleanly into `Slice 60` + post-tag closeout).
 
 ## 2. Prework Synthesis & Key Architectural Contracts (Gate 1)
 

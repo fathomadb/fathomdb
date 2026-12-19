@@ -93,6 +93,6 @@ Reviewed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.38:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 40** (`STAGE1-REPLICATION-AND-GDPR`) — Formalized Engine::backup snapshots and opt-in Litestream WAL mode reconciled with ExplicitMaintenance GDPR physical erasure
+**IMMEDIATE NEXT: Slice 50** (`COORDINATED-WAL-CHECKPOINTS`) — Explicit wal_autocheckpoint and coordinated post-drain/bulk-ingest WAL checkpoint bounds safe under open_readonly and Litestream
 
-**Remaining ladder:** 40 → 50 → 55 → 60.<!-- END GENERATED release-state:0.8.38:plan-immediate-next -->
+**Remaining ladder:** 50 → 55 → 60.<!-- END GENERATED release-state:0.8.38:plan-immediate-next -->

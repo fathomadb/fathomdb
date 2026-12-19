@@ -4,7 +4,7 @@ Baseline `origin/main` commit `d2b4a6f9278dff87dff26b3de4a806c85bf7b91e` (`seq-4
 
 ## Current state
 
-<!-- BEGIN GENERATED release-state:0.8.38:status-current-state -->**Next is Slice 40 (STAGE1-REPLICATION-AND-GDPR), NOT_STARTED.** Completed on local `dev/0.8.38` per release state: 10 (`5ac088c66`) · 20 (`2448e86a9`) · 30 (`0e8f7187c`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.38:status-current-state -->
+<!-- BEGIN GENERATED release-state:0.8.38:status-current-state -->**Next is Slice 50 (COORDINATED-WAL-CHECKPOINTS), NOT_STARTED.** Completed on local `dev/0.8.38` per release state: 10 (`5ac088c66`) · 20 (`2448e86a9`) · 30 (`0e8f7187c`) · 40 (`bc402abd9`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.38:status-current-state -->
 
 - **Prework (`Slices 0–9`) & Gate 1 (`seq-447`, `seq-448`):** Complete and independently reviewed (`APPROVE` after `FIX-1`, [`review-gate-1.md`](../0.8.38/prework/review-gate-1.md)). All five Gate 1 decisions are **RULED** in [`gate-1-rulings.md`](../0.8.38/prework/gate-1-rulings.md), backed by completed Phase 1 + Phase 2 empirical spikes ([`spike-a-lock-protocol.md`](../0.8.38/research/spike-a-lock-protocol.md), [`spike-b-litestream-close-ckpt.md`](../0.8.38/research/spike-b-litestream-close-ckpt.md)): dual-lockfile `G1-LOCK-PROTOCOL` (with A3/A4/A6/P4 guards) and Option 2 (`SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = 0`) `G1-LITESTREAM-GDPR` (+ `wal_autocheckpoint = 0` on all writable connections + `stat("-wal")` health gauge).
 - **Schema version:** `41` unchanged (owner-ratified `seq-447`).
@@ -12,9 +12,9 @@ Baseline `origin/main` commit `d2b4a6f9278dff87dff26b3de4a806c85bf7b91e` (`seq-4
 
 ## Next action
 
-<!-- BEGIN GENERATED release-state:0.8.38:status-next-action -->**Commission Slice 40 (STAGE1-REPLICATION-AND-GDPR)** — Formalized Engine::backup snapshots and opt-in Litestream WAL mode reconciled with ExplicitMaintenance GDPR physical erasure. **Remaining ladder:** 40 → 50 → 55 → 60.<!-- END GENERATED release-state:0.8.38:status-next-action -->
+<!-- BEGIN GENERATED release-state:0.8.38:status-next-action -->**Commission Slice 50 (COORDINATED-WAL-CHECKPOINTS)** — Explicit wal_autocheckpoint and coordinated post-drain/bulk-ingest WAL checkpoint bounds safe under open_readonly and Litestream. **Remaining ladder:** 50 → 55 → 60.<!-- END GENERATED release-state:0.8.38:status-next-action -->
 
-**Active session (`30 + 40`):** Slice `30` (`0e8f7187c`; implementation `0522d09cf` + governed-surface pin `d411cf9f3` + Carbon Medium `FIX-1` `f9c542672`, [`carbon-review.md`](../0.8.38/slice-30/carbon-review.md), `APPROVE` `0/0/0/0`) is landed on `dev/0.8.38`. Proceeding into **Slice `40`** (`STAGE1-REPLICATION-AND-GDPR`) in `/mnt/data/worktrees/fathomdb-0.8.38-s40`, rotating after Slice `40` closes.
+**Rotation boundary (`30 + 40` complete):** Slice `30` (`0e8f7187c`; impl `0522d09cf` + pin `d411cf9f3` + Carbon `FIX-1` `f9c542672`, [`carbon-review.md`](../0.8.38/slice-30/carbon-review.md), `APPROVE` `0/0/0/0`) and Slice `40` (`bc402abd9`; impl `2f3b9e8c7` + docs `953940c9a` + Carbon `FIX-1` `b42a7ab17`, [`carbon-review.md`](../0.8.38/slice-40/carbon-review.md), `APPROVE` `0/0/0/0`) are landed on `dev/0.8.38`. Start a fresh coordinator session pointing at `/mnt/data/worktrees/fathomdb-0.8.38` (`dev/0.8.38`) to execute **Slices `50 + 55`** (`COORDINATED-WAL-CHECKPOINTS` and `ALMOST-ESCAPE-HUNT`) in isolated `/mnt/data/worktrees/fathomdb-0.8.38-s50` and `...-s55` worktrees, rotating again before Slice `60`.
 
 ## Implementation ladder
 
@@ -23,7 +23,7 @@ Baseline `origin/main` commit `d2b4a6f9278dff87dff26b3de4a806c85bf7b91e` (`seq-4
 | 10 | Author 0.8.38 ADRs, reconcile post-0.8.37 traceability, harden CI/version-pin/smoke scripts, run online security audit, and clean bounded sediment | LANDED (`5ac088c66`) |
 | 20 | Cross-process Engine::open_readonly, dual-lockfile protocol (Linux/macOS/Windows), mutation-free reader isolation, and cross-OS CI wiring | LANDED (`2448e86a9`; initial `ada99d55a` + Carbon hardening `2448e86a9`) |
 | 30 | Rust/Python/TS open_readonly parity, live CLI doctor safe-export, read-only fathomdb-mcp (SC-11), and Probe 3B multi-process soak | LANDED (`0e8f7187c`; impl `0522d09cf` + pin `d411cf9f3` + Carbon FIX-1 `f9c542672`) |
-| 40 | Formalized Engine::backup snapshots and opt-in Litestream WAL mode reconciled with ExplicitMaintenance GDPR physical erasure | NOT_STARTED |
+| 40 | Formalized Engine::backup snapshots and opt-in Litestream WAL mode reconciled with ExplicitMaintenance GDPR physical erasure | LANDED (`bc402abd9`; impl `2f3b9e8c7` + docs `953940c9a` + Carbon FIX-1 `b42a7ab17`) |
 | 50 | Explicit wal_autocheckpoint and coordinated post-drain/bulk-ingest WAL checkpoint bounds safe under open_readonly and Litestream | NOT_STARTED |
 | 55 | Pre-tag adversarial almost-escape-hunt hardening pass across multi-process locks, 2-core concurrency, backup/erasure faults, and cross-OS semantics | NOT_STARTED |
 | 60 | Public docs sync, version-pin audit, full local + AGENT_LONG + cross-OS CI qualification, and pre-publish hold awaiting owner authorization | NOT_STARTED |

@@ -97,10 +97,14 @@
         20,
         30
       ],
-      "status": "NOT_STARTED",
+      "status": "LANDED",
+      "sha": "bc402abd9",
       "design_refs": [
         "dev/plans/0.8.38/plan.md",
-        "dev/notes/production-readiness/hot-backup-and-disk-reclamation-decisions.md"
+        "dev/notes/production-readiness/hot-backup-and-disk-reclamation-decisions.md",
+        "dev/plans/0.8.38/slice-40/plan.md",
+        "dev/plans/0.8.38/slice-40/carbon-review.md",
+        "dev/plans/0.8.38/slice-40/status.md"
       ]
     },
     {
@@ -148,15 +152,15 @@
   "landed": [
     10,
     20,
-    30
+    30,
+    40
   ],
   "remaining_ladder": [
-    40,
     50,
     55,
     60
   ],
-  "next_slice": 40,
+  "next_slice": 50,
   "decisions": {
     "ruled": [
       {
@@ -206,7 +210,7 @@
   "publish_gate": {
     "status": "NOT_STARTED",
     "publication_authorized": false,
-    "scope": "Slices 10, 20, and 30 (Carbon Medium APPROVE at 0e8f7187c) landed on dev/0.8.38; proceeding directly into Slice 40 (STAGE1-REPLICATION-AND-GDPR) before the post-30+40 coordinator rotation. Tag/registry/Pages publication remains held until explicit release-publish-gate authorization."
+    "scope": "Slices 10, 20, 30 (0e8f7187c), and 40 (bc402abd9, both Carbon Medium APPROVE) landed on dev/0.8.38; ready for post-30+40 coordinator rotation into Slices 50 (COORDINATED-WAL-CHECKPOINTS) + 55 (ALMOST-ESCAPE-HUNT). Tag/registry/Pages publication remains held until explicit release-publish-gate authorization."
   },
   "release_readiness": {
     "status": "GATE1_APPROVED_EXECUTION_READY",

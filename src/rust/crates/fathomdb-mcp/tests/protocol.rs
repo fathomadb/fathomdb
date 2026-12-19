@@ -37,8 +37,7 @@ async fn tools_list_and_capabilities_are_static_across_configs_and_contents() {
         "stores": {"b": {"path": "b.sqlite"}},
         "roots": [{"path": "root"}],
         "idle_timeout_secs": 0,
-        "snippet_bytes": 80,
-        "telemetry_dir": "t"
+        "snippet_bytes": 80
     })))
     .await;
 
@@ -318,11 +317,21 @@ fn closing_stdin_drains_open_stores_and_releases_their_locks() {
     server.initialize();
     let search = server.call("search", json!({"store": "a", "query": "alpha"}));
     assert_ne!(search["isError"], true, "{search}");
-    assert!(!common::can_open(&fixture.path("a.sqlite")), "the server holds the lock");
+    assert!(
+        common::can_open(&fixture.path("a.sqlite")),
+        "RO MCP server coexists with an external writer"
+    );
+    assert!(
+        !common::can_lock_rlock_exclusive(&fixture.path("a.sqlite")),
+        "RO MCP server holds shared .rlock while open"
+    );
     let (status, lines, _) = server.finish();
     assert_eq!(status.code(), Some(0));
     assert_json_rpc_only(&lines);
-    assert!(common::can_open(&fixture.path("a.sqlite")), "released on shutdown");
+    assert!(
+        common::can_lock_rlock_exclusive(&fixture.path("a.sqlite")),
+        "shared .rlock released on shutdown"
+    );
 }
 
 /// Hints sidecar (ADR-0.8.29): the server instructions name the `hints`

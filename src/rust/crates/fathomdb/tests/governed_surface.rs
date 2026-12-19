@@ -241,6 +241,18 @@ fn t_074_rust_governed_surface_resolves() {
         61,
         "GOVERNED_SURFACE_ALLOWLIST must list exactly the 61 resolved governed types"
     );
+
+    // 0.8.38 Slice 30 (seq-447 / ADR-0.8.38 #108) — governed read-only open constructors,
+    // is_readonly predicate, and EngineError::ReadOnly resolve on the default facade.
+    let _ = |path: std::path::PathBuf| fathomdb::Engine::open_readonly(path);
+    let _ = |path: std::path::PathBuf, config: fathomdb::EngineConfig| {
+        fathomdb::Engine::open_readonly_with_config(path, config)
+    };
+    let _ = |path: std::path::PathBuf, choice, config: fathomdb::EngineConfig| {
+        fathomdb::Engine::open_readonly_with_choice_and_config(path, choice, config)
+    };
+    let _: fn(&fathomdb::Engine) -> bool = fathomdb::Engine::is_readonly;
+    let _: fathomdb::EngineError = fathomdb::EngineError::ReadOnly;
 }
 
 /// P3 — the governed surface contains no recovery verb (allowlist-scope; the

@@ -2037,6 +2037,8 @@ jobs:
           $ErrorActionPreference = "Stop"
           cargo test --locked -p fathomdb-engine --features operator --test slice20_open_readonly_locking --test durability_open_path -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p fathomdb-mcp --test probe_3b_readonly_coexistence -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload cross-process WAL checkpoint diagnostics
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -2343,7 +2345,9 @@ jobs:
       - name: Run cross-process read-only locking tests (macOS)
         if: startsWith(matrix.label, 'darwin-')
         shell: bash
-        run: cargo test --locked -p fathomdb-engine --features operator --test slice20_open_readonly_locking --test durability_open_path -- --nocapture
+        run: |
+          cargo test --locked -p fathomdb-engine --features operator --test slice20_open_readonly_locking --test durability_open_path -- --nocapture
+          cargo test --locked -p fathomdb-mcp --test probe_3b_readonly_coexistence -- --nocapture
       - name: Write exact-candidate native artifact receipt
         shell: bash
         run: |

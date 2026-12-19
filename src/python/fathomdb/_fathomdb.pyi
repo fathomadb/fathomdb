@@ -558,6 +558,14 @@ class Engine:
         migrate: bool = ...,
         migrate_backup_dir: str | None = ...,
     ) -> "Engine": ...
+    @staticmethod
+    def open_readonly(
+        path: str,
+        use_default_embedder: bool = ...,
+        config: dict[str, Any] | None = ...,
+    ) -> "Engine": ...
+    @property
+    def is_readonly(self) -> bool: ...
     # NOTE: `_configure_vector_kind_for_test`, `_write_vector_for_test`, and
     # `_set_legacy_projection_search_subobjects_for_test`
     # are intentionally NOT declared here. They only exist on the binary

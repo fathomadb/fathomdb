@@ -550,6 +550,19 @@ def test_python_declarations_match_pre_move_baseline_with_approved_deltas() -> N
     slice20_readonly_stub = "class ReadOnlyError(EngineError): ...\n\n\n"
     assert stub.count(slice20_readonly_stub) == 1
     stub = stub.replace(slice20_readonly_stub, "", 1)
+    # Reverse the approved 0.8.38 Slice 30 open_readonly/is_readonly native stub additions.
+    slice30_open_readonly_stub = (
+        "    @staticmethod\n"
+        "    def open_readonly(\n"
+        "        path: str,\n"
+        "        use_default_embedder: bool = ...,\n"
+        "        config: dict[str, Any] | None = ...,\n"
+        '    ) -> "Engine": ...\n'
+        "    @property\n"
+        "    def is_readonly(self) -> bool: ...\n"
+    )
+    assert stub.count(slice30_open_readonly_stub) == 1
+    stub = stub.replace(slice30_open_readonly_stub, "", 1)
     # Reverse only the approved S50 private native bridge kwargs.
     query_vector_method_stub = "\n        query_vector_json: str | None = ...,"
     assert stub.count(query_vector_method_stub) == 3

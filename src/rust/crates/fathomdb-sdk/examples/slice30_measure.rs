@@ -49,14 +49,9 @@ impl Adapter {
                 (Self::Core(Box::new(opened.engine)), report)
             }
             "sdk" => {
-                let engine = SdkEngine::open(
-                    path,
-                    OpenOptions {
-                        use_default_embedder: matches!(choice, EmbedderChoice::Default),
-                        ..OpenOptions::default()
-                    },
-                )
-                .expect("G SDK open");
+                let mut opts = OpenOptions::default();
+                opts.use_default_embedder = matches!(choice, EmbedderChoice::Default);
+                let engine = SdkEngine::open(path, opts).expect("G SDK open");
                 let report = g_open_observation(engine.open_report(), provider);
                 (Self::Sdk(Box::new(engine)), report)
             }

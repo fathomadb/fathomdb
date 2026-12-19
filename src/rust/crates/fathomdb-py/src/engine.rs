@@ -423,6 +423,43 @@ impl PyEngine {
         })
     }
 
+    #[staticmethod]
+    #[pyo3(signature = (path, use_default_embedder = false, config = None))]
+    pub(super) fn open_readonly(
+        py: Python<'_>,
+        path: String,
+        use_default_embedder: bool,
+        config: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        logging_subscriber::reject_reentry()?;
+        validate_ffi_string_py(&path)?;
+        let config = engine_config_from_py(config.as_ref())?;
+        let opened = py
+            .detach(|| {
+                catch_unwind(AssertUnwindSafe(|| {
+                    let choice = if use_default_embedder {
+                        EmbedderChoice::Default
+                    } else {
+                        EmbedderChoice::None
+                    };
+                    RustEngine::open_readonly_with_choice_and_config(path, choice, config)
+                }))
+            })
+            .map_err(|_| PanicException::new_err("engine panic during open_readonly"))?
+            .map_err(engine_open_error_to_py)?;
+        let _ = py;
+        Ok(Self {
+            inner: Arc::new(opened.engine),
+            open_report: Arc::new(opened.report),
+            logging: logging_subscriber::LoggingSlot::new(),
+        })
+    }
+
+    #[getter]
+    pub(super) fn is_readonly(&self) -> bool {
+        self.inner.is_readonly()
+    }
+
     /// Queue immutable intent without changing read visibility.
     fn queue_physical_erasure(
         &self,

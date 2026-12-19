@@ -12,23 +12,32 @@ use fathomdb_engine::{
 use crate::error::Result;
 use crate::guard;
 
-/// `Engine::open` options: `config`, `use_default_embedder` (default `false`),
-/// `create_if_missing` (default `true`), `migrate` (default `false`), and
-/// `migrate_backup_dir` (default `None`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `Engine::open` and `Engine::open_readonly` options: `config`,
+/// `use_default_embedder` (default `false`), `create_if_missing` (default `true`
+/// for `Engine::open`; ignored unless explicitly opted into via
+/// [`Self::with_create_if_missing`] on `Engine::open_readonly`), `migrate`
+/// (default `false`), and `migrate_backup_dir` (default `None`).
+#[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct OpenOptions {
     pub config: EngineConfig,
     /// Open with the pinned default embedder. Requires the `default-embedder`
     /// feature; without it the open fails with an `Embedder` error.
     pub use_default_embedder: bool,
     /// Create a fresh database if `path` does not exist or is zero-length
-    /// (default `true`). When `false`, opening a missing or zero-length path
-    /// fails with `ErrorKind::DatabaseNotFound` without creating database or
-    /// lock files.
+    /// (default `true` for [`crate::Engine::open`]). When `false`, opening a
+    /// missing or zero-length path fails with `ErrorKind::DatabaseNotFound`
+    /// without creating database or lock files.
+    ///
+    /// [`crate::Engine::open_readonly`] never creates files and returns
+    /// `ErrorKind::DatabaseNotFound` with zero sidecars when `path` is absent;
+    /// explicitly opting into creation via [`Self::with_create_if_missing(true)`]
+    /// fails closed with `ErrorKind::InvalidArgument`.
     pub create_if_missing: bool,
     /// Opt-in offline schema migration before opening (`HITL-1`; default `false`).
     /// When `true`, [`Self::migrate_backup_dir`] must also be set or open fails
-    /// closed without mutating the database.
+    /// closed without mutating the database. Rejected by
+    /// [`crate::Engine::open_readonly`] with `ErrorKind::InvalidArgument`.
     ///
     /// Under the 0.8.36 `H2` carve-out (ADR-0.8.36 #105), default SDK builds do
     /// not link `sqlite-vec`, so `< 41` legacy `vec0` stores fail closed with
@@ -36,9 +45,26 @@ pub struct OpenOptions {
     /// `fathomdb migrate`; already-current Schema `41` stores succeed as a no-op.
     pub migrate: bool,
     /// Explicit backup directory required when [`Self::migrate`] is `true`.
-    /// Must not equal the live database's parent directory.
+    /// Must not equal the live database's parent directory. Rejected by
+    /// [`crate::Engine::open_readonly`] with `ErrorKind::InvalidArgument`.
     pub migrate_backup_dir: Option<PathBuf>,
+    /// Tracks explicit opt-in via [`Self::with_create_if_missing(true)`] so
+    /// [`crate::Engine::open_readonly`] accepts `OpenOptions::default()` while
+    /// failing closed on explicit creation opt-in.
+    pub(crate) explicit_create_if_missing: bool,
 }
+
+impl PartialEq for OpenOptions {
+    fn eq(&self, other: &Self) -> bool {
+        self.config == other.config
+            && self.use_default_embedder == other.use_default_embedder
+            && self.create_if_missing == other.create_if_missing
+            && self.migrate == other.migrate
+            && self.migrate_backup_dir == other.migrate_backup_dir
+    }
+}
+
+impl Eq for OpenOptions {}
 
 impl Default for OpenOptions {
     fn default() -> Self {
@@ -48,11 +74,26 @@ impl Default for OpenOptions {
             create_if_missing: true,
             migrate: false,
             migrate_backup_dir: None,
+            explicit_create_if_missing: false,
         }
     }
 }
 
 impl OpenOptions {
+    /// Set the full [`EngineConfig`] on these open options.
+    #[must_use]
+    pub fn with_config(mut self, config: EngineConfig) -> Self {
+        self.config = config;
+        self
+    }
+
+    /// Set whether to open with the pinned default embedder.
+    #[must_use]
+    pub fn with_default_embedder(mut self, use_default_embedder: bool) -> Self {
+        self.use_default_embedder = use_default_embedder;
+        self
+    }
+
     /// Set the caller-scope isolation policy on [`Self::config`].
     #[must_use]
     pub fn with_scope_policy(mut self, scope_policy: ScopePolicy) -> Self {
@@ -61,9 +102,15 @@ impl OpenOptions {
     }
 
     /// Set whether `Engine::open` creates a fresh database when `path` is missing.
+    ///
+    /// `Engine::open_readonly` never creates files and returns
+    /// `ErrorKind::DatabaseNotFound` with zero sidecars when `path` is absent;
+    /// calling `with_create_if_missing(true)` and passing the options to
+    /// `Engine::open_readonly` fails closed with `ErrorKind::InvalidArgument`.
     #[must_use]
     pub fn with_create_if_missing(mut self, create_if_missing: bool) -> Self {
         self.create_if_missing = create_if_missing;
+        self.explicit_create_if_missing = create_if_missing;
         self
     }
 

@@ -5823,6 +5823,42 @@
         "path": "fathomdb.errors.ReadOnlyError",
         "signature": "ReadOnlyError = _ReadOnlyError"
       }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 30,
+      "declaration": {
+        "kind": "python-method",
+        "path": "fathomdb.Engine.open_readonly",
+        "signature": "@classmethod def open_readonly(cls, path: str, *, config: EngineConfig | None=None, use_default_embedder: bool=False, **engine_config: Any) -> 'Engine'"
+      }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 30,
+      "declaration": {
+        "kind": "python-method",
+        "path": "fathomdb.engine.Engine.open_readonly",
+        "signature": "@classmethod def open_readonly(cls, path: str, *, config: EngineConfig | None=None, use_default_embedder: bool=False, **engine_config: Any) -> 'Engine'"
+      }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 30,
+      "declaration": {
+        "kind": "python-method",
+        "path": "fathomdb.Engine.is_readonly",
+        "signature": "@property def is_readonly(self) -> bool"
+      }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 30,
+      "declaration": {
+        "kind": "python-method",
+        "path": "fathomdb.engine.Engine.is_readonly",
+        "signature": "@property def is_readonly(self) -> bool"
+      }
     }
   ],
   "native_stub_sha256": "4f3939dbb5bff1f0616cdc3520d1d7d9bcf7f946d9c2d1421d1e7b7f8a2f7dac",

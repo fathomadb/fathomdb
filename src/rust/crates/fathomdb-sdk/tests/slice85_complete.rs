@@ -6,17 +6,12 @@ use fathomdb_sdk::{
 #[test]
 fn sdk_complete_returns_only_its_terminal_receipt() {
     let dir = tempfile::tempdir().unwrap();
-    let engine = Engine::open(
-        dir.path().join("complete.sqlite"),
-        OpenOptions {
-            config: EngineConfig {
-                physical_erasure_policy: Some(PhysicalErasurePolicy::ExplicitMaintenance),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let mut opts = OpenOptions::default();
+    opts.config = EngineConfig {
+        physical_erasure_policy: Some(PhysicalErasurePolicy::ExplicitMaintenance),
+        ..Default::default()
+    };
+    let engine = Engine::open(dir.path().join("complete.sqlite"), opts).unwrap();
     let mut handle = engine.begin_erasure_maintenance(1000).unwrap();
     let accepted = handle
         .queue_physical_erasure(

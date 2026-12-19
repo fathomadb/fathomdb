@@ -1,18 +1,18 @@
 ---
 title: Open, Configuration & Runtime Admission Contract
-date: 2026-12-14
-target_release: 0.8.37
-desc: Cross-language open boundary, EngineConfig, ScopePolicy, SyncMode, embedder/CUDA admission, OpenReport, and visibility state
+date: 2026-12-19
+target_release: 0.8.38
+desc: Cross-language open boundary, open_readonly, EngineConfig, ScopePolicy, SyncMode, embedder/CUDA admission, OpenReport, and visibility state
 blast_radius: fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-mcp
 status: locked
 ---
 
 # Open, Configuration & Runtime Admission Contract
 
-Cross-language contract for `engine.open`, `engine.close`, `EngineConfig`,
-`ScopePolicy`, `SyncMode`, built-in embedder/CUDA admission, `OpenReport`,
-`release_models`, and `read.visibility_state`. Language-specific spellings live
-in [`rust.md`](../rust.md), [`rust-sdk.md`](../rust-sdk.md),
+Cross-language contract for `engine.open`, `engine.open_readonly`, `engine.close`,
+`EngineConfig`, `ScopePolicy`, `SyncMode`, built-in embedder/CUDA admission,
+`OpenReport`, `release_models`, and `read.visibility_state`. Language-specific
+spellings live in [`rust.md`](../rust.md), [`rust-sdk.md`](../rust-sdk.md),
 [`python.md`](../python.md), and [`typescript.md`](../typescript.md).
 
 ## 1. Fresh-database open boundary (Schema 41)
@@ -126,8 +126,45 @@ immutable snapshot of requested open settings.
 - **`release_models()` (package-level):** Explicitly drops process-cached
   embedder and cross-encoder model weights so host processes can reclaim RAM or
   VRAM when idle; subsequent opens reload models normally.
-- **`engine.close()`:** Explicit, idempotent two-phase teardown (cancel queued
-  embed calls -> stop/join projection runtime -> drain/join reader pool ->
-  uninstall profile callbacks & release primary connection -> release `.lock` ->
-  bounded 30 s drain of embed-only workers). Incomplete embed-only drain returns
-  `SchedulerError`; a subsequent `close()` succeeds once workers exit.
+- **`engine.close()`:** Explicit, idempotent two-phase teardown. On read-write
+  handles: cancel queued embed calls -> stop/join projection runtime ->
+  drain/join reader pool -> uninstall profile callbacks & release primary
+  connection -> release `.lock` -> bounded 30 s drain of embed-only workers. On
+  read-only handles (`engine.open_readonly`): drain/join reader pool -> release
+  `<db>.rlock` without touching or unlinking `<db>.lock` and without
+  checkpointing WAL -> bounded 30 s drain of embed-only workers. Incomplete
+  embed-only drain returns `SchedulerError`; a subsequent `close()` succeeds
+  once workers exit.
+
+## 5. Cross-process read-only open (`engine.open_readonly`, `0.8.38`)
+
+Decision: [`ADR-0.8.38 #108`](../../adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md).
+
+- **Coexistence & lock protocol:** `engine.open_readonly` opens an existing
+  Schema `41` store for concurrent read-only access alongside an active
+  read-write `engine.open` process (and any number of peer `open_readonly`
+  processes). It acquires a **shared** OS lock on `<db>.rlock` (never
+  `<db>.lock`), verifies `PRAGMA user_version == 41` and embedder
+  compatibility, and opens SQLite reader connections with
+  `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`.
+- **Fail-closed absent-path & write-option guards:** `open_readonly` never
+  creates a database file or runs migrations. Absent or zero-length paths fail
+  closed with `DatabaseNotFound` before touching `<db>.rlock` (leaving zero
+  sidecar files). Supplying `create_if_missing = true`, `migrate = true`, or
+  `migrate_backup_dir` fails closed with `InvalidArgument` (in Python those
+  write-only kwargs are excluded from `Engine.open_readonly` and raise
+  `TypeError`; in TypeScript `createIfMissing: false` and `migrate: false` are
+  accepted as explicit no-ops while `true`, any `migrateBackupDir`, and unknown
+  keys reject with `InvalidArgumentError` after `TypeError` checks).
+- **Exclusivity with offline operators:** Exclusive offline recovery,
+  migration, compaction, integrity, and `recompute-mean` commands acquire
+  exclusive `<db>.lock` + `<db>.rlock`, so they fail closed with
+  `DatabaseLocked` (`exit 71` in CLI) while any `open_readonly` handle is open,
+  and vice versa.
+- **Read-only handle invariants:** `engine.is_readonly` / `engine.isReadonly`
+  returns `true` (`false` on read-write handles). Every mutation method on a
+  read-only handle fails closed before SQLite with `ReadOnly`
+  (`ReadOnlyError` / `FDB_READ_ONLY`). Background projection workers are not
+  spawned (`drain()` is a bounded no-op), while a configured query embedder
+  remains usable for live dense/hybrid/frozen reads. Cross-process visibility
+  uses `PRAGMA data_version` to refresh read caches on external commits.

@@ -194,6 +194,74 @@ impl Engine {
         })
     }
 
+    /// Promise-returning cross-process read-only open per `dev/interfaces/typescript.md`
+    /// (`ADR-0.8.38 #108`). Never creates files or runs migrations.
+    #[napi(factory)]
+    pub async fn open_readonly(path: String, options: Option<EngineOpenOptions>) -> Result<Engine> {
+        validate_ffi_string_napi(&path)?;
+        let (config, use_default_embedder, create_if_missing, migrate, migrate_backup_dir) =
+            match options {
+                Some(options) => (
+                    options.engine_config,
+                    options.use_default_embedder.unwrap_or(false),
+                    options.create_if_missing,
+                    options.migrate,
+                    options.migrate_backup_dir,
+                ),
+                None => (None, false, None, None, None),
+            };
+        if create_if_missing == Some(true) {
+            return Err(engine_error_to_napi(RustEngineError::InvalidArgument {
+                msg: "Engine.openReadonly does not support createIfMissing=true".into(),
+            }));
+        }
+        if migrate == Some(true) {
+            return Err(engine_error_to_napi(RustEngineError::InvalidArgument {
+                msg: "Engine.openReadonly does not support migrate=true".into(),
+            }));
+        }
+        if migrate_backup_dir.is_some() {
+            return Err(engine_error_to_napi(RustEngineError::InvalidArgument {
+                msg: "Engine.openReadonly does not support migrateBackupDir".into(),
+            }));
+        }
+        let config = config.map(EngineConfig::into_rust).transpose()?.unwrap_or_default();
+        let join_result = tokio::task::spawn_blocking(move || {
+            catch_unwind(AssertUnwindSafe(|| {
+                let choice = if use_default_embedder {
+                    EmbedderChoice::Default
+                } else {
+                    EmbedderChoice::None
+                };
+                RustEngine::open_readonly_with_choice_and_config(path, choice, config)
+            }))
+        })
+        .await;
+        let opened = match join_result {
+            Ok(Ok(Ok(opened))) => opened,
+            Ok(Ok(Err(err))) => return Err(engine_open_error_to_napi(err)),
+            Ok(Err(_panic)) => return Err(panic_error()),
+            Err(join_err) => {
+                return Err(typed_error(
+                    CODE_PANIC,
+                    format!("spawn_blocking join error: {join_err}"),
+                    JsonValue::Null,
+                ))
+            }
+        };
+        Ok(Engine {
+            inner: Arc::new(opened.engine),
+            open_report: Arc::new(opened.report),
+            subscriber: Mutex::new(subscriber::SubscriberState::default()),
+        })
+    }
+
+    /// Whether this handle was opened in read-only mode via `Engine.openReadonly`.
+    #[napi]
+    pub fn is_readonly(&self) -> bool {
+        self.inner.is_readonly()
+    }
+
     /// Queue immutable intent without changing read visibility.
     #[napi]
     pub async fn queue_physical_erasure(

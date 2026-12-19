@@ -76,6 +76,7 @@ if [ "${#targets[@]}" -eq 0 ]; then
     "slice41_frozen_read_stability"
     "slice40_status_cache"
     "slice20_open_readonly_locking"
+    "probe_3b_readonly_coexistence"
   )
 fi
 
@@ -90,12 +91,38 @@ else
   printf 'check-low-core-concurrency: WARN taskset unavailable; running without CPU pinning\n' >&2
 fi
 
+resolve_target_cmd() {
+  local spec="$1"
+  local pkg=""
+  local test_name=""
+  if [[ "$spec" == *:* ]]; then
+    pkg="${spec%%:*}"
+    test_name="${spec#*:}"
+  else
+    test_name="$spec"
+    case "$test_name" in
+      probe_3b_readonly_coexistence)
+        pkg="fathomdb-mcp"
+        ;;
+      *)
+        pkg="fathomdb-engine"
+        ;;
+    esac
+  fi
+
+  cmd=("${prefix[@]}" cargo test --locked --offline -p "$pkg")
+  if [ "$pkg" = "fathomdb-engine" ]; then
+    cmd+=(--features "operator test-hooks")
+  fi
+  cmd+=(--test "$test_name")
+  if [ -n "$filter" ]; then
+    cmd+=("$filter")
+  fi
+}
+
 for ((iter = 1; iter <= iterations; iter++)); do
   for target in "${targets[@]}"; do
-    cmd=("${prefix[@]}" cargo test --locked --offline -p fathomdb-engine --features "operator test-hooks" --test "$target")
-    if [ -n "$filter" ]; then
-      cmd+=("$filter")
-    fi
+    resolve_target_cmd "$target"
     if [ "$dry_run" -eq 1 ]; then
       printf '[iter %d/%d] %s\n' "$iter" "$iterations" "${cmd[*]}"
     else

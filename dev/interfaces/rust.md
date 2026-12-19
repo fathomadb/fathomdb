@@ -1,7 +1,7 @@
 ---
 title: Rust Facade Interface (fathomdb)
-date: 2026-12-13
-target_release: 0.8.37
+date: 2026-12-19
+target_release: 0.8.38
 desc: Public contract of the lower-level fathomdb Rust facade crate (governed allowlist, operator/legacy-vec0-migrate feature gates, and Rust-specific deltas)
 blast_radius: src/rust/crates/fathomdb/**; dev/design/bindings.md; dev/design/lifecycle.md; dev/design/retrieval.md
 status: locked
@@ -22,7 +22,7 @@ shapes, and error categories are owned by [`dev/interfaces/contracts/`](README.m
   [Errors](contracts/errors.md)
 
 For the high-level application SDK crate (`fathomdb-sdk`, peer of Python and
-TypeScript across all `63` governed operations), see [`rust-sdk.md`](rust-sdk.md).
+TypeScript across all `64` governed operations), see [`rust-sdk.md`](rust-sdk.md).
 
 ## 1. Governed-surface contract (`AC-074`)
 
@@ -66,8 +66,9 @@ byte-frozen `tests/no_recovery_surface.rs`):
    `verify_embedder`, `check_integrity`, `pending_erasures`, `safe_export`,
    `recompute_mean`, `export_logical_archive_v2`, `import_logical_archive_v2`) and the operator-only report types/functions in
    `src/rust/crates/fathomdb/src/lib.rs` (originally 20 report types; currently
-   53 types + 14 functions under `#[cfg(feature = "operator")]`, including
-   `open_for_recovery` and `DataPlaneIntegrityRequestV1::new_unbounded`). Engine behavior
+   53 types + 15 functions under `#[cfg(feature = "operator")]`, including
+   `open_exclusive`, `open_for_recovery`, and
+   `DataPlaneIntegrityRequestV1::new_unbounded`). Engine behavior
    is byte-identical with `operator` enabled.
 
 ## 2. Rust-specific types, traits & stability
@@ -161,3 +162,14 @@ allowlist (`59` to `61`) with zero change to the governed operation census
 precomputed query vectors. See the shared
 [precomputed query vector contract](contracts/search-filter.md#8-compatible-precomputed-query-vector-input-0837)
 and [frozen/evidence contract](contracts/graph-evidence.md#precomputed-query-vectors-under-frozen-and-evidence-authority-0837).
+
+## Cross-process read-only coexistence delta (0.8.38)
+
+[`ADR-0.8.38 #108`](../adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md)
+adds `Engine::open_readonly`, `Engine::open_readonly_with_config`,
+`Engine::open_readonly_with_choice_and_config`, `Engine::is_readonly(&self) -> bool`,
+and `EngineError::ReadOnly` on the existing curated `Engine` and `EngineError`
+facade types (no new facade type beyond `61`; governed SDK operation census
+advances `63 -> 64`, error taxonomy advances `49 -> 50`). See
+[`contracts/open-config.md`](contracts/open-config.md#5-cross-process-read-only-open-engineopen_readonly-0838)
+and [`contracts/errors.md`](contracts/errors.md).

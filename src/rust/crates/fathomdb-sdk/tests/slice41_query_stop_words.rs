@@ -32,10 +32,9 @@ fn setting_from(v: &Value) -> QueryStopWords {
 }
 
 fn options(setting: Option<QueryStopWords>) -> OpenOptions {
-    OpenOptions {
-        config: EngineConfig { query_stop_words: setting, ..EngineConfig::default() },
-        ..OpenOptions::default()
-    }
+    let mut opts = OpenOptions::default();
+    opts.config = EngineConfig { query_stop_words: setting, ..EngineConfig::default() };
+    opts
 }
 
 #[test]

@@ -208,6 +208,52 @@ class Engine:
         )
         return cls(native, path=path, config=resolved)
 
+    @classmethod
+    def open_readonly(
+        cls,
+        path: str,
+        *,
+        config: EngineConfig | None = None,
+        use_default_embedder: bool = False,
+        **engine_config: Any,
+    ) -> "Engine":
+        """Open an existing database at `path` in cross-process read-only mode.
+
+        Acquires a shared lock on ``<path>.rlock`` (coexisting with one active
+        writer and any number of other read-only readers), performs zero
+        boot-time mutations, never creates missing files, and refuses mutating
+        methods with ``ReadOnlyError``.
+
+        Either ``config`` or per-knob keyword arguments may be supplied, but not
+        both. Unknown keyword arguments (including ``create_if_missing``,
+        ``migrate``, and ``migrate_backup_dir``) are rejected with ``TypeError``.
+        """
+
+        if config is not None and engine_config:
+            raise ValueError(
+                "Engine.open_readonly accepts either config= or per-knob keyword arguments, not both",
+            )
+
+        unknown = set(engine_config) - _KWARG_FIELDS
+        if unknown:
+            raise TypeError(
+                f"Engine.open_readonly got unexpected keyword arguments: {sorted(unknown)!r}",
+            )
+
+        resolved = config if config is not None else EngineConfig(**engine_config)
+        native_config = _native_engine_config(resolved)
+        native = _NativeEngine.open_readonly(
+            path,
+            use_default_embedder=use_default_embedder,
+            config=native_config,
+        )
+        return cls(native, path=path, config=resolved)
+
+    @property
+    def is_readonly(self) -> bool:
+        """Whether this handle was opened via :meth:`Engine.open_readonly`."""
+        return self._native.is_readonly
+
     @property
     def path(self) -> str:
         return self._path

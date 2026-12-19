@@ -213,18 +213,33 @@ async fn embedded_continuations_are_marked_inexact() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rejected_duplicate_registration_leaves_the_hosts_telemetry_sink_alone() {
     let fixture = Fixture::new();
-    fixture.store(
+    fixture.scoped_store(
         "one.sqlite",
+        "alpha",
         vec![node("note:1", "note", "alpha river"), node("note:2", "note", "beta river")],
     );
-    let one = Arc::new(Engine::open(fixture.path("one.sqlite"), OpenOptions::default()).unwrap());
+    let one = Arc::new(
+        Engine::open(
+            fixture.path("one.sqlite"),
+            OpenOptions::default().with_scope_policy(fathomdb_sdk::ScopePolicy::single("alpha")),
+        )
+        .unwrap(),
+    );
+    let policy = fathomdb_mcp::HostedStorePolicy {
+        allow_writes: true,
+        scope: Some(fathomdb_sdk::ScopePolicy::single("alpha")),
+        ..fathomdb_mcp::HostedStorePolicy::default()
+    };
     let adapter = Adapter::new(fixture.config(json!({"telemetry_dir": "telemetry"}))).unwrap();
-    adapter.register_engine("one", one.clone()).unwrap();
+    adapter.register_engine_with_policy("one", one.clone(), policy.clone()).unwrap();
     let client = connect(&adapter).await;
     let first =
         common::ok(&client, "search", json!({"store": "one", "query": "alpha", "mode": "hybrid"}))
             .await;
-    assert!(adapter.register_engine("one", one.clone()).is_err(), "duplicate refused");
+    assert!(
+        adapter.register_engine_with_policy("one", one.clone(), policy).is_err(),
+        "duplicate refused"
+    );
     let second =
         common::ok(&client, "search", json!({"store": "one", "query": "beta", "mode": "hybrid"}))
             .await;
@@ -317,4 +332,154 @@ async fn mcp_refuses_schema_40_store_without_migrating_current_only() {
         bytes_before,
         "MCP refusal must leave Schema-40 store byte-identical"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sc06_post_startup_root_file_colliding_with_scoped_store_is_hidden_and_refused() {
+    let fixture = Fixture::new();
+    let roots_dir = fixture.path("roots");
+    std::fs::create_dir(&roots_dir).unwrap();
+    let target = roots_dir.join("alias.sqlite");
+
+    // Start adapter BEFORE `alias.sqlite` exists on disk: explicit store "scoped"
+    // points to `roots/alias.sqlite` with `scope: "alpha"`.
+    let harness = Harness::start(fixture.config(json!({
+        "stores": {
+            "scoped": {"path": "roots/alias.sqlite", "scope": "alpha"}
+        },
+        "roots": [{"path": "roots"}]
+    })))
+    .await;
+
+    // External process creates `roots/alias.sqlite` after startup!
+    fixture.scoped_store(
+        "roots/alias.sqlite",
+        "alpha",
+        vec![node("note:secret", "note", "scoped alpha secret")],
+    );
+    assert!(target.is_file());
+
+    // Dynamic SC-06: `alias` must NOT appear in `list_stores` and MUST fail closed on resolve/search.
+    let listed = harness.ok("list_stores", json!({})).await;
+    let names: Vec<&str> =
+        listed["stores"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["scoped"], "colliding root alias must be omitted: {names:?}");
+
+    let err = harness.err("search", json!({"store": "alias", "query": "secret"})).await;
+    assert_eq!(err["class"], "invalid_request");
+    assert_eq!(err["code"], "unknown_store");
+
+    // Explicit scoped store remains usable under its configured scope.
+    let found = harness.ok("search", json!({"store": "scoped", "query": "secret"})).await;
+    assert_eq!(found["results"][0]["ref"], "l:note:secret");
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nit1_roots_directory_skips_rlock_and_lock_sidecar_files() {
+    let fixture = Fixture::new();
+    let roots_dir = fixture.path("roots");
+    std::fs::create_dir(&roots_dir).unwrap();
+    fixture.store("roots/alpha.sqlite", vec![node("note:1", "note", "alpha river")]);
+    // Create coordination sidecars inside the root directory.
+    std::fs::write(roots_dir.join("alpha.sqlite.rlock"), b"").unwrap();
+    std::fs::write(roots_dir.join("alpha.sqlite.lock"), b"123\n").unwrap();
+    // Even with a custom suffix that could otherwise match a sidecar-like name,
+    // sidecar files must never surface as addressable stores.
+    let harness = Harness::start(fixture.config(json!({
+        "roots": [{"path": "roots"}]
+    })))
+    .await;
+    let listed = harness.ok("list_stores", json!({})).await;
+    let names: Vec<&str> =
+        listed["stores"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["alpha"]);
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sc06_multi_root_conflict_shadows_later_root_in_list_and_resolve() {
+    let fixture = Fixture::new();
+    let root1 = fixture.path("root1");
+    let root2 = fixture.path("root2");
+    std::fs::create_dir(&root1).unwrap();
+    std::fs::create_dir(&root2).unwrap();
+
+    // `root2/foo.sqlite` is a valid non-conflicting store; `root1/foo.sqlite`
+    // does not exist yet at startup, while explicit store "scoped" targets it.
+    fixture.store("root2/foo.sqlite", vec![node("r2:1", "note", "root2 fallback body")]);
+
+    let harness = Harness::start(fixture.config(json!({
+        "stores": {
+            "scoped": {"path": "root1/foo.sqlite", "scope": "alpha"}
+        },
+        "roots": [{"path": "root1"}, {"path": "root2"}]
+    })))
+    .await;
+
+    // Now materialize `root1/foo.sqlite` so root1 shadows root2 for name "foo"
+    // AND conflicts with explicit "scoped" (SC-06).
+    fixture.scoped_store("root1/foo.sqlite", "alpha", vec![node("r1:1", "note", "root1 secret")]);
+
+    // Both `list_stores` (addressable_names) AND `resolve` must block "foo" consistently!
+    let listed = harness.ok("list_stores", json!({})).await;
+    let names: Vec<&str> =
+        listed["stores"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        vec!["scoped"],
+        "conflicting root1/foo.sqlite must shadow root2/foo.sqlite in list_stores too: {names:?}"
+    );
+
+    let err = harness.err("search", json!({"store": "foo", "query": "body"})).await;
+    assert_eq!(err["class"], "invalid_request");
+    assert_eq!(err["code"], "unknown_store");
+
+    harness.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn sc06_idle_closed_root_replaced_with_symlink_fails_closed_on_reopen() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let root_dir = fixture.path("roots");
+    std::fs::create_dir(&root_dir).unwrap();
+    let root_db = root_dir.join("leaf.sqlite");
+    let external_db = fixture.store("external.sqlite", vec![node("ext:1", "note", "outside root")]);
+    fixture.store("roots/leaf.sqlite", vec![node("leaf:1", "note", "inside root")]);
+
+    let harness = Harness::start(fixture.config(json!({
+        "roots": [{"path": "roots"}],
+        "idle_timeout_secs": 1
+    })))
+    .await;
+
+    // Initial open populates the cached slot in Registry.
+    let first = harness.ok("search", json!({"store": "leaf", "query": "inside"})).await;
+    assert_eq!(first["results"][0]["ref"], "l:leaf:1");
+
+    // Wait for idle close.
+    assert!(
+        common::wait_for_readiness(
+            &harness.client,
+            "leaf",
+            "closed",
+            std::time::Duration::from_secs(5),
+        )
+        .await,
+        "leaf root store must idle-close"
+    );
+
+    // Replace the regular file with a symlink pointing outside the root.
+    std::fs::remove_file(&root_db).unwrap();
+    symlink(&external_db, &root_db).unwrap();
+
+    // Reopening the cached slot must fail closed (never follow the symlink!).
+    let err = harness.err("search", json!({"store": "leaf", "query": "outside"})).await;
+    assert_eq!(err["class"], "invalid_request", "symlinked root reopen must fail closed: {err}");
+    assert_eq!(err["code"], "unknown_store", "{err}");
+
+    harness.shutdown().await;
 }

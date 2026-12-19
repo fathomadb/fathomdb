@@ -167,9 +167,20 @@ class ParityValidatorTests(unittest.TestCase):
         ) as handle:
             companion = json.load(handle)
         checker.validate_contract(signed, companion)
-        self.assertEqual(len(signed["allowlist"]), 105)
-        self.assertEqual(len(checker.live_canonical_ids(companion)), 63)
+        self.assertEqual(len(signed["allowlist"]), 107)
+        self.assertEqual(len(checker.live_canonical_ids(companion)), 64)
         rows = {row["id"]: row for row in companion["operations"]}
+        self.assertEqual(
+            rows["engine.open_readonly"],
+            {
+                "id": "engine.open_readonly",
+                "state": "live",
+                "signed_members": ["Engine.open_readonly", "Engine.openReadonly"],
+                "python": endpoint("engine_static", "open_readonly"),
+                "typescript": endpoint("engine_static", "openReadonly"),
+                "rust": endpoint("engine_static", "open_readonly"),
+            },
+        )
         for snake, camel in (
             ("pack_evidence", "packEvidence"),
             ("map_ce_winner_to_evidence", "mapCeWinnerToEvidence"),
@@ -375,7 +386,8 @@ class RustSdkObserverTests(unittest.TestCase):
             checker.validate_observed(companion, "rust", observed),
             checker.live_canonical_ids(companion),
         )
-        self.assertEqual(len(observed), 63)
+        self.assertEqual(len(observed), 64)
+        self.assertIn("engine_static:open_readonly", observed)
         self.assertIn("package:pack_evidence", observed)
         self.assertIn("package:map_ce_winner_to_evidence", observed)
 

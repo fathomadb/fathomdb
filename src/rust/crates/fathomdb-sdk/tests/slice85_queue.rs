@@ -6,17 +6,12 @@ use fathomdb_sdk::{
 #[test]
 fn sdk_queue_receipt_and_withdrawal_preserve_unchanged_logical_state() {
     let dir = tempfile::tempdir().unwrap();
-    let engine = Engine::open(
-        dir.path().join("queue.sqlite"),
-        OpenOptions {
-            config: EngineConfig {
-                physical_erasure_policy: Some(PhysicalErasurePolicy::ExplicitMaintenance),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let mut opts = OpenOptions::default();
+    opts.config = EngineConfig {
+        physical_erasure_policy: Some(PhysicalErasurePolicy::ExplicitMaintenance),
+        ..Default::default()
+    };
+    let engine = Engine::open(dir.path().join("queue.sqlite"), opts).unwrap();
     let selector = PhysicalErasureSelector::SourceAllAtCut { source_id: "test-source".into() };
     let opaque = "0123456789abcdef0123456789abcdef";
     assert_eq!(

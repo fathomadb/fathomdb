@@ -25,16 +25,27 @@ fn notes() -> Vec<fathomdb_sdk::PreparedWrite> {
 }
 
 async fn start(fixture: &Fixture, telemetry: bool, extra: Value) -> Harness {
-    fixture.store("a.sqlite", notes());
-    fixture.store("b.sqlite", notes());
-    let mut config = json!({
-        "stores": {"a": {"path": "a.sqlite"}, "b": {"path": "b.sqlite"}},
-        "default_store": "a",
-        "idle_timeout_secs": 0
-    });
-    if telemetry {
-        config["telemetry_dir"] = json!("telemetry");
-    }
+    let mut config = if telemetry {
+        fixture.scoped_store("a.sqlite", "alpha", notes());
+        fixture.scoped_store("b.sqlite", "alpha", notes());
+        json!({
+            "stores": {
+                "a": {"path": "a.sqlite", "allow_writes": true, "scope": "alpha"},
+                "b": {"path": "b.sqlite", "allow_writes": true, "scope": "alpha"}
+            },
+            "default_store": "a",
+            "idle_timeout_secs": 0,
+            "telemetry_dir": "telemetry"
+        })
+    } else {
+        fixture.store("a.sqlite", notes());
+        fixture.store("b.sqlite", notes());
+        json!({
+            "stores": {"a": {"path": "a.sqlite"}, "b": {"path": "b.sqlite"}},
+            "default_store": "a",
+            "idle_timeout_secs": 0
+        })
+    };
     for (key, value) in extra.as_object().unwrap() {
         config[key] = value.clone();
     }
@@ -120,13 +131,29 @@ async fn hybrid_feedback_is_recorded_against_its_own_query_with_label_source_age
 async fn feedback_preserves_an_earlier_response_after_same_ref_revision() {
     let fixture = Fixture::new();
     let engine = std::sync::Arc::new(
-        fathomdb_sdk::Engine::open(fixture.path("revision.sqlite"), Default::default()).unwrap(),
+        fathomdb_sdk::Engine::open(
+            fixture.path("revision.sqlite"),
+            fathomdb_sdk::OpenOptions::default()
+                .with_scope_policy(fathomdb_sdk::ScopePolicy::single("alpha")),
+        )
+        .unwrap(),
     );
     let harness = Harness::start(fixture.config(json!({
         "telemetry_dir": "telemetry"
     })))
     .await;
-    harness.adapter.register_engine("a", engine.clone()).unwrap();
+    harness
+        .adapter
+        .register_engine_with_policy(
+            "a",
+            engine.clone(),
+            fathomdb_mcp::HostedStorePolicy {
+                allow_writes: true,
+                scope: Some(fathomdb_sdk::ScopePolicy::single("alpha")),
+                ..fathomdb_mcp::HostedStorePolicy::default()
+            },
+        )
+        .unwrap();
     harness.ok("use_store", json!({"store":"a"})).await;
     let args = json!({"query":"river", "mode":"hybrid", "as_of":1_800_000_000});
     let old_cursor =
@@ -263,9 +290,9 @@ async fn response_ids_expire_after_256_newer_responses() {
         writes.push(node(&format!("note:{i}"), "note", &format!("token{i} body")));
     }
     let harness = {
-        fixture.store("a.sqlite", writes);
+        fixture.scoped_store("a.sqlite", "alpha", writes);
         Harness::start(fixture.config(json!({
-            "stores": {"a": {"path": "a.sqlite"}},
+            "stores": {"a": {"path": "a.sqlite", "allow_writes": true, "scope": "alpha"}},
             "default_store": "a",
             "telemetry_dir": "telemetry"
         })))
@@ -382,8 +409,9 @@ async fn named_repeated_reference_refuses_atomically_before_any_feedback_label()
         if let fathomdb_sdk::PreparedWrite::Edge { logical_id, .. } = &mut duplicate {
             *logical_id = Some("shared".into());
         }
-        fixture.store(
+        fixture.scoped_store(
             "a.sqlite",
+            "alpha",
             vec![
                 node("missing", "entity", "endpoint"),
                 node("shared", "note", "river node fact"),
@@ -392,7 +420,7 @@ async fn named_repeated_reference_refuses_atomically_before_any_feedback_label()
             ],
         );
         let harness = Harness::start(fixture.config(json!({
-            "stores": {"a": {"path": "a.sqlite"}}, "default_store": "a",
+            "stores": {"a": {"path": "a.sqlite", "allow_writes": true, "scope": "alpha"}}, "default_store": "a",
             "idle_timeout_secs": 0, "telemetry_dir": "telemetry"
         })))
         .await;
@@ -445,9 +473,9 @@ async fn continuation_labels_only_the_kept_occurrence_of_a_shared_ref() {
     let fixture = Fixture::new();
     let mut writes = repeated_reference_notes();
     writes.pop();
-    fixture.store("a.sqlite", writes);
+    fixture.scoped_store("a.sqlite", "alpha", writes);
     let harness = Harness::start(fixture.config(json!({
-        "stores":{"a":{"path":"a.sqlite"}}, "default_store":"a",
+        "stores":{"a":{"path":"a.sqlite","allow_writes":true,"scope":"alpha"}}, "default_store":"a",
         "idle_timeout_secs":0, "telemetry_dir":"telemetry"
     })))
     .await;
@@ -490,12 +518,22 @@ async fn repeated_reference_feedback_keeps_existing_not_recorded_and_membership_
         [(false, "hybrid", "telemetry_disabled"), (true, "text", "text_mode")]
     {
         let fixture = Fixture::new();
-        fixture.store("a.sqlite", repeated_reference_notes());
-        let mut config = json!({"stores":{"a":{"path":"a.sqlite"}}, "default_store":"a",
-            "idle_timeout_secs":0});
-        if telemetry {
-            config["telemetry_dir"] = json!("telemetry");
-        }
+        let config = if telemetry {
+            fixture.scoped_store("a.sqlite", "alpha", repeated_reference_notes());
+            json!({
+                "stores":{"a":{"path":"a.sqlite","allow_writes":true,"scope":"alpha"}},
+                "default_store":"a",
+                "idle_timeout_secs":0,
+                "telemetry_dir":"telemetry"
+            })
+        } else {
+            fixture.store("a.sqlite", repeated_reference_notes());
+            json!({
+                "stores":{"a":{"path":"a.sqlite"}},
+                "default_store":"a",
+                "idle_timeout_secs":0
+            })
+        };
         let harness = Harness::start(fixture.config(config)).await;
         let found = harness.ok("search", json!({"query":"river", "mode":mode})).await;
         assert_eq!(refs(&found).iter().filter(|reference| *reference == "l:shared").count(), 2);
@@ -525,9 +563,9 @@ async fn repeated_reference_feedback_keeps_existing_not_recorded_and_membership_
 #[tokio::test(flavor = "multi_thread")]
 async fn unmentioned_ambiguity_does_not_block_unique_feedback() {
     let fixture = Fixture::new();
-    fixture.store("a.sqlite", repeated_reference_notes());
+    fixture.scoped_store("a.sqlite", "alpha", repeated_reference_notes());
     let harness = Harness::start(fixture.config(json!({
-        "stores":{"a":{"path":"a.sqlite"}}, "default_store":"a", "idle_timeout_secs":0,
+        "stores":{"a":{"path":"a.sqlite","allow_writes":true,"scope":"alpha"}}, "default_store":"a", "idle_timeout_secs":0,
         "telemetry_dir":"telemetry"
     })))
     .await;
@@ -560,9 +598,9 @@ async fn unmentioned_ambiguity_does_not_block_unique_feedback() {
 async fn ambiguous_feedback_keeps_acquisition_and_final_epoch_refusal_without_labels() {
     for reopen in [false, true] {
         let fixture = Fixture::new();
-        fixture.store("a.sqlite", repeated_reference_notes());
+        fixture.scoped_store("a.sqlite", "alpha", repeated_reference_notes());
         let harness = Harness::start(fixture.config(json!({
-            "stores":{"a":{"path":"a.sqlite"}}, "default_store":"a", "idle_timeout_secs":1,
+            "stores":{"a":{"path":"a.sqlite","allow_writes":true,"scope":"alpha"}}, "default_store":"a", "idle_timeout_secs":1,
             "telemetry_dir":"telemetry"
         })))
         .await;
@@ -616,9 +654,9 @@ async fn ambiguous_feedback_keeps_acquisition_and_final_epoch_refusal_without_la
 #[tokio::test(flavor = "multi_thread")]
 async fn compact_repeated_reference_feedback_refuses_atomically() {
     let fixture = Fixture::new();
-    fixture.store("a.sqlite", repeated_reference_notes());
+    fixture.scoped_store("a.sqlite", "alpha", repeated_reference_notes());
     let harness = Harness::start(fixture.config(json!({
-        "stores":{"a":{"path":"a.sqlite"}}, "default_store":"a", "idle_timeout_secs":0,
+        "stores":{"a":{"path":"a.sqlite","allow_writes":true,"scope":"alpha"}}, "default_store":"a", "idle_timeout_secs":0,
         "telemetry_dir":"telemetry", "result_format":"text"
     })))
     .await;

@@ -52,6 +52,22 @@ impl Fixture {
         path
     }
 
+    /// Create `file` and commit `writes` under a single caller scope `scope`,
+    /// then close it (used by writable scoped MCP tests).
+    pub fn scoped_store(&self, file: &str, scope: &str, writes: Vec<PreparedWrite>) -> PathBuf {
+        let path = self.path(file);
+        let engine = Engine::open(
+            &path,
+            OpenOptions::default().with_scope_policy(fathomdb_sdk::ScopePolicy::single(scope)),
+        )
+        .expect("open scoped fixture store");
+        if !writes.is_empty() {
+            engine.write(&writes).expect("write scoped fixture records");
+        }
+        engine.close().expect("close scoped fixture store");
+        path
+    }
+
     /// Parse `config` as if it were a file in the fixture directory.
     pub fn config(&self, mut config: Value) -> Config {
         config.as_object_mut().unwrap().entry("result_format").or_insert(json!("structured"));
@@ -629,6 +645,27 @@ pub fn can_open(path: &Path) -> bool {
         }
         Err(error) if error.kind() == fathomdb_sdk::ErrorKind::DatabaseLocked => false,
         Err(error) => panic!("unexpected open error: {error}"),
+    }
+}
+
+/// Non-destructively probe whether `<path>.rlock` can be locked exclusively
+/// right now (false while any `Engine::open_readonly` reader holds shared
+/// `.rlock`, true once released). Never unlinks `<path>.rlock` (`ADR-0.8.38`).
+pub fn can_lock_rlock_exclusive(path: &Path) -> bool {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".rlock");
+    let rlock = PathBuf::from(os);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&rlock)
+        .expect("open .rlock for exclusive probe");
+    match file.try_lock() {
+        Ok(()) => true,
+        Err(std::fs::TryLockError::WouldBlock) => false,
+        Err(error) => panic!("unexpected .rlock probe error: {error}"),
     }
 }
 

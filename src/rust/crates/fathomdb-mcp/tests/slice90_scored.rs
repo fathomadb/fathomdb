@@ -14,13 +14,9 @@ async fn s90_real_mcp_vector_hit_keeps_scored_extent_and_final_budget() {
     let fixture = Fixture::new();
     let body = "\x1e\x11é\n\x1e\x12🦀 zed";
     assert_eq!(body.len(), 15);
-    let engine = Arc::new(
-        Engine::open(
-            fixture.path("vector.sqlite"),
-            OpenOptions { use_default_embedder: true, ..OpenOptions::default() },
-        )
-        .unwrap(),
-    );
+    let mut opts = OpenOptions::default();
+    opts.use_default_embedder = true;
+    let engine = Arc::new(Engine::open(fixture.path("vector.sqlite"), opts).unwrap());
     engine
         .configure_projections(
             &[ProjectionSpec {

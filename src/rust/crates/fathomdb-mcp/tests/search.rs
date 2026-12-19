@@ -440,7 +440,8 @@ async fn the_default_snippet_cap_is_300_bytes_from_the_record_start() {
 #[cfg(feature = "default-embedder")]
 fn vector_mismatch_store(fixture: &Fixture) {
     let path = fixture.path("a.sqlite");
-    let options = fathomdb_sdk::OpenOptions { use_default_embedder: true, ..Default::default() };
+    let mut options = fathomdb_sdk::OpenOptions::default();
+    options.use_default_embedder = true;
     // The first open declares a vector projection and writes nodes, which
     // registers their kind; the second, seeing the kind registered, persists
     // the probe references.

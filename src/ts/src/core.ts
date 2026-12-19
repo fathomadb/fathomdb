@@ -97,6 +97,7 @@ import {
 import { OpenReport, CounterSnapshot, SubscriberCallback } from "./open.js";
 
 import { intercept, interceptSync } from "./native-call.js";
+import { InvalidArgumentError } from "./errors.js";
 import { ErasureMaintenance, type PhysicalErasurePolicy, type PhysicalErasureSelector,
   type QueueResult, type ErasureStatus, type WithdrawResult, erasureSelector, queueResult,
   erasureStatus } from "./maintenance.js";
@@ -383,10 +384,12 @@ export interface EngineOpenOptions {
 export class Engine {
   readonly #native: NativeEngine;
   readonly config: EngineConfig;
+  readonly isReadonly: boolean;
 
   private constructor(inner: NativeEngine, config: EngineConfig) {
     this.#native = inner;
     this.config = config;
+    this.isReadonly = inner.isReadonly();
   }
 
   static async open(path: string, options: EngineOpenOptions = {}): Promise<Engine> {
@@ -436,6 +439,95 @@ export class Engine {
       ? { useDefaultEmbedder, createIfMissing, migrate, migrateBackupDir }
       : { useDefaultEmbedder, createIfMissing, migrate, migrateBackupDir, engineConfig: nativeConfig };
     const inner = await intercept(() => native.Engine.open(path, nativeOptions));
+    return new Engine(inner, config);
+  }
+
+  /**
+   * Open an existing database at `path` in cross-process read-only mode
+   * (`ADR-0.8.38 #108`).
+   *
+   * Acquires a shared lock on `<path>.rlock` (coexisting with one active
+   * writer and any number of other read-only readers), performs zero
+   * boot-time mutations, never creates missing files, and refuses mutating
+   * methods with `ReadOnlyError`.
+   */
+  static async openReadonly(path: string, options: EngineOpenOptions = {}): Promise<Engine> {
+    validateFfiString(path);
+    if (typeof options !== "object" || options === null || Array.isArray(options)) {
+      throw new TypeError("Engine.openReadonly options must be a plain object");
+    }
+    const requestedConfig = options.engineConfig;
+    const requestedScopePolicy = options.scopePolicy;
+    if (requestedScopePolicy !== undefined && requestedConfig?.scopePolicy !== undefined) {
+      throw new TypeError(
+        "Engine.openReadonly accepts scopePolicy on options or options.engineConfig, not both",
+      );
+    }
+    const mergedConfig =
+      requestedScopePolicy !== undefined
+        ? { ...(requestedConfig ?? {}), scopePolicy: requestedScopePolicy }
+        : requestedConfig;
+    const config = snapshotEngineConfig(mergedConfig);
+    const useDefaultEmbedder = options.useDefaultEmbedder;
+    if (useDefaultEmbedder !== undefined && typeof useDefaultEmbedder !== "boolean") {
+      throw new TypeError("Engine.openReadonly option useDefaultEmbedder must be a boolean");
+    }
+    const createIfMissing = options.createIfMissing;
+    if (createIfMissing !== undefined && typeof createIfMissing !== "boolean") {
+      throw new TypeError("Engine.openReadonly option createIfMissing must be a boolean");
+    }
+    const migrate = options.migrate;
+    if (migrate !== undefined && typeof migrate !== "boolean") {
+      throw new TypeError("Engine.openReadonly option migrate must be a boolean");
+    }
+    const migrateBackupDir = options.migrateBackupDir;
+    if (migrateBackupDir !== undefined) {
+      if (typeof migrateBackupDir !== "string") {
+        throw new TypeError("Engine.openReadonly option migrateBackupDir must be a string");
+      }
+      validateFfiString(migrateBackupDir);
+    }
+    const knownKeys = new Set([
+      "useDefaultEmbedder",
+      "engineConfig",
+      "scopePolicy",
+      "createIfMissing",
+      "migrate",
+      "migrateBackupDir",
+    ]);
+    for (const key of Object.keys(options)) {
+      if (!knownKeys.has(key)) {
+        throw new InvalidArgumentError(`Engine.openReadonly received unknown option: ${key}`);
+      }
+    }
+    if (createIfMissing === true) {
+      throw new InvalidArgumentError(
+        "Engine.openReadonly does not support createIfMissing=true",
+      );
+    }
+    if (migrate === true) {
+      throw new InvalidArgumentError("Engine.openReadonly does not support migrate=true");
+    }
+    if (typeof migrateBackupDir === "string") {
+      throw new InvalidArgumentError("Engine.openReadonly does not support migrateBackupDir");
+    }
+    const nativeConfig =
+      mergedConfig === undefined
+        ? undefined
+        : config.scopePolicy?.mode === "scoped" && config.scopePolicy.writeScope === null
+          ? {
+              ...config,
+              scopePolicy: {
+                mode: config.scopePolicy.mode,
+                readScopes: config.scopePolicy.readScopes,
+              },
+            }
+          : config;
+    const nativeOptions =
+      nativeConfig === undefined
+        ? { useDefaultEmbedder }
+        : { useDefaultEmbedder, engineConfig: nativeConfig };
+    const inner = await intercept(() => native.Engine.openReadonly(path, nativeOptions));
     return new Engine(inner, config);
   }
 

@@ -86,6 +86,61 @@ impl Engine {
         })
     }
 
+    /// Open an existing database at `path` in cross-process read-only mode
+    /// (`ADR-0.8.38 #108`).
+    ///
+    /// Acquires a shared lock on `<path>.rlock` (coexisting with one active
+    /// writer holding `<path>.lock` and any number of other read-only readers),
+    /// performs zero boot-time mutations, never creates missing files, and
+    /// refuses mutating operations with `ErrorKind::ReadOnly`.
+    ///
+    /// # Errors
+    /// `InvalidArgument` if `options.migrate` is `true`,
+    /// `options.migrate_backup_dir` is `Some`,
+    /// [`OpenOptions::with_create_if_missing(true)`] was called explicitly, or
+    /// `path` / `EngineConfig` fails validation; `DatabaseNotFound` with zero
+    /// sidecars when `path` does not exist; `DatabaseLocked` when exclusive
+    /// offline maintenance or fresh-DB bootstrap holds `<path>.rlock`; and
+    /// typed open/embedder/I/O errors.
+    pub fn open_readonly<P: AsRef<Path>>(path: P, options: OpenOptions) -> Result<Engine> {
+        let path = path.as_ref();
+        guard::path(path)?;
+        if options.migrate {
+            return Err(Error::invalid_argument(
+                "Engine::open_readonly does not support migrate=true",
+            ));
+        }
+        if options.migrate_backup_dir.is_some() {
+            return Err(Error::invalid_argument(
+                "Engine::open_readonly does not support migrate_backup_dir",
+            ));
+        }
+        if options.explicit_create_if_missing && options.create_if_missing {
+            return Err(Error::invalid_argument(
+                "Engine::open_readonly does not support create_if_missing=true",
+            ));
+        }
+        let choice = if options.use_default_embedder {
+            EmbedderChoice::Default
+        } else {
+            EmbedderChoice::None
+        };
+        let opened =
+            CoreEngine::open_readonly_with_choice_and_config(path, choice, options.config.clone())?;
+        Ok(Engine {
+            core: Arc::new(opened.engine),
+            report: opened.report,
+            config: options.config,
+            subscriber: Mutex::new(SubscriberSlot::default()),
+        })
+    }
+
+    /// Whether this handle was opened in read-only mode via [`Self::open_readonly`].
+    #[must_use]
+    pub fn is_readonly(&self) -> bool {
+        self.core.is_readonly()
+    }
+
     /// Begin bounded qualification observations for this SDK engine's own core.
     /// Returns the core InvalidArgument/Closing errors through normal SDK mapping;
     /// the returned guard never exposes or retains the engine itself.

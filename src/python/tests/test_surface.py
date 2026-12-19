@@ -87,7 +87,7 @@ _INSTRUMENTATION = frozenset(
 # alongside `_INSTRUMENTATION` so the live-command set is exactly the command
 # verbs. A NEW public command (e.g. `Engine.delete`) is NOT in this exclusion
 # set, so it would enter `live` and fail the subset check (P1).
-_ENGINE_NON_COMMAND = _INSTRUMENTATION | frozenset({"open_report", "path", "config"})
+_ENGINE_NON_COMMAND = _INSTRUMENTATION | frozenset({"open_report", "path", "config", "is_readonly"})
 
 # The permanent recovery-name denylist (the FIVE names). `doctor` is SDK-absent
 # by non-membership in the allowlist (it is a CLI verb), NOT by this denylist.
@@ -127,8 +127,8 @@ def _live_python_command_surface() -> set[str]:
             continue
         if name in _ENGINE_NON_COMMAND:
             continue
-        # `open` is the canonical `Engine.open`; the rest are bare verbs.
-        live.add("Engine.open" if name == "open" else name)
+        # `open` and `open_readonly` are the canonical `Engine.*` static constructors; the rest are bare verbs.
+        live.add(f"Engine.{name}" if name in {"open", "open_readonly"} else name)
     for verb in getattr(admin, "__all__", ()):
         if callable(getattr(admin, verb, None)):
             name = f"admin.{verb}"

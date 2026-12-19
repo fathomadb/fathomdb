@@ -125,9 +125,10 @@ fn load(label: &str, turns: Vec<Turn>, path: &Path) -> Result<(), String> {
         return Err(format!("{} exists; use an empty out-dir", path.display()));
     }
     let started = Instant::now();
+    let mut opts = OpenOptions::default();
+    opts.use_default_embedder = true;
     let engine =
-        Engine::open(path, OpenOptions { use_default_embedder: true, ..Default::default() })
-            .map_err(|error| format!("open {}: {error}", path.display()))?;
+        Engine::open(path, opts).map_err(|error| format!("open {}: {error}", path.display()))?;
     let delta = engine.configure_projections(&[spec()], &[]).map_err(|e| e.to_string())?;
     if !delta.vector_unsupported_kinds.is_empty() {
         return Err(format!(

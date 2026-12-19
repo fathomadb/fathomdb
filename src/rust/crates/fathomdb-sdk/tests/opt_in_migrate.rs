@@ -40,8 +40,9 @@ fn sdk_open_default_refuses_legacy_schema_and_opt_in_requires_explicit_backup_di
     assert_eq!(err.kind(), ErrorKind::IncompatibleSchemaVersion);
 
     // 2. migrate=true without migrate_backup_dir fails closed (never creates hidden dirs).
-    let bad_opts =
-        OpenOptions { migrate: true, migrate_backup_dir: None, ..OpenOptions::default() };
+    let mut bad_opts = OpenOptions::default();
+    bad_opts.migrate = true;
+    bad_opts.migrate_backup_dir = None;
     let err = Engine::open(&db, bad_opts).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Storage);
 }
@@ -158,10 +159,8 @@ fn sdk_open_opt_in_migrate_negative_guards_fail_closed_without_mutation() {
 
     // 8. M5: guard::path rejects embedded NUL in migrate_backup_dir with WriteValidation
     //    both when migrate=false and when migrate=true.
-    let bad_opts = OpenOptions {
-        migrate_backup_dir: Some(std::path::PathBuf::from("bad\0backup")),
-        ..Default::default()
-    };
+    let mut bad_opts = OpenOptions::default();
+    bad_opts.migrate_backup_dir = Some(std::path::PathBuf::from("bad\0backup"));
     let err = Engine::open(dir.path().join("guard_check.sqlite"), bad_opts).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::WriteValidation);
 

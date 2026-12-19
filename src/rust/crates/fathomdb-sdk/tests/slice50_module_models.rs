@@ -20,11 +20,9 @@ fn native_release_reload_and_busy_preserve_engine_ownership() {
     assert_eq!(std::env::var("FATHOMDB_REQUIRE_LIVE").as_deref(), Ok("1"));
     let directory = tempfile::tempdir().unwrap();
     fathomdb_sdk::release_models().unwrap();
-    let engine = Engine::open(
-        directory.path().join("models.fdb"),
-        OpenOptions { use_default_embedder: true, ..OpenOptions::default() },
-    )
-    .unwrap();
+    let mut opts = OpenOptions::default();
+    opts.use_default_embedder = true;
+    let engine = Engine::open(directory.path().join("models.fdb"), opts).unwrap();
     engine
         .write(&[PreparedWrite::Node {
             kind: "doc".into(),

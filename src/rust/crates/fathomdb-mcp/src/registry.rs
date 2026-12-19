@@ -508,13 +508,30 @@ impl Registry {
                 "store {name:?} collides with configured filesystem stores[{name:?}]"
             )));
         }
+        // SC-05: auto-discovered `roots` are strictly read-only and cannot be paired
+        // with any write-enabled store (top-level, per-store, or hosted).
+        if policy.allow_writes && !self.config.roots.is_empty() {
+            return Err(RegisterError::PolicyConflict(format!(
+                "hosted.{name}: allow_writes: true cannot be paired with auto-discovered roots; \
+                 roots are strictly read-only (SC-05)"
+            )));
+        }
         let validated_scope = validate_hosted_policy(
             name,
             &policy,
             &engine.config().scope_policy,
             engine.config().sync_mode.unwrap_or_default(),
+            engine.is_readonly(),
         )
         .map_err(RegisterError::PolicyConflict)?;
+        // SC-11: telemetry_dir is forbidden whenever a hosted store is read-only
+        // (`allow_writes: false` or `Engine::open_readonly`).
+        if self.config.telemetry_dir.is_some() && (!policy.allow_writes || engine.is_readonly()) {
+            return Err(RegisterError::PolicyConflict(format!(
+                "hosted.{name}: telemetry_dir cannot be enabled for a read-only hosted store \
+                 (allow_writes: false or Engine::open_readonly; SC-11)"
+            )));
+        }
         let store_policy = StorePolicy::from_parts(
             policy.allow_writes,
             validated_scope,
@@ -578,8 +595,19 @@ impl Registry {
         if validate_store_name(name).is_err() {
             return Err(ToolError::bad_store_name(name));
         }
-        if self.lock().slots.contains_key(name) {
-            return Ok(());
+        {
+            let inner = self.lock();
+            if let Some(slot) = inner.slots.get(name) {
+                if !self.config.stores.contains_key(name) {
+                    if let Source::Managed { path, .. } = &slot.source {
+                        if !self.config.is_root_path_valid(name, path) {
+                            drop(inner);
+                            return Err(ToolError::unknown_store(name, self.candidates(name)));
+                        }
+                    }
+                }
+                return Ok(());
+            }
         }
         match self.config.resolve(name) {
             Ok(resolution) => {
@@ -974,6 +1002,7 @@ impl Registry {
             unreachable!("hosted slots are always ready");
         };
         let (path, create, sync_mode) = (path.clone(), *create, *sync_mode);
+        let allow_writes = slot.policy.allow_writes;
         let scope = slot.policy.scope.clone();
         slot.phase = if slot.epoch > 0 { Phase::Reopening } else { Phase::Opening };
         slot.attempt += 1;
@@ -999,7 +1028,17 @@ impl Registry {
             let hooks = registry.hooks.clone();
             let task_name = name.clone();
             let opened = tokio::task::spawn_blocking(move || {
-                open_store(&task_name, &path, create, scope, sync_mode, next_epoch, &config, &hooks)
+                open_store(
+                    &task_name,
+                    &path,
+                    allow_writes,
+                    create,
+                    scope,
+                    sync_mode,
+                    next_epoch,
+                    &config,
+                    &hooks,
+                )
             })
             .await
             .unwrap_or_else(|_| Err(ToolError::panic()));
@@ -1205,6 +1244,7 @@ async fn wait_idle(load: &Load) {
 fn open_store(
     name: &str,
     path: &Path,
+    allow_writes: bool,
     create: bool,
     scope: ScopePolicy,
     sync_mode: SyncMode,
@@ -1213,14 +1253,30 @@ fn open_store(
     hooks: &Hooks,
 ) -> Result<(Arc<Engine>, OpenInfo), ToolError> {
     hooks.before_open(name);
-    // EP-07: atomic lock-before-embedder `create_if_missing` enforced inside
-    // `fathomdb-engine` (`DatabaseNotFound` -> `unavailable/missing_file`).
-    let mut options = OpenOptions::default()
-        .with_create_if_missing(create)
-        .with_scope_policy(scope)
-        .with_sync_mode(sync_mode);
-    options.use_default_embedder = config.use_default_embedder;
-    let engine = Engine::open(path, options).map_err(|error| {
+    // Re-validate root-discovered paths after awaiting async LRU drain waits so
+    // replacing an idle-closed root file with a symlink or SC-06 alias fails
+    // closed before touching `Engine::open_readonly`.
+    if !config.stores.contains_key(name) && !config.is_root_path_valid(name, path) {
+        return Err(ToolError::unknown_store(name, config.addressable_names()));
+    }
+    // EP-07 + ADR-0.8.38 #108: read-only stores (`!allow_writes`, including
+    // auto-discovered `roots`) open via `Engine::open_readonly` (shared `.rlock`,
+    // zero boot mutations, never creating missing files), coexisting with a
+    // live external writer. Write-enabled stores continue opening exclusively
+    // via `Engine::open`.
+    let open_result = if allow_writes {
+        let mut options = OpenOptions::default()
+            .with_create_if_missing(create)
+            .with_scope_policy(scope)
+            .with_sync_mode(sync_mode);
+        options.use_default_embedder = config.use_default_embedder;
+        Engine::open(path, options)
+    } else {
+        let mut options = OpenOptions::default().with_scope_policy(scope).with_sync_mode(sync_mode);
+        options.use_default_embedder = config.use_default_embedder;
+        Engine::open_readonly(path, options)
+    };
+    let engine = open_result.map_err(|error| {
         let mapped = ToolError::from_open(name, &error);
         tracing::warn!(
             store = %name,
@@ -1232,7 +1288,7 @@ fn open_store(
         mapped
     })?;
     let info = apply_on_open(&engine, name, epoch, config, false);
-    tracing::info!(store = %name, epoch, "store ready");
+    tracing::info!(store = %name, epoch, readonly = !allow_writes, "store ready");
     Ok((Arc::new(engine), info))
 }
 

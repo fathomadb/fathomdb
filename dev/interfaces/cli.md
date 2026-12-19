@@ -1,15 +1,15 @@
 ---
 title: CLI Public Interface
-date: 2026-12-14
-target_release: 0.8.37
-desc: Current 0.8.37 operator CLI surface (doctor, recover, migrate, export, import, exit codes, JSON wrapping)
+date: 2026-12-19
+target_release: 0.8.38
+desc: Current 0.8.38 operator CLI surface (doctor, recover, migrate, export, import, exit codes, JSON wrapping, and read-only lock coexistence)
 blast_radius: src/rust/crates/fathomdb-cli/src/lib.rs; dev/design/recovery.md; dev/design/errors.md
 status: locked
 ---
 
 # CLI Interface
 
-Public CLI surface for the `0.8.37` operator binary (`fathomdb`). Recovery
+Public CLI surface for the `0.8.38` operator binary (`fathomdb`). Recovery
 semantics are owned by [`recovery.md`](../design/recovery.md); shared open,
 erasure, and error theory live in [`contracts/open-config.md`](contracts/open-config.md),
 [`contracts/erasure-maintenance.md`](contracts/erasure-maintenance.md), and
@@ -94,6 +94,26 @@ writing output; `dump-mutations` exits `0` on empty/unknown collections with
 `next_after_id` exclusive paging; `orphan-provenance` exits `65` only when
 `unerasable_rows > 0` (`_legacy:pre-0.8.20` is erasable via CLI recovery and is
 not an issue).
+
+### Lock coexistence vs. exclusive offline posture (`0.8.38`, `ADR-0.8.38 #108`)
+
+- **Live read-only coexistence (`Engine::open_readonly`, shared `<db>.rlock`):**
+  The eight read-only database `doctor` verbs — `safe-export`, `trace`,
+  `verify-embedder`, `dump-schema`, `dump-row-counts`, `dump-profile`,
+  `orphan-provenance`, and `dump-mutations` — open via `Engine::open_readonly`
+  and succeed (`exit 0` / `65` on findings) concurrently alongside an active
+  read-write `Engine::open` process. Absent database paths fail closed with
+  `DatabaseNotFound` (`exit 70`) leaving zero sidecar files; active exclusive
+  offline operators still block them with `DatabaseLocked` (`exit 71`).
+- **Exclusive offline verbs (`exit 71` when any writer OR `open_readonly` reader is active):**
+  `doctor check-integrity`, `doctor data-plane-integrity`, `doctor compact`,
+  `doctor recompute-mean`, `migrate` (mutating & `--restore`), `recover`,
+  `export`, and `import` acquire exclusive `<db>.lock` + `<db>.rlock` and
+  refuse live coexistence with exit `71`.
+- **Database-free / standalone artifact verbs:** `doctor gpu`, `doctor platform`,
+  `doctor reranker-gpu`, `doctor cuda-allocator`, `doctor cuda-libraries`,
+  `doctor warm-cache`, `doctor verify-export`, `doctor migration-history`, and
+  `migrate --plan` never acquire an exclusive writer lock.
 
 ### `doctor gpu` contract (0.8.23 Slice 70)
 

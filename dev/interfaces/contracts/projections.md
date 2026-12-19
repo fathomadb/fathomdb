@@ -74,6 +74,15 @@ never mutate or repair database state.
   (`usable_embedder`, `pending_count`, `affected_kinds`). When a store requires
   a configured runtime embedder, blocked payloads carry ordered remediations
   `["configure_default_embedder", "submit_non_embedding_input"]`.
+- **Read-only handle projection posture (`P2-3`, [`ADR-0.8.38 #108`](../../adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md)):**
+  On handles opened via `engine.open_readonly`, the query-side embedder runtime
+  (when configured) remains usable for live dense/hybrid query embedding and
+  frozen reads, so `derive_dense_readiness`, `read.embedding_readiness`, and
+  `read.projection_generation_status` report `usable` / `Ready` whenever the
+  stored rows are populated and the query embedder is usable, even though no
+  background projection worker is spawned on a read-only handle. Calling
+  `drain()` on a read-only handle is a bounded no-op that never mutates the
+  store or waits on an external writer's projection backlog.
 - **`read.projection_generation_status`:** Returns
   `ProjectionGenerationStatusV1` (`schemaVersion: 1`, `generation_id`,
   `declaration_sha256` / `declarationSha256`, `readiness`

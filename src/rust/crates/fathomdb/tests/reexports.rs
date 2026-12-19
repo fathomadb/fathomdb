@@ -84,6 +84,16 @@ fn re_exports_compile() {
     let _ = std::any::type_name::<fathomdb::CompactReport>();
     let _ = std::any::type_name::<fathomdb::QueryVectorInput>();
     let _ = std::any::type_name::<fathomdb::QueryVectorRepresentation>();
+
+    let _ = |path: std::path::PathBuf| fathomdb::Engine::open_readonly(path);
+    let _ = |path: std::path::PathBuf, config: fathomdb::EngineConfig| {
+        fathomdb::Engine::open_readonly_with_config(path, config)
+    };
+    let _ = |path: std::path::PathBuf, choice, config: fathomdb::EngineConfig| {
+        fathomdb::Engine::open_readonly_with_choice_and_config(path, choice, config)
+    };
+    let _: fn(&fathomdb::Engine) -> bool = fathomdb::Engine::is_readonly;
+    let _: fathomdb::EngineError = fathomdb::EngineError::ReadOnly;
 }
 
 #[test]

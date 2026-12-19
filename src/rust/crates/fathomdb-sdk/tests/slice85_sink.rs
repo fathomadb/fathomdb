@@ -6,17 +6,12 @@ use fathomdb_sdk::{
 #[test]
 fn sdk_original_sink_attachment_refuses_substitution_and_accepts_recorded_original() {
     let dir = tempfile::tempdir().unwrap();
-    let engine = Engine::open(
-        dir.path().join("sink.sqlite"),
-        OpenOptions {
-            config: EngineConfig {
-                physical_erasure_policy: Some(PhysicalErasurePolicy::ExplicitMaintenance),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let mut opts = OpenOptions::default();
+    opts.config = EngineConfig {
+        physical_erasure_policy: Some(PhysicalErasurePolicy::ExplicitMaintenance),
+        ..Default::default()
+    };
+    let engine = Engine::open(dir.path().join("sink.sqlite"), opts).unwrap();
     let original = dir.path().join("original.jsonl");
     engine.enable_telemetry(original.to_str().unwrap()).unwrap();
     let mut handle = engine.begin_erasure_maintenance(1000).unwrap();

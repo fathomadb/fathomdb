@@ -40,7 +40,7 @@ use tools::Shared;
 /// Why an adapter could not be built or an engine registered.
 #[derive(Debug, thiserror::Error)]
 pub enum AdapterError {
-    /// The configuration breaks a rule of `dev/interfaces/mcp.md` §2 or `SC-01`–`SC-09`.
+    /// The configuration breaks a rule of `dev/interfaces/mcp.md` §2 or `SC-01`–`SC-11`.
     #[error("invalid configuration: {0}")]
     InvalidConfig(#[from] config::ConfigError),
     /// [`Adapter::new`] was called outside a Tokio runtime.
@@ -52,7 +52,7 @@ pub enum AdapterError {
     /// The name is already registered as a hosted engine.
     #[error("store {0:?} is already registered")]
     DuplicateStore(String),
-    /// Embedded host policy or configured store collision (`SC-10`).
+    /// Embedded host policy, configured store, or `SC-11` telemetry conflict (`SC-10`/`SC-11`).
     #[error("policy conflict: {0}")]
     PolicyConflict(String),
 }
@@ -98,12 +98,18 @@ impl Adapter {
     /// default read-only [`HostedStorePolicy`].
     ///
     /// Delegates to [`Self::register_engine_with_policy`], validating against
-    /// `engine.config().scope_policy` and configured filesystem stores (`SC-10`).
+    /// `engine.config().scope_policy`, `engine.is_readonly()`, configured
+    /// filesystem stores (`SC-10`), and `SC-11`. Because the default policy
+    /// sets `allow_writes: false`, `register_engine` requires
+    /// `telemetry_dir: None` (`SC-11`); callers using `telemetry_dir` must
+    /// register a writable scoped engine via
+    /// [`Self::register_engine_with_policy`] with `allow_writes: true`.
     ///
     /// # Errors
     /// [`AdapterError::BadStoreName`] for a name outside the grammar,
     /// [`AdapterError::DuplicateStore`] for a hosted name already registered, and
-    /// [`AdapterError::PolicyConflict`] on a configured-store or scope-policy conflict.
+    /// [`AdapterError::PolicyConflict`] on a configured-store, scope-policy,
+    /// `SC-10`, or `SC-11` conflict.
     pub fn register_engine(
         &self,
         name: &str,
@@ -113,9 +119,10 @@ impl Adapter {
     }
 
     /// Register a host-owned open engine under `name` with an explicit
-    /// [`HostedStorePolicy`] (`SC-10`).
+    /// [`HostedStorePolicy`] (`SC-10`/`SC-11`).
     ///
-    /// Validates `policy` against `engine.config().scope_policy` and configured
+    /// Validates `policy` against `engine.config().scope_policy`,
+    /// `engine.is_readonly()`, `config.telemetry_dir` (`SC-11`), and configured
     /// `stores[name]` BEFORE touching `engine` (e.g., before enabling telemetry).
     /// A rejected call leaves `engine` untouched.
     ///

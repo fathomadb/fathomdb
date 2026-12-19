@@ -89,7 +89,7 @@ const INSTRUMENTATION = [
 // live-command set is exactly the command verbs. A NEW public command (e.g.
 // `Engine.delete`) is NOT in this exclusion set, so it would enter `live` and
 // fail the subset check (P1).
-const ENGINE_NON_COMMAND = new Set<string>([...INSTRUMENTATION, "openReport", "config"]);
+const ENGINE_NON_COMMAND = new Set<string>([...INSTRUMENTATION, "openReport", "config", "isReadonly"]);
 
 // The permanent recovery-name denylist (the FIVE names). `doctor` is SDK-absent
 // by non-membership in the allowlist (it is a CLI verb), NOT by this denylist.
@@ -141,7 +141,7 @@ function liveTsCommandSurface(engine: Engine): Set<string> {
     if (name.startsWith("_")) continue;
     if (["length", "name", "prototype"].includes(name)) continue;
     if (typeof (Engine as unknown as Record<string, unknown>)[name] !== "function") continue;
-    live.add(name === "open" ? "Engine.open" : name);
+    live.add(name === "open" || name === "openReadonly" ? `Engine.${name}` : name);
   }
   for (const key of Object.keys(admin as unknown as Record<string, unknown>)) {
     if (key.startsWith("_")) continue;

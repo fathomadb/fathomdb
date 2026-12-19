@@ -13,9 +13,9 @@ use super::output::{
     data_plane_integrity_outcome, dump_profile_report_json, dump_row_counts_report_json,
     dump_schema_report_json, emit_data_plane_integrity_error,
     emit_data_plane_integrity_error_fields, integrity_report_with_erasures,
-    orphan_provenance_report_json, recompute_mean_report_json, run_doctor_verb,
-    run_doctor_verb_recovery, run_doctor_verb_with_error_outcome, safe_export_json,
-    trace_report_json, verify_embedder_report_json,
+    orphan_provenance_report_json, recompute_mean_report_json, run_doctor_verb_exclusive,
+    run_doctor_verb_readonly, run_doctor_verb_readonly_with_error_outcome,
+    run_doctor_verb_recovery, safe_export_json, trace_report_json, verify_embedder_report_json,
 };
 use crate::{exit_code, outcome_to_exit_code, CliOutcome};
 
@@ -106,7 +106,7 @@ pub(crate) fn run_doctor(cmd: DoctorCommand) -> i32 {
                 p.set_file_name(format!("{name}.manifest.json"));
                 p
             });
-            run_doctor_verb_with_error_outcome(
+            run_doctor_verb_readonly_with_error_outcome(
                 &args.db_path,
                 "safe-export",
                 CliOutcome::ExportFailure,
@@ -116,30 +116,34 @@ pub(crate) fn run_doctor(cmd: DoctorCommand) -> i32 {
                 },
             )
         }
-        DoctorCommand::Trace(args) => run_doctor_verb(&args.db_path, "trace", |e| {
+        DoctorCommand::Trace(args) => run_doctor_verb_readonly(&args.db_path, "trace", |e| {
             e.trace_source_ref(&args.source_ref).map(|r| (trace_report_json(&r), CliOutcome::Clean))
         }),
         DoctorCommand::VerifyEmbedder(args) => {
             let identity = args.identity.clone();
             let dimension = args.dimension;
-            run_doctor_verb(&args.db_path, "verify-embedder", |e| {
+            run_doctor_verb_readonly(&args.db_path, "verify-embedder", |e| {
                 e.verify_embedder(&identity, dimension)
                     .map(|r| (verify_embedder_report_json(&r), CliOutcome::Clean))
             })
         }
-        DoctorCommand::DumpSchema(args) => run_doctor_verb(&args.db_path, "dump-schema", |e| {
-            e.dump_schema().map(|r| (dump_schema_report_json(&r), CliOutcome::Clean))
-        }),
+        DoctorCommand::DumpSchema(args) => {
+            run_doctor_verb_readonly(&args.db_path, "dump-schema", |e| {
+                e.dump_schema().map(|r| (dump_schema_report_json(&r), CliOutcome::Clean))
+            })
+        }
         DoctorCommand::DumpRowCounts(args) => {
-            run_doctor_verb(&args.db_path, "dump-row-counts", |e| {
+            run_doctor_verb_readonly(&args.db_path, "dump-row-counts", |e| {
                 e.dump_row_counts().map(|r| (dump_row_counts_report_json(&r), CliOutcome::Clean))
             })
         }
-        DoctorCommand::DumpProfile(args) => run_doctor_verb(&args.db_path, "dump-profile", |e| {
-            e.dump_profile().map(|r| (dump_profile_report_json(&r), CliOutcome::Clean))
-        }),
+        DoctorCommand::DumpProfile(args) => {
+            run_doctor_verb_readonly(&args.db_path, "dump-profile", |e| {
+                e.dump_profile().map(|r| (dump_profile_report_json(&r), CliOutcome::Clean))
+            })
+        }
         DoctorCommand::OrphanProvenance(args) => {
-            run_doctor_verb(&args.db_path, "orphan-provenance", |e| {
+            run_doctor_verb_readonly(&args.db_path, "orphan-provenance", |e| {
                 e.orphan_provenance().map(|r| {
                     // An un-erasable row is actionable non-clean state: the
                     // database holds content no erasure request can reach.
@@ -276,13 +280,13 @@ pub(crate) fn run_doctor(cmd: DoctorCommand) -> i32 {
         },
         DoctorCommand::WarmCache(args) => run_doctor_warm_cache(args),
         DoctorCommand::RecomputeMean(args) => {
-            run_doctor_verb(&args.db_path, "recompute-mean", |e| {
+            run_doctor_verb_exclusive(&args.db_path, "recompute-mean", |e| {
                 e.recompute_mean().map(|r| (recompute_mean_report_json(&r), CliOutcome::Clean))
             })
         }
         DoctorCommand::DumpMutations(args) => {
             let limit = effective_dump_limit(args.limit);
-            run_doctor_verb(&args.db_path, "dump-mutations", |e| {
+            run_doctor_verb_readonly(&args.db_path, "dump-mutations", |e| {
                 // Read over the EXISTING Slice-30 seam (Slice-33 index-driven).
                 // The rows are serialized INLINE below so `OpStoreRow` is never
                 // named / re-exported — the facade public-type set is untouched.

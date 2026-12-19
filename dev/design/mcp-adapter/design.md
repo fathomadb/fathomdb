@@ -1,14 +1,15 @@
 ---
-title: MCP adapter design (production read+write, 0.8.32–0.8.37)
-date: 2026-12-14
+title: MCP adapter design (production read+write, 0.8.32–0.8.38)
+date: 2026-12-19
 status: ACTIVE
-desc: Module structure, lifecycle implementation, rmcp confinement, opt-in scoped write safety (SC-01..SC-10, AC32-MCP-SAFETY-01..09), frozen evidence, 0.8.37 bounded grouping and query_vector binding, and 3-channel distribution design for fathomdb-mcp. Contract in dev/interfaces/mcp.md; semantics in requirements.md.
+desc: Module structure, lifecycle implementation, rmcp confinement, opt-in scoped write safety (SC-01..SC-11, AC32-MCP-SAFETY-01..09), cross-process read-only coexistence, frozen evidence, 0.8.37 bounded grouping and query_vector binding, and 3-channel distribution design for fathomdb-mcp. Contract in dev/interfaces/mcp.md; semantics in requirements.md.
 inputs:
   - dev/adr/ADR-0.8.32-mcp-read-write-and-distribution.md
   - dev/adr/ADR-0.8.32-caller-scope-isolation.md
   - dev/adr/ADR-0.8.32-durability-sync-mode-and-power-loss-oracle.md
   - dev/adr/ADR-0.8.37-bounded-ce-observations-windows.md
   - dev/adr/ADR-0.8.37-group-aware-bounded-grouping.md
+  - dev/adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md
   - dev/adr/ADR-0.8.28-vector-compatibility-open-policy.md
   - dev/design/mcp-adapter/requirements.md
   - dev/interfaces/mcp.md
@@ -26,16 +27,23 @@ as FathomDB's production read+write MCP server over `fathomdb-sdk`, preserving
 direct `fathomdb-engine` linkage) and `rmcp = "=3.5.1"` confinement to
 `src/edge.rs` and `src/main.rs`.
 
-- **Default read-only posture (`allow_writes: false`):** Read-only profiles
-  expose the exact `7`-tool surface (`list_stores`, `use_store`, `orient`,
-  `search`, `fetch`, `expand`, `feedback`), integrating bounded exact
-  frozen-evidence retrieval via optional parameters on `search`, `expand`, and
-  `fetch`.
-- **Per-store write opt-in & `SC-01`–`SC-10`:** Write-enabled profiles expose
+- **Default read-only posture (`allow_writes: false`) & cross-process coexistence (`0.8.38`):**
+  Read-only profiles open configured read-only and `roots` stores via
+  `Engine::open_readonly` (shared `<db>.rlock`, `ADR-0.8.38 #108`), coexisting
+  concurrently with an external read-write process while exposing the exact
+  `7`-tool surface (`list_stores`, `use_store`, `orient`, `search`, `fetch`,
+  `expand`, `feedback`), integrating bounded exact frozen-evidence retrieval
+  via optional parameters on `search`, `expand`, and `fetch`. Query-side
+  embedder readiness remains usable on read-only handles (`P2-3`) while
+  projection workers stay inert and `drain()` is a bounded no-op.
+- **Per-store write opt-in & `SC-01`–`SC-11`:** Write-enabled profiles expose
   `9` tools (adding `actuate` and `put_latest_state`) only when at least one
   store enables `allow_writes: true` with an explicit non-empty writable caller
-  `ScopePolicy`. Startup conflicts (`SC-01`–`SC-10`) fail fast before opening
-  any database or `.lock` file.
+  `ScopePolicy`. Startup conflicts (`SC-01`–`SC-11`) — including tightened
+  `SC-05` (`roots` vs. any top-level or per-store `allow_writes: true`),
+  dynamic `SC-06` canonical-path checks, `SC-10` read-only host engine checks,
+  and fail-closed `SC-11` `telemetry_dir` prohibition on read-only stores —
+  fail fast before opening any database or lock file.
 - **Pin C SDK seams:** Uses `EP-07` (`OpenOptions.create_if_missing`, closing
   the check-then-open race), `EP-01` (`read::visibility_state`, populating live
   `Envelope.state`), and atomic `ActuationOperationV1::PutLatestState` inside
@@ -80,7 +88,7 @@ Features: `default-embedder` and `embed-cuda` (forward to `fathomdb-sdk`), and
 | Module | Responsibility | rmcp types? |
 | --- | --- | --- |
 | `actuate` | Governed opt-in write (`actuate` / `put_latest_state`) validation, CAS boundary checks, idempotent replay, and strict SDK actuation dispatch | No |
-| `config` | Parse and validate the JSON config (`SC-01`–`SC-10`); resolve the registry of names to paths and `ScopePolicy` | No |
+| `config` | Parse and validate the JSON config (`SC-01`–`SC-11`, `Nit-1`); resolve the registry of names to paths and `ScopePolicy` with dynamic `SC-06` checks | No |
 | `error` | Adapter error taxonomy, secret-scrubbed templates, and `fathomdb_sdk::Error` mapping | No |
 | `grouped` | `0.8.37` Slice 40B/50 bounded `collapse` execution, `GroupedState` 1 MiB/16 MiB continuations, `query_vector` canonical digest binding, and managed/FTS drift checks | No |
 | `hints` | Deterministic, data-free `hints` sidecar generation (`MR-072`) | No |
@@ -130,17 +138,24 @@ closed ──open()──▶ opening ──ok──▶ ready ──idle/switch�
     that carry a token receive progress notifications while they wait
     (MR-006.4). At the deadline the call returns `not_ready` with the phase
     (owner decision, 2026-10-17, FIX-1 CR-1).
-- **Open.** On a blocking thread, `Engine::open(path, OpenOptions)` passes
-  `create_if_missing(entry.create)` (`EP-07`) and `with_sync_mode(entry.sync_mode)`
-  (`ADR-0.8.32` `#101`; configurable strictly on write-enabled `allow_writes: true`
-  stores and enforced fail-fast by `SC-03`, `SC-05`, `SC-06`, and `SC-10`),
-  failing atomically with `DatabaseNotFound` → `unavailable/missing_file` before
-  lock/database creation or embedder/CUDA initialization when `create: false`
-  and the file is missing or zero-length (closing the pre-`0.8.32`
-  check-then-open race), followed by the apply-on-open list (§5). Success sets
-  `ready`, `epoch += 1`. Failure records `last_error` and sets `closed`. The
-  next acquire retries (MR-006.6) but returns the recorded error first if the
-  retry also fails.
+- **Open.** On a blocking thread:
+  - Read-only explicit stores (`allow_writes: false`) and `roots` stores open
+    via `Engine::open_readonly(path, OpenOptions)` (shared `<db>.rlock`,
+    `ADR-0.8.38 #108`), failing atomically with `DatabaseNotFound` →
+    `unavailable/missing_file` before touching `<db>.rlock` when absent, and
+    coexisting concurrently with an external read-write writer.
+  - Write-enabled stores (`allow_writes: true`) open via
+    `Engine::open(path, OpenOptions)` passing `create_if_missing(entry.create)`
+    (`EP-07`) and `with_sync_mode(entry.sync_mode)` (`ADR-0.8.32` `#101`;
+    configurable strictly on write-enabled stores and enforced fail-fast by
+    `SC-03`, `SC-05`, `SC-06`, and `SC-10`), failing atomically with
+    `DatabaseNotFound` → `unavailable/missing_file` before lock/database
+    creation or embedder/CUDA initialization when `create: false` and the file
+    is missing or zero-length (closing the pre-`0.8.32` check-then-open race).
+  - Both routes run the apply-on-open list (§5). Success sets `ready`,
+    `epoch += 1`. Failure records `last_error` and sets `closed`. The next
+    acquire retries (MR-006.6) but returns the recorded error first if the
+    retry also fails.
 - **Idle.** A single tokio task ticks every second (skipped when
   `idle_timeout_secs == 0`). It drains a `ready` slot when `in_flight == 0` and
   `last_used` is older than the timeout.
@@ -166,10 +181,13 @@ One ordered list, run after every successful open, first open or reopen:
 
 1. Read `read::embedding_readiness` into the slot's open info:
    `usable_embedder` decides whether hybrid searches carry the
-   `{arm: "vector", reason: "embedder_unavailable"}` degradation. It is sampled
-   once per open epoch, not per call; a host engine is sampled once, at
-   registration. `dense_disabled()` is read live on each hybrid search.
-2. If `telemetry_dir` is set: `enable_telemetry("<dir>/<store>.<pid>.<epoch>.jsonl")`.
+   `{arm: "vector", reason: "embedder_unavailable"}` degradation (`P2-3`:
+   remains `true` on read-only handles when a query embedder is configured even
+   though background projection workers are inert). It is sampled once per open
+   epoch, not per call; a host engine is sampled once, at registration.
+   `dense_disabled()` is read live on each hybrid search.
+2. If `telemetry_dir` is set (permitted strictly on writable stores under
+   `SC-11`): `enable_telemetry("<dir>/<store>.<pid>.<epoch>.jsonl")`.
    The engine's query ids are `q0-<seq>` and restart on each enable, so a fresh
    file per epoch keeps them unique per file (MR-024.7).
 3. Record the epoch in the slot.
@@ -379,24 +397,25 @@ returns an rmcp client.
 
 | Order | Test file | Covers |
 | --- | --- | --- |
-| 1 | `tests/config.rs` & `tests/startup_conflicts.rs` | Config grammar, defaults, `SC-01`–`SC-10` fail-fast startup conflicts (including `allow_writes` requiring non-empty writable `ScopePolicy`, per-store `sync_mode` write-only/alias/hosted-engine conflict checks, rejecting legacy `"write"` key, and read-only `roots`), name grammar, root resolution, path rejection (MR-005.3) |
+| 1 | `tests/config.rs` & `tests/startup_conflicts.rs` | Config grammar, defaults, `SC-01`–`SC-11` fail-fast startup conflicts (including `allow_writes` requiring non-empty writable `ScopePolicy`, tightened `SC-05` forbidding `roots` with top-level or per-store `allow_writes`, per-store `sync_mode` write-only/alias/hosted-engine conflict checks, `SC-10` read-only host engine check, `SC-11` `telemetry_dir` rejection on read-only stores/`roots`/hosted engines, `Nit-1` sidecar suffix rejection, and rejecting legacy `"write"` key), name grammar, root resolution, path rejection (MR-005.3) |
 | 2 | `tests/manifest.rs` | MR-070.2 dependency lint; rmcp confinement |
 | 3 | `tests/protocol.rs` | Handshake, static `tools/list` across read-only (7 tools) and write-enabled (9 tools) configs (MR-012.1, MR-006.7), stdio purity by spawning the binary (MR-002.1), diagnostics on stderr (MR-002.3), panic isolation (MR-002.2), no listener (MR-001.2) |
-| 4 | `tests/lifecycle.rs` | Lazy open, `not_ready` during open with test seam (MR-003.1/.2), open failure without exit and retry (MR-003.3, MR-006.6), lock conflict (MR-004.2), idle close at the timeout and never at 0 (MR-005.4), one-open-at-a-time switch (MR-005.7), reopen re-applies settings (MR-006.1/.2), epoch handling, close after a failed drain releases the lock (F-44), and a stall test: a call blocked past its deadline while idle expiry fires does not delay a call to another store beyond its deadline (F-42) |
-| 4b | `tests/stores.rs` | Three stores return their own records (MR-005.1), listing has no paths (MR-005.2), no creation without `create` (MR-005.5), handle from another store rejected (MR-005.6), embedded mode with two host engines (MR-004.1) |
+| 4 | `tests/lifecycle.rs` | Lazy open, `not_ready` during open with test seam (MR-003.1/.2), open failure without exit and retry (MR-003.3, MR-006.6), lock conflict on writable stores vs. `.rlock` release on read-only stores (MR-004.2), idle close at the timeout and never at 0 (MR-005.4), one-open-at-a-time switch (MR-005.7), reopen re-applies settings (MR-006.1/.2), epoch handling, close after a failed drain releases the lock (F-44), and a stall test: a call blocked past its deadline while idle expiry fires does not delay a call to another store beyond its deadline (F-42) |
+| 4b | `tests/stores.rs` | Three stores return their own records (MR-005.1), listing has no paths (MR-005.2), no creation without `create` (MR-005.5), handle from another store rejected (MR-005.6), dynamic `SC-06` post-startup root alias exclusion, `Nit-1` root sidecar filtering, embedded mode with two host engines (MR-004.1) |
 | 5 | `tests/bridge.rs` | A panic on the blocking thread is `internal/panic` and frees its admission permit |
 | 5b | `tests/admission.rs` | Admission queue (MR-033.2; historical queue-admission design preserved in Git history): FIFO wait for a permit, `busy/admission` reasons `queue_full` and `deadline`, no start check, queued and cancelled calls, `busy/store_switch`, progress while queued; started calls run to completion, `timeout/deadline` at the run limit from the permit and the adapter keeps serving (MR-033.1), abandoned and stuck counts, cancel of a running call, shutdown with waiters |
 | 6 | `tests/search.rs` | Text and hybrid paths, closed direct-text filters, `as_of` and `validity_instant` (MR-023), snippet cap (MR-040.1), completeness values (MR-030.1, MR-032), continuation exact on an unchanged store and stale on a new epoch (MR-041.2/.5), budget fits (MR-041.1/.3), references contain the logical id and are stable across restarts (MR-042.1/.3) |
 | 7 | `tests/fetch_expand.rs` & `tests/mcp_frozen_evidence.rs` | Fetch order and per-item errors (MR-052), `l:` only (MR-042.2), malformed versus missing reference (MR-054.2), same content as SDK (MR-040.2, MR-070.1), `as_of` on fetch (MR-023.1), expand bounds (MR-053), scoped frozen-evidence equivalence across `search`/`fetch`/`expand`, reopen durability, and `ADR #103` partitioned drift isolation |
-| 8 | `tests/feedback.rs` | `telemetry_disabled` (MR-024.2), `text_mode`, recorded with the right query id under concurrent hybrid searches (MR-024.1/.6), available in read-only mode (MR-024.4), wrong store or foreign refs rejected (MR-024.5), `store_reopened` (MR-006.5), unique ids per sink file across epochs (MR-024.7), output unchanged after feedback (MR-024.3) |
-| 8b | `tests/readonly.rs` & `tests/mcp_write_safety.rs` | Read-only default mutation invariance (MR-060.1) and opt-in write safety (`AC32-MCP-SAFETY-01`–`09`: scoped writes, CAS `expected_write_boundary`, idempotent `operation_id` replay, `put_latest_state`, strict rollback, blocking drain fence, secret-scrubbed errors) |
+| 8 | `tests/feedback.rs` | `telemetry_disabled` on read-only stores (MR-024.2, `SC-11`), `text_mode`, recorded with the right query id under concurrent hybrid searches on writable telemetry-enabled stores (MR-024.1/.6), wrong store or foreign refs rejected (MR-024.5), `store_reopened` (MR-006.5), unique ids per sink file across epochs (MR-024.7), output unchanged after feedback (MR-024.3) |
+| 8b | `tests/readonly.rs` & `tests/mcp_write_safety.rs` | Read-only default mutation invariance (MR-060.1), `P2-3` read-only orient/hybrid readiness, and opt-in write safety (`AC32-MCP-SAFETY-01`–`09`: scoped writes, CAS `expected_write_boundary`, idempotent `operation_id` replay, `put_latest_state`, strict rollback, blocking drain fence, secret-scrubbed errors) |
 | 9 | `tests/determinism.rs` | Two process lifetimes, pinned `as_of`, byte-identical output (MR-043.1) |
-| 10 | `tests/schema.rs` | Every structured result validates against its `outputSchema`; schemas are draft 2020-12 (MR-071) |
+| 10 | `tests/schema.rs` | Every structured result validates against its `outputSchema` across read-only (7-tool) and write-enabled + telemetry (9-tool) profiles; schemas are draft 2020-12 (MR-071) |
 | 11 | `tests/mcp_lifecycle_leaks.rs` | Open/idle-reopen/shutdown FD, thread, and `.lock` lifecycle leak verification (`R32-04`) |
 | 12 | `tests/slice50_fuzz_regressions.rs` | Deterministic stable fuzz regressions for malformed configs, `sync_mode` conflicts, anti-spoof, and forbidden tools (`AC32-FUZZ-03`) |
 | 13 | `tests/ce_controls.rs` | `0.8.37` Slice 20: explicit pre-search refusal of unsupported CE window/observation controls (`ADR #106`) |
 | 14 | `tests/grouped_search.rs` | `0.8.37` Slice 40B: bounded `collapse` schema/output, `dropped_edge_hits`, multipage prefix stability, managed write/erase/epoch and raw FTS rowid drift refusals, zero-resolver grouped evidence continuations (`ADR #107`) |
 | 15 | `tests/slice50_query_vector.rs` | `0.8.37` Slice 50: `query_vector` schema validation, `-0.0 -> +0.0` canonicalization, provider-free parity, `CanonicalSearch`/`GroupedState` digest binding, post-mint `mean_vec`/write drift refusals, `MR-070.2` SDK-only boundary (`ADR #67` Slice 50 amendment) |
+| 16 | `tests/probe_3b_readonly_coexistence.rs` | `0.8.38` Slice 30 Probe 3B: spawned `fathomdb-mcp` child + multi-session `Harness` read-only coexistence with a live external writer, frozen reads + `state_drift` + `stale_handle`, writer close/reopen across `.rlock`, write-tool exclusion, `ErrorKind::ReadOnly`, and zero-leak idle eviction/shutdown (`ADR #108`) |
 | — | `src/shape/*` unit + `proptest` | Budget never exceeded, snippet on char boundary, continuation pages have no gaps or duplicates, ordering stable |
 
 Not covered by automated tests in this release: MR-001.3 (official

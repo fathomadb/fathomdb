@@ -47,11 +47,9 @@ fn default_config_matches_empty_json() {
 #[test]
 fn relative_paths_resolve_against_the_config_directory() {
     let dir = tempfile::tempdir().unwrap();
-    fs::create_dir(dir.path().join("dbs")).unwrap();
     let json = r#"{
         "stores": {"notes": {"path": "notes.sqlite", "allow_writes": true, "scope": "alpha", "create": true, "eager": true},
-                   "abs": {"path": "/var/tmp/abs.sqlite"}},
-        "roots": [{"path": "dbs"}, {"path": "dbs", "suffix": ".db"}],
+                   "abs": {"path": "/var/tmp/abs.sqlite", "allow_writes": true, "scope": "beta"}},
         "default_store": "notes",
         "idle_timeout_secs": 0,
         "admission_cap": 7,
@@ -72,10 +70,6 @@ fn relative_paths_resolve_against_the_config_directory() {
     assert_eq!(abs.path, Path::new("/var/tmp/abs.sqlite"));
     assert!(!abs.create);
     assert!(!abs.eager);
-    assert_eq!(config.roots.len(), 2);
-    assert_eq!(config.roots[0].path, dir.path().join("dbs"));
-    assert_eq!(config.roots[0].suffix, ".sqlite");
-    assert_eq!(config.roots[1].suffix, ".db");
     assert_eq!(config.default_store.as_deref(), Some("notes"));
     assert_eq!(config.idle_timeout_secs, 0);
     assert_eq!(config.admission_cap, 7);
@@ -85,6 +79,17 @@ fn relative_paths_resolve_against_the_config_directory() {
     assert_eq!(config.search_mode, SearchMode::Hybrid);
     assert!(config.use_default_embedder);
     assert_eq!(config.telemetry_dir, Some(dir.path().join("telemetry")));
+
+    // Separate read-only roots resolution check (SC-05/SC-11 forbid pairing roots with allow_writes or telemetry_dir).
+    fs::create_dir(dir.path().join("dbs")).unwrap();
+    let roots_json = r#"{
+        "roots": [{"path": "dbs"}, {"path": "dbs", "suffix": ".db"}]
+    }"#;
+    let roots_config = parse(roots_json, dir.path()).unwrap();
+    assert_eq!(roots_config.roots.len(), 2);
+    assert_eq!(roots_config.roots[0].path, dir.path().join("dbs"));
+    assert_eq!(roots_config.roots[0].suffix, ".sqlite");
+    assert_eq!(roots_config.roots[1].suffix, ".db");
 }
 
 #[test]
@@ -264,16 +269,16 @@ fn explicit_store_wins_over_a_root_name() {
     fs::create_dir(&root).unwrap();
     fs::write(root.join("alpha.sqlite"), b"").unwrap();
     let json = r#"{"roots": [{"path": "root"}],
-                   "stores": {"alpha": {"path": "elsewhere.sqlite", "allow_writes": true, "scope": "alpha", "create": true}}}"#;
+                   "stores": {"alpha": {"path": "elsewhere.sqlite", "scope": "alpha", "eager": true}}}"#;
     let config = parse(json, dir.path()).unwrap();
     assert_eq!(
         config.resolve("alpha"),
         Ok(Resolution {
             path: dir.path().join("elsewhere.sqlite"),
-            create: true,
-            eager: false,
-            allow_writes: true,
-            scope: Some(fathomdb_sdk::ScopePolicy::single("alpha")),
+            create: false,
+            eager: true,
+            allow_writes: false,
+            scope: Some(fathomdb_sdk::ScopePolicy::read_only(["alpha"])),
             sync_mode: fathomdb_sdk::SyncMode::Normal,
             allowed_kinds: None,
             allowed_node_kinds: None,

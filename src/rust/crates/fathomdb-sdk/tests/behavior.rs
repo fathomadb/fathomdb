@@ -70,16 +70,9 @@ fn kind_of<T: std::fmt::Debug>(result: fathomdb_sdk::Result<T>) -> ErrorKind {
 fn open_keeps_report_and_requested_config() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig { slow_threshold_ms: Some(250), ..EngineConfig::default() };
-    let engine = Engine::open(
-        dir.path().join("sdk.sqlite"),
-        OpenOptions {
-            config: config.clone(),
-            use_default_embedder: false,
-            create_if_missing: true,
-            ..OpenOptions::default()
-        },
-    )
-    .expect("open");
+    let mut opts = OpenOptions::default();
+    opts.config = config.clone();
+    let engine = Engine::open(dir.path().join("sdk.sqlite"), opts).expect("open");
     assert_eq!(engine.config(), &config);
     assert!(
         engine.open_report().schema_version_after >= engine.open_report().schema_version_before
@@ -91,15 +84,9 @@ fn open_keeps_report_and_requested_config() {
 fn invalid_engine_config_is_invalid_argument() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = EngineConfig { embedder_pool_size: Some(0), ..EngineConfig::default() };
-    let result = Engine::open(
-        dir.path().join("sdk.sqlite"),
-        OpenOptions {
-            config,
-            use_default_embedder: false,
-            create_if_missing: true,
-            ..OpenOptions::default()
-        },
-    );
+    let mut opts = OpenOptions::default();
+    opts.config = config;
+    let result = Engine::open(dir.path().join("sdk.sqlite"), opts);
     assert_eq!(kind_of(result), ErrorKind::InvalidArgument);
 }
 
@@ -107,15 +94,9 @@ fn invalid_engine_config_is_invalid_argument() {
 #[test]
 fn default_embedder_without_feature_is_a_typed_open_error() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let result = Engine::open(
-        dir.path().join("sdk.sqlite"),
-        OpenOptions {
-            config: EngineConfig::default(),
-            use_default_embedder: true,
-            create_if_missing: true,
-            ..OpenOptions::default()
-        },
-    );
+    let mut opts = OpenOptions::default();
+    opts.use_default_embedder = true;
+    let result = Engine::open(dir.path().join("sdk.sqlite"), opts);
     assert_eq!(kind_of(result), ErrorKind::Embedder);
 }
 

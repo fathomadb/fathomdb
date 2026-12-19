@@ -384,8 +384,8 @@ async fn sc10_embedded_register_engine_rejects_policy_conflicts_leaving_engine_u
             path: dir.path().join("configured.sqlite"),
             create: false,
             eager: false,
-            allow_writes: false,
-            scope: None,
+            allow_writes: true,
+            scope: Some(ScopePolicy::single("alpha")),
             sync_mode: None,
             allowed_kinds: None,
             allowed_node_kinds: None,
@@ -708,4 +708,251 @@ async fn sc10_hosted_store_policy_validates_sync_mode_against_host_engine() {
     adapter.shutdown().await;
     eng_normal.close().unwrap();
     eng_full.close().unwrap();
+}
+
+#[test]
+fn sc05_per_store_allow_writes_with_roots_fails_fast() {
+    let dir = tempfile::tempdir().unwrap();
+    let root_dir = dir.path().join("roots");
+    fs::create_dir(&root_dir).unwrap();
+    assert_startup_conflict(
+        dir.path(),
+        &json!({
+            "stores": {
+                "rw": {
+                    "path": "rw.sqlite",
+                    "allow_writes": true,
+                    "scope": "alpha"
+                }
+            },
+            "roots": [{"path": "roots"}]
+        }),
+        &["roots"],
+    );
+}
+
+#[test]
+fn nit1_roots_rejects_coordination_and_wal_sidecar_suffixes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root_dir = dir.path().join("roots");
+    fs::create_dir(&root_dir).unwrap();
+    for bad_suffix in
+        [".lock", ".rlock", ".sqlite.rlock", ".sqlite-wal", "-wal", "-shm", "-journal"]
+    {
+        assert_startup_conflict(
+            dir.path(),
+            &json!({
+                "roots": [{"path": "roots", "suffix": bad_suffix}]
+            }),
+            &["suffix"],
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sc10_rejects_open_readonly_host_engine_with_allow_writes_true() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("ro-host.sqlite");
+    {
+        let init = Engine::open(
+            &db,
+            OpenOptions::default().with_scope_policy(ScopePolicy::single("alpha")),
+        )
+        .unwrap();
+        init.close().unwrap();
+    }
+    let ro_engine = Arc::new(
+        Engine::open_readonly(
+            &db,
+            OpenOptions::default().with_scope_policy(ScopePolicy::single("alpha")),
+        )
+        .unwrap(),
+    );
+    assert!(ro_engine.is_readonly());
+
+    let adapter = Adapter::new(Config::default()).unwrap();
+    let err = adapter
+        .register_engine_with_policy(
+            "bad_ro_engine",
+            ro_engine.clone(),
+            HostedStorePolicy {
+                allow_writes: true,
+                scope: Some(ScopePolicy::single("alpha")),
+                ..HostedStorePolicy::default()
+            },
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, AdapterError::PolicyConflict(_)),
+        "expected SC-10 PolicyConflict, got {err:?}"
+    );
+
+    // Read-only hosted policy on open_readonly engine succeeds when telemetry_dir is None.
+    adapter
+        .register_engine_with_policy(
+            "ok_ro_engine",
+            ro_engine.clone(),
+            HostedStorePolicy {
+                allow_writes: false,
+                scope: Some(ScopePolicy::read_only(["alpha"])),
+                ..HostedStorePolicy::default()
+            },
+        )
+        .unwrap();
+
+    adapter.shutdown().await;
+    ro_engine.close().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sc05_hosted_allow_writes_rejected_when_roots_configured() {
+    let dir = tempfile::tempdir().unwrap();
+    let root_dir = dir.path().join("roots");
+    fs::create_dir(&root_dir).unwrap();
+    let db = dir.path().join("hosted_rw.sqlite");
+    let engine = Arc::new(
+        Engine::open(&db, OpenOptions::default().with_scope_policy(ScopePolicy::single("alpha")))
+            .unwrap(),
+    );
+
+    let cfg = Config::from_json_str(
+        &json!({
+            "roots": [{"path": "roots"}]
+        })
+        .to_string(),
+        dir.path(),
+    )
+    .unwrap();
+    let adapter = Adapter::new(cfg).unwrap();
+
+    let err = adapter
+        .register_engine_with_policy(
+            "rw_hosted",
+            engine.clone(),
+            HostedStorePolicy {
+                allow_writes: true,
+                scope: Some(ScopePolicy::single("alpha")),
+                ..HostedStorePolicy::default()
+            },
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, AdapterError::PolicyConflict(ref msg) if msg.contains("SC-05")),
+        "expected SC-05 PolicyConflict for writable hosted engine with roots, got: {err:?}"
+    );
+
+    // Host engine remains open and usable; read-only hosted registration still works.
+    adapter
+        .register_engine_with_policy(
+            "ro_hosted",
+            engine.clone(),
+            HostedStorePolicy {
+                allow_writes: false,
+                scope: Some(ScopePolicy::read_only(["alpha"])),
+                ..HostedStorePolicy::default()
+            },
+        )
+        .unwrap();
+
+    adapter.shutdown().await;
+    engine.close().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sc11_telemetry_dir_forbids_any_readonly_configured_roots_or_hosted_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let root_dir = dir.path().join("roots");
+    fs::create_dir(&root_dir).unwrap();
+
+    // 1. Configured read-only store + telemetry_dir -> InvalidConfig (SC-11)
+    assert_startup_conflict(
+        dir.path(),
+        &json!({
+            "stores": {"ro": {"path": "ro.sqlite"}},
+            "telemetry_dir": "telemetry"
+        }),
+        &["telemetry_dir", "SC-11"],
+    );
+
+    // 2. Mixed writable + read-only stores + telemetry_dir -> InvalidConfig (SC-11)
+    assert_startup_conflict(
+        dir.path(),
+        &json!({
+            "stores": {
+                "rw": {"path": "rw.sqlite", "allow_writes": true, "scope": "alpha"},
+                "ro": {"path": "ro.sqlite"}
+            },
+            "telemetry_dir": "telemetry"
+        }),
+        &["telemetry_dir", "SC-11"],
+    );
+
+    // 3. roots + telemetry_dir -> InvalidConfig (SC-11)
+    assert_startup_conflict(
+        dir.path(),
+        &json!({
+            "roots": [{"path": "roots"}],
+            "telemetry_dir": "telemetry"
+        }),
+        &["telemetry_dir", "SC-11"],
+    );
+
+    // 4. Empty stores/roots + telemetry_dir succeeds in host-only mode, but
+    //    registering any RO policy OR open_readonly engine fails with PolicyConflict (SC-11)
+    //    without creating telemetry files.
+    let telemetry = dir.path().join("telemetry");
+    let cfg = Config { telemetry_dir: Some(telemetry.clone()), ..Config::default() };
+    let adapter = Adapter::new(cfg).unwrap();
+
+    let db = dir.path().join("host.sqlite");
+    let rw_eng = Arc::new(
+        Engine::open(&db, OpenOptions::default().with_scope_policy(ScopePolicy::single("alpha")))
+            .unwrap(),
+    );
+    let ro_eng = Arc::new(
+        Engine::open_readonly(
+            &db,
+            OpenOptions::default().with_scope_policy(ScopePolicy::single("alpha")),
+        )
+        .unwrap(),
+    );
+
+    let err_default_ro = adapter.register_engine("ro_default", rw_eng.clone()).unwrap_err();
+    assert!(
+        matches!(err_default_ro, AdapterError::PolicyConflict(_)),
+        "register_engine (allow_writes=false) with telemetry_dir must fail SC-11: {err_default_ro:?}"
+    );
+    let err_ro_engine = adapter
+        .register_engine_with_policy(
+            "ro_handle",
+            ro_eng.clone(),
+            HostedStorePolicy {
+                allow_writes: false,
+                scope: Some(ScopePolicy::read_only(["alpha"])),
+                ..HostedStorePolicy::default()
+            },
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err_ro_engine, AdapterError::PolicyConflict(_)),
+        "open_readonly engine with telemetry_dir must fail SC-11: {err_ro_engine:?}"
+    );
+    assert!(!telemetry.exists(), "SC-11 rejections must not touch engines or create telemetry");
+
+    // Writable scoped engine with allow_writes: true succeeds under telemetry_dir!
+    adapter
+        .register_engine_with_policy(
+            "ok_rw",
+            rw_eng.clone(),
+            HostedStorePolicy {
+                allow_writes: true,
+                scope: Some(ScopePolicy::single("alpha")),
+                ..HostedStorePolicy::default()
+            },
+        )
+        .unwrap();
+
+    adapter.shutdown().await;
+    ro_eng.close().unwrap();
+    rw_eng.close().unwrap();
 }

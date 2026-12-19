@@ -52,10 +52,12 @@ The current doctor inventory has 20 subcommands.
 | Effect class | Commands | Contract |
 | --- | --- | --- |
 | Database-free diagnostics | `gpu`, `platform`, `reranker-gpu`, `cuda-allocator`, `cuda-libraries` | Inspect platform/device policy without opening a product database or loading a model. |
-| Engine-backed diagnosis/readout | `check-integrity`, `verify-embedder`, `trace`, `dump-schema`, `dump-row-counts`, `dump-profile`, `dump-mutations`, `orphan-provenance`, `migration-history` | Open the current database through the operator-enabled engine (or read-only ledger) and emit bounded diagnostic/readout data. |
-| Immutable quiescent inspection | `data-plane-integrity`, `verify-export` | Resolve the product namespace (or export artifact), require exact schema/quiescence or regular-file verification, then inspect with read-only/query-only `immutable=1`; never create an Engine or repair. |
-| Artifact/cache work | `safe-export`, `warm-cache` | Write an explicit export/manifest or populate the verified model cache; neither is a product-database recovery mutation. |
-| Non-lossy derived maintenance | `recompute-mean`, `compact` | Perform bounded non-lossy maintenance (`recompute-mean` for vector mean requantization; `compact` for incremental freelist reclamation + passive WAL checkpoint). |
+| Live read-only diagnosis/readout (`open_readonly`) | `verify-embedder`, `trace`, `dump-schema`, `dump-row-counts`, `dump-profile`, `dump-mutations`, `orphan-provenance`, `safe-export` | Open the current Schema 41 database read-only via `Engine::open_readonly` (shared `<db>.rlock`, `ADR-0.8.38 #108`), coexisting with an active read-write writer while still exiting `71` against exclusive offline operators and `70` (`DatabaseNotFound`, zero sidecars) on absent paths. |
+| Exclusive offline engine-backed diagnosis | `check-integrity` | Acquire exclusive `<db>.lock` + `<db>.rlock` (`open_for_recovery`), exiting `71` when any writer or `open_readonly` reader is active. |
+| Read-only ledger readout | `migration-history` | Read `_fathomdb_schema_migrations` directly without acquiring an exclusive writer lock. |
+| Immutable quiescent inspection | `data-plane-integrity`, `verify-export` | Resolve the product namespace (or export artifact), require exact schema/quiescence (`data-plane-integrity` acquires exclusive `.lock` + `.rlock`, exiting `71` against any writer or `open_readonly` reader) or regular-file verification, then inspect with read-only/query-only `immutable=1`; never create an Engine or repair. |
+| Cache work | `warm-cache` | Populate the verified model cache; not a product-database operation. |
+| Exclusive offline non-lossy derived maintenance | `recompute-mean`, `compact` | Acquire exclusive `<db>.lock` + `<db>.rlock` (`exit 71` against any active writer or `open_readonly` reader) and perform bounded non-lossy maintenance (`recompute-mean` for vector mean requantization; `compact` for incremental freelist reclamation + passive WAL checkpoint). |
 
 ### Doctor-only flags
 

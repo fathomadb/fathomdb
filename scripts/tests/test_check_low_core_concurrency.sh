@@ -37,11 +37,24 @@ grep -q -- 'slice40_status_cache' <<<"$dry_out" || {
   printf 'FAIL [dry-run target]: missing slice40_status_cache in:\n%s\n' "$dry_out" >&2
   exit 1
 }
-grep -q -- 'slice20_open_readonly_locking' <<<"$dry_out" || {
-  printf 'FAIL [dry-run target]: missing slice20_open_readonly_locking in:\n%s\n' "$dry_out" >&2
+grep -q -- '-p fathomdb-engine --features operator test-hooks --test slice20_open_readonly_locking' <<<"$dry_out" || {
+  printf 'FAIL [dry-run target]: missing fathomdb-engine slice20_open_readonly_locking in:\n%s\n' "$dry_out" >&2
   exit 1
 }
-printf 'PASS dry-run prints 2-core taskset concurrency targets\n'
+grep -q -- '-p fathomdb-mcp --test probe_3b_readonly_coexistence' <<<"$dry_out" || {
+  printf 'FAIL [dry-run target]: missing fathomdb-mcp probe_3b_readonly_coexistence in:\n%s\n' "$dry_out" >&2
+  exit 1
+}
+if grep -q -- '-p fathomdb-mcp --features' <<<"$dry_out"; then
+  printf 'FAIL [dry-run features]: fathomdb-mcp target must not pass engine --features in:\n%s\n' "$dry_out" >&2
+  exit 1
+fi
+explicit_mcp="$(bash "$SCRIPT" --dry-run --iterations 1 --target fathomdb-mcp:probe_3b_readonly_coexistence)"
+grep -q -- '-p fathomdb-mcp --test probe_3b_readonly_coexistence' <<<"$explicit_mcp" || {
+  printf 'FAIL [dry-run explicit pkg]: missing fathomdb-mcp:probe_3b_readonly_coexistence resolution in:\n%s\n' "$explicit_mcp" >&2
+  exit 1
+}
+printf 'PASS dry-run prints 2-core taskset concurrency targets for both engine and mcp crates\n'
 
 # Arm 3: --require-taskset fails closed when taskset is unavailable on PATH.
 empty_bin="$(mktemp -d)"

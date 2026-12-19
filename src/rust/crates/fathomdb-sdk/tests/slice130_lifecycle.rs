@@ -43,7 +43,8 @@ fn checked(value: &Value, expected: Option<&Value>) {
 }
 
 fn open(path: &std::path::Path) -> Engine {
-    let options = OpenOptions { use_default_embedder: true, ..OpenOptions::default() };
+    let mut options = OpenOptions::default();
+    options.use_default_embedder = true;
     let engine = Engine::open(path, options).expect("real SDK open");
     engine
         .write(&[PreparedWrite::Node {

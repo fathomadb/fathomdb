@@ -292,6 +292,107 @@ fn ac_035c_lock_released_after_corruption_schema() {
     assert_lock_released_and_no_engine_residue(CorruptionKind::SchemaInconsistent);
 }
 
+#[test]
+fn ac_035c_open_readonly_releases_rlock_and_no_engine_residue_after_corruption() {
+    for kind in [CorruptionKind::SchemaInconsistent, CorruptionKind::ProjectionGenerationDrift] {
+        assert_readonly_rlock_released_and_no_engine_residue(kind);
+    }
+}
+
+fn assert_readonly_rlock_released_and_no_engine_residue(kind: CorruptionKind) {
+    let _guard = serial_guard();
+    let (_dir, path) = fixture_for(kind);
+
+    let err = Engine::open_readonly(&path).expect_err("open_readonly must fail on corrupt DB");
+    match err {
+        EngineOpenError::Corruption(detail) => {
+            if kind == CorruptionKind::ProjectionGenerationDrift {
+                assert_shape(&detail, &EXPECTED_PROJECTION_GENERATION);
+            }
+        }
+        other => panic!("expected Corruption from open_readonly for {kind:?}, got {other:?}"),
+    }
+
+    let rlock_path = rlock_path_for(&path);
+    assert!(
+        rlock_path.exists(),
+        "open_readonly should have created/used .rlock before releasing it"
+    );
+    assert_eq!(
+        fs::metadata(&rlock_path).expect("stat .rlock").len(),
+        0,
+        ".rlock must remain 0 B after failed open_readonly"
+    );
+
+    // Portable sibling-process check (Linux, macOS, Windows): an exclusive lock on
+    // `.rlock` must succeed immediately after a failed `open_readonly`, proving the
+    // shared `.rlock` was dropped and offline exclusive maintenance is unblocked.
+    let exe = std::env::current_exe().expect("current_exe");
+    let probe_status = std::process::Command::new(&exe)
+        .args(["--exact", "--ignored", "_lock_acquire_probe_entry"])
+        .env("FATHOMDB_TEST_LOCK_PROBE", &rlock_path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("spawn rlock-probe sibling");
+    assert!(
+        probe_status.success(),
+        "AC-035c (open_readonly): sibling process could not acquire exclusive .rlock after failed \
+         open_readonly ({kind:?}, {}): probe exit {:?}",
+        rlock_path.display(),
+        probe_status.code(),
+    );
+
+    // Same-process exclusive `.rlock` acquire sanity check.
+    let probe = File::options().read(true).write(true).open(&rlock_path).expect("open .rlock file");
+    probe.try_lock().unwrap_or_else(|err| {
+        panic!(
+            "AC-035c (open_readonly): .rlock must be exclusively acquirable after failed open_readonly ({}): {err}",
+            rlock_path.display()
+        )
+    });
+    let _ = probe.unlock();
+    drop(probe);
+
+    #[cfg(target_os = "linux")]
+    {
+        let canonical_db = path.canonicalize().expect("canonicalize db path");
+        let canonical_rlock = rlock_path.canonicalize().expect("canonicalize rlock path");
+        let fd_dir = PathBuf::from("/proc/self/fd");
+        for entry in fs::read_dir(&fd_dir).expect("read /proc/self/fd") {
+            let entry = entry.expect("dirent");
+            let link = match fs::read_link(entry.path()) {
+                Ok(target) => target,
+                Err(_) => continue,
+            };
+            assert_ne!(
+                link,
+                canonical_db,
+                "AC-035c (open_readonly): /proc/self/fd/{} still points at the database file after failed open_readonly ({kind:?})",
+                entry.file_name().to_string_lossy()
+            );
+            assert_ne!(
+                link,
+                canonical_rlock,
+                "AC-035c (open_readonly): /proc/self/fd/{} still points at .rlock after failed open_readonly ({kind:?})",
+                entry.file_name().to_string_lossy()
+            );
+        }
+
+        let task_dir = PathBuf::from("/proc/self/task");
+        for entry in fs::read_dir(&task_dir).expect("read /proc/self/task") {
+            let entry = entry.expect("task dirent");
+            let comm_path = entry.path().join("comm");
+            let Ok(comm_bytes) = fs::read(&comm_path) else { continue };
+            let comm = String::from_utf8_lossy(&comm_bytes).trim().to_string();
+            assert!(
+                !comm.starts_with("fathomdb-"),
+                "AC-035c (open_readonly): thread named '{comm}' is still live after failed open_readonly ({kind:?})"
+            );
+        }
+    }
+}
+
 fn assert_lock_released_and_no_engine_residue(kind: CorruptionKind) {
     let _guard = serial_guard();
     let (_dir, path) = fixture_for(kind);
@@ -403,6 +504,12 @@ fn lock_path_for(db_path: &Path) -> PathBuf {
     let mut lock = db_path.as_os_str().to_owned();
     lock.push(".lock");
     PathBuf::from(lock)
+}
+
+fn rlock_path_for(db_path: &Path) -> PathBuf {
+    let mut rlock = db_path.as_os_str().to_owned();
+    rlock.push(".rlock");
+    PathBuf::from(rlock)
 }
 
 // ── Finding 1: bounded WAL sidecar probe ────────────────────────────────────

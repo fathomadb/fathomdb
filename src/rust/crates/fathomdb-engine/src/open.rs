@@ -459,7 +459,8 @@ fn read_committed_wal_user_version(path: &Path) -> Option<u32> {
 
     let mut wal = path.as_os_str().to_os_string();
     wal.push("-wal");
-    let mut file = File::open(PathBuf::from(wal)).ok()?;
+    let wal_path = PathBuf::from(wal);
+    let mut file = open_regular_file_nofollow(&wal_path, false, false).ok()?;
     let mut header = [0u8; 32];
     file.read_exact(&mut header).ok()?;
     let magic = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
@@ -527,22 +528,67 @@ fn read_committed_wal_user_version(path: &Path) -> Option<u32> {
     committed_uv
 }
 
+/// Read the SQLite 100-byte file header directly from `path` (via `O_NOFOLLOW`),
+/// verifying the 16-byte magic string `"SQLite format 3\0"` and returning the
+/// big-endian `u32` `user_version` at bytes `60..64` without opening `immutable=1`
+/// or scanning `sqlite_schema` (which ignores `-wal`).
+fn read_sqlite_header_user_version(path: &Path) -> Result<u32, EngineOpenError> {
+    use std::io::Read;
+
+    let mut file = open_regular_file_nofollow(path, false, false).map_err(|_| {
+        EngineOpenError::Io { message: "database file is inaccessible or a symlink".to_string() }
+    })?;
+    let mut header = [0u8; 100];
+    if let Err(error) = file.read_exact(&mut header) {
+        if error.kind() == std::io::ErrorKind::UnexpectedEof {
+            return Err(EngineOpenError::Corruption(CorruptionDetail {
+                kind: CorruptionKind::HeaderMalformed,
+                stage: OpenStage::HeaderProbe,
+                locator: CorruptionLocator::FileOffset { offset: 0 },
+                recovery_hint: RecoveryHint {
+                    code: "E_CORRUPT_HEADER",
+                    doc_anchor: "design/recovery.md#header-malformed",
+                },
+            }));
+        }
+        return Err(EngineOpenError::Io {
+            message: "database file header could not be read".to_string(),
+        });
+    }
+    if &header[0..16] != b"SQLite format 3\0" {
+        return Err(EngineOpenError::Corruption(CorruptionDetail {
+            kind: CorruptionKind::HeaderMalformed,
+            stage: OpenStage::HeaderProbe,
+            locator: CorruptionLocator::FileOffset { offset: 0 },
+            recovery_hint: RecoveryHint {
+                code: "E_CORRUPT_HEADER",
+                doc_anchor: "design/recovery.md#header-malformed",
+            },
+        }));
+    }
+    Ok(u32::from_be_bytes([header[60], header[61], header[62], header[63]]))
+}
+
 fn read_schema_version_without_shm_restore(path: &Path) -> Result<u32, EngineOpenError> {
     probe_wal_sidecar(path)?;
     if has_no_shm_and_empty_wal(path) {
         return read_immutable_schema_version(path);
     }
-    // Check main DB + pure read-only WAL Page 1 before touching SQLite WAL/SHM.
+    // Check main DB's 100-byte header directly + pure read-only WAL Page 1 before
+    // touching SQLite WAL/SHM. Never open `main.sqlite?immutable=1` here: it scans
+    // `sqlite_schema` ignoring `-wal` and falsely fails `SQLITE_CORRUPT` after a
+    // mid-checkpoint crash while committed schema pages live in `-wal`.
     // If the effective schema version is non-current (e.g. legacy Schema 32/33/34),
     // refuse immediately with zero `-shm` creation or mutation and zero `ShmSnapshot`.
-    let main_uv = read_immutable_schema_version(path)?;
+    let main_uv = read_sqlite_header_user_version(path)?;
     let wal_uv = read_committed_wal_user_version(path);
     let effective_uv = wal_uv.unwrap_or(main_uv);
     if effective_uv != SCHEMA_VERSION {
         return Ok(effective_uv);
     }
-    // Current schema candidate with active WAL/SHM: run full SQLite read-only probe
-    // without touching or restoring `-shm`.
+    // Current schema candidate with active WAL/SHM: run full WAL-aware SQLite
+    // read-only probe (`mode=ro`) coherently over `main + -wal` without touching
+    // or restoring `-shm`.
     read_effective_schema_version(path)
 }
 
@@ -722,7 +768,9 @@ impl PendingDatabaseLock {
                 let _ = std::fs::remove_file(&self.lock_path);
                 self.created = false;
             }
-            let _ = self.file.take();
+            if let Some(file) = self.file.take() {
+                let _ = file.unlock();
+            }
         }
         #[cfg(not(unix))]
         {
@@ -732,7 +780,9 @@ impl PendingDatabaseLock {
                     self.created = false;
                 }
             }
-            let _ = self.file.take();
+            if let Some(file) = self.file.take() {
+                let _ = file.unlock();
+            }
         }
     }
 }
@@ -1163,6 +1213,12 @@ pub(crate) enum ReadOnlyLockAcquisition {
     ImmutableRoDir,
 }
 
+enum ReadOnlyEmbedderSource {
+    Choice(EmbedderChoice),
+    #[cfg(any(test, feature = "test-hooks"))]
+    Injected(Arc<dyn Embedder>),
+}
+
 /// Strictly verify all three Spike A `A6` preconditions before permitting `immutable=1`:
 /// 1. If `<db>.lock` exists, an `O_RDONLY` `try_lock_shared()` probe succeeds uncontended.
 /// 2. `<db>-shm` is absent.
@@ -1472,7 +1528,20 @@ impl Engine {
         choice: EmbedderChoice,
         config: EngineConfig,
     ) -> Result<OpenedEngine, EngineOpenError> {
-        Self::open_readonly_inner(path.into(), choice, config)
+        Self::open_readonly_inner(path.into(), ReadOnlyEmbedderSource::Choice(choice), config)
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub fn open_readonly_with_embedder_for_test(
+        path: impl Into<PathBuf>,
+        embedder: Arc<dyn Embedder>,
+    ) -> Result<OpenedEngine, EngineOpenError> {
+        Self::open_readonly_inner(
+            path.into(),
+            ReadOnlyEmbedderSource::Injected(embedder),
+            EngineConfig::default(),
+        )
     }
 
     pub(crate) fn open_with_choice_config_and_create_pre_locked(
@@ -2423,7 +2492,7 @@ impl Engine {
     /// seeding so long-lived readers observe cross-process commits via `data_version`.
     fn open_readonly_inner(
         path: PathBuf,
-        choice: EmbedderChoice,
+        source: ReadOnlyEmbedderSource,
         config: EngineConfig,
     ) -> Result<OpenedEngine, EngineOpenError> {
         let resolved_config = ResolvedRuntimeConfiguration::resolve(&config)
@@ -2460,9 +2529,14 @@ impl Engine {
             Option<EmbedderIdentity>,
             Option<Arc<dyn Embedder>>,
             Option<LoaderInfo>,
-        ) = match choice {
-            EmbedderChoice::None => (None, None, None),
-            EmbedderChoice::Default => {
+        ) = match source {
+            ReadOnlyEmbedderSource::Choice(EmbedderChoice::None) => (None, None, None),
+            #[cfg(any(test, feature = "test-hooks"))]
+            ReadOnlyEmbedderSource::Injected(embedder) => {
+                let identity = embedder.identity();
+                (Some(identity), Some(embedder), None)
+            }
+            ReadOnlyEmbedderSource::Choice(EmbedderChoice::Default) => {
                 #[cfg(feature = "default-embedder")]
                 {
                     use std::time::Instant as DownloadInstant;
@@ -2635,6 +2709,28 @@ impl Engine {
         let (embedder_identity, embedder_mean_vec_pinned) =
             validate_embedder_profile_readonly(&connection, supplied_identity.as_ref())?;
 
+        projection_generation::current_generation(&connection).map_err(|error| match error {
+            EngineError::ProjectionGeneration(_) => EngineOpenError::Corruption(CorruptionDetail {
+                kind: CorruptionKind::ProjectionGenerationDrift,
+                stage: OpenStage::ProjectionGeneration,
+                locator: CorruptionLocator::TableRow {
+                    table: "_fathomdb_projection_generation_current",
+                    rowid: 1,
+                },
+                recovery_hint: RecoveryHint {
+                    code: "E_CORRUPT_PROJECTION_GENERATION",
+                    doc_anchor: "design/recovery.md#projection-generation",
+                },
+            }),
+            _ => EngineOpenError::Io {
+                message: "could not validate projection generation".to_string(),
+            },
+        })?;
+
+        let prospective_dense_arm =
+            vector_projection_declared(&connection).map_err(|_| EngineOpenError::Io {
+                message: "could not inspect declared vector projection on open".to_string(),
+            })?;
         if runtime_embedder.is_some() {
             let registry =
                 load_projection_registry(&connection).map_err(|_| EngineOpenError::Io {
@@ -2650,6 +2746,13 @@ impl Engine {
                 }));
             }
         }
+        run_vector_equivalence_probe_readonly(
+            &connection,
+            runtime_embedder.as_ref().map(|_| embed_dispatch.as_ref()),
+            &embedder_identity,
+            embedder_mean_vec_pinned,
+            prospective_dense_arm,
+        )?;
 
         let next_cursor = load_next_cursor(&connection);
         let read_visibility_generation = frozen_read::load_visibility_generation(&connection)
@@ -3982,7 +4085,7 @@ pub(crate) fn default_embedder_identity() -> EmbedderIdentity {
     )
 }
 
-fn is_ro_dir_sqlite_open_error(error: &rusqlite::Error) -> bool {
+pub(crate) fn is_ro_dir_sqlite_open_error(error: &rusqlite::Error) -> bool {
     const SQLITE_READONLY_DIRECTORY: i32 = 1544;
     const SQLITE_CANTOPEN: i32 = 14;
     let Some(sqlite) = error.sqlite_error() else {
@@ -3995,7 +4098,7 @@ fn is_ro_dir_sqlite_open_error(error: &rusqlite::Error) -> bool {
 /// `<db>.rlock` cannot be opened writable (non-Unix) before dropping `.rlock` into
 /// the gated `immutable=1` fallback. Prevents a read-only (`0444`) DB or `.rlock`
 /// file inside a writable directory from silently bypassing `.rlock`.
-fn is_parent_dir_or_rlock_readonly(canonical_path: &Path) -> bool {
+pub(crate) fn is_parent_dir_or_rlock_readonly(canonical_path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::ffi::CString;

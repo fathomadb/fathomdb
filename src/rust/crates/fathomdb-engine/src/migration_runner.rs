@@ -30,7 +30,10 @@ use crate::frozen_read;
 #[cfg(any(test, feature = "operator", feature = "migration-test-hooks"))]
 use crate::open::canonical_database_path;
 #[cfg(feature = "operator")]
-use crate::open::ExclusiveMaintenanceLock;
+use crate::open::{
+    acquire_rlock_shared, check_ro_dir_immutable_preconditions, is_parent_dir_or_rlock_readonly,
+    is_ro_dir_sqlite_open_error, ExclusiveMaintenanceLock, ReadOnlyLockAcquisition,
+};
 use crate::open::{
     admit_current_database, classify_wal_sidecar, open_regular_file_nofollow,
     probe_database_header, probe_open_integrity, read_only_sqlite_uri, reject_legacy_shape,
@@ -2122,36 +2125,94 @@ pub fn read_migration_history(
     })?;
     register_legacy_vec0_if_enabled();
 
-    // Only use non-immutable read-only WAL mode when a non-empty `-wal` exists;
-    // quiescent DBs (absent or 0-byte `-wal`) open `immutable=1` so read-only
-    // directories work and `-shm` is never created. Never rewrite `-shm` via
-    // `ShmSnapshot` here because `doctor migration-history` may inspect a live DB.
-    let wal_nonempty =
-        std::fs::metadata(sidecar_path(&canonical_db, "-wal")).is_ok_and(|meta| meta.len() > 0);
-    let ro = if wal_nonempty {
-        Connection::open_with_flags(
-            read_only_sqlite_uri(&canonical_db),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
-                | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-        )
-    } else {
+    // Acquire shared `<db>.rlock` (blocking offline exclusive ops, coexisting with live
+    // writers) or enter gated `0555` RO-dir `immutable=1` fallback strictly under Spike A `A6`
+    // preconditions (never opening `immutable=1` against a live writer with `-shm`).
+    let (mut _rlock_file, mut immutable) = match acquire_rlock_shared(&canonical_db)
+        .map_err(|err| map_open_error_for_migrate(err, SCHEMA_VERSION))?
+    {
+        ReadOnlyLockAcquisition::Shared(file) => (Some(file), false),
+        ReadOnlyLockAcquisition::ImmutableRoDir => (None, true),
+    };
+
+    let open_immutable = || {
         Connection::open_with_flags(
             immutable_uri(&canonical_db),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
                 | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
                 | rusqlite::OpenFlags::SQLITE_OPEN_URI,
         )
-    }
-    .map_err(|err| {
-        MigrateError::simple(
-            MigrateErrorCode::DatabaseInvalid,
-            format!("failed to open database read-only for migration-history: {err}"),
-        )
-    })?;
-    if wal_nonempty {
-        let _ = ro.busy_timeout(std::time::Duration::from_millis(5_000));
-    }
+    };
+    let ro = if immutable {
+        open_immutable().map_err(|err| {
+            MigrateError::simple(
+                MigrateErrorCode::DatabaseInvalid,
+                format!("failed to open database read-only for migration-history: {err}"),
+            )
+        })?
+    } else {
+        match Connection::open_with_flags(
+            read_only_sqlite_uri(&canonical_db),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        ) {
+            Ok(conn) => {
+                let _ = conn.busy_timeout(std::time::Duration::from_millis(5_000));
+                match conn.query_row("PRAGMA application_id", [], |row| row.get::<_, i64>(0)) {
+                    Ok(_) => conn,
+                    Err(err)
+                        if is_ro_dir_sqlite_open_error(&err)
+                            && is_parent_dir_or_rlock_readonly(&canonical_db) =>
+                    {
+                        drop(conn);
+                        check_ro_dir_immutable_preconditions(&canonical_db)
+                            .map_err(|e| map_open_error_for_migrate(e, SCHEMA_VERSION))?;
+                        immutable = true;
+                        _rlock_file = None;
+                        open_immutable().map_err(|e| {
+                            MigrateError::simple(
+                                MigrateErrorCode::DatabaseInvalid,
+                                format!(
+                                    "failed to open database read-only for migration-history: {e}"
+                                ),
+                            )
+                        })?
+                    }
+                    Err(err) => {
+                        return Err(MigrateError::simple(
+                            MigrateErrorCode::DatabaseInvalid,
+                            format!(
+                                "failed to probe database read-only for migration-history: {err}"
+                            ),
+                        ));
+                    }
+                }
+            }
+            Err(err)
+                if is_ro_dir_sqlite_open_error(&err)
+                    && is_parent_dir_or_rlock_readonly(&canonical_db) =>
+            {
+                check_ro_dir_immutable_preconditions(&canonical_db)
+                    .map_err(|e| map_open_error_for_migrate(e, SCHEMA_VERSION))?;
+                immutable = true;
+                _rlock_file = None;
+                open_immutable().map_err(|e| {
+                    MigrateError::simple(
+                        MigrateErrorCode::DatabaseInvalid,
+                        format!("failed to open database read-only for migration-history: {e}"),
+                    )
+                })?
+            }
+            Err(err) => {
+                return Err(MigrateError::simple(
+                    MigrateErrorCode::DatabaseInvalid,
+                    format!("failed to open database read-only for migration-history: {err}"),
+                ));
+            }
+        }
+    };
+    let _ = immutable;
     let _ = ro.pragma_update(None, "query_only", "ON");
     let uv: u32 = ro.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(|err| {
         MigrateError::simple(

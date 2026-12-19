@@ -43,10 +43,14 @@ impl Engine {
             contexts.clear();
         }
         if let Ok(mut exclusive_rlock) = self.exclusive_rlock.lock() {
-            exclusive_rlock.take();
+            if let Some(file) = exclusive_rlock.take() {
+                let _ = file.unlock();
+            }
         }
         if let Ok(mut lock) = self.lock.lock() {
-            lock.take();
+            if let Some(file) = lock.take() {
+                let _ = file.unlock();
+            }
         }
         #[cfg(test)]
         self.embed_dispatch.observe_sqlite_quiescence_for_test(

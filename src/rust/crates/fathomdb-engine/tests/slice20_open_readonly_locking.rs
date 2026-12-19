@@ -11,16 +11,19 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 use fathomdb_engine::{
     compact_offline, export_logical_archive_v2, import_logical_archive_v2,
     inspect_data_plane_integrity, migrate_to_current, open_for_recovery, plan_migration_chain,
-    recover_complete_erasures, recover_truncate_wal, restore_migration_backup, verify_export_file,
-    ActuationBatchV1, ActuationOperationV1, ConsolidateAxis, DataPlaneIntegrityCheckV1,
+    read_migration_history, recover_complete_erasures, recover_truncate_wal,
+    restore_migration_backup, verify_export_file, ActuationBatchV1, ActuationOperationV1,
+    ConsolidateAxis, CorruptionKind, CorruptionLocator, DataPlaneIntegrityCheckV1,
     DataPlaneIntegrityErrorReasonV1, DataPlaneIntegrityRequestV1, EmbedderChoice, Engine,
     EngineConfig, EngineError, EngineOpenError, InitialState, LifecycleState,
     LogicalExportV2ErrorCode, LogicalExportV2Options, LogicalImportV2Options, MigrateErrorCode,
-    PhysicalErasureSelector, PreparedWrite, ProjectionSpec, ReadContextV1, ReadView, SearchFilter,
-    SourceDependencyRegistrationV1, SourceId, StoredHeadCoverageV1, WriteOptions,
+    OpenStage, PhysicalErasureSelector, PreparedWrite, ProjectionSpec, ReadContextV1, ReadView,
+    SearchFilter, SourceDependencyRegistrationV1, SourceId, StoredHeadCoverageV1,
+    VectorVerificationFailure, WriteOptions,
 };
 use fathomdb_schema::SCHEMA_VERSION;
 use rusqlite::Connection;
@@ -1434,4 +1437,496 @@ fn s20_cross_process_cache_coherence_on_open_readonly() {
 
     ro_engine.close().unwrap();
     writer.engine.close().unwrap();
+}
+
+// ============================================================================
+// 10. Slice 20.5 Hardening Pass (Carbon Review P1-1, P1-2, P1-3, P2-1)
+// ============================================================================
+
+#[test]
+fn s20_5_p1_1_safe_export_hardened_barrier_and_rlock_protection() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join("p1_1_safe_export.sqlite");
+    seed_db(&db, 2);
+
+    // Keep an active writer alive alongside an `open_readonly` handle so `.rlock`
+    // exists at 0 B and live concurrency is exercised.
+    let writer = Engine::open_with_choice(&db, EmbedderChoice::None).expect("open writer");
+    let ro = Engine::open_readonly(&db).expect("open_readonly");
+    let rlock = sidecar(&db, ".rlock");
+    assert!(rlock.is_file(), ".rlock must exist while open_readonly is active");
+    assert_eq!(fs::metadata(&rlock).unwrap().len(), 0);
+
+    #[cfg(unix)]
+    let rlock_ino_before = {
+        use std::os::unix::fs::MetadataExt;
+        fs::symlink_metadata(&rlock).unwrap().ino()
+    };
+
+    // (a) `safe_export(&rlock_path, &manifest)` returns Err(Storage) leaving `.rlock` at 0 B
+    //     with identical inode and without creating `manifest`.
+    let mf_a = dir.path().join("mf_a.manifest.json");
+    assert_eq!(
+        ro.engine.safe_export(&rlock, &mf_a),
+        Err(EngineError::Storage),
+        "safe_export targeting .rlock as export path must fail"
+    );
+    assert_eq!(fs::metadata(&rlock).unwrap().len(), 0, ".rlock must remain 0 B");
+    assert!(!mf_a.exists(), "manifest must not be created on refused export");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            fs::symlink_metadata(&rlock).unwrap().ino(),
+            rlock_ino_before,
+            ".rlock inode must be untouched"
+        );
+    }
+
+    // (b) `safe_export(&out, &rlock_path)` returns Err(Storage) leaving `.rlock` untouched
+    //     and without leaving `out` behind.
+    let out_b = dir.path().join("out_b.sqlite");
+    assert_eq!(
+        ro.engine.safe_export(&out_b, &rlock),
+        Err(EngineError::Storage),
+        "safe_export targeting .rlock as manifest path must fail"
+    );
+    assert_eq!(fs::metadata(&rlock).unwrap().len(), 0, ".rlock must remain 0 B");
+    assert!(!out_b.exists(), "out_b must not be created when manifest collides with .rlock");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            fs::symlink_metadata(&rlock).unwrap().ino(),
+            rlock_ino_before,
+            ".rlock inode must be untouched when targeted as manifest"
+        );
+    }
+
+    // (c) Dangling symlink at `out` or `manifest` refused.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let missing_target = dir.path().join("dangling_target_never_create");
+        let sym_out = dir.path().join("sym_out.sqlite");
+        symlink(&missing_target, &sym_out).unwrap();
+        let mf_sym_out = dir.path().join("sym_out.manifest.json");
+        assert_eq!(
+            ro.engine.safe_export(&sym_out, &mf_sym_out),
+            Err(EngineError::Storage),
+            "dangling symlink at out must be refused"
+        );
+        assert!(!missing_target.exists(), "dangling symlink target must not be created");
+        assert!(!mf_sym_out.exists(), "manifest must not be created for dangling symlink out");
+
+        let out_for_sym_mf = dir.path().join("out_for_sym_mf.sqlite");
+        let sym_mf = dir.path().join("sym_mf.manifest.json");
+        symlink(&missing_target, &sym_mf).unwrap();
+        assert_eq!(
+            ro.engine.safe_export(&out_for_sym_mf, &sym_mf),
+            Err(EngineError::Storage),
+            "dangling symlink at manifest must be refused"
+        );
+        assert!(!missing_target.exists(), "dangling symlink target must not be created");
+        assert!(
+            !out_for_sym_mf.exists(),
+            "export must not be created for dangling symlink manifest"
+        );
+    }
+
+    // (d) Existing 0 B regular file at `out` or `manifest` refused (no-clobber), and `out == manifest` refused.
+    let existing_zero_out = dir.path().join("existing_zero_out.sqlite");
+    File::create(&existing_zero_out).unwrap();
+    let mf_zero = dir.path().join("existing_zero_out.manifest.json");
+    assert_eq!(
+        ro.engine.safe_export(&existing_zero_out, &mf_zero),
+        Err(EngineError::Storage),
+        "existing 0 B file at out must be refused"
+    );
+    assert_eq!(fs::metadata(&existing_zero_out).unwrap().len(), 0);
+    assert!(!mf_zero.exists());
+
+    let out_for_zero_mf = dir.path().join("out_for_zero_mf.sqlite");
+    let existing_zero_mf = dir.path().join("existing_zero_mf.manifest.json");
+    File::create(&existing_zero_mf).unwrap();
+    assert_eq!(
+        ro.engine.safe_export(&out_for_zero_mf, &existing_zero_mf),
+        Err(EngineError::Storage),
+        "existing 0 B file at manifest must be refused"
+    );
+    assert!(!out_for_zero_mf.exists());
+    assert_eq!(fs::metadata(&existing_zero_mf).unwrap().len(), 0);
+
+    let same_path = dir.path().join("same_out_and_manifest.sqlite");
+    assert_eq!(
+        ro.engine.safe_export(&same_path, &same_path),
+        Err(EngineError::Storage),
+        "out == manifest must be refused"
+    );
+    assert!(!same_path.exists());
+
+    // Empty / trailing-separator paths refused.
+    assert_eq!(
+        ro.engine.safe_export(Path::new(""), &dir.path().join("empty_out.json")),
+        Err(EngineError::Storage)
+    );
+    let trailing_out = format!("{}/", dir.path().join("trailing_out").display());
+    assert_eq!(
+        ro.engine.safe_export(Path::new(&trailing_out), &dir.path().join("trailing_out.json")),
+        Err(EngineError::Storage)
+    );
+
+    // (e) Live `safe_export` on `open_readonly` alongside active writer succeeds with exact SHA-256 manifest.
+    let live_out = dir.path().join("live_ro_export.sqlite");
+    let live_mf = dir.path().join("live_ro_export.sqlite.manifest.json");
+    let artifact = ro.engine.safe_export(&live_out, &live_mf).expect("live RO safe_export");
+    let bytes = fs::read(&live_out).unwrap();
+    let expected_sha = sha256_file_if_exists(&live_out).unwrap();
+    assert_eq!(artifact.manifest_sha256, expected_sha);
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&fs::read(&live_mf).unwrap()).expect("manifest json");
+    assert_eq!(parsed["sha256"].as_str(), Some(expected_sha.as_str()));
+    assert_eq!(parsed["byte_count"].as_u64(), Some(bytes.len() as u64));
+    assert!(parsed["export_path"].as_str().is_some());
+    let verified = verify_export_file(&live_out).expect("verify_export_file");
+    assert_eq!(verified.sha256, expected_sha);
+
+    ro.engine.close().unwrap();
+    writer.engine.close().unwrap();
+}
+
+#[derive(Debug)]
+struct S205DeterministicEmbedder {
+    bias: f32,
+}
+
+impl Embedder for S205DeterministicEmbedder {
+    fn identity(&self) -> EmbedderIdentity {
+        EmbedderIdentity::new("s20-5-veq-test", "v1", 8)
+    }
+
+    fn embed(&self, text: &str) -> Result<Vector, EmbedderError> {
+        let mut v = vec![0.0_f32; 8];
+        for (i, b) in text.bytes().enumerate() {
+            v[i % 8] += (f32::from(b) / 255.0) + self.bias;
+        }
+        let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        if norm > 0.0 {
+            for x in &mut v {
+                *x /= norm;
+            }
+        } else {
+            v[0] = 1.0;
+        }
+        Ok(v)
+    }
+}
+
+#[test]
+fn s20_5_p1_2_open_readonly_projection_generation_and_vector_equivalence() {
+    // (a) Tampered `_fathomdb_projection_generations.declaration_sha256` ->
+    //     `Engine::open_readonly` fails at `OpenStage::ProjectionGeneration` with
+    //     `E_CORRUPT_PROJECTION_GENERATION` + `design/recovery.md#projection-generation`
+    //     and zero DB mutations.
+    {
+        let dir = TempDir::new().unwrap();
+        let db = dir.path().join("p1_2_proj_gen.sqlite");
+        seed_db(&db, 1);
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "DROP TRIGGER _fathomdb_projection_generation_immutable;
+                 UPDATE _fathomdb_projection_generations
+                 SET declaration_sha256 = 'deadbeef' WHERE role = 'serving';",
+            )
+            .unwrap();
+        }
+        let db_hash_before = sha256_file_if_exists(&db);
+        let err = Engine::open_readonly(&db).expect_err("tampered projection generation must fail");
+        match err {
+            EngineOpenError::Corruption(detail) => {
+                assert_eq!(detail.kind, CorruptionKind::ProjectionGenerationDrift);
+                assert_eq!(detail.stage, OpenStage::ProjectionGeneration);
+                assert_eq!(
+                    detail.locator,
+                    CorruptionLocator::TableRow {
+                        table: "_fathomdb_projection_generation_current",
+                        rowid: 1,
+                    }
+                );
+                assert_eq!(detail.recovery_hint.code, "E_CORRUPT_PROJECTION_GENERATION");
+                assert_eq!(
+                    detail.recovery_hint.doc_anchor,
+                    "design/recovery.md#projection-generation"
+                );
+            }
+            other => panic!("expected ProjectionGenerationDrift Corruption, got {other:?}"),
+        }
+        assert_eq!(sha256_file_if_exists(&db), db_hash_before, "DB bytes must remain unchanged");
+    }
+
+    // (b) Truncated `_fathomdb_embed_probe` (44/45 rows) and drifted runtime embedder on
+    //     `open_readonly_with_embedder_for_test` fail closed with zero SQLite mutations.
+    {
+        let dir = TempDir::new().unwrap();
+        let db = dir.path().join("p1_2_veq.sqlite");
+        let base_embedder: Arc<dyn Embedder> = Arc::new(S205DeterministicEmbedder { bias: 0.0 });
+        {
+            let opened = Engine::open_with_embedder_for_test(&db, Arc::clone(&base_embedder))
+                .expect("seed open with embedder");
+            opened.engine.configure_vector_kind_for_test("doc").expect("register vector kind");
+            opened.engine.close().unwrap();
+        }
+        // Second RW open populates the 45-row `_fathomdb_embed_probe` baseline + verdict cache.
+        {
+            let opened = Engine::open_with_embedder_for_test(&db, Arc::clone(&base_embedder))
+                .expect("populate probe baseline");
+            opened.engine.close().unwrap();
+        }
+
+        // Verify 45 rows exist before tamper.
+        {
+            let conn = Connection::open(&db).unwrap();
+            let cnt: i64 = conn
+                .query_row("SELECT COUNT(*) FROM _fathomdb_embed_probe", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(cnt, 45, "baseline must have 45 probe rows");
+        }
+
+        // Subcase b1: Clear cached verdict so full 45-probe check runs; drifted embedder
+        // with identical nominal identity must fail with VectorEquivalenceMismatch and 0 writes.
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute(
+                "DELETE FROM _fathomdb_open_state WHERE key = 'vector_equivalence_verified_fingerprint'",
+                [],
+            )
+            .unwrap();
+        }
+        let main_hash_before_drift = sha256_file_if_exists(&db);
+        let drifted: Arc<dyn Embedder> = Arc::new(S205DeterministicEmbedder { bias: 1.5 });
+        let err = Engine::open_readonly_with_embedder_for_test(&db, drifted)
+            .expect_err("drifted runtime embedder must be refused on open_readonly");
+        assert!(
+            matches!(err, EngineOpenError::VectorEquivalenceMismatch { .. }),
+            "expected VectorEquivalenceMismatch, got {err:?}"
+        );
+        assert_eq!(
+            sha256_file_if_exists(&db),
+            main_hash_before_drift,
+            "refused open_readonly must perform zero SQLite mutations to main DB"
+        );
+        assert_eq!(
+            fs::metadata(sidecar(&db, "-wal")).map(|m| m.len()).unwrap_or(0),
+            0,
+            "refused open_readonly must write zero bytes to -wal"
+        );
+
+        // Subcase b2: Matching embedder on uncached DB succeeds with ZERO SQLite mutations
+        // (must NOT write `vector_equivalence_verified_fingerprint` into `_fathomdb_open_state`).
+        let opened_ro =
+            Engine::open_readonly_with_embedder_for_test(&db, Arc::clone(&base_embedder))
+                .expect("matching embedder must succeed on open_readonly");
+        opened_ro.engine.close().unwrap();
+        assert_eq!(
+            sha256_file_if_exists(&db),
+            main_hash_before_drift,
+            "successful uncached open_readonly must perform zero SQLite mutations to main DB"
+        );
+        assert_eq!(
+            fs::metadata(sidecar(&db, "-wal")).map(|m| m.len()).unwrap_or(0),
+            0,
+            "successful uncached open_readonly must write zero bytes to -wal"
+        );
+        {
+            let conn = Connection::open(&db).unwrap();
+            let cached: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM _fathomdb_open_state WHERE key = 'vector_equivalence_verified_fingerprint'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                cached, 0,
+                "open_readonly must never write verdict cache into _fathomdb_open_state"
+            );
+        }
+
+        // Subcase b3: Truncate `_fathomdb_embed_probe` to 44/45 rows -> must fail closed
+        // with VectorVerification(InvalidState) and zero SQLite mutations.
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute("DELETE FROM _fathomdb_embed_probe WHERE probe_ordinal = 44", []).unwrap();
+        }
+        let main_hash_before_trunc = sha256_file_if_exists(&db);
+        let err = Engine::open_readonly_with_embedder_for_test(&db, Arc::clone(&base_embedder))
+            .expect_err("truncated 44/45 probe table must be refused on open_readonly");
+        assert!(
+            matches!(
+                err,
+                EngineOpenError::VectorVerification {
+                    probe_ordinal: 0,
+                    cause: VectorVerificationFailure::InvalidState { .. }
+                }
+            ),
+            "expected VectorVerification(InvalidState) on 44/45 probe table, got {err:?}"
+        );
+        assert_eq!(
+            sha256_file_if_exists(&db),
+            main_hash_before_trunc,
+            "truncated probe refusal must perform zero SQLite mutations to main DB"
+        );
+        assert_eq!(
+            fs::metadata(sidecar(&db, "-wal")).map(|m| m.len()).unwrap_or(0),
+            0,
+            "truncated probe refusal must write zero bytes to -wal"
+        );
+    }
+}
+
+#[test]
+fn s20_5_p1_3_mid_checkpoint_sigkill_writer_open_under_active_ro_reader() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join("p1_3_mid_ckpt.sqlite");
+    seed_db(&db, 2);
+
+    // Spawn an active `open_readonly` child holding `.rlock` so the writer takes the
+    // `!allow_shm_snapshot` (`read_schema_version_without_shm_restore`) branch.
+    let mut ro_child = spawn_child_helper("_s20_child_hold_ro_reader", &db, None, None);
+    let mut ro_out = BufReader::new(ro_child.stdout.take().unwrap());
+    let _ = read_line_with_marker(&mut ro_out, "READY_RO");
+
+    // Pin WAL with a read transaction and commit a schema-page write into `-wal` without
+    // checkpointing so the consistent committed Page 1 lives in `-wal` (non-empty `-wal`).
+    let wal_pinner =
+        rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("open wal pinner");
+    wal_pinner.execute_batch("BEGIN DEFERRED;").unwrap();
+    let _: i64 =
+        wal_pinner.query_row("SELECT COUNT(*) FROM canonical_nodes", [], |r| r.get(0)).unwrap();
+
+    {
+        let raw_writer = Connection::open(&db).expect("open raw WAL writer");
+        raw_writer.pragma_update(None, "wal_autocheckpoint", 0i64).unwrap();
+        // Rewrite Page 1 in `-wal` via a harmless DDL update + schema stamp while WAL is pinned.
+        raw_writer
+            .execute_batch(&format!(
+                "CREATE INDEX IF NOT EXISTS _s20_5_wal_page1_idx ON canonical_nodes(kind);
+                 PRAGMA user_version = {SCHEMA_VERSION};"
+            ))
+            .unwrap();
+        raw_writer.close().unwrap();
+    }
+    assert!(
+        fs::metadata(sidecar(&db, "-wal")).map(|m| m.len()).unwrap_or(0) > 32,
+        "-wal must contain the committed Page 1 frame"
+    );
+
+    // Simulate a mid-checkpoint SIGKILL: corrupt the `sqlite_schema` b-tree header at
+    // offset 100 of `main.sqlite` (leaving the 100-byte SQLite header 0..100 intact),
+    // while the consistent committed Page 1 resides in `-wal`.
+    {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut main_file = OpenOptions::new().read(true).write(true).open(&db).unwrap();
+        main_file.seek(SeekFrom::Start(100)).unwrap();
+        let mut b = [0u8; 1];
+        main_file.read_exact(&mut b).unwrap();
+        b[0] ^= 0xFF;
+        main_file.seek(SeekFrom::Start(100)).unwrap();
+        main_file.write_all(&b).unwrap();
+        main_file.sync_all().unwrap();
+    }
+
+    // Release the raw WAL pinner (while `ro_child` still holds `.rlock`!), then open a
+    // new writer `Engine::open_with_choice`. Before P1-3, `read_immutable_schema_version`
+    // scanned `main.sqlite?immutable=1` ignoring `-wal` and falsely failed `SQLITE_CORRUPT`.
+    drop(wal_pinner);
+
+    let writer = Engine::open_with_choice(&db, EmbedderChoice::None)
+        .expect("writer open must succeed coherently over main + -wal while RO child holds .rlock");
+    let rows = writer.engine.read_list("doc", &[], 10, &ReadView::default()).unwrap();
+    assert_eq!(rows.len(), 2);
+    writer.engine.close().unwrap();
+
+    // Cleanly stop RO child.
+    if let Some(mut stdin) = ro_child.stdin.take() {
+        let _ = writeln!(stdin, "QUIT");
+        let _ = stdin.flush();
+    }
+    let status = ro_child.wait().unwrap();
+    assert!(status.success(), "RO child must exit cleanly: {status:?}");
+}
+
+#[test]
+fn s20_5_p2_1_read_migration_history_rlock_and_ro_dir() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join("p2_1_mig_history.sqlite");
+    seed_db(&db, 2);
+
+    // (a) Offline exclusive `.rlock` holder -> `read_migration_history` returns `LockHeld`.
+    {
+        let rlock_path = sidecar(&db, ".rlock");
+        let excl = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&rlock_path)
+            .expect("open .rlock");
+        excl.try_lock().expect("acquire exclusive .rlock");
+
+        let err = read_migration_history(&db)
+            .expect_err("read_migration_history must fail LockHeld under exclusive .rlock");
+        assert_eq!(err.code, MigrateErrorCode::LockHeld, "unexpected error: {err:?}");
+        drop(excl);
+    }
+
+    // (b) Live writer holding `.lock` with `-shm` present and `0 B -wal` ->
+    //     `read_migration_history` succeeds cleanly via `mode=ro` (never `immutable=1`).
+    {
+        let writer = Engine::open_with_choice(&db, EmbedderChoice::None).expect("open live writer");
+        assert!(sidecar(&db, "-shm").exists(), "live writer should maintain -shm");
+        let (uv, _rows) = read_migration_history(&db)
+            .expect("read_migration_history must succeed alongside live writer");
+        assert_eq!(uv, SCHEMA_VERSION);
+        writer.engine.close().unwrap();
+    }
+
+    // (c) `0555` RO directory (both without `.rlock` and with pre-existing `.rlock`) ->
+    //     `read_migration_history` succeeds cleanly with zero file mutations.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct RestoreDirMode(PathBuf);
+        impl Drop for RestoreDirMode {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        for remove_rlock in [true, false] {
+            let outer = TempDir::new().unwrap();
+            let ro_dir =
+                outer.path().join(if remove_rlock { "ro_no_rlock" } else { "ro_with_rlock" });
+            fs::create_dir_all(&ro_dir).unwrap();
+            let ro_db = ro_dir.join("hist.sqlite");
+            seed_db(&ro_db, 1);
+            let _ = fs::remove_file(sidecar(&ro_db, "-wal"));
+            let _ = fs::remove_file(sidecar(&ro_db, "-shm"));
+            if remove_rlock {
+                let _ = fs::remove_file(sidecar(&ro_db, ".rlock"));
+            }
+            let hashes_before = snapshot_db_hashes(&ro_db);
+
+            let _restore = RestoreDirMode(ro_dir.clone());
+            fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+            let (uv, _rows) = read_migration_history(&ro_db)
+                .expect("read_migration_history must succeed in 0555 RO dir");
+            assert_eq!(uv, SCHEMA_VERSION);
+            assert_eq!(snapshot_db_hashes(&ro_db), hashes_before, "0555 RO dir must not mutate");
+        }
+    }
 }

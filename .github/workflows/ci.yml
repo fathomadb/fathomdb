@@ -2035,7 +2035,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          cargo test --locked -p fathomdb-engine --features operator --test slice20_open_readonly_locking -- --nocapture
+          cargo test --locked -p fathomdb-engine --features operator --test slice20_open_readonly_locking --test durability_open_path -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload cross-process WAL checkpoint diagnostics
         if: always()
@@ -2343,7 +2343,7 @@ jobs:
       - name: Run cross-process read-only locking tests (macOS)
         if: startsWith(matrix.label, 'darwin-')
         shell: bash
-        run: cargo test --locked -p fathomdb-engine --features operator --test slice20_open_readonly_locking -- --nocapture
+        run: cargo test --locked -p fathomdb-engine --features operator --test slice20_open_readonly_locking --test durability_open_path -- --nocapture
       - name: Write exact-candidate native artifact receipt
         shell: bash
         run: |

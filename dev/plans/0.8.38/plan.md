@@ -7,7 +7,7 @@ date: 2026-12-18
 
 # FathomDB `0.8.38` Release Plan
 
-**Prework (`Slices 0–9`), independent `pro` adversarial plan review (`APPROVE` after `FIX-1`, [`review-gate-1.md`](prework/review-gate-1.md)), technical Spikes A & B ([`spike-a-lock-protocol.md`](research/spike-a-lock-protocol.md), [`spike-b-litestream-close-ckpt.md`](research/spike-b-litestream-close-ckpt.md)), and all HITL Gate 1 rulings (`seq-447`, `seq-448`, [`gate-1-rulings.md`](prework/gate-1-rulings.md)) are COMPLETE on `dev/0.8.38` (base `d2b4a6f92`, `seq-445` + `seq-446`). Execution is authorized starting at Slice `10` after post-Prework coordinator session rotation.**
+**Prework (`Slices 0–9`), independent `pro` adversarial plan review (`APPROVE` after `FIX-1`, [`review-gate-1.md`](prework/review-gate-1.md)), technical Spikes A & B ([`spike-a-lock-protocol.md`](research/spike-a-lock-protocol.md), [`spike-b-litestream-close-ckpt.md`](research/spike-b-litestream-close-ckpt.md)), and all HITL Gate 1 rulings (`seq-447`, `seq-448`, [`gate-1-rulings.md`](prework/gate-1-rulings.md)) are COMPLETE on `dev/0.8.38` (base `d2b4a6f92`, `seq-445` + `seq-446`). Execution is in progress (see [`STATUS-0.8.38.md`](../runs/STATUS-0.8.38.md) and Section 6 below).**
 
 ## 1. Release Parameters & Scope Authority
 

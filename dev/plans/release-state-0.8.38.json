@@ -201,7 +201,7 @@
   "publish_gate": {
     "status": "NOT_STARTED",
     "publication_authorized": false,
-    "scope": "Gate 1 closed (seq-447, seq-448); ready for post-Prework coordinator rotation into Slice 10. Tag/registry/Pages publication remains held until explicit release-publish-gate authorization."
+    "scope": "Slices 10 and 20 landed on dev/0.8.38 (with Carbon Medium hardening pass active prior to Slice 30). Tag/registry/Pages publication remains held until explicit release-publish-gate authorization."
   },
   "release_readiness": {
     "status": "GATE1_APPROVED_EXECUTION_READY",

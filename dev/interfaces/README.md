@@ -37,7 +37,7 @@ loud warnings by `scripts/check-dev-hygiene.sh`.
 
 | Surface | File | Role |
 | --- | --- | --- |
-| Rust facade (`fathomdb`) | [`rust.md`](rust.md) | Governed allowlist (`61` types), `operator` feature (`53` types + `14` functions), `#[non_exhaustive]`, CUDA/open error shapes |
+| Rust facade (`fathomdb`) | [`rust.md`](rust.md) | Governed allowlist (`61` types), `operator` feature (`53` types + `15` functions), `#[non_exhaustive]`, CUDA/open error shapes |
 | Rust SDK (`fathomdb-sdk`) | [`rust-sdk.md`](rust-sdk.md) | `ADR-0.8.27` peer SDK boundary, `snake_case`/sync/`Default` options, `read`/`graph`/`admin` modules, features |
 | Python SDK (`fathomdb`) | [`python.md`](python.md) | GIL/blocking rules, `TypedDict`/`@dataclass`, `.pyi` stub, `default-embedder` & `test-hooks` boundary |
 | TypeScript SDK (`fathomdb`) | [`typescript.md`](typescript.md) | Async Promise API, `camelCase`, `FathomDbError.code`, `bigint` 64-bit integers, `default-embedder` & `test-hooks` |

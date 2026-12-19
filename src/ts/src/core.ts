@@ -453,6 +453,9 @@ export class Engine {
    */
   static async openReadonly(path: string, options: EngineOpenOptions = {}): Promise<Engine> {
     validateFfiString(path);
+    if (typeof options !== "object" || options === null || Array.isArray(options)) {
+      throw new TypeError("Engine.openReadonly options must be a plain object");
+    }
     const requestedConfig = options.engineConfig;
     const requestedScopePolicy = options.scopePolicy;
     if (requestedScopePolicy !== undefined && requestedConfig?.scopePolicy !== undefined) {
@@ -466,6 +469,9 @@ export class Engine {
         : requestedConfig;
     const config = snapshotEngineConfig(mergedConfig);
     const useDefaultEmbedder = options.useDefaultEmbedder;
+    if (useDefaultEmbedder !== undefined && typeof useDefaultEmbedder !== "boolean") {
+      throw new TypeError("Engine.openReadonly option useDefaultEmbedder must be a boolean");
+    }
     const createIfMissing = options.createIfMissing;
     if (createIfMissing !== undefined && typeof createIfMissing !== "boolean") {
       throw new TypeError("Engine.openReadonly option createIfMissing must be a boolean");
@@ -480,6 +486,19 @@ export class Engine {
         throw new TypeError("Engine.openReadonly option migrateBackupDir must be a string");
       }
       validateFfiString(migrateBackupDir);
+    }
+    const knownKeys = new Set([
+      "useDefaultEmbedder",
+      "engineConfig",
+      "scopePolicy",
+      "createIfMissing",
+      "migrate",
+      "migrateBackupDir",
+    ]);
+    for (const key of Object.keys(options)) {
+      if (!knownKeys.has(key)) {
+        throw new InvalidArgumentError(`Engine.openReadonly received unknown option: ${key}`);
+      }
     }
     if (createIfMissing === true) {
       throw new InvalidArgumentError(

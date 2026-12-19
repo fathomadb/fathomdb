@@ -151,9 +151,11 @@ Decision: [`ADR-0.8.38 #108`](../../adr/ADR-0.8.38-cross-process-readonly-lock-c
   creates a database file or runs migrations. Absent or zero-length paths fail
   closed with `DatabaseNotFound` before touching `<db>.rlock` (leaving zero
   sidecar files). Supplying `create_if_missing = true`, `migrate = true`, or
-  `migrate_backup_dir` fails closed with `InvalidArgument` (or `TypeError` in
-  Python/TypeScript where those keys are excluded from the `open_readonly`
-  signature).
+  `migrate_backup_dir` fails closed with `InvalidArgument` (in Python those
+  write-only kwargs are excluded from `Engine.open_readonly` and raise
+  `TypeError`; in TypeScript `createIfMissing: false` and `migrate: false` are
+  accepted as explicit no-ops while `true`, any `migrateBackupDir`, and unknown
+  keys reject with `InvalidArgumentError` after `TypeError` checks).
 - **Exclusivity with offline operators:** Exclusive offline recovery,
   migration, compaction, integrity, and `recompute-mean` commands acquire
   exclusive `<db>.lock` + `<db>.rlock`, so they fail closed with

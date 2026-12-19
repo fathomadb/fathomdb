@@ -13,9 +13,9 @@ use super::output::{
     data_plane_integrity_outcome, dump_profile_report_json, dump_row_counts_report_json,
     dump_schema_report_json, emit_data_plane_integrity_error,
     emit_data_plane_integrity_error_fields, integrity_report_with_erasures,
-    orphan_provenance_report_json, recompute_mean_report_json, run_doctor_verb_readonly,
-    run_doctor_verb_readonly_with_error_outcome, run_doctor_verb_recovery, safe_export_json,
-    trace_report_json, verify_embedder_report_json,
+    orphan_provenance_report_json, recompute_mean_report_json, run_doctor_verb_exclusive,
+    run_doctor_verb_readonly, run_doctor_verb_readonly_with_error_outcome,
+    run_doctor_verb_recovery, safe_export_json, trace_report_json, verify_embedder_report_json,
 };
 use crate::{exit_code, outcome_to_exit_code, CliOutcome};
 
@@ -280,7 +280,7 @@ pub(crate) fn run_doctor(cmd: DoctorCommand) -> i32 {
         },
         DoctorCommand::WarmCache(args) => run_doctor_warm_cache(args),
         DoctorCommand::RecomputeMean(args) => {
-            run_doctor_verb_recovery(&args.db_path, "recompute-mean", |e| {
+            run_doctor_verb_exclusive(&args.db_path, "recompute-mean", |e| {
                 e.recompute_mean().map(|r| (recompute_mean_report_json(&r), CliOutcome::Clean))
             })
         }

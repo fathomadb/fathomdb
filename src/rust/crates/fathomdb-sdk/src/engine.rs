@@ -115,7 +115,7 @@ impl Engine {
                 "Engine::open_readonly does not support migrate_backup_dir",
             ));
         }
-        if options.explicit_create_if_missing {
+        if options.explicit_create_if_missing && options.create_if_missing {
             return Err(Error::invalid_argument(
                 "Engine::open_readonly does not support create_if_missing=true",
             ));

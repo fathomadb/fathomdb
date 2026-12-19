@@ -805,6 +805,60 @@ async fn sc10_rejects_open_readonly_host_engine_with_allow_writes_true() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn sc05_hosted_allow_writes_rejected_when_roots_configured() {
+    let dir = tempfile::tempdir().unwrap();
+    let root_dir = dir.path().join("roots");
+    fs::create_dir(&root_dir).unwrap();
+    let db = dir.path().join("hosted_rw.sqlite");
+    let engine = Arc::new(
+        Engine::open(&db, OpenOptions::default().with_scope_policy(ScopePolicy::single("alpha")))
+            .unwrap(),
+    );
+
+    let cfg = Config::from_json_str(
+        &json!({
+            "roots": [{"path": "roots"}]
+        })
+        .to_string(),
+        dir.path(),
+    )
+    .unwrap();
+    let adapter = Adapter::new(cfg).unwrap();
+
+    let err = adapter
+        .register_engine_with_policy(
+            "rw_hosted",
+            engine.clone(),
+            HostedStorePolicy {
+                allow_writes: true,
+                scope: Some(ScopePolicy::single("alpha")),
+                ..HostedStorePolicy::default()
+            },
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, AdapterError::PolicyConflict(ref msg) if msg.contains("SC-05")),
+        "expected SC-05 PolicyConflict for writable hosted engine with roots, got: {err:?}"
+    );
+
+    // Host engine remains open and usable; read-only hosted registration still works.
+    adapter
+        .register_engine_with_policy(
+            "ro_hosted",
+            engine.clone(),
+            HostedStorePolicy {
+                allow_writes: false,
+                scope: Some(ScopePolicy::read_only(["alpha"])),
+                ..HostedStorePolicy::default()
+            },
+        )
+        .unwrap();
+
+    adapter.shutdown().await;
+    engine.close().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sc11_telemetry_dir_forbids_any_readonly_configured_roots_or_hosted_store() {
     let dir = tempfile::tempdir().unwrap();
     let root_dir = dir.path().join("roots");

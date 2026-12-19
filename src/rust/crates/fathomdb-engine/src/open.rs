@@ -290,6 +290,7 @@ pub(crate) struct DatabaseOpenPlan {
     pub(crate) pre_locked: Option<(PathBuf, PendingDatabaseLock)>,
     pub(crate) pre_locked_rlock: Option<File>,
     pub(crate) operator_recovery_open: bool,
+    pub(crate) hold_exclusive_rlock: bool,
 }
 
 pub(crate) struct ShmSnapshot {
@@ -1689,6 +1690,7 @@ impl Engine {
                     pre_locked: Some((canonical_path, pending_lock)),
                     pre_locked_rlock,
                     operator_recovery_open: false,
+                    hold_exclusive_rlock: false,
                 },
                 default_embedder_identity(),
                 None,
@@ -1841,6 +1843,7 @@ impl Engine {
                 pre_locked,
                 pre_locked_rlock,
                 operator_recovery_open: false,
+                hold_exclusive_rlock: false,
             },
             identity,
             Some(embedder),
@@ -1899,6 +1902,7 @@ impl Engine {
                 pre_locked: None,
                 pre_locked_rlock: None,
                 operator_recovery_open: false,
+                hold_exclusive_rlock: false,
             },
             default_embedder_identity(),
             None,
@@ -1994,6 +1998,7 @@ impl Engine {
                 pre_locked: None,
                 pre_locked_rlock: None,
                 operator_recovery_open: false,
+                hold_exclusive_rlock: false,
             },
             embedder_identity,
             runtime_embedder,
@@ -2017,6 +2022,31 @@ impl Engine {
                 pre_locked: None,
                 pre_locked_rlock: None,
                 operator_recovery_open: true,
+                hold_exclusive_rlock: true,
+            },
+            default_embedder_identity(),
+            None,
+            None,
+            &mut |_| {},
+            None,
+        )
+    }
+
+    #[cfg(feature = "operator")]
+    pub(crate) fn open_for_operator_exclusive(
+        path: impl Into<PathBuf>,
+    ) -> Result<OpenedEngine, EngineOpenError> {
+        Self::open_with_migrations(
+            path,
+            DatabaseOpenPlan {
+                migrations: MIGRATIONS,
+                admission: DatabaseAdmission::CurrentOnly,
+                config: EngineConfig::default(),
+                create_if_missing: true,
+                pre_locked: None,
+                pre_locked_rlock: None,
+                operator_recovery_open: false,
+                hold_exclusive_rlock: true,
             },
             default_embedder_identity(),
             None,
@@ -2043,6 +2073,7 @@ impl Engine {
             pre_locked,
             mut pre_locked_rlock,
             operator_recovery_open,
+            hold_exclusive_rlock,
         } = plan;
         let report_preopen_error = |error| {
             if let Some(subscriber) = initial_subscriber.as_ref() {
@@ -2145,8 +2176,10 @@ impl Engine {
             }));
         }
 
-        let needs_exclusive_rlock =
-            fresh_database || operator_recovery_open || admission != DatabaseAdmission::CurrentOnly;
+        let needs_exclusive_rlock = fresh_database
+            || operator_recovery_open
+            || hold_exclusive_rlock
+            || admission != DatabaseAdmission::CurrentOnly;
         let mut bootstrap_rlock: Option<File> = match pre_locked_rlock.take() {
             Some(rlock) => Some(rlock),
             None if needs_exclusive_rlock => match acquire_rlock_exclusive(&canonical_path) {
@@ -2495,11 +2528,13 @@ impl Engine {
                         physical_service_gate: Arc::new(Mutex::new(())),
                         physical_maintenance: physical_maintenance::PhysicalMaintenance::default(),
                         is_readonly: false,
-                        exclusive_rlock: Mutex::new(if operator_recovery_open {
-                            bootstrap_rlock.take()
-                        } else {
-                            None
-                        }),
+                        exclusive_rlock: Mutex::new(
+                            if operator_recovery_open || hold_exclusive_rlock {
+                                bootstrap_rlock.take()
+                            } else {
+                                None
+                            },
+                        ),
                         lock: Mutex::new(Some(parts.lock)),
                         connection: Arc::new(Mutex::new(Some(parts.connection))),
                         reader_pool: ReaderWorkerPool::new(

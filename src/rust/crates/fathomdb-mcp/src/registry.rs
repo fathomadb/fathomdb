@@ -508,6 +508,14 @@ impl Registry {
                 "store {name:?} collides with configured filesystem stores[{name:?}]"
             )));
         }
+        // SC-05: auto-discovered `roots` are strictly read-only and cannot be paired
+        // with any write-enabled store (top-level, per-store, or hosted).
+        if policy.allow_writes && !self.config.roots.is_empty() {
+            return Err(RegisterError::PolicyConflict(format!(
+                "hosted.{name}: allow_writes: true cannot be paired with auto-discovered roots; \
+                 roots are strictly read-only (SC-05)"
+            )));
+        }
         let validated_scope = validate_hosted_policy(
             name,
             &policy,
@@ -592,7 +600,7 @@ impl Registry {
             if let Some(slot) = inner.slots.get(name) {
                 if !self.config.stores.contains_key(name) {
                     if let Source::Managed { path, .. } = &slot.source {
-                        if self.config.is_root_candidate_conflicting(name, path) {
+                        if !self.config.is_root_path_valid(name, path) {
                             drop(inner);
                             return Err(ToolError::unknown_store(name, self.candidates(name)));
                         }
@@ -1245,6 +1253,12 @@ fn open_store(
     hooks: &Hooks,
 ) -> Result<(Arc<Engine>, OpenInfo), ToolError> {
     hooks.before_open(name);
+    // Re-validate root-discovered paths after awaiting async LRU drain waits so
+    // replacing an idle-closed root file with a symlink or SC-06 alias fails
+    // closed before touching `Engine::open_readonly`.
+    if !config.stores.contains_key(name) && !config.is_root_path_valid(name, path) {
+        return Err(ToolError::unknown_store(name, config.addressable_names()));
+    }
     // EP-07 + ADR-0.8.38 #108: read-only stores (`!allow_writes`, including
     // auto-discovered `roots`) open via `Engine::open_readonly` (shared `.rlock`,
     // zero boot mutations, never creating missing files), coexisting with a

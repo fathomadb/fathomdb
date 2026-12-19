@@ -83,6 +83,25 @@ test("Engine.openReadonly preserves TypeError before InvalidArgumentError option
 
   // TypeError on wrong JS types BEFORE InvalidArgumentError on disallowed values.
   await assert.rejects(
+    () => Engine.openReadonly(missing, null as unknown as Record<string, unknown>),
+    TypeError,
+  );
+  await assert.rejects(
+    () => Engine.openReadonly(missing, [] as unknown as Record<string, unknown>),
+    TypeError,
+  );
+  await assert.rejects(
+    () => Engine.openReadonly(missing, 123 as unknown as Record<string, unknown>),
+    TypeError,
+  );
+  await assert.rejects(
+    () =>
+      Engine.openReadonly(missing, {
+        useDefaultEmbedder: "yes" as unknown as boolean,
+      }),
+    TypeError,
+  );
+  await assert.rejects(
     () =>
       Engine.openReadonly(missing, {
         createIfMissing: "yes" as unknown as boolean,
@@ -104,7 +123,14 @@ test("Engine.openReadonly preserves TypeError before InvalidArgumentError option
     TypeError,
   );
 
-  // InvalidArgumentError on well-typed disallowed write/migrate options.
+  // InvalidArgumentError on well-typed disallowed write/migrate or unknown options.
+  await assert.rejects(
+    () =>
+      Engine.openReadonly(missing, {
+        unknownKey: 1,
+      } as unknown as Record<string, unknown>),
+    InvalidArgumentError,
+  );
   await assert.rejects(
     () => Engine.openReadonly(missing, { createIfMissing: true }),
     InvalidArgumentError,

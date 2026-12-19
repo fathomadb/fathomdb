@@ -652,11 +652,17 @@ impl Config {
         Err(NameError::Unknown)
     }
 
+    /// Dynamic `SC-06` + symlink validity guard for a root-discovered store path.
+    pub(crate) fn is_root_path_valid(&self, name: &str, path: &Path) -> bool {
+        is_regular_file(path) && !self.is_root_candidate_conflicting(name, path)
+    }
+
     /// Every addressable name, sorted and deduplicated. Root directories are
     /// scanned at call time, so files added later become addressable.
     #[must_use]
     pub fn addressable_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.stores.keys().cloned().collect();
+        let mut seen_root_names = std::collections::HashSet::<String>::new();
         for root in &self.roots {
             let Ok(entries) = fs::read_dir(&root.path) else { continue };
             for entry in entries.flatten() {
@@ -667,15 +673,18 @@ impl Config {
                     continue;
                 }
                 let Some(name) = file_name.strip_suffix(root.suffix.as_str()) else { continue };
-                if self.stores.contains_key(name) {
+                if self.stores.contains_key(name) || seen_root_names.contains(name) {
                     continue;
                 }
                 let candidate = entry.path();
-                if validate_store_name(name).is_ok()
-                    && is_regular_file(&candidate)
-                    && !self.is_root_candidate_conflicting(name, &candidate)
-                {
-                    names.push(name.to_string());
+                if validate_store_name(name).is_ok() && is_regular_file(&candidate) {
+                    // First root containing a matching regular file claims `name`
+                    // (matching `resolve()`), so an SC-06 conflict here shadows
+                    // later roots rather than exposing a fallback file.
+                    seen_root_names.insert(name.to_string());
+                    if !self.is_root_candidate_conflicting(name, &candidate) {
+                        names.push(name.to_string());
+                    }
                 }
             }
         }
@@ -981,7 +990,7 @@ fn lexical_normalize(path: &Path) -> PathBuf {
 
 // Symlinks are not followed: a root may only expose files that are physically
 // inside it.
-fn is_regular_file(path: &Path) -> bool {
+pub(crate) fn is_regular_file(path: &Path) -> bool {
     fs::symlink_metadata(path).map(|metadata| metadata.file_type().is_file()).unwrap_or(false)
 }
 

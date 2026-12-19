@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +65,13 @@ def test_open_readonly_coexists_with_active_writer_and_refuses_writes(tmp_path: 
             reader.drain(timeout_s=1.0)
         finally:
             reader.close()
+
+        # Explicit closing() context management works cleanly on open_readonly handles.
+        with closing(Engine.open_readonly(str(db))) as cm_reader:
+            assert cm_reader.is_readonly is True
+            cm_node = read.get(cm_reader, "doc:2")
+            assert cm_node is not None
+            assert cm_node.body == "second python body"
     finally:
         writer.close()
 

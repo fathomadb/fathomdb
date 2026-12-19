@@ -357,7 +357,7 @@ pub use operator::{
     MigrationHistoryRow, RestoreBackupReport,
 };
 #[cfg(feature = "operator")]
-pub use operator::{open_for_recovery, recover_complete_erasures};
+pub use operator::{open_exclusive, open_for_recovery, recover_complete_erasures};
 pub use operator::{
     CheckIntegrityOpts, DumpProfileReport, DumpRowCountsReport, DumpSchemaReport, Finding,
     IntegrityReport, OrphanProvenanceReport, OrphanProvenanceSource, SafeExportArtifact,

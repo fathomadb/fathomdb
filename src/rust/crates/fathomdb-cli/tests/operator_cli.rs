@@ -1030,6 +1030,24 @@ fn t_s30_exclusive_offline_verbs_exit_71_against_writer_and_readonly_reader() {
                 "--json".into(),
                 db_str.into(),
             ],
+            vec![
+                "recover".into(),
+                "--excise-source".into(),
+                "src:none".into(),
+                "--accept-data-loss".into(),
+                "--json".into(),
+                db_str.into(),
+            ],
+            vec![
+                "recover".into(),
+                "--excise-collection".into(),
+                "events".into(),
+                "--excise-record-key".into(),
+                "k1".into(),
+                "--accept-data-loss".into(),
+                "--json".into(),
+                db_str.into(),
+            ],
         ]
     };
 
@@ -1064,4 +1082,30 @@ fn t_s30_exclusive_offline_verbs_exit_71_against_writer_and_readonly_reader() {
         }
         reader.engine.close().expect("close reader");
     }
+}
+
+#[test]
+fn t_s30_recompute_mean_fails_closed_on_corrupt_vector_spans() {
+    let (_dir, db) = seeded_db();
+    {
+        let conn = rusqlite::Connection::open(&db).expect("open raw sqlite");
+        conn.execute(
+            "INSERT INTO _fathomdb_vector_spans \
+             (vector_rowid, write_cursor, window_number, byte_start, byte_end, body_length) \
+             VALUES (999999, 1, 0, 0, 5, 10)",
+            [],
+        )
+        .expect("inject mismatched vector span row");
+    }
+    let out = fathomdb()
+        .args(["doctor", "recompute-mean", "--json", db.to_str().unwrap()])
+        .output()
+        .expect("spawn recompute-mean");
+    assert_eq!(
+        out.status.code(),
+        Some(exit_code::UNRECOVERABLE),
+        "recompute-mean must fail closed on corrupt _fathomdb_vector_spans (open_exclusive, not open_for_recovery); stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
 }

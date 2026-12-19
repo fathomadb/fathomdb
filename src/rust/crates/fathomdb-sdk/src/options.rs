@@ -17,7 +17,8 @@ use crate::guard;
 /// for `Engine::open`; ignored unless explicitly opted into via
 /// [`Self::with_create_if_missing`] on `Engine::open_readonly`), `migrate`
 /// (default `false`), and `migrate_backup_dir` (default `None`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct OpenOptions {
     pub config: EngineConfig,
     /// Open with the pinned default embedder. Requires the `default-embedder`
@@ -53,6 +54,18 @@ pub struct OpenOptions {
     pub(crate) explicit_create_if_missing: bool,
 }
 
+impl PartialEq for OpenOptions {
+    fn eq(&self, other: &Self) -> bool {
+        self.config == other.config
+            && self.use_default_embedder == other.use_default_embedder
+            && self.create_if_missing == other.create_if_missing
+            && self.migrate == other.migrate
+            && self.migrate_backup_dir == other.migrate_backup_dir
+    }
+}
+
+impl Eq for OpenOptions {}
+
 impl Default for OpenOptions {
     fn default() -> Self {
         Self {
@@ -67,6 +80,20 @@ impl Default for OpenOptions {
 }
 
 impl OpenOptions {
+    /// Set the full [`EngineConfig`] on these open options.
+    #[must_use]
+    pub fn with_config(mut self, config: EngineConfig) -> Self {
+        self.config = config;
+        self
+    }
+
+    /// Set whether to open with the pinned default embedder.
+    #[must_use]
+    pub fn with_default_embedder(mut self, use_default_embedder: bool) -> Self {
+        self.use_default_embedder = use_default_embedder;
+        self
+    }
+
     /// Set the caller-scope isolation policy on [`Self::config`].
     #[must_use]
     pub fn with_scope_policy(mut self, scope_policy: ScopePolicy) -> Self {

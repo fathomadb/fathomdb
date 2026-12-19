@@ -7,7 +7,7 @@ mod migrate;
 #[cfg(feature = "operator")]
 pub use data_plane::{inspect_data_plane_integrity, recover_truncate_wal};
 #[cfg(feature = "operator")]
-pub use data_plane::{open_for_recovery, recover_complete_erasures};
+pub use data_plane::{open_exclusive, open_for_recovery, recover_complete_erasures};
 #[cfg(all(feature = "operator", any(test, feature = "migration-test-hooks")))]
 pub use migrate::{
     arm_migrate_37_to_38_before_version_stamp_hook_for_test,

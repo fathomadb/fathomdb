@@ -20,6 +20,23 @@ pub fn open_for_recovery(path: impl Into<PathBuf>) -> Result<OpenedEngine, Engin
     Engine::open_for_operator_recovery(path)
 }
 
+/// Open an engine for exclusive offline operator maintenance (`doctor recompute-mean`,
+/// `recover --excise-source`, `recover --excise-collection`) that acquires `<db>.lock`
+/// then `<db>.rlock` exclusively in canonical order and retains `<db>.rlock` for the
+/// lifetime of the handle (`ADR-0.8.38 #108`), while still running full normal admission
+/// checks (failing closed on corrupt `_fathomdb_vector_spans` and running normal boot
+/// reconciliations).
+///
+/// # Errors
+///
+/// Returns [`EngineOpenError::DatabaseLocked`] if another writer OR any active
+/// `Engine::open_readonly` reader holds `<db>.lock` or `<db>.rlock`, and returns
+/// typed header, schema, corruption, or storage errors.
+#[cfg(feature = "operator")]
+pub fn open_exclusive(path: impl Into<PathBuf>) -> Result<OpenedEngine, EngineOpenError> {
+    Engine::open_for_operator_exclusive(path)
+}
+
 #[cfg(feature = "operator")]
 fn data_plane_inspection_error(
     reason: DataPlaneIntegrityErrorReasonV1,

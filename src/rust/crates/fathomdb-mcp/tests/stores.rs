@@ -396,3 +396,90 @@ async fn nit1_roots_directory_skips_rlock_and_lock_sidecar_files() {
     assert_eq!(names, vec!["alpha"]);
     harness.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sc06_multi_root_conflict_shadows_later_root_in_list_and_resolve() {
+    let fixture = Fixture::new();
+    let root1 = fixture.path("root1");
+    let root2 = fixture.path("root2");
+    std::fs::create_dir(&root1).unwrap();
+    std::fs::create_dir(&root2).unwrap();
+
+    // `root2/foo.sqlite` is a valid non-conflicting store; `root1/foo.sqlite`
+    // does not exist yet at startup, while explicit store "scoped" targets it.
+    fixture.store("root2/foo.sqlite", vec![node("r2:1", "note", "root2 fallback body")]);
+
+    let harness = Harness::start(fixture.config(json!({
+        "stores": {
+            "scoped": {"path": "root1/foo.sqlite", "scope": "alpha"}
+        },
+        "roots": [{"path": "root1"}, {"path": "root2"}]
+    })))
+    .await;
+
+    // Now materialize `root1/foo.sqlite` so root1 shadows root2 for name "foo"
+    // AND conflicts with explicit "scoped" (SC-06).
+    fixture.scoped_store("root1/foo.sqlite", "alpha", vec![node("r1:1", "note", "root1 secret")]);
+
+    // Both `list_stores` (addressable_names) AND `resolve` must block "foo" consistently!
+    let listed = harness.ok("list_stores", json!({})).await;
+    let names: Vec<&str> =
+        listed["stores"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        vec!["scoped"],
+        "conflicting root1/foo.sqlite must shadow root2/foo.sqlite in list_stores too: {names:?}"
+    );
+
+    let err = harness.err("search", json!({"store": "foo", "query": "body"})).await;
+    assert_eq!(err["class"], "invalid_request");
+    assert_eq!(err["code"], "unknown_store");
+
+    harness.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn sc06_idle_closed_root_replaced_with_symlink_fails_closed_on_reopen() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let root_dir = fixture.path("roots");
+    std::fs::create_dir(&root_dir).unwrap();
+    let root_db = root_dir.join("leaf.sqlite");
+    let external_db = fixture.store("external.sqlite", vec![node("ext:1", "note", "outside root")]);
+    fixture.store("roots/leaf.sqlite", vec![node("leaf:1", "note", "inside root")]);
+
+    let harness = Harness::start(fixture.config(json!({
+        "roots": [{"path": "roots"}],
+        "idle_timeout_secs": 1
+    })))
+    .await;
+
+    // Initial open populates the cached slot in Registry.
+    let first = harness.ok("search", json!({"store": "leaf", "query": "inside"})).await;
+    assert_eq!(first["results"][0]["ref"], "l:leaf:1");
+
+    // Wait for idle close.
+    assert!(
+        common::wait_for_readiness(
+            &harness.client,
+            "leaf",
+            "closed",
+            std::time::Duration::from_secs(5),
+        )
+        .await,
+        "leaf root store must idle-close"
+    );
+
+    // Replace the regular file with a symlink pointing outside the root.
+    std::fs::remove_file(&root_db).unwrap();
+    symlink(&external_db, &root_db).unwrap();
+
+    // Reopening the cached slot must fail closed (never follow the symlink!).
+    let err = harness.err("search", json!({"store": "leaf", "query": "outside"})).await;
+    assert_eq!(err["class"], "invalid_request", "symlinked root reopen must fail closed: {err}");
+    assert_eq!(err["code"], "unknown_store", "{err}");
+
+    harness.shutdown().await;
+}

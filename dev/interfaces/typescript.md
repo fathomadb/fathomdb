@@ -70,13 +70,16 @@ owned by [`dev/interfaces/contracts/`](README.md):
   - `Engine.openReadonly(path, options?)` (`0.8.38`): opens an existing Schema
     `41` store read-only under a shared `<db>.rlock`
     ([`contracts/open-config.md`](contracts/open-config.md#5-cross-process-read-only-open-engineopen_readonly-0838)),
-    accepting `{ useDefaultEmbedder?, engineConfig?, scopePolicy? }`.
-    Non-object / array / `null` `options` reject with `TypeError` BEFORE
-    rejecting write-only keys (`createIfMissing`, `migrate`, `migrateBackupDir`)
-    or unknown keys with `InvalidArgumentError`. `engine.isReadonly` is a
-    `readonly boolean` property (`true` on read-only handles, `false` on
-    read-write handles); mutation methods reject with `ReadOnlyError`
-    (`code = "FDB_READ_ONLY"`).
+    accepting `{ useDefaultEmbedder?, engineConfig?, scopePolicy?, createIfMissing?: false, migrate?: false }`.
+    Non-object / array / `null` `options` or wrong option types (such as
+    non-boolean `useDefaultEmbedder`/`createIfMissing`/`migrate` or non-string
+    `migrateBackupDir`) reject with `TypeError` BEFORE rejecting unknown keys
+    or disallowed write/migration values (`createIfMissing: true`,
+    `migrate: true`, or any string `migrateBackupDir`) with
+    `InvalidArgumentError` (`createIfMissing: false` and `migrate: false` are
+    accepted as explicit no-ops). `engine.isReadonly` is a `readonly boolean`
+    property (`true` on read-only handles, `false` on read-write handles);
+    mutation methods reject with `ReadOnlyError` (`code = "FDB_READ_ONLY"`).
 - **Namespaces & non-command members:**
   - `engine.read.*`, `engine.graph.*`, `engine.admin.configure(...)` expose the
     `camelCase` governed operations.

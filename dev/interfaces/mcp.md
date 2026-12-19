@@ -79,7 +79,7 @@ Enforced identically by `--check-config`, `Config::{load,from_json_str,validate}
 - **`SC-02`:** `allow_writes: true` with read-only `scope` (`write` omitted/null).
 - **`SC-03`:** `allow_writes: false` with `scope.write`, `allowed_*`, `create: true`, or explicit `sync_mode`.
 - **`SC-04`:** Legacy `"write"` key present.
-- **`SC-05`:** `roots` paired with any write enablement — top-level OR per-store `allow_writes: true`, `write`, `create`, `scope`, or `sync_mode`.
+- **`SC-05`:** `roots` paired with any write enablement — top-level, per-store, or hosted (`Adapter::register_engine_with_policy`) `allow_writes: true`, `write`, `create`, `scope`, or `sync_mode`.
 - **`SC-06`:** Canonical-path/symlink store aliases with incompatible settings or either enabling `allow_writes: true`. Enforced at startup across configured `stores` and `roots` AND re-checked dynamically in `Config::resolve()`, `Config::addressable_names()`, and `Registry::ensure_slot()` against newly materialized root files.
 - **`SC-07`:** Multiple `eager: true` stores when `max_open_stores == 1`.
 - **`SC-08`:** Malformed/contradictory `scope` policy (empty/duplicate tokens, `"*"`, write absent from read, NUL/control bytes, bounds exceeded).

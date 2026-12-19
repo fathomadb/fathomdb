@@ -74,6 +74,22 @@ fn open_readonly_coexists_with_active_writer_and_refuses_writes() {
         .expect("open_readonly with explicit create_if_missing=false");
     assert!(reader2.is_readonly());
 
+    // PartialEq ignores internal explicit_create_if_missing tracking; setting
+    // `create_if_missing = false` after `with_create_if_missing(true)` succeeds.
+    assert_eq!(OpenOptions::default(), OpenOptions::default().with_create_if_missing(true));
+    let mut overridden = OpenOptions::default().with_create_if_missing(true);
+    overridden.create_if_missing = false;
+    let reader3 = Engine::open_readonly(&db, overridden)
+        .expect("create_if_missing reset to false must succeed on open_readonly");
+    assert!(reader3.is_readonly());
+
+    // Builder helpers `with_config` and `with_default_embedder` construct cleanly.
+    let built = OpenOptions::default()
+        .with_config(fathomdb_sdk::EngineConfig::default())
+        .with_default_embedder(false);
+    assert_eq!(built, OpenOptions::default());
+
+    reader3.close().expect("close reader3");
     reader2.drain(1_000).expect("ro drain succeeds");
     reader2.close().expect("close reader2");
     reader.drain(1_000).expect("ro drain succeeds");

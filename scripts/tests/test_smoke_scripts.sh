@@ -92,6 +92,10 @@ check_common "$CRATES" "smoke-crates-cli"
 # Exact-version cargo install (--version "=$VERSION", not a compatible range).
 assert_contains "smoke-crates-cli: exact cargo install" "$CRATES" \
   'cargo install fathomdb-cli --version "=$VERSION"'
+assert_contains "smoke-crates-cli: transient crates.io index retry" "$CRATES" \
+  'no matching package named|failed to select a version for the requirement|404'
+assert_contains "smoke-crates-cli: default 12 retry attempts" "$CRATES" \
+  'FATHOMDB_SMOKE_CRATES_INSTALL_ATTEMPTS:-12'
 # JSON parses post-run.
 assert_contains "smoke-crates-cli: jq parses check-integrity output" "$CRATES" \
   'jq -e . >/dev/null'
@@ -99,7 +103,11 @@ assert_contains "smoke-crates-cli: jq parses check-integrity output" "$CRATES" \
 check_common "$PYPI" "smoke-pypi-wheel"
 assert_contains "smoke-pypi-wheel: fresh venv" "$PYPI" 'python3 -m venv'
 assert_contains "smoke-pypi-wheel: pinned pip install with cli extra" "$PYPI" \
-  'pip install --quiet "fathomdb[cli]==${PIP_VERSION}"'
+  'pip install --no-cache-dir --quiet "fathomdb[cli]==${PIP_VERSION}"'
+assert_contains "smoke-pypi-wheel: default 12 retry attempts" "$PYPI" \
+  'FATHOMDB_SMOKE_PYPI_INSTALL_ATTEMPTS:-12'
+assert_contains "smoke-pypi-wheel: retry delay integer validation" "$PYPI" \
+  'FATHOMDB_SMOKE_PYPI_RETRY_DELAY_SECS must be >= 0'
 assert_contains "smoke-pypi-wheel: transient CDN skew retries fathomdb or fathomdb-cli" "$PYPI" \
   'No matching distribution found for (fathomdb|fathomdb-cli)=='
 assert_contains "smoke-pypi-wheel: verifies co-installed python import" "$PYPI" \
@@ -129,6 +137,10 @@ check_common "$NPM" "smoke-npm-package"
 assert_contains "smoke-npm-package: fresh npm init" "$NPM" 'npm init -y'
 assert_contains "smoke-npm-package: pinned npm install" "$NPM" \
   'npm install --loglevel=warn "fathomdb@${VERSION}"'
+assert_contains "smoke-npm-package: default 12 retry attempts" "$NPM" \
+  'FATHOMDB_SMOKE_NPM_INSTALL_ATTEMPTS:-12'
+assert_contains "smoke-npm-package: transient CDN retry matches ETARGET/E404" "$NPM" \
+  'ETARGET|E404|No matching version found for'
 assert_contains "smoke-npm-package: Engine.open exercise" "$NODE_CONSUMER" 'Engine.open'
 assert_contains "smoke-npm-package: close call" "$NODE_CONSUMER" 'await engine.close()'
 # TypeScript accepts camelCase at the N-API boundary; the opaque id is the
@@ -142,7 +154,9 @@ assert_contains "smoke-npm-package: exercises conditional migrateBackupDir" "$NO
 # Windows uses PowerShell rather than assuming a Unix shell. Its scripts retain
 # the same registry-pinned open/write/search/close contract as the bash legs.
 assert_contains "windows PyPI smoke: creates a fresh venv" "$PYPI_WINDOWS" 'python -m venv'
-assert_contains "windows PyPI smoke: pinned install with cli extra" "$PYPI_WINDOWS" '"fathomdb[cli]==$Version"'
+assert_contains "windows PyPI smoke: pinned install with cli extra" "$PYPI_WINDOWS" '--no-cache-dir --quiet "fathomdb[cli]==$Version"'
+assert_contains "windows PyPI smoke: default 12 retry attempts" "$PYPI_WINDOWS" 'else { 12 }'
+assert_contains "windows PyPI smoke: retry delay validation" "$PYPI_WINDOWS" 'if ($retryDelay -lt 0)'
 assert_contains "windows PyPI smoke: uses the shared wheel consumer" "$PYPI_WINDOWS" 'registry-python.py'
 assert_contains "windows npm smoke: pinned install" "$NPM_WINDOWS" '"fathomdb@$Version"'
 assert_contains "windows npm smoke: uses the shared Node consumer" "$NPM_WINDOWS" 'registry-node.mjs'
@@ -178,8 +192,13 @@ assert_next_line "windows PyPI smoke: Slice 55 installed smoke propagates native
   '  & $python $slice55' "$native_exit_guard"
 assert_next_line "windows npm smoke: npm init propagates native failure" "$NPM_WINDOWS" \
   '  npm init -y | Out-Null' "$native_exit_guard"
+assert_contains "windows npm smoke: npm install retries transient ETARGET/E404" "$NPM_WINDOWS" \
+  'ETARGET|E404|No matching version found for'
+assert_contains "windows npm smoke: retry warning uses ErrorAction Continue" "$NPM_WINDOWS" \
+  '-ErrorAction Continue'
+assert_contains "windows npm smoke: default 12 retry attempts" "$NPM_WINDOWS" 'else { 12 }'
 assert_next_line "windows npm smoke: npm install propagates native failure" "$NPM_WINDOWS" \
-  '  npm install --loglevel=warn "fathomdb@$Version" *> $installLog' '  $installExit = $LASTEXITCODE'
+  '    npm install --loglevel=warn "fathomdb@$Version" *> $installLog' '    $installExit = $LASTEXITCODE'
 assert_contains "windows npm smoke: original install exit takes precedence" "$NPM_WINDOWS" \
   'if ($installExit -ne 0) { exit $installExit }'
 assert_next_line "windows npm smoke: Node exercise propagates native failure" "$NPM_WINDOWS" \
@@ -215,6 +234,12 @@ SDK="$SMOKE_DIR/smoke-crates-sdk.sh"
 SDK_CONSUMER="$SMOKE_DIR/registry-sdk.rs"
 check_common "$SDK" "smoke-crates-sdk"
 assert_contains "Rust SDK reads in a separate process" "$SDK" '"$consumer" "$work/smoke.sqlite" reopen'
+assert_contains "smoke-crates-sdk: transient crates.io index retry" "$SDK" \
+  'no matching package named|failed to select a version for the requirement|404'
+assert_contains "smoke-crates-sdk: cleans partial Cargo.lock before retrying" "$SDK" \
+  'rm -f Cargo.lock'
+assert_contains "smoke-crates-sdk: default 12 retry attempts" "$SDK" \
+  'FATHOMDB_SMOKE_CRATES_INSTALL_ATTEMPTS:-12'
 assert_contains "Rust SDK exercises engine.backup" "$SDK_CONSUMER" 'engine.backup('
 assert_contains "Rust SDK exercises engine.compact" "$SDK_CONSUMER" 'engine.compact('
 assert_contains "Rust SDK exercises conditional with_migrate" "$SDK_CONSUMER" '.with_migrate('
@@ -228,13 +253,21 @@ MCP_STDIO="$SMOKE_DIR/mcp-stdio-smoke.py"
 check_common "$CRATES_MCP" "smoke-crates-mcp"
 assert_contains "smoke-crates-mcp: exact cargo install" "$CRATES_MCP" \
   'cargo install fathomdb-mcp --version "=$VERSION" --root "$WORK" --locked'
+assert_contains "smoke-crates-mcp: transient crates.io index retry" "$CRATES_MCP" \
+  'no matching package named|failed to select a version for the requirement|404'
+assert_contains "smoke-crates-mcp: default 12 retry attempts" "$CRATES_MCP" \
+  'FATHOMDB_SMOKE_CRATES_INSTALL_ATTEMPTS:-12'
 assert_contains "smoke-crates-mcp: runs shared stdio smoke" "$CRATES_MCP" \
   'mcp-stdio-smoke.py" --binary "$MCP_BIN"'
 
 check_common "$PYPI_MCP" "smoke-pypi-mcp"
 assert_contains "smoke-pypi-mcp: fresh venv" "$PYPI_MCP" 'python3 -m venv'
 assert_contains "smoke-pypi-mcp: pinned pip install with mcp extra" "$PYPI_MCP" \
-  'pip install --quiet "fathomdb[mcp]==${PIP_VERSION}"'
+  'pip install --no-cache-dir --quiet "fathomdb[mcp]==${PIP_VERSION}"'
+assert_contains "smoke-pypi-mcp: default 12 retry attempts" "$PYPI_MCP" \
+  'FATHOMDB_SMOKE_PYPI_INSTALL_ATTEMPTS:-12'
+assert_contains "smoke-pypi-mcp: retry delay integer validation" "$PYPI_MCP" \
+  'FATHOMDB_SMOKE_PYPI_RETRY_DELAY_SECS must be >= 0'
 assert_contains "smoke-pypi-mcp: transient CDN skew retries fathomdb or fathomdb-mcp" "$PYPI_MCP" \
   'No matching distribution found for (fathomdb|fathomdb-mcp)=='
 assert_contains "smoke-pypi-mcp: verifies co-installed python import" "$PYPI_MCP" \
@@ -247,7 +280,9 @@ assert_contains "smoke-pypi-mcp: PEP 440 normalization" "$PYPI_MCP" \
   'pep440_normalize()'
 
 assert_contains "windows PyPI MCP smoke: creates a fresh venv" "$PYPI_MCP_WINDOWS" 'python -m venv'
-assert_contains "windows PyPI MCP smoke: pinned install with mcp extra" "$PYPI_MCP_WINDOWS" '"fathomdb[mcp]==$Version"'
+assert_contains "windows PyPI MCP smoke: pinned install with mcp extra" "$PYPI_MCP_WINDOWS" '--no-cache-dir --quiet "fathomdb[mcp]==$Version"'
+assert_contains "windows PyPI MCP smoke: default 12 retry attempts" "$PYPI_MCP_WINDOWS" 'else { 12 }'
+assert_contains "windows PyPI MCP smoke: retry delay validation" "$PYPI_MCP_WINDOWS" 'if ($retryDelay -lt 0)'
 assert_contains "windows PyPI MCP smoke: wheel install retries transient CDN skew" "$PYPI_MCP_WINDOWS" \
   'No matching distribution found for (fathomdb|fathomdb-mcp)=='
 assert_contains "windows PyPI MCP smoke: wheel install propagates non-retry failure" "$PYPI_MCP_WINDOWS" \
@@ -361,6 +396,133 @@ if [ "$host_machine" = "Linux x86_64" ] && node -e 'process.exit(process.report.
   else
     fail "npm log capping exposed a partial authorization header or erased the failure"
   fi
+
+  # Behavioral PATH-shim retry + redaction test for npm (P7-02):
+  # Attempt 1 fails with transient ETARGET + synthetic secret; attempt 2 fails
+  # with non-retryable exit 44. Must retry once, never leak the secret, and
+  # return exact final exit 44.
+  mkdir -p "$fixture/npm-retry-bin"
+  cat > "$fixture/npm-retry-bin/npm" <<'RETRYSHIM'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "$1" = init ]; then
+  printf '{}\n' > package.json
+  exit 0
+fi
+count_file="${SMOKE_NPM_COUNT_FILE:?}"
+count=0
+if [ -f "$count_file" ]; then count="$(cat "$count_file")"; fi
+count=$((count + 1))
+printf '%s' "$count" > "$count_file"
+if [ "$count" -eq 1 ]; then
+  printf 'npm error code ETARGET\n'
+  printf 'npm error notarget No matching version found for fathomdb@0.8.30.\n'
+  printf 'NPM_TOKEN=synthetic-retry-secret-marker\n'
+  exit 1
+fi
+printf 'npm fixture: permanent failure on attempt %s\n' "$count"
+printf 'Authorization: Bearer synthetic-retry-bearer-marker\n'
+exit 44
+RETRYSHIM
+  chmod +x "$fixture/npm-retry-bin/npm"
+  npm_count_file="$fixture/npm-attempts.txt"
+  result=0
+  diagnostic="$(PATH="$fixture/npm-retry-bin:$PATH" \
+    SMOKE_NPM_COUNT_FILE="$npm_count_file" \
+    FATHOMDB_SMOKE_NPM_INSTALL_ATTEMPTS=3 \
+    FATHOMDB_SMOKE_NPM_RETRY_DELAY_SECS=0 \
+    bash "$NPM" 0.8.30 2>&1)" || result=$?
+  npm_attempts=0
+  if [ -f "$npm_count_file" ]; then
+    npm_attempts="$(cat "$npm_count_file")"
+  fi
+  if [ "$result" -eq 44 ] \
+    && [ "$npm_attempts" -eq 2 ] \
+    && [[ "$diagnostic" == *"retrying"* ]] \
+    && [[ "$diagnostic" != *synthetic-retry-secret-marker* ]] \
+    && [[ "$diagnostic" != *synthetic-retry-bearer-marker* ]]; then
+    pass "Bash npm smoke retries transient ETARGET once and redacts secrets across retries"
+  else
+    fail "npm transient retry/redaction failed: exit=$result attempts=$npm_attempts output=$diagnostic"
+  fi
+fi
+
+# Behavioral PATH-shim retry tests for crates.io scripts (P7-02):
+mkdir -p "$fixture/crates-retry-bin"
+cat > "$fixture/crates-retry-bin/cargo" <<'CARGOSHIM'
+#!/usr/bin/env bash
+set -euo pipefail
+count_file="${SMOKE_CARGO_COUNT_FILE:?}"
+count=0
+if [ -f "$count_file" ]; then count="$(cat "$count_file")"; fi
+count=$((count + 1))
+printf '%s' "$count" > "$count_file"
+if [ "$1" = "generate-lockfile" ]; then
+  if [ "$count" -eq 1 ]; then
+    printf 'partial-lockfile-marker\n' > Cargo.lock
+    printf 'error: failed to select a version for the requirement `fathomdb-sdk = "=0.8.30"`\n' >&2
+    exit 101
+  fi
+  if [ -e Cargo.lock ]; then
+    printf 'FAIL: stale partial Cargo.lock was not removed before retry\n' >&2
+    exit 99
+  fi
+  printf 'fatal non-retryable stop after clean retry\n' >&2
+  exit 45
+fi
+if [ "$1" = "install" ]; then
+  if [ "$count" -eq 1 ]; then
+    printf 'error: could not find `fathomdb-cli` in registry `crates-io` — no matching package named `fathomdb-cli`\n' >&2
+    exit 101
+  fi
+  printf 'fatal non-retryable stop after crates install retry\n' >&2
+  exit 46
+fi
+exit 1
+CARGOSHIM
+chmod +x "$fixture/crates-retry-bin/cargo"
+
+cargo_sdk_count="$fixture/cargo-sdk-attempts.txt"
+result=0
+diagnostic="$(PATH="$fixture/crates-retry-bin:$PATH" \
+  SMOKE_CARGO_COUNT_FILE="$cargo_sdk_count" \
+  FATHOMDB_SMOKE_CRATES_INSTALL_ATTEMPTS=3 \
+  FATHOMDB_SMOKE_CRATES_RETRY_DELAY_SECS=0 \
+  bash "$SDK" 0.8.30 2>&1)" || result=$?
+cargo_sdk_attempts=0
+if [ -f "$cargo_sdk_count" ]; then
+  cargo_sdk_attempts="$(cat "$cargo_sdk_count")"
+fi
+if [ "$result" -eq 45 ] && [ "$cargo_sdk_attempts" -eq 2 ]; then
+  pass "smoke-crates-sdk retries transient crates.io propagation and removes partial Cargo.lock"
+else
+  fail "smoke-crates-sdk retry/cleanup failed: exit=$result attempts=$cargo_sdk_attempts output=$diagnostic"
+fi
+
+cargo_cli_count="$fixture/cargo-cli-attempts.txt"
+result=0
+diagnostic="$(PATH="$fixture/crates-retry-bin:$PATH" \
+  SMOKE_CARGO_COUNT_FILE="$cargo_cli_count" \
+  FATHOMDB_SMOKE_CRATES_INSTALL_ATTEMPTS=3 \
+  FATHOMDB_SMOKE_CRATES_RETRY_DELAY_SECS=0 \
+  bash "$CRATES" 0.8.30 2>&1)" || result=$?
+cargo_cli_attempts=0
+if [ -f "$cargo_cli_count" ]; then
+  cargo_cli_attempts="$(cat "$cargo_cli_count")"
+fi
+if [ "$result" -eq 46 ] && [ "$cargo_cli_attempts" -eq 2 ]; then
+  pass "smoke-crates-cli retries transient crates.io index propagation"
+else
+  fail "smoke-crates-cli retry failed: exit=$result attempts=$cargo_cli_attempts output=$diagnostic"
+fi
+
+# Invalid retry env vars fail fast with exit 2.
+result=0
+diagnostic="$(FATHOMDB_SMOKE_PYPI_RETRY_DELAY_SECS=-1 bash "$PYPI" 0.8.30 2>&1)" || result=$?
+if [ "$result" -eq 2 ]; then
+  pass "smoke-pypi-wheel rejects negative retry delay with exit 2"
+else
+  fail "smoke-pypi-wheel should reject negative retry delay with exit 2 (got $result): $diagnostic"
 fi
 
 CLI_WHEEL_SH="$SMOKE_DIR/smoke-cli-wheel-migrate.sh"

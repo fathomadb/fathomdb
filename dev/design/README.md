@@ -49,8 +49,7 @@ All 27 maintained design documents in [`document-lifecycle.json`](document-lifec
 | Vector (`vector`) | `design` | [`rust-vec-path-a-design.md`](rust-vec-path-a-design.md) | Same-file Path A packed-BLOB SQLite vector storage and Rust SIMD exact scan (`Schema 41`) |
 | Embedder (`embedder`) | `design` | [`embedder.md`](embedder.md) | Embedder protocol, default embedder, and device policy |
 | Bindings (`bindings`) | `design` | [`bindings.md`](bindings.md) | Rust, Python, and TypeScript binding architecture and packaging |
-| Recovery (`recovery`) | `design` | [`recovery.md`](recovery.md) | CLI offline recovery and derived-maintenance boundaries |
-| Projection rebuild (`recovery`) | `projection-generation` | [`recovery-0.8.25.md`](recovery-0.8.25.md) | Projection generation and rebuild semantics |
+| Recovery (`recovery`) | `design` | [`recovery.md`](recovery.md) | CLI offline recovery, projection-generation rebuild, and derived-maintenance boundaries |
 | Erasure contract (`explicit-maintenance-erasure`) | `contract` | [`explicit-maintenance-erasure/contract.md`](explicit-maintenance-erasure/contract.md) | Explicit erasure maintenance behavioral contract |
 | Erasure design (`explicit-maintenance-erasure`) | `production-design` | [`explicit-maintenance-erasure/production-design.md`](explicit-maintenance-erasure/production-design.md) | Erasure queue, exclusive windows, and physical completion design |
 | Performance gates (`performance-gates`) | `design` | [`perf-gates.md`](perf-gates.md) | Retrieval latency/throughput gates and regression detection (`dev/perf-history/`) |

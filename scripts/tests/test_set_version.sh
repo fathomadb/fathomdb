@@ -15,10 +15,13 @@ trap 'rm -rf "$TMPDIR_ROOT"' EXIT
 REPO_ROOT="$TMPDIR_ROOT/repo"
 mkdir -p "$REPO_ROOT/scripts" "$REPO_ROOT/src/python/fathomdb" \
   "$REPO_ROOT/src/python-cli" "$REPO_ROOT/src/python-mcp" \
-  "$REPO_ROOT/src/ts" "$REPO_ROOT/src/rust/crates"
+  "$REPO_ROOT/src/ts" "$REPO_ROOT/src/rust/crates" \
+  "$REPO_ROOT/experiments/sdk_drivers/rust"
 cp "$SRC_REPO_ROOT/scripts/set-version.sh" "$REPO_ROOT/scripts/set-version.sh"
 chmod +x "$REPO_ROOT/scripts/set-version.sh"
 cp "$SRC_REPO_ROOT/Cargo.toml" "$SRC_REPO_ROOT/Cargo.lock" "$REPO_ROOT/"
+cp "$SRC_REPO_ROOT/experiments/sdk_drivers/rust/Cargo.lock" \
+  "$REPO_ROOT/experiments/sdk_drivers/rust/Cargo.lock"
 cp "$SRC_REPO_ROOT/src/python/pyproject.toml" "$REPO_ROOT/src/python/pyproject.toml"
 cp "$SRC_REPO_ROOT/src/python/fathomdb/__init__.py" "$REPO_ROOT/src/python/fathomdb/__init__.py"
 cp "$SRC_REPO_ROOT/src/python-cli/pyproject.toml" "$REPO_ROOT/src/python-cli/pyproject.toml"
@@ -43,6 +46,7 @@ NPMPKG="$REPO_ROOT/src/ts/package.json"
 NPMLOCK="$REPO_ROOT/src/ts/package-lock.json"
 PYRUNTIME="$REPO_ROOT/src/python/fathomdb/__init__.py"
 CARGOLOCK="$REPO_ROOT/Cargo.lock"
+SDK_DRIVER_LOCK="$REPO_ROOT/experiments/sdk_drivers/rust/Cargo.lock"
 EMBAPI="$REPO_ROOT/src/rust/crates/fathomdb-embedder-api/Cargo.toml"
 # napi per-platform binary packages (R-REL-4f) — set-version.sh keeps their
 # `version` in lockstep with Axis W, so the test must snapshot/restore them too.
@@ -59,6 +63,7 @@ cp "$NPMPKG" "$SNAP/package.json"
 cp "$NPMLOCK" "$SNAP/package-lock.json"
 cp "$PYRUNTIME" "$SNAP/python-init.py"
 cp "$CARGOLOCK" "$SNAP/Cargo.lock"
+cp "$SDK_DRIVER_LOCK" "$SNAP/sdk-driver-Cargo.lock"
 cp "$EMBAPI" "$SNAP/embedder-api.toml"
 if [ -d "$NPM_PLATFORM_DIR" ]; then
   cp -r "$NPM_PLATFORM_DIR" "$SNAP/npm"
@@ -73,6 +78,7 @@ restore() {
   cp "$SNAP/package-lock.json" "$NPMLOCK" 2>/dev/null || true
   cp "$SNAP/python-init.py" "$PYRUNTIME" 2>/dev/null || true
   cp "$SNAP/Cargo.lock" "$CARGOLOCK" 2>/dev/null || true
+  cp "$SNAP/sdk-driver-Cargo.lock" "$SDK_DRIVER_LOCK" 2>/dev/null || true
   cp "$SNAP/embedder-api.toml" "$EMBAPI" 2>/dev/null || true
   if [ -d "$SNAP/npm" ]; then
     cp -r "$SNAP/npm/." "$NPM_PLATFORM_DIR/" 2>/dev/null || true
@@ -190,8 +196,8 @@ python_runtime_version() {
   sed -n 's/^__version__[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p' "$PYRUNTIME"
 }
 
-cargo_lock_package_version() {
-  local target="$1"
+cargo_lock_package_version_in() {
+  local lockfile="$1" target="$2"
   awk -v target="$target" '
     BEGIN { RS = ""; FS = "\n" }
     {
@@ -210,7 +216,11 @@ cargo_lock_package_version() {
       }
       if (name == target) { print version }
     }
-  ' "$CARGOLOCK"
+  ' "$lockfile"
+}
+
+cargo_lock_package_version() {
+  cargo_lock_package_version_in "$CARGOLOCK" "$1"
 }
 
 # 1. --check-files clean tree → 0.
@@ -599,6 +609,51 @@ if "$SV" --check-files >/dev/null 2>&1; then
   pass "axis-E-pin(13e): check-files exits 0 after --workspace 0.6.1"
 else
   fail "axis-E-pin(13e): check-files failed after --workspace 0.6.1"
+fi
+
+# 14. experiments/sdk_drivers/rust/Cargo.lock (P7-01):
+#     --workspace updates its 6 Axis-W crates while preserving Axis-E
+#     fathomdb-embedder-api and fathomdb-sdk-benchmark-driver; --check-files
+#     catches drift on that lockfile with a structured diagnostic.
+restore
+ORIG_DRIVER_EMB="$(cargo_lock_package_version_in "$SDK_DRIVER_LOCK" "fathomdb-embedder-api")"
+ORIG_DRIVER_BIN="$(cargo_lock_package_version_in "$SDK_DRIVER_LOCK" "fathomdb-sdk-benchmark-driver")"
+"$SV" --workspace 9.9.7 >/dev/null
+driver_bad=0
+for pkg in fathomdb-embedder fathomdb-engine fathomdb-query fathomdb-schema fathomdb-sdk fathomdb-vector-simd; do
+  if [ "$(cargo_lock_package_version_in "$SDK_DRIVER_LOCK" "$pkg")" != "9.9.7" ]; then
+    driver_bad=1
+  fi
+done
+if [ "$driver_bad" -eq 0 ] \
+  && [ "$(cargo_lock_package_version_in "$SDK_DRIVER_LOCK" "fathomdb-embedder-api")" = "$ORIG_DRIVER_EMB" ] \
+  && [ "$(cargo_lock_package_version_in "$SDK_DRIVER_LOCK" "fathomdb-sdk-benchmark-driver")" = "$ORIG_DRIVER_BIN" ]; then
+  pass "sdk-driver-lock(14a): --workspace syncs all 6 Axis-W crates and preserves embedder-api + benchmark-driver"
+else
+  fail "sdk-driver-lock(14a): experiments/sdk_drivers/rust/Cargo.lock mismatch after --workspace 9.9.7"
+fi
+
+restore
+WS_BEFORE="$(ws_version)"
+python3 - "$SDK_DRIVER_LOCK" <<'PY'
+from pathlib import Path
+import re, sys
+p = Path(sys.argv[1])
+text = p.read_text()
+text, n = re.subn(
+    r'(name = "fathomdb-sdk"\nversion = ")[^"]+(")',
+    r'\g<1>7.7.7\g<2>',
+    text,
+    count=1,
+)
+assert n == 1
+p.write_text(text)
+PY
+if out="$("$SV" --check-files 2>&1)"; then
+  fail "sdk-driver-lock(14b): check-files should fail on drifted experiments/sdk_drivers/rust/Cargo.lock"
+else
+  assert_drift_line "sdk-driver-lock(14b): check-files flags experiments/sdk_drivers/rust/Cargo.lock drift" \
+    "$out" "experiments/sdk_drivers/rust/Cargo.lock" "7.7.7" "$WS_BEFORE"
 fi
 
 restore

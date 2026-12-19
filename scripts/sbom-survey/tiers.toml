@@ -97,3 +97,9 @@ prefix = "scripts/tests/fixtures/"
 action = "exclude"
 reason = "fixture"
 note = "intentional guard inputs, including malformed and fake dependency graphs"
+
+[[rule]]
+prefix = "experiments/configs/release-0825-slice71b-probe.Cargo.lock"
+action = "exclude"
+reason = "fixture"
+note = "historical 0.8.25 Slice 71b probe lockfile fixture; not an active or shipped dependency graph"

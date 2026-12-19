@@ -848,12 +848,129 @@ pub(crate) fn map_open_sqlite_error(err: rusqlite::Error, stage: OpenStage) -> E
                         OpenStage::SchemaProbe => "design/recovery.md#schema-inconsistent",
                         OpenStage::EmbedderIdentity => "design/recovery.md#embedder-identity-drift",
                         OpenStage::ProjectionGeneration => {
-                            "design/recovery-0.8.25.md#projection-generation"
+                            "design/recovery.md#projection-generation"
                         }
                     },
                 },
             })
         }
         _ => EngineOpenError::Io { message: "could not open database".to_string() },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    fn github_heading_slug(heading: &str) -> String {
+        let mut slug = String::new();
+        for ch in heading.trim().chars() {
+            if ch.is_ascii_alphanumeric() {
+                slug.push(ch.to_ascii_lowercase());
+            } else if ch == ' ' || ch == '-' {
+                slug.push('-');
+            }
+        }
+        slug
+    }
+
+    fn recovery_doc_slugs() -> BTreeSet<String> {
+        let repo_root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("workspace root");
+        let recovery_md = std::fs::read_to_string(repo_root.join("dev/design/recovery.md"))
+            .expect("read dev/design/recovery.md");
+        recovery_md
+            .lines()
+            .filter_map(|line| {
+                let trimmed = line.trim_start();
+                let rest = trimmed.strip_prefix('#')?;
+                let rest = rest.trim_start_matches('#');
+                if !rest.starts_with(' ') {
+                    return None;
+                }
+                Some(github_heading_slug(rest))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn recovery_hint_doc_anchors_resolve_to_consolidated_recovery_doc() {
+        let slugs = recovery_doc_slugs();
+        let stages = [
+            OpenStage::WalReplay,
+            OpenStage::HeaderProbe,
+            OpenStage::SchemaProbe,
+            OpenStage::EmbedderIdentity,
+            OpenStage::ProjectionGeneration,
+        ];
+        for stage in stages {
+            let err = rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error {
+                    code: rusqlite::ffi::ErrorCode::DatabaseCorrupt,
+                    extended_code: rusqlite::ffi::SQLITE_CORRUPT,
+                },
+                None,
+            );
+            let mapped = map_open_sqlite_error(err, stage);
+            let EngineOpenError::Corruption(detail) = mapped else {
+                panic!("expected Corruption for stage {stage:?}, got {mapped:?}");
+            };
+            let anchor = detail.recovery_hint.doc_anchor;
+            assert!(
+                !anchor.contains("recovery-0.8.25.md"),
+                "stage {stage:?} still references superseded recovery-0.8.25.md: {anchor}"
+            );
+            let slug = anchor.strip_prefix("design/recovery.md#").unwrap_or_else(|| {
+                panic!(
+                    "stage {stage:?} doc_anchor must point to design/recovery.md#<slug>: {anchor}"
+                )
+            });
+            assert!(
+                slugs.contains(slug),
+                "stage {stage:?} anchor slug #{slug} not found in dev/design/recovery.md"
+            );
+        }
+
+        // Also validate every doc_anchor literal in open.rs (including projection_generation::bootstrap).
+        let open_rs =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/open.rs"))
+                .expect("read src/open.rs");
+        let mut found_open_anchors = 0usize;
+        for (idx, line) in open_rs.lines().enumerate() {
+            let Some(after) = line.split("doc_anchor:").nth(1) else {
+                continue;
+            };
+            let Some(start) = after.find('"') else {
+                continue;
+            };
+            let rest = &after[start + 1..];
+            let Some(end) = rest.find('"') else {
+                continue;
+            };
+            let anchor = &rest[..end];
+            found_open_anchors += 1;
+            assert!(
+                !anchor.contains("recovery-0.8.25.md"),
+                "open.rs:{} still references superseded recovery-0.8.25.md: {anchor}",
+                idx + 1
+            );
+            let slug = anchor.strip_prefix("design/recovery.md#").unwrap_or_else(|| {
+                panic!(
+                    "open.rs:{} doc_anchor must point to design/recovery.md#<slug>: {anchor}",
+                    idx + 1
+                )
+            });
+            assert!(
+                slugs.contains(slug),
+                "open.rs:{} anchor slug #{slug} not found in dev/design/recovery.md",
+                idx + 1
+            );
+        }
+        assert!(
+            found_open_anchors > 0,
+            "expected to inspect at least one doc_anchor literal in open.rs"
+        );
     }
 }

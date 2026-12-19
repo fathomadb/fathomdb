@@ -26,6 +26,17 @@ if ! printf '%s' "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)
   exit 2
 fi
 
+max_install_attempts="${FATHOMDB_SMOKE_CRATES_INSTALL_ATTEMPTS:-12}"
+if ! [[ "$max_install_attempts" =~ ^[1-9][0-9]*$ ]]; then
+  printf 'smoke-crates-cli: FATHOMDB_SMOKE_CRATES_INSTALL_ATTEMPTS must be >= 1 (got "%s")\n' "$max_install_attempts" >&2
+  exit 2
+fi
+retry_delay_secs="${FATHOMDB_SMOKE_CRATES_RETRY_DELAY_SECS:-15}"
+if ! [[ "$retry_delay_secs" =~ ^[0-9]+$ ]]; then
+  printf 'smoke-crates-cli: FATHOMDB_SMOKE_CRATES_RETRY_DELAY_SECS must be >= 0 (got "%s")\n' "$retry_delay_secs" >&2
+  exit 2
+fi
+
 WORK="$(mktemp -d)"
 smoke_complete=0
 cleanup() {
@@ -41,8 +52,27 @@ cleanup() {
 trap cleanup EXIT
 
 # `cargo install` honors --root for the install prefix; binary lands at
-# $WORK/bin/fathomdb.
-cargo install fathomdb-cli --version "=$VERSION" --root "$WORK" --locked
+# $WORK/bin/fathomdb. Retry transient crates.io sparse-index propagation skew.
+attempt=1
+while true; do
+  install_exit=0
+  cargo install fathomdb-cli --version "=$VERSION" --root "$WORK" --locked > "$WORK/cargo-install.log" 2>&1 || install_exit=$?
+  if [ "$install_exit" -eq 0 ]; then
+    break
+  fi
+  if [ "$attempt" -lt "$max_install_attempts" ] \
+    && grep -qE "no matching package named|failed to select a version for the requirement|404" "$WORK/cargo-install.log"; then
+    printf 'smoke-crates-cli: transient crates.io index propagation skew on attempt %s/%s; retrying in %ss\n' \
+      "$attempt" "$max_install_attempts" "$retry_delay_secs" >&2
+    attempt=$((attempt + 1))
+    if [ "$retry_delay_secs" -gt 0 ]; then
+      sleep "$retry_delay_secs"
+    fi
+    continue
+  fi
+  cat "$WORK/cargo-install.log" >&2
+  exit "$install_exit"
+done
 VERSION_OUT="$("$WORK/bin/fathomdb" --version)"
 if [ "$VERSION_OUT" != "fathomdb $VERSION" ]; then
   printf 'smoke-crates-cli: version mismatch — expected "fathomdb %s", got "%s"\n' \

@@ -248,13 +248,6 @@
       "evidence_only": []
     },
     {
-      "path": "dev/design/recovery-0.8.25.md",
-      "profile": "current",
-      "semantic_authority": ["dev/adr/ADR-0.8.26-cli-derived-maintenance-boundary.md"],
-      "implementation_witness": ["src/rust/crates/fathomdb-engine/tests/op_hooks_suite/rebuild_projections.rs"],
-      "evidence_only": []
-    },
-    {
       "path": "dev/design/recovery.md",
       "profile": "current",
       "semantic_authority": [
@@ -263,7 +256,8 @@
       ],
       "implementation_witness": [
         "src/rust/crates/fathomdb-cli/tests/recovery_cli.rs",
-        "src/rust/crates/fathomdb-cli/tests/slice50_backup_restore_rebuild.rs"
+        "src/rust/crates/fathomdb-cli/tests/slice50_backup_restore_rebuild.rs",
+        "src/rust/crates/fathomdb-engine/tests/op_hooks_suite/rebuild_projections.rs"
       ],
       "evidence_only": []
     },

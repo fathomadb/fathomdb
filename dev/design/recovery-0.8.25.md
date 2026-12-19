@@ -3,10 +3,15 @@ title: Recovery design — 0.8.25 projection-generation successor
 date: 2026-09-05
 target_release: 0.8.25
 supersedes: recovery.md only for projection-generation diagnosis
-status: COMPLETE
+status: SUPERSEDED
+superseded_by: dev/design/recovery.md
 ---
 
 # Recovery design — 0.8.25 successor
+
+> **Superseded in `0.8.38` Slice `10`:** Folded into
+> [`recovery.md#projection-generation`](recovery.md#projection-generation).
+> Preserved for historical `0.8.25` reference only.
 
 This additive successor preserves the locked 0.6.0 recovery surface while
 documenting the Slice-40 projection-generation failure contract. It does not

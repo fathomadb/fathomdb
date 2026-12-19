@@ -58,7 +58,7 @@ fi
 # for this local rehearsal before any build or dry-run publish command runs.
 candidate_commit="$(git -C "$REPO_ROOT" rev-parse --verify 'HEAD^{commit}')"
 
-log "Step 1/5: scripts/verify-release-gates.sh"
+log "Step 1/6: scripts/verify-release-gates.sh"
 GITHUB_EVENT_NAME=workflow_dispatch \
 DRY_RUN=true \
 RELEASE_DISPATCH_VERSION="$workspace_version" \
@@ -68,19 +68,22 @@ RELEASE_GATES_REQUIRE_TAG_CHECKOUT=0 \
 RELEASE_GATES_HEAD_REF=refs/remotes/origin/main \
 bash scripts/verify-release-gates.sh
 
-log "Step 2/5: scripts/release/verify-embedder-api-no-drift.sh"
+log "Step 2/6: scripts/release/check-version-pins.py"
+python3 "$REPO_ROOT/scripts/release/check-version-pins.py" --version "$workspace_version"
+
+log "Step 3/6: scripts/release/verify-embedder-api-no-drift.sh"
 bash scripts/release/verify-embedder-api-no-drift.sh
 
-log "Step 3/5: cargo build --release --workspace"
+log "Step 4/6: cargo build --release --workspace"
 cargo build --release --workspace
 
-log "Step 4/5: cargo package --no-verify (leaves)"
+log "Step 5/6: cargo package --no-verify (leaves)"
 for crate in "${LEAVES[@]}"; do
   printf -- '--- cargo package -p %s ---\n' "$crate"
   cargo package --allow-dirty --no-verify -p "$crate"
 done
 
-log "Step 5/5: cargo publish --dry-run --no-verify (leaves)"
+log "Step 6/6: cargo publish --dry-run --no-verify (leaves)"
 for crate in "${LEAVES[@]}"; do
   printf -- '--- cargo publish --dry-run -p %s ---\n' "$crate"
   cargo publish --allow-dirty --dry-run --no-verify -p "$crate"

@@ -1833,7 +1833,7 @@ impl Engine {
                 },
                 recovery_hint: RecoveryHint {
                     code: "E_CORRUPT_PROJECTION_GENERATION",
-                    doc_anchor: "design/recovery-0.8.25.md#projection-generation",
+                    doc_anchor: "design/recovery.md#projection-generation",
                 },
             }),
             _ => EngineOpenError::Io {

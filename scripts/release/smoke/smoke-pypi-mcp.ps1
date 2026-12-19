@@ -14,13 +14,14 @@ try {
   $python = Join-Path $work 'venv/Scripts/python.exe'
   & $python -m pip install --quiet --upgrade pip
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-  $maxAttempts = if ($env:FATHOMDB_SMOKE_PYPI_INSTALL_ATTEMPTS) { [int]$env:FATHOMDB_SMOKE_PYPI_INSTALL_ATTEMPTS } else { 5 }
+  $maxAttempts = if ($env:FATHOMDB_SMOKE_PYPI_INSTALL_ATTEMPTS) { [int]$env:FATHOMDB_SMOKE_PYPI_INSTALL_ATTEMPTS } else { 12 }
   if ($maxAttempts -lt 1) { throw "smoke-pypi-mcp: FATHOMDB_SMOKE_PYPI_INSTALL_ATTEMPTS must be >= 1" }
   $retryDelay = if ($env:FATHOMDB_SMOKE_PYPI_RETRY_DELAY_SECS) { [int]$env:FATHOMDB_SMOKE_PYPI_RETRY_DELAY_SECS } else { 15 }
+  if ($retryDelay -lt 0) { throw "smoke-pypi-mcp: FATHOMDB_SMOKE_PYPI_RETRY_DELAY_SECS must be >= 0" }
   $installLog = Join-Path $work 'pip-install.log'
   $installExit = 0
   for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
-    & $python -m pip install --quiet "fathomdb[mcp]==$Version" *> $installLog
+    & $python -m pip install --no-cache-dir --quiet "fathomdb[mcp]==$Version" *> $installLog
     $installExit = $LASTEXITCODE
     if ($installExit -eq 0) { break }
     $logText = if (Test-Path $installLog) { Get-Content -Raw $installLog } else { '' }

@@ -13,7 +13,7 @@ This file owns the current engine runtime and storage coordination contract.
 Public language spelling remains in `dev/interfaces/`; error variants remain in
 [`errors.md`](errors.md); embedder identity and mean centering remain in
 [`embedder.md`](embedder.md); and projection generations remain in the maintained
-[`projections.md`](projections.md) and [`recovery-0.8.25.md`](recovery-0.8.25.md) owners.
+[`projections.md`](projections.md) and [`recovery.md`](recovery.md#projection-generation) owners.
 
 ## Open path
 

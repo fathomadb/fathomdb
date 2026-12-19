@@ -7,6 +7,16 @@ if [ "$#" -ne 1 ] || ! [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]];
   exit 2
 fi
 version="$1"
+max_install_attempts="${FATHOMDB_SMOKE_CRATES_INSTALL_ATTEMPTS:-12}"
+if ! [[ "$max_install_attempts" =~ ^[1-9][0-9]*$ ]]; then
+  printf 'smoke-crates-sdk: FATHOMDB_SMOKE_CRATES_INSTALL_ATTEMPTS must be >= 1 (got "%s")\n' "$max_install_attempts" >&2
+  exit 2
+fi
+retry_delay_secs="${FATHOMDB_SMOKE_CRATES_RETRY_DELAY_SECS:-15}"
+if ! [[ "$retry_delay_secs" =~ ^[0-9]+$ ]]; then
+  printf 'smoke-crates-sdk: FATHOMDB_SMOKE_CRATES_RETRY_DELAY_SECS must be >= 0 (got "%s")\n' "$retry_delay_secs" >&2
+  exit 2
+fi
 work="$(mktemp -d)"
 smoke_complete=0
 cleanup() {
@@ -37,7 +47,27 @@ golden_fixture_v40="$repo_root/dev/fixtures/golden-0.8.35-schema40.sqlite"
 cp "$script_dir/registry-sdk.rs" "$work/src/main.rs"
 (
   cd "$work"
-  cargo generate-lockfile
+  attempt=1
+  while true; do
+    gen_exit=0
+    cargo generate-lockfile > "$work/cargo-generate-lockfile.log" 2>&1 || gen_exit=$?
+    if [ "$gen_exit" -eq 0 ]; then
+      break
+    fi
+    if [ "$attempt" -lt "$max_install_attempts" ] \
+      && grep -qE "no matching package named|failed to select a version for the requirement|404" "$work/cargo-generate-lockfile.log"; then
+      printf 'smoke-crates-sdk: transient crates.io index propagation skew on attempt %s/%s; retrying in %ss\n' \
+        "$attempt" "$max_install_attempts" "$retry_delay_secs" >&2
+      rm -f Cargo.lock
+      attempt=$((attempt + 1))
+      if [ "$retry_delay_secs" -gt 0 ]; then
+        sleep "$retry_delay_secs"
+      fi
+      continue
+    fi
+    cat "$work/cargo-generate-lockfile.log" >&2
+    exit "$gen_exit"
+  done
   cargo build --locked --quiet --target-dir "$work/target"
   consumer="$work/target/debug/fathomdb-sdk-registry-smoke"
   if [ -f "$golden_fixture_v39" ]; then

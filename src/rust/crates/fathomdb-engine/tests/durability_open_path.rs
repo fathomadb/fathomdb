@@ -79,7 +79,7 @@ const EXPECTED_PROJECTION_GENERATION: Expected = Expected {
     kind: CorruptionKind::ProjectionGenerationDrift,
     stage: OpenStage::ProjectionGeneration,
     code: "E_CORRUPT_PROJECTION_GENERATION",
-    doc_anchor: "design/recovery-0.8.25.md#projection-generation",
+    doc_anchor: "design/recovery.md#projection-generation",
 };
 
 fn fixture_for(kind: CorruptionKind) -> (TempDir, PathBuf) {

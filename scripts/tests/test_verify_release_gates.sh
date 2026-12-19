@@ -26,13 +26,18 @@ trap 'rm -rf "$TMPDIR_ROOT"' EXIT
 # Build a throwaway git fixture so release-gate tests never mutate live
 # checkout manifests or write temporary tags into the shared .git metadata.
 REPO_ROOT="$TMPDIR_ROOT/repo"
-mkdir -p "$REPO_ROOT/scripts" "$REPO_ROOT/src/python/fathomdb" \
+mkdir -p "$REPO_ROOT/scripts/release" "$REPO_ROOT/src/python/fathomdb" \
   "$REPO_ROOT/src/python-cli" "$REPO_ROOT/src/python-mcp" \
-  "$REPO_ROOT/src/ts" "$REPO_ROOT/src/rust/crates"
+  "$REPO_ROOT/src/ts" "$REPO_ROOT/src/rust/crates" \
+  "$REPO_ROOT/experiments/sdk_drivers/rust"
 cp "$SRC_REPO_ROOT/scripts/set-version.sh" "$REPO_ROOT/scripts/set-version.sh"
 cp "$SRC_REPO_ROOT/scripts/verify-release-gates.sh" "$REPO_ROOT/scripts/verify-release-gates.sh"
-chmod +x "$REPO_ROOT/scripts/set-version.sh" "$REPO_ROOT/scripts/verify-release-gates.sh"
+cp "$SRC_REPO_ROOT/scripts/release/check-version-pins.py" "$REPO_ROOT/scripts/release/check-version-pins.py"
+chmod +x "$REPO_ROOT/scripts/set-version.sh" "$REPO_ROOT/scripts/verify-release-gates.sh" \
+  "$REPO_ROOT/scripts/release/check-version-pins.py"
 cp "$SRC_REPO_ROOT/Cargo.toml" "$SRC_REPO_ROOT/Cargo.lock" "$REPO_ROOT/"
+cp "$SRC_REPO_ROOT/experiments/sdk_drivers/rust/Cargo.lock" \
+  "$REPO_ROOT/experiments/sdk_drivers/rust/Cargo.lock"
 cp "$SRC_REPO_ROOT/src/python/pyproject.toml" "$REPO_ROOT/src/python/pyproject.toml"
 cp "$SRC_REPO_ROOT/src/python/fathomdb/__init__.py" "$REPO_ROOT/src/python/fathomdb/__init__.py"
 cp "$SRC_REPO_ROOT/src/python-cli/pyproject.toml" "$REPO_ROOT/src/python-cli/pyproject.toml"
@@ -64,6 +69,7 @@ CARGO="$REPO_ROOT/Cargo.toml"
 SNAP_VERSIONED=(
   Cargo.toml
   Cargo.lock
+  experiments/sdk_drivers/rust/Cargo.lock
   src/python/pyproject.toml
   src/python-cli/pyproject.toml
   src/python-mcp/pyproject.toml
@@ -111,6 +117,10 @@ ws_version() {
 # script honors the override for tests so the suite does not rely on the
 # actual git topology of the worktree under test.
 export RELEASE_GATES_SKIP_GIT_REACH=1
+# Existing synthetic-version cases exercise tag/lockstep/metadata gates without
+# real published README/docs pins; dedicated check-version-pins.py cases below
+# run with RELEASE_GATES_SKIP_VERSION_PINS=0.
+export RELEASE_GATES_SKIP_VERSION_PINS=1
 # Provide a CHANGELOG override path the test controls.
 CL_PATH="$TMPDIR_ROOT/CHANGELOG.md"
 export RELEASE_GATES_CHANGELOG="$CL_PATH"
@@ -452,6 +462,42 @@ else
   fail "RC version should pass gates with bogus main ref; got: $out"
 fi
 restore
+
+restore
+
+# 17. check-version-pins.py integration (P7-01):
+#     With RELEASE_GATES_SKIP_VERSION_PINS=0, verify-release-gates.sh invokes
+#     scripts/release/check-version-pins.py --version "$WS_VERSION" and passes
+#     when tracked README/docs pins match, and fails on a stale install pin.
+restore
+printf '# Changelog\n\n## %s\n' "$WS" > "$CL_PATH"
+cat > "$REPO_ROOT/README.md" <<EOF
+# FathomDB Fixture
+
+pip install 'fathomdb==${WS}'
+newest published release: ${WS}
+EOF
+git -C "$REPO_ROOT" add README.md
+git -C "$REPO_ROOT" commit -qm "add matching README version pins"
+if out="$(RELEASE_GATES_SKIP_VERSION_PINS=0 GITHUB_REF_NAME="v${WS}" "$VRG" 2>&1)"; then
+  pass "version-pins(17a): matching tracked README pins pass verify-release-gates.sh"
+else
+  fail "version-pins(17a): matching tracked README pins should pass; got: $out"
+fi
+
+cat > "$REPO_ROOT/README.md" <<EOF
+# FathomDB Fixture
+
+pip install 'fathomdb==0.0.1'
+newest published release: ${WS}
+EOF
+if out="$(RELEASE_GATES_SKIP_VERSION_PINS=0 GITHUB_REF_NAME="v${WS}" "$VRG" 2>&1)"; then
+  fail "version-pins(17b): stale README pin should fail verify-release-gates.sh"
+else
+  printf '%s' "$out" | grep -qiE 'version[- ]pin|check-version-pins|0\.0\.1' \
+    && pass "version-pins(17b): stale README pin fails verify-release-gates.sh with diagnostic" \
+    || fail "version-pins(17b): wrong diagnostic for stale pin; got: $out"
+fi
 
 restore
 

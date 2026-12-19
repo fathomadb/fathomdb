@@ -69,6 +69,7 @@ reported physical_metrics::slice84_tests
 reported physical_reader_admission
 reported physical_erasure::tests
 admitted errors
+reported errors::tests
 governed evidence
 governed evidence::authority
 governed evidence::codec

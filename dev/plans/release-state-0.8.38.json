@@ -62,10 +62,13 @@
       "depends_on": [
         10
       ],
-      "status": "NOT_STARTED",
+      "status": "LANDED",
+      "sha": "ada99d55a",
       "design_refs": [
         "dev/plans/0.8.38/plan.md",
-        "dev/plans/0.8.38/prework/slice-4.md"
+        "dev/plans/0.8.38/slice-20/plan.md",
+        "dev/adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md",
+        "dev/plans/0.8.38/research/spike-a-lock-protocol.md"
       ]
     },
     {
@@ -138,17 +141,17 @@
     }
   ],
   "landed": [
-    10
+    10,
+    20
   ],
   "remaining_ladder": [
-    20,
     30,
     40,
     50,
     55,
     60
   ],
-  "next_slice": 20,
+  "next_slice": 30,
   "decisions": {
     "ruled": [
       {

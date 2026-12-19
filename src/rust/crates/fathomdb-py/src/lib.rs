@@ -70,6 +70,7 @@ use fathomdb_engine::{
     DependencyTraceRequestV1 as RustDependencyTraceRequestV1, EmbedderChoice,
     EmbeddingReadiness as RustEmbeddingReadiness, Engine as RustEngine,
     EngineConfig as RustEngineConfig, EngineError as RustEngineError, EngineOpenError,
+    EngineStatus as RustEngineStatus,
     EvidenceArtifactLifecycleV1 as RustEvidenceArtifactLifecycleV1,
     EvidenceContributionV1 as RustEvidenceContributionV1,
     EvidenceGraphOriginV1 as RustEvidenceGraphOriginV1,
@@ -271,6 +272,7 @@ fn _fathomdb(py: Python<'_>, m: Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyOpenReport>()?;
     m.add_class::<PyBackupReport>()?;
     m.add_class::<PyCompactReport>()?;
+    m.add_class::<PyEngineStatus>()?;
     m.add_class::<PyNodeRecord>()?;
     m.add_class::<PyOpStoreRow>()?;
     m.add_class::<PyOperationalCollectionInfo>()?;

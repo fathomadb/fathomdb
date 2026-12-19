@@ -68,6 +68,7 @@ pub(crate) fn initialize_policy(
 pub(crate) fn validate_policy_before_open(
     path: &Path,
     requested: Option<PhysicalErasurePolicy>,
+    wal_replication_mode: WalReplicationMode,
     prefer_immutable: bool,
 ) -> Result<(), EngineOpenError> {
     if !path.exists() || std::fs::metadata(path).is_ok_and(|m| m.len() == 0) {
@@ -90,6 +91,13 @@ pub(crate) fn validate_policy_before_open(
     if requested.is_some_and(|p| p != effective) {
         return Err(EngineOpenError::EngineConfiguration(
             EngineConfigurationError::PhysicalErasurePolicyMismatch,
+        ));
+    }
+    if wal_replication_mode == WalReplicationMode::ExternalLitestream
+        && effective != PhysicalErasurePolicy::ExplicitMaintenance
+    {
+        return Err(EngineOpenError::EngineConfiguration(
+            EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance,
         ));
     }
     Ok(())

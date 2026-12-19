@@ -621,3 +621,27 @@ impl CompactReport {
         }
     }
 }
+
+#[napi(object)]
+pub struct EngineStatus {
+    pub wal_bytes: i64,
+    pub wal_exists: bool,
+    pub wal_warning_threshold_bytes: i64,
+    pub wal_growth_warning: bool,
+    pub wal_replication_mode: String,
+    pub is_readonly: bool,
+}
+
+impl EngineStatus {
+    pub(crate) fn from_rust(s: fathomdb_engine::EngineStatus) -> Self {
+        Self {
+            wal_bytes: i64::try_from(s.wal_bytes).unwrap_or(i64::MAX),
+            wal_exists: s.wal_exists,
+            wal_warning_threshold_bytes: i64::try_from(s.wal_warning_threshold_bytes)
+                .unwrap_or(i64::MAX),
+            wal_growth_warning: s.wal_growth_warning,
+            wal_replication_mode: s.wal_replication_mode.as_str().to_string(),
+            is_readonly: s.is_readonly,
+        }
+    }
+}

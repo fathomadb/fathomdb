@@ -2020,6 +2020,18 @@ class CounterSnapshot:
     cache_miss: int = 0
 
 
+@dataclass(frozen=True)
+class EngineStatus:
+    """Non-SQLite point-in-time health snapshot returned by ``engine.status()``."""
+
+    wal_bytes: int
+    wal_exists: bool
+    wal_warning_threshold_bytes: int
+    wal_growth_warning: bool
+    wal_replication_mode: Literal["standard", "external_litestream"]
+    is_readonly: bool
+
+
 __all__ = [
     "CurrentGraphReadContextV1",
     "FrozenGraphReadContextV1",
@@ -2063,6 +2075,7 @@ __all__ = [
     "CePhase",
     "BoundaryCrossing",
     "CounterSnapshot",
+    "EngineStatus",
     "CudaAllocatorReport",
     "CudaDeviceInfo",
     "CudaLibraryReport",

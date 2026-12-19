@@ -37,17 +37,30 @@ import {
   lastTelemetryQueryId,
   recordFeedback,
   counters,
+  status,
   setProfiling,
   setSlowThresholdMs,
   attachSubscriber,
 } from "./instrumentation.js";
-import { native, type NativeBackupReport, type NativeCompactReport, type NativeEngine } from "./binding.js";
+import {
+  native,
+  type NativeBackupReport,
+  type NativeCompactReport,
+  type NativeEngine,
+  type NativeEngineStatus,
+} from "./binding.js";
 
 /** Result of {@link Engine.backup}. */
 export type BackupReport = NativeBackupReport;
 
 /** Result of {@link Engine.compact}. */
 export type CompactReport = NativeCompactReport;
+
+/** WAL replication coordination mode (`ADR-0.8.38 #109`). */
+export type WalReplicationMode = "standard" | "external_litestream";
+
+/** Point-in-time non-SQLite `stat("-wal")` health snapshot returned by {@link Engine.status}. */
+export type EngineStatus = NativeEngineStatus;
 
 import { validateFfiString } from "./validation.js";
 
@@ -112,6 +125,12 @@ export interface EngineConfig {
    * (`PRAGMA synchronous = NORMAL`); `"full"` sets `PRAGMA synchronous = FULL`.
    */
   readonly syncMode?: "normal" | "full";
+  /**
+   * WAL replication coordination mode (`ADR-0.8.38 #109`). `undefined` resolves
+   * to `"standard"`; `"external_litestream"` requires persisted
+   * `physicalErasurePolicy: "explicit_maintenance"`.
+   */
+  readonly walReplicationMode?: WalReplicationMode;
   readonly embedderPoolSize?: number;
   readonly schedulerRuntimeThreads?: number;
   readonly provenanceRowCap?: number;
@@ -310,6 +329,7 @@ export const ENGINE_CONFIG_LIMITS = {
 const ENGINE_CONFIG_STRINGS = {
   physicalErasurePolicy: ["autonomous", "explicit_maintenance"],
   syncMode: ["normal", "full"],
+  walReplicationMode: ["standard", "external_litestream"],
   cudaPool: ["auto", "on", "off"],
   cudaPoolReleaseThreshold: ["0", "max"],
 } as const;
@@ -901,6 +921,9 @@ export class Engine {
   ): Promise<void> { return recordFeedback(this.#native, queryId, relevantIds, irrelevantIds, labelSource); }
 
   counters(): CounterSnapshot { return counters(this.#native); }
+
+  /** Return a deterministic, non-SQLite `lstat("-wal")` health snapshot. */
+  async status(): Promise<EngineStatus> { return status(this.#native); }
 
   openReport(): OpenReport { return openReport(this.#native); }
 

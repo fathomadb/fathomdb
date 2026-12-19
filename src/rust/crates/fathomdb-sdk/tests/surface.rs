@@ -19,14 +19,14 @@ use fathomdb_sdk::{
     DependencyDerivedLookupV1, DependencyListV1, DependencySourceLookupV1,
     DependencyTraceRequestV1, DependencyTraceResultV1, DeviceResolution, EmbedderEvent,
     EmbedderIdentity, EmbeddingReadiness, EndpointValidationMode, Engine, EngineConfig,
-    EngineError, EngineOpenError, EraseReport, Error, ErrorKind, EvidenceResolveManyItemV1,
-    EvidenceResolveManyRequestV1, EvidenceResolveRequestV1, EvidenceSearchRequestV1,
-    EvidenceSearchResultV1, ExtractDocument, Filter, FilterTerm, FrozenReadContextV1,
-    FrozenSearchOptions, GpuAllocationMeasurement, GpuAllocationWitness, GraphArmOptions,
-    GraphArmSeedSource, GraphEvidenceResolveRequestV1, GraphExpandRequestV1, GraphExpandResultV1,
-    GraphReadContextV1, GraphSeedMode, GraphSeedV1, Hint, HintAction, HintArm, HintCause, HintMode,
-    HintReason, IdSpace, IdSpaceKind, IngestWithExtractorReceipt, LatestStateActuationV1,
-    LifecycleState, ListOptions, MigrationStepReport, ModuleLoadInit,
+    EngineError, EngineOpenError, EngineStatus, EraseReport, Error, ErrorKind,
+    EvidenceResolveManyItemV1, EvidenceResolveManyRequestV1, EvidenceResolveRequestV1,
+    EvidenceSearchRequestV1, EvidenceSearchResultV1, ExtractDocument, Filter, FilterTerm,
+    FrozenReadContextV1, FrozenSearchOptions, GpuAllocationMeasurement, GpuAllocationWitness,
+    GraphArmOptions, GraphArmSeedSource, GraphEvidenceResolveRequestV1, GraphExpandRequestV1,
+    GraphExpandResultV1, GraphReadContextV1, GraphSeedMode, GraphSeedV1, Hint, HintAction, HintArm,
+    HintCause, HintMode, HintReason, IdSpace, IdSpaceKind, IngestWithExtractorReceipt,
+    LatestStateActuationV1, LifecycleState, ListOptions, MigrationStepReport, ModuleLoadInit,
     MutationProjectionStatusRequestV1, MutationProjectionStatusV1, NeighborsOptions, NodeRecord,
     OpStoreRow, OpenOptions, OpenReport, OperationalCollectionInfo, OperationalStateRecordV1,
     PageRequestV1, PageV1, Predicate, PreparedWrite, ProjectedTextSearchOptions, ProjectionDelta,
@@ -38,8 +38,9 @@ use fathomdb_sdk::{
     RuntimeSqliteMode, ScopePolicy, ScopePolicyError, SearchExpandOptions, SearchExpandResult,
     SearchFilter, SearchFilterArg, SearchHit, SearchOptions, SearchResult,
     SourceDependencyRegistrationV1, SourceDependencyV1, SourceId, Subscriber, SubscriberEvent,
-    TextSearchOptions, TraversalDirection, VisibilityStateV1, WriteOptions, WriteReceipt,
-    EVIDENCE_RESOLVE_MANY_MAX, MAX_READ_SCOPES, MAX_SCOPE_TOKEN_BYTES,
+    TextSearchOptions, TraversalDirection, VisibilityStateV1, WalReplicationMode, WriteOptions,
+    WriteReceipt, DEFAULT_WAL_WARNING_THRESHOLD_BYTES, EVIDENCE_RESOLVE_MANY_MAX, MAX_READ_SCOPES,
+    MAX_SCOPE_TOKEN_BYTES,
 };
 
 #[test]
@@ -131,6 +132,10 @@ fn engine_instrumentation_signatures() {
     let _: fn(&Engine) -> Option<String> = Engine::last_telemetry_query_id;
     let _: fn(&Engine, &str, &[u64], &[u64], &str) -> Result<()> = Engine::record_feedback;
     let _: fn(&Engine) -> CounterSnapshot = Engine::counters;
+    let _: fn(&Engine) -> Result<EngineStatus> = Engine::status;
+    let _: fn(OpenOptions, WalReplicationMode) -> OpenOptions =
+        OpenOptions::with_wal_replication_mode;
+    let _ = DEFAULT_WAL_WARNING_THRESHOLD_BYTES;
     let _: fn(&Engine, bool) -> Result<()> = Engine::set_profiling;
     let _: fn(&Engine, u64) -> Result<()> = Engine::set_slow_threshold_ms;
     let _: fn(&Engine, Arc<dyn Subscriber>) -> Result<()> = Engine::attach_subscriber;

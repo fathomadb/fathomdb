@@ -387,6 +387,7 @@ async fn sc10_embedded_register_engine_rejects_policy_conflicts_leaving_engine_u
             allow_writes: true,
             scope: Some(ScopePolicy::single("alpha")),
             sync_mode: None,
+            wal_replication_mode: None,
             allowed_kinds: None,
             allowed_node_kinds: None,
             allowed_edge_kinds: None,
@@ -955,4 +956,149 @@ async fn sc11_telemetry_dir_forbids_any_readonly_configured_roots_or_hosted_stor
     adapter.shutdown().await;
     ro_eng.close().unwrap();
     rw_eng.close().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s40_wal_replication_mode_sc03_sc05_sc06_sc09_and_sc10_matrix() {
+    use fathomdb_sdk::{EngineConfig, PhysicalErasurePolicy, WalReplicationMode};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root_dir = dir.path().join("roots");
+    fs::create_dir(&root_dir).unwrap();
+
+    // SC-03: wal_replication_mode on allow_writes: false store rejected.
+    assert_startup_conflict(
+        dir.path(),
+        &json!({
+            "stores": {
+                "ro": {"path": "ro.sqlite", "wal_replication_mode": "external_litestream"}
+            }
+        }),
+        &["wal_replication_mode", "allow_writes"],
+    );
+
+    // SC-05: wal_replication_mode on roots entry rejected.
+    assert_startup_conflict(
+        dir.path(),
+        &json!({
+            "roots": [{"path": "roots", "wal_replication_mode": "standard"}]
+        }),
+        &["roots[0].wal_replication_mode"],
+    );
+
+    // SC-09: allow_writes + create + external_litestream rejected.
+    assert_startup_conflict(
+        dir.path(),
+        &json!({
+            "stores": {
+                "ls": {
+                    "path": "ls.sqlite",
+                    "allow_writes": true,
+                    "create": true,
+                    "scope": "alpha",
+                    "wal_replication_mode": "external_litestream"
+                }
+            }
+        }),
+        &["wal_replication_mode", "create"],
+    );
+
+    // SC-06: hand-built duplicate alias differing in wal_replication_mode rejected.
+    let mut alias_cfg = Config::default();
+    let shared_path = dir.path().join("shared.sqlite");
+    alias_cfg.stores.insert(
+        "a".into(),
+        StoreEntry {
+            path: shared_path.clone(),
+            create: false,
+            eager: false,
+            allow_writes: false,
+            scope: None,
+            sync_mode: None,
+            wal_replication_mode: None,
+            allowed_kinds: None,
+            allowed_node_kinds: None,
+            allowed_edge_kinds: None,
+            allowed_collections: None,
+        },
+    );
+    alias_cfg.stores.insert(
+        "b".into(),
+        StoreEntry {
+            path: shared_path,
+            create: false,
+            eager: false,
+            allow_writes: false,
+            scope: None,
+            sync_mode: None,
+            wal_replication_mode: Some(WalReplicationMode::ExternalLitestream),
+            allowed_kinds: None,
+            allowed_node_kinds: None,
+            allowed_edge_kinds: None,
+            allowed_collections: None,
+        },
+    );
+    assert!(alias_cfg.validate().is_err());
+
+    // SC-10 hosted parity:
+    // Create an ExternalLitestream + ExplicitMaintenance scoped writer engine.
+    let db = dir.path().join("hosted-ls.sqlite");
+    let mut open_cfg = EngineConfig::default()
+        .with_scope_policy(ScopePolicy::single("alpha"))
+        .with_wal_replication_mode(WalReplicationMode::ExternalLitestream);
+    open_cfg.physical_erasure_policy = Some(PhysicalErasurePolicy::ExplicitMaintenance);
+    let ls_engine = Arc::new(
+        Engine::open(&db, OpenOptions::default().with_config(open_cfg))
+            .expect("open ExternalLitestream hosted engine"),
+    );
+
+    let adapter = Adapter::new(Config::default()).unwrap();
+
+    // (a) allow_writes: false + wal_replication_mode: None (including Adapter::register_engine)
+    //     MUST admit an ExternalLitestream hosted engine cleanly (MR-004 RO preservation)!
+    adapter
+        .register_engine("ro_default", ls_engine.clone())
+        .expect("RO register_engine must admit ExternalLitestream");
+
+    // (b) allow_writes: false + explicit Some(wal_replication_mode) -> SC-03 PolicyConflict.
+    let err_ro_explicit = adapter
+        .register_engine_with_policy(
+            "ro_explicit",
+            ls_engine.clone(),
+            HostedStorePolicy::default()
+                .with_wal_replication_mode(WalReplicationMode::ExternalLitestream),
+        )
+        .unwrap_err();
+    assert!(matches!(err_ro_explicit, AdapterError::PolicyConflict(_)), "{err_ro_explicit:?}");
+
+    // (c) allow_writes: true + omitted (defaults Standard) vs ExternalLitestream host -> SC-10 PolicyConflict.
+    let err_rw_mismatch = adapter
+        .register_engine_with_policy(
+            "rw_mismatch",
+            ls_engine.clone(),
+            HostedStorePolicy {
+                allow_writes: true,
+                scope: Some(ScopePolicy::single("alpha")),
+                ..HostedStorePolicy::default()
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(err_rw_mismatch, AdapterError::PolicyConflict(_)), "{err_rw_mismatch:?}");
+
+    // (d) allow_writes: true + matching with_wal_replication_mode(ExternalLitestream) -> succeeds!
+    adapter
+        .register_engine_with_policy(
+            "rw_match",
+            ls_engine.clone(),
+            HostedStorePolicy {
+                allow_writes: true,
+                scope: Some(ScopePolicy::single("alpha")),
+                ..HostedStorePolicy::default()
+            }
+            .with_wal_replication_mode(WalReplicationMode::ExternalLitestream),
+        )
+        .expect("matching writable ExternalLitestream hosted policy must succeed");
+
+    adapter.shutdown().await;
+    ls_engine.close().unwrap();
 }

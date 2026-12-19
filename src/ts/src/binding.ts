@@ -809,9 +809,19 @@ interface NativeCounterSnapshot {
   cacheMiss: number;
 }
 
+export interface NativeEngineStatus {
+  walBytes: number;
+  walExists: boolean;
+  walWarningThresholdBytes: number;
+  walGrowthWarning: boolean;
+  walReplicationMode: "standard" | "external_litestream";
+  isReadonly: boolean;
+}
+
 interface NativeEngineConfig {
   physicalErasurePolicy?: "autonomous" | "explicit_maintenance";
   syncMode?: "normal" | "full";
+  walReplicationMode?: "standard" | "external_litestream";
   embedderPoolSize?: number;
   schedulerRuntimeThreads?: number;
   provenanceRowCap?: number;
@@ -1068,6 +1078,7 @@ export interface NativeEngine {
   drain(timeoutMs: number): Promise<void>;
   isReadonly(): boolean;
   counters(): NativeCounterSnapshot;
+  status(): Promise<NativeEngineStatus>;
   openReport(): NativeOpenReport;
   setProfiling(enabled: boolean): void;
   setSlowThresholdMs(value: number): void;

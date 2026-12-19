@@ -67,6 +67,7 @@ immutable snapshot of requested open settings.
 | `provenance_row_cap` / `provenanceRowCap` | `0..=2^53-1`; `1_000_000` | Retained provenance cap after write/actuate commits (`0` disables retention). |
 | `slow_threshold_ms` / `slowThresholdMs` | `0..=2^53-1`; `100` ms | Slow-operation/SQLite telemetry threshold (`>` threshold; `0` logs every positive duration). |
 | `sync_mode` / `syncMode` | `Normal` \| `Full`; default `Normal` | Per-handle `PRAGMA synchronous = NORMAL` (`1`) or `FULL` (`2`, per-commit WAL `fsync`, [`ADR-0.8.32 #101`](../../adr/ADR-0.8.32-durability-sync-mode-and-power-loss-oracle.md)). Not persisted on disk. |
+| `wal_replication_mode` / `walReplicationMode` | `Standard` \| `ExternalLitestream`; default `Standard` | Per-handle WAL checkpoint coordination mode ([`ADR-0.8.38 #109`](../../adr/ADR-0.8.38-wal-checkpoint-and-stage1-replication.md)). `ExternalLitestream` executes `PRAGMA wal_autocheckpoint = 0` on the writer and every runtime/projection connection, retains Option 2 SQLite close-checkpoint semantics (`NO_CKPT_ON_CLOSE = 0`, zero `PERSIST_WAL`), keeps `Engine::compact` `PASSIVE`-only, and fails closed (`InvalidArgument` / `ExternalLitestreamRequiresExplicitMaintenance`, zero sidecars created, pre-CUDA and pre-embedder) unless the store is created or persisted with `PhysicalErasurePolicy::ExplicitMaintenance`. Not persisted on disk. |
 | `scope_policy` / `scopePolicy` | `Unscoped` \| `Scoped { read, write? }`; default `Unscoped` | Caller scope isolation (`S39-COMPOSITE`, [`ADR-0.8.32 #102`](../../adr/ADR-0.8.32-caller-scope-isolation.md)). |
 | `physical_erasure_policy` / `physicalErasurePolicy` | `Autonomous` \| `ExplicitMaintenance`; default `Autonomous` on fresh DB | Persisted in store; omitted honors stored policy on reopen; explicit conflict refuses open. |
 | `query_stop_words` / `queryStopWords` | optional `QueryStopWords` (`{ base: "fathomdb" \| "none", extra, keep }`) | Open-only exact pre-stemming stop-word configuration; effective hash reported in `OpenReport`/traces. |
@@ -168,3 +169,51 @@ Decision: [`ADR-0.8.38 #108`](../../adr/ADR-0.8.38-cross-process-readonly-lock-c
   spawned (`drain()` is a bounded no-op), while a configured query embedder
   remains usable for live dense/hybrid/frozen reads. Cross-process visibility
   uses `PRAGMA data_version` to refresh read caches on external commits.
+
+## 6. Stage 1 WAL replication mode & `Engine::status()` health gauge (`0.8.38`)
+
+Decision: [`ADR-0.8.38 #109`](../../adr/ADR-0.8.38-wal-checkpoint-and-stage1-replication.md).
+
+- **`WalReplicationMode` (`Standard` | `ExternalLitestream`, default `Standard`):**
+  - Per-handle runtime configuration (not persisted on disk).
+  - Under `ExternalLitestream`, FathomDB executes `PRAGMA wal_autocheckpoint = 0`
+    immediately after `PRAGMA journal_mode = WAL` on the writer connection AND
+    on every runtime/projection connection (`ProjectionDispatcher`,
+    `ProjectionWorker`, and projection commit connections), preventing
+    unsolicited auto-checkpoints from racing with an external WAL shipper.
+  - **Option 2 close-checkpoint semantics (`seq-448`):** FathomDB retains
+    SQLite's default close behavior (`NO_CKPT_ON_CLOSE = 0`, zero
+    `SQLITE_FCNTL_PERSIST_WAL`). While an external Litestream reader pins `-wal`,
+    SQLite skips the close checkpoint so `-wal` and its salt survive writer
+    restarts intact; once the external reader stops, `engine.close()` cleanly
+    checkpoints and unlinks `-wal`/`-shm` so the main `.sqlite` file is
+    self-contained.
+  - **Zero-sidecar fail-closed GDPR `ExplicitMaintenance` guard:** Across every
+    open entry point (`Engine::open`, `Engine::open_with_choice_config_create_and_migrate`,
+    and `Engine::open_readonly`), `ExternalLitestream` refuses fresh databases
+    without explicit `PhysicalErasurePolicy::ExplicitMaintenance` AND refuses
+    existing persisted `Autonomous` databases (even when
+    `physical_erasure_policy` is omitted/`None`) with
+    `EngineOpenError::EngineConfiguration(ExternalLitestreamRequiresExplicitMaintenance)`
+    (`InvalidArgument` across SDKs) **before** creating `.sqlite`/`.lock`/`.rlock`
+    sidecars, claiming the CUDA pool, loading the default embedder, or spawning
+    dispatcher threads.
+- **Non-command instrumentation `Engine::status()` -> `EngineStatus`:**
+  - Measures `<db>-wal` directly via non-SQLite `symlink_metadata` (`lstat`)
+    using default threshold `DEFAULT_WAL_WARNING_THRESHOLD_BYTES = 64 MiB`
+    (`67_108_864` bytes):
+    - `wal_bytes` / `walBytes`: byte length of regular `<db>-wal` (`0` when
+      absent).
+    - `wal_exists` / `walExists`: `true` when regular `<db>-wal` exists,
+      `false` on `NotFound`.
+    - `wal_warning_threshold_bytes` / `walWarningThresholdBytes`: effective
+      threshold (`64 MiB` on `Engine::status()`).
+    - `wal_growth_warning` / `walGrowthWarning`: `wal_bytes >= wal_warning_threshold_bytes`.
+    - `wal_replication_mode` / `walReplicationMode`: active handle mode
+      (`Standard` | `ExternalLitestream`).
+    - `is_readonly` / `isReadonly`: whether this handle was opened read-only.
+  - Checks handle liveness (`Err(Closing)` after `close()`) **without** entering
+    `maintenance_admission`, so live WAL-growth polling never blocks or fails
+    during an active `ErasureMaintenance` window.
+  - Fails closed with `Storage` (`StorageError`) whenever `<db>-wal` is a
+    non-regular file (symlink, directory, FIFO, or device node).

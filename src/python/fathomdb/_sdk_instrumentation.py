@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from fathomdb._sdk_search import _validate_id_list
 from fathomdb.types import (
     CounterSnapshot,
+    EngineStatus,
 )
 
 if TYPE_CHECKING:
@@ -49,6 +50,18 @@ def counters(self: Engine) -> CounterSnapshot:
         admin_ops=snap.admin_ops,
         cache_hit=snap.cache_hit,
         cache_miss=snap.cache_miss,
+    )
+
+
+def status(self: Engine) -> EngineStatus:
+    raw = self._native.status()
+    return EngineStatus(
+        wal_bytes=raw.wal_bytes,
+        wal_exists=raw.wal_exists,
+        wal_warning_threshold_bytes=raw.wal_warning_threshold_bytes,
+        wal_growth_warning=raw.wal_growth_warning,
+        wal_replication_mode=raw.wal_replication_mode,
+        is_readonly=raw.is_readonly,
     )
 
 

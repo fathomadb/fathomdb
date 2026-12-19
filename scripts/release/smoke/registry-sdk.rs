@@ -2,7 +2,9 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use fathomdb_sdk::{read, Engine, ErrorKind, InitialState, OpenOptions, PreparedWrite, SourceId};
+use fathomdb_sdk::{
+    read, Engine, ErrorKind, InitialState, OpenOptions, PreparedWrite, SourceId, WalReplicationMode,
+};
 
 const RECORD_ID: &str = "registry-smoke:record";
 const BODY: &str = "registry SDK persisted café";
@@ -112,7 +114,13 @@ fn main() -> fathomdb_sdk::Result<()> {
         "persisted store is missing"
     );
     let store_path = Path::new(&path);
-    let engine = Engine::open(store_path, OpenOptions::default())?;
+    let engine = Engine::open(
+        store_path,
+        OpenOptions::default().with_wal_replication_mode(WalReplicationMode::Standard),
+    )?;
+    let status = engine.status()?;
+    assert_eq!(status.wal_replication_mode, WalReplicationMode::Standard);
+    assert!(!status.is_readonly);
     if phase == "write" {
         engine.write(&[PreparedWrite::Node {
             kind: "doc".to_owned(),

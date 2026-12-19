@@ -94,6 +94,11 @@ fn re_exports_compile() {
     };
     let _: fn(&fathomdb::Engine) -> bool = fathomdb::Engine::is_readonly;
     let _: fathomdb::EngineError = fathomdb::EngineError::ReadOnly;
+    let _ = std::any::type_name::<fathomdb::WalReplicationMode>();
+    let _ = std::any::type_name::<fathomdb::EngineStatus>();
+    let _ = fathomdb::DEFAULT_WAL_WARNING_THRESHOLD_BYTES;
+    let _: fn(&fathomdb::Engine) -> Result<fathomdb::EngineStatus, fathomdb::EngineError> =
+        fathomdb::Engine::status;
 }
 
 #[test]

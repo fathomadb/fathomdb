@@ -407,7 +407,7 @@ fn migrate_root_parses_backup_dir_json_and_db_path() {
 
 #[test]
 fn all_twenty_doctor_verbs_remain_parseable_alongside_migrate() {
-    let cases: [&[&str]; 20] = [
+    let cases: [&[&str]; 21] = [
         &["doctor", "gpu", "--json"],
         &["doctor", "platform", "--json"],
         &["doctor", "reranker-gpu", "--json"],
@@ -436,6 +436,7 @@ fn all_twenty_doctor_verbs_remain_parseable_alongside_migrate() {
         &["doctor", "migration-history", "--json", "/tmp/db.sqlite"],
         &["doctor", "verify-export", "--json", "/tmp/snap.sqlite"],
         &["doctor", "compact", "--max-pages", "256", "--json", "/tmp/db.sqlite"],
+        &["doctor", "status", "--wal-warn-bytes", "1024", "--json", "/tmp/db.sqlite"],
     ];
     let mut parsed_count = 0usize;
     for argv in cases {
@@ -460,10 +461,21 @@ fn all_twenty_doctor_verbs_remain_parseable_alongside_migrate() {
             | DoctorCommand::OrphanProvenance(_)
             | DoctorCommand::MigrationHistory(_)
             | DoctorCommand::VerifyExport(_)
-            | DoctorCommand::Compact(_) => parsed_count += 1,
+            | DoctorCommand::Compact(_)
+            | DoctorCommand::Status(_) => parsed_count += 1,
         }
     }
-    assert_eq!(parsed_count, 20);
+    assert_eq!(parsed_count, 21);
+
+    Cli::try_parse_from([
+        "fathomdb",
+        "doctor",
+        "status",
+        "--wal-warn-bytes",
+        "0",
+        "/tmp/db.sqlite",
+    ])
+    .expect_err("doctor status must reject --wal-warn-bytes 0");
 }
 
 #[test]

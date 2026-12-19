@@ -1230,6 +1230,7 @@ fn run_migration_chain_for_test(
         MigrateChainOptions { target_version, allow_current: false },
         MigrateCaller::Cli,
         None,
+        crate::WalReplicationMode::Standard,
         |_| Ok(()),
     );
     maint_lock.cleanup_if_created();
@@ -1357,6 +1358,7 @@ pub fn plan_migration_chain(db_path: impl AsRef<Path>) -> Result<MigratePlanRepo
             target_version,
             MigrateCaller::Cli,
             None,
+            crate::WalReplicationMode::Standard,
         );
         let _ = shm.restore();
         let stage2 = preflight_res?;
@@ -1451,6 +1453,7 @@ where
         options,
         MigrateCaller::Cli,
         requested_physical_erasure_policy,
+        crate::WalReplicationMode::Standard,
         post_verify,
     );
     match result {
@@ -1467,6 +1470,7 @@ where
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_migration_chain_with_policy_and_verifier_locked<V, T>(
     canonical_path: &Path,
     pending_lock: &mut crate::open::PendingDatabaseLock,
@@ -1474,6 +1478,7 @@ fn run_migration_chain_with_policy_and_verifier_locked<V, T>(
     options: MigrateChainOptions,
     caller: MigrateCaller,
     requested_physical_erasure_policy: Option<crate::PhysicalErasurePolicy>,
+    wal_replication_mode: crate::WalReplicationMode,
     post_verify: V,
 ) -> Result<(MigrateChainOutcome, Option<T>), MigrateError>
 where
@@ -1498,6 +1503,7 @@ where
             target_version,
             caller,
             requested_physical_erasure_policy,
+            wal_replication_mode,
         ) {
             Ok(stage2) => Ok((stage2, shm)),
             Err(err) => {
@@ -1848,6 +1854,7 @@ pub(crate) fn run_sdk_opt_in_migration_locked(
     pending_lock: &mut crate::open::PendingDatabaseLock,
     backup_dir: &Path,
     requested_physical_erasure_policy: Option<crate::PhysicalErasurePolicy>,
+    wal_replication_mode: crate::WalReplicationMode,
 ) -> Result<MigrateChainOutcome, MigrateError> {
     let (outcome, _) = run_migration_chain_with_policy_and_verifier_locked(
         canonical_db_path,
@@ -1856,6 +1863,7 @@ pub(crate) fn run_sdk_opt_in_migration_locked(
         MigrateChainOptions { target_version: SCHEMA_VERSION, allow_current: true },
         MigrateCaller::SdkOptIn,
         requested_physical_erasure_policy,
+        wal_replication_mode,
         |conn| {
             let mut stmt = conn.prepare("PRAGMA integrity_check").map_err(|err| {
                 MigrateError::simple(
@@ -2355,6 +2363,7 @@ fn run_stage2_readonly_preflights(
     target_version: u32,
     caller: MigrateCaller,
     requested_physical_erasure_policy: Option<crate::PhysicalErasurePolicy>,
+    wal_replication_mode: crate::WalReplicationMode,
 ) -> Result<Stage2Preflight, MigrateError> {
     // Immutable probe on main database file first.
     {
@@ -2445,24 +2454,40 @@ fn run_stage2_readonly_preflights(
         },
     )?;
 
-    if seen >= 36 {
-        if let Some(requested_policy) = requested_physical_erasure_policy {
-            let effective = erasure_maintenance::read_policy(&ro).map_err(|_| {
-                MigrateError::simple(
-                    MigrateErrorCode::DatabaseInvalid,
-                    "physical erasure policy row is missing or corrupt",
-                )
-            })?;
-            if requested_policy != effective {
-                return Err(MigrateError::simple(
-                    MigrateErrorCode::DatabaseInvalid,
-                    "PHYSICAL_ERASURE_POLICY_MISMATCH: requested physical_erasure_policy does not match database policy",
-                ));
+    let check_policy = || -> Result<(), MigrateError> {
+        if seen >= 36 {
+            let needs_policy_check = requested_physical_erasure_policy.is_some()
+                || wal_replication_mode == crate::WalReplicationMode::ExternalLitestream;
+            if needs_policy_check {
+                let effective = erasure_maintenance::read_policy(&ro).map_err(|_| {
+                    MigrateError::simple(
+                        MigrateErrorCode::DatabaseInvalid,
+                        "physical erasure policy row is missing or corrupt",
+                    )
+                })?;
+                if let Some(requested_policy) = requested_physical_erasure_policy {
+                    if requested_policy != effective {
+                        return Err(MigrateError::simple(
+                            MigrateErrorCode::DatabaseInvalid,
+                            "PHYSICAL_ERASURE_POLICY_MISMATCH: requested physical_erasure_policy does not match database policy",
+                        ));
+                    }
+                }
+                if wal_replication_mode == crate::WalReplicationMode::ExternalLitestream
+                    && effective != crate::PhysicalErasurePolicy::ExplicitMaintenance
+                {
+                    return Err(MigrateError::simple(
+                        MigrateErrorCode::DatabaseInvalid,
+                        "EXTERNAL_LITESTREAM_REQUIRES_EXPLICIT_MAINTENANCE: wal_replication_mode=external_litestream requires persisted physical_erasure_policy=explicit_maintenance",
+                    ));
+                }
             }
         }
-    }
+        Ok(())
+    };
 
     if seen == target_version {
+        check_policy()?;
         let queued = count_queued_erasure_requests(&ro).unwrap_or(0);
         return Ok(Stage2Preflight {
             seen_version: seen,
@@ -2482,6 +2507,8 @@ fn run_stage2_readonly_preflights(
     )?;
 
     let chain = resolve_chain(seen, target_version)?;
+
+    check_policy()?;
 
     validate_schema_invariants(&ro, seen)
         .map_err(|err| map_open_error_for_migrate(err, target_version))?;
@@ -3721,6 +3748,13 @@ pub(crate) fn map_migrate_error_to_open_error(err: MigrateError) -> EngineOpenEr
         {
             EngineOpenError::EngineConfiguration(
                 crate::EngineConfigurationError::PhysicalErasurePolicyMismatch,
+            )
+        }
+        MigrateErrorCode::DatabaseInvalid
+            if err.message.starts_with("EXTERNAL_LITESTREAM_REQUIRES_EXPLICIT_MAINTENANCE:") =>
+        {
+            EngineOpenError::EngineConfiguration(
+                crate::EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance,
             )
         }
         MigrateErrorCode::BackupDirInvalid

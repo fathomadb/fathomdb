@@ -86,6 +86,7 @@ snapshot path created by `Engine::backup` or `doctor safe-export`.
 | `safe-export` | Materialise a safe SQLite snapshot + manifest |
 | `verify-export` | Verify an `Engine::backup` / `safe-export` SQLite snapshot (`.sha256` sidecar + `immutable=1` `PRAGMA quick_check`) |
 | `compact` | Run offline `PRAGMA incremental_vacuum` compaction (`--max-pages N`, default `4096`) and passive WAL checkpoint (`CompactReport`) |
+| `status` | Live read-only `-wal` byte growth and persisted `physical_erasure_policy` health check (`--wal-warn-bytes N`, default `64 MiB`) |
 | `migration-history` | Inspect `_fathomdb_schema_migrations` ledger rows |
 | `verify-embedder` | Confirm the embedder identity recorded in the database matches this build |
 | `trace` | Trace the resolution chain for a source reference |

@@ -1109,3 +1109,114 @@ fn t_s30_recompute_mean_fails_closed_on_corrupt_vector_spans() {
         String::from_utf8_lossy(&out.stderr),
     );
 }
+
+#[test]
+fn t_s40_doctor_status_live_wal_gauge_and_fail_closed_edges() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("s40-status.sqlite");
+
+    // 1. Missing DB -> exits 70 with zero sidecars created.
+    let missing = fathomdb()
+        .args(["doctor", "status", "--json", db.to_str().unwrap()])
+        .output()
+        .expect("spawn doctor status on missing db");
+    assert_eq!(missing.status.code(), Some(exit_code::UNRECOVERABLE));
+    assert!(!db.exists());
+    let mut rlock_os = db.as_os_str().to_os_string();
+    rlock_os.push(".rlock");
+    let rlock_path = std::path::PathBuf::from(rlock_os);
+    assert!(!rlock_path.exists());
+
+    // 2. `--wal-warn-bytes 0` is rejected at parse time (non-zero clap exit).
+    let zero_thresh = fathomdb()
+        .args(["doctor", "status", "--json", "--wal-warn-bytes", "0", db.to_str().unwrap()])
+        .output()
+        .expect("spawn doctor status with --wal-warn-bytes 0");
+    assert!(!zero_thresh.status.success(), "--wal-warn-bytes 0 must fail parse");
+
+    // 3. Open live ExternalLitestream + ExplicitMaintenance writer and write enough to exceed 1024 B WAL.
+    let cfg = fathomdb::EngineConfig {
+        physical_erasure_policy: Some(fathomdb::PhysicalErasurePolicy::ExplicitMaintenance),
+        wal_replication_mode: Some(fathomdb::WalReplicationMode::ExternalLitestream),
+        ..fathomdb::EngineConfig::default()
+    };
+    let writer =
+        Engine::open_with_choice_and_config(db.clone(), fathomdb_engine::EmbedderChoice::None, cfg)
+            .expect("open live writer");
+    writer
+        .engine
+        .write(&[PreparedWrite::Node {
+            kind: "doc".into(),
+            body: "x".repeat(8192),
+            source_id: fathomdb::SourceId::new("cli-s40:src").unwrap(),
+            logical_id: Some("doc:s40".into()),
+            state: Default::default(),
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+        }])
+        .expect("live write");
+
+    // Live alongside writer with low threshold -> advisory status="warning", exit 0, policy emitted, wal_replication_mode omitted.
+    let warn_out = fathomdb()
+        .args(["doctor", "status", "--json", "--wal-warn-bytes", "1024", db.to_str().unwrap()])
+        .output()
+        .expect("spawn doctor status warning");
+    assert_eq!(
+        warn_out.status.code(),
+        Some(exit_code::OK),
+        "advisory warning must exit 0; stdout={} stderr={}",
+        String::from_utf8_lossy(&warn_out.stdout),
+        String::from_utf8_lossy(&warn_out.stderr),
+    );
+    let warn_json: Value = serde_json::from_slice(&warn_out.stdout).expect("valid json");
+    assert_eq!(warn_json.get("verb").and_then(Value::as_str), Some("status"));
+    assert_eq!(warn_json.get("status").and_then(Value::as_str), Some("warning"));
+    assert_eq!(warn_json.get("wal_exists").and_then(Value::as_bool), Some(true));
+    assert!(warn_json.get("wal_bytes").and_then(Value::as_u64).unwrap_or(0) >= 1024);
+    assert_eq!(warn_json.get("wal_warning_threshold_bytes").and_then(Value::as_u64), Some(1024));
+    assert_eq!(warn_json.get("wal_growth_warning").and_then(Value::as_bool), Some(true));
+    assert_eq!(warn_json.get("is_readonly").and_then(Value::as_bool), Some(true));
+    assert_eq!(
+        warn_json.get("physical_erasure_policy").and_then(Value::as_str),
+        Some("explicit_maintenance")
+    );
+    assert!(
+        warn_json.get("wal_replication_mode").is_none(),
+        "doctor status must omit non-persisted wal_replication_mode"
+    );
+
+    // Live alongside writer with default 64 MiB threshold -> status="ok", exit 0.
+    let ok_out = fathomdb()
+        .args(["doctor", "status", "--json", db.to_str().unwrap()])
+        .output()
+        .expect("spawn doctor status ok");
+    assert_eq!(ok_out.status.code(), Some(exit_code::OK));
+    let ok_json: Value = serde_json::from_slice(&ok_out.stdout).expect("valid json");
+    assert_eq!(ok_json.get("status").and_then(Value::as_str), Some("ok"));
+    assert_eq!(ok_json.get("wal_growth_warning").and_then(Value::as_bool), Some(false));
+    assert_eq!(
+        ok_json.get("wal_warning_threshold_bytes").and_then(Value::as_u64),
+        Some(fathomdb::DEFAULT_WAL_WARNING_THRESHOLD_BYTES)
+    );
+
+    writer.engine.close().expect("close writer");
+    drop(writer);
+
+    // 4. Exclusive `.rlock` held -> exits 71.
+    let rlock_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&rlock_path)
+        .expect("open .rlock");
+    rlock_file.try_lock().expect("acquire exclusive .rlock");
+    let locked_out = fathomdb()
+        .args(["doctor", "status", "--json", db.to_str().unwrap()])
+        .output()
+        .expect("spawn doctor status locked");
+    assert_eq!(locked_out.status.code(), Some(exit_code::LOCK_HELD));
+    drop(rlock_file);
+}

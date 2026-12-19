@@ -12,7 +12,7 @@ pub use args::{
     effective_dump_limit, AutoVacuumArg, CheckIntegrityArgs, Cli, Command, CompactArgs,
     CudaPoolArg, DataPlaneIntegrityArgs, DeviceDoctorArgs, DoctorArgs, DoctorCommand,
     DumpMutationsArgs, ExportArgs, GpuDoctorArgs, ImportArgs, MigrateArgs, PlatformDoctorArgs,
-    RecoverArgs, SafeExportArgs, SimpleDoctorArgs, TraceArgs, VerifyEmbedderArgs, VerifyExportArgs,
-    WarmCacheArgs,
+    RecoverArgs, SafeExportArgs, SimpleDoctorArgs, StatusArgs, TraceArgs, VerifyEmbedderArgs,
+    VerifyExportArgs, WarmCacheArgs,
 };
 pub use doctor_gpu::doctor_gpu_diagnostic_json;

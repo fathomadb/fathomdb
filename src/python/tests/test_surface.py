@@ -67,6 +67,7 @@ _INSTRUMENTATION = frozenset(
     {
         "drain",
         "counters",
+        "status",
         "set_profiling",
         "set_slow_threshold_ms",
         "attach_logging_subscriber",
@@ -281,6 +282,7 @@ def test_engine_exposes_instrumentation_methods() -> None:
     for instr in (
         "drain",
         "counters",
+        "status",
         "set_profiling",
         "set_slow_threshold_ms",
         "attach_logging_subscriber",

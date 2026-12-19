@@ -483,3 +483,54 @@ async fn sc06_idle_closed_root_replaced_with_symlink_fails_closed_on_reopen() {
 
     harness.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn managed_external_litestream_opens_explicit_store_and_refuses_autonomous_store() {
+    use fathomdb_sdk::{Engine, EngineConfig, OpenOptions, PhysicalErasurePolicy};
+
+    let fixture = Fixture::new();
+    let explicit_db = fixture.path("explicit.sqlite");
+    let auto_db = fixture.path("auto.sqlite");
+
+    // Pre-provision one ExplicitMaintenance store and one Autonomous store.
+    {
+        let cfg = EngineConfig {
+            physical_erasure_policy: Some(PhysicalErasurePolicy::ExplicitMaintenance),
+            ..EngineConfig::default()
+        };
+        let e = Engine::open(&explicit_db, OpenOptions::default().with_config(cfg)).unwrap();
+        e.close().unwrap();
+    }
+    {
+        let e = Engine::open(&auto_db, OpenOptions::default()).unwrap();
+        e.close().unwrap();
+    }
+
+    let harness = Harness::start(fixture.config(json!({
+        "stores": {
+            "good": {
+                "path": "explicit.sqlite",
+                "allow_writes": true,
+                "scope": "alpha",
+                "wal_replication_mode": "external_litestream"
+            },
+            "bad": {
+                "path": "auto.sqlite",
+                "allow_writes": true,
+                "scope": "alpha",
+                "wal_replication_mode": "external_litestream"
+            }
+        }
+    })))
+    .await;
+
+    // ExplicitMaintenance store opens cleanly under managed external_litestream.
+    let res = harness.ok("search", json!({"store": "good", "query": "anything"})).await;
+    assert!(res.get("results").is_some(), "expected search payload on good store: {res}");
+
+    // Autonomous store fails closed on open (ExternalLitestreamRequiresExplicitMaintenance).
+    let err = harness.err("search", json!({"store": "bad", "query": "anything"})).await;
+    assert_eq!(err["class"], "unavailable", "expected open failure on autonomous store: {err}");
+
+    harness.shutdown().await;
+}

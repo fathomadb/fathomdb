@@ -70,6 +70,7 @@ const RUNTIME_CONTROLS: ReadonlySet<string> = new Set(CONTRACT.runtime_controls)
 const INSTRUMENTATION = [
   "drain",
   "counters",
+  "status",
   "setProfiling",
   "setSlowThresholdMs",
   "attachSubscriber",

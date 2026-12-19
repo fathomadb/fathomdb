@@ -42,10 +42,16 @@ That mechanism creates **three specific interactions** with FathomDB that must b
 3. **Exclusive `.lock` vs. external SQLite readers & offline quiescence checks:**
    - `.lock` only coordinates FathomDB processes (app, CLI, MCP); it does not block Litestream at the OS level. However, FathomDB's `Engine::close()` and offline `doctor data-plane-integrity` expect `-wal` to drain/empty on close, whereas a live Litestream daemon keeps `-wal`/`-shm` open.
 
-**Navigation Options to Evaluate in `PR-03` / `PR-21`:**
+**Adopted Policy (`0.8.38`, [`ADR-0.8.38 #109`](../../adr/ADR-0.8.38-wal-checkpoint-and-stage1-replication.md), Gate 1 ruling `seq-448` Option 2):**
 
-- **Path A (Opt-in `ExternalWalReplication` / Litestream-compatible mode):** Set `PRAGMA wal_autocheckpoint = 0` on writer open; require `PhysicalErasurePolicy::ExplicitMaintenance` (never running background `wal_checkpoint(TRUNCATE)` autonomously while Litestream is attached); document a maintenance handoff (pause Litestream -> run erasure maintenance + `TRUNCATE` -> trigger fresh Litestream snapshot & prune pre-erasure remote LTX segments); test `Engine::open`/`write`/`close` alongside an external long-lived read transaction.
-- **Path B (GDPR-strict snapshot shipping via `VACUUM INTO`):** For deployments where strict zero-residue GDPR erasure outweighs continuous sub-second RPO, run periodic live `Engine::backup(out)` (`VACUUM INTO`) and upload the compacted, post-erasure snapshots instead of raw WAL frames.
+- **Path A (Adopted — opt-in `WalReplicationMode::ExternalLitestream`):**
+  - Sets `PRAGMA wal_autocheckpoint = 0` immediately after `PRAGMA journal_mode = WAL` on the writer connection AND every runtime/projection connection (`ProjectionDispatcher`, `ProjectionWorker`, projection commit).
+  - Retains **Option 2** SQLite close-checkpoint semantics (`NO_CKPT_ON_CLOSE = 0`, zero `SQLITE_FCNTL_PERSIST_WAL`): when Litestream holds its long-lived read transaction, SQLite skips the close checkpoint so `-wal` and its salt survive writer restarts intact; when Litestream is stopped, `Engine::close()` checkpoints and unlinks `-wal`/`-shm` cleanly so a raw file copy is self-contained.
+  - Fails closed at open (`EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance`, zero sidecars created, pre-CUDA/pre-embedder) unless the store uses `PhysicalErasurePolicy::ExplicitMaintenance`.
+  - Keeps `Engine::compact` strictly `incremental_vacuum(N)` + `PRAGMA wal_checkpoint(PASSIVE)` and exposes non-SQLite `lstat("-wal")` WAL-growth health gauges via `Engine::status()` (`DEFAULT_WAL_WARNING_THRESHOLD_BYTES = 64 MiB`) and live read-only `fathomdb doctor status`.
+  - Enforces the explicit GDPR maintenance handoff: pause Litestream -> run `begin_erasure_maintenance()` + `complete_physical_erasure` (`TRUNCATE`) -> resume Litestream with a fresh snapshot and prune pre-erasure remote LTX/WAL segments.
+- **Path B (Adopted — GDPR-strict snapshot shipping via `Engine::backup` / `VACUUM INTO`):**
+  - For deployments where strict zero-residue GDPR erasure outweighs continuous sub-second RPO, run periodic live `Engine::backup(out)` (`VACUUM INTO` + `.sha256` receipt) and ship post-erasure compacted snapshots instead of raw WAL frames (noting that merely `Queued` `ExplicitMaintenance` requests remain visible in pre-maintenance backups until maintenance executes).
 
 ---
 

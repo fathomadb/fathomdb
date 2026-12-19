@@ -250,6 +250,7 @@ fn root_files_are_addressable_by_name_without_suffix_and_without_recursion() {
             allow_writes: false,
             scope: None,
             sync_mode: fathomdb_sdk::SyncMode::Normal,
+            wal_replication_mode: fathomdb_sdk::WalReplicationMode::Standard,
             allowed_kinds: None,
             allowed_node_kinds: None,
             allowed_edge_kinds: None,
@@ -280,6 +281,7 @@ fn explicit_store_wins_over_a_root_name() {
             allow_writes: false,
             scope: Some(fathomdb_sdk::ScopePolicy::read_only(["alpha"])),
             sync_mode: fathomdb_sdk::SyncMode::Normal,
+            wal_replication_mode: fathomdb_sdk::WalReplicationMode::Standard,
             allowed_kinds: None,
             allowed_node_kinds: None,
             allowed_edge_kinds: None,
@@ -412,4 +414,34 @@ async fn embedded_result_format_is_revalidated() {
             .expect("invalid embedded result_format must be rejected");
         assert!(error.to_string().contains("result_format"), "{error}");
     }
+}
+
+#[test]
+fn wal_replication_mode_parses_and_validates_strictly() {
+    let dir = tempfile::tempdir().unwrap();
+    let ok_std = parse(
+        r#"{"stores":{"s":{"path":"s.sqlite","allow_writes":true,"scope":"alpha","wal_replication_mode":"standard"}}}"#,
+        dir.path(),
+    )
+    .unwrap();
+    assert_eq!(
+        ok_std.resolve("s").unwrap().wal_replication_mode,
+        fathomdb_sdk::WalReplicationMode::Standard
+    );
+
+    let ok_ls = parse(
+        r#"{"stores":{"s":{"path":"s.sqlite","allow_writes":true,"scope":"alpha","wal_replication_mode":"external_litestream"}}}"#,
+        dir.path(),
+    )
+    .unwrap();
+    assert_eq!(
+        ok_ls.resolve("s").unwrap().wal_replication_mode,
+        fathomdb_sdk::WalReplicationMode::ExternalLitestream
+    );
+
+    let bad_val = invalid(
+        r#"{"stores":{"s":{"path":"s.sqlite","allow_writes":true,"scope":"alpha","wal_replication_mode":"litestream"}}}"#,
+        dir.path(),
+    );
+    assert!(bad_val.contains("wal_replication_mode"), "{bad_val}");
 }

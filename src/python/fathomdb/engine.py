@@ -58,6 +58,7 @@ from fathomdb.types import (
     ClosureStatusV1,
     CompactReport,
     CounterSnapshot,
+    EngineStatus,
     DependencyDerivedLookupV1,
     DependencyListV1,
     DependencySourceLookupV1,
@@ -792,6 +793,10 @@ class Engine:
 
     def counters(self) -> CounterSnapshot:
         return _sdk_instrumentation.counters(self)
+
+    def status(self) -> EngineStatus:
+        """Return a deterministic, non-SQLite ``lstat("-wal")`` health snapshot."""
+        return _sdk_instrumentation.status(self)
 
     def set_profiling(self, *, enabled: bool) -> None:
         _sdk_instrumentation.set_profiling(self, enabled=enabled)

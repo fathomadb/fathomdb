@@ -181,6 +181,7 @@ pub(super) fn engine_config_from_py(
             name.as_str(),
             "physical_erasure_policy"
                 | "sync_mode"
+                | "wal_replication_mode"
                 | "scheduler_runtime_threads"
                 | "embedder_pool_size"
                 | "embedder_call_timeout_ms"
@@ -217,6 +218,18 @@ pub(super) fn engine_config_from_py(
                 _ => None,
             },
             "normal or full",
+        )?,
+        wal_replication_mode: optional_engine_config_string(
+            config,
+            "wal_replication_mode",
+            |raw| match raw {
+                "standard" => Some(fathomdb_engine::WalReplicationMode::Standard),
+                "external_litestream" => {
+                    Some(fathomdb_engine::WalReplicationMode::ExternalLitestream)
+                }
+                _ => None,
+            },
+            "standard or external_litestream",
         )?,
         scheduler_runtime_threads: optional_engine_config_value(
             config,
@@ -1487,6 +1500,12 @@ impl PyEngine {
         let engine = Arc::clone(&self.inner);
         let report = call_engine(py, move || engine.compact(max_pages))?;
         Ok(PyCompactReport::from_rust(report))
+    }
+
+    fn status(&self, py: Python<'_>) -> PyResult<PyEngineStatus> {
+        let engine = Arc::clone(&self.inner);
+        let status = call_engine(py, move || engine.status())?;
+        Ok(PyEngineStatus::from_rust(status))
     }
 
     // EU-6 — test-hooks-gated vector write seam. Lets Python tests

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use fathomdb_sdk::{read, Engine, OpenOptions, ScopePolicy, SyncMode};
+use fathomdb_sdk::{read, Engine, OpenOptions, ScopePolicy, SyncMode, WalReplicationMode};
 use tokio::sync::{watch, Notify, OwnedSemaphorePermit, Semaphore};
 
 use crate::config::{canonical_scope_key, validate_hosted_policy, Config, HostedStorePolicy};
@@ -156,7 +156,12 @@ pub(crate) struct Admission<'a> {
 pub(crate) type ProgressFn = Arc<dyn Fn(String) + Send + Sync>;
 
 enum Source {
-    Managed { path: PathBuf, create: bool, sync_mode: SyncMode },
+    Managed {
+        path: PathBuf,
+        create: bool,
+        sync_mode: SyncMode,
+        wal_replication_mode: WalReplicationMode,
+    },
     Hosted,
 }
 
@@ -521,6 +526,7 @@ impl Registry {
             &policy,
             &engine.config().scope_policy,
             engine.config().sync_mode.unwrap_or_default(),
+            engine.config().wal_replication_mode.unwrap_or_default(),
             engine.is_readonly(),
         )
         .map_err(RegisterError::PolicyConflict)?;
@@ -627,6 +633,7 @@ impl Registry {
                             path: resolution.path,
                             create: resolution.create,
                             sync_mode: resolution.sync_mode,
+                            wal_replication_mode: resolution.wal_replication_mode,
                         },
                         policy,
                         cap,
@@ -998,10 +1005,11 @@ impl Registry {
         }
         let registry = self.this();
         let slot = inner.slots.get_mut(name).expect("slot exists");
-        let Source::Managed { path, create, sync_mode } = &slot.source else {
+        let Source::Managed { path, create, sync_mode, wal_replication_mode } = &slot.source else {
             unreachable!("hosted slots are always ready");
         };
-        let (path, create, sync_mode) = (path.clone(), *create, *sync_mode);
+        let (path, create, sync_mode, wal_replication_mode) =
+            (path.clone(), *create, *sync_mode, *wal_replication_mode);
         let allow_writes = slot.policy.allow_writes;
         let scope = slot.policy.scope.clone();
         slot.phase = if slot.epoch > 0 { Phase::Reopening } else { Phase::Opening };
@@ -1035,6 +1043,7 @@ impl Registry {
                     create,
                     scope,
                     sync_mode,
+                    wal_replication_mode,
                     next_epoch,
                     &config,
                     &hooks,
@@ -1248,6 +1257,7 @@ fn open_store(
     create: bool,
     scope: ScopePolicy,
     sync_mode: SyncMode,
+    wal_replication_mode: WalReplicationMode,
     epoch: u64,
     config: &Config,
     hooks: &Hooks,
@@ -1268,11 +1278,15 @@ fn open_store(
         let mut options = OpenOptions::default()
             .with_create_if_missing(create)
             .with_scope_policy(scope)
-            .with_sync_mode(sync_mode);
+            .with_sync_mode(sync_mode)
+            .with_wal_replication_mode(wal_replication_mode);
         options.use_default_embedder = config.use_default_embedder;
         Engine::open(path, options)
     } else {
-        let mut options = OpenOptions::default().with_scope_policy(scope).with_sync_mode(sync_mode);
+        let mut options = OpenOptions::default()
+            .with_scope_policy(scope)
+            .with_sync_mode(sync_mode)
+            .with_wal_replication_mode(wal_replication_mode);
         options.use_default_embedder = config.use_default_embedder;
         Engine::open_readonly(path, options)
     };

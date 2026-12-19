@@ -1,8 +1,8 @@
 ---
 title: Erasure, Purge & Maintenance Contract
-date: 2026-12-14
-target_release: 0.8.37
-desc: Cross-language contract for purge, erase_source, explicit physical-erasure maintenance, Day-2 backup/compact, and recovery-denylist exclusion
+date: 2026-12-19
+target_release: 0.8.38
+desc: Cross-language contract for purge, erase_source, explicit physical-erasure maintenance, Day-2 backup/compact, Stage 1 replication GDPR reconciliation, and recovery-denylist exclusion
 blast_radius: fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-cli
 status: locked
 ---
@@ -96,6 +96,30 @@ separate logical/queued erasure intent from exclusive physical sanitization:
   forgiving activated debt.
 - Calling `ExplicitMaintenance`-only verbs on an `Autonomous` store, or
   attempting conflicting maintenance operations, fails with `MaintenanceError`.
+- **Stage 1 external WAL replication (`ExternalLitestream`, `0.8.38`,
+  [`ADR-0.8.38 #109`](../../adr/ADR-0.8.38-wal-checkpoint-and-stage1-replication.md)):**
+  - Opening any store with `WalReplicationMode::ExternalLitestream` requires
+    `PhysicalErasurePolicy::ExplicitMaintenance` (fresh stores must explicitly
+    request `ExplicitMaintenance`, and existing persisted `Autonomous` stores
+    are refused even when `physical_erasure_policy` is omitted) with
+    `EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance`
+    (`InvalidArgument` across SDKs), failing closed before lock/sidecar creation,
+    CUDA claim, or embedder initialization.
+  - Because `queue_physical_erasure` records durable intent without immediate
+    logical or physical deletion, an unexecuted `Queued` request's target bytes
+    remain present in any pre-maintenance `engine.backup(out_path)` snapshot.
+  - **GDPR maintenance handoff:** While an external WAL shipper (such as
+    Litestream) holds a long-lived read transaction pinning `-wal`,
+    `complete_physical_erasure` fails closed with `ErasureBlocker::WalCheckpoint`
+    without forgiving debt. Operators execute the explicit handoff: pause the
+    external WAL shipper -> run `begin_erasure_maintenance()` +
+    `complete_physical_erasure` (including `PRAGMA wal_checkpoint(TRUNCATE)`) ->
+    verify completion -> resume replication with a fresh post-erasure snapshot
+    and prune/rotate pre-erasure remote WAL/LTX segments.
+  - Under `ExternalLitestream`, `engine.compact` remains strictly bounded
+    `PRAGMA incremental_vacuum(N)` + non-blocking `PRAGMA wal_checkpoint(PASSIVE)`
+    (never `RESTART` or `TRUNCATE`), leaving pinned external readers and the
+    live WAL salt undisturbed.
 
 ## 4. Day-2 hot backup & online incremental compaction (`0.8.34`, `HITL-5`)
 

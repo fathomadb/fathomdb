@@ -32,7 +32,7 @@ CALL = re.compile(r"\b(open_managed_connection|open_managed_readonly_connection|
 CLASSIFIED_CALL = re.compile(
     r"\b(?:(open_managed_connection)\s*\(\s*[^,]+,\s*"
     r"|(open_managed_readonly_connection)\s*\(\s*[^,]+,\s*[^,]+,\s*[^,]+,\s*"
-    r"|(open_runtime_connection)\s*\(\s*[^,]+,\s*[^,]+,\s*)"
+    r"|(open_runtime_connection)\s*\(\s*[^,]+,\s*[^,]+,\s*[^,]+,\s*)"
     r"(?:#\[cfg[^\]]*\]\s*)?(?:ManagedConnectionCategory::(\w+)|(category))\s*,",
     re.S,
 )

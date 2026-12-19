@@ -7,14 +7,14 @@ use fathomdb_engine::{
     ActuationBatchV1, ActuationReceiptV1, BackupReport, ClosureLookupV1, ClosureStatusV1,
     CompactReport, ConsolidateAxis, ConsolidateReceipt, CounterSnapshot, DependencyDerivedLookupV1,
     DependencyListV1, DependencySourceLookupV1, DependencyTraceRequestV1, DependencyTraceResultV1,
-    EmbedderChoice, Engine as CoreEngine, EngineConfig, EngineError, EvidenceErrorReasonV1,
-    EvidenceErrorV1, EvidenceResolveManyItemV1, EvidenceResolveManyRequestV1,
-    EvidenceResolveRequestV1, EvidenceSearchRequestV1, EvidenceSearchResultV1, ExciseReport,
-    ExtractDocument, FrozenReadContextV1, GraphArmOptions, GraphEvidenceResolveRequestV1,
-    IngestWithExtractorReceipt, LifecycleState, OpenReport, PreparedWrite, ProjectionDelta,
-    ProjectionSpec, ProjectionTarget, ReadContextV1, ResolvedEvidenceV1, ResolvedGraphEvidenceV1,
-    SearchExpandResult, SearchResult, SourceDependencyRegistrationV1, SourceDependencyV1,
-    Subscription, WriteOptions, WriteReceipt,
+    EmbedderChoice, Engine as CoreEngine, EngineConfig, EngineError, EngineStatus,
+    EvidenceErrorReasonV1, EvidenceErrorV1, EvidenceResolveManyItemV1,
+    EvidenceResolveManyRequestV1, EvidenceResolveRequestV1, EvidenceSearchRequestV1,
+    EvidenceSearchResultV1, ExciseReport, ExtractDocument, FrozenReadContextV1, GraphArmOptions,
+    GraphEvidenceResolveRequestV1, IngestWithExtractorReceipt, LifecycleState, OpenReport,
+    PreparedWrite, ProjectionDelta, ProjectionSpec, ProjectionTarget, ReadContextV1,
+    ResolvedEvidenceV1, ResolvedGraphEvidenceV1, SearchExpandResult, SearchResult,
+    SourceDependencyRegistrationV1, SourceDependencyV1, Subscription, WriteOptions, WriteReceipt,
 };
 
 use crate::error::{Error, Result};
@@ -139,6 +139,13 @@ impl Engine {
     #[must_use]
     pub fn is_readonly(&self) -> bool {
         self.core.is_readonly()
+    }
+
+    /// Return a deterministic, non-SQLite `lstat("-wal")` health snapshot
+    /// (`ADR-0.8.38 #109`). Never blocks during an active `ErasureMaintenance`
+    /// window; returns `ErrorKind::Closing` after `close()`.
+    pub fn status(&self) -> Result<EngineStatus> {
+        Ok(self.core.status()?)
     }
 
     /// Begin bounded qualification observations for this SDK engine's own core.

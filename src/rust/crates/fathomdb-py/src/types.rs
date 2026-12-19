@@ -1049,3 +1049,27 @@ impl PyCompactReport {
         }
     }
 }
+
+#[pyclass(name = "EngineStatus", get_all, skip_from_py_object)]
+#[derive(Clone)]
+pub(super) struct PyEngineStatus {
+    pub(super) wal_bytes: u64,
+    pub(super) wal_exists: bool,
+    pub(super) wal_warning_threshold_bytes: u64,
+    pub(super) wal_growth_warning: bool,
+    pub(super) wal_replication_mode: String,
+    pub(super) is_readonly: bool,
+}
+
+impl PyEngineStatus {
+    pub(super) fn from_rust(s: RustEngineStatus) -> Self {
+        Self {
+            wal_bytes: s.wal_bytes,
+            wal_exists: s.wal_exists,
+            wal_warning_threshold_bytes: s.wal_warning_threshold_bytes,
+            wal_growth_warning: s.wal_growth_warning,
+            wal_replication_mode: s.wal_replication_mode.as_str().to_string(),
+            is_readonly: s.is_readonly,
+        }
+    }
+}

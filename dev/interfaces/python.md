@@ -69,6 +69,7 @@ owned by [`dev/interfaces/contracts/`](README.md):
   - Forced CUDA is an open error, never a CPU report.
   - `Engine.open(path, *, use_default_embedder=False, create_if_missing=True, migrate=False, migrate_backup_dir=None, config=None, ...)`
     accepts either an `EngineConfig` (with `scope_policy`, `sync_mode`,
+    `wal_replication_mode: Literal["standard", "external_litestream"] | None = None`,
     `physical_erasure_policy`, `query_stop_words`, pool/executor settings) or
     per-knob keyword arguments; passing conflicting values fails before open.
   - `Engine.open_readonly(path, *, use_default_embedder=False, config=None, **engine_config)` (`0.8.38`):
@@ -81,7 +82,12 @@ owned by [`dev/interfaces/contracts/`](README.md):
 - **Namespaces & non-command members:**
   - `engine.read.*`, `engine.graph.*`, `engine.admin.configure(...)` expose the
     canonical `snake_case` governed operations.
-  - Non-command helpers: `is_readonly`, `drain(timeout_s=...)` (seconds float in Python, vs.
+  - Non-command helpers: `is_readonly`, `status() -> EngineStatus`
+    (frozen `@dataclass` returning `wal_bytes`, `wal_exists`,
+    `wal_warning_threshold_bytes`, `wal_growth_warning`,
+    `wal_replication_mode`, `is_readonly`; non-SQLite `lstat("-wal")` gauge that
+    succeeds during active `ErasureMaintenance` and raises `ClosingError` after
+    `close()`), `drain(timeout_s=...)` (seconds float in Python, vs.
     `timeout_ms` in Rust SDK/TS), `enable_telemetry`, `last_telemetry_query_id`,
     `record_feedback`, `counters`, `set_profiling`, `set_slow_threshold_ms`,
     `attach_logging_handler` (binding-owned delivery worker detached before

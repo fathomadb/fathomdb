@@ -125,6 +125,7 @@ mod physical_erasure;
 mod physical_maintenance;
 mod physical_metrics;
 mod physical_reader_admission;
+mod status;
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub use test_hooks::arm_physical_erasure_hook_for_test;
@@ -459,7 +460,7 @@ pub use rerank::{rerank_fused, try_rerank_fused};
 pub use rerank::{rerank_passages, RerankPassagesError};
 pub use runtime_configuration::{
     configure_runtime, EngineConfig, EngineConfigurationError, RuntimeConfiguration,
-    RuntimeConfigurationError, RuntimeSqliteMode, SyncMode,
+    RuntimeConfigurationError, RuntimeSqliteMode, SyncMode, WalReplicationMode,
 };
 use runtime_configuration::{
     configure_runtime_for_open, effective_runtime_configuration, ResolvedRuntimeConfiguration,
@@ -482,6 +483,7 @@ pub use search_types::{
     DEFAULT_GRAPH_SEED_K, DEFAULT_SEARCH_RESULT_LIMIT, MAX_GRAPH_EDGE_PREDICATES, MAX_GRAPH_SEED_K,
     MAX_SEARCH_RESULT_LIMIT, SEARCH_RERANK_LIMIT, TOP_K_BIT_CANDIDATES,
 };
+pub use status::{EngineStatus, DEFAULT_WAL_WARNING_THRESHOLD_BYTES};
 #[cfg(any(test, feature = "test-hooks"))]
 #[doc(hidden)]
 pub use temporal::clock_reads_for_test;
@@ -1002,11 +1004,11 @@ impl Engine {
                 });
             }
         };
-        if let Err(error) =
-            crate::runtime_configuration::ResolvedRuntimeConfiguration::resolve(&config)
-        {
-            return Err(EngineOpenError::EngineConfiguration(error));
-        }
+        let resolved_config =
+            match crate::runtime_configuration::ResolvedRuntimeConfiguration::resolve(&config) {
+                Ok(resolved) => resolved,
+                Err(error) => return Err(EngineOpenError::EngineConfiguration(error)),
+            };
         if let Err(error) = crate::runtime_configuration::resolve_query_stop_words(&config) {
             return Err(EngineOpenError::EngineConfiguration(error));
         }
@@ -1014,10 +1016,43 @@ impl Engine {
             .map_err(migration_runner::map_migrate_error_to_open_error)?;
 
         let canonical_path = crate::open::canonical_database_path(&path)?;
+        let existing_nonempty_unlocked = std::fs::symlink_metadata(&canonical_path)
+            .is_ok_and(|meta| meta.file_type().is_file() && meta.len() > 0);
+        if create_if_missing
+            && !existing_nonempty_unlocked
+            && resolved_config.wal_replication_mode == WalReplicationMode::ExternalLitestream
+            && config.physical_erasure_policy != Some(PhysicalErasurePolicy::ExplicitMaintenance)
+        {
+            return Err(EngineOpenError::EngineConfiguration(
+                EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance,
+            ));
+        }
         let mut pending_lock =
             crate::open::acquire_lock_without_metadata_mutation(&canonical_path)?;
         if !create_if_missing {
             if let Err(error) = crate::open::ensure_existing_database_present(&canonical_path) {
+                pending_lock.cleanup_if_created();
+                return Err(error);
+            }
+        }
+        let existing_nonempty = std::fs::symlink_metadata(&canonical_path)
+            .is_ok_and(|meta| meta.file_type().is_file() && meta.len() > 0);
+        if !existing_nonempty
+            && resolved_config.wal_replication_mode == WalReplicationMode::ExternalLitestream
+            && config.physical_erasure_policy != Some(PhysicalErasurePolicy::ExplicitMaintenance)
+        {
+            pending_lock.cleanup_if_created();
+            return Err(EngineOpenError::EngineConfiguration(
+                EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance,
+            ));
+        }
+        if existing_nonempty
+            && resolved_config.wal_replication_mode == WalReplicationMode::ExternalLitestream
+        {
+            if let Err(error) = crate::open::preflight_external_litestream_policy_if_no_rlock(
+                &canonical_path,
+                config.physical_erasure_policy,
+            ) {
                 pending_lock.cleanup_if_created();
                 return Err(error);
             }
@@ -1032,14 +1067,13 @@ impl Engine {
                 return Err(error);
             }
         };
-        let existing_nonempty = std::fs::symlink_metadata(&canonical_path)
-            .is_ok_and(|meta| meta.file_type().is_file() && meta.len() > 0);
         let migration_outcome = if existing_nonempty {
             match migration_runner::run_sdk_opt_in_migration_locked(
                 &canonical_path,
                 &mut pending_lock,
                 &backup_dir,
                 config.physical_erasure_policy,
+                resolved_config.wal_replication_mode,
             ) {
                 Ok(outcome) => Some(outcome),
                 Err(err) => {

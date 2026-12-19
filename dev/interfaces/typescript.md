@@ -62,11 +62,13 @@ owned by [`dev/interfaces/contracts/`](README.md):
     `asOfEpochMs` validates `Number.isSafeInteger`.
   - Day-2 maintenance report counters (`BackupReport.bytes`,
     `CompactReport.{pageCountBefore, pageCountAfter, freelistBefore, freelistAfter, pagesReclaimed}`)
-    are IEEE-754 `number` values (exact up to `Number.MAX_SAFE_INTEGER = 2^53 - 1`).
+    and `EngineStatus.{walBytes, walWarningThresholdBytes}` (bridged via
+    saturating `u64 -> i64` in napi-rs) are IEEE-754 `number` values (exact up
+    to `Number.MAX_SAFE_INTEGER = 2^53 - 1`).
 - **Open & CUDA diagnostics:**
   - `OpenReport` exposes `` `visibleCudaDevices: readonly CudaVisibleDevice[]` ``.
   - Forced CUDA is an open rejection, never a CPU report.
-  - `Engine.open(path, options?)` accepts `{ useDefaultEmbedder?, createIfMissing?, migrate?, migrateBackupDir?, engineConfig?, scopePolicy? }` (`syncMode: "normal" | "full"`, default `"normal"`).
+  - `Engine.open(path, options?)` accepts `{ useDefaultEmbedder?, createIfMissing?, migrate?, migrateBackupDir?, engineConfig?, scopePolicy? }` (`syncMode: "normal" | "full"`, default `"normal"`; `walReplicationMode?: WalReplicationMode` where `WalReplicationMode = "standard" | "external_litestream"`, default `"standard"`).
   - `Engine.openReadonly(path, options?)` (`0.8.38`): opens an existing Schema
     `41` store read-only under a shared `<db>.rlock`
     ([`contracts/open-config.md`](contracts/open-config.md#5-cross-process-read-only-open-engineopen_readonly-0838)),
@@ -83,7 +85,12 @@ owned by [`dev/interfaces/contracts/`](README.md):
 - **Namespaces & non-command members:**
   - `engine.read.*`, `engine.graph.*`, `engine.admin.configure(...)` expose the
     `camelCase` governed operations.
-  - Non-command helpers: `isReadonly`, `drain(timeoutMs?)`, `enableTelemetry`,
+  - Non-command helpers: `isReadonly`, `status(): Promise<EngineStatus>`
+    (non-SQLite `lstat("-wal")` health gauge returning `{ walBytes, walExists,
+    walWarningThresholdBytes, walGrowthWarning, walReplicationMode, isReadonly }`
+    with IEEE-754 safe `number` byte fields via saturating `u64 -> i64`; succeeds
+    during active `ErasureMaintenance` and rejects with `ClosingError` after
+    `close()`), `drain(timeoutMs?)`, `enableTelemetry`,
     `lastTelemetryQueryId`, `recordFeedback`, `counters`, `setProfiling`,
     `setSlowThresholdMs`, `attachSubscriber` (plus internal `_native` / `map*`
     helpers excluded from Rust SDK).

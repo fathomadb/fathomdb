@@ -5859,6 +5859,168 @@
         "path": "fathomdb.engine.Engine.is_readonly",
         "signature": "@property def is_readonly(self) -> bool"
       }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EngineConfig.wal_replication_mode",
+        "signature": "wal_replication_mode: Literal['standard', 'external_litestream'] | None = None"
+      }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.config.EngineConfig.wal_replication_mode",
+        "signature": "wal_replication_mode: Literal['standard', 'external_litestream'] | None = None"
+      }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-class",
+        "path": "fathomdb.EngineStatus",
+        "signature": "@dataclass(frozen=True) class EngineStatus"
+      }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EngineStatus.is_readonly",
+        "signature": "is_readonly: bool"
+      }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EngineStatus.wal_bytes",
+        "signature": "wal_bytes: int"
+      }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EngineStatus.wal_exists",
+        "signature": "wal_exists: bool"
+      }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EngineStatus.wal_growth_warning",
+        "signature": "wal_growth_warning: bool"
+      }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EngineStatus.wal_replication_mode",
+        "signature": "wal_replication_mode: Literal['standard', 'external_litestream']"
+      }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.EngineStatus.wal_warning_threshold_bytes",
+        "signature": "wal_warning_threshold_bytes: int"
+      }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-class",
+        "path": "fathomdb.types.EngineStatus",
+        "signature": "@dataclass(frozen=True) class EngineStatus"
+      }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.EngineStatus.is_readonly",
+        "signature": "is_readonly: bool"
+      }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.EngineStatus.wal_bytes",
+        "signature": "wal_bytes: int"
+      }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.EngineStatus.wal_exists",
+        "signature": "wal_exists: bool"
+      }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.EngineStatus.wal_growth_warning",
+        "signature": "wal_growth_warning: bool"
+      }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.EngineStatus.wal_replication_mode",
+        "signature": "wal_replication_mode: Literal['standard', 'external_litestream']"
+      }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-attribute",
+        "path": "fathomdb.types.EngineStatus.wal_warning_threshold_bytes",
+        "signature": "wal_warning_threshold_bytes: int"
+      }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-method",
+        "path": "fathomdb.Engine.status",
+        "signature": "def status(self) -> EngineStatus"
+      }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 40,
+      "declaration": {
+        "kind": "python-method",
+        "path": "fathomdb.engine.Engine.status",
+        "signature": "def status(self) -> EngineStatus"
+      }
     }
   ],
   "native_stub_sha256": "4f3939dbb5bff1f0616cdc3520d1d7d9bcf7f946d9c2d1421d1e7b7f8a2f7dac",

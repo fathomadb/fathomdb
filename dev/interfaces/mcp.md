@@ -49,7 +49,7 @@ fathomdb-mcp --config <path.json> --check-config
 
 | Key | Type | Default | Rule |
 | --- | --- | --- | --- |
-| `stores` | object `name -> {path, create?, eager?, allow_writes?, scope?, sync_mode?, allowed_kinds?, allowed_node_kinds?, allowed_edge_kinds?, allowed_collections?}` | `{}` | `path` absolute or relative to config file. `create` (default `false`; requires `allow_writes: true`, `SC-03`) passes `OpenOptions.create_if_missing` (`EP-07`), mapping `DatabaseNotFound` to `unavailable/missing_file`. `eager` opens at launch. `allow_writes` (default `false`) requires non-empty writable `scope` (`SC-01`, `SC-02`). `scope` is a string shorthand or `{read: [...], write?: "..."}`. `sync_mode` (`"normal"` \| `"full"`) configures `OpenOptions::with_sync_mode` on write-enabled stores (`SC-03`, `SC-05`, `SC-06`). `allowed_*` are write-only allowlists (`SC-03`). |
+| `stores` | object `name -> {path, create?, eager?, allow_writes?, scope?, sync_mode?, wal_replication_mode?, allowed_kinds?, allowed_node_kinds?, allowed_edge_kinds?, allowed_collections?}` | `{}` | `path` absolute or relative to config file. `create` (default `false`; requires `allow_writes: true`, `SC-03`) passes `OpenOptions.create_if_missing` (`EP-07`), mapping `DatabaseNotFound` to `unavailable/missing_file`. `eager` opens at launch. `allow_writes` (default `false`) requires non-empty writable `scope` (`SC-01`, `SC-02`). `scope` is a string shorthand or `{read: [...], write?: "..."}`. `sync_mode` (`"normal"` \| `"full"`) configures `OpenOptions::with_sync_mode` on write-enabled stores (`SC-03`, `SC-05`, `SC-06`). `wal_replication_mode` (`"standard"` \| `"external_litestream"`, default `"standard"`) configures `OpenOptions::with_wal_replication_mode` on write-enabled stores (`SC-03`, `SC-05`, `SC-06`; `SC-09` forbids pairing `create: true` with `wal_replication_mode: "external_litestream"` because MCP stores do not bootstrap `ExplicitMaintenance` databases). `allowed_*` are write-only allowlists (`SC-03`). |
 | `roots` | array of `{path, suffix?}` | `[]` | Existing directory; regular files directly inside ending in `suffix` (default `.sqlite`; rejects path separators `/`, `\`, parent traversal `..`, and coordination/WAL sidecar suffixes `.lock`, `.rlock`, `-wal`, `-shm`, `-journal`, `Nit-1`) matching store-name grammar. Non-recursive, no symlinks, skips sidecar filenames during directory scans, strictly read-only (`SC-05`), opened via `Engine::open_readonly`. Explicit `stores` wins over `roots`; post-startup root files aliasing a configured store with incompatible policy (`SC-06`) are excluded dynamically. |
 | `default_store` | string \| null | `null` | Session default when `store` omitted; must be addressable (`SC-09`). |
 | `allow_writes` | bool | `false` | Global write posture (`SC-05` forbids pairing `roots` with top-level OR per-store `allow_writes: true`). Legacy key `"write"` rejected (`SC-04`). |
@@ -77,14 +77,14 @@ Enforced identically by `--check-config`, `Config::{load,from_json_str,validate}
 
 - **`SC-01`:** `allow_writes: true` with `scope` null, omitted, or `""`.
 - **`SC-02`:** `allow_writes: true` with read-only `scope` (`write` omitted/null).
-- **`SC-03`:** `allow_writes: false` with `scope.write`, `allowed_*`, `create: true`, or explicit `sync_mode`.
+- **`SC-03`:** `allow_writes: false` with `scope.write`, `allowed_*`, `create: true`, explicit `sync_mode`, or explicit `wal_replication_mode`.
 - **`SC-04`:** Legacy `"write"` key present.
-- **`SC-05`:** `roots` paired with any write enablement — top-level, per-store, or hosted (`Adapter::register_engine_with_policy`) `allow_writes: true`, `write`, `create`, `scope`, or `sync_mode`.
-- **`SC-06`:** Canonical-path/symlink store aliases with incompatible settings or either enabling `allow_writes: true`. Enforced at startup across configured `stores` and `roots` AND re-checked dynamically in `Config::resolve()`, `Config::addressable_names()`, and `Registry::ensure_slot()` against newly materialized root files.
+- **`SC-05`:** `roots` paired with any write enablement — top-level, per-store, or hosted (`Adapter::register_engine_with_policy`) `allow_writes: true`, `write`, `create`, `scope`, `sync_mode`, or `wal_replication_mode`.
+- **`SC-06`:** Canonical-path/symlink store aliases with incompatible settings (including differing `wal_replication_mode`) or either enabling `allow_writes: true`. Enforced at startup across configured `stores` and `roots` AND re-checked dynamically in `Config::resolve()`, `Config::addressable_names()`, and `Registry::ensure_slot()` against newly materialized root files.
 - **`SC-07`:** Multiple `eager: true` stores when `max_open_stores == 1`.
 - **`SC-08`:** Malformed/contradictory `scope` policy (empty/duplicate tokens, `"*"`, write absent from read, NUL/control bytes, bounds exceeded).
-- **`SC-09`:** Non-addressable `default_store`, `search_mode: "hybrid"` without `use_default_embedder: true`, or `run_limit_ms < call_deadline_ms`.
-- **`SC-10`:** Embedded `Adapter::register_engine[_with_policy]` conflicts with configured `stores[name]`, host `scope_policy`, host `sync_mode`, or `allow_writes: true` against an `Engine::open_readonly` host engine (`engine.is_readonly() == true`) (`AdapterError::PolicyConflict`, engine untouched).
+- **`SC-09`:** Non-addressable `default_store`, `search_mode: "hybrid"` without `use_default_embedder: true`, `run_limit_ms < call_deadline_ms`, or a write-enabled store pairing `create: true` with `wal_replication_mode: "external_litestream"`.
+- **`SC-10`:** Embedded `Adapter::register_engine[_with_policy]` conflicts with configured `stores[name]`, host `scope_policy`, host `sync_mode`, host `wal_replication_mode` when `policy.allow_writes == true` (writable hosted policies must match the host engine's `wal_replication_mode`, whereas `policy.allow_writes == false` with `policy.wal_replication_mode: None`, including `Adapter::register_engine`, admits an `ExternalLitestream` host engine cleanly because read-only MCP performs zero writes or checkpoints), or `allow_writes: true` against an `Engine::open_readonly` host engine (`engine.is_readonly() == true`) (`AdapterError::PolicyConflict`, engine untouched).
 - **`SC-11` (`0.8.38`, `ADR-0.8.38 #108` §4):** `telemetry_dir` is forbidden when any configured store has `allow_writes: false`, when `roots` is non-empty, or when registering a hosted store with `!policy.allow_writes || engine.is_readonly()` (including `Adapter::register_engine`, which requires `telemetry_dir: None`). Fails closed at config validation (`ConfigError`) or hosted registration (`AdapterError::PolicyConflict`, engine untouched). Read-only stores return `feedback` `status: "not_recorded"`, `reason: "telemetry_disabled"` without touching SQLite.
 
 ## 3. Continuations, response IDs & `frozen_context`
@@ -196,9 +196,11 @@ Public crate items (everything else is crate-private; `seams::Seams` is
   cover configured `stores` and `roots` only; embedded hosts remain responsible
   for not registering two hosted engines or a hosted engine and a configured
   path targeting the same underlying file with conflicting policies.
-- `HostedStorePolicy`: `allow_writes`, `scope`, `sync_mode`, `allowed_kinds`,
+- `HostedStorePolicy`: `allow_writes`, `scope`, `sync_mode`,
+  `wal_replication_mode: Option<WalReplicationMode>`, `allowed_kinds`,
   `allowed_node_kinds`, `allowed_edge_kinds`, `allowed_collections` (`Default` =
-  read-only + `SyncMode::Normal`; builder `with_sync_mode`).
+  read-only + `SyncMode::Normal` + `wal_replication_mode: None`; builders
+  `with_sync_mode` and `with_wal_replication_mode`).
 - `Adapter::connection(&self) -> edge::FathomServer`: Per-connection rmcp
   `ServerHandler` (`7` or `9` tools; `Clone` shares session).
 - `Adapter::shutdown(&self)` (async): Stops admission, enforces blocking drain

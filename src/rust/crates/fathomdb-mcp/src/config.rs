@@ -9,7 +9,9 @@ use std::fmt;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use fathomdb_sdk::{ScopePolicy, SyncMode, MAX_READ_SCOPES, MAX_SCOPE_TOKEN_BYTES};
+use fathomdb_sdk::{
+    ScopePolicy, SyncMode, WalReplicationMode, MAX_READ_SCOPES, MAX_SCOPE_TOKEN_BYTES,
+};
 use serde_json::{Map, Value};
 
 use crate::names::validate_store_name;
@@ -46,6 +48,10 @@ pub struct HostedStorePolicy {
     pub scope: Option<ScopePolicy>,
     /// WAL durability sync mode asserted against `engine.config().sync_mode.unwrap_or_default()`.
     pub sync_mode: SyncMode,
+    /// Optional WAL replication mode (`SC-10`): when `allow_writes: true`,
+    /// `unwrap_or_default()` must match `engine.config().wal_replication_mode.unwrap_or_default()`;
+    /// when `allow_writes: false`, `None` accepts any host mode while `Some(_)` fails `SC-03`.
+    pub wal_replication_mode: Option<WalReplicationMode>,
     /// Optional write-only allowlist of canonical node & edge kinds.
     pub allowed_kinds: Option<Vec<String>>,
     /// Optional write-only allowlist of canonical node kinds.
@@ -61,6 +67,13 @@ impl HostedStorePolicy {
     #[must_use]
     pub fn with_sync_mode(mut self, sync_mode: SyncMode) -> Self {
         self.sync_mode = sync_mode;
+        self
+    }
+
+    /// Builder helper setting [`Self::wal_replication_mode`].
+    #[must_use]
+    pub fn with_wal_replication_mode(mut self, mode: WalReplicationMode) -> Self {
+        self.wal_replication_mode = Some(mode);
         self
     }
 }
@@ -80,6 +93,8 @@ pub struct StoreEntry {
     pub scope: Option<ScopePolicy>,
     /// Optional WAL durability sync mode (write-enabled stores only; `None` defaults to `Normal`).
     pub sync_mode: Option<SyncMode>,
+    /// Optional WAL replication coordination mode (write-enabled stores only; `None` defaults to `Standard`).
+    pub wal_replication_mode: Option<WalReplicationMode>,
     /// Optional write-only allowlist of canonical node & edge kinds.
     pub allowed_kinds: Option<Vec<String>>,
     /// Optional write-only allowlist of canonical node kinds.
@@ -116,6 +131,8 @@ pub struct Resolution {
     pub scope: Option<ScopePolicy>,
     /// Effective WAL durability sync mode (`SyncMode::Normal` when omitted).
     pub sync_mode: SyncMode,
+    /// Effective WAL replication coordination mode (`WalReplicationMode::Standard` when omitted).
+    pub wal_replication_mode: WalReplicationMode,
     /// Optional write-only allowlist of canonical node & edge kinds.
     pub allowed_kinds: Option<Vec<String>>,
     /// Optional write-only allowlist of canonical node kinds.
@@ -246,6 +263,7 @@ const STORE_ENTRY_KEYS: &[&str] = &[
     "allow_writes",
     "scope",
     "sync_mode",
+    "wal_replication_mode",
     "allowed_kinds",
     "allowed_node_kinds",
     "allowed_edge_kinds",
@@ -448,6 +466,7 @@ impl Config {
                 entry.create,
                 entry.scope.as_ref(),
                 entry.sync_mode,
+                entry.wal_replication_mode,
                 entry.allowed_kinds.as_deref(),
                 entry.allowed_node_kinds.as_deref(),
                 entry.allowed_edge_kinds.as_deref(),
@@ -488,6 +507,7 @@ impl Config {
             create: bool,
             eager: bool,
             sync_mode: SyncMode,
+            wal_replication_mode: WalReplicationMode,
             scope_key: String,
         }
 
@@ -498,6 +518,7 @@ impl Config {
                          create: bool,
                          eager: bool,
                          sync_mode: SyncMode,
+                         wal_replication_mode: WalReplicationMode,
                          scope: Option<&ScopePolicy>|
          -> Result<(), ConfigError> {
             let canon = canonical_target_path(path);
@@ -507,6 +528,7 @@ impl Config {
                 create,
                 eager,
                 sync_mode,
+                wal_replication_mode,
                 scope_key: canonical_scope_key(scope),
             };
             if let Some(existing) = by_canon.get(&canon) {
@@ -521,10 +543,11 @@ impl Config {
                     || existing.eager != current.eager
                     || existing.create != current.create
                     || existing.sync_mode != current.sync_mode
+                    || existing.wal_replication_mode != current.wal_replication_mode
                 {
                     return Err(ConfigError::new(format!(
                         "stores: {:?} and {:?} resolve to the same database file with \
-                         incompatible policy settings (scope/eager/create/sync_mode)",
+                         incompatible policy settings (scope/eager/create/sync_mode/wal_replication_mode)",
                         existing.name, current.name
                     )));
                 }
@@ -542,6 +565,7 @@ impl Config {
                 entry.create,
                 entry.eager,
                 entry.sync_mode.unwrap_or_default(),
+                entry.wal_replication_mode.unwrap_or_default(),
                 entry.scope.as_ref(),
             )?;
         }
@@ -567,6 +591,7 @@ impl Config {
                         false,
                         false,
                         SyncMode::Normal,
+                        WalReplicationMode::Standard,
                         None,
                     )?;
                 }
@@ -578,7 +603,7 @@ impl Config {
     /// Dynamic `SC-06` check: returns `true` if a `roots`-discovered candidate
     /// `candidate` under name `name` resolves to the same canonical file as any
     /// differently-named explicit `self.stores` entry carrying `allow_writes: true`
-    /// or incompatible `scope`/`eager`/`create`/`sync_mode`.
+    /// or incompatible `scope`/`eager`/`create`/`sync_mode`/`wal_replication_mode`.
     pub(crate) fn is_root_candidate_conflicting(&self, name: &str, candidate: &Path) -> bool {
         let canon = canonical_target_path(candidate);
         let root_scope_key = canonical_scope_key(None);
@@ -595,6 +620,7 @@ impl Config {
                 || entry.eager
                 || entry.create
                 || entry.sync_mode.unwrap_or_default() != SyncMode::Normal
+                || entry.wal_replication_mode.unwrap_or_default() != WalReplicationMode::Standard
             {
                 return true;
             }
@@ -619,6 +645,7 @@ impl Config {
                 allow_writes: entry.allow_writes,
                 scope: entry.scope.clone(),
                 sync_mode: entry.sync_mode.unwrap_or_default(),
+                wal_replication_mode: entry.wal_replication_mode.unwrap_or_default(),
                 allowed_kinds: entry.allowed_kinds.clone(),
                 allowed_node_kinds: entry.allowed_node_kinds.clone(),
                 allowed_edge_kinds: entry.allowed_edge_kinds.clone(),
@@ -642,6 +669,7 @@ impl Config {
                     allow_writes: false,
                     scope: None,
                     sync_mode: SyncMode::Normal,
+                    wal_replication_mode: WalReplicationMode::Standard,
                     allowed_kinds: None,
                     allowed_node_kinds: None,
                     allowed_edge_kinds: None,
@@ -696,13 +724,15 @@ impl Config {
 
 /// Validate a [`HostedStorePolicy`] against `SC-01`, `SC-02`, `SC-03`, `SC-08`, and
 /// `SC-10` (comparing against `host_scope` from `engine.config().scope_policy`,
-/// `host_sync_mode` from `engine.config().sync_mode.unwrap_or_default()`, and
-/// `host_is_readonly` from `engine.is_readonly()`).
+/// `host_sync_mode` from `engine.config().sync_mode.unwrap_or_default()`,
+/// `host_wal_replication_mode` from `engine.config().wal_replication_mode.unwrap_or_default()`,
+/// and `host_is_readonly` from `engine.is_readonly()`).
 pub(crate) fn validate_hosted_policy(
     name: &str,
     policy: &HostedStorePolicy,
     host_scope: &ScopePolicy,
     host_sync_mode: SyncMode,
+    host_wal_replication_mode: WalReplicationMode,
     host_is_readonly: bool,
 ) -> Result<ScopePolicy, String> {
     let prefix = format!("hosted.{name}");
@@ -719,6 +749,7 @@ pub(crate) fn validate_hosted_policy(
         false,
         policy.scope.as_ref(),
         requested_sync,
+        policy.wal_replication_mode,
         policy.allowed_kinds.as_deref(),
         policy.allowed_node_kinds.as_deref(),
         policy.allowed_edge_kinds.as_deref(),
@@ -733,6 +764,18 @@ pub(crate) fn validate_hosted_policy(
             policy.sync_mode.as_str(),
             host_sync_mode.as_str()
         ));
+    }
+
+    if policy.allow_writes {
+        let effective_policy_wal = policy.wal_replication_mode.unwrap_or_default();
+        if effective_policy_wal != host_wal_replication_mode {
+            return Err(format!(
+                "{prefix}.wal_replication_mode: hosted store wal_replication_mode ({:?}) does not \
+                 match host engine's effective WalReplicationMode ({:?}) (SC-10)",
+                effective_policy_wal.as_str(),
+                host_wal_replication_mode.as_str()
+            ));
+        }
     }
 
     let host_canon = canonicalize_scope_policy(host_scope, &format!("{prefix}.host_scope"))
@@ -786,6 +829,7 @@ fn validate_store_policy(
     create: bool,
     scope: Option<&ScopePolicy>,
     sync_mode: Option<SyncMode>,
+    wal_replication_mode: Option<WalReplicationMode>,
     allowed_kinds: Option<&[String]>,
     allowed_node_kinds: Option<&[String]>,
     allowed_edge_kinds: Option<&[String]>,
@@ -834,8 +878,16 @@ fn validate_store_policy(
                 "{prefix}.scope: allow_writes: true conflicts with a read-only scope policy (write scope is missing)"
             )));
         }
+        // SC-09: create: true cannot be paired with external_litestream (fresh stores require
+        // explicit_maintenance provisioning before MCP attach).
+        if create && wal_replication_mode == Some(WalReplicationMode::ExternalLitestream) {
+            return Err(ConfigError::new(format!(
+                "{prefix}.wal_replication_mode: create: true cannot be paired with \
+                 wal_replication_mode: \"external_litestream\" (SC-09)"
+            )));
+        }
     } else {
-        // SC-03: allow_writes: false rejects create: true, explicit sync_mode, and write scope grants
+        // SC-03: allow_writes: false rejects create: true, explicit sync_mode, explicit wal_replication_mode, and write scope grants
         if create {
             return Err(ConfigError::new(format!(
                 "{prefix}.create: create: true requires allow_writes: true"
@@ -844,6 +896,11 @@ fn validate_store_policy(
         if sync_mode.is_some() {
             return Err(ConfigError::new(format!(
                 "{prefix}.sync_mode: sync_mode requires allow_writes: true"
+            )));
+        }
+        if wal_replication_mode.is_some() {
+            return Err(ConfigError::new(format!(
+                "{prefix}.wal_replication_mode: wal_replication_mode requires allow_writes: true"
             )));
         }
         if let Some(policy) = scope {
@@ -1151,6 +1208,22 @@ fn parse_store_sync_mode(
     }
 }
 
+fn parse_store_wal_replication_mode(
+    value: Option<&Value>,
+    field: &str,
+) -> Result<Option<WalReplicationMode>, ConfigError> {
+    match value {
+        None => Ok(None),
+        Some(Value::String(mode)) if mode == "standard" => Ok(Some(WalReplicationMode::Standard)),
+        Some(Value::String(mode)) if mode == "external_litestream" => {
+            Ok(Some(WalReplicationMode::ExternalLitestream))
+        }
+        Some(_) => Err(ConfigError::new(format!(
+            "{field}: must be \"standard\" or \"external_litestream\""
+        ))),
+    }
+}
+
 fn parse_stores(
     value: Option<&Value>,
     base_dir: &Path,
@@ -1198,6 +1271,10 @@ fn parse_stores(
             parse_store_scope(entry.get("scope"), allow_writes, &format!("stores.{name}.scope"))?;
         let sync_mode =
             parse_store_sync_mode(entry.get("sync_mode"), &format!("stores.{name}.sync_mode"))?;
+        let wal_replication_mode = parse_store_wal_replication_mode(
+            entry.get("wal_replication_mode"),
+            &format!("stores.{name}.wal_replication_mode"),
+        )?;
         let allowed_kinds = optional_string_vec(entry, "allowed_kinds", &prefix)?;
         let allowed_node_kinds = optional_string_vec(entry, "allowed_node_kinds", &prefix)?;
         let allowed_edge_kinds = optional_string_vec(entry, "allowed_edge_kinds", &prefix)?;
@@ -1212,6 +1289,7 @@ fn parse_stores(
                 allow_writes,
                 scope,
                 sync_mode,
+                wal_replication_mode,
                 allowed_kinds,
                 allowed_node_kinds,
                 allowed_edge_kinds,
@@ -1233,7 +1311,9 @@ fn parse_roots(value: Option<&Value>, base_dir: &Path) -> Result<Vec<Root>, Conf
             return Err(ConfigError::new(format!("roots[{index}]: must be an object")));
         };
         // SC-05: explicit fail-fast message when write keys are placed on roots
-        for forbidden in ["allow_writes", "write", "create", "scope", "sync_mode"] {
+        for forbidden in
+            ["allow_writes", "write", "create", "scope", "sync_mode", "wal_replication_mode"]
+        {
             if entry.contains_key(forbidden) {
                 return Err(ConfigError::new(format!(
                     "roots[{index}].{forbidden}: auto-discovered roots are strictly read-only"

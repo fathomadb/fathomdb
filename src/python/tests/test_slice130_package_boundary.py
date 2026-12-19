@@ -1217,6 +1217,27 @@ class GpuAllocationWitness:
     for approved_stub, old_stub in slice60_erase_sources_deltas:
         assert pre_027_delta_stub.count(approved_stub) == 1
         pre_027_delta_stub = pre_027_delta_stub.replace(approved_stub, old_stub, 1)
+    # 0.8.38 Slice 40 (STAGE1-REPLICATION-AND-GDPR / ADR-0.8.38 #109) — EngineStatus & Engine.status.
+    slice40_s40_status_deltas = (
+        (
+            "\nclass EngineStatus:\n"
+            "    wal_bytes: int\n"
+            "    wal_exists: bool\n"
+            "    wal_warning_threshold_bytes: int\n"
+            "    wal_growth_warning: bool\n"
+            '    wal_replication_mode: Literal["standard", "external_litestream"]\n'
+            "    is_readonly: bool\n",
+            "",
+        ),
+        (
+            "    def counters(self) -> CounterSnapshot: ...\n"
+            "    def status(self) -> EngineStatus: ...\n",
+            "    def counters(self) -> CounterSnapshot: ...\n",
+        ),
+    )
+    for approved_stub, old_stub in slice40_s40_status_deltas:
+        assert pre_027_delta_stub.count(approved_stub) == 1
+        pre_027_delta_stub = pre_027_delta_stub.replace(approved_stub, old_stub, 1)
     assert (
         hashlib.sha256(pre_027_delta_stub.encode()).hexdigest() == additions["native_stub_sha256"]
     )

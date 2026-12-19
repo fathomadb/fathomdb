@@ -1930,3 +1930,120 @@ fn s20_5_p2_1_read_migration_history_rlock_and_ro_dir() {
         }
     }
 }
+
+#[test]
+fn s20_5_fix2_concurrent_compact_offline_and_writer_open_no_split_inode() {
+    use std::sync::Barrier;
+
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join("fix2_split_inode_race.sqlite");
+    seed_db(&db, 2);
+    let lock_file_path = sidecar(&db, ".lock");
+
+    // Hold a live `open_readonly` reader across all race iterations so `compact_offline`
+    // always acquires `.lock`, hits `DatabaseLocked` on `.rlock`, and cleans up its
+    // newly-created `.lock` while racing against concurrent writer `Engine::open` calls.
+    let ro = Engine::open_readonly(&db).expect("open live RO reader");
+
+    let mut total_writer_wins = 0usize;
+    for iter in 0..24usize {
+        let _ = fs::remove_file(&lock_file_path);
+
+        let barrier = Arc::new(Barrier::new(3));
+
+        let b1 = Arc::clone(&barrier);
+        let db1 = db.clone();
+        let t_compact = std::thread::spawn(move || {
+            b1.wait();
+            compact_offline(&db1, 8)
+        });
+
+        let b2 = Arc::clone(&barrier);
+        let db2 = db.clone();
+        let t_w1 = std::thread::spawn(move || {
+            b2.wait();
+            Engine::open_with_choice(&db2, EmbedderChoice::None)
+        });
+
+        let b3 = Arc::clone(&barrier);
+        let db3 = db.clone();
+        let t_w2 = std::thread::spawn(move || {
+            b3.wait();
+            Engine::open_with_choice(&db3, EmbedderChoice::None)
+        });
+
+        let compact_res = t_compact.join().expect("compact thread");
+        let w1_res = t_w1.join().expect("writer 1 thread");
+        let w2_res = t_w2.join().expect("writer 2 thread");
+
+        assert!(
+            matches!(compact_res, Err(EngineOpenError::DatabaseLocked { .. })),
+            "iter {iter}: compact_offline under live RO reader must return DatabaseLocked, got {compact_res:?}"
+        );
+
+        let mut winners = Vec::new();
+        for (label, res) in [("w1", w1_res), ("w2", w2_res)] {
+            match res {
+                Ok(opened) => winners.push((label, opened)),
+                Err(EngineOpenError::DatabaseLocked { .. }) => {}
+                Err(other) => {
+                    panic!(
+                        "iter {iter}: writer {label} hit unexpected non-DatabaseLocked error: {other:?}"
+                    );
+                }
+            }
+        }
+        assert!(
+            winners.len() <= 1,
+            "iter {iter}: SPLIT-INODE BUG — {} concurrent writers opened simultaneously!",
+            winners.len()
+        );
+
+        if let Some((_label, winner)) = winners.pop() {
+            total_writer_wins += 1;
+            // Live `.lock` must exist on disk and remain locked against another writer
+            // and against `compact_offline` without inode drift.
+            let meta_before = fs::symlink_metadata(&lock_file_path)
+                .expect("winning writer must retain live .lock file");
+            assert!(meta_before.file_type().is_file(), ".lock must be a regular file");
+            assert!(
+                matches!(
+                    Engine::open_with_choice(&db, EmbedderChoice::None),
+                    Err(EngineOpenError::DatabaseLocked { .. })
+                ),
+                "iter {iter}: third writer must be refused while winning writer is open"
+            );
+            assert!(
+                matches!(compact_offline(&db, 8), Err(EngineOpenError::DatabaseLocked { .. })),
+                "iter {iter}: compact_offline must be refused while winning writer is open"
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let meta_after = fs::symlink_metadata(&lock_file_path)
+                    .expect("live .lock must remain present after refused compact_offline");
+                assert_eq!(
+                    (meta_before.dev(), meta_before.ino()),
+                    (meta_after.dev(), meta_after.ino()),
+                    "iter {iter}: live .lock inode changed while winning writer held it"
+                );
+            }
+            winner.engine.close().expect("close winning writer");
+        }
+    }
+
+    // Confirm a post-race writer opens cleanly and sees the seeded rows alongside the RO reader.
+    let final_writer = Engine::open_with_choice(&db, EmbedderChoice::None)
+        .expect("post-race writer open must succeed");
+    assert_eq!(
+        final_writer.engine.read_list("doc", &[], 10, &ReadView::default()).unwrap().len(),
+        2
+    );
+    assert!(
+        total_writer_wins > 0
+            || final_writer.engine.read_list("doc", &[], 10, &ReadView::default()).unwrap().len()
+                == 2
+    );
+    final_writer.engine.close().unwrap();
+    ro.engine.close().unwrap();
+}

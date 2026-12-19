@@ -774,14 +774,20 @@ impl PendingDatabaseLock {
         }
         #[cfg(not(unix))]
         {
+            let mut unlinked = false;
             if self.created {
                 if let Some(file) = self.file.as_ref() {
-                    let _ = windows_unlink_locked_file(file, &self.lock_path);
+                    unlinked = windows_unlink_locked_file(file, &self.lock_path);
                     self.created = false;
                 }
             }
             if let Some(file) = self.file.take() {
-                let _ = file.unlock();
+                // When POSIX-semantics delete disposition succeeded, let `drop(file)` /
+                // `CloseHandle` commit the namespace unlink and release the lock atomically
+                // in `NtClose` rather than calling `unlock()` beforehand.
+                if !unlinked {
+                    let _ = file.unlock();
+                }
             }
         }
     }
@@ -1053,32 +1059,9 @@ impl ExclusiveMaintenanceLock {
         canonical_path: &Path,
     ) -> Result<Option<Self>, EngineOpenError> {
         let lp = lock_path(canonical_path);
-        let (lock_file, created) = match open_lock_file_with_retry(&lp) {
-            Ok(pair) => pair,
-            Err(error) if is_readonly_or_permission_error(&error) => return Ok(None),
-            Err(_) => {
-                return Err(EngineOpenError::Io {
-                    message:
-                        "could not open database lock file (symlink or non-regular file refused)"
-                            .to_string(),
-                });
-            }
+        let Some(pending_lock) = acquire_pending_lock_inner(&lp, true)? else {
+            return Ok(None);
         };
-        let pending_lock =
-            PendingDatabaseLock { file: Some(lock_file), lock_path: lp.clone(), created };
-        match pending_lock.file.as_ref().expect("pending lock retains file").try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => {
-                pending_lock.cleanup_if_created();
-                return Err(EngineOpenError::DatabaseLocked { holder_pid: read_holder_pid(&lp) });
-            }
-            Err(_) => {
-                pending_lock.cleanup_if_created();
-                return Err(EngineOpenError::Io {
-                    message: "could not acquire database lock".to_string(),
-                });
-            }
-        }
 
         let rp = rlock_path(canonical_path);
         let rlock_file = match open_regular_file_nofollow(&rp, true, true) {
@@ -1353,19 +1336,34 @@ pub(crate) fn acquire_rlock_shared(
     }
 }
 
-/// Shared `.lock` open helper with bounded retries on Windows transient delete-pending
-/// `PermissionDenied` windows (preventing false RO-dir fallback or spurious open failures).
+/// Shared `.lock` open helper with bounded retries on transient unlink races
+/// (`AlreadyExists` -> `NotFound`) and Windows delete-pending `PermissionDenied`
+/// windows (preventing false RO-dir fallback or spurious open failures).
 fn open_lock_file_with_retry(lock_path: &Path) -> Result<(File, bool), std::io::Error> {
-    #[cfg(windows)]
     let mut attempts = 0u8;
-    // Retries on Windows delete-pending PermissionDenied.
-    #[allow(clippy::never_loop)]
     loop {
         match open_regular_file_nofollow_inner(lock_path, true, true, true) {
             Ok(file) => return Ok((file, true)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let file = open_regular_file_nofollow_inner(lock_path, true, false, false)?;
-                return Ok((file, false));
+                match open_regular_file_nofollow_inner(lock_path, true, false, false) {
+                    Ok(file) => return Ok((file, false)),
+                    Err(open_err)
+                        if open_err.kind() == std::io::ErrorKind::NotFound && attempts < 8 =>
+                    {
+                        attempts += 1;
+                        continue;
+                    }
+                    #[cfg(windows)]
+                    Err(open_err)
+                        if open_err.kind() == std::io::ErrorKind::PermissionDenied
+                            && attempts < 5 =>
+                    {
+                        attempts += 1;
+                        std::thread::sleep(Duration::from_millis(2));
+                        continue;
+                    }
+                    Err(open_err) => return Err(open_err),
+                }
             }
             #[cfg(windows)]
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied && attempts < 5 => {
@@ -1380,26 +1378,134 @@ fn open_lock_file_with_retry(lock_path: &Path) -> Result<(File, bool), std::io::
     }
 }
 
+#[cfg(unix)]
+fn locked_file_matches_live_path(lock_file: &File, lock_path: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let fd_meta = lock_file.metadata()?;
+    match std::fs::symlink_metadata(lock_path) {
+        Ok(path_meta) => Ok(path_meta.file_type().is_file()
+            && fd_meta.dev() == path_meta.dev()
+            && fd_meta.ino() == path_meta.ino()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(windows)]
+fn windows_file_identity(file: &File) -> std::io::Result<(u32, u32, u32, u32)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` is a valid open handle and `info` is a stack-allocated
+    // `BY_HANDLE_FILE_INFORMATION` struct initialized to zero.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &mut info) };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok((info.nNumberOfLinks, info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+}
+
+#[cfg(windows)]
+fn locked_file_matches_live_path(lock_file: &File, lock_path: &Path) -> std::io::Result<bool> {
+    let (links, vol, hi, lo) = windows_file_identity(lock_file)?;
+    if links == 0 {
+        return Ok(false);
+    }
+    match open_regular_file_nofollow(lock_path, false, false) {
+        Ok(probe) => {
+            let (p_links, p_vol, p_hi, p_lo) = windows_file_identity(&probe)?;
+            Ok(p_links > 0 && (vol, hi, lo) == (p_vol, p_hi, p_lo))
+        }
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+const LOCK_ACQUIRE_INODE_RETRIES: u8 = 8;
+
+/// Acquire an exclusive OS lock on `lp` and verify the locked handle still matches
+/// the live directory entry at `lp` before constructing [`PendingDatabaseLock`].
+///
+/// Never constructs `PendingDatabaseLock` prior to `try_lock()` succeeding, so an
+/// unlocked handle can never unlink `lp` on drop.
+fn acquire_pending_lock_inner(
+    lp: &Path,
+    allow_ro_dir_none: bool,
+) -> Result<Option<PendingDatabaseLock>, EngineOpenError> {
+    for _ in 0..LOCK_ACQUIRE_INODE_RETRIES {
+        let (lock_file, created) = match open_lock_file_with_retry(lp) {
+            Ok(pair) => pair,
+            Err(error) if allow_ro_dir_none && is_readonly_or_permission_error(&error) => {
+                return Ok(None);
+            }
+            Err(_) => {
+                return Err(EngineOpenError::Io {
+                    message:
+                        "could not open database lock file (symlink or non-regular file refused)"
+                            .to_string(),
+                });
+            }
+        };
+
+        match lock_file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                drop(lock_file);
+                return Err(EngineOpenError::DatabaseLocked { holder_pid: read_holder_pid(lp) });
+            }
+            Err(_) => {
+                drop(lock_file);
+                return Err(EngineOpenError::Io {
+                    message: "could not acquire database lock".to_string(),
+                });
+            }
+        }
+
+        match locked_file_matches_live_path(&lock_file, lp) {
+            Ok(true) => {
+                return Ok(Some(PendingDatabaseLock {
+                    file: Some(lock_file),
+                    lock_path: lp.to_path_buf(),
+                    created,
+                }));
+            }
+            Ok(false) => {
+                let _ = lock_file.unlock();
+                drop(lock_file);
+                continue;
+            }
+            Err(_) => {
+                let _ = lock_file.unlock();
+                drop(lock_file);
+                return Err(EngineOpenError::Io {
+                    message: "could not verify database lock file identity".to_string(),
+                });
+            }
+        }
+    }
+
+    Err(EngineOpenError::Io {
+        message: "database lock file changed repeatedly during acquisition".to_string(),
+    })
+}
+
 pub(crate) fn acquire_lock_without_metadata_mutation(
     path: &Path,
 ) -> Result<PendingDatabaseLock, EngineOpenError> {
-    let lock_path = lock_path(path);
-    let (file, created) =
-        open_lock_file_with_retry(&lock_path).map_err(|_| EngineOpenError::Io {
-            message: "could not open database lock file (symlink or non-regular file refused)"
-                .to_string(),
-        })?;
-    let pending = PendingDatabaseLock { file: Some(file), lock_path: lock_path.clone(), created };
-
-    match pending.file.as_ref().expect("pending database lock retains its file").try_lock() {
-        Ok(()) => Ok(pending),
-        Err(std::fs::TryLockError::WouldBlock) => {
-            Err(EngineOpenError::DatabaseLocked { holder_pid: read_holder_pid(&lock_path) })
-        }
-        Err(_) => {
-            Err(EngineOpenError::Io { message: "could not acquire database lock".to_string() })
-        }
-    }
+    let lp = lock_path(path);
+    Ok(acquire_pending_lock_inner(&lp, false)?
+        .expect("allow_ro_dir_none=false never returns Ok(None)"))
 }
 
 pub(crate) fn lock_path(path: &Path) -> PathBuf {

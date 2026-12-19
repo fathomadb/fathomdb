@@ -320,3 +320,31 @@ coverage and monotone multi-original sink obligations resolved before code.
 Final Astra code review APPROVE at `a2fb4a647` (2026-11-04); all findings
 resolved. Independent S85-1–8 and the bounded first empirical screen passed.
 The slice status records exact measurements, assembled checks and CI limitations.
+
+## Stage 1 WAL replication & status gauge reconciliation (`0.8.38`, `ADR-0.8.38 #109`)
+
+- **Zero-sidecar pre-open policy validation:** `validate_policy_before_open`
+  (and the `open_readonly_inner` non-creating preflight when `.rlock` is absent
+  plus `migration_runner` Stage 2 preflight) accepts `WalReplicationMode` and
+  refuses `ExternalLitestream` against persisted `Autonomous` stores even when
+  `requested == None`, before CUDA pool claim, embedder load, or sidecar
+  creation.
+- **Universal `PRAGMA wal_autocheckpoint = 0` & Option 2 close semantics:**
+  Under `ExternalLitestream`, `PRAGMA wal_autocheckpoint = 0` executes
+  immediately after `PRAGMA journal_mode = WAL` on the writer connection and on
+  every runtime/projection connection (`ProjectionDispatcher`,
+  `ProjectionWorker`, and projection commit connections). Option 2 (`seq-448`)
+  keeps SQLite's default close-checkpoint behavior (`NO_CKPT_ON_CLOSE = 0`,
+  zero `SQLITE_FCNTL_PERSIST_WAL`) so pinned external readers preserve `-wal`
+  and its salt across writer restarts while stopped external readers allow clean
+  self-contained close checkpoints.
+- **`Engine::compact` & `ErasureBlocker::WalCheckpoint`:** `Engine::compact`
+  stays strictly `incremental_vacuum(N)` + `PRAGMA wal_checkpoint(PASSIVE)`
+  (never `RESTART` or `TRUNCATE`). While an external WAL shipper pins `-wal`,
+  `complete_physical_erasure` fails closed with `ErasureBlocker::WalCheckpoint`
+  until the shipper pauses for the maintenance window.
+- **Non-blocking `Engine::status()` during maintenance:** `Engine::status()`
+  checks `self.closed` without entering `maintenance_admission` and measures
+  `<db>-wal` via `std::fs::symlink_metadata` (`lstat`, failing closed on
+  non-regular files), so live `-wal` growth health polling succeeds throughout
+  active `ErasureMaintenance` windows without stalling or racing SQLite.

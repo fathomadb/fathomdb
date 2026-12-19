@@ -401,3 +401,25 @@ HITL subsequently approved this reviewed contract on 2026-11-04 and directed a
 separate clean Slice 85. Concrete design/ADR/interface mapping, implementation,
 metadata limits and independent qualification were completed with Astra approval.
 The status record preserves the small measured envelope and hosted CI limits.
+
+## Stage 1 WAL replication reconciliation (`0.8.38`, `ADR-0.8.38 #109`)
+
+- **Fail-closed `ExplicitMaintenance` prerequisite:** Opening any store with
+  `WalReplicationMode::ExternalLitestream` requires
+  `PhysicalErasurePolicy::ExplicitMaintenance` (fresh stores must request it
+  explicitly; existing persisted `Autonomous` stores are refused even when
+  `physical_erasure_policy` is omitted) with
+  `EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance`
+  before creating sidecars, claiming the CUDA pool, or loading the embedder.
+- **`Queued` backup visibility:** Because `Queued` intent leaves logical and
+  physical state unchanged until explicit maintenance executes, target bytes
+  for a `Queued` request remain present in pre-maintenance `Engine::backup`
+  (`VACUUM INTO`) snapshots until `complete_physical_erasure` +
+  `PRAGMA wal_checkpoint(TRUNCATE)` completes.
+- **Litestream GDPR maintenance handoff:** While an external WAL reader pins
+  `-wal`, `complete_physical_erasure` fails closed with
+  `ErasureBlocker::WalCheckpoint` without forgiving debt. Operators pause the
+  external WAL shipper, run `begin_erasure_maintenance()` +
+  `complete_physical_erasure` (including `TRUNCATE`), confirm completion, and
+  resume replication with a fresh post-erasure snapshot while pruning
+  pre-erasure remote LTX/WAL segments.

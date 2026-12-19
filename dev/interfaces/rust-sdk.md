@@ -30,7 +30,9 @@ The lower-level `fathomdb` facade keeps its separate contract in
 
 ## 1. Crate boundary & confinement
 
-- Exports `Engine`, `EngineConfig`, `OpenOptions`, `SyncMode`, `ScopePolicy`,
+- Exports `Engine`, `EngineConfig`, `OpenOptions`, `SyncMode`,
+  `WalReplicationMode`, `EngineStatus`, `DEFAULT_WAL_WARNING_THRESHOLD_BYTES`,
+  `ScopePolicy`,
   `ScopePolicyError`, `MAX_READ_SCOPES`, `MAX_SCOPE_TOKEN_BYTES`, option
   structs, `SearchFilterArg`, `Error`, `ErrorKind`, `Result`, standalone
   helpers (`rerank`, `embed_batch_cls`, `release_models`, `snippet_for`,
@@ -97,8 +99,8 @@ The lower-level `fathomdb` facade keeps its separate contract in
   `OpenOptions::default()` sets default `EngineConfig` (`scope_policy: ScopePolicy::Unscoped`,
   `sync_mode: None` -> `SyncMode::Normal`), `use_default_embedder: false`, and
   `create_if_missing: true`, `migrate: false`, `migrate_backup_dir: None`.
-  Fluent builders: `OpenOptions::{with_config, with_default_embedder, with_scope_policy, with_create_if_missing, with_sync_mode, with_migrate}`
-  and `EngineConfig::{with_scope_policy, with_sync_mode}`.
+  Fluent builders: `OpenOptions::{with_config, with_default_embedder, with_scope_policy, with_create_if_missing, with_sync_mode, with_wal_replication_mode, with_migrate}`
+  and `EngineConfig::{with_scope_policy, with_sync_mode, with_wal_replication_mode}`.
 - **`Engine::open_readonly(path: impl AsRef<Path>, options: OpenOptions) -> Result<Engine>` (`0.8.38`):**
   Opens an existing Schema `41` store read-only under a shared `<db>.rlock`
   coexisting with an active writer ([`contracts/open-config.md`](contracts/open-config.md#5-cross-process-read-only-open-engineopen_readonly-0838)).
@@ -119,7 +121,7 @@ The lower-level `fathomdb` facade keeps its separate contract in
   - `graph::*` (`expand`, `neighbors`, `search_expand`).
   - `admin::configure`.
 - **Shared non-command members (outside the 64-op map):** `open_report`,
-  `config`, `is_readonly`, `drain(timeout_ms)`, `enable_telemetry`,
+  `config`, `is_readonly`, `status`, `drain(timeout_ms)`, `enable_telemetry`,
   `last_telemetry_query_id`, `record_feedback`, `counters`, `set_profiling`,
   `set_slow_threshold_ms`, `attach_subscriber`.
 

@@ -31,10 +31,11 @@ Python/TypeScript verb set. Three load-bearing properties hold (enforced by
 `src/rust/crates/fathomdb/tests/governed_surface.rs`, `tests/reexports.rs`, and
 byte-frozen `tests/no_recovery_surface.rs`):
 
-1. **Positive allowlist (`GOVERNED_SURFACE_ALLOWLIST`, `61` types):** The facade
-   re-exports the 61 compile-time-pinned governed types (`Engine`,
+1. **Positive allowlist (`GOVERNED_SURFACE_ALLOWLIST`, `63` types):** The facade
+   re-exports the 63 compile-time-pinned governed types (`Engine`,
    `OpenedEngine`, `OpenReport`, `BackupReport`, `CompactReport`,
-   `WriteReceipt`, `SearchResult`, `PreparedWrite`,
+   `EngineStatus`, `WalReplicationMode`, `WriteReceipt`, `SearchResult`,
+   `PreparedWrite`,
    `EngineError`, `EngineOpenError`, `CorruptionDetail`, `CorruptionKind`,
    `CorruptionLocator`, `OpenStage`, `RecoveryHint`, `SoftFallback`,
    `SoftFallbackBranch`, `CounterSnapshot`, `Subscription`, `ReadView`,
@@ -50,7 +51,8 @@ byte-frozen `tests/no_recovery_surface.rs`):
    `CeWinnerSpan`, `CollapseOptions`, `GroupingDiagnostics`,
    `GroupingSourceDiagnostics`, `GroupingStageDiagnostics`, `QueryVectorInput`,
    `QueryVectorRepresentation`), alongside explicitly documented additive facade re-exports
-   (`EngineConfig`, `OpenOptions`, `SyncMode`, `ScopePolicy`, `WriteOptions`,
+   (`EngineConfig`, `OpenOptions`, `SyncMode`, `DEFAULT_WAL_WARNING_THRESHOLD_BYTES`,
+   `ScopePolicy`, `WriteOptions`,
    `EndpointValidationMode`, `ProjectionSpec`, `ProjectionRole`,
    `ProjectionDelta`, `DenseReadiness`, and V1 request/response structs).
 2. **Recovery-denylist absence (`recovery_denylist`):** No default governed type
@@ -104,7 +106,7 @@ byte-frozen `tests/no_recovery_surface.rs`):
 
 - **Engine-attached instrumentation/control:** `drain(timeout)`,
   `enable_telemetry(sink_path)`, `last_telemetry_query_id()`,
-  `record_feedback(...)`, `counters()`, `set_profiling(bool)`,
+  `record_feedback(...)`, `counters()`, `status()`, `set_profiling(bool)`,
   `set_slow_threshold_ms(u64)`, `attach_subscriber(Arc<dyn Subscriber>)`.
 - **Facade Cargo features (`src/rust/crates/fathomdb/Cargo.toml`):** `default = []`,
   `operator`, `legacy-vec0-migrate` (CLI-only `sqlite-vec` bridge for pre-`41`
@@ -169,7 +171,20 @@ and [frozen/evidence contract](contracts/graph-evidence.md#precomputed-query-vec
 adds `Engine::open_readonly`, `Engine::open_readonly_with_config`,
 `Engine::open_readonly_with_choice_and_config`, `Engine::is_readonly(&self) -> bool`,
 and `EngineError::ReadOnly` on the existing curated `Engine` and `EngineError`
-facade types (no new facade type beyond `61`; governed SDK operation census
-advances `63 -> 64`, error taxonomy advances `49 -> 50`). See
+facade types (governed SDK operation census advances `63 -> 64`, error taxonomy
+advances `49 -> 50`). See
 [`contracts/open-config.md`](contracts/open-config.md#5-cross-process-read-only-open-engineopen_readonly-0838)
 and [`contracts/errors.md`](contracts/errors.md).
+
+## Stage 1 WAL replication & status gauge delta (0.8.38)
+
+[`ADR-0.8.38 #109`](../adr/ADR-0.8.38-wal-checkpoint-and-stage1-replication.md)
+adds `WalReplicationMode` and `EngineStatus` to the curated facade allowlist
+(`61 -> 63` types; zero change to the `64` governed SDK operations or `50`-class
+error taxonomy), re-exports `DEFAULT_WAL_WARNING_THRESHOLD_BYTES` (`64 MiB`),
+extends `EngineConfig` with `wal_replication_mode: Option<WalReplicationMode>`
+and `with_wal_replication_mode`, adds
+`EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance`, and
+exposes non-command instrumentation `Engine::status(&self) -> Result<EngineStatus, EngineError>`.
+See [`contracts/open-config.md`](contracts/open-config.md#6-stage-1-wal-replication-mode--enginestatus-health-gauge-0838)
+and [`contracts/erasure-maintenance.md`](contracts/erasure-maintenance.md).

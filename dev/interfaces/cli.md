@@ -63,7 +63,7 @@ The JSON-emitting `doctor` verbs (`compact`, `data-plane-integrity`,
 `migration-history`, `verify-export`) always emit one canonical JSON object on
 stdout; `--json` is accepted as an explicit compatibility flag.
 
-## Doctor verbs (`20` subcommands)
+## Doctor verbs (`21` subcommands)
 
 | Verb | Synopsis | Exit class |
 | --- | --- | --- |
@@ -87,8 +87,13 @@ stdout; `--json` is accepted as an explicit compatibility flag.
 | `warm-cache` | `fathomdb doctor warm-cache ...` | `0 / 70` |
 | `orphan-provenance` | `fathomdb doctor orphan-provenance [--json] <db_path>` | `doctor-check-*` = 0 / 65 / 70 / 71 |
 | `migration-history` | `fathomdb doctor migration-history [--json] <db_path>` | `0 / 70` |
+| `status` | `fathomdb doctor status [--wal-warn-bytes <n>] [--json] <db_path>` | `0 / 70 / 71` |
 
-Completed `verify-embedder` exits `0` even on mismatch; `safe-export` exits `66`
+Completed `verify-embedder` exits `0` even on mismatch; `status` exits `0` on
+both `"ok"` and advisory `"warning"` (`wal_growth_warning == true`), `70` on
+missing/corrupt DB (creating zero sidecars) or non-regular `-wal`, `71` when an
+exclusive lock is held, and rejects `--wal-warn-bytes 0` at CLI parse time
+(exit `2`); `safe-export` exits `66`
 on artifact failures and `70` (`E_CORRUPT_HEADER`) on malformed headers without
 writing output; `dump-mutations` exits `0` on empty/unknown collections with
 `next_after_id` exclusive paging; `orphan-provenance` exits `65` only when
@@ -98,9 +103,10 @@ not an issue).
 ### Lock coexistence vs. exclusive offline posture (`0.8.38`, `ADR-0.8.38 #108`)
 
 - **Live read-only coexistence (`Engine::open_readonly`, shared `<db>.rlock`):**
-  The eight read-only database `doctor` verbs — `safe-export`, `trace`,
+  The nine read-only database `doctor` verbs — `safe-export`, `trace`,
   `verify-embedder`, `dump-schema`, `dump-row-counts`, `dump-profile`,
-  `orphan-provenance`, and `dump-mutations` — open via `Engine::open_readonly`
+  `orphan-provenance`, `dump-mutations`, and `status` — open via
+  `Engine::open_readonly`
   and succeed (`exit 0` / `65` on findings) concurrently alongside an active
   read-write `Engine::open` process. Absent database paths fail closed with
   `DatabaseNotFound` (`exit 70`) leaving zero sidecar files; active exclusive
@@ -233,6 +239,18 @@ selected_uuid=<UUID|null>
   `wal_busy`, `wal_log`, `wal_checkpointed` (failure JSON payload: `verb`,
   `status`, `db_path`, `code`, `message`). Exits `0` on completion, `65` on
   corruption, `71` if `.lock` held, `70` on other errors.
+- **`doctor status [--wal-warn-bytes <n>] [--json] <db_path>` (`0.8.38`, `ADR-0.8.38 #109`):**
+  Live read-only WAL-growth and GDPR-readiness health probe routed via
+  `Engine::open_readonly` (coexists concurrently with an active writer).
+  `--wal-warn-bytes` defaults to `67108864` (`64 MiB`) and rejects `0` at parse
+  time (`exit 2`). JSON payload: `verb: "status"`, `status: "ok" | "warning"`
+  (advisory `"warning"` exits `0` when `wal_bytes >= wal_warning_threshold_bytes`),
+  `db_path`, `wal_bytes`, `wal_exists`, `wal_warning_threshold_bytes`,
+  `wal_growth_warning`, `is_readonly`, and persisted `physical_erasure_policy`
+  (`"autonomous"` | `"explicit_maintenance"`; intentionally omits non-persisted
+  `wal_replication_mode`). Exits `0` on ok/warning, `70` on absent/corrupt DB
+  (leaving zero sidecars) or non-regular `-wal`, `71` when an exclusive lock is
+  held.
 
 ## Recover root
 

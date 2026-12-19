@@ -9,6 +9,8 @@ status: accepted
 
 # ADR-0.8.32: Declared WAL durability `SyncMode`, QEMU/KVM `dm-flakey` power-loss oracle, and isolated fuzzing workspace
 
+> **Amended by (`0.8.38`):** [ADR-0.8.38-wal-checkpoint-and-stage1-replication.md](ADR-0.8.38-wal-checkpoint-and-stage1-replication.md) (`#109`, `seq-448`) adds explicit `PRAGMA wal_autocheckpoint = 1000` + coordinated post-`drain()` / bulk-ingest checkpointing in `WalReplicationMode::Standard` and opt-in `WalReplicationMode::ExternalLitestream` (`wal_autocheckpoint = 0`, Option 2 `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = 0`, `stat("-wal")` health gauge) without altering `SyncMode::Normal` / `SyncMode::Full` fsync contracts.
+
 ## Context
 
 `ADR-0.6.0-durability-fsync-policy.md` (`#7b`) standardized `PRAGMA journal_mode = WAL` and `PRAGMA synchronous = NORMAL` on the engine writer connection (`src/rust/crates/fathomdb-engine/src/open.rs`). However, `ADR-0.6.0-durability-fsync-policy.md` predated real block-level power-loss fault injection (`0.8.31` `quality-backlog.md`, `R32-05`) and described `synchronous = NORMAL` via a time-based heuristic ("up to 100ms of final-commit loss on power-cut; zero commit loss on OS-crash").

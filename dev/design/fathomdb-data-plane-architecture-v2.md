@@ -573,11 +573,14 @@ reuses, amends, or supersedes them.
 Run `python3 scripts/release-current.py` to find the current release state
 and its allocation. The [engineering index](../README.md#where-the-live-work-is)
 links the plan and board conventions. Accepted ADRs and maintained interface
-contracts define semantics. Published `0.8.36` (Schema `41` Path A, `40`
-`TABLE_MANIFEST` tables, `20` visibility-trigger tables / `60` triggers) is the
-latest published release baseline while `dev/0.8.37` prepares the `0.8.37`
-candidate (`O8`/`O1` CE observations/windows, `40A` exact evidence packaging,
-`O4` bounded grouping, and Slice 50 provider-free `QueryVectorInput`).
+contracts define semantics. Published `v0.8.37` (`55d4ae660` / `2026-12-14`,
+Schema `41` Path A, `40` `TABLE_MANIFEST` tables, `20` visibility-trigger
+tables / `60` triggers, `O8`/`O1` CE observations/windows, `40A` exact evidence
+packaging, `O4` bounded grouping, and Slice `50` provider-free
+`QueryVectorInput`) is the latest published release baseline while `dev/0.8.38`
+prepares `0.8.38` (`ADR #108` cross-process `Engine::open_readonly` &
+dual-lockfile coexistence, `ADR #109` Stage 1 single-writer replication &
+coordinated WAL checkpoints; `SCHEMA_VERSION = 41` unchanged).
 Historical release notes retain their original scope; historical allocations
 and activation evidence remain in their release plans and Git history.
 

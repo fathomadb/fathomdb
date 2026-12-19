@@ -426,13 +426,14 @@ chunk larger cohorts accordingly). Mirrored in TS as
 
 ### `engine.close() -> None`
 
-Release SQLite handles, join the writer thread, drain the scheduler,
-release the on-disk lock. Idempotent.
+Drain and stop background projection and maintenance workers, release SQLite
+handles, and release the on-disk lock. Idempotent.
 
 ### `engine.drain(*, timeout_s=0) -> None`
 
-Block until in-flight writes drain or `timeout_s` elapses. Argument
-unit is **seconds** (TS counterpart uses milliseconds).
+Block until pending background projection and scheduler work completes or
+`timeout_s` elapses. Argument unit is **seconds** (TS counterpart uses
+milliseconds).
 
 ### `engine.counters() -> CounterSnapshot`
 

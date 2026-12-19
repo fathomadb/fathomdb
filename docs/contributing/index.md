@@ -121,12 +121,15 @@ CARGO_NET_OFFLINE=true cargo +nightly-2026-08-01 fuzz run --sanitizer address \
   fuzz/corpus/fuzz_mcp_jsonrpc -- -max_total_time=60 -max_len=8192 -print_final_stats=1
 ```
 
-- **LeakSanitizer note (`sqlite-vec = "=0.1.9"`):** Upstream `sqlite-vec 0.1.9`
-  has a deterministic 280-byte `LSan` leak in `vec0_init`
-  (`sqlite-vec.c:5045`). For targets that open `vec0`, keep 100% of `ASan`
-  memory-safety checks active with
-  `ASAN_OPTIONS=detect_leaks=0:detect_odr_violation=0` and `-detect_leaks=0`;
-  `fuzz_mcp_jsonrpc` runs with both `ASan` and `LSan` (`-detect_leaks=1`).
+- **LeakSanitizer note (`legacy-vec0-migrate` only):** Default SDK, runtime,
+  and `fuzz/` builds use pure-Rust Path A vector storage (`0.8.36`, zero
+  `sqlite-vec`), so `fuzz/` targets run with both `ASan` and `LSan`
+  (`-detect_leaks=1`). Only when explicitly compiling with the CLI-only
+  `--features legacy-vec0-migrate` bridge (`sqlite-vec = "=0.1.9"`, which has
+  a deterministic 280-byte `LSan` leak in `vec0_init` at `sqlite-vec.c:5045`)
+  should you disable leak detection while keeping `ASan` memory-safety checks
+  active via `ASAN_OPTIONS=detect_leaks=0:detect_odr_violation=0` and
+  `-detect_leaks=0`.
 - **`UBSan` + Rust UB checks:** Pair
   `RUSTFLAGS="-Coverflow-checks=on -Zub-checks=on -Clink-arg=-lubsan"` with
   `CFLAGS`/`CXXFLAGS="-fsanitize=undefined -fno-sanitize-recover=all"` and

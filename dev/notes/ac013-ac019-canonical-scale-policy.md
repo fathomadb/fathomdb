@@ -4,6 +4,14 @@ Written: 2026-05-26
 Status: **POLICY-LOCKED.** Do not gate CI on AC-013 / AC-019 at
 N=1,000,000 corpus.
 
+> **0.8.38 Refresh Note (`2026-12-18`):** The `workflow_dispatch`-only /
+> `AGENT_LONG=1` CI policy below remains active. Historical `0.7.0` `vec0` /
+> `dev/design/ann-index-vec0.md` references below are superseded by `0.8.36`
+> Phase 2 Path A packed-BLOB Rust SIMD (`fathomdb-vector-simd`,
+> [`ADR-0.8.36 #105`](../adr/ADR-0.8.36-path-a-vector-storage.md)), which
+> cleared the `< 100 ms` scale ceiling through `~2–4M` vectors (Path B IVF-Flat
+> / ANN is parked post-`1.0` in [`parked-decisions-2026-12-17.md`](parked-decisions-2026-12-17.md)).
+
 ## Why this note exists
 
 The 0.7.0 perf-experiments campaign attempted a canonical-CI

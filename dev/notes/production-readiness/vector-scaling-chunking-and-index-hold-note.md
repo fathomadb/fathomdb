@@ -1,11 +1,13 @@
 ---
 title: Vector Scaling, Chunked Embedding, and Vector Index — Session Hold Note
-status: ACTIVE
+status: SUPERSEDED
 date: 2026-11-29
-scope: Items 5, 6, and 7 from 2026-11-29 owner review (queued to revisit in-session)
+scope: Items 5, 6, and 7 from 2026-11-29 owner review (resolved in 0.8.36/0.8.37; Path B parked post-1.0)
 ---
 
 # Vector Scaling, Chunked Embedding, and Vector Index — Hold Note
+
+> **Superseded (`2026-12-18`, `0.8.38` Slice `10`):** All three hold items below are resolved or formally placed: Item 5 (`sqlite-vec` scale ceiling) & Item 7 (Path A Rust vector storage) shipped in `v0.8.36` Phase 2 ([`ADR-0.8.36 #105`](../../adr/ADR-0.8.36-path-a-vector-storage.md), clearing `HG-8`), Item 6 (fixed-window overflow chunking) closed `2026-12-08` in favor of caller-owned chunking + `v0.8.37` `O1` Best-Window CE / `O4` `CollapseOptions` (`ADR #106`, `#107`), and Path B IVF-Flat / ANN is parked post-`1.0` in [`dev/ROADMAP.md`](../../ROADMAP.md) and [`parked-decisions-2026-12-17.md`](../parked-decisions-2026-12-17.md). Preserved for historical reference only.
 
 **Purpose:** Durable record of three vector-subsystem workstreams explicitly placed on hold during the 2026-11-29 architecture pass so they are not lost and can be revisited next in this session.
 

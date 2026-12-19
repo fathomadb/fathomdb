@@ -41,8 +41,9 @@ default automatic migration) and `REQ-037`/`AC-041` remain intact via companion
 `[project.scripts]` empty).
 Current release-local needs/requirements and accepted measurement replacements
 live in the canonical active release selected by `scripts/release-current.py`
-(published `0.8.36` / Schema `41` is the latest published baseline; active
-branch development is [`dev/plans/0.8.37/plan.md`](plans/0.8.37/plan.md)).
+(published `v0.8.37` at `55d4ae660` / `2026-12-14` / Schema `41` is the latest
+published baseline; active branch development is
+[`dev/plans/0.8.38/plan.md`](plans/0.8.38/plan.md)).
 Historical migration fixtures do not establish a default automatic upgrade
 path; global acceptance IDs/thresholds in `dev/acceptance.md` are unchanged.
 
@@ -315,3 +316,29 @@ systems:
   and an explicit CUDA policy disposition (`seq-441` owner-ratified retention
   of `ADR-0.8.28` CUDA `12.6` in `0.8.37`, moving CUDA `13.0` decisions/lane
   scoping to `0.8.39`).
+
+## 0.8.38 release needs
+
+- **N38-RO (Cross-process read-only coexistence — `PR-08`, `ADR #108`):**
+  Operators and applications running one active FathomDB writer need concurrent
+  cross-process read-only handles (`Engine::open_readonly` / `openReadonly`)
+  for live out-of-process CLI `fathomdb doctor safe-export` and read-only
+  diagnostic verbs as well as concurrent read-only `fathomdb-mcp` servers,
+  without weakening single-writer exclusion, offline maintenance exclusion,
+  symlink/reparse safety, read-only directory support, or GDPR telemetry
+  guarantees.
+- **N38-REP (Stage 1 single-writer replication & GDPR reconciliation — `PR-03`
+  Phase B, `ADR #109`):** Operators running single-writer production stores
+  need both verified portable `Engine::backup` (`VACUUM INTO` + `.sha256` +
+  `doctor verify-export`) snapshots and an opt-in Litestream-compatible WAL
+  mode (`WalReplicationMode::ExternalLitestream`) that explicitly reconciles
+  external WAL shipping with `PRAGMA secure_delete = ON` +
+  `PhysicalErasurePolicy::ExplicitMaintenance` physical-erasure guarantees,
+  avoids silent uncheckpointed-WAL close hazards, and exposes deterministic
+  WAL-growth health visibility.
+- **N38-WAL (Bounded post-`drain()` & bulk-ingest WAL footprint — `0.8.35`
+  Finding #2, `ADR #109`):** Applications performing bulk writes and `drain()`
+  need bounded steady-state `-wal` growth via coordinated non-blocking
+  checkpointing without regressing single-write latency, `AC-018` drain
+  budgets, concurrent `open_readonly` readers, or opt-in external WAL
+  replication.

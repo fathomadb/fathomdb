@@ -10,7 +10,7 @@ superseded_by: ADR-0.6.0-database-lock-mechanism-reader-pool-revision
 
 # ADR-0.6.0 — Database lock mechanism
 
-**Status:** superseded 2026-05-02 by [`ADR-0.6.0-database-lock-mechanism-reader-pool-revision`](./ADR-0.6.0-database-lock-mechanism-reader-pool-revision.md). Original status: accepted (HITL 2026-04-29).
+**Status:** superseded 2026-05-02 by [`ADR-0.6.0-database-lock-mechanism-reader-pool-revision`](./ADR-0.6.0-database-lock-mechanism-reader-pool-revision.md) (further amended by [`ADR-0.8.38-cross-process-readonly-lock-coexistence`](./ADR-0.8.38-cross-process-readonly-lock-coexistence.md), `#108`, for cross-process read-only `.rlock` coexistence). Original status: accepted (HITL 2026-04-29).
 
 **Supersession note.** Superseded 2026-05-02 by `ADR-0.6.0-database-lock-mechanism-reader-pool-revision` after Phase 8 reader-pool work surfaced an irreconcilable conflict between `PRAGMA locking_mode=EXCLUSIVE` and the WAL shared-memory wal-index required by concurrent readers. The sidecar flock half of this ADR is retained verbatim by the successor; the SQLite EXCLUSIVE half is removed. Refer to the successor for current contract.
 

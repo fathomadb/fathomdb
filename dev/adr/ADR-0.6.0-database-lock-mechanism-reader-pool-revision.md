@@ -10,7 +10,9 @@ supersedes: ADR-0.6.0-database-lock-mechanism
 
 # ADR-0.6.0 — Database lock mechanism (reader-pool revision)
 
-**Status:** accepted (HITL 2026-05-02; per `dev/progress/0.6.0.md` Phase 8 architectural-conflict resolution).
+**Status:** accepted (HITL 2026-05-02; per `dev/progress/0.6.0.md` Phase 8 architectural-conflict resolution); amended by [ADR-0.8.38-cross-process-readonly-lock-coexistence.md](ADR-0.8.38-cross-process-readonly-lock-coexistence.md) (`#108`, 2026-12-18).
+
+> **0.8.38 Amendment Note:** Writer-vs-writer `<db>.lock` exclusion and `AC-024b` byte-identity remain unchanged; cross-process `Engine::open_readonly` coexistence adds the never-unlinked `<db>.rlock` shared reader / exclusive bootstrap & offline-maintenance lockfile in canonical `.lock -> .rlock` order. See [ADR-0.8.38-cross-process-readonly-lock-coexistence.md](ADR-0.8.38-cross-process-readonly-lock-coexistence.md) (`#108`).
 
 **Current acceptance note (0.8.25):** seq-277 retired AC-020's ratio and
 registered AC-081a/b/c. This ADR's reader-pool architecture remains accepted;

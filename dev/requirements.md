@@ -41,8 +41,9 @@ default automatic migration) and `REQ-037`/`AC-041` remain intact via companion
 `[project.scripts]` empty).
 Current release-local needs/requirements and accepted measurement replacements
 live in the canonical active release selected by `scripts/release-current.py`
-(published `0.8.36` / Schema `41` is the latest published baseline; active
-branch development is [`dev/plans/0.8.37/plan.md`](plans/0.8.37/plan.md)).
+(published `v0.8.37` at `55d4ae660` / `2026-12-14` / Schema `41` is the latest
+published baseline; active branch development is
+[`dev/plans/0.8.38/plan.md`](plans/0.8.38/plan.md)).
 Historical migration fixtures do not establish a default automatic upgrade
 path; global acceptance IDs/thresholds in `dev/acceptance.md` are unchanged.
 
@@ -836,3 +837,69 @@ claims are separate measured outcomes, not this capability's acceptance gate.
 - **R37-QUAL-REVIEW**: Dedicated independent read-only adversarial review of
   Part A and Part B against compiled code/test evidence before HITL publication
   approval.
+
+## 0.8.38 release requirements (`seq-447`, `seq-448`)
+
+### Slices 20 & 30 — Cross-process read-only coexistence (`ADR #108`)
+
+- **R38-RO-LOCK** (`N38-RO`): Implement the cross-OS dual-lockfile protocol
+  (`<db>.lock` exclusive writer + never-unlinked `<db>.rlock` shared reader /
+  exclusive bootstrap & offline maintenance in canonical `.lock -> .rlock`
+  order) with exclusive `.rlock` during `fresh_database || will_migrate`,
+  full offline exclusive exclusion (`migrate`, `recover`, `compact_offline`,
+  `data-plane-integrity`, `complete-erasures`, writable
+  `export_logical_archive_v2`, `import_logical_archive_v2`,
+  `restore_migration_backup`, offline `check-integrity`), `O_NOFOLLOW|O_CLOEXEC`
+  / `FILE_FLAG_OPEN_REPARSE_POINT`, structured `tracing::warn!` on network
+  filesystems, zero-footprint `create_if_missing=false`, and gated `0555`
+  RO-dir `immutable=1` fallback (requiring uncontended `.lock` `try_lock_shared`,
+  `!shm`, and `wal_len == 0`).
+- **R38-RO-ENGINE** (`N38-RO`): Provide mutation-free `Engine::open_readonly`
+  on a `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON` primary connection
+  and reader pool with centralized `require_writable()?` (`EngineError::ReadOnly`,
+  7-layer `49 -> 50`), zero boot-time writes or background writers, `VACUUM INTO`
+  export via `mode=ro` + `PRAGMA query_only = OFF`, bounded no-op RO `drain()`,
+  and cross-process `read_visibility_generation` / `explicit_debt` / cache
+  coherence.
+- **R38-RO-PARITY** (`N38-RO`): Expose `open_readonly` / `openReadonly`,
+  `is_readonly`, and `ErrorKind::ReadOnly` across Rust, `fathomdb-sdk`, Python,
+  and TypeScript (`governed-surface-pin.json` `63 -> 64` ops, `105 -> 107`
+  allowlist), route CLI `doctor safe-export` and read-only `doctor` verbs
+  through `open_readonly`, and route `fathomdb-mcp` read-only/`roots` stores
+  through `open_readonly` with fail-closed `SC-10` and `SC-11` (`telemetry_dir`
+  forbidden whenever any configured/roots/hosted store is read-only).
+
+### Slice 40 — Stage 1 single-writer replication & GDPR reconciliation (`ADR #109`)
+
+- **R38-REP-BACKUP** (`N38-REP`): Formalize `Engine::backup` (`VACUUM INTO` +
+  `.sha256` + `doctor verify-export`) under concurrent writes, `open_readonly`,
+  and `ExplicitMaintenance`, with explicit `Queued`-erasure visibility and
+  zero-canary raw-byte proofs post-maintenance.
+- **R38-REP-LITESTREAM** (`N38-REP`): Expose opt-in
+  `EngineConfig::wal_replication_mode = WalReplicationMode::ExternalLitestream`
+  across Rust, `fathomdb-sdk`, Python, TypeScript, and MCP (`SC-10`) enforcing
+  Option 2 (`SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = 0`), universal
+  `PRAGMA wal_autocheckpoint = 0` on writer and runtime worker connections,
+  fail-closed `PhysicalErasurePolicy::ExplicitMaintenance` admission on fresh
+  and existing stores, `stat("-wal")` health gauge + warning threshold in
+  `Engine::status()` / `doctor`, `PASSIVE`-only `Engine::compact`, and tested
+  GDPR pause -> `begin_erasure_maintenance()` + `TRUNCATE` -> resume handoff.
+
+### Slice 50 — Coordinated WAL checkpoint bounds (`ADR #109`)
+
+- **R38-WAL-BOUNDS** (`N38-WAL`): Explicitly set `PRAGMA wal_autocheckpoint = 1000`
+  in `WalReplicationMode::Standard` across writer and runtime connections and
+  run non-blocking post-`drain()` (`PASSIVE` + unpinned-only `busy_timeout(0)`
+  `RESTART` within remaining timeout budget; skipped when `timeout_ms == 0`)
+  and outer-loop bulk-ingest `PASSIVE` checkpoints (never inside
+  `Engine::write()`), preserving `AC-018`, `AC-017`, `open_readonly`
+  non-blocking coexistence, `ExternalLitestream` suppression, and
+  `wal_attribution` / `windows-wal-attribution` CI assertions.
+
+### Slices 10, 55, 60 — Baseline hygiene, hardening & qualification
+
+- **R38-QUAL-HYGIENE** (`N38-RO`, `N38-REP`, `N38-WAL`): Lock ADRs `#108`–`#109`,
+  reconcile post-`v0.8.37` traceability, fold `recovery-0.8.25.md` into
+  `recovery.md#projection-generation`, harden version-pin/smoke/SBOM scripts,
+  triage live `security-audit.yml`, execute Slice `55` `$almost-escape-hunt`,
+  and qualify cross-OS `CI` before pre-publish hold.

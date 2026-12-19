@@ -161,9 +161,10 @@ is added.
   canonical_write_boundary, projection_cursor }` from one deferred reader
   snapshot without acquiring the writer lock.
 - **Open without create (`EP-07`):** `OpenOptions::create_if_missing` (default
-  `true`; `.with_create_if_missing(false)`) refuses missing or zero-length paths
-  under the sidecar lock with `ErrorKind::DatabaseNotFound` without creating
-  database or lock files.
+  `true`; `.with_create_if_missing(false)`) checks database existence under the
+  sidecar lock before embedder/CUDA setup and fails missing or zero-length paths
+  with `ErrorKind::DatabaseNotFound`, leaving no database file and removing the
+  `.lock` file if this call created it.
 - **Atomic `PutLatestState` in `ActuationBatchV1`:**
   `ActuationOperationV1::PutLatestState(LatestStateActuationV1)` upserts a
   validated `latest_state` operational checkpoint atomically alongside graph

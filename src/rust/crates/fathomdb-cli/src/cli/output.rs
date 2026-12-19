@@ -300,6 +300,7 @@ pub(crate) fn engine_error_code(err: &EngineError) -> &'static str {
         EngineError::ProjectionDestructive { .. } => "ProjectionDestructiveError",
         EngineError::ProjectionGeneration(_) => "ProjectionGenerationError",
         EngineError::ScopeViolation { .. } => "ScopeViolationError",
+        EngineError::ReadOnly => "ReadOnlyError",
     }
 }
 

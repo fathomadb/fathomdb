@@ -1172,6 +1172,7 @@ impl Engine {
         &self,
         request: SourceDependencyRegistrationV1,
     ) -> Result<SourceDependencyV1, EngineError> {
+        self.require_writable()?;
         let _operation = self.ensure_open()?;
         let write_scope =
             self.scope_predicate().require_write_scope("register_source_dependency")?.to_string();

@@ -261,6 +261,7 @@ impl Engine {
         write_cursor: u64,
         importance: f64,
     ) -> Result<(), EngineError> {
+        self.require_writable()?;
         if !importance.is_finite() || !(0.0..=1.0).contains(&importance) {
             return Err(EngineError::WriteValidation);
         }
@@ -311,6 +312,7 @@ impl Engine {
         batch: &[PreparedWrite],
         options: &WriteOptions,
     ) -> Result<WriteReceipt, EngineError> {
+        self.require_writable()?;
         let _operation = self.ensure_open()?;
         let category = if batch_is_admin(batch) {
             lifecycle::EventCategory::Admin

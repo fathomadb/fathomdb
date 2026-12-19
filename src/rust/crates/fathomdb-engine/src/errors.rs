@@ -558,6 +558,9 @@ pub enum EngineError {
     ScopeViolation {
         detail: String,
     },
+    /// Caller attempted a mutating operation on an `Engine` opened via
+    /// [`Engine::open_readonly`].
+    ReadOnly,
 }
 
 /// Maps a reranker failure. The three CUDA pool kinds become their typed
@@ -742,6 +745,7 @@ impl Display for EngineError {
                  without an explicit drop ({delta}); re-issue with drop: [\"{name}\"] to rebuild",
             ),
             Self::ScopeViolation { detail } => write!(f, "scope violation: {detail}"),
+            Self::ReadOnly => write!(f, "engine was opened read-only; mutations are forbidden"),
         }
     }
 }
@@ -794,6 +798,7 @@ impl EngineError {
             Self::ErasureIncomplete { .. } => "ErasureIncompleteError",
             Self::ProjectionDestructive { .. } => "ProjectionDestructiveError",
             Self::ScopeViolation { .. } => "ScopeViolationError",
+            Self::ReadOnly => "ReadOnlyError",
         }
     }
 }

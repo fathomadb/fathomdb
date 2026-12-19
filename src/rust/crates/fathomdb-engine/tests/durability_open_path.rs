@@ -16,8 +16,9 @@
 //!   - `corrupt_wal_invalid_page_size` / `corrupt_embedder_profile_row`
 //!     are new helpers added for the WAL-replay and embedder-identity
 //!     drift fixtures.
-//!   - Process introspection (AC-035c) is linux-only. The test gates on
-//!     `cfg(target_os = "linux")` rather than skipping silently.
+//!   - Process fd/thread introspection (`/proc/self/*`) is Linux-only behind
+//!     `cfg(target_os = "linux")`; sibling OS lock-release verification runs
+//!     portably across Linux, macOS, and Windows via stdlib `File::try_lock()`.
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -281,19 +282,16 @@ fn ac_035b_code_is_bit_stable_across_runs() {
 
 // ── AC-035c: lock released, fd not retained, no writer/scheduler thread ─────
 
-#[cfg(target_os = "linux")]
 #[test]
 fn ac_035c_lock_released_after_corruption_header() {
     assert_lock_released_and_no_engine_residue(CorruptionKind::HeaderMalformed);
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn ac_035c_lock_released_after_corruption_schema() {
     assert_lock_released_and_no_engine_residue(CorruptionKind::SchemaInconsistent);
 }
 
-#[cfg(target_os = "linux")]
 fn assert_lock_released_and_no_engine_residue(kind: CorruptionKind) {
     let _guard = serial_guard();
     let (_dir, path) = fixture_for(kind);
@@ -308,9 +306,9 @@ fn assert_lock_released_and_no_engine_residue(kind: CorruptionKind) {
     // True sibling-process check (AC-035c contract): a separate
     // process B must observe the lock as acquirable. Re-entering the
     // test binary with `FATHOMDB_TEST_LOCK_PROBE` routes to
-    // `_lock_acquire_probe_entry`, which exits 0 on `flock(LOCK_EX |
-    // LOCK_NB)` success and 1 on EWOULDBLOCK. Same-process fd
-    // reacquire is useful signal but is not the documented contract.
+    // `_lock_acquire_probe_entry`, which exits 0 on `File::try_lock()`
+    // success and 1 on contention. Same-process fd reacquire is useful
+    // signal but is not the documented contract.
     let exe = std::env::current_exe().expect("current_exe");
     let probe_status = std::process::Command::new(&exe)
         .args(["--exact", "--ignored", "_lock_acquire_probe_entry"])
@@ -330,62 +328,61 @@ fn assert_lock_released_and_no_engine_residue(kind: CorruptionKind) {
     // Same-process fd reacquire kept as a sanity check on top of the
     // sibling-process contract.
     let probe = File::options().read(true).write(true).open(&lock_path).expect("open lock file");
-    let probe_fd: i32 = std::os::unix::io::AsRawFd::as_raw_fd(&probe);
-    let rc = unsafe { libc::flock(probe_fd, libc::LOCK_EX | libc::LOCK_NB) };
-    assert_eq!(
-        rc,
-        0,
-        "AC-035c: lock must be releasable after failed open ({}): errno = {}",
-        lock_path.display(),
-        std::io::Error::last_os_error()
-    );
-    let _ = unsafe { libc::flock(probe_fd, libc::LOCK_UN) };
+    probe.try_lock().unwrap_or_else(|err| {
+        panic!(
+            "AC-035c: lock must be releasable after failed open ({}): {err}",
+            lock_path.display()
+        )
+    });
+    let _ = probe.unlock();
 
-    // /proc/self/fd: assert no fd points at the database file. The
-    // canonical absolute path of `path` must not appear as the
-    // destination of any open fd in this process.
-    let canonical = path.canonicalize().expect("canonicalize db path");
-    let fd_dir = PathBuf::from("/proc/self/fd");
-    for entry in fs::read_dir(&fd_dir).expect("read /proc/self/fd") {
-        let entry = entry.expect("dirent");
-        let link = match fs::read_link(entry.path()) {
-            Ok(target) => target,
-            // The fd may have been closed between readdir and readlink;
-            // race is fine for this assertion.
-            Err(_) => continue,
-        };
-        assert_ne!(
-            link,
-            canonical,
-            "AC-035c: /proc/self/fd/{} still points at the database \
-             file after a failed open",
-            entry.file_name().to_string_lossy()
-        );
-    }
+    #[cfg(target_os = "linux")]
+    {
+        // /proc/self/fd: assert no fd points at the database file. The
+        // canonical absolute path of `path` must not appear as the
+        // destination of any open fd in this process.
+        let canonical = path.canonicalize().expect("canonicalize db path");
+        let fd_dir = PathBuf::from("/proc/self/fd");
+        for entry in fs::read_dir(&fd_dir).expect("read /proc/self/fd") {
+            let entry = entry.expect("dirent");
+            let link = match fs::read_link(entry.path()) {
+                Ok(target) => target,
+                // The fd may have been closed between readdir and readlink;
+                // race is fine for this assertion.
+                Err(_) => continue,
+            };
+            assert_ne!(
+                link,
+                canonical,
+                "AC-035c: /proc/self/fd/{} still points at the database \
+                 file after a failed open",
+                entry.file_name().to_string_lossy()
+            );
+        }
 
-    // /proc/self/task: no thread named per fathomdb conventions
-    // (`fathomdb-reader-N`, etc.) must be live in this process.
-    let task_dir = PathBuf::from("/proc/self/task");
-    for entry in fs::read_dir(&task_dir).expect("read /proc/self/task") {
-        let entry = entry.expect("task dirent");
-        let comm_path = entry.path().join("comm");
-        let Ok(comm_bytes) = fs::read(&comm_path) else { continue };
-        let comm = String::from_utf8_lossy(&comm_bytes).trim().to_string();
-        assert!(
-            !comm.starts_with("fathomdb-"),
-            "AC-035c: thread named '{comm}' is still live after a failed open"
-        );
+        // /proc/self/task: no thread named per fathomdb conventions
+        // (`fathomdb-reader-N`, etc.) must be live in this process.
+        let task_dir = PathBuf::from("/proc/self/task");
+        for entry in fs::read_dir(&task_dir).expect("read /proc/self/task") {
+            let entry = entry.expect("task dirent");
+            let comm_path = entry.path().join("comm");
+            let Ok(comm_bytes) = fs::read(&comm_path) else { continue };
+            let comm = String::from_utf8_lossy(&comm_bytes).trim().to_string();
+            assert!(
+                !comm.starts_with("fathomdb-"),
+                "AC-035c: thread named '{comm}' is still live after a failed open"
+            );
+        }
     }
 }
 
 /// Test-binary-as-sibling entry. Re-invoked from `assert_lock_released_*`
 /// with `FATHOMDB_TEST_LOCK_PROBE` set to the engine's `.lock` path.
-/// Attempts `flock(LOCK_EX | LOCK_NB)` and exits 0 on success / 1 on
-/// `EWOULDBLOCK`, giving the parent a true sibling-process check
-/// (AC-035c contract) instead of the in-process fd reacquire.
+/// Attempts stdlib `File::try_lock()` and exits 0 on success / 1 on
+/// contention, giving the parent a portable sibling-process check
+/// (AC-035c contract) across Linux, macOS, and Windows.
 /// Without the env var the test is a no-op so plain
 /// `cargo test --test durability_open_path -- --ignored` is safe.
-#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "test-binary-as-sibling entry-point for the AC-035c lock-released harness"]
 fn _lock_acquire_probe_entry() {
@@ -395,16 +392,13 @@ fn _lock_acquire_probe_entry() {
     let path = PathBuf::from(lock_path);
     let probe =
         File::options().read(true).write(true).open(&path).expect("sibling: open lock file");
-    let probe_fd: i32 = std::os::unix::io::AsRawFd::as_raw_fd(&probe);
-    let rc = unsafe { libc::flock(probe_fd, libc::LOCK_EX | libc::LOCK_NB) };
-    if rc == 0 {
-        let _ = unsafe { libc::flock(probe_fd, libc::LOCK_UN) };
+    if probe.try_lock().is_ok() {
+        let _ = probe.unlock();
         std::process::exit(0);
     }
     std::process::exit(1);
 }
 
-#[cfg(target_os = "linux")]
 fn lock_path_for(db_path: &Path) -> PathBuf {
     let mut lock = db_path.as_os_str().to_owned();
     lock.push(".lock");

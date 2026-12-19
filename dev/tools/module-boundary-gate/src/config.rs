@@ -7,28 +7,50 @@ const CONFIG_EVALUATOR_HINT: &str = "dev/tools/module-boundary-gate/src/config.r
 const ENGINE_MANIFEST_HINT: &str = "src/rust/crates/fathomdb-engine/Cargo.toml";
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct ConfigSet(pub u128);
+pub struct ConfigSet(pub [u128; 2]);
 impl ConfigSet {
     pub fn is_empty(self) -> bool {
-        self.0 == 0
+        self.0 == [0, 0]
     }
     pub fn contains(self, index: usize) -> bool {
-        self.0 & (1u128 << index) != 0
+        let word = index / 128;
+        let bit = index % 128;
+        word < 2 && (self.0[word] & (1u128 << bit)) != 0
     }
     pub fn insert(&mut self, index: usize) {
-        self.0 |= 1u128 << index;
+        let word = index / 128;
+        let bit = index % 128;
+        debug_assert!(word < 2, "ConfigSet supports at most 256 configurations");
+        self.0[word] |= 1u128 << bit;
     }
     pub fn intersect(self, other: Self) -> Self {
-        Self(self.0 & other.0)
+        Self([self.0[0] & other.0[0], self.0[1] & other.0[1]])
     }
     pub fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
+        Self([self.0[0] | other.0[0], self.0[1] | other.0[1]])
     }
     pub fn difference(self, other: Self) -> Self {
-        Self(self.0 & !other.0)
+        Self([self.0[0] & !other.0[0], self.0[1] & !other.0[1]])
     }
     pub fn indices(self) -> impl Iterator<Item = usize> {
-        (0..128).filter(move |index| self.contains(*index))
+        (0..256).filter(move |index| self.contains(*index))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum TargetOs {
+    Linux,
+    MacOs,
+    Windows,
+}
+
+impl TargetOs {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Linux => "linux",
+            Self::MacOs => "macos",
+            Self::Windows => "windows",
+        }
     }
 }
 
@@ -36,7 +58,7 @@ impl ConfigSet {
 pub struct Configuration {
     pub label: String,
     pub test: bool,
-    pub linux: bool,
+    pub os: TargetOs,
     pub debug_assertions: bool,
     pub features: BTreeSet<String>,
 }
@@ -87,9 +109,9 @@ impl ConfigSpace {
                 }
             }
         }
-        if axes.len() > 4 || (1usize << axes.len()) + cases.len() > 16 {
+        if axes.len() > 4 || ((1usize << axes.len()) + cases.len()) * 12 > 256 {
             errors.push(format!(
-                "reviewed configuration table exceeds 128 points (check {POLICY_FILE_HINT} and {CONFIG_EVALUATOR_HINT})"
+                "reviewed configuration table exceeds 256 points (check {POLICY_FILE_HINT} and {CONFIG_EVALUATOR_HINT})"
             ));
         }
         if !errors.is_empty() {
@@ -139,18 +161,18 @@ impl ConfigSpace {
             features.extend(table.get("default").into_iter().flatten().cloned());
             closure(&mut features);
             for test in [false, true] {
-                for linux in [true, false] {
+                for os in [TargetOs::Linux, TargetOs::MacOs, TargetOs::Windows] {
                     for debug_assertions in [true, false] {
                         configurations.push(Configuration {
                             label: format!(
                                 "{}{}-{}{}",
                                 if test { "test-" } else { "" },
                                 label,
-                                if linux { "linux" } else { "nonlinux" },
+                                os.label(),
                                 if debug_assertions { "" } else { "-release" }
                             ),
                             test,
-                            linux,
+                            os,
                             debug_assertions,
                             features: features.clone(),
                         });
@@ -172,7 +194,11 @@ impl ConfigSpace {
         self.configurations.is_empty()
     }
     pub fn all(&self) -> ConfigSet {
-        ConfigSet(if self.len() == 128 { u128::MAX } else { (1u128 << self.len()) - 1 })
+        let mut set = ConfigSet::default();
+        for index in 0..self.len() {
+            set.insert(index);
+        }
+        set
     }
     pub fn labels(&self, set: ConfigSet) -> Vec<&str> {
         set.indices()
@@ -232,8 +258,10 @@ impl ConfigSpace {
         match predicate {
             "test" => Some(configuration.test),
             "debug_assertions" => Some(configuration.debug_assertions),
-            "unix" | "target_os=\"linux\"" => Some(configuration.linux),
-            "windows" | "target_os=\"windows\"" => Some(!configuration.linux),
+            "unix" => Some(matches!(configuration.os, TargetOs::Linux | TargetOs::MacOs)),
+            "target_os=\"linux\"" => Some(configuration.os == TargetOs::Linux),
+            "target_os=\"macos\"" => Some(configuration.os == TargetOs::MacOs),
+            "windows" | "target_os=\"windows\"" => Some(configuration.os == TargetOs::Windows),
             _ => predicate
                 .strip_prefix("feature=\"")
                 .and_then(|value| value.strip_suffix('"'))
@@ -377,7 +405,7 @@ name = "y"
     #[test]
     fn unrelated_manifest_features_do_not_multiply_boundary_configurations() {
         let space = ConfigSpace::from_manifest(MANIFEST, &axes()).expect("space");
-        assert_eq!(space.len(), 64);
+        assert_eq!(space.len(), 96);
     }
 
     #[test]
@@ -404,14 +432,23 @@ name = "y"
             &[("helper".to_string(), vec!["extra".to_string()])],
         )
         .unwrap();
-        assert_eq!(space.len(), 72);
+        assert_eq!(space.len(), 108);
         let point = space
             .configurations
             .iter()
-            .find(|point| point.label == "test-helper-nonlinux-release")
+            .find(|point| point.label == "test-helper-windows-release")
             .unwrap();
         assert!(point.features.contains("operator"));
         assert!(!point.debug_assertions);
         assert_eq!(space.evaluate("feature = \"undeclared\"", 0), None);
+        let mac_idx = space
+            .configurations
+            .iter()
+            .position(|point| point.label == "test-helper-macos-release")
+            .unwrap();
+        assert_eq!(space.evaluate("unix", mac_idx), Some(true));
+        assert_eq!(space.evaluate("target_os = \"macos\"", mac_idx), Some(true));
+        assert_eq!(space.evaluate("target_os = \"linux\"", mac_idx), Some(false));
+        assert_eq!(space.evaluate("windows", mac_idx), Some(false));
     }
 }

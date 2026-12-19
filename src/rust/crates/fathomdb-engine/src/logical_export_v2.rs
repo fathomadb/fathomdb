@@ -37,9 +37,9 @@ use crate::logical_export::{
 };
 use crate::mean::{identity_requires_mean_centering, MeanAccumulator, MEAN_VEC_PIN_THRESHOLD};
 use crate::open::{
-    acquire_lock_without_metadata_mutation, canonical_database_path, classify_wal_sidecar,
-    default_embedder_identity, lock_path, open_regular_file_nofollow, read_only_sqlite_uri,
-    sqlite_uri, PendingDatabaseLock, ShmSnapshot, WalSidecarHeader,
+    canonical_database_path, classify_wal_sidecar, default_embedder_identity, lock_path,
+    open_regular_file_nofollow, read_only_sqlite_uri, rlock_path, sqlite_uri,
+    ExclusiveMaintenanceLock, ShmSnapshot, WalSidecarHeader,
 };
 use crate::packed_vector::{PackedVecItem, PackedVectorStore};
 use crate::physical_erasure;
@@ -802,23 +802,8 @@ fn immutable_uri(path: &Path) -> String {
 
 // ── Export lock guard (supports read-only directory fallback when !wal_nonempty) ──
 
-fn is_readonly_or_permission_err(err: &io::Error) -> bool {
-    if err.kind() == io::ErrorKind::PermissionDenied
-        || err.kind() == io::ErrorKind::ReadOnlyFilesystem
-    {
-        return true;
-    }
-    #[cfg(unix)]
-    {
-        if matches!(err.raw_os_error(), Some(libc::EACCES | libc::EROFS | libc::EPERM)) {
-            return true;
-        }
-    }
-    false
-}
-
 enum ExportLockGuard {
-    Writable(PendingDatabaseLock),
+    Writable(ExclusiveMaintenanceLock),
     ReadOnlyShared(Option<File>),
 }
 
@@ -829,106 +814,64 @@ impl ExportLockGuard {
 
     fn release(self) {
         match self {
-            Self::Writable(pending) => pending.cleanup_if_created(),
+            Self::Writable(maint) => maint.cleanup_if_created(),
             Self::ReadOnlyShared(file) => drop(file),
         }
     }
 }
 
 /// Acquire the export lock BEFORE inspecting `-wal`/`-journal` so sidecar state
-/// cannot race with a concurrent writer. Only falls back to read-only lock mode
-/// when writable `.lock` creation/open genuinely fails with `PermissionDenied` or
-/// `ReadOnlyFilesystem` (`EACCES`/`EROFS`).
+/// cannot race with a concurrent writer or read-only reader. Writable directories
+/// acquire canonical `.lock -> .rlock` exclusively; read-only directories fall back
+/// to a shared `.lock` probe paired with Spike A `A6` (`!shm && wal_len == 0`).
 fn acquire_export_lock(canonical_db: &Path) -> Result<ExportLockGuard, LogicalExportV2Error> {
     let lock_file_path = lock_path(canonical_db);
-    // Reject symlinked or non-regular `.lock` upfront without following.
-    match fs::symlink_metadata(&lock_file_path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+    let rlock_file_path = rlock_path(canonical_db);
+    // Reject symlinked or non-regular `.lock` / `.rlock` upfront without following.
+    for path in [&lock_file_path, &rlock_file_path] {
+        match fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    return Err(LogicalExportV2Error::new(
+                        LogicalExportV2ErrorCode::DatabaseInvalid,
+                        format!(
+                            "database lock path '{}' is a symlink or non-regular file",
+                            path.display()
+                        ),
+                    ));
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => {
                 return Err(LogicalExportV2Error::new(
                     LogicalExportV2ErrorCode::DatabaseInvalid,
-                    format!(
-                        "database lock path '{}' is a symlink or non-regular file",
-                        lock_file_path.display()
-                    ),
+                    format!("cannot stat database lock path '{}': {err}", path.display()),
                 ));
             }
         }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => {
-            return Err(LogicalExportV2Error::new(
-                LogicalExportV2ErrorCode::DatabaseInvalid,
-                format!("cannot stat database lock path '{}': {err}", lock_file_path.display()),
-            ));
-        }
     }
 
-    // First try standard writable non-mutating exclusive lock.
-    match acquire_lock_without_metadata_mutation(canonical_db) {
-        Ok(pending) => return Ok(ExportLockGuard::Writable(pending)),
+    // Try canonical `.lock -> .rlock` exclusive lock; only fall back to read-only
+    // shared mode when the OS genuinely returns `EACCES`/`EROFS`.
+    match ExclusiveMaintenanceLock::acquire_or_ro_dir(canonical_db) {
+        Ok(Some(maint)) => return Ok(ExportLockGuard::Writable(maint)),
+        Ok(None) => {}
         Err(EngineOpenError::DatabaseLocked { holder_pid }) => {
             return Err(LogicalExportV2Error::new(
                 LogicalExportV2ErrorCode::LockHeld,
                 format!("database lock is held by another process (holder_pid={holder_pid:?})"),
             ));
         }
-        Err(_) => {}
+        Err(err) => {
+            return Err(LogicalExportV2Error::new(
+                LogicalExportV2ErrorCode::DatabaseInvalid,
+                format!("cannot acquire database lock: {err}"),
+            ));
+        }
     }
 
-    // Only permit read-only fallback when the OS genuinely denies write access
-    // (`PermissionDenied` / `ReadOnlyFilesystem`).
-    let write_probe_err = match open_regular_file_nofollow(&lock_file_path, true, false) {
-        Ok(_) => {
-            // Writable open succeeded now (e.g., transient race): retry exclusive lock once.
-            return match acquire_lock_without_metadata_mutation(canonical_db) {
-                Ok(pending) => Ok(ExportLockGuard::Writable(pending)),
-                Err(EngineOpenError::DatabaseLocked { holder_pid }) => {
-                    Err(LogicalExportV2Error::new(
-                        LogicalExportV2ErrorCode::LockHeld,
-                        format!("database lock is held (holder_pid={holder_pid:?})"),
-                    ))
-                }
-                Err(err) => Err(LogicalExportV2Error::new(
-                    LogicalExportV2ErrorCode::DatabaseInvalid,
-                    format!("cannot acquire database lock: {err}"),
-                )),
-            };
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            match open_regular_file_nofollow(&lock_file_path, true, true) {
-                Ok(f) => {
-                    drop(f);
-                    let _ = fs::remove_file(&lock_file_path);
-                    // Writable directory after transient `.lock` disappearance: retry once.
-                    return match acquire_lock_without_metadata_mutation(canonical_db) {
-                        Ok(pending) => Ok(ExportLockGuard::Writable(pending)),
-                        Err(EngineOpenError::DatabaseLocked { holder_pid }) => {
-                            Err(LogicalExportV2Error::new(
-                                LogicalExportV2ErrorCode::LockHeld,
-                                format!("database lock is held (holder_pid={holder_pid:?})"),
-                            ))
-                        }
-                        Err(err) => Err(LogicalExportV2Error::new(
-                            LogicalExportV2ErrorCode::DatabaseInvalid,
-                            format!("database lock creation raced in a writable directory: {err}"),
-                        )),
-                    };
-                }
-                Err(create_err) => create_err,
-            }
-        }
-        Err(err) => err,
-    };
-
-    if !is_readonly_or_permission_err(&write_probe_err) {
-        return Err(LogicalExportV2Error::new(
-            LogicalExportV2ErrorCode::DatabaseInvalid,
-            format!("cannot acquire database lock: {write_probe_err}"),
-        ));
-    }
-
-    // Confirmed read-only directory / read-only `.lock`: acquire shared flock if `.lock` exists,
-    // or admit absent `.lock` under `immutable=1` (caller will still refuse if `-wal` is non-empty).
+    // Confirmed read-only directory / read-only lockfile: acquire shared flock if `.lock` exists,
+    // or admit absent `.lock` under `immutable=1` (caller enforces Spike A `A6`: `!shm && wal_len == 0`).
     match open_regular_file_nofollow(&lock_file_path, false, false) {
         Ok(file) => match file.try_lock_shared() {
             Ok(()) => Ok(ExportLockGuard::ReadOnlyShared(Some(file))),
@@ -1789,6 +1732,7 @@ pub fn export_logical_archive_v2(
         sidecar_path(&canonical_db, "-shm"),
         sidecar_path(&canonical_db, "-journal"),
         lock_path(&canonical_db),
+        rlock_path(&canonical_db),
     ];
     if forbidden_targets.iter().any(|p| p == &canon_out) {
         return Err(LogicalExportV2Error::new(
@@ -1891,6 +1835,12 @@ fn inspect_export_sidecars_under_lock(
                 return Err(LogicalExportV2Error::new(
                     LogicalExportV2ErrorCode::DatabaseInvalid,
                     "source database -shm is a symlink or non-regular file",
+                ));
+            }
+            if lock_is_read_only {
+                return Err(LogicalExportV2Error::new(
+                    LogicalExportV2ErrorCode::DatabaseInvalid,
+                    "read-only export fallback refused: -shm sidecar is present (Spike A A6)",
                 ));
             }
         }
@@ -2924,17 +2874,18 @@ pub fn import_logical_archive_v2(
         }
     }
 
-    // Refuse symlinked `.lock` upfront.
-    let target_lock_path = lock_path(&canon_new_db);
-    if let Ok(meta) = fs::symlink_metadata(&target_lock_path) {
-        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-            return Err(LogicalExportV2Error::new(
-                LogicalExportV2ErrorCode::DatabaseInvalid,
-                format!(
-                    "target lock path '{}' is a symlink or non-regular file",
-                    target_lock_path.display()
-                ),
-            ));
+    // Refuse symlinked `.lock` / `.rlock` upfront.
+    for target_lock_path in [lock_path(&canon_new_db), rlock_path(&canon_new_db)] {
+        if let Ok(meta) = fs::symlink_metadata(&target_lock_path) {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(LogicalExportV2Error::new(
+                    LogicalExportV2ErrorCode::DatabaseInvalid,
+                    format!(
+                        "target lock path '{}' is a symlink or non-regular file",
+                        target_lock_path.display()
+                    ),
+                ));
+            }
         }
     }
 
@@ -2989,18 +2940,17 @@ pub fn import_logical_archive_v2(
         }
     }
 
-    // 2. Acquire un-initialized PendingDatabaseLock on <NEW_DB_PATH>.
-    let pending_lock =
-        acquire_lock_without_metadata_mutation(&canon_new_db).map_err(|err| match err {
-            EngineOpenError::DatabaseLocked { holder_pid } => LogicalExportV2Error::new(
-                LogicalExportV2ErrorCode::LockHeld,
-                format!("target database lock is held (holder_pid={holder_pid:?})"),
-            ),
-            other => LogicalExportV2Error::new(
-                LogicalExportV2ErrorCode::DatabaseInvalid,
-                format!("cannot acquire target database lock: {other}"),
-            ),
-        })?;
+    // 2. Acquire canonical `.lock -> .rlock` exclusively on <NEW_DB_PATH>.
+    let maint_lock = ExclusiveMaintenanceLock::acquire(&canon_new_db).map_err(|err| match err {
+        EngineOpenError::DatabaseLocked { holder_pid } => LogicalExportV2Error::new(
+            LogicalExportV2ErrorCode::LockHeld,
+            format!("target database lock is held (holder_pid={holder_pid:?})"),
+        ),
+        other => LogicalExportV2Error::new(
+            LogicalExportV2ErrorCode::DatabaseInvalid,
+            format!("cannot acquire target database lock: {other}"),
+        ),
+    })?;
 
     // 3. Stage the entire target DB into `<NEW_DB_PATH>.import.part`.
     let stage_res = build_and_verify_staged_db(&container, &part_path, &options);
@@ -3008,7 +2958,7 @@ pub fn import_logical_archive_v2(
         Ok(stats) => stats,
         Err(err) => {
             cleanup_part_files(&part_path);
-            pending_lock.cleanup_if_created();
+            maint_lock.cleanup_if_created();
             return Err(err);
         }
     };
@@ -3016,13 +2966,13 @@ pub fn import_logical_archive_v2(
     // 4. Atomically promote `<NEW_DB_PATH>.import.part -> <NEW_DB_PATH>` BEFORE initializing `.lock`.
     if let Err(err) = fs::rename(&part_path, &canon_new_db) {
         cleanup_part_files(&part_path);
-        pending_lock.cleanup_if_created();
+        maint_lock.cleanup_if_created();
         return Err(LogicalExportV2Error::io("promote staged database", err));
     }
     let _ = sync_dir_best_effort(&canon_new_parent);
 
     // 5. Initialize `.lock` AFTER rename succeeds so offline `doctor data-plane-integrity` passes.
-    let _lock_file = pending_lock.initialize().map_err(|err| {
+    let _initialized_lock = maint_lock.initialize().map_err(|err| {
         LogicalExportV2Error::new(
             LogicalExportV2ErrorCode::DatabaseInvalid,
             format!("initialize target database lock after promote: {err}"),

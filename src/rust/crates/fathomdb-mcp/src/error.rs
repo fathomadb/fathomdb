@@ -537,6 +537,7 @@ impl ToolError {
             ),
             ErrorKind::Closing => Self::not_ready(store, "draining"),
             ErrorKind::ScopeViolation => Self::scope_violation(),
+            ErrorKind::ReadOnly => Self::writes_disabled(Some(store)),
             _ => Self::internal(),
         };
         mapped.with_detail(kind)
@@ -738,5 +739,14 @@ mod tests {
         assert_eq!(mapped.code, "scope_violation");
         assert_eq!(mapped.detail, Some("ScopeViolationError"));
         assert!(!mapped.message.contains("secret-id-should-not-leak"));
+    }
+
+    #[test]
+    fn readonly_error_maps_to_invalid_request_writes_disabled() {
+        let mapped = ToolError::from_sdk("notes", &SdkError::Engine(EngineError::ReadOnly));
+        assert_eq!(mapped.class, ErrorClass::InvalidRequest);
+        assert_ne!(mapped.class, ErrorClass::Internal);
+        assert_eq!(mapped.code, "writes_disabled");
+        assert_eq!(mapped.detail, Some("ReadOnlyError"));
     }
 }

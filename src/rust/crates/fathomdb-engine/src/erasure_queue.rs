@@ -746,6 +746,7 @@ impl Engine {
         selector: PhysicalErasureSelector,
         key: &str,
     ) -> Result<QueueResult, EngineError> {
+        self.require_writable()?;
         let _operation = self.ensure_open()?;
         let write_scope =
             self.scope_predicate().require_write_scope("queue_physical_erasure")?.to_string();
@@ -787,6 +788,7 @@ impl Engine {
     }
     /// Withdraw only a queued request; no physical-success claim is produced.
     pub fn withdraw_queued_erasure(&self, ticket: &str) -> Result<WithdrawResult, EngineError> {
+        self.require_writable()?;
         let _operation = self.ensure_open()?;
         let write_scope =
             self.scope_predicate().require_write_scope("withdraw_queued_erasure")?.to_string();
@@ -828,6 +830,7 @@ impl ErasureMaintenance {
         selector: PhysicalErasureSelector,
         key: &str,
     ) -> Result<QueueResult, EngineError> {
+        self.engine.require_writable()?;
         let _serial =
             self.operation.try_lock().map_err(|_| error(MaintenanceError::MaintenanceBusy))?;
         self.engine.maintenance_admission.with_permit(self.token, || {
@@ -988,6 +991,7 @@ impl ErasureMaintenance {
         ticket: &str,
         path: &str,
     ) -> Result<(), EngineError> {
+        self.engine.require_writable()?;
         let _serial =
             self.operation.try_lock().map_err(|_| error(MaintenanceError::MaintenanceBusy))?;
         self.engine.maintenance_admission.with_permit(self.token, || {
@@ -1030,6 +1034,7 @@ impl ErasureMaintenance {
     /// original-sink and WAL authority. Errors after commit retain owed work;
     /// callers inspect status rather than infer rollback from an error.
     pub fn complete_physical_erasure(&self, ticket: &str) -> Result<CleanupResult, EngineError> {
+        self.engine.require_writable()?;
         let _serial =
             self.operation.try_lock().map_err(|_| error(MaintenanceError::MaintenanceBusy))?;
         self.engine.maintenance_admission.with_permit(self.token, || {

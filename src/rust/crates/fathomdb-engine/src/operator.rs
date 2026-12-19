@@ -288,14 +288,11 @@ impl Engine {
         manifest: &Path,
     ) -> Result<SafeExportArtifact, EngineError> {
         let _operation = self.ensure_open()?;
-        {
-            let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
-            let connection = connection.as_ref().ok_or(EngineError::Closing)?;
-            let target = out.to_string_lossy().to_string();
-            connection
-                .execute("VACUUM INTO ?1", params![target])
-                .map_err(|_| EngineError::Storage)?;
-        }
+        // Execute `VACUUM INTO` via the pooled WAL reader (`QueryOnlyRestoreGuard`),
+        // so both writable and `open_readonly` engines (including gated `0555`
+        // `immutable=1` handles) export without acquiring the writer mutex or
+        // hitting `SQLITE_READONLY` from `PRAGMA query_only = ON` (`Spike A P4`).
+        self.reader_pool.vacuum_into(out.to_path_buf())?;
         let (sha256_hex, byte_count) = crate::day2_ops::stream_sha256_file(out)?;
         let export_abs = out.canonicalize().unwrap_or_else(|_| out.to_path_buf());
         let manifest_json = serde_json::json!({

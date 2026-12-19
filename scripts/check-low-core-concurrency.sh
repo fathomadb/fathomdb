@@ -75,6 +75,7 @@ if [ "${#targets[@]}" -eq 0 ]; then
   targets=(
     "slice41_frozen_read_stability"
     "slice40_status_cache"
+    "slice20_open_readonly_locking"
   )
 fi
 

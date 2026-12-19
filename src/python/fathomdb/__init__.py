@@ -54,6 +54,7 @@ from fathomdb.errors import (
     FrozenReadError,
     GraphExpansionError,
     PageError,
+    ReadOnlyError,
     ScopeViolationError,
 )
 from fathomdb.filter import Filter
@@ -344,6 +345,7 @@ __all__ = [
     "QueryVectorInput",
     "QueryVectorRepresentation",
     "ReadContextV1",
+    "ReadOnlyError",
     "ReadView",
     "ResolvedEvidenceV1",
     "ResolvedGraphSeedV1",

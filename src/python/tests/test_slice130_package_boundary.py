@@ -546,6 +546,10 @@ def test_python_declarations_match_pre_move_baseline_with_approved_deltas() -> N
     evidence_pack_stub = '\n\ndef _pack_evidence_json(request: str) -> str:\n    """Closed private transport of the stateless exact-source helper."""\n    ...\n\n\ndef _map_ce_winner_to_evidence_json(request: str) -> str:\n    """Closed private transport of the verified CE-source mapper."""\n    ...\n'
     assert stub.endswith(evidence_pack_stub)
     stub = stub[:-len(evidence_pack_stub)]
+    # Reverse the approved 0.8.38 Slice 20 ReadOnlyError native stub addition.
+    slice20_readonly_stub = "class ReadOnlyError(EngineError): ...\n\n\n"
+    assert stub.count(slice20_readonly_stub) == 1
+    stub = stub.replace(slice20_readonly_stub, "", 1)
     # Reverse only the approved S50 private native bridge kwargs.
     query_vector_method_stub = "\n        query_vector_json: str | None = ...,"
     assert stub.count(query_vector_method_stub) == 3

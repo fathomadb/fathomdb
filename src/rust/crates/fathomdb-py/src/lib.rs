@@ -401,6 +401,7 @@ fn _fathomdb(py: Python<'_>, m: Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ProjectionDestructiveError", py.get_type::<ProjectionDestructiveError>())?;
     m.add("ProjectionGenerationError", py.get_type::<ProjectionGenerationError>())?;
     m.add("ScopeViolationError", py.get_type::<ScopeViolationError>())?;
+    m.add("ReadOnlyError", py.get_type::<ReadOnlyError>())?;
     Ok(())
 }
 

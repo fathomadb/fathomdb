@@ -381,9 +381,10 @@ fn ac_002_legacy_substring_oracle(sandbox: &Ac002Sandbox) -> Result<(), String> 
 /// only the documented lock/WAL/journal siblings may appear
 /// (ADR-0.6.0-database-lock-mechanism-reader-pool-revision).
 fn ac_002_db_parent_allowlist(sandbox: &Ac002Sandbox) -> Result<(), String> {
-    const ALLOWED_NAMES: [&str; 5] = [
+    const ALLOWED_NAMES: [&str; 6] = [
         "nolog.sqlite",
         "nolog.sqlite.lock",
+        "nolog.sqlite.rlock",
         "nolog.sqlite-wal",
         "nolog.sqlite-shm",
         "nolog.sqlite-journal",

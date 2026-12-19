@@ -1,6 +1,9 @@
 use super::*;
 use crate::errors::map_open_sqlite_error;
-use crate::open::{read_only_sqlite_uri, sqlite_uri, PendingDatabaseLock};
+use crate::open::{
+    acquire_rlock_exclusive, read_only_sqlite_uri, sqlite_uri, ExclusiveMaintenanceLock,
+    InitializedMaintenanceLock,
+};
 
 /// Open an engine for operator-only inspection (`doctor check-integrity`) or
 /// derived projection rebuilds (`recover --rebuild-vectors` /
@@ -83,12 +86,12 @@ pub fn recover_truncate_wal(
 fn open_recovery_connection(
     requested_path: PathBuf,
     allow_malformed_wal: bool,
-) -> Result<(Connection, File, bool), EngineOpenError> {
+) -> Result<(Connection, InitializedMaintenanceLock, bool), EngineOpenError> {
     let canonical_path = canonical_database_path(&requested_path)?;
     validate_recovery_database_file(&canonical_path)?;
 
-    let pending_lock = acquire_lock_without_metadata_mutation(&canonical_path)?;
-    let _lock = pending_lock.initialize()?;
+    let maint_lock = ExclusiveMaintenanceLock::acquire(&canonical_path)?;
+    let _lock = maint_lock.initialize()?;
 
     // Recheck every admission fact after the lock is held. The first check
     // prevents bootstrap; this one closes the rename/truncate race.
@@ -435,14 +438,15 @@ pub fn inspect_data_plane_integrity(
     }
 
     let inspection_lock_path = lock_path(&canonical_path);
-    let mut pending_unbounded_lock: Option<PendingDatabaseLock> = None;
+    let mut maint_unbounded_lock: Option<ExclusiveMaintenanceLock> = None;
     let mut _existing_inspection_lock: Option<File> = None;
+    let mut _existing_inspection_rlock: Option<File> = None;
     if request.unbounded {
-        // Offline `--unbounded` acquires the hardened product `.lock` (creating
-        // it if absent, cleaning it up via PendingDatabaseLock::Drop on exit)
-        // and rejects symlink `.lock` or live-writer contention.
-        let pending =
-            acquire_lock_without_metadata_mutation(&canonical_path).map_err(|err| match err {
+        // Offline `--unbounded` acquires canonical `.lock -> .rlock` exclusively
+        // (creating `.lock` if absent, cleaning it up on drop; never unlinking `.rlock`)
+        // and rejects symlink `.lock`/`.rlock`, live writers, or live RO readers.
+        let maint =
+            ExclusiveMaintenanceLock::acquire(&canonical_path).map_err(|err| match err {
                 EngineOpenError::DatabaseLocked { .. } => data_plane_inspection_error(
                     DataPlaneIntegrityErrorReasonV1::InspectionNotQuiescent,
                     "/dbPath",
@@ -452,10 +456,12 @@ pub fn inspect_data_plane_integrity(
                     "/dbPath",
                 ),
             })?;
-        pending_unbounded_lock = Some(pending);
+        maint_unbounded_lock = Some(maint);
     } else {
+        // Open with `write: true` so exclusive `try_lock()` succeeds on Windows `LockFileEx`
+        // (while still returning `NotFound` -> `InspectionLockMissing` when `.lock` is absent).
         let inspection_lock =
-            match crate::open::open_regular_file_nofollow(&inspection_lock_path, false, false) {
+            match crate::open::open_regular_file_nofollow(&inspection_lock_path, true, false) {
                 Ok(file) => file,
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                     return Err(data_plane_inspection_error(
@@ -485,7 +491,21 @@ pub fn inspect_data_plane_integrity(
                 ));
             }
         }
+        // Canonical order `.lock -> .rlock`: exclude active cross-process RO readers
+        // while preserving `InspectionLockMissing` when `.lock` is absent.
+        let inspection_rlock =
+            acquire_rlock_exclusive(&canonical_path).map_err(|err| match err {
+                EngineOpenError::DatabaseLocked { .. } => data_plane_inspection_error(
+                    DataPlaneIntegrityErrorReasonV1::InspectionNotQuiescent,
+                    "/dbPath",
+                ),
+                _ => data_plane_inspection_error(
+                    DataPlaneIntegrityErrorReasonV1::InspectionUnavailable,
+                    "/dbPath",
+                ),
+            })?;
         _existing_inspection_lock = Some(inspection_lock);
+        _existing_inspection_rlock = Some(inspection_rlock);
     }
 
     // Under `.lock`, validate all three sidecars are non-symlinks.
@@ -590,6 +610,8 @@ pub fn inspect_data_plane_integrity(
     if let Some(shm) = shm_snapshot {
         let _ = shm.restore();
     }
-    drop(pending_unbounded_lock);
+    drop(_existing_inspection_rlock);
+    drop(_existing_inspection_lock);
+    drop(maint_unbounded_lock);
     run_res
 }

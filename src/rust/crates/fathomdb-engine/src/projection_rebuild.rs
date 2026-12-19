@@ -41,6 +41,7 @@ impl Engine {
     /// + AC-063c.
     #[cfg(feature = "operator")]
     pub fn rebuild_projections(&self) -> Result<RebuildReport, EngineError> {
+        self.require_writable()?;
         let _operation = self.ensure_open()?;
         self.run_rebuild(true, RebuildKind::Projections)
     }
@@ -50,6 +51,7 @@ impl Engine {
     /// `recover --rebuild-vectors` is the surface for vector-only repair.
     #[cfg(feature = "operator")]
     pub fn rebuild_vectors(&self) -> Result<RebuildReport, EngineError> {
+        self.require_writable()?;
         let _operation = self.ensure_open()?;
         self.run_rebuild(false, RebuildKind::Vectors)
     }

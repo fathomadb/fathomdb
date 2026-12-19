@@ -1,7 +1,7 @@
 # Engine architecture policy: reviewed owners, classifications and prohibitions.
 # The gate reads manifest feature closure for the three boundary axes and the
 # eight actual helper cases below. Each feature set covers test/non-test,
-# Linux/non-Linux and debug/release (128 concrete points). New relevant cfg
+# Linux/macOS/Windows and debug/release (192 concrete points). New relevant cfg
 # predicates or edges active at no point fail; ML cases are not a consumer matrix.
 # The governed-module graph follows import/type/explicit dependencies.
 # The item graph follows calls, callable references and Engine fields/methods,
@@ -224,11 +224,13 @@ field explanation_open_nonce telemetry
 field explanation_sequence telemetry
 field evidence_before_resolve_return_hook root
 field evidence_before_sidecar_hook root
+field exclusive_rlock root
 field explicit_debt erasure_queue
 field force_next_commit_failure root
 field graph_evidence_before_resolve_return_hook root
 field graph_expand_rss_baseline_bytes root
 field graph_expand_rss_delta_bytes root
+field is_readonly root
 field lock root
 field managed_connections root
 field maintenance_admission maintenance_admission

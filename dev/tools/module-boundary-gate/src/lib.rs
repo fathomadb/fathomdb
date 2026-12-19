@@ -1815,7 +1815,7 @@ mod tests {
         let space = space();
         assert!(call.configurations.indices().all(|index| {
             let configuration = &space.configurations[index];
-            !configuration.linux || configuration.features.contains("test-hooks")
+            configuration.os != config::TargetOs::Linux || configuration.features.contains("test-hooks")
         }));
         assert!(
             analysis.macros.iter().any(|usage| {

@@ -24,6 +24,7 @@ serde = { version = "1", features = ["derive"] }
 getrandom = "0.3"
 sha2 = "0.11"
 sqlite-vec = { version = "=0.1.9", optional = true }
+tracing = "0.1"
 unicode-segmentation = "1.13"
 
 [target.'cfg(unix)'.dependencies]
@@ -31,7 +32,7 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 dunce = "=1.0.5"
-windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [features]
 cuda-pool-observer = ["fathomdb-embedder/cuda-pool-observer"]
@@ -277,7 +278,6 @@ fathomdb-engine = { path = ".", features = ["test-hooks"] }
 # `dirs::cache_dir()` is the root the embedder loader uses for pinned weights
 # (`<cache>/fathomdb/embedders/`); `nomic_smoke` locates its weights there.
 dirs = "5"
-libc = "0.2"
 proptest = "1"
 rusqlite = { version = "0.41", features = ["bundled", "fallible_uint", "hooks"] }
 serde = { version = "1", features = ["derive"] }
@@ -285,9 +285,16 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.11"
 tempfile = "3"
 
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
 [[test]]
 name = "slice60_store_format"
 required-features = ["operator", "test-hooks"]
+
+[[test]]
+name = "slice20_open_readonly_locking"
+required-features = ["operator"]
 
 [[test]]
 name = "slice40_day2_ops"

@@ -547,6 +547,7 @@ use connection_runtime::{
 };
 
 #[cfg(any(test, feature = "operator"))]
+#[cfg(test)]
 use open::acquire_lock_without_metadata_mutation;
 #[cfg(feature = "operator")]
 use open::{
@@ -643,6 +644,8 @@ pub struct Engine {
     maintenance_admission: Arc<maintenance_admission::Admission>,
     physical_service_gate: Arc<Mutex<()>>,
     physical_maintenance: physical_maintenance::PhysicalMaintenance,
+    is_readonly: bool,
+    exclusive_rlock: Mutex<Option<File>>,
     lock: Mutex<Option<File>>,
     connection: Arc<Mutex<Option<Connection>>>,
     reader_pool: ReaderWorkerPool,
@@ -773,6 +776,21 @@ impl Engine {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Return `true` iff this `Engine` handle was opened via [`Engine::open_readonly`].
+    #[must_use]
+    pub fn is_readonly(&self) -> bool {
+        self.is_readonly
+    }
+
+    /// Centralized write guard enforced at the entry of every mutating `Engine`
+    /// method before touching SQLite (`ADR-0.8.38 #108`).
+    pub(crate) fn require_writable(&self) -> Result<(), EngineError> {
+        if self.is_readonly {
+            return Err(EngineError::ReadOnly);
+        }
+        Ok(())
     }
 
     /// Execute an arbitrary SQL statement on the writer connection through
@@ -1004,6 +1022,16 @@ impl Engine {
                 return Err(error);
             }
         }
+        // Hold `<db>.rlock` exclusively in canonical order (`.lock -> .rlock`) across
+        // BOTH `run_sdk_opt_in_migration_locked` AND `open_with_choice_config_and_create_pre_locked`
+        // with zero unlock/relock gap (`ADR-0.8.38 #108`, Spike A `A3`).
+        let rlock = match crate::open::acquire_rlock_exclusive(&canonical_path) {
+            Ok(file) => file,
+            Err(error) => {
+                pending_lock.cleanup_if_created();
+                return Err(error);
+            }
+        };
         let existing_nonempty = std::fs::symlink_metadata(&canonical_path)
             .is_ok_and(|meta| meta.file_type().is_file() && meta.len() > 0);
         let migration_outcome = if existing_nonempty {
@@ -1015,6 +1043,7 @@ impl Engine {
             ) {
                 Ok(outcome) => Some(outcome),
                 Err(err) => {
+                    drop(rlock);
                     pending_lock.cleanup_if_created();
                     return Err(migration_runner::map_migrate_error_to_open_error(err));
                 }
@@ -1026,6 +1055,7 @@ impl Engine {
         let mut opened = Self::open_with_choice_config_and_create_pre_locked(
             canonical_path,
             pending_lock,
+            Some(rlock),
             choice,
             config,
             create_if_missing,

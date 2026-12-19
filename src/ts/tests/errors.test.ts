@@ -28,6 +28,7 @@ import {
   OpStoreError,
   OverloadedError,
   ProjectionError,
+  ReadOnlyError,
   SchedulerError,
   SchemaValidationError,
   ScopeViolationError,
@@ -67,6 +68,8 @@ const LEAF_CLASSES = [
   CudaPrivateBuildRefusedError,
   // 0.8.32 Slice 20 (WP-20D) — caller-scope boundary denial.
   ScopeViolationError,
+  // 0.8.38 Slice 20 (OPEN-READONLY-CORE) — mutation attempted on a read-only handle.
+  ReadOnlyError,
 ] as const;
 
 test("every leaf class extends FathomDbError", () => {
@@ -238,4 +241,14 @@ test("ScopeViolationError extends FathomDbError as a distinct leaf", () => {
   assert.ok(!(err instanceof InvalidArgumentError));
   assert.ok(!(err instanceof WriteValidationError));
   assert.equal(err.name, "ScopeViolationError");
+});
+
+test("ReadOnlyError extends FathomDbError as a distinct leaf", () => {
+  const err = new ReadOnlyError("engine was opened read-only; mutations are forbidden");
+  assert.ok(err instanceof FathomDbError);
+  assert.ok(!(err instanceof ScopeViolationError));
+  assert.ok(!(err instanceof InvalidArgumentError));
+  assert.ok(!(err instanceof WriteValidationError));
+  assert.equal(err.code, "FDB_READ_ONLY");
+  assert.equal(err.name, "ReadOnlyError");
 });

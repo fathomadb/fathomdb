@@ -951,6 +951,7 @@ impl Engine {
     /// `secure_delete=ON` zeroes freed ordinary/shadow pages; it does not by itself
     /// remove retained FTS terms. Durable root debt fences mutation until complete.
     pub fn purge(&self, logical_id: &str) -> Result<(), EngineError> {
+        self.require_writable()?;
         let _operation = self.ensure_open()?;
         let write_scope = self.scope_predicate().require_write_scope("purge")?.to_string();
         self.require_autonomous_erasure()?;
@@ -1371,6 +1372,7 @@ impl Engine {
     /// reserved `source_id`; [`EngineError::ErasureIncomplete`] if the erasure
     /// could not be completed at rest (see [`Engine::complete_erasure_at_rest`]).
     pub fn erase_source(&self, source_id: &str) -> Result<ExciseReport, EngineError> {
+        self.require_writable()?;
         let _operation = self.ensure_open()?;
         let write_scope = self.scope_predicate().require_write_scope("erase_source")?.to_string();
         self.require_autonomous_erasure()?;
@@ -1400,6 +1402,7 @@ impl Engine {
     /// batch exceeds `MAX_TARGET_CURSORS` (`stage == "physical_admission"`) or
     /// physical completion at rest could not finish.
     pub fn erase_sources(&self, source_ids: &[&str]) -> Result<ExciseReport, EngineError> {
+        self.require_writable()?;
         let _operation = self.ensure_open()?;
         let write_scope = self.scope_predicate().require_write_scope("erase_sources")?.to_string();
         self.require_autonomous_erasure()?;
@@ -1523,6 +1526,7 @@ impl Engine {
     /// `_engine:*` substrate, which the governed SDK verb refuses.
     #[cfg(feature = "operator")]
     pub fn excise_source(&self, source_id: &str) -> Result<ExciseReport, EngineError> {
+        self.require_writable()?;
         self.require_autonomous_erasure()?;
         if source_id.is_empty() {
             let _operation = self.ensure_open()?;
@@ -2604,6 +2608,7 @@ impl Engine {
         collection: &str,
         record_key: &str,
     ) -> Result<ExciseRecordReport, EngineError> {
+        self.require_writable()?;
         let _operation = self.ensure_open()?;
         if collection.is_empty() || record_key.is_empty() {
             return Err(EngineError::WriteValidation);

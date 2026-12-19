@@ -933,7 +933,7 @@ pub fn compact_offline(
     }
 
     // All preflights passed: initialize `.lock` while holding `.rlock` exclusively and open RW.
-    let (_lock, _rlock) = maint_lock.initialize()?;
+    let _initialized_lock = maint_lock.initialize()?;
     let conn = Connection::open_with_flags(
         sqlite_uri(&canonical_path, "mode=rw"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE

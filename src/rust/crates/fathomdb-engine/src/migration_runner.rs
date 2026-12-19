@@ -2063,7 +2063,7 @@ pub fn restore_migration_backup(
         }
     };
 
-    let (_lock, _rlock) =
+    let _initialized_lock =
         maint_lock.initialize().map_err(|err| map_open_error_for_migrate(err, SCHEMA_VERSION))?;
 
     // Unlink stale sidecars under `.lock` BEFORE atomically renaming the verified

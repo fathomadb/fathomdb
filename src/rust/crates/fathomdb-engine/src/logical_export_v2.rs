@@ -2972,7 +2972,7 @@ pub fn import_logical_archive_v2(
     let _ = sync_dir_best_effort(&canon_new_parent);
 
     // 5. Initialize `.lock` AFTER rename succeeds so offline `doctor data-plane-integrity` passes.
-    let (_lock_file, _rlock_file) = maint_lock.initialize().map_err(|err| {
+    let _initialized_lock = maint_lock.initialize().map_err(|err| {
         LogicalExportV2Error::new(
             LogicalExportV2ErrorCode::DatabaseInvalid,
             format!("initialize target database lock after promote: {err}"),

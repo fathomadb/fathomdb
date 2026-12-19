@@ -2,6 +2,7 @@ use super::*;
 use crate::errors::map_open_sqlite_error;
 use crate::open::{
     acquire_rlock_exclusive, read_only_sqlite_uri, sqlite_uri, ExclusiveMaintenanceLock,
+    InitializedMaintenanceLock,
 };
 
 /// Open an engine for operator-only inspection (`doctor check-integrity`) or
@@ -85,7 +86,7 @@ pub fn recover_truncate_wal(
 fn open_recovery_connection(
     requested_path: PathBuf,
     allow_malformed_wal: bool,
-) -> Result<(Connection, (File, File), bool), EngineOpenError> {
+) -> Result<(Connection, InitializedMaintenanceLock, bool), EngineOpenError> {
     let canonical_path = canonical_database_path(&requested_path)?;
     validate_recovery_database_file(&canonical_path)?;
 
@@ -457,8 +458,10 @@ pub fn inspect_data_plane_integrity(
             })?;
         maint_unbounded_lock = Some(maint);
     } else {
+        // Open with `write: true` so exclusive `try_lock()` succeeds on Windows `LockFileEx`
+        // (while still returning `NotFound` -> `InspectionLockMissing` when `.lock` is absent).
         let inspection_lock =
-            match crate::open::open_regular_file_nofollow(&inspection_lock_path, false, false) {
+            match crate::open::open_regular_file_nofollow(&inspection_lock_path, true, false) {
                 Ok(file) => file,
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                     return Err(data_plane_inspection_error(

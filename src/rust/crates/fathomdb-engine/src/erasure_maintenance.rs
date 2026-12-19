@@ -221,10 +221,10 @@ impl Engine {
         self: &Arc<Self>,
         acquisition_wait_ms: u64,
     ) -> Result<ErasureMaintenance, EngineError> {
+        self.require_writable()?;
         if self.closed.load(Ordering::Acquire) {
             return Err(EngineError::Closing);
         }
-        self.require_writable()?;
         if self.physical_policy != PhysicalErasurePolicy::ExplicitMaintenance {
             return Err(EngineError::Maintenance(MaintenanceError::PolicyMismatch));
         }

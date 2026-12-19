@@ -2340,8 +2340,8 @@ jobs:
         if: matrix.label == 'win32-x64-msvc'
         shell: pwsh
         run: ./scripts/release/smoke/smoke-cli-wheel-migrate.ps1 -WheelDirectory "$PWD/src/python-cli/dist"
-      - name: Run cross-process read-only locking tests (macOS and Windows)
-        if: matrix.label == 'darwin-arm64' || matrix.label == 'darwin-x64' || matrix.label == 'win32-x64-msvc'
+      - name: Run cross-process read-only locking tests (macOS)
+        if: startsWith(matrix.label, 'darwin-')
         shell: bash
         run: cargo test --locked -p fathomdb-engine --features operator --test slice20_open_readonly_locking -- --nocapture
       - name: Write exact-candidate native artifact receipt

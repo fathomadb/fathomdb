@@ -571,13 +571,8 @@ impl PendingDatabaseLock {
         {
             if self.created {
                 if let Some(file) = self.file.as_ref() {
-                    let deleted = windows_unlink_locked_file(file, &self.lock_path);
+                    let _ = windows_unlink_locked_file(file, &self.lock_path);
                     self.created = false;
-                    let _ = self.file.take();
-                    if !deleted {
-                        let _ = std::fs::remove_file(&self.lock_path);
-                    }
-                    return;
                 }
             }
             let _ = self.file.take();
@@ -742,7 +737,8 @@ fn detect_network_filesystem(path: &Path) -> Option<&'static str> {
         if unsafe { libc::statfs(c_path.as_ptr(), &mut stat) } != 0 {
             return None;
         }
-        let f_type = stat.f_type as u64;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let f_type = stat.f_type as u32;
         return match f_type {
             0x6969 => Some("nfs"),
             0x517b => Some("smb"),
@@ -787,8 +783,7 @@ fn detect_network_filesystem(path: &Path) -> Option<&'static str> {
         let raw = path.to_string_lossy();
         let is_unc =
             (raw.starts_with(r"\\") && !raw.starts_with(r"\\?\") && !raw.starts_with(r"\\.\"))
-                || raw.starts_with(r"\\?\UNC\")
-                || raw.starts_with(r"\\?\unc\");
+                || raw.get(..8).is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\UNC\"));
         if is_unc {
             return Some("unc");
         }
@@ -807,6 +802,16 @@ fn detect_network_filesystem(path: &Path) -> Option<&'static str> {
     }
     #[allow(unreachable_code)]
     None
+}
+
+/// Held exclusive maintenance locks after `.lock` has been initialized.
+///
+/// Field declaration order guarantees `_rlock` is dropped strictly before `_lock`
+/// (exact reverse of canonical acquisition order `<db>.lock -> <db>.rlock`).
+#[allow(dead_code)]
+pub(crate) struct InitializedMaintenanceLock {
+    _rlock: File,
+    _lock: File,
 }
 
 /// Exclusive maintenance lock enforcing canonical order `<db>.lock -> <db>.rlock`.
@@ -835,31 +840,20 @@ impl ExclusiveMaintenanceLock {
 
     /// Acquire canonical `.lock -> .rlock` exclusively, returning `Ok(None)` only
     /// when opening/creating `.lock` or `.rlock` genuinely fails with `EACCES`/`EROFS`
-    /// (read-only directory or read-only sidecar). Never unlinks a lockfile while unlocked.
+    /// (read-only directory or read-only sidecar, after bounded Windows delete-pending
+    /// retries). Never unlinks a lockfile while unlocked.
     pub(crate) fn acquire_or_ro_dir(
         canonical_path: &Path,
     ) -> Result<Option<Self>, EngineOpenError> {
         let lp = lock_path(canonical_path);
-        let (lock_file, created) = match open_regular_file_nofollow_inner(&lp, true, true, true) {
-            Ok(file) => (file, true),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                match open_regular_file_nofollow_inner(&lp, true, false, false) {
-                    Ok(file) => (file, false),
-                    Err(open_err) if is_readonly_or_permission_error(&open_err) => {
-                        return Ok(None);
-                    }
-                    Err(_) => {
-                        return Err(EngineOpenError::Io {
-                            message: "could not open database lock file (symlink or non-regular file refused)"
-                                .to_string(),
-                        });
-                    }
-                }
-            }
+        let (lock_file, created) = match open_lock_file_with_retry(&lp) {
+            Ok(pair) => pair,
             Err(error) if is_readonly_or_permission_error(&error) => return Ok(None),
             Err(_) => {
                 return Err(EngineOpenError::Io {
-                    message: "could not open database lock file".to_string(),
+                    message:
+                        "could not open database lock file (symlink or non-regular file refused)"
+                            .to_string(),
                 });
             }
         };
@@ -930,17 +924,29 @@ impl ExclusiveMaintenanceLock {
         &mut self.pending_lock
     }
 
-    pub(crate) fn initialize(mut self) -> Result<(File, File), EngineOpenError> {
+    pub(crate) fn initialize(mut self) -> Result<InitializedMaintenanceLock, EngineOpenError> {
         self.pending_lock.initialize_in_place()?;
         let lock =
             self.pending_lock.file.take().expect("initialized database lock retains its file");
-        Ok((lock, self._rlock))
+        Ok(InitializedMaintenanceLock { _rlock: self._rlock, _lock: lock })
     }
 
     pub(crate) fn cleanup_if_created(self) {
         let Self { _rlock, pending_lock } = self;
         drop(_rlock);
         pending_lock.cleanup_if_created();
+    }
+}
+
+/// Ensure the 0-byte `<db>.rlock` sidecar exists after a writable open has passed
+/// admission (never unlinked). Allows subsequent `open_readonly` readers to take the
+/// fast shared-lock path without contending on `.lock`.
+fn ensure_rlock_exists(canonical_path: &Path) {
+    let rlock = rlock_path(canonical_path);
+    match open_regular_file_nofollow(&rlock, true, true) {
+        Ok(file) => drop(file),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(_) => {}
     }
 }
 
@@ -975,14 +981,15 @@ pub(crate) fn acquire_rlock_exclusive(canonical_path: &Path) -> Result<File, Eng
 }
 
 /// Non-destructively attempt to acquire an exclusive lock on `<db>.rlock` ONLY if it
-/// already exists. Never creates `<db>.rlock`. Returns:
-/// - `Ok(Some(file))`: `.rlock` exists and we hold it exclusively (zero active RO readers).
-/// - `Ok(None)`: `.rlock` does not exist (zero active FathomDB RO readers).
-/// - `Err(true)`: `.rlock` exists and is currently held shared/exclusively (`WouldBlock`).
-/// - `Err(false)`: other I/O error.
+/// already exists (opened with `write: true` so Windows `LockFileEx` succeeds). Never
+/// creates or unlinks `<db>.rlock`.
+///
+/// Pairing this with `acquire_rlock_shared`'s Dekker `.lock` probe on first-time `.rlock`
+/// creation eliminates the TOCTOU window while preserving zero-artifact refusal on
+/// legacy databases that have no `.rlock` yet.
 fn try_lock_existing_rlock_exclusive(canonical_path: &Path) -> Result<Option<File>, bool> {
     let rlock = rlock_path(canonical_path);
-    let file = match open_regular_file_nofollow(&rlock, false, false) {
+    let file = match open_regular_file_nofollow(&rlock, true, false) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(false),
@@ -1077,11 +1084,13 @@ pub(crate) fn acquire_rlock_shared(
     canonical_path: &Path,
 ) -> Result<ReadOnlyLockAcquisition, EngineOpenError> {
     let rlock = rlock_path(canonical_path);
+    let mut created_rlock = false;
     let file = match open_regular_file_nofollow(&rlock, false, false) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             match open_regular_file_nofollow(&rlock, true, true) {
                 Ok(created) => {
+                    created_rlock = true;
                     // Drop the write-creating handle and reopen `O_RDONLY` so the held
                     // descriptor carries no write permission (`.rlock` is never unlinked).
                     drop(created);
@@ -1125,7 +1134,26 @@ pub(crate) fn acquire_rlock_shared(
     };
 
     match file.try_lock_shared() {
-        Ok(()) => Ok(ReadOnlyLockAcquisition::Shared(file)),
+        Ok(()) => {
+            // Dekker barrier closing the `P0-1` TOCTOU window when `.rlock` did not exist:
+            // if a writer already holds `.lock` exclusively before creating `.rlock` (e.g.
+            // during pre-admission `ShmSnapshot`), refuse opening SQLite rather than racing
+            // `-shm` restoration. Once `.rlock` exists, subsequent opens skip this probe and
+            // coexist concurrently with any live writer.
+            if created_rlock {
+                let lp = lock_path(canonical_path);
+                if let Ok(lock_file) = open_regular_file_nofollow(&lp, false, false) {
+                    if matches!(lock_file.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock))
+                    {
+                        drop(file);
+                        return Err(EngineOpenError::DatabaseLocked {
+                            holder_pid: read_holder_pid(&lp),
+                        });
+                    }
+                }
+            }
+            Ok(ReadOnlyLockAcquisition::Shared(file))
+        }
         Err(std::fs::TryLockError::WouldBlock) => Err(EngineOpenError::DatabaseLocked {
             holder_pid: read_holder_pid(&lock_path(canonical_path)),
         }),
@@ -1135,27 +1163,19 @@ pub(crate) fn acquire_rlock_shared(
     }
 }
 
-pub(crate) fn acquire_lock_without_metadata_mutation(
-    path: &Path,
-) -> Result<PendingDatabaseLock, EngineOpenError> {
-    let lock_path = lock_path(path);
+/// Shared `.lock` open helper with bounded retries on Windows transient delete-pending
+/// `PermissionDenied` windows (preventing false RO-dir fallback or spurious open failures).
+fn open_lock_file_with_retry(lock_path: &Path) -> Result<(File, bool), std::io::Error> {
     #[cfg(windows)]
     let mut attempts = 0u8;
     // Retries on Windows delete-pending PermissionDenied.
     #[allow(clippy::never_loop)]
-    let (file, created) = loop {
-        match open_regular_file_nofollow_inner(&lock_path, true, true, true) {
-            Ok(file) => break (file, true),
+    loop {
+        match open_regular_file_nofollow_inner(lock_path, true, true, true) {
+            Ok(file) => return Ok((file, true)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let file =
-                    open_regular_file_nofollow_inner(&lock_path, true, false, false).map_err(
-                        |_| EngineOpenError::Io {
-                            message:
-                                "could not open database lock file (symlink or non-regular file refused)"
-                                    .to_string(),
-                        },
-                    )?;
-                break (file, false);
+                let file = open_regular_file_nofollow_inner(lock_path, true, false, false)?;
+                return Ok((file, false));
             }
             #[cfg(windows)]
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied && attempts < 5 => {
@@ -1165,13 +1185,20 @@ pub(crate) fn acquire_lock_without_metadata_mutation(
                 std::thread::sleep(Duration::from_millis(2));
                 continue;
             }
-            Err(_) => {
-                return Err(EngineOpenError::Io {
-                    message: "could not open database lock file".to_string(),
-                });
-            }
+            Err(error) => return Err(error),
         }
-    };
+    }
+}
+
+pub(crate) fn acquire_lock_without_metadata_mutation(
+    path: &Path,
+) -> Result<PendingDatabaseLock, EngineOpenError> {
+    let lock_path = lock_path(path);
+    let (file, created) =
+        open_lock_file_with_retry(&lock_path).map_err(|_| EngineOpenError::Io {
+            message: "could not open database lock file (symlink or non-regular file refused)"
+                .to_string(),
+        })?;
     let pending = PendingDatabaseLock { file: Some(file), lock_path: lock_path.clone(), created };
 
     match pending.file.as_ref().expect("pending database lock retains its file").try_lock() {
@@ -1890,6 +1917,9 @@ impl Engine {
                 return Err(report_preopen_error(error));
             }
         };
+        if bootstrap_rlock.is_none() {
+            ensure_rlock_exists(&canonical_path);
+        }
         #[cfg(any(test, feature = "test-hooks"))]
         let managed_connections = Arc::new(ManagedConnectionRegistry::default());
         #[cfg(feature = "migration-test-hooks")]
@@ -2385,7 +2415,10 @@ impl Engine {
                 if !immutable {
                     match conn.query_row("PRAGMA application_id", [], |row| row.get::<_, i64>(0)) {
                         Ok(_) => (conn, rc),
-                        Err(err) if is_ro_dir_sqlite_open_error(&err) => {
+                        Err(err)
+                            if is_ro_dir_sqlite_open_error(&err)
+                                && is_parent_dir_or_rlock_readonly(&canonical_path) =>
+                        {
                             drop(conn);
                             check_ro_dir_immutable_preconditions(&canonical_path)?;
                             immutable = true;
@@ -2401,7 +2434,11 @@ impl Engine {
                     (conn, rc)
                 }
             }
-            Err(err) if !immutable && is_ro_dir_sqlite_open_error(&err) => {
+            Err(err)
+                if !immutable
+                    && is_ro_dir_sqlite_open_error(&err)
+                    && is_parent_dir_or_rlock_readonly(&canonical_path) =>
+            {
                 check_ro_dir_immutable_preconditions(&canonical_path)?;
                 immutable = true;
                 rlock_file = None;
@@ -3821,10 +3858,36 @@ fn is_ro_dir_sqlite_open_error(error: &rusqlite::Error) -> bool {
     let Some(sqlite) = error.sqlite_error() else {
         return false;
     };
-    sqlite.extended_code == SQLITE_READONLY_DIRECTORY
-        || sqlite.extended_code == SQLITE_CANTOPEN
-        || sqlite.code == rusqlite::ffi::ErrorCode::CannotOpen
-        || sqlite.code == rusqlite::ffi::ErrorCode::ReadOnly
+    sqlite.extended_code == SQLITE_READONLY_DIRECTORY || sqlite.extended_code == SQLITE_CANTOPEN
+}
+
+/// Confirm that either `<db>.rlock` cannot be opened writable or the parent directory
+/// is read-only before dropping `.rlock` into the gated `immutable=1` fallback.
+/// Prevents a read-only (`0444`) or unreadable DB file in a writable directory from
+/// silently bypassing `.rlock`.
+fn is_parent_dir_or_rlock_readonly(canonical_path: &Path) -> bool {
+    let rlock_unwritable =
+        match open_regular_file_nofollow(&rlock_path(canonical_path), true, false) {
+            Ok(_) => false,
+            Err(err) => is_readonly_or_permission_error(&err),
+        };
+    if rlock_unwritable {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        if let Some(parent) = canonical_path.parent() {
+            if let Ok(c_parent) = CString::new(parent.as_os_str().as_bytes()) {
+                if unsafe { libc::access(c_parent.as_ptr(), libc::W_OK) } != 0 {
+                    let err = std::io::Error::last_os_error();
+                    return is_readonly_or_permission_error(&err);
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Strictly read-only embedder profile validation for [`Engine::open_readonly`].
@@ -3882,11 +3945,13 @@ fn validate_embedder_profile_readonly(
         Some(bytes) => {
             let expected_len = (dimension as usize).saturating_mul(4);
             if bytes.len() != expected_len {
-                let effective_supplied = supplied.cloned().unwrap_or_else(|| stored.clone());
-                return Err(EngineOpenError::EmbedderIdentityMismatch {
-                    stored,
-                    supplied: effective_supplied,
-                });
+                if let Some(supplied) = supplied {
+                    return Err(EngineOpenError::EmbedderIdentityMismatch {
+                        stored,
+                        supplied: supplied.clone(),
+                    });
+                }
+                return Err(drift());
             }
             for chunk in bytes.chunks_exact(4) {
                 let v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);

@@ -525,7 +525,12 @@ fn s20_p0_1_non_clobbering_shm_under_live_ro_reader_during_writer_open() {
 // 3. Complete Offline Exclusive Ops Exclusion Matrix & Contention Hammer
 // ============================================================================
 
-fn assert_all_offline_exclusive_ops_refused(db: &Path, backup_dir: &Path, archive_dir: &Path) {
+fn assert_all_offline_exclusive_ops_refused(
+    db: &Path,
+    backup_dir: &Path,
+    archive_dir: &Path,
+    label: &str,
+) {
     // 1. migrate_to_current
     let mig_err = migrate_to_current(db, backup_dir, true).unwrap_err();
     assert_eq!(mig_err.code, MigrateErrorCode::LockHeld, "migrate_to_current: {mig_err:?}");
@@ -612,7 +617,7 @@ fn assert_all_offline_exclusive_ops_refused(db: &Path, backup_dir: &Path, archiv
     );
 
     // 9a. writable export_logical_archive_v2
-    let exp_out = archive_dir.join(format!("exp_{}.tar.gz", Instant::now().elapsed().as_nanos()));
+    let exp_out = archive_dir.join(format!("exp_{label}.tar.gz"));
     let exp_err =
         export_logical_archive_v2(db, &exp_out, LogicalExportV2Options::default()).unwrap_err();
     assert_eq!(
@@ -641,7 +646,7 @@ fn s20_offline_exclusive_ops_refused_under_active_writer_or_ro_reader_and_hammer
     let mut writer = ChildGuard::new(spawn_child_helper("_s20_child_hold_writer", &db, None, None));
     let mut writer_out = BufReader::new(writer.as_mut().stdout.take().unwrap());
     let _ = read_line_with_marker(&mut writer_out, "READY_WRITER");
-    assert_all_offline_exclusive_ops_refused(&db, &backup_dir, &archive_dir);
+    assert_all_offline_exclusive_ops_refused(&db, &backup_dir, &archive_dir, "writer");
     {
         let stdin = writer.as_mut().stdin.as_mut().unwrap();
         writeln!(stdin, "QUIT").unwrap();
@@ -653,7 +658,7 @@ fn s20_offline_exclusive_ops_refused_under_active_writer_or_ro_reader_and_hammer
     let mut ro = ChildGuard::new(spawn_child_helper("_s20_child_hold_ro_reader", &db, None, None));
     let mut ro_out = BufReader::new(ro.as_mut().stdout.take().unwrap());
     let _ = read_line_with_marker(&mut ro_out, "READY_RO");
-    assert_all_offline_exclusive_ops_refused(&db, &backup_dir, &archive_dir);
+    assert_all_offline_exclusive_ops_refused(&db, &backup_dir, &archive_dir, "reader");
     {
         let stdin = ro.as_mut().stdin.as_mut().unwrap();
         writeln!(stdin, "QUIT").unwrap();
@@ -1082,6 +1087,66 @@ fn s20_ro_directory_immutable_fallback_matrix() {
         );
         drop(lock_file);
     }
+
+    // Subcase 5 (P1-4): Clean DB in 0555 RO dir with a PRE-EXISTING `.rlock` file
+    // (lazy SQLITE_READONLY_DIRECTORY / SQLITE_CANTOPEN on PRAGMA application_id)
+    // -> confirms RO dir and enters gated `immutable=1` fallback with 0 byte delta.
+    {
+        let outer = TempDir::new().unwrap();
+        let ro_dir = outer.path().join("ro_preexisting_rlock");
+        fs::create_dir_all(&ro_dir).unwrap();
+        let db = ro_dir.join("pre_rlock.sqlite");
+        seed_db(&db, 2);
+        let _ = fs::remove_file(sidecar(&db, "-wal"));
+        let _ = fs::remove_file(sidecar(&db, "-shm"));
+        assert!(
+            sidecar(&db, ".rlock").exists(),
+            "seed_db must leave pre-existing .rlock in place for P1-4 test"
+        );
+        let hashes_before = snapshot_db_hashes(&db);
+
+        let _restore = RestoreDirMode(ro_dir.clone());
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let opened = Engine::open_readonly(&db)
+            .expect("0555 RO dir with pre-existing .rlock must enter immutable=1 fallback");
+        let rows = opened.engine.read_list("doc", &[], 10, &ReadView::default()).unwrap();
+        assert_eq!(rows.len(), 2);
+        opened.engine.close().unwrap();
+        assert_eq!(snapshot_db_hashes(&db), hashes_before);
+    }
+
+    // Subcase 6 (P1-4 negative): `chmod 0444` DB file in a WRITABLE directory must NOT
+    // drop `.rlock` into `immutable=1` — it stays on `mode=ro` holding `.rlock` (proved
+    // by `compact_offline` returning `DatabaseLocked`).
+    {
+        let outer = TempDir::new().unwrap();
+        let rw_dir = outer.path().join("rw_dir_ro_file");
+        fs::create_dir_all(&rw_dir).unwrap();
+        let db = rw_dir.join("ro_file.sqlite");
+        seed_db(&db, 2);
+        let _ = fs::remove_file(sidecar(&db, "-wal"));
+        let _ = fs::remove_file(sidecar(&db, "-shm"));
+
+        struct RestoreFileMode(PathBuf);
+        impl Drop for RestoreFileMode {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o644));
+            }
+        }
+        let _restore_file = RestoreFileMode(db.clone());
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o444)).unwrap();
+
+        let opened =
+            Engine::open_readonly(&db).expect("0444 DB in writable dir must open via mode=ro");
+        assert!(
+            matches!(compact_offline(&db, 8), Err(EngineOpenError::DatabaseLocked { .. })),
+            "0444 DB in writable dir must retain .rlock (never drop into immutable=1)"
+        );
+        let rows = opened.engine.read_list("doc", &[], 10, &ReadView::default()).unwrap();
+        assert_eq!(rows.len(), 2);
+        opened.engine.close().unwrap();
+    }
 }
 
 // ============================================================================
@@ -1114,6 +1179,12 @@ fn s20_zero_footprint_symlink_refusal_and_sigkill_recovery() {
         symlink(&decoy, &rlock_path).unwrap();
         let err = Engine::open_readonly(&db_rlock).unwrap_err();
         assert!(matches!(err, EngineOpenError::Io { .. }), "symlink .rlock must fail: {err:?}");
+        // Offline exclusive ops must also refuse symlink `.rlock`.
+        let compact_sym_err = compact_offline(&db_rlock, 8).unwrap_err();
+        assert!(
+            matches!(compact_sym_err, EngineOpenError::Io { .. }),
+            "offline exclusive op must refuse symlink .rlock: {compact_sym_err:?}"
+        );
 
         // Symlink on `.lock` refused on writer open.
         let db_lock = dir.path().join("sym_lock.sqlite");
@@ -1192,6 +1263,15 @@ fn s20_cross_process_cache_coherence_on_open_readonly() {
         vis_before.generation,
         vis_after.generation
     );
+    // Before RO refreshes `read_projection_generation_status()`, its cached
+    // `StoredHeadCoverage` token must immediately invalidate to `Unavailable(StateChanged)`
+    // after the external writer commit (no stale `Available` returned).
+    let status_before_refresh = ro.engine.read_projection_status().unwrap();
+    assert!(
+        matches!(status_before_refresh.vector_coverage, StoredHeadCoverageV1::Unavailable { .. }),
+        "RO StoredHeadCoverage must invalidate after external writer commit, got {:?}",
+        status_before_refresh.vector_coverage
+    );
     let frozen_after = ro.engine.freeze_read_context(&read_ctx).unwrap();
     assert_ne!(frozen_after.token, frozen_before.token);
     let gen_after = ro.engine.read_projection_generation_status().unwrap();
@@ -1201,15 +1281,16 @@ fn s20_cross_process_cache_coherence_on_open_readonly() {
         "RO projection generation boundary must reflect external commit"
     );
 
-    // P1-5: Non-visibility-triggered commit (inserting into `_fathomdb_projection_terminal`
+    // P1-5: Non-visibility-triggered commit (inserting into `operational_mutations`
     // without touching visibility-triggered tables). First warm RO reader pool with a search.
     let hits = ro.engine.search("external-visibility-commit").unwrap();
     assert!(!hits.results.is_empty());
 
-    // Commit a non-visibility-triggered operational_mutations row from the writer AND
-    // mark the new node cursor as failed in `_fathomdb_projection_terminal` out-of-band
-    // (neither bumps `_fathomdb_read_visibility_state.generation`), then verify the RO
-    // handle observes the updated `failed_count` via `PRAGMA main.data_version`!
+    // Create an operational collection and seed one row from the writer, then perform an
+    // out-of-band `INSERT INTO operational_mutations(..., write_cursor = 9999)` that does
+    // not advance `_fathomdb_read_visibility_state.generation`, and verify that the RO
+    // handle observes the updated `observed_boundary == 9999` across ReaderWorker slots
+    // via `PRAGMA main.data_version` (skipping startup cache seeding on `open_readonly`).
     writer
         .engine
         .write(&[PreparedWrite::AdminSchema {
@@ -1263,20 +1344,60 @@ fn s20_cross_process_cache_coherence_on_open_readonly() {
         "RO ProjectionGenerationStatusCache must observe external non-visibility commit, got {gen_after_nonvis:?}"
     );
 
-    // Verify `read_projection_status()` reflects state change cleanly (`StoredHeadCoverage`).
-    let status_after = ro.engine.read_projection_status().unwrap();
-    assert!(matches!(
-        status_after.vector_coverage,
-        StoredHeadCoverageV1::Available { .. } | StoredHeadCoverageV1::Unavailable { .. }
-    ));
+    // Exercise multiple concurrent ReaderWorker-pool slots on the same RO handle after
+    // a second external non-visibility-triggered commit (`write_cursor = 10042`), proving
+    // every pooled reader worker observes fresh SQLite `data_version` (zero stale startup
+    // cache seed from `ReaderWorkerPool::new_readonly`).
+    {
+        let ext = Connection::open(&db).unwrap();
+        ext.execute(
+            "INSERT INTO operational_mutations(collection_name, record_key, op_kind, payload_json, schema_id, write_cursor, scope)
+             VALUES ('non_vis_ops', 'k3', 'append', '{\"step\":3}', NULL, 10042, '')",
+            [],
+        )
+        .unwrap();
+    }
+    let ro_shared = std::sync::Arc::new(ro.engine);
+    let mut workers = Vec::new();
+    for _ in 0..8 {
+        let eng = std::sync::Arc::clone(&ro_shared);
+        workers.push(std::thread::spawn(move || {
+            let gen = eng.read_projection_generation_status().unwrap();
+            assert_eq!(
+                gen.observed_boundary, 10042,
+                "every ReaderWorker slot must observe fresh observed_boundary=10042"
+            );
+            let ops_slot = eng.read_collection("non_vis_ops", None, 10).unwrap();
+            assert_eq!(ops_slot.len(), 3);
+        }));
+    }
+    for w in workers {
+        w.join().unwrap();
+    }
+    let ro_engine = std::sync::Arc::try_unwrap(ro_shared).expect("sole Arc owner after join");
+
+    // Verify `read_projection_status()` matches the live writer's `StoredHeadCoverage`
+    // verbatim once both have refreshed their generation status.
+    let _ = writer.engine.read_projection_generation_status().unwrap();
+    let status_after = ro_engine.read_projection_status().unwrap();
+    let writer_status = writer.engine.read_projection_status().unwrap();
+    assert!(
+        matches!(status_after.vector_coverage, StoredHeadCoverageV1::Available { .. }),
+        "refreshed RO StoredHeadCoverage must be Available, got {:?}",
+        status_after.vector_coverage
+    );
+    assert_eq!(
+        status_after.vector_coverage, writer_status.vector_coverage,
+        "RO StoredHeadCoverage must match live writer's coverage"
+    );
 
     // Verify `pending_erasures()` on open_readonly matches the live writer's view verbatim.
     assert_eq!(
-        ro.engine.pending_erasures().unwrap(),
+        ro_engine.pending_erasures().unwrap(),
         writer.engine.pending_erasures().unwrap(),
         "RO pending_erasures must match writer's live view"
     );
 
-    ro.engine.close().unwrap();
+    ro_engine.close().unwrap();
     writer.engine.close().unwrap();
 }

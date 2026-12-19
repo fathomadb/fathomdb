@@ -63,10 +63,11 @@
         10
       ],
       "status": "LANDED",
-      "sha": "ada99d55a",
+      "sha": "2448e86a9",
       "design_refs": [
         "dev/plans/0.8.38/plan.md",
         "dev/plans/0.8.38/slice-20/plan.md",
+        "dev/plans/0.8.38/slice-20/carbon-review.md",
         "dev/adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md",
         "dev/plans/0.8.38/research/spike-a-lock-protocol.md"
       ]
@@ -201,7 +202,7 @@
   "publish_gate": {
     "status": "NOT_STARTED",
     "publication_authorized": false,
-    "scope": "Slices 10 and 20 landed on dev/0.8.38 (with Carbon Medium hardening pass active prior to Slice 30). Tag/registry/Pages publication remains held until explicit release-publish-gate authorization."
+    "scope": "Slices 10 and 20 (including Carbon Medium hardening pass at 2448e86a9) landed on dev/0.8.38; ready for post-10+20 coordinator rotation into Slices 30 + 40. Tag/registry/Pages publication remains held until explicit release-publish-gate authorization."
   },
   "release_readiness": {
     "status": "GATE1_APPROVED_EXECUTION_READY",

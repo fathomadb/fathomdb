@@ -37,6 +37,10 @@ grep -q -- 'slice40_status_cache' <<<"$dry_out" || {
   printf 'FAIL [dry-run target]: missing slice40_status_cache in:\n%s\n' "$dry_out" >&2
   exit 1
 }
+grep -q -- 'slice20_open_readonly_locking' <<<"$dry_out" || {
+  printf 'FAIL [dry-run target]: missing slice20_open_readonly_locking in:\n%s\n' "$dry_out" >&2
+  exit 1
+}
 printf 'PASS dry-run prints 2-core taskset concurrency targets\n'
 
 # Arm 3: --require-taskset fails closed when taskset is unavailable on PATH.

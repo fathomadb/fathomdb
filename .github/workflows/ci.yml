@@ -2031,6 +2031,12 @@ jobs:
           python scripts/release/native-artifact-receipts.py write-wal --candidate-sha "$env:GITHUB_SHA" --wheel $currentWheel --hook-contract "$env:GITHUB_WORKSPACE\scripts\release\smoke\python-test-hooks-v1.json" --command windows-wal-attribution --output "$env:RUNNER_TEMP\slice50-windows-wal-receipt.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Output "slice65_wal installed_wheel_controls=passed" | Tee-Object -FilePath $artifact -Append
+      - name: Run cross-process read-only locking tests (Windows)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo test --locked -p fathomdb-engine --features operator --test slice20_open_readonly_locking -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload cross-process WAL checkpoint diagnostics
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -2334,6 +2340,10 @@ jobs:
         if: matrix.label == 'win32-x64-msvc'
         shell: pwsh
         run: ./scripts/release/smoke/smoke-cli-wheel-migrate.ps1 -WheelDirectory "$PWD/src/python-cli/dist"
+      - name: Run cross-process read-only locking tests (macOS and Windows)
+        if: matrix.label == 'darwin-arm64' || matrix.label == 'darwin-x64' || matrix.label == 'win32-x64-msvc'
+        shell: bash
+        run: cargo test --locked -p fathomdb-engine --features operator --test slice20_open_readonly_locking -- --nocapture
       - name: Write exact-candidate native artifact receipt
         shell: bash
         run: |

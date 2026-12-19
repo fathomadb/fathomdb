@@ -1264,6 +1264,13 @@ impl Engine {
     }
 
     #[napi]
+    pub async fn status(&self) -> Result<EngineStatus> {
+        let engine = Arc::clone(&self.inner);
+        let status = call_engine(move || engine.status()).await?;
+        Ok(EngineStatus::from_rust(status))
+    }
+
+    #[napi]
     pub fn counters(&self) -> Result<CounterSnapshot> {
         let engine = Arc::clone(&self.inner);
         call_engine_sync(move || {

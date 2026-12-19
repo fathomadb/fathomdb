@@ -233,6 +233,8 @@ pub enum DoctorCommand {
     VerifyExport(VerifyExportArgs),
     /// Bounded offline incremental freelist compaction + passive WAL checkpoint (`PR-05`).
     Compact(CompactArgs),
+    /// Read-only live `-wal` growth and persisted erasure-policy health probe (`ADR-0.8.38 #109`).
+    Status(StatusArgs),
 }
 
 /// Argument set for the database-free `doctor gpu` diagnostic.
@@ -520,6 +522,25 @@ pub struct TraceArgs {
     /// Emit machine-readable JSON output.
     #[arg(long)]
     pub json: bool,
+
+    /// Path to the database file to inspect.
+    pub db_path: PathBuf,
+}
+
+/// Per-verb argument set for `doctor status [--json] [--wal-warn-bytes <N>] <DB_PATH>`.
+#[derive(Debug, Args)]
+pub struct StatusArgs {
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    pub json: bool,
+
+    /// WAL byte threshold at or above which `wal_growth_warning` becomes true (default: 64 MiB).
+    #[arg(
+        long = "wal-warn-bytes",
+        value_name = "BYTES",
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    pub wal_warn_bytes: Option<u64>,
 
     /// Path to the database file to inspect.
     pub db_path: PathBuf,

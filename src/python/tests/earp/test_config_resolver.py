@@ -438,6 +438,7 @@ def test_engine_config_has_exactly_the_known_fields() -> None:
         "physical_erasure_policy",
         "scope_policy",
         "sync_mode",
+        "wal_replication_mode",
     }
 
 

@@ -279,6 +279,33 @@ pub(crate) fn run_doctor(cmd: DoctorCommand) -> i32 {
             }
         },
         DoctorCommand::WarmCache(args) => run_doctor_warm_cache(args),
+        DoctorCommand::Status(args) => {
+            let threshold =
+                args.wal_warn_bytes.unwrap_or(fathomdb::DEFAULT_WAL_WARNING_THRESHOLD_BYTES);
+            run_doctor_verb_readonly(&args.db_path, "status", |e| {
+                let st = e.status()?;
+                let wal_growth_warning = st.wal_bytes >= threshold;
+                let status_label = if wal_growth_warning { "warning" } else { "ok" };
+                let policy_str = match e.physical_erasure_policy() {
+                    fathomdb::PhysicalErasurePolicy::Autonomous => "autonomous",
+                    fathomdb::PhysicalErasurePolicy::ExplicitMaintenance => "explicit_maintenance",
+                };
+                Ok((
+                    json!({
+                        "verb": "status",
+                        "status": status_label,
+                        "db_path": args.db_path.to_string_lossy(),
+                        "wal_bytes": st.wal_bytes,
+                        "wal_exists": st.wal_exists,
+                        "wal_warning_threshold_bytes": threshold,
+                        "wal_growth_warning": wal_growth_warning,
+                        "is_readonly": st.is_readonly,
+                        "physical_erasure_policy": policy_str,
+                    }),
+                    CliOutcome::Clean,
+                ))
+            })
+        }
         DoctorCommand::RecomputeMean(args) => {
             run_doctor_verb_exclusive(&args.db_path, "recompute-mean", |e| {
                 e.recompute_mean().map(|r| (recompute_mean_report_json(&r), CliOutcome::Clean))

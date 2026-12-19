@@ -335,6 +335,7 @@ fn doctor_inventory_and_selected_refusal_effects_are_exact() {
             "recompute-mean",
             "reranker-gpu",
             "safe-export",
+            "status",
             "trace",
             "verify-embedder",
             "verify-export",

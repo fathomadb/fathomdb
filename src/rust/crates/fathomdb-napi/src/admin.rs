@@ -61,6 +61,8 @@ pub struct EngineConfig {
     pub physical_erasure_policy: Option<String>,
     /// WAL durability sync mode (`"normal"` or `"full"`).
     pub sync_mode: Option<String>,
+    /// WAL replication coordination mode (`"standard"` or `"external_litestream"`).
+    pub wal_replication_mode: Option<String>,
     pub embedder_pool_size: Option<f64>,
     pub scheduler_runtime_threads: Option<f64>,
     pub provenance_row_cap: Option<f64>,
@@ -225,6 +227,20 @@ impl EngineConfig {
                     "normal" => Ok(fathomdb_engine::SyncMode::Normal),
                     "full" => Ok(fathomdb_engine::SyncMode::Full),
                     _ => Err(invalid_config_string("sync_mode", &raw, "normal or full")),
+                })
+                .transpose()?,
+            wal_replication_mode: self
+                .wal_replication_mode
+                .map(|raw| match raw.as_str() {
+                    "standard" => Ok(fathomdb_engine::WalReplicationMode::Standard),
+                    "external_litestream" => {
+                        Ok(fathomdb_engine::WalReplicationMode::ExternalLitestream)
+                    }
+                    _ => Err(invalid_config_string(
+                        "wal_replication_mode",
+                        &raw,
+                        "standard or external_litestream",
+                    )),
                 })
                 .transpose()?,
             embedder_pool_size: checked_config_number(

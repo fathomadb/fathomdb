@@ -37,6 +37,7 @@ RUST_NON_COMMAND = {
     "engine_instance:record_feedback",
     "engine_instance:set_profiling",
     "engine_instance:set_slow_threshold_ms",
+    "engine_instance:status",
     "engine_instance:vector_equivalence_refusal_count",
     "admin:configure_runtime",
     "package:embed_batch_cls",

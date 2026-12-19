@@ -281,6 +281,9 @@ def test_installed_all_five_values_reach_native_open(tmp_path: Path) -> None:
         ({"sync_mode": "off"}, ValueError),
         ({"sync_mode": "FULL"}, ValueError),
         ({"sync_mode": 2}, ValueError),
+        ({"wal_replication_mode": "litestream"}, ValueError),
+        ({"wal_replication_mode": "STANDARD"}, ValueError),
+        ({"wal_replication_mode": 1}, ValueError),
         ({"unknown": 1}, TypeError),
     ],
 )

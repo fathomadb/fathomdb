@@ -20,6 +20,7 @@ const ENGINE_NON_COMMAND = new Set([
   "recordFeedback",
   "setProfiling",
   "setSlowThresholdMs",
+  "status",
 ]);
 const PACKAGE_NON_COMMAND = new Set([
   "embedBatchCls",

@@ -297,6 +297,10 @@ name = "slice20_open_readonly_locking"
 required-features = ["operator"]
 
 [[test]]
+name = "slice40_stage1_replication_gdpr"
+required-features = ["operator"]
+
+[[test]]
 name = "slice40_day2_ops"
 required-features = ["operator", "test-hooks"]
 

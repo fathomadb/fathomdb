@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use fathomdb_engine::{
     CeWindowOptions, EngineConfig, Filter, GraphSeedMode, Predicate, PropertyPredicate,
     QueryVectorInput, ReadView, ScopePolicy, SearchFilter, SnippetOptions, SyncMode,
-    TraversalDirection, DEFAULT_GRAPH_SEED_K,
+    TraversalDirection, WalReplicationMode, DEFAULT_GRAPH_SEED_K,
 };
 
 use crate::error::Result;
@@ -118,6 +118,13 @@ impl OpenOptions {
     #[must_use]
     pub fn with_sync_mode(mut self, sync_mode: SyncMode) -> Self {
         self.config.sync_mode = Some(sync_mode);
+        self
+    }
+
+    /// Set the WAL replication coordination mode on [`Self::config`] (`ADR-0.8.38 #109`).
+    #[must_use]
+    pub fn with_wal_replication_mode(mut self, mode: WalReplicationMode) -> Self {
+        self.config.wal_replication_mode = Some(mode);
         self
     }
 

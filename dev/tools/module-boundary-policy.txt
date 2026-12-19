@@ -183,6 +183,8 @@ reported unit_tests::visibility_admission_tests
 reported unit_tests::visibility_coalescing_tests
 governed snippet
 governed snippet_query
+reported status
+reported status::tests
 governed structural_state
 reported tc5_benchmark
 reported tc5_benchmark::route_trap_tests

@@ -2,6 +2,8 @@ use std::error::Error;
 use std::fmt::{Display, Formatter};
 use std::sync::Mutex;
 
+use serde::{Deserialize, Serialize};
+
 use super::embed_dispatch::DEFAULT_EMBED_TIMEOUT_MS;
 use super::projection_runtime::PROJECTION_COMMIT_BATCH;
 use super::provenance::DEFAULT_PROVENANCE_ROW_CAP;
@@ -181,6 +183,37 @@ impl SyncMode {
     }
 }
 
+/// Declared Stage 1 single-writer WAL replication coordination mode (`ADR-0.8.38 #109`).
+///
+/// - [`Self::Standard`] (default): FathomDB retains SQLite's standard WAL
+///   autocheckpointing behavior.
+/// - [`Self::ExternalLitestream`]: Opt-in external Litestream WAL shipping mode.
+///   Disables SQLite autocheckpointing (`PRAGMA wal_autocheckpoint = 0`) on both
+///   the primary writer and all projection/runtime connections, retains SQLite's
+///   Option 2 default close behavior (`SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = 0`),
+///   and requires persisted [`super::PhysicalErasurePolicy::ExplicitMaintenance`]
+///   (failing closed before disk, CUDA pool, or embedder initialization).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WalReplicationMode {
+    /// Default managed WAL checkpointing.
+    #[default]
+    Standard,
+    /// Opt-in external Litestream WAL replication mode.
+    ExternalLitestream,
+}
+
+impl WalReplicationMode {
+    /// Canonical lowercase wire spelling (`"standard"` or `"external_litestream"`).
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::ExternalLitestream => "external_litestream",
+        }
+    }
+}
+
 /// Requested per-engine settings. `None` selects each documented default; an
 /// omitted physical-erasure policy honors the persisted policy on reopen.
 ///
@@ -195,6 +228,11 @@ pub struct EngineConfig {
     /// [`SyncMode::Normal`]. Applied to both the writer and projection/runtime
     /// connections at open.
     pub sync_mode: Option<SyncMode>,
+    /// WAL replication coordination mode (`ADR-0.8.38 #109`); `None` resolves to
+    /// [`WalReplicationMode::Standard`]. Selecting
+    /// [`WalReplicationMode::ExternalLitestream`] requires persisted
+    /// [`super::PhysicalErasurePolicy::ExplicitMaintenance`].
+    pub wal_replication_mode: Option<WalReplicationMode>,
     /// Projection orchestration threads, `1..=64`; default `2`.
     pub scheduler_runtime_threads: Option<u64>,
     /// Provider dispatch workers, `1..=64`; default `5`.
@@ -241,6 +279,13 @@ impl EngineConfig {
         self
     }
 
+    /// Builder helper setting [`Self::wal_replication_mode`].
+    #[must_use]
+    pub fn with_wal_replication_mode(mut self, mode: WalReplicationMode) -> Self {
+        self.wal_replication_mode = Some(mode);
+        self
+    }
+
     pub(crate) const fn cuda_pool_request(&self) -> fathomdb_embedder::CudaPoolRequest {
         fathomdb_embedder::CudaPoolRequest {
             mode: self.cuda_pool,
@@ -276,6 +321,9 @@ pub enum EngineConfigurationError {
     },
     /// A `scope_policy` configuration failed validation.
     ScopePolicy { reason: crate::scope::ScopePolicyError },
+    /// [`WalReplicationMode::ExternalLitestream`] requires persisted
+    /// [`super::PhysicalErasurePolicy::ExplicitMaintenance`] (`ADR-0.8.38 #109`).
+    ExternalLitestreamRequiresExplicitMaintenance,
 }
 
 impl Display for EngineConfigurationError {
@@ -294,6 +342,11 @@ impl Display for EngineConfigurationError {
                 write!(f, "engine configuration {error}")
             }
             Self::ScopePolicy { reason } => write!(f, "engine configuration {reason}"),
+            Self::ExternalLitestreamRequiresExplicitMaintenance => write!(
+                f,
+                "engine configuration wal_replication_mode=external_litestream requires \
+                 physical_erasure_policy=explicit_maintenance"
+            ),
         }
     }
 }
@@ -303,6 +356,7 @@ impl Error for EngineConfigurationError {}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ResolvedRuntimeConfiguration {
     pub(crate) sync_mode: SyncMode,
+    pub(crate) wal_replication_mode: WalReplicationMode,
     pub(crate) scheduler_runtime_threads: usize,
     pub(crate) embedder_pool_size: usize,
     pub(crate) embedder_call_timeout_ms: u64,
@@ -316,6 +370,12 @@ pub(crate) struct ResolvedRuntimeConfiguration {
 impl ResolvedRuntimeConfiguration {
     pub(crate) fn resolve(requested: &EngineConfig) -> Result<Self, EngineConfigurationError> {
         let sync_mode = requested.sync_mode.unwrap_or_default();
+        let wal_replication_mode = requested.wal_replication_mode.unwrap_or_default();
+        if wal_replication_mode == WalReplicationMode::ExternalLitestream
+            && requested.physical_erasure_policy == Some(super::PhysicalErasurePolicy::Autonomous)
+        {
+            return Err(EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance);
+        }
         let scheduler = checked_value(
             "scheduler_runtime_threads",
             requested.scheduler_runtime_threads,
@@ -374,6 +434,7 @@ impl ResolvedRuntimeConfiguration {
             .map_err(|reason| EngineConfigurationError::ScopePolicy { reason })?;
         Ok(Self {
             sync_mode,
+            wal_replication_mode,
             scheduler_runtime_threads,
             embedder_pool_size,
             embedder_call_timeout_ms,

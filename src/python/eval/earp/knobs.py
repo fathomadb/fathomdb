@@ -131,6 +131,19 @@ CATALOG: tuple[KnobEntry, ...] = (
         ),
     ),
     KnobEntry(
+        name="wal_replication_mode",
+        classification=KnobClass.HELD_CONSTANT,
+        call_path=None,
+        witness=None,
+        reason=(
+            "WAL replication coordination mode (0.8.38 Slice 40, ADR-0.8.38 #109). "
+            "Selects standard managed checkpointing vs opt-in external Litestream "
+            "mode (wal_autocheckpoint=0 + mandatory explicit_maintenance); it alters "
+            "WAL shipping/checkpointing coordination, never retrieval results, so "
+            "EARP holds it constant at the library default."
+        ),
+    ),
+    KnobEntry(
         name="rerank_depth",
         classification=KnobClass.SEMANTIC,
         call_path="Engine.search(rerank_depth=)",

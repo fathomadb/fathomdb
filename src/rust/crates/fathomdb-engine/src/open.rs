@@ -291,6 +291,7 @@ pub(crate) struct DatabaseOpenPlan {
     pub(crate) pre_locked_rlock: Option<File>,
     pub(crate) operator_recovery_open: bool,
     pub(crate) hold_exclusive_rlock: bool,
+    pub(crate) current_policy_prevalidated: bool,
 }
 
 pub(crate) struct ShmSnapshot {
@@ -1522,6 +1523,103 @@ fn read_holder_pid(path: &Path) -> Option<u32> {
     buf.trim().parse().ok()
 }
 
+/// Non-creating read-only preflight for `open_with_choice_config_create_and_migrate`
+/// when `wal_replication_mode == ExternalLitestream` and `<db>.rlock` does not yet
+/// exist. Rejects persisted `Autonomous` stores before `acquire_rlock_exclusive`
+/// creates `<db>.rlock`; older schemas or corrupt headers fall through to the
+/// canonical migration/open error precedence.
+pub(crate) fn preflight_external_litestream_policy_if_no_rlock(
+    canonical_path: &Path,
+    requested_policy: Option<PhysicalErasurePolicy>,
+) -> Result<(), EngineOpenError> {
+    if !matches!(
+        open_regular_file_nofollow(&rlock_path(canonical_path), false, false),
+        Err(ref err) if err.kind() == std::io::ErrorKind::NotFound
+    ) {
+        return Ok(());
+    }
+    configure_runtime_for_open().map_err(EngineOpenError::RuntimeConfiguration)?;
+    let prefer_immutable = has_no_shm_and_empty_wal(canonical_path);
+    match erasure_maintenance::validate_policy_before_open(
+        canonical_path,
+        requested_policy,
+        WalReplicationMode::ExternalLitestream,
+        prefer_immutable,
+    ) {
+        Err(
+            err @ EngineOpenError::EngineConfiguration(
+                EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance
+                | EngineConfigurationError::PhysicalErasurePolicyMismatch,
+            ),
+        ) => Err(err),
+        _ => Ok(()),
+    }
+}
+
+/// Shared `CurrentOnly` admission + persisted erasure-policy preflight
+/// (`P0-1` `-shm` hygiene preserved). Called under `.lock` before CUDA pool
+/// claims / default-embedder load and skipped in `open_with_migrations` when
+/// already pre-validated.
+fn preflight_current_database_admission_and_policy(
+    canonical_path: &Path,
+    create_if_missing: bool,
+    pre_locked_rlock_held: bool,
+    requested_policy: Option<PhysicalErasurePolicy>,
+    wal_replication_mode: WalReplicationMode,
+) -> Result<(), EngineOpenError> {
+    configure_runtime_for_open().map_err(EngineOpenError::RuntimeConfiguration)?;
+    // `P0-1`: Never truncate or unlink `-shm` underneath an active `open_readonly`
+    // reader! `allow_shm_snapshot` is true IF AND ONLY IF an exclusive `.rlock` guard
+    // (`pre_locked_rlock_held` or `preflight_rlock_guard`) is physically held.
+    // Never restore `-shm` on successful admission.
+    let preflight_rlock_guard: Option<File> = if pre_locked_rlock_held {
+        None
+    } else {
+        match try_lock_existing_rlock_exclusive(canonical_path) {
+            Ok(Some(guard)) => Some(guard),
+            Ok(None) | Err(()) => None,
+        }
+    };
+    let allow_shm_snapshot = pre_locked_rlock_held || preflight_rlock_guard.is_some();
+    if let Err(error) = admit_current_database_with_create_and_shm(
+        canonical_path,
+        create_if_missing,
+        allow_shm_snapshot,
+    ) {
+        drop(preflight_rlock_guard);
+        return Err(error);
+    }
+    let policy_shm = if allow_shm_snapshot {
+        match ShmSnapshot::capture(canonical_path) {
+            Ok(snapshot) => Some(snapshot),
+            Err(error) => {
+                drop(preflight_rlock_guard);
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
+    let prefer_immutable_policy_probe =
+        !allow_shm_snapshot && has_no_shm_and_empty_wal(canonical_path);
+    let policy_res = erasure_maintenance::validate_policy_before_open(
+        canonical_path,
+        requested_policy,
+        wal_replication_mode,
+        prefer_immutable_policy_probe,
+    );
+    if let Err(error) = policy_res {
+        if let Some(shm) = policy_shm {
+            let _ = shm.restore();
+        }
+        drop(preflight_rlock_guard);
+        return Err(error);
+    }
+    drop(policy_shm);
+    drop(preflight_rlock_guard);
+    Ok(())
+}
+
 impl Engine {
     pub fn open(path: impl Into<PathBuf>) -> Result<OpenedEngine, EngineOpenError> {
         Self::open_with_embedder_and_subscriber(
@@ -1571,11 +1669,20 @@ impl Engine {
         config: EngineConfig,
         create_if_missing: bool,
     ) -> Result<OpenedEngine, EngineOpenError> {
-        ResolvedRuntimeConfiguration::resolve(&config)
+        let resolved_config = ResolvedRuntimeConfiguration::resolve(&config)
             .map_err(EngineOpenError::EngineConfiguration)?;
         crate::runtime_configuration::resolve_query_stop_words(&config)
             .map_err(EngineOpenError::EngineConfiguration)?;
         let canonical_path = canonical_database_path(&path.into())?;
+        if create_if_missing
+            && is_fresh_database_path(&canonical_path)
+            && resolved_config.wal_replication_mode == WalReplicationMode::ExternalLitestream
+            && config.physical_erasure_policy != Some(PhysicalErasurePolicy::ExplicitMaintenance)
+        {
+            return Err(EngineOpenError::EngineConfiguration(
+                EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance,
+            ));
+        }
         let pending_lock = acquire_lock_without_metadata_mutation(&canonical_path)?;
         #[cfg(test)]
         run_admission_locked_hook_for_test(&canonical_path);
@@ -1659,6 +1766,45 @@ impl Engine {
         config: EngineConfig,
         create_if_missing: bool,
     ) -> Result<OpenedEngine, EngineOpenError> {
+        let resolved_config = match ResolvedRuntimeConfiguration::resolve(&config) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                drop(pre_locked_rlock);
+                pending_lock.cleanup_if_created();
+                return Err(EngineOpenError::EngineConfiguration(error));
+            }
+        };
+        // Pre-validate fresh-DB / existing-DB admission and GDPR erasure policy
+        // under `.lock` BEFORE irreversible CUDA pool claims or default embedder
+        // loading (`ADR-0.8.38 #109`).
+        let fresh_database = is_fresh_database_path(&canonical_path);
+        if fresh_database {
+            if !create_if_missing {
+                drop(pre_locked_rlock);
+                pending_lock.cleanup_if_created();
+                return Err(EngineOpenError::DatabaseNotFound { path: canonical_path });
+            }
+            if resolved_config.wal_replication_mode == WalReplicationMode::ExternalLitestream
+                && config.physical_erasure_policy
+                    != Some(PhysicalErasurePolicy::ExplicitMaintenance)
+            {
+                drop(pre_locked_rlock);
+                pending_lock.cleanup_if_created();
+                return Err(EngineOpenError::EngineConfiguration(
+                    EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance,
+                ));
+            }
+        } else if let Err(error) = preflight_current_database_admission_and_policy(
+            &canonical_path,
+            create_if_missing,
+            pre_locked_rlock.is_some(),
+            config.physical_erasure_policy,
+            resolved_config.wal_replication_mode,
+        ) {
+            drop(pre_locked_rlock);
+            pending_lock.cleanup_if_created();
+            return Err(error);
+        }
         // Before the embedder choice: the default embedder's device probe
         // builds the process's first CUDA device.
         if let Err(error) = crate::runtime_configuration::claim_cuda_pool(&config) {
@@ -1691,6 +1837,7 @@ impl Engine {
                     pre_locked_rlock,
                     operator_recovery_open: false,
                     hold_exclusive_rlock: false,
+                    current_policy_prevalidated: true,
                 },
                 default_embedder_identity(),
                 None,
@@ -1832,6 +1979,7 @@ impl Engine {
                 return Err(error);
             }
         };
+        let current_policy_prevalidated = pre_locked.is_some();
         let pre_locked = pre_locked.map(|lock| (path.clone(), lock));
         Self::open_with_migrations(
             path,
@@ -1844,6 +1992,7 @@ impl Engine {
                 pre_locked_rlock,
                 operator_recovery_open: false,
                 hold_exclusive_rlock: false,
+                current_policy_prevalidated,
             },
             identity,
             Some(embedder),
@@ -1903,6 +2052,7 @@ impl Engine {
                 pre_locked_rlock: None,
                 operator_recovery_open: false,
                 hold_exclusive_rlock: false,
+                current_policy_prevalidated: false,
             },
             default_embedder_identity(),
             None,
@@ -1999,6 +2149,7 @@ impl Engine {
                 pre_locked_rlock: None,
                 operator_recovery_open: false,
                 hold_exclusive_rlock: false,
+                current_policy_prevalidated: false,
             },
             embedder_identity,
             runtime_embedder,
@@ -2023,6 +2174,7 @@ impl Engine {
                 pre_locked_rlock: None,
                 operator_recovery_open: true,
                 hold_exclusive_rlock: true,
+                current_policy_prevalidated: false,
             },
             default_embedder_identity(),
             None,
@@ -2047,6 +2199,7 @@ impl Engine {
                 pre_locked_rlock: None,
                 operator_recovery_open: false,
                 hold_exclusive_rlock: true,
+                current_policy_prevalidated: false,
             },
             default_embedder_identity(),
             None,
@@ -2074,6 +2227,7 @@ impl Engine {
             mut pre_locked_rlock,
             operator_recovery_open,
             hold_exclusive_rlock,
+            current_policy_prevalidated,
         } = plan;
         let report_preopen_error = |error| {
             if let Some(subscriber) = initial_subscriber.as_ref() {
@@ -2137,6 +2291,35 @@ impl Engine {
             }
         };
         warn_if_network_filesystem(&canonical_path);
+        #[cfg(test)]
+        if !ran_admission_hook {
+            run_admission_locked_hook_for_test(&canonical_path);
+        }
+        #[cfg(not(test))]
+        let _ = ran_admission_hook;
+
+        // Compute `fresh_database` under `.lock` BEFORE spawning `EmbedDispatcher`
+        // threads or touching SQLite (Spike A `A3`, `ADR-0.8.38 #109`).
+        let fresh_database = is_fresh_database_path(&canonical_path);
+        if fresh_database {
+            if !create_if_missing {
+                drop(pre_locked_rlock);
+                pending_lock.cleanup_if_created();
+                return Err(report_preopen_error(EngineOpenError::DatabaseNotFound {
+                    path: canonical_path,
+                }));
+            }
+            if resolved_config.wal_replication_mode == WalReplicationMode::ExternalLitestream
+                && config.physical_erasure_policy
+                    != Some(PhysicalErasurePolicy::ExplicitMaintenance)
+            {
+                drop(pre_locked_rlock);
+                pending_lock.cleanup_if_created();
+                return Err(report_preopen_error(EngineOpenError::EngineConfiguration(
+                    EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance,
+                )));
+            }
+        }
         let embed_dispatch = match EmbedDispatcher::new(
             runtime_embedder.clone(),
             resolved_config.embedder_pool_size,
@@ -2157,24 +2340,6 @@ impl Engine {
             pending_lock.cleanup_if_created();
             return Err(report_preopen_error(EngineOpenError::RuntimeConfiguration(error)));
         }
-        #[cfg(test)]
-        if !ran_admission_hook {
-            run_admission_locked_hook_for_test(&canonical_path);
-        }
-        #[cfg(not(test))]
-        let _ = ran_admission_hook;
-
-        // Compute `fresh_database` under `.lock` BEFORE admission / SQLite open
-        // (Spike A `A3`) so fresh bootstrap holds `<db>.rlock` exclusively across
-        // DELETE->WAL transition and schema/policy/profile/visibility initialization.
-        let fresh_database = is_fresh_database_path(&canonical_path);
-        if fresh_database && !create_if_missing {
-            drop(pre_locked_rlock);
-            pending_lock.cleanup_if_created();
-            return Err(report_preopen_error(EngineOpenError::DatabaseNotFound {
-                path: canonical_path,
-            }));
-        }
 
         let needs_exclusive_rlock = fresh_database
             || operator_recovery_open
@@ -2192,61 +2357,21 @@ impl Engine {
             None => None,
         };
 
-        if admission == DatabaseAdmission::CurrentOnly && !fresh_database {
-            // `P0-1`: Never truncate or unlink `-shm` underneath an active `open_readonly`
-            // reader! `allow_shm_snapshot` is true IF AND ONLY IF an exclusive `.rlock` guard
-            // (`bootstrap_rlock` or `preflight_rlock_guard`) is physically held.
-            // Never restore `-shm` on successful admission.
-            let preflight_rlock_guard: Option<File> = if bootstrap_rlock.is_some() {
-                None
-            } else {
-                match try_lock_existing_rlock_exclusive(&canonical_path) {
-                    Ok(Some(guard)) => Some(guard),
-                    Ok(None) | Err(()) => None,
-                }
-            };
-            let allow_shm_snapshot = bootstrap_rlock.is_some() || preflight_rlock_guard.is_some();
-            if let Err(error) = admit_current_database_with_create_and_shm(
+        if admission == DatabaseAdmission::CurrentOnly
+            && !fresh_database
+            && !current_policy_prevalidated
+        {
+            if let Err(error) = preflight_current_database_admission_and_policy(
                 &canonical_path,
                 create_if_missing,
-                allow_shm_snapshot,
-            ) {
-                drop(preflight_rlock_guard);
-                drop(bootstrap_rlock);
-                pending_lock.cleanup_if_created();
-                return Err(report_preopen_error(error));
-            }
-            let policy_shm = if allow_shm_snapshot {
-                match ShmSnapshot::capture(&canonical_path) {
-                    Ok(snapshot) => Some(snapshot),
-                    Err(error) => {
-                        drop(preflight_rlock_guard);
-                        drop(bootstrap_rlock);
-                        pending_lock.cleanup_if_created();
-                        return Err(report_preopen_error(error));
-                    }
-                }
-            } else {
-                None
-            };
-            let prefer_immutable_policy_probe =
-                !allow_shm_snapshot && has_no_shm_and_empty_wal(&canonical_path);
-            let policy_res = erasure_maintenance::validate_policy_before_open(
-                &canonical_path,
+                bootstrap_rlock.is_some(),
                 config.physical_erasure_policy,
-                prefer_immutable_policy_probe,
-            );
-            if let Err(error) = policy_res {
-                if let Some(shm) = policy_shm {
-                    let _ = shm.restore();
-                }
-                drop(preflight_rlock_guard);
+                resolved_config.wal_replication_mode,
+            ) {
                 drop(bootstrap_rlock);
                 pending_lock.cleanup_if_created();
                 return Err(report_preopen_error(error));
             }
-            drop(policy_shm);
-            drop(preflight_rlock_guard);
         }
         let lock = match pending_lock.initialize() {
             Ok(lock) => lock,
@@ -2276,6 +2401,7 @@ impl Engine {
             query_stop_words.sha256(),
             config.physical_erasure_policy,
             resolved_config.sync_mode,
+            resolved_config.wal_replication_mode,
             emit_migration_event,
             #[cfg(any(test, feature = "test-hooks"))]
             Arc::clone(&managed_connections),
@@ -2591,6 +2717,7 @@ impl Engine {
                         || database_has_pending_projection_work(
                             &canonical_path,
                             opened.engine.resolved_config.sync_mode,
+                            opened.engine.resolved_config.wal_replication_mode,
                             #[cfg(any(test, feature = "test-hooks"))]
                             &opened.engine.managed_connections,
                         )
@@ -2642,6 +2769,246 @@ impl Engine {
             crate::runtime_configuration::resolve_query_stop_words(&config)
                 .map_err(EngineOpenError::EngineConfiguration)?,
         );
+
+        let canonical_path = canonical_database_path(&path)?;
+        warn_if_network_filesystem(&canonical_path);
+
+        // Stat `<db>` BEFORE opening or creating `<db>.rlock` (Spike A `A5`):
+        // missing or zero-length DB fails `DatabaseNotFound` with zero files created.
+        ensure_existing_database_present(&canonical_path)?;
+
+        configure_runtime_for_open().map_err(EngineOpenError::RuntimeConfiguration)?;
+        probe_wal_sidecar(&canonical_path)?;
+
+        #[cfg(any(test, feature = "test-hooks"))]
+        let managed_connections = Arc::new(ManagedConnectionRegistry::default());
+
+        // Open primary strictly read-only connection. If `.rlock` already existed inside
+        // a `0555` RO directory, `mode=ro` fails with `SQLITE_READONLY_DIRECTORY (1544)`
+        // or `SQLITE_CANTOPEN (14)` when SQLite tries to create `-shm`; fall back to
+        // `immutable=1` ONLY when all 3 Spike A `A6` preconditions hold.
+        let open_primary = |use_immutable: bool,
+                            #[cfg(any(test, feature = "test-hooks"))] registry: &Arc<
+            ManagedConnectionRegistry,
+        >| {
+            crate::connection_runtime::open_managed_readonly_connection(
+                &canonical_path,
+                use_immutable,
+                false,
+                #[cfg(any(test, feature = "test-hooks"))]
+                ManagedConnectionCategory::RuntimeProbe,
+                #[cfg(any(test, feature = "test-hooks"))]
+                registry,
+            )
+        };
+
+        // Prevent `acquire_rlock_shared` from creating `<db>.rlock` on an existing
+        // `Autonomous` DB when `wal_replication_mode == ExternalLitestream` and
+        // `.rlock` does not yet exist (`ADR-0.8.38 #109`). Only short-circuits when
+        // header + `SCHEMA_VERSION` + `read_policy` cleanly confirm refusal; all
+        // header, schema-version, or I/O errors fall through to the canonical path.
+        if resolved_config.wal_replication_mode == WalReplicationMode::ExternalLitestream
+            && matches!(
+                open_regular_file_nofollow(&rlock_path(&canonical_path), false, false),
+                Err(ref err) if err.kind() == std::io::ErrorKind::NotFound
+            )
+        {
+            #[cfg(any(test, feature = "test-hooks"))]
+            let preflight_registry = Arc::new(ManagedConnectionRegistry::default());
+            let initial_immutable = has_no_shm_and_empty_wal(&canonical_path);
+            let probe_conn = match open_primary(
+                initial_immutable,
+                #[cfg(any(test, feature = "test-hooks"))]
+                &preflight_registry,
+            ) {
+                Ok((conn, _)) => {
+                    if !initial_immutable {
+                        match conn
+                            .query_row("PRAGMA application_id", [], |row| row.get::<_, i64>(0))
+                        {
+                            Ok(_) => Some(conn),
+                            Err(err)
+                                if is_ro_dir_sqlite_open_error(&err)
+                                    && is_parent_dir_or_rlock_readonly(&canonical_path)
+                                    && check_ro_dir_immutable_preconditions(&canonical_path)
+                                        .is_ok() =>
+                            {
+                                drop(conn);
+                                open_primary(
+                                    true,
+                                    #[cfg(any(test, feature = "test-hooks"))]
+                                    &preflight_registry,
+                                )
+                                .ok()
+                                .map(|(c, _)| c)
+                            }
+                            Err(_) => None,
+                        }
+                    } else {
+                        Some(conn)
+                    }
+                }
+                Err(err)
+                    if !initial_immutable
+                        && is_ro_dir_sqlite_open_error(&err)
+                        && is_parent_dir_or_rlock_readonly(&canonical_path)
+                        && check_ro_dir_immutable_preconditions(&canonical_path).is_ok() =>
+                {
+                    open_primary(
+                        true,
+                        #[cfg(any(test, feature = "test-hooks"))]
+                        &preflight_registry,
+                    )
+                    .ok()
+                    .map(|(c, _)| c)
+                }
+                Err(_) => None,
+            };
+            if let Some(conn) = probe_conn {
+                if probe_database_header(&conn).is_ok()
+                    && conn
+                        .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                        .ok()
+                        == Some(SCHEMA_VERSION)
+                {
+                    if let Ok(effective) = erasure_maintenance::read_policy(&conn) {
+                        if config.physical_erasure_policy.is_some_and(|p| p != effective) {
+                            return Err(EngineOpenError::EngineConfiguration(
+                                EngineConfigurationError::PhysicalErasurePolicyMismatch,
+                            ));
+                        }
+                        if effective != PhysicalErasurePolicy::ExplicitMaintenance {
+                            return Err(EngineOpenError::EngineConfiguration(
+                                EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Acquire shared `<db>.rlock` or enter gated `0555` RO-dir `immutable=1` fallback.
+        let (mut rlock_file, mut immutable) = match acquire_rlock_shared(&canonical_path)? {
+            ReadOnlyLockAcquisition::Shared(file) => (Some(file), false),
+            ReadOnlyLockAcquisition::ImmutableRoDir => (None, true),
+        };
+
+        let (connection, _) = match open_primary(
+            immutable,
+            #[cfg(any(test, feature = "test-hooks"))]
+            &managed_connections,
+        ) {
+            Ok((conn, rc)) => {
+                if !immutable {
+                    match conn.query_row("PRAGMA application_id", [], |row| row.get::<_, i64>(0)) {
+                        Ok(_) => (conn, rc),
+                        Err(err)
+                            if is_ro_dir_sqlite_open_error(&err)
+                                && is_parent_dir_or_rlock_readonly(&canonical_path) =>
+                        {
+                            drop(conn);
+                            check_ro_dir_immutable_preconditions(&canonical_path)?;
+                            immutable = true;
+                            rlock_file = None;
+                            open_primary(
+                                true,
+                                #[cfg(any(test, feature = "test-hooks"))]
+                                &managed_connections,
+                            )
+                            .map_err(|e| map_open_sqlite_error(e, OpenStage::HeaderProbe))?
+                        }
+                        Err(err) => {
+                            return Err(map_open_sqlite_error(err, OpenStage::HeaderProbe));
+                        }
+                    }
+                } else {
+                    (conn, rc)
+                }
+            }
+            Err(err)
+                if !immutable
+                    && is_ro_dir_sqlite_open_error(&err)
+                    && is_parent_dir_or_rlock_readonly(&canonical_path) =>
+            {
+                check_ro_dir_immutable_preconditions(&canonical_path)?;
+                immutable = true;
+                rlock_file = None;
+                open_primary(
+                    true,
+                    #[cfg(any(test, feature = "test-hooks"))]
+                    &managed_connections,
+                )
+                .map_err(|e| map_open_sqlite_error(e, OpenStage::HeaderProbe))?
+            }
+            Err(err) => return Err(map_open_sqlite_error(err, OpenStage::HeaderProbe)),
+        };
+        connection.set_prepared_statement_cache_capacity(64);
+
+        // Pure read-only admission & validation (zero SQLite writes).
+        probe_database_header(&connection)?;
+        probe_open_integrity(&connection)?;
+        reject_legacy_shape(&connection)?;
+
+        let seen_version: u32 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| map_open_sqlite_error(err, OpenStage::SchemaProbe))?;
+        if seen_version != SCHEMA_VERSION {
+            return Err(EngineOpenError::IncompatibleSchemaVersion {
+                seen: seen_version,
+                supported: SCHEMA_VERSION,
+            });
+        }
+
+        let physical_policy = erasure_maintenance::read_policy(&connection)
+            .map_err(|_| erasure_maintenance::policy_open_error())?;
+        if config.physical_erasure_policy.is_some_and(|p| p != physical_policy) {
+            return Err(EngineOpenError::EngineConfiguration(
+                EngineConfigurationError::PhysicalErasurePolicyMismatch,
+            ));
+        }
+        if resolved_config.wal_replication_mode == WalReplicationMode::ExternalLitestream
+            && physical_policy != PhysicalErasurePolicy::ExplicitMaintenance
+        {
+            return Err(EngineOpenError::EngineConfiguration(
+                EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance,
+            ));
+        }
+        erasure_queue::validate(&connection)
+            .map_err(|_| erasure_maintenance::policy_open_error())?;
+        validate_dependency_generation_on_open(&connection, seen_version)?;
+
+        let coverage_seed = {
+            let tx = rusqlite::Transaction::new_unchecked(
+                &connection,
+                rusqlite::TransactionBehavior::Deferred,
+            )
+            .map_err(|err| map_open_sqlite_error(err, OpenStage::WalReplay))?;
+            let counts = crate::vector_spans::capture(&tx).map_err(|_| EngineOpenError::Io {
+                message: "vector span tuple is partial or mismatched".to_string(),
+            })?;
+            let seed = crate::stored_coverage::capture_with_counts(&tx, counts).map_err(|_| {
+                EngineOpenError::Io {
+                    message: "could not capture stored-head coverage token".into(),
+                }
+            })?;
+            frozen_read::validate_on_open(&tx, seen_version)
+                .map_err(|message| EngineOpenError::Io { message })?;
+            tx.commit().map_err(|err| map_open_sqlite_error(err, OpenStage::WalReplay))?;
+            seed
+        };
+
+        dependency_closure::validate_closure_state_on_open(&connection, seen_version)?;
+        physical_erasure::validate_state(&connection).map_err(|_| EngineOpenError::Io {
+            message: "physical erasure metadata is malformed".into(),
+        })?;
+        let physical_debt = physical_erasure::active(&connection).map_err(|_| {
+            EngineOpenError::Io { message: "physical erasure metadata is malformed".into() }
+        })?;
+
+        // Claim CUDA pool, resolve reranker policy, and load optional runtime
+        // embedder strictly AFTER header, schema-version, and GDPR policy
+        // validation so refused opens never pin process-wide CUDA settings or
+        // spawn `EmbedDispatcher` threads (`ADR-0.8.38 #109`).
         crate::runtime_configuration::claim_cuda_pool(&config)
             .map_err(EngineOpenError::EngineConfiguration)?;
         #[cfg(feature = "default-reranker")]
@@ -2651,19 +3018,6 @@ impl Engine {
         );
         #[cfg(not(feature = "default-reranker"))]
         let reranker_device_resolution = None;
-
-        let canonical_path = canonical_database_path(&path)?;
-        warn_if_network_filesystem(&canonical_path);
-
-        // Stat `<db>` BEFORE opening or creating `<db>.rlock` (Spike A `A5`):
-        // missing or zero-length DB fails `DatabaseNotFound` with zero files created.
-        ensure_existing_database_present(&canonical_path)?;
-
-        // Acquire shared `<db>.rlock` or enter gated `0555` RO-dir `immutable=1` fallback.
-        let (mut rlock_file, mut immutable) = match acquire_rlock_shared(&canonical_path)? {
-            ReadOnlyLockAcquisition::Shared(file) => (Some(file), false),
-            ReadOnlyLockAcquisition::ImmutableRoDir => (None, true),
-        };
 
         // Load optional runtime embedder (zero SQLite writes).
         let (supplied_identity, runtime_embedder, loader_info): (
@@ -2733,119 +3087,6 @@ impl Engine {
             .map_err(|error| EngineOpenError::Io { message: error.to_string() })?,
         );
         let mut embed_dispatch_guard = OpenEmbedDispatchGuard(Some(Arc::clone(&embed_dispatch)));
-
-        configure_runtime_for_open().map_err(EngineOpenError::RuntimeConfiguration)?;
-        probe_wal_sidecar(&canonical_path)?;
-
-        #[cfg(any(test, feature = "test-hooks"))]
-        let managed_connections = Arc::new(ManagedConnectionRegistry::default());
-
-        // Open primary strictly read-only connection. If `.rlock` already existed inside
-        // a `0555` RO directory, `mode=ro` fails with `SQLITE_READONLY_DIRECTORY (1544)`
-        // or `SQLITE_CANTOPEN (14)` when SQLite tries to create `-shm`; fall back to
-        // `immutable=1` ONLY when all 3 Spike A `A6` preconditions hold.
-        let open_primary = |use_immutable: bool| {
-            crate::connection_runtime::open_managed_readonly_connection(
-                &canonical_path,
-                use_immutable,
-                false,
-                #[cfg(any(test, feature = "test-hooks"))]
-                ManagedConnectionCategory::RuntimeProbe,
-                #[cfg(any(test, feature = "test-hooks"))]
-                &managed_connections,
-            )
-        };
-        let (connection, _) = match open_primary(immutable) {
-            Ok((conn, rc)) => {
-                if !immutable {
-                    match conn.query_row("PRAGMA application_id", [], |row| row.get::<_, i64>(0)) {
-                        Ok(_) => (conn, rc),
-                        Err(err)
-                            if is_ro_dir_sqlite_open_error(&err)
-                                && is_parent_dir_or_rlock_readonly(&canonical_path) =>
-                        {
-                            drop(conn);
-                            check_ro_dir_immutable_preconditions(&canonical_path)?;
-                            immutable = true;
-                            rlock_file = None;
-                            open_primary(true)
-                                .map_err(|e| map_open_sqlite_error(e, OpenStage::HeaderProbe))?
-                        }
-                        Err(err) => {
-                            return Err(map_open_sqlite_error(err, OpenStage::HeaderProbe));
-                        }
-                    }
-                } else {
-                    (conn, rc)
-                }
-            }
-            Err(err)
-                if !immutable
-                    && is_ro_dir_sqlite_open_error(&err)
-                    && is_parent_dir_or_rlock_readonly(&canonical_path) =>
-            {
-                check_ro_dir_immutable_preconditions(&canonical_path)?;
-                immutable = true;
-                rlock_file = None;
-                open_primary(true).map_err(|e| map_open_sqlite_error(e, OpenStage::HeaderProbe))?
-            }
-            Err(err) => return Err(map_open_sqlite_error(err, OpenStage::HeaderProbe)),
-        };
-        connection.set_prepared_statement_cache_capacity(64);
-
-        // Pure read-only admission & validation (zero SQLite writes).
-        probe_database_header(&connection)?;
-        probe_open_integrity(&connection)?;
-        reject_legacy_shape(&connection)?;
-
-        let seen_version: u32 = connection
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .map_err(|err| map_open_sqlite_error(err, OpenStage::SchemaProbe))?;
-        if seen_version != SCHEMA_VERSION {
-            return Err(EngineOpenError::IncompatibleSchemaVersion {
-                seen: seen_version,
-                supported: SCHEMA_VERSION,
-            });
-        }
-
-        let physical_policy = erasure_maintenance::read_policy(&connection)
-            .map_err(|_| erasure_maintenance::policy_open_error())?;
-        if config.physical_erasure_policy.is_some_and(|p| p != physical_policy) {
-            return Err(EngineOpenError::EngineConfiguration(
-                EngineConfigurationError::PhysicalErasurePolicyMismatch,
-            ));
-        }
-        erasure_queue::validate(&connection)
-            .map_err(|_| erasure_maintenance::policy_open_error())?;
-        validate_dependency_generation_on_open(&connection, seen_version)?;
-
-        let coverage_seed = {
-            let tx = rusqlite::Transaction::new_unchecked(
-                &connection,
-                rusqlite::TransactionBehavior::Deferred,
-            )
-            .map_err(|err| map_open_sqlite_error(err, OpenStage::WalReplay))?;
-            let counts = crate::vector_spans::capture(&tx).map_err(|_| EngineOpenError::Io {
-                message: "vector span tuple is partial or mismatched".to_string(),
-            })?;
-            let seed = crate::stored_coverage::capture_with_counts(&tx, counts).map_err(|_| {
-                EngineOpenError::Io {
-                    message: "could not capture stored-head coverage token".into(),
-                }
-            })?;
-            frozen_read::validate_on_open(&tx, seen_version)
-                .map_err(|message| EngineOpenError::Io { message })?;
-            tx.commit().map_err(|err| map_open_sqlite_error(err, OpenStage::WalReplay))?;
-            seed
-        };
-
-        dependency_closure::validate_closure_state_on_open(&connection, seen_version)?;
-        physical_erasure::validate_state(&connection).map_err(|_| EngineOpenError::Io {
-            message: "physical erasure metadata is malformed".into(),
-        })?;
-        let physical_debt = physical_erasure::active(&connection).map_err(|_| {
-            EngineOpenError::Io { message: "physical erasure metadata is malformed".into() }
-        })?;
 
         let (embedder_identity, embedder_mean_vec_pinned) =
             validate_embedder_profile_readonly(&connection, supplied_identity.as_ref())?;
@@ -3109,6 +3350,7 @@ impl Engine {
         stop_words_sha256: &str,
         physical_policy: Option<PhysicalErasurePolicy>,
         sync_mode: SyncMode,
+        wal_replication_mode: WalReplicationMode,
         emit_migration_event: &mut impl FnMut(&MigrationStepReport),
         #[cfg(any(test, feature = "test-hooks"))] managed_connections: Arc<
             ManagedConnectionRegistry,
@@ -3172,6 +3414,11 @@ impl Engine {
         connection
             .pragma_update(None, "journal_mode", "WAL")
             .map_err(|err| map_open_sqlite_error(err, OpenStage::WalReplay))?;
+        if wal_replication_mode == WalReplicationMode::ExternalLitestream {
+            connection
+                .pragma_update(None, "wal_autocheckpoint", 0)
+                .map_err(|err| map_open_sqlite_error(err, OpenStage::WalReplay))?;
+        }
         connection
             .pragma_update(None, "synchronous", sync_mode.as_pragma())
             .map_err(|err| map_open_sqlite_error(err, OpenStage::WalReplay))?;
@@ -4898,6 +5145,7 @@ fn reader_connections_defer_sqlite_schema_init() {
         &stop_words_sha256,
         None,
         SyncMode::Normal,
+        WalReplicationMode::Standard,
         &mut noop_emit,
         managed,
     )

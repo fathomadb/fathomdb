@@ -516,6 +516,14 @@ class CompactReport:
     wal_log: int
     wal_checkpointed: int
 
+class EngineStatus:
+    wal_bytes: int
+    wal_exists: bool
+    wal_warning_threshold_bytes: int
+    wal_growth_warning: bool
+    wal_replication_mode: Literal["standard", "external_litestream"]
+    is_readonly: bool
+
 class OpenReport:
     schema_version_before: int
     schema_version_after: int
@@ -783,6 +791,7 @@ class Engine:
         """
         ...
     def counters(self) -> CounterSnapshot: ...
+    def status(self) -> EngineStatus: ...
     def set_profiling(self, enabled: bool) -> None: ...
     def set_slow_threshold_ms(self, value: int) -> None: ...
     def attach_logging_subscriber(

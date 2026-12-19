@@ -8,12 +8,12 @@
 //!
 //! Three roots:
 //!
-//! - `fathomdb doctor <verb>` — 20 diagnostic, verification, or non-lossy
+//! - `fathomdb doctor <verb>` — 21 diagnostic, verification, or non-lossy
 //!   maintenance subcommands: `check-integrity`, `compact`, `cuda-allocator`,
 //!   `cuda-libraries`, `data-plane-integrity`, `dump-mutations`,
 //!   `dump-profile`, `dump-row-counts`, `dump-schema`, `gpu`,
 //!   `migration-history`, `orphan-provenance`, `platform`, `recompute-mean`,
-//!   `reranker-gpu`, `safe-export`, `trace`, `verify-embedder`,
+//!   `reranker-gpu`, `safe-export`, `status`, `trace`, `verify-embedder`,
 //!   `verify-export`, `warm-cache`.
 //! - `fathomdb recover --accept-data-loss <flag>` — the only lossy,
 //!   non-bit-preserving root: `--truncate-wal`, `--rebuild-vectors`,

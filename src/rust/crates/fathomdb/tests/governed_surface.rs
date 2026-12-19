@@ -139,6 +139,9 @@ const GOVERNED_SURFACE_ALLOWLIST: &[&str] = &[
     // 0.8.37 Slice 50 (R2 / seq-421) — compatible precomputed query vector input DTOs.
     "QueryVectorInput",
     "QueryVectorRepresentation",
+    // 0.8.38 Slice 40 (ADR-0.8.38 #109 / seq-448) — Stage 1 WAL replication mode & stat("-wal") health gauge.
+    "WalReplicationMode",
+    "EngineStatus",
 ];
 
 /// The permanent five-name recovery denylist. Identical to the single shared
@@ -235,11 +238,14 @@ fn t_074_rust_governed_surface_resolves() {
     // 0.8.37 Slice 50 (R2 / seq-421)
     let _ = type_name::<fathomdb::QueryVectorInput>();
     let _ = type_name::<fathomdb::QueryVectorRepresentation>();
+    // 0.8.38 Slice 40 (ADR-0.8.38 #109 / seq-448)
+    let _ = type_name::<fathomdb::WalReplicationMode>();
+    let _ = type_name::<fathomdb::EngineStatus>();
 
     assert_eq!(
         GOVERNED_SURFACE_ALLOWLIST.len(),
-        61,
-        "GOVERNED_SURFACE_ALLOWLIST must list exactly the 61 resolved governed types"
+        63,
+        "GOVERNED_SURFACE_ALLOWLIST must list exactly the 63 resolved governed types"
     );
 
     // 0.8.38 Slice 30 (seq-447 / ADR-0.8.38 #108) — governed read-only open constructors,
@@ -253,6 +259,8 @@ fn t_074_rust_governed_surface_resolves() {
     };
     let _: fn(&fathomdb::Engine) -> bool = fathomdb::Engine::is_readonly;
     let _: fathomdb::EngineError = fathomdb::EngineError::ReadOnly;
+    let _: fn(&fathomdb::Engine) -> Result<fathomdb::EngineStatus, fathomdb::EngineError> =
+        fathomdb::Engine::status;
 }
 
 /// P3 — the governed surface contains no recovery verb (allowlist-scope; the

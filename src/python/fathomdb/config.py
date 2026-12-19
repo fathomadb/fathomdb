@@ -110,6 +110,10 @@ class EngineConfig:
     #: WAL durability sync mode (ADR-0.8.32); ``None`` resolves to ``"normal"``
     #: (``PRAGMA synchronous = NORMAL``); ``"full"`` sets ``PRAGMA synchronous = FULL``.
     sync_mode: Literal["normal", "full"] | None = None
+    #: WAL replication coordination mode (ADR-0.8.38 #109); ``None`` resolves to
+    #: ``"standard"``; ``"external_litestream"`` requires persisted
+    #: ``physical_erasure_policy="explicit_maintenance"``.
+    wal_replication_mode: Literal["standard", "external_litestream"] | None = None
     embedder_pool_size: int | None = None
     scheduler_runtime_threads: int | None = None
     provenance_row_cap: int | None = None

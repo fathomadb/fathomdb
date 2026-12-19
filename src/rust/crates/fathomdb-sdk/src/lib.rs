@@ -145,6 +145,7 @@ pub use fathomdb_engine::{
 };
 pub use fathomdb_engine::{BackupReport, CompactReport};
 pub use fathomdb_engine::{EndpointValidationMode, WriteOptions};
+pub use fathomdb_engine::{EngineStatus, WalReplicationMode, DEFAULT_WAL_WARNING_THRESHOLD_BYTES};
 pub use fathomdb_engine::{
     QueryStopWords, StopWordBase, StopWordRejection, DEFAULT_STOP_WORDS_SHA256,
 };

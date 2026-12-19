@@ -234,6 +234,7 @@ pub(crate) fn sqlite_windows_path_has_trailing_dot_or_space(path: &Path) -> bool
 pub(crate) fn open_runtime_connection(
     path: &Path,
     sync_mode: SyncMode,
+    wal_replication_mode: WalReplicationMode,
     #[cfg(any(test, feature = "test-hooks"))] category: ManagedConnectionCategory,
     #[cfg(any(test, feature = "test-hooks"))] managed_connections: &Arc<ManagedConnectionRegistry>,
 ) -> rusqlite::Result<Connection> {
@@ -248,6 +249,9 @@ pub(crate) fn open_runtime_connection(
     // connection during `open_locked`). Skipping a redundant `PRAGMA journal_mode=WAL`
     // avoids forcing eager `sqlite3Init()` schema parsing on idle projection
     // runtime connections.
+    if wal_replication_mode == WalReplicationMode::ExternalLitestream {
+        connection.pragma_update(None, "wal_autocheckpoint", 0)?;
+    }
     connection.pragma_update(None, "synchronous", sync_mode.as_pragma())?;
     // OPP-12 Phase-1 (0.8.19 Slice 10, design §3 gap-4) — `secure_delete=ON` at
     // EVERY open. The projection/vector-rewrite runtime connection performs
@@ -566,6 +570,7 @@ impl Engine {
         let connection = open_runtime_connection(
             &self.path,
             self.resolved_config.sync_mode,
+            self.resolved_config.wal_replication_mode,
             #[cfg(any(test, feature = "test-hooks"))]
             ManagedConnectionCategory::RuntimeProbe,
             #[cfg(any(test, feature = "test-hooks"))]
@@ -588,6 +593,7 @@ impl Engine {
         let connection = open_runtime_connection(
             &self.path,
             self.resolved_config.sync_mode,
+            self.resolved_config.wal_replication_mode,
             #[cfg(any(test, feature = "test-hooks"))]
             ManagedConnectionCategory::RuntimeProbe,
             #[cfg(any(test, feature = "test-hooks"))]
@@ -633,6 +639,11 @@ fn record_pragma_witness_for_role(connection: &Connection, role: &str) {
             "synchronous": connection.pragma_query_value(
                 None,
                 "synchronous",
+                |row| row.get::<_, i64>(0),
+            )?,
+            "wal_autocheckpoint": connection.pragma_query_value(
+                None,
+                "wal_autocheckpoint",
                 |row| row.get::<_, i64>(0),
             )?,
         }))

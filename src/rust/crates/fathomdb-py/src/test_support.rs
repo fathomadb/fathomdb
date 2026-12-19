@@ -84,6 +84,7 @@ mod tests {
             requested.set_item("provenance_row_cap", 0).unwrap();
             requested.set_item("slow_threshold_ms", 7).unwrap();
             requested.set_item("sync_mode", "full").unwrap();
+            requested.set_item("wal_replication_mode", "external_litestream").unwrap();
             assert_eq!(
                 engine_config_from_py(Some(&requested)).unwrap(),
                 RustEngineConfig {
@@ -98,6 +99,9 @@ mod tests {
                     query_stop_words: None,
                     physical_erasure_policy: None,
                     sync_mode: Some(fathomdb_engine::SyncMode::Full),
+                    wal_replication_mode: Some(
+                        fathomdb_engine::WalReplicationMode::ExternalLitestream
+                    ),
                     scope_policy: fathomdb_engine::ScopePolicy::default(),
                 }
             );

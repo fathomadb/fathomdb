@@ -202,6 +202,7 @@ pub(crate) struct ProjectionRuntimeState {
 pub(crate) struct ProjectionRuntimeShared {
     pub(crate) path: PathBuf,
     pub(crate) sync_mode: SyncMode,
+    pub(crate) wal_replication_mode: WalReplicationMode,
     pub(crate) worker_count: usize,
     pub(crate) admission_capacity: usize,
     pub(crate) has_embedder: bool,
@@ -418,6 +419,7 @@ impl ProjectionRuntime {
         let shared = Arc::new(ProjectionRuntimeShared {
             path,
             sync_mode: config.sync_mode,
+            wal_replication_mode: config.wal_replication_mode,
             worker_count: 0,
             admission_capacity: config.projection_admission_capacity,
             has_embedder,
@@ -565,6 +567,7 @@ impl ProjectionRuntime {
         let shared = Arc::new(ProjectionRuntimeShared {
             path,
             sync_mode: config.sync_mode,
+            wal_replication_mode: config.wal_replication_mode,
             worker_count: config.scheduler_runtime_threads,
             admission_capacity: config.projection_admission_capacity,
             has_embedder: embedder.is_some(),

@@ -1,4 +1,4 @@
-import type { NativeEngine } from "./binding.js";
+import type { NativeEngine, NativeEngineStatus } from "./binding.js";
 import { intercept, interceptSync } from "./native-call.js";
 import { validateFfiString } from "./validation.js";
 import type { CounterSnapshot, SubscriberCallback } from "./open.js";
@@ -44,6 +44,10 @@ export async function recordFeedback(nativeEngine: NativeEngine, queryId: string
 
 export function counters(nativeEngine: NativeEngine): CounterSnapshot {
     return interceptSync(() => nativeEngine.counters());
+  }
+
+export async function status(nativeEngine: NativeEngine): Promise<NativeEngineStatus> {
+    return intercept(() => nativeEngine.status());
   }
 
 export function setProfiling(nativeEngine: NativeEngine, enabled: boolean): void {

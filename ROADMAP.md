@@ -2,12 +2,12 @@
 
 This file parks future runtime and read-performance candidates; entries do not
 commission implementation or change the release plan of record. For the active
-release schedule (`0.8.32` published `2026-11-28`; `0.8.33` internal-only
-hygiene completed `2026-11-29`), see [`dev/ROADMAP.md`](dev/ROADMAP.md).
+release schedule (`v0.8.37` published `2026-12-14`; `0.8.38` active on
+`dev/0.8.38`), see [`dev/ROADMAP.md`](dev/ROADMAP.md).
 
 ## Deferred additions to admin.configure_runtime
 
-The published 0.8.32 API provides SQLite memory-statistics configuration
+The published `0.8.37` API provides SQLite memory-statistics configuration
 (introduced in 0.8.25):
 performance (`MEMSTATUS=0`) and diagnostics (`MEMSTATUS=1`), selected before
 SQLite initialization, with an application restart to change modes. Its current
@@ -47,8 +47,10 @@ approved API names or promised features.
 
 - Per-Engine or per-connection controls: reader-pool sizing, busy timeouts,
   prepared-statement cache capacity, lookaside tuning, and database WAL/checkpoint
-  policy. Review existing surfaces before designing any new public options;
-  do not assume these controls are already exposed.
+  policy (note: `0.8.38` places opt-in `WalReplicationMode` and coordinated
+  post-`drain()` WAL checkpoint bounds on per-Engine config per `ADR-0.8.38 #109`,
+  outside `admin.configure_runtime`). Review existing surfaces before designing
+  any new public options; do not assume these controls are already exposed.
 - Connection authentication, opening permits, file ownership checks, encryption,
   and private-runtime packaging. Do not reintroduce these as prerequisites for
   the accepted lightweight MEMSTATUS direction.
@@ -98,23 +100,15 @@ not shipping features or active release commitments.
    provisioning versus connection cache policy. Page-cache stack samples do not
    prove lookaside misses. Preserve bounded memory and use direct workload
    comparisons; no custom PCACHE2 or allocator replacement is commissioned.
-3. **Query-vector BLOB transport.** Not yet evaluated in a dedicated treatment
-   run. The research identifies JSON
-   serialization/parsing and allocation work that binary float32 binding may
-   remove, but provides no measured FathomDB recovery result. First compare
-   JSON versus f32 BLOB transport with SQLite quantization unchanged. Use RED
-   differential/property tests for supported dimensions, f32 values including
-   signed zero, result ordering and error semantics. Keep corpus, candidates,
-   ranking and reranking identical. A bounded experiment should include the
-   unchanged 8-dimensional AC-020 fixture and a representative 384-dimensional
-   read workload; never substitute the latter for the registered gate. Measure
-   absolute latency, scaling and allocation activity where feasible.
-4. **Rust-side binary quantization.** A separate follow-on to BLOB transport,
-   not bundled into its first comparison. Require byte/semantic parity with
-   the bundled sqlite-vec implementation and measured incremental benefit.
-5. **Dispatch or remaining allocation work.** Require direct residual evidence
+3. **Dispatch or remaining allocation work.** Require direct residual evidence
    on the selected candidate. Dispatch needs queue-wait and reader-idle overlap
    measurements; an on-CPU profile cannot establish blocked time.
+
+*(Note: Prior deferred experiments for query-vector BLOB transport and Rust-side
+binary quantization parity with `sqlite-vec` were retired when `0.8.36` Phase 2
+replaced `sqlite-vec` with Path A packed-BLOB storage and `fathomdb-vector-simd`
+per [`ADR-0.8.36 #105`](dev/adr/ADR-0.8.36-path-a-vector-storage.md) and `0.8.37`
+shipped compatible `QueryVectorInput`.)*
 
 For any later experiment, hold statement reuse and MEMSTATUS mode fixed between
 control and treatment. Effects measured with statistics on may change after
@@ -123,5 +117,5 @@ profile if profile-based selection is required.
 
 Grounding: retained research,
 [SQLite allocation architecture](https://www.sqlite.org/malloc.html), and
-[sqlite-vec vector inputs](https://alexgarcia.xyz/sqlite-vec/api-reference.html#vec-f32-vector).
+[Path A vector storage design](dev/design/rust-vec-path-a-design.md).
 Validate implementation details against the bundled version before coding.

@@ -14,7 +14,7 @@ Cross-language contract for `engine.configure_projections`, `read.projections`,
 `read.projection_generation_status`, `read.mutation_projection_status`, and
 `engine.search_projected_text`. Design authority:
 [`projections.md`](../../design/projections.md),
-[`recovery-0.8.25.md`](../../design/recovery-0.8.25.md), and
+[`recovery.md`](../../design/recovery.md#projection-generation), and
 [`ADR-0.6.0-projection-model.md`](../../adr/ADR-0.6.0-projection-model.md).
 
 ## 1. `ProjectionSpec` & nested-source declarations

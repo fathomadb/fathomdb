@@ -411,7 +411,7 @@ Per ADR-0.6.0-corruption-open-behavior, `LockAcquisition` is not an
 
 `Engine.open` exposes five corruption-emitting stages and five open-path
 corruption kinds (`ProjectionGeneration` / `ProjectionGenerationDrift` added
-in `0.8.25`, see [`recovery-0.8.25.md`](recovery-0.8.25.md#projection-generation)).
+in `0.8.25`, see [`recovery.md`](recovery.md#projection-generation)).
 
 | `OpenStage`            | `CorruptionKind`            | Typical `CorruptionLocator`                                                                                                               | `RecoveryHint.code`               | `RecoveryHint.doc_anchor`                            |
 | ---------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- | ---------------------------------------------------- |
@@ -419,7 +419,7 @@ in `0.8.25`, see [`recovery-0.8.25.md`](recovery-0.8.25.md#projection-generation
 | `HeaderProbe`          | `HeaderMalformed`           | `FileOffset { offset: u64 }`, `OpaqueSqliteError { sqlite_extended_code: i32 }`                                                           | `E_CORRUPT_HEADER`                | `design/recovery.md#header-malformed`                |
 | `SchemaProbe`          | `SchemaInconsistent`        | `TableRow { table: &'static str, rowid: i64 }`, `MigrationStep { from: u32, to: u32 }`, `OpaqueSqliteError { sqlite_extended_code: i32 }` | `E_CORRUPT_SCHEMA`                | `design/recovery.md#schema-inconsistent`             |
 | `EmbedderIdentity`     | `EmbedderIdentityDrift`     | `TableRow { table: &'static str, rowid: i64 }`, `OpaqueSqliteError { sqlite_extended_code: i32 }`                                         | `E_CORRUPT_EMBEDDER_IDENTITY`     | `design/recovery.md#embedder-identity-drift`         |
-| `ProjectionGeneration` | `ProjectionGenerationDrift` | `TableRow { table: &'static str, rowid: i64 }`, `OpaqueSqliteError { sqlite_extended_code: i32 }`                                         | `E_CORRUPT_PROJECTION_GENERATION` | `design/recovery-0.8.25.md#projection-generation`    |
+| `ProjectionGeneration` | `ProjectionGenerationDrift` | `TableRow { table: &'static str, rowid: i64 }`, `OpaqueSqliteError { sqlite_extended_code: i32 }`                                         | `E_CORRUPT_PROJECTION_GENERATION` | `design/recovery.md#projection-generation`           |
 
 The table above is the canonical materialized join for the open-path
 corruption contract.

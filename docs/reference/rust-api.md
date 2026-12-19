@@ -216,10 +216,10 @@ is built-in default or none, with no caller-provider injection.
   `Engine::read_visibility_state` returns `VisibilityStateV1` on one deferred
   reader transaction without acquiring the writer lock (`EP-01`).
   `Engine::open_with_choice_config_and_create` supports
-  `create_if_missing: false` (`EP-07`), failing with
-  `EngineOpenError::DatabaseNotFound` under the sidecar lock before
-  CUDA/embedder setup and leaving no newly created `.lock` or SQLite files
-  behind. `ActuationOperationV1::PutLatestState(LatestStateActuationV1)`
+  `create_if_missing: false` (`EP-07`), checking existence under the sidecar
+  lock before CUDA/embedder setup, failing missing or zero-length paths with
+  `EngineOpenError::DatabaseNotFound`, leaving no SQLite file behind, and
+  removing the `.lock` file if this call created it. `ActuationOperationV1::PutLatestState(LatestStateActuationV1)`
   atomically upserts a schema-validated `latest_state` operational checkpoint
   inside `Engine::actuate` under the opener-bound caller `scope`.
 - **Shared-bucket `Engine::purge` receipt preservation (`WP-41A`):**

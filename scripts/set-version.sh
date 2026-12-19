@@ -46,10 +46,35 @@ NPMPKG="$REPO_ROOT/src/ts/package.json"
 NPMLOCK="$REPO_ROOT/src/ts/package-lock.json"
 PYRUNTIME="$REPO_ROOT/src/python/fathomdb/__init__.py"
 CARGOLOCK="$REPO_ROOT/Cargo.lock"
+SDK_DRIVER_LOCK="$REPO_ROOT/experiments/sdk_drivers/rust/Cargo.lock"
 EMB_API_DIR="$REPO_ROOT/src/rust/crates/fathomdb-embedder-api"
 EMB_API="$EMB_API_DIR/Cargo.toml"
 CRATES_DIR="$REPO_ROOT/src/rust/crates"
 NPM_PLATFORM_DIR="$REPO_ROOT/src/ts/npm"
+
+ROOT_AXIS_W_LOCK_CRATES=(
+  fathomdb
+  fathomdb-cli
+  fathomdb-embedder
+  fathomdb-engine
+  fathomdb-mcp
+  fathomdb-napi
+  fathomdb-py
+  fathomdb-query
+  fathomdb-schema
+  fathomdb-sdk
+  fathomdb-tc5-benchmark
+  fathomdb-vector-simd
+)
+
+SDK_DRIVER_AXIS_W_LOCK_CRATES=(
+  fathomdb-embedder
+  fathomdb-engine
+  fathomdb-query
+  fathomdb-schema
+  fathomdb-sdk
+  fathomdb-vector-simd
+)
 
 # Atomic write: edits "$1" with awk program "$2" via a tmpfile mv.
 awk_inplace() {
@@ -271,28 +296,16 @@ NODE
 # until a later resolver operation, so set-version owns the Axis-W entries
 # directly. Axis E remains independent and is intentionally not listed here.
 set_cargo_lock_axis_w_versions() {
-  local new="$1"
-  python3 - "$CARGOLOCK" "$new" <<'PY'
+  local lockfile="$1" new="$2"
+  shift 2
+  python3 - "$lockfile" "$new" "$@" <<'PY'
 from pathlib import Path
 import re
 import sys
 
 path = Path(sys.argv[1])
 version = sys.argv[2]
-axis_w = {
-    "fathomdb",
-    "fathomdb-cli",
-    "fathomdb-embedder",
-    "fathomdb-engine",
-    "fathomdb-mcp",
-    "fathomdb-napi",
-    "fathomdb-py",
-    "fathomdb-query",
-    "fathomdb-schema",
-    "fathomdb-sdk",
-    "fathomdb-tc5-benchmark",
-    "fathomdb-vector-simd",
-}
+axis_w = set(sys.argv[3:])
 text = path.read_text()
 pieces = re.split(r"(?=^\[\[package\]\]$)", text, flags=re.MULTILINE)
 changed = set()
@@ -467,7 +480,7 @@ process.stdout.write(value || "");
 }
 
 read_cargo_lock_package_version() {
-  local target="$1"
+  local lockfile="$1" target="$2"
   awk -v target="$target" '
     BEGIN { RS = ""; FS = "\n" }
     {
@@ -486,7 +499,7 @@ read_cargo_lock_package_version() {
       }
       if (name == target) { print version }
     }
-  ' "$CARGOLOCK"
+  ' "$lockfile"
 }
 
 # Returns the literal text of the version line inside [package] of the
@@ -557,7 +570,7 @@ _pyproject_mcp_extra_line() {
 }
 
 _cargo_lock_package_version_line() {
-  local target="$1"
+  local lockfile="$1" target="$2"
   awk -v target="$target" '
     /^name = "/ {
       name = $0
@@ -567,7 +580,26 @@ _cargo_lock_package_version_line() {
       next
     }
     wanted && /^version = "/ { print NR; exit }
-  ' "$CARGOLOCK"
+  ' "$lockfile"
+}
+
+check_cargo_lock_axis_w_versions() {
+  local lockfile="$1" expected="$2"
+  shift 2
+  local lock_rc=0 lock_crate lock_ver lock_line
+  if [ ! -f "$lockfile" ]; then
+    _drift "$lockfile" "1" "<missing>" "$expected"
+    return 1
+  fi
+  for lock_crate in "$@"; do
+    lock_ver="$(read_cargo_lock_package_version "$lockfile" "$lock_crate")"
+    if [ "$lock_ver" != "$expected" ]; then
+      lock_line="$(_cargo_lock_package_version_line "$lockfile" "$lock_crate")"
+      _drift "$lockfile" "${lock_line:-1}" "${lock_ver:-<missing>}" "$expected"
+      lock_rc=1
+    fi
+  done
+  return "$lock_rc"
 }
 
 # Emit a structured drift diagnostic: `<file>:<line>: version drift —
@@ -645,21 +677,16 @@ check_files() {
     rc=1
   fi
 
-  # Cargo.lock's internal workspace package versions are part of the release
-  # candidate, not disposable resolver output. Axis E deliberately remains
-  # independent and is excluded from this Axis-W loop.
-  local lock_crate lock_ver lock_line
-  for lock_crate in \
-    fathomdb fathomdb-cli fathomdb-embedder fathomdb-engine fathomdb-mcp \
-    fathomdb-napi fathomdb-py fathomdb-query fathomdb-schema \
-    fathomdb-sdk fathomdb-tc5-benchmark fathomdb-vector-simd; do
-    lock_ver="$(read_cargo_lock_package_version "$lock_crate")"
-    if [ "$lock_ver" != "$ws" ]; then
-      lock_line="$(_cargo_lock_package_version_line "$lock_crate")"
-      _drift "$CARGOLOCK" "${lock_line:-1}" "$lock_ver" "$ws"
-      rc=1
-    fi
-  done
+  # Cargo.lock's internal workspace package versions (and the benchmark SDK
+  # driver Cargo.lock's Axis-W subset) are part of the release candidate, not
+  # disposable resolver output. Axis E deliberately remains independent and is
+  # excluded from these Axis-W checks.
+  if ! check_cargo_lock_axis_w_versions "$CARGOLOCK" "$ws" "${ROOT_AXIS_W_LOCK_CRATES[@]}"; then
+    rc=1
+  fi
+  if ! check_cargo_lock_axis_w_versions "$SDK_DRIVER_LOCK" "$ws" "${SDK_DRIVER_AXIS_W_LOCK_CRATES[@]}"; then
+    rc=1
+  fi
 
   # Each src/ts/npm/<triple>/package.json (platform binary package) must be at
   # Axis W too — they publish in lockstep with the main package.
@@ -786,7 +813,8 @@ case "$mode" in
     set_npm_version "$new"
     set_npm_lock_versions "$new"
     set_npm_platform_pkg_versions "$new"
-    set_cargo_lock_axis_w_versions "$new"
+    set_cargo_lock_axis_w_versions "$CARGOLOCK" "$new" "${ROOT_AXIS_W_LOCK_CRATES[@]}"
+    set_cargo_lock_axis_w_versions "$SDK_DRIVER_LOCK" "$new" "${SDK_DRIVER_AXIS_W_LOCK_CRATES[@]}"
     check_files
     ;;
   --embedder-api)

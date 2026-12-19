@@ -10,6 +10,8 @@ date: 2026-11-19
 Placed in the [0.9.0 backlog](../../plans/0.9.0/backlog.md) by owner seq-404.
 The research is an input to future planning; it adds no 0.8.30 implementation.
 
+> **0.8.37 / 0.8.38 Baseline Supersession Note (`2026-12-18`):** This proposal was drafted against the `0.8.30` baseline. Its gap statement below claiming MCP is "explicitly read-only and unscoped" is superseded: since `v0.8.32` ([`ADR-0.8.32 #99`](../../adr/ADR-0.8.32-mcp-read-write-and-distribution.md), [`#102`](../../adr/ADR-0.8.32-caller-scope-isolation.md)), `fathomdb-mcp` ships engine-enforced caller `scope` isolation and opt-in write tools (`7` read + `2` write), and `0.8.38` ([`ADR-0.8.38 #108`](../../adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md)) adds cross-process `open_readonly` coexistence. Package-local agent docs and composition recipes remain tracked for `0.8.40` / `0.9.0`.
+
 FathomDB can give agents tested data behaviors to compose and a semantic
 interface for operating them. The opportunity is to make identity, provenance,
 retrieval, dependencies and committed outcomes easy to discover and use

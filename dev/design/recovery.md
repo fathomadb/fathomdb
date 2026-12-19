@@ -1,7 +1,7 @@
 ---
 title: Recovery Subsystem Design
-date: 2026-12-14
-target_release: 0.8.37
+date: 2026-12-18
+target_release: 0.8.38
 desc: Current operator diagnostics, maintenance, export, backup/restore/rebuild, migration, and loss-authorized recovery boundary
 blast_radius: fathomdb-cli; operator feature; requirements REQ-035..REQ-040 and REQ-054; interfaces/cli.md
 status: ACTIVE
@@ -12,8 +12,9 @@ status: ACTIVE
 This file owns the current operator action inventory and effect boundaries.
 Concrete command spelling, JSON fields, and exit classes remain in
 [`interfaces/cli.md`](../interfaces/cli.md). Typed engine and binding errors
-remain in [`errors.md`](errors.md). Projection-generation repair detail remains
-in [`recovery-0.8.25.md`](recovery-0.8.25.md).
+remain in [`errors.md`](errors.md). Projection-generation repair detail is owned
+in [`#projection-generation`](#projection-generation) below (folded from the
+superseded [`recovery-0.8.25.md`](recovery-0.8.25.md) addendum).
 
 ## Operator boundary
 
@@ -245,6 +246,7 @@ actions:
 | `E_CORRUPT_HEADER` | Preserve the original and use external forensic/SQLite recovery tooling; logical `safe-export` is fail-closed. |
 | `E_CORRUPT_SCHEMA` | Diagnose; use projection rebuild only when the finding and current schema permit it. |
 | `E_CORRUPT_EMBEDDER_IDENTITY` | Treat stored profile drift as corruption; do not auto-accept identity change on open. |
+| `E_CORRUPT_PROJECTION_GENERATION` | Preserve DB/diagnostics; if canonical rows remain trustworthy, run `recover --accept-data-loss --rebuild-projections`, otherwise safe-export and rebuild. |
 | `E_CORRUPT_INTEGRITY_CHECK` | Doctor-only full-integrity finding. |
 | `E_ERASURE_INCOMPLETE` | Stop the application, then run the finding's `recover --accept-data-loss --complete-erasures <db_path>` argv; if telemetry is owed, reattach the original sink and retry the originating erasure instead. |
 | `E_DANGLING_EDGE_ENDPOINT` | Active edge endpoint does not resolve to an active same-scope node; inspect and ingest missing nodes in the same scope before relying on graph completeness. |
@@ -294,6 +296,36 @@ admissible.
 
 `E_CORRUPT_EMBEDDER_IDENTITY` is not automatically accepted or rewritten.
 Stored and runtime identity must agree under the embedder owner contract.
+
+### Projection generation
+
+Code: `E_CORRUPT_PROJECTION_GENERATION`
+
+An open fails at `ProjectionGeneration` with corruption kind
+`ProjectionGenerationDrift` when the retained generation history, current
+singleton, declaration digest, receipt correlation, or physical completion
+authority is malformed or contradictory. A live status read reports the same
+condition as `FDB_PROJECTION_GENERATION` with reason
+`projection_generation_corrupt` and field path `/projectionGeneration`.
+
+Do not edit generation tables, projection terminals, vector sidecars, or Path A
+packed-vector tables (`_fathomdb_vector_*`) directly. Preserve the database and
+diagnostic output. If canonical rows remain trustworthy, the governed recovery
+is an operator-authorized
+`fathomdb recover --accept-data-loss --rebuild-projections`; it mints a new
+generation and rebuilds the in-place physical projections. If generation
+authority itself cannot be validated sufficiently to enter that workflow,
+safe-export the canonical data and rebuild a new database rather than guessing
+an identity or laundering a legacy generation.
+
+An already-persisted, internally coherent `legacy_unverified` generation with
+`degraded` readiness is not corruption. It records an upgraded nonempty
+pre-Slice-40 database whose earlier physical state cannot be certified. Its
+absence from a populated current database is corruption: open must not invent
+that authority, and receipt replay must not use some other legacy row to cover
+a missing commit-time generation identity. An explicit governed configuration
+change or operator rebuild may establish a new certifiable epoch; an
+idempotent replay must not.
 
 ### Integrity-check full findings
 

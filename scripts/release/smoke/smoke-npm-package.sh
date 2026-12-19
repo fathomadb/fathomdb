@@ -21,6 +21,17 @@ if ! printf '%s' "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)
   exit 2
 fi
 
+max_install_attempts="${FATHOMDB_SMOKE_NPM_INSTALL_ATTEMPTS:-12}"
+if ! [[ "$max_install_attempts" =~ ^[1-9][0-9]*$ ]]; then
+  printf 'smoke-npm-package: FATHOMDB_SMOKE_NPM_INSTALL_ATTEMPTS must be >= 1 (got "%s")\n' "$max_install_attempts" >&2
+  exit 2
+fi
+retry_delay_secs="${FATHOMDB_SMOKE_NPM_RETRY_DELAY_SECS:-15}"
+if ! [[ "$retry_delay_secs" =~ ^[0-9]+$ ]]; then
+  printf 'smoke-npm-package: FATHOMDB_SMOKE_NPM_RETRY_DELAY_SECS must be >= 0 (got "%s")\n' "$retry_delay_secs" >&2
+  exit 2
+fi
+
 # Resolved before the cd below: ${BASH_SOURCE[0]} is whatever relative or
 # absolute path this script was invoked with, and dirname of a relative path
 # only resolves correctly against the caller's original cwd.
@@ -42,8 +53,29 @@ trap cleanup EXIT
 
 cd "$WORK"
 npm init -y >/dev/null
+# Bounded retry on transient npm registry CDN propagation skew only. Never
+# print raw npm-install.log directly; all final error inspection flows through
+# `node "$consumer" inspect` so NPM_TOKEN/Authorization redaction stays intact.
+attempt=1
 install_exit=0
-npm install --loglevel=warn "fathomdb@${VERSION}" > "$WORK/npm-install.log" 2>&1 || install_exit=$?
+while true; do
+  install_exit=0
+  npm install --loglevel=warn "fathomdb@${VERSION}" > "$WORK/npm-install.log" 2>&1 || install_exit=$?
+  if [ "$install_exit" -eq 0 ]; then
+    break
+  fi
+  if [ "$attempt" -lt "$max_install_attempts" ] \
+    && grep -qE "ETARGET|E404|No matching version found for" "$WORK/npm-install.log"; then
+    printf 'smoke-npm-package: transient npm registry skew on attempt %s/%s; retrying in %ss\n' \
+      "$attempt" "$max_install_attempts" "$retry_delay_secs" >&2
+    attempt=$((attempt + 1))
+    if [ "$retry_delay_secs" -gt 0 ]; then
+      sleep "$retry_delay_secs"
+    fi
+    continue
+  fi
+  break
+done
 consumer="$REPO_ROOT/scripts/release/smoke/registry-node.mjs"
 check_exit=0
 NATIVE_BINARY="$(node "$consumer" inspect "$WORK" "$VERSION" "$WORK/npm-install.log" "$install_exit")" || check_exit=$?

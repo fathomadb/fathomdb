@@ -415,13 +415,14 @@ chunk larger cohorts accordingly). Mirror of Python
 
 ### `engine.close() -> Promise<void>`
 
-Release SQLite handles, join the writer thread, drain the scheduler.
-Idempotent.
+Drain and stop background projection and maintenance workers, release SQLite
+handles, and release the on-disk lock. Idempotent.
 
 ### `engine.drain(timeoutMs) -> Promise<void>`
 
-Block until in-flight writes drain or `timeoutMs` elapses. Argument
-unit is **milliseconds** (Python counterpart uses seconds).
+Block until pending background projection and scheduler work completes or
+`timeoutMs` elapses. Argument unit is **milliseconds** (Python counterpart uses
+seconds).
 
 ### `engine.counters() -> CounterSnapshot`
 

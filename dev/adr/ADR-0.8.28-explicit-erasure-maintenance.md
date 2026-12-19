@@ -8,6 +8,8 @@ supersedes: ADR-0.8.28-resumable-physical-cleanup.md (explicit policy scheduling
 
 # Explicit physical-erasure maintenance
 
+> **Amended by (`0.8.38`):** [ADR-0.8.38-wal-checkpoint-and-stage1-replication.md](ADR-0.8.38-wal-checkpoint-and-stage1-replication.md) (`#109`, `seq-448`) requires `PhysicalErasurePolicy::ExplicitMaintenance` whenever `WalReplicationMode::ExternalLitestream` is enabled (fail-closed on fresh and existing stores), formalizes `Queued`-erasure visibility in `Engine::backup` snapshots, and locks the Litestream pause -> `begin_erasure_maintenance()` + `TRUNCATE` -> fresh snapshot handoff.
+
 ## Decision
 
 Implement the owner-approved [contract](../design/explicit-maintenance-erasure/contract.md)

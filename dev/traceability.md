@@ -17,14 +17,15 @@ are owned by accepted [ADRs](adr/ADR-0.6.0-decision-index.md), maintained
 [interfaces](interfaces/README.md) (shared capability contracts under
 `interfaces/contracts/` and thin deltas including [rust.md](interfaces/rust.md)),
 and the [active architecture](design/fathomdb-data-plane-architecture-v2.md).
-Published `0.8.36` / active `0.8.37` workspace admits Schema `41` (Path A
-packed-BLOB vectors, `40`-table `TABLE_MANIFEST`, `20` visibility-trigger
-tables / `60` triggers, `63` governed ops / `105` allowlist spellings, `49`
-shared error classes, `61` Rust facade types; offline `fathomdb migrate` for
-`37..=40 -> 41`), `logical_id`-alone active identity, engine-enforced caller
-`scope`, built-in-provider-or-none admission, and explicit maintenance as
-documented there. Current release-local needs and requirements live in the
-[0.8.37 release plan](plans/0.8.37/plan.md).
+Published `v0.8.37` (`55d4ae660` / `2026-12-14`) / active `0.8.38` workspace
+admits Schema `41` (Path A packed-BLOB vectors, `40`-table `TABLE_MANIFEST`,
+`20` visibility-trigger tables / `60` triggers, `63` governed ops / `105`
+allowlist spellings, `49` shared error classes, `61` Rust facade types at
+published `v0.8.37`; offline `fathomdb migrate` for `37..=40 -> 41`),
+`logical_id`-alone active identity, engine-enforced caller `scope`,
+built-in-provider-or-none admission, and explicit maintenance as documented
+there. Current release-local needs and requirements live in the
+[0.8.38 release plan](plans/0.8.38/plan.md).
 Historical migration fixtures do not establish a general public upgrade path;
 global acceptance IDs and thresholds are unchanged.
 
@@ -124,3 +125,14 @@ implementation.
 Exact native-artifact provenance and full-verifier receipts live in each
 slice's status/qualification record; mechanical correctness tests do not claim
 held-out answer-quality or unmeasured throughput improvements.
+
+## 0.8.38 Need -> REQ -> AC -> Planned Verification Trace
+
+| Slice | Need | Requirement | Acceptance | Design / Interface / ADR Owners | Planned verification targets |
+| --- | --- | --- | --- | --- | --- |
+| 10 | `N38-RO`, `N38-REP`, `N38-WAL` | `R38-QUAL-HYGIENE` | `AC38-HYGIENE` | `adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md`, `adr/ADR-0.8.38-wal-checkpoint-and-stage1-replication.md`, `design/recovery.md`, `dev/plans/0.8.38/slice-10/plan.md` | `cargo test -p fathomdb-engine --lib errors`, `durability_open_path`, `scripts/tests/test_{set_version,verify_release_gates,smoke_scripts}.sh`, `test_worktree_consolidator.py`, `test_tiering.py`, `check-traceability-contracts.py`, `check-design-lifecycle.py`, `check-architecture-authority.py`, `check-public-doc-truth.py`, `agent-lint*.sh` |
+| 20 | `N38-RO` | `R38-RO-LOCK`, `R38-RO-ENGINE` | `AC38-RO-LOCK`, `AC38-RO-ENGINE` | `adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md`, `design/engine.md`, `design/bindings.md`, `design/errors.md`, `interfaces/contracts/open-config.md` | Multi-process dual-lockfile matrix, `AC-024b` byte-identity, exhaustive `require_writable()`, RO-dir `immutable=1` matrix, RO `VACUUM INTO`, cross-process visibility/cache coherence, cross-OS Linux/macOS/Windows CI + 2-core stress |
+| 30 | `N38-RO` | `R38-RO-PARITY` | `AC38-RO-PARITY` | `adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md`, `interfaces/{rust,rust-sdk,python,typescript,cli,mcp,mcp-tools}.md`, `scripts/governed-surface-pin.json` | Cross-SDK `open_readonly` + `ReadOnly` (`49 -> 50`) parity (`check-sdk-surface-parity.py`, `check-governed-surface-pin.sh`), live child-process CLI `doctor safe-export` -> `verify-export`, Probe 3B writer + concurrent `fathomdb-mcp` RO queries + `SC-10`/`SC-11` |
+| 40 | `N38-REP` | `R38-REP-BACKUP`, `R38-REP-LITESTREAM` | `AC38-REP-BACKUP`, `AC38-REP-LITESTREAM` | `adr/ADR-0.8.38-wal-checkpoint-and-stage1-replication.md`, `design/engine.md`, `interfaces/contracts/{open-config,erasure-maintenance}.md`, `interfaces/{rust,rust-sdk,python,typescript,mcp}.md` | `Engine::backup` concurrent write + GDPR zero-canary proofs; `WalReplicationMode::ExternalLitestream` (`wal_autocheckpoint = 0` writer + workers, Option 2 `NO_CKPT_ON_CLOSE = 0`, 50-cycle restart under `BEGIN DEFERRED`, `stat("-wal")` gauge, fail-closed `ExplicitMaintenance` + `TRUNCATE` handoff) |
+| 50 | `N38-WAL` | `R38-WAL-BOUNDS` | `AC38-WAL-BOUNDS` | `adr/ADR-0.8.38-wal-checkpoint-and-stage1-replication.md`, `design/engine.md` | `1k`–`10k` bulk-ingest + `drain()` steady-state `-wal` bounds within `AC-018`/`AC-017`, concurrent `open_readonly` non-blocking, `ExternalLitestream` suppression, `windows-wal-attribution`, 2-core `check-low-core-concurrency.sh` |
+| 55, 60 | `N38-RO`, `N38-REP`, `N38-WAL` | `R38-QUAL-HYGIENE` | `AC38-HUNT-QUAL` | `dev/plans/0.8.38/plan.md`, `design/fathomdb-data-plane-architecture-v2.md`, `docs/{operations,compatibility,concepts,guides,reference}/` | Slice `55` `$almost-escape-hunt` adversarial soak; Slice `60` full `agent-verify.sh`, `AGENT_LONG=1`, `local-dry-run.sh`, `mkdocs build --strict`, 5-platform hosted `ci.yml` + `CodeQL` + `security-audit.yml` on `main` |

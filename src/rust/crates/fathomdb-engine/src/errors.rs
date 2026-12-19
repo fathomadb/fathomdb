@@ -848,12 +848,144 @@ pub(crate) fn map_open_sqlite_error(err: rusqlite::Error, stage: OpenStage) -> E
                         OpenStage::SchemaProbe => "design/recovery.md#schema-inconsistent",
                         OpenStage::EmbedderIdentity => "design/recovery.md#embedder-identity-drift",
                         OpenStage::ProjectionGeneration => {
-                            "design/recovery-0.8.25.md#projection-generation"
+                            "design/recovery.md#projection-generation"
                         }
                     },
                 },
             })
         }
         _ => EngineOpenError::Io { message: "could not open database".to_string() },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    fn github_heading_slug(heading: &str) -> String {
+        let mut slug = String::new();
+        for ch in heading.trim().chars() {
+            if ch.is_ascii_alphanumeric() {
+                slug.push(ch.to_ascii_lowercase());
+            } else if ch == ' ' || ch == '-' {
+                slug.push('-');
+            }
+        }
+        slug
+    }
+
+    fn recovery_doc_slugs() -> BTreeSet<String> {
+        let repo_root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("workspace root");
+        let recovery_md = std::fs::read_to_string(repo_root.join("dev/design/recovery.md"))
+            .expect("read dev/design/recovery.md");
+        let mut slugs = BTreeSet::new();
+        let mut in_fence: Option<char> = None;
+        for line in recovery_md.lines() {
+            let trimmed = line.trim_start();
+            if let Some(fence_ch) = in_fence {
+                if (fence_ch == '`' && trimmed.starts_with("```"))
+                    || (fence_ch == '~' && trimmed.starts_with("~~~"))
+                {
+                    in_fence = None;
+                }
+                continue;
+            }
+            if trimmed.starts_with("```") {
+                in_fence = Some('`');
+                continue;
+            }
+            if trimmed.starts_with("~~~") {
+                in_fence = Some('~');
+                continue;
+            }
+            let Some(rest) = trimmed.strip_prefix('#') else {
+                continue;
+            };
+            let rest = rest.trim_start_matches('#');
+            if rest.starts_with(' ') {
+                slugs.insert(github_heading_slug(rest));
+            }
+        }
+        slugs
+    }
+
+    #[test]
+    fn recovery_hint_doc_anchors_resolve_to_consolidated_recovery_doc() {
+        let slugs = recovery_doc_slugs();
+        let stages = [
+            OpenStage::WalReplay,
+            OpenStage::HeaderProbe,
+            OpenStage::SchemaProbe,
+            OpenStage::EmbedderIdentity,
+            OpenStage::ProjectionGeneration,
+        ];
+        for stage in stages {
+            let err = rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error {
+                    code: rusqlite::ffi::ErrorCode::DatabaseCorrupt,
+                    extended_code: rusqlite::ffi::SQLITE_CORRUPT,
+                },
+                None,
+            );
+            let mapped = map_open_sqlite_error(err, stage);
+            let EngineOpenError::Corruption(detail) = mapped else {
+                panic!("expected Corruption for stage {stage:?}, got {mapped:?}");
+            };
+            let anchor = detail.recovery_hint.doc_anchor;
+            assert!(
+                !anchor.contains("recovery-0.8.25.md"),
+                "stage {stage:?} still references superseded recovery-0.8.25.md: {anchor}"
+            );
+            let slug = anchor.strip_prefix("design/recovery.md#").unwrap_or_else(|| {
+                panic!(
+                    "stage {stage:?} doc_anchor must point to design/recovery.md#<slug>: {anchor}"
+                )
+            });
+            assert!(
+                slugs.contains(slug),
+                "stage {stage:?} anchor slug #{slug} not found in dev/design/recovery.md"
+            );
+        }
+
+        // Also validate every doc_anchor literal in open.rs (including multiline literals).
+        let open_rs =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/open.rs"))
+                .expect("read src/open.rs");
+        let mut found_open_anchors = 0usize;
+        let mut offset = 0usize;
+        while let Some(rel) = open_rs[offset..].find("doc_anchor:") {
+            let key_pos = offset + rel;
+            let after_key = &open_rs[key_pos + "doc_anchor:".len()..];
+            let trimmed = after_key.trim_start();
+            let line_no = open_rs[..key_pos].bytes().filter(|&b| b == b'\n').count() + 1;
+            if let Some(after_quote) = trimmed.strip_prefix('"') {
+                let end = after_quote.find('"').unwrap_or_else(|| {
+                    panic!("open.rs:{line_no} unterminated doc_anchor string literal")
+                });
+                let anchor = &after_quote[..end];
+                found_open_anchors += 1;
+                assert!(
+                    !anchor.contains("recovery-0.8.25.md"),
+                    "open.rs:{line_no} still references superseded recovery-0.8.25.md: {anchor}"
+                );
+                let slug = anchor.strip_prefix("design/recovery.md#").unwrap_or_else(|| {
+                    panic!(
+                        "open.rs:{line_no} doc_anchor must point to design/recovery.md#<slug>: {anchor}"
+                    )
+                });
+                assert!(
+                    slugs.contains(slug),
+                    "open.rs:{line_no} anchor slug #{slug} not found in dev/design/recovery.md"
+                );
+            }
+            offset = key_pos + "doc_anchor:".len();
+        }
+        assert!(
+            found_open_anchors > 0,
+            "expected to inspect at least one doc_anchor literal in open.rs"
+        );
     }
 }

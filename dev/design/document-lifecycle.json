@@ -210,12 +210,12 @@
     },
     {
       "path": "dev/design/recovery-0.8.25.md",
-      "class": "maintained",
+      "class": "superseded",
       "topic": "recovery",
       "role": "projection-generation",
-      "owner": "dev/design/recovery-0.8.25.md",
-      "release": "current:0.8.25",
-      "successor": null
+      "owner": "dev/design/recovery.md",
+      "release": "historical:0.8.25",
+      "successor": "dev/design/recovery.md"
     },
     {
       "path": "dev/design/recovery.md",

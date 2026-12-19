@@ -35,6 +35,19 @@ pep440_normalize() {
 }
 PIP_VERSION="$(pep440_normalize "$VERSION")"
 
+# Bounded retry on transient PyPI CDN/simple-index skew only; non-skew errors
+# (including synthetic non-zero fixture exits) fail immediately with exact status.
+max_install_attempts="${FATHOMDB_SMOKE_PYPI_INSTALL_ATTEMPTS:-12}"
+if ! [[ "$max_install_attempts" =~ ^[1-9][0-9]*$ ]]; then
+  printf 'smoke-pypi-wheel: FATHOMDB_SMOKE_PYPI_INSTALL_ATTEMPTS must be >= 1 (got "%s")\n' "$max_install_attempts" >&2
+  exit 2
+fi
+retry_delay_secs="${FATHOMDB_SMOKE_PYPI_RETRY_DELAY_SECS:-15}"
+if ! [[ "$retry_delay_secs" =~ ^[0-9]+$ ]]; then
+  printf 'smoke-pypi-wheel: FATHOMDB_SMOKE_PYPI_RETRY_DELAY_SECS must be >= 0 (got "%s")\n' "$retry_delay_secs" >&2
+  exit 2
+fi
+
 WORK="$(mktemp -d)"
 smoke_complete=0
 cleanup() {
@@ -54,18 +67,10 @@ python3 -m venv "$WORK/venv"
 . "$WORK/venv/bin/activate"
 pip install --quiet --upgrade pip
 
-# Bounded retry on transient PyPI CDN/simple-index skew only; non-skew errors
-# (including synthetic non-zero fixture exits) fail immediately with exact status.
-max_install_attempts="${FATHOMDB_SMOKE_PYPI_INSTALL_ATTEMPTS:-5}"
-if ! [[ "$max_install_attempts" =~ ^[1-9][0-9]*$ ]]; then
-  printf 'smoke-pypi-wheel: FATHOMDB_SMOKE_PYPI_INSTALL_ATTEMPTS must be >= 1 (got "%s")\n' "$max_install_attempts" >&2
-  exit 2
-fi
-retry_delay_secs="${FATHOMDB_SMOKE_PYPI_RETRY_DELAY_SECS:-15}"
 attempt=1
 while true; do
   install_exit=0
-  pip install --quiet "fathomdb[cli]==${PIP_VERSION}" > "$WORK/pip-install.log" 2>&1 || install_exit=$?
+  pip install --no-cache-dir --quiet "fathomdb[cli]==${PIP_VERSION}" > "$WORK/pip-install.log" 2>&1 || install_exit=$?
   if [ "$install_exit" -eq 0 ]; then
     break
   fi

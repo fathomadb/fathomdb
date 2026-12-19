@@ -1,7 +1,7 @@
 ---
 title: FathomDB Path to Production Readiness Checklist
 status: ACTIVE
-updated: 2026-12-17
+updated: 2026-12-18
 baseline_version: 0.8.30
 baseline_commit: 2d0132a1b
 baseline_score: 2.99
@@ -11,6 +11,8 @@ baseline_tier: Tier 1 (Pre-Production Beta)
 # FathomDB — Path to Production Readiness Checklist
 
 Living engineering checklist derived from the independent competitive rubric ([RUBRIC.md](RUBRIC.md)) and baseline `0.8.30` assessment ([REPORT.md](runs/2026-11-28-v0.8.30/REPORT.md)). Use this file during development to prioritize work, check off completed gates with commit/PR evidence, and measure progress toward **Tier 2** and **Tier 3** production readiness.
+
+> **Post-`v0.8.37` / `0.8.38` Refresh Note (`2026-12-18`):** The table below preserves the immutable `0.8.30` baseline rubric snapshot for historical comparison. Since `0.8.30`, `v0.8.34`–`v0.8.37` closed the Tier 2 D2/D6 blockers (`HG-3` standing migration + `logical-export/v2`, `HG-4` `Engine::backup` + `doctor data-plane-integrity`) and replaced `sqlite-vec` with Path A `fathomdb-vector-simd` (`HG-8`, `ADR #105`). Active release `0.8.38` executes `PR-08` (`Engine::open_readonly` dual-lockfile coexistence, `ADR #108`), `PR-03` Phase B (Stage 1 single-writer replication), and coordinated post-`drain()` WAL checkpoint bounds (`ADR #109`).
 
 ## Current Readiness Snapshot
 

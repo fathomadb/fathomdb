@@ -3,7 +3,7 @@
 
 This is a deliberately conservative local operator tool.  It never modifies a
 remote and will stop instead of guessing when evidence is incomplete.  See
-``dev/design/worktree-branch-consolidator.md`` for the protocol.
+``dev/tools/worktree-consolidation.md`` for the protocol.
 """
 
 from __future__ import annotations

@@ -8,7 +8,8 @@
 #
 # What this script does (mirrors .github/workflows/release.yml):
 #   1. scripts/verify-release-gates.sh    (preflight: tag↔manifest lockstep,
-#                                          CHANGELOG section, axis-W/E gates)
+#                                          CHANGELOG section, axis-W/E gates,
+#                                          and scripts/release/check-version-pins.py)
 #   2. scripts/release/verify-embedder-api-no-drift.sh
 #                                         (Axis-E published-API drift guard —
 #                                          prevents the v0.8.9 partial publish;

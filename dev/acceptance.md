@@ -23,20 +23,33 @@ authoritative:
   SDK `OpenOptions { migrate: true, migrate_backup_dir }` (`ADR-0.8.34 #104`),
   with `< 41 -> >= 41` upgrades CLI-only via `legacy-vec0-migrate`
   (`ADR-0.8.36 #105`).
+- **`AC-002` & `AC-024a/b` (lock coexistence & sidecar allowlist):** Per
+  `ADR-0.8.38 #108`, writer-vs-writer `DatabaseLocked` exclusion on `<db>.lock`
+  and `AC-024b` byte-identity across `[main, -wal, -shm]` remain unchanged;
+  concurrent cross-process `Engine::open_readonly` admission uses never-unlinked
+  `<db>.rlock` (`try_lock_shared()`), which joins the `AC-002` allowed sibling
+  set in `0.8.38` Slice `20` while offline exclusive maintenance acquires
+  `.lock -> .rlock`.
 - **`AC-040a` (`doctor` verb count):** Expanded from 7 read-only verbs to 20
   `doctor` verbs (including authorized non-lossy `recompute-mean` and `compact`)
   across five CLI roots (`doctor`, `recover`, `migrate`, `export`, `import`)
-  per `ADR-0.8.26 #55` and `ADR-0.8.34 #104`.
+  per `ADR-0.8.26 #55` and `ADR-0.8.34 #104`; in `0.8.38` (`ADR #108`),
+  read-only `doctor` verbs including `safe-export` route through `open_readonly`
+  while offline exclusive verbs retain dual `.lock -> .rlock` exit `71`.
 - **`AC-074` (Rust facade governed surface):** The original `17`-type `0.8.0`
   Rust facade allowlist is superseded by the live `61`-type
   `GOVERNED_SURFACE_ALLOWLIST` in
-  `src/rust/crates/fathomdb/tests/governed_surface.rs` (including Slice 50's
-  `QueryVectorInput` and `QueryVectorRepresentation`).
+  `src/rust/crates/fathomdb/tests/governed_surface.rs` (published `v0.8.37`,
+  `55d4ae660` / `2026-12-14`, including `QueryVectorInput` and
+  `QueryVectorRepresentation`; `0.8.38` Slices `30`/`40` add `open_readonly`,
+  `ReadOnly`, and `WalReplicationMode` per Gate 1 `seq-447`).
 - **`AC-079` (governed surface allowlist):** The original `30`-member `0.6.0`
   allowlist baseline is superseded by `scripts/governed-surface-pin.json`
   (`105` allowlist members / `63` live governed operations, `5` core, `5`
-  `recovery_denylist`, `2` `runtime_controls`, `49` shared error classes,
-  pinned at `468744b8f` with `0` byte delta through Slice 50).
+  `recovery_denylist`, `2` `runtime_controls`, `49` shared error classes at
+  published `v0.8.37` `55d4ae660`; Gate 1 `seq-447` pre-signed `0.8.38` Slice
+  `30` expansion to `64` ops / `107` allowlist / `50` error classes and Slice
+  `40` `WalReplicationMode`).
 - **Schema `41` Path A vector storage (`AC-044`, `AC-055`, `AC-066`):** Historical
   `vec0` / `sqlite-vec` wording in locked `0.6.0` criteria is superseded by
   pure-Rust packed-BLOB `_fathomdb_vector_*` tables per `ADR-0.8.36 #105`
@@ -457,6 +470,8 @@ not an active release gate.
 
 ## AC-024a: `DatabaseLocked` rejection on second open
 
+> **Current applicability (`0.8.38`, `ADR #108`):** Governs exclusive writer-vs-writer exclusion on `<db>.lock` (a second writable `Engine::open` still fails within `P-LOCK-BOUND` with `DatabaseLocked`). Concurrent cross-process read-only opens use `Engine::open_readonly` over never-unlinked `<db>.rlock` (`AC38-RO-LOCK`), while offline exclusive maintenance acquires `.lock -> .rlock` and refuses when either a writer or any `open_readonly` reader is active.
+
 **Requirement ref:** REQ-022a
 **Test id:** T-024a
 **Assertion:** Opening a second engine on a database file held by a first engine raises a typed `DatabaseLocked` error within P-LOCK-BOUND, including while the first engine has pending vector work.
@@ -464,6 +479,8 @@ not an active release gate.
 **Fixture:** second-open-with-pending-vector fixture.
 
 ## AC-024b: Rejected second open never modifies file
+
+> **Current applicability (`0.8.38`, `ADR #108`):** Refused writable opens, refused `open_readonly` opens, and admitted `0555` read-only directory `immutable=1` opens preserve byte-identity across `[main, -wal, -shm]`; admitted `mode=ro` opens in writable directories never modify `main` or existing `-wal` contents (SQLite may create or update `0 B -wal` / `32 KiB -shm` read-mark metadata).
 
 **Requirement ref:** REQ-022b
 **Test id:** T-024b
@@ -723,6 +740,8 @@ grant, the live layers are an environmental downgrade and never a pass.
 
 ## AC-040a: Every `fathomdb doctor` verb invocable
 
+> **Current applicability (`v0.8.37` / `0.8.38`):** Live CLI exposes 20 `doctor` verbs across five CLI roots (`doctor`, `recover`, `migrate`, `export`, `import`; see `Current applicability` above).
+
 **Requirement ref:** REQ-036
 **Test id:** T-040a
 **Assertion:** For each verb in `{check-integrity, safe-export, verify-embedder, trace, dump-schema, dump-row-counts, dump-profile}`, `fathomdb doctor <verb> --help` exits 0.
@@ -952,6 +971,8 @@ grant, the live layers are an environmental downgrade and never a pass.
 **Fixture:** binding-introspection fixture.
 
 ## AC-074: Governed SDK surface — allowlist + parity + recovery-denylist + typed/no-raw-SQL boundary
+
+> **Current applicability (`v0.8.37` / `0.8.38`):** Live Rust facade allowlist is `61` types at published `v0.8.37` (`55d4ae660`; see `Current applicability` above); `0.8.38` Slices `30`/`40` apply Gate 1 `seq-447` additions (`open_readonly`, `ReadOnly`, `WalReplicationMode`).
 
 **Requirement ref:** REQ-053
 **Test id:** T-074 (`test_public_surface_is_allowlist`, `test_surface_parity_py_matches_ts`)
@@ -1391,6 +1412,8 @@ preserved in the archived post-`0.8.25` design notes
 
 ## AC-079: Signed 0.8.20 governed-surface delta
 
+> **Current applicability (`v0.8.37` / `0.8.38`):** Historical `0.8.20` `30`-member baseline is superseded by `scripts/governed-surface-pin.json` (`105` allowlist / `63` governed ops / `49` error classes at published `v0.8.37`, `55d4ae660`; Gate 1 `seq-447` pre-signs `0.8.38` Slice `30` expansion to `64` ops / `107` allowlist / `50` error classes).
+
 **Requirement ref:** R-20-AC / REQ-053
 **Test id:** T-079 (`test_public_surface_is_allowlist`, `test_surface_parity_py_matches_ts`, `governed_surface`, `no_recovery_surface`)
 **Mirrors:** AC-074.
@@ -1524,3 +1547,16 @@ policy for Python and npm consumers.
 Mechanical correctness tests do not claim held-out answer-quality, attribution,
 or unmeasured throughput improvements; empirical outcomes remain honestly
 labeled in Slice 30 and Slice 60 receipts.
+
+## 0.8.38 release acceptance criteria (`ADR #108`, `ADR #109`)
+
+| Criterion | Requirement | Slice | Target verification witness |
+| --- | --- | --- | --- |
+| `AC38-HYGIENE` | `R38-QUAL-HYGIENE` | 10 | ADRs `#108`–`#109` indexed + amended pointers; post-`v0.8.37` traceability + `check-traceability-contracts.py`; `recovery.md#projection-generation` anchor unit test + `durability_open_path` + `check-design-lifecycle.py`; `test_set_version.sh` + `test_verify_release_gates.sh` + `test_smoke_scripts.sh` + `test_tiering.py`; `security-audit-triage.md`; `agent-lint-md.sh` + `agent-lint-docs.sh` + `agent-lint.sh` |
+| `AC38-RO-LOCK` | `R38-RO-LOCK` | 20 | Multi-process writer + `N` `open_readonly` coexistence; 2nd writer refusal `<= P-LOCK-BOUND`; all 9 offline exclusive ops refuse active writer or reader (`DatabaseLocked` / exit `71`); fresh-DB & `migrate: true` exclusive `.rlock` bootstrap guard; never-unlink `.rlock` split-inode safety; `AC-024b` SHA-256 byte-identity across `[main, -wal, -shm]`; `0555` RO-dir matrix (`immutable=1` gated on uncontended `.lock` + `!shm && wal_len == 0`); symlink/reparse refusal; cross-OS Linux/macOS/Windows CI + 2-core stress |
+| `AC38-RO-ENGINE` | `R38-RO-ENGINE` | 20 | Exhaustive `require_writable()` (`EngineError::ReadOnly`) coverage over every mutating `Engine` method; zero boot writes or background threads; RO `VACUUM INTO` (`mode=ro` + `query_only=OFF`); bounded no-op RO `drain()`; live cross-process visibility/cache coherence; cross-OS FD/lock leak tests |
+| `AC38-RO-PARITY` | `R38-RO-PARITY` | 30 | Rust/`fathomdb-sdk`/Python/TypeScript `open_readonly` + `ErrorKind::ReadOnly` (`49 -> 50`) parity (`check-sdk-surface-parity.py`, `check-governed-surface-pin.sh` `63 -> 64` ops / `105 -> 107` allowlist); live child-process CLI `doctor safe-export` -> `doctor verify-export` alongside active writer; Probe 3B active writer + concurrent `fathomdb-mcp` RO queries + `SC-10`/`SC-11` fail-closed `telemetry_dir` refusal |
+| `AC38-REP-BACKUP` | `R38-REP-BACKUP` | 40 | `Engine::backup` (`VACUUM INTO`) under concurrent writes, `open_readonly`, and `ExplicitMaintenance`: bounded WAL growth, `Queued`-erasure visibility, zero raw-byte canary after `begin_erasure_maintenance()`, and macOS/Windows CI verification |
+| `AC38-REP-LITESTREAM` | `R38-REP-LITESTREAM` | 40 | `WalReplicationMode::ExternalLitestream` across SDKs + MCP (`SC-10`): fail-closed `None`/`Autonomous` refusal on fresh & existing DBs; `wal_autocheckpoint == 0` on writer + runtime workers; `50`-cycle writer restart WAL/salt preservation under pinned `BEGIN DEFERRED` external reader; clean Option 2 (`NO_CKPT_ON_CLOSE = 0`) self-contained close when stopped; `stat("-wal")` gauge + threshold in `status()`/`doctor`; fail-closed `ErasureIncomplete` while pinned and `0`-canary `TRUNCATE` after pause |
+| `AC38-WAL-BOUNDS` | `R38-WAL-BOUNDS` | 50 | `1k`–`10k` bulk-ingest + `drain()` footprint gate proving bounded steady-state `-wal` under explicit `wal_autocheckpoint = 1000` + post-`drain()`/outer-loop checkpoints within `AC-018` (`<= 2 s`) and `AC-017` (`<= 5 s`); zero `open_readonly` blocking; `ExternalLitestream` suppression; `windows-wal-attribution` compatibility; 2-core `check-low-core-concurrency.sh` pass |
+| `AC38-HUNT-QUAL` | `R38-QUAL-HYGIENE` | 55, 60 | Slice `55` `$almost-escape-hunt` adversarial soak + regression tests; Slice `60` full `agent-verify.sh`, `AGENT_LONG=1`, `mkdocs build --strict`, `local-dry-run.sh`, and green 5-platform `ci.yml` + `CodeQL` + `security-audit.yml` on `main` before HITL publish hold |

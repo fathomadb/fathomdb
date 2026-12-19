@@ -10,9 +10,12 @@
 #   5. Every publishable workspace crate has `description`, `license`, and
 #      `repository` fields populated (cargo publish requires these; failing
 #      early beats failing at T4 after T1+T2+T3 succeed).
+#   6. scripts/release/check-version-pins.py --version "$WS_VERSION" passes
+#      (shipped README/docs install & release-branch pins match Axis W).
 #
 # Test seams (env overrides; do not use in CI):
-#   RELEASE_GATES_SKIP_GIT_REACH=1  Skip check 3 entirely.
+#   RELEASE_GATES_SKIP_GIT_REACH=1      Skip check 3 entirely.
+#   RELEASE_GATES_SKIP_VERSION_PINS=1   Skip check 6 (for synthetic-version fixture tests).
 #   RELEASE_GATES_HEAD_REF=<ref>    Compare against this ref instead of main.
 #   RELEASE_GATES_CHANGELOG=<path>  Use this CHANGELOG file instead of repo root.
 #   RELEASE_GATES_TAG=<tag>          Canonical release tag supplied by CI.
@@ -231,6 +234,19 @@ for crate in "${PUBLISHABLE_CRATES[@]}"; do
 done
 if [ "$missing" -ne 0 ]; then
   die "one or more crates are missing cargo publish metadata; fix and retag"
+fi
+
+# --- Check 6: shipped README/docs version pins ------------------------------
+
+if [ "${RELEASE_GATES_SKIP_VERSION_PINS:-0}" != "1" ]; then
+  CHECK_VERSION_PINS="$REPO_ROOT/scripts/release/check-version-pins.py"
+  if [ ! -f "$CHECK_VERSION_PINS" ]; then
+    die "missing version-pin checker at $CHECK_VERSION_PINS"
+  fi
+  if ! vp_out="$(python3 "$CHECK_VERSION_PINS" --repo-root "$REPO_ROOT" --version "$WS_VERSION" 2>&1)"; then
+    printf '%s\n' "$vp_out" >&2
+    die "check-version-pins.py failed; resolve stale version pins above before tagging"
+  fi
 fi
 
 printf 'release-gate: ok — event=%s, axis-W=%s\n' "$EVENT_NAME" "$WS_VERSION"

@@ -79,10 +79,14 @@
       "depends_on": [
         20
       ],
-      "status": "NOT_STARTED",
+      "status": "LANDED",
+      "sha": "0e8f7187c",
       "design_refs": [
         "dev/plans/0.8.38/plan.md",
-        "dev/plans/0.8.38/prework/slice-4.md"
+        "dev/plans/0.8.38/prework/slice-4.md",
+        "dev/plans/0.8.38/slice-30/plan.md",
+        "dev/plans/0.8.38/slice-30/carbon-review.md",
+        "dev/plans/0.8.38/slice-30/status.md"
       ]
     },
     {
@@ -143,16 +147,16 @@
   ],
   "landed": [
     10,
-    20
+    20,
+    30
   ],
   "remaining_ladder": [
-    30,
     40,
     50,
     55,
     60
   ],
-  "next_slice": 30,
+  "next_slice": 40,
   "decisions": {
     "ruled": [
       {
@@ -202,7 +206,7 @@
   "publish_gate": {
     "status": "NOT_STARTED",
     "publication_authorized": false,
-    "scope": "Slices 10 and 20 (including Carbon Medium hardening pass at 2448e86a9) landed on dev/0.8.38; ready for post-10+20 coordinator rotation into Slices 30 + 40. Tag/registry/Pages publication remains held until explicit release-publish-gate authorization."
+    "scope": "Slices 10, 20, and 30 (Carbon Medium APPROVE at 0e8f7187c) landed on dev/0.8.38; proceeding directly into Slice 40 (STAGE1-REPLICATION-AND-GDPR) before the post-30+40 coordinator rotation. Tag/registry/Pages publication remains held until explicit release-publish-gate authorization."
   },
   "release_readiness": {
     "status": "GATE1_APPROVED_EXECUTION_READY",

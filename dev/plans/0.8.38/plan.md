@@ -93,6 +93,6 @@ Reviewed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.38:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 30** (`SDK-CLI-MCP-READONLY-PARITY`) — Rust/Python/TS open_readonly parity, live CLI doctor safe-export, read-only fathomdb-mcp (SC-11), and Probe 3B multi-process soak
+**IMMEDIATE NEXT: Slice 40** (`STAGE1-REPLICATION-AND-GDPR`) — Formalized Engine::backup snapshots and opt-in Litestream WAL mode reconciled with ExplicitMaintenance GDPR physical erasure
 
-**Remaining ladder:** 30 → 40 → 50 → 55 → 60.<!-- END GENERATED release-state:0.8.38:plan-immediate-next -->
+**Remaining ladder:** 40 → 50 → 55 → 60.<!-- END GENERATED release-state:0.8.38:plan-immediate-next -->

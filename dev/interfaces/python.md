@@ -1,8 +1,8 @@
 ---
 title: Python SDK Interface (fathomdb)
-date: 2026-12-13
-target_release: 0.8.37
-desc: Public contract of the Python fathomdb package and its Python-specific deltas over shared capability contracts for 0.8.37
+date: 2026-12-19
+target_release: 0.8.38
+desc: Public contract of the Python fathomdb package and its Python-specific deltas over shared capability contracts for 0.8.38
 blast_radius: src/rust/crates/fathomdb-py/**; src/python/fathomdb/**; src/python/tests/**
 status: locked
 ---
@@ -11,7 +11,7 @@ status: locked
 
 Authoritative contract for the Python `fathomdb` package (`src/python/fathomdb`
 and the PyO3 native extension `fathomdb._fathomdb` from `src/rust/crates/fathomdb-py`)
-covering all **`63` live governed operations**
+covering all **`64` live governed operations**
 ([`docs/generated/sdk-operation-map.md`](../../docs/generated/sdk-operation-map.md)).
 
 Shared operation semantics, defaults, validation rules, and error categories are
@@ -71,10 +71,17 @@ owned by [`dev/interfaces/contracts/`](README.md):
     accepts either an `EngineConfig` (with `scope_policy`, `sync_mode`,
     `physical_erasure_policy`, `query_stop_words`, pool/executor settings) or
     per-knob keyword arguments; passing conflicting values fails before open.
+  - `Engine.open_readonly(path, *, use_default_embedder=False, config=None, **engine_config)` (`0.8.38`):
+    opens an existing Schema `41` store read-only under a shared `<db>.rlock`
+    ([`contracts/open-config.md`](contracts/open-config.md#5-cross-process-read-only-open-engineopen_readonly-0838)).
+    Write-only kwargs (`create_if_missing`, `migrate`, `migrate_backup_dir`)
+    are intentionally excluded and raise `TypeError`; `engine.is_readonly`
+    exposes a `bool` property (`True` on read-only handles, `False` on
+    read-write handles); mutation methods raise `ReadOnlyError`.
 - **Namespaces & non-command members:**
   - `engine.read.*`, `engine.graph.*`, `engine.admin.configure(...)` expose the
     canonical `snake_case` governed operations.
-  - Non-command helpers: `drain(timeout_s=...)` (seconds float in Python, vs.
+  - Non-command helpers: `is_readonly`, `drain(timeout_s=...)` (seconds float in Python, vs.
     `timeout_ms` in Rust SDK/TS), `enable_telemetry`, `last_telemetry_query_id`,
     `record_feedback`, `counters`, `set_profiling`, `set_slow_threshold_ms`,
     `attach_logging_handler` (binding-owned delivery worker detached before
@@ -83,16 +90,16 @@ owned by [`dev/interfaces/contracts/`](README.md):
     `decode_round_body`, `context_item_from_hit`, `pack_evidence`,
     `map_ce_winner_to_evidence`, `release_models`.
 
-## 3. Python error hierarchy (`49` shared classes + panic)
+## 3. Python error hierarchy (`50` shared classes + panic)
 
 - Rooted at `EngineError(Exception)` in `src/python/fathomdb/errors.py`. All
-  **`49` shared error classes** (`1` base `EngineError` + `48` concrete leaf
-  subclasses, matching [`contracts/errors.md`](contracts/errors.md) and
+  **`50` shared error classes** (`1` base `EngineError` + `49` concrete leaf
+  subclasses, including `ReadOnlyError`, matching [`contracts/errors.md`](contracts/errors.md) and
   [`dev/design/errors.md`](../design/errors.md)) live in `fathomdb.errors`;
   package root `src/python/fathomdb/__init__.py` re-exports the `errors`
-  submodule plus eight top-level error classes (`DatabaseNotFoundError`,
+  submodule plus nine top-level error classes (`DatabaseNotFoundError`,
   `DependencyTraceError`, `EvidenceError`, `FrozenReadError`,
-  `GraphExpansionError`, `MaintenanceError`, `PageError`,
+  `GraphExpansionError`, `MaintenanceError`, `PageError`, `ReadOnlyError`,
   `ScopeViolationError`).
 - Typed attributes use `snake_case` (for example `CorruptionError.detail`,
   `EmbedderRequiredError.documentation_url`, `ScopeViolationError` /

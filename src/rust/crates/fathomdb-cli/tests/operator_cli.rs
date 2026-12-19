@@ -797,10 +797,43 @@ fn t_s34_dump_mutations_unknown_collection_is_empty_page_exit_zero() {
 
 #[test]
 fn t_s34_dump_mutations_lock_held_exits_71() {
-    // (v) A lock-held DB (a holder Engine is open) surfaces LOCK_HELD (71)
-    // with the shared error JSON envelope.
+    // 0.8.38 Slice 30 (S30-AC-2 / ADR-0.8.38 #108):
+    // (a) `doctor dump-mutations` is a read-only diagnostic verb and succeeds
+    //     (exit 0) alongside an active `Engine::open` writer.
+    // (b) When exclusive offline maintenance holds `<db>.rlock`, `doctor
+    //     dump-mutations` exits `LOCK_HELD` (71) with `DatabaseLockedError`.
     let (dir, db) = seeded_op_store_db("events", 2);
-    let opened = Engine::open(db.clone()).expect("engine open (lock holder)");
+    let opened = Engine::open(db.clone()).expect("engine open (writer)");
+    let coexist = fathomdb()
+        .args(["doctor", "dump-mutations", "events", "--json", db.to_str().unwrap()])
+        .output()
+        .expect("spawn");
+    assert_eq!(
+        coexist.status.code(),
+        Some(exit_code::OK),
+        "read-only dump-mutations must coexist with active writer; got {:?} stderr={}",
+        coexist.status,
+        String::from_utf8_lossy(&coexist.stderr),
+    );
+    let coexist_json: Value = serde_json::from_slice(&coexist.stdout).expect("json");
+    assert_eq!(coexist_json.get("verb").and_then(Value::as_str), Some("dump-mutations"));
+    assert_eq!(coexist_json.get("count").and_then(Value::as_u64), Some(2));
+    opened.engine.close().expect("close writer");
+    drop(opened);
+
+    // Hold `<db>.rlock` exclusively (simulating offline maintenance).
+    let mut rlock_os = db.as_os_str().to_os_string();
+    rlock_os.push(".rlock");
+    let rlock_path = std::path::PathBuf::from(rlock_os);
+    let rlock_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&rlock_path)
+        .expect("open .rlock");
+    rlock_file.try_lock().expect("acquire exclusive .rlock");
+
     let output = fathomdb()
         .args(["doctor", "dump-mutations", "events", "--json", db.to_str().unwrap()])
         .output()
@@ -808,14 +841,227 @@ fn t_s34_dump_mutations_lock_held_exits_71() {
     assert_eq!(
         output.status.code(),
         Some(exit_code::LOCK_HELD),
-        "lock-held dump-mutations must exit LOCK_HELD (71); got {:?} stderr={}",
+        "rlock-held dump-mutations must exit LOCK_HELD (71); got {:?} stderr={}",
         output.status,
         String::from_utf8_lossy(&output.stderr),
     );
     let v: Value = serde_json::from_slice(&output.stdout).expect("json");
     assert_eq!(v.get("status").and_then(Value::as_str), Some("error"));
     assert_eq!(v.get("code").and_then(Value::as_str), Some("DatabaseLockedError"));
-    opened.engine.close().expect("close");
-    drop(opened);
+    drop(rlock_file);
     drop(dir);
+}
+
+#[test]
+fn t_s30_readonly_doctor_verbs_coexist_with_live_writer() {
+    let (dir, db) = seeded_op_store_db("events", 2);
+    let opened = Engine::open(db.clone()).expect("live writer open");
+
+    // Commit live canonical data while writer stays open in WAL mode.
+    opened
+        .engine
+        .write(&[PreparedWrite::Node {
+            kind: "doc".into(),
+            body: "live committed snapshot body".into(),
+            source_id: fathomdb::SourceId::new("cli-ro:live-source").unwrap(),
+            logical_id: Some("doc:live".into()),
+            state: Default::default(),
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+        }])
+        .expect("live write");
+
+    // 1. safe-export -> verify-export + verify live committed row is in export.
+    let export_out = dir.path().join("live-export.sqlite");
+    let out = fathomdb()
+        .args([
+            "doctor",
+            "safe-export",
+            export_out.to_str().unwrap(),
+            "--json",
+            db.to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn safe-export");
+    assert_eq!(
+        out.status.code(),
+        Some(exit_code::OK),
+        "safe-export failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let verify = fathomdb()
+        .args(["doctor", "verify-export", "--json", export_out.to_str().unwrap()])
+        .output()
+        .expect("spawn verify-export");
+    assert_eq!(
+        verify.status.code(),
+        Some(exit_code::OK),
+        "verify-export failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&verify.stdout),
+        String::from_utf8_lossy(&verify.stderr),
+    );
+    let snap = Engine::open_readonly(export_out.clone()).expect("open exported snapshot");
+    let live_node = snap
+        .engine
+        .read_get("doc:live", &fathomdb::ReadView::default())
+        .expect("read_get")
+        .expect("live node exported");
+    assert_eq!(live_node.body, "live committed snapshot body");
+    snap.engine.close().expect("close snapshot");
+
+    // 2. trace
+    let trace = fathomdb()
+        .args([
+            "doctor",
+            "trace",
+            "--source-ref",
+            "cli-ro:live-source",
+            "--json",
+            db.to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn trace");
+    assert_eq!(
+        trace.status.code(),
+        Some(exit_code::OK),
+        "trace: {}",
+        String::from_utf8_lossy(&trace.stdout)
+    );
+
+    // 3. verify-embedder
+    let verify_emb = fathomdb()
+        .args([
+            "doctor",
+            "verify-embedder",
+            "--identity",
+            "none",
+            "--dimension",
+            "0",
+            "--json",
+            db.to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn verify-embedder");
+    assert_eq!(
+        verify_emb.status.code(),
+        Some(exit_code::OK),
+        "verify-embedder: {}",
+        String::from_utf8_lossy(&verify_emb.stdout)
+    );
+
+    // 4-7. dump-schema, dump-row-counts, dump-profile, orphan-provenance
+    for verb in ["dump-schema", "dump-row-counts", "dump-profile", "orphan-provenance"] {
+        let res = fathomdb()
+            .args(["doctor", verb, "--json", db.to_str().unwrap()])
+            .output()
+            .expect("spawn doctor verb");
+        assert_eq!(
+            res.status.code(),
+            Some(exit_code::OK),
+            "doctor {verb} failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&res.stdout),
+            String::from_utf8_lossy(&res.stderr),
+        );
+    }
+
+    // 8. dump-mutations
+    let dm = fathomdb()
+        .args(["doctor", "dump-mutations", "events", "--json", db.to_str().unwrap()])
+        .output()
+        .expect("spawn dump-mutations");
+    assert_eq!(
+        dm.status.code(),
+        Some(exit_code::OK),
+        "dump-mutations: {}",
+        String::from_utf8_lossy(&dm.stdout)
+    );
+
+    opened.engine.close().expect("close writer");
+}
+
+#[test]
+fn t_s30_readonly_doctor_missing_db_fails_closed_without_sidecars() {
+    let dir = TempDir::new().expect("tempdir");
+    let missing = dir.path().join("nonexistent.fdb");
+
+    let out = fathomdb()
+        .args(["doctor", "dump-schema", "--json", missing.to_str().unwrap()])
+        .output()
+        .expect("spawn dump-schema on missing");
+    assert_eq!(
+        out.status.code(),
+        Some(exit_code::UNRECOVERABLE),
+        "missing db must exit 70; got {:?} stdout={}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+    );
+    let parsed: Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(parsed.get("code").and_then(Value::as_str), Some("DatabaseNotFoundError"));
+    assert!(!missing.exists(), "must not create missing db file");
+    assert!(!dir.path().join("nonexistent.fdb.rlock").exists(), "must not create .rlock");
+    assert!(!dir.path().join("nonexistent.fdb.lock").exists(), "must not create .lock");
+}
+
+#[test]
+fn t_s30_exclusive_offline_verbs_exit_71_against_writer_and_readonly_reader() {
+    let (dir, db) = seeded_db();
+    let backup_dir = dir.path().join("mig-bak");
+
+    let exclusive_invocations = |db_str: &str, bak_str: &str| -> Vec<Vec<String>> {
+        vec![
+            vec!["doctor".into(), "compact".into(), "--json".into(), db_str.into()],
+            vec!["doctor".into(), "check-integrity".into(), "--json".into(), db_str.into()],
+            vec!["doctor".into(), "data-plane-integrity".into(), "--json".into(), db_str.into()],
+            vec!["doctor".into(), "recompute-mean".into(), "--json".into(), db_str.into()],
+            vec![
+                "migrate".into(),
+                "--backup-dir".into(),
+                bak_str.into(),
+                "--json".into(),
+                db_str.into(),
+            ],
+            vec![
+                "recover".into(),
+                "--truncate-wal".into(),
+                "--accept-data-loss".into(),
+                "--json".into(),
+                db_str.into(),
+            ],
+        ]
+    };
+
+    // (a) Active writer holds <db>.lock
+    {
+        let writer = Engine::open(db.clone()).expect("open writer");
+        for args in exclusive_invocations(db.to_str().unwrap(), backup_dir.to_str().unwrap()) {
+            let out = fathomdb().args(&args).output().expect("spawn exclusive verb");
+            assert_eq!(
+                out.status.code(),
+                Some(exit_code::LOCK_HELD),
+                "exclusive {args:?} against writer must exit 71; stdout={} stderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+            );
+        }
+        writer.engine.close().expect("close writer");
+    }
+
+    // (b) Active open_readonly reader holds shared <db>.rlock
+    {
+        let reader = Engine::open_readonly(db.clone()).expect("open_readonly");
+        for args in exclusive_invocations(db.to_str().unwrap(), backup_dir.to_str().unwrap()) {
+            let out = fathomdb().args(&args).output().expect("spawn exclusive verb");
+            assert_eq!(
+                out.status.code(),
+                Some(exit_code::LOCK_HELD),
+                "exclusive {args:?} against open_readonly must exit 71; stdout={} stderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+            );
+        }
+        reader.engine.close().expect("close reader");
+    }
 }

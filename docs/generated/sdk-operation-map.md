@@ -11,7 +11,7 @@ signatures, options, return shapes, or error behavior. Use the maintained
 [TypeScript API](../reference/typescript-api.md), and
 [Rust SDK reference](../reference/rust-sdk.md) for those contracts.
 
-Governed operations: **63**. Each language cell is
+Governed operations: **64**. Each language cell is
 `locator` / `spelling`; `engine_static` is on `Engine`,
 `engine_instance` is on an open handle, `package` is standalone,
 and `read`, `graph`, and `admin` name their respective surfaces.
@@ -19,6 +19,7 @@ and `read`, `graph`, and `admin` name their respective surfaces.
 | Operation | State | Python | TypeScript | Rust |
 | --- | --- | --- | --- | --- |
 | `engine.open` | live | `engine_static` / `open` | `engine_static` / `open` | `engine_static` / `open` |
+| `engine.open_readonly` | live | `engine_static` / `open_readonly` | `engine_static` / `openReadonly` | `engine_static` / `open_readonly` |
 | `admin.configure` | live | `admin` / `configure` | `admin` / `configure` | `admin` / `configure` |
 | `engine.write` | live | `engine_instance` / `write` | `engine_instance` / `write` | `engine_instance` / `write` |
 | `engine.write_with_options` | live | `engine_instance` / `write_with_options` | `engine_instance` / `writeWithOptions` | `engine_instance` / `write_with_options` |

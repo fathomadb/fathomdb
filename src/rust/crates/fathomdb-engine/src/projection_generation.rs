@@ -2411,9 +2411,16 @@ pub(crate) fn parse_persisted_generation_id(
 /// reachable torn state is the tolerated one (`embedding` with the vector
 /// absent — the dense arm simply reads as partial).
 ///
-/// It reuses the EXACT predicate `drain`/`wait_for_idle` use
+/// On writable handles it reuses the EXACT predicate `drain`/`wait_for_idle` use
 /// ([`connection_has_pending_projection_work`]), so "readiness is `ready`" and
-/// "`drain` reports idle" cannot disagree.
+/// "`drain` reports idle" cannot disagree. On [`Engine::open_readonly`] handles,
+/// `dense_runtime_usable` / `runtime_embedder_available` reflects query-time
+/// embedder availability (allowing hybrid `search` without false
+/// `embedder_unavailable` degradation when opened with `EmbedderChoice::Default`),
+/// whereas background projection workers are inert (`worker_count == 0`,
+/// `ProjectionRuntime::readonly_inert`) and `drain()` is a bounded no-op
+/// returning `Ok(())` — pending durable embeddings are driven only by an
+/// external writer process.
 ///
 /// **Scope note (honest boundary).** The predicate is corpus-wide, not
 /// per-attribute, because Slice 15d persists the `searchable→vector` sub-object
@@ -2516,12 +2523,21 @@ impl Engine {
         Ok(status)
     }
 
-    /// Report whether this session can complete outstanding embedding work.
+    /// Report whether this session has a usable embedder and whether durable
+    /// embedding work is outstanding.
     ///
     /// This is a pure read over the current session and durable projection
     /// state. It neither configures an embedder nor wakes, schedules, or drains
-    /// work. A `Blocked` report carries the exact payload that [`Self::drain`]
-    /// returns immediately as [`EngineError::EmbedderRequired`].
+    /// work. On writable handles, a `Blocked` report carries the exact payload
+    /// that [`Self::drain`] returns immediately as
+    /// [`EngineError::EmbedderRequired`]. On [`Engine::open_readonly`] handles,
+    /// `usable_embedder` reflects query-time embedder availability (enabling
+    /// hybrid `search` without false `embedder_unavailable` degradation when
+    /// `use_default_embedder` is enabled), `pending_count` reflects durable
+    /// unembedded rows, background projection workers are inert
+    /// (`worker_count == 0`), and [`Self::drain`] is a bounded no-op returning
+    /// `Ok(())` because pending embeddings are driven only by an external
+    /// writer process.
     pub fn read_embedding_readiness(&self) -> Result<EmbeddingReadiness, EngineError> {
         let _operation = self.ensure_open()?;
         let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;

@@ -2,6 +2,7 @@
   "schema_version": "fathomdb.governed-operation-parity/v1",
   "operations": [
     {"id":"engine.open","state":"live","signed_members":["Engine.open"],"python":{"locator":"engine_static","spelling":"open"},"typescript":{"locator":"engine_static","spelling":"open"},"rust":{"locator":"engine_static","spelling":"open"}},
+    {"id":"engine.open_readonly","state":"live","signed_members":["Engine.open_readonly","Engine.openReadonly"],"python":{"locator":"engine_static","spelling":"open_readonly"},"typescript":{"locator":"engine_static","spelling":"openReadonly"},"rust":{"locator":"engine_static","spelling":"open_readonly"}},
     {"id":"admin.configure","state":"live","signed_members":["admin.configure"],"python":{"locator":"admin","spelling":"configure"},"typescript":{"locator":"admin","spelling":"configure"},"rust":{"locator":"admin","spelling":"configure"}},
     {"id":"engine.write","state":"live","signed_members":["write"],"python":{"locator":"engine_instance","spelling":"write"},"typescript":{"locator":"engine_instance","spelling":"write"},"rust":{"locator":"engine_instance","spelling":"write"}},
     {"id":"engine.write_with_options","state":"live","signed_members":["write_with_options","writeWithOptions"],"python":{"locator":"engine_instance","spelling":"write_with_options"},"typescript":{"locator":"engine_instance","spelling":"writeWithOptions"},"rust":{"locator":"engine_instance","spelling":"write_with_options"}},

@@ -27,7 +27,8 @@ const CHILD_ENV: &str = "FATHOMDB_TEST_SLICE31_SDK_CHILD";
 /// The child: open through the SDK with the default embedder on `cuda:0`,
 /// print the allocator report, write, search, close and exit.
 fn sdk_child(mode: &str) {
-    let mut options = OpenOptions { use_default_embedder: true, ..OpenOptions::default() };
+    let mut options = OpenOptions::default();
+    options.use_default_embedder = true;
     match mode {
         "pool-off" => options.config.cuda_pool = Some(CudaPoolMode::Off),
         "pool-on" => options.config.cuda_pool = Some(CudaPoolMode::On),

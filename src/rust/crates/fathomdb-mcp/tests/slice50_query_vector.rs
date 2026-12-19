@@ -765,7 +765,8 @@ async fn default_embedder_capture_and_provider_free_reopen_match_exactly() {
     //    against the hosted engine (avoiding a redundant second debug-CPU model load).
     let query = "obsidian glacier compass navigation";
     let (captured_f64, base_ord, base_grp, base_frz) = {
-        let opts = OpenOptions { use_default_embedder: true, ..OpenOptions::default() };
+        let mut opts = OpenOptions::default();
+        opts.use_default_embedder = true;
         let engine =
             std::sync::Arc::new(Engine::open(&db, opts).expect("open with default embedder"));
         engine

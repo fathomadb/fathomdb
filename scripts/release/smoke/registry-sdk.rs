@@ -130,6 +130,11 @@ fn main() -> fathomdb_sdk::Result<()> {
     assert_eq!(found.body, BODY);
     assert!(read::get(&engine, "registry-smoke:missing", None)?.is_none());
     if phase == "reopen" {
+        let ro = Engine::open_readonly(store_path, OpenOptions::default())?;
+        assert!(ro.is_readonly(), "open_readonly handle must report is_readonly() == true");
+        let ro_found = read::get(&ro, RECORD_ID, None)?.expect("readonly record missing");
+        assert_eq!(ro_found.body, BODY);
+        ro.close()?;
         verify_day2_ops(&engine, store_path)?;
     }
     engine.close()?;

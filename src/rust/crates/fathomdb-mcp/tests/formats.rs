@@ -402,8 +402,15 @@ async fn compact_use_store_quotes_name_and_preserves_session_action() {
 #[tokio::test]
 async fn compact_feedback_unique_ref_keeps_recorded_envelope() {
     let fixture = Fixture::new();
-    fixture.store("a.sqlite", vec![node("one", "note", "river crossing")]);
-    let harness = Harness::start(wire_config(&fixture, json!({"telemetry_dir":"telemetry"}))).await;
+    fixture.scoped_store("a.sqlite", "alpha", vec![node("one", "note", "river crossing")]);
+    let harness = Harness::start(wire_config(
+        &fixture,
+        json!({
+            "stores": {"a": {"path": "a.sqlite", "allow_writes": true, "scope": "alpha"}},
+            "telemetry_dir": "telemetry"
+        }),
+    ))
+    .await;
     let search = text_of(&wire(&harness, "search", json!({"query":"river","mode":"hybrid"})).await);
     let response = search
         .lines()

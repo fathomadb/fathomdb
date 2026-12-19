@@ -110,8 +110,7 @@ async fn a_session_calling_every_tool_changes_no_canonical_or_op_store_row() {
     assert!(before.0 > 0);
 
     let harness = Harness::start(fixture.config(json!({
-        "stores": {"a": {"path": "a.sqlite"}},
-        "telemetry_dir": "telemetry"
+        "stores": {"a": {"path": "a.sqlite"}}
     })))
     .await;
     harness.ok("list_stores", json!({})).await;
@@ -126,8 +125,54 @@ async fn a_session_calling_every_tool_changes_no_canonical_or_op_store_row() {
     let feedback = harness
         .ok("feedback", json!({"response_id": hybrid["response_id"], "used": [refs(&hybrid)[0]]}))
         .await;
-    assert_eq!(feedback["status"], "recorded", "MR-024.4: feedback works in read-only mode");
+    assert_eq!(
+        feedback["status"], "not_recorded",
+        "SC-11 / ADR-0.8.38: RO stores forbid telemetry_dir"
+    );
+    assert_eq!(feedback["reason"], "telemetry_disabled");
     harness.shutdown().await;
 
     assert_eq!(snapshot(&path), before, "MR-060.1");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn p2_3_readonly_orient_and_search_report_accurate_embedder_usability_and_pending_count() {
+    let fixture = Fixture::new();
+    let path = fixture.path("pending.sqlite");
+    {
+        let writer = Engine::open(&path, OpenOptions::default()).unwrap();
+        writer
+            .write(&[
+                node("note:1", "note", "alpha river crossing"),
+                node("note:2", "note", "beta mountain trail"),
+                common::body_edge("link", "note:1", "note:2", "alpha links to beta"),
+            ])
+            .unwrap();
+        writer.close().unwrap();
+    }
+
+    // Open through MCP in read-only mode (no default embedder -> usable_embedder == false,
+    // durable pending_count > 0 because body-bearing edge awaits external writer embedding).
+    let harness = Harness::start(fixture.config(json!({
+        "stores": {"a": {"path": "pending.sqlite"}},
+        "default_store": "a"
+    })))
+    .await;
+    let orient = harness.ok("orient", json!({})).await;
+    let pending = orient["health"]["pending_embeddings"]
+        .as_u64()
+        .or_else(|| orient["embedding_readiness"]["pending_count"].as_u64())
+        .unwrap_or(0);
+    assert!(pending > 0, "orient must report durable pending_count > 0 on RO store: {orient}");
+
+    // Read-only search works cleanly without spawning projection workers or mutating store.
+    let found = harness.ok("search", json!({"query": "alpha", "mode": "hybrid"})).await;
+    assert!(!found["results"].as_array().unwrap().is_empty(), "{found}");
+
+    // Read-only store coexists with a live external writer open on the same DB.
+    assert!(common::can_open(&path), "RO MCP store must coexist with external writer");
+    assert!(!common::can_lock_rlock_exclusive(&path), "RO MCP store must hold shared .rlock");
+
+    harness.shutdown().await;
+    assert!(common::can_lock_rlock_exclusive(&path), "shutdown releases shared .rlock");
 }

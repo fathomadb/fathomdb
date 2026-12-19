@@ -405,11 +405,11 @@ impl Config {
                 "search_mode: \"hybrid\" requires use_default_embedder: true",
             ));
         }
-        // SC-05: top-level allow_writes: true cannot be paired with roots
-        if self.allow_writes && !self.roots.is_empty() {
+        // SC-05: top-level or per-store allow_writes: true cannot be paired with roots
+        if (self.allow_writes || self.any_writes_enabled()) && !self.roots.is_empty() {
             return Err(ConfigError::new(
-                "roots: auto-discovered roots cannot be paired with allow_writes: true; \
-                 roots are strictly read-only",
+                "roots: auto-discovered roots cannot be paired with allow_writes: true \
+                 (top-level or per-store); roots are strictly read-only (SC-05)",
             ));
         }
         // SC-01: top-level allow_writes: true requires at least one explicit writable store
@@ -418,6 +418,21 @@ impl Config {
                 "allow_writes: top-level allow_writes: true requires at least one explicit store \
                  with allow_writes: true and a bound writable scope",
             ));
+        }
+        // SC-11: telemetry_dir is forbidden whenever any configured store is read-only or roots is non-empty
+        if self.telemetry_dir.is_some() {
+            if !self.roots.is_empty() {
+                return Err(ConfigError::new(
+                    "telemetry_dir: cannot be enabled with auto-discovered roots \
+                     (roots are strictly read-only; SC-11)",
+                ));
+            }
+            if let Some((name, _)) = self.stores.iter().find(|(_, entry)| !entry.allow_writes) {
+                return Err(ConfigError::new(format!(
+                    "telemetry_dir: cannot be enabled while configured store {name:?} has \
+                     allow_writes: false (SC-11)"
+                )));
+            }
         }
 
         let mut eager_count = 0usize;
@@ -537,6 +552,9 @@ impl Config {
                 let Some(file_name) = entry.file_name().to_str().map(str::to_string) else {
                     continue;
                 };
+                if is_sidecar_filename(&file_name) {
+                    continue;
+                }
                 let Some(name) = file_name.strip_suffix(root.suffix.as_str()) else { continue };
                 if self.stores.contains_key(name) {
                     continue;
@@ -555,6 +573,33 @@ impl Config {
             }
         }
         Ok(())
+    }
+
+    /// Dynamic `SC-06` check: returns `true` if a `roots`-discovered candidate
+    /// `candidate` under name `name` resolves to the same canonical file as any
+    /// differently-named explicit `self.stores` entry carrying `allow_writes: true`
+    /// or incompatible `scope`/`eager`/`create`/`sync_mode`.
+    pub(crate) fn is_root_candidate_conflicting(&self, name: &str, candidate: &Path) -> bool {
+        let canon = canonical_target_path(candidate);
+        let root_scope_key = canonical_scope_key(None);
+        for (store_name, entry) in &self.stores {
+            if store_name == name {
+                continue;
+            }
+            if canonical_target_path(&entry.path) != canon {
+                continue;
+            }
+            let entry_scope_key = canonical_scope_key(entry.scope.as_ref());
+            if entry.allow_writes
+                || entry_scope_key != root_scope_key
+                || entry.eager
+                || entry.create
+                || entry.sync_mode.unwrap_or_default() != SyncMode::Normal
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// Resolve an addressable name. Explicit `stores` entries win over root
@@ -581,8 +626,15 @@ impl Config {
             });
         }
         for root in &self.roots {
-            let candidate = root.path.join(format!("{name}{}", root.suffix));
+            let file_name = format!("{name}{}", root.suffix);
+            if is_sidecar_filename(&file_name) {
+                continue;
+            }
+            let candidate = root.path.join(&file_name);
             if is_regular_file(&candidate) {
+                if self.is_root_candidate_conflicting(name, &candidate) {
+                    return Err(NameError::Unknown);
+                }
                 return Ok(Resolution {
                     path: candidate,
                     create: false,
@@ -611,8 +663,18 @@ impl Config {
                 let Some(file_name) = entry.file_name().to_str().map(str::to_string) else {
                     continue;
                 };
+                if is_sidecar_filename(&file_name) {
+                    continue;
+                }
                 let Some(name) = file_name.strip_suffix(root.suffix.as_str()) else { continue };
-                if validate_store_name(name).is_ok() && is_regular_file(&entry.path()) {
+                if self.stores.contains_key(name) {
+                    continue;
+                }
+                let candidate = entry.path();
+                if validate_store_name(name).is_ok()
+                    && is_regular_file(&candidate)
+                    && !self.is_root_candidate_conflicting(name, &candidate)
+                {
                     names.push(name.to_string());
                 }
             }
@@ -624,15 +686,23 @@ impl Config {
 }
 
 /// Validate a [`HostedStorePolicy`] against `SC-01`, `SC-02`, `SC-03`, `SC-08`, and
-/// `SC-10` (comparing against `host_scope` from `engine.config().scope_policy` and
-/// `host_sync_mode` from `engine.config().sync_mode.unwrap_or_default()`).
+/// `SC-10` (comparing against `host_scope` from `engine.config().scope_policy`,
+/// `host_sync_mode` from `engine.config().sync_mode.unwrap_or_default()`, and
+/// `host_is_readonly` from `engine.is_readonly()`).
 pub(crate) fn validate_hosted_policy(
     name: &str,
     policy: &HostedStorePolicy,
     host_scope: &ScopePolicy,
     host_sync_mode: SyncMode,
+    host_is_readonly: bool,
 ) -> Result<ScopePolicy, String> {
     let prefix = format!("hosted.{name}");
+    if policy.allow_writes && host_is_readonly {
+        return Err(format!(
+            "{prefix}: allow_writes: true conflicts with read-only host engine \
+             (Engine::open_readonly; SC-10)"
+        ));
+    }
     let requested_sync = (policy.sync_mode != SyncMode::Normal).then_some(policy.sync_mode);
     validate_store_policy(
         &prefix,
@@ -915,6 +985,16 @@ fn is_regular_file(path: &Path) -> bool {
     fs::symlink_metadata(path).map(|metadata| metadata.file_type().is_file()).unwrap_or(false)
 }
 
+/// Coordination and SQLite WAL/journal sidecar suffixes that `roots` must
+/// neither match as a suffix nor surface during directory discovery (`Nit-1`).
+fn is_sidecar_filename(name: &str) -> bool {
+    name.ends_with(".lock")
+        || name.ends_with(".rlock")
+        || name.ends_with("-wal")
+        || name.ends_with("-shm")
+        || name.ends_with("-journal")
+}
+
 fn absolutize(base_dir: &Path, path: &str) -> PathBuf {
     let path = Path::new(path);
     if path.is_absolute() {
@@ -1161,6 +1241,12 @@ fn parse_roots(value: Option<&Value>, base_dir: &Path) -> Result<Vec<Root>, Conf
                 if suffix.contains('/') || suffix.contains('\\') || suffix.contains("..") {
                     return Err(ConfigError::new(format!(
                         "roots[{index}].suffix: must not contain path separators or '..'"
+                    )));
+                }
+                if is_sidecar_filename(suffix) {
+                    return Err(ConfigError::new(format!(
+                        "roots[{index}].suffix: must not end with a coordination or WAL sidecar \
+                         suffix (.lock, .rlock, -wal, -shm, -journal)"
                     )));
                 }
                 suffix.clone()

@@ -1066,6 +1066,7 @@ export interface NativeEngine {
   ): Promise<NativeSearchResult>;
   close(): Promise<void>;
   drain(timeoutMs: number): Promise<void>;
+  isReadonly(): boolean;
   counters(): NativeCounterSnapshot;
   openReport(): NativeOpenReport;
   setProfiling(enabled: boolean): void;
@@ -1108,6 +1109,7 @@ export interface NativeEngine {
 export interface NativeModule {
   Engine: {
     open(path: string, options?: NativeEngineOpenOptions): Promise<NativeEngine>;
+    openReadonly(path: string, options?: NativeEngineOpenOptions): Promise<NativeEngine>;
   };
   /** Module-level CLS-pooled batch embedder (Python: `embed_batch_cls`). */
   embedBatchCls(texts: string[]): Promise<number[][]>;

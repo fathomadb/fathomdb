@@ -69,18 +69,23 @@ fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// AC32-MCP-SAFETY-01: Read-only default omits write tools from `tools/list` and refuses
-/// direct calls with `writes_disabled` and zero DB mutation; write-enabled exposes 9 tools
-/// while keeping read-only peer and `roots` stores strictly read-only; concurrent writes
-/// serialize cleanly without SQLite busy-lock races.
+/// AC32-MCP-SAFETY-01: Read-only default (including `roots`) omits write tools from `tools/list`
+/// and refuses direct calls with `writes_disabled` and zero DB mutation; pairing `roots` with
+/// per-store `allow_writes: true` fails `SC-05`; write-enabled exposes 9 tools while keeping
+/// read-only explicit peers strictly read-only; concurrent writes serialize cleanly without
+/// SQLite busy-lock races.
 #[tokio::test(flavor = "multi_thread")]
 async fn ac32_mcp_safety_01_read_only_default_and_per_store_write_serialization() {
     let fixture = Fixture::new();
     fixture.store("ro.sqlite", vec![node("n1", "note", "initial read-only note")]);
+    let root_dir = fixture.path("roots_dir");
+    std::fs::create_dir(&root_dir).unwrap();
+    fixture.store("roots_dir/rooted.sqlite", vec![node("r1", "note", "rooted read-only")]);
 
-    // 1. Read-only default profile: exact 7 tools; direct write calls fail `writes_disabled`
+    // 1. Read-only default profile (with `roots`): exact 7 tools; direct write calls fail `writes_disabled`
     let ro_harness = Harness::start(fixture.config(json!({
-        "stores": {"ro": {"path": "ro.sqlite"}}
+        "stores": {"ro": {"path": "ro.sqlite"}},
+        "roots": [{"path": "roots_dir"}]
     })))
     .await;
     let ro_tools: Vec<String> =
@@ -90,46 +95,61 @@ async fn ac32_mcp_safety_01_read_only_default_and_per_store_write_serialization(
     assert!(!ro_tools.contains(&"put_latest_state".to_string()));
 
     let mut raw = RawClient::connect(&ro_harness.adapter).await;
-    for (tool, args) in [
-        (
-            "actuate",
-            json!({
-                "store": "ro",
-                "operation_id": "op-ro-1",
-                "operations": [canonical_node_op("n2", "note", "should fail", "rev-ro-1", "sv-1")]
-            }),
-        ),
-        (
-            "put_latest_state",
-            json!({
-                "store": "ro",
-                "operation_id": "op-ro-2",
-                "collection": "ckpt",
-                "record_key": "k1",
-                "payload_json": r#"{"step":1}"#
-            }),
-        ),
-    ] {
-        let resp = raw.request("tools/call", json!({"name": tool, "arguments": args})).await;
-        let res = &resp["result"];
-        assert_eq!(res["isError"], true, "{tool} must fail on read-only profile: {resp}");
-        assert_eq!(res["structuredContent"]["error"]["class"], "invalid_request");
-        assert_eq!(res["structuredContent"]["error"]["code"], "writes_disabled");
+    for target in ["ro", "rooted"] {
+        for (tool, args) in [
+            (
+                "actuate",
+                json!({
+                    "store": target,
+                    "operation_id": format!("op-ro-1-{target}"),
+                    "operations": [canonical_node_op("n2", "note", "should fail", "rev-ro-1", "sv-1")]
+                }),
+            ),
+            (
+                "put_latest_state",
+                json!({
+                    "store": target,
+                    "operation_id": format!("op-ro-2-{target}"),
+                    "collection": "ckpt",
+                    "record_key": "k1",
+                    "payload_json": r#"{"step":1}"#
+                }),
+            ),
+        ] {
+            let resp = raw.request("tools/call", json!({"name": tool, "arguments": args})).await;
+            let res = &resp["result"];
+            assert_eq!(
+                res["isError"], true,
+                "{tool} on {target} must fail on read-only profile: {resp}"
+            );
+            assert_eq!(res["structuredContent"]["error"]["class"], "invalid_request");
+            assert_eq!(res["structuredContent"]["error"]["code"], "writes_disabled");
+        }
     }
     ro_harness.shutdown().await;
 
-    // 2. Write-enabled profile alongside a read-only store AND a read-only `roots` store
-    let root_dir = fixture.path("roots_dir");
-    std::fs::create_dir(&root_dir).unwrap();
-    fixture.store("roots_dir/rooted.sqlite", vec![node("r1", "note", "rooted read-only")]);
+    // 2. Pairing `roots` with per-store `allow_writes: true` fails closed (SC-05)
     seed_scoped_with_collection(&fixture.path("rw.sqlite"), "alpha", "ckpt");
+    let mixed_err = fathomdb_mcp::config::Config::from_json_str(
+        &json!({
+            "stores": {
+                "ro": {"path": "ro.sqlite"},
+                "rw": {"path": "rw.sqlite", "allow_writes": true, "scope": "alpha"}
+            },
+            "roots": [{"path": "roots_dir"}]
+        })
+        .to_string(),
+        fixture.dir.path(),
+    )
+    .unwrap_err();
+    assert!(mixed_err.to_string().contains("SC-05"), "expected SC-05 rejection, got: {mixed_err}");
 
+    // 3. Write-enabled profile alongside a read-only explicit store
     let rw_harness = Harness::start(fixture.config(json!({
         "stores": {
             "ro": {"path": "ro.sqlite"},
             "rw": {"path": "rw.sqlite", "allow_writes": true, "scope": "alpha"}
         },
-        "roots": [{"path": "roots_dir"}],
         "admission_cap": 4
     })))
     .await;
@@ -158,21 +178,19 @@ async fn ac32_mcp_safety_01_read_only_default_and_per_store_write_serialization(
         assert!(instr.contains(t), "write instructions must name {t}: {instr}");
     }
 
-    // Read-only explicit store and root-discovered store still refuse writes with `writes_disabled`
-    for target in ["ro", "rooted"] {
-        let err = rw_harness
-            .err(
-                "actuate",
-                json!({
-                    "store": target,
-                    "operation_id": format!("op-deny-{target}"),
-                    "operations": [canonical_node_op("denied", "note", "no", "rev-deny", "sv-1")]
-                }),
-            )
-            .await;
-        assert_eq!(err["class"], "invalid_request");
-        assert_eq!(err["code"], "writes_disabled");
-    }
+    // Read-only explicit store still refuses writes with `writes_disabled`
+    let err = rw_harness
+        .err(
+            "actuate",
+            json!({
+                "store": "ro",
+                "operation_id": "op-deny-ro",
+                "operations": [canonical_node_op("denied", "note", "no", "rev-deny", "sv-1")]
+            }),
+        )
+        .await;
+    assert_eq!(err["class"], "invalid_request");
+    assert_eq!(err["code"], "writes_disabled");
 
     // Concurrent MCP writes serialize deterministically without busy/lock failures
     let mut tasks = Vec::new();

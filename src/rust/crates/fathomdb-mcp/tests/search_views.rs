@@ -133,8 +133,12 @@ fn edge(body: &str) -> PreparedWrite {
 }
 
 fn history() -> (Fixture, Arc<Engine>) {
+    history_with_options(fathomdb_sdk::OpenOptions::default())
+}
+
+fn history_with_options(options: fathomdb_sdk::OpenOptions) -> (Fixture, Arc<Engine>) {
     let fixture = Fixture::new();
-    let engine = Arc::new(Engine::open(fixture.path("views.sqlite"), Default::default()).unwrap());
+    let engine = Arc::new(Engine::open(fixture.path("views.sqlite"), options).unwrap());
     engine
         .configure_projections(
             &[ProjectionSpec {
@@ -463,7 +467,14 @@ async fn historical_revisions_compose_with_atomic_feedback_and_not_recorded_prec
             (false, "hybrid", Some("telemetry_disabled")),
             (true, "text", Some("text_mode")),
         ] {
-            let (fixture, engine) = history();
+            let (fixture, engine) = if telemetry {
+                history_with_options(
+                    fathomdb_sdk::OpenOptions::default()
+                        .with_scope_policy(fathomdb_sdk::ScopePolicy::single("alpha")),
+                )
+            } else {
+                history()
+            };
             let mut config = common::structured_config();
             config.result_format = format.into();
             config.hints = false;
@@ -471,7 +482,22 @@ async fn historical_revisions_compose_with_atomic_feedback_and_not_recorded_prec
                 config.telemetry_dir = Some(fixture.path("telemetry"));
             }
             let harness = Harness::start(config).await;
-            harness.adapter.register_engine("a", engine.clone()).unwrap();
+            if telemetry {
+                harness
+                    .adapter
+                    .register_engine_with_policy(
+                        "a",
+                        engine.clone(),
+                        fathomdb_mcp::HostedStorePolicy {
+                            allow_writes: true,
+                            scope: Some(fathomdb_sdk::ScopePolicy::single("alpha")),
+                            ..fathomdb_mcp::HostedStorePolicy::default()
+                        },
+                    )
+                    .unwrap();
+            } else {
+                harness.adapter.register_engine("a", engine.clone()).unwrap();
+            }
             assert_ne!(harness.call("use_store", json!({"store":"a"})).await.is_error, Some(true));
             let mut request = args(mode, 100);
             request["include_superseded"] = json!(true);

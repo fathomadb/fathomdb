@@ -23,11 +23,20 @@ def main() -> None:
         database = str(Path(directory) / "smoke.fdb")
         json.loads(run("doctor", "check-integrity", "--json", database))
 
+        rlock_name = "smoke.fdb.rlock"
+
         def snapshot() -> dict[str, str]:
-            return {
-                path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-                for path in Path(directory).iterdir() if path.is_file()
-            }
+            files: dict[str, str] = {}
+            for path in Path(directory).iterdir():
+                if not path.is_file():
+                    continue
+                if path.name == rlock_name:
+                    assert path.stat().st_size == 0, (
+                        f"persistent {rlock_name} coordination sidecar must remain 0 bytes"
+                    )
+                    continue
+                files[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+            return files
 
         before = snapshot()
         result = json.loads(run("doctor", "data-plane-integrity", "--json", database))

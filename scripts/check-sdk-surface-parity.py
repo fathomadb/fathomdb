@@ -31,6 +31,7 @@ RUST_NON_COMMAND = {
     "engine_instance:dense_disabled_reason",
     "engine_instance:drain",
     "engine_instance:enable_telemetry",
+    "engine_instance:is_readonly",
     "engine_instance:last_telemetry_query_id",
     "engine_instance:open_report",
     "engine_instance:record_feedback",

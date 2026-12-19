@@ -1,8 +1,8 @@
 ---
 title: TypeScript SDK Interface (fathomdb)
-date: 2026-12-13
-target_release: 0.8.37
-desc: Public contract of the TypeScript/Node fathomdb package and its TypeScript-specific deltas over shared capability contracts for 0.8.37
+date: 2026-12-19
+target_release: 0.8.38
+desc: Public contract of the TypeScript/Node fathomdb package and its TypeScript-specific deltas over shared capability contracts for 0.8.38
 blast_radius: src/rust/crates/fathomdb-napi/**; src/ts/src/**; src/ts/tests/**
 status: locked
 ---
@@ -11,7 +11,7 @@ status: locked
 
 Authoritative contract for the TypeScript / Node.js `fathomdb` package
 (`src/ts/src/` + napi-rs native addon `src/rust/crates/fathomdb-napi`) covering
-all **`63` live governed operations**
+all **`64` live governed operations**
 ([`docs/generated/sdk-operation-map.md`](../../docs/generated/sdk-operation-map.md)).
 
 Shared operation semantics, defaults, validation rules, and error categories are
@@ -38,7 +38,7 @@ owned by [`dev/interfaces/contracts/`](README.md):
   optional platform package (`fathomdb-linux-x64-gnu`, `fathomdb-linux-arm64-gnu`,
   `fathomdb-darwin-x64`, `fathomdb-darwin-arm64`, `fathomdb-win32-x64-msvc`);
   unsupported hosts throw `UnsupportedPlatformError`.
-- **Parity pins:** `src/ts/tests/sdk-surface-parity.test.ts` (`63/63` governed
+- **Parity pins:** `src/ts/tests/sdk-surface-parity.test.ts` (`64/64` governed
   ops, `ENGINE_NON_COMMAND`, `PACKAGE_NON_COMMAND`), `src/ts/tests/surface.test.ts`,
   and `scripts/check-sdk-surface-parity.py` enforce exact contract parity.
 
@@ -67,10 +67,20 @@ owned by [`dev/interfaces/contracts/`](README.md):
   - `OpenReport` exposes `` `visibleCudaDevices: readonly CudaVisibleDevice[]` ``.
   - Forced CUDA is an open rejection, never a CPU report.
   - `Engine.open(path, options?)` accepts `{ useDefaultEmbedder?, createIfMissing?, migrate?, migrateBackupDir?, engineConfig?, scopePolicy? }` (`syncMode: "normal" | "full"`, default `"normal"`).
+  - `Engine.openReadonly(path, options?)` (`0.8.38`): opens an existing Schema
+    `41` store read-only under a shared `<db>.rlock`
+    ([`contracts/open-config.md`](contracts/open-config.md#5-cross-process-read-only-open-engineopen_readonly-0838)),
+    accepting `{ useDefaultEmbedder?, engineConfig?, scopePolicy? }`.
+    Non-object / array / `null` `options` reject with `TypeError` BEFORE
+    rejecting write-only keys (`createIfMissing`, `migrate`, `migrateBackupDir`)
+    or unknown keys with `InvalidArgumentError`. `engine.isReadonly` is a
+    `readonly boolean` property (`true` on read-only handles, `false` on
+    read-write handles); mutation methods reject with `ReadOnlyError`
+    (`code = "FDB_READ_ONLY"`).
 - **Namespaces & non-command members:**
   - `engine.read.*`, `engine.graph.*`, `engine.admin.configure(...)` expose the
     `camelCase` governed operations.
-  - Non-command helpers: `drain(timeoutMs?)`, `enableTelemetry`,
+  - Non-command helpers: `isReadonly`, `drain(timeoutMs?)`, `enableTelemetry`,
     `lastTelemetryQueryId`, `recordFeedback`, `counters`, `setProfiling`,
     `setSlowThresholdMs`, `attachSubscriber` (plus internal `_native` / `map*`
     helpers excluded from Rust SDK).
@@ -78,13 +88,14 @@ owned by [`dev/interfaces/contracts/`](README.md):
     `decodeRoundBody`, `contextItemFromHit`, `packEvidence`,
     `mapCeWinnerToEvidence`, `releaseModels`.
 
-## 3. TypeScript error hierarchy (`49` shared classes + panic)
+## 3. TypeScript error hierarchy (`50` shared classes + panic)
 
 - Rooted at `FathomDbError extends Error` in `src/ts/src/errors.ts` and
   re-exported from `src/ts/src/index.ts`.
-- Exposes all **`49` shared error classes** (`1` base `FathomDbError` + `48`
-  concrete leaf subclasses, matching [`contracts/errors.md`](contracts/errors.md)
-  and [`dev/design/errors.md`](../design/errors.md)).
+- Exposes all **`50` shared error classes** (`1` base `FathomDbError` + `49`
+  concrete leaf subclasses, including `ReadOnlyError`, matching
+  [`contracts/errors.md`](contracts/errors.md) and
+  [`dev/design/errors.md`](../design/errors.md)).
 - Every instance carries a stable `code: string` (`FDB_*` or `CODE_*`) and
   typed `camelCase` attributes (for example `EmbedderRequiredError.documentationUrl`,
   `ScopeViolationError` / `FDB_SCOPE_VIOLATION`, `FrozenReadError.reason` /

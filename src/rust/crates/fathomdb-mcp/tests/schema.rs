@@ -58,44 +58,93 @@ async fn output_schemas_are_not_vacuous() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn every_tool_result_and_error_validates_against_its_output_schema() {
-    let fixture = Fixture::new();
-    fixture.store(
-        "a.sqlite",
-        vec![
-            node("note:1", "note", "alpha river crossing"),
-            node("note:2", "note", "beta river crossing"),
-            edge("link", "note:1", "note:2"),
-        ],
-    );
-    let harness = Harness::start(fixture.config(json!({
-        "stores": {"a": {"path": "a.sqlite"}, "missing": {"path": "nope.sqlite"}},
-        "telemetry_dir": "telemetry"
-    })))
-    .await;
-    // Each call is validated by the shared client; these cover every result
-    // shape, including per-item errors, explanations and tool errors.
-    harness.ok("list_stores", json!({})).await;
-    harness.ok("use_store", json!({"store": "a"})).await;
-    harness.ok("orient", json!({})).await;
-    let text = harness.ok("search", json!({"query": "river", "limit": 1, "explain": true})).await;
-    harness.ok("search", json!({"continuation": text["continuation"]})).await;
-    let hybrid =
-        harness.ok("search", json!({"query": "river", "mode": "hybrid", "explain": true})).await;
-    harness.ok("search", json!({"query": "zebra", "mode": "hybrid"})).await;
-    harness.ok("fetch", json!({"refs": ["l:note:1", "l:none", "h:x", "bad"]})).await;
-    harness.ok("expand", json!({"refs": ["l:note:1"], "limit": 1})).await;
-    harness
-        .ok("feedback", json!({"response_id": hybrid["response_id"], "used": ["l:note:1"]}))
+    // Pass 1 (7-tool pure read-only, telemetry_dir: None): covers RO feedback
+    // (`not_recorded` / `telemetry_disabled`) and all read-only tool envelopes.
+    {
+        let fixture = Fixture::new();
+        fixture.store(
+            "a.sqlite",
+            vec![
+                node("note:1", "note", "alpha river crossing"),
+                node("note:2", "note", "beta river crossing"),
+                edge("link", "note:1", "note:2"),
+            ],
+        );
+        let harness = Harness::start(fixture.config(json!({
+            "stores": {"a": {"path": "a.sqlite"}, "missing": {"path": "nope.sqlite"}}
+        })))
         .await;
-    harness.ok("feedback", json!({"response_id": text["response_id"], "used": []})).await;
-    harness.err("use_store", json!({"store": "nope"})).await;
-    harness.err("orient", json!({"store": "missing"})).await;
-    harness.err("search", json!({"query": ""})).await;
-    harness.err("fetch", json!({"refs": []})).await;
-    harness.err("expand", json!({"refs": ["h:x"]})).await;
-    harness.err("feedback", json!({"response_id": hybrid["response_id"], "used": ["l:x"]})).await;
-    harness.err("list_stores", json!({"unexpected": 1})).await;
-    harness.shutdown().await;
+        assert_eq!(harness.tools().await.len(), 7);
+        harness.ok("list_stores", json!({})).await;
+        harness.ok("use_store", json!({"store": "a"})).await;
+        harness.ok("orient", json!({})).await;
+        let text =
+            harness.ok("search", json!({"query": "river", "limit": 1, "explain": true})).await;
+        harness.ok("search", json!({"continuation": text["continuation"]})).await;
+        let hybrid = harness
+            .ok("search", json!({"query": "river", "mode": "hybrid", "explain": true}))
+            .await;
+        harness.ok("search", json!({"query": "zebra", "mode": "hybrid"})).await;
+        harness.ok("fetch", json!({"refs": ["l:note:1", "l:none", "h:x", "bad"]})).await;
+        harness.ok("expand", json!({"refs": ["l:note:1"], "limit": 1})).await;
+        let fb = harness
+            .ok("feedback", json!({"response_id": hybrid["response_id"], "used": ["l:note:1"]}))
+            .await;
+        assert_eq!(fb["status"], "not_recorded");
+        assert_eq!(fb["reason"], "telemetry_disabled");
+        harness.err("use_store", json!({"store": "nope"})).await;
+        harness.err("orient", json!({"store": "missing"})).await;
+        harness.err("search", json!({"query": ""})).await;
+        harness.err("fetch", json!({"refs": []})).await;
+        harness.err("expand", json!({"refs": ["h:x"]})).await;
+        harness
+            .err("feedback", json!({"response_id": hybrid["response_id"], "used": ["l:x"]}))
+            .await;
+        harness.err("list_stores", json!({"unexpected": 1})).await;
+        harness.shutdown().await;
+    }
+
+    // Pass 2 (9-tool writable + telemetry_dir, SC-11 compliant): covers
+    // recorded feedback and writable tool output schemas.
+    {
+        let fixture = Fixture::new();
+        fixture.scoped_store(
+            "a.sqlite",
+            "alpha",
+            vec![
+                node("note:1", "note", "alpha river crossing"),
+                node("note:2", "note", "beta river crossing"),
+                edge("link", "note:1", "note:2"),
+            ],
+        );
+        let harness = Harness::start(fixture.config(json!({
+            "stores": {
+                "a": {"path": "a.sqlite", "allow_writes": true, "scope": "alpha", "create": false},
+                "missing": {"path": "nope.sqlite", "allow_writes": true, "scope": "alpha", "create": false}
+            },
+            "telemetry_dir": "telemetry"
+        })))
+        .await;
+        assert_eq!(harness.tools().await.len(), 9);
+        harness.ok("list_stores", json!({})).await;
+        harness.ok("use_store", json!({"store": "a"})).await;
+        harness.ok("orient", json!({})).await;
+        let text =
+            harness.ok("search", json!({"query": "river", "limit": 1, "explain": true})).await;
+        let hybrid = harness
+            .ok("search", json!({"query": "river", "mode": "hybrid", "explain": true}))
+            .await;
+        let fb = harness
+            .ok("feedback", json!({"response_id": hybrid["response_id"], "used": ["l:note:1"]}))
+            .await;
+        assert_eq!(fb["status"], "recorded");
+        harness.ok("feedback", json!({"response_id": text["response_id"], "used": []})).await;
+        harness.err("orient", json!({"store": "missing"})).await;
+        harness
+            .err("feedback", json!({"response_id": hybrid["response_id"], "used": ["l:x"]}))
+            .await;
+        harness.shutdown().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

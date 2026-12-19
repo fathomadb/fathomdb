@@ -197,10 +197,11 @@ fn write_samples(dir: &Path, name: &str, samples_us: &[u64]) {
 // --- seed. -------------------------------------------------------------------
 
 fn open(path: &Path) -> Engine {
-    Engine::open(path, OpenOptions { use_default_embedder: true, ..Default::default() })
-        .unwrap_or_else(|error| {
-            panic!("open {} with the default embedder: {error}", path.display())
-        })
+    let mut opts = OpenOptions::default();
+    opts.use_default_embedder = true;
+    Engine::open(path, opts).unwrap_or_else(|error| {
+        panic!("open {} with the default embedder: {error}", path.display())
+    })
 }
 
 fn vector_coverage(path: &Path) -> (u64, u64) {

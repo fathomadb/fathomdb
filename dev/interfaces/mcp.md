@@ -1,27 +1,31 @@
 ---
 title: MCP Server Interface (fathomdb-mcp)
-date: 2026-12-14
-target_release: 0.8.37
-desc: Launch contract, JSON config, SC-01..SC-10 startup matrix, continuations/frozen_context, error model, and embedded Rust Adapter API for fathomdb-mcp
+date: 2026-12-19
+target_release: 0.8.38
+desc: Launch contract, JSON config, SC-01..SC-11 startup matrix, read-only coexistence, continuations/frozen_context, error model, and embedded Rust Adapter API for fathomdb-mcp
 blast_radius: src/rust/crates/fathomdb-mcp/**; dev/design/mcp-adapter/*.md; docs/reference/mcp.md; docs/guides/mcp-server.md
 status: locked
 ---
 
 # MCP Server Interface (`fathomdb-mcp`)
 
-Authoritative server/runtime contract for `fathomdb-mcp` (`0.8.37`,
-[`ADR-0.8.32-mcp-read-write-and-distribution.md`](../adr/ADR-0.8.32-mcp-read-write-and-distribution.md)
-and [`ADR-0.8.32-caller-scope-isolation.md`](../adr/ADR-0.8.32-caller-scope-isolation.md)).
+Authoritative server/runtime contract for `fathomdb-mcp` (`0.8.38`,
+[`ADR-0.8.32-mcp-read-write-and-distribution.md`](../adr/ADR-0.8.32-mcp-read-write-and-distribution.md),
+[`ADR-0.8.32-caller-scope-isolation.md`](../adr/ADR-0.8.32-caller-scope-isolation.md),
+and [`ADR-0.8.38-cross-process-readonly-lock-coexistence.md`](../adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md)).
 Behavioral requirements live in [`dev/design/mcp-adapter/requirements.md`](../design/mcp-adapter/requirements.md)
 (`MR-###`, `AC32-MCP-SAFETY-01`–`09`). Common tool arguments, compact text
 grammar, field census, hints vocabulary, and per-tool schemas (`7` read + `2`
 opt-in write tools) live in [`mcp-tools.md`](mcp-tools.md).
 
 By default `fathomdb-mcp` runs strictly **read-only** (`allow_writes: false`),
-exposing `7` read-only tools (`list_stores`, `use_store`, `orient`, `search`,
-`fetch`, `expand`, `feedback`) with bounded exact frozen-evidence retrieval.
-Write tools (`actuate`, `put_latest_state`) are opt-in per store, require a
-non-empty writable `scope`, enforce strict-only atomic writes with idempotent
+opening read-only explicit and `roots` stores via `Engine::open_readonly`
+(shared `<db>.rlock` coexisting concurrently with an external read-write
+process) and exposing `7` read-only tools (`list_stores`, `use_store`,
+`orient`, `search`, `fetch`, `expand`, `feedback`) with bounded exact
+frozen-evidence retrieval. Write tools (`actuate`, `put_latest_state`) are
+opt-in per store, open via `Engine::open`, require a non-empty writable
+`scope`, enforce strict-only atomic writes with idempotent
 `(store, scope, operation_id)` replay and CAS `expected_write_boundary`, and
 never expose recovery, erasure, migration, bulk writes, or raw SQL.
 
@@ -46,11 +50,11 @@ fathomdb-mcp --config <path.json> --check-config
 | Key | Type | Default | Rule |
 | --- | --- | --- | --- |
 | `stores` | object `name -> {path, create?, eager?, allow_writes?, scope?, sync_mode?, allowed_kinds?, allowed_node_kinds?, allowed_edge_kinds?, allowed_collections?}` | `{}` | `path` absolute or relative to config file. `create` (default `false`; requires `allow_writes: true`, `SC-03`) passes `OpenOptions.create_if_missing` (`EP-07`), mapping `DatabaseNotFound` to `unavailable/missing_file`. `eager` opens at launch. `allow_writes` (default `false`) requires non-empty writable `scope` (`SC-01`, `SC-02`). `scope` is a string shorthand or `{read: [...], write?: "..."}`. `sync_mode` (`"normal"` \| `"full"`) configures `OpenOptions::with_sync_mode` on write-enabled stores (`SC-03`, `SC-05`, `SC-06`). `allowed_*` are write-only allowlists (`SC-03`). |
-| `roots` | array of `{path, suffix?}` | `[]` | Existing directory; regular files directly inside ending in `suffix` (default `.sqlite`; rejects path separators `/`, `\` and parent traversal `..`) matching store-name grammar. Non-recursive, no symlinks, strictly read-only (`SC-05`). Explicit `stores` wins over `roots`. |
+| `roots` | array of `{path, suffix?}` | `[]` | Existing directory; regular files directly inside ending in `suffix` (default `.sqlite`; rejects path separators `/`, `\`, parent traversal `..`, and coordination/WAL sidecar suffixes `.lock`, `.rlock`, `-wal`, `-shm`, `-journal`, `Nit-1`) matching store-name grammar. Non-recursive, no symlinks, skips sidecar filenames during directory scans, strictly read-only (`SC-05`), opened via `Engine::open_readonly`. Explicit `stores` wins over `roots`; post-startup root files aliasing a configured store with incompatible policy (`SC-06`) are excluded dynamically. |
 | `default_store` | string \| null | `null` | Session default when `store` omitted; must be addressable (`SC-09`). |
-| `allow_writes` | bool | `false` | Global write posture (`SC-05` forbids pairing with `roots`). Legacy key `"write"` rejected (`SC-04`). |
+| `allow_writes` | bool | `false` | Global write posture (`SC-05` forbids pairing `roots` with top-level OR per-store `allow_writes: true`). Legacy key `"write"` rejected (`SC-04`). |
 | `idle_timeout_secs` | int `>= 0` | `60` | `0` = never close (`MR-005.4`). |
-| `max_open_stores` | int | `1` | Must be `1` in `0.8.37` (`MR-005.7`; multiple `eager: true` rejected by `SC-07`). |
+| `max_open_stores` | int | `1` | Must be `1` (`MR-005.7`; multiple `eager: true` rejected by `SC-07`). |
 | `admission_cap` | int `1..=7` | `4` | In-flight calls per store incl. abandoned (`MR-033.2`); FIFO wait until deadline. |
 | `queue_limit` | int `>= 1` | `32` | Max waiting callers per store (`busy/admission`, `queue_full` when full). |
 | `call_deadline_ms` | int `>= 100` | `10000` | Bounds wait for store open/permit (`busy/admission`, `deadline`). Does not abort started calls. |
@@ -59,14 +63,14 @@ fathomdb-mcp --config <path.json> --check-config
 | `snippet_bytes` | int `40..=2000` | `300` | UTF-8 byte cap for EP-17 snippets (head `min(48, snippet_bytes / 2)`). `snippet_chars` is unknown. |
 | `search_mode` | `"text"` \| `"hybrid"` | `"text"` | `"hybrid"` requires `use_default_embedder: true` (`SC-09`). |
 | `use_default_embedder` | bool | `false` | Passed to `OpenOptions`. |
-| `telemetry_dir` | path \| null | `null` | Enables `<dir>/<store>.<pid>.<epoch>.jsonl` sink per open for `feedback`. |
+| `telemetry_dir` | path \| null | `null` | Enables `<dir>/<store>.<pid>.<epoch>.jsonl` sink per open for `feedback`. Forbidden by `SC-11` when any configured store is read-only (`allow_writes: false`), `roots` is non-empty, or a read-only / `open_readonly` hosted engine is registered. |
 | `result_format` | `"text"` \| `"structured"` | `"text"` | Case-sensitive; `"structured"` enables `structuredContent` and `outputSchema`. |
 | `hints` | bool | `true` | Default for `hints` sidecar ([`mcp-tools.md`](mcp-tools.md)). |
 
 Store names match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` (not `.` or `..`). Unknown
 keys fail closed.
 
-### Startup conflict matrix (`SC-01`–`SC-10`)
+### Startup conflict matrix (`SC-01`–`SC-11`)
 
 Enforced identically by `--check-config`, `Config::{load,from_json_str,validate}`,
 `Adapter::new`, and `Adapter::register_engine[_with_policy]`:
@@ -75,12 +79,13 @@ Enforced identically by `--check-config`, `Config::{load,from_json_str,validate}
 - **`SC-02`:** `allow_writes: true` with read-only `scope` (`write` omitted/null).
 - **`SC-03`:** `allow_writes: false` with `scope.write`, `allowed_*`, `create: true`, or explicit `sync_mode`.
 - **`SC-04`:** Legacy `"write"` key present.
-- **`SC-05`:** `roots` paired with any write enablement (`allow_writes`, `write`, `create`, `scope`, `sync_mode`).
-- **`SC-06`:** Canonical-path/symlink store aliases with incompatible settings or either enabling `allow_writes: true`.
+- **`SC-05`:** `roots` paired with any write enablement — top-level OR per-store `allow_writes: true`, `write`, `create`, `scope`, or `sync_mode`.
+- **`SC-06`:** Canonical-path/symlink store aliases with incompatible settings or either enabling `allow_writes: true`. Enforced at startup across configured `stores` and `roots` AND re-checked dynamically in `Config::resolve()`, `Config::addressable_names()`, and `Registry::ensure_slot()` against newly materialized root files.
 - **`SC-07`:** Multiple `eager: true` stores when `max_open_stores == 1`.
 - **`SC-08`:** Malformed/contradictory `scope` policy (empty/duplicate tokens, `"*"`, write absent from read, NUL/control bytes, bounds exceeded).
 - **`SC-09`:** Non-addressable `default_store`, `search_mode: "hybrid"` without `use_default_embedder: true`, or `run_limit_ms < call_deadline_ms`.
-- **`SC-10`:** Embedded `Adapter::register_engine[_with_policy]` conflicts with configured `stores[name]`, host `scope_policy`, or host `sync_mode` (`AdapterError::PolicyConflict`, engine untouched).
+- **`SC-10`:** Embedded `Adapter::register_engine[_with_policy]` conflicts with configured `stores[name]`, host `scope_policy`, host `sync_mode`, or `allow_writes: true` against an `Engine::open_readonly` host engine (`engine.is_readonly() == true`) (`AdapterError::PolicyConflict`, engine untouched).
+- **`SC-11` (`0.8.38`, `ADR-0.8.38 #108` §4):** `telemetry_dir` is forbidden when any configured store has `allow_writes: false`, when `roots` is non-empty, or when registering a hosted store with `!policy.allow_writes || engine.is_readonly()` (including `Adapter::register_engine`, which requires `telemetry_dir: None`). Fails closed at config validation (`ConfigError`) or hosted registration (`AdapterError::PolicyConflict`, engine untouched). Read-only stores return `feedback` `status: "not_recorded"`, `reason: "telemetry_disabled"` without touching SQLite.
 
 ## 3. Continuations, response IDs & `frozen_context`
 
@@ -180,8 +185,17 @@ Public crate items (everything else is crate-private; `seams::Seams` is
 - `Adapter::register_engine(&self, name, Arc<fathomdb_sdk::Engine>)` &
   `Adapter::register_engine_with_policy(&self, name, engine, HostedStorePolicy)`:
   Serves a host-owned engine (`BadStoreName`, `DuplicateStore`, `PolicyConflict`
-  on `SC-10`). Adapter never opens/drains/closes hosted engines (fixed epoch 1,
-  no idle timeout, excluded from `max_open_stores`, `continuation_exact: false`).
+  on `SC-10` or `SC-11`). `register_engine` registers a read-only default policy
+  and therefore requires `config.telemetry_dir` to be `None` (`SC-11`);
+  hosts needing telemetry on a writable hosted engine must call
+  `register_engine_with_policy` with `allow_writes: true` and a writable
+  non-`open_readonly` `Engine`. Adapter never opens/drains/closes hosted
+  engines (fixed epoch 1, no idle timeout, excluded from `max_open_stores`,
+  `continuation_exact: false`). Because `fathomdb_sdk::Engine` does not expose
+  a filesystem path accessor (`MR-070.2`), `SC-06` canonical-path alias checks
+  cover configured `stores` and `roots` only; embedded hosts remain responsible
+  for not registering two hosted engines or a hosted engine and a configured
+  path targeting the same underlying file with conflicting policies.
 - `HostedStorePolicy`: `allow_writes`, `scope`, `sync_mode`, `allowed_kinds`,
   `allowed_node_kinds`, `allowed_edge_kinds`, `allowed_collections` (`Default` =
   read-only + `SyncMode::Normal`; builder `with_sync_mode`).

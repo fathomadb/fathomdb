@@ -1,8 +1,8 @@
 ---
 title: Rust SDK Interface (fathomdb-sdk)
-date: 2026-12-13
-target_release: 0.8.37
-desc: Public contract of fathomdb-sdk and its Rust-specific deltas over shared capability contracts for 0.8.37
+date: 2026-12-19
+target_release: 0.8.38
+desc: Public contract of fathomdb-sdk and its Rust-specific deltas over shared capability contracts for 0.8.38
 blast_radius: src/rust/crates/fathomdb-sdk; src/conformance/governed-operation-parity.json; scripts/check-sdk-surface-parity.py
 status: locked
 ---
@@ -11,7 +11,7 @@ status: locked
 
 Decision: [`ADR-0.8.27-rust-sdk-parity.md`](../adr/ADR-0.8.27-rust-sdk-parity.md).
 `fathomdb-sdk` is the Rust peer of the Python ([`python.md`](python.md)) and
-TypeScript ([`typescript.md`](typescript.md)) SDKs across all **`63` live
+TypeScript ([`typescript.md`](typescript.md)) SDKs across all **`64` live
 governed operations** ([`docs/generated/sdk-operation-map.md`](../../docs/generated/sdk-operation-map.md),
 enforced by `scripts/check-sdk-surface-parity.py` and
 `src/rust/crates/fathomdb-sdk/tests/surface.rs`).
@@ -62,11 +62,12 @@ The lower-level `fathomdb` facade keeps its separate contract in
    `enum SearchFilterArg { Search(SearchFilter), Unified(Filter) }` with `From`
    impls (`Unified` lowers via `Filter::to_search_filter()`, refusing `Json`
    terms with `InvalidFilter`).
-5. **Errors (`49` shared classes):** Single `Error` enum + `Error::kind() -> ErrorKind`
-   covering all `49` shared error classes (`1` base + `48` leaf, verified by
-   `SHARED_ERROR_CLASSES: [&str; 49]` in `fathomdb-sdk/tests/surface.rs`). Where
-   Python/TS raise host-language `TypeError`/`ValueError`/`RangeError`, Rust
-   returns `ErrorKind::InvalidArgument`. Panics are not caught.
+5. **Errors (`50` shared classes):** Single `Error` enum + `Error::kind() -> ErrorKind`
+   covering all `50` shared error classes (`1` base + `49` leaf, including
+   `ErrorKind::ReadOnly`, verified by `SHARED_ERROR_CLASSES: [&str; 50]` in
+   `fathomdb-sdk/tests/surface.rs`). Where Python/TS raise host-language
+   `TypeError`/`ValueError`/`RangeError`, Rust returns
+   `ErrorKind::InvalidArgument`. Panics are not caught.
 6. **Validation precedence:** On `search_frozen` and `search_expand_frozen`,
    frozen-context validation runs first (`FrozenRead`), followed by option range
    checks (`limit` `1..=100`, finite `alpha`), then the AC-068a string transport
@@ -95,6 +96,14 @@ The lower-level `fathomdb` facade keeps its separate contract in
   `sync_mode: None` -> `SyncMode::Normal`), `use_default_embedder: false`, and
   `create_if_missing: true`, `migrate: false`, `migrate_backup_dir: None`. Fluent builders: `OpenOptions::{with_scope_policy, with_create_if_missing, with_sync_mode, with_migrate}`
   and `EngineConfig::{with_scope_policy, with_sync_mode}`.
+- **`Engine::open_readonly(path: impl AsRef<Path>, options: OpenOptions) -> Result<Engine>` (`0.8.38`):**
+  Opens an existing Schema `41` store read-only under a shared `<db>.rlock`
+  coexisting with an active writer ([`contracts/open-config.md`](contracts/open-config.md#5-cross-process-read-only-open-engineopen_readonly-0838)).
+  Fails closed with `ErrorKind::InvalidArgument` before touching disk if
+  `options.migrate == true`, `options.migrate_backup_dir.is_some()`, or
+  `with_create_if_missing(true)` was explicitly requested (`OpenOptions::default()`
+  is accepted with no creation); fails closed with `ErrorKind::DatabaseNotFound`
+  on absent paths with zero sidecar files.
 - **Namespace modules:**
   - `read::*` (`get`, `get_many`, `list`, `collection`, `mutations`,
     `crossed_boundary_since`, `projections`, `projection_status`,
@@ -104,10 +113,10 @@ The lower-level `fathomdb` facade keeps its separate contract in
     `operational_collection`, `visibility_state`).
   - `graph::*` (`expand`, `neighbors`, `search_expand`).
   - `admin::configure`.
-- **Shared non-command members (outside the 63-op map):** `open_report`,
-  `config`, `drain(timeout_ms)`, `enable_telemetry`, `last_telemetry_query_id`,
-  `record_feedback`, `counters`, `set_profiling`, `set_slow_threshold_ms`,
-  `attach_subscriber`.
+- **Shared non-command members (outside the 64-op map):** `open_report`,
+  `config`, `is_readonly`, `drain(timeout_ms)`, `enable_telemetry`,
+  `last_telemetry_query_id`, `record_feedback`, `counters`, `set_profiling`,
+  `set_slow_threshold_ms`, `attach_subscriber`.
 
 ## 4. Cargo features
 

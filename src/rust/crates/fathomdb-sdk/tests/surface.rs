@@ -46,6 +46,9 @@ use fathomdb_sdk::{
 fn engine_root_and_lifecycle_signatures() {
     let _: fn(std::path::PathBuf, OpenOptions) -> Result<Engine> =
         Engine::open::<std::path::PathBuf>;
+    let _: fn(std::path::PathBuf, OpenOptions) -> Result<Engine> =
+        Engine::open_readonly::<std::path::PathBuf>;
+    let _: fn(&Engine) -> bool = Engine::is_readonly;
     let _: fn(&Engine) -> &OpenReport = Engine::open_report;
     let _: fn(&Engine) -> &EngineConfig = Engine::config;
     let _: fn(&Engine) -> Result<()> = Engine::close;

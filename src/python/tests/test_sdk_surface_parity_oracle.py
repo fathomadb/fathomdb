@@ -22,6 +22,7 @@ ENGINE_NON_COMMAND = {
     "counters",
     "drain",
     "enable_telemetry",
+    "is_readonly",
     "last_telemetry_query_id",
     "open_report",
     "path",
@@ -54,7 +55,7 @@ def observed_python_surface() -> set[str]:
             continue
         if not callable(getattr(Engine, name, None)):
             continue
-        locator = "engine_static" if name == "open" else "engine_instance"
+        locator = "engine_static" if name in {"open", "open_readonly"} else "engine_instance"
         observed.add(f"{locator}:{name}")
     for namespace, locator, exclusions in (
         (admin, "admin", ADMIN_NON_COMMAND),

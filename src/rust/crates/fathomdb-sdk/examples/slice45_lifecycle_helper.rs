@@ -22,7 +22,8 @@ fn main() -> fathomdb_sdk::Result<()> {
         .parse()
         .expect("iteration must be u64");
 
-    let opts = OpenOptions { use_default_embedder: false, ..OpenOptions::default() };
+    let mut opts = OpenOptions::default();
+    opts.use_default_embedder = false;
     let engine = Engine::open(&db_path, opts)?;
     let source = SourceId::new("slice45-lifecycle-soak").expect("valid source id");
     let writes: Vec<PreparedWrite> = (0..16)

@@ -1,7 +1,7 @@
 ---
 title: MCP Tools, Envelope & Field Census (fathomdb-mcp)
-date: 2026-12-14
-target_release: 0.8.37
+date: 2026-12-19
+target_release: 0.8.38
 desc: Common tool arguments, compact text grammar, serialized field census, hints vocabulary, and all 7 read + 2 opt-in write tool schemas for fathomdb-mcp
 blast_radius: src/rust/crates/fathomdb-mcp/**; dev/interfaces/mcp.md; docs/reference/mcp.md
 status: locked
@@ -10,7 +10,7 @@ status: locked
 # MCP Tools, Envelope & Field Census (`fathomdb-mcp`)
 
 Tool-level companion to [`mcp.md`](mcp.md) (launch, JSON config,
-`SC-01`–`SC-10`, continuations, errors, embedded `Adapter` API).
+`SC-01`–`SC-11`, continuations, errors, embedded `Adapter` API).
 
 ## 1. Common call arguments & result envelope
 
@@ -166,7 +166,11 @@ Closed enums: `action` (`fetch | search | none`), `mode` (`text | hybrid`),
 7. **`feedback(response_id, used, unused?)`:** Records agent relevance labels
    for cached hybrid responses (`recorded` or `not_recorded` with reason
    `response_expired | store_reopened | telemetry_disabled | text_mode`).
-   Foreign refs fail with `refs_not_in_response` (first `50` occurrences
+   Under `SC-11` (`ADR-0.8.38 #108` §4), `telemetry_dir` is forbidden on
+   read-only stores, so `feedback` on read-only stores remains exposed and
+   returns `status: "not_recorded"`, `reason: "telemetry_disabled"` without
+   writing to SQLite; write-enabled stores with `telemetry_dir` record labels
+   normally. Foreign refs fail with `refs_not_in_response` (first `50` occurrences
    `<= 128 B` + `refs_omitted`); cross-store -> `wrong_store`; ambiguous
    multi-cursor refs fail atomically (`bad_argument`, zero labels). Takes an
    admission permit without queueing (`busy/admission`, `deadline`).

@@ -1,12 +1,13 @@
 ---
 title: MCP adapter requirements and acceptance criteria
-date: 2026-11-26
+date: 2026-12-19
 status: ACTIVE
-desc: Falsifiable requirements and acceptance criteria (MR-###, SC-01..SC-10, AC32-MCP-SAFETY-01..09) for the production read+write fathomdb-mcp server over FathomDB.
+desc: Falsifiable requirements and acceptance criteria (MR-###, SC-01..SC-11, AC32-MCP-SAFETY-01..09) for the production read+write fathomdb-mcp server over FathomDB.
 inputs:
   - dev/adr/ADR-0.8.32-mcp-read-write-and-distribution.md
   - dev/adr/ADR-0.8.32-caller-scope-isolation.md
   - dev/adr/ADR-0.8.32-durability-sync-mode-and-power-loss-oracle.md
+  - dev/adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md
   - dev/adr/ADR-0.6.0-cli-scope.md
   - dev/adr/ADR-0.6.0-async-surface.md
   - dev/adr/ADR-0.6.0-database-lock-mechanism-reader-pool-revision.md
@@ -16,13 +17,18 @@ inputs:
 
 # MCP adapter requirements and acceptance criteria
 
-> **0.8.32 production status:** Adopted under
+> **0.8.38 production status:** Adopted under
 > `dev/adr/ADR-0.8.32-mcp-read-write-and-distribution.md`,
-> `dev/adr/ADR-0.8.32-durability-sync-mode-and-power-loss-oracle.md`, and
+> `dev/adr/ADR-0.8.32-durability-sync-mode-and-power-loss-oracle.md`,
+> `dev/adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md`, and
 > `dev/interfaces/mcp.md`. In addition to the `MR-###` criteria below,
-> production `0.8.32` enforces the `SC-01`–`SC-10` fail-fast startup conflict
+> production `0.8.38` enforces the `SC-01`–`SC-11` fail-fast startup conflict
 > matrix (`tests/startup_conflicts.rs`, including write-only per-store
-> `sync_mode: "normal" | "full"` under `SC-03`, `SC-05`, `SC-06`, and `SC-10`),
+> `sync_mode: "normal" | "full"` under `SC-03`, `SC-05`, `SC-06`, and `SC-10`,
+> read-only host engine checks under `SC-10`, and fail-closed `telemetry_dir`
+> prohibition on read-only stores/`roots`/hosted engines under `SC-11`),
+> cross-process read-only coexistence via `Engine::open_readonly`
+> (`tests/probe_3b_readonly_coexistence.rs`),
 > `AC32-MCP-SAFETY-01`–`09` write-safety contract (`tests/mcp_write_safety.rs`),
 > exact SDK-vs-MCP frozen-evidence equivalence (`tests/mcp_frozen_evidence.rs`),
 > lifecycle FD/thread/lock leak checks (`tests/mcp_lifecycle_leaks.rs`),
@@ -111,9 +117,15 @@ library (owner decision, 2026-10-17). Meets AN-018.
 - MR-004.1 A Rust application holding two open `Engine`s registers both under
   names, serves the tool set over an in-memory transport, and a client completes
   a search against each; no second `Engine::open` of either file occurs.
-- MR-004.2 A standalone call to a store whose file another process holds yields
-  the typed lock error per MR-003.3, naming the store, and other stores keep
-  working.
+- MR-004.2 A standalone call to a write-enabled store (`allow_writes: true`)
+  whose `<db>.lock` another process holds — or a read-only store
+  (`allow_writes: false`, `Engine::open_readonly`) while an exclusive offline
+  operator holds `<db>.rlock` — yields the typed lock error per MR-003.3,
+  naming the store, and other stores keep working. By contrast, under
+  `ADR-0.8.38 #108`, a standalone read-only store (`allow_writes: false` or
+  `roots`) opens via `Engine::open_readonly` (shared `<db>.rlock`) and
+  coexists concurrently with an active external read-write writer without
+  returning a lock error.
 
 **MR-005 — Addressable stores.** The adapter serves any number of FathomDB
 database files. The operator defines which files are addressable, either as
@@ -335,8 +347,15 @@ Meets AN-021.
   reason, not an error.
 - MR-024.3 Search output for the same request on the same state is
   byte-identical before and after any amount of feedback (MR-043).
-- MR-024.4 Feedback is available in read-only mode, because it writes only to
-  the telemetry sink and not to the database (MR-060.1 still holds).
+- MR-024.4 *(Superseded in `0.8.38` by `ADR-0.8.38 #108` §4 / `SC-11`.)*
+  Because `enable_telemetry` persists sink-obligation rows in SQLite,
+  configuring `telemetry_dir` with any read-only store, `roots`, or read-only /
+  `open_readonly` hosted engine fails closed under `SC-11`. The `feedback` tool
+  remains exposed in the `7`-tool read-only profile and returns
+  `status: "not_recorded"`, `reason: "telemetry_disabled"` without writing to
+  SQLite (`MR-060.1` holds); active telemetry recording requires a write-enabled
+  store (`allow_writes: true` + writable `ScopePolicy` + non-`open_readonly`
+  engine).
 - MR-024.5 A response from another store is invalid_request/wrong_store.
   Foreign refs are invalid_request/refs_not_in_response with ordered bounded
   occurrence details (used then unused; duplicates retained; first 50 eligible

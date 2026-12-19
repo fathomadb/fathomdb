@@ -17,18 +17,22 @@ use crate::{
     engine_error_to_outcome, engine_open_error_to_outcome, outcome_to_exit_code, CliOutcome,
 };
 
-pub(crate) fn run_doctor_verb<F>(db_path: &std::path::Path, verb: &str, f: F) -> i32
+/// Run a read-only `doctor` diagnostic verb via [`Engine::open_readonly`]
+/// (`ADR-0.8.38 #108`): acquires shared `<db>.rlock`, performs zero boot
+/// mutations, never creates missing databases, and coexists with an active
+/// writer process.
+pub(crate) fn run_doctor_verb_readonly<F>(db_path: &std::path::Path, verb: &str, f: F) -> i32
 where
     F: FnOnce(&Engine) -> Result<(Value, CliOutcome), EngineError>,
 {
-    run_doctor_verb_inner(db_path, verb, None, f)
+    run_doctor_verb_readonly_inner(db_path, verb, None, f)
 }
 
-/// Variant that overrides the `EngineError` → outcome mapping for verbs
-/// with a dedicated failure class (per `cli.md § Error → exit-code
-/// mapping`). Example: `doctor safe-export` maps engine errors to
+/// Read-only `doctor` variant that overrides the `EngineError` → outcome
+/// mapping for verbs with a dedicated failure class (per `cli.md § Error →
+/// exit-code mapping`). Example: `doctor safe-export` maps engine errors to
 /// `ExportFailure` (66), not the default `Unrecoverable` (70).
-pub(crate) fn run_doctor_verb_with_error_outcome<F>(
+pub(crate) fn run_doctor_verb_readonly_with_error_outcome<F>(
     db_path: &std::path::Path,
     verb: &str,
     error_outcome: CliOutcome,
@@ -37,10 +41,10 @@ pub(crate) fn run_doctor_verb_with_error_outcome<F>(
 where
     F: FnOnce(&Engine) -> Result<(Value, CliOutcome), EngineError>,
 {
-    run_doctor_verb_inner(db_path, verb, Some(error_outcome), f)
+    run_doctor_verb_readonly_inner(db_path, verb, Some(error_outcome), f)
 }
 
-pub(crate) fn run_doctor_verb_inner<F>(
+fn run_doctor_verb_readonly_inner<F>(
     db_path: &std::path::Path,
     verb: &str,
     error_outcome: Option<CliOutcome>,
@@ -49,7 +53,7 @@ pub(crate) fn run_doctor_verb_inner<F>(
 where
     F: FnOnce(&Engine) -> Result<(Value, CliOutcome), EngineError>,
 {
-    let opened = match Engine::open(db_path.to_path_buf()) {
+    let opened = match Engine::open_readonly(db_path.to_path_buf()) {
         Ok(o) => o,
         Err(err) => return emit_engine_open_error(verb, &err),
     };

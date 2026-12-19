@@ -2454,36 +2454,40 @@ fn run_stage2_readonly_preflights(
         },
     )?;
 
-    if seen >= 36 {
-        let needs_policy_check = requested_physical_erasure_policy.is_some()
-            || wal_replication_mode == crate::WalReplicationMode::ExternalLitestream;
-        if needs_policy_check {
-            let effective = erasure_maintenance::read_policy(&ro).map_err(|_| {
-                MigrateError::simple(
-                    MigrateErrorCode::DatabaseInvalid,
-                    "physical erasure policy row is missing or corrupt",
-                )
-            })?;
-            if let Some(requested_policy) = requested_physical_erasure_policy {
-                if requested_policy != effective {
+    let check_policy = || -> Result<(), MigrateError> {
+        if seen >= 36 {
+            let needs_policy_check = requested_physical_erasure_policy.is_some()
+                || wal_replication_mode == crate::WalReplicationMode::ExternalLitestream;
+            if needs_policy_check {
+                let effective = erasure_maintenance::read_policy(&ro).map_err(|_| {
+                    MigrateError::simple(
+                        MigrateErrorCode::DatabaseInvalid,
+                        "physical erasure policy row is missing or corrupt",
+                    )
+                })?;
+                if let Some(requested_policy) = requested_physical_erasure_policy {
+                    if requested_policy != effective {
+                        return Err(MigrateError::simple(
+                            MigrateErrorCode::DatabaseInvalid,
+                            "PHYSICAL_ERASURE_POLICY_MISMATCH: requested physical_erasure_policy does not match database policy",
+                        ));
+                    }
+                }
+                if wal_replication_mode == crate::WalReplicationMode::ExternalLitestream
+                    && effective != crate::PhysicalErasurePolicy::ExplicitMaintenance
+                {
                     return Err(MigrateError::simple(
                         MigrateErrorCode::DatabaseInvalid,
-                        "PHYSICAL_ERASURE_POLICY_MISMATCH: requested physical_erasure_policy does not match database policy",
+                        "EXTERNAL_LITESTREAM_REQUIRES_EXPLICIT_MAINTENANCE: wal_replication_mode=external_litestream requires persisted physical_erasure_policy=explicit_maintenance",
                     ));
                 }
             }
-            if wal_replication_mode == crate::WalReplicationMode::ExternalLitestream
-                && effective != crate::PhysicalErasurePolicy::ExplicitMaintenance
-            {
-                return Err(MigrateError::simple(
-                    MigrateErrorCode::DatabaseInvalid,
-                    "EXTERNAL_LITESTREAM_REQUIRES_EXPLICIT_MAINTENANCE: wal_replication_mode=external_litestream requires persisted physical_erasure_policy=explicit_maintenance",
-                ));
-            }
         }
-    }
+        Ok(())
+    };
 
     if seen == target_version {
+        check_policy()?;
         let queued = count_queued_erasure_requests(&ro).unwrap_or(0);
         return Ok(Stage2Preflight {
             seen_version: seen,
@@ -2503,6 +2507,8 @@ fn run_stage2_readonly_preflights(
     )?;
 
     let chain = resolve_chain(seen, target_version)?;
+
+    check_policy()?;
 
     validate_schema_invariants(&ro, seen)
         .map_err(|err| map_open_error_for_migrate(err, target_version))?;

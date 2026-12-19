@@ -944,3 +944,187 @@ fn s40_b5_b6_compact_passive_and_gdpr_maintenance_handoff() {
 
     engine.close().expect("close b5-b6 engine");
 }
+
+/// 8. Carbon review `P2-1` & `P2-2` regressions:
+///    - `0555` RO dir + held `<db>.lock` + `Autonomous` store + `open_readonly(..., ExternalLitestream)`
+///      preserves `EngineOpenError::DatabaseLocked` precedence.
+///    - Non-current WAL store (Schema 40, non-empty `-wal`, no `-shm`, no `.rlock`) and corrupt header
+///      preserve `IncompatibleSchemaVersion` / `E_CORRUPT_HEADER` precedence across all 3 open entry
+///      points under `ExternalLitestream`, with zero `-shm` creation on the non-current WAL store.
+#[test]
+fn s40_p2_ro_dir_locked_and_schema_corrupt_precedence() {
+    let dir = TempDir::new().unwrap();
+    let ls_none =
+        EngineConfig::default().with_wal_replication_mode(WalReplicationMode::ExternalLitestream);
+    let bak_dir = dir.path().join("backups");
+    fs::create_dir_all(&bak_dir).unwrap();
+
+    // (a) P2-1: Unix `0555` RO dir + held `<db>.lock` + `Autonomous` store (no `.rlock`, no `-wal`/`-shm`)
+    //     + `open_readonly_with_config(..., ExternalLitestream)` -> `DatabaseLocked` (never policy error).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct RestoreDirMode(PathBuf);
+        impl Drop for RestoreDirMode {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        let ro_dir = dir.path().join("ro-locked-dir");
+        fs::create_dir_all(&ro_dir).unwrap();
+        let ro_db = ro_dir.join("locked-auto.sqlite");
+        {
+            let e = Engine::open_with_choice(&ro_db, EmbedderChoice::None)
+                .expect("create auto db in ro_dir");
+            e.engine.close().expect("close auto db in ro_dir");
+        }
+        let _ = fs::remove_file(sidecar(&ro_db, ".rlock"));
+        let _ = fs::remove_file(sidecar(&ro_db, "-wal"));
+        let _ = fs::remove_file(sidecar(&ro_db, "-shm"));
+        assert!(!sidecar(&ro_db, ".rlock").exists());
+
+        // Hold an exclusive OS lock on `<db>.lock` (simulating an active writer) before chmod 0555.
+        let lock_file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(sidecar(&ro_db, ".lock"))
+            .expect("open lock file");
+        lock_file.lock().expect("acquire exclusive lock on .lock");
+
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let _restore = RestoreDirMode(ro_dir.clone());
+
+        let err = Engine::open_readonly_with_config(&ro_db, ls_none.clone())
+            .expect_err("0555 RO dir with held .lock must refuse open_readonly");
+        assert!(
+            matches!(err, EngineOpenError::DatabaseLocked { .. }),
+            "expected EngineOpenError::DatabaseLocked for 0555 RO dir + held .lock, got {err:?}"
+        );
+        drop(lock_file);
+    }
+
+    // (b) P2-2: Non-current WAL store (Schema 40, non-empty `-wal`, no `-shm`, no `.rlock`)
+    //     preserves `IncompatibleSchemaVersion { seen: 40, supported: 41 }` across all 3 open
+    //     entry points under `ExternalLitestream` with zero `-shm` creation on non-current WAL store.
+    let src_wal_db = dir.path().join("src-schema40.sqlite");
+    {
+        let e =
+            Engine::open_with_choice(&src_wal_db, EmbedderChoice::None).expect("bootstrap base db");
+        e.engine.close().expect("close base db");
+    }
+    let s40_wal_db = dir.path().join("noncurrent-wal-schema40.sqlite");
+    {
+        // Rewrite `user_version = 40` into a live non-empty `-wal` while keeping a second reader
+        // pinned so SQLite leaves `-wal` populated on close, then copy main + `-wal` (without `-shm`).
+        let writer = rusqlite::Connection::open(&src_wal_db).expect("open raw writer");
+        writer.pragma_update(None, "journal_mode", "WAL").unwrap();
+        writer.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+        let pin = rusqlite::Connection::open(&src_wal_db).expect("open raw pin");
+        pin.execute_batch("BEGIN DEFERRED; SELECT COUNT(*) FROM sqlite_master;").unwrap();
+        writer.pragma_update(None, "user_version", 40_u32).unwrap();
+        fs::copy(&src_wal_db, &s40_wal_db).expect("copy main db");
+        fs::copy(sidecar(&src_wal_db, "-wal"), sidecar(&s40_wal_db, "-wal"))
+            .expect("copy non-empty -wal");
+        drop(pin);
+        drop(writer);
+    }
+    assert!(
+        fs::metadata(sidecar(&s40_wal_db, "-wal")).unwrap().len() >= 32,
+        "precondition: non-current WAL store must have non-empty -wal"
+    );
+    assert!(!sidecar(&s40_wal_db, "-shm").exists());
+    assert!(!sidecar(&s40_wal_db, ".rlock").exists());
+
+    let err_open =
+        Engine::open_with_choice_and_config(&s40_wal_db, EmbedderChoice::None, ls_none.clone())
+            .expect_err("open on Schema 40 WAL store must fail");
+    assert!(
+        matches!(err_open, EngineOpenError::IncompatibleSchemaVersion { seen: 40, supported: 41 }),
+        "expected IncompatibleSchemaVersion(40, 41) from open, got {err_open:?}"
+    );
+    assert!(
+        !sidecar(&s40_wal_db, "-shm").exists(),
+        "open on non-current Schema 40 WAL store must not create -shm"
+    );
+    assert!(
+        !sidecar(&s40_wal_db, ".rlock").exists(),
+        "open on non-current Schema 40 WAL store must not create .rlock"
+    );
+
+    let err_migrate = Engine::open_with_choice_config_create_and_migrate(
+        &s40_wal_db,
+        EmbedderChoice::None,
+        ls_none.clone(),
+        true,
+        true,
+        Some(bak_dir.clone()),
+    )
+    .expect_err("migrate=true on Schema 40 WAL store must fail");
+    assert!(
+        matches!(
+            err_migrate,
+            EngineOpenError::IncompatibleSchemaVersion { seen: 40, supported: 41 }
+        ),
+        "expected IncompatibleSchemaVersion(40, 41) from migrate=true, got {err_migrate:?}"
+    );
+    assert!(
+        !sidecar(&s40_wal_db, "-shm").exists(),
+        "migrate=true on non-current Schema 40 WAL store must not leave -shm"
+    );
+    let _ = fs::remove_file(sidecar(&s40_wal_db, ".rlock"));
+
+    let err_ro = Engine::open_readonly_with_config(&s40_wal_db, ls_none.clone())
+        .expect_err("open_readonly on Schema 40 WAL store must fail");
+    assert!(
+        matches!(err_ro, EngineOpenError::IncompatibleSchemaVersion { seen: 40, supported: 41 }),
+        "expected IncompatibleSchemaVersion(40, 41) from open_readonly, got {err_ro:?}"
+    );
+
+    // (c) P2-2: Corrupt header preserves `E_CORRUPT_HEADER` across all 3 open entry points.
+    let corrupt_db = dir.path().join("corrupt-header.sqlite");
+    fs::write(&corrupt_db, b"not a valid sqlite database header at all!").unwrap();
+
+    for (label, res) in [
+        (
+            "open",
+            Engine::open_with_choice_and_config(&corrupt_db, EmbedderChoice::None, ls_none.clone()),
+        ),
+        ("open_readonly", Engine::open_readonly_with_config(&corrupt_db, ls_none.clone())),
+    ] {
+        let err = res.expect_err("corrupt header must fail");
+        match err {
+            EngineOpenError::Corruption(detail) => {
+                assert_eq!(
+                    detail.recovery_hint.code, "E_CORRUPT_HEADER",
+                    "{label}: expected E_CORRUPT_HEADER, got {detail:?}"
+                );
+            }
+            other => panic!("{label}: expected Corruption(E_CORRUPT_HEADER), got {other:?}"),
+        }
+    }
+    let err_migrate_corrupt = Engine::open_with_choice_config_create_and_migrate(
+        &corrupt_db,
+        EmbedderChoice::None,
+        ls_none,
+        true,
+        true,
+        Some(bak_dir),
+    )
+    .expect_err("migrate on corrupt header must fail");
+    match err_migrate_corrupt {
+        EngineOpenError::Corruption(detail) => {
+            assert_eq!(detail.recovery_hint.code, "E_CORRUPT_HEADER");
+        }
+        EngineOpenError::Io { message } => {
+            assert!(
+                message.contains("E_CORRUPT_HEADER"),
+                "migrate: expected E_CORRUPT_HEADER in Io diagnostic, got {message:?}"
+            );
+        }
+        other => panic!("migrate: expected E_CORRUPT_HEADER diagnostic, got {other:?}"),
+    }
+}

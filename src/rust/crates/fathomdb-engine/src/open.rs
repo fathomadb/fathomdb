@@ -1539,6 +1539,12 @@ pub(crate) fn preflight_external_litestream_policy_if_no_rlock(
         return Ok(());
     }
     configure_runtime_for_open().map_err(EngineOpenError::RuntimeConfiguration)?;
+    if !matches!(
+        read_schema_version_without_shm_restore(canonical_path),
+        Ok(version) if version == SCHEMA_VERSION
+    ) {
+        return Ok(());
+    }
     let prefer_immutable = has_no_shm_and_empty_wal(canonical_path);
     match erasure_maintenance::validate_policy_before_open(
         canonical_path,
@@ -2812,6 +2818,8 @@ impl Engine {
                 open_regular_file_nofollow(&rlock_path(&canonical_path), false, false),
                 Err(ref err) if err.kind() == std::io::ErrorKind::NotFound
             )
+            && !(is_parent_dir_or_rlock_readonly(&canonical_path)
+                && check_ro_dir_immutable_preconditions(&canonical_path).is_err())
         {
             #[cfg(any(test, feature = "test-hooks"))]
             let preflight_registry = Arc::new(ManagedConnectionRegistry::default());

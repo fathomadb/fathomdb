@@ -68,12 +68,18 @@ pub(crate) fn initialize_policy(
 pub(crate) fn validate_policy_before_open(
     path: &Path,
     requested: Option<PhysicalErasurePolicy>,
+    prefer_immutable: bool,
 ) -> Result<(), EngineOpenError> {
     if !path.exists() || std::fs::metadata(path).is_ok_and(|m| m.len() == 0) {
         return Ok(());
     }
+    let uri = if prefer_immutable {
+        crate::open::immutable_uri(path)
+    } else {
+        crate::open::read_only_sqlite_uri(path)
+    };
     let c = Connection::open_with_flags(
-        crate::open::read_only_sqlite_uri(path),
+        uri,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
             | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
             | rusqlite::OpenFlags::SQLITE_OPEN_URI,

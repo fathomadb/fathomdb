@@ -1344,10 +1344,26 @@ fn s20_cross_process_cache_coherence_on_open_readonly() {
         "RO ProjectionGenerationStatusCache must observe external non-visibility commit, got {gen_after_nonvis:?}"
     );
 
-    // Exercise multiple concurrent ReaderWorker-pool slots on the same RO handle after
-    // a second external non-visibility-triggered commit (`write_cursor = 10042`), proving
-    // every pooled reader worker observes fresh SQLite `data_version` (zero stale startup
-    // cache seed from `ReaderWorkerPool::new_readonly`).
+    // Exercise genuine `StatusCacheConnectionSlot::ReaderWorker(worker_idx)` dispatches
+    // (`search_frozen` with `explain = true`) across all pooled reader workers on the same
+    // RO handle after BOTH a live writer commit + projection drain AND a second external
+    // non-visibility-triggered commit (`write_cursor = 10042`), proving `ReaderWorkerPool::new_readonly`'s
+    // `skip_startup_cache_seed = true` branch observes live SQLite `data_version` cleanly.
+    let writer_rw_receipt = writer
+        .engine
+        .write(&[PreparedWrite::Node {
+            kind: "doc".to_string(),
+            body: "reader-worker-fresh-token coherence payload".to_string(),
+            source_id: SourceId::new("rw-coherence").unwrap(),
+            logical_id: Some("doc-rw-coherence".to_string()),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+        }])
+        .unwrap();
+    writer.engine.drain(5_000).unwrap();
     {
         let ext = Connection::open(&db).unwrap();
         ext.execute(
@@ -1357,15 +1373,33 @@ fn s20_cross_process_cache_coherence_on_open_readonly() {
         )
         .unwrap();
     }
+    let frozen_rw = ro.engine.freeze_read_context(&read_ctx).unwrap();
+    assert_ne!(frozen_rw.token, frozen_after.token);
+    assert!(
+        ro.engine.read_visibility_state().unwrap().canonical_write_boundary
+            >= writer_rw_receipt.cursor
+    );
     let ro_shared = std::sync::Arc::new(ro.engine);
     let mut workers = Vec::new();
     for _ in 0..8 {
         let eng = std::sync::Arc::clone(&ro_shared);
+        let frozen_copy = frozen_rw.clone();
         workers.push(std::thread::spawn(move || {
+            let search_res = eng
+                .search_frozen("reader-worker-fresh-token", &frozen_copy, 0, false, 0.5, 20, true, 10)
+                .unwrap();
+            assert!(
+                search_res.results.iter().any(|h| h.body.contains("reader-worker-fresh-token")),
+                "ReaderWorker slot must observe fresh committed doc via search_frozen: {search_res:?}"
+            );
+            assert!(
+                search_res.explanation.is_some(),
+                "search_frozen(explain=true) must populate explanation via ReaderWorker status_cache"
+            );
             let gen = eng.read_projection_generation_status().unwrap();
             assert_eq!(
                 gen.observed_boundary, 10042,
-                "every ReaderWorker slot must observe fresh observed_boundary=10042"
+                "Primary status cache must observe fresh observed_boundary=10042"
             );
             let ops_slot = eng.read_collection("non_vis_ops", None, 10).unwrap();
             assert_eq!(ops_slot.len(), 3);

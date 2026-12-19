@@ -394,6 +394,158 @@ fn read_effective_schema_version(path: &Path) -> Result<u32, EngineOpenError> {
         .map_err(|error| map_open_sqlite_error(error, OpenStage::SchemaProbe))
 }
 
+fn read_immutable_schema_version(path: &Path) -> Result<u32, EngineOpenError> {
+    let connection = Connection::open_with_flags(
+        immutable_uri(path),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(|error| map_open_sqlite_error(error, OpenStage::HeaderProbe))?;
+    connection
+        .pragma_update(None, "query_only", "ON")
+        .map_err(|error| map_open_sqlite_error(error, OpenStage::SchemaProbe))?;
+    probe_database_header(&connection)?;
+    probe_open_integrity(&connection)?;
+    connection
+        .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+        .map_err(|error| map_open_sqlite_error(error, OpenStage::SchemaProbe))
+}
+
+pub(crate) fn has_no_shm_and_empty_wal(path: &Path) -> bool {
+    let mut shm = path.as_os_str().to_os_string();
+    shm.push("-shm");
+    let shm_absent = matches!(
+        std::fs::symlink_metadata(PathBuf::from(shm)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+    );
+    if !shm_absent {
+        return false;
+    }
+    let mut wal = path.as_os_str().to_os_string();
+    wal.push("-wal");
+    match std::fs::symlink_metadata(PathBuf::from(wal)) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+        Ok(meta) => meta.file_type().is_file() && meta.len() == 0,
+        Err(_) => false,
+    }
+}
+
+fn wal_checksum(bytes: &[u8], (mut s0, mut s1): (u32, u32), big_endian: bool) -> (u32, u32) {
+    for chunk in bytes.chunks_exact(8) {
+        let (x0, x1) = if big_endian {
+            (
+                u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
+                u32::from_be_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]),
+            )
+        } else {
+            (
+                u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
+                u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]),
+            )
+        };
+        s0 = s0.wrapping_add(x0).wrapping_add(s1);
+        s1 = s1.wrapping_add(x1).wrapping_add(s0);
+    }
+    (s0, s1)
+}
+
+/// Pure read-only scan of `<db>-wal` committed frames for Page 1's `user_version`
+/// (SQLite file format §1.3.12 offset 60, §4 WAL checksums). Used when no exclusive
+/// `.rlock` is held so legacy prior-schema WAL DBs are refused without creating or
+/// mutating `-shm` and without ever running `ShmSnapshot::restore()` under a reader.
+fn read_committed_wal_user_version(path: &Path) -> Option<u32> {
+    use std::io::Read;
+
+    let mut wal = path.as_os_str().to_os_string();
+    wal.push("-wal");
+    let mut file = File::open(PathBuf::from(wal)).ok()?;
+    let mut header = [0u8; 32];
+    file.read_exact(&mut header).ok()?;
+    let magic = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+    let big_endian = match magic {
+        0x377f_0682 => false,
+        0x377f_0683 => true,
+        _ => return None,
+    };
+    let format = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
+    if format != 3_007_000 {
+        return None;
+    }
+    let raw_page_size = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
+    let page_size: usize = match raw_page_size {
+        1 => 65_536,
+        n if (512..=65_536).contains(&n) && n.is_power_of_two() => n as usize,
+        _ => return None,
+    };
+    let salt1 = u32::from_be_bytes([header[16], header[17], header[18], header[19]]);
+    let salt2 = u32::from_be_bytes([header[20], header[21], header[22], header[23]]);
+    let hdr_s0 = u32::from_be_bytes([header[24], header[25], header[26], header[27]]);
+    let hdr_s1 = u32::from_be_bytes([header[28], header[29], header[30], header[31]]);
+    let mut cksum = wal_checksum(&header[0..24], (0, 0), big_endian);
+    if cksum != (hdr_s0, hdr_s1) {
+        return None;
+    }
+
+    let mut frame_hdr = [0u8; 24];
+    let mut page_buf = vec![0u8; page_size];
+    let mut pending_page1_uv: Option<u32> = None;
+    let mut committed_uv: Option<u32> = None;
+    loop {
+        if file.read_exact(&mut frame_hdr).is_err() {
+            break;
+        }
+        if file.read_exact(&mut page_buf).is_err() {
+            break;
+        }
+        let pgno = u32::from_be_bytes([frame_hdr[0], frame_hdr[1], frame_hdr[2], frame_hdr[3]]);
+        let db_size = u32::from_be_bytes([frame_hdr[4], frame_hdr[5], frame_hdr[6], frame_hdr[7]]);
+        let f_salt1 =
+            u32::from_be_bytes([frame_hdr[8], frame_hdr[9], frame_hdr[10], frame_hdr[11]]);
+        let f_salt2 =
+            u32::from_be_bytes([frame_hdr[12], frame_hdr[13], frame_hdr[14], frame_hdr[15]]);
+        if f_salt1 != salt1 || f_salt2 != salt2 {
+            break;
+        }
+        let f_s0 = u32::from_be_bytes([frame_hdr[16], frame_hdr[17], frame_hdr[18], frame_hdr[19]]);
+        let f_s1 = u32::from_be_bytes([frame_hdr[20], frame_hdr[21], frame_hdr[22], frame_hdr[23]]);
+        cksum = wal_checksum(&frame_hdr[0..8], cksum, big_endian);
+        cksum = wal_checksum(&page_buf, cksum, big_endian);
+        if cksum != (f_s0, f_s1) {
+            break;
+        }
+        if pgno == 1 && page_buf.len() >= 64 {
+            pending_page1_uv =
+                Some(u32::from_be_bytes([page_buf[60], page_buf[61], page_buf[62], page_buf[63]]));
+        }
+        if db_size != 0 {
+            if let Some(uv) = pending_page1_uv.take() {
+                committed_uv = Some(uv);
+            }
+        }
+    }
+    committed_uv
+}
+
+fn read_schema_version_without_shm_restore(path: &Path) -> Result<u32, EngineOpenError> {
+    probe_wal_sidecar(path)?;
+    if has_no_shm_and_empty_wal(path) {
+        return read_immutable_schema_version(path);
+    }
+    // Check main DB + pure read-only WAL Page 1 before touching SQLite WAL/SHM.
+    // If the effective schema version is non-current (e.g. legacy Schema 32/33/34),
+    // refuse immediately with zero `-shm` creation or mutation and zero `ShmSnapshot`.
+    let main_uv = read_immutable_schema_version(path)?;
+    let wal_uv = read_committed_wal_user_version(path);
+    let effective_uv = wal_uv.unwrap_or(main_uv);
+    if effective_uv != SCHEMA_VERSION {
+        return Ok(effective_uv);
+    }
+    // Current schema candidate with active WAL/SHM: run full SQLite read-only probe
+    // without touching or restoring `-shm`.
+    read_effective_schema_version(path)
+}
+
 pub(crate) fn ensure_existing_database_present(path: &Path) -> Result<(), EngineOpenError> {
     let metadata = match std::fs::metadata(path) {
         Ok(metadata) => metadata,
@@ -444,7 +596,12 @@ fn admit_current_database_with_create_and_shm(
         };
     }
     let shm = if allow_shm_snapshot { Some(ShmSnapshot::capture(path)?) } else { None };
-    match read_effective_schema_version(path) {
+    let schema_result = if allow_shm_snapshot {
+        read_effective_schema_version(path)
+    } else {
+        read_schema_version_without_shm_restore(path)
+    };
+    match schema_result {
         Ok(seen) if seen == SCHEMA_VERSION => Ok(()),
         Ok(seen) => {
             if let Some(shm) = shm {
@@ -984,20 +1141,18 @@ pub(crate) fn acquire_rlock_exclusive(canonical_path: &Path) -> Result<File, Eng
 /// already exists (opened with `write: true` so Windows `LockFileEx` succeeds). Never
 /// creates or unlinks `<db>.rlock`.
 ///
-/// Pairing this with `acquire_rlock_shared`'s Dekker `.lock` probe on first-time `.rlock`
-/// creation eliminates the TOCTOU window while preserving zero-artifact refusal on
-/// legacy databases that have no `.rlock` yet.
-fn try_lock_existing_rlock_exclusive(canonical_path: &Path) -> Result<Option<File>, bool> {
+/// `allow_shm_snapshot` is set strictly to `true` **if and only if** an exclusive `.rlock`
+/// guard (`bootstrap_rlock` or `preflight_rlock_guard`) is physically held.
+fn try_lock_existing_rlock_exclusive(canonical_path: &Path) -> Result<Option<File>, ()> {
     let rlock = rlock_path(canonical_path);
     let file = match open_regular_file_nofollow(&rlock, true, false) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(false),
+        Err(_) => return Err(()),
     };
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
-        Err(std::fs::TryLockError::WouldBlock) => Err(true),
-        Err(_) => Err(false),
+        Err(_) => Err(()),
     }
 }
 
@@ -1084,13 +1239,11 @@ pub(crate) fn acquire_rlock_shared(
     canonical_path: &Path,
 ) -> Result<ReadOnlyLockAcquisition, EngineOpenError> {
     let rlock = rlock_path(canonical_path);
-    let mut created_rlock = false;
     let file = match open_regular_file_nofollow(&rlock, false, false) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             match open_regular_file_nofollow(&rlock, true, true) {
                 Ok(created) => {
-                    created_rlock = true;
                     // Drop the write-creating handle and reopen `O_RDONLY` so the held
                     // descriptor carries no write permission (`.rlock` is never unlinked).
                     drop(created);
@@ -1134,26 +1287,7 @@ pub(crate) fn acquire_rlock_shared(
     };
 
     match file.try_lock_shared() {
-        Ok(()) => {
-            // Dekker barrier closing the `P0-1` TOCTOU window when `.rlock` did not exist:
-            // if a writer already holds `.lock` exclusively before creating `.rlock` (e.g.
-            // during pre-admission `ShmSnapshot`), refuse opening SQLite rather than racing
-            // `-shm` restoration. Once `.rlock` exists, subsequent opens skip this probe and
-            // coexist concurrently with any live writer.
-            if created_rlock {
-                let lp = lock_path(canonical_path);
-                if let Ok(lock_file) = open_regular_file_nofollow(&lp, false, false) {
-                    if matches!(lock_file.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock))
-                    {
-                        drop(file);
-                        return Err(EngineOpenError::DatabaseLocked {
-                            holder_pid: read_holder_pid(&lp),
-                        });
-                    }
-                }
-            }
-            Ok(ReadOnlyLockAcquisition::Shared(file))
-        }
+        Ok(()) => Ok(ReadOnlyLockAcquisition::Shared(file)),
         Err(std::fs::TryLockError::WouldBlock) => Err(EngineOpenError::DatabaseLocked {
             holder_pid: read_holder_pid(&lock_path(canonical_path)),
         }),
@@ -1852,25 +1986,18 @@ impl Engine {
 
         if admission == DatabaseAdmission::CurrentOnly && !fresh_database {
             // `P0-1`: Never truncate or unlink `-shm` underneath an active `open_readonly`
-            // reader! Only snapshot/restore `-shm` on refusal when we hold exclusive `.rlock`
-            // (or verified no live reader holds `.rlock` without creating new sidecars).
+            // reader! `allow_shm_snapshot` is true IF AND ONLY IF an exclusive `.rlock` guard
+            // (`bootstrap_rlock` or `preflight_rlock_guard`) is physically held.
             // Never restore `-shm` on successful admission.
-            let preflight_rlock_guard: Option<File>;
-            let allow_shm_snapshot = if bootstrap_rlock.is_some() {
-                preflight_rlock_guard = None;
-                true
+            let preflight_rlock_guard: Option<File> = if bootstrap_rlock.is_some() {
+                None
             } else {
                 match try_lock_existing_rlock_exclusive(&canonical_path) {
-                    Ok(guard) => {
-                        preflight_rlock_guard = guard;
-                        true
-                    }
-                    Err(_) => {
-                        preflight_rlock_guard = None;
-                        false
-                    }
+                    Ok(Some(guard)) => Some(guard),
+                    Ok(None) | Err(()) => None,
                 }
             };
+            let allow_shm_snapshot = bootstrap_rlock.is_some() || preflight_rlock_guard.is_some();
             if let Err(error) = admit_current_database_with_create_and_shm(
                 &canonical_path,
                 create_if_missing,
@@ -1894,9 +2021,12 @@ impl Engine {
             } else {
                 None
             };
+            let prefer_immutable_policy_probe =
+                !allow_shm_snapshot && has_no_shm_and_empty_wal(&canonical_path);
             let policy_res = erasure_maintenance::validate_policy_before_open(
                 &canonical_path,
                 config.physical_erasure_policy,
+                prefer_immutable_policy_probe,
             );
             if let Err(error) = policy_res {
                 if let Some(shm) = policy_shm {
@@ -3861,19 +3991,11 @@ fn is_ro_dir_sqlite_open_error(error: &rusqlite::Error) -> bool {
     sqlite.extended_code == SQLITE_READONLY_DIRECTORY || sqlite.extended_code == SQLITE_CANTOPEN
 }
 
-/// Confirm that either `<db>.rlock` cannot be opened writable or the parent directory
-/// is read-only before dropping `.rlock` into the gated `immutable=1` fallback.
-/// Prevents a read-only (`0444`) or unreadable DB file in a writable directory from
-/// silently bypassing `.rlock`.
+/// Confirm that the parent directory is read-only (Unix `access(W_OK)`) or that
+/// `<db>.rlock` cannot be opened writable (non-Unix) before dropping `.rlock` into
+/// the gated `immutable=1` fallback. Prevents a read-only (`0444`) DB or `.rlock`
+/// file inside a writable directory from silently bypassing `.rlock`.
 fn is_parent_dir_or_rlock_readonly(canonical_path: &Path) -> bool {
-    let rlock_unwritable =
-        match open_regular_file_nofollow(&rlock_path(canonical_path), true, false) {
-            Ok(_) => false,
-            Err(err) => is_readonly_or_permission_error(&err),
-        };
-    if rlock_unwritable {
-        return true;
-    }
     #[cfg(unix)]
     {
         use std::ffi::CString;
@@ -3886,8 +4008,15 @@ fn is_parent_dir_or_rlock_readonly(canonical_path: &Path) -> bool {
                 }
             }
         }
+        false
     }
-    false
+    #[cfg(not(unix))]
+    {
+        match open_regular_file_nofollow(&rlock_path(canonical_path), true, false) {
+            Ok(_) => false,
+            Err(err) => is_readonly_or_permission_error(&err),
+        }
+    }
 }
 
 /// Strictly read-only embedder profile validation for [`Engine::open_readonly`].

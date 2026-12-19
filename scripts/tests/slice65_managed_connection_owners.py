@@ -50,9 +50,10 @@ EXPECTED_RAW_OPENS = Counter({
     ("connection_runtime.rs", "open_managed_connection", "open", "path"): 1,
     ("connection_runtime.rs", "open_managed_readonly_connection", "open_with_flags", "uri," + RO_FLAGS): 1,
     ("open.rs", "read_effective_schema_version", "open_with_flags", "read_only_sqlite_uri(path)," + RO_FLAGS): 1,
+    ("open.rs", "read_immutable_schema_version", "open_with_flags", "immutable_uri(path)," + RO_FLAGS): 1,
     # Pre-runtime persisted-policy probe: read-only URI + query_only, local RAII scope,
     # no returned connection or managed runtime lifetime. Exact owner and flags remain audited.
-    ("erasure_maintenance.rs", "validate_policy_before_open", "open_with_flags", "crate::open::read_only_sqlite_uri(path)," + RO_FLAGS): 1,
+    ("erasure_maintenance.rs", "validate_policy_before_open", "open_with_flags", "uri," + RO_FLAGS): 1,
     # Slice 103 shares WAL admission across truncate and owed-erasure recovery.
     ("operator/data_plane.rs", "open_recovery_connection", "open_with_flags", "immutable_sqlite_uri(&canonical_path)," + RO_FLAGS): 1,
     ("operator/data_plane.rs", "open_recovery_connection", "open_with_flags", "sqlite_uri(&canonical_path,\"mode=rw\"),rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE|rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX|rusqlite::OpenFlags::SQLITE_OPEN_URI,"): 1,

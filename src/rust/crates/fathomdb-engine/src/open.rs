@@ -288,6 +288,7 @@ pub(crate) struct DatabaseOpenPlan {
     pub(crate) config: EngineConfig,
     pub(crate) create_if_missing: bool,
     pub(crate) pre_locked: Option<(PathBuf, PendingDatabaseLock)>,
+    pub(crate) pre_locked_rlock: Option<File>,
     pub(crate) operator_recovery_open: bool,
 }
 
@@ -412,12 +413,13 @@ pub(crate) fn ensure_existing_database_present(path: &Path) -> Result<(), Engine
 }
 
 pub(crate) fn admit_current_database(path: &Path) -> Result<(), EngineOpenError> {
-    admit_current_database_with_create(path, true)
+    admit_current_database_with_create_and_shm(path, true, true)
 }
 
-pub(crate) fn admit_current_database_with_create(
+fn admit_current_database_with_create_and_shm(
     path: &Path,
     create_if_missing: bool,
+    allow_shm_snapshot: bool,
 ) -> Result<(), EngineOpenError> {
     let metadata = match std::fs::metadata(path) {
         Ok(metadata) => metadata,
@@ -441,18 +443,33 @@ pub(crate) fn admit_current_database_with_create(
             Err(EngineOpenError::DatabaseNotFound { path: path.to_path_buf() })
         };
     }
-    let shm = ShmSnapshot::capture(path)?;
+    let shm = if allow_shm_snapshot { Some(ShmSnapshot::capture(path)?) } else { None };
     match read_effective_schema_version(path) {
         Ok(seen) if seen == SCHEMA_VERSION => Ok(()),
         Ok(seen) => {
-            shm.restore()?;
+            if let Some(shm) = shm {
+                shm.restore()?;
+            }
             Err(EngineOpenError::IncompatibleSchemaVersion { seen, supported: SCHEMA_VERSION })
         }
         Err(error) => {
-            shm.restore()?;
+            if let Some(shm) = shm {
+                shm.restore()?;
+            }
             Err(error)
         }
     }
+}
+
+pub(crate) fn is_fresh_database_path(path: &Path) -> bool {
+    ["", "-wal", "-journal"].iter().all(|suffix| {
+        let mut candidate = path.as_os_str().to_os_string();
+        candidate.push(suffix);
+        match std::fs::metadata(PathBuf::from(candidate)) {
+            Ok(metadata) => metadata.is_file() && metadata.len() == 0,
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        }
+    })
 }
 
 pub(crate) fn canonical_database_path(path: &Path) -> Result<PathBuf, EngineOpenError> {
@@ -552,13 +569,50 @@ impl PendingDatabaseLock {
         }
         #[cfg(not(unix))]
         {
-            let had_file = self.file.take().is_some();
-            if self.created && had_file {
-                let _ = std::fs::remove_file(&self.lock_path);
-                self.created = false;
+            if self.created {
+                if let Some(file) = self.file.as_ref() {
+                    let deleted = windows_unlink_locked_file(file, &self.lock_path);
+                    self.created = false;
+                    let _ = self.file.take();
+                    if !deleted {
+                        let _ = std::fs::remove_file(&self.lock_path);
+                    }
+                    return;
+                }
             }
+            let _ = self.file.take();
         }
     }
+}
+
+#[cfg(windows)]
+fn windows_unlink_locked_file(file: &File, path: &Path) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileDispositionInfoEx, SetFileInformationByHandle, FILE_DISPOSITION_FLAG_DELETE,
+        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX,
+    };
+
+    let info = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    };
+    // SAFETY: `file` is a valid open handle with DELETE access requested when created;
+    // `info` is a stack-allocated `FILE_DISPOSITION_INFO_EX` struct with exact byte size.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle() as HANDLE,
+            FileDispositionInfoEx,
+            (&info as *const FILE_DISPOSITION_INFO_EX).cast(),
+            std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+        )
+    };
+    if ok != 0 {
+        return true;
+    }
+    // Fallback for filesystems that do not support POSIX-delete disposition (e.g. FAT32):
+    // attempt `remove_file` while still holding the exclusive lock.
+    std::fs::remove_file(path).is_ok()
 }
 
 impl Drop for PendingDatabaseLock {
@@ -576,6 +630,15 @@ pub(crate) fn open_regular_file_nofollow(
     write: bool,
     create_new: bool,
 ) -> std::io::Result<File> {
+    open_regular_file_nofollow_inner(path, write, create_new, false)
+}
+
+fn open_regular_file_nofollow_inner(
+    path: &Path,
+    write: bool,
+    create_new: bool,
+    request_delete: bool,
+) -> std::io::Result<File> {
     let mut opts = OpenOptions::new();
     opts.read(true);
     if write {
@@ -586,6 +649,7 @@ pub(crate) fn open_regular_file_nofollow(
     }
     #[cfg(unix)]
     {
+        let _ = request_delete;
         if create_new {
             opts.mode(0o600);
         }
@@ -595,6 +659,16 @@ pub(crate) fn open_regular_file_nofollow(
     {
         use std::os::windows::fs::OpenOptionsExt;
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        const DELETE: u32 = 0x0001_0000;
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
+        const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+        const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+        if create_new && request_delete {
+            opts.access_mode(GENERIC_READ | GENERIC_WRITE | DELETE);
+            opts.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+        }
         opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
     let file = opts.open(path)?;
@@ -619,26 +693,483 @@ pub(crate) fn open_regular_file_nofollow(
     Ok(file)
 }
 
+pub(crate) const RLOCK_SUFFIX: &str = ".rlock";
+
+pub(crate) fn rlock_path(path: &Path) -> PathBuf {
+    let mut out = path.as_os_str().to_os_string();
+    out.push(RLOCK_SUFFIX);
+    PathBuf::from(out)
+}
+
+pub(crate) fn is_readonly_or_permission_error(err: &std::io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        matches!(err.raw_os_error(), Some(libc::EACCES | libc::EROFS | libc::EPERM))
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+/// Emit a structured `tracing::warn!` if `path` resides on a detected network or
+/// remote filesystem (NFS, SMB/CIFS, FUSE, remote Windows drive / UNC path).
+/// Never writes probe files and never prints to stdout.
+pub(crate) fn warn_if_network_filesystem(path: &Path) {
+    if let Some(fs_label) = detect_network_filesystem(path) {
+        tracing::warn!(
+            "fathomdb::locking: database path appears to be on a network/remote filesystem ({fs_label}); FathomDB file locking and SQLite WAL require a local filesystem"
+        );
+    }
+}
+
+fn detect_network_filesystem(path: &Path) -> Option<&'static str> {
+    let _ = path;
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let probe = if path.exists() { path } else { path.parent().unwrap_or(path) };
+        let c_path = CString::new(probe.as_os_str().as_bytes()).ok()?;
+        let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statfs(c_path.as_ptr(), &mut stat) } != 0 {
+            return None;
+        }
+        let f_type = stat.f_type as u64;
+        return match f_type {
+            0x6969 => Some("nfs"),
+            0x517b => Some("smb"),
+            0xfe53_4d42 => Some("smb2"),
+            0xff53_4d42 => Some("cifs"),
+            0x6573_5546 | 0x6573_5543 => Some("fuse"),
+            0x5346_414f => Some("afs"),
+            0x00c3_6400 => Some("ceph"),
+            0x0102_1997 => Some("9p"),
+            _ => None,
+        };
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{CStr, CString};
+        use std::os::unix::ffi::OsStrExt;
+
+        let probe = if path.exists() { path } else { path.parent().unwrap_or(path) };
+        let c_path = CString::new(probe.as_os_str().as_bytes()).ok()?;
+        let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statfs(c_path.as_ptr(), &mut stat) } != 0 {
+            return None;
+        }
+        // Always use `std::os::raw::c_char` at C interop boundaries (portable across x86_64/aarch64).
+        let fstype_ptr: *const std::os::raw::c_char = stat.f_fstypename.as_ptr();
+        let fstype = unsafe { CStr::from_ptr(fstype_ptr) }.to_str().ok()?;
+        return match fstype {
+            "nfs" => Some("nfs"),
+            "smbfs" => Some("smbfs"),
+            "afpfs" => Some("afpfs"),
+            "webdav" => Some("webdav"),
+            "macfuse" | "osxfuse" | "fuse" | "fusefs" => Some("fuse"),
+            _ => None,
+        };
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+
+        const DRIVE_REMOTE: u32 = 4;
+        let raw = path.to_string_lossy();
+        let is_unc =
+            (raw.starts_with(r"\\") && !raw.starts_with(r"\\?\") && !raw.starts_with(r"\\.\"))
+                || raw.starts_with(r"\\?\UNC\")
+                || raw.starts_with(r"\\?\unc\");
+        if is_unc {
+            return Some("unc");
+        }
+        let simplified = crate::connection_runtime::sqlite_runtime_path(path);
+        let text = simplified.to_string_lossy();
+        let bytes = text.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            let root = format!("{}:\\", bytes[0] as char);
+            let wide: Vec<u16> = std::ffi::OsStr::new(&root).encode_wide().chain(Some(0)).collect();
+            // SAFETY: `wide` is a NUL-terminated UTF-16 drive root string.
+            if unsafe { GetDriveTypeW(wide.as_ptr()) } == DRIVE_REMOTE {
+                return Some("remote_drive");
+            }
+        }
+        return None;
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+/// Exclusive maintenance lock enforcing canonical order `<db>.lock -> <db>.rlock`.
+///
+/// Field declaration order guarantees reverse drop order (`_rlock` dropped before
+/// `pending_lock`). `<db>.rlock` is never unlinked (eliminating split-inode races).
+#[allow(dead_code)]
+pub(crate) struct ExclusiveMaintenanceLock {
+    _rlock: File,
+    pending_lock: PendingDatabaseLock,
+}
+
+#[allow(dead_code)]
+impl ExclusiveMaintenanceLock {
+    pub(crate) fn acquire(canonical_path: &Path) -> Result<Self, EngineOpenError> {
+        let pending_lock = acquire_lock_without_metadata_mutation(canonical_path)?;
+        let rlock = match acquire_rlock_exclusive(canonical_path) {
+            Ok(file) => file,
+            Err(err) => {
+                pending_lock.cleanup_if_created();
+                return Err(err);
+            }
+        };
+        Ok(Self { _rlock: rlock, pending_lock })
+    }
+
+    /// Acquire canonical `.lock -> .rlock` exclusively, returning `Ok(None)` only
+    /// when opening/creating `.lock` or `.rlock` genuinely fails with `EACCES`/`EROFS`
+    /// (read-only directory or read-only sidecar). Never unlinks a lockfile while unlocked.
+    pub(crate) fn acquire_or_ro_dir(
+        canonical_path: &Path,
+    ) -> Result<Option<Self>, EngineOpenError> {
+        let lp = lock_path(canonical_path);
+        let (lock_file, created) = match open_regular_file_nofollow_inner(&lp, true, true, true) {
+            Ok(file) => (file, true),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                match open_regular_file_nofollow_inner(&lp, true, false, false) {
+                    Ok(file) => (file, false),
+                    Err(open_err) if is_readonly_or_permission_error(&open_err) => {
+                        return Ok(None);
+                    }
+                    Err(_) => {
+                        return Err(EngineOpenError::Io {
+                            message: "could not open database lock file (symlink or non-regular file refused)"
+                                .to_string(),
+                        });
+                    }
+                }
+            }
+            Err(error) if is_readonly_or_permission_error(&error) => return Ok(None),
+            Err(_) => {
+                return Err(EngineOpenError::Io {
+                    message: "could not open database lock file".to_string(),
+                });
+            }
+        };
+        let pending_lock =
+            PendingDatabaseLock { file: Some(lock_file), lock_path: lp.clone(), created };
+        match pending_lock.file.as_ref().expect("pending lock retains file").try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                pending_lock.cleanup_if_created();
+                return Err(EngineOpenError::DatabaseLocked { holder_pid: read_holder_pid(&lp) });
+            }
+            Err(_) => {
+                pending_lock.cleanup_if_created();
+                return Err(EngineOpenError::Io {
+                    message: "could not acquire database lock".to_string(),
+                });
+            }
+        }
+
+        let rp = rlock_path(canonical_path);
+        let rlock_file = match open_regular_file_nofollow(&rp, true, true) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                match open_regular_file_nofollow(&rp, true, false) {
+                    Ok(file) => file,
+                    Err(open_err) if is_readonly_or_permission_error(&open_err) => {
+                        pending_lock.cleanup_if_created();
+                        return Ok(None);
+                    }
+                    Err(_) => {
+                        pending_lock.cleanup_if_created();
+                        return Err(EngineOpenError::Io {
+                            message: "could not open database reader lock file (symlink or non-regular file refused)"
+                                .to_string(),
+                        });
+                    }
+                }
+            }
+            Err(error) if is_readonly_or_permission_error(&error) => {
+                pending_lock.cleanup_if_created();
+                return Ok(None);
+            }
+            Err(_) => {
+                pending_lock.cleanup_if_created();
+                return Err(EngineOpenError::Io {
+                    message: "could not open database reader lock file".to_string(),
+                });
+            }
+        };
+        match rlock_file.try_lock() {
+            Ok(()) => Ok(Some(Self { _rlock: rlock_file, pending_lock })),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                drop(rlock_file);
+                pending_lock.cleanup_if_created();
+                Err(EngineOpenError::DatabaseLocked { holder_pid: None })
+            }
+            Err(_) => {
+                drop(rlock_file);
+                pending_lock.cleanup_if_created();
+                Err(EngineOpenError::Io {
+                    message: "could not acquire exclusive database reader lock".to_string(),
+                })
+            }
+        }
+    }
+
+    pub(crate) fn pending_lock_mut(&mut self) -> &mut PendingDatabaseLock {
+        &mut self.pending_lock
+    }
+
+    pub(crate) fn initialize(mut self) -> Result<(File, File), EngineOpenError> {
+        self.pending_lock.initialize_in_place()?;
+        let lock =
+            self.pending_lock.file.take().expect("initialized database lock retains its file");
+        Ok((lock, self._rlock))
+    }
+
+    pub(crate) fn cleanup_if_created(self) {
+        let Self { _rlock, pending_lock } = self;
+        drop(_rlock);
+        pending_lock.cleanup_if_created();
+    }
+}
+
+/// Acquire an exclusive lock on `<db>.rlock` (creating the 0-byte sidecar if absent,
+/// never unlinking it on close or error).
+pub(crate) fn acquire_rlock_exclusive(canonical_path: &Path) -> Result<File, EngineOpenError> {
+    let rlock = rlock_path(canonical_path);
+    let file = match open_regular_file_nofollow(&rlock, true, true) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            open_regular_file_nofollow(&rlock, true, false).map_err(|_| EngineOpenError::Io {
+                message:
+                    "could not open database reader lock file (symlink or non-regular file refused)"
+                        .to_string(),
+            })?
+        }
+        Err(_) => {
+            return Err(EngineOpenError::Io {
+                message: "could not open database reader lock file".to_string(),
+            });
+        }
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            Err(EngineOpenError::DatabaseLocked { holder_pid: None })
+        }
+        Err(_) => Err(EngineOpenError::Io {
+            message: "could not acquire exclusive database reader lock".to_string(),
+        }),
+    }
+}
+
+/// Non-destructively attempt to acquire an exclusive lock on `<db>.rlock` ONLY if it
+/// already exists. Never creates `<db>.rlock`. Returns:
+/// - `Ok(Some(file))`: `.rlock` exists and we hold it exclusively (zero active RO readers).
+/// - `Ok(None)`: `.rlock` does not exist (zero active FathomDB RO readers).
+/// - `Err(true)`: `.rlock` exists and is currently held shared/exclusively (`WouldBlock`).
+/// - `Err(false)`: other I/O error.
+fn try_lock_existing_rlock_exclusive(canonical_path: &Path) -> Result<Option<File>, bool> {
+    let rlock = rlock_path(canonical_path);
+    let file = match open_regular_file_nofollow(&rlock, false, false) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(false),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Err(true),
+        Err(_) => Err(false),
+    }
+}
+
+pub(crate) enum ReadOnlyLockAcquisition {
+    /// Held shared lock on 0-byte `<db>.rlock` (`O_RDONLY`-compatible handle; never unlinked).
+    Shared(File),
+    /// Read-only directory fallback gated on Spike A `A6` preconditions (`immutable=1`).
+    ImmutableRoDir,
+}
+
+/// Strictly verify all three Spike A `A6` preconditions before permitting `immutable=1`:
+/// 1. If `<db>.lock` exists, an `O_RDONLY` `try_lock_shared()` probe succeeds uncontended.
+/// 2. `<db>-shm` is absent.
+/// 3. `<db>-wal` is absent or has length `0` bytes (never drop uncommitted WAL rows).
+pub(crate) fn check_ro_dir_immutable_preconditions(
+    canonical_path: &Path,
+) -> Result<(), EngineOpenError> {
+    let lock = lock_path(canonical_path);
+    match open_regular_file_nofollow(&lock, false, false) {
+        Ok(file) => match file.try_lock_shared() {
+            Ok(()) => drop(file),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(EngineOpenError::DatabaseLocked { holder_pid: read_holder_pid(&lock) });
+            }
+            Err(_) => {
+                return Err(EngineOpenError::Io {
+                    message: "could not probe database writer lock in read-only directory"
+                        .to_string(),
+                });
+            }
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => {
+            return Err(EngineOpenError::Io {
+                message: "database lock file is inaccessible or a symlink".to_string(),
+            });
+        }
+    }
+
+    let mut shm = canonical_path.as_os_str().to_os_string();
+    shm.push("-shm");
+    match std::fs::symlink_metadata(PathBuf::from(shm)) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) => {
+            return Err(EngineOpenError::Io {
+                message: "read-only directory immutable fallback refused: -shm sidecar is present"
+                    .to_string(),
+            });
+        }
+        Err(_) => {
+            return Err(EngineOpenError::Io {
+                message: "could not inspect -shm sidecar in read-only directory".to_string(),
+            });
+        }
+    }
+
+    let mut wal = canonical_path.as_os_str().to_os_string();
+    wal.push("-wal");
+    match std::fs::symlink_metadata(PathBuf::from(wal)) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(meta) if meta.file_type().is_file() && meta.len() == 0 => {}
+        Ok(_) => {
+            return Err(EngineOpenError::Io {
+                message:
+                    "read-only directory immutable fallback refused: non-empty or non-regular -wal sidecar"
+                        .to_string(),
+            });
+        }
+        Err(_) => {
+            return Err(EngineOpenError::Io {
+                message: "could not inspect -wal sidecar in read-only directory".to_string(),
+            });
+        }
+    }
+
+    Ok(())
+}
+
+/// Acquire a shared reader lock on `<db>.rlock` (using an `O_RDONLY`-compatible handle
+/// once created; never unlinking `<db>.rlock`), or fall back to gated `immutable=1`
+/// when `<db>.rlock` creation/open fails with `EACCES`/`EROFS` and all Spike A `A6`
+/// preconditions hold.
+pub(crate) fn acquire_rlock_shared(
+    canonical_path: &Path,
+) -> Result<ReadOnlyLockAcquisition, EngineOpenError> {
+    let rlock = rlock_path(canonical_path);
+    let file = match open_regular_file_nofollow(&rlock, false, false) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            match open_regular_file_nofollow(&rlock, true, true) {
+                Ok(created) => {
+                    // Drop the write-creating handle and reopen `O_RDONLY` so the held
+                    // descriptor carries no write permission (`.rlock` is never unlinked).
+                    drop(created);
+                    open_regular_file_nofollow(&rlock, false, false).map_err(|_| {
+                        EngineOpenError::Io {
+                            message: "could not reopen newly created database reader lock file"
+                                .to_string(),
+                        }
+                    })?
+                }
+                Err(create_err) if create_err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    open_regular_file_nofollow(&rlock, false, false).map_err(|_| {
+                        EngineOpenError::Io {
+                            message: "could not open database reader lock file (symlink or non-regular file refused)"
+                                .to_string(),
+                        }
+                    })?
+                }
+                Err(create_err) if is_readonly_or_permission_error(&create_err) => {
+                    check_ro_dir_immutable_preconditions(canonical_path)?;
+                    return Ok(ReadOnlyLockAcquisition::ImmutableRoDir);
+                }
+                Err(_) => {
+                    return Err(EngineOpenError::Io {
+                        message: "could not create database reader lock file".to_string(),
+                    });
+                }
+            }
+        }
+        Err(err) if is_readonly_or_permission_error(&err) => {
+            check_ro_dir_immutable_preconditions(canonical_path)?;
+            return Ok(ReadOnlyLockAcquisition::ImmutableRoDir);
+        }
+        Err(_) => {
+            return Err(EngineOpenError::Io {
+                message:
+                    "could not open database reader lock file (symlink or non-regular file refused)"
+                        .to_string(),
+            });
+        }
+    };
+
+    match file.try_lock_shared() {
+        Ok(()) => Ok(ReadOnlyLockAcquisition::Shared(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Err(EngineOpenError::DatabaseLocked {
+            holder_pid: read_holder_pid(&lock_path(canonical_path)),
+        }),
+        Err(_) => Err(EngineOpenError::Io {
+            message: "could not acquire shared database reader lock".to_string(),
+        }),
+    }
+}
+
 pub(crate) fn acquire_lock_without_metadata_mutation(
     path: &Path,
 ) -> Result<PendingDatabaseLock, EngineOpenError> {
     let lock_path = lock_path(path);
-    let (file, created) = match open_regular_file_nofollow(&lock_path, true, true) {
-        Ok(file) => (file, true),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let file = open_regular_file_nofollow(&lock_path, true, false).map_err(|_| {
-                EngineOpenError::Io {
-                    message:
-                        "could not open database lock file (symlink or non-regular file refused)"
-                            .to_string(),
-                }
-            })?;
-            (file, false)
-        }
-        Err(_) => {
-            return Err(EngineOpenError::Io {
-                message: "could not open database lock file".to_string(),
-            })
+    #[cfg(windows)]
+    let mut attempts = 0u8;
+    // Retries on Windows delete-pending PermissionDenied.
+    #[allow(clippy::never_loop)]
+    let (file, created) = loop {
+        match open_regular_file_nofollow_inner(&lock_path, true, true, true) {
+            Ok(file) => break (file, true),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let file =
+                    open_regular_file_nofollow_inner(&lock_path, true, false, false).map_err(
+                        |_| EngineOpenError::Io {
+                            message:
+                                "could not open database lock file (symlink or non-regular file refused)"
+                                    .to_string(),
+                        },
+                    )?;
+                break (file, false);
+            }
+            #[cfg(windows)]
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied && attempts < 5 => {
+                // Transient delete-pending window on Windows when a sibling process is
+                // unlinking its newly-created lockfile on refusal.
+                attempts += 1;
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            }
+            Err(_) => {
+                return Err(EngineOpenError::Io {
+                    message: "could not open database lock file".to_string(),
+                });
+            }
         }
     };
     let pending = PendingDatabaseLock { file: Some(file), lock_path: lock_path.clone(), created };
@@ -733,15 +1264,60 @@ impl Engine {
         Self::open_with_choice_config_and_create_pre_locked(
             canonical_path,
             pending_lock,
+            None,
             choice,
             config,
             create_if_missing,
         )
     }
 
+    /// Open an existing FathomDB store in cross-process read-only mode
+    /// (`ADR-0.8.38 #108`).
+    ///
+    /// Acquires a shared lock on `<db>.rlock` (coexisting with one live writer
+    /// and `N` other read-only readers), opens SQLite strictly read-only with
+    /// `PRAGMA query_only = ON`, performs zero boot-time writes, and spawns zero
+    /// projection or physical-maintenance background threads.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineOpenError::DatabaseNotFound`] (with zero sidecar files
+    /// created) when `path` does not exist or is empty,
+    /// [`EngineOpenError::DatabaseLocked`] when an exclusive bootstrap or offline
+    /// maintenance operation holds `<db>.rlock` (or a live writer holds `<db>.lock`
+    /// inside a read-only directory), or typed schema/corruption/configuration/I/O
+    /// errors.
+    pub fn open_readonly(path: impl Into<PathBuf>) -> Result<OpenedEngine, EngineOpenError> {
+        Self::open_readonly_with_choice_and_config(
+            path,
+            EmbedderChoice::None,
+            EngineConfig::default(),
+        )
+    }
+
+    /// Open an existing FathomDB store in cross-process read-only mode with
+    /// explicit per-engine settings.
+    pub fn open_readonly_with_config(
+        path: impl Into<PathBuf>,
+        config: EngineConfig,
+    ) -> Result<OpenedEngine, EngineOpenError> {
+        Self::open_readonly_with_choice_and_config(path, EmbedderChoice::None, config)
+    }
+
+    /// Open an existing FathomDB store in cross-process read-only mode with an
+    /// explicit [`EmbedderChoice`] and [`EngineConfig`].
+    pub fn open_readonly_with_choice_and_config(
+        path: impl Into<PathBuf>,
+        choice: EmbedderChoice,
+        config: EngineConfig,
+    ) -> Result<OpenedEngine, EngineOpenError> {
+        Self::open_readonly_inner(path.into(), choice, config)
+    }
+
     pub(crate) fn open_with_choice_config_and_create_pre_locked(
         canonical_path: PathBuf,
         pending_lock: PendingDatabaseLock,
+        pre_locked_rlock: Option<File>,
         choice: EmbedderChoice,
         config: EngineConfig,
         create_if_missing: bool,
@@ -749,11 +1325,13 @@ impl Engine {
         // Before the embedder choice: the default embedder's device probe
         // builds the process's first CUDA device.
         if let Err(error) = crate::runtime_configuration::claim_cuda_pool(&config) {
+            drop(pre_locked_rlock);
             pending_lock.cleanup_if_created();
             return Err(EngineOpenError::EngineConfiguration(error));
         }
         #[cfg(feature = "default-reranker")]
         if let Err(error) = fathomdb_embedder::resolve_default_reranker_device_from_env() {
+            drop(pre_locked_rlock);
             pending_lock.cleanup_if_created();
             return Err(EngineOpenError::RerankerDevicePolicy(error));
         }
@@ -761,6 +1339,7 @@ impl Engine {
             EmbedderChoice::Default => Self::open_default_embedder(
                 canonical_path,
                 Some(pending_lock),
+                pre_locked_rlock,
                 config,
                 create_if_missing,
             ),
@@ -772,6 +1351,7 @@ impl Engine {
                     config,
                     create_if_missing,
                     pre_locked: Some((canonical_path, pending_lock)),
+                    pre_locked_rlock,
                     operator_recovery_open: false,
                 },
                 default_embedder_identity(),
@@ -812,7 +1392,9 @@ impl Engine {
         crate::runtime_configuration::claim_cuda_pool(&config)
             .map_err(EngineOpenError::EngineConfiguration)?;
         match choice {
-            TestEmbedderChoice::Default => Self::open_default_embedder(path, None, config, true),
+            TestEmbedderChoice::Default => {
+                Self::open_default_embedder(path, None, None, config, true)
+            }
             TestEmbedderChoice::Caller(embedder) => {
                 let identity = embedder.identity();
                 Self::open_with_embedder_and_subscriber_config(
@@ -864,6 +1446,7 @@ impl Engine {
     fn open_default_embedder(
         path: impl Into<PathBuf>,
         pre_locked: Option<PendingDatabaseLock>,
+        pre_locked_rlock: Option<File>,
         config: EngineConfig,
         create_if_missing: bool,
     ) -> Result<OpenedEngine, EngineOpenError> {
@@ -904,6 +1487,7 @@ impl Engine {
         let (identity, embedder, loader_info) = match loaded {
             Ok(loaded) => loaded,
             Err(error) => {
+                drop(pre_locked_rlock);
                 if let Some(lock) = pre_locked {
                     lock.cleanup_if_created();
                 }
@@ -919,6 +1503,7 @@ impl Engine {
                 config,
                 create_if_missing,
                 pre_locked,
+                pre_locked_rlock,
                 operator_recovery_open: false,
             },
             identity,
@@ -933,9 +1518,11 @@ impl Engine {
     fn open_default_embedder(
         _path: impl Into<PathBuf>,
         pre_locked: Option<PendingDatabaseLock>,
+        pre_locked_rlock: Option<File>,
         _config: EngineConfig,
         _create_if_missing: bool,
     ) -> Result<OpenedEngine, EngineOpenError> {
+        drop(pre_locked_rlock);
         if let Some(lock) = pre_locked {
             lock.cleanup_if_created();
         }
@@ -974,6 +1561,7 @@ impl Engine {
                 config: EngineConfig::default(),
                 create_if_missing: true,
                 pre_locked: None,
+                pre_locked_rlock: None,
                 operator_recovery_open: false,
             },
             default_embedder_identity(),
@@ -1068,6 +1656,7 @@ impl Engine {
                 config,
                 create_if_missing: true,
                 pre_locked: None,
+                pre_locked_rlock: None,
                 operator_recovery_open: false,
             },
             embedder_identity,
@@ -1090,6 +1679,7 @@ impl Engine {
                 config: EngineConfig::default(),
                 create_if_missing: true,
                 pre_locked: None,
+                pre_locked_rlock: None,
                 operator_recovery_open: true,
             },
             default_embedder_identity(),
@@ -1115,6 +1705,7 @@ impl Engine {
             config,
             create_if_missing,
             pre_locked,
+            mut pre_locked_rlock,
             operator_recovery_open,
         } = plan;
         let report_preopen_error = |error| {
@@ -1126,6 +1717,7 @@ impl Engine {
         let resolved_config = match ResolvedRuntimeConfiguration::resolve(&config) {
             Ok(resolved) => resolved,
             Err(error) => {
+                drop(pre_locked_rlock);
                 if let Some((_, lock)) = pre_locked {
                     lock.cleanup_if_created();
                 }
@@ -1136,6 +1728,7 @@ impl Engine {
         {
             Ok(stop_words) => Arc::new(stop_words),
             Err(error) => {
+                drop(pre_locked_rlock);
                 if let Some((_, lock)) = pre_locked {
                     lock.cleanup_if_created();
                 }
@@ -1144,6 +1737,7 @@ impl Engine {
         };
         // Every open path passes here; repeating the claim is idempotent.
         if let Err(error) = crate::runtime_configuration::claim_cuda_pool(&config) {
+            drop(pre_locked_rlock);
             if let Some((_, lock)) = pre_locked {
                 lock.cleanup_if_created();
             }
@@ -1157,6 +1751,7 @@ impl Engine {
             match fathomdb_embedder::resolve_default_reranker_device_from_env() {
                 Ok(res) => Some(res),
                 Err(error) => {
+                    drop(pre_locked_rlock);
                     if let Some((_, lock)) = pre_locked {
                         lock.cleanup_if_created();
                     }
@@ -1174,6 +1769,7 @@ impl Engine {
                 (canonical_path, pending_lock, false)
             }
         };
+        warn_if_network_filesystem(&canonical_path);
         let embed_dispatch = match EmbedDispatcher::new(
             runtime_embedder.clone(),
             resolved_config.embedder_pool_size,
@@ -1181,6 +1777,7 @@ impl Engine {
         ) {
             Ok(dispatch) => Arc::new(dispatch),
             Err(error) => {
+                drop(pre_locked_rlock);
                 pending_lock.cleanup_if_created();
                 return Err(report_preopen_error(EngineOpenError::Io {
                     message: error.to_string(),
@@ -1189,6 +1786,7 @@ impl Engine {
         };
         let mut embed_dispatch_guard = OpenEmbedDispatchGuard(Some(Arc::clone(&embed_dispatch)));
         if let Err(error) = configure_runtime_for_open() {
+            drop(pre_locked_rlock);
             pending_lock.cleanup_if_created();
             return Err(report_preopen_error(EngineOpenError::RuntimeConfiguration(error)));
         }
@@ -1198,31 +1796,100 @@ impl Engine {
         }
         #[cfg(not(test))]
         let _ = ran_admission_hook;
-        if admission == DatabaseAdmission::CurrentOnly {
-            if let Err(error) =
-                admit_current_database_with_create(&canonical_path, create_if_missing)
-            {
-                pending_lock.cleanup_if_created();
-                return Err(report_preopen_error(error));
-            }
-            let policy_shm = match ShmSnapshot::capture(&canonical_path) {
-                Ok(snapshot) => snapshot,
+
+        // Compute `fresh_database` under `.lock` BEFORE admission / SQLite open
+        // (Spike A `A3`) so fresh bootstrap holds `<db>.rlock` exclusively across
+        // DELETE->WAL transition and schema/policy/profile/visibility initialization.
+        let fresh_database = is_fresh_database_path(&canonical_path);
+        if fresh_database && !create_if_missing {
+            drop(pre_locked_rlock);
+            pending_lock.cleanup_if_created();
+            return Err(report_preopen_error(EngineOpenError::DatabaseNotFound {
+                path: canonical_path,
+            }));
+        }
+
+        let needs_exclusive_rlock =
+            fresh_database || operator_recovery_open || admission != DatabaseAdmission::CurrentOnly;
+        let mut bootstrap_rlock: Option<File> = match pre_locked_rlock.take() {
+            Some(rlock) => Some(rlock),
+            None if needs_exclusive_rlock => match acquire_rlock_exclusive(&canonical_path) {
+                Ok(rlock) => Some(rlock),
                 Err(error) => {
                     pending_lock.cleanup_if_created();
                     return Err(report_preopen_error(error));
                 }
+            },
+            None => None,
+        };
+
+        if admission == DatabaseAdmission::CurrentOnly && !fresh_database {
+            // `P0-1`: Never truncate or unlink `-shm` underneath an active `open_readonly`
+            // reader! Only snapshot/restore `-shm` on refusal when we hold exclusive `.rlock`
+            // (or verified no live reader holds `.rlock` without creating new sidecars).
+            // Never restore `-shm` on successful admission.
+            let preflight_rlock_guard: Option<File>;
+            let allow_shm_snapshot = if bootstrap_rlock.is_some() {
+                preflight_rlock_guard = None;
+                true
+            } else {
+                match try_lock_existing_rlock_exclusive(&canonical_path) {
+                    Ok(guard) => {
+                        preflight_rlock_guard = guard;
+                        true
+                    }
+                    Err(_) => {
+                        preflight_rlock_guard = None;
+                        false
+                    }
+                }
+            };
+            if let Err(error) = admit_current_database_with_create_and_shm(
+                &canonical_path,
+                create_if_missing,
+                allow_shm_snapshot,
+            ) {
+                drop(preflight_rlock_guard);
+                drop(bootstrap_rlock);
+                pending_lock.cleanup_if_created();
+                return Err(report_preopen_error(error));
+            }
+            let policy_shm = if allow_shm_snapshot {
+                match ShmSnapshot::capture(&canonical_path) {
+                    Ok(snapshot) => Some(snapshot),
+                    Err(error) => {
+                        drop(preflight_rlock_guard);
+                        drop(bootstrap_rlock);
+                        pending_lock.cleanup_if_created();
+                        return Err(report_preopen_error(error));
+                    }
+                }
+            } else {
+                None
             };
             let policy_res = erasure_maintenance::validate_policy_before_open(
                 &canonical_path,
                 config.physical_erasure_policy,
             );
-            let _ = policy_shm.restore();
             if let Err(error) = policy_res {
+                if let Some(shm) = policy_shm {
+                    let _ = shm.restore();
+                }
+                drop(preflight_rlock_guard);
+                drop(bootstrap_rlock);
                 pending_lock.cleanup_if_created();
                 return Err(report_preopen_error(error));
             }
+            drop(policy_shm);
+            drop(preflight_rlock_guard);
         }
-        let lock = pending_lock.initialize().map_err(&report_preopen_error)?;
+        let lock = match pending_lock.initialize() {
+            Ok(lock) => lock,
+            Err(error) => {
+                drop(bootstrap_rlock);
+                return Err(report_preopen_error(error));
+            }
+        };
         #[cfg(any(test, feature = "test-hooks"))]
         let managed_connections = Arc::new(ManagedConnectionRegistry::default());
         #[cfg(feature = "migration-test-hooks")]
@@ -1232,6 +1899,7 @@ impl Engine {
         let allow_populated_legacy_projection_bootstrap = false;
         let open_result = Self::open_locked(
             canonical_path.clone(),
+            fresh_database,
             migrations,
             allow_populated_legacy_projection_bootstrap,
             operator_recovery_open,
@@ -1491,6 +2159,12 @@ impl Engine {
                         maintenance_admission: Arc::new(maintenance_admission::Admission::default()),
                         physical_service_gate: Arc::new(Mutex::new(())),
                         physical_maintenance: physical_maintenance::PhysicalMaintenance::default(),
+                        is_readonly: false,
+                        exclusive_rlock: Mutex::new(if operator_recovery_open {
+                            bootstrap_rlock.take()
+                        } else {
+                            None
+                        }),
                         lock: Mutex::new(Some(parts.lock)),
                         connection: Arc::new(Mutex::new(Some(parts.connection))),
                         reader_pool: ReaderWorkerPool::new(
@@ -1564,21 +2238,458 @@ impl Engine {
                     })?;
                 }
                 embed_dispatch_guard.disarm();
+                // Release bootstrap `.rlock` now that DELETE->WAL + schema + policy +
+                // profile + visibility bootstrap are complete, while retaining `<db>.lock`.
+                // (`operator_recovery_open` moved its `.rlock` into `engine.exclusive_rlock`.)
+                drop(bootstrap_rlock);
                 Ok(opened)
             }
             Err(err) => {
                 if let Some(subscriber) = initial_subscriber {
                     emit_open_error_event(&subscriber, &err);
                 }
+                drop(bootstrap_rlock);
                 drop(lock);
                 Err(err)
             }
         }
     }
 
+    /// Dedicated mutation-free cross-process read-only open path (`ADR-0.8.38 #108`).
+    ///
+    /// Performs zero boot-time SQLite writes, bypasses `ShmSnapshot::capture/restore`,
+    /// enforces `CurrentOnly` (`SCHEMA_VERSION`), spawns zero `ProjectionRuntime` or
+    /// `PhysicalMaintenance` worker threads, and skips `observe_reader_startup` cache
+    /// seeding so long-lived readers observe cross-process commits via `data_version`.
+    fn open_readonly_inner(
+        path: PathBuf,
+        choice: EmbedderChoice,
+        config: EngineConfig,
+    ) -> Result<OpenedEngine, EngineOpenError> {
+        let resolved_config = ResolvedRuntimeConfiguration::resolve(&config)
+            .map_err(EngineOpenError::EngineConfiguration)?;
+        let query_stop_words = Arc::new(
+            crate::runtime_configuration::resolve_query_stop_words(&config)
+                .map_err(EngineOpenError::EngineConfiguration)?,
+        );
+        crate::runtime_configuration::claim_cuda_pool(&config)
+            .map_err(EngineOpenError::EngineConfiguration)?;
+        #[cfg(feature = "default-reranker")]
+        let reranker_device_resolution = Some(
+            fathomdb_embedder::resolve_default_reranker_device_from_env()
+                .map_err(reranker_device_policy_open_error)?,
+        );
+        #[cfg(not(feature = "default-reranker"))]
+        let reranker_device_resolution = None;
+
+        let canonical_path = canonical_database_path(&path)?;
+        warn_if_network_filesystem(&canonical_path);
+
+        // Stat `<db>` BEFORE opening or creating `<db>.rlock` (Spike A `A5`):
+        // missing or zero-length DB fails `DatabaseNotFound` with zero files created.
+        ensure_existing_database_present(&canonical_path)?;
+
+        // Acquire shared `<db>.rlock` or enter gated `0555` RO-dir `immutable=1` fallback.
+        let (mut rlock_file, mut immutable) = match acquire_rlock_shared(&canonical_path)? {
+            ReadOnlyLockAcquisition::Shared(file) => (Some(file), false),
+            ReadOnlyLockAcquisition::ImmutableRoDir => (None, true),
+        };
+
+        // Load optional runtime embedder (zero SQLite writes).
+        let (supplied_identity, runtime_embedder, loader_info): (
+            Option<EmbedderIdentity>,
+            Option<Arc<dyn Embedder>>,
+            Option<LoaderInfo>,
+        ) = match choice {
+            EmbedderChoice::None => (None, None, None),
+            EmbedderChoice::Default => {
+                #[cfg(feature = "default-embedder")]
+                {
+                    use std::time::Instant as DownloadInstant;
+                    let device_resolution =
+                        fathomdb_embedder::resolve_default_embedder_device_from_env()
+                            .map_err(embed_device_policy_open_error)?;
+                    let gpu_allocation_witness =
+                        witness_gpu_allocation_if_requested(&device_resolution)?;
+                    let download_start = DownloadInstant::now();
+                    let weights = fathomdb_embedder::loader::load_pinned_default_embedder()
+                        .map_err(|err| default_embedder_load_error("loader", err))?;
+                    let events = weights.events.clone();
+                    let download_ms = if weights.bytes_downloaded > 0 {
+                        Some(
+                            u64::try_from(download_start.elapsed().as_millis()).unwrap_or(u64::MAX),
+                        )
+                    } else {
+                        None
+                    };
+                    let embedder =
+                        fathomdb_embedder::CandleBgeEmbedder::new_from_weights_with_device_resolution(
+                            weights,
+                            &device_resolution,
+                        )
+                        .map_err(|err| default_embedder_load_error("construct", err))?;
+                    let embedder: Arc<dyn Embedder> = Arc::new(embedder);
+                    let identity = embedder.identity();
+                    let loader_info = LoaderInfo {
+                        download_ms,
+                        events,
+                        device_resolution,
+                        gpu_allocation_witness,
+                    };
+                    (Some(identity), Some(embedder), Some(loader_info))
+                }
+                #[cfg(not(feature = "default-embedder"))]
+                {
+                    return Err(EngineOpenError::Embedder(RuntimeEmbedderError::Failed {
+                        message:
+                            "EmbedderChoice::Default requires the `default-embedder` Cargo feature"
+                                .to_string(),
+                    }));
+                }
+            }
+        };
+
+        let embed_dispatch = Arc::new(
+            EmbedDispatcher::new(
+                runtime_embedder.clone(),
+                resolved_config.embedder_pool_size,
+                Duration::from_millis(resolved_config.embedder_call_timeout_ms),
+            )
+            .map_err(|error| EngineOpenError::Io { message: error.to_string() })?,
+        );
+        let mut embed_dispatch_guard = OpenEmbedDispatchGuard(Some(Arc::clone(&embed_dispatch)));
+
+        configure_runtime_for_open().map_err(EngineOpenError::RuntimeConfiguration)?;
+        probe_wal_sidecar(&canonical_path)?;
+
+        #[cfg(any(test, feature = "test-hooks"))]
+        let managed_connections = Arc::new(ManagedConnectionRegistry::default());
+
+        // Open primary strictly read-only connection. If `.rlock` already existed inside
+        // a `0555` RO directory, `mode=ro` fails with `SQLITE_READONLY_DIRECTORY (1544)`
+        // or `SQLITE_CANTOPEN (14)` when SQLite tries to create `-shm`; fall back to
+        // `immutable=1` ONLY when all 3 Spike A `A6` preconditions hold.
+        let open_primary = |use_immutable: bool| {
+            crate::connection_runtime::open_managed_readonly_connection(
+                &canonical_path,
+                use_immutable,
+                false,
+                #[cfg(any(test, feature = "test-hooks"))]
+                ManagedConnectionCategory::RuntimeProbe,
+                #[cfg(any(test, feature = "test-hooks"))]
+                &managed_connections,
+            )
+        };
+        let (connection, _) = match open_primary(immutable) {
+            Ok((conn, rc)) => {
+                if !immutable {
+                    match conn.query_row("PRAGMA application_id", [], |row| row.get::<_, i64>(0)) {
+                        Ok(_) => (conn, rc),
+                        Err(err) if is_ro_dir_sqlite_open_error(&err) => {
+                            drop(conn);
+                            check_ro_dir_immutable_preconditions(&canonical_path)?;
+                            immutable = true;
+                            rlock_file = None;
+                            open_primary(true)
+                                .map_err(|e| map_open_sqlite_error(e, OpenStage::HeaderProbe))?
+                        }
+                        Err(err) => {
+                            return Err(map_open_sqlite_error(err, OpenStage::HeaderProbe));
+                        }
+                    }
+                } else {
+                    (conn, rc)
+                }
+            }
+            Err(err) if !immutable && is_ro_dir_sqlite_open_error(&err) => {
+                check_ro_dir_immutable_preconditions(&canonical_path)?;
+                immutable = true;
+                rlock_file = None;
+                open_primary(true).map_err(|e| map_open_sqlite_error(e, OpenStage::HeaderProbe))?
+            }
+            Err(err) => return Err(map_open_sqlite_error(err, OpenStage::HeaderProbe)),
+        };
+        connection.set_prepared_statement_cache_capacity(64);
+
+        // Pure read-only admission & validation (zero SQLite writes).
+        probe_database_header(&connection)?;
+        probe_open_integrity(&connection)?;
+        reject_legacy_shape(&connection)?;
+
+        let seen_version: u32 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| map_open_sqlite_error(err, OpenStage::SchemaProbe))?;
+        if seen_version != SCHEMA_VERSION {
+            return Err(EngineOpenError::IncompatibleSchemaVersion {
+                seen: seen_version,
+                supported: SCHEMA_VERSION,
+            });
+        }
+
+        let physical_policy = erasure_maintenance::read_policy(&connection)
+            .map_err(|_| erasure_maintenance::policy_open_error())?;
+        if config.physical_erasure_policy.is_some_and(|p| p != physical_policy) {
+            return Err(EngineOpenError::EngineConfiguration(
+                EngineConfigurationError::PhysicalErasurePolicyMismatch,
+            ));
+        }
+        erasure_queue::validate(&connection)
+            .map_err(|_| erasure_maintenance::policy_open_error())?;
+        validate_dependency_generation_on_open(&connection, seen_version)?;
+
+        let coverage_seed = {
+            let tx = rusqlite::Transaction::new_unchecked(
+                &connection,
+                rusqlite::TransactionBehavior::Deferred,
+            )
+            .map_err(|err| map_open_sqlite_error(err, OpenStage::WalReplay))?;
+            let counts = crate::vector_spans::capture(&tx).map_err(|_| EngineOpenError::Io {
+                message: "vector span tuple is partial or mismatched".to_string(),
+            })?;
+            let seed = crate::stored_coverage::capture_with_counts(&tx, counts).map_err(|_| {
+                EngineOpenError::Io {
+                    message: "could not capture stored-head coverage token".into(),
+                }
+            })?;
+            frozen_read::validate_on_open(&tx, seen_version)
+                .map_err(|message| EngineOpenError::Io { message })?;
+            tx.commit().map_err(|err| map_open_sqlite_error(err, OpenStage::WalReplay))?;
+            seed
+        };
+
+        dependency_closure::validate_closure_state_on_open(&connection, seen_version)?;
+        physical_erasure::validate_state(&connection).map_err(|_| EngineOpenError::Io {
+            message: "physical erasure metadata is malformed".into(),
+        })?;
+        let physical_debt = physical_erasure::active(&connection).map_err(|_| {
+            EngineOpenError::Io { message: "physical erasure metadata is malformed".into() }
+        })?;
+
+        let (embedder_identity, embedder_mean_vec_pinned) =
+            validate_embedder_profile_readonly(&connection, supplied_identity.as_ref())?;
+
+        if runtime_embedder.is_some() {
+            let registry =
+                load_projection_registry(&connection).map_err(|_| EngineOpenError::Io {
+                    message: "could not inspect stored vector provider selection".to_owned(),
+                })?;
+            if let Some(((_, name), _)) = registry.iter().find(|(_, projection)| {
+                projection.vector_declared && projection.vector_embedder.is_some()
+            }) {
+                return Err(EngineOpenError::Embedder(RuntimeEmbedderError::Failed {
+                    message: format!(
+                        "projection {name:?} has an unsupported historical embedder selector; select no provider for metadata access"
+                    ),
+                }));
+            }
+        }
+
+        let next_cursor = load_next_cursor(&connection);
+        let read_visibility_generation = frozen_read::load_visibility_generation(&connection)
+            .map_err(|_| EngineOpenError::Io {
+                message: "could not load frozen-read visibility generation".to_string(),
+            })?;
+
+        let mut readers = Vec::with_capacity(READER_POOL_SIZE);
+        let mut reader_lookaside_rcs: Vec<i32> = Vec::with_capacity(READER_POOL_SIZE);
+        for _ in 0..READER_POOL_SIZE {
+            let (reader, rc) = crate::connection_runtime::open_managed_readonly_connection(
+                &canonical_path,
+                immutable,
+                true,
+                #[cfg(any(test, feature = "test-hooks"))]
+                ManagedConnectionCategory::ReaderWorker,
+                #[cfg(any(test, feature = "test-hooks"))]
+                &managed_connections,
+            )
+            .map_err(|err| map_open_sqlite_error(err, OpenStage::HeaderProbe))?;
+            debug_assert_eq!(
+                rc,
+                rusqlite::ffi::SQLITE_OK,
+                "sqlite3_db_config(LOOKASIDE) must return SQLITE_OK on a freshly opened reader",
+            );
+            reader_lookaside_rcs.push(rc);
+            apply_perf_experiment_reader_pragmas(&reader);
+            readers.push(reader);
+        }
+
+        let subscribers = Arc::new(lifecycle::SubscriberRegistry::new());
+        let profiling_enabled = Arc::new(AtomicBool::new(false));
+        let slow_threshold_ms = Arc::new(AtomicU64::new(resolved_config.slow_threshold_ms));
+        let wal_attribution = Arc::new(WalAttributionCollector::new());
+        wal_attribution.register(WalAttributionRole::Writer, 0);
+        #[cfg(any(test, feature = "test-hooks"))]
+        let writer_registration = managed_connections.register(WalAttributionRole::Writer, 0);
+
+        let mut raw_profile_contexts: Vec<Box<ProfileContext>> = Vec::new();
+        install_profile_callback(
+            &connection,
+            &subscribers,
+            &profiling_enabled,
+            &slow_threshold_ms,
+            &mut raw_profile_contexts,
+        );
+        for reader in &readers {
+            install_profile_callback(
+                reader,
+                &subscribers,
+                &profiling_enabled,
+                &slow_threshold_ms,
+                &mut raw_profile_contexts,
+            );
+        }
+        #[cfg(test)]
+        let profile_contexts = ProfileContexts::from(raw_profile_contexts);
+        #[cfg(not(test))]
+        let profile_contexts = raw_profile_contexts;
+
+        let projection_runtime = ProjectionRuntime::readonly_inert(
+            canonical_path.clone(),
+            Arc::clone(&embed_dispatch),
+            embedder_identity.clone(),
+            runtime_embedder.is_some(),
+            Arc::clone(&subscribers),
+            Arc::clone(&wal_attribution),
+            resolved_config.clone(),
+            #[cfg(any(test, feature = "test-hooks"))]
+            Arc::clone(&managed_connections),
+        );
+
+        #[cfg(feature = "test-hooks")]
+        let projection_generation_status_full_owner_scan_count = Arc::new(AtomicU64::new(0));
+        // `P1-5`: On `open_readonly`, do NOT pre-seed `status_cache` from `Primary` or
+        // `observe_reader_startup` so each slot validates directly against live SQLite
+        // `PRAGMA main.data_version` and Case B on first observation.
+        let status_cache = Arc::new(projection_generation::ProjectionGenerationStatusCache::new(
+            readers.len(),
+            #[cfg(feature = "test-hooks")]
+            Arc::clone(&projection_generation_status_full_owner_scan_count),
+        ));
+
+        let embedder_mean_centering_required = embedder_identity.name == BGE_SMALL_EMBEDDER_NAME;
+        let mut report = OpenReport {
+            schema_version_before: seen_version,
+            schema_version_after: seen_version,
+            migration_steps: Vec::new(),
+            embedder_warmup_ms: 0,
+            query_backend: "fathomdb-query + fathomdb-vector-simd",
+            default_embedder: embedder_identity.clone(),
+            embedder_download_ms: None,
+            embedder_events: Vec::new(),
+            embedder_mean_centering_required,
+            embedder_mean_vec_pinned,
+            embedder_device_resolution: None,
+            reranker_device_resolution,
+            reranker_compiled: cfg!(feature = "default-reranker"),
+            cuda_compiled: cfg!(any(feature = "embed-cuda", feature = "rerank-cuda")),
+            rerank_available: false,
+            embedder_gpu_allocation_witness: None,
+            stop_words_sha256: query_stop_words.sha256().to_string(),
+        };
+        if let Some(info) = loader_info {
+            if info.download_ms.is_some() {
+                report.embedder_download_ms = info.download_ms;
+            }
+            if !info.events.is_empty() {
+                report.embedder_events = info.events;
+            }
+            report.embedder_device_resolution = Some(info.device_resolution);
+            report.embedder_gpu_allocation_witness = info.gpu_allocation_witness;
+        }
+        #[cfg(feature = "default-reranker")]
+        {
+            report.rerank_available = report.reranker_device_resolution.is_some()
+                && fathomdb_embedder::reranker_locally_ready();
+        }
+
+        let reader_scope = resolved_config.scope_policy.predicate();
+        let provenance_row_cap = resolved_config.provenance_row_cap;
+        let opened = OpenedEngine {
+            engine: Self {
+                path: canonical_path,
+                physical_policy,
+                explicit_debt: AtomicBool::new(physical_debt),
+                requested_config: config,
+                query_stop_words: Arc::clone(&query_stop_words),
+                resolved_config,
+                next_cursor: AtomicU64::new(next_cursor),
+                read_visibility_generation: Arc::new(AtomicU64::new(read_visibility_generation)),
+                stored_head_coverage: Mutex::new(coverage_seed),
+                projection_generation_status_cache: Arc::clone(&status_cache),
+                mutation_projection_status_cache: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                projection_generation_status_full_owner_scan_count,
+                #[cfg(feature = "test-hooks")]
+                graph_expand_rss_baseline_bytes: AtomicU64::new(0),
+                #[cfg(feature = "test-hooks")]
+                graph_expand_rss_delta_bytes: AtomicU64::new(0),
+                #[cfg(any(test, feature = "test-hooks"))]
+                evidence_before_sidecar_hook: Arc::default(),
+                #[cfg(any(test, feature = "test-hooks"))]
+                evidence_before_resolve_return_hook: Default::default(),
+                #[cfg(feature = "test-hooks")]
+                graph_evidence_before_resolve_return_hook: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                erasure_before_primary_lock_hook: Mutex::new(None),
+                closed: AtomicBool::new(false),
+                close_lock: Mutex::new(()),
+                maintenance_admission: Arc::new(maintenance_admission::Admission::default()),
+                physical_service_gate: Arc::new(Mutex::new(())),
+                physical_maintenance: physical_maintenance::PhysicalMaintenance::default(),
+                is_readonly: true,
+                exclusive_rlock: Mutex::new(None),
+                lock: Mutex::new(rlock_file),
+                connection: Arc::new(Mutex::new(Some(connection))),
+                reader_pool: ReaderWorkerPool::new_readonly(
+                    readers,
+                    Arc::clone(&wal_attribution),
+                    Arc::clone(&query_stop_words),
+                    reader_scope,
+                    status_cache,
+                    #[cfg(any(test, feature = "test-hooks"))]
+                    Arc::clone(&managed_connections),
+                ),
+                counters: lifecycle::Counters::new(),
+                subscribers,
+                profiling_enabled,
+                slow_threshold_ms,
+                runtime_embedder: runtime_embedder.as_ref().map(Arc::downgrade),
+                embed_dispatch,
+                runtime_embedder_identity: embedder_identity,
+                projection_runtime: Arc::new(projection_runtime),
+                wal_attribution,
+                #[cfg(any(test, feature = "test-hooks"))]
+                managed_connections,
+                #[cfg(any(test, feature = "test-hooks"))]
+                writer_connection_registration: Mutex::new(Some(writer_registration)),
+                #[cfg(any(test, feature = "test-hooks"))]
+                actual_checkpoint_observations: Mutex::new(None),
+                #[cfg(any(test, feature = "test-hooks"))]
+                binding_native_state_observations: Mutex::new(None),
+                provenance_row_cap: AtomicU64::new(provenance_row_cap),
+                profile_contexts: Mutex::new(profile_contexts),
+                reader_lookaside_rcs,
+                telemetry: Arc::new(Mutex::new(None)),
+                telemetry_enabled: AtomicBool::new(false),
+                explanation_open_nonce: mint_explanation_open_nonce(),
+                explanation_sequence: AtomicU64::new(0),
+                #[cfg(any(test, feature = "test-hooks"))]
+                force_next_commit_failure: AtomicBool::new(false),
+                #[cfg(any(test, feature = "test-hooks"))]
+                actuation_after_initial_lookup_delay_ms: AtomicU64::new(0),
+                #[cfg(any(test, feature = "test-hooks"))]
+                actuation_failure_after_operation: AtomicUsize::new(usize::MAX),
+            },
+            report,
+        };
+        embed_dispatch_guard.disarm();
+        Ok(opened)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn open_locked(
         path: PathBuf,
+        fresh_database: bool,
         migrations: &'static [fathomdb_schema::Migration],
         allow_populated_legacy_projection_bootstrap: bool,
         operator_recovery_open: bool,
@@ -1592,16 +2703,6 @@ impl Engine {
             ManagedConnectionRegistry,
         >,
     ) -> Result<OpenLockedResult, EngineOpenError> {
-        // The product lock is already held. Never infer clean history merely
-        // from empty canonical tables or a header whose old state lives in WAL.
-        let fresh_database = ["", "-wal", "-journal"].iter().all(|suffix| {
-            let mut candidate = path.as_os_str().to_os_string();
-            candidate.push(suffix);
-            match std::fs::metadata(PathBuf::from(candidate)) {
-                Ok(metadata) => metadata.is_file() && metadata.len() == 0,
-                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-            }
-        });
         let mut connection = open_managed_connection(
             &path,
             #[cfg(any(test, feature = "test-hooks"))]
@@ -2714,6 +3815,107 @@ pub(crate) fn default_embedder_identity() -> EmbedderIdentity {
     )
 }
 
+fn is_ro_dir_sqlite_open_error(error: &rusqlite::Error) -> bool {
+    const SQLITE_READONLY_DIRECTORY: i32 = 1544;
+    const SQLITE_CANTOPEN: i32 = 14;
+    let Some(sqlite) = error.sqlite_error() else {
+        return false;
+    };
+    sqlite.extended_code == SQLITE_READONLY_DIRECTORY
+        || sqlite.extended_code == SQLITE_CANTOPEN
+        || sqlite.code == rusqlite::ffi::ErrorCode::CannotOpen
+        || sqlite.code == rusqlite::ffi::ErrorCode::ReadOnly
+}
+
+/// Strictly read-only embedder profile validation for [`Engine::open_readonly`].
+/// Never writes or inserts into `_fathomdb_embedder_profiles`.
+fn validate_embedder_profile_readonly(
+    connection: &Connection,
+    supplied: Option<&EmbedderIdentity>,
+) -> Result<(EmbedderIdentity, bool), EngineOpenError> {
+    let drift = || {
+        EngineOpenError::Corruption(CorruptionDetail {
+            kind: CorruptionKind::EmbedderIdentityDrift,
+            stage: OpenStage::EmbedderIdentity,
+            locator: CorruptionLocator::TableRow { table: "_fathomdb_embedder_profiles", rowid: 0 },
+            recovery_hint: RecoveryHint {
+                code: "E_CORRUPT_EMBEDDER_IDENTITY",
+                doc_anchor: "design/recovery.md#embedder-identity-drift",
+            },
+        })
+    };
+    let mut statement = connection
+        .prepare(
+            "SELECT name, revision, dimension, mean_vec, chunk_rows, quant_mode, model_blob
+             FROM _fathomdb_embedder_profiles WHERE profile = 'default'",
+        )
+        .map_err(|error| map_open_sqlite_error(error, OpenStage::EmbedderIdentity))?;
+    let mut rows = statement.query([]).map_err(|_| drift())?;
+    let Some(row) = rows.next().map_err(|_| drift())? else {
+        return Ok((supplied.cloned().unwrap_or_else(default_embedder_identity), false));
+    };
+
+    let stored_name = row.get::<_, String>(0).map_err(|_| drift())?;
+    let stored_revision = row.get::<_, String>(1).map_err(|_| drift())?;
+    let dimension = row.get::<_, u32>(2).map_err(|_| drift())?;
+    if dimension == 0 || (dimension as usize) > crate::packed_vector::MAX_PROFILE_DIMENSION {
+        return Err(drift());
+    }
+    let stored = EmbedderIdentity::new(stored_name, stored_revision, dimension);
+    if let Some(supplied) = supplied {
+        if stored.name != supplied.name || stored.revision != supplied.revision {
+            return Err(EngineOpenError::EmbedderIdentityMismatch {
+                stored,
+                supplied: supplied.clone(),
+            });
+        }
+        if dimension != supplied.dimension {
+            return Err(EngineOpenError::EmbedderDimensionMismatch {
+                stored: dimension,
+                supplied: supplied.dimension,
+            });
+        }
+    }
+
+    let mean_vec: Option<Vec<u8>> = row.get::<_, Option<Vec<u8>>>(3).map_err(|_| drift())?;
+    let pinned = match mean_vec {
+        Some(bytes) => {
+            let expected_len = (dimension as usize).saturating_mul(4);
+            if bytes.len() != expected_len {
+                let effective_supplied = supplied.cloned().unwrap_or_else(|| stored.clone());
+                return Err(EngineOpenError::EmbedderIdentityMismatch {
+                    stored,
+                    supplied: effective_supplied,
+                });
+            }
+            for chunk in bytes.chunks_exact(4) {
+                let v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                if !v.is_finite() {
+                    return Err(drift());
+                }
+            }
+            true
+        }
+        None => false,
+    };
+
+    let chunk_rows = row.get::<_, i64>(4).map_err(|_| drift())?;
+    let quant_mode = row.get::<_, String>(5).map_err(|_| drift())?;
+    let model_blob = row.get::<_, Option<Vec<u8>>>(6).map_err(|_| drift())?;
+    let parsed_mode = crate::packed_vector::QuantMode::parse(&quant_mode).map_err(|_| drift())?;
+    if chunk_rows <= 0 || chunk_rows > crate::packed_vector::MAX_CHUNK_ROWS as i64 {
+        return Err(drift());
+    }
+    match parsed_mode {
+        crate::packed_vector::QuantMode::Bin1F32 | crate::packed_vector::QuantMode::Bin1Sq8F32 => {
+            if model_blob.is_some() {
+                return Err(drift());
+            }
+        }
+    }
+    Ok((stored, pinned))
+}
+
 fn check_embedder_profile(
     connection: &Connection,
     supplied: &EmbedderIdentity,
@@ -3249,6 +4451,7 @@ fn reader_connections_defer_sqlite_schema_init() {
     let mut noop_emit = |_: &MigrationStepReport| {};
     let (_writer, readers, _report, _rcs, _seed) = Engine::open_locked(
         path,
+        false,
         fathomdb_schema::MIGRATIONS,
         false,
         false,

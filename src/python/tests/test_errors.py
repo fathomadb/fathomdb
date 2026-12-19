@@ -32,6 +32,7 @@ from fathomdb.errors import (
     OpStoreError,
     OverloadedError,
     ProjectionError,
+    ReadOnlyError,
     SchedulerError,
     SchemaValidationError,
     ScopeViolationError,
@@ -70,6 +71,8 @@ LEAF_CLASSES = [
     CudaPrivateBuildRefusedError,
     # 0.8.32 Slice 20 (`WP-20D`) — caller-scope boundary denial.
     ScopeViolationError,
+    # 0.8.38 Slice 20 (`OPEN-READONLY-CORE`) — mutation attempted on a read-only handle.
+    ReadOnlyError,
 ]
 
 
@@ -208,3 +211,11 @@ def test_scope_violation_error_is_distinct_engine_error_leaf() -> None:
     assert not issubclass(ScopeViolationError, InvalidArgumentError)
     assert not issubclass(ScopeViolationError, WriteValidationError)
     assert "ScopeViolationError" in errors.__all__
+
+
+def test_readonly_error_is_distinct_engine_error_leaf() -> None:
+    assert issubclass(ReadOnlyError, EngineError)
+    assert not issubclass(ReadOnlyError, ScopeViolationError)
+    assert not issubclass(ReadOnlyError, InvalidArgumentError)
+    assert not issubclass(ReadOnlyError, WriteValidationError)
+    assert "ReadOnlyError" in errors.__all__

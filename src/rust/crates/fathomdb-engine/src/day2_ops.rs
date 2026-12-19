@@ -27,9 +27,9 @@ use crate::configure_runtime_for_open;
 use crate::errors::{map_open_sqlite_error, EngineOpenError, OpenStage};
 #[cfg(feature = "operator")]
 use crate::open::{
-    acquire_lock_without_metadata_mutation, canonical_database_path, classify_wal_sidecar,
-    probe_database_header, probe_open_integrity, read_only_sqlite_uri, reject_legacy_shape,
-    sqlite_uri, ShmSnapshot, WalSidecarHeader,
+    canonical_database_path, classify_wal_sidecar, probe_database_header, probe_open_integrity,
+    read_only_sqlite_uri, reject_legacy_shape, sqlite_uri, ExclusiveMaintenanceLock, ShmSnapshot,
+    WalSidecarHeader,
 };
 
 const STREAM_HASH_BUF_BYTES: usize = 64 * 1024;
@@ -298,6 +298,7 @@ impl Engine {
             append_suffix(&live_db, "-shm"),
             append_suffix(&live_db, "-journal"),
             append_suffix(&live_db, ".lock"),
+            append_suffix(&live_db, ".rlock"),
         ];
         for candidate in [&target, &fixed_part, &sha_path, &sha_part_path] {
             if live_paths.iter().any(|live| live == candidate) {
@@ -398,6 +399,7 @@ impl Engine {
     /// Returns [`EngineError::Closing`] if the engine is closed or closing, or
     /// [`EngineError::Storage`] on SQLite failure.
     pub fn compact(&self, max_pages: u32) -> Result<CompactReport, EngineError> {
+        self.require_writable()?;
         let _operation = self.ensure_open()?;
 
         let (auto_vacuum_raw, page_count_before, freelist_before) = {
@@ -850,7 +852,7 @@ pub fn compact_offline(
         });
     }
 
-    let pending_lock = acquire_lock_without_metadata_mutation(&canonical_path)?;
+    let maint_lock = ExclusiveMaintenanceLock::acquire(&canonical_path)?;
 
     // Validate all three sidecars are non-symlinks under `.lock`, and refuse non-empty -journal.
     for suffix in ["-journal", "-wal", "-shm"] {
@@ -930,8 +932,8 @@ pub fn compact_offline(
         return Err(err);
     }
 
-    // All preflights passed: initialize `.lock` and open hardened RW connection.
-    let _lock = pending_lock.initialize()?;
+    // All preflights passed: initialize `.lock` while holding `.rlock` exclusively and open RW.
+    let (_lock, _rlock) = maint_lock.initialize()?;
     let conn = Connection::open_with_flags(
         sqlite_uri(&canonical_path, "mode=rw"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE

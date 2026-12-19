@@ -42,6 +42,9 @@ impl Engine {
         if let Ok(mut contexts) = self.profile_contexts.lock() {
             contexts.clear();
         }
+        if let Ok(mut exclusive_rlock) = self.exclusive_rlock.lock() {
+            exclusive_rlock.take();
+        }
         if let Ok(mut lock) = self.lock.lock() {
             lock.take();
         }
@@ -63,6 +66,9 @@ impl Engine {
     /// instrumentation; semantics are owned by `dev/design/lifecycle.md`.
     pub fn drain(&self, timeout_ms: u64) -> Result<(), EngineError> {
         let _operation = self.ensure_open()?;
+        if self.is_readonly {
+            return Ok(());
+        }
         // Only a session with no configured embedder can produce the typed
         // missing-configuration result. A configured usable
         // runtime goes straight to the scheduler's authoritative idle check,

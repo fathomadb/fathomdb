@@ -237,8 +237,8 @@ This file owns the stable inputs bindings map from:
 
 ## Binding-facing class matrix
 
-The matrix below is the canonical cross-binding class-stem table (`49` shared
-classes total: `1` catch-all base + `48` concrete leaf classes on `0.8.32`).
+The matrix below is the canonical cross-binding class-stem table (`50` shared
+classes total: `1` catch-all base + `49` concrete leaf classes on `0.8.38`).
 Per-language interface docs may apply idiomatic casing, but they must not
 rename the semantic class stems or collapse distinct rows.
 
@@ -321,6 +321,12 @@ provider panics keep their operation-specific panic boundary.
 | `EngineError::CudaPrivateBuildRefused` / `EngineOpenError::CudaPrivateBuildRefused` | `CudaPrivateBuildRefusedError` | `CudaPrivateBuildRefusedError` | runtime failure |
 | `EngineError::ScopeViolation`        | `ScopeViolationError`            | `ScopeViolationError`            | scope violation       |
 | `EngineOpenError::DatabaseNotFound`  | `DatabaseNotFoundError`          | `DatabaseNotFoundError`          | database not found    |
+| `EngineError::ReadOnly`              | `ReadOnlyError`                  | `ReadOnlyError`                  | read-only handle      |
+
+2026-12-18 amendment (`0.8.38` Slice 20): added `ReadOnly`
+(`ReadOnlyError` / `FDB_READ_ONLY` — raised when any mutating method is invoked
+on an `Engine` opened via `Engine::open_readonly*`), bringing the taxonomy to
+**50** shared error classes (`1` base + `49` concrete leaf classes).
 
 2026-11-26 amendment (`0.8.32` Slices 20 & 40): added `ScopeViolation`
 (`ScopeViolationError` / `FDB_SCOPE_VIOLATION`, Slice 20 — raised on read-only

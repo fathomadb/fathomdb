@@ -27,10 +27,10 @@ use crate::errors::{
     OpenStage, RecoveryHint,
 };
 use crate::frozen_read;
-#[cfg(feature = "operator")]
-use crate::open::acquire_lock_without_metadata_mutation;
 #[cfg(any(test, feature = "operator", feature = "migration-test-hooks"))]
 use crate::open::canonical_database_path;
+#[cfg(feature = "operator")]
+use crate::open::ExclusiveMaintenanceLock;
 use crate::open::{
     admit_current_database, classify_wal_sidecar, open_regular_file_nofollow,
     probe_database_header, probe_open_integrity, read_only_sqlite_uri, reject_legacy_shape,
@@ -1218,18 +1218,18 @@ fn run_migration_chain_for_test(
 ) -> Result<MigrateChainOutcome, MigrateError> {
     let canonical_path = canonical_database_path(db_path)
         .map_err(|err| map_open_error_for_migrate(err, target_version))?;
-    let mut pending_lock = crate::acquire_lock_without_metadata_mutation(&canonical_path)
+    let mut maint_lock = crate::open::ExclusiveMaintenanceLock::acquire(&canonical_path)
         .map_err(|err| map_open_error_for_migrate(err, target_version))?;
     let res = run_migration_chain_with_policy_and_verifier_locked(
         &canonical_path,
-        &mut pending_lock,
+        maint_lock.pending_lock_mut(),
         backup_dir,
         MigrateChainOptions { target_version, allow_current: false },
         MigrateCaller::Cli,
         None,
         |_| Ok(()),
     );
-    pending_lock.cleanup_if_created();
+    maint_lock.cleanup_if_created();
     res.map(|(outcome, _)| outcome)
 }
 
@@ -1335,7 +1335,7 @@ pub fn plan_migration_chain(db_path: impl AsRef<Path>) -> Result<MigratePlanRepo
     validate_database_file(&canonical_path)
         .map_err(|err| map_open_error_for_migrate(err, target_version))?;
 
-    let pending_lock = acquire_lock_without_metadata_mutation(&canonical_path)
+    let maint_lock = ExclusiveMaintenanceLock::acquire(&canonical_path)
         .map_err(|err| map_open_error_for_migrate(err, target_version))?;
 
     let result = (|| -> Result<MigratePlanReport, MigrateError> {
@@ -1401,7 +1401,7 @@ pub fn plan_migration_chain(db_path: impl AsRef<Path>) -> Result<MigratePlanRepo
         })
     })();
 
-    pending_lock.cleanup_if_created();
+    maint_lock.cleanup_if_created();
     result
 }
 
@@ -1437,13 +1437,13 @@ where
     validate_database_file(&canonical_path)
         .map_err(|err| map_open_error_for_migrate(err, target_version))?;
 
-    // Stage 1: Acquire hardened .lock WITHOUT initializing/mutating it.
-    let mut pending_lock = crate::acquire_lock_without_metadata_mutation(&canonical_path)
+    // Stage 1: Acquire canonical `.lock -> .rlock` exclusively WITHOUT initializing/mutating `.lock`.
+    let mut maint_lock = ExclusiveMaintenanceLock::acquire(&canonical_path)
         .map_err(|err| map_open_error_for_migrate(err, target_version))?;
 
     let result = run_migration_chain_with_policy_and_verifier_locked(
         &canonical_path,
-        &mut pending_lock,
+        maint_lock.pending_lock_mut(),
         backup_dir,
         options,
         MigrateCaller::Cli,
@@ -1453,12 +1453,12 @@ where
     match result {
         Ok((outcome, verified)) => {
             if outcome.already_current {
-                pending_lock.cleanup_if_created();
+                maint_lock.cleanup_if_created();
             }
             Ok((outcome, verified))
         }
         Err(err) => {
-            pending_lock.cleanup_if_created();
+            maint_lock.cleanup_if_created();
             Err(err)
         }
     }
@@ -1978,7 +1978,7 @@ pub fn restore_migration_backup(
         ));
     }
 
-    let pending_lock = acquire_lock_without_metadata_mutation(&canonical_db)
+    let maint_lock = ExclusiveMaintenanceLock::acquire(&canonical_db)
         .map_err(|err| map_open_error_for_migrate(err, SCHEMA_VERSION))?;
 
     let mut part_os = canonical_db.as_os_str().to_os_string();
@@ -2058,13 +2058,13 @@ pub fn restore_migration_backup(
         Ok(ver) => ver,
         Err(err) => {
             let _ = std::fs::remove_file(&part_path);
-            pending_lock.cleanup_if_created();
+            maint_lock.cleanup_if_created();
             return Err(err);
         }
     };
 
-    let _lock =
-        pending_lock.initialize().map_err(|err| map_open_error_for_migrate(err, SCHEMA_VERSION))?;
+    let (_lock, _rlock) =
+        maint_lock.initialize().map_err(|err| map_open_error_for_migrate(err, SCHEMA_VERSION))?;
 
     // Unlink stale sidecars under `.lock` BEFORE atomically renaming the verified
     // backup over `canonical_db` so a crash after rename can never replay a stale

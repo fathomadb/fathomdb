@@ -11,6 +11,7 @@ from fathomdb._fathomdb import (
     NotLifecycleAddressableError,
     OpenReport,
     ProjectionDestructiveError,
+    ReadOnlyError,
     ScopeViolationError,
     VectorEquivalenceMismatchError,
 )
@@ -43,6 +44,7 @@ def test_native_stub_exposes_runtime_members() -> None:
             "destructive projection", name="facts", delta="roles"
         )
         scope_violation: ScopeViolationError = ScopeViolationError("scope denied")
+        read_only: ReadOnlyError = ReadOnlyError("read-only handle")
 
         _ = (
             device_resolution,
@@ -53,6 +55,7 @@ def test_native_stub_exposes_runtime_members() -> None:
             incomplete,
             destructive,
             scope_violation,
+            read_only,
         )
 
     # `verify` is intentionally type-checked, not invoked: it needs no database.

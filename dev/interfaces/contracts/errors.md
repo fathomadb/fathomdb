@@ -1,23 +1,23 @@
 ---
 title: Shared Error Taxonomy Contract
-date: 2026-12-14
-target_release: 0.8.37
-desc: Cross-language 49-class error taxonomy contract across Rust Engine/SDK, Python, TypeScript, CLI, and MCP
+date: 2026-12-18
+target_release: 0.8.38
+desc: Cross-language 50-class error taxonomy contract across Rust Engine/SDK, Python, TypeScript, CLI, and MCP
 blast_radius: fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-cli; fathomdb-mcp
 status: locked
 ---
 
 # Shared Error Taxonomy Contract
 
-Cross-language error taxonomy for FathomDB `0.8.37`. Semantic authority lives in
+Cross-language error taxonomy for FathomDB `0.8.38`. Semantic authority lives in
 [`dev/design/errors.md`](../../design/errors.md) and
 [`ADR-0.6.0-error-taxonomy.md`](../../adr/ADR-0.6.0-error-taxonomy.md).
 
-## 1. Shared 49-class inventory
+## 1. Shared 50-class inventory
 
-FathomDB exposes **`49` shared error classes** across Python, TypeScript, and
-Rust SDK (`1` catch-all base + `48` concrete leaf classes, verified by
-`fathomdb-sdk/tests/surface.rs` `SHARED_ERROR_CLASSES: [&str; 49]` and
+FathomDB exposes **`50` shared error classes** across Python, TypeScript, and
+Rust SDK (`1` catch-all base + `49` concrete leaf classes, verified by
+`fathomdb-sdk/tests/surface.rs` `SHARED_ERROR_CLASSES: [&str; 50]` and
 `dev/design/errors.md` § Binding-facing class matrix):
 
 - **Base class (`1`):** Python `EngineError(Exception)` (`src/python/fathomdb/errors.py`),
@@ -50,7 +50,7 @@ Rust SDK (`1` catch-all base + `48` concrete leaf classes, verified by
   `CudaPrivateBuildRefusedError`. (`EngineOpenError::Io` maps to
   `ErrorKind::Storage` / `StorageError`; `EngineOpenError::EngineConfiguration`
   maps to `ErrorKind::InvalidArgument` / `InvalidArgumentError`.)
-- **Runtime & data-plane leaf classes (`33`):**
+- **Runtime & data-plane leaf classes (`34`):**
   `StorageError`, `ProjectionError`, `ProjectionGenerationError`
   (`FDB_PROJECTION_GENERATION`), `VectorError`, `KindNotVectorIndexedError`,
   `EmbedderError`, `EmbedderNotConfiguredError`, `EmbedderRequiredError`
@@ -70,7 +70,8 @@ Rust SDK (`1` catch-all base + `48` concrete leaf classes, verified by
   `0.8.36` Slice 52 / `ADR-0.8.28` amendment — whereas `"wal_checkpoint"` and
   `"telemetry_redaction"` indicate post-delete at-rest completion stages safe to
   retry idempotently), `MaintenanceError`, `ProjectionDestructiveError`,
-  `ScopeViolationError` (`FDB_SCOPE_VIOLATION`). (CUDA runtime errors and
+  `ScopeViolationError` (`FDB_SCOPE_VIOLATION`), `ReadOnlyError`
+  (`FDB_READ_ONLY`). (CUDA runtime errors and
   `RerankerDevicePolicyError` reuse the corresponding leaf classes above.)
 
 ## 2. Structural invariants

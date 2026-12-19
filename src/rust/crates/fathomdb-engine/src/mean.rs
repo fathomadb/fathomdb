@@ -324,6 +324,7 @@ impl Engine {
     /// un-centered workspace).
     #[cfg(feature = "operator")]
     pub fn recompute_mean(&self) -> Result<MeanRecomputeReport, EngineError> {
+        self.require_writable()?;
         let _operation = self.ensure_open()?;
         let identity = self.runtime_embedder_identity.clone();
         if !identity_requires_mean_centering(&identity) {

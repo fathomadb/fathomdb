@@ -17,6 +17,8 @@ ROLES = ("Writer", "ReaderWorker", "ProjectionDispatcher", "ProjectionWorker", "
 EXPECTED_CALLS = Counter({
     ("open.rs", "open_managed_connection", "Writer"): 1,
     ("open.rs", "open_managed_connection", "ReaderWorker"): 1,
+    ("open.rs", "open_managed_readonly_connection", "RuntimeProbe"): 1,
+    ("open.rs", "open_managed_readonly_connection", "ReaderWorker"): 1,
     ("projection_worker.rs", "open_runtime_connection", "ProjectionDispatcher"): 1,
     ("projection_worker.rs", "open_runtime_connection", "ProjectionWorker"): 1,
     ("projection_worker.rs", "open_runtime_connection", "RuntimeProbe"): 1,
@@ -26,9 +28,10 @@ EXPECTED_CALLS = Counter({
     ("connection_runtime.rs", "open_runtime_connection", "RuntimeProbe"): 2,
     ("connection_runtime.rs", "open_managed_connection", "category"): 1,
 })
-CALL = re.compile(r"\b(open_managed_connection|open_runtime_connection)\s*\(")
+CALL = re.compile(r"\b(open_managed_connection|open_managed_readonly_connection|open_runtime_connection)\s*\(")
 CLASSIFIED_CALL = re.compile(
     r"\b(?:(open_managed_connection)\s*\(\s*[^,]+,\s*"
+    r"|(open_managed_readonly_connection)\s*\(\s*[^,]+,\s*[^,]+,\s*[^,]+,\s*"
     r"|(open_runtime_connection)\s*\(\s*[^,]+,\s*[^,]+,\s*)"
     r"(?:#\[cfg[^\]]*\]\s*)?(?:ManagedConnectionCategory::(\w+)|(category))\s*,",
     re.S,
@@ -45,10 +48,11 @@ EXPECTED_RAW_OPENS = Counter({
     # Exact owner, constructor, empty arguments and count; file opens remain forbidden.
     ("search.rs", "open_historical_property_corpus", "open_in_memory", ""): 1,
     ("connection_runtime.rs", "open_managed_connection", "open", "path"): 1,
+    ("connection_runtime.rs", "open_managed_readonly_connection", "open_with_flags", "uri," + RO_FLAGS): 1,
     ("open.rs", "read_effective_schema_version", "open_with_flags", "read_only_sqlite_uri(path)," + RO_FLAGS): 1,
-    # Pre-runtime persisted-policy probe: read-only, local RAII scope, no returned
-    # connection or managed runtime lifetime. Exact owner and flags remain audited.
-    ("erasure_maintenance.rs", "validate_policy_before_open", "open_with_flags", "path,rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY"): 1,
+    # Pre-runtime persisted-policy probe: read-only URI + query_only, local RAII scope,
+    # no returned connection or managed runtime lifetime. Exact owner and flags remain audited.
+    ("erasure_maintenance.rs", "validate_policy_before_open", "open_with_flags", "crate::open::read_only_sqlite_uri(path)," + RO_FLAGS): 1,
     # Slice 103 shares WAL admission across truncate and owed-erasure recovery.
     ("operator/data_plane.rs", "open_recovery_connection", "open_with_flags", "immutable_sqlite_uri(&canonical_path)," + RO_FLAGS): 1,
     ("operator/data_plane.rs", "open_recovery_connection", "open_with_flags", "sqlite_uri(&canonical_path,\"mode=rw\"),rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE|rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX|rusqlite::OpenFlags::SQLITE_OPEN_URI,"): 1,
@@ -161,8 +165,8 @@ def _scan_file_calls(
         prefix = source[max(0, match.start() - 16):match.start()]
         if re.search(r"\bfn\s*$", prefix):
             continue
-        opener = match.group(1) or match.group(2)
-        role = match.group(3) or match.group(4)
+        opener = match.group(1) or match.group(2) or match.group(3)
+        role = match.group(4) or match.group(5)
         calls.append((path, opener, role))
         matched_starts.add(match.start())
     for match in CALL.finditer(source):

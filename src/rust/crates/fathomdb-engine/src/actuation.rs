@@ -2200,6 +2200,7 @@ impl Engine {
     /// `Storage`/`Closing` for infrastructure failure, and a terminal refused
     /// receipt for admitted domain failure.
     pub fn actuate(&self, request: ActuationBatchV1) -> Result<ActuationReceiptV1, EngineError> {
+        self.require_writable()?;
         let _operation = self.ensure_open()?;
         let write_scope = self.scope_predicate().require_write_scope("actuate")?.to_string();
         validate_request(&request)?;

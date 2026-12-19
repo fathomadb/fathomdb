@@ -1330,6 +1330,9 @@ class MaintenanceError(EngineError):
 class ScopeViolationError(EngineError): ...
 
 
+class ReadOnlyError(EngineError): ...
+
+
 def release_models() -> None:
     """Release module CLS/reranker caches; raise OverloadedError during model work.
 

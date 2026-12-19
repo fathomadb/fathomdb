@@ -2346,6 +2346,7 @@ impl Engine {
         specs: &[ProjectionSpec],
         drop: &[ProjectionTarget],
     ) -> Result<ProjectionDelta, EngineError> {
+        self.require_writable()?;
         let _operation = self.ensure_open()?;
         // Settle in-flight async projection work first. The worker commits on its
         // own connection with `BEGIN IMMEDIATE`; a backfill issued in that write

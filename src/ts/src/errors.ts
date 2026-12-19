@@ -486,6 +486,11 @@ export class ScopeViolationError extends FathomDbError {
   readonly code = ScopeViolationError.code;
 }
 
+export class ReadOnlyError extends FathomDbError {
+  static readonly code = "FDB_READ_ONLY";
+  readonly code = ReadOnlyError.code;
+}
+
 // 0.8.20 Slice 15d (R-20-PR) — `configureProjections` refused a destructive
 // change to a live projection without an explicit `drop` (carries the
 // projection `name` and the `delta` describing what would be lost).
@@ -584,6 +589,8 @@ type ErrorCode =
   | "FDB_INVALID_ARGUMENT"
   // 0.8.32 Slice 20 (WP-20D) — caller-scope boundary denial.
   | "FDB_SCOPE_VIOLATION"
+  // 0.8.38 Slice 20 (OPEN-READONLY-CORE) — mutation attempted on a read-only handle.
+  | "FDB_READ_ONLY"
   // 0.8.18 Slice 5 (#5 vector-equivalence probe) — query-time dense refusal.
   | "FDB_VECTOR_EQUIVALENCE_MISMATCH"
   | "FDB_VECTOR_VERIFICATION"
@@ -797,6 +804,8 @@ function build(envelope: Envelope): Error {
       return new InvalidArgumentError(envelope.message);
     case "FDB_SCOPE_VIOLATION":
       return new ScopeViolationError(envelope.message);
+    case "FDB_READ_ONLY":
+      return new ReadOnlyError(envelope.message);
     case "FDB_VECTOR_VERIFICATION": {
       const providerEnvelope = p.providerError as Envelope | null | undefined;
       const providerError = providerEnvelope == null ? null : build(providerEnvelope);

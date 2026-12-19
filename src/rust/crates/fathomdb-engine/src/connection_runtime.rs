@@ -121,6 +121,35 @@ pub(crate) fn open_managed_connection(
     Connection::open(path)
 }
 
+pub(crate) fn open_managed_readonly_connection(
+    path: &Path,
+    immutable: bool,
+    configure_lookaside: bool,
+    #[cfg(any(test, feature = "test-hooks"))] category: ManagedConnectionCategory,
+    #[cfg(any(test, feature = "test-hooks"))] managed_connections: &Arc<ManagedConnectionRegistry>,
+) -> rusqlite::Result<(Connection, i32)> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    managed_connections.record_open(category);
+    let uri = if immutable {
+        crate::open::immutable_uri(path)
+    } else {
+        crate::open::read_only_sqlite_uri(path)
+    };
+    let connection = Connection::open_with_flags(
+        uri,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )?;
+    let lookaside_rc = if configure_lookaside {
+        configure_reader_lookaside(&connection)
+    } else {
+        rusqlite::ffi::SQLITE_OK
+    };
+    connection.pragma_update(None, "query_only", "ON")?;
+    Ok((connection, lookaside_rc))
+}
+
 pub(crate) fn sqlite_runtime_path(path: &Path) -> &Path {
     #[cfg(windows)]
     {

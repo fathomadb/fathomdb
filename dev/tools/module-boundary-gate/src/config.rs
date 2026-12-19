@@ -233,7 +233,9 @@ impl ConfigSpace {
             "test" => Some(configuration.test),
             "debug_assertions" => Some(configuration.debug_assertions),
             "unix" | "target_os=\"linux\"" => Some(configuration.linux),
-            "windows" | "target_os=\"windows\"" => Some(!configuration.linux),
+            "windows" | "target_os=\"windows\"" | "target_os=\"macos\"" => {
+                Some(!configuration.linux)
+            }
             _ => predicate
                 .strip_prefix("feature=\"")
                 .and_then(|value| value.strip_suffix('"'))

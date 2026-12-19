@@ -131,6 +131,7 @@ from fathomdb._fathomdb import EvidenceError as _EvidenceError
 from fathomdb._fathomdb import PageError as _PageError
 from fathomdb._fathomdb import GraphExpansionError as _GraphExpansionError
 from fathomdb._fathomdb import ScopeViolationError as _ScopeViolationError
+from fathomdb._fathomdb import ReadOnlyError as _ReadOnlyError
 
 EngineError = _EngineError
 StorageError = _StorageError
@@ -198,6 +199,7 @@ setattr(DependencyTraceError, "code", "FDB_DEPENDENCY_TRACE")
 GraphExpansionError = _GraphExpansionError
 setattr(GraphExpansionError, "code", "FDB_GRAPH_EXPANSION")
 ScopeViolationError = _ScopeViolationError
+ReadOnlyError = _ReadOnlyError
 
 
 def _install_typed_init(cls: type, fields: tuple[str, ...]) -> None:
@@ -308,6 +310,7 @@ __all__ = [
     "DependencyError",
     "DependencyClosureError",
     "DependencyTraceError",
+    "ReadOnlyError",
     "SchedulerError",
     "SchemaValidationError",
     "ScopeViolationError",

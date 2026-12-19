@@ -400,6 +400,72 @@ pub(crate) fn projection_wal_roles(worker_count: usize) -> BTreeSet<(WalAttribut
 }
 
 impl ProjectionRuntime {
+    /// Construct a zero-thread inert runtime for `Engine::open_readonly`.
+    /// Spawns zero dispatcher and zero projection worker threads.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn readonly_inert(
+        path: PathBuf,
+        embed_dispatch: Arc<EmbedDispatcher>,
+        embedder_identity: EmbedderIdentity,
+        has_embedder: bool,
+        subscribers: Arc<lifecycle::SubscriberRegistry>,
+        wal_attribution: Arc<WalAttributionCollector>,
+        config: ResolvedRuntimeConfiguration,
+        #[cfg(any(test, feature = "test-hooks"))] managed_connections: Arc<
+            ManagedConnectionRegistry,
+        >,
+    ) -> Self {
+        let shared = Arc::new(ProjectionRuntimeShared {
+            path,
+            sync_mode: config.sync_mode,
+            worker_count: 0,
+            admission_capacity: config.projection_admission_capacity,
+            has_embedder,
+            embed_dispatch,
+            embedder_identity,
+            subscribers,
+            wal_attribution,
+            #[cfg(any(test, feature = "test-hooks"))]
+            managed_connections,
+            #[cfg(any(test, feature = "test-hooks"))]
+            runtime_inventory_request: Mutex::new(None),
+            #[cfg(any(test, feature = "test-hooks"))]
+            runtime_native_state_request: Mutex::new(None),
+            state: Mutex::new(ProjectionRuntimeState {
+                stopping: true,
+                ..ProjectionRuntimeState::default()
+            }),
+            state_cvar: Condvar::new(),
+            queue: Mutex::new(VecDeque::new()),
+            queue_cvar: Condvar::new(),
+            retry_delays_ms: Mutex::new(DEFAULT_PROJECTION_RETRY_DELAYS_MS.to_vec()),
+            mean_accumulator: Mutex::new(None),
+            pending_events: Mutex::new(Vec::new()),
+            commit_gate: Mutex::new(()),
+            search_limit_override: AtomicUsize::new(SEARCH_RERANK_LIMIT),
+            recency_reweight_enabled: AtomicBool::new(false),
+            importance_reweight_enabled: AtomicBool::new(false),
+            vector_stage_only_for_test: AtomicBool::new(false),
+            #[cfg(any(test, feature = "test-hooks"))]
+            force_recompute_failure: AtomicBool::new(false),
+            #[cfg(any(test, feature = "test-hooks"))]
+            force_projection_commit_failure: AtomicUsize::new(0),
+            #[cfg(any(test, feature = "test-hooks"))]
+            projection_commit_failure_pause: Mutex::new(None),
+            #[cfg(any(test, feature = "test-hooks"))]
+            projection_worker_transaction_pause: Mutex::new(None),
+            #[cfg(any(test, feature = "test-hooks"))]
+            projection_scan_pause: Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
+            projection_worker_queued_pause: Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
+            projection_worker_before_write_lock_pause: Mutex::new(None),
+            #[cfg(any(test, feature = "test-hooks"))]
+            projection_stop_ack: Mutex::new(None),
+        });
+        Self { shared, dispatcher: Mutex::new(None), workers: Mutex::new(Vec::new()) }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         path: PathBuf,

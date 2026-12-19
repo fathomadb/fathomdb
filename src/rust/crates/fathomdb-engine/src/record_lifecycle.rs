@@ -198,6 +198,7 @@ impl Engine {
         to_state: LifecycleState,
         reason: Option<String>,
     ) -> Result<(), EngineError> {
+        self.require_writable()?;
         let _operation = self.ensure_open()?;
         let write_scope = self.scope_predicate().require_write_scope("transition")?.to_string();
         let lid = Self::resolve_lifecycle_target(logical_id)?;

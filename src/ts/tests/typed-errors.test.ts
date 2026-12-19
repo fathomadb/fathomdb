@@ -27,6 +27,7 @@ import {
   FathomDbError,
   InvalidArgumentError,
   KindNotVectorIndexedError,
+  ReadOnlyError,
   rethrowTyped,
   ScopeViolationError,
   VectorError,
@@ -362,4 +363,17 @@ test("ScopeViolationError rehydrates and rejects read-only scoped writes", async
   } finally {
     await engine.close();
   }
+});
+
+test("ReadOnlyError rehydrates from FDB_READ_ONLY envelope", () => {
+  const rehydrated = rehydrate(
+    "FDB_READ_ONLY",
+    "engine was opened read-only; mutations are forbidden",
+    {},
+  );
+  assert.ok(rehydrated instanceof ReadOnlyError);
+  assert.ok(rehydrated instanceof FathomDbError);
+  assert.ok(!(rehydrated instanceof ScopeViolationError));
+  assert.equal(rehydrated.code, "FDB_READ_ONLY");
+  assert.equal(rehydrated.message, "engine was opened read-only; mutations are forbidden");
 });

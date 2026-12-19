@@ -823,6 +823,7 @@ impl Engine {
     /// checkpointed in that case.
     #[cfg(feature = "operator")]
     pub fn truncate_wal(&self) -> Result<TruncateWalReport, EngineError> {
+        self.require_writable()?;
         let _operation = self.ensure_open()?;
         // The operator verb keeps SQLite's own busy handler: `recover
         // --truncate-wal` is an explicit, foreground operator act, so waiting out

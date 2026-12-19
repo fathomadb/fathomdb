@@ -134,6 +134,7 @@ pub fn engine_error_to_outcome(err: &EngineError) -> CliOutcome {
         // lost.
         EngineError::ErasureIncomplete { .. } => CliOutcome::LockHeld,
         EngineError::ScopeViolation { .. } => CliOutcome::Unrecoverable,
+        EngineError::ReadOnly => CliOutcome::Unrecoverable,
         EngineError::CudaPoolExhausted { .. }
         | EngineError::CudaContextLost { .. }
         | EngineError::CudaPrivateBuildRefused { .. } => CliOutcome::Unrecoverable,
@@ -418,6 +419,15 @@ mod tests {
     fn scope_violation_uses_the_stable_cli_error_code_and_exits_70() {
         let error = EngineError::ScopeViolation { detail: "write scope denied".to_owned() };
         assert_eq!(engine_error_code(&error), "ScopeViolationError");
+        let outcome = engine_error_to_outcome(&error);
+        assert_eq!(outcome, CliOutcome::Unrecoverable);
+        assert_eq!(outcome_to_exit_code(outcome), 70);
+    }
+
+    #[test]
+    fn readonly_error_uses_the_stable_cli_error_code_and_exits_70() {
+        let error = EngineError::ReadOnly;
+        assert_eq!(engine_error_code(&error), "ReadOnlyError");
         let outcome = engine_error_to_outcome(&error);
         assert_eq!(outcome, CliOutcome::Unrecoverable);
         assert_eq!(outcome_to_exit_code(outcome), 70);

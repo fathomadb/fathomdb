@@ -5805,6 +5805,24 @@
         "path": "fathomdb.types.QueryVectorRepresentation",
         "signature": "QueryVectorRepresentation = Literal['uncentered_normalized_f32']"
       }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 20,
+      "declaration": {
+        "kind": "python-value",
+        "path": "fathomdb.ReadOnlyError",
+        "signature": "ReadOnlyError = _ReadOnlyError"
+      }
+    },
+    {
+      "release": "0.8.38",
+      "slice": 20,
+      "declaration": {
+        "kind": "python-value",
+        "path": "fathomdb.errors.ReadOnlyError",
+        "signature": "ReadOnlyError = _ReadOnlyError"
+      }
     }
   ],
   "native_stub_sha256": "4f3939dbb5bff1f0616cdc3520d1d7d9bcf7f946d9c2d1421d1e7b7f8a2f7dac",

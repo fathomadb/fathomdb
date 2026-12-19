@@ -72,8 +72,14 @@ pub(crate) fn validate_policy_before_open(
     if !path.exists() || std::fs::metadata(path).is_ok_and(|m| m.len() == 0) {
         return Ok(());
     }
-    let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|_| policy_open_error())?;
+    let c = Connection::open_with_flags(
+        crate::open::read_only_sqlite_uri(path),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(|_| policy_open_error())?;
+    c.pragma_update(None, "query_only", "ON").map_err(|_| policy_open_error())?;
     let effective = read_policy(&c).map_err(|_| policy_open_error())?;
     if requested.is_some_and(|p| p != effective) {
         return Err(EngineOpenError::EngineConfiguration(
@@ -218,6 +224,7 @@ impl Engine {
         if self.closed.load(Ordering::Acquire) {
             return Err(EngineError::Closing);
         }
+        self.require_writable()?;
         if self.physical_policy != PhysicalErasurePolicy::ExplicitMaintenance {
             return Err(EngineError::Maintenance(MaintenanceError::PolicyMismatch));
         }

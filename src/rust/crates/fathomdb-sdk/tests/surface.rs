@@ -257,7 +257,7 @@ fn search_filter_arg_accepts_both_filter_forms() {
 
 /// The shared Python/TypeScript error classes, minus the `Error` suffix, plus
 /// the base. Python: `fathomdb.errors`; TypeScript: `src/ts/src/errors.ts`.
-const SHARED_ERROR_CLASSES: [&str; 49] = [
+const SHARED_ERROR_CLASSES: [&str; 50] = [
     "EngineError",
     "RuntimeConfigurationError",
     "StorageError",
@@ -307,12 +307,21 @@ const SHARED_ERROR_CLASSES: [&str; 49] = [
     "CudaContextLostError",
     "CudaPrivateBuildRefusedError",
     "ScopeViolationError",
+    "ReadOnlyError",
 ];
 
 #[test]
 fn error_kinds_equal_shared_error_classes() {
     let names: Vec<&str> = ErrorKind::ALL.iter().map(|kind| kind.name()).collect();
     assert_eq!(names, SHARED_ERROR_CLASSES);
+}
+
+#[test]
+fn engine_readonly_maps_to_explicit_readonly_error_kind() {
+    let err = fathomdb_sdk::Error::from(fathomdb_sdk::EngineError::ReadOnly);
+    assert_eq!(err.kind(), ErrorKind::ReadOnly);
+    assert_ne!(err.kind(), ErrorKind::Engine);
+    assert_eq!(err.kind().name(), "ReadOnlyError");
 }
 
 #[test]

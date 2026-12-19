@@ -685,6 +685,7 @@ fn reader_worker_loop(
     stop_words: Arc<StopWordSet>,
     scope: crate::scope::ScopePredicate,
     status_cache: Arc<crate::projection_generation::ProjectionGenerationStatusCache>,
+    skip_startup_cache_seed: bool,
     ready: SyncSender<()>,
     physical_admission: Arc<physical_reader_admission::PhysicalReaderAdmission>,
     #[cfg(any(test, feature = "test-hooks"))] managed_connections: Arc<ManagedConnectionRegistry>,
@@ -695,10 +696,12 @@ fn reader_worker_loop(
     let _connection_registration =
         managed_connections.register(WalAttributionRole::ReaderWorker, worker_idx);
     wal_attribution.register(WalAttributionRole::ReaderWorker, worker_idx);
-    let _ = status_cache.observe_reader_startup(
-        &connection,
-        crate::projection_generation::StatusCacheConnectionSlot::ReaderWorker(worker_idx),
-    );
+    if !skip_startup_cache_seed {
+        let _ = status_cache.observe_reader_startup(
+            &connection,
+            crate::projection_generation::StatusCacheConnectionSlot::ReaderWorker(worker_idx),
+        );
+    }
     live_workers.fetch_add(1, Ordering::SeqCst);
     ready.send(()).expect("reader worker startup receiver must remain live");
     // Drop guard so the live counter decrements even on panic.
@@ -1390,6 +1393,51 @@ impl ReaderWorkerPool {
             ManagedConnectionRegistry,
         >,
     ) -> Self {
+        Self::new_with_startup_seed(
+            connections,
+            wal_attribution,
+            stop_words,
+            scope,
+            status_cache,
+            false,
+            #[cfg(any(test, feature = "test-hooks"))]
+            managed_connections,
+        )
+    }
+
+    pub(crate) fn new_readonly(
+        connections: Vec<Connection>,
+        wal_attribution: Arc<WalAttributionCollector>,
+        stop_words: Arc<StopWordSet>,
+        scope: crate::scope::ScopePredicate,
+        status_cache: Arc<crate::projection_generation::ProjectionGenerationStatusCache>,
+        #[cfg(any(test, feature = "test-hooks"))] managed_connections: Arc<
+            ManagedConnectionRegistry,
+        >,
+    ) -> Self {
+        Self::new_with_startup_seed(
+            connections,
+            wal_attribution,
+            stop_words,
+            scope,
+            status_cache,
+            true,
+            #[cfg(any(test, feature = "test-hooks"))]
+            managed_connections,
+        )
+    }
+
+    fn new_with_startup_seed(
+        connections: Vec<Connection>,
+        wal_attribution: Arc<WalAttributionCollector>,
+        stop_words: Arc<StopWordSet>,
+        scope: crate::scope::ScopePredicate,
+        status_cache: Arc<crate::projection_generation::ProjectionGenerationStatusCache>,
+        skip_startup_cache_seed: bool,
+        #[cfg(any(test, feature = "test-hooks"))] managed_connections: Arc<
+            ManagedConnectionRegistry,
+        >,
+    ) -> Self {
         let live_workers = Arc::new(AtomicUsize::new(0));
         let physical_admission =
             Arc::new(physical_reader_admission::PhysicalReaderAdmission::default());
@@ -1422,6 +1470,7 @@ impl ReaderWorkerPool {
                         worker_stop_words,
                         worker_scope,
                         worker_status_cache,
+                        skip_startup_cache_seed,
                         ready,
                         worker_physical_admission,
                         #[cfg(any(test, feature = "test-hooks"))]

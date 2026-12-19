@@ -459,7 +459,8 @@ fn read_committed_wal_user_version(path: &Path) -> Option<u32> {
 
     let mut wal = path.as_os_str().to_os_string();
     wal.push("-wal");
-    let mut file = File::open(PathBuf::from(wal)).ok()?;
+    let wal_path = PathBuf::from(wal);
+    let mut file = open_regular_file_nofollow(&wal_path, false, false).ok()?;
     let mut header = [0u8; 32];
     file.read_exact(&mut header).ok()?;
     let magic = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
@@ -527,22 +528,67 @@ fn read_committed_wal_user_version(path: &Path) -> Option<u32> {
     committed_uv
 }
 
+/// Read the SQLite 100-byte file header directly from `path` (via `O_NOFOLLOW`),
+/// verifying the 16-byte magic string `"SQLite format 3\0"` and returning the
+/// big-endian `u32` `user_version` at bytes `60..64` without opening `immutable=1`
+/// or scanning `sqlite_schema` (which ignores `-wal`).
+fn read_sqlite_header_user_version(path: &Path) -> Result<u32, EngineOpenError> {
+    use std::io::Read;
+
+    let mut file = open_regular_file_nofollow(path, false, false).map_err(|_| {
+        EngineOpenError::Io { message: "database file is inaccessible or a symlink".to_string() }
+    })?;
+    let mut header = [0u8; 100];
+    if let Err(error) = file.read_exact(&mut header) {
+        if error.kind() == std::io::ErrorKind::UnexpectedEof {
+            return Err(EngineOpenError::Corruption(CorruptionDetail {
+                kind: CorruptionKind::HeaderMalformed,
+                stage: OpenStage::HeaderProbe,
+                locator: CorruptionLocator::FileOffset { offset: 0 },
+                recovery_hint: RecoveryHint {
+                    code: "E_CORRUPT_HEADER",
+                    doc_anchor: "design/recovery.md#header-malformed",
+                },
+            }));
+        }
+        return Err(EngineOpenError::Io {
+            message: "database file header could not be read".to_string(),
+        });
+    }
+    if &header[0..16] != b"SQLite format 3\0" {
+        return Err(EngineOpenError::Corruption(CorruptionDetail {
+            kind: CorruptionKind::HeaderMalformed,
+            stage: OpenStage::HeaderProbe,
+            locator: CorruptionLocator::FileOffset { offset: 0 },
+            recovery_hint: RecoveryHint {
+                code: "E_CORRUPT_HEADER",
+                doc_anchor: "design/recovery.md#header-malformed",
+            },
+        }));
+    }
+    Ok(u32::from_be_bytes([header[60], header[61], header[62], header[63]]))
+}
+
 fn read_schema_version_without_shm_restore(path: &Path) -> Result<u32, EngineOpenError> {
     probe_wal_sidecar(path)?;
     if has_no_shm_and_empty_wal(path) {
         return read_immutable_schema_version(path);
     }
-    // Check main DB + pure read-only WAL Page 1 before touching SQLite WAL/SHM.
+    // Check main DB's 100-byte header directly + pure read-only WAL Page 1 before
+    // touching SQLite WAL/SHM. Never open `main.sqlite?immutable=1` here: it scans
+    // `sqlite_schema` ignoring `-wal` and falsely fails `SQLITE_CORRUPT` after a
+    // mid-checkpoint crash while committed schema pages live in `-wal`.
     // If the effective schema version is non-current (e.g. legacy Schema 32/33/34),
     // refuse immediately with zero `-shm` creation or mutation and zero `ShmSnapshot`.
-    let main_uv = read_immutable_schema_version(path)?;
+    let main_uv = read_sqlite_header_user_version(path)?;
     let wal_uv = read_committed_wal_user_version(path);
     let effective_uv = wal_uv.unwrap_or(main_uv);
     if effective_uv != SCHEMA_VERSION {
         return Ok(effective_uv);
     }
-    // Current schema candidate with active WAL/SHM: run full SQLite read-only probe
-    // without touching or restoring `-shm`.
+    // Current schema candidate with active WAL/SHM: run full WAL-aware SQLite
+    // read-only probe (`mode=ro`) coherently over `main + -wal` without touching
+    // or restoring `-shm`.
     read_effective_schema_version(path)
 }
 
@@ -722,17 +768,27 @@ impl PendingDatabaseLock {
                 let _ = std::fs::remove_file(&self.lock_path);
                 self.created = false;
             }
-            let _ = self.file.take();
+            if let Some(file) = self.file.take() {
+                let _ = file.unlock();
+            }
         }
         #[cfg(not(unix))]
         {
+            let mut unlinked = false;
             if self.created {
                 if let Some(file) = self.file.as_ref() {
-                    let _ = windows_unlink_locked_file(file, &self.lock_path);
+                    unlinked = windows_unlink_locked_file(file, &self.lock_path);
                     self.created = false;
                 }
             }
-            let _ = self.file.take();
+            if let Some(file) = self.file.take() {
+                // When POSIX-semantics delete disposition succeeded, let `drop(file)` /
+                // `CloseHandle` commit the namespace unlink and release the lock atomically
+                // in `NtClose` rather than calling `unlock()` beforehand.
+                if !unlinked {
+                    let _ = file.unlock();
+                }
+            }
         }
     }
 }
@@ -1003,32 +1059,9 @@ impl ExclusiveMaintenanceLock {
         canonical_path: &Path,
     ) -> Result<Option<Self>, EngineOpenError> {
         let lp = lock_path(canonical_path);
-        let (lock_file, created) = match open_lock_file_with_retry(&lp) {
-            Ok(pair) => pair,
-            Err(error) if is_readonly_or_permission_error(&error) => return Ok(None),
-            Err(_) => {
-                return Err(EngineOpenError::Io {
-                    message:
-                        "could not open database lock file (symlink or non-regular file refused)"
-                            .to_string(),
-                });
-            }
+        let Some(pending_lock) = acquire_pending_lock_inner(&lp, true)? else {
+            return Ok(None);
         };
-        let pending_lock =
-            PendingDatabaseLock { file: Some(lock_file), lock_path: lp.clone(), created };
-        match pending_lock.file.as_ref().expect("pending lock retains file").try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => {
-                pending_lock.cleanup_if_created();
-                return Err(EngineOpenError::DatabaseLocked { holder_pid: read_holder_pid(&lp) });
-            }
-            Err(_) => {
-                pending_lock.cleanup_if_created();
-                return Err(EngineOpenError::Io {
-                    message: "could not acquire database lock".to_string(),
-                });
-            }
-        }
 
         let rp = rlock_path(canonical_path);
         let rlock_file = match open_regular_file_nofollow(&rp, true, true) {
@@ -1161,6 +1194,12 @@ pub(crate) enum ReadOnlyLockAcquisition {
     Shared(File),
     /// Read-only directory fallback gated on Spike A `A6` preconditions (`immutable=1`).
     ImmutableRoDir,
+}
+
+enum ReadOnlyEmbedderSource {
+    Choice(EmbedderChoice),
+    #[cfg(any(test, feature = "test-hooks"))]
+    Injected(Arc<dyn Embedder>),
 }
 
 /// Strictly verify all three Spike A `A6` preconditions before permitting `immutable=1`:
@@ -1297,19 +1336,34 @@ pub(crate) fn acquire_rlock_shared(
     }
 }
 
-/// Shared `.lock` open helper with bounded retries on Windows transient delete-pending
-/// `PermissionDenied` windows (preventing false RO-dir fallback or spurious open failures).
+/// Shared `.lock` open helper with bounded retries on transient unlink races
+/// (`AlreadyExists` -> `NotFound`) and Windows delete-pending `PermissionDenied`
+/// windows (preventing false RO-dir fallback or spurious open failures).
 fn open_lock_file_with_retry(lock_path: &Path) -> Result<(File, bool), std::io::Error> {
-    #[cfg(windows)]
     let mut attempts = 0u8;
-    // Retries on Windows delete-pending PermissionDenied.
-    #[allow(clippy::never_loop)]
     loop {
         match open_regular_file_nofollow_inner(lock_path, true, true, true) {
             Ok(file) => return Ok((file, true)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let file = open_regular_file_nofollow_inner(lock_path, true, false, false)?;
-                return Ok((file, false));
+                match open_regular_file_nofollow_inner(lock_path, true, false, false) {
+                    Ok(file) => return Ok((file, false)),
+                    Err(open_err)
+                        if open_err.kind() == std::io::ErrorKind::NotFound && attempts < 8 =>
+                    {
+                        attempts += 1;
+                        continue;
+                    }
+                    #[cfg(windows)]
+                    Err(open_err)
+                        if open_err.kind() == std::io::ErrorKind::PermissionDenied
+                            && attempts < 5 =>
+                    {
+                        attempts += 1;
+                        std::thread::sleep(Duration::from_millis(2));
+                        continue;
+                    }
+                    Err(open_err) => return Err(open_err),
+                }
             }
             #[cfg(windows)]
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied && attempts < 5 => {
@@ -1324,26 +1378,134 @@ fn open_lock_file_with_retry(lock_path: &Path) -> Result<(File, bool), std::io::
     }
 }
 
+#[cfg(unix)]
+fn locked_file_matches_live_path(lock_file: &File, lock_path: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let fd_meta = lock_file.metadata()?;
+    match std::fs::symlink_metadata(lock_path) {
+        Ok(path_meta) => Ok(path_meta.file_type().is_file()
+            && fd_meta.dev() == path_meta.dev()
+            && fd_meta.ino() == path_meta.ino()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(windows)]
+fn windows_file_identity(file: &File) -> std::io::Result<(u32, u32, u32, u32)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` is a valid open handle and `info` is a stack-allocated
+    // `BY_HANDLE_FILE_INFORMATION` struct initialized to zero.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &mut info) };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok((info.nNumberOfLinks, info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+}
+
+#[cfg(windows)]
+fn locked_file_matches_live_path(lock_file: &File, lock_path: &Path) -> std::io::Result<bool> {
+    let (links, vol, hi, lo) = windows_file_identity(lock_file)?;
+    if links == 0 {
+        return Ok(false);
+    }
+    match open_regular_file_nofollow(lock_path, false, false) {
+        Ok(probe) => {
+            let (p_links, p_vol, p_hi, p_lo) = windows_file_identity(&probe)?;
+            Ok(p_links > 0 && (vol, hi, lo) == (p_vol, p_hi, p_lo))
+        }
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+const LOCK_ACQUIRE_INODE_RETRIES: u8 = 8;
+
+/// Acquire an exclusive OS lock on `lp` and verify the locked handle still matches
+/// the live directory entry at `lp` before constructing [`PendingDatabaseLock`].
+///
+/// Never constructs `PendingDatabaseLock` prior to `try_lock()` succeeding, so an
+/// unlocked handle can never unlink `lp` on drop.
+fn acquire_pending_lock_inner(
+    lp: &Path,
+    allow_ro_dir_none: bool,
+) -> Result<Option<PendingDatabaseLock>, EngineOpenError> {
+    for _ in 0..LOCK_ACQUIRE_INODE_RETRIES {
+        let (lock_file, created) = match open_lock_file_with_retry(lp) {
+            Ok(pair) => pair,
+            Err(error) if allow_ro_dir_none && is_readonly_or_permission_error(&error) => {
+                return Ok(None);
+            }
+            Err(_) => {
+                return Err(EngineOpenError::Io {
+                    message:
+                        "could not open database lock file (symlink or non-regular file refused)"
+                            .to_string(),
+                });
+            }
+        };
+
+        match lock_file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                drop(lock_file);
+                return Err(EngineOpenError::DatabaseLocked { holder_pid: read_holder_pid(lp) });
+            }
+            Err(_) => {
+                drop(lock_file);
+                return Err(EngineOpenError::Io {
+                    message: "could not acquire database lock".to_string(),
+                });
+            }
+        }
+
+        match locked_file_matches_live_path(&lock_file, lp) {
+            Ok(true) => {
+                return Ok(Some(PendingDatabaseLock {
+                    file: Some(lock_file),
+                    lock_path: lp.to_path_buf(),
+                    created,
+                }));
+            }
+            Ok(false) => {
+                let _ = lock_file.unlock();
+                drop(lock_file);
+                continue;
+            }
+            Err(_) => {
+                let _ = lock_file.unlock();
+                drop(lock_file);
+                return Err(EngineOpenError::Io {
+                    message: "could not verify database lock file identity".to_string(),
+                });
+            }
+        }
+    }
+
+    Err(EngineOpenError::Io {
+        message: "database lock file changed repeatedly during acquisition".to_string(),
+    })
+}
+
 pub(crate) fn acquire_lock_without_metadata_mutation(
     path: &Path,
 ) -> Result<PendingDatabaseLock, EngineOpenError> {
-    let lock_path = lock_path(path);
-    let (file, created) =
-        open_lock_file_with_retry(&lock_path).map_err(|_| EngineOpenError::Io {
-            message: "could not open database lock file (symlink or non-regular file refused)"
-                .to_string(),
-        })?;
-    let pending = PendingDatabaseLock { file: Some(file), lock_path: lock_path.clone(), created };
-
-    match pending.file.as_ref().expect("pending database lock retains its file").try_lock() {
-        Ok(()) => Ok(pending),
-        Err(std::fs::TryLockError::WouldBlock) => {
-            Err(EngineOpenError::DatabaseLocked { holder_pid: read_holder_pid(&lock_path) })
-        }
-        Err(_) => {
-            Err(EngineOpenError::Io { message: "could not acquire database lock".to_string() })
-        }
-    }
+    let lp = lock_path(path);
+    Ok(acquire_pending_lock_inner(&lp, false)?
+        .expect("allow_ro_dir_none=false never returns Ok(None)"))
 }
 
 pub(crate) fn lock_path(path: &Path) -> PathBuf {
@@ -1472,7 +1634,20 @@ impl Engine {
         choice: EmbedderChoice,
         config: EngineConfig,
     ) -> Result<OpenedEngine, EngineOpenError> {
-        Self::open_readonly_inner(path.into(), choice, config)
+        Self::open_readonly_inner(path.into(), ReadOnlyEmbedderSource::Choice(choice), config)
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub fn open_readonly_with_embedder_for_test(
+        path: impl Into<PathBuf>,
+        embedder: Arc<dyn Embedder>,
+    ) -> Result<OpenedEngine, EngineOpenError> {
+        Self::open_readonly_inner(
+            path.into(),
+            ReadOnlyEmbedderSource::Injected(embedder),
+            EngineConfig::default(),
+        )
     }
 
     pub(crate) fn open_with_choice_config_and_create_pre_locked(
@@ -2423,7 +2598,7 @@ impl Engine {
     /// seeding so long-lived readers observe cross-process commits via `data_version`.
     fn open_readonly_inner(
         path: PathBuf,
-        choice: EmbedderChoice,
+        source: ReadOnlyEmbedderSource,
         config: EngineConfig,
     ) -> Result<OpenedEngine, EngineOpenError> {
         let resolved_config = ResolvedRuntimeConfiguration::resolve(&config)
@@ -2460,9 +2635,14 @@ impl Engine {
             Option<EmbedderIdentity>,
             Option<Arc<dyn Embedder>>,
             Option<LoaderInfo>,
-        ) = match choice {
-            EmbedderChoice::None => (None, None, None),
-            EmbedderChoice::Default => {
+        ) = match source {
+            ReadOnlyEmbedderSource::Choice(EmbedderChoice::None) => (None, None, None),
+            #[cfg(any(test, feature = "test-hooks"))]
+            ReadOnlyEmbedderSource::Injected(embedder) => {
+                let identity = embedder.identity();
+                (Some(identity), Some(embedder), None)
+            }
+            ReadOnlyEmbedderSource::Choice(EmbedderChoice::Default) => {
                 #[cfg(feature = "default-embedder")]
                 {
                     use std::time::Instant as DownloadInstant;
@@ -2635,6 +2815,28 @@ impl Engine {
         let (embedder_identity, embedder_mean_vec_pinned) =
             validate_embedder_profile_readonly(&connection, supplied_identity.as_ref())?;
 
+        projection_generation::current_generation(&connection).map_err(|error| match error {
+            EngineError::ProjectionGeneration(_) => EngineOpenError::Corruption(CorruptionDetail {
+                kind: CorruptionKind::ProjectionGenerationDrift,
+                stage: OpenStage::ProjectionGeneration,
+                locator: CorruptionLocator::TableRow {
+                    table: "_fathomdb_projection_generation_current",
+                    rowid: 1,
+                },
+                recovery_hint: RecoveryHint {
+                    code: "E_CORRUPT_PROJECTION_GENERATION",
+                    doc_anchor: "design/recovery.md#projection-generation",
+                },
+            }),
+            _ => EngineOpenError::Io {
+                message: "could not validate projection generation".to_string(),
+            },
+        })?;
+
+        let prospective_dense_arm =
+            vector_projection_declared(&connection).map_err(|_| EngineOpenError::Io {
+                message: "could not inspect declared vector projection on open".to_string(),
+            })?;
         if runtime_embedder.is_some() {
             let registry =
                 load_projection_registry(&connection).map_err(|_| EngineOpenError::Io {
@@ -2650,6 +2852,13 @@ impl Engine {
                 }));
             }
         }
+        run_vector_equivalence_probe_readonly(
+            &connection,
+            runtime_embedder.as_ref().map(|_| embed_dispatch.as_ref()),
+            &embedder_identity,
+            embedder_mean_vec_pinned,
+            prospective_dense_arm,
+        )?;
 
         let next_cursor = load_next_cursor(&connection);
         let read_visibility_generation = frozen_read::load_visibility_generation(&connection)
@@ -3982,7 +4191,7 @@ pub(crate) fn default_embedder_identity() -> EmbedderIdentity {
     )
 }
 
-fn is_ro_dir_sqlite_open_error(error: &rusqlite::Error) -> bool {
+pub(crate) fn is_ro_dir_sqlite_open_error(error: &rusqlite::Error) -> bool {
     const SQLITE_READONLY_DIRECTORY: i32 = 1544;
     const SQLITE_CANTOPEN: i32 = 14;
     let Some(sqlite) = error.sqlite_error() else {
@@ -3995,7 +4204,7 @@ fn is_ro_dir_sqlite_open_error(error: &rusqlite::Error) -> bool {
 /// `<db>.rlock` cannot be opened writable (non-Unix) before dropping `.rlock` into
 /// the gated `immutable=1` fallback. Prevents a read-only (`0444`) DB or `.rlock`
 /// file inside a writable directory from silently bypassing `.rlock`.
-fn is_parent_dir_or_rlock_readonly(canonical_path: &Path) -> bool {
+pub(crate) fn is_parent_dir_or_rlock_readonly(canonical_path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::ffi::CString;

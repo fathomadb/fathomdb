@@ -152,35 +152,60 @@ pub(crate) fn stream_sha256_file(path: &Path) -> Result<(String, u64), EngineErr
     Ok((hex_encode(digest.as_slice()), total_bytes))
 }
 
-/// Atomically write `bytes` to `target` via `<target>.part` -> `sync_all()` -> rename.
-///
-/// Refuses if `<target>.part` already exists (preserving it untouched) and cleans up
-/// `<target>.part` only when created by this invocation.
-#[cfg(feature = "operator")]
-pub(crate) fn atomic_write_file(target: &Path, bytes: &[u8]) -> Result<(), EngineError> {
-    let part_path = append_suffix(target, ".part");
-    match std::fs::symlink_metadata(&part_path) {
-        Ok(_) => return Err(EngineError::Storage),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err(EngineError::Storage),
+/// Validate and canonicalize the parent of a snapshot or manifest output path.
+fn validate_export_target(raw: &Path) -> Result<(PathBuf, std::ffi::OsString), EngineError> {
+    if raw.as_os_str().is_empty() || raw.as_os_str().to_string_lossy().contains('\0') {
+        return Err(EngineError::Storage);
     }
-    let mut created_part = false;
-    let write_res = (|| -> Result<(), EngineError> {
-        let mut file =
-            open_regular_file_nofollow(&part_path, true, true).map_err(|_| EngineError::Storage)?;
-        created_part = true;
-        file.write_all(bytes).map_err(|_| EngineError::Storage)?;
-        file.sync_all().map_err(|_| EngineError::Storage)?;
-        drop(file);
-        std::fs::rename(&part_path, target).map_err(|_| EngineError::Storage)?;
-        created_part = false;
-        sync_parent_dir(target);
-        Ok(())
-    })();
-    if write_res.is_err() && created_part {
-        let _ = std::fs::remove_file(&part_path);
+    // Reject paths with trailing separators or without a final filename component.
+    let raw_str = raw.to_string_lossy();
+    if raw_str.ends_with('/') || raw_str.ends_with('\\') {
+        return Err(EngineError::Storage);
     }
-    write_res
+    let file_name = raw.file_name().ok_or(EngineError::Storage)?;
+    let parent =
+        raw.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let canon_parent = parent.canonicalize().map_err(|_| EngineError::Storage)?;
+    if !canon_parent.is_dir() {
+        return Err(EngineError::Storage);
+    }
+    let target = canon_parent.join(file_name);
+    #[cfg(windows)]
+    crate::connection_runtime::ensure_sqlite_local_verbatim_path_safe(&target)
+        .map_err(|_| EngineError::Storage)?;
+    Ok((target, file_name.to_os_string()))
+}
+
+/// Ordered precondition barrier shared by `Engine::backup` and `Engine::safe_export`:
+/// refuses if ANY candidate path already exists (regular file, 0-byte file, directory,
+/// or symlink — including dangling symlinks) or collides with the live DB or any of
+/// its sidecars (`-wal`, `-shm`, `-journal`, `.lock`, `.rlock`).
+fn reject_existing_or_live_collisions(
+    live_path: &Path,
+    candidates: &[&Path],
+) -> Result<(), EngineError> {
+    for candidate in candidates {
+        match std::fs::symlink_metadata(candidate) {
+            Ok(_) => return Err(EngineError::Storage),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(EngineError::Storage),
+        }
+    }
+    let live_db = live_path.canonicalize().unwrap_or_else(|_| live_path.to_path_buf());
+    let live_paths = [
+        live_db.clone(),
+        append_suffix(&live_db, "-wal"),
+        append_suffix(&live_db, "-shm"),
+        append_suffix(&live_db, "-journal"),
+        append_suffix(&live_db, ".lock"),
+        append_suffix(&live_db, ".rlock"),
+    ];
+    for candidate in candidates {
+        if live_paths.iter().any(|live| live.as_path() == *candidate) {
+            return Err(EngineError::Storage);
+        }
+    }
+    Ok(())
 }
 
 fn verify_backup_part_integrity(part_path: &Path) -> Result<u32, EngineError> {
@@ -253,58 +278,15 @@ impl Engine {
     /// sidecars, or if snapshot creation/verification fails.
     pub fn backup(&self, out_path: impl AsRef<Path>) -> Result<BackupReport, EngineError> {
         let _operation = self.ensure_open()?;
-        let raw_out = out_path.as_ref();
-        if raw_out.as_os_str().is_empty() || raw_out.as_os_str().to_string_lossy().contains('\0') {
-            return Err(EngineError::Storage);
-        }
-        // Reject paths with trailing separators or without a final filename component.
-        let raw_str = raw_out.to_string_lossy();
-        if raw_str.ends_with('/') || raw_str.ends_with('\\') {
-            return Err(EngineError::Storage);
-        }
-        let file_name = raw_out.file_name().ok_or(EngineError::Storage)?;
-        let parent = raw_out
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let canon_parent = parent.canonicalize().map_err(|_| EngineError::Storage)?;
-        if !canon_parent.is_dir() {
-            return Err(EngineError::Storage);
-        }
-        let target = canon_parent.join(file_name);
-        #[cfg(windows)]
-        crate::connection_runtime::ensure_sqlite_local_verbatim_path_safe(&target)
-            .map_err(|_| EngineError::Storage)?;
+        let (target, file_name) = validate_export_target(out_path.as_ref())?;
         let fixed_part = append_suffix(&target, ".part");
         let sha_path = append_suffix(&target, ".sha256");
         let sha_part_path = append_suffix(&target, ".sha256.part");
 
-        // Ordered precondition barrier: refuse if ANY of the 4 paths already exists
-        // (regular file, 0-byte file, directory, or symlink) so pre-existing files
-        // are never clobbered or deleted on error cleanup.
-        for candidate in [&target, &fixed_part, &sha_path, &sha_part_path] {
-            match std::fs::symlink_metadata(candidate) {
-                Ok(_) => return Err(EngineError::Storage),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => return Err(EngineError::Storage),
-            }
-        }
-
-        // Refuse collisions with the live DB path or any of its sidecars.
-        let live_db = self.path.canonicalize().unwrap_or_else(|_| self.path.clone());
-        let live_paths = [
-            live_db.clone(),
-            append_suffix(&live_db, "-wal"),
-            append_suffix(&live_db, "-shm"),
-            append_suffix(&live_db, "-journal"),
-            append_suffix(&live_db, ".lock"),
-            append_suffix(&live_db, ".rlock"),
-        ];
-        for candidate in [&target, &fixed_part, &sha_path, &sha_part_path] {
-            if live_paths.iter().any(|live| live == candidate) {
-                return Err(EngineError::Storage);
-            }
-        }
+        reject_existing_or_live_collisions(
+            &self.path,
+            &[&target, &fixed_part, &sha_path, &sha_part_path],
+        )?;
 
         // Use an unpredictable staging filename in `canon_parent` so SQLite's
         // `sqlite3OsOpen` cannot be raced with a pre-planted dangling symlink.
@@ -383,6 +365,128 @@ impl Engine {
 
         if result.is_err() && created_staging {
             let _ = std::fs::remove_file(&staging_path);
+        }
+        result
+    }
+
+    /// Unified hardened implementation behind [`Engine::safe_export`]: shares
+    /// [`Engine::backup`]'s collision/symlink/no-clobber staging barrier for both
+    /// `out` and `manifest`.
+    #[cfg(feature = "operator")]
+    pub(crate) fn safe_export_staged(
+        &self,
+        out: &Path,
+        manifest: &Path,
+    ) -> Result<crate::operator::SafeExportArtifact, EngineError> {
+        let _operation = self.ensure_open()?;
+        let (target_out, _) = validate_export_target(out)?;
+        let (target_manifest, _) = validate_export_target(manifest)?;
+        let fixed_out_part = append_suffix(&target_out, ".part");
+        let fixed_manifest_part = append_suffix(&target_manifest, ".part");
+
+        // Refuse `out == manifest` or any overlap between export and manifest paths/parts.
+        for o in [&target_out, &fixed_out_part] {
+            for m in [&target_manifest, &fixed_manifest_part] {
+                if o == m {
+                    return Err(EngineError::Storage);
+                }
+            }
+        }
+
+        reject_existing_or_live_collisions(
+            &self.path,
+            &[&target_out, &fixed_out_part, &target_manifest, &fixed_manifest_part],
+        )?;
+
+        let staging_out = append_suffix(&target_out, &format!(".part.{}", random_hex_suffix()?));
+        #[cfg(windows)]
+        crate::connection_runtime::ensure_sqlite_local_verbatim_path_safe(&staging_out)
+            .map_err(|_| EngineError::Storage)?;
+        match std::fs::symlink_metadata(&staging_out) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(EngineError::Storage),
+        }
+
+        let mut created_staging_out = false;
+        let result = (|| -> Result<crate::operator::SafeExportArtifact, EngineError> {
+            created_staging_out = true;
+            // Execute `VACUUM INTO` via the pooled WAL reader (`QueryOnlyRestoreGuard`),
+            // so both writable and `open_readonly` engines (including gated `0555`
+            // `immutable=1` handles) export without acquiring the writer mutex or
+            // hitting `SQLITE_READONLY` from `PRAGMA query_only = ON` (`Spike A P4`).
+            self.reader_pool.vacuum_into(staging_out.clone())?;
+
+            let staging_meta =
+                std::fs::symlink_metadata(&staging_out).map_err(|_| EngineError::Storage)?;
+            if !staging_meta.file_type().is_file() {
+                return Err(EngineError::Storage);
+            }
+
+            let (sha256_hex, byte_count) = stream_sha256_file(&staging_out)?;
+            let _schema_version = verify_backup_part_integrity(&staging_out)?;
+
+            {
+                let flush_handle = open_regular_file_nofollow(&staging_out, true, false)
+                    .map_err(|_| EngineError::Storage)?;
+                flush_handle.sync_all().map_err(|_| EngineError::Storage)?;
+            }
+
+            promote_file_no_clobber(&staging_out, &target_out).map_err(|_| EngineError::Storage)?;
+            let promoted_out = true;
+            created_staging_out = false;
+
+            let export_abs = target_out.canonicalize().unwrap_or_else(|_| target_out.clone());
+            let manifest_json = serde_json::json!({
+                "export_path": export_abs.to_string_lossy(),
+                "sha256": sha256_hex,
+                "byte_count": byte_count,
+            });
+            let manifest_bytes =
+                serde_json::to_vec_pretty(&manifest_json).map_err(|_| EngineError::Storage)?;
+
+            let staging_manifest =
+                append_suffix(&target_manifest, &format!(".part.{}", random_hex_suffix()?));
+            #[cfg(windows)]
+            crate::connection_runtime::ensure_sqlite_local_verbatim_path_safe(&staging_manifest)
+                .map_err(|_| EngineError::Storage)?;
+            let mut created_staging_manifest = false;
+            let manifest_res = (|| -> Result<(), EngineError> {
+                match std::fs::symlink_metadata(&staging_manifest) {
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    _ => return Err(EngineError::Storage),
+                }
+                let mut mf_file = open_regular_file_nofollow(&staging_manifest, true, true)
+                    .map_err(|_| EngineError::Storage)?;
+                created_staging_manifest = true;
+                mf_file.write_all(&manifest_bytes).map_err(|_| EngineError::Storage)?;
+                mf_file.sync_all().map_err(|_| EngineError::Storage)?;
+                drop(mf_file);
+                promote_file_no_clobber(&staging_manifest, &target_manifest)
+                    .map_err(|_| EngineError::Storage)?;
+                created_staging_manifest = false;
+                Ok(())
+            })();
+            if manifest_res.is_err() {
+                if created_staging_manifest {
+                    let _ = std::fs::remove_file(&staging_manifest);
+                }
+                if promoted_out {
+                    let _ = std::fs::remove_file(&target_out);
+                }
+                return Err(EngineError::Storage);
+            }
+
+            sync_parent_dir(&target_out);
+            sync_parent_dir(&target_manifest);
+            Ok(crate::operator::SafeExportArtifact {
+                export_path: out.to_path_buf(),
+                manifest_path: manifest.to_path_buf(),
+                manifest_sha256: sha256_hex,
+            })
+        })();
+
+        if result.is_err() && created_staging_out {
+            let _ = std::fs::remove_file(&staging_out);
         }
         result
     }

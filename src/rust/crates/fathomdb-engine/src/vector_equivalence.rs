@@ -160,6 +160,66 @@ pub(crate) fn run_vector_equivalence_probe(
     probe_populate_or_check(connection, embedder, identity, mean_pinned, prospective_preflight)
 }
 
+/// Strictly mutation-free vector-equivalence probe for [`Engine::open_readonly`].
+///
+/// Mirrors [`run_vector_equivalence_probe`]'s gate, stored-baseline completeness
+/// validation, cached-fingerprint lookup, and 45-probe P1/P2 divergence check while
+/// issuing ZERO `INSERT`, `UPDATE`, or `DELETE` statements to `_fathomdb_embed_probe`
+/// or `_fathomdb_open_state`.
+pub(crate) fn run_vector_equivalence_probe_readonly(
+    connection: &Connection,
+    embedder: Option<&EmbedDispatcher>,
+    identity: &EmbedderIdentity,
+    mean_pinned: bool,
+    prospective_dense_arm: bool,
+) -> Result<(), EngineOpenError> {
+    let Some(embedder) = embedder else { return Ok(()) };
+
+    let vector_kind_registered: bool = connection
+        .query_row("SELECT EXISTS(SELECT 1 FROM _fathomdb_vector_kinds)", [], |r| r.get(0))
+        .unwrap_or(false);
+    if !vector_kind_registered && !prospective_dense_arm {
+        return Ok(());
+    }
+
+    let probes = vector_equivalence_probes();
+    if probes.is_empty() {
+        return Err(probe_invalid_state(
+            "vector-equivalence probe fixture is empty; cannot verify the dense arm".to_string(),
+        ));
+    }
+
+    let existing: i64 = connection
+        .query_row("SELECT COUNT(*) FROM _fathomdb_embed_probe", [], |r| r.get(0))
+        .map_err(|e| {
+            probe_storage(format!("could not read the probe reference table: {e}; cannot verify"))
+        })?;
+
+    if existing == 0 {
+        let pending_baseline = collect_probe_baseline(embedder, identity, &probes)?;
+        let _ = probe_check_stored_baseline(
+            connection,
+            embedder,
+            identity,
+            mean_pinned,
+            &probes,
+            &pending_baseline,
+        )?;
+        Ok(())
+    } else {
+        let stored = load_stored_probe_baseline(connection)?;
+        let _ = probe_check_stored_baseline(
+            connection,
+            embedder,
+            identity,
+            mean_pinned,
+            &probes,
+            &stored,
+        )?;
+        Ok(())
+    }
+}
+
 /// 0.8.18 Slice 5 — either PERSIST the baseline (probe table empty) or CHECK
 /// against it (probe table populated). A typed error refuses engine admission;
 /// success permits the remaining open stages.

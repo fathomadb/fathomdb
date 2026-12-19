@@ -512,7 +512,7 @@ pub use test_hooks::{
 };
 #[cfg(any(test, feature = "test-hooks"))]
 pub use test_hooks::{ProjectionWorkerPauseReadyError, ProjectionWorkerTransactionPauseForTest};
-use vector_equivalence::run_vector_equivalence_probe;
+use vector_equivalence::{run_vector_equivalence_probe, run_vector_equivalence_probe_readonly};
 #[cfg(any(test, feature = "test-hooks", feature = "operator"))]
 use vector_storage::load_default_profile;
 #[cfg(test)]

@@ -277,37 +277,18 @@ impl Engine {
         Ok(rows)
     }
 
-    /// Doctor bit-preserving export. Runs `VACUUM INTO` to produce a
-    /// self-contained SQLite file at `out`, computes streaming 64 KiB SHA-256
-    /// of the resulting bytes, and atomically writes a JSON manifest at
-    /// `manifest`. Per AC-039a/b.
+    /// Doctor bit-preserving export. Runs `VACUUM INTO` into an unpredictable
+    /// staging sibling via the hardened backup collision/symlink/no-clobber
+    /// barrier, verifies `PRAGMA integrity_check == "ok"`, computes streaming
+    /// 64 KiB SHA-256 of the resulting bytes, promotes `out` without clobbering,
+    /// and stages/promotes the JSON manifest at `manifest`. Per AC-039a/b.
     #[cfg(feature = "operator")]
     pub fn safe_export(
         &self,
         out: &Path,
         manifest: &Path,
     ) -> Result<SafeExportArtifact, EngineError> {
-        let _operation = self.ensure_open()?;
-        // Execute `VACUUM INTO` via the pooled WAL reader (`QueryOnlyRestoreGuard`),
-        // so both writable and `open_readonly` engines (including gated `0555`
-        // `immutable=1` handles) export without acquiring the writer mutex or
-        // hitting `SQLITE_READONLY` from `PRAGMA query_only = ON` (`Spike A P4`).
-        self.reader_pool.vacuum_into(out.to_path_buf())?;
-        let (sha256_hex, byte_count) = crate::day2_ops::stream_sha256_file(out)?;
-        let export_abs = out.canonicalize().unwrap_or_else(|_| out.to_path_buf());
-        let manifest_json = serde_json::json!({
-            "export_path": export_abs.to_string_lossy(),
-            "sha256": sha256_hex,
-            "byte_count": byte_count,
-        });
-        let manifest_bytes =
-            serde_json::to_vec_pretty(&manifest_json).map_err(|_| EngineError::Storage)?;
-        crate::day2_ops::atomic_write_file(manifest, &manifest_bytes)?;
-        Ok(SafeExportArtifact {
-            export_path: out.to_path_buf(),
-            manifest_path: manifest.to_path_buf(),
-            manifest_sha256: sha256_hex,
-        })
+        self.safe_export_staged(out, manifest)
     }
 
     /// Doctor `verify-embedder` seam (AC-040a). Compares the

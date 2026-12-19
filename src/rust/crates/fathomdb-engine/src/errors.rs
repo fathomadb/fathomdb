@@ -881,18 +881,35 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("workspace root");
         let recovery_md = std::fs::read_to_string(repo_root.join("dev/design/recovery.md"))
             .expect("read dev/design/recovery.md");
-        recovery_md
-            .lines()
-            .filter_map(|line| {
-                let trimmed = line.trim_start();
-                let rest = trimmed.strip_prefix('#')?;
-                let rest = rest.trim_start_matches('#');
-                if !rest.starts_with(' ') {
-                    return None;
+        let mut slugs = BTreeSet::new();
+        let mut in_fence: Option<char> = None;
+        for line in recovery_md.lines() {
+            let trimmed = line.trim_start();
+            if let Some(fence_ch) = in_fence {
+                if (fence_ch == '`' && trimmed.starts_with("```"))
+                    || (fence_ch == '~' && trimmed.starts_with("~~~"))
+                {
+                    in_fence = None;
                 }
-                Some(github_heading_slug(rest))
-            })
-            .collect()
+                continue;
+            }
+            if trimmed.starts_with("```") {
+                in_fence = Some('`');
+                continue;
+            }
+            if trimmed.starts_with("~~~") {
+                in_fence = Some('~');
+                continue;
+            }
+            let Some(rest) = trimmed.strip_prefix('#') else {
+                continue;
+            };
+            let rest = rest.trim_start_matches('#');
+            if rest.starts_with(' ') {
+                slugs.insert(github_heading_slug(rest));
+            }
+        }
+        slugs
     }
 
     #[test]
@@ -933,40 +950,38 @@ mod tests {
             );
         }
 
-        // Also validate every doc_anchor literal in open.rs (including projection_generation::bootstrap).
+        // Also validate every doc_anchor literal in open.rs (including multiline literals).
         let open_rs =
             std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/open.rs"))
                 .expect("read src/open.rs");
         let mut found_open_anchors = 0usize;
-        for (idx, line) in open_rs.lines().enumerate() {
-            let Some(after) = line.split("doc_anchor:").nth(1) else {
-                continue;
-            };
-            let Some(start) = after.find('"') else {
-                continue;
-            };
-            let rest = &after[start + 1..];
-            let Some(end) = rest.find('"') else {
-                continue;
-            };
-            let anchor = &rest[..end];
-            found_open_anchors += 1;
-            assert!(
-                !anchor.contains("recovery-0.8.25.md"),
-                "open.rs:{} still references superseded recovery-0.8.25.md: {anchor}",
-                idx + 1
-            );
-            let slug = anchor.strip_prefix("design/recovery.md#").unwrap_or_else(|| {
-                panic!(
-                    "open.rs:{} doc_anchor must point to design/recovery.md#<slug>: {anchor}",
-                    idx + 1
-                )
-            });
-            assert!(
-                slugs.contains(slug),
-                "open.rs:{} anchor slug #{slug} not found in dev/design/recovery.md",
-                idx + 1
-            );
+        let mut offset = 0usize;
+        while let Some(rel) = open_rs[offset..].find("doc_anchor:") {
+            let key_pos = offset + rel;
+            let after_key = &open_rs[key_pos + "doc_anchor:".len()..];
+            let trimmed = after_key.trim_start();
+            let line_no = open_rs[..key_pos].bytes().filter(|&b| b == b'\n').count() + 1;
+            if let Some(after_quote) = trimmed.strip_prefix('"') {
+                let end = after_quote.find('"').unwrap_or_else(|| {
+                    panic!("open.rs:{line_no} unterminated doc_anchor string literal")
+                });
+                let anchor = &after_quote[..end];
+                found_open_anchors += 1;
+                assert!(
+                    !anchor.contains("recovery-0.8.25.md"),
+                    "open.rs:{line_no} still references superseded recovery-0.8.25.md: {anchor}"
+                );
+                let slug = anchor.strip_prefix("design/recovery.md#").unwrap_or_else(|| {
+                    panic!(
+                        "open.rs:{line_no} doc_anchor must point to design/recovery.md#<slug>: {anchor}"
+                    )
+                });
+                assert!(
+                    slugs.contains(slug),
+                    "open.rs:{line_no} anchor slug #{slug} not found in dev/design/recovery.md"
+                );
+            }
+            offset = key_pos + "doc_anchor:".len();
         }
         assert!(
             found_open_anchors > 0,

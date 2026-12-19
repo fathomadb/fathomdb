@@ -23,8 +23,11 @@ in [`rust.md`](../rust.md), [`rust-sdk.md`](../rust-sdk.md),
   `create_if_missing = true` (default), recording a `mode = 'bootstrap'` row in
   `_fathomdb_schema_migrations`.
 - `create_if_missing = false` (`EP-07`, `OpenOptions.with_create_if_missing`)
-  refuses a missing or zero-length path with `DatabaseNotFound` before embedder
-  or CUDA initialization and without creating database or `.lock` files.
+  checks database existence under the sidecar lock before embedder or CUDA
+  initialization and refuses a missing or zero-length path with
+  `DatabaseNotFound`, leaving no database file and removing the `.lock` file if
+  this call created it (for `open_readonly`, `ADR-0.8.38 #108` stats `<db>`
+  before touching `<db>.rlock` so absent paths leave zero sidecar footprint).
 - Non-empty databases open by default **only** when effective committed
   `PRAGMA user_version == 41`. Older schemas (`<= 40`), future schemas (`>= 42`),
   or non-empty version-`0` files fail closed with `IncompatibleSchemaVersion`

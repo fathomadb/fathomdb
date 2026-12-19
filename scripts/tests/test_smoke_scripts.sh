@@ -93,7 +93,7 @@ check_common "$CRATES" "smoke-crates-cli"
 assert_contains "smoke-crates-cli: exact cargo install" "$CRATES" \
   'cargo install fathomdb-cli --version "=$VERSION"'
 assert_contains "smoke-crates-cli: transient crates.io index retry" "$CRATES" \
-  'no matching package named|failed to select a version for the requirement|404'
+  'no matching package named|failed to select a version for the requirement|(status|HTTP/?[0-9.]*)[[:space:]]+404\b|\b404 Not Found\b'
 assert_contains "smoke-crates-cli: default 12 retry attempts" "$CRATES" \
   'FATHOMDB_SMOKE_CRATES_INSTALL_ATTEMPTS:-12'
 # JSON parses post-run.
@@ -155,8 +155,9 @@ assert_contains "smoke-npm-package: exercises conditional migrateBackupDir" "$NO
 # the same registry-pinned open/write/search/close contract as the bash legs.
 assert_contains "windows PyPI smoke: creates a fresh venv" "$PYPI_WINDOWS" 'python -m venv'
 assert_contains "windows PyPI smoke: pinned install with cli extra" "$PYPI_WINDOWS" '--no-cache-dir --quiet "fathomdb[cli]==$Version"'
-assert_contains "windows PyPI smoke: default 12 retry attempts" "$PYPI_WINDOWS" 'else { 12 }'
-assert_contains "windows PyPI smoke: retry delay validation" "$PYPI_WINDOWS" 'if ($retryDelay -lt 0)'
+assert_contains "windows PyPI smoke: default 12 retry attempts" "$PYPI_WINDOWS" '$maxAttempts = 12'
+assert_contains "windows PyPI smoke: strict regex attempts validation" "$PYPI_WINDOWS" "-cnotmatch '^[1-9][0-9]*\$'"
+assert_contains "windows PyPI smoke: strict regex retry delay validation" "$PYPI_WINDOWS" "-cnotmatch '^[0-9]+\$'"
 assert_contains "windows PyPI smoke: uses the shared wheel consumer" "$PYPI_WINDOWS" 'registry-python.py'
 assert_contains "windows npm smoke: pinned install" "$NPM_WINDOWS" '"fathomdb@$Version"'
 assert_contains "windows npm smoke: uses the shared Node consumer" "$NPM_WINDOWS" 'registry-node.mjs'
@@ -196,7 +197,9 @@ assert_contains "windows npm smoke: npm install retries transient ETARGET/E404" 
   'ETARGET|E404|No matching version found for'
 assert_contains "windows npm smoke: retry warning uses ErrorAction Continue" "$NPM_WINDOWS" \
   '-ErrorAction Continue'
-assert_contains "windows npm smoke: default 12 retry attempts" "$NPM_WINDOWS" 'else { 12 }'
+assert_contains "windows npm smoke: default 12 retry attempts" "$NPM_WINDOWS" '$maxAttempts = 12'
+assert_contains "windows npm smoke: strict regex attempts validation" "$NPM_WINDOWS" "-cnotmatch '^[1-9][0-9]*\$'"
+assert_contains "windows npm smoke: strict regex retry delay validation" "$NPM_WINDOWS" "-cnotmatch '^[0-9]+\$'"
 assert_next_line "windows npm smoke: npm install propagates native failure" "$NPM_WINDOWS" \
   '    npm install --loglevel=warn "fathomdb@$Version" *> $installLog' '    $installExit = $LASTEXITCODE'
 assert_contains "windows npm smoke: original install exit takes precedence" "$NPM_WINDOWS" \
@@ -235,7 +238,7 @@ SDK_CONSUMER="$SMOKE_DIR/registry-sdk.rs"
 check_common "$SDK" "smoke-crates-sdk"
 assert_contains "Rust SDK reads in a separate process" "$SDK" '"$consumer" "$work/smoke.sqlite" reopen'
 assert_contains "smoke-crates-sdk: transient crates.io index retry" "$SDK" \
-  'no matching package named|failed to select a version for the requirement|404'
+  'no matching package named|failed to select a version for the requirement|(status|HTTP/?[0-9.]*)[[:space:]]+404\b|\b404 Not Found\b'
 assert_contains "smoke-crates-sdk: cleans partial Cargo.lock before retrying" "$SDK" \
   'rm -f Cargo.lock'
 assert_contains "smoke-crates-sdk: default 12 retry attempts" "$SDK" \
@@ -254,7 +257,7 @@ check_common "$CRATES_MCP" "smoke-crates-mcp"
 assert_contains "smoke-crates-mcp: exact cargo install" "$CRATES_MCP" \
   'cargo install fathomdb-mcp --version "=$VERSION" --root "$WORK" --locked'
 assert_contains "smoke-crates-mcp: transient crates.io index retry" "$CRATES_MCP" \
-  'no matching package named|failed to select a version for the requirement|404'
+  'no matching package named|failed to select a version for the requirement|(status|HTTP/?[0-9.]*)[[:space:]]+404\b|\b404 Not Found\b'
 assert_contains "smoke-crates-mcp: default 12 retry attempts" "$CRATES_MCP" \
   'FATHOMDB_SMOKE_CRATES_INSTALL_ATTEMPTS:-12'
 assert_contains "smoke-crates-mcp: runs shared stdio smoke" "$CRATES_MCP" \
@@ -281,8 +284,9 @@ assert_contains "smoke-pypi-mcp: PEP 440 normalization" "$PYPI_MCP" \
 
 assert_contains "windows PyPI MCP smoke: creates a fresh venv" "$PYPI_MCP_WINDOWS" 'python -m venv'
 assert_contains "windows PyPI MCP smoke: pinned install with mcp extra" "$PYPI_MCP_WINDOWS" '--no-cache-dir --quiet "fathomdb[mcp]==$Version"'
-assert_contains "windows PyPI MCP smoke: default 12 retry attempts" "$PYPI_MCP_WINDOWS" 'else { 12 }'
-assert_contains "windows PyPI MCP smoke: retry delay validation" "$PYPI_MCP_WINDOWS" 'if ($retryDelay -lt 0)'
+assert_contains "windows PyPI MCP smoke: default 12 retry attempts" "$PYPI_MCP_WINDOWS" '$maxAttempts = 12'
+assert_contains "windows PyPI MCP smoke: strict regex attempts validation" "$PYPI_MCP_WINDOWS" "-cnotmatch '^[1-9][0-9]*\$'"
+assert_contains "windows PyPI MCP smoke: strict regex retry delay validation" "$PYPI_MCP_WINDOWS" "-cnotmatch '^[0-9]+\$'"
 assert_contains "windows PyPI MCP smoke: wheel install retries transient CDN skew" "$PYPI_MCP_WINDOWS" \
   'No matching distribution found for (fathomdb|fathomdb-mcp)=='
 assert_contains "windows PyPI MCP smoke: wheel install propagates non-retry failure" "$PYPI_MCP_WINDOWS" \

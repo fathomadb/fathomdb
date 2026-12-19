@@ -480,7 +480,7 @@ not an active release gate.
 
 ## AC-024b: Rejected second open never modifies file
 
-> **Current applicability (`0.8.38`, `ADR #108`):** Unchanged byte-identity invariant across `[main, -wal, -shm]` for both refused writable opens and refused/admitted `open_readonly` opens.
+> **Current applicability (`0.8.38`, `ADR #108`):** Refused writable opens, refused `open_readonly` opens, and admitted `0555` read-only directory `immutable=1` opens preserve byte-identity across `[main, -wal, -shm]`; admitted `mode=ro` opens in writable directories never modify `main` or existing `-wal` contents (SQLite may create or update `0 B -wal` / `32 KiB -shm` read-mark metadata).
 
 **Requirement ref:** REQ-022b
 **Test id:** T-024b

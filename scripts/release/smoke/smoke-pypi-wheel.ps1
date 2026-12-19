@@ -16,10 +16,22 @@ try {
   $python = Join-Path $work 'venv/Scripts/python.exe'
   & $python -m pip install --quiet --upgrade pip
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-  $maxAttempts = if ($env:FATHOMDB_SMOKE_PYPI_INSTALL_ATTEMPTS) { [int]$env:FATHOMDB_SMOKE_PYPI_INSTALL_ATTEMPTS } else { 12 }
-  if ($maxAttempts -lt 1) { throw "smoke-pypi-wheel: FATHOMDB_SMOKE_PYPI_INSTALL_ATTEMPTS must be >= 1" }
-  $retryDelay = if ($env:FATHOMDB_SMOKE_PYPI_RETRY_DELAY_SECS) { [int]$env:FATHOMDB_SMOKE_PYPI_RETRY_DELAY_SECS } else { 15 }
-  if ($retryDelay -lt 0) { throw "smoke-pypi-wheel: FATHOMDB_SMOKE_PYPI_RETRY_DELAY_SECS must be >= 0" }
+  if ($env:FATHOMDB_SMOKE_PYPI_INSTALL_ATTEMPTS) {
+    if ($env:FATHOMDB_SMOKE_PYPI_INSTALL_ATTEMPTS -cnotmatch '^[1-9][0-9]*$') {
+      throw "smoke-pypi-wheel: FATHOMDB_SMOKE_PYPI_INSTALL_ATTEMPTS must be an integer >= 1 (got '$($env:FATHOMDB_SMOKE_PYPI_INSTALL_ATTEMPTS)')"
+    }
+    $maxAttempts = [int]$env:FATHOMDB_SMOKE_PYPI_INSTALL_ATTEMPTS
+  } else {
+    $maxAttempts = 12
+  }
+  if ($env:FATHOMDB_SMOKE_PYPI_RETRY_DELAY_SECS) {
+    if ($env:FATHOMDB_SMOKE_PYPI_RETRY_DELAY_SECS -cnotmatch '^[0-9]+$') {
+      throw "smoke-pypi-wheel: FATHOMDB_SMOKE_PYPI_RETRY_DELAY_SECS must be an integer >= 0 (got '$($env:FATHOMDB_SMOKE_PYPI_RETRY_DELAY_SECS)')"
+    }
+    $retryDelay = [int]$env:FATHOMDB_SMOKE_PYPI_RETRY_DELAY_SECS
+  } else {
+    $retryDelay = 15
+  }
   $installLog = Join-Path $work 'pip-install.log'
   $installExit = 0
   for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {

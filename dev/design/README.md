@@ -26,7 +26,7 @@ those authorities override explanatory design prose.
 
 ## Live subsystem owner map (`"class": "maintained"`)
 
-All 27 maintained design documents in [`document-lifecycle.json`](document-lifecycle.json):
+All 26 maintained design documents in [`document-lifecycle.json`](document-lifecycle.json):
 
 | Subsystem / topic | Role | Maintained owner | Scope summary |
 | --- | --- | --- | --- |

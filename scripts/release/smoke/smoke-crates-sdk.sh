@@ -55,7 +55,7 @@ cp "$script_dir/registry-sdk.rs" "$work/src/main.rs"
       break
     fi
     if [ "$attempt" -lt "$max_install_attempts" ] \
-      && grep -qE "no matching package named|failed to select a version for the requirement|404" "$work/cargo-generate-lockfile.log"; then
+      && grep -qE 'no matching package named|failed to select a version for the requirement|(status|HTTP/?[0-9.]*)[[:space:]]+404\b|\b404 Not Found\b' "$work/cargo-generate-lockfile.log"; then
       printf 'smoke-crates-sdk: transient crates.io index propagation skew on attempt %s/%s; retrying in %ss\n' \
         "$attempt" "$max_install_attempts" "$retry_delay_secs" >&2
       rm -f Cargo.lock

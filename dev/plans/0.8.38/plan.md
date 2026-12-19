@@ -93,6 +93,6 @@ Reviewed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.38:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 10** (`BASELINE-ADRS-AND-HYGIENE`) — Author 0.8.38 ADRs, reconcile post-0.8.37 traceability, harden CI/version-pin/smoke scripts, run online security audit, and clean bounded sediment
+**IMMEDIATE NEXT: Slice 20** (`OPEN-READONLY-CORE`) — Cross-process Engine::open_readonly, dual-lockfile protocol (Linux/macOS/Windows), mutation-free reader isolation, and cross-OS CI wiring
 
-**Remaining ladder:** 10 → 20 → 30 → 40 → 50 → 55 → 60.<!-- END GENERATED release-state:0.8.38:plan-immediate-next -->
+**Remaining ladder:** 20 → 30 → 40 → 50 → 55 → 60.<!-- END GENERATED release-state:0.8.38:plan-immediate-next -->

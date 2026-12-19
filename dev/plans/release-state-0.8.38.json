@@ -45,10 +45,14 @@
       "short": "BASELINE-ADRS-AND-HYGIENE",
       "title": "Author 0.8.38 ADRs, reconcile post-0.8.37 traceability, harden CI/version-pin/smoke scripts, run online security audit, and clean bounded sediment",
       "depends_on": [],
-      "status": "NOT_STARTED",
+      "status": "LANDED",
+      "sha": "5ac088c66",
       "design_refs": [
         "dev/plans/0.8.38/plan.md",
-        "dev/plans/0.8.38/prework/slice-9-triage.md"
+        "dev/plans/0.8.38/slice-10/plan.md",
+        "dev/plans/0.8.38/slice-10/security-audit-triage.md",
+        "dev/adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md",
+        "dev/adr/ADR-0.8.38-wal-checkpoint-and-stage1-replication.md"
       ]
     },
     {
@@ -133,9 +137,10 @@
       ]
     }
   ],
-  "landed": [],
+  "landed": [
+    10
+  ],
   "remaining_ladder": [
-    10,
     20,
     30,
     40,
@@ -143,7 +148,7 @@
     55,
     60
   ],
-  "next_slice": 10,
+  "next_slice": 20,
   "decisions": {
     "ruled": [
       {

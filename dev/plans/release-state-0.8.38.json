@@ -139,7 +139,7 @@
     {
       "slice": 56,
       "short": "FUZZ-AND-STATEFUL-MODEL-TESTING",
-      "title": "Structure-aware libFuzzer and stateful proptest/hypothesis campaigns across Stage 1 WAL/GDPR lifecycle, corrupt sidecars, MCP SC-01..SC-11 dynamic roots, and CLI/SDK boundaries, fixing verified defects",
+      "title": "Structure-aware libFuzzer and stateful proptest/hypothesis campaigns across Stage 1 WAL/GDPR lifecycle, corrupt sidecars, MCP configs/SC-01..SC-11/JSON-RPC/sessions, and CLI/SDK boundaries, fixing verified defects",
       "depends_on": [
         50,
         55
@@ -152,7 +152,7 @@
     {
       "slice": 57,
       "short": "REAL-WORLD-E2E-CHAOS-SOAK",
-      "title": "Black-box polyglot E2E covering 95% everyday ingest/serve/ops workloads, Stage 1 replication + GDPR runbook, SIGKILL/2-core chaos, 3 QEMU/KVM dm-flakey power-loss cases, and sustained soak, fixing verified defects",
+      "title": "Black-box polyglot + full fathomdb-mcp (RO/RW/hosted stdio) E2E covering 95% everyday ingest/serve/agent workloads, Stage 1 replication + GDPR runbook, SIGKILL/2-core chaos, 3 QEMU/KVM dm-flakey power-loss cases, and sustained soak, fixing verified defects",
       "depends_on": [
         55,
         56

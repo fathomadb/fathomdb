@@ -26,6 +26,6 @@ Baseline `origin/main` commit `d2b4a6f9278dff87dff26b3de4a806c85bf7b91e` (`seq-4
 | 40 | Formalized Engine::backup snapshots and opt-in Litestream WAL mode reconciled with ExplicitMaintenance GDPR physical erasure | LANDED (`bc402abd9`; impl `2f3b9e8c7` + docs `953940c9a` + Carbon FIX-1 `b42a7ab17`) |
 | 50 | Explicit wal_autocheckpoint and coordinated post-drain/bulk-ingest WAL checkpoint bounds safe under open_readonly and Litestream | NOT_STARTED |
 | 55 | Pre-tag adversarial almost-escape-hunt hardening pass across multi-process locks, 2-core concurrency, backup/erasure faults, and cross-OS semantics | NOT_STARTED |
-| 56 | Structure-aware libFuzzer and stateful proptest/hypothesis campaigns across Stage 1 WAL/GDPR lifecycle, corrupt sidecars, MCP SC-01..SC-11 dynamic roots, and CLI/SDK boundaries, fixing verified defects | NOT_STARTED |
-| 57 | Black-box polyglot E2E covering 95% everyday ingest/serve/ops workloads, Stage 1 replication + GDPR runbook, SIGKILL/2-core chaos, 3 QEMU/KVM dm-flakey power-loss cases, and sustained soak, fixing verified defects | NOT_STARTED |
+| 56 | Structure-aware libFuzzer and stateful proptest/hypothesis campaigns across Stage 1 WAL/GDPR lifecycle, corrupt sidecars, MCP configs/SC-01..SC-11/JSON-RPC/sessions, and CLI/SDK boundaries, fixing verified defects | NOT_STARTED |
+| 57 | Black-box polyglot + full fathomdb-mcp (RO/RW/hosted stdio) E2E covering 95% everyday ingest/serve/agent workloads, Stage 1 replication + GDPR runbook, SIGKILL/2-core chaos, 3 QEMU/KVM dm-flakey power-loss cases, and sustained soak, fixing verified defects | NOT_STARTED |
 | 60 | Public docs sync, version-pin audit, full local + AGENT_LONG + cross-OS CI qualification, and pre-publish hold awaiting owner authorization | NOT_STARTED |

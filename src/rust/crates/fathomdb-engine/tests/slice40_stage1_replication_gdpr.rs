@@ -1026,9 +1026,14 @@ fn s40_p2_ro_dir_locked_and_schema_corrupt_precedence() {
         let pin = rusqlite::Connection::open(&src_wal_db).expect("open raw pin");
         pin.execute_batch("BEGIN DEFERRED; SELECT COUNT(*) FROM sqlite_master;").unwrap();
         writer.pragma_update(None, "user_version", 40_u32).unwrap();
-        fs::copy(&src_wal_db, &s40_wal_db).expect("copy main db");
-        fs::copy(sidecar(&src_wal_db, "-wal"), sidecar(&s40_wal_db, "-wal"))
-            .expect("copy non-empty -wal");
+        let stream_copy = |src_path: &Path, dst_path: &Path| {
+            let mut src = fs::File::open(src_path).expect("open source for streaming copy");
+            let mut dst = fs::File::create(dst_path).expect("create target for streaming copy");
+            std::io::copy(&mut src, &mut dst).expect("stream-copy live file");
+            dst.flush().expect("flush copied file");
+        };
+        stream_copy(&src_wal_db, &s40_wal_db);
+        stream_copy(&sidecar(&src_wal_db, "-wal"), &sidecar(&s40_wal_db, "-wal"));
         drop(pin);
         drop(writer);
     }

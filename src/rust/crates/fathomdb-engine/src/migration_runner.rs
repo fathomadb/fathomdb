@@ -37,7 +37,8 @@ use crate::open::{
 use crate::open::{
     admit_current_database, classify_wal_sidecar, open_regular_file_nofollow,
     probe_database_header, probe_open_integrity, read_only_sqlite_uri, reject_legacy_shape,
-    sqlite_uri, validate_dependency_generation_on_open, ShmSnapshot, WalSidecarHeader,
+    sqlite_uri, validate_dependency_generation_on_open, validate_sqlite_sidecars, ShmSnapshot,
+    WalSidecarHeader,
 };
 use crate::physical_erasure;
 use crate::projection_generation;
@@ -1345,6 +1346,8 @@ pub fn plan_migration_chain(db_path: impl AsRef<Path>) -> Result<MigratePlanRepo
     let result = (|| -> Result<MigratePlanReport, MigrateError> {
         validate_database_file(&canonical_path)
             .map_err(|err| map_open_error_for_migrate(err, target_version))?;
+        validate_sqlite_sidecars(&canonical_path)
+            .map_err(|err| map_open_error_for_migrate(err, target_version))?;
         reject_nonempty_journal(&canonical_path)?;
         configure_runtime_for_open().map_err(|err| {
             map_open_error_for_migrate(EngineOpenError::RuntimeConfiguration(err), target_version)
@@ -1489,6 +1492,8 @@ where
     // Run Stages 1–3 before initializing .lock so any refusal leaves .lock and -shm untouched.
     let stage2_res = (|| -> Result<(Stage2Preflight, ShmSnapshot), MigrateError> {
         validate_database_file(canonical_path)
+            .map_err(|err| map_open_error_for_migrate(err, target_version))?;
+        validate_sqlite_sidecars(canonical_path)
             .map_err(|err| map_open_error_for_migrate(err, target_version))?;
         configure_runtime_for_open().map_err(|err| {
             map_open_error_for_migrate(EngineOpenError::RuntimeConfiguration(err), target_version)
@@ -2127,6 +2132,8 @@ pub fn read_migration_history(
     let canonical_db = canonical_database_path(db_path.as_ref())
         .map_err(|err| map_open_error_for_migrate(err, SCHEMA_VERSION))?;
     validate_database_file(&canonical_db)
+        .map_err(|err| map_open_error_for_migrate(err, SCHEMA_VERSION))?;
+    validate_sqlite_sidecars(&canonical_db)
         .map_err(|err| map_open_error_for_migrate(err, SCHEMA_VERSION))?;
     configure_runtime_for_open().map_err(|err| {
         map_open_error_for_migrate(EngineOpenError::RuntimeConfiguration(err), SCHEMA_VERSION)

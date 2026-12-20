@@ -773,18 +773,24 @@ impl Engine {
         validate_ticket(ticket)?;
         let guard = self.connection.lock().map_err(|_| EngineError::Storage)?;
         let c = guard.as_ref().ok_or(EngineError::Closing)?;
-        let service_state = if physical_erasure::active(c)? {
+        // Pin a single read snapshot so concurrent writer erasure commits cannot
+        // tear `physical_erasure::active` (`root` vs `state`) against `load_with_scope`.
+        let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Deferred)
+            .map_err(|_| EngineError::Storage)?;
+        let service_state = if physical_erasure::active(&tx)? {
             ErasureServiceState::ReadsAllowedWritesFenced
         } else {
             ErasureServiceState::NormalWithQueuedRestrictions
         };
-        Ok(load_with_scope(c, ticket)?
+        let status = load_with_scope(&tx, ticket)?
             .filter(|(row_scope, _)| self.scope_predicate().contains_scope(row_scope))
             .map(|(_, request)| {
                 let mut status = request.status;
                 status.service_state = service_state;
                 status
-            }))
+            });
+        tx.commit().map_err(|_| EngineError::Storage)?;
+        Ok(status)
     }
     /// Withdraw only a queued request; no physical-success claim is produced.
     pub fn withdraw_queued_erasure(&self, ticket: &str) -> Result<WithdrawResult, EngineError> {

@@ -1220,3 +1220,348 @@ fn t_s40_doctor_status_live_wal_gauge_and_fail_closed_edges() {
     assert_eq!(locked_out.status.code(), Some(exit_code::LOCK_HELD));
     drop(rlock_file);
 }
+
+#[test]
+fn t_s55_p6_live_writer_cli_matrix_concurrent_safe_export_and_mtp_o1() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let dir = TempDir::new().expect("tempdir");
+    let db = dir.path().join("s55-live-writer.sqlite");
+    let batch_size: usize = 5;
+    let seed_batches: usize = 2;
+    let seed_count = batch_size * seed_batches;
+
+    let opened = Engine::open_with_choice(db.clone(), fathomdb_engine::EmbedderChoice::None)
+        .expect("open live writer");
+    let engine = Arc::new(opened.engine);
+
+    for b in 0..seed_batches {
+        let writes: Vec<PreparedWrite> = (0..batch_size)
+            .map(|i| PreparedWrite::Node {
+                kind: "doc".into(),
+                body: format!("seed batch {b} item {i}"),
+                source_id: fathomdb::SourceId::new("s55:live").unwrap(),
+                logical_id: Some(format!("s55-seed-{b}-{i}")),
+                state: Default::default(),
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            })
+            .collect();
+        engine.write(&writes).expect("seed batch write");
+    }
+
+    // Spawn concurrent multi-row atomic batch writer while CLI executes `doctor safe-export`.
+    let stop = Arc::new(AtomicBool::new(false));
+    let committed_batches = Arc::new(AtomicUsize::new(seed_batches));
+    let writer_eng = Arc::clone(&engine);
+    let writer_stop = Arc::clone(&stop);
+    let writer_batches = Arc::clone(&committed_batches);
+    let writer_thread = std::thread::spawn(move || {
+        let mut batch_idx = seed_batches;
+        while !writer_stop.load(Ordering::Acquire) && batch_idx < seed_batches + 30 {
+            let writes: Vec<PreparedWrite> = (0..batch_size)
+                .map(|i| PreparedWrite::Node {
+                    kind: "doc".into(),
+                    body: format!("live batch {batch_idx} item {i}"),
+                    source_id: fathomdb::SourceId::new("s55:live").unwrap(),
+                    logical_id: Some(format!("s55-live-{batch_idx}-{i}")),
+                    state: Default::default(),
+                    reason: None,
+                    valid_from: None,
+                    valid_until: None,
+                    properties: None,
+                })
+                .collect();
+            writer_eng.write(&writes).expect("concurrent batch write");
+            batch_idx += 1;
+            writer_batches.store(batch_idx, Ordering::Release);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    });
+
+    let export_out = dir.path().join("concurrent-safe-export.sqlite");
+    let export_res = fathomdb()
+        .args([
+            "doctor",
+            "safe-export",
+            export_out.to_str().unwrap(),
+            "--json",
+            db.to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn concurrent doctor safe-export");
+    stop.store(true, Ordering::Release);
+    writer_thread.join().expect("writer thread joined");
+    let final_count = committed_batches.load(Ordering::Acquire) * batch_size;
+
+    assert_eq!(
+        export_res.status.code(),
+        Some(exit_code::OK),
+        "concurrent safe-export failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&export_res.stdout),
+        String::from_utf8_lossy(&export_res.stderr),
+    );
+    let _: Value = serde_json::from_slice(&export_res.stdout).expect("safe-export valid json");
+
+    // Verify export via `doctor verify-export --json` and `doctor data-plane-integrity --unbounded --json`.
+    let verify_res = fathomdb()
+        .args(["doctor", "verify-export", "--json", export_out.to_str().unwrap()])
+        .output()
+        .expect("spawn verify-export");
+    assert_eq!(verify_res.status.code(), Some(exit_code::OK));
+    let _: Value = serde_json::from_slice(&verify_res.stdout).expect("verify-export valid json");
+
+    let exp_dpi = fathomdb()
+        .args([
+            "doctor",
+            "data-plane-integrity",
+            "--unbounded",
+            "--json",
+            export_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn exported data-plane-integrity");
+    assert_eq!(
+        exp_dpi.status.code(),
+        Some(exit_code::OK),
+        "exported DPI failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&exp_dpi.stdout),
+        String::from_utf8_lossy(&exp_dpi.stderr),
+    );
+    let exp_dpi_json: Value = serde_json::from_slice(&exp_dpi.stdout).expect("exported dpi json");
+    assert_eq!(exp_dpi_json.get("status").and_then(Value::as_str), Some("clean"));
+    assert_eq!(
+        exp_dpi_json
+            .get("report")
+            .and_then(|r| r.get("findings"))
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(0),
+        "exported snapshot must have 0 DPI findings: {exp_dpi_json}"
+    );
+
+    // Count exported active rows via `doctor dump-row-counts --json` and verify batch atomicity.
+    let exp_counts = fathomdb()
+        .args(["doctor", "dump-row-counts", "--json", export_out.to_str().unwrap()])
+        .output()
+        .expect("spawn exported dump-row-counts");
+    assert_eq!(exp_counts.status.code(), Some(exit_code::OK));
+    let exp_counts_json: Value =
+        serde_json::from_slice(&exp_counts.stdout).expect("exported counts json");
+    let snapshot_count = exp_counts_json
+        .get("counts")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .find(|entry| entry.get("name").and_then(Value::as_str) == Some("canonical_nodes"))
+        })
+        .and_then(|entry| entry.get("count").or_else(|| entry.get("rows")))
+        .and_then(Value::as_u64)
+        .unwrap_or_else(|| panic!("canonical_nodes count missing in {exp_counts_json}"))
+        as usize;
+    assert!(
+        (seed_count..=final_count).contains(&snapshot_count),
+        "expected {seed_count} <= snapshot_count ({snapshot_count}) <= {final_count}"
+    );
+    assert_eq!(
+        snapshot_count % batch_size,
+        0,
+        "multi-row transaction batch atomicity broken: snapshot_count={snapshot_count}, batch_size={batch_size}"
+    );
+
+    // Live-writer read-only CLI verbs succeed with valid single-object JSON.
+    for args in [
+        vec!["doctor", "status", "--json", db.to_str().unwrap()],
+        vec!["doctor", "dump-row-counts", "--json", db.to_str().unwrap()],
+        vec!["doctor", "dump-mutations", "events", "--json", db.to_str().unwrap()],
+        vec!["doctor", "migration-history", "--json", db.to_str().unwrap()],
+    ] {
+        let out = fathomdb().args(&args).output().expect("spawn live ro verb");
+        assert_eq!(
+            out.status.code(),
+            Some(exit_code::OK),
+            "live verb {args:?} failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        let _: Value = serde_json::from_slice(&out.stdout).expect("strict single json object");
+    }
+
+    // Live-writer exclusive CLI verbs exit 71 (LOCK_HELD); verify exact MTP-O1 JSON contract on DPI.
+    for verb in ["check-integrity", "compact"] {
+        let out = fathomdb()
+            .args(["doctor", verb, "--json", db.to_str().unwrap()])
+            .output()
+            .expect("spawn live exclusive doctor verb");
+        assert_eq!(out.status.code(), Some(exit_code::LOCK_HELD), "doctor {verb} must exit 71");
+        let _: Value = serde_json::from_slice(&out.stdout).expect("strict json on exit 71");
+    }
+
+    let dpi_locked = fathomdb()
+        .args(["doctor", "data-plane-integrity", "--json", db.to_str().unwrap()])
+        .output()
+        .expect("spawn live data-plane-integrity");
+    assert_eq!(
+        dpi_locked.status.code(),
+        Some(exit_code::LOCK_HELD),
+        "live data-plane-integrity must exit 71"
+    );
+    let dpi_json: Value = serde_json::from_slice(&dpi_locked.stdout).expect("valid MTP-O1 json");
+    assert_eq!(dpi_json.get("code").and_then(Value::as_str), Some("FDB_DATA_PLANE_INTEGRITY"));
+    assert_eq!(dpi_json.get("fieldPath").and_then(Value::as_str), Some("/dbPath"));
+    assert_eq!(dpi_json.get("reason").and_then(Value::as_str), Some("inspection_not_quiescent"));
+    assert_eq!(
+        dpi_json.get("schemaVersion").and_then(Value::as_str),
+        Some("fathomdb.doctor.data-plane-integrity.v1")
+    );
+    assert_eq!(dpi_json.get("status").and_then(Value::as_str), Some("error"));
+    assert_eq!(dpi_json.get("verb").and_then(Value::as_str), Some("data-plane-integrity"));
+
+    Arc::try_unwrap(engine).unwrap_or_else(|_| panic!("engine shared")).close().expect("close");
+}
+
+#[test]
+fn t_s55_p6_reader_only_rlock_blocks_all_8_exclusive_cli_verbs_without_creating_lock() {
+    let (dir, db) = seeded_db();
+    let db_str = db.to_str().unwrap();
+
+    // Prepare a valid logical-export v2 archive while DB is quiescent so `import` reaches lock check.
+    let archive_dir = dir.path().join("v2-export-archive");
+    let seed_exp = fathomdb()
+        .args(["export", "--out", archive_dir.to_str().unwrap(), "--json", db_str])
+        .output()
+        .expect("seed v2 export");
+    assert_eq!(
+        seed_exp.status.code(),
+        Some(exit_code::OK),
+        "seed export failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&seed_exp.stdout),
+        String::from_utf8_lossy(&seed_exp.stderr),
+    );
+
+    // Ensure `<db>.lock` does NOT exist before holding reader-only `.rlock`.
+    let lock_path = std::path::PathBuf::from(format!("{db_str}.lock"));
+    let _ = std::fs::remove_file(&lock_path);
+    assert!(!lock_path.exists(), "precondition: .lock must be absent");
+
+    // Hold ONLY `Engine::open_readonly` (shared `.rlock`, NO writer!).
+    let ro = Engine::open_readonly(db.clone()).expect("open_readonly").engine;
+
+    let blocked_export = dir.path().join("blocked-export-out");
+    let mig_bak = dir.path().join("mig-bak");
+    let seven_verbs: Vec<Vec<String>> = vec![
+        vec!["doctor".into(), "check-integrity".into(), "--json".into(), db_str.into()],
+        vec!["doctor".into(), "compact".into(), "--json".into(), db_str.into()],
+        vec!["doctor".into(), "recompute-mean".into(), "--json".into(), db_str.into()],
+        vec![
+            "doctor".into(),
+            "data-plane-integrity".into(),
+            "--unbounded".into(),
+            "--json".into(),
+            db_str.into(),
+        ],
+        vec![
+            "recover".into(),
+            "--accept-data-loss".into(),
+            "--excise-source".into(),
+            "s55:none".into(),
+            "--json".into(),
+            db_str.into(),
+        ],
+        vec![
+            "export".into(),
+            "--out".into(),
+            blocked_export.to_str().unwrap().into(),
+            "--json".into(),
+            db_str.into(),
+        ],
+        vec![
+            "migrate".into(),
+            "--backup-dir".into(),
+            mig_bak.to_str().unwrap().into(),
+            "--json".into(),
+            db_str.into(),
+        ],
+    ];
+
+    for args in seven_verbs {
+        let out = fathomdb().args(&args).output().expect("spawn exclusive cli verb");
+        assert_eq!(
+            out.status.code(),
+            Some(exit_code::LOCK_HELD),
+            "reader-only .rlock must force exit 71 for {args:?}; got {:?} stdout={} stderr={}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        let _: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+            panic!(
+                "invalid JSON stdout for {args:?}: {e}; stdout={}",
+                String::from_utf8_lossy(&out.stdout)
+            )
+        });
+        assert!(
+            !lock_path.exists(),
+            "exclusive verb {args:?} leaked newly-created .lock on reader-only .rlock refusal"
+        );
+    }
+
+    // Also verify bounded `doctor data-plane-integrity` with an unlocked `.lock` present
+    // + reader-only `.rlock` held returns exit 71 and exact MTP-O1 `inspection_not_quiescent`.
+    std::fs::write(&lock_path, b"0\n").expect("create unlocked .lock");
+    let bounded_dpi = fathomdb()
+        .args(["doctor", "data-plane-integrity", "--json", db_str])
+        .output()
+        .expect("spawn bounded dpi under reader-only .rlock");
+    assert_eq!(
+        bounded_dpi.status.code(),
+        Some(exit_code::LOCK_HELD),
+        "bounded DPI under reader-only .rlock must exit 71"
+    );
+    let bounded_dpi_json: Value =
+        serde_json::from_slice(&bounded_dpi.stdout).expect("bounded dpi exit-71 json");
+    assert_eq!(
+        bounded_dpi_json.get("reason").and_then(Value::as_str),
+        Some("inspection_not_quiescent")
+    );
+    let _ = std::fs::remove_file(&lock_path);
+    ro.close().expect("close ro");
+
+    // 8th exclusive verb: `import` against a fresh target whose `.rlock` is held shared (no writer, no `.lock`).
+    let import_db = dir.path().join("import-target.sqlite");
+    let import_lock = std::path::PathBuf::from(format!("{}.lock", import_db.display()));
+    let import_rlock = std::path::PathBuf::from(format!("{}.rlock", import_db.display()));
+    let rlock_holder = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&import_rlock)
+        .expect("create import .rlock");
+    rlock_holder.try_lock_shared().expect("acquire shared import .rlock");
+    assert!(!import_lock.exists(), "precondition: import .lock absent");
+
+    let imp_out = fathomdb()
+        .args([
+            "import",
+            "--in",
+            archive_dir.to_str().unwrap(),
+            "--json",
+            import_db.to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn import under shared .rlock");
+    assert_eq!(
+        imp_out.status.code(),
+        Some(exit_code::LOCK_HELD),
+        "import under shared .rlock must exit 71; stdout={} stderr={}",
+        String::from_utf8_lossy(&imp_out.stdout),
+        String::from_utf8_lossy(&imp_out.stderr),
+    );
+    let _: Value = serde_json::from_slice(&imp_out.stdout).expect("import exit-71 strict json");
+    assert!(!import_lock.exists(), "import leaked newly-created .lock on shared .rlock refusal");
+    drop(rlock_holder);
+}

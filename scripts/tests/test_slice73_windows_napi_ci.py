@@ -19,6 +19,7 @@ PRIVATE_HOOK_CHECK = ROOT / "scripts/release/check-ts-private-test-hooks.mjs"
 TYPESCRIPT = ROOT / "src/ts/node_modules/typescript/lib/typescript.js"
 
 EXPECTED_MODULES = [
+    "open-readonly.test.js",
     "slice15-identity-provenance.test.js",
     "slice15b-search-validity.test.js",
     "slice15d-projection-registry.test.js",
@@ -29,6 +30,7 @@ EXPECTED_MODULES = [
     "slice30-dependency-closure.test.js",
     "slice35-frozen-read.test.js",
     "slice40-day2-ops.test.js",
+    "slice40-replication-status.test.js",
     "slice45-pagination.test.js",
     "slice50-evidence.test.js",
     "slice50-evidence-response-validation.test.js",

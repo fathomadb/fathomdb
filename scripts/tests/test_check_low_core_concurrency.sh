@@ -41,8 +41,16 @@ grep -q -- '-p fathomdb-engine --features operator test-hooks --test slice20_ope
   printf 'FAIL [dry-run target]: missing fathomdb-engine slice20_open_readonly_locking in:\n%s\n' "$dry_out" >&2
   exit 1
 }
+grep -q -- '-p fathomdb-engine --features operator test-hooks --test slice40_stage1_replication_gdpr' <<<"$dry_out" || {
+  printf 'FAIL [dry-run target]: missing fathomdb-engine slice40_stage1_replication_gdpr in:\n%s\n' "$dry_out" >&2
+  exit 1
+}
 grep -q -- '-p fathomdb-engine --features operator test-hooks --test slice50_coordinated_wal_checkpoints' <<<"$dry_out" || {
   printf 'FAIL [dry-run target]: missing fathomdb-engine slice50_coordinated_wal_checkpoints in:\n%s\n' "$dry_out" >&2
+  exit 1
+}
+grep -q -- '-p fathomdb-engine --features operator test-hooks --test slice55_almost_escape_hunt' <<<"$dry_out" || {
+  printf 'FAIL [dry-run target]: missing fathomdb-engine slice55_almost_escape_hunt in:\n%s\n' "$dry_out" >&2
   exit 1
 }
 grep -q -- '-p fathomdb-mcp --test probe_3b_readonly_coexistence' <<<"$dry_out" || {

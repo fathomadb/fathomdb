@@ -245,14 +245,21 @@ impl Engine {
         let _operation = self.ensure_open()?;
         let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
         let connection = connection.as_ref().ok_or(EngineError::Closing)?;
-        let queue_pending: i64 = connection
+        // Pin a single read snapshot so concurrent writer erasure commits cannot
+        // tear `operational_mutations`, `_fathomdb_dependency_closures`, and `_fathomdb_open_state`.
+        let tx = rusqlite::Transaction::new_unchecked(
+            connection,
+            rusqlite::TransactionBehavior::Deferred,
+        )
+        .map_err(|_| EngineError::Storage)?;
+        let queue_pending: i64 = tx
             .query_row(
                 "SELECT COUNT(*) FROM operational_mutations WHERE collection_name=?1",
                 [erasure::ERASURE_PENDING_REDACTION_COLLECTION],
                 |row| row.get(0),
             )
             .map_err(|_| EngineError::Storage)?;
-        let mut rows = dependency_closure::pending_physical_closures(connection)?
+        let mut rows = dependency_closure::pending_physical_closures(&tx)?
             .into_iter()
             .map(|pending| {
                 Ok(PendingErasure {
@@ -268,7 +275,8 @@ impl Engine {
                 })
             })
             .collect::<Result<Vec<_>, EngineError>>()?;
-        rows.extend(physical_erasure::diagnostics(connection)?);
+        rows.extend(physical_erasure::diagnostics(&tx)?);
+        tx.commit().map_err(|_| EngineError::Storage)?;
         if queue_pending > 0 {
             for row in &mut rows {
                 row.blocker = Some("telemetry_redaction".into());

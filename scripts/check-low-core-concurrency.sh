@@ -76,6 +76,7 @@ if [ "${#targets[@]}" -eq 0 ]; then
     "slice41_frozen_read_stability"
     "slice40_status_cache"
     "slice20_open_readonly_locking"
+    "slice50_coordinated_wal_checkpoints"
     "probe_3b_readonly_coexistence"
   )
 fi

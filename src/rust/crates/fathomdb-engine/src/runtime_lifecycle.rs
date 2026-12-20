@@ -66,9 +66,28 @@ impl Engine {
 
     /// Block until in-flight writes drain or `timeout_ms` elapses.
     ///
+    /// On writable handles in [`WalReplicationMode::Standard`] with
+    /// `timeout_ms > 0`, also runs a non-blocking coordinated WAL checkpoint
+    /// within the remaining drain budget (`ADR-0.8.38 #109`).
+    ///
     /// Surface owned by `dev/interfaces/rust.md` § Engine-attached
     /// instrumentation; semantics are owned by `dev/design/lifecycle.md`.
     pub fn drain(&self, timeout_ms: u64) -> Result<(), EngineError> {
+        let _operation = self.ensure_open()?;
+        if self.is_readonly {
+            return Ok(());
+        }
+        let started = Instant::now();
+        self.drain_projections_only(timeout_ms)?;
+        self.coordinate_post_drain_wal_checkpoint(timeout_ms, started);
+        Ok(())
+    }
+
+    /// Wait for pending projection work without running a post-drain WAL
+    /// checkpoint. Used by internal pre-mutation, pre-erasure, and rebuild
+    /// barriers that immediately open a write transaction or run their own
+    /// erasure `wal_checkpoint(TRUNCATE)`.
+    pub(crate) fn drain_projections_only(&self, timeout_ms: u64) -> Result<(), EngineError> {
         let _operation = self.ensure_open()?;
         if self.is_readonly {
             return Ok(());
@@ -117,7 +136,7 @@ impl Engine {
     /// no embedding worker can be concurrently committing the durable pending
     /// rows, so registry and lifecycle metadata may be updated safely.
     pub(crate) fn drain_for_non_embedding_mutation(&self) -> Result<(), EngineError> {
-        match self.drain(LIFECYCLE_DRAIN_TIMEOUT_MS) {
+        match self.drain_projections_only(LIFECYCLE_DRAIN_TIMEOUT_MS) {
             Ok(()) | Err(EngineError::EmbedderRequired(_)) => Ok(()),
             Err(error) => Err(error),
         }

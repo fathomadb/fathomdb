@@ -2687,6 +2687,8 @@ impl Engine {
                         runtime_embedder_identity: embedder_identity,
                         projection_runtime: Arc::new(parts.projection_runtime),
                         wal_attribution,
+                        coordinated_wal_checkpoints:
+                            wal_runtime::CoordinatedWalCheckpointMetrics::default(),
                         #[cfg(any(test, feature = "test-hooks"))]
                         managed_connections,
                         #[cfg(any(test, feature = "test-hooks"))]
@@ -3318,6 +3320,8 @@ impl Engine {
                 runtime_embedder_identity: embedder_identity,
                 projection_runtime: Arc::new(projection_runtime),
                 wal_attribution,
+                coordinated_wal_checkpoints: wal_runtime::CoordinatedWalCheckpointMetrics::default(
+                ),
                 #[cfg(any(test, feature = "test-hooks"))]
                 managed_connections,
                 #[cfg(any(test, feature = "test-hooks"))]
@@ -3422,11 +3426,13 @@ impl Engine {
         connection
             .pragma_update(None, "journal_mode", "WAL")
             .map_err(|err| map_open_sqlite_error(err, OpenStage::WalReplay))?;
-        if wal_replication_mode == WalReplicationMode::ExternalLitestream {
-            connection
-                .pragma_update(None, "wal_autocheckpoint", 0)
-                .map_err(|err| map_open_sqlite_error(err, OpenStage::WalReplay))?;
-        }
+        connection
+            .pragma_update(
+                None,
+                "wal_autocheckpoint",
+                wal_replication_mode.wal_autocheckpoint_pages(),
+            )
+            .map_err(|err| map_open_sqlite_error(err, OpenStage::WalReplay))?;
         connection
             .pragma_update(None, "synchronous", sync_mode.as_pragma())
             .map_err(|err| map_open_sqlite_error(err, OpenStage::WalReplay))?;

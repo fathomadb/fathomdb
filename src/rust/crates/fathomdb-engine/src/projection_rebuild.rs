@@ -69,7 +69,7 @@ impl Engine {
         // packed vector upsert after our truncate releases the writer lock,
         // leaving stale rows. Surfacing the timeout (instead of swallowing it)
         // lets the operator retry rather than silently corrupt the rebuild.
-        let drain_result = self.drain(REBUILD_DRAIN_TIMEOUT_MS);
+        let drain_result = self.drain_projections_only(REBUILD_DRAIN_TIMEOUT_MS);
         let result = drain_result.and_then(|()| self.rebuild_shadow_state(include_fts, kind));
         self.projection_runtime.set_frozen(false);
         result

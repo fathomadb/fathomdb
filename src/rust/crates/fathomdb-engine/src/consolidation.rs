@@ -190,7 +190,16 @@ impl Engine {
                 .and_then(|v| v.as_array())
                 .ok_or(EngineError::Consolidator)?
                 .clone();
+            let invalidated_before = receipt.edges_invalidated;
+            let superseded_before = receipt.edges_superseded;
             self.apply_consolidate_verdicts(&cluster, &verdicts, &mut receipt)?;
+            let mutated_edges = receipt
+                .edges_invalidated
+                .saturating_sub(invalidated_before)
+                .saturating_add(receipt.edges_superseded.saturating_sub(superseded_before));
+            if mutated_edges > 0 {
+                self.coordinate_bulk_ingest_wal_checkpoint(mutated_edges.saturating_mul(512));
+            }
         }
 
         Ok(receipt)

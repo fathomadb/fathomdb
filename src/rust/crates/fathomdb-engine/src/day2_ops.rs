@@ -251,16 +251,6 @@ fn read_page_stats(conn: &rusqlite::Connection) -> Result<(i64, u64, u64), Engin
     Ok((auto_vacuum, page_count.max(0) as u64, freelist_count.max(0) as u64))
 }
 
-fn run_wal_checkpoint_passive(conn: &rusqlite::Connection) -> Result<(u32, u32, u32), EngineError> {
-    let (busy, log_frames, checkpointed): (i64, i64, i64) = internal_debt_probe(|| {
-        conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })
-    })
-    .map_err(|_| EngineError::Storage)?;
-    Ok((busy.max(0) as u32, log_frames.max(0) as u32, checkpointed.max(0) as u32))
-}
-
 impl Engine {
     /// Materialize a hot, point-in-time SQLite backup at `out_path` without
     /// acquiring the writer mutex.
@@ -562,7 +552,7 @@ impl Engine {
         let (wal_busy, wal_log, wal_checkpointed, page_count_after, freelist_after) = {
             let guard = self.physical_writer(false)?;
             let conn = guard.as_ref().ok_or(EngineError::Closing)?;
-            let (busy, log, ckpt) = run_wal_checkpoint_passive(conn)?;
+            let (busy, log, ckpt) = crate::wal_runtime::run_wal_checkpoint_passive_raw(conn)?;
             let (_, pc_after, fl_after) = read_page_stats(conn)?;
             (busy, log, ckpt, pc_after, fl_after)
         };
@@ -1100,8 +1090,10 @@ pub fn compact_offline(
     }
 
     let (wal_busy, wal_log, wal_checkpointed) =
-        run_wal_checkpoint_passive(&conn).map_err(|_| EngineOpenError::Io {
-            message: "failed to run PRAGMA wal_checkpoint(PASSIVE)".to_string(),
+        crate::wal_runtime::run_wal_checkpoint_passive_raw(&conn).map_err(|_| {
+            EngineOpenError::Io {
+                message: "failed to run PRAGMA wal_checkpoint(PASSIVE)".to_string(),
+            }
         })?;
     let (_, page_count_after, freelist_after) =
         read_page_stats(&conn).map_err(|_| EngineOpenError::Io {

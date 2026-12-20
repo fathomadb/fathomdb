@@ -881,7 +881,12 @@ impl Engine {
 
         let (busy, log_frames, checkpointed_frames) =
             checkpoint.map_err(|_| EngineError::Storage)?;
-        let status = if busy == 0 { TruncateWalStatus::Done } else { TruncateWalStatus::Busy };
+        let status = if busy == 0 {
+            self.coordinated_wal_checkpoints.note_truncated();
+            TruncateWalStatus::Done
+        } else {
+            TruncateWalStatus::Busy
+        };
         Ok(TruncateWalReport {
             status,
             busy: busy.max(0) as u32,
@@ -889,5 +894,395 @@ impl Engine {
             checkpointed_frames: checkpointed_frames.max(0) as u32,
             discarded_corrupt_wal: false,
         })
+    }
+}
+
+/// Frame threshold above which post-`drain()` coordinated checkpointing
+/// escalates from a completed `PASSIVE` backfill to an unpinned-only
+/// `busy_timeout(0)` `RESTART` checkpoint (`ADR-0.8.38 #109`, Slice 50).
+pub(crate) const POST_DRAIN_WAL_RESTART_THRESHOLD_FRAMES: u32 =
+    crate::runtime_configuration::STANDARD_WAL_AUTOCHECKPOINT_PAGES as u32;
+
+/// Exact byte size of `STANDARD_WAL_AUTOCHECKPOINT_PAGES` (`1,000`) 4 KiB
+/// SQLite WAL frames plus the 32-byte WAL header (`4,120,032` bytes), avoiding
+/// the `< 4 MiB` dead zone between SQLite's page-count trigger and byte checks.
+pub(crate) const BULK_INGEST_WAL_CHECKPOINT_THRESHOLD_BYTES: u64 =
+    32 + (crate::runtime_configuration::STANDARD_WAL_AUTOCHECKPOINT_PAGES as u64) * (4_096 + 24);
+
+/// Execute one non-blocking `PRAGMA wal_checkpoint(PASSIVE)` inside
+/// [`crate::connection_runtime::internal_debt_probe`], clamping negative SQLite
+/// frame counters (`(0, -1, -1)` when no WAL is attached under
+/// `rusqlite/fallible_uint`) and mapping `SQLITE_BUSY`/`SQLITE_LOCKED` to
+/// non-fatal busy `(1, 0, 0)`.
+pub(crate) fn run_wal_checkpoint_passive_raw(
+    conn: &Connection,
+) -> Result<(u32, u32, u32), EngineError> {
+    match crate::connection_runtime::internal_debt_probe(|| {
+        conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+        })
+    }) {
+        Ok((busy, log_frames, checkpointed_frames)) => {
+            Ok((busy.max(0) as u32, log_frames.max(0) as u32, checkpointed_frames.max(0) as u32))
+        }
+        Err(rusqlite::Error::SqliteFailure(err, _))
+            if err.code == rusqlite::ErrorCode::DatabaseBusy
+                || err.code == rusqlite::ErrorCode::DatabaseLocked =>
+        {
+            Ok((1, 0, 0))
+        }
+        Err(_) => Err(EngineError::Storage),
+    }
+}
+
+struct BusyTimeoutRestoreGuard<'a> {
+    conn: &'a Connection,
+    restore_ms: u64,
+}
+
+impl Drop for BusyTimeoutRestoreGuard<'_> {
+    fn drop(&mut self) {
+        let _ = crate::connection_runtime::internal_debt_probe(|| {
+            self.conn.busy_timeout(Duration::from_millis(self.restore_ms))
+        });
+    }
+}
+
+/// Internal atomic diagnostic counters and high-water watermarks for Slice 50
+/// coordinated WAL checkpoints (`ADR-0.8.38 #109`).
+#[derive(Debug, Default)]
+pub(crate) struct CoordinatedWalCheckpointMetrics {
+    pub(crate) post_drain_passive_runs: AtomicU64,
+    pub(crate) post_drain_restart_runs: AtomicU64,
+    pub(crate) post_drain_restart_busy_runs: AtomicU64,
+    pub(crate) bulk_ingest_passive_runs: AtomicU64,
+    pub(crate) last_backfilled_wal_bytes: AtomicU64,
+    pub(crate) dirty_bytes_since_backfill: AtomicU64,
+}
+
+impl CoordinatedWalCheckpointMetrics {
+    pub(crate) fn record_dirty_bytes(&self, delta: u64) -> u64 {
+        let mut current = self.dirty_bytes_since_backfill.load(Ordering::Relaxed);
+        loop {
+            let next = current.saturating_add(delta);
+            match self.dirty_bytes_since_backfill.compare_exchange_weak(
+                current,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return next,
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
+    pub(crate) fn note_full_backfill(&self, wal_bytes: u64) {
+        self.last_backfilled_wal_bytes.store(wal_bytes, Ordering::Relaxed);
+        self.dirty_bytes_since_backfill.store(0, Ordering::Relaxed);
+    }
+
+    pub(crate) fn note_truncated(&self) {
+        self.last_backfilled_wal_bytes.store(0, Ordering::Relaxed);
+        self.dirty_bytes_since_backfill.store(0, Ordering::Relaxed);
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(crate) fn snapshot(
+        &self,
+        writer_busy_timeout_ms: Option<i64>,
+    ) -> CoordinatedWalCheckpointStats {
+        CoordinatedWalCheckpointStats {
+            post_drain_passive_runs: self.post_drain_passive_runs.load(Ordering::Relaxed),
+            post_drain_restart_runs: self.post_drain_restart_runs.load(Ordering::Relaxed),
+            post_drain_restart_busy_runs: self.post_drain_restart_busy_runs.load(Ordering::Relaxed),
+            bulk_ingest_passive_runs: self.bulk_ingest_passive_runs.load(Ordering::Relaxed),
+            last_backfilled_wal_bytes: self.last_backfilled_wal_bytes.load(Ordering::Relaxed),
+            dirty_bytes_since_backfill: self.dirty_bytes_since_backfill.load(Ordering::Relaxed),
+            writer_busy_timeout_ms,
+        }
+    }
+}
+
+/// Test-only snapshot of coordinated WAL checkpoint counters and current writer
+/// `PRAGMA busy_timeout` (`ADR-0.8.38 #109`, Slice 50).
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CoordinatedWalCheckpointStats {
+    pub post_drain_passive_runs: u64,
+    pub post_drain_restart_runs: u64,
+    pub post_drain_restart_busy_runs: u64,
+    pub bulk_ingest_passive_runs: u64,
+    pub last_backfilled_wal_bytes: u64,
+    pub dirty_bytes_since_backfill: u64,
+    pub writer_busy_timeout_ms: Option<i64>,
+}
+
+fn emit_post_drain_wal_checkpoint_debug(
+    mode: &'static str,
+    busy: u32,
+    log_frames: u32,
+    checkpointed_frames: u32,
+    elapsed_us: u64,
+) {
+    tracing::debug!(
+        target: "fathomdb::wal_checkpoint",
+        trigger = "post_drain",
+        mode,
+        busy,
+        log_frames,
+        checkpointed_frames,
+        elapsed_us,
+    );
+}
+
+fn emit_bulk_ingest_wal_checkpoint_debug(
+    wal_bytes_before: u64,
+    busy: u32,
+    log_frames: u32,
+    checkpointed_frames: u32,
+    elapsed_us: u64,
+) {
+    tracing::debug!(
+        target: "fathomdb::wal_checkpoint",
+        trigger = "bulk_ingest",
+        mode = "passive",
+        wal_bytes_before,
+        busy,
+        log_frames,
+        checkpointed_frames,
+        elapsed_us,
+    );
+}
+
+fn emit_wal_checkpoint_skip_debug(
+    trigger: &'static str,
+    skipped: &'static str,
+    wal_bytes_before: Option<u64>,
+) {
+    tracing::debug!(
+        target: "fathomdb::wal_checkpoint",
+        trigger,
+        skipped,
+        wal_bytes_before,
+    );
+}
+
+impl Engine {
+    /// Bounded non-blocking acquisition of `self.connection` via `try_lock()`.
+    ///
+    /// Never calls blocking `.lock()`, so a concurrent writer holding the mutex
+    /// cannot stall `drain(timeout_ms)`. A tiny bounded retry absorbs transient
+    /// sub-millisecond polls by `fathomdb-physical-cleanup` (`physical_erasure::active`)
+    /// that wake up right as `wait_for_idle` releases `self.connection`.
+    fn try_lock_writer_bounded(
+        &self,
+        max_wait: Duration,
+    ) -> Option<std::sync::MutexGuard<'_, Option<Connection>>> {
+        let deadline = Instant::now() + max_wait;
+        let mut attempts = 0u32;
+        loop {
+            match self.connection.try_lock() {
+                Ok(guard) => return Some(guard),
+                Err(std::sync::TryLockError::Poisoned(_)) => return None,
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    let now = Instant::now();
+                    if now >= deadline || self.closed.load(Ordering::SeqCst) {
+                        return None;
+                    }
+                    attempts += 1;
+                    if attempts <= 2 {
+                        thread::yield_now();
+                    } else {
+                        thread::sleep(
+                            Duration::from_millis(1).min(deadline.saturating_duration_since(now)),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Coordinated post-`drain()` WAL checkpoint (`ADR-0.8.38 #109`, Slice 50).
+    ///
+    /// Runs non-blocking `PASSIVE` and, when completely unpinned above
+    /// [`POST_DRAIN_WAL_RESTART_THRESHOLD_FRAMES`] with remaining drain budget,
+    /// attempts one `busy_timeout(0)` `RESTART` checkpoint with RAII
+    /// `busy_timeout` restoration. Never fails `drain()`, never blocks on the
+    /// writer mutex, and never touches `self.wal_attribution`.
+    pub(crate) fn coordinate_post_drain_wal_checkpoint(&self, timeout_ms: u64, started: Instant) {
+        if self.closed.load(Ordering::SeqCst)
+            || self.is_readonly
+            || self.resolved_config.wal_replication_mode != WalReplicationMode::Standard
+            || timeout_ms == 0
+        {
+            return;
+        }
+        let remaining = Duration::from_millis(timeout_ms).saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return;
+        }
+        let Some(guard) = self.try_lock_writer_bounded(remaining.min(Duration::from_millis(25)))
+        else {
+            emit_wal_checkpoint_skip_debug("post_drain", "writer_busy", None);
+            return;
+        };
+        let Some(conn) = guard.as_ref() else {
+            emit_wal_checkpoint_skip_debug("post_drain", "writer_closing", None);
+            return;
+        };
+
+        let passive_started = Instant::now();
+        let (busy, log_frames, checkpointed_frames) =
+            run_wal_checkpoint_passive_raw(conn).unwrap_or((1, 0, 0));
+        let passive_elapsed_us =
+            u64::try_from(passive_started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        self.coordinated_wal_checkpoints.post_drain_passive_runs.fetch_add(1, Ordering::Relaxed);
+        if busy == 0 && checkpointed_frames == log_frames {
+            if let Ok((wal_bytes, _)) = crate::status::stat_wal_sidecar(&self.path) {
+                self.coordinated_wal_checkpoints.note_full_backfill(wal_bytes);
+            }
+        }
+        emit_post_drain_wal_checkpoint_debug(
+            "passive",
+            busy,
+            log_frames,
+            checkpointed_frames,
+            passive_elapsed_us,
+        );
+
+        // Step 2: unpinned-only `busy_timeout(0)` `RESTART` escalation.
+        if busy != 0
+            || checkpointed_frames != log_frames
+            || log_frames <= POST_DRAIN_WAL_RESTART_THRESHOLD_FRAMES
+            || Duration::from_millis(timeout_ms).saturating_sub(started.elapsed()).is_zero()
+        {
+            return;
+        }
+
+        let previous_ms: i64 = match crate::connection_runtime::internal_debt_probe(|| {
+            conn.query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+        }) {
+            Ok(v) => v,
+            Err(_) => return,
+        };
+        let restore_ms = u64::try_from(previous_ms.max(0)).unwrap_or(0);
+        let _restore_guard = BusyTimeoutRestoreGuard { conn, restore_ms };
+        if crate::connection_runtime::internal_debt_probe(|| conn.busy_timeout(Duration::ZERO))
+            .is_err()
+        {
+            return;
+        }
+
+        let restart_started = Instant::now();
+        let (restart_busy, restart_log, restart_ckpt) =
+            match crate::connection_runtime::internal_debt_probe(|| {
+                conn.query_row("PRAGMA wal_checkpoint(RESTART)", [], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+                })
+            }) {
+                Ok((b, l, c)) => (b.max(0) as u32, l.max(0) as u32, c.max(0) as u32),
+                Err(rusqlite::Error::SqliteFailure(err, _))
+                    if err.code == rusqlite::ErrorCode::DatabaseBusy
+                        || err.code == rusqlite::ErrorCode::DatabaseLocked =>
+                {
+                    (1, 0, 0)
+                }
+                Err(_) => (1, 0, 0),
+            };
+        let restart_elapsed_us =
+            u64::try_from(restart_started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        self.coordinated_wal_checkpoints.post_drain_restart_runs.fetch_add(1, Ordering::Relaxed);
+        if restart_busy != 0 {
+            self.coordinated_wal_checkpoints
+                .post_drain_restart_busy_runs
+                .fetch_add(1, Ordering::Relaxed);
+        } else if let Ok((wal_bytes, _)) = crate::status::stat_wal_sidecar(&self.path) {
+            self.coordinated_wal_checkpoints.note_full_backfill(wal_bytes);
+        }
+        emit_post_drain_wal_checkpoint_debug(
+            "restart",
+            restart_busy,
+            restart_log,
+            restart_ckpt,
+            restart_elapsed_us,
+        );
+    }
+
+    /// Outer-loop bulk-ingest `PASSIVE` checkpoint (`ADR-0.8.38 #109`, Slice 50).
+    ///
+    /// Called strictly from outer batch loops (`ingest_with_extractor` /
+    /// `consolidate_with_provider`) after commit and writer-mutex release, never
+    /// inside `Engine::write()`. Guards against post-high-water per-batch
+    /// `fsync` storms using `last_backfilled_wal_bytes` and
+    /// `dirty_bytes_since_backfill`.
+    pub(crate) fn coordinate_bulk_ingest_wal_checkpoint(&self, estimated_batch_bytes: u64) {
+        if self.closed.load(Ordering::SeqCst)
+            || self.is_readonly
+            || self.resolved_config.wal_replication_mode != WalReplicationMode::Standard
+        {
+            return;
+        }
+        let dirty_bytes =
+            self.coordinated_wal_checkpoints.record_dirty_bytes(estimated_batch_bytes);
+        let (wal_bytes, wal_exists) = match crate::status::stat_wal_sidecar(&self.path) {
+            Ok(pair) => pair,
+            Err(_) => return,
+        };
+        if !wal_exists || wal_bytes < BULK_INGEST_WAL_CHECKPOINT_THRESHOLD_BYTES {
+            return;
+        }
+        let last_backfilled =
+            self.coordinated_wal_checkpoints.last_backfilled_wal_bytes.load(Ordering::Relaxed);
+        if wal_bytes <= last_backfilled && dirty_bytes < BULK_INGEST_WAL_CHECKPOINT_THRESHOLD_BYTES
+        {
+            return;
+        }
+        let Some(guard) = self.try_lock_writer_bounded(Duration::from_millis(5)) else {
+            emit_wal_checkpoint_skip_debug("bulk_ingest", "writer_busy", Some(wal_bytes));
+            return;
+        };
+        let Some(conn) = guard.as_ref() else {
+            return;
+        };
+
+        let started = Instant::now();
+        let (busy, log_frames, checkpointed_frames) =
+            run_wal_checkpoint_passive_raw(conn).unwrap_or((1, 0, 0));
+        let elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        self.coordinated_wal_checkpoints.bulk_ingest_passive_runs.fetch_add(1, Ordering::Relaxed);
+        if busy == 0 && checkpointed_frames == log_frames {
+            let current_wal_bytes =
+                crate::status::stat_wal_sidecar(&self.path).map(|(b, _)| b).unwrap_or(wal_bytes);
+            self.coordinated_wal_checkpoints.note_full_backfill(current_wal_bytes);
+        }
+        emit_bulk_ingest_wal_checkpoint_debug(
+            wal_bytes,
+            busy,
+            log_frames,
+            checkpointed_frames,
+            elapsed_us,
+        );
+    }
+
+    /// Return a test-only snapshot of coordinated WAL checkpoint counters and
+    /// the writer connection's current `PRAGMA busy_timeout` in milliseconds.
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub fn coordinated_wal_checkpoint_stats_for_test(&self) -> CoordinatedWalCheckpointStats {
+        let writer_busy_timeout_ms = if self.closed.load(Ordering::SeqCst) {
+            None
+        } else {
+            self.connection.try_lock().ok().and_then(|guard| {
+                guard.as_ref().and_then(|conn| {
+                    crate::connection_runtime::internal_debt_probe(|| {
+                        conn.query_row("PRAGMA busy_timeout", [], |row| row.get::<_, i64>(0))
+                    })
+                    .ok()
+                })
+            })
+        };
+        self.coordinated_wal_checkpoints.snapshot(writer_busy_timeout_ms)
     }
 }

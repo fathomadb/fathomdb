@@ -1,6 +1,6 @@
 ---
 title: Open, Configuration & Runtime Admission Contract
-date: 2026-12-19
+date: 2026-12-20
 target_release: 0.8.38
 desc: Cross-language open boundary, open_readonly, EngineConfig, ScopePolicy, SyncMode, embedder/CUDA admission, OpenReport, and visibility state
 blast_radius: fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-mcp
@@ -67,7 +67,7 @@ immutable snapshot of requested open settings.
 | `provenance_row_cap` / `provenanceRowCap` | `0..=2^53-1`; `1_000_000` | Retained provenance cap after write/actuate commits (`0` disables retention). |
 | `slow_threshold_ms` / `slowThresholdMs` | `0..=2^53-1`; `100` ms | Slow-operation/SQLite telemetry threshold (`>` threshold; `0` logs every positive duration). |
 | `sync_mode` / `syncMode` | `Normal` \| `Full`; default `Normal` | Per-handle `PRAGMA synchronous = NORMAL` (`1`) or `FULL` (`2`, per-commit WAL `fsync`, [`ADR-0.8.32 #101`](../../adr/ADR-0.8.32-durability-sync-mode-and-power-loss-oracle.md)). Not persisted on disk. |
-| `wal_replication_mode` / `walReplicationMode` | `Standard` \| `ExternalLitestream`; default `Standard` | Per-handle WAL checkpoint coordination mode ([`ADR-0.8.38 #109`](../../adr/ADR-0.8.38-wal-checkpoint-and-stage1-replication.md)). `ExternalLitestream` executes `PRAGMA wal_autocheckpoint = 0` on the writer and every runtime/projection connection, retains Option 2 SQLite close-checkpoint semantics (`NO_CKPT_ON_CLOSE = 0`, zero `PERSIST_WAL`), keeps `Engine::compact` `PASSIVE`-only, and fails closed (`InvalidArgument` / `ExternalLitestreamRequiresExplicitMaintenance`, zero sidecars created, pre-CUDA and pre-embedder) unless the store is created or persisted with `PhysicalErasurePolicy::ExplicitMaintenance`. Not persisted on disk. |
+| `wal_replication_mode` / `walReplicationMode` | `Standard` \| `ExternalLitestream`; default `Standard` | Per-handle WAL checkpoint coordination mode ([`ADR-0.8.38 #109`](../../adr/ADR-0.8.38-wal-checkpoint-and-stage1-replication.md)). `Standard` explicitly sets `PRAGMA wal_autocheckpoint = 1000` on the writer and every runtime/projection connection and enables non-blocking coordinated post-`drain()` (`PASSIVE` + unpinned `busy_timeout(0)` `RESTART` above `1,000` frames) and outer-loop bulk-ingest `PASSIVE` checkpoints. `ExternalLitestream` executes `PRAGMA wal_autocheckpoint = 0` on the writer and every runtime/projection connection, suppresses coordinated post-`drain()` and bulk-ingest checkpoints, retains Option 2 SQLite close-checkpoint semantics (`NO_CKPT_ON_CLOSE = 0`, zero `PERSIST_WAL`), keeps `Engine::compact` `PASSIVE`-only, and fails closed (`InvalidArgument` / `ExternalLitestreamRequiresExplicitMaintenance`, zero sidecars created, pre-CUDA and pre-embedder) unless the store is created or persisted with `PhysicalErasurePolicy::ExplicitMaintenance`. Not persisted on disk. |
 | `scope_policy` / `scopePolicy` | `Unscoped` \| `Scoped { read, write? }`; default `Unscoped` | Caller scope isolation (`S39-COMPOSITE`, [`ADR-0.8.32 #102`](../../adr/ADR-0.8.32-caller-scope-isolation.md)). |
 | `physical_erasure_policy` / `physicalErasurePolicy` | `Autonomous` \| `ExplicitMaintenance`; default `Autonomous` on fresh DB | Persisted in store; omitted honors stored policy on reopen; explicit conflict refuses open. |
 | `query_stop_words` / `queryStopWords` | optional `QueryStopWords` (`{ base: "fathomdb" \| "none", extra, keep }`) | Open-only exact pre-stemming stop-word configuration; effective hash reported in `OpenReport`/traces. |
@@ -176,10 +176,28 @@ Decision: [`ADR-0.8.38 #109`](../../adr/ADR-0.8.38-wal-checkpoint-and-stage1-rep
 
 - **`WalReplicationMode` (`Standard` | `ExternalLitestream`, default `Standard`):**
   - Per-handle runtime configuration (not persisted on disk).
+  - Under `Standard`, FathomDB explicitly executes `PRAGMA wal_autocheckpoint = 1000`
+    immediately after `PRAGMA journal_mode = WAL` on the writer connection AND
+    on every runtime/projection connection (`ProjectionDispatcher`,
+    `ProjectionWorker`, `RuntimeProbe`).
+  - **Cross-language `drain(timeout)` coordinated checkpoint contract (Rust /
+    `fathomdb-sdk` / Python / TypeScript):** On writable handles in `Standard`
+    mode with a positive timeout (`timeout_ms > 0` / `timeout_s > 0` /
+    `timeoutMs > 0`), after projection drain succeeds within budget, `drain`
+    executes a non-blocking `PRAGMA wal_checkpoint(PASSIVE)` and — if completely
+    unpinned (`busy == 0 && checkpointed_frames == log_frames`),
+    `log_frames > 1_000`, and remaining drain budget is non-zero — attempts one
+    `busy_timeout(0)` `PRAGMA wal_checkpoint(RESTART)` with symmetric
+    `busy_timeout` restoration. Checkpointing is skipped with zero SQLite locks
+    whenever `timeout == 0` (including Python's default `drain(timeout_s=0)`
+    readiness poll), on `open_readonly` handles, or under `ExternalLitestream`.
+    Busy or lock contention during the coordinated checkpoint never fails a
+    completed `drain()`.
   - Under `ExternalLitestream`, FathomDB executes `PRAGMA wal_autocheckpoint = 0`
     immediately after `PRAGMA journal_mode = WAL` on the writer connection AND
     on every runtime/projection connection (`ProjectionDispatcher`,
-    `ProjectionWorker`, and projection commit connections), preventing
+    `ProjectionWorker`, and projection commit connections), and suppresses
+    coordinated post-`drain()` and bulk-ingest checkpoints, preventing
     unsolicited auto-checkpoints from racing with an external WAL shipper.
   - **Option 2 close-checkpoint semantics (`seq-448`):** FathomDB retains
     SQLite's default close behavior (`NO_CKPT_ON_CLOSE = 0`, zero

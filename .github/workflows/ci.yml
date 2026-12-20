@@ -2035,7 +2035,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          cargo test --locked -p fathomdb-engine --features operator --test slice20_open_readonly_locking --test durability_open_path --test slice40_day2_ops --test slice40_stage1_replication_gdpr -- --nocapture
+          cargo test --locked -p fathomdb-engine --features "operator test-hooks" --test slice20_open_readonly_locking --test durability_open_path --test slice40_day2_ops --test slice40_stage1_replication_gdpr --test slice50_coordinated_wal_checkpoints -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p fathomdb-mcp --test probe_3b_readonly_coexistence -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -2346,7 +2346,7 @@ jobs:
         if: startsWith(matrix.label, 'darwin-')
         shell: bash
         run: |
-          cargo test --locked -p fathomdb-engine --features operator --test slice20_open_readonly_locking --test durability_open_path --test slice40_day2_ops --test slice40_stage1_replication_gdpr -- --nocapture
+          cargo test --locked -p fathomdb-engine --features "operator test-hooks" --test slice20_open_readonly_locking --test durability_open_path --test slice40_day2_ops --test slice40_stage1_replication_gdpr --test slice50_coordinated_wal_checkpoints -- --nocapture
           cargo test --locked -p fathomdb-mcp --test probe_3b_readonly_coexistence -- --nocapture
       - name: Write exact-candidate native artifact receipt
         shell: bash

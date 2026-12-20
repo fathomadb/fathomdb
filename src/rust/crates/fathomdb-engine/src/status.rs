@@ -33,7 +33,7 @@ fn wal_sidecar_path(db_path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-fn stat_wal_sidecar(db_path: &Path) -> Result<(u64, bool), EngineError> {
+pub(crate) fn stat_wal_sidecar(db_path: &Path) -> Result<(u64, bool), EngineError> {
     let wal_path = wal_sidecar_path(db_path);
     match std::fs::symlink_metadata(&wal_path) {
         Ok(meta) => {

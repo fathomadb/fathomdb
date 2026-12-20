@@ -219,6 +219,7 @@ field binding_native_state_observations root
 field close_lock root
 field closed root
 field connection root
+field coordinated_wal_checkpoints wal_runtime
 field counters root
 field embed_dispatch embed_dispatch
 field erasure_before_primary_lock_hook root
@@ -327,6 +328,10 @@ unparsed-macro properties::tests <module> proptest 717aea22ff638526
 unparsed-macro query_vector::tests <module> proptest 5066845d92f59017
 unparsed-macro unit_tests::write_and_visibility_tests <module> proptest 63b596e64e50b5bf
 unparsed-macro unit_tests::visibility_coalescing_tests <module> proptest::proptest e248e1679fc0f020
+# Structured tracing::debug! telemetry for Slice 50 coordinated WAL checkpoints (primitive fields only; zero internal module dependencies).
+unparsed-macro wal_runtime emit_post_drain_wal_checkpoint_debug tracing::debug 3e87dbe27c3fc80a
+unparsed-macro wal_runtime emit_bulk_ingest_wal_checkpoint_debug tracing::debug cdb677b4d75a8f2a
+unparsed-macro wal_runtime emit_wal_checkpoint_skip_debug tracing::debug c90c9bc2d7e671c8
 
 reported slice30_observer
 reported slice30_observer::transport_tests

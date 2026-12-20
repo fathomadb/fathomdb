@@ -95,6 +95,6 @@ Reviewed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.38:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 50** (`COORDINATED-WAL-CHECKPOINTS`) — Explicit wal_autocheckpoint and coordinated post-drain/bulk-ingest WAL checkpoint bounds safe under open_readonly and Litestream
+**IMMEDIATE NEXT: Slice 55** (`ALMOST-ESCAPE-HUNT`) — Pre-tag adversarial almost-escape-hunt hardening pass across multi-process locks, 2-core concurrency, backup/erasure faults, and cross-OS semantics
 
-**Remaining ladder:** 50 → 55 → 56 → 57 → 60.<!-- END GENERATED release-state:0.8.38:plan-immediate-next -->
+**Remaining ladder:** 55 → 56 → 57 → 60.<!-- END GENERATED release-state:0.8.38:plan-immediate-next -->

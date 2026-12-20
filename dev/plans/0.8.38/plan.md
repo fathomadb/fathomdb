@@ -96,6 +96,6 @@ Reviewed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.38:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 57** (`REAL-WORLD-E2E-CHAOS-SOAK`) — Black-box polyglot + full fathomdb-mcp (RO/RW/hosted stdio) E2E covering 95% everyday ingest/serve/agent workloads, Stage 1 replication + GDPR runbook, SIGKILL/2-core chaos, 3 QEMU/KVM dm-flakey power-loss cases, and sustained soak, fixing verified defects
+**IMMEDIATE NEXT: Slice 60** (`QUALIFICATION-DOCS-AND-PREPUBLISH`) — Public docs sync, version-pin audit, full local + AGENT_LONG + cross-OS CI qualification, and pre-publish hold awaiting owner authorization
 
-**Remaining ladder:** 57 → 60.<!-- END GENERATED release-state:0.8.38:plan-immediate-next -->
+**Remaining ladder:** 60.<!-- END GENERATED release-state:0.8.38:plan-immediate-next -->

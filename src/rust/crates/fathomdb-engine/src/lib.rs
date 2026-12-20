@@ -669,7 +669,7 @@ pub struct Engine {
     wal_attribution: Arc<WalAttributionCollector>,
     /// Slice 50 (`ADR-0.8.38 #109`) — internal counters and high-water
     /// watermarks for coordinated post-drain and bulk-ingest WAL checkpoints.
-    coordinated_wal_checkpoints: wal_runtime::CoordinatedWalCheckpointMetrics,
+    coordinated_wal_checkpoints: Arc<wal_runtime::CoordinatedWalCheckpointMetrics>,
     /// Slice 65 Fix-N: test-only audited inventory of every live Engine-owned
     /// SQLite connection. It is absent from production and binding builds.
     #[cfg(any(test, feature = "test-hooks"))]

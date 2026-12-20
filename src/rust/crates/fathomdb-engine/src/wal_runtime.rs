@@ -1235,7 +1235,7 @@ impl Engine {
         }
         let last_backfilled =
             self.coordinated_wal_checkpoints.last_backfilled_wal_bytes.load(Ordering::Relaxed);
-        if wal_bytes <= last_backfilled && dirty_bytes < BULK_INGEST_WAL_CHECKPOINT_THRESHOLD_BYTES
+        if wal_bytes == last_backfilled && dirty_bytes < BULK_INGEST_WAL_CHECKPOINT_THRESHOLD_BYTES
         {
             return;
         }
@@ -1266,6 +1266,12 @@ impl Engine {
         );
     }
 
+    pub(crate) fn coordinated_wal_checkpoints_handle(
+        &self,
+    ) -> Arc<CoordinatedWalCheckpointMetrics> {
+        Arc::clone(&self.coordinated_wal_checkpoints)
+    }
+
     /// Return a test-only snapshot of coordinated WAL checkpoint counters and
     /// the writer connection's current `PRAGMA busy_timeout` in milliseconds.
     #[cfg(any(test, feature = "test-hooks"))]
@@ -1284,5 +1290,74 @@ impl Engine {
             })
         };
         self.coordinated_wal_checkpoints.snapshot(writer_busy_timeout_ms)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coordinated_wal_checkpoint_stale_watermark_self_heals_and_note_truncated_resets() {
+        let metrics = CoordinatedWalCheckpointMetrics::default();
+        metrics.note_full_backfill(8 * 1024 * 1024);
+        assert_eq!(metrics.record_dirty_bytes(1024), 1024);
+        metrics.note_truncated();
+        assert_eq!(metrics.last_backfilled_wal_bytes.load(Ordering::Relaxed), 0);
+        assert_eq!(metrics.dirty_bytes_since_backfill.load(Ordering::Relaxed), 0);
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = dir.path().join("stale-watermark.sqlite");
+        let cfg = EngineConfig { scheduler_runtime_threads: Some(1), ..EngineConfig::default() };
+        let engine = Engine::open_with_choice_and_config(&db, EmbedderChoice::None, cfg)
+            .expect("open Standard")
+            .engine;
+
+        // Grow -wal past BULK_INGEST_WAL_CHECKPOINT_THRESHOLD_BYTES without calling drain().
+        let pad = "w".repeat(32 * 1024);
+        let mut idx = 0usize;
+        let wal_bytes = loop {
+            let batch: Vec<PreparedWrite> = (0..16)
+                .map(|j| {
+                    idx += 1;
+                    PreparedWrite::Node {
+                        kind: "doc".to_string(),
+                        body: format!("stale-{idx}-{j} {pad}"),
+                        source_id: SourceId::new("s50-unit").unwrap(),
+                        logical_id: Some(format!("stale-{idx}-{j}")),
+                        state: InitialState::Active,
+                        reason: None,
+                        valid_from: None,
+                        valid_until: None,
+                        properties: None,
+                    }
+                })
+                .collect();
+            engine.write(&batch).expect("write batch");
+            let (bytes, exists) = crate::status::stat_wal_sidecar(&engine.path).unwrap();
+            if exists && bytes >= BULK_INGEST_WAL_CHECKPOINT_THRESHOLD_BYTES {
+                break bytes;
+            }
+            assert!(idx < 2_000, "WAL failed to cross threshold");
+        };
+
+        // Simulate a stale pre-truncate high-water mark strictly larger than current wal_bytes.
+        let stale_high_water = wal_bytes + 8 * 1024 * 1024;
+        engine.coordinated_wal_checkpoints.note_full_backfill(stale_high_water);
+
+        // Even a small dirty batch must self-heal when wal_bytes < last_backfilled_wal_bytes.
+        engine.coordinate_bulk_ingest_wal_checkpoint(512);
+        let stats_healed = engine.coordinated_wal_checkpoint_stats_for_test();
+        assert_eq!(stats_healed.bulk_ingest_passive_runs, 1);
+        assert_eq!(stats_healed.last_backfilled_wal_bytes, wal_bytes);
+        assert_eq!(stats_healed.dirty_bytes_since_backfill, 0);
+
+        // Once healed (wal_bytes == last_backfilled), another small batch is storm-guarded.
+        engine.coordinate_bulk_ingest_wal_checkpoint(512);
+        let stats_guarded = engine.coordinated_wal_checkpoint_stats_for_test();
+        assert_eq!(stats_guarded.bulk_ingest_passive_runs, 1);
+        assert_eq!(stats_guarded.dirty_bytes_since_backfill, 512);
+
+        engine.close().expect("close");
     }
 }

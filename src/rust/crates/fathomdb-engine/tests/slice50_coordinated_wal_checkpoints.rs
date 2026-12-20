@@ -28,10 +28,12 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
+use fathomdb_engine::lifecycle::{Event, ProfileRecord, SlowStatement, Subscriber};
 use fathomdb_engine::{
     ConsolidateAxis, CoordinatedWalCheckpointStats, EmbedderChoice, Engine, EngineConfig,
     ExtractDocument, InitialState, PhysicalErasurePolicy, PreparedWrite, ReadView, SourceId,
@@ -72,11 +74,20 @@ fn immutable_sqlite_uri(path: &Path) -> String {
 /// Copy `main.sqlite` alone (without `-wal` or `-shm`) into a fresh temp file
 /// and open it with `?immutable=1` so SQLite reads ONLY pages already
 /// checkpointed into `main.sqlite`.
+///
+/// Uses streaming `File::open` + `File::create` + `std::io::copy` rather than
+/// `fs::copy` so Windows `IoCheckShareAccess` succeeds alongside SQLite's live
+/// `GENERIC_WRITE` writer handle (avoiding Win32 `CopyFileExW` sharing violations).
 fn open_main_copy_immutable(src_db: &Path, copy_path: &Path) -> Connection {
     if copy_path.exists() {
         let _ = fs::remove_file(copy_path);
     }
-    fs::copy(src_db, copy_path).expect("copy main.sqlite alone for immutable oracle");
+    let mut src = fs::File::open(src_db).expect("open main.sqlite for immutable copy");
+    let mut dst = fs::File::create(copy_path).expect("create immutable copy target");
+    std::io::copy(&mut src, &mut dst).expect("stream-copy main.sqlite alone for immutable oracle");
+    dst.flush().expect("flush immutable copy");
+    drop(dst);
+    drop(src);
     let uri = immutable_sqlite_uri(copy_path);
     Connection::open_with_flags(
         uri,
@@ -646,6 +657,48 @@ fn s50_post_drain_early_return_no_embedder_zero_wal_attribution_pollution() {
 //         RESTART escalation & symmetric busy_timeout save/restore
 // ---------------------------------------------------------------------------
 
+#[derive(Default)]
+struct CheckpointPragmaSubscriber {
+    profile_count: AtomicU64,
+    slow_statements: Mutex<Vec<String>>,
+}
+
+impl CheckpointPragmaSubscriber {
+    fn reset(&self) {
+        self.profile_count.store(0, Ordering::SeqCst);
+        self.slow_statements.lock().unwrap().clear();
+    }
+
+    fn profile_count(&self) -> u64 {
+        self.profile_count.load(Ordering::SeqCst)
+    }
+
+    fn checkpoint_slow_statements(&self) -> Vec<String> {
+        self.slow_statements
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|sql| {
+                let lower = sql.to_ascii_lowercase();
+                lower.contains("wal_checkpoint") || lower.contains("busy_timeout")
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+impl Subscriber for CheckpointPragmaSubscriber {
+    fn on_event(&self, _event: &Event) {}
+
+    fn on_profile(&self, _record: &ProfileRecord) {
+        self.profile_count.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn on_slow_statement(&self, signal: &SlowStatement) {
+        self.slow_statements.lock().unwrap().push(signal.statement.clone());
+    }
+}
+
 #[test]
 fn s50_post_drain_restart_escalation_and_busy_timeout_symmetry() {
     let dir = TempDir::new().unwrap();
@@ -656,20 +709,27 @@ fn s50_post_drain_restart_escalation_and_busy_timeout_symmetry() {
         .expect("open Standard for RESTART test")
         .engine;
 
-    // Set a distinct non-zero busy_timeout (2,500 ms) so symmetry restoration is falsifiable.
+    // Set a distinct non-zero busy_timeout (3,500 ms) so symmetry restoration and
+    // busy_timeout(0) non-blocking yield (< 2,000 ms vs >= 3,500 ms) are falsifiable.
     engine
-        .execute_for_test("PRAGMA busy_timeout = 2500;")
+        .execute_for_test("PRAGMA busy_timeout = 3500;")
         .expect("set distinct writer busy_timeout");
     assert_eq!(
         engine.coordinated_wal_checkpoint_stats_for_test().writer_busy_timeout_ms,
-        Some(2_500)
+        Some(3_500)
     );
 
     engine.write(&[node_write("seed-0", "seed row", "s50-seed")]).expect("seed write");
     engine.drain(5_000).expect("seed drain");
     let baseline = engine.coordinated_wal_checkpoint_stats_for_test();
     assert_eq!(baseline.post_drain_restart_runs, 0);
-    assert_eq!(baseline.writer_busy_timeout_ms, Some(2_500));
+    assert_eq!(baseline.writer_busy_timeout_ms, Some(3_500));
+
+    // Attach a lifecycle::Subscriber with profiling enabled and slow_threshold_ms = 0
+    // to prove internal_debt_probe suppresses all housekeeping checkpoint PRAGMAs
+    // (PASSIVE, busy_timeout save/zero/restore, RESTART) from ProfileRecord and SlowStatement.
+    let subscriber = Arc::new(CheckpointPragmaSubscriber::default());
+    let _subscription = engine.subscribe(subscriber.clone());
 
     // Step A: Early reader R1 pins WAL at an early frame while writer commits > 1,200 frames.
     let r1 = open_ro_pin_connection(&db);
@@ -708,24 +768,48 @@ fn s50_post_drain_restart_escalation_and_busy_timeout_symmetry() {
     );
     assert_eq!(
         stats_a.writer_busy_timeout_ms,
-        Some(2_500),
+        Some(3_500),
         "Step A must leave writer busy_timeout unchanged"
+    );
+
+    // Measure baseline ProfileRecord count emitted by drain(0) (projection readiness check only,
+    // zero checkpoint PRAGMAs) under profiling=true and slow_threshold_ms=0.
+    engine.set_slow_threshold_ms(0).expect("set slow_threshold_ms=0");
+    engine.set_profiling(true).expect("enable profiling");
+    subscriber.reset();
+    engine.drain(0).expect("baseline drain(0) for internal_debt_probe oracle");
+    let baseline_drain_profiles = subscriber.profile_count();
+    assert!(
+        subscriber.checkpoint_slow_statements().is_empty(),
+        "baseline drain(0) unexpectedly emitted checkpoint slow statements"
     );
 
     // Step B: While R1 still holds nBackfill < mxFrame, start tail reader R2 at mxFrame,
     // then release R1. Now PASSIVE backfills 100% (checkpointed == log > 1,000),
-    // escalates to busy_timeout(0) RESTART, collides with R2, yields busy=1 in << 500 ms,
-    // does not fail drain(), and symmetrically restores busy_timeout = 2,500 ms!
+    // escalates to busy_timeout(0) RESTART, collides with R2, yields busy=1 in < 2,000 ms
+    // (strictly below the 3,500 ms busy_timeout), does not fail drain(), and symmetrically
+    // restores busy_timeout = 3,500 ms!
     let r2 = open_ro_pin_connection(&db);
     r1.execute_batch("COMMIT;").expect("release R1");
     drop(r1);
 
+    subscriber.reset();
     let step_b_start = Instant::now();
     engine.drain(5_000).expect("Step B drain against tail-pinned R2 must succeed");
     let step_b_elapsed = step_b_start.elapsed();
+    let step_b_profiles = subscriber.profile_count();
+    let step_b_ckpt_slow = subscriber.checkpoint_slow_statements();
+    assert_eq!(
+        step_b_profiles, baseline_drain_profiles,
+        "Step B housekeeping checkpoint PRAGMAs (PASSIVE + busy_timeout + RESTART) must emit 0 extra ProfileRecord callbacks (baseline={baseline_drain_profiles}, observed={step_b_profiles})"
+    );
     assert!(
-        step_b_elapsed < Duration::from_millis(500),
-        "Step B busy_timeout(0) RESTART must yield immediately (<< 500 ms), took {step_b_elapsed:?}"
+        step_b_ckpt_slow.is_empty(),
+        "Step B housekeeping checkpoint PRAGMAs must emit 0 SlowStatement callbacks: {step_b_ckpt_slow:?}"
+    );
+    assert!(
+        step_b_elapsed < Duration::from_millis(2_000),
+        "Step B busy_timeout(0) RESTART must yield well below 3,500 ms busy_timeout (< 2,000 ms), took {step_b_elapsed:?}"
     );
     let stats_b = engine.coordinated_wal_checkpoint_stats_for_test();
     assert_eq!(
@@ -738,16 +822,29 @@ fn s50_post_drain_restart_escalation_and_busy_timeout_symmetry() {
     );
     assert_eq!(
         stats_b.writer_busy_timeout_ms,
-        Some(2_500),
+        Some(3_500),
         "Step B must symmetrically restore busy_timeout after busy RESTART"
     );
 
     // Step C: Release R2 -> drain(5_000) completes unpinned RESTART cleanly, restores
-    // busy_timeout, main.sqlite copy contains 100% of rows, and subsequent write restarts at frame 1.
+    // busy_timeout, emits 0 extra ProfileRecord / SlowStatement callbacks for housekeeping
+    // PRAGMAs, main.sqlite copy contains 100% of rows, and subsequent write restarts at frame 1.
     r2.execute_batch("COMMIT;").expect("release R2");
     drop(r2);
 
+    subscriber.reset();
     engine.drain(5_000).expect("Step C unpinned drain");
+    let step_c_profiles = subscriber.profile_count();
+    let step_c_ckpt_slow = subscriber.checkpoint_slow_statements();
+    engine.set_profiling(false).expect("disable profiling");
+    assert_eq!(
+        step_c_profiles, baseline_drain_profiles,
+        "Step C housekeeping checkpoint PRAGMAs (PASSIVE + busy_timeout + clean RESTART) must emit 0 extra ProfileRecord callbacks (baseline={baseline_drain_profiles}, observed={step_c_profiles})"
+    );
+    assert!(
+        step_c_ckpt_slow.is_empty(),
+        "Step C housekeeping checkpoint PRAGMAs must emit 0 SlowStatement callbacks: {step_c_ckpt_slow:?}"
+    );
     let stats_c = engine.coordinated_wal_checkpoint_stats_for_test();
     assert_eq!(
         stats_c.post_drain_restart_runs, 2,
@@ -759,7 +856,7 @@ fn s50_post_drain_restart_escalation_and_busy_timeout_symmetry() {
     );
     assert_eq!(
         stats_c.writer_busy_timeout_ms,
-        Some(2_500),
+        Some(3_500),
         "Step C must symmetrically restore busy_timeout after clean RESTART"
     );
 

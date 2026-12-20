@@ -2687,8 +2687,9 @@ impl Engine {
                         runtime_embedder_identity: embedder_identity,
                         projection_runtime: Arc::new(parts.projection_runtime),
                         wal_attribution,
-                        coordinated_wal_checkpoints:
+                        coordinated_wal_checkpoints: Arc::new(
                             wal_runtime::CoordinatedWalCheckpointMetrics::default(),
+                        ),
                         #[cfg(any(test, feature = "test-hooks"))]
                         managed_connections,
                         #[cfg(any(test, feature = "test-hooks"))]
@@ -3320,7 +3321,8 @@ impl Engine {
                 runtime_embedder_identity: embedder_identity,
                 projection_runtime: Arc::new(projection_runtime),
                 wal_attribution,
-                coordinated_wal_checkpoints: wal_runtime::CoordinatedWalCheckpointMetrics::default(
+                coordinated_wal_checkpoints: Arc::new(
+                    wal_runtime::CoordinatedWalCheckpointMetrics::default(),
                 ),
                 #[cfg(any(test, feature = "test-hooks"))]
                 managed_connections,

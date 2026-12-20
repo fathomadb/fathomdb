@@ -55,6 +55,7 @@ impl PhysicalMaintenance {
         let service = Arc::clone(&engine.physical_service_gate);
         let telemetry = Arc::clone(&engine.telemetry);
         let projections = Arc::clone(&engine.projection_runtime);
+        let wal_checkpoints = engine.coordinated_wal_checkpoints_handle();
         let readers = engine.reader_pool.physical_admission();
         let has_provider = engine.runtime_embedder.is_some();
         let handle = std::thread::Builder::new()
@@ -154,11 +155,13 @@ impl PhysicalMaintenance {
                         if autonomous_unredacted {
                             let checkpoint_timer = metrics.timer("checkpoint");
                             checkpoint(c)?;
+                            wal_checkpoints.note_truncated();
                             drop(checkpoint_timer);
                         }
                         physical_erasure::prepare_redacted(c, &ids)?;
                         let checkpoint_timer = metrics.timer("checkpoint");
                         checkpoint(c)?;
+                        wal_checkpoints.note_truncated();
                         drop(checkpoint_timer);
                         physical_erasure::finalize(c, &ids)?;
                         metrics.complete_lifecycle();

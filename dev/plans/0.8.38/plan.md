@@ -96,6 +96,6 @@ Reviewed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.38:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 56** (`FUZZ-AND-STATEFUL-MODEL-TESTING`) — Structure-aware libFuzzer and stateful proptest/hypothesis campaigns across Stage 1 WAL/GDPR lifecycle, corrupt sidecars, MCP configs/SC-01..SC-11/JSON-RPC/sessions, and CLI/SDK boundaries, fixing verified defects
+**IMMEDIATE NEXT: Slice 57** (`REAL-WORLD-E2E-CHAOS-SOAK`) — Black-box polyglot + full fathomdb-mcp (RO/RW/hosted stdio) E2E covering 95% everyday ingest/serve/agent workloads, Stage 1 replication + GDPR runbook, SIGKILL/2-core chaos, 3 QEMU/KVM dm-flakey power-loss cases, and sustained soak, fixing verified defects
 
-**Remaining ladder:** 56 → 57 → 60.<!-- END GENERATED release-state:0.8.38:plan-immediate-next -->
+**Remaining ladder:** 57 → 60.<!-- END GENERATED release-state:0.8.38:plan-immediate-next -->

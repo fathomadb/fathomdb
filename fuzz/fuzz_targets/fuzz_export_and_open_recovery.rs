@@ -1,7 +1,7 @@
 #![no_main]
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use arbitrary::Unstructured;
@@ -11,6 +11,7 @@ use fathomdb_engine::{
 };
 use libfuzzer_sys::fuzz_target;
 use rusqlite::Connection;
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 struct RecoveryFixture {
@@ -24,9 +25,9 @@ fn fixture() -> &'static Mutex<RecoveryFixture> {
     static FIXTURE: OnceLock<Mutex<RecoveryFixture>> = OnceLock::new();
     FIXTURE.get_or_init(|| {
         let dir = TempDir::new().expect("tempdir for fuzz_export_and_open_recovery");
-        let template_path = dir.path().join("template_schema39.sqlite");
+        let template_path = dir.path().join("template_schema41.sqlite");
         let engine = Engine::open_with_choice(&template_path, EmbedderChoice::None)
-            .expect("bootstrap template schema 39 db")
+            .expect("bootstrap template schema 41 db")
             .engine;
         engine.close().expect("close template engine");
         // Checkpoint to flush WAL cleanly into the main file so template_bytes is self-contained.
@@ -41,11 +42,43 @@ fn fixture() -> &'static Mutex<RecoveryFixture> {
     })
 }
 
-fn cleanup_sidecars(db_path: &std::path::Path) {
+fn cleanup_sidecars(db_path: &Path) {
     let base = db_path.as_os_str().to_string_lossy();
-    for suffix in ["", "-wal", "-shm", "-journal", ".lock"] {
+    for suffix in ["", "-wal", "-shm", "-journal", ".lock", ".rlock"] {
         let p = PathBuf::from(format!("{base}{suffix}"));
         let _ = fs::remove_file(p);
+    }
+}
+
+fn sha256_regular_file(path: &Path) -> Option<[u8; 32]> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    Some(Sha256::digest(&bytes).into())
+}
+
+fn snapshot_hashes(db: &Path) -> [Option<[u8; 32]>; 3] {
+    let base = db.as_os_str().to_string_lossy();
+    [
+        sha256_regular_file(db),
+        sha256_regular_file(&PathBuf::from(format!("{base}-wal"))),
+        sha256_regular_file(&PathBuf::from(format!("{base}-shm"))),
+    ]
+}
+
+fn assert_ro_byte_identity(
+    before: [Option<[u8; 32]>; 3],
+    after: [Option<[u8; 32]>; 3],
+    context: &str,
+) {
+    let empty_sha: [u8; 32] = Sha256::digest(b"").into();
+    assert_eq!(after[0], before[0], "{context}: open_readonly mutated main DB bytes");
+    if before[1].is_some() {
+        assert_eq!(after[1], before[1], "{context}: open_readonly mutated pre-existing -wal bytes");
+    } else if let Some(h) = after[1] {
+        assert_eq!(h, empty_sha, "{context}: open_readonly wrote non-empty bytes to absent -wal");
     }
 }
 
@@ -80,14 +113,18 @@ fuzz_target!(|data: &[u8]| {
             }
         }
         1 => {
-            // Structured semi-valid LogicalExportV1 archive with adversarial fields
-            // (invalid properties JSON, bad row_kind/state, constraint conflicts, bad vectors)
-            // restored against a fresh Schema 39 database.
+            // Structured semi-valid LogicalExportV1 archive with Schema 41 (+ occasional mutated version)
+            // and required `non_canonical_terminal_cursors` so decode & restore actively execute!
             let include_vectors = u.arbitrary().unwrap_or(false);
             let dim = u.int_in_range(1..=4).unwrap_or(4);
+            let schema_version = if u.int_in_range(0..=7).unwrap_or(0) == 0 {
+                u.int_in_range(37..=43u32).unwrap_or(fathomdb_schema::SCHEMA_VERSION)
+            } else {
+                fathomdb_schema::SCHEMA_VERSION
+            };
             let archive_json = serde_json::json!({
                 "format_version": LOGICAL_EXPORT_FORMAT_V1,
-                "schema_version": 39,
+                "schema_version": schema_version,
                 "include_audit": false,
                 "include_vectors": include_vectors,
                 "physical_erasure_policy": "autonomous",
@@ -129,7 +166,8 @@ fuzz_target!(|data: &[u8]| {
                     "source_dependencies": [],
                     "projection_registry": [],
                     "vector_kinds": [],
-                    "commit_timestamps": []
+                    "commit_timestamps": [],
+                    "non_canonical_terminal_cursors": []
                 },
                 "audit": null,
                 "vectors": if include_vectors {
@@ -168,25 +206,20 @@ fuzz_target!(|data: &[u8]| {
             }
         }
         2 => {
-            // Malformed / truncated raw SQLite file or corrupted Schema 39 header/WAL bytes
-            // passed to Engine::open_with_choice. Must return Ok (cleanly closed) or typed Err,
-            // never panic or trigger sanitizer violations.
+            // Malformed / truncated raw SQLite file or corrupted Schema 41 header/WAL bytes
+            // passed to Engine::open_readonly (with AC-024b byte-identity check) and Engine::open_with_choice.
             cleanup_sidecars(&guard.open_db_path);
             let submode = u.int_in_range(0..=2).unwrap_or(0);
             match submode {
                 0 => {
-                    // Pure arbitrary / truncated bytes written directly as the DB file.
                     let rest = &data[1..data.len().min(4096)];
                     let _ = fs::write(&guard.open_db_path, rest);
                 }
                 1 => {
-                    // Truncate valid Schema 39 template at an arbitrary offset.
                     let cut = u.int_in_range(0..=guard.template_bytes.len()).unwrap_or(0);
                     let _ = fs::write(&guard.open_db_path, &guard.template_bytes[..cut]);
                 }
                 _ => {
-                    // Flip up to 4 bytes inside a copy of the Schema 39 template, optionally
-                    // attaching a fuzzed -wal sidecar.
                     let mut buf = guard.template_bytes.clone();
                     let flips = u.int_in_range(1..=4).unwrap_or(1);
                     for _ in 0..flips {
@@ -205,6 +238,14 @@ fuzz_target!(|data: &[u8]| {
                     }
                 }
             }
+            // Read-only probe first: must preserve main & pre-existing -wal bytes (AC-024b).
+            let before = snapshot_hashes(&guard.open_db_path);
+            if let Ok(opened_ro) = Engine::open_readonly(&guard.open_db_path) {
+                let _ = opened_ro.engine.close();
+            }
+            let after = snapshot_hashes(&guard.open_db_path);
+            assert_ro_byte_identity(before, after, "corrupted recovery");
+
             if let Ok(opened) = Engine::open_with_choice(&guard.open_db_path, EmbedderChoice::None)
             {
                 let _ = opened.engine.close();
@@ -212,7 +253,7 @@ fuzz_target!(|data: &[u8]| {
             cleanup_sidecars(&guard.open_db_path);
         }
         _ => {
-            // Targeted recovery metadata corruption inside a valid Schema 39 SQLite container
+            // Targeted recovery metadata corruption inside a valid Schema 41 SQLite container
             // (_fathomdb_open_state, _fathomdb_read_visibility_state, user_version, triggers).
             cleanup_sidecars(&guard.open_db_path);
             if fs::write(&guard.open_db_path, &guard.template_bytes).is_ok() {
@@ -271,6 +312,13 @@ fuzz_target!(|data: &[u8]| {
                         }
                     }
                 }
+                let before = snapshot_hashes(&guard.open_db_path);
+                if let Ok(opened_ro) = Engine::open_readonly(&guard.open_db_path) {
+                    let _ = opened_ro.engine.close();
+                }
+                let after = snapshot_hashes(&guard.open_db_path);
+                assert_ro_byte_identity(before, after, "metadata-corrupted recovery");
+
                 if let Ok(opened) =
                     Engine::open_with_choice(&guard.open_db_path, EmbedderChoice::None)
                 {

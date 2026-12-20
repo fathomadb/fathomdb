@@ -12,15 +12,23 @@ cargo-fuzz = true
 
 [dependencies]
 arbitrary = "1.4.2"
+clap = { version = "4.5", features = ["derive"] }
+fathomdb-cli = { path = "../src/rust/crates/fathomdb-cli" }
 fathomdb-engine = { path = "../src/rust/crates/fathomdb-engine", features = ["operator", "test-hooks"] }
 fathomdb-mcp = { path = "../src/rust/crates/fathomdb-mcp", features = ["test-seams"] }
 fathomdb-query = { path = "../src/rust/crates/fathomdb-query" }
 fathomdb-schema = { path = "../src/rust/crates/fathomdb-schema" }
+fathomdb-sdk = { path = "../src/rust/crates/fathomdb-sdk" }
 libfuzzer-sys = "0.4.13"
+rmcp = { version = "=3.5.1", features = ["client", "transport-async-rw"] }
 rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 serde_json = "1"
 sha2 = "0.11"
 tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [[bin]]
 name = "fuzz_query_filter"
@@ -81,6 +89,41 @@ bench = false
 [[bin]]
 name = "fuzz_integrity_cursor_v1"
 path = "fuzz_targets/fuzz_integrity_cursor_v1.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_stage1_wal_lifecycle"
+path = "fuzz_targets/fuzz_stage1_wal_lifecycle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_readonly_admission_sidecars"
+path = "fuzz_targets/fuzz_readonly_admission_sidecars.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_mcp_config_and_roots"
+path = "fuzz_targets/fuzz_mcp_config_and_roots.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_mcp_session_lifecycle"
+path = "fuzz_targets/fuzz_mcp_session_lifecycle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_cli_doctor_and_config"
+path = "fuzz_targets/fuzz_cli_doctor_and_config.rs"
 test = false
 doc = false
 bench = false

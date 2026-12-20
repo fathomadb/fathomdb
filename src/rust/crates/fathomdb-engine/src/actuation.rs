@@ -857,7 +857,7 @@ pub(super) fn load_receipt(
         return Err(EngineError::Storage);
     }
     if affected_revision_ids.len() > MAX_AFFECTED_REVISIONS
-        || affected_revision_ids.iter().any(|id| !stored_artifact_revision_id_is_valid(id))
+        || affected_revision_ids.iter().any(|id| !receipt_artifact_revision_id_is_valid(id))
         || affected_revision_ids.iter().collect::<BTreeSet<_>>().len()
             != affected_revision_ids.len()
     {
@@ -1127,6 +1127,17 @@ fn validate_refusal_shape(
     valid.then_some(()).ok_or(EngineError::Storage)
 }
 
+fn stored_legacy_artifact_revision_id_is_valid(value: &str) -> bool {
+    value.strip_prefix("_fdb:r:").is_some_and(|hex| {
+        hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+fn receipt_artifact_revision_id_is_valid(value: &str) -> bool {
+    stored_artifact_revision_id_is_valid(value)
+        || stored_legacy_artifact_revision_id_is_valid(value)
+}
+
 fn validate_source_refs(
     connection: &Connection,
     scope: &str,
@@ -1160,11 +1171,11 @@ fn validate_source_refs(
                     || value == SourceId::LEGACY_PRE_0_8_20;
                 valid.then_some("source_id")
             }
-            "source_revision_id" | "artifact_revision_id" => {
-                stored_artifact_revision_id_is_valid(&value).then_some(match kind.as_str() {
-                    "source_revision_id" => "source_revision_id",
-                    _ => "artifact_revision_id",
-                })
+            "source_revision_id" => {
+                stored_artifact_revision_id_is_valid(&value).then_some("source_revision_id")
+            }
+            "artifact_revision_id" => {
+                receipt_artifact_revision_id_is_valid(&value).then_some("artifact_revision_id")
             }
             _ => None,
         };

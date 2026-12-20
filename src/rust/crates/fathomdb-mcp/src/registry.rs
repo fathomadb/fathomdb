@@ -1263,6 +1263,30 @@ impl Registry {
         }
     }
 
+    /// Immediately begin draining every idle `Ready` managed store without
+    /// waiting for `idle_timeout_secs` (feature `test-seams`).
+    #[cfg(feature = "test-seams")]
+    pub(crate) fn expire_idle_now(&self) -> usize {
+        let mut inner = self.lock();
+        if inner.shutting_down {
+            return 0;
+        }
+        let expired: Vec<String> = inner
+            .slots
+            .iter()
+            .filter(|(_, slot)| {
+                slot.managed() && slot.phase == Phase::Ready && slot.load.busy_calls() == 0
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        let count = expired.len();
+        for name in expired {
+            tracing::info!(store = %name, "test-seam immediate idle eviction; closing");
+            self.start_drain_locked(&mut inner, &name);
+        }
+        count
+    }
+
     /// Stop admitting calls, drain every active blocking call (managed and
     /// hosted), and close every adapter-opened store (`AC32-MCP-SAFETY-06`).
     /// Host engines are left open for their host.

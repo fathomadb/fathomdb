@@ -177,6 +177,11 @@ fn ac32_fuzz_01_shipping_crates_have_zero_fuzz_dependencies() {
         "fuzz_export_and_open_recovery",
         "fuzz_logical_export_v2",
         "fuzz_integrity_cursor_v1",
+        "fuzz_stage1_wal_lifecycle",
+        "fuzz_readonly_admission_sidecars",
+        "fuzz_mcp_config_and_roots",
+        "fuzz_mcp_session_lifecycle",
+        "fuzz_cli_doctor_and_config",
     ] {
         assert!(
             root.join("fuzz/fuzz_targets").join(format!("{target}.rs")).is_file(),

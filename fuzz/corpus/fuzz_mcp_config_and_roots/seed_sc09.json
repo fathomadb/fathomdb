@@ -1,0 +1,1 @@
+{"allow_writes":true,"stores":{"s":{"path":"a.sqlite","allow_writes":true,"create":true,"wal_replication_mode":"external_litestream","scope":{"read":["a"],"write":"a"}}}}

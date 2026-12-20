@@ -1280,7 +1280,7 @@ impl Engine {
         let writer_busy_timeout_ms = if self.closed.load(Ordering::SeqCst) {
             None
         } else {
-            self.connection.try_lock().ok().and_then(|guard| {
+            self.try_lock_writer_bounded(Duration::from_millis(25)).and_then(|guard| {
                 guard.as_ref().and_then(|conn| {
                     crate::connection_runtime::internal_debt_probe(|| {
                         conn.query_row("PRAGMA busy_timeout", [], |row| row.get::<_, i64>(0))

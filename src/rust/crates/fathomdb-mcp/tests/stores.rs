@@ -534,3 +534,143 @@ async fn managed_external_litestream_opens_explicit_store_and_refuses_autonomous
 
     harness.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s55_root_slot_earlier_root_shadows_cached_open_slot_and_sc06_conflict() {
+    let fixture = Fixture::new();
+    std::fs::create_dir(fixture.path("root1")).unwrap();
+    std::fs::create_dir(fixture.path("root2")).unwrap();
+
+    // Seed `notes` and `foo` only in root2 initially.
+    fixture.store("root2/notes.sqlite", vec![node("r2:notes", "note", "root2 notes body")]);
+    fixture.store("root2/foo.sqlite", vec![node("r2:foo", "note", "root2 foo body")]);
+
+    let harness = Harness::start(fixture.config(json!({
+        "idle_timeout_secs": 0,
+        "stores": {
+            "scoped": {"path": "root1/foo.sqlite", "scope": "alpha"}
+        },
+        "roots": [{"path": "root1"}, {"path": "root2"}]
+    })))
+    .await;
+
+    // Warm both slots so both are cached in `Phase::Ready` pointing to root2.
+    let res_notes = harness.ok("search", json!({"store": "notes", "query": "root2"})).await;
+    assert_eq!(res_notes["results"][0]["ref"], "l:r2:notes");
+    let res_foo = harness.ok("search", json!({"store": "foo", "query": "root2"})).await;
+    assert_eq!(res_foo["results"][0]["ref"], "l:r2:foo");
+
+    // (a) Materialize valid `root1/notes.sqlite` shadowing `root2/notes.sqlite`.
+    fixture.store("root1/notes.sqlite", vec![node("r1:notes", "note", "root1 shadowed notes")]);
+    let res_shadowed = harness.ok("search", json!({"store": "notes", "query": "shadowed"})).await;
+    assert_eq!(
+        res_shadowed["results"][0]["ref"], "l:r1:notes",
+        "earlier root1/notes.sqlite must supersede cached Phase::Ready root2 slot: {res_shadowed}"
+    );
+
+    // (b) Materialize `root1/foo.sqlite` which shadows `root2/foo.sqlite` AND conflicts
+    //     with explicit `stores.scoped` (SC-06). Cached root2 slot must fail closed!
+    fixture.scoped_store("root1/foo.sqlite", "alpha", vec![node("r1:foo", "note", "secret")]);
+    let err = harness.err("search", json!({"store": "foo", "query": "root2"})).await;
+    assert_eq!(err["class"], "invalid_request", "SC-06 shadowed cached slot must fail: {err}");
+    assert_eq!(err["code"], "unknown_store", "{err}");
+
+    harness.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn s55_root_slot_move_root2_to_root1_retargets_cleanly() {
+    let fixture = Fixture::new();
+    std::fs::create_dir(fixture.path("root1")).unwrap();
+    std::fs::create_dir(fixture.path("root2")).unwrap();
+
+    let r2_path =
+        fixture.store("root2/notes.sqlite", vec![node("r2:1", "note", "initial root2 content")]);
+
+    let harness = Harness::start(fixture.config(json!({
+        "idle_timeout_secs": 0,
+        "roots": [{"path": "root1"}, {"path": "root2"}]
+    })))
+    .await;
+
+    // Warm cached slot at root2/notes.sqlite.
+    let before = harness.ok("search", json!({"store": "notes", "query": "initial"})).await;
+    assert_eq!(before["results"][0]["ref"], "l:r2:1");
+
+    // Move store to root1/notes.sqlite (new content in root1, remove root2 file).
+    fixture.store("root1/notes.sqlite", vec![node("r1:moved", "note", "moved root1 content")]);
+    std::fs::remove_file(&r2_path).unwrap();
+
+    // Subsequent call must retarget cached slot from root2 -> root1 cleanly.
+    let after = harness.ok("search", json!({"store": "notes", "query": "moved"})).await;
+    assert_eq!(
+        after["results"][0]["ref"], "l:r1:moved",
+        "moving root2/notes.sqlite -> root1/notes.sqlite must retarget cached slot: {after}"
+    );
+
+    harness.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn s55_root_slot_live_symlink_replacement_while_ready_drains_and_fails_closed() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let root_dir = fixture.path("roots");
+    std::fs::create_dir(&root_dir).unwrap();
+    let root_db = root_dir.join("leaf.sqlite");
+    let external_db = fixture.store("external.sqlite", vec![node("ext:1", "note", "outside root")]);
+    fixture.store("roots/leaf.sqlite", vec![node("leaf:1", "note", "inside root")]);
+    fixture.store("roots/other.sqlite", vec![node("other:1", "note", "second valid store")]);
+
+    // max_open_stores = 1 and idle_timeout_secs = 0: if the replaced Phase::Ready
+    // slot fails to drain, it stays open forever; verify both fail-closed rejection
+    // and that the slot drains cleanly so `other` opens without contention and
+    // `leaf`'s handle is closed.
+    let harness = Harness::start(fixture.config(json!({
+        "roots": [{"path": "roots"}],
+        "idle_timeout_secs": 0,
+        "max_open_stores": 1
+    })))
+    .await;
+
+    let first = harness.ok("search", json!({"store": "leaf", "query": "inside"})).await;
+    assert_eq!(first["results"][0]["ref"], "l:leaf:1");
+
+    // Atomically replace the open Phase::Ready root file with a symlink outside root.
+    let tmp_link = root_dir.join("leaf.tmp-link");
+    symlink(&external_db, &tmp_link).unwrap();
+    std::fs::rename(&tmp_link, &root_db).unwrap();
+
+    // Must fail closed immediately (never follow symlink or serve stale ready engine).
+    let err = harness.err("search", json!({"store": "leaf", "query": "inside"})).await;
+    assert_eq!(err["class"], "invalid_request", "live symlink replacement must fail closed: {err}");
+    assert_eq!(err["code"], "unknown_store", "{err}");
+
+    // The replaced Phase::Ready slot must drain and close (releasing its `.rlock`
+    // and open-store slot even with idle_timeout_secs == 0).
+    let rlock_path = fixture.path("roots/leaf.sqlite.rlock");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut exclusive_acquired = false;
+    while std::time::Instant::now() < deadline {
+        if let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&rlock_path) {
+            if file.try_lock().is_ok() {
+                exclusive_acquired = true;
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(
+        exclusive_acquired,
+        "replaced Phase::Ready root slot leaked its open engine/.rlock when idle_timeout_secs == 0"
+    );
+
+    // Another valid root store opens cleanly under max_open_stores = 1.
+    let other = harness.ok("search", json!({"store": "other", "query": "second"})).await;
+    assert_eq!(other["results"][0]["ref"], "l:other:1");
+
+    harness.shutdown().await;
+}

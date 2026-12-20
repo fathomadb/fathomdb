@@ -601,18 +601,62 @@ impl Registry {
         if validate_store_name(name).is_err() {
             return Err(ToolError::bad_store_name(name));
         }
-        {
-            let inner = self.lock();
-            if let Some(slot) = inner.slots.get(name) {
-                if !self.config.stores.contains_key(name) {
-                    if let Source::Managed { path, .. } = &slot.source {
-                        if !self.config.is_root_path_valid(name, path) {
-                            drop(inner);
-                            return Err(ToolError::unknown_store(name, self.candidates(name)));
+        if self.config.stores.contains_key(name) {
+            if self.lock().slots.contains_key(name) {
+                return Ok(());
+            }
+        } else {
+            let existing_managed_path = {
+                let inner = self.lock();
+                match inner.slots.get(name) {
+                    Some(slot) => match &slot.source {
+                        Source::Hosted => return Ok(()),
+                        Source::Managed { path, .. } => Some(path.clone()),
+                    },
+                    None => None,
+                }
+            };
+            if let Some(cached_path) = existing_managed_path {
+                // Re-resolve root-discovered slots outside the registry mutex so
+                // earlier-root shadowing (including SC-06 conflicts), cross-root
+                // moves, and live symlink replacements cannot serve a stale slot
+                // even while `Phase::Ready` with `idle_timeout_secs == 0`.
+                match self.config.resolve(name) {
+                    Ok(resolution) if resolution.path == cached_path => return Ok(()),
+                    Ok(resolution) => {
+                        let mut inner = self.lock();
+                        if let Some(slot) = inner.slots.get_mut(name) {
+                            if let Source::Managed {
+                                path,
+                                create,
+                                sync_mode,
+                                wal_replication_mode,
+                            } = &mut slot.source
+                            {
+                                *path = resolution.path;
+                                *create = resolution.create;
+                                *sync_mode = resolution.sync_mode;
+                                *wal_replication_mode = resolution.wal_replication_mode;
+                            }
+                            slot.last_error = None;
+                            if slot.phase == Phase::Ready {
+                                self.start_drain_locked(&mut inner, name);
+                            }
                         }
+                        return Ok(());
+                    }
+                    Err(NameError::BadName) => return Err(ToolError::bad_store_name(name)),
+                    Err(NameError::Unknown) => {
+                        let mut inner = self.lock();
+                        if let Some(slot) = inner.slots.get(name) {
+                            if slot.phase == Phase::Ready {
+                                self.start_drain_locked(&mut inner, name);
+                            }
+                        }
+                        drop(inner);
+                        return Err(ToolError::unknown_store(name, self.candidates(name)));
                     }
                 }
-                return Ok(());
             }
         }
         match self.config.resolve(name) {
@@ -1035,10 +1079,11 @@ impl Registry {
             let config = registry.config.clone();
             let hooks = registry.hooks.clone();
             let task_name = name.clone();
+            let open_path = path.clone();
             let opened = tokio::task::spawn_blocking(move || {
                 open_store(
                     &task_name,
-                    &path,
+                    &open_path,
                     allow_writes,
                     create,
                     scope,
@@ -1051,7 +1096,7 @@ impl Registry {
             })
             .await
             .unwrap_or_else(|_| Err(ToolError::panic()));
-            registry.finish_open(&name, next_epoch, opened);
+            registry.finish_open(&name, next_epoch, &path, opened);
         });
         Ok(())
     }
@@ -1064,13 +1109,26 @@ impl Registry {
         &self,
         name: &str,
         epoch: u64,
+        opened_path: &Path,
         opened: Result<(Arc<Engine>, OpenInfo), ToolError>,
     ) {
+        // Re-check root resolution outside the mutex so a root file replaced or
+        // shadowed while `open_store` ran on the blocking pool drains immediately.
+        let root_still_matches = if opened.is_ok() && !self.config.stores.contains_key(name) {
+            self.config.is_root_path_valid(name, opened_path)
+                && matches!(self.config.resolve(name), Ok(ref res) if res.path == opened_path)
+        } else {
+            true
+        };
         let mut inner = self.lock();
         let shutting_down = inner.shutting_down;
         let slot = inner.slots.get_mut(name).expect("slot exists");
         match opened {
             Ok((engine, info)) => {
+                let source_matches = match &slot.source {
+                    Source::Managed { path, .. } => path.as_path() == opened_path,
+                    Source::Hosted => true,
+                };
                 slot.engine = Some(engine);
                 slot.info = Some(Arc::new(info));
                 slot.epoch = epoch;
@@ -1078,7 +1136,7 @@ impl Registry {
                 slot.last_used.touch();
                 slot.last_error = None;
                 slot.bump();
-                if shutting_down {
+                if shutting_down || !root_still_matches || !source_matches {
                     self.start_drain_locked(&mut inner, name);
                 }
             }
@@ -1264,9 +1322,12 @@ fn open_store(
 ) -> Result<(Arc<Engine>, OpenInfo), ToolError> {
     hooks.before_open(name);
     // Re-validate root-discovered paths after awaiting async LRU drain waits so
-    // replacing an idle-closed root file with a symlink or SC-06 alias fails
-    // closed before touching `Engine::open_readonly`.
-    if !config.stores.contains_key(name) && !config.is_root_path_valid(name, path) {
+    // replacing an idle-closed root file with a symlink or shadowing it via an
+    // earlier root / SC-06 alias fails closed before touching `Engine::open_readonly`.
+    if !config.stores.contains_key(name)
+        && (!config.is_root_path_valid(name, path)
+            || !matches!(config.resolve(name), Ok(ref res) if res.path == path))
+    {
         return Err(ToolError::unknown_store(name, config.addressable_names()));
     }
     // EP-07 + ADR-0.8.38 #108: read-only stores (`!allow_writes`, including

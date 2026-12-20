@@ -625,6 +625,7 @@ fn admit_current_database_with_create_and_shm(
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return if create_if_missing {
+                validate_sqlite_sidecars(path)?;
                 Ok(())
             } else {
                 Err(EngineOpenError::DatabaseNotFound { path: path.to_path_buf() })
@@ -638,11 +639,13 @@ fn admit_current_database_with_create_and_shm(
     };
     if metadata.len() == 0 {
         return if create_if_missing {
+            validate_sqlite_sidecars(path)?;
             Ok(())
         } else {
             Err(EngineOpenError::DatabaseNotFound { path: path.to_path_buf() })
         };
     }
+    validate_sqlite_sidecars(path)?;
     let shm = if allow_shm_snapshot { Some(ShmSnapshot::capture(path)?) } else { None };
     let schema_result = if allow_shm_snapshot {
         read_effective_schema_version(path)
@@ -666,12 +669,52 @@ fn admit_current_database_with_create_and_shm(
     }
 }
 
+/// Verify that database sidecars (`-wal`, `-shm`, `-journal`, `.rlock`), if
+/// present, are regular files and not symlinks, directories, FIFOs, sockets,
+/// device nodes, or Windows reparse points. Must run before SQLite opens `<db>`.
+pub(crate) fn validate_sqlite_sidecars(db_path: &Path) -> Result<(), EngineOpenError> {
+    for suffix in ["-wal", "-shm", "-journal", ".rlock"] {
+        let mut sidecar = db_path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        let sidecar_path = PathBuf::from(sidecar);
+        let meta = match std::fs::symlink_metadata(&sidecar_path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                return Err(EngineOpenError::Io {
+                    message: format!("database {suffix} sidecar metadata is not accessible"),
+                });
+            }
+        };
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                return Err(EngineOpenError::Io {
+                    message: format!("database {suffix} sidecar is a reparse point"),
+                });
+            }
+        }
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(EngineOpenError::Io {
+                message: format!("database {suffix} sidecar is not a regular file"),
+            });
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn is_fresh_database_path(path: &Path) -> bool {
-    ["", "-wal", "-journal"].iter().all(|suffix| {
+    ["", "-wal", "-shm", "-journal"].iter().all(|suffix| {
         let mut candidate = path.as_os_str().to_os_string();
         candidate.push(suffix);
-        match std::fs::metadata(PathBuf::from(candidate)) {
-            Ok(metadata) => metadata.is_file() && metadata.len() == 0,
+        match std::fs::symlink_metadata(PathBuf::from(candidate)) {
+            Ok(metadata) => {
+                !metadata.file_type().is_symlink()
+                    && metadata.file_type().is_file()
+                    && metadata.len() == 0
+            }
             Err(error) => error.kind() == std::io::ErrorKind::NotFound,
         }
     })
@@ -696,8 +739,21 @@ pub(crate) fn canonical_database_path(path: &Path) -> Result<PathBuf, EngineOpen
     // `canonicalize` reports NotFound for both a genuinely absent file and a
     // dangling final-component symlink. Only the former is a legal fresh-path
     // bootstrap; treating the latter as a filename would create a split lock
-    // namespace beside the alias.
+    // namespace beside the alias. If a concurrent writer created a regular file
+    // between `canonicalize()` and `symlink_metadata()`, retry canonicalize.
     match std::fs::symlink_metadata(path) {
+        Ok(meta) if !meta.file_type().is_symlink() => match path.canonicalize() {
+            Ok(canonical) => {
+                #[cfg(windows)]
+                crate::connection_runtime::ensure_sqlite_local_verbatim_path_safe(&canonical)?;
+                return Ok(canonical);
+            }
+            Err(_) => {
+                return Err(EngineOpenError::Io {
+                    message: "database path does not resolve to an accessible file".to_string(),
+                })
+            }
+        },
         Ok(_) => {
             return Err(EngineOpenError::Io {
                 message: "database path does not resolve to an accessible file".to_string(),
@@ -863,7 +919,10 @@ fn open_regular_file_nofollow_inner(
         if create_new {
             opts.mode(0o600);
         }
-        opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        // Include O_NONBLOCK so a FIFO planted at a lock/sidecar path never
+        // blocks indefinitely in open(2); clear O_NONBLOCK below once regular
+        // file verification succeeds.
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
     }
     #[cfg(windows)]
     {
@@ -899,6 +958,21 @@ fn open_regular_file_nofollow_inner(
             std::io::ErrorKind::InvalidInput,
             "lock path is not a regular file",
         ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        let fd = file.as_raw_fd();
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if (flags & libc::O_NONBLOCK) != 0 {
+            let rc = unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) };
+            if rc < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
     }
     Ok(file)
 }
@@ -2326,6 +2400,11 @@ impl Engine {
                 )));
             }
         }
+        if let Err(error) = validate_sqlite_sidecars(&canonical_path) {
+            drop(pre_locked_rlock);
+            pending_lock.cleanup_if_created();
+            return Err(report_preopen_error(error));
+        }
         let embed_dispatch = match EmbedDispatcher::new(
             runtime_embedder.clone(),
             resolved_config.embedder_pool_size,
@@ -2787,6 +2866,7 @@ impl Engine {
         ensure_existing_database_present(&canonical_path)?;
 
         configure_runtime_for_open().map_err(EngineOpenError::RuntimeConfiguration)?;
+        validate_sqlite_sidecars(&canonical_path)?;
         probe_wal_sidecar(&canonical_path)?;
 
         #[cfg(any(test, feature = "test-hooks"))]
@@ -2970,30 +3050,33 @@ impl Engine {
             });
         }
 
-        let physical_policy = erasure_maintenance::read_policy(&connection)
-            .map_err(|_| erasure_maintenance::policy_open_error())?;
-        if config.physical_erasure_policy.is_some_and(|p| p != physical_policy) {
-            return Err(EngineOpenError::EngineConfiguration(
-                EngineConfigurationError::PhysicalErasurePolicyMismatch,
-            ));
-        }
-        if resolved_config.wal_replication_mode == WalReplicationMode::ExternalLitestream
-            && physical_policy != PhysicalErasurePolicy::ExplicitMaintenance
-        {
-            return Err(EngineOpenError::EngineConfiguration(
-                EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance,
-            ));
-        }
-        erasure_queue::validate(&connection)
-            .map_err(|_| erasure_maintenance::policy_open_error())?;
-        validate_dependency_generation_on_open(&connection, seen_version)?;
-
-        let coverage_seed = {
+        // Pin ONE consistent SQLite read snapshot across every multi-statement
+        // cross-table/cross-row open validation so a concurrent writer committing
+        // an atomic erasure transition, dependency registration, or projection
+        // update cannot produce a torn read (e.g. `physical_erasure::root` vs
+        // `state` falsely raising `E_CORRUPT_ERASURE_POLICY`).
+        let (physical_policy, coverage_seed, physical_debt) = {
             let tx = rusqlite::Transaction::new_unchecked(
                 &connection,
                 rusqlite::TransactionBehavior::Deferred,
             )
             .map_err(|err| map_open_sqlite_error(err, OpenStage::WalReplay))?;
+            let physical_policy = erasure_maintenance::read_policy(&tx)
+                .map_err(|_| erasure_maintenance::policy_open_error())?;
+            if config.physical_erasure_policy.is_some_and(|p| p != physical_policy) {
+                return Err(EngineOpenError::EngineConfiguration(
+                    EngineConfigurationError::PhysicalErasurePolicyMismatch,
+                ));
+            }
+            if resolved_config.wal_replication_mode == WalReplicationMode::ExternalLitestream
+                && physical_policy != PhysicalErasurePolicy::ExplicitMaintenance
+            {
+                return Err(EngineOpenError::EngineConfiguration(
+                    EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance,
+                ));
+            }
+            erasure_queue::validate(&tx).map_err(|_| erasure_maintenance::policy_open_error())?;
+            validate_dependency_generation_on_open(&tx, seen_version)?;
             let counts = crate::vector_spans::capture(&tx).map_err(|_| EngineOpenError::Io {
                 message: "vector span tuple is partial or mismatched".to_string(),
             })?;
@@ -3004,17 +3087,16 @@ impl Engine {
             })?;
             frozen_read::validate_on_open(&tx, seen_version)
                 .map_err(|message| EngineOpenError::Io { message })?;
+            dependency_closure::validate_closure_state_on_open(&tx, seen_version)?;
+            physical_erasure::validate_state(&tx).map_err(|_| EngineOpenError::Io {
+                message: "physical erasure metadata is malformed".into(),
+            })?;
+            let physical_debt = physical_erasure::active(&tx).map_err(|_| EngineOpenError::Io {
+                message: "physical erasure metadata is malformed".into(),
+            })?;
             tx.commit().map_err(|err| map_open_sqlite_error(err, OpenStage::WalReplay))?;
-            seed
+            (physical_policy, seed, physical_debt)
         };
-
-        dependency_closure::validate_closure_state_on_open(&connection, seen_version)?;
-        physical_erasure::validate_state(&connection).map_err(|_| EngineOpenError::Io {
-            message: "physical erasure metadata is malformed".into(),
-        })?;
-        let physical_debt = physical_erasure::active(&connection).map_err(|_| {
-            EngineOpenError::Io { message: "physical erasure metadata is malformed".into() }
-        })?;
 
         // Claim CUDA pool, resolve reranker policy, and load optional runtime
         // embedder strictly AFTER header, schema-version, and GDPR policy
@@ -3370,6 +3452,7 @@ impl Engine {
             ManagedConnectionRegistry,
         >,
     ) -> Result<OpenLockedResult, EngineOpenError> {
+        validate_sqlite_sidecars(&path)?;
         let mut connection = open_managed_connection(
             &path,
             #[cfg(any(test, feature = "test-hooks"))]

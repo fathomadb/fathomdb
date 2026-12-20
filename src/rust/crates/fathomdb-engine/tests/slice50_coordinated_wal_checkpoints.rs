@@ -597,6 +597,9 @@ fn s50_post_drain_early_return_no_embedder_zero_wal_attribution_pollution() {
     let engine = Engine::open_with_choice_and_config(&db, EmbedderChoice::None, cfg)
         .expect("open Standard no-embedder")
         .engine;
+    // Arm wal_attribution collector explicitly so the emptiness assertion below
+    // is non-vacuous; verified with a positive-control checkpoint at the end.
+    engine.set_wal_attribution_enabled_for_test(true);
 
     // Write < 1,000 pages of rows so SQLite autocheckpoint does NOT fire before drain().
     let batch: Vec<PreparedWrite> = (0..20)
@@ -647,6 +650,14 @@ fn s50_post_drain_early_return_no_embedder_zero_wal_attribution_pollution() {
     assert_eq!(
         skip_in_main, 0,
         "drain(0) must leave new rows uncheckpointed in -wal only, got {skip_in_main} in main.sqlite"
+    );
+
+    // Positive control: prove the armed wal_attribution collector actually records
+    // >= 1 entry when a tracked checkpoint executes.
+    engine.checkpoint_at_rest_for_test().expect("positive-control checkpoint_at_rest_for_test");
+    assert!(
+        !engine.wal_attribution_checkpoint_records_for_test().is_empty(),
+        "non-vacuous positive control failed: armed wal_attribution collector recorded 0 entries"
     );
 
     engine.close().expect("close");

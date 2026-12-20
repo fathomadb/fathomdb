@@ -176,6 +176,18 @@ fn validate_export_target(raw: &Path) -> Result<(PathBuf, std::ffi::OsString), E
     Ok((target, file_name.to_os_string()))
 }
 
+fn paths_collide_same_parent_case_insensitive(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.parent(), b.parent(), a.file_name(), b.file_name()) {
+        (Some(ap), Some(bp), Some(an), Some(bn)) if ap == bp => {
+            an.to_string_lossy().to_lowercase() == bn.to_string_lossy().to_lowercase()
+        }
+        _ => false,
+    }
+}
+
 /// Ordered precondition barrier shared by `Engine::backup` and `Engine::safe_export`:
 /// refuses if ANY candidate path already exists (regular file, 0-byte file, directory,
 /// or symlink — including dangling symlinks) or collides with the live DB or any of
@@ -201,7 +213,10 @@ fn reject_existing_or_live_collisions(
         append_suffix(&live_db, ".rlock"),
     ];
     for candidate in candidates {
-        if live_paths.iter().any(|live| live.as_path() == *candidate) {
+        if live_paths
+            .iter()
+            .any(|live| paths_collide_same_parent_case_insensitive(live.as_path(), candidate))
+        {
             return Err(EngineError::Storage);
         }
     }
@@ -374,10 +389,11 @@ impl Engine {
         let fixed_out_part = append_suffix(&target_out, ".part");
         let fixed_manifest_part = append_suffix(&target_manifest, ".part");
 
-        // Refuse `out == manifest` or any overlap between export and manifest paths/parts.
+        // Refuse `out == manifest` or any overlap between export and manifest paths/parts
+        // (including case-variant collisions in the same parent directory on APFS/NTFS).
         for o in [&target_out, &fixed_out_part] {
             for m in [&target_manifest, &fixed_manifest_part] {
-                if o == m {
+                if paths_collide_same_parent_case_insensitive(o.as_path(), m.as_path()) {
                     return Err(EngineError::Storage);
                 }
             }

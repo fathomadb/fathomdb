@@ -541,7 +541,10 @@ fn assert_all_offline_exclusive_ops_refused(
     // 2. restore_migration_backup (create a valid dummy backup + sha256 receipt)
     let dummy_bk = backup_dir.join("dummy_backup.sqlite");
     if !dummy_bk.exists() {
-        fs::copy(db, &dummy_bk).unwrap();
+        let mut src = fs::File::open(db).expect("open live db for streaming copy");
+        let mut dst = fs::File::create(&dummy_bk).expect("create dummy backup");
+        std::io::copy(&mut src, &mut dst).expect("stream-copy live db");
+        dst.flush().expect("flush dummy backup");
         let sha = sha256_file_if_exists(&dummy_bk).unwrap();
         fs::write(sidecar(&dummy_bk, ".sha256"), format!("{sha}  dummy_backup.sqlite\n")).unwrap();
     }

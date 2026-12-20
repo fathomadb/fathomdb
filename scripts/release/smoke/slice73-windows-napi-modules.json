@@ -1,6 +1,7 @@
 {
   "schema_version": "fathomdb.slice73.windows-napi/v1",
   "modules": [
+    "open-readonly.test.js",
     "slice15-identity-provenance.test.js",
     "slice15b-search-validity.test.js",
     "slice15d-projection-registry.test.js",
@@ -11,6 +12,7 @@
     "slice30-dependency-closure.test.js",
     "slice35-frozen-read.test.js",
     "slice40-day2-ops.test.js",
+    "slice40-replication-status.test.js",
     "slice45-pagination.test.js",
     "slice50-evidence.test.js",
     "slice50-evidence-response-validation.test.js",

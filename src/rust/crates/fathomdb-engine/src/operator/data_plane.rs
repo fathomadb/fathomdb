@@ -113,7 +113,8 @@ fn open_recovery_connection(
     // Recheck every admission fact after the lock is held. The first check
     // prevents bootstrap; this one closes the rename/truncate race.
     validate_recovery_database_file(&canonical_path)?;
-    match std::fs::metadata(data_plane_sidecar_path(&canonical_path, "-journal")) {
+    crate::open::validate_sqlite_sidecars(&canonical_path)?;
+    match std::fs::symlink_metadata(data_plane_sidecar_path(&canonical_path, "-journal")) {
         Ok(metadata) if metadata.len() > 0 => {
             return Err(EngineOpenError::Io {
                 message: "non-empty rollback journal blocks WAL recovery".to_string(),

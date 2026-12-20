@@ -32,7 +32,8 @@ use crate::open::canonical_database_path;
 #[cfg(feature = "operator")]
 use crate::open::{
     acquire_rlock_shared, check_ro_dir_immutable_preconditions, is_parent_dir_or_rlock_readonly,
-    is_ro_dir_sqlite_open_error, ExclusiveMaintenanceLock, ReadOnlyLockAcquisition,
+    is_ro_dir_sqlite_open_error, validate_sqlite_sidecars, ExclusiveMaintenanceLock,
+    ReadOnlyLockAcquisition,
 };
 use crate::open::{
     admit_current_database, classify_wal_sidecar, open_regular_file_nofollow,
@@ -2127,6 +2128,8 @@ pub fn read_migration_history(
     let canonical_db = canonical_database_path(db_path.as_ref())
         .map_err(|err| map_open_error_for_migrate(err, SCHEMA_VERSION))?;
     validate_database_file(&canonical_db)
+        .map_err(|err| map_open_error_for_migrate(err, SCHEMA_VERSION))?;
+    validate_sqlite_sidecars(&canonical_db)
         .map_err(|err| map_open_error_for_migrate(err, SCHEMA_VERSION))?;
     configure_runtime_for_open().map_err(|err| {
         map_open_error_for_migrate(EngineOpenError::RuntimeConfiguration(err), SCHEMA_VERSION)

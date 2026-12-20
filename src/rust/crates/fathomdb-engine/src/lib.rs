@@ -528,6 +528,9 @@ use vector_storage::{
 };
 #[cfg(any(test, feature = "test-hooks"))]
 pub use wal_attribution::ReleaseWalAttributionProbe;
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub use wal_runtime::CoordinatedWalCheckpointStats;
 pub(crate) use write::storage_write_shape;
 pub use write::{EndpointValidationMode, PreparedWrite, WriteOptions, WriteReceipt};
 pub(crate) use write_commit::{
@@ -664,6 +667,9 @@ pub struct Engine {
     /// Slice 65 — private, opt-in owner attribution for WAL checkpoint
     /// investigations. It never enters the SDK surface or `EngineError`.
     wal_attribution: Arc<WalAttributionCollector>,
+    /// Slice 50 (`ADR-0.8.38 #109`) — internal counters and high-water
+    /// watermarks for coordinated post-drain and bulk-ingest WAL checkpoints.
+    coordinated_wal_checkpoints: Arc<wal_runtime::CoordinatedWalCheckpointMetrics>,
     /// Slice 65 Fix-N: test-only audited inventory of every live Engine-owned
     /// SQLite connection. It is absent from production and binding builds.
     #[cfg(any(test, feature = "test-hooks"))]

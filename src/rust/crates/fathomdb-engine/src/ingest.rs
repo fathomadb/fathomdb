@@ -77,6 +77,7 @@ impl Engine {
         let docs_processed = documents.len() as u64;
 
         for (batch_idx, batch) in documents.chunks(max_docs).enumerate() {
+            let mut batch_mutated_bytes: u64 = 0;
             let request_id = format!("req-{batch_idx}");
             let docs_json: Vec<Value> = batch
                 .iter()
@@ -223,8 +224,18 @@ impl Engine {
                     .collect();
                 if !new_nodes.is_empty() {
                     let n = new_nodes.len() as u64;
+                    let payload_bytes: u64 = new_nodes
+                        .iter()
+                        .map(|w| match w {
+                            PreparedWrite::Node { body, .. } => body.len() as u64,
+                            _ => 0,
+                        })
+                        .sum();
                     self.write(&new_nodes)?;
                     nodes_written = nodes_written.saturating_add(n);
+                    batch_mutated_bytes = batch_mutated_bytes
+                        .saturating_add(n.saturating_mul(512))
+                        .saturating_add(payload_bytes);
                 }
             }
 
@@ -409,9 +420,27 @@ impl Engine {
                 // (fix-29) — a duplicate edge in one harness response would
                 // otherwise write a row that immediately supersedes its sibling.
                 let edge_batch = dedup_prepared_by_logical_id(edge_batch);
-                let n = edge_batch.len() as u64;
-                self.write(&edge_batch)?;
-                edges_written = edges_written.saturating_add(n);
+                if !edge_batch.is_empty() {
+                    let n = edge_batch.len() as u64;
+                    let payload_bytes: u64 = edge_batch
+                        .iter()
+                        .map(|w| match w {
+                            PreparedWrite::Edge { body, .. } => {
+                                body.as_ref().map_or(0, |b| b.len() as u64)
+                            }
+                            _ => 0,
+                        })
+                        .sum();
+                    self.write(&edge_batch)?;
+                    edges_written = edges_written.saturating_add(n);
+                    batch_mutated_bytes = batch_mutated_bytes
+                        .saturating_add(n.saturating_mul(512))
+                        .saturating_add(payload_bytes);
+                }
+            }
+
+            if batch_mutated_bytes > 0 {
+                self.coordinate_bulk_ingest_wal_checkpoint(batch_mutated_bytes);
             }
         }
 

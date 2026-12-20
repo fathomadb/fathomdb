@@ -1,8 +1,8 @@
 ---
 title: Engine Subsystem Design
-date: 2026-12-14
-target_release: 0.8.37
-desc: Current open, connection, write, projection, cursor, identity, and close design
+date: 2026-12-20
+target_release: 0.8.38
+desc: Current open, connection, write, projection, cursor, identity, coordinated WAL checkpoint, and close design
 blast_radius: fathomdb-engine runtime/writer/reader; interfaces/*.md; requirements and acceptance engine intersections
 status: ACTIVE
 ---
@@ -256,6 +256,60 @@ a live effective-value view. The existing slow-threshold control may change
 the effective threshold after open without rewriting that snapshot. Bindings
 must prevent caller alias mutation; TypeScript therefore clones and freezes
 the supplied object and exposes readonly fields.
+
+## Coordinated WAL checkpoints (`0.8.38`)
+
+Governed by [`ADR-0.8.38 #109`](../adr/ADR-0.8.38-wal-checkpoint-and-stage1-replication.md):
+
+- **Explicit `PRAGMA wal_autocheckpoint` across all writable connections:**
+  `WalReplicationMode::Standard` (default) unconditionally sets
+  `PRAGMA wal_autocheckpoint = 1000` (`STANDARD_WAL_AUTOCHECKPOINT_PAGES`)
+  immediately after `PRAGMA journal_mode = WAL` on the primary writer
+  connection and on every runtime/projection connection opened via
+  `open_runtime_connection` (`ProjectionDispatcher`, `ProjectionWorker`,
+  `RuntimeProbe`). `WalReplicationMode::ExternalLitestream` unconditionally sets
+  `PRAGMA wal_autocheckpoint = 0` across those same connections and suppresses
+  all coordinated post-`drain()` and bulk-ingest checkpoints.
+- **Coordinated post-`drain()` WAL checkpoint:**
+  Public `Engine::drain(timeout_ms)` holds `maintenance_admission::Operation`
+  across both `drain_projections_only(timeout_ms)` and
+  `coordinate_post_drain_wal_checkpoint(timeout_ms, started)` on every
+  successful writable return path (including the `runtime_embedder.is_none() &&
+  pending_count == 0` early-return branch). Internal pre-mutation, pre-erasure,
+  and rebuild barriers (`drain_for_non_embedding_mutation`,
+  `freeze_projection_for_erasure`, `run_rebuild`) call `drain_projections_only`
+  directly so they never run redundant checkpoints ahead of write transactions
+  or erasure's own `TRUNCATE` checkpoint.
+  - Fast-path skips (zero SQLite locks): closed engine, `open_readonly`,
+    `ExternalLitestream`, `timeout_ms == 0`, or zero remaining drain budget.
+  - Step 1 (`PASSIVE`): acquires `self.connection.try_lock()` non-blockingly
+    and runs `PRAGMA wal_checkpoint(PASSIVE)` via shared
+    `run_wal_checkpoint_passive_raw` inside `internal_debt_probe` (zero
+    spurious `ProfileRecord`/`SlowStatement` callbacks; zero `wal_attribution`
+    pollution). Never fails `drain()` on `busy != 0`, `SQLITE_BUSY`/`SQLITE_LOCKED`,
+    or `try_lock` contention.
+  - Step 2 (unpinned-only `busy_timeout(0)` `RESTART`): escalates to
+    `PRAGMA wal_checkpoint(RESTART)` only when `busy == 0`,
+    `checkpointed_frames == log_frames` (zero pre-tail frames pinned),
+    `log_frames > 1_000` (`POST_DRAIN_WAL_RESTART_THRESHOLD_FRAMES`), and
+    remaining drain budget is non-zero. Saves the writer's `PRAGMA busy_timeout`,
+    sets `Duration::ZERO` under an RAII `BusyTimeoutRestoreGuard` that restores
+    the previous timeout inside `internal_debt_probe` on every exit path,
+    immediately yields without failing `drain()` if a tail-pinned reader holds
+    `WAL_READ_LOCK`, and resets the WAL write cursor to frame `1` when unpinned.
+- **Outer-loop bulk-ingest `PASSIVE` with post-high-water storm guard:**
+  `ingest_with_extractor` (at the end of each mutating document chunk) and
+  `consolidate_with_provider` (at the end of each axis that invalidated or
+  superseded edges, skipping `"keep"`-only axes) invoke
+  `coordinate_bulk_ingest_wal_checkpoint(estimated_batch_bytes)` strictly after
+  commit and writer-mutex release — never mid-transaction and never inside
+  `Engine::write()`. It checks lock-free `stat_wal_sidecar(&self.path)` against
+  `BULK_INGEST_WAL_CHECKPOINT_THRESHOLD_BYTES = 4_120_032` (`32 + 1_000 * 4_120`
+  bytes) and fires non-blocking `PASSIVE` only when
+  `wal_bytes > last_backfilled_wal_bytes || dirty_bytes_since_backfill >=
+  4_120_032`, preventing post-high-water per-batch `fsync` storms once `-wal`
+  has been backfilled while keeping `st_size` fixed. Neither `drain()` nor bulk
+  ingest sets `PRAGMA journal_size_limit` or executes `TRUNCATE`.
 
 ## Close path
 

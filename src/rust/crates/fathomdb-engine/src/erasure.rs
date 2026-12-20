@@ -688,7 +688,7 @@ impl Engine {
     /// of discharging the destructive request.
     fn freeze_projection_for_erasure(&self) -> Result<(), EngineError> {
         let _drain = self.physical_maintenance.metrics.timer("projection_drain");
-        let no_configured_embedder = match self.drain(LIFECYCLE_DRAIN_TIMEOUT_MS) {
+        let no_configured_embedder = match self.drain_projections_only(LIFECYCLE_DRAIN_TIMEOUT_MS) {
             Ok(()) => false,
             Err(EngineError::EmbedderRequired(_)) => true,
             Err(error) => return Err(error),
@@ -709,7 +709,7 @@ impl Engine {
             // With a configured runtime, preserve the established two-drain
             // ordering: all durable work settles unfrozen, then no worker is
             // active once new scans are frozen.
-            self.drain(LIFECYCLE_DRAIN_TIMEOUT_MS)
+            self.drain_projections_only(LIFECYCLE_DRAIN_TIMEOUT_MS)
         };
         if settled.is_err() {
             self.projection_runtime.set_frozen(false);

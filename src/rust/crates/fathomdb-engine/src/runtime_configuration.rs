@@ -183,13 +183,19 @@ impl SyncMode {
     }
 }
 
+/// Explicit SQLite `PRAGMA wal_autocheckpoint` page threshold used in
+/// [`WalReplicationMode::Standard`] (`ADR-0.8.38 #109`, `ADR-0.6.0 #7b`).
+pub(crate) const STANDARD_WAL_AUTOCHECKPOINT_PAGES: i64 = 1_000;
+
 /// Declared Stage 1 single-writer WAL replication coordination mode (`ADR-0.8.38 #109`).
 ///
-/// - [`Self::Standard`] (default): FathomDB retains SQLite's standard WAL
-///   autocheckpointing behavior.
+/// - [`Self::Standard`] (default): Applies explicit `PRAGMA wal_autocheckpoint = 1000`
+///   across writer and projection/runtime connections and coordinates bounded
+///   post-`drain()` and bulk-ingest WAL checkpoints.
 /// - [`Self::ExternalLitestream`]: Opt-in external Litestream WAL shipping mode.
 ///   Disables SQLite autocheckpointing (`PRAGMA wal_autocheckpoint = 0`) on both
-///   the primary writer and all projection/runtime connections, retains SQLite's
+///   the primary writer and all projection/runtime connections, suppresses
+///   coordinated post-`drain()` and bulk-ingest checkpoints, retains SQLite's
 ///   Option 2 default close behavior (`SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = 0`),
 ///   and requires persisted [`super::PhysicalErasurePolicy::ExplicitMaintenance`]
 ///   (failing closed before disk, CUDA pool, or embedder initialization).
@@ -210,6 +216,14 @@ impl WalReplicationMode {
         match self {
             Self::Standard => "standard",
             Self::ExternalLitestream => "external_litestream",
+        }
+    }
+
+    /// Effective `PRAGMA wal_autocheckpoint` page threshold for writable connections.
+    pub(crate) const fn wal_autocheckpoint_pages(self) -> i64 {
+        match self {
+            Self::Standard => STANDARD_WAL_AUTOCHECKPOINT_PAGES,
+            Self::ExternalLitestream => 0,
         }
     }
 }

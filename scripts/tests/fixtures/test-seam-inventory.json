@@ -124,6 +124,16 @@
       ]
     },
     {
+      "path": "fathomdb_engine::Engine::coordinated_wal_checkpoint_stats_for_test",
+      "owner": "src/rust/crates/fathomdb-engine/src/wal_runtime.rs",
+      "former_cfg": null,
+      "new_cfg": "any(test, feature = \"test-hooks\")",
+      "expression": "fathomdb_engine::Engine::coordinated_wal_checkpoint_stats_for_test",
+      "integration_callers": [
+        "src/rust/crates/fathomdb-engine/tests/slice50_coordinated_wal_checkpoints.rs"
+      ]
+    },
+    {
       "path": "fathomdb_engine::Engine::default_embedder_profile_for_test",
       "owner": "src/rust/crates/fathomdb-engine/src/open.rs",
       "former_cfg": null,
@@ -1023,6 +1033,16 @@
       "new_cfg": "any(test, feature = \"test-hooks\")",
       "expression": "std::mem::size_of::<fathomdb_engine::CacheStatusReply>",
       "integration_callers": []
+    },
+    {
+      "path": "fathomdb_engine::CoordinatedWalCheckpointStats",
+      "owner": "src/rust/crates/fathomdb-engine/src/wal_runtime.rs",
+      "former_cfg": null,
+      "new_cfg": "any(test, feature = \"test-hooks\")",
+      "expression": "std::mem::size_of::<fathomdb_engine::CoordinatedWalCheckpointStats>",
+      "integration_callers": [
+        "src/rust/crates/fathomdb-engine/tests/slice50_coordinated_wal_checkpoints.rs"
+      ]
     },
     {
       "path": "fathomdb_engine::ProjectionWorkerPauseReadyError",

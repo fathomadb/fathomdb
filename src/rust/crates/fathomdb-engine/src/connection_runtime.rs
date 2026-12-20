@@ -249,9 +249,11 @@ pub(crate) fn open_runtime_connection(
     // connection during `open_locked`). Skipping a redundant `PRAGMA journal_mode=WAL`
     // avoids forcing eager `sqlite3Init()` schema parsing on idle projection
     // runtime connections.
-    if wal_replication_mode == WalReplicationMode::ExternalLitestream {
-        connection.pragma_update(None, "wal_autocheckpoint", 0)?;
-    }
+    connection.pragma_update(
+        None,
+        "wal_autocheckpoint",
+        wal_replication_mode.wal_autocheckpoint_pages(),
+    )?;
     connection.pragma_update(None, "synchronous", sync_mode.as_pragma())?;
     // OPP-12 Phase-1 (0.8.19 Slice 10, design §3 gap-4) — `secure_delete=ON` at
     // EVERY open. The projection/vector-rewrite runtime connection performs

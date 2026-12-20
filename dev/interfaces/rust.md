@@ -1,6 +1,6 @@
 ---
 title: Rust Facade Interface (fathomdb)
-date: 2026-12-19
+date: 2026-12-20
 target_release: 0.8.38
 desc: Public contract of the lower-level fathomdb Rust facade crate (governed allowlist, operator/legacy-vec0-migrate feature gates, and Rust-specific deltas)
 blast_radius: src/rust/crates/fathomdb/**; dev/design/bindings.md; dev/design/lifecycle.md; dev/design/retrieval.md
@@ -186,5 +186,12 @@ extends `EngineConfig` with `wal_replication_mode: Option<WalReplicationMode>`
 and `with_wal_replication_mode`, adds
 `EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance`, and
 exposes non-command instrumentation `Engine::status(&self) -> Result<EngineStatus, EngineError>`.
+Under `WalReplicationMode::Standard`, `Engine::drain(&self, timeout_ms: u64)`
+additionally runs a coordinated non-blocking WAL checkpoint (`PASSIVE`, plus
+unpinned-only `busy_timeout(0)` `RESTART` above `1,000` frames with symmetric
+`busy_timeout` restoration) within the remaining `timeout_ms` budget; `timeout_ms == 0`,
+`open_readonly` handles, and `WalReplicationMode::ExternalLitestream` skip
+checkpointing with zero SQLite locks, and checkpoint contention never fails a
+completed `drain()`.
 See [`contracts/open-config.md`](contracts/open-config.md#6-stage-1-wal-replication-mode--enginestatus-health-gauge-0838)
 and [`contracts/erasure-maintenance.md`](contracts/erasure-maintenance.md).

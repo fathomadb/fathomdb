@@ -674,3 +674,129 @@ async fn s55_root_slot_live_symlink_replacement_while_ready_drains_and_fails_clo
 
     harness.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn s55_fix1_p1_2_mid_open_single_caller_shadow_and_two_caller_move_recover_cleanly() {
+    // (a) Single-caller mid-open root shadowing via `Seams::block_open`:
+    // Caller 1 starts opening `root2/notes.sqlite`, is held at `before_open`,
+    // `root1/notes.sqlite` appears shadowing `root2`, open is released ->
+    // `finish_open` updates `slot.source` to `root1/notes.sqlite`, clears
+    // `last_error`, and Caller 1 transparently succeeds on `root1/notes.sqlite`.
+    {
+        let fixture = Fixture::new();
+        std::fs::create_dir(fixture.path("root1")).unwrap();
+        std::fs::create_dir(fixture.path("root2")).unwrap();
+        fixture.store("root2/notes.sqlite", vec![node("r2:old", "note", "old root2 content")]);
+
+        let harness = Harness::start(fixture.config(json!({
+            "idle_timeout_secs": 0,
+            "roots": [{"path": "root1"}, {"path": "root2"}]
+        })))
+        .await;
+
+        harness.adapter.seams().block_open("notes");
+        let client1 = common::connect(&harness.adapter).await;
+        let call1 = tokio::spawn(async move {
+            let res =
+                common::call(&client1, "search", json!({"store": "notes", "query": "shadowed"}))
+                    .await;
+            client1.cancel().await.ok();
+            res
+        });
+
+        assert!(
+            common::wait_for_readiness(
+                &harness.client,
+                "notes",
+                "opening",
+                std::time::Duration::from_secs(5),
+            )
+            .await,
+            "notes must enter opening phase while held at before_open"
+        );
+
+        // Materialize higher-priority root1/notes.sqlite while open is in flight.
+        fixture
+            .store("root1/notes.sqlite", vec![node("r1:shadow", "note", "shadowed root1 content")]);
+        harness.adapter.seams().release_open("notes");
+
+        let res1 = call1.await.expect("call1 task");
+        assert_ne!(
+            res1.is_error,
+            Some(true),
+            "single caller must recover cleanly after mid-open shadowing: {res1:?}"
+        );
+        let body1 = res1.structured_content.expect("structured content");
+        assert_eq!(body1["results"][0]["ref"], "l:r1:shadow");
+
+        harness.shutdown().await;
+    }
+
+    // (b) Two-caller `Err` mid-open root move recovery via `Seams::block_open`:
+    // Caller 1 starts opening `root2/notes.sqlite` (held at `before_open`).
+    // While held, `root2/notes.sqlite` moves to `root1/notes.sqlite`, and
+    // Caller 2 arrives (`ensure_slot` updates `slot.source` to `root1/notes.sqlite`
+    // while `Phase::Opening`). When `before_open` releases, the stale `root2` open
+    // returns `Err`; `finish_open` must clear `last_error` so BOTH callers retry
+    // on `root1/notes.sqlite` and succeed.
+    #[cfg(unix)]
+    {
+        let fixture = Fixture::new();
+        std::fs::create_dir(fixture.path("root1")).unwrap();
+        std::fs::create_dir(fixture.path("root2")).unwrap();
+        let r2_path =
+            fixture.store("root2/notes.sqlite", vec![node("r2:old", "note", "old root2 content")]);
+
+        let harness = Harness::start(fixture.config(json!({
+            "idle_timeout_secs": 0,
+            "roots": [{"path": "root1"}, {"path": "root2"}]
+        })))
+        .await;
+
+        harness.adapter.seams().block_open("notes");
+        let client1 = common::connect(&harness.adapter).await;
+        let call1 = tokio::spawn(async move {
+            let res =
+                common::call(&client1, "search", json!({"store": "notes", "query": "moved"})).await;
+            client1.cancel().await.ok();
+            res
+        });
+
+        assert!(
+            common::wait_for_readiness(
+                &harness.client,
+                "notes",
+                "opening",
+                std::time::Duration::from_secs(5),
+            )
+            .await,
+            "notes must enter opening phase"
+        );
+
+        // Move store from root2 -> root1 while Caller 1 is blocked at before_open.
+        fixture.store("root1/notes.sqlite", vec![node("r1:moved", "note", "moved root1 content")]);
+        std::fs::remove_file(&r2_path).unwrap();
+
+        // Caller 2 arrives mid-open, retargets `slot.source` to root1, and waits on Opening.
+        let client2 = common::connect(&harness.adapter).await;
+        let call2 = tokio::spawn(async move {
+            let res =
+                common::call(&client2, "search", json!({"store": "notes", "query": "moved"})).await;
+            client2.cancel().await.ok();
+            res
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+
+        harness.adapter.seams().release_open("notes");
+
+        let (res1, res2) = tokio::join!(call1, call2);
+        let res1 = res1.expect("call1 task");
+        let res2 = res2.expect("call2 task");
+        assert_ne!(res1.is_error, Some(true), "caller 1 must retry on moved root1: {res1:?}");
+        assert_ne!(res2.is_error, Some(true), "caller 2 must retry on moved root1: {res2:?}");
+        assert_eq!(res1.structured_content.unwrap()["results"][0]["ref"], "l:r1:moved");
+        assert_eq!(res2.structured_content.unwrap()["results"][0]["ref"], "l:r1:moved");
+
+        harness.shutdown().await;
+    }
+}

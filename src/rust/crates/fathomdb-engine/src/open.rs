@@ -572,6 +572,7 @@ fn read_sqlite_header_user_version(path: &Path) -> Result<u32, EngineOpenError> 
 }
 
 fn read_schema_version_without_shm_restore(path: &Path) -> Result<u32, EngineOpenError> {
+    validate_sqlite_sidecars(path)?;
     probe_wal_sidecar(path)?;
     if has_no_shm_and_empty_wal(path) {
         return read_immutable_schema_version(path);
@@ -748,6 +749,10 @@ pub(crate) fn canonical_database_path(path: &Path) -> Result<PathBuf, EngineOpen
                 crate::connection_runtime::ensure_sqlite_local_verbatim_path_safe(&canonical)?;
                 return Ok(canonical);
             }
+            Err(err)
+                if err.kind() == std::io::ErrorKind::NotFound
+                    && std::fs::symlink_metadata(path)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) => {}
             Err(_) => {
                 return Err(EngineOpenError::Io {
                     message: "database path does not resolve to an accessible file".to_string(),
@@ -3181,59 +3186,75 @@ impl Engine {
         );
         let mut embed_dispatch_guard = OpenEmbedDispatchGuard(Some(Arc::clone(&embed_dispatch)));
 
-        let (embedder_identity, embedder_mean_vec_pinned) =
-            validate_embedder_profile_readonly(&connection, supplied_identity.as_ref())?;
+        // Pin ONE consistent SQLite read snapshot across the remaining
+        // multi-statement metadata/projection/visibility reads so concurrent
+        // writer `configure_projections` or projection generation updates
+        // cannot produce torn reads (e.g. false `E_CORRUPT_PROJECTION_GENERATION`).
+        // `Transaction`'s default `DropBehavior::Rollback` guarantees
+        // `connection.is_autocommit() == true` on any early `?` error path.
+        let (embedder_identity, embedder_mean_vec_pinned, next_cursor, read_visibility_generation) = {
+            let tx = rusqlite::Transaction::new_unchecked(
+                &connection,
+                rusqlite::TransactionBehavior::Deferred,
+            )
+            .map_err(|err| map_open_sqlite_error(err, OpenStage::WalReplay))?;
+            let (embedder_identity, embedder_mean_vec_pinned) =
+                validate_embedder_profile_readonly(&tx, supplied_identity.as_ref())?;
 
-        projection_generation::current_generation(&connection).map_err(|error| match error {
-            EngineError::ProjectionGeneration(_) => EngineOpenError::Corruption(CorruptionDetail {
-                kind: CorruptionKind::ProjectionGenerationDrift,
-                stage: OpenStage::ProjectionGeneration,
-                locator: CorruptionLocator::TableRow {
-                    table: "_fathomdb_projection_generation_current",
-                    rowid: 1,
+            projection_generation::current_generation(&tx).map_err(|error| match error {
+                EngineError::ProjectionGeneration(_) => {
+                    EngineOpenError::Corruption(CorruptionDetail {
+                        kind: CorruptionKind::ProjectionGenerationDrift,
+                        stage: OpenStage::ProjectionGeneration,
+                        locator: CorruptionLocator::TableRow {
+                            table: "_fathomdb_projection_generation_current",
+                            rowid: 1,
+                        },
+                        recovery_hint: RecoveryHint {
+                            code: "E_CORRUPT_PROJECTION_GENERATION",
+                            doc_anchor: "design/recovery.md#projection-generation",
+                        },
+                    })
+                }
+                _ => EngineOpenError::Io {
+                    message: "could not validate projection generation".to_string(),
                 },
-                recovery_hint: RecoveryHint {
-                    code: "E_CORRUPT_PROJECTION_GENERATION",
-                    doc_anchor: "design/recovery.md#projection-generation",
-                },
-            }),
-            _ => EngineOpenError::Io {
-                message: "could not validate projection generation".to_string(),
-            },
-        })?;
-
-        let prospective_dense_arm =
-            vector_projection_declared(&connection).map_err(|_| EngineOpenError::Io {
-                message: "could not inspect declared vector projection on open".to_string(),
             })?;
-        if runtime_embedder.is_some() {
-            let registry =
-                load_projection_registry(&connection).map_err(|_| EngineOpenError::Io {
+
+            let prospective_dense_arm =
+                vector_projection_declared(&tx).map_err(|_| EngineOpenError::Io {
+                    message: "could not inspect declared vector projection on open".to_string(),
+                })?;
+            if runtime_embedder.is_some() {
+                let registry = load_projection_registry(&tx).map_err(|_| EngineOpenError::Io {
                     message: "could not inspect stored vector provider selection".to_owned(),
                 })?;
-            if let Some(((_, name), _)) = registry.iter().find(|(_, projection)| {
-                projection.vector_declared && projection.vector_embedder.is_some()
-            }) {
-                return Err(EngineOpenError::Embedder(RuntimeEmbedderError::Failed {
-                    message: format!(
-                        "projection {name:?} has an unsupported historical embedder selector; select no provider for metadata access"
-                    ),
-                }));
+                if let Some(((_, name), _)) = registry.iter().find(|(_, projection)| {
+                    projection.vector_declared && projection.vector_embedder.is_some()
+                }) {
+                    return Err(EngineOpenError::Embedder(RuntimeEmbedderError::Failed {
+                        message: format!(
+                            "projection {name:?} has an unsupported historical embedder selector; select no provider for metadata access"
+                        ),
+                    }));
+                }
             }
-        }
-        run_vector_equivalence_probe_readonly(
-            &connection,
-            runtime_embedder.as_ref().map(|_| embed_dispatch.as_ref()),
-            &embedder_identity,
-            embedder_mean_vec_pinned,
-            prospective_dense_arm,
-        )?;
+            run_vector_equivalence_probe_readonly(
+                &tx,
+                runtime_embedder.as_ref().map(|_| embed_dispatch.as_ref()),
+                &embedder_identity,
+                embedder_mean_vec_pinned,
+                prospective_dense_arm,
+            )?;
 
-        let next_cursor = load_next_cursor(&connection);
-        let read_visibility_generation = frozen_read::load_visibility_generation(&connection)
-            .map_err(|_| EngineOpenError::Io {
-                message: "could not load frozen-read visibility generation".to_string(),
-            })?;
+            let next_cursor = load_next_cursor(&tx);
+            let read_visibility_generation =
+                frozen_read::load_visibility_generation(&tx).map_err(|_| EngineOpenError::Io {
+                    message: "could not load frozen-read visibility generation".to_string(),
+                })?;
+            tx.commit().map_err(|err| map_open_sqlite_error(err, OpenStage::WalReplay))?;
+            (embedder_identity, embedder_mean_vec_pinned, next_cursor, read_visibility_generation)
+        };
 
         let mut readers = Vec::with_capacity(READER_POOL_SIZE);
         let mut reader_lookaside_rcs: Vec<i32> = Vec::with_capacity(READER_POOL_SIZE);

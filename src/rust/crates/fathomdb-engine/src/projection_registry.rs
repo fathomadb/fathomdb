@@ -2407,7 +2407,12 @@ impl Engine {
         let _operation = self.ensure_open()?;
         let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
         let connection = connection.as_ref().ok_or(EngineError::Closing)?;
-        let registry = load_projection_registry(connection).map_err(|_| EngineError::Storage)?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            connection,
+            rusqlite::TransactionBehavior::Deferred,
+        )
+        .map_err(|_| EngineError::Storage)?;
+        let registry = load_projection_registry(&tx).map_err(|_| EngineError::Storage)?;
         // Derived ONCE per call, so every vector projection in one read reports a
         // consistent readiness (they are all served by the one vector pipeline).
         // Skipped entirely when no vector projection is declared, keeping the
@@ -2421,8 +2426,7 @@ impl Engine {
                 let value = match readiness {
                     Some(value) => value,
                     None => {
-                        let value =
-                            derive_dense_readiness(connection, self.usable_dense_runtime())?;
+                        let value = derive_dense_readiness(&tx, self.usable_dense_runtime())?;
                         readiness = Some(value);
                         value
                     }
@@ -2430,6 +2434,7 @@ impl Engine {
                 vector.dense_readiness = Some(value);
             }
         }
+        tx.commit().map_err(|_| EngineError::Storage)?;
         Ok(specs)
     }
 }

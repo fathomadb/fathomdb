@@ -9,7 +9,7 @@ date: 2026-12-20
 
 - **Worktree / Branch:** `/mnt/data/worktrees/fathomdb-0.8.38-s55` (`feat/0.8.38-s55`, base `ab23317ae`)
 - **Plan:** [`find-a-bug-plan.md`](./find-a-bug-plan.md) (`APPROVED`)
-- **Defects Remediated:** `10` total (`6` confirmed pre-plan defects + `4` additional real concurrency/safety defects discovered live during execution)
+- **Defects Remediated:** `13` total (`6` confirmed pre-plan defects + `4` live probe catches + `3` Carbon `FIX-1` hardening items `P1-1`/`P1-2`/`P2-1` plus `Nit-1`/`Nit-2`)
 
 ## 1. FAIL / DEFECT FOUND & FIXED
 
@@ -75,22 +75,45 @@ date: 2026-12-20
 4. **Defect 10 (P1, Class C2) — `canonical_database_path` TOCTOU race during concurrent fresh-DB bootstrap**
    - **RED Reproducer:** `s55_p2_concurrent_fresh_db_bootstrap_vs_ro_openers` under 2-core `taskset -c 0,1` caught `open_readonly` returning `EngineOpenError::Io { message: "database path does not resolve to an accessible file" }` instead of `DatabaseNotFound`/`DatabaseLocked`/clean open.
    - **Root Cause:** `canonical_database_path` (`open.rs:739-755`) treated any `Ok(_)` from `std::fs::symlink_metadata(path)` after a `NotFound` from `path.canonicalize()` as a dangling symlink, even when a concurrent writer had just created a brand-new regular file between the two calls.
-   - **Fix:** When `symlink_metadata(path)` returns `Ok(meta)` with `!meta.file_type().is_symlink()`, retry `path.canonicalize()` while still failing closed on actual symlinks.
-   - **Regression Verification:** `s55_p2_concurrent_fresh_db_bootstrap_vs_ro_openers` passed across all 5 consecutive 2-core `taskset -c 0,1` runs.
+   - **Fix:** When `symlink_metadata(path)` returns `Ok(meta)` with `!meta.file_type().is_symlink()`, retry `path.canonicalize()` while still failing closed on actual symlinks (plus `Nit-2`: if the retry itself hits `NotFound` and `symlink_metadata` confirms `NotFound`, fall through to absent-file resolution).
+   - **Regression Verification:** `s55_p2_concurrent_fresh_db_bootstrap_vs_ro_openers` passed across all consecutive 2-core `taskset -c 0,1` runs.
+
+### Carbon Review `FIX-1` Defects & Polish (`11`–`13`, `Nit-1`, `Nit-2`)
+
+1. **Defect 11 (`P1-1`, Class C2/C4) — Remaining autocommit metadata/projection reads in `open_readonly_inner`, `read_embedding_readiness`, and `read_projections`**
+   - **Root Cause:** The second metadata validation block in `open_readonly_inner` (`open.rs:3184-3236`: `validate_embedder_profile_readonly`, `projection_generation::current_generation`, `vector_projection_declared`, `load_projection_registry`, `run_vector_equivalence_probe_readonly`, `load_next_cursor`, `frozen_read::load_visibility_generation`), `Engine::read_embedding_readiness` (`projection_generation.rs:2543-2546`), and `Engine::read_projections` (`projection_registry.rs:2408-2433`) ran multi-statement reads in autocommit mode, exposing a torn-read window under concurrent writer `configure_projections` (potential false `E_CORRUPT_PROJECTION_GENERATION`).
+   - **Fix:** Wrapped all three blocks in `rusqlite::Transaction::new_unchecked(..., rusqlite::TransactionBehavior::Deferred)` + `tx.commit()` (relying on default `DropBehavior::Rollback` on `?` early returns so `connection.is_autocommit() == true` is preserved).
+   - **Regression Test:** `slice55_almost_escape_hunt::s55_fix1_p1_1_concurrent_configure_projections_vs_ro_open_readiness_and_projections` (`PASS`, `0` errors across 2-core concurrency iterations).
+
+2. **Defect 12 (`P1-2`, Class C5) — `fathomdb-mcp` `Registry::finish_open` mid-open root move/shadowing retarget & `last_error` poisoning**
+   - **RED Reproducer:** `fathomdb-mcp/tests/stores.rs::s55_fix1_p1_2_mid_open_single_caller_shadow_and_two_caller_move_recover_cleanly` failed RED (`unknown_store` with `"candidates": ["notes"]`) when `root1/notes.sqlite` shadowed `root2/notes.sqlite` while held at `Seams::block_open`.
+   - **Root Cause:** `Registry::finish_open` (`fathomdb-mcp/src/registry.rs:1108-1149`) neither updated `slot.source` when a root path shifted mid-open nor cleared `slot.last_error` in the `Err` arm when `slot.source` had already retargeted, poisoning waiting `acquire` callers.
+   - **Fix:** Computed `current_root = (!self.config.stores.contains_key(name)).then(|| self.config.resolve(name))` once before locking `self.inner`, updated `slot.source` under the mutex if `resolution.path != opened_path` while `slot.source` still held `opened_path`, and set `slot.last_error = None` in the `Err` arm whenever `!shutting_down` and `slot.source` now points to a different `Managed` path.
+   - **Regression Tests:** `fathomdb-mcp::registry::tests::finish_open_ok_arm_retargets_and_drains_when_earlier_root_shadows_mid_open` (`PASS`) and `fathomdb-mcp/tests/stores.rs::s55_fix1_p1_2_mid_open_single_caller_shadow_and_two_caller_move_recover_cleanly` (`PASS`).
+
+3. **Defect 13 (`P2-1`, Class C1) — Missing `validate_sqlite_sidecars` guards in migration chain & no-SHM-restore schema probe**
+   - **Root Cause:** `plan_migration_chain` (`migration_runner.rs:1348`), `run_migration_chain_with_policy_and_verifier_locked` (`migration_runner.rs:1493`), and `read_schema_version_without_shm_restore` (`open.rs:575`) did not run `validate_sqlite_sidecars` before probing/opening SQLite.
+   - **Fix:** Added `validate_sqlite_sidecars` right after `validate_database_file` in both migration entry points and at the top of `read_schema_version_without_shm_restore`.
+   - **Regression Verification:** `fathomdb-cli --test migrate_cli` (`15/15 PASS`), `slice20_open_readonly_locking` (`14/14 PASS`), `slice40_stage1_replication_gdpr` (`8/8 PASS`).
+
+4. **Polish (`Nit-1` & `Nit-2`):**
+   - `Nit-1`: Raised `run_fifo_child` timeout in `slice55_almost_escape_hunt.rs` from `2 s` to `10 s` for `macos-15-intel` CI headroom.
+   - `Nit-2`: Handled transient create-then-unlink `NotFound` during `canonical_database_path` retry (`open.rs:744-760`) while preserving fail-closed rejection of dangling symlinks.
 
 ## 2. PASS
 
 | Probe / Gate | Command | Result |
 | --- | --- | --- |
-| `P55-1`–`P55-5`, `P55-7` (`3x` 2-core soak) | `taskset -c 0,1 cargo test --locked --offline -p fathomdb-engine --features "operator test-hooks" --test slice55_almost_escape_hunt` (`3x`) | `39 passed` (`13/13` x3, `4` child helpers ignored), `0 failed` (`~3.9s` / run) |
-| `P55-6` Live CLI probes | `cargo test --locked --offline -p fathomdb-cli --test operator_cli` | `35 passed`, `0 failed` (`0.71s`) |
-| `P55-6` MCP `stores` + `startup_conflicts` | `cargo test --locked --offline -p fathomdb-mcp --tests` | `100% PASS` (`stores` `19/19`, `startup_conflicts` `19/19`, `probe_3b` `2/2`, unit `47/47`) |
-| `P55-8` 2-core 7-target concurrency matrix | `bash scripts/check-low-core-concurrency.sh --iterations 2 --require-taskset` | `PASS` (`2` iterations, `7` targets, `cpus=0,1`, `116/116` active tests passed) |
-| `P55-8` CI, nextest & policy checks | `test_check_low_core_concurrency.sh`, `test_slice73_windows_napi_ci.py`, `test_windows_wal_attribution_ci_job.sh` (`352/352`), `test_nextest_config_selectors.sh` (`242` binaries / `4021` paths), `test_verify_ci_timeout_budget.sh`, `test_ci_proportional_routing.py`, `check-test-target-coverage.py` (`248` targets), `actionlint` | `ALL PASS` (`0` errors) |
-| `P55-9` Rust workspace & SDK suites | `cargo test --locked --offline -p fathomdb --tests && -p fathomdb-sdk --tests && -p fathomdb-cli --tests && -p fathomdb-mcp --tests` | `694 passed`, `0 failed` across `102` test binaries (`1` ignored) |
+| `FIX-1` 2-core concurrency (`slice55` + `probe_3b`) | `bash scripts/check-low-core-concurrency.sh --target slice55_almost_escape_hunt --target probe_3b_readonly_coexistence --iterations 2 --require-taskset` | `PASS` (`slice55`: `14/14` x2, `4` ignored; `probe_3b`: `2/2` x2; `cpus=0,1`) |
+| `FIX-1` Engine concurrency & WAL suites | `cargo test --locked --offline -p fathomdb-engine --features "operator test-hooks" --test slice20_open_readonly_locking --test slice40_stage1_replication_gdpr --test slice50_coordinated_wal_checkpoints` | `PASS` (`slice20`: `14/14`, `slice40`: `8/8`, `slice50`: `7/7`) |
+| `FIX-1` Full `fathomdb-mcp` suite | `cargo test --locked --offline -p fathomdb-mcp --tests` | `354 passed`, `0 failed` across `42` test binaries (lib `48/48`, `stores` `20/20`, `startup_conflicts` `19/19`, `probe_3b` `2/2`) |
+| `FIX-1` Live CLI & migration suites | `cargo test --locked --offline -p fathomdb-cli --test operator_cli --test migrate_cli` | `50 passed` (`operator_cli` `35/35`, `migrate_cli` `15/15`), `0 failed` |
+| `P55-8` Full 2-core 7-target matrix (pre-`FIX-1`) | `bash scripts/check-low-core-concurrency.sh --iterations 2 --require-taskset` | `PASS` (`2` iterations, `7` targets, `cpus=0,1`, `116/116` active tests passed) |
+| `FIX-1` Boundary, ownership & CI checks | `check-module-boundaries.sh` (`193` modules), `slice65_managed_connection_owners.py`, `test_windows_wal_attribution_ci_job.sh` (`352/352`), `test_check_low_core_concurrency.sh`, `test_slice73_windows_napi_ci.py`, `test_nextest_config_selectors.sh` (`242` binaries / `4021` paths), `test_verify_ci_timeout_budget.sh`, `test_ci_proportional_routing.py`, `check-test-target-coverage.py` (`248` targets), `actionlint` | `ALL PASS` (`0` errors) |
+| `P55-9` Rust workspace & SDK suites | `cargo test --locked --offline -p fathomdb --tests && -p fathomdb-sdk --tests && -p fathomdb-cli --tests && -p fathomdb-mcp --tests` | `694+ passed`, `0 failed` (`fathomdb-mcp` refreshed to `354/354`) |
 | `P55-9` Binding Rust `--lib` unit suites | `cargo test --locked --offline -p fathomdb-py -p fathomdb-napi --lib` | `111 passed` (`fathomdb-napi` `57`, `fathomdb-py` `54`), `0 failed` |
-| `P55-9` Surface, boundary, smoke & doc checks | `check-sdk-surface-parity.py`, `check-governed-surface-pin.sh`, `check-release-smoke-sdk-compile.sh`, `check-module-boundaries.sh`, `check-public-doc-truth.py` | `ALL PASS` |
-| Formatting & strict Clippy | `cargo fmt --all -- --check` + `cargo clippy --locked --offline ... -- -D warnings` | `PASS` (`0` warnings) |
+| `P55-9` Surface, pin, smoke & doc checks | `check-sdk-surface-parity.py`, `check-governed-surface-pin.sh`, `check-release-smoke-sdk-compile.sh`, `check-public-doc-truth.py` | `ALL PASS` |
+| `FIX-1` Formatting & strict `--all-targets` Clippy | `cargo fmt --all -- --check` + `cargo clippy --locked --offline -p fathomdb-engine --features "operator test-hooks" --all-targets -- -D warnings` + `cargo clippy --locked --offline -p fathomdb-mcp --all-targets -- -D warnings` | `PASS` (`0` warnings) |
 | Process hygiene | `ps` child-process check after all runs | `0` lingering child processes |
 
 ## 3. UNAVAILABLE / NOT RUN

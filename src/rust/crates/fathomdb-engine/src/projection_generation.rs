@@ -2542,7 +2542,13 @@ impl Engine {
         let _operation = self.ensure_open()?;
         let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
         let connection = connection.as_ref().ok_or(EngineError::Closing)?;
-        let pending = pending_embedding_work(connection).map_err(|_| EngineError::Storage)?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            connection,
+            rusqlite::TransactionBehavior::Deferred,
+        )
+        .map_err(|_| EngineError::Storage)?;
+        let pending = pending_embedding_work(&tx).map_err(|_| EngineError::Storage)?;
+        tx.commit().map_err(|_| EngineError::Storage)?;
         let pending_count = pending.iter().map(|(_, count)| *count).sum();
         let affected_kinds: Vec<String> = pending.iter().map(|(kind, _)| kind.clone()).collect();
         let usable_embedder = self.usable_dense_runtime();

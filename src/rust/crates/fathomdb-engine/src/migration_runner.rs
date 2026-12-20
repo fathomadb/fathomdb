@@ -32,13 +32,13 @@ use crate::open::canonical_database_path;
 #[cfg(feature = "operator")]
 use crate::open::{
     acquire_rlock_shared, check_ro_dir_immutable_preconditions, is_parent_dir_or_rlock_readonly,
-    is_ro_dir_sqlite_open_error, validate_sqlite_sidecars, ExclusiveMaintenanceLock,
-    ReadOnlyLockAcquisition,
+    is_ro_dir_sqlite_open_error, ExclusiveMaintenanceLock, ReadOnlyLockAcquisition,
 };
 use crate::open::{
     admit_current_database, classify_wal_sidecar, open_regular_file_nofollow,
     probe_database_header, probe_open_integrity, read_only_sqlite_uri, reject_legacy_shape,
-    sqlite_uri, validate_dependency_generation_on_open, ShmSnapshot, WalSidecarHeader,
+    sqlite_uri, validate_dependency_generation_on_open, validate_sqlite_sidecars, ShmSnapshot,
+    WalSidecarHeader,
 };
 use crate::physical_erasure;
 use crate::projection_generation;
@@ -1346,6 +1346,8 @@ pub fn plan_migration_chain(db_path: impl AsRef<Path>) -> Result<MigratePlanRepo
     let result = (|| -> Result<MigratePlanReport, MigrateError> {
         validate_database_file(&canonical_path)
             .map_err(|err| map_open_error_for_migrate(err, target_version))?;
+        validate_sqlite_sidecars(&canonical_path)
+            .map_err(|err| map_open_error_for_migrate(err, target_version))?;
         reject_nonempty_journal(&canonical_path)?;
         configure_runtime_for_open().map_err(|err| {
             map_open_error_for_migrate(EngineOpenError::RuntimeConfiguration(err), target_version)
@@ -1490,6 +1492,8 @@ where
     // Run Stages 1–3 before initializing .lock so any refusal leaves .lock and -shm untouched.
     let stage2_res = (|| -> Result<(Stage2Preflight, ShmSnapshot), MigrateError> {
         validate_database_file(canonical_path)
+            .map_err(|err| map_open_error_for_migrate(err, target_version))?;
+        validate_sqlite_sidecars(canonical_path)
             .map_err(|err| map_open_error_for_migrate(err, target_version))?;
         configure_runtime_for_open().map_err(|err| {
             map_open_error_for_migrate(EngineOpenError::RuntimeConfiguration(err), target_version)

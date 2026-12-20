@@ -1112,19 +1112,39 @@ impl Registry {
         opened_path: &Path,
         opened: Result<(Arc<Engine>, OpenInfo), ToolError>,
     ) {
-        // Re-check root resolution outside the mutex so a root file replaced or
-        // shadowed while `open_store` ran on the blocking pool drains immediately.
-        let root_still_matches = if opened.is_ok() && !self.config.stores.contains_key(name) {
-            self.config.is_root_path_valid(name, opened_path)
-                && matches!(self.config.resolve(name), Ok(ref res) if res.path == opened_path)
-        } else {
-            true
-        };
+        // Re-check root resolution once outside the mutex so a root file moved,
+        // shadowed, or replaced while `open_store` ran on the blocking pool
+        // retargets `slot.source` and either drains the stale handle (`Ok`) or
+        // clears `last_error` (`Err`) so waiting callers immediately retry on
+        // the new path.
+        let current_root =
+            (!self.config.stores.contains_key(name)).then(|| self.config.resolve(name));
         let mut inner = self.lock();
         let shutting_down = inner.shutting_down;
         let slot = inner.slots.get_mut(name).expect("slot exists");
+
+        if let Some(Ok(resolution)) = current_root.as_ref() {
+            if resolution.path.as_path() != opened_path {
+                if let Source::Managed { path, create, sync_mode, wal_replication_mode } =
+                    &mut slot.source
+                {
+                    if path.as_path() == opened_path {
+                        *path = resolution.path.clone();
+                        *create = resolution.create;
+                        *sync_mode = resolution.sync_mode;
+                        *wal_replication_mode = resolution.wal_replication_mode;
+                    }
+                }
+            }
+        }
+
         match opened {
             Ok((engine, info)) => {
+                let root_still_matches = match current_root.as_ref() {
+                    Some(Ok(res)) => res.path.as_path() == opened_path,
+                    Some(Err(_)) => false,
+                    None => true,
+                };
                 let source_matches = match &slot.source {
                     Source::Managed { path, .. } => path.as_path() == opened_path,
                     Source::Hosted => true,
@@ -1141,8 +1161,13 @@ impl Registry {
                 }
             }
             Err(error) => {
+                let source_retargeted = matches!(
+                    &slot.source,
+                    Source::Managed { path, .. } if path.as_path() != opened_path
+                );
                 slot.phase = Phase::Closed;
-                slot.last_error = Some(error);
+                slot.last_error =
+                    if !shutting_down && source_retargeted { None } else { Some(error) };
                 slot.bump();
             }
         }
@@ -1409,4 +1434,76 @@ fn edit_distance(left: &str, right: &str) -> usize {
         previous = current;
     }
     previous[right.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn finish_open_ok_arm_retargets_and_drains_when_earlier_root_shadows_mid_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let root1 = dir.path().join("root1");
+        let root2 = dir.path().join("root2");
+        std::fs::create_dir(&root1).unwrap();
+        std::fs::create_dir(&root2).unwrap();
+
+        let r2_db = root2.join("notes.sqlite");
+        {
+            let e = Engine::open(&r2_db, OpenOptions::default()).unwrap();
+            e.close().unwrap();
+        }
+        let cfg_str = json!({
+            "idle_timeout_secs": 0,
+            "roots": [{"path": "root1"}, {"path": "root2"}]
+        })
+        .to_string();
+        let config = Arc::new(Config::from_json_str(&cfg_str, dir.path()).unwrap());
+        let registry = Registry::new(config, Hooks::default());
+
+        // Populate slot pointing to root2/notes.sqlite and simulate in-flight open.
+        registry.ensure_slot("notes").unwrap();
+        {
+            let mut inner = registry.lock();
+            let slot = inner.slots.get_mut("notes").unwrap();
+            slot.phase = Phase::Opening;
+            slot.attempt = 1;
+        }
+        let opened_r2 = Arc::new(Engine::open_readonly(&r2_db, OpenOptions::default()).unwrap());
+
+        // Materialize root1/notes.sqlite AFTER `open_store` opened root2, BEFORE `finish_open`.
+        let r1_db = root1.join("notes.sqlite");
+        {
+            let e = Engine::open(&r1_db, OpenOptions::default()).unwrap();
+            e.close().unwrap();
+        }
+
+        registry.finish_open(
+            "notes",
+            1,
+            &r2_db,
+            Ok((opened_r2, OpenInfo { telemetry: false, embedder_usable: false, hosted: false })),
+        );
+
+        // `slot.source` must now point to root1/notes.sqlite and the stale root2 handle must drain to Closed.
+        let cached_path = {
+            let inner = registry.lock();
+            match &inner.slots["notes"].source {
+                Source::Managed { path, .. } => path.clone(),
+                Source::Hosted => panic!("expected Managed slot"),
+            }
+        };
+        assert_eq!(cached_path, r1_db, "finish_open Ok arm must retarget slot.source to root1");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while registry.phase("notes") != Some(Phase::Closed) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            registry.phase("notes"),
+            Some(Phase::Closed),
+            "stale root2 engine must drain and close after mid-open shadowing"
+        );
+    }
 }

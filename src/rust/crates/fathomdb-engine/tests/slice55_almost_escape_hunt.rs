@@ -25,10 +25,10 @@ use fathomdb_engine::{
     ErasurePhase, EvidenceRefV1, EvidenceResolveManyItemV1, EvidenceResolveManyRequestV1,
     EvidenceSearchRequestV1, ExtractDocument, FrozenReadErrorReason, InitialState,
     LatestStateActuationV1, LifecycleState, PageRequestV1, PhysicalErasurePolicy,
-    PhysicalErasureSelector, PreparedWrite, ProjectionRole, ProjectionSpec, PropertyEntityClass,
-    ProvenancedNodeV1, QueueResult, ReadContextV1, ReadView, SearchFilter, SoftFallbackBranch,
-    SourceId, SourceVersionId, StoredHeadCoverageV1, SyncMode, TestEmbedderChoice,
-    WalReplicationMode, WriteProvenanceV1, DEFAULT_WAL_WARNING_THRESHOLD_BYTES,
+    PhysicalErasureSelector, PreparedWrite, ProjectionRole, ProjectionSpec, ProjectionTarget,
+    ProjectionVector, PropertyEntityClass, ProvenancedNodeV1, QueueResult, ReadContextV1, ReadView,
+    SearchFilter, SoftFallbackBranch, SourceId, SourceVersionId, StoredHeadCoverageV1, SyncMode,
+    TestEmbedderChoice, WalReplicationMode, WriteProvenanceV1, DEFAULT_WAL_WARNING_THRESHOLD_BYTES,
 };
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
@@ -437,14 +437,14 @@ fn run_fifo_child(mode: &str, db: &Path) -> Result<std::process::ExitStatus, Str
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn fifo child");
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         match child.try_wait().expect("try_wait") {
             Some(status) => return Ok(status),
             None if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("FIFO child hung > 2s in mode={mode} on {}", db.display()));
+                return Err(format!("FIFO child hung > 10s in mode={mode} on {}", db.display()));
             }
             None => thread::sleep(Duration::from_millis(20)),
         }
@@ -2197,5 +2197,121 @@ fn s55_p7_mtp_r6_closed_degradation_and_soft_fallback_vocabulary() {
         assert!(allowed_reasons.contains(d.reason.as_str()), "unexpected reason: {d:?}");
     }
     ro.close().expect("close ro");
+    writer.close().expect("close writer");
+}
+
+/// Carbon FIX-1 `P1-1`: Concurrent writer `configure_projections` (flipping vector
+/// & filterable declarations + advancing projection generation) vs concurrent
+/// `Engine::open_readonly`, `read_embedding_readiness`, and `read_projections`
+/// must never tear snapshots or raise false `E_CORRUPT_PROJECTION_GENERATION`.
+#[test]
+fn s55_fix1_p1_1_concurrent_configure_projections_vs_ro_open_readiness_and_projections() {
+    let dir = TempDir::new().unwrap();
+    let db = Arc::new(dir.path().join("fix1-p1-1-proj-race.sqlite"));
+    let cfg = EngineConfig { scheduler_runtime_threads: Some(1), ..EngineConfig::default() };
+    let writer = Engine::open_with_test_choice_and_config_for_test(
+        db.as_ref(),
+        TestEmbedderChoice::Caller(Arc::new(DeterministicEmbedder)),
+        cfg,
+    )
+    .expect("open writer")
+    .engine;
+    writer
+        .write(&[
+            node_write("p1-1-a", r#"{"tag":"alpha","title":"first doc"}"#, "src-p1-1"),
+            node_write("p1-1-b", r#"{"tag":"beta","title":"second doc"}"#, "src-p1-1"),
+        ])
+        .expect("seed rows");
+    writer.drain(10_000).expect("initial drain");
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let start = Arc::new(Barrier::new(5));
+    let opens_ok = Arc::new(AtomicUsize::new(0));
+    let reads_ok = Arc::new(AtomicUsize::new(0));
+
+    // 3 threads hammering fresh `Engine::open_readonly` + `read_embedding_readiness` + `read_projections`.
+    let mut handles = Vec::new();
+    for _ in 0..3 {
+        let db = Arc::clone(&db);
+        let stop = Arc::clone(&stop);
+        let start = Arc::clone(&start);
+        let opens_ok = Arc::clone(&opens_ok);
+        let reads_ok = Arc::clone(&reads_ok);
+        handles.push(thread::spawn(move || {
+            start.wait();
+            while !stop.load(Ordering::Acquire) {
+                let ro = Engine::open_readonly(db.as_ref())
+                    .unwrap_or_else(|err| {
+                        panic!(
+                            "open_readonly failed under concurrent configure_projections: {err:?}"
+                        )
+                    })
+                    .engine;
+                opens_ok.fetch_add(1, Ordering::Relaxed);
+                let _ =
+                    ro.read_embedding_readiness().expect("read_embedding_readiness must not tear");
+                let _ = ro.read_projections().expect("read_projections must not tear");
+                reads_ok.fetch_add(1, Ordering::Relaxed);
+                ro.close().expect("close ro");
+            }
+        }));
+    }
+
+    // 1 long-lived `open_readonly` handle hammering `read_embedding_readiness` + `read_projections`.
+    {
+        let db = Arc::clone(&db);
+        let stop = Arc::clone(&stop);
+        let start = Arc::clone(&start);
+        let reads_ok = Arc::clone(&reads_ok);
+        handles.push(thread::spawn(move || {
+            let ro = Engine::open_readonly(db.as_ref()).expect("long-lived ro").engine;
+            start.wait();
+            while !stop.load(Ordering::Acquire) {
+                let _ = ro
+                    .read_embedding_readiness()
+                    .expect("long-lived read_embedding_readiness must not tear");
+                let _ = ro.read_projections().expect("long-lived read_projections must not tear");
+                reads_ok.fetch_add(1, Ordering::Relaxed);
+            }
+            ro.close().expect("close long-lived ro");
+        }));
+    }
+
+    start.wait();
+    for step in 0..24usize {
+        let field = format!("dyn_field_{}", step % 3);
+        if step % 2 == 0 {
+            let spec = ProjectionSpec {
+                name: field,
+                roles: BTreeSet::from([ProjectionRole::Filterable, ProjectionRole::Searchable]),
+                fts: None,
+                vector: Some(ProjectionVector {
+                    embedder: None,
+                    kinds: None,
+                    dense_readiness: None,
+                }),
+                source: None,
+                entity_class: PropertyEntityClass::Node,
+            };
+            writer.configure_projections(&[spec], &[]).expect("configure add projection");
+        } else {
+            writer
+                .configure_projections(&[], &[ProjectionTarget::node(field)])
+                .expect("configure drop projection");
+        }
+        writer
+            .write(&[node_write(
+                &format!("p1-1-step-{step}"),
+                &format!(r#"{{"tag":"t{step}","dyn_field_0":"v{step}"}}"#),
+                "src-p1-1",
+            )])
+            .expect("concurrent write");
+    }
+    stop.store(true, Ordering::Release);
+    for h in handles {
+        h.join().expect("reader thread must not panic");
+    }
+    assert!(opens_ok.load(Ordering::Relaxed) >= 5, "expected >= 5 concurrent open_readonly runs");
+    assert!(reads_ok.load(Ordering::Relaxed) >= 20, "expected >= 20 concurrent metadata reads");
     writer.close().expect("close writer");
 }

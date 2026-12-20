@@ -14,16 +14,18 @@ use std::sync::Arc;
 
 use fathomdb_engine::{
     inspect_data_plane_integrity, verify_export_file, ActuationBatchV1, ActuationErrorReason,
-    ActuationOperationV1, ArtifactRevisionId, CanonicalHash, CleanupResult,
-    DataPlaneIntegrityCheckV1, DataPlaneIntegrityRequestV1, EmbedderChoice, Engine, EngineConfig,
-    EngineError, ErasureBlocker, ErasurePhase, EvidenceResolveManyRequestV1,
-    EvidenceSearchRequestV1, GraphExpandRequestV1, GraphReadContextV1, GraphSeedV1, IdSpace,
-    InitialState, LatestStateActuationV1, LifecycleActuationV1, LifecycleState, PageRequestV1,
+    ActuationOperationV1, ActuationOutcomeV1, ActuationRefusalReasonV1, ArtifactRevisionId,
+    CanonicalHash, CleanupResult, DataPlaneIntegrityCheckV1, DataPlaneIntegrityRequestV1,
+    EmbedderChoice, Engine, EngineConfig, EngineError, ErasureBlocker, ErasurePhase,
+    EvidenceResolveManyRequestV1, EvidenceSearchRequestV1, GraphExpandRequestV1,
+    GraphExpansionErrorReasonV1, GraphReadContextV1, GraphSeedV1, IdSpace, InitialState,
+    LatestStateActuationV1, LifecycleActuationV1, LifecycleState, PageRequestV1,
     PhysicalErasurePolicy, PhysicalErasureSelector, PreparedWrite, ProjectionRole, ProjectionSpec,
     PropertyComparisonOp, PropertyEntityClass, PropertyMap, PropertyPredicate, PropertyValue,
-    ProvenancedNodeV1, QueueResult, ReadContextV1, ReadView, ScopePolicy, SearchFilter,
-    SourceDependencyRegistrationV1, SourceId, SourceLocator, SourceRevisionId, SourceVersionId,
-    TraversalDirection, WalReplicationMode, WriteProvenanceV1, DEFAULT_WAL_WARNING_THRESHOLD_BYTES,
+    ProvenancedEdgeV1, ProvenancedNodeV1, QueueResult, ReadContextV1, ReadView, ScopePolicy,
+    SearchFilter, SourceDependencyRegistrationV1, SourceId, SourceLocator, SourceRevisionId,
+    SourceVersionId, TraversalDirection, WalReplicationMode, WriteProvenanceV1,
+    DEFAULT_WAL_WARNING_THRESHOLD_BYTES,
 };
 use proptest::prelude::*;
 use rusqlite::{Connection, OpenFlags};
@@ -769,7 +771,15 @@ fn slice56_m56_1_child_pragma_witness_external_litestream_autocheckpoint_zero() 
 //             (MTP-W1..W5, MTP-L1..L2, MTP-E1..E2, MTP-E4, MTP-R2.3, R3.2/.3, R4.1)
 // =========================================================================
 
-fn run_consumer_contract_model(seed_tag: u32, t0: i64, span: i64, extra_chunks: usize) {
+fn run_consumer_contract_model(
+    seed_tag: u32,
+    t0: i64,
+    span: i64,
+    extra_chunks: usize,
+    interleave_additive: bool,
+    run_refresh_before_correct: bool,
+    do_extra_replay: bool,
+) {
     let dir = TempDir::new().expect("consumer tempdir");
     let db = dir.path().join("consumer.sqlite");
     let engine = Engine::open_with_choice_and_config(
@@ -1054,6 +1064,481 @@ fn run_consumer_contract_model(seed_tag: u32, t0: i64, span: i64, extra_chunks: 
         .expect("neighbors after t_invalid");
     assert!(after_inv.is_empty(), "invalidated edge must not appear at valid_as_of > t_invalid");
 
+    // MTP-L1: Real `invalidate` actuation batch prepending `PutDerivedEdge(..., t_invalid: Some(...))`
+    // before `TransitionLifecycle(adopted_memory, Deleted, Some("invalidated"))` in one atomic batch,
+    // plus negative checks for stale `expected_current_revision_id` (`LifecycleRefused`) and
+    // deleting an edge's own endpoint in-batch (`ReferenceUnavailable`).
+    {
+        let inv_src = SourceId::new(format!("inv-src-{seed_tag}")).expect("inv src");
+        let inv_ent_a_src = SourceId::new(format!("inv-ent-a-src-{seed_tag}")).expect("inv ent a");
+        let inv_ent_b_src = SourceId::new(format!("inv-ent-b-src-{seed_tag}")).expect("inv ent b");
+        let inv_sv = SourceVersionId::new(format!("inv-sv-{seed_tag}")).expect("inv sv");
+        let inv_ent_a_sv =
+            SourceVersionId::new(format!("inv-ent-a-sv-{seed_tag}")).expect("inv ent a sv");
+        let inv_ent_b_sv =
+            SourceVersionId::new(format!("inv-ent-b-sv-{seed_tag}")).expect("inv ent b sv");
+        let inv_sr_rev = ArtifactRevisionId::new(format!("inv-sr-rev-{seed_tag}")).expect("inv sr");
+        let inv_mem_lid = format!("inv-mem-{seed_tag}");
+        let inv_mem_rev =
+            ArtifactRevisionId::new(format!("inv-mem-rev-{seed_tag}")).expect("inv mem rev");
+        let inv_ent_a_lid = format!("inv-ent-a-{seed_tag}");
+        let inv_ent_a_rev =
+            ArtifactRevisionId::new(format!("inv-ent-a-rev-{seed_tag}")).expect("inv ent a rev");
+        let inv_ent_b_lid = format!("inv-ent-b-{seed_tag}");
+        let inv_ent_b_rev =
+            ArtifactRevisionId::new(format!("inv-ent-b-rev-{seed_tag}")).expect("inv ent b rev");
+        let inv_edge_lid = format!("inv-edge-{seed_tag}");
+        let inv_edge_rev =
+            ArtifactRevisionId::new(format!("inv-edge-rev-{seed_tag}")).expect("inv edge rev");
+        let inv_edge_closed_rev =
+            ArtifactRevisionId::new(format!("inv-edge-closed-{seed_tag}")).expect("closed rev");
+        let inv_sr_body = format!("invalidate source body {seed_tag}");
+        let inv_sr_hash =
+            CanonicalHash::sha256(sha256_hex(inv_sr_body.as_bytes())).expect("inv hash");
+
+        let seed_inv = ActuationBatchV1::new(
+            format!("op-inv-seed-{seed_tag}"),
+            vec![
+                ActuationOperationV1::PutCanonicalNode(ProvenancedNodeV1 {
+                    kind: "memory_source".to_string(),
+                    body: inv_sr_body.clone(),
+                    source_id: inv_src.clone(),
+                    logical_id: Some(format!("inv-sr-{seed_tag}")),
+                    state: InitialState::Active,
+                    reason: None,
+                    valid_from: None,
+                    valid_until: None,
+                    properties: None,
+                    provenance: WriteProvenanceV1::canonical(inv_sr_rev.clone(), inv_sv.clone()),
+                }),
+                ActuationOperationV1::PutCanonicalNode(ProvenancedNodeV1 {
+                    kind: "mms_entity".to_string(),
+                    body: "EntityAlpha".to_string(),
+                    source_id: inv_ent_a_src,
+                    logical_id: Some(inv_ent_a_lid.clone()),
+                    state: InitialState::Active,
+                    reason: None,
+                    valid_from: None,
+                    valid_until: None,
+                    properties: None,
+                    provenance: WriteProvenanceV1::canonical(inv_ent_a_rev, inv_ent_a_sv),
+                }),
+                ActuationOperationV1::PutCanonicalNode(ProvenancedNodeV1 {
+                    kind: "mms_entity".to_string(),
+                    body: "EntityBeta".to_string(),
+                    source_id: inv_ent_b_src,
+                    logical_id: Some(inv_ent_b_lid.clone()),
+                    state: InitialState::Active,
+                    reason: None,
+                    valid_from: None,
+                    valid_until: None,
+                    properties: None,
+                    provenance: WriteProvenanceV1::canonical(inv_ent_b_rev.clone(), inv_ent_b_sv),
+                }),
+                ActuationOperationV1::PutDerivedNode(ProvenancedNodeV1 {
+                    kind: "adopted_memory".to_string(),
+                    body: "EntityAlpha collaborates with EntityBeta".to_string(),
+                    source_id: inv_src.clone(),
+                    logical_id: Some(inv_mem_lid.clone()),
+                    state: InitialState::Active,
+                    reason: None,
+                    valid_from: None,
+                    valid_until: None,
+                    properties: None,
+                    provenance: WriteProvenanceV1::derived(
+                        inv_mem_rev.clone(),
+                        inv_sv.clone(),
+                        SourceRevisionId::new(inv_sr_rev.as_str()).expect("srev"),
+                        SourceLocator::whole_body(),
+                        inv_sr_hash.clone(),
+                    ),
+                }),
+                ActuationOperationV1::PutDerivedEdge(ProvenancedEdgeV1 {
+                    kind: "mms_relates".to_string(),
+                    from: inv_ent_a_lid.clone(),
+                    to: inv_ent_b_lid.clone(),
+                    source_id: inv_src.clone(),
+                    logical_id: Some(inv_edge_lid.clone()),
+                    body: None,
+                    t_valid: Some(t0),
+                    t_invalid: None,
+                    confidence: None,
+                    extractor_model_id: None,
+                    temporal_fallback: None,
+                    properties: None,
+                    provenance: WriteProvenanceV1::derived(
+                        inv_edge_rev,
+                        inv_sv.clone(),
+                        SourceRevisionId::new(inv_sr_rev.as_str()).expect("srev"),
+                        SourceLocator::whole_body(),
+                        inv_sr_hash.clone(),
+                    ),
+                }),
+            ],
+        )
+        .expect("seed inv batch");
+        let r_seed = engine.actuate(seed_inv).expect("seed inv actuate");
+        assert_eq!(r_seed.outcome, ActuationOutcomeV1::Committed, "seed inv refused: {r_seed:?}");
+        assert_eq!(
+            engine
+                .graph_neighbors(
+                    &inv_ent_a_lid,
+                    1,
+                    TraversalDirection::Outgoing,
+                    &ReadView { valid_as_of: Some(t0 + 5), ..ReadView::default() },
+                )
+                .expect("inv neighbors before")
+                .len(),
+            1
+        );
+
+        let inv_batch = ActuationBatchV1::new(
+            format!("op-invalidate-{seed_tag}"),
+            vec![
+                ActuationOperationV1::PutDerivedEdge(ProvenancedEdgeV1 {
+                    kind: "mms_relates".to_string(),
+                    from: inv_ent_a_lid.clone(),
+                    to: inv_ent_b_lid.clone(),
+                    source_id: inv_src.clone(),
+                    logical_id: Some(inv_edge_lid.clone()),
+                    body: None,
+                    t_valid: Some(t0),
+                    t_invalid: Some(t0 + 1),
+                    confidence: None,
+                    extractor_model_id: None,
+                    temporal_fallback: None,
+                    properties: None,
+                    provenance: WriteProvenanceV1::derived(
+                        inv_edge_closed_rev,
+                        inv_sv.clone(),
+                        SourceRevisionId::new(inv_sr_rev.as_str()).expect("srev"),
+                        SourceLocator::whole_body(),
+                        inv_sr_hash.clone(),
+                    ),
+                }),
+                ActuationOperationV1::TransitionLifecycle(
+                    LifecycleActuationV1::new(
+                        inv_mem_lid.clone(),
+                        inv_mem_rev.clone(),
+                        LifecycleState::Deleted,
+                        Some("invalidated".to_string()),
+                    )
+                    .expect("lc inv"),
+                ),
+            ],
+        )
+        .expect("inv batch");
+        let r_inv = engine.actuate(inv_batch.clone()).expect("invalidate actuation");
+        assert_eq!(r_inv.outcome, ActuationOutcomeV1::Committed, "inv batch refused: {r_inv:?}");
+        if do_extra_replay {
+            let r_inv_replay = engine.actuate(inv_batch).expect("invalidate replay");
+            assert_eq!(r_inv_replay, r_inv);
+        }
+
+        // Subsequent graph_neighbors, graph_expand, and read_get skip the closed edge and deleted memory.
+        assert!(engine
+            .read_get(&inv_mem_lid, &ReadView::default())
+            .expect("deleted mem read_get")
+            .is_none());
+        assert!(engine
+            .graph_neighbors(
+                &inv_ent_a_lid,
+                1,
+                TraversalDirection::Outgoing,
+                &ReadView { valid_as_of: Some(t0 + 5), ..ReadView::default() },
+            )
+            .expect("inv neighbors after")
+            .is_empty());
+        let inv_expand = engine
+            .graph_expand(&GraphExpandRequestV1::new(
+                GraphSeedV1::Explicit {
+                    schema_version: 1,
+                    logical_ids: vec![IdSpace::logical(inv_ent_a_lid.clone())],
+                },
+                TraversalDirection::Outgoing,
+                GraphReadContextV1::Current {
+                    schema_version: 1,
+                    context: ReadContextV1::new(
+                        ReadView { valid_as_of: Some(t0 + 5), ..ReadView::default() },
+                        SearchFilter::default(),
+                    )
+                    .expect("inv expand ctx"),
+                },
+                1,
+                10,
+                500,
+            ))
+            .expect("inv graph_expand after");
+        assert!(
+            inv_expand.targets.is_empty(),
+            "graph_expand must skip closed semantic edge after invalidate"
+        );
+
+        // Negative guard A: re-transitioning with stale expected_current_revision_id refuses with LifecycleRefused.
+        let stale_lc = ActuationBatchV1::new(
+            format!("op-stale-lc-{seed_tag}"),
+            vec![ActuationOperationV1::TransitionLifecycle(
+                LifecycleActuationV1::new(
+                    inv_mem_lid,
+                    inv_mem_rev,
+                    LifecycleState::Deleted,
+                    Some("duplicate".to_string()),
+                )
+                .expect("stale lc"),
+            )],
+        )
+        .expect("stale lc batch");
+        let stale_receipt = engine.actuate(stale_lc).expect("stale transition receipt");
+        assert_eq!(stale_receipt.outcome, ActuationOutcomeV1::Refused);
+        assert!(
+            stale_receipt.reason_codes.contains(&ActuationRefusalReasonV1::LifecycleRefused),
+            "expected LifecycleRefused on stale expected_current_revision_id, got {stale_receipt:?}"
+        );
+
+        // Negative guard B: deleting an edge's own endpoint in the same actuation batch refuses with ReferenceUnavailable.
+        let bad_ep_batch = ActuationBatchV1::new(
+            format!("op-bad-ep-inv-{seed_tag}"),
+            vec![
+                ActuationOperationV1::PutDerivedEdge(ProvenancedEdgeV1 {
+                    kind: "mms_relates".to_string(),
+                    from: inv_ent_a_lid,
+                    to: inv_ent_b_lid.clone(),
+                    source_id: inv_src,
+                    logical_id: Some(inv_edge_lid),
+                    body: None,
+                    t_valid: Some(t0),
+                    t_invalid: Some(t0 + 2),
+                    confidence: None,
+                    extractor_model_id: None,
+                    temporal_fallback: None,
+                    properties: None,
+                    provenance: WriteProvenanceV1::derived(
+                        ArtifactRevisionId::new(format!("inv-edge-bad-{seed_tag}")).expect("bad"),
+                        inv_sv,
+                        SourceRevisionId::new(inv_sr_rev.as_str()).expect("srev"),
+                        SourceLocator::whole_body(),
+                        inv_sr_hash,
+                    ),
+                }),
+                ActuationOperationV1::TransitionLifecycle(
+                    LifecycleActuationV1::new(
+                        inv_ent_b_lid,
+                        inv_ent_b_rev,
+                        LifecycleState::Deleted,
+                        Some("dangling endpoint".to_string()),
+                    )
+                    .expect("bad ep lc"),
+                ),
+            ],
+        )
+        .expect("bad ep batch");
+        let bad_ep_receipt = engine.actuate(bad_ep_batch).expect("bad ep receipt");
+        assert_eq!(bad_ep_receipt.outcome, ActuationOutcomeV1::Refused);
+        assert!(
+            bad_ep_receipt.reason_codes.contains(&ActuationRefusalReasonV1::ReferenceUnavailable),
+            "expected ReferenceUnavailable when deleting edge endpoint in-batch: {bad_ep_receipt:?}"
+        );
+    }
+
+    // Helper closure for MTP-L2 `refresh_source` chunk retirement (runs before or after `correct` per schedule).
+    let run_refresh_source_step = |eng: &Engine| {
+        let refresh_src = SourceId::new(format!("refresh-src-{seed_tag}")).expect("ref src");
+        let sr_ref_lid = format!("sr-refresh-{seed_tag}");
+        let n_chunks = extra_chunks.clamp(2, 4);
+
+        let mut v1_body = String::new();
+        let mut v1_spans: Vec<(u64, u64, String)> = Vec::new();
+        for i in 0..n_chunks {
+            if i > 0 {
+                v1_body.push_str(" | ");
+            }
+            let start = v1_body.len() as u64;
+            let seg = format!("OLDCHUNKTOKEN{seed_tag}X{i} legacy segment");
+            v1_body.push_str(&seg);
+            let end = v1_body.len() as u64;
+            v1_spans.push((start, end, seg));
+        }
+        let v1_hash = CanonicalHash::sha256(sha256_hex(v1_body.as_bytes())).expect("v1 hash");
+        let sr_v1_rev = ArtifactRevisionId::new(format!("sr-ref-v1-{seed_tag}")).expect("v1 rev");
+        let sv_v1 = SourceVersionId::new(format!("sv-ref-v1-{seed_tag}")).expect("sv v1");
+        let mut v1_ops = vec![ActuationOperationV1::PutCanonicalNode(ProvenancedNodeV1 {
+            kind: "memory_source".to_string(),
+            body: v1_body,
+            source_id: refresh_src.clone(),
+            logical_id: Some(sr_ref_lid.clone()),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+            provenance: WriteProvenanceV1::canonical(sr_v1_rev.clone(), sv_v1.clone()),
+        })];
+        for (i, (start, end, seg)) in v1_spans.iter().enumerate() {
+            let k_rev =
+                ArtifactRevisionId::new(format!("k-v1-rev-{seed_tag}-{i}")).expect("k v1 rev");
+            v1_ops.push(ActuationOperationV1::PutDerivedNode(ProvenancedNodeV1 {
+                kind: "memory_chunk".to_string(),
+                body: seg.clone(),
+                source_id: refresh_src.clone(),
+                logical_id: Some(format!("k-v1-{seed_tag}-{i}")),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+                provenance: WriteProvenanceV1::derived(
+                    k_rev.clone(),
+                    sv_v1.clone(),
+                    SourceRevisionId::new(sr_v1_rev.as_str()).expect("srev"),
+                    SourceLocator::utf8_bytes(*start, *end),
+                    v1_hash.clone(),
+                ),
+            }));
+            v1_ops.push(ActuationOperationV1::RegisterSourceDependency(
+                SourceDependencyRegistrationV1::new(
+                    format!("dep-ref-v1-{seed_tag}-{i}"),
+                    sr_v1_rev.as_str(),
+                    k_rev.as_str(),
+                )
+                .expect("dep v1"),
+            ));
+        }
+        let r_v1 = eng
+            .actuate(ActuationBatchV1::new(format!("op-ref-v1-{seed_tag}"), v1_ops).expect("v1"))
+            .expect("refresh v1 actuate");
+        assert_eq!(r_v1.outcome, ActuationOutcomeV1::Committed);
+
+        let rc_chunks =
+            ReadContextV1::new(ReadView::default(), search_filter("memory_chunk", vec![]))
+                .expect("rc chunks");
+        let f_v1 = eng.freeze_read_context(&rc_chunks).expect("freeze v1 chunks");
+        let old_before = eng
+            .search_with_evidence(&EvidenceSearchRequestV1::new(
+                format!("OLDCHUNKTOKEN{seed_tag}X0"),
+                f_v1,
+            ))
+            .expect("search old before refresh");
+        assert_eq!(old_before.evidence.len(), 1);
+
+        // Supersede sr-refresh-* with v2 canonical revision + replacement k-v2-* chunks.
+        let mut v2_body = String::new();
+        let mut v2_spans: Vec<(u64, u64, String)> = Vec::new();
+        for i in 0..n_chunks {
+            if i > 0 {
+                v2_body.push_str(" | ");
+            }
+            let start = v2_body.len() as u64;
+            let seg = format!("NEWCHUNKTOKEN{seed_tag}X{i} refreshed segment");
+            v2_body.push_str(&seg);
+            let end = v2_body.len() as u64;
+            v2_spans.push((start, end, seg));
+        }
+        let v2_hash = CanonicalHash::sha256(sha256_hex(v2_body.as_bytes())).expect("v2 hash");
+        let sr_v2_rev = ArtifactRevisionId::new(format!("sr-ref-v2-{seed_tag}")).expect("v2 rev");
+        let sv_v2 = SourceVersionId::new(format!("sv-ref-v2-{seed_tag}")).expect("sv v2");
+        let mut v2_ops = vec![ActuationOperationV1::PutCanonicalNode(ProvenancedNodeV1 {
+            kind: "memory_source".to_string(),
+            body: v2_body.clone(),
+            source_id: refresh_src.clone(),
+            logical_id: Some(sr_ref_lid),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+            provenance: WriteProvenanceV1::canonical(sr_v2_rev.clone(), sv_v2.clone()),
+        })];
+        for (i, (start, end, seg)) in v2_spans.iter().enumerate() {
+            let k_rev =
+                ArtifactRevisionId::new(format!("k-v2-rev-{seed_tag}-{i}")).expect("k v2 rev");
+            v2_ops.push(ActuationOperationV1::PutDerivedNode(ProvenancedNodeV1 {
+                kind: "memory_chunk".to_string(),
+                body: seg.clone(),
+                source_id: refresh_src.clone(),
+                logical_id: Some(format!("k-v2-{seed_tag}-{i}")),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+                provenance: WriteProvenanceV1::derived(
+                    k_rev.clone(),
+                    sv_v2.clone(),
+                    SourceRevisionId::new(sr_v2_rev.as_str()).expect("srev2"),
+                    SourceLocator::utf8_bytes(*start, *end),
+                    v2_hash.clone(),
+                ),
+            }));
+            v2_ops.push(ActuationOperationV1::RegisterSourceDependency(
+                SourceDependencyRegistrationV1::new(
+                    format!("dep-ref-v2-{seed_tag}-{i}"),
+                    sr_v2_rev.as_str(),
+                    k_rev.as_str(),
+                )
+                .expect("dep v2"),
+            ));
+        }
+        let r_v2 = eng
+            .actuate(ActuationBatchV1::new(format!("op-ref-v2-{seed_tag}"), v2_ops).expect("v2"))
+            .expect("refresh v2 actuate");
+        assert!(
+            matches!(
+                r_v2.outcome,
+                ActuationOutcomeV1::Committed | ActuationOutcomeV1::CommittedClosurePending
+            ),
+            "unexpected refresh v2 outcome: {r_v2:?}"
+        );
+        assert!(
+            !r_v2.closure_operation_ids.is_empty(),
+            "MTP-L2 refresh_source must trigger dependency closure for superseded v1 chunks"
+        );
+        if r_v2.outcome == ActuationOutcomeV1::CommittedClosurePending {
+            eng.drain(2_000).expect("drain refresh dependency closure");
+        }
+
+        let f_v2 = eng.freeze_read_context(&rc_chunks).expect("freeze v2 chunks");
+        let old_after = eng
+            .search_with_evidence(&EvidenceSearchRequestV1::new(
+                format!("OLDCHUNKTOKEN{seed_tag}X0"),
+                f_v2.clone(),
+            ))
+            .expect("search old after refresh");
+        assert!(
+            old_after.evidence.is_empty(),
+            "MTP-L2 violation: superseded OLDCHUNKTOKEN survived in search_with_evidence"
+        );
+        let new_after = eng
+            .search_with_evidence(&EvidenceSearchRequestV1::new(
+                format!("NEWCHUNKTOKEN{seed_tag}X0"),
+                f_v2.clone(),
+            ))
+            .expect("search new after refresh");
+        assert_eq!(new_after.evidence.len(), 1);
+        let resolved_new = eng
+            .resolve_evidence_many(&EvidenceResolveManyRequestV1 {
+                schema_version: 1,
+                evidence_refs: vec![new_after.evidence[0].evidence_ref.clone()],
+                context: f_v2,
+            })
+            .expect("resolve refreshed chunk evidence");
+        assert_eq!(resolved_new.len(), 1);
+        match &resolved_new[0] {
+            fathomdb_engine::EvidenceResolveManyItemV1::Resolved(item) => {
+                let (s0, e0, ref seg0) = v2_spans[0];
+                assert_eq!(item.evidence_text, *seg0);
+                assert_eq!(
+                    &item.canonical_source_body.as_bytes()[(s0 as usize)..(e0 as usize)],
+                    seg0.as_bytes()
+                );
+            }
+            other => panic!("expected Resolved refreshed chunk evidence, got {other:?}"),
+        }
+    };
+
+    if run_refresh_before_correct {
+        run_refresh_source_step(&engine);
+    }
+
     // MTP-W4.1: Half-open [valid_from, valid_until) window & _GUARD_VIEW addressability.
     let win_lid = format!("transient-{seed_tag}");
     let t1 = t0 + span;
@@ -1128,19 +1613,22 @@ fn run_consumer_contract_model(seed_tag: u32, t0: i64, span: i64, extra_chunks: 
         .is_err());
 
     // Additive write to unrelated kind keeps frozen_cards valid (MTP-R4.1).
-    engine
-        .write(&[PreparedWrite::Node {
-            kind: "ConversationTurn".to_string(),
-            body: "unrelated turn".to_string(),
-            source_id: SourceId::new(format!("turn-{seed_tag}")).expect("turn"),
-            logical_id: Some(format!("turn-{seed_tag}")),
-            state: InitialState::Active,
-            reason: None,
-            valid_from: None,
-            valid_until: None,
-            properties: None,
-        }])
-        .expect("additive unrelated write");
+    let additive_count = if interleave_additive { 2 } else { 1 };
+    for a_idx in 0..additive_count {
+        engine
+            .write(&[PreparedWrite::Node {
+                kind: "ConversationTurn".to_string(),
+                body: format!("unrelated turn {a_idx}"),
+                source_id: SourceId::new(format!("turn-{seed_tag}-{a_idx}")).expect("turn"),
+                logical_id: Some(format!("turn-{seed_tag}-{a_idx}")),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            }])
+            .expect("additive unrelated write");
+    }
     let page2 = engine
         .read_canonical_page(
             "item_card",
@@ -1212,6 +1700,10 @@ fn run_consumer_contract_model(seed_tag: u32, t0: i64, span: i64, extra_chunks: 
     )
     .expect("corr batch");
     engine.actuate(corr_batch).expect("correct actuation");
+
+    if !run_refresh_before_correct {
+        run_refresh_source_step(&engine);
+    }
 
     // MTP-E4: Pin WAL via external BEGIN DEFERRED reader -> erase_source returns ErasureIncomplete(wal_checkpoint),
     // release pin -> retry erase_source succeeds with completed_pending_erasure == true!
@@ -1310,6 +1802,8 @@ fn run_bitemporal_and_compartment_model(
     t_base: i64,
     erased_comp_idx: usize,
     use_scope_policy: bool,
+    extra_noise_nodes: usize,
+    query_order_flip: bool,
 ) {
     let dir = TempDir::new().expect("bitemporal tempdir");
 
@@ -1449,8 +1943,16 @@ fn run_bitemporal_and_compartment_model(
             .expect("lineage search");
         assert_eq!(lineage_hits.results.len(), 3, "expected full v1->v2->v3 lineage");
 
-        // MTP-T2: Bitemporal graph.expand with as_of_epoch_ms / valid_as_of.
-        engine
+        // MTP-T2: Bitemporal graph.expand with genuine transaction-time (`as_of_epoch_ms` AND
+        // `as_of_write_cursor`) separation between batch 1 (`ge-1`) and batch 2 (`ge-2`), plus
+        // typed `GraphExpansionError` on invalid / missing seeds.
+        let now_epoch_ms = || -> i64 {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("wall clock")
+                .as_millis() as i64
+        };
+        let batch1_receipt = engine
             .write(&[
                 PreparedWrite::Node {
                     kind: "entity".to_string(),
@@ -1493,20 +1995,6 @@ fn run_bitemporal_and_compartment_model(
                     logical_id: Some("ge-1".to_string()),
                     body: None,
                     t_valid: Some(t1),
-                    t_invalid: Some(t2),
-                    confidence: None,
-                    extractor_model_id: None,
-                    temporal_fallback: None,
-                    properties: None,
-                },
-                PreparedWrite::Edge {
-                    kind: "rel".to_string(),
-                    from: "g-seed".to_string(),
-                    to: "g-late".to_string(),
-                    source_id: SourceId::new("g-src").expect("g"),
-                    logical_id: Some("ge-2".to_string()),
-                    body: None,
-                    t_valid: Some(t2),
                     t_invalid: None,
                     confidence: None,
                     extractor_model_id: None,
@@ -1514,64 +2002,239 @@ fn run_bitemporal_and_compartment_model(
                     properties: None,
                 },
             ])
-            .expect("seed bitemporal graph");
+            .expect("seed bitemporal graph batch 1");
+        let cursor_after_batch_1 = batch1_receipt.cursor;
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let mid_epoch_ms = now_epoch_ms();
+        std::thread::sleep(std::time::Duration::from_millis(3));
 
-        let early_expand = GraphExpandRequestV1::new(
-            GraphSeedV1::Explicit {
-                schema_version: 1,
-                logical_ids: vec![IdSpace::logical("g-seed")],
-            },
-            TraversalDirection::Outgoing,
-            GraphReadContextV1::Current {
-                schema_version: 1,
-                context: ReadContextV1::new(
-                    ReadView { valid_as_of: Some(t1 + 100), ..ReadView::default() },
-                    SearchFilter::default(),
-                )
-                .expect("early ctx"),
-            },
-            1,
-            10,
-            500,
-        )
-        .with_as_of_epoch_ms(i64::MAX / 2);
-        let early_res = engine.graph_expand(&early_expand).expect("early expand");
-        assert_eq!(early_res.targets.len(), 1);
-        assert_eq!(early_res.targets[0].logical_id, "g-early");
+        for noise_idx in 0..extra_noise_nodes {
+            engine
+                .write(&[PreparedWrite::Node {
+                    kind: "noise_note".to_string(),
+                    body: format!("noise-{seed_tag}-{noise_idx}"),
+                    source_id: SourceId::new(format!("noise-src-{noise_idx}")).expect("ns"),
+                    logical_id: Some(format!("noise-{seed_tag}-{noise_idx}")),
+                    state: InitialState::Active,
+                    reason: None,
+                    valid_from: None,
+                    valid_until: None,
+                    properties: None,
+                }])
+                .expect("write noise node");
+        }
 
-        let late_expand = GraphExpandRequestV1::new(
-            GraphSeedV1::Explicit {
-                schema_version: 1,
-                logical_ids: vec![IdSpace::logical("g-seed")],
-            },
-            TraversalDirection::Outgoing,
-            GraphReadContextV1::Current {
-                schema_version: 1,
-                context: ReadContextV1::new(
-                    ReadView { valid_as_of: Some(t2 + 100), ..ReadView::default() },
-                    SearchFilter::default(),
-                )
-                .expect("late ctx"),
-            },
-            1,
-            10,
-            500,
-        );
-        let late_res = engine.graph_expand(&late_expand).expect("late expand");
-        assert_eq!(late_res.targets.len(), 1);
-        assert_eq!(late_res.targets[0].logical_id, "g-late");
+        engine
+            .write(&[PreparedWrite::Edge {
+                kind: "rel".to_string(),
+                from: "g-seed".to_string(),
+                to: "g-late".to_string(),
+                source_id: SourceId::new("g-src").expect("g"),
+                logical_id: Some("ge-2".to_string()),
+                body: None,
+                t_valid: Some(t2),
+                t_invalid: None,
+                confidence: None,
+                extractor_model_id: None,
+                temporal_fallback: None,
+                properties: None,
+            }])
+            .expect("seed bitemporal graph batch 2");
+        let post_epoch_ms = now_epoch_ms() + 1_000;
 
-        // MTP-T3: crossed_boundary_since grace-window precision.
+        let make_t2_req = || {
+            GraphExpandRequestV1::new(
+                GraphSeedV1::Explicit {
+                    schema_version: 1,
+                    logical_ids: vec![IdSpace::logical("g-seed")],
+                },
+                TraversalDirection::Outgoing,
+                GraphReadContextV1::Current {
+                    schema_version: 1,
+                    context: ReadContextV1::new(
+                        ReadView { valid_as_of: Some(t2 + 100), ..ReadView::default() },
+                        SearchFilter::default(),
+                    )
+                    .expect("t2 ctx"),
+                },
+                1,
+                10,
+                500,
+            )
+        };
+
+        let check_mid_epoch = || {
+            let res = engine
+                .graph_expand(&make_t2_req().with_as_of_epoch_ms(mid_epoch_ms))
+                .expect("mid_epoch_ms expand");
+            assert_eq!(
+                res.targets.len(),
+                1,
+                "as_of_epoch_ms(mid) must exclude batch-2 ge-2 even at valid_as_of=t2+100"
+            );
+            assert_eq!(res.targets[0].logical_id, "g-early");
+        };
+        let check_mid_cursor = || {
+            let res = engine
+                .graph_expand(&make_t2_req().with_as_of_write_cursor(cursor_after_batch_1))
+                .expect("as_of_write_cursor expand");
+            assert_eq!(
+                res.targets.len(),
+                1,
+                "as_of_write_cursor(batch1) must exclude batch-2 ge-2 even at valid_as_of=t2+100"
+            );
+            assert_eq!(res.targets[0].logical_id, "g-early");
+        };
+        let check_post_epoch = || {
+            let res = engine
+                .graph_expand(&make_t2_req().with_as_of_epoch_ms(post_epoch_ms))
+                .expect("post_epoch_ms expand");
+            let target_ids: BTreeSet<String> =
+                res.targets.iter().map(|t| t.logical_id.clone()).collect();
+            assert!(target_ids.contains("g-early"), "post_epoch_ms missing g-early");
+            assert!(target_ids.contains("g-late"), "post_epoch_ms missing g-late");
+        };
+
+        if query_order_flip {
+            check_post_epoch();
+            check_mid_cursor();
+            check_mid_epoch();
+        } else {
+            check_mid_epoch();
+            check_mid_cursor();
+            check_post_epoch();
+        }
+
+        // Typed GraphExpansionError on invalid (empty) and missing seed.
+        let empty_seed_err = engine
+            .graph_expand(&GraphExpandRequestV1::new(
+                GraphSeedV1::Explicit { schema_version: 1, logical_ids: vec![] },
+                TraversalDirection::Outgoing,
+                GraphReadContextV1::Current {
+                    schema_version: 1,
+                    context: ReadContextV1::new(ReadView::default(), SearchFilter::default())
+                        .expect("err ctx"),
+                },
+                1,
+                10,
+                500,
+            ))
+            .expect_err("empty seed must return GraphExpansionError");
+        assert!(matches!(
+            empty_seed_err,
+            EngineError::GraphExpansion(ref e)
+                if e.reason == GraphExpansionErrorReasonV1::GraphSeedInvalid
+        ));
+        let missing_seed_err = engine
+            .graph_expand(&GraphExpandRequestV1::new(
+                GraphSeedV1::Explicit {
+                    schema_version: 1,
+                    logical_ids: vec![IdSpace::logical(format!("missing-seed-{seed_tag}"))],
+                },
+                TraversalDirection::Outgoing,
+                GraphReadContextV1::Current {
+                    schema_version: 1,
+                    context: ReadContextV1::new(ReadView::default(), SearchFilter::default())
+                        .expect("missing ctx"),
+                },
+                1,
+                10,
+                500,
+            ))
+            .expect_err("missing seed must return GraphExpansionError");
+        assert!(matches!(
+            missing_seed_err,
+            EngineError::GraphExpansion(ref e)
+                if e.reason == GraphExpansionErrorReasonV1::GraphSeedUnavailable
+        ));
+
+        // MTP-T3: crossed_boundary_since grace-window 4-group precision:
+        // (a) persistent valid_until: None -> EXCLUDED
+        // (b) active future transient valid_until: Some(now + 10_000) -> EXCLUDED
+        // (c) within-grace expired transient valid_until: Some(grace_cut + 100) -> EXCLUDED
+        // (d) grace-expired transient valid_until: Some(grace_cut - 100) -> INCLUDED
+        let now_t3 = t3;
         let grace_cut = t3 - 500;
+        let lid_a = format!("t3-persist-{seed_tag}");
+        let lid_b = format!("t3-future-{seed_tag}");
+        let lid_c = format!("t3-in-grace-{seed_tag}");
+        let lid_d = format!("t3-grace-expired-{seed_tag}");
+        engine
+            .write(&[
+                PreparedWrite::Node {
+                    kind: "transient_memory".to_string(),
+                    body: "group a persistent".to_string(),
+                    source_id: SourceId::new("t3-src").expect("t3s"),
+                    logical_id: Some(lid_a.clone()),
+                    state: InitialState::Active,
+                    reason: None,
+                    valid_from: Some(t1),
+                    valid_until: None,
+                    properties: None,
+                },
+                PreparedWrite::Node {
+                    kind: "transient_memory".to_string(),
+                    body: "group b active future".to_string(),
+                    source_id: SourceId::new("t3-src").expect("t3s"),
+                    logical_id: Some(lid_b.clone()),
+                    state: InitialState::Active,
+                    reason: None,
+                    valid_from: Some(t1),
+                    valid_until: Some(now_t3 + 10_000),
+                    properties: None,
+                },
+                PreparedWrite::Node {
+                    kind: "transient_memory".to_string(),
+                    body: "group c within grace".to_string(),
+                    source_id: SourceId::new("t3-src").expect("t3s"),
+                    logical_id: Some(lid_c.clone()),
+                    state: InitialState::Active,
+                    reason: None,
+                    valid_from: Some(t1),
+                    valid_until: Some(grace_cut + 100),
+                    properties: None,
+                },
+                PreparedWrite::Node {
+                    kind: "transient_memory".to_string(),
+                    body: "group d grace expired".to_string(),
+                    source_id: SourceId::new("t3-src").expect("t3s"),
+                    logical_id: Some(lid_d.clone()),
+                    state: InitialState::Active,
+                    reason: None,
+                    valid_from: Some(t1),
+                    valid_until: Some(grace_cut - 100),
+                    properties: None,
+                },
+            ])
+            .expect("seed MTP-T3 4 groups");
+
         let crossings = engine
             .crossed_boundary_since(
                 t1,
                 &ReadView { valid_as_of: Some(grace_cut), ..ReadView::default() },
             )
             .expect("crossed_boundary_since");
+        let crossed_ids: BTreeSet<String> =
+            crossings.iter().map(|c| c.node.logical_id.clone()).collect();
         assert!(
-            crossings.iter().any(|c| c.node.logical_id == format!("tr-exp-{seed_tag}")),
-            "expected grace-expired transient in crossed_boundary_since"
+            crossed_ids.contains(&lid_d),
+            "MTP-T3: expected group (d) grace-expired {lid_d} in crossings"
+        );
+        assert!(
+            crossed_ids.contains(&format!("tr-exp-{seed_tag}")),
+            "MTP-T3: expected earlier grace-expired transient in crossings"
+        );
+        assert!(
+            !crossed_ids.contains(&lid_a),
+            "MTP-T3: persistent group (a) {lid_a} must be excluded from crossings"
+        );
+        assert!(
+            !crossed_ids.contains(&lid_b),
+            "MTP-T3: active future group (b) {lid_b} must be excluded from crossings"
+        );
+        assert!(
+            !crossed_ids.contains(&lid_c),
+            "MTP-T3: within-grace group (c) {lid_c} must be excluded from crossings"
         );
 
         engine.close().expect("close bitemporal");
@@ -1882,10 +2545,12 @@ fn run_bitemporal_and_compartment_model(
 }
 
 /// Regression test for the defect surfaced by `prop_m56_1_stage1_wal_replication_and_gdpr_oracle`:
-/// superseding a legacy `PreparedWrite::Node` (whose synthetic `_fdb:r:<64-hex>` revision ID is
-/// recorded in `_fathomdb_actuation_receipts.affected_revision_ids_json` and
-/// `_fathomdb_actuation_receipt_source_refs`) via `Engine::actuate` must preserve both
-/// byte-identical `actuate` replay and subsequent `erase_source`.
+/// superseding both a legacy `PreparedWrite::Node` and a legacy `PreparedWrite::Edge` (whose
+/// synthetic `_fdb:r:<64-hex>` revision IDs are recorded in
+/// `_fathomdb_actuation_receipts.affected_revision_ids_json` and
+/// `_fathomdb_actuation_receipt_source_refs`) via `Engine::actuate` (`PutCanonicalNode` +
+/// `PutDerivedEdge`) must preserve both byte-identical `actuate` replay and subsequent
+/// `erase_source`.
 #[test]
 fn slice56_m56_1_actuate_superseding_legacy_write_preserves_replay_and_erasure() {
     let dir = TempDir::new().expect("tempdir");
@@ -1893,23 +2558,52 @@ fn slice56_m56_1_actuate_superseding_legacy_write_preserves_replay_and_erasure()
     let engine = Engine::open_with_choice(&db, EmbedderChoice::None).expect("open").engine;
 
     engine
-        .write(&[PreparedWrite::Node {
-            kind: "doc".to_string(),
-            body: "legacy body".to_string(),
-            source_id: SourceId::new("src-0").expect("sid"),
-            logical_id: Some("n-3".to_string()),
-            state: InitialState::Active,
-            reason: None,
-            valid_from: None,
-            valid_until: None,
-            properties: None,
-        }])
-        .expect("write legacy n-3");
+        .write(&[
+            PreparedWrite::Node {
+                kind: "doc".to_string(),
+                body: "legacy body".to_string(),
+                source_id: SourceId::new("src-0").expect("sid"),
+                logical_id: Some("n-3".to_string()),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            },
+            PreparedWrite::Node {
+                kind: "doc".to_string(),
+                body: "legacy target".to_string(),
+                source_id: SourceId::new("src-keep").expect("keep sid"),
+                logical_id: Some("n-target".to_string()),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            },
+            PreparedWrite::Edge {
+                kind: "links".to_string(),
+                from: "n-3".to_string(),
+                to: "n-target".to_string(),
+                source_id: SourceId::new("src-0").expect("sid"),
+                logical_id: Some("e-legacy".to_string()),
+                body: None,
+                t_valid: None,
+                t_invalid: None,
+                confidence: None,
+                extractor_model_id: None,
+                temporal_fallback: None,
+                properties: None,
+            },
+        ])
+        .expect("write legacy node + edge");
 
+    let node_body = "actuated plain";
+    let node_hash = CanonicalHash::sha256(sha256_hex(node_body.as_bytes())).expect("hash");
     let make_batch = || {
         let pnode = ProvenancedNodeV1 {
             kind: "doc".to_string(),
-            body: "actuated plain".to_string(),
+            body: node_body.to_string(),
             source_id: SourceId::new("src-0").expect("sid"),
             logical_id: Some("n-3".to_string()),
             state: InitialState::Active,
@@ -1922,15 +2616,44 @@ fn slice56_m56_1_actuate_superseding_legacy_write_preserves_replay_and_erasure()
                 SourceVersionId::new("sv-1").expect("sv"),
             ),
         };
-        ActuationBatchV1::new("m56-op-1", vec![ActuationOperationV1::PutCanonicalNode(pnode)])
-            .expect("batch")
+        let pedge = ProvenancedEdgeV1 {
+            kind: "links".to_string(),
+            from: "n-3".to_string(),
+            to: "n-target".to_string(),
+            source_id: SourceId::new("src-0").expect("sid"),
+            logical_id: Some("e-legacy".to_string()),
+            body: None,
+            t_valid: None,
+            t_invalid: None,
+            confidence: None,
+            extractor_model_id: None,
+            temporal_fallback: None,
+            properties: None,
+            provenance: WriteProvenanceV1::derived(
+                ArtifactRevisionId::new("ar-edge-1").expect("ar-edge"),
+                SourceVersionId::new("sv-1").expect("sv"),
+                SourceRevisionId::new("ar-1").expect("srev"),
+                SourceLocator::whole_body(),
+                node_hash.clone(),
+            ),
+        };
+        ActuationBatchV1::new(
+            "m56-op-1",
+            vec![
+                ActuationOperationV1::PutCanonicalNode(pnode),
+                ActuationOperationV1::PutDerivedEdge(pedge),
+            ],
+        )
+        .expect("batch")
     };
 
-    let first = engine.actuate(make_batch()).expect("actuate superseding legacy n-3");
-    assert_eq!(first.affected_revision_ids.len(), 2);
-    assert!(
-        first.affected_revision_ids.iter().any(|id| id.starts_with("_fdb:r:")),
-        "superseding legacy node must record its synthetic _fdb:r: revision ID"
+    let first = engine.actuate(make_batch()).expect("actuate superseding legacy node + edge");
+    assert_eq!(first.affected_revision_ids.len(), 4);
+    let legacy_count =
+        first.affected_revision_ids.iter().filter(|id| id.starts_with("_fdb:r:")).count();
+    assert_eq!(
+        legacy_count, 2,
+        "superseding both legacy node and legacy edge must record 2 synthetic _fdb:r: IDs"
     );
 
     // Byte-identical replay loads and validates the persisted receipt.
@@ -1944,6 +2667,7 @@ fn slice56_m56_1_actuate_superseding_legacy_write_preserves_replay_and_erasure()
         .erase_source("src-0")
         .expect("erase_source(src-0) must succeed without EngineError::Storage");
     assert!(erased.nodes_excised >= 2);
+    assert!(erased.edges_excised >= 2);
     engine.close().expect("close");
 }
 
@@ -1968,9 +2692,20 @@ proptest! {
         seed_tag in 1u32..100_000,
         t0 in 1_600_000_000i64..1_800_000_000,
         span in 60i64..86_400,
-        extra_chunks in 1usize..6,
+        extra_chunks in 2usize..=4,
+        interleave_additive in any::<bool>(),
+        run_refresh_before_correct in any::<bool>(),
+        do_extra_replay in any::<bool>(),
     ) {
-        run_consumer_contract_model(seed_tag, t0, span, extra_chunks);
+        run_consumer_contract_model(
+            seed_tag,
+            t0,
+            span,
+            extra_chunks,
+            interleave_additive,
+            run_refresh_before_correct,
+            do_extra_replay,
+        );
     }
 
     #[test]
@@ -1979,7 +2714,16 @@ proptest! {
         t_base in 1_600_000_000i64..1_800_000_000,
         erased_comp_idx in 0usize..4,
         use_scope_policy in any::<bool>(),
+        extra_noise_nodes in 0usize..=3,
+        query_order_flip in any::<bool>(),
     ) {
-        run_bitemporal_and_compartment_model(seed_tag, t_base, erased_comp_idx, use_scope_policy);
+        run_bitemporal_and_compartment_model(
+            seed_tag,
+            t_base,
+            erased_comp_idx,
+            use_scope_policy,
+            extra_noise_nodes,
+            query_order_flip,
+        );
     }
 }

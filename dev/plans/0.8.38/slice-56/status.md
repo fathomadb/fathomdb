@@ -82,3 +82,31 @@ All gates executed inside checkout `/mnt/data/worktrees/fathomdb-0.8.38-s56` wit
 | `bash scripts/check-release-smoke-sdk-compile.sh` | 0 | PASS |
 | `bash scripts/agent-lint-md.sh` | 0 | PASS |
 | `bash scripts/check-release-state-views.sh` | 0 | PASS (`21` generated blocks) |
+
+## 6. `FIX-1` Code-Review Remediation Receipts
+
+All `6` findings (`2 P1 / 2 P2 / 2 Nit`) plus the randomized-schedule improvement from `carbon-s56-code`'s review of `75106aa05` were implemented and re-verified:
+
+- **`P1-1` (`slice56_stateful_models.rs`):** Added real `MTP-L1` atomic `invalidate` actuation batch (`PutDerivedEdge(..., t_invalid: Some(...))` closing a semantic `mms_relates` edge between active `mms_entity` nodes + `TransitionLifecycle(adopted_memory, LifecycleState::Deleted, Some("invalidated"))`), verifying `graph_neighbors`/`graph_expand`/`read_get` skip the closed edge and deleted memory, plus both negative refusal guards (`LifecycleRefused` on stale `expected_current_revision_id` and `ReferenceUnavailable` on in-batch endpoint deletion per `slice38_strict_endpoints`). Added real `MTP-L2` `refresh_source` chunk-retirement step superseding `sr-refresh-*` + `2..=4` derived `utf8_bytes` `k-v1-*` chunks with v2 `PutCanonicalNode` + replacement `k-v2-*` chunks, asserting non-empty `closure_operation_ids`, `0` hits for retired `OLDCHUNKTOKEN*` in `search_with_evidence`, verbatim `utf8_bytes` span resolution for `NEWCHUNKTOKEN*`, and `assert_dpi_clean(&db)`.
+- **`P1-2` (`slice56_stateful_models.rs`):** Split `MTP-T2` into two separate write batches (`ge-1` in batch 1 -> record `cursor_after_batch_1` -> `3 ms` sleep -> wall-clock `mid_epoch_ms` -> `3 ms` sleep -> `ge-2` in batch 2 -> `post_epoch_ms`), asserting `graph_expand` at `valid_as_of = t2 + 100` with both `.with_as_of_epoch_ms(mid_epoch_ms)` and `.with_as_of_write_cursor(cursor_after_batch_1)` sees only `g-early`, while `.with_as_of_epoch_ms(post_epoch_ms)` sees both `g-early` and `g-late`, plus typed `GraphExpansionError` (`GraphSeedInvalid` / `GraphSeedUnavailable`) on empty/missing seeds. Updated `MTP-T3` to seed all `4` groups (`(a)` persistent `valid_until: None`, `(b)` active future `now + 10_000`, `(c)` within-grace `grace_cut + 100`, `(d)` grace-expired `grace_cut - 100`), asserting `crossed_boundary_since` includes `(d)` and excludes `(a)`, `(b)`, and `(c)`.
+- **`P2-1` (`slice56_cli_boundary_fuzz.rs`):** Steps `5` (live writer `.lock`) and `6` (live reader-only `.rlock`, testing `--unbounded --json`) now assert the exact `6`-field `MTP-O1` exit-`71` JSON contract on `doctor data-plane-integrity` (`schemaVersion`, `status == "error"`, `verb == "data-plane-integrity"`, `code == "FDB_DATA_PLANE_INTEGRITY"`, `reason == "inspection_not_quiescent"`, `fieldPath == "/dbPath"`) as well as structured `status`/`verb`/`code` fields on `doctor compact --json`.
+- **`P2-2` (`slice56_stateful_mcp.rs` & `fuzz_mcp_session_lifecycle.rs`):** Tracked `selected_store: Option<&str>` on successful `use_store` and randomly omitted `"store"` on matching follow-up tool calls, plus explicit Topology B `use_store("hosted_ro") -> use_store("rw_a")` followed by omitted-`"store"` `search(SECRET_CANARY)` / `fetch("l:secret-b")` asserting `AC32-MCP-SAFETY-04` non-disclosure.
+- **`Nit-1` (`slice56_stateful_models.rs`):** Extended `slice56_m56_1_actuate_superseding_legacy_write_preserves_replay_and_erasure` to supersede both a legacy `PreparedWrite::Node` (`PutCanonicalNode`) and a legacy `PreparedWrite::Edge` (`PutDerivedEdge`) in one batch, asserting `2` synthetic `_fdb:r:` IDs, byte-identical replay, and `erase_source` (`nodes_excised >= 2`, `edges_excised >= 2`).
+- **`Nit-2` (`fathomdb-mcp/src/lib.rs`):** Documented `# Panics` (requires an active Tokio runtime context) on `Adapter::expire_idle_for_test`.
+- **Improvement (`slice56_stateful_models.rs`):** Parameterized Properties `2` and `3` with randomized schedules (`extra_chunks in 2..=4`, `interleave_additive`, `run_refresh_before_correct`, `do_extra_replay`, `extra_noise_nodes in 0..=3`, `query_order_flip`).
+
+| `FIX-1` Verification Command | Exit Code | Result |
+| --- | ---: | --- |
+| `cargo fmt --all -- --check` | 0 | PASS |
+| `cargo clippy --locked --offline -p fathomdb-engine --features "operator test-hooks" --all-targets -- -D warnings` | 0 | PASS |
+| `cargo clippy --locked --offline -p fathomdb-mcp --all-targets -- -D warnings` | 0 | PASS |
+| `cargo clippy --locked --offline -p fathomdb-cli --all-targets -- -D warnings` | 0 | PASS |
+| `cargo test --locked --offline -p fathomdb-engine --features "operator test-hooks" --test slice50_fuzz_regressions --test slice56_stateful_models` | 0 | PASS (`7/7` + `5/5`, `6.30 s`) |
+| `PROPTEST_CASES=200 cargo test --locked --offline -p fathomdb-engine --features "operator test-hooks" --test slice56_stateful_models -- prop_m56_1_consumer_write_actuate_lifecycle_erasure_and_frozen_read prop_m56_1_bitemporal_and_multi_compartment_isolation` | 0 | PASS (`2/2`, `400` cases, `106.94 s`) |
+| `cargo test --locked --offline -p fathomdb-mcp --test manifest --test slice50_fuzz_regressions --test slice56_stateful_mcp` | 0 | PASS (`4/4` + `2/2` + `1/1`, `2.29 s`) |
+| `PROPTEST_CASES=200 cargo test --locked --offline -p fathomdb-mcp --test slice56_stateful_mcp` | 0 | PASS (`1/1`, `200` cases, `31.91 s`) |
+| `cargo test --locked --offline -p fathomdb-cli --test slice56_cli_boundary_fuzz --test operator_cli` | 0 | PASS (`2/2` + `35/35`, `0.92 s`) |
+| `ASAN_OPTIONS=detect_leaks=0 CARGO_NET_OFFLINE=true cargo +nightly-2026-08-21 fuzz run fuzz_mcp_session_lifecycle ... -- -max_total_time=30 -rss_limit_mb=4096` | 0 | PASS (`209` runs in `31 s`, cov `33,431`, ft `78,217`, `0` crashes) |
+| `python3 scripts/tests/test_slice140_test_seam_boundary.py` | 0 | PASS |
+| `python3 scripts/check-test-target-coverage.py` & `bash scripts/tests/test_nextest_config_selectors.sh` | 0 | PASS |
+| `bash scripts/agent-lint-md.sh` & `bash scripts/check-release-state-views.sh` | 0 | PASS |

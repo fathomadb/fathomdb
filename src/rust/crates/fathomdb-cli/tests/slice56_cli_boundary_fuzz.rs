@@ -386,13 +386,36 @@ fn slice56_cli_binary_json_cursors_checks_and_lock_exit_71_contract() {
         run_bin(&["doctor", "status", "--wal-warn-bytes", "0", "--json", db_str]);
     assert_ne!(zero_code, exit_code::OK, "--wal-warn-bytes 0 must be rejected");
 
-    // 5. MTP-O1: Live writer holding `.lock` forces offline `doctor compact --json` to exit 71 with structured JSON.
+    let assert_mtp_o1_dpi_lock_json = |label: &str, code: i32, out: &str| {
+        assert_eq!(code, exit_code::LOCK_HELD, "{label} must exit 71, stdout={out}");
+        let v: Value =
+            serde_json::from_str(out).unwrap_or_else(|e| panic!("{label} non-JSON {out:?}: {e}"));
+        assert_eq!(v["schemaVersion"], "fathomdb.doctor.data-plane-integrity.v1", "{label}: {v}");
+        assert_eq!(v["status"], "error", "{label}: {v}");
+        assert_eq!(v["verb"], "data-plane-integrity", "{label}: {v}");
+        assert_eq!(v["code"], "FDB_DATA_PLANE_INTEGRITY", "{label}: {v}");
+        assert_eq!(v["reason"], "inspection_not_quiescent", "{label}: {v}");
+        assert_eq!(v["fieldPath"], "/dbPath", "{label}: {v}");
+    };
+
+    // 5. MTP-O1: Live writer holding `.lock` forces offline exclusive verbs (`doctor compact --json`
+    //    and `doctor data-plane-integrity --json`) to exit 71 with governed structured JSON.
     {
         let writer = Engine::open(&db).expect("hold writer").engine;
         let (wc, wout, _werr) = run_bin(&["doctor", "compact", "--json", db_str]);
         assert_eq!(wc, exit_code::LOCK_HELD, "live writer must force exit 71, stdout={wout}");
         let wjson: Value = serde_json::from_str(&wout).expect("writer lock exit 71 json");
-        assert!(wjson.is_object());
+        assert_eq!(wjson["status"], "error", "writer compact error status: {wjson}");
+        assert_eq!(wjson["verb"], "compact", "writer compact error verb: {wjson}");
+        assert!(
+            wjson["code"].as_str().is_some_and(|s| !s.is_empty()),
+            "writer compact error code: {wjson}"
+        );
+
+        let (dpi_c, dpi_out, _dpi_err) =
+            run_bin(&["doctor", "data-plane-integrity", "--json", db_str]);
+        assert_mtp_o1_dpi_lock_json("writer-held doctor data-plane-integrity", dpi_c, &dpi_out);
+
         // Read-only `doctor status --json` still succeeds alongside live writer!
         let (st_c, st_out, st_err) = run_bin(&["doctor", "status", "--json", db_str]);
         assert_eq!(st_c, exit_code::OK, "doctor status alongside writer failed: {st_err}");
@@ -400,7 +423,9 @@ fn slice56_cli_binary_json_cursors_checks_and_lock_exit_71_contract() {
         writer.close().expect("release writer");
     }
 
-    // 6. MTP-O1: Reader-only `.rlock` held (no writer) also forces offline exclusive verbs (`doctor compact --json`) to exit 71 with structured JSON.
+    // 6. MTP-O1: Reader-only `.rlock` held (no writer) also forces offline exclusive verbs
+    //    (`doctor compact --json` and `doctor data-plane-integrity --unbounded --json`) to exit 71
+    //    with governed structured JSON.
     {
         let reader = Engine::open_readonly(&db).expect("hold reader").engine;
         let (rc, rout, _rerr) = run_bin(&["doctor", "compact", "--json", db_str]);
@@ -410,7 +435,20 @@ fn slice56_cli_binary_json_cursors_checks_and_lock_exit_71_contract() {
             "live reader .rlock must force exit 71, stdout={rout}"
         );
         let rjson: Value = serde_json::from_str(&rout).expect("reader .rlock exit 71 json");
-        assert!(rjson.is_object());
+        assert_eq!(rjson["status"], "error", "reader compact error status: {rjson}");
+        assert_eq!(rjson["verb"], "compact", "reader compact error verb: {rjson}");
+        assert!(
+            rjson["code"].as_str().is_some_and(|s| !s.is_empty()),
+            "reader compact error code: {rjson}"
+        );
+
+        let (dpi_rc, dpi_rout, _dpi_rerr) =
+            run_bin(&["doctor", "data-plane-integrity", "--unbounded", "--json", db_str]);
+        assert_mtp_o1_dpi_lock_json(
+            "reader-held doctor data-plane-integrity --unbounded",
+            dpi_rc,
+            &dpi_rout,
+        );
         reader.close().expect("release reader");
     }
 

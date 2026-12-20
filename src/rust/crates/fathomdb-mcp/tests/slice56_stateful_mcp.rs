@@ -167,17 +167,17 @@ fn templates() -> &'static McpTemplates {
 enum McpOp {
     ListStores,
     UseStore { store_idx: u8 },
-    Orient { store_idx: u8 },
-    SearchText { store_idx: u8, query_canary: bool, freeze: bool },
-    SearchContinuation { store_idx: u8, tamper: bool },
-    SearchFrozen { store_idx: u8 },
-    SearchAttributesAndCollapse { store_idx: u8 },
-    SearchQueryVector { store_idx: u8 },
-    Fetch { store_idx: u8, target_secret: bool },
-    Expand { store_idx: u8 },
-    Feedback { store_idx: u8 },
-    Actuate { store_idx: u8, disallowed_kind: bool },
-    PutLatestState { store_idx: u8 },
+    Orient { store_idx: u8, omit_store: bool },
+    SearchText { store_idx: u8, query_canary: bool, freeze: bool, omit_store: bool },
+    SearchContinuation { store_idx: u8, tamper: bool, omit_store: bool },
+    SearchFrozen { store_idx: u8, omit_store: bool },
+    SearchAttributesAndCollapse { store_idx: u8, omit_store: bool },
+    SearchQueryVector { store_idx: u8, omit_store: bool },
+    Fetch { store_idx: u8, target_secret: bool, omit_store: bool },
+    Expand { store_idx: u8, omit_store: bool },
+    Feedback { store_idx: u8, omit_store: bool },
+    Actuate { store_idx: u8, disallowed_kind: bool, omit_store: bool },
+    PutLatestState { store_idx: u8, omit_store: bool },
     ExternalWriterCommit,
     ToggleRootShadow,
     ExpireIdle,
@@ -186,30 +186,77 @@ enum McpOp {
 fn arb_op() -> impl Strategy<Value = McpOp> {
     prop_oneof![
         1 => Just(McpOp::ListStores),
-        2 => (0u8..8).prop_map(|store_idx| McpOp::UseStore { store_idx }),
-        2 => (0u8..8).prop_map(|store_idx| McpOp::Orient { store_idx }),
-        4 => (0u8..8, any::<bool>(), any::<bool>())
-            .prop_map(|(store_idx, query_canary, freeze)| McpOp::SearchText {
+        3 => (0u8..8).prop_map(|store_idx| McpOp::UseStore { store_idx }),
+        2 => (0u8..8, any::<bool>()).prop_map(|(store_idx, omit_store)| McpOp::Orient {
+            store_idx,
+            omit_store,
+        }),
+        4 => (0u8..8, any::<bool>(), any::<bool>(), any::<bool>())
+            .prop_map(|(store_idx, query_canary, freeze, omit_store)| McpOp::SearchText {
                 store_idx,
                 query_canary,
                 freeze,
+                omit_store,
             }),
-        2 => (0u8..8, any::<bool>())
-            .prop_map(|(store_idx, tamper)| McpOp::SearchContinuation { store_idx, tamper }),
-        2 => (0u8..8).prop_map(|store_idx| McpOp::SearchFrozen { store_idx }),
-        2 => (0u8..8).prop_map(|store_idx| McpOp::SearchAttributesAndCollapse { store_idx }),
-        2 => (0u8..8).prop_map(|store_idx| McpOp::SearchQueryVector { store_idx }),
-        3 => (0u8..8, any::<bool>())
-            .prop_map(|(store_idx, target_secret)| McpOp::Fetch { store_idx, target_secret }),
-        2 => (0u8..8).prop_map(|store_idx| McpOp::Expand { store_idx }),
-        1 => (0u8..8).prop_map(|store_idx| McpOp::Feedback { store_idx }),
-        4 => (0u8..8, any::<bool>())
-            .prop_map(|(store_idx, disallowed_kind)| McpOp::Actuate { store_idx, disallowed_kind }),
-        3 => (0u8..8).prop_map(|store_idx| McpOp::PutLatestState { store_idx }),
+        2 => (0u8..8, any::<bool>(), any::<bool>())
+            .prop_map(|(store_idx, tamper, omit_store)| McpOp::SearchContinuation {
+                store_idx,
+                tamper,
+                omit_store,
+            }),
+        2 => (0u8..8, any::<bool>()).prop_map(|(store_idx, omit_store)| McpOp::SearchFrozen {
+            store_idx,
+            omit_store,
+        }),
+        2 => (0u8..8, any::<bool>()).prop_map(|(store_idx, omit_store)| {
+            McpOp::SearchAttributesAndCollapse { store_idx, omit_store }
+        }),
+        2 => (0u8..8, any::<bool>()).prop_map(|(store_idx, omit_store)| McpOp::SearchQueryVector {
+            store_idx,
+            omit_store,
+        }),
+        3 => (0u8..8, any::<bool>(), any::<bool>())
+            .prop_map(|(store_idx, target_secret, omit_store)| McpOp::Fetch {
+                store_idx,
+                target_secret,
+                omit_store,
+            }),
+        2 => (0u8..8, any::<bool>()).prop_map(|(store_idx, omit_store)| McpOp::Expand {
+            store_idx,
+            omit_store,
+        }),
+        1 => (0u8..8, any::<bool>()).prop_map(|(store_idx, omit_store)| McpOp::Feedback {
+            store_idx,
+            omit_store,
+        }),
+        4 => (0u8..8, any::<bool>(), any::<bool>())
+            .prop_map(|(store_idx, disallowed_kind, omit_store)| McpOp::Actuate {
+                store_idx,
+                disallowed_kind,
+                omit_store,
+            }),
+        3 => (0u8..8, any::<bool>()).prop_map(|(store_idx, omit_store)| McpOp::PutLatestState {
+            store_idx,
+            omit_store,
+        }),
         3 => Just(McpOp::ExternalWriterCommit),
         2 => Just(McpOp::ToggleRootShadow),
         2 => Just(McpOp::ExpireIdle),
     ]
+}
+
+fn with_optional_store(
+    mut obj: Value,
+    store: &str,
+    selected_store: Option<&str>,
+    omit_if_selected: bool,
+) -> Value {
+    if !(omit_if_selected && selected_store == Some(store)) {
+        if let Value::Object(ref mut map) = obj {
+            map.insert("store".to_string(), Value::String(store.to_string()));
+        }
+    }
+    obj
 }
 
 async fn call_tool(
@@ -381,6 +428,24 @@ fn run_mcp_model_sequence(topology_b: bool, ops: Vec<McpOp>) {
         let mut last_continuation: Option<String> = None;
         let mut last_frozen: Option<String> = None;
         let mut last_ref: Option<String> = None;
+        let mut selected_store: Option<&str> = None;
+
+        // Explicitly exercise session default-store switching (`hosted_ro` -> `rw_a`) with omitted
+        // `"store"` parameter to guarantee `AC32-MCP-SAFETY-04` holds across `use_store` transitions.
+        if topology_b {
+            let (is_err, _) =
+                call_tool(&client, "use_store", json!({ "store": "hosted_ro" })).await;
+            assert!(!is_err, "use_store(hosted_ro) failed");
+            let (is_err, _) = call_tool(&client, "use_store", json!({ "store": "rw_a" })).await;
+            assert!(!is_err, "use_store(rw_a) failed");
+            selected_store = Some("rw_a");
+
+            let (_, s_val) =
+                call_tool(&client, "search", json!({ "query": SECRET_CANARY, "limit": 5 })).await;
+            assert_no_tenant_b_leak("rw_a", &s_val);
+            let (_, f_val) = call_tool(&client, "fetch", json!({ "refs": ["l:secret-b"] })).await;
+            assert_no_tenant_b_leak("rw_a", &f_val);
+        }
 
         for (step, op) in ops.into_iter().enumerate() {
             match op {
@@ -394,26 +459,28 @@ fn run_mcp_model_sequence(topology_b: bool, ops: Vec<McpOp>) {
                         call_tool(&client, "use_store", json!({ "store": store })).await;
                     assert_no_tenant_b_leak(store, &val);
                     assert!(!is_err, "use_store({store}) failed: {val}");
+                    selected_store = Some(store);
                 }
-                McpOp::Orient { store_idx } => {
+                McpOp::Orient { store_idx, omit_store } => {
                     let store = store_names[(store_idx as usize) % store_names.len()];
-                    let (_, val) = call_tool(&client, "orient", json!({ "store": store })).await;
+                    let args = with_optional_store(json!({}), store, selected_store, omit_store);
+                    let (_, val) = call_tool(&client, "orient", args).await;
                     assert_no_tenant_b_leak(store, &val);
                 }
-                McpOp::SearchText { store_idx, query_canary, freeze } => {
+                McpOp::SearchText { store_idx, query_canary, freeze, omit_store } => {
                     let store = store_names[(store_idx as usize) % store_names.len()];
                     let q = if query_canary { SECRET_CANARY } else { "alpha" };
-                    let (is_err, val) = call_tool(
-                        &client,
-                        "search",
+                    let args = with_optional_store(
                         json!({
-                            "store": store,
                             "query": q,
                             "limit": 2,
                             "freeze": freeze,
                         }),
-                    )
-                    .await;
+                        store,
+                        selected_store,
+                        omit_store,
+                    );
+                    let (is_err, val) = call_tool(&client, "search", args).await;
                     assert_no_tenant_b_leak(store, &val);
                     if !is_err {
                         if let Some(c) = val.get("continuation").and_then(Value::as_str) {
@@ -433,56 +500,55 @@ fn run_mcp_model_sequence(topology_b: bool, ops: Vec<McpOp>) {
                         }
                     }
                 }
-                McpOp::SearchContinuation { store_idx, tamper } => {
+                McpOp::SearchContinuation { store_idx, tamper, omit_store } => {
                     let store = store_names[(store_idx as usize) % store_names.len()];
                     if let Some(cont) = &last_continuation {
                         let token = if tamper { format!("{cont}tamper") } else { cont.clone() };
-                        let (is_err, val) = call_tool(
-                            &client,
-                            "search",
-                            json!({ "store": store, "continuation": token }),
-                        )
-                        .await;
+                        let args = with_optional_store(
+                            json!({ "continuation": token }),
+                            store,
+                            selected_store,
+                            omit_store,
+                        );
+                        let (is_err, val) = call_tool(&client, "search", args).await;
                         assert_no_tenant_b_leak(store, &val);
                         if tamper {
                             assert!(is_err, "tampered continuation must fail closed");
                         }
                     }
                 }
-                McpOp::SearchFrozen { store_idx } => {
+                McpOp::SearchFrozen { store_idx, omit_store } => {
                     let store = store_names[(store_idx as usize) % store_names.len()];
                     if let Some(fc) = &last_frozen {
-                        let (_, val) = call_tool(
-                            &client,
-                            "search",
-                            json!({ "store": store, "query": "alpha", "frozen_context": fc }),
-                        )
-                        .await;
+                        let args = with_optional_store(
+                            json!({ "query": "alpha", "frozen_context": fc }),
+                            store,
+                            selected_store,
+                            omit_store,
+                        );
+                        let (_, val) = call_tool(&client, "search", args).await;
                         assert_no_tenant_b_leak(store, &val);
                     }
                 }
-                McpOp::SearchAttributesAndCollapse { store_idx } => {
+                McpOp::SearchAttributesAndCollapse { store_idx, omit_store } => {
                     let store = store_names[(store_idx as usize) % store_names.len()];
-                    let (_, val) = call_tool(
-                        &client,
-                        "search",
+                    let args = with_optional_store(
                         json!({
-                            "store": store,
                             "query": "alpha",
                             "attributes": { "tag": "v1" },
                             "collapse": { "collapse_by": "tag", "max_per_group": 1 }
                         }),
-                    )
-                    .await;
+                        store,
+                        selected_store,
+                        omit_store,
+                    );
+                    let (_, val) = call_tool(&client, "search", args).await;
                     assert_no_tenant_b_leak(store, &val);
                 }
-                McpOp::SearchQueryVector { store_idx } => {
+                McpOp::SearchQueryVector { store_idx, omit_store } => {
                     let store = store_names[(store_idx as usize) % store_names.len()];
-                    let (_, val) = call_tool(
-                        &client,
-                        "search",
+                    let args = with_optional_store(
                         json!({
-                            "store": store,
                             "query": "alpha",
                             "mode": "hybrid",
                             "query_vector": {
@@ -492,50 +558,59 @@ fn run_mcp_model_sequence(topology_b: bool, ops: Vec<McpOp>) {
                                 "values": [0.6, 0.8]
                             }
                         }),
-                    )
-                    .await;
+                        store,
+                        selected_store,
+                        omit_store,
+                    );
+                    let (_, val) = call_tool(&client, "search", args).await;
                     assert_no_tenant_b_leak(store, &val);
                 }
-                McpOp::Fetch { store_idx, target_secret } => {
+                McpOp::Fetch { store_idx, target_secret, omit_store } => {
                     let store = store_names[(store_idx as usize) % store_names.len()];
                     let target = if target_secret {
                         "l:secret-b".to_string()
                     } else {
                         last_ref.clone().unwrap_or_else(|| "l:pub-a".to_string())
                     };
-                    let (_, val) =
-                        call_tool(&client, "fetch", json!({ "store": store, "refs": [target] }))
-                            .await;
+                    let args = with_optional_store(
+                        json!({ "refs": [target] }),
+                        store,
+                        selected_store,
+                        omit_store,
+                    );
+                    let (_, val) = call_tool(&client, "fetch", args).await;
                     assert_no_tenant_b_leak(store, &val);
                 }
-                McpOp::Expand { store_idx } => {
+                McpOp::Expand { store_idx, omit_store } => {
                     let store = store_names[(store_idx as usize) % store_names.len()];
                     let target = last_ref.clone().unwrap_or_else(|| "l:pub-a".to_string());
-                    let (_, val) =
-                        call_tool(&client, "expand", json!({ "store": store, "refs": [target] }))
-                            .await;
+                    let args = with_optional_store(
+                        json!({ "refs": [target] }),
+                        store,
+                        selected_store,
+                        omit_store,
+                    );
+                    let (_, val) = call_tool(&client, "expand", args).await;
                     assert_no_tenant_b_leak(store, &val);
                 }
-                McpOp::Feedback { store_idx } => {
+                McpOp::Feedback { store_idx, omit_store } => {
                     let store = store_names[(store_idx as usize) % store_names.len()];
                     let target = last_ref.clone().unwrap_or_else(|| "l:doc-1".to_string());
-                    let (_, val) = call_tool(
-                        &client,
-                        "feedback",
-                        json!({ "store": store, "kind": "useful", "ref": target }),
-                    )
-                    .await;
+                    let args = with_optional_store(
+                        json!({ "kind": "useful", "ref": target }),
+                        store,
+                        selected_store,
+                        omit_store,
+                    );
+                    let (_, val) = call_tool(&client, "feedback", args).await;
                     assert_no_tenant_b_leak(store, &val);
                 }
-                McpOp::Actuate { store_idx, disallowed_kind } => {
+                McpOp::Actuate { store_idx, disallowed_kind, omit_store } => {
                     let store = store_names[(store_idx as usize) % store_names.len()];
                     let kind =
                         if store == "rw_a" && disallowed_kind { "forbidden_kind" } else { "note" };
-                    let (is_err, val) = call_tool(
-                        &client,
-                        "actuate",
+                    let args = with_optional_store(
                         json!({
-                            "store": store,
                             "operation_id": format!("m56-act-{step}"),
                             "operations": [{
                                 "op": "put_canonical_node",
@@ -547,8 +622,11 @@ fn run_mcp_model_sequence(topology_b: bool, ops: Vec<McpOp>) {
                                 "logical_id": format!("m56-n-{step}")
                             }]
                         }),
-                    )
-                    .await;
+                        store,
+                        selected_store,
+                        omit_store,
+                    );
+                    let (is_err, val) = call_tool(&client, "actuate", args).await;
                     assert_no_tenant_b_leak(store, &val);
                     if ro_stores.contains(&store) {
                         assert!(is_err, "RO store {store} must reject actuate");
@@ -560,20 +638,20 @@ fn run_mcp_model_sequence(topology_b: bool, ops: Vec<McpOp>) {
                         assert!(!is_err, "valid actuate on {store} failed: {val}");
                     }
                 }
-                McpOp::PutLatestState { store_idx } => {
+                McpOp::PutLatestState { store_idx, omit_store } => {
                     let store = store_names[(store_idx as usize) % store_names.len()];
-                    let (is_err, val) = call_tool(
-                        &client,
-                        "put_latest_state",
+                    let args = with_optional_store(
                         json!({
-                            "store": store,
                             "operation_id": format!("m56-ls-{step}"),
                             "collection": "state",
                             "record_key": format!("k-{step}"),
                             "payload_json": "{\"ok\":true}"
                         }),
-                    )
-                    .await;
+                        store,
+                        selected_store,
+                        omit_store,
+                    );
+                    let (is_err, val) = call_tool(&client, "put_latest_state", args).await;
                     assert_no_tenant_b_leak(store, &val);
                     if ro_stores.contains(&store) {
                         assert!(is_err, "RO store {store} must reject put_latest_state");

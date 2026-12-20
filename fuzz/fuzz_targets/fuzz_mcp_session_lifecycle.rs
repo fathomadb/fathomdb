@@ -170,6 +170,20 @@ fn arb_str(u: &mut Unstructured<'_>, max_len: usize) -> String {
     raw.chars().take(max_len).collect()
 }
 
+fn with_optional_store(
+    mut obj: Value,
+    store: &str,
+    selected_store: Option<&str>,
+    omit_if_selected: bool,
+) -> Value {
+    if !(omit_if_selected && selected_store == Some(store)) {
+        if let Value::Object(ref mut map) = obj {
+            map.insert("store".to_string(), Value::String(store.to_string()));
+        }
+    }
+    obj
+}
+
 fn check_no_canary_leak(store_name: &str, response: &Value) {
     if store_name == "rw_a" {
         let serialized = response.to_string();
@@ -371,6 +385,7 @@ fuzz_target!(|data: &[u8]| {
         let mut last_continuation: Option<String> = None;
         let mut last_frozen: Option<String> = None;
         let mut last_ref: Option<String> = None;
+        let mut selected_store: Option<&str> = None;
         let mut op_seq: u64 = 0;
 
         let num_ops = u.int_in_range(1..=16).unwrap_or(1);
@@ -379,6 +394,7 @@ fuzz_target!(|data: &[u8]| {
             let store_idx = u.int_in_range(0..=(store_names.len() - 1)).unwrap_or(0);
             let store = store_names[store_idx];
             let op_tag: u8 = u.int_in_range(0..=11).unwrap_or(0);
+            let omit_if_selected: bool = u.arbitrary().unwrap_or(false);
 
             match op_tag {
                 0 => {
@@ -386,19 +402,24 @@ fuzz_target!(|data: &[u8]| {
                     check_no_canary_leak(store, &val);
                 }
                 1 => {
-                    let (_, val) = call_raw(&client, "use_store", json!({ "store": store })).await;
+                    let (is_err, val) =
+                        call_raw(&client, "use_store", json!({ "store": store })).await;
                     check_no_canary_leak(store, &val);
+                    if !is_err {
+                        selected_store = Some(store);
+                    }
                 }
                 2 => {
-                    let (_, val) = call_raw(&client, "orient", json!({ "store": store })).await;
+                    let args =
+                        with_optional_store(json!({}), store, selected_store, omit_if_selected);
+                    let (_, val) = call_raw(&client, "orient", args).await;
                     check_no_canary_leak(store, &val);
                 }
                 3 => {
                     // search with text / freeze / continuation / attributes / collapse / query_vector
                     let sub: u8 = u.int_in_range(0..=4).unwrap_or(0);
-                    let args = match sub {
+                    let base_args = match sub {
                         0 => json!({
-                            "store": store,
                             "query": if u.arbitrary().unwrap_or(true) { "alpha" } else { SECRET_CANARY },
                             "limit": u.int_in_range(1..=10u64).unwrap_or(5),
                             "freeze": u.arbitrary().unwrap_or(false),
@@ -410,26 +431,24 @@ fuzz_target!(|data: &[u8]| {
                                 } else {
                                     format!("{cont}x")
                                 };
-                                json!({ "store": store, "continuation": tok })
+                                json!({ "continuation": tok })
                             } else {
-                                json!({ "store": store, "query": "signal" })
+                                json!({ "query": "signal" })
                             }
                         }
                         2 => {
                             if let Some(fc) = &last_frozen {
-                                json!({ "store": store, "query": "alpha", "frozen_context": fc })
+                                json!({ "query": "alpha", "frozen_context": fc })
                             } else {
-                                json!({ "store": store, "query": "alpha", "freeze": true })
+                                json!({ "query": "alpha", "freeze": true })
                             }
                         }
                         3 => json!({
-                            "store": store,
                             "query": "alpha",
                             "attributes": { "k": arb_str(&mut u, 12) },
                             "collapse": { "collapse_by": "k", "max_per_group": 1 }
                         }),
                         _ => json!({
-                            "store": store,
                             "query": "alpha",
                             "mode": "hybrid",
                             "query_vector": {
@@ -440,6 +459,8 @@ fuzz_target!(|data: &[u8]| {
                             }
                         }),
                     };
+                    let args =
+                        with_optional_store(base_args, store, selected_store, omit_if_selected);
                     let (is_err, val) = call_raw(&client, "search", args).await;
                     check_no_canary_leak(store, &val);
                     if !is_err {
@@ -462,27 +483,37 @@ fuzz_target!(|data: &[u8]| {
                 }
                 4 => {
                     let r = last_ref.clone().unwrap_or_else(|| "l:pub-a".to_string());
-                    let (_, val) =
-                        call_raw(&client, "fetch", json!({ "store": store, "refs": [r] })).await;
+                    let args = with_optional_store(
+                        json!({ "refs": [r] }),
+                        store,
+                        selected_store,
+                        omit_if_selected,
+                    );
+                    let (_, val) = call_raw(&client, "fetch", args).await;
                     check_no_canary_leak(store, &val);
                 }
                 5 => {
                     let r = last_ref.clone().unwrap_or_else(|| "l:pub-a".to_string());
-                    let (_, val) =
-                        call_raw(&client, "expand", json!({ "store": store, "refs": [r] })).await;
+                    let args = with_optional_store(
+                        json!({ "refs": [r] }),
+                        store,
+                        selected_store,
+                        omit_if_selected,
+                    );
+                    let (_, val) = call_raw(&client, "expand", args).await;
                     check_no_canary_leak(store, &val);
                 }
                 6 => {
-                    let (_, val) = call_raw(
-                        &client,
-                        "feedback",
+                    let args = with_optional_store(
                         json!({
-                            "store": store,
                             "kind": "useful",
                             "ref": last_ref.clone().unwrap_or_else(|| "l:doc-1".to_string()),
                         }),
-                    )
-                    .await;
+                        store,
+                        selected_store,
+                        omit_if_selected,
+                    );
+                    let (_, val) = call_raw(&client, "feedback", args).await;
                     check_no_canary_leak(store, &val);
                 }
                 7 => {
@@ -492,18 +523,23 @@ fuzz_target!(|data: &[u8]| {
                     } else {
                         "note"
                     };
-                    let args = json!({
-                        "store": store,
-                        "operation_id": format!("f56-op-{op_seq}"),
-                        "operations": [{
-                            "op": "put_canonical_node",
-                            "kind": kind,
-                            "body": format!("f56 body {op_seq} alpha"),
-                            "source_id": format!("src-{op_seq}"),
-                            "source_version_id": format!("sv-{op_seq}"),
-                            "logical_id": format!("n-{op_seq}")
-                        }]
-                    });
+                    let args = with_optional_store(
+                        json!({
+                            "operation_id": format!("f56-op-{op_seq}"),
+                            "operations": [{
+                                "op": "put_canonical_node",
+                                "kind": kind,
+                                "body": format!("f56 body {op_seq} alpha"),
+                                "source_id": format!("src-{op_seq}"),
+                                "artifact_revision_id": format!("ar-{op_seq}"),
+                                "source_version_id": format!("sv-{op_seq}"),
+                                "logical_id": format!("n-{op_seq}")
+                            }]
+                        }),
+                        store,
+                        selected_store,
+                        omit_if_selected,
+                    );
                     let (is_err, val) = call_raw(&client, "actuate", args).await;
                     check_no_canary_leak(store, &val);
                     if ro_stores.contains(&store) {
@@ -516,13 +552,17 @@ fuzz_target!(|data: &[u8]| {
                     }
                 }
                 8 => {
-                    let args = json!({
-                        "store": store,
-                        "operation_id": format!("f56-ls-{op_seq}"),
-                        "collection": "state",
-                        "record_key": format!("k-{op_seq}"),
-                        "payload_json": "{\"v\":1}"
-                    });
+                    let args = with_optional_store(
+                        json!({
+                            "operation_id": format!("f56-ls-{op_seq}"),
+                            "collection": "state",
+                            "record_key": format!("k-{op_seq}"),
+                            "payload_json": "{\"v\":1}"
+                        }),
+                        store,
+                        selected_store,
+                        omit_if_selected,
+                    );
                     let (is_err, val) = call_raw(&client, "put_latest_state", args).await;
                     check_no_canary_leak(store, &val);
                     if ro_stores.contains(&store) {

@@ -137,11 +137,39 @@
       ]
     },
     {
+      "slice": 56,
+      "short": "FUZZ-AND-STATEFUL-MODEL-TESTING",
+      "title": "Structure-aware libFuzzer and stateful proptest/hypothesis campaigns across Stage 1 WAL/GDPR lifecycle, corrupt sidecars, MCP SC-01..SC-11 dynamic roots, and CLI/SDK boundaries, fixing verified defects",
+      "depends_on": [
+        50,
+        55
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.38/plan.md"
+      ]
+    },
+    {
+      "slice": 57,
+      "short": "REAL-WORLD-E2E-CHAOS-SOAK",
+      "title": "Black-box polyglot E2E covering 95% everyday ingest/serve/ops workloads, Stage 1 replication + GDPR runbook, SIGKILL/2-core chaos, 3 QEMU/KVM dm-flakey power-loss cases, and sustained soak, fixing verified defects",
+      "depends_on": [
+        55,
+        56
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.38/plan.md"
+      ]
+    },
+    {
       "slice": 60,
       "short": "QUALIFICATION-DOCS-AND-PREPUBLISH",
       "title": "Public docs sync, version-pin audit, full local + AGENT_LONG + cross-OS CI qualification, and pre-publish hold awaiting owner authorization",
       "depends_on": [
-        55
+        55,
+        56,
+        57
       ],
       "status": "NOT_STARTED",
       "design_refs": [
@@ -158,6 +186,8 @@
   "remaining_ladder": [
     50,
     55,
+    56,
+    57,
     60
   ],
   "next_slice": 50,
@@ -203,6 +233,13 @@
         "status": "RULED",
         "source": "dev/steward/steward-ledger.jsonl seq-448",
         "record": "dev/plans/0.8.38/research/spike-b-litestream-close-ckpt.md"
+      },
+      {
+        "id": "LADDER-AMEND-038-S56-S57",
+        "topic": "Expand 0.8.38 ladder to 9 slices by adding Slice 56 (FUZZ-AND-STATEFUL-MODEL-TESTING) and Slice 57 (REAL-WORLD-E2E-CHAOS-SOAK, incl. 95% everyday ingest/serve E2E and 3 QEMU/KVM dm-flakey power-loss cases); rotation 50+55 -> 56+57 -> 60",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-449",
+        "record": "dev/plans/0.8.38/plan.md"
       }
     ],
     "unruled": []

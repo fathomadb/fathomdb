@@ -12,9 +12,9 @@ Baseline `origin/main` commit `d2b4a6f9278dff87dff26b3de4a806c85bf7b91e` (`seq-4
 
 ## Next action
 
-<!-- BEGIN GENERATED release-state:0.8.38:status-next-action -->**Commission Slice 50 (COORDINATED-WAL-CHECKPOINTS)** — Explicit wal_autocheckpoint and coordinated post-drain/bulk-ingest WAL checkpoint bounds safe under open_readonly and Litestream. **Remaining ladder:** 50 → 55 → 60.<!-- END GENERATED release-state:0.8.38:status-next-action -->
+<!-- BEGIN GENERATED release-state:0.8.38:status-next-action -->**Commission Slice 50 (COORDINATED-WAL-CHECKPOINTS)** — Explicit wal_autocheckpoint and coordinated post-drain/bulk-ingest WAL checkpoint bounds safe under open_readonly and Litestream. **Remaining ladder:** 50 → 55 → 56 → 57 → 60.<!-- END GENERATED release-state:0.8.38:status-next-action -->
 
-**Rotation boundary (`30 + 40` complete):** Slice `30` (`0e8f7187c`; impl `0522d09cf` + pin `d411cf9f3` + Carbon `FIX-1` `f9c542672`, [`carbon-review.md`](../0.8.38/slice-30/carbon-review.md), `APPROVE` `0/0/0/0`) and Slice `40` (`bc402abd9`; impl `2f3b9e8c7` + docs `953940c9a` + Carbon `FIX-1` `b42a7ab17`, [`carbon-review.md`](../0.8.38/slice-40/carbon-review.md), `APPROVE` `0/0/0/0`) are landed on `dev/0.8.38`. Start a fresh coordinator session pointing at `/mnt/data/worktrees/fathomdb-0.8.38` (`dev/0.8.38`) to execute **Slices `50 + 55`** (`COORDINATED-WAL-CHECKPOINTS` and `ALMOST-ESCAPE-HUNT`) in isolated `/mnt/data/worktrees/fathomdb-0.8.38-s50` and `...-s55` worktrees, rotating again before Slice `60`.
+**Rotation boundary (`30 + 40` complete; ladder expanded per `seq-449`):** Slice `30` (`0e8f7187c`; impl `0522d09cf` + pin `d411cf9f3` + Carbon `FIX-1` `f9c542672`, [`carbon-review.md`](../0.8.38/slice-30/carbon-review.md), `APPROVE` `0/0/0/0`) and Slice `40` (`bc402abd9`; impl `2f3b9e8c7` + docs `953940c9a` + Carbon `FIX-1` `b42a7ab17`, [`carbon-review.md`](../0.8.38/slice-40/carbon-review.md), `APPROVE` `0/0/0/0`) are landed on `dev/0.8.38`. Start a fresh coordinator session pointing at `/mnt/data/worktrees/fathomdb-0.8.38` (`dev/0.8.38`) to execute **Slices `50 + 55`** (`COORDINATED-WAL-CHECKPOINTS` and `ALMOST-ESCAPE-HUNT`) in isolated `/mnt/data/worktrees/fathomdb-0.8.38-s50` and `...-s55` worktrees, then rotate into **Slices `56 + 57`** (`FUZZ-AND-STATEFUL-MODEL-TESTING` and `REAL-WORLD-E2E-CHAOS-SOAK`), and rotate once more before Slice `60`.
 
 ## Implementation ladder
 
@@ -26,4 +26,6 @@ Baseline `origin/main` commit `d2b4a6f9278dff87dff26b3de4a806c85bf7b91e` (`seq-4
 | 40 | Formalized Engine::backup snapshots and opt-in Litestream WAL mode reconciled with ExplicitMaintenance GDPR physical erasure | LANDED (`bc402abd9`; impl `2f3b9e8c7` + docs `953940c9a` + Carbon FIX-1 `b42a7ab17`) |
 | 50 | Explicit wal_autocheckpoint and coordinated post-drain/bulk-ingest WAL checkpoint bounds safe under open_readonly and Litestream | NOT_STARTED |
 | 55 | Pre-tag adversarial almost-escape-hunt hardening pass across multi-process locks, 2-core concurrency, backup/erasure faults, and cross-OS semantics | NOT_STARTED |
+| 56 | Structure-aware libFuzzer and stateful proptest/hypothesis campaigns across Stage 1 WAL/GDPR lifecycle, corrupt sidecars, MCP SC-01..SC-11 dynamic roots, and CLI/SDK boundaries, fixing verified defects | NOT_STARTED |
+| 57 | Black-box polyglot E2E covering 95% everyday ingest/serve/ops workloads, Stage 1 replication + GDPR runbook, SIGKILL/2-core chaos, 3 QEMU/KVM dm-flakey power-loss cases, and sustained soak, fixing verified defects | NOT_STARTED |
 | 60 | Public docs sync, version-pin audit, full local + AGENT_LONG + cross-OS CI qualification, and pre-publish hold awaiting owner authorization | NOT_STARTED |

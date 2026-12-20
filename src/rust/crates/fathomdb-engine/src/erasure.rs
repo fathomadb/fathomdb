@@ -2030,7 +2030,10 @@ impl Engine {
 
         let current_floor =
             self.next_cursor.load(Ordering::SeqCst).max(crate::write_commit::load_next_cursor(&tx));
-        let proof_boundary = current_floor.saturating_add(1);
+        let will_suppress_audit =
+            completed_prior && all_node_cursors.is_empty() && all_edge_cursors.is_empty();
+        let proof_boundary =
+            if will_suppress_audit { current_floor } else { current_floor.saturating_add(1) };
 
         // 0.8.20 Slice 5b (R-20-E6) — stable ids the telemetry sink may hold for
         // these rows, collected BEFORE the DELETEs.
@@ -2387,7 +2390,10 @@ impl Engine {
 
         let current_floor =
             self.next_cursor.load(Ordering::SeqCst).max(crate::write_commit::load_next_cursor(&tx));
-        let proof_boundary = current_floor.saturating_add(1);
+        let will_suppress_audit =
+            completed_prior && node_cursors.is_empty() && edge_cursors.is_empty();
+        let proof_boundary =
+            if will_suppress_audit { current_floor } else { current_floor.saturating_add(1) };
 
         let erased_stable_ids =
             collect_erased_stable_ids_for_cursors(&tx, &node_cursors, &edge_cursors)?;

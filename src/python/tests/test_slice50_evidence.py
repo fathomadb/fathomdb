@@ -320,3 +320,109 @@ def test_unknown_unions_and_invalid_numerics_fail_closed(
         _map_native_resolved_evidence(value)
     assert raised.value.reason == "evidence_corrupt"
     assert raised.value.field_path == field_path
+
+
+def test_utf8_bytes_resolved_evidence_locator_uses_decimal_strings_and_packs(
+    db_path: str,
+) -> None:
+    """Slice 57 regression: ResolvedEvidenceV1.locator utf8_bytes offsets must be
+    canonical decimal strings per Utf8BytesSourceLocator so resolved records pass
+    directly into pack_evidence and map_ce_winner_to_evidence."""
+    fixture = _native_resolved_fixture()
+    fixture.properties = None
+    fixture.locator_kind = "utf8_bytes"
+    fixture.locator_start_inclusive = 1
+    fixture.locator_end_exclusive = 7
+    mapped = _map_native_resolved_evidence(fixture)
+    assert mapped.locator["kind"] == "utf8_bytes"
+    assert mapped.locator == {
+        "kind": "utf8_bytes",
+        "start_inclusive": "1",
+        "end_exclusive": "7",
+    }
+    assert isinstance(mapped.locator["start_inclusive"], str)
+    assert isinstance(mapped.locator["end_exclusive"], str)
+
+    source_body = "prefix :: target utf8 span :: suffix"
+    start_b = len("prefix :: ".encode("utf-8"))
+    end_b = start_b + len("target utf8 span".encode("utf-8"))
+    engine = fathomdb.Engine.open(db_path, use_default_embedder=False)
+    try:
+        engine.write(
+            [
+                {
+                    "kind": "document",
+                    "body": source_body,
+                    "source_id": "utf8-locator-source",
+                    "logical_id": "utf8-locator-src-node",
+                    "provenance": {
+                        "schema_version": 1,
+                        "role": "canonical",
+                        "artifact_revision_id": "utf8-src-r1",
+                        "source_version_id": "utf8-sv-1",
+                    },
+                },
+                {
+                    "kind": "chunk",
+                    "body": "target utf8 span unique_pack_probe",
+                    "source_id": "utf8-locator-source",
+                    "logical_id": "utf8-locator-chunk-node",
+                    "provenance": {
+                        "schema_version": 1,
+                        "role": "derived",
+                        "artifact_revision_id": "utf8-chk-r1",
+                        "source_version_id": "utf8-sv-1",
+                        "source_revision_id": "utf8-src-r1",
+                        "source_locator": {
+                            "kind": "utf8_bytes",
+                            "start_inclusive": str(start_b),
+                            "end_exclusive": str(end_b),
+                        },
+                        "canonical_source_hash": {
+                            "algorithm": "sha256",
+                            "digest_hex": hashlib.sha256(source_body.encode("utf-8")).hexdigest(),
+                        },
+                    },
+                },
+            ]
+        )
+        engine.drain(timeout_s=10)
+        frozen = engine.freeze_read_context(fathomdb.ReadContextV1())
+        ev_search = engine.search_with_evidence(
+            fathomdb.EvidenceSearchRequestV1(
+                query="unique_pack_probe",
+                context=frozen,
+                limit=5,
+            )
+        )
+        assert len(ev_search.evidence) == 1
+        resolved = engine.resolve_evidence(
+            fathomdb.EvidenceResolveRequestV1(
+                evidence_ref=ev_search.evidence[0].evidence_ref,
+                context=frozen,
+            )
+        )
+        assert resolved.locator["kind"] == "utf8_bytes"
+        assert resolved.locator == {
+            "kind": "utf8_bytes",
+            "start_inclusive": str(start_b),
+            "end_exclusive": str(end_b),
+        }
+        assert isinstance(resolved.locator["start_inclusive"], str)
+        assert isinstance(resolved.locator["end_exclusive"], str)
+        packed = fathomdb.pack_evidence(
+            [fathomdb.EvidencePackInput(ev_search.evidence[0].evidence_ref, resolved)],
+            fathomdb.EvidencePackOptions(budget_bytes=256),
+        )
+        assert len(packed.entries) == 1
+        entry = packed.entries[0]
+        assert entry.status == "emitted"
+        assert entry.source_start_byte == start_b
+        assert entry.source_end_byte == end_b
+        assert entry.rendered_start_byte is not None and entry.rendered_end_byte is not None
+        assert (
+            packed.text.encode("utf-8")[entry.rendered_start_byte:entry.rendered_end_byte]
+            == b"target utf8 span"
+        )
+    finally:
+        engine.close()

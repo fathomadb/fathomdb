@@ -72,11 +72,100 @@ fn fuzz_regression_mcp_config_malformed_and_sync_mode_conflicts() {
         base
     )
     .is_ok());
+
+    // SC-09: create: true + wal_replication_mode: "external_litestream" must fail closed.
+    assert!(Config::from_json_str(
+        r#"{
+            "allow_writes": true,
+            "stores": {
+                "a": {
+                    "path": "/tmp/sc09.sqlite",
+                    "allow_writes": true,
+                    "create": true,
+                    "scope": {"read": ["t1"], "write": "t1"},
+                    "wal_replication_mode": "external_litestream"
+                }
+            }
+        }"#,
+        base
+    )
+    .is_err());
+
+    // SC-03: wal_replication_mode on a read-only store must fail closed.
+    assert!(Config::from_json_str(
+        r#"{
+            "stores": {
+                "a": {
+                    "path": "/tmp/sc03_wal.sqlite",
+                    "allow_writes": false,
+                    "wal_replication_mode": "external_litestream"
+                }
+            }
+        }"#,
+        base
+    )
+    .is_err());
+
+    // Invalid wal_replication_mode spelling must fail closed.
+    assert!(Config::from_json_str(
+        r#"{
+            "allow_writes": true,
+            "stores": {
+                "a": {
+                    "path": "/tmp/bad_wal.sqlite",
+                    "allow_writes": true,
+                    "scope": {"read": ["t1"], "write": "t1"},
+                    "wal_replication_mode": "litestream"
+                }
+            }
+        }"#,
+        base
+    )
+    .is_err());
+
+    // SC-11: telemetry_dir with any RO store or any roots entry must fail closed.
+    assert!(Config::from_json_str(
+        r#"{
+            "telemetry_dir": "/tmp/sc11_telem",
+            "stores": {
+                "ro": {"path": "/tmp/sc11_ro.sqlite", "allow_writes": false}
+            }
+        }"#,
+        base
+    )
+    .is_err());
+    assert!(Config::from_json_str(
+        r#"{
+            "telemetry_dir": "/tmp/sc11_telem_roots",
+            "roots": [{"path": "/tmp/sc11_root"}]
+        }"#,
+        base
+    )
+    .is_err());
+
+    // Valid writable existing store with external_litestream + telemetry_dir succeeds.
+    assert!(Config::from_json_str(
+        r#"{
+            "allow_writes": true,
+            "telemetry_dir": "/tmp/sc11_telem_ok",
+            "stores": {
+                "a": {
+                    "path": "/tmp/sc09_ok.sqlite",
+                    "allow_writes": true,
+                    "create": false,
+                    "scope": {"read": ["t1"], "write": "t1"},
+                    "wal_replication_mode": "external_litestream"
+                }
+            }
+        }"#,
+        base
+    )
+    .is_ok());
 }
 
 #[test]
 fn fuzz_regression_mcp_tool_args_anti_spoof_and_forbidden_tools() {
-    // All 18 forbidden operator/bulk/day2 tool names must be refused unconditionally
+    // All 19 forbidden operator/bulk/day2 tool names must be refused unconditionally
     // with the exact "forbidden tool name" diagnostic (H4).
     for tool in [
         "recover",

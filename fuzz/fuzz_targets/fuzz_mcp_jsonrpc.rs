@@ -19,6 +19,8 @@ const DECLARED_TOOLS: &[&str] = &[
     "put_latest_state",
 ];
 
+// Full 19 forbidden operator/bulk/day2 tools in lockstep with
+// fathomdb-mcp/tests/slice50_fuzz_regressions.rs.
 const FORBIDDEN_TOOLS: &[&str] = &[
     "recover",
     "restore",
@@ -27,8 +29,14 @@ const FORBIDDEN_TOOLS: &[&str] = &[
     "rebuild",
     "purge",
     "erase_source",
+    "erase_sources",
     "migrate",
     "safe_export",
+    "backup",
+    "compact",
+    "export",
+    "import",
+    "verify_export",
     "sql",
     "execute_sql",
     "bulk_write",
@@ -57,9 +65,10 @@ fuzz_target!(|data: &[u8]| {
 
     match mode {
         0 => {
-            // Structured Config JSON exercising SC-01..SC-10 & sync_mode rules.
+            // Structured Config JSON exercising SC-01..SC-11, sync_mode, wal_replication_mode, telemetry_dir.
             let allow_writes = u.arbitrary().unwrap_or(false);
             let store_allow_writes = u.arbitrary().unwrap_or(false);
+            let create = u.arbitrary().unwrap_or(false);
             let sync_mode_val: serde_json::Value = match u.int_in_range(0..=4).unwrap_or(0) {
                 0 => serde_json::Value::Null,
                 1 => serde_json::json!("normal"),
@@ -67,14 +76,25 @@ fuzz_target!(|data: &[u8]| {
                 3 => serde_json::json!(arb_str(&mut u, 16)),
                 _ => serde_json::json!(u.arbitrary::<i64>().unwrap_or(0)),
             };
+            let wal_mode_choice = u.int_in_range(0..=4).unwrap_or(0);
+            let wal_mode_val: Option<serde_json::Value> = match wal_mode_choice {
+                0 => None,
+                1 => Some(serde_json::json!("standard")),
+                2 => Some(serde_json::json!("external_litestream")),
+                3 => Some(serde_json::json!(arb_str(&mut u, 24))),
+                _ => Some(serde_json::json!(u.arbitrary::<i64>().unwrap_or(0))),
+            };
             let include_sync = u.arbitrary().unwrap_or(true);
             let mut store_a = serde_json::Map::new();
             store_a.insert("path".to_string(), serde_json::json!(arb_str(&mut u, 48)));
             store_a.insert("allow_writes".to_string(), serde_json::json!(store_allow_writes));
-            store_a.insert("create".to_string(), serde_json::json!(u.arbitrary().unwrap_or(false)));
+            store_a.insert("create".to_string(), serde_json::json!(create));
             store_a.insert("eager".to_string(), serde_json::json!(u.arbitrary().unwrap_or(false)));
             if include_sync {
                 store_a.insert("sync_mode".to_string(), sync_mode_val.clone());
+            }
+            if let Some(wm) = wal_mode_val {
+                store_a.insert("wal_replication_mode".to_string(), wm);
             }
             if u.arbitrary().unwrap_or(false) {
                 let scope_count = u.int_in_range(0..=4).unwrap_or(1);
@@ -117,7 +137,8 @@ fuzz_target!(|data: &[u8]| {
             let mut root_obj = serde_json::Map::new();
             root_obj.insert("stores".to_string(), serde_json::Value::Object(stores));
             root_obj.insert("allow_writes".to_string(), serde_json::json!(allow_writes));
-            if u.arbitrary().unwrap_or(false) {
+            let has_roots = u.arbitrary().unwrap_or(false);
+            if has_roots {
                 let mut r = serde_json::Map::new();
                 r.insert("path".to_string(), serde_json::json!(arb_str(&mut u, 32)));
                 if u.arbitrary().unwrap_or(false) {
@@ -126,6 +147,13 @@ fuzz_target!(|data: &[u8]| {
                 root_obj.insert(
                     "roots".to_string(),
                     serde_json::Value::Array(vec![serde_json::Value::Object(r)]),
+                );
+            }
+            let has_telemetry = u.arbitrary().unwrap_or(false);
+            if has_telemetry {
+                root_obj.insert(
+                    "telemetry_dir".to_string(),
+                    serde_json::json!("/tmp/fathomdb-mcp-fuzz-telem"),
                 );
             }
             if u.arbitrary().unwrap_or(false) {
@@ -157,7 +185,16 @@ fuzz_target!(|data: &[u8]| {
             }
 
             let text = serde_json::Value::Object(root_obj).to_string();
-            let _ = Config::from_json_str(&text, base_dir);
+            let parsed = Config::from_json_str(&text, base_dir);
+            let effective_writes = store_allow_writes;
+            // SC-09: create: true + external_litestream must fail closed.
+            if effective_writes && create && wal_mode_choice == 2 {
+                assert!(parsed.is_err(), "SC-09 violation: create + external_litestream accepted");
+            }
+            // SC-11: telemetry_dir + RO store or roots must fail closed.
+            if has_telemetry && (!effective_writes || has_roots) {
+                assert!(parsed.is_err(), "SC-11 violation: telemetry_dir accepted with RO/roots");
+            }
         }
         1 => {
             // Raw JSON dispatched against any declared or forbidden MCP tool parser.
@@ -264,18 +301,85 @@ fuzz_target!(|data: &[u8]| {
             }
         }
         _ => {
-            // Structured search / fetch / expand arguments with boundary integers and flags.
-            let payload = serde_json::json!({
-                "store": if u.arbitrary().unwrap_or(false) { Some(arb_str(&mut u, 32)) } else { None },
-                "query": arb_str(&mut u, 128),
-                "limit": u.arbitrary::<Option<u64>>().unwrap_or(None),
-                "max_tokens": u.arbitrary::<Option<u64>>().unwrap_or(None),
-                "include_superseded": u.arbitrary().unwrap_or(false),
-                "include_inactive": u.arbitrary().unwrap_or(false),
-                "freeze": u.arbitrary().unwrap_or(false),
-                "continuation": if u.arbitrary().unwrap_or(false) { Some(arb_str(&mut u, 64)) } else { None },
-            })
-            .to_string();
+            // Structured 0.8.37+ SearchArgs wire fields: collapse, attributes, query_vector,
+            // frozen_context, freeze, continuation, ce_observations, ce_windows.
+            let mut obj = serde_json::Map::new();
+            if u.arbitrary().unwrap_or(false) {
+                obj.insert("store".to_string(), serde_json::json!(arb_str(&mut u, 32)));
+            }
+            obj.insert("query".to_string(), serde_json::json!(arb_str(&mut u, 128)));
+            if let Some(lim) = u.arbitrary::<Option<u64>>().unwrap_or(None) {
+                obj.insert("limit".to_string(), serde_json::json!(lim));
+            }
+            if let Some(mt) = u.arbitrary::<Option<u64>>().unwrap_or(None) {
+                obj.insert("max_tokens".to_string(), serde_json::json!(mt));
+            }
+            obj.insert(
+                "include_superseded".to_string(),
+                serde_json::json!(u.arbitrary::<bool>().unwrap_or(false)),
+            );
+            obj.insert(
+                "include_inactive".to_string(),
+                serde_json::json!(u.arbitrary::<bool>().unwrap_or(false)),
+            );
+            obj.insert(
+                "freeze".to_string(),
+                serde_json::json!(u.arbitrary::<bool>().unwrap_or(false)),
+            );
+            if u.arbitrary().unwrap_or(false) {
+                obj.insert("frozen_context".to_string(), serde_json::json!(arb_str(&mut u, 64)));
+            }
+            if u.arbitrary().unwrap_or(false) {
+                obj.insert("continuation".to_string(), serde_json::json!(arb_str(&mut u, 64)));
+            }
+            if u.arbitrary().unwrap_or(false) {
+                obj.insert(
+                    "attributes".to_string(),
+                    serde_json::json!({ arb_str(&mut u, 16): arb_str(&mut u, 24) }),
+                );
+            }
+            if u.arbitrary().unwrap_or(false) {
+                obj.insert(
+                    "collapse".to_string(),
+                    serde_json::json!({
+                        "collapse_by": arb_str(&mut u, 24),
+                        "max_per_group": u.arbitrary::<u32>().unwrap_or(1),
+                    }),
+                );
+            }
+            if u.arbitrary().unwrap_or(false) {
+                let dim = u.int_in_range(0..=8u32).unwrap_or(2);
+                let vals: Vec<f64> =
+                    (0..dim.min(4)).map(|_| u.arbitrary::<f64>().unwrap_or(0.5)).collect();
+                obj.insert(
+                    "query_vector".to_string(),
+                    serde_json::json!({
+                        "profile": if u.arbitrary().unwrap_or(true) { serde_json::json!("default") } else { serde_json::json!(arb_str(&mut u, 16)) },
+                        "embedder_name": arb_str(&mut u, 24),
+                        "embedder_revision": arb_str(&mut u, 24),
+                        "dimension": dim,
+                        "representation": if u.arbitrary().unwrap_or(true) { serde_json::json!("uncentered_normalized_f32") } else { serde_json::json!(arb_str(&mut u, 24)) },
+                        "values": vals,
+                    }),
+                );
+            }
+            if u.arbitrary().unwrap_or(false) {
+                obj.insert(
+                    "ce_observations".to_string(),
+                    serde_json::json!(u.arbitrary::<bool>().unwrap_or(false)),
+                );
+            }
+            if u.arbitrary().unwrap_or(false) {
+                obj.insert(
+                    "ce_windows".to_string(),
+                    serde_json::json!({
+                        "max_windows": u.arbitrary::<u32>().unwrap_or(1),
+                        "max_total_pairs": u.arbitrary::<u32>().unwrap_or(10),
+                    }),
+                );
+            }
+
+            let payload = serde_json::Value::Object(obj).to_string();
             let _ = parse_tool_arguments_for_fuzz("search", &payload);
         }
     }

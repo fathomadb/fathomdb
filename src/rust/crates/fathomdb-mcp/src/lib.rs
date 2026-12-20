@@ -164,4 +164,13 @@ impl Adapter {
     pub fn seams(&self) -> &seams::Seams {
         &self.shared.hooks.seams
     }
+
+    /// Immediately begin draining every idle `Ready` managed store without
+    /// waiting for `idle_timeout_secs` (feature `test-seams`).
+    ///
+    /// Returns the number of managed stores transitioned to draining.
+    #[cfg(feature = "test-seams")]
+    pub fn expire_idle_for_test(&self) -> usize {
+        self.shared.registry.expire_idle_now()
+    }
 }

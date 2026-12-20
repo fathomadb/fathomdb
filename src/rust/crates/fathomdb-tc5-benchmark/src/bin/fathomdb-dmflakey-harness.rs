@@ -9,25 +9,29 @@
 use fathomdb_engine::{
     arm_migrate_before_version_stamp_hook_for_test, audit_schema_39_sqlite_master,
     configure_runtime, inspect_data_plane_integrity, migrate_to_current, recover_complete_erasures,
-    register_sqlite_vec_extension, ActuationBatchV1, ActuationOperationV1, ArtifactRevisionId,
-    CheckIntegrityOpts, DataPlaneIntegrityRequestV1, EmbedderChoice, Engine, EngineConfig,
-    InitialState, LifecycleState, PreparedWrite, ProvenancedNodeV1, ReadView, RuntimeSqliteMode,
-    ScopePolicy, Section, SourceId, SourceVersionId, SyncMode, WriteProvenanceV1,
+    register_sqlite_vec_extension, verify_export_file, ActuationBatchV1, ActuationOperationV1,
+    ArtifactRevisionId, CheckIntegrityOpts, CleanupResult, DataPlaneIntegrityRequestV1,
+    EmbedderChoice, Engine, EngineConfig, InitialState, LifecycleState, PhysicalErasurePolicy,
+    PhysicalErasureSelector, PreparedWrite, ProvenancedNodeV1, QueueResult, ReadContextV1,
+    ReadView, RuntimeSqliteMode, ScopePolicy, SearchFilter, Section, SourceId, SourceVersionId,
+    SyncMode, WalReplicationMode, WriteProvenanceV1,
 };
 use fathomdb_schema::{BUILTIN_NON_VISIBILITY_TRIGGERS, LOCK_SUFFIX, SCHEMA_VERSION};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 const DEFAULT_SCOPE: &str = "tenant-flakey";
 const NODE_KIND: &str = "doc";
+const RLOCK_SUFFIX: &str = ".rlock";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Scenario {
@@ -38,6 +42,9 @@ enum Scenario {
     ErasureLockFault,
     ErrorWritesFull,
     MigrateCut,
+    BackupSafeExport,
+    PostDrainCkptRo,
+    LitestreamExplicitTruncate,
 }
 
 impl Scenario {
@@ -50,6 +57,9 @@ impl Scenario {
             "erasure_lock_fault" => Ok(Self::ErasureLockFault),
             "error_writes_full" => Ok(Self::ErrorWritesFull),
             "migrate_cut" => Ok(Self::MigrateCut),
+            "backup_safe_export" => Ok(Self::BackupSafeExport),
+            "post_drain_ckpt_ro" => Ok(Self::PostDrainCkptRo),
+            "litestream_explicit_truncate" => Ok(Self::LitestreamExplicitTruncate),
             other => Err(format!("unknown scenario: {other}")),
         }
     }
@@ -63,6 +73,9 @@ impl Scenario {
             Self::ErasureLockFault => "erasure_lock_fault",
             Self::ErrorWritesFull => "error_writes_full",
             Self::MigrateCut => "migrate_cut",
+            Self::BackupSafeExport => "backup_safe_export",
+            Self::PostDrainCkptRo => "post_drain_ckpt_ro",
+            Self::LitestreamExplicitTruncate => "litestream_explicit_truncate",
         }
     }
 
@@ -75,6 +88,9 @@ impl Scenario {
             Self::ErasureLockFault => 24,
             Self::ErrorWritesFull => 12,
             Self::MigrateCut => 1,
+            Self::BackupSafeExport => 24,
+            Self::PostDrainCkptRo => 36,
+            Self::LitestreamExplicitTruncate => 16,
         }
     }
 }
@@ -103,6 +119,10 @@ enum OpKind {
     EraseSource,
     Checkpoint,
     MigrateStep,
+    Backup,
+    SafeExport,
+    Drain,
+    ExplicitCompleteErasure,
 }
 
 impl OpKind {
@@ -115,6 +135,10 @@ impl OpKind {
             "erase_source" => Ok(Self::EraseSource),
             "checkpoint" => Ok(Self::Checkpoint),
             "migrate_step" => Ok(Self::MigrateStep),
+            "backup" => Ok(Self::Backup),
+            "safe_export" => Ok(Self::SafeExport),
+            "drain" => Ok(Self::Drain),
+            "explicit_complete_erasure" => Ok(Self::ExplicitCompleteErasure),
             other => Err(format!("unknown op_kind: {other}")),
         }
     }
@@ -128,6 +152,10 @@ impl OpKind {
             Self::EraseSource => "erase_source",
             Self::Checkpoint => "checkpoint",
             Self::MigrateStep => "migrate_step",
+            Self::Backup => "backup",
+            Self::SafeExport => "safe_export",
+            Self::Drain => "drain",
+            Self::ExplicitCompleteErasure => "explicit_complete_erasure",
         }
     }
 }
@@ -163,6 +191,8 @@ struct OracleTimeline {
     ready_for_error_writes: Option<u64>,
     error_writes_observed: Option<(u64, u64)>,
     migrate_start: Option<MigrateStartInfo>,
+    survivor_count: Option<u64>,
+    litestream_tickets: Vec<(u64, String, String)>,
 }
 
 impl OracleTimeline {
@@ -338,6 +368,12 @@ fn lock_file_path(db: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
+fn rlock_file_path(db: &Path) -> PathBuf {
+    let mut os = db.as_os_str().to_os_string();
+    os.push(RLOCK_SUFFIX);
+    PathBuf::from(os)
+}
+
 fn wal_file_path(db: &Path) -> PathBuf {
     let mut os = db.as_os_str().to_os_string();
     os.push("-wal");
@@ -467,6 +503,29 @@ fn open_engine(
     Engine::open_with_choice_config_and_create(db, EmbedderChoice::None, config, create_if_missing)
         .map(|opened| opened.engine)
         .map_err(|e| format!("Engine::open({}) failed: {e}", db.display()))
+}
+
+fn open_readonly_engine(db: &Path, scope: &str) -> Result<Engine, String> {
+    let config = EngineConfig::default().with_scope_policy(ScopePolicy::single(scope));
+    Engine::open_readonly_with_config(db, config)
+        .map(|opened| opened.engine)
+        .map_err(|e| format!("Engine::open_readonly({}) failed: {e}", db.display()))
+}
+
+fn open_litestream_engine(
+    db: &Path,
+    sync_mode: SyncMode,
+    scope: &str,
+    create_if_missing: bool,
+) -> Result<Arc<Engine>, String> {
+    let mut config = EngineConfig::default()
+        .with_sync_mode(sync_mode)
+        .with_scope_policy(ScopePolicy::single(scope))
+        .with_wal_replication_mode(WalReplicationMode::ExternalLitestream);
+    config.physical_erasure_policy = Some(PhysicalErasurePolicy::ExplicitMaintenance);
+    Engine::open_with_choice_config_and_create(db, EmbedderChoice::None, config, create_if_missing)
+        .map(|opened| Arc::new(opened.engine))
+        .map_err(|e| format!("Engine::open(ExternalLitestream, {}) failed: {e}", db.display()))
 }
 
 fn wait_for_signal_file(path: Option<&Path>, timeout_secs: u64) -> Result<(), String> {
@@ -632,6 +691,125 @@ fn emit_checkpoint(
             Ok(false)
         }
     }
+}
+
+fn emit_backup(
+    engine: &Engine,
+    oracle: &mut OracleWriter,
+    event_seq: &mut u64,
+    out_path: &Path,
+    label: &str,
+) -> Result<bool, String> {
+    *event_seq += 1;
+    let seq = *event_seq;
+    oracle.emit(&format!("INFLIGHT {seq} {} {label}", OpKind::Backup.as_str()))?;
+    match engine.backup(out_path) {
+        Ok(_) => {
+            oracle.emit(&format!("ACK {seq} 0 {} {label}", OpKind::Backup.as_str()))?;
+            Ok(true)
+        }
+        Err(err) => {
+            oracle.emit(&format!(
+                "ERR {seq} {} {label} {}",
+                OpKind::Backup.as_str(),
+                sanitize_single_line(&format!("{err}"))
+            ))?;
+            Ok(false)
+        }
+    }
+}
+
+fn emit_safe_export(
+    engine: &Engine,
+    oracle: &mut OracleWriter,
+    event_seq: &mut u64,
+    out_path: &Path,
+    manifest_path: &Path,
+    label: &str,
+) -> Result<bool, String> {
+    *event_seq += 1;
+    let seq = *event_seq;
+    oracle.emit(&format!("INFLIGHT {seq} {} {label}", OpKind::SafeExport.as_str()))?;
+    match engine.safe_export(out_path, manifest_path) {
+        Ok(_) => {
+            oracle.emit(&format!("ACK {seq} 0 {} {label}", OpKind::SafeExport.as_str()))?;
+            Ok(true)
+        }
+        Err(err) => {
+            oracle.emit(&format!(
+                "ERR {seq} {} {label} {}",
+                OpKind::SafeExport.as_str(),
+                sanitize_single_line(&format!("{err}"))
+            ))?;
+            Ok(false)
+        }
+    }
+}
+
+fn emit_drain(
+    engine: &Engine,
+    oracle: &mut OracleWriter,
+    event_seq: &mut u64,
+    label: &str,
+) -> Result<bool, String> {
+    *event_seq += 1;
+    let seq = *event_seq;
+    oracle.emit(&format!("INFLIGHT {seq} {} {label}", OpKind::Drain.as_str()))?;
+    match engine.drain(5_000) {
+        Ok(_) => {
+            oracle.emit(&format!("ACK {seq} 0 {} {label}", OpKind::Drain.as_str()))?;
+            Ok(true)
+        }
+        Err(err) => {
+            oracle.emit(&format!(
+                "ERR {seq} {} {label} {}",
+                OpKind::Drain.as_str(),
+                sanitize_single_line(&format!("{err}"))
+            ))?;
+            Ok(false)
+        }
+    }
+}
+
+fn sha256_str_hex(raw: &str) -> String {
+    Sha256::digest(raw.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn litestream_survivor_id(k: u64) -> String {
+    format!("surv-{k:06}")
+}
+
+fn litestream_survivor_source(k: u64) -> String {
+    format!("src-surv-{k:06}")
+}
+
+fn litestream_survivor_body(k: u64) -> String {
+    serde_json::json!({
+        "kind": "litestream_survivor",
+        "seq": k,
+        "payload": format!("survivor-record-{k:06}-immutable-check"),
+    })
+    .to_string()
+}
+
+fn litestream_canary_token(k: u64) -> String {
+    format!("CANARY_ERASED_PII_{k:04}")
+}
+
+fn litestream_canary_source(k: u64) -> String {
+    format!("src-canary-{k:06}")
+}
+
+fn litestream_canary_body(k: u64, pad_bytes: usize) -> String {
+    let token = litestream_canary_token(k);
+    let pad = "p".repeat(pad_bytes);
+    serde_json::json!({
+        "kind": "litestream_canary",
+        "seq": k,
+        "secret": token,
+        "pad": pad,
+    })
+    .to_string()
 }
 
 fn read_observed_nodes(db: &Path, scope: &str) -> Result<BTreeMap<String, ObservedNode>, String> {
@@ -846,6 +1024,131 @@ fn run_migrate_cut(args: &RunArgs, oracle: &mut OracleWriter) -> Result<(), Stri
     Ok(())
 }
 
+fn run_litestream_explicit_truncate(
+    args: &RunArgs,
+    oracle: &mut OracleWriter,
+) -> Result<(), String> {
+    let engine = open_litestream_engine(&args.db, args.sync_mode, &args.scope, true)?;
+    let survivor_count: u64 = 8;
+    let canary_count = args.count.unwrap_or_else(|| args.scenario.default_count()).max(4);
+    let pad_bytes = if canary_count >= 16 { 16_384 } else { 1024 };
+
+    for k in 1..=survivor_count {
+        let src = SourceId::new(litestream_survivor_source(k))
+            .map_err(|e| format!("survivor source_id {k}: {e}"))?;
+        engine
+            .write(&[PreparedWrite::Node {
+                kind: NODE_KIND.to_string(),
+                body: litestream_survivor_body(k),
+                source_id: src,
+                logical_id: Some(litestream_survivor_id(k)),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            }])
+            .map_err(|e| format!("write survivor {k}: {e}"))?;
+    }
+    oracle.emit(&format!("SURVIVOR_COUNT {survivor_count}"))?;
+
+    for k in 1..=canary_count {
+        let src = SourceId::new(litestream_canary_source(k))
+            .map_err(|e| format!("canary source_id {k}: {e}"))?;
+        engine
+            .write(&[PreparedWrite::Node {
+                kind: NODE_KIND.to_string(),
+                body: litestream_canary_body(k, pad_bytes),
+                source_id: src,
+                logical_id: Some(format!("canary-{k:06}")),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            }])
+            .map_err(|e| format!("write canary {k}: {e}"))?;
+    }
+    engine.drain(10_000).map_err(|e| format!("litestream seed drain failed: {e}"))?;
+
+    let mut tickets: Vec<(u64, String, String)> = Vec::with_capacity(canary_count as usize);
+    let maint = engine
+        .begin_erasure_maintenance(10_000)
+        .map_err(|e| format!("begin_erasure_maintenance failed: {e}"))?;
+    for k in 1..=canary_count {
+        let src = litestream_canary_source(k);
+        let key = format!("{:032x}", 0x1000_0000_u64 + k);
+        let res = maint
+            .queue_physical_erasure(
+                PhysicalErasureSelector::SourceAllAtCut { source_id: src.clone() },
+                &key,
+            )
+            .map_err(|e| format!("queue_physical_erasure({src}) failed: {e}"))?;
+        let ticket = match res {
+            QueueResult::Accepted { ticket, .. } => ticket,
+            QueueResult::NeedsMaintenanceAdmission => {
+                return Err(format!("queue_physical_erasure({src}) unexpectedly needed admission"));
+            }
+        };
+        oracle.emit(&format!("TICKET {k} {src} {ticket}"))?;
+        tickets.push((k, src, ticket));
+    }
+
+    let mut event_seq: u64 = 0;
+    oracle.emit(&format!("READY_FOR_CUT litestream_explicit_truncate {event_seq}"))?;
+    wait_for_signal_file(args.wait_signal_file.as_deref(), args.wait_timeout_secs)?;
+
+    for (k, _src, ticket) in &tickets {
+        event_seq += 1;
+        oracle.emit(&format!(
+            "INFLIGHT {event_seq} {} {ticket}",
+            OpKind::ExplicitCompleteErasure.as_str()
+        ))?;
+        match maint.complete_physical_erasure(ticket) {
+            Ok(CleanupResult::Complete { .. }) => {
+                oracle.emit(&format!(
+                    "ACK {event_seq} 0 {} {ticket}",
+                    OpKind::ExplicitCompleteErasure.as_str()
+                ))?;
+            }
+            Ok(CleanupResult::Incomplete { status }) => {
+                oracle.emit(&format!(
+                    "ERR {event_seq} {} {ticket} incomplete_{:?}",
+                    OpKind::ExplicitCompleteErasure.as_str(),
+                    status.blocker
+                ))?;
+                return Err(format!(
+                    "litestream_explicit_truncate ticket {k} ({ticket}) returned Incomplete: {status:?}"
+                ));
+            }
+            Err(err) => {
+                oracle.emit(&format!(
+                    "ERR {event_seq} {} {ticket} {}",
+                    OpKind::ExplicitCompleteErasure.as_str(),
+                    sanitize_single_line(&format!("{err}"))
+                ))?;
+                return Err(format!(
+                    "litestream_explicit_truncate complete_physical_erasure({ticket}) failed: {err}"
+                ));
+            }
+        }
+        maybe_pace(args.step_delay_ms);
+    }
+
+    drop(maint);
+    if args.hold_after_ms > 0 {
+        thread::sleep(Duration::from_millis(args.hold_after_ms));
+    }
+    oracle.emit(&format!("SCENARIO_COMPLETE litestream_explicit_truncate {event_seq}"))?;
+    let _ = engine.close();
+    if args.keep_lock_on_exit {
+        let lock_path = lock_file_path(&args.db);
+        fs::write(&lock_path, "999999\n")
+            .map_err(|e| format!("write simulated stale lock {}: {e}", lock_path.display()))?;
+    }
+    Ok(())
+}
+
 fn run_scenario(args: &RunArgs) -> Result<(), String> {
     let mut oracle = OracleWriter::open(&args.oracle_device)?;
     oracle.emit(&format!(
@@ -857,6 +1160,9 @@ fn run_scenario(args: &RunArgs) -> Result<(), String> {
 
     if args.scenario == Scenario::MigrateCut {
         return run_migrate_cut(args, &mut oracle);
+    }
+    if args.scenario == Scenario::LitestreamExplicitTruncate {
+        return run_litestream_explicit_truncate(args, &mut oracle);
     }
 
     let create_if_missing = args.scenario != Scenario::ReopenReplay;
@@ -1228,7 +1534,155 @@ fn run_scenario(args: &RunArgs) -> Result<(), String> {
                 ));
             }
         }
-        Scenario::MigrateCut => unreachable!("handled before Engine::open"),
+        Scenario::BackupSafeExport => {
+            let total = count.max(4);
+            let pad_bytes = if total >= 16 { 32_768 } else { 512 };
+            let seed_count = if total >= 16 { 16_u64 } else { 4_u64 };
+            let parent = args.db.parent().unwrap_or_else(|| Path::new("."));
+            let backups_dir = parent.join("backups");
+            let exports_dir = parent.join("exports");
+            fs::create_dir_all(&backups_dir)
+                .map_err(|e| format!("create backups dir {}: {e}", backups_dir.display()))?;
+            fs::create_dir_all(&exports_dir)
+                .map_err(|e| format!("create exports dir {}: {e}", exports_dir.display()))?;
+
+            for r in 1..=seed_count {
+                if !emit_write_or_actuate(
+                    &engine,
+                    &mut oracle,
+                    &mut event_seq,
+                    r,
+                    args.scenario,
+                    pad_bytes,
+                    false,
+                )? {
+                    return Err(format!("backup_safe_export seed write failed at {r}"));
+                }
+            }
+
+            oracle.emit(&format!("READY_FOR_CUT backup_safe_export {event_seq}"))?;
+            wait_for_signal_file(args.wait_signal_file.as_deref(), args.wait_timeout_secs)?;
+
+            for step in 1..=total {
+                let record_num = seed_count + step;
+                if !emit_write_or_actuate(
+                    &engine,
+                    &mut oracle,
+                    &mut event_seq,
+                    record_num,
+                    args.scenario,
+                    pad_bytes,
+                    step % 3 == 0,
+                )? {
+                    return Err(format!("backup_safe_export loop write failed at {record_num}"));
+                }
+                let b_name = format!("b-{step:03}.sqlite");
+                let b_path = backups_dir.join(&b_name);
+                if !emit_backup(&engine, &mut oracle, &mut event_seq, &b_path, &b_name)? {
+                    return Err(format!("backup_safe_export backup failed at {b_name}"));
+                }
+                let e_name = format!("e-{step:03}.sqlite");
+                let e_path = exports_dir.join(&e_name);
+                let m_path = exports_dir.join(format!("{e_name}.manifest.json"));
+                if !emit_safe_export(
+                    &engine,
+                    &mut oracle,
+                    &mut event_seq,
+                    &e_path,
+                    &m_path,
+                    &e_name,
+                )? {
+                    return Err(format!("backup_safe_export safe_export failed at {e_name}"));
+                }
+                maybe_pace(args.step_delay_ms);
+            }
+        }
+        Scenario::PostDrainCkptRo => {
+            let total = count.max(4);
+            let pad_bytes = if total >= 16 { 8_192 } else { 512 };
+            let seed_count = 4_u64;
+            for r in 1..=seed_count {
+                if !emit_write_or_actuate(
+                    &engine,
+                    &mut oracle,
+                    &mut event_seq,
+                    r,
+                    args.scenario,
+                    pad_bytes,
+                    false,
+                )? {
+                    return Err(format!("post_drain_ckpt_ro seed write failed at {r}"));
+                }
+            }
+            let mut ro_engine = open_readonly_engine(&args.db, &args.scope)?;
+
+            oracle.emit(&format!("READY_FOR_CUT post_drain_ckpt_ro {event_seq}"))?;
+            wait_for_signal_file(args.wait_signal_file.as_deref(), args.wait_timeout_secs)?;
+
+            let view = ReadView::default();
+            for step in 1..=total {
+                let record_num = seed_count + step;
+                if !emit_write_or_actuate(
+                    &engine,
+                    &mut oracle,
+                    &mut event_seq,
+                    record_num,
+                    args.scenario,
+                    pad_bytes,
+                    step % 3 == 0,
+                )? {
+                    return Err(format!("post_drain_ckpt_ro write failed at {record_num}"));
+                }
+                let probe_id = format!("{}-a", base_id_for_record(record_num));
+                if step % 2 == 1 {
+                    // Hold an active SQLite WAL read snapshot + frozen RO context across drain
+                    // to exercise the PASSIVE checkpoint path while RO reader is pinned.
+                    let pin_conn =
+                        Connection::open_with_flags(&args.db, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                            .map_err(|e| format!("post_drain_ckpt_ro open WAL pin failed: {e}"))?;
+                    pin_conn
+                        .execute_batch("BEGIN DEFERRED;")
+                        .map_err(|e| format!("post_drain_ckpt_ro BEGIN DEFERRED failed: {e}"))?;
+                    let _cnt: i64 = pin_conn
+                        .query_row("SELECT count(*) FROM canonical_nodes", [], |r| r.get(0))
+                        .map_err(|e| format!("post_drain_ckpt_ro WAL pin query failed: {e}"))?;
+                    let read_ctx = ReadContextV1::new(ReadView::default(), SearchFilter::default())
+                        .map_err(|e| {
+                            format!("post_drain_ckpt_ro build ReadContextV1 failed: {e}")
+                        })?;
+                    let _frozen = ro_engine
+                        .freeze_read_context(&read_ctx)
+                        .map_err(|e| format!("post_drain_ckpt_ro freeze failed: {e}"))?;
+                    let _ = ro_engine
+                        .read_get(&probe_id, &view)
+                        .map_err(|e| format!("post_drain_ckpt_ro RO read_get failed: {e}"))?;
+                    if !emit_drain(&engine, &mut oracle, &mut event_seq, "passive")? {
+                        return Err(format!("post_drain_ckpt_ro passive drain failed at {step}"));
+                    }
+                    let _ = pin_conn.execute_batch("COMMIT;");
+                    drop(pin_conn);
+                } else {
+                    // No pinned snapshot across drain to exercise unpinned RESTART checkpoint.
+                    let _ = ro_engine
+                        .read_get(&probe_id, &view)
+                        .map_err(|e| format!("post_drain_ckpt_ro RO read_get failed: {e}"))?;
+                    if !emit_drain(&engine, &mut oracle, &mut event_seq, "restart")? {
+                        return Err(format!("post_drain_ckpt_ro restart drain failed at {step}"));
+                    }
+                    if step % 4 == 0 {
+                        ro_engine
+                            .close()
+                            .map_err(|e| format!("post_drain_ckpt_ro RO close failed: {e}"))?;
+                        ro_engine = open_readonly_engine(&args.db, &args.scope)?;
+                    }
+                }
+                maybe_pace(args.step_delay_ms);
+            }
+            let _ = ro_engine.close();
+        }
+        Scenario::MigrateCut | Scenario::LitestreamExplicitTruncate => {
+            unreachable!("handled before Engine::open")
+        }
     }
 
     if args.hold_after_ms > 0 {
@@ -1242,6 +1696,12 @@ fn run_scenario(args: &RunArgs) -> Result<(), String> {
         let lock_path = lock_file_path(&args.db);
         fs::write(&lock_path, "999999\n")
             .map_err(|e| format!("write simulated stale lock {}: {e}", lock_path.display()))?;
+        if args.scenario == Scenario::PostDrainCkptRo {
+            let rlock_path = rlock_file_path(&args.db);
+            fs::write(&rlock_path, "999998\n").map_err(|e| {
+                format!("write simulated stale rlock {}: {e}", rlock_path.display())
+            })?;
+        }
     }
     Ok(())
 }
@@ -1310,6 +1770,18 @@ fn parse_oracle_log(raw: &str) -> Result<OracleTimeline, String> {
                     initial_vec_count,
                     fixture_sha256: (*raw_sha).to_string(),
                 });
+            }
+            ["SURVIVOR_COUNT", raw_count] => {
+                let n = raw_count
+                    .parse::<u64>()
+                    .map_err(|e| format!("invalid SURVIVOR_COUNT '{raw_count}': {e}"))?;
+                timeline.survivor_count = Some(n);
+            }
+            ["TICKET", raw_idx, src_id, ticket] => {
+                let k = raw_idx
+                    .parse::<u64>()
+                    .map_err(|e| format!("invalid TICKET idx '{raw_idx}': {e}"))?;
+                timeline.litestream_tickets.push((k, (*src_id).to_string(), (*ticket).to_string()));
             }
             ["INFLIGHT", raw_seq, raw_op, target_id] => {
                 let seq = raw_seq
@@ -1399,7 +1871,12 @@ fn apply_event(state: &mut BTreeMap<String, (String, StoredNodeState, u64)>, ev:
         OpKind::EraseSource => {
             state.retain(|_, (src, _, _)| src != &ev.target_id);
         }
-        OpKind::Checkpoint | OpKind::MigrateStep => {}
+        OpKind::Checkpoint
+        | OpKind::MigrateStep
+        | OpKind::Backup
+        | OpKind::SafeExport
+        | OpKind::Drain
+        | OpKind::ExplicitCompleteErasure => {}
     }
 }
 
@@ -2015,9 +2492,362 @@ fn verify_migrate_cut(args: &VerifyArgs) -> Result<VerifySummary, String> {
     })
 }
 
+fn verify_sqlite_integrity_immutable(path: &Path) -> Result<(), String> {
+    let uri = format!("file:{}?mode=ro&immutable=1", path.display());
+    let conn = Connection::open_with_flags(
+        &uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(|e| format!("open promoted snapshot {} immutable: {e}", path.display()))?;
+    let mut stmt = conn
+        .prepare("PRAGMA integrity_check")
+        .map_err(|e| format!("prepare PRAGMA integrity_check on {}: {e}", path.display()))?;
+    let rows: Vec<String> = stmt
+        .query_map([], |row| row.get(0))
+        .map_err(|e| format!("query PRAGMA integrity_check on {}: {e}", path.display()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("read PRAGMA integrity_check on {}: {e}", path.display()))?;
+    if rows != ["ok"] {
+        return Err(format!(
+            "promoted snapshot {} failed PRAGMA integrity_check: {rows:?}",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn verify_backup_and_export_dirs(
+    db: &Path,
+    sync_mode: SyncMode,
+    timeline: &OracleTimeline,
+    allow_drop_writes_rollback: bool,
+) -> Result<usize, String> {
+    let parent = db.parent().unwrap_or_else(|| Path::new("."));
+    let backups_dir = parent.join("backups");
+    let exports_dir = parent.join("exports");
+
+    let acked_backups: BTreeSet<String> = timeline
+        .events
+        .iter()
+        .filter(|e| e.status == EventStatus::Acked && e.op_kind == OpKind::Backup)
+        .map(|e| e.target_id.clone())
+        .collect();
+    let acked_exports: BTreeSet<String> = timeline
+        .events
+        .iter()
+        .filter(|e| e.status == EventStatus::Acked && e.op_kind == OpKind::SafeExport)
+        .map(|e| e.target_id.clone())
+        .collect();
+
+    if !allow_drop_writes_rollback && sync_mode == SyncMode::Full {
+        for name in &acked_backups {
+            let p = backups_dir.join(name);
+            let rep = verify_export_file(&p).map_err(|e| {
+                format!("ACK'd backup {} failed verify_export_file: {e:?}", p.display())
+            })?;
+            if rep.integrity != "ok" {
+                return Err(format!(
+                    "ACK'd backup {} integrity={}, expected ok",
+                    p.display(),
+                    rep.integrity
+                ));
+            }
+        }
+        for name in &acked_exports {
+            let p = exports_dir.join(name);
+            let rep = verify_export_file(&p).map_err(|e| {
+                format!("ACK'd safe_export {} failed verify_export_file: {e:?}", p.display())
+            })?;
+            if rep.integrity != "ok" {
+                return Err(format!(
+                    "ACK'd safe_export {} integrity={}, expected ok",
+                    p.display(),
+                    rep.integrity
+                ));
+            }
+        }
+    }
+
+    let mut verified_count = 0_usize;
+    for (dir, acked_set) in [(&backups_dir, &acked_backups), (&exports_dir, &acked_exports)] {
+        if !dir.is_dir() {
+            continue;
+        }
+        let entries =
+            fs::read_dir(dir).map_err(|e| format!("read dir {} failed: {e}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("read dir entry in {}: {e}", dir.display()))?;
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !name.ends_with(".sqlite") {
+                continue;
+            }
+            let sha_sidecar = PathBuf::from(format!("{}.sha256", path.display()));
+            let manifest_sidecar = PathBuf::from(format!("{}.manifest.json", path.display()));
+            if sha_sidecar.is_file() || manifest_sidecar.is_file() {
+                let rep = verify_export_file(&path).map_err(|e| {
+                    format!("promoted snapshot {} failed verify_export_file: {e:?}", path.display())
+                })?;
+                if rep.integrity != "ok" {
+                    return Err(format!(
+                        "promoted snapshot {} integrity={}, expected ok",
+                        path.display(),
+                        rep.integrity
+                    ));
+                }
+            } else {
+                if !allow_drop_writes_rollback
+                    && sync_mode == SyncMode::Full
+                    && acked_set.contains(name)
+                {
+                    return Err(format!(
+                        "ACK'd snapshot {} missing companion digest sidecar",
+                        path.display()
+                    ));
+                }
+                // Even if power cut in the tiny window between promoting the snapshot and promoting
+                // its digest sidecar, the promoted snapshot itself must NEVER be truncated or corrupt.
+                verify_sqlite_integrity_immutable(&path)?;
+            }
+            verified_count += 1;
+        }
+    }
+    Ok(verified_count)
+}
+
+fn verify_litestream_explicit_truncate(args: &VerifyArgs) -> Result<VerifySummary, String> {
+    let stale_lock_present_before_open = lock_file_path(&args.db).exists();
+    let raw_oracle = fs::read_to_string(&args.oracle_log)
+        .map_err(|e| format!("read oracle log {}: {e}", args.oracle_log.display()))?;
+    let timeline = parse_oracle_log(&raw_oracle)?;
+    let survivor_count = timeline.survivor_count.ok_or_else(|| {
+        "litestream_explicit_truncate oracle log missing SURVIVOR_COUNT".to_string()
+    })?;
+    if timeline.litestream_tickets.is_empty() {
+        return Err("litestream_explicit_truncate oracle log has no TICKET entries".to_string());
+    }
+
+    let mut ticket_to_idx: BTreeMap<&str, u64> = BTreeMap::new();
+    for (k, _src, ticket) in &timeline.litestream_tickets {
+        ticket_to_idx.insert(ticket.as_str(), *k);
+    }
+
+    let acked_ticket_indices: Vec<u64> = timeline
+        .events
+        .iter()
+        .filter(|e| e.status == EventStatus::Acked && e.op_kind == OpKind::ExplicitCompleteErasure)
+        .filter_map(|e| ticket_to_idx.get(e.target_id.as_str()).copied())
+        .collect();
+
+    // Check raw-byte canary absence for every ACK'd ticket BEFORE Engine::open.
+    if !args.allow_drop_writes_rollback {
+        for &k in &acked_ticket_indices {
+            let token = litestream_canary_token(k);
+            scan_no_canary(&args.db, token.as_bytes())?;
+            scan_no_canary(&wal_file_path(&args.db), token.as_bytes())?;
+        }
+    }
+
+    // Reopen strictly under ExternalLitestream + ExplicitMaintenance (never calling
+    // recover_complete_erasures or engine.purge).
+    let engine = open_litestream_engine(&args.db, args.sync_mode, &args.scope, false)?;
+
+    // Re-verify raw-byte canary absence for every ACK'd ticket after WAL replay on open.
+    if !args.allow_drop_writes_rollback {
+        for &k in &acked_ticket_indices {
+            let token = litestream_canary_token(k);
+            scan_no_canary(&args.db, token.as_bytes())?;
+            scan_no_canary(&wal_file_path(&args.db), token.as_bytes())?;
+        }
+    }
+
+    let pending_before = engine
+        .pending_erasures()
+        .map_err(|e| format!("litestream pending_erasures before resume failed: {e}"))?
+        .len();
+
+    // Complete all remaining queued/in-flight tickets via ExplicitMaintenance.
+    let maint = engine
+        .begin_erasure_maintenance(10_000)
+        .map_err(|e| format!("post-reboot begin_erasure_maintenance failed: {e}"))?;
+    for (k, _src, ticket) in &timeline.litestream_tickets {
+        match maint.complete_physical_erasure(ticket).map_err(|e| {
+            format!("post-reboot complete_physical_erasure(k={k}, {ticket}) failed: {e}")
+        })? {
+            CleanupResult::Complete { receipt } => {
+                if receipt.phase != fathomdb_engine::ErasurePhase::Complete {
+                    return Err(format!(
+                        "ticket k={k} returned Complete with unexpected phase {:?}",
+                        receipt.phase
+                    ));
+                }
+            }
+            CleanupResult::Incomplete { status } => {
+                return Err(format!(
+                    "post-reboot complete_physical_erasure(k={k}, {ticket}) remained Incomplete: {status:?}"
+                ));
+            }
+        }
+    }
+    drop(maint);
+
+    let pending_after = engine
+        .pending_erasures()
+        .map_err(|e| format!("litestream pending_erasures after resume failed: {e}"))?
+        .len();
+    if pending_after != 0 {
+        return Err(format!(
+            "litestream_explicit_truncate left pending_erasures={pending_after} after completing all tickets"
+        ));
+    }
+
+    // Assert 0 canary bytes across [main, -wal] for ALL canaries.
+    scan_no_canary(&args.db, b"CANARY_ERASED_PII_")?;
+    scan_no_canary(&wal_file_path(&args.db), b"CANARY_ERASED_PII_")?;
+
+    // Assert 100% survivor SHA-256 parity.
+    let view = ReadView::default();
+    for k in 1..=survivor_count {
+        let id = litestream_survivor_id(k);
+        let expected_body = litestream_survivor_body(k);
+        let expected_sha = sha256_str_hex(&expected_body);
+        let node = engine
+            .read_get(&id, &view)
+            .map_err(|e| format!("litestream survivor read_get({id}) failed: {e}"))?
+            .ok_or_else(|| format!("litestream survivor {id} missing after recovery"))?;
+        let actual_sha = sha256_str_hex(&node.body);
+        if actual_sha != expected_sha {
+            return Err(format!(
+                "litestream survivor {id} SHA-256 mismatch: expected {expected_sha}, got {actual_sha}"
+            ));
+        }
+    }
+
+    // Verify all canary nodes are gone logically as well.
+    for (k, _src, _ticket) in &timeline.litestream_tickets {
+        let cid = format!("canary-{k:06}");
+        if engine
+            .read_get(&cid, &view)
+            .map_err(|e| format!("litestream canary read_get({cid}) failed: {e}"))?
+            .is_some()
+        {
+            return Err(format!(
+                "erased canary node {cid} still readable after explicit completion"
+            ));
+        }
+    }
+
+    let mut post_recovery_write_ok = true;
+    if !args.skip_post_write {
+        let probe_id = "dmf-litestream-post-probe";
+        let probe_src = "src-dmf-litestream-post-probe";
+        let src = SourceId::new(probe_src).map_err(|e| format!("probe source_id: {e}"))?;
+        engine
+            .write(&[PreparedWrite::Node {
+                kind: NODE_KIND.to_string(),
+                body: "{\"probe\":\"CANARY_LITESTREAM_POST_PROBE\"}".to_string(),
+                source_id: src,
+                logical_id: Some(probe_id.to_string()),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            }])
+            .map_err(|e| format!("litestream post-recovery write failed: {e}"))?;
+        engine.drain(10_000).map_err(|e| format!("litestream post-recovery drain failed: {e}"))?;
+        let maint = engine.begin_erasure_maintenance(10_000).map_err(|e| {
+            format!("litestream post-recovery begin_erasure_maintenance failed: {e}")
+        })?;
+        let q = maint
+            .queue_physical_erasure(
+                PhysicalErasureSelector::SourceAllAtCut { source_id: probe_src.to_string() },
+                "0000000000000000000000000000f00d",
+            )
+            .map_err(|e| format!("litestream post-recovery queue_physical_erasure failed: {e}"))?;
+        let probe_ticket = match q {
+            QueueResult::Accepted { ticket, .. } => ticket,
+            QueueResult::NeedsMaintenanceAdmission => {
+                return Err("litestream post-recovery probe unexpectedly needed admission".into());
+            }
+        };
+        match maint.complete_physical_erasure(&probe_ticket).map_err(|e| {
+            format!("litestream post-recovery complete_physical_erasure failed: {e}")
+        })? {
+            CleanupResult::Complete { .. } => {}
+            CleanupResult::Incomplete { status } => {
+                return Err(format!("litestream post-recovery probe incomplete: {status:?}"));
+            }
+        }
+        drop(maint);
+        if engine
+            .read_get(probe_id, &view)
+            .map_err(|e| format!("litestream post-recovery read_get failed: {e}"))?
+            .is_some()
+        {
+            return Err(
+                "litestream post-recovery probe still readable after explicit erasure".into()
+            );
+        }
+        scan_no_canary(&args.db, b"CANARY_LITESTREAM_POST_PROBE")?;
+        scan_no_canary(&wal_file_path(&args.db), b"CANARY_LITESTREAM_POST_PROBE")?;
+        post_recovery_write_ok = true;
+    }
+
+    let integrity = engine
+        .check_integrity(CheckIntegrityOpts { full: true })
+        .map_err(|e| format!("litestream check_integrity(--full) failed: {e}"))?;
+    if integrity.physical != Section::Clean
+        || integrity.logical != Section::Clean
+        || integrity.semantic != Section::Clean
+    {
+        return Err(format!(
+            "litestream check_integrity(--full) reported findings: physical={:?} logical={:?} semantic={:?}",
+            integrity.physical, integrity.logical, integrity.semantic
+        ));
+    }
+    engine.close().map_err(|e| format!("litestream Engine::close failed: {e}"))?;
+
+    let dpi_req = DataPlaneIntegrityRequestV1::all(10_000, 100)
+        .map_err(|e| format!("build data-plane-integrity request: {e}"))?
+        .with_unbounded(true);
+    let dpi = inspect_data_plane_integrity(&args.db, dpi_req)
+        .map_err(|e| format!("litestream inspect_data_plane_integrity(--unbounded) failed: {e}"))?;
+    if !dpi.findings.is_empty() {
+        return Err(format!(
+            "litestream data-plane-integrity(--unbounded) reported {} finding(s): {:?}",
+            dpi.findings.len(),
+            dpi.findings
+        ));
+    }
+
+    Ok(VerifySummary {
+        ok: true,
+        scenario: args.scenario.as_str().to_string(),
+        sync_mode: sync_mode_str(args.sync_mode).to_string(),
+        matched_prefix_index: acked_ticket_indices.len(),
+        last_acked_index: timeline.last_acked_index(),
+        max_inflight_index: timeline.events.len(),
+        active_nodes: survivor_count as usize,
+        deleted_nodes: 0,
+        stale_lock_present_before_open,
+        pending_erasures_before_recovery: pending_before,
+        pending_erasures_after_recovery: pending_after,
+        integrity_check: "ok".to_string(),
+        data_plane_findings: dpi.findings.len(),
+        post_recovery_write_ok,
+        error: None,
+    })
+}
+
 fn verify_database(args: &VerifyArgs) -> Result<VerifySummary, String> {
     if args.scenario == Scenario::MigrateCut {
         return verify_migrate_cut(args);
+    }
+    if args.scenario == Scenario::LitestreamExplicitTruncate {
+        return verify_litestream_explicit_truncate(args);
     }
     let stale_lock_present_before_open = lock_file_path(&args.db).exists();
     if args.scenario == Scenario::ErasureLockFault && !stale_lock_present_before_open {
@@ -2037,6 +2867,15 @@ fn verify_database(args: &VerifyArgs) -> Result<VerifySummary, String> {
         }
         None => None,
     };
+
+    if args.scenario == Scenario::PostDrainCkptRo {
+        // Prove stale `.lock`/`.rlock` recover cleanly via Engine::open_readonly before writable open.
+        let ro_pre = open_readonly_engine(&args.db, &args.scope)?;
+        let _ = ro_pre
+            .read_get("dmf-000001-a", &ReadView::default())
+            .map_err(|e| format!("post_drain_ckpt_ro pre-open RO read_get failed: {e}"))?;
+        ro_pre.close().map_err(|e| format!("post_drain_ckpt_ro pre-open RO close failed: {e}"))?;
+    }
 
     let mut engine = open_engine(&args.db, args.sync_mode, &args.scope, false)?;
 
@@ -2145,10 +2984,31 @@ fn verify_database(args: &VerifyArgs) -> Result<VerifySummary, String> {
         post_recovery_write_ok = true;
     }
 
+    if args.scenario == Scenario::BackupSafeExport {
+        let _verified_snapshots = verify_backup_and_export_dirs(
+            &args.db,
+            args.sync_mode,
+            &timeline,
+            args.allow_drop_writes_rollback,
+        )?;
+    }
+    if args.scenario == Scenario::PostDrainCkptRo {
+        let ro_post = open_readonly_engine(&args.db, &args.scope)?;
+        let _ = ro_post
+            .read_get("dmf-000001-a", &view)
+            .map_err(|e| format!("post_drain_ckpt_ro concurrent RO read_get failed: {e}"))?;
+        ro_post
+            .close()
+            .map_err(|e| format!("post_drain_ckpt_ro concurrent RO close failed: {e}"))?;
+    }
+
     engine.close().map_err(|e| format!("Engine::close failed: {e}"))?;
 
-    let dpi_req = DataPlaneIntegrityRequestV1::all(10_000, 100)
+    let mut dpi_req = DataPlaneIntegrityRequestV1::all(10_000, 100)
         .map_err(|e| format!("build data-plane-integrity request: {e}"))?;
+    if matches!(args.scenario, Scenario::BackupSafeExport | Scenario::PostDrainCkptRo) {
+        dpi_req = dpi_req.with_unbounded(true);
+    }
     let dpi = inspect_data_plane_integrity(&args.db, dpi_req)
         .map_err(|e| format!("inspect_data_plane_integrity failed: {e}"))?;
     if !dpi.findings.is_empty() {
@@ -2319,7 +3179,7 @@ fn parse_verify_args(args: &[String]) -> Result<VerifyArgs, String> {
 
 fn usage() -> &'static str {
     "Usage:\n  \
-     fathomdb-dmflakey-harness run --db <path> --sync-mode <normal|full> --scenario <active_commit|wal_accum|checkpoint_erasure|reopen_replay|erasure_lock_fault|error_writes_full|migrate_cut> --oracle-device <path|stdout> [--count N] [--scope NAME] [--step-delay-ms MS] [--wait-signal-file PATH] [--wait-timeout-secs SECS] [--hold-after-ms MS] [--keep-lock-on-exit] [--source-fixture PATH] [--backup-dir PATH]\n  \
+     fathomdb-dmflakey-harness run --db <path> --sync-mode <normal|full> --scenario <active_commit|wal_accum|checkpoint_erasure|reopen_replay|erasure_lock_fault|error_writes_full|migrate_cut|backup_safe_export|post_drain_ckpt_ro|litestream_explicit_truncate> --oracle-device <path|stdout> [--count N] [--scope NAME] [--step-delay-ms MS] [--wait-signal-file PATH] [--wait-timeout-secs SECS] [--hold-after-ms MS] [--keep-lock-on-exit] [--source-fixture PATH] [--backup-dir PATH]\n  \
      fathomdb-dmflakey-harness verify --db <path> --sync-mode <normal|full> --scenario <name> --oracle-log <path> [--prev-oracle-log PATH] [--scope NAME] [--allow-drop-writes-rollback] [--skip-post-write] [--backup-dir PATH]"
 }
 
@@ -3041,6 +3901,195 @@ INFLIGHT 3 erase_source src-dmf-000002
             })
             .expect_err("lost SyncMode::Full migrate ACK must fail closed");
             assert!(err.contains("LOST ACK-recorded migrate_step"), "unexpected err: {err}");
+        }
+    }
+
+    #[test]
+    fn end_to_end_backup_safe_export_and_post_drain_ckpt_ro_verify_cleanly() {
+        for scenario in [Scenario::BackupSafeExport, Scenario::PostDrainCkptRo] {
+            let dir = TempDir::new().expect("tempdir");
+            let db = dir.path().join("fathom.db");
+            let oracle = dir.path().join("oracle.log");
+            run_scenario(&RunArgs {
+                db: db.clone(),
+                sync_mode: SyncMode::Full,
+                scenario,
+                oracle_device: oracle.to_string_lossy().into_owned(),
+                count: Some(6),
+                scope: DEFAULT_SCOPE.to_string(),
+                step_delay_ms: 0,
+                wait_signal_file: None,
+                wait_timeout_secs: 5,
+                hold_after_ms: 0,
+                keep_lock_on_exit: true,
+                source_fixture: None,
+                backup_dir: None,
+            })
+            .unwrap_or_else(|e| panic!("run {scenario:?} failed: {e}"));
+
+            let summary = verify_database(&VerifyArgs {
+                db: db.clone(),
+                sync_mode: SyncMode::Full,
+                scenario,
+                oracle_log: oracle.clone(),
+                prev_oracle_log: None,
+                scope: DEFAULT_SCOPE.to_string(),
+                allow_drop_writes_rollback: false,
+                skip_post_write: false,
+                backup_dir: None,
+            })
+            .unwrap_or_else(|e| panic!("verify {scenario:?} failed: {e}"));
+            assert!(summary.ok, "summary must be ok: {summary:?}");
+            assert_eq!(summary.integrity_check, "ok");
+            assert_eq!(summary.data_plane_findings, 0);
+            assert!(summary.post_recovery_write_ok);
+        }
+    }
+
+    #[test]
+    fn end_to_end_litestream_explicit_truncate_outcome_a_and_b_verify_cleanly() {
+        // Outcome B: all tickets completed cleanly during run.
+        {
+            let dir = TempDir::new().expect("tempdir");
+            let db = dir.path().join("fathom.db");
+            let oracle = dir.path().join("oracle.log");
+            run_scenario(&RunArgs {
+                db: db.clone(),
+                sync_mode: SyncMode::Full,
+                scenario: Scenario::LitestreamExplicitTruncate,
+                oracle_device: oracle.to_string_lossy().into_owned(),
+                count: Some(4),
+                scope: DEFAULT_SCOPE.to_string(),
+                step_delay_ms: 0,
+                wait_signal_file: None,
+                wait_timeout_secs: 5,
+                hold_after_ms: 0,
+                keep_lock_on_exit: true,
+                source_fixture: None,
+                backup_dir: None,
+            })
+            .expect("run litestream_explicit_truncate Outcome B");
+
+            let summary = verify_database(&VerifyArgs {
+                db,
+                sync_mode: SyncMode::Full,
+                scenario: Scenario::LitestreamExplicitTruncate,
+                oracle_log: oracle,
+                prev_oracle_log: None,
+                scope: DEFAULT_SCOPE.to_string(),
+                allow_drop_writes_rollback: false,
+                skip_post_write: false,
+                backup_dir: None,
+            })
+            .expect("verify litestream_explicit_truncate Outcome B");
+            assert!(summary.ok);
+            assert_eq!(summary.active_nodes, 8);
+            assert_eq!(summary.matched_prefix_index, 4);
+            assert_eq!(summary.data_plane_findings, 0);
+        }
+
+        // Outcome A: simulated mid-batch cut where tickets 1..=2 completed and tickets 3..=4
+        // remained queued; verify_litestream_explicit_truncate must complete remaining tickets
+        // strictly through ExplicitMaintenance without recover_complete_erasures.
+        {
+            let dir = TempDir::new().expect("tempdir");
+            let db = dir.path().join("fathom.db");
+            let oracle_path = dir.path().join("oracle.log");
+            let mut oracle =
+                OracleWriter::open(&oracle_path.to_string_lossy()).expect("open oracle");
+            oracle
+                .emit(&format!("SESSION_START litestream_explicit_truncate full {DEFAULT_SCOPE}"))
+                .expect("session start");
+
+            let engine =
+                open_litestream_engine(&db, SyncMode::Full, DEFAULT_SCOPE, true).expect("open");
+            for k in 1..=8_u64 {
+                let src = SourceId::new(litestream_survivor_source(k)).expect("src");
+                engine
+                    .write(&[PreparedWrite::Node {
+                        kind: NODE_KIND.to_string(),
+                        body: litestream_survivor_body(k),
+                        source_id: src,
+                        logical_id: Some(litestream_survivor_id(k)),
+                        state: InitialState::Active,
+                        reason: None,
+                        valid_from: None,
+                        valid_until: None,
+                        properties: None,
+                    }])
+                    .expect("write survivor");
+            }
+            oracle.emit("SURVIVOR_COUNT 8").expect("survivor count");
+
+            for k in 1..=4_u64 {
+                let src = SourceId::new(litestream_canary_source(k)).expect("src");
+                engine
+                    .write(&[PreparedWrite::Node {
+                        kind: NODE_KIND.to_string(),
+                        body: litestream_canary_body(k, 512),
+                        source_id: src,
+                        logical_id: Some(format!("canary-{k:06}")),
+                        state: InitialState::Active,
+                        reason: None,
+                        valid_from: None,
+                        valid_until: None,
+                        properties: None,
+                    }])
+                    .expect("write canary");
+            }
+            engine.drain(10_000).expect("drain");
+
+            let maint = engine.begin_erasure_maintenance(10_000).expect("maint");
+            let mut tickets = Vec::new();
+            for k in 1..=4_u64 {
+                let src = litestream_canary_source(k);
+                let q = maint
+                    .queue_physical_erasure(
+                        PhysicalErasureSelector::SourceAllAtCut { source_id: src.clone() },
+                        &format!("{:032x}", 0x2000_0000_u64 + k),
+                    )
+                    .expect("queue");
+                let QueueResult::Accepted { ticket, .. } = q else {
+                    panic!("expected Accepted");
+                };
+                oracle.emit(&format!("TICKET {k} {src} {ticket}")).expect("ticket");
+                tickets.push((k, ticket));
+            }
+            oracle.emit("READY_FOR_CUT litestream_explicit_truncate 0").expect("ready");
+            // Complete only tickets 1 and 2, leaving 3 and 4 queued (simulating mid-batch cut).
+            for (idx, (_k, ticket)) in tickets.iter().take(2).enumerate() {
+                let seq = (idx + 1) as u64;
+                oracle
+                    .emit(&format!("INFLIGHT {seq} explicit_complete_erasure {ticket}"))
+                    .expect("inflight");
+                let res = maint.complete_physical_erasure(ticket).expect("complete");
+                assert!(matches!(res, CleanupResult::Complete { .. }));
+                oracle
+                    .emit(&format!("ACK {seq} 0 explicit_complete_erasure {ticket}"))
+                    .expect("ack");
+            }
+            oracle
+                .emit(&format!("INFLIGHT 3 explicit_complete_erasure {}", tickets[2].1))
+                .expect("inflight 3");
+            drop(maint);
+            engine.close().expect("close");
+
+            let summary = verify_database(&VerifyArgs {
+                db,
+                sync_mode: SyncMode::Full,
+                scenario: Scenario::LitestreamExplicitTruncate,
+                oracle_log: oracle_path,
+                prev_oracle_log: None,
+                scope: DEFAULT_SCOPE.to_string(),
+                allow_drop_writes_rollback: false,
+                skip_post_write: false,
+                backup_dir: None,
+            })
+            .expect("verify litestream_explicit_truncate Outcome A resume");
+            assert!(summary.ok);
+            assert_eq!(summary.matched_prefix_index, 2);
+            assert_eq!(summary.active_nodes, 8);
+            assert_eq!(summary.data_plane_findings, 0);
         }
     }
 }

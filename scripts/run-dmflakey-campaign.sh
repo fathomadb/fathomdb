@@ -38,6 +38,9 @@ ALL_CASES=(
   "full_error_writes_eio"
   "full_migrate_v39_poweroff"
   "full_migrate_v37_drop_writes"
+  "full_backup_safe_export_part_poweroff"
+  "full_post_drain_ckpt_ro_poweroff"
+  "full_litestream_explicit_truncate_poweroff"
 )
 
 usage() {
@@ -182,7 +185,7 @@ select_cases() {
 run_self_test() {
   require_host_tools
   select_cases
-  [ "${#SELECTED_CASES[@]}" -eq 13 ] || die "self-test expected 13 campaign cases, got ${#SELECTED_CASES[@]}"
+  [ "${#SELECTED_CASES[@]}" -eq 16 ] || die "self-test expected 16 campaign cases, got ${#SELECTED_CASES[@]}"
   python3 -c '
 import json
 cap = json.dumps({"execute": "qmp_capabilities"})
@@ -319,6 +322,7 @@ start_vm() {
   local qmp_sock="$4"
   local console_log="$5"
 
+  pick_free_ssh_port
   rm -f "$qmp_sock"
   : >"$oracle_log"
   : >"$console_log"
@@ -349,7 +353,7 @@ start_vm() {
     )
   fi
 
-  qemu-system-x86_64 "${qemu_args[@]}" </dev/null >/dev/null 2>&1 &
+  qemu-system-x86_64 "${qemu_args[@]}" </dev/null >/dev/null 2>"${console_log%.log}.qemu.err" &
   QEMU_PID=$!
 }
 
@@ -358,6 +362,9 @@ wait_for_ssh() {
   local elapsed=0
   while [ "$elapsed" -lt "$timeout_secs" ]; do
     if [ -n "$QEMU_PID" ] && ! kill -0 "$QEMU_PID" 2>/dev/null; then
+      if [ -n "$ACTIVE_RUN_DIR" ] && [ -f "$ACTIVE_RUN_DIR/fault-console.qemu.err" ]; then
+        cat "$ACTIVE_RUN_DIR/fault-console.qemu.err" >&2 || true
+      fi
       die "QEMU process exited prematurely while waiting for SSH"
     fi
     if guest_ssh "true" >/dev/null 2>&1; then
@@ -562,8 +569,9 @@ verify_after_reboot() {
   local run_dir="$8"
 
   local verify_root="$run_dir/verify-root.qcow2"
+  local verify_qmp="$VM_DIR/work/vqmp.sock"
   create_ephemeral_root "$verify_root"
-  start_vm "$verify_root" "$data_disk" "$run_dir/verify-oracle.log" "$run_dir/verify-qmp.sock" "$run_dir/verify-console.log"
+  start_vm "$verify_root" "$data_disk" "$run_dir/verify-oracle.log" "$verify_qmp" "$run_dir/verify-console.log"
   wait_for_ssh 120
 
   guest_scp_to "$oracle_log" "/tmp/oracle.log"
@@ -610,18 +618,35 @@ printf '%s\n' "$verify_out"
 check_out="$(/usr/local/bin/fathomdb doctor check-integrity --full --json /mnt/flakey/fathom.db)"
 printf 'DOCTOR_CHECK_INTEGRITY %s\n' "$check_out"
 
-if [ "$scenario" = "migrate_cut" ]; then
+if [ "$scenario" = "migrate_cut" ] \
+  || [ "$scenario" = "backup_safe_export" ] \
+  || [ "$scenario" = "post_drain_ckpt_ro" ] \
+  || [ "$scenario" = "litestream_explicit_truncate" ]; then
   dpi_out="$(/usr/local/bin/fathomdb doctor data-plane-integrity --unbounded --json /mnt/flakey/fathom.db)"
 else
   dpi_out="$(/usr/local/bin/fathomdb doctor data-plane-integrity --json /mnt/flakey/fathom.db)"
 fi
 printf 'DOCTOR_DATA_PLANE %s\n' "$dpi_out"
 
+if [ "$scenario" = "backup_safe_export" ]; then
+  for exp_dir in /mnt/flakey/backups /mnt/flakey/exports; do
+    if [ -d "$exp_dir" ]; then
+      for exp_file in "$exp_dir"/*.sqlite; do
+        [ -f "$exp_file" ] || continue
+        if [ -f "${exp_file}.sha256" ] || [ -f "${exp_file}.manifest.json" ]; then
+          vex_out="$(/usr/local/bin/fathomdb doctor verify-export --json "$exp_file")"
+          printf 'DOCTOR_VERIFY_EXPORT %s\n' "$vex_out"
+        fi
+      done
+    fi
+  done
+fi
+
 printf 'FSCK_RC %s\n' "$fsck_rc"
 REMOTE
 )"
   printf '%s\n' "$guest_out" >"$run_dir/verify-output.txt"
-  qmp_hard_poweroff "$run_dir/verify-qmp.sock"
+  qmp_hard_poweroff "$verify_qmp"
 
   local case_json="$VM_DIR/results/cases/${case_id}.json"
   python3 - "$case_id" "$sync_mode" "$scenario" "$run_dir/verify-output.txt" "$oracle_log" "$prev_oracle_log" "$case_json" <<'PY'
@@ -633,6 +658,7 @@ lines = pathlib.Path(verify_path).read_text(encoding="utf-8").splitlines()
 verify_result = None
 doctor_check = None
 doctor_dpi = None
+doctor_verify_exports = []
 fsck_rc = None
 
 for line in lines:
@@ -642,6 +668,8 @@ for line in lines:
         doctor_check = json.loads(line[len("DOCTOR_CHECK_INTEGRITY "):])
     elif line.startswith("DOCTOR_DATA_PLANE "):
         doctor_dpi = json.loads(line[len("DOCTOR_DATA_PLANE "):])
+    elif line.startswith("DOCTOR_VERIFY_EXPORT "):
+        doctor_verify_exports.append(json.loads(line[len("DOCTOR_VERIFY_EXPORT "):]))
     elif line.startswith("FSCK_RC "):
         fsck_rc = int(line.split()[1])
 
@@ -659,6 +687,10 @@ if not doctor_dpi or doctor_dpi.get("status") != "clean":
 dpi_findings = len(doctor_dpi.get("report", {}).get("findings", []))
 if dpi_findings != 0:
     raise SystemExit(f"case {case_id}: DOCTOR_DATA_PLANE reported {dpi_findings} findings")
+if scenario == "backup_safe_export":
+    for vex in doctor_verify_exports:
+        if vex.get("status") != "ok" or vex.get("integrity") != "ok":
+            raise SystemExit(f"case {case_id}: DOCTOR_VERIFY_EXPORT failed: {vex}")
 
 oracle_text = pathlib.Path(oracle_path).read_text(encoding="utf-8", errors="replace")
 wal_bytes = None
@@ -677,6 +709,7 @@ record = {
     "doctor_check_integrity": doctor_check,
     "doctor_data_plane_integrity_status": doctor_dpi.get("status"),
     "doctor_data_plane_findings": dpi_findings,
+    "doctor_verify_exports_count": len(doctor_verify_exports),
     "oracle_log": oracle_path,
     "prev_oracle_log": prev_oracle_path or None,
 }
@@ -701,7 +734,7 @@ run_single_cut_case() {
   local data_disk="$run_dir/data.raw"
   local fault_root="$run_dir/fault-root.qcow2"
   local oracle_log="$run_dir/oracle.log"
-  local qmp_sock="$run_dir/fault-qmp.sock"
+  local qmp_sock="$VM_DIR/work/fqmp.sock"
 
   create_fresh_data_disk "$data_disk"
   create_ephemeral_root "$fault_root"
@@ -742,6 +775,9 @@ run_single_cut_case() {
   else
     # up_interval hard power-off: cut power genuinely mid-stream BEFORE SCENARIO_COMPLETE.
     sleep 0.20
+    if grep -F "SCENARIO_COMPLETE" "$oracle_log" >/dev/null 2>&1; then
+      die "$case_id: scenario reached SCENARIO_COMPLETE before QMP poweroff cut"
+    fi
   fi
 
   log "CUT_POWER $case_id via QMP quit"
@@ -846,7 +882,7 @@ run_migrate_cut_case() {
   local data_disk="$run_dir/data.raw"
   local fault_root="$run_dir/fault-root.qcow2"
   local oracle_log="$run_dir/oracle.log"
-  local qmp_sock="$run_dir/fault-qmp.sock"
+  local qmp_sock="$VM_DIR/work/fqmp.sock"
 
   create_fresh_data_disk "$data_disk"
   create_ephemeral_root "$fault_root"
@@ -935,6 +971,15 @@ run_case() {
       ;;
     full_migrate_v37_drop_writes)
       run_migrate_cut_case "$case_id" "/usr/local/share/fathomdb-dmflakey/golden-0.8.30-schema37.sqlite" "drop_writes" "1"
+      ;;
+    full_backup_safe_export_part_poweroff)
+      run_single_cut_case "$case_id" "full" "backup_safe_export" "poweroff" "0"
+      ;;
+    full_post_drain_ckpt_ro_poweroff)
+      run_single_cut_case "$case_id" "full" "post_drain_ckpt_ro" "poweroff" "0"
+      ;;
+    full_litestream_explicit_truncate_poweroff)
+      run_single_cut_case "$case_id" "full" "litestream_explicit_truncate" "poweroff" "0"
       ;;
     *)
       die "unhandled case_id: $case_id"

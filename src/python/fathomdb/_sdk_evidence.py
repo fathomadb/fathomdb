@@ -547,8 +547,8 @@ def _map_native_resolved_evidence(value: Any) -> ResolvedEvidenceV1:
     locator: Any = {"kind": value.locator_kind}
     if value.locator_kind == "utf8_bytes":
         locator.update(
-            start_inclusive=value.locator_start_inclusive,
-            end_exclusive=value.locator_end_exclusive,
+            start_inclusive=str(value.locator_start_inclusive),
+            end_exclusive=str(value.locator_end_exclusive),
         )
     graph_origin = (
         None

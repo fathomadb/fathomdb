@@ -1052,3 +1052,99 @@ fn native_raw_wal_checkpoint_handles_negative_wal_counts_and_busy_writer() {
     assert!(busy.0, "expected busy=true while another connection holds EXCLUSIVE lock");
     holder.execute_batch("ROLLBACK").expect("release holder");
 }
+
+#[test]
+fn slice57_suppress_duplicate_audit_never_regresses_canonical_write_boundary() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("s57_boundary_monotonic.sqlite");
+    let engine = Engine::open(&path).expect("open").engine;
+    engine
+        .write(&[
+            node("n-a", "src-a", "note", "source a body", None),
+            node("n-b", "src-b", "note", "source b body", None),
+        ])
+        .expect("seed");
+    engine.drain(5_000).expect("drain");
+
+    // Seed metadata-only `_fathomdb_source_versions` rows for `src-meta-single` and
+    // `src-meta-batch` (0 canonical_nodes/canonical_edges rows) so a retry pass with
+    // `completed_prior == true` executes a real metadata DELETE (`tx.total_changes() >
+    // total_changes_after_arm`) while `suppress_duplicate_audit == true` (`wrote_audit == false`).
+    {
+        let c = Connection::open(&path).expect("open sqlite for seed");
+        c.execute_batch(
+            "INSERT INTO _fathomdb_source_versions(schema_version, scope, source_id, source_version_id, source_revision_id)
+             VALUES (1, '', 'src-meta-single', 'sv-single', 'rev-single'),
+                    (1, '', 'src-meta-batch', 'sv-batch', 'rev-batch');",
+        )
+        .expect("seed source versions");
+    }
+
+    let run_case = |seed_src: &str, run_retry: &dyn Fn(&Engine)| {
+        let held_pin: Arc<Mutex<Option<Connection>>> = Arc::new(Mutex::new(None));
+        {
+            let pin_slot = Arc::clone(&held_pin);
+            let pin_path = path.clone();
+            arm_physical_erasure_hook_for_test(
+                "after_redacted_commit",
+                Box::new(move || {
+                    let c = Connection::open(&pin_path).unwrap();
+                    c.execute_batch("BEGIN; SELECT COUNT(*) FROM canonical_nodes;").unwrap();
+                    *pin_slot.lock().unwrap() = Some(c);
+                    Ok(())
+                }),
+            );
+        }
+        assert!(matches!(
+            engine.erase_source(seed_src),
+            Err(EngineError::ErasureIncomplete { ref stage, .. }) if stage == "wal_checkpoint"
+        ));
+        let pin = held_pin.lock().unwrap().take().expect("captured WAL pin");
+        drop(pin);
+
+        let before = engine.read_visibility_state().expect("vis before").canonical_write_boundary;
+        let observed_during: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
+        {
+            let slot = Arc::clone(&observed_during);
+            let probe_path = path.clone();
+            arm_physical_erasure_hook_for_test(
+                "after_delete_commit",
+                Box::new(move || {
+                    let c = Connection::open(&probe_path).unwrap();
+                    let debt_boundary: Option<i64> = c
+                        .query_row(
+                            "SELECT json_extract(value, '$.boundary') FROM _fathomdb_open_state WHERE key = '_fathomdb_physical_erasure'",
+                            [],
+                            |r| r.get(0),
+                        )
+                        .unwrap_or(None);
+                    if let Some(b) = debt_boundary {
+                        *slot.lock().unwrap() = Some(b as u64);
+                    }
+                    Ok(())
+                }),
+            );
+        }
+        run_retry(&engine);
+        let after = engine.read_visibility_state().expect("vis after").canonical_write_boundary;
+        let during = observed_during
+            .lock()
+            .unwrap()
+            .expect("after_delete_commit must have observed admitted physical debt");
+        assert!(
+            during >= before && after >= during,
+            "canonical_write_boundary must never spike above durable cursor and regress on finalize: before={before} during(debt.boundary)={during} after={after}"
+        );
+    };
+
+    run_case("src-a", &|eng| {
+        let rep = eng.erase_source("src-meta-single").expect("erase_source retry");
+        assert!(rep.completed_pending_erasure);
+    });
+    run_case("src-b", &|eng| {
+        let rep = eng.erase_sources(&["src-meta-batch"]).expect("erase_sources retry");
+        assert!(rep.completed_pending_erasure);
+    });
+
+    engine.close().expect("close");
+}

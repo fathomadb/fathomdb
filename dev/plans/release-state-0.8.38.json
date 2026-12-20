@@ -137,7 +137,8 @@
       ],
       "status": "NOT_STARTED",
       "design_refs": [
-        "dev/plans/0.8.38/plan.md"
+        "dev/plans/0.8.38/plan.md",
+        "dev/plans/0.8.38/memex-consumer-test-plan.md"
       ]
     },
     {
@@ -150,7 +151,8 @@
       ],
       "status": "NOT_STARTED",
       "design_refs": [
-        "dev/plans/0.8.38/plan.md"
+        "dev/plans/0.8.38/plan.md",
+        "dev/plans/0.8.38/memex-consumer-test-plan.md"
       ]
     },
     {
@@ -163,7 +165,8 @@
       ],
       "status": "NOT_STARTED",
       "design_refs": [
-        "dev/plans/0.8.38/plan.md"
+        "dev/plans/0.8.38/plan.md",
+        "dev/plans/0.8.38/memex-consumer-test-plan.md"
       ]
     },
     {
@@ -177,7 +180,8 @@
       ],
       "status": "NOT_STARTED",
       "design_refs": [
-        "dev/plans/0.8.38/plan.md"
+        "dev/plans/0.8.38/plan.md",
+        "dev/plans/0.8.38/memex-consumer-test-plan.md"
       ]
     }
   ],

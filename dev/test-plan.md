@@ -34,7 +34,11 @@ O4 group-aware bounded grouping (`ADR-0.8.37 #107`, Slice 40B), compatible
 provider-free `QueryVectorInput` (`ADR-0.8.28 #67` Slice 50 amendment, Slice
 50), and four non-blocking empirical checkpoints (Slice 60). Current
 release-local needs and requirements live in the
-[0.8.37 release plan](plans/0.8.37/plan.md).
+[0.8.38 release plan](plans/0.8.38/plan.md), and the consumer workload,
+historical regression watchlist (`0.8.26`–`0.8.36`), forward-compatibility
+workloads (`MTP-F1`–`MTP-F4`), and 5-tier execution/qualification matrix live in
+[memex-consumer-test-plan.md](plans/0.8.38/memex-consumer-test-plan.md)
+(allocated across `0.8.38` Slices `55`, `56`, `57`, and `60`).
 Historical migration fixtures do not establish a general public upgrade path;
 global acceptance IDs and thresholds are unchanged.
 

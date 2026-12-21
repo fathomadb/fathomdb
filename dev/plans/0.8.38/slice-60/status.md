@@ -1,0 +1,89 @@
+# FathomDB 0.8.38 — Slice 60 Status (`QUALIFICATION-DOCS-AND-PREPUBLISH`)
+
+- **Branch / Worktree:** `feat/0.8.38-s60` (`/mnt/data/worktrees/fathomdb-0.8.38-s60`, cut from `dev/0.8.38` @ `32e3524cf`)
+- **Qualified Candidate SHA:** `03077bc5c` (`03077bc5c97654bccf9d6347f86d02e330431fab`)
+- **Commit Stack on `feat/0.8.38-s60`:**
+  - `a8dea1b45` — `chore(release): bump Axis W to 0.8.38 and sync public docs, authority, and version pins` (`W60-1` + `W60-2`)
+  - `fd268aa89` — `fix(release): isolate synthetic npm README in verify-release-gates fixture and keep retained 0.8.37+tegra name in runbook`
+  - `03077bc5c` — `test(engine): release MTP-E4 WAL pin inside erasure_before_primary_lock_hook to eliminate autonomous cleanup race`
+- **Spec:** [`plan.md`](plan.md) (`APPROVED`, Ceremony Profile: `Full`)
+- **Hard Guardrails Verified:** `SCHEMA_VERSION = 41` unchanged; `scripts/governed-surface-pin.json` unchanged (`64` live canonical ops / `107` allowlist / `50` shared errors); Axis W `0.8.38`, Axis E `fathomdb-embedder-api` `0.8.0`, `fathomdb-inspector` `0.3.0`; pre-publication truth boundary preserved (`newest published release: 0.8.37`, `dev/platform-capabilities.json` at `0.8.37`, `publication_authorized: false`, `pages_publication_authorized: false`, `published` omitted, zero `v0.8.38` tag pushed, zero Pages deployment); zero mocked databases or locks; `$0.00` external API spend (`GEMINI_API_KEY` / `GOOGLE_API_KEY` / `OPENAI_API_KEY` unset); zero ambient `FATHOMDB_NAPI_PREBUILT_DEBUG` / `FATHOMDB_SKIP_NETWORK_TESTS` overrides during qualification; `/usr/local/cuda` (`12.6`), NVIDIA driver (`580.196.07`), and `jetson-fathomdb` runner untouched; zero lingering child processes; all scratch directories removed.
+- **State:** `W60-3` clean-tree local qualification and Tier 3/4 hardware checks are **GREEN** on `03077bc5c`. Ready for Coordinator commit of `status.md` and `W60-4` independent Gemini Carbon (Medium) code review.
+
+## 1. Pre-Qualification Remediations Surfaced During `W60-3` (`fd268aa89`, `03077bc5c`)
+
+Clean-tree execution of `./scripts/agent-verify.sh` on `a8dea1b45` (`66/68` ran suites passed) and `fd268aa89` (`67/68` ran suites passed) surfaced **3 real defects** that were fixed surgically and committed before the final clean-tree qualification pass on `03077bc5c`:
+
+| # | Commit | Failing Suite | Verified Root Cause | Remediation & Verification |
+| --- | --- | --- | --- | --- |
+| 1 | `fd268aa89` | `test-release-publish-and-smoke` (`scripts/tests/test_verify_release_gates.sh` test `version-pins(17a)`) | Fixture setup (`cp -R src/ts/npm`) copied `src/ts/npm/README.md` (which accurately carries pre-publish `newest published release: 0.8.37`) without copying `dev/plans/release-state-*.json`, causing `check-version-pins.py` inside the synthetic fixture to default `expected_published = 0.8.38` and fail on `src/ts/npm/README.md:42`. | Removed `$REPO_ROOT/src/ts/npm/README.md` from the synthetic fixture (retaining platform `package.json` manifests) and added test `17c` verifying pre-publish `target != expected_published` with a synthetic `release-state-0.0.1.json`. (`test_verify_release_gates.sh` exit `0`, `17a/17b/17c` PASS.) |
+| 2 | `fd268aa89` | `test-tegra-pages-contracts` (`scripts/tests/test_tegra_publication_operator_path.sh`) | `W60-1` removed `0.8.37+tegra` from `docs/operations/tegra-pages-publication.md:7`, failing the dynamic retained-manifest check (`newest_tegra_wheel_version` -> `0.8.37+tegra`). | Restored explicit `0.8.37+tegra` wording ("newest retained wheel `0.8.37+tegra`") without triggering `check-version-pins.py` target install-pin patterns. (`test_tegra_publication_operator_path.sh`, `check-version-pins.py`, `check-public-doc-truth.py`, `agent-lint-docs.sh`, `agent-lint-md.sh`, and `mkdocs build --strict` all exit `0`.) |
+| 3 | `03077bc5c` | `test-rust` (`fathomdb-engine` `slice55_almost_escape_hunt::s55_p7_mtp_e1_e2_e4_actuate_correct_forget_purge_and_erasure_retry`) | Under heavy parallel test load, autonomous `fathomdb-physical-cleanup` (100 ms poll loop) woke during `_s55_child_wal_pin` release/reattach and held `engine.physical_service_gate`, causing foreground `engine.erase_source("src-e4")` at line `2105` to receive `ErasureIncomplete { stage: "physical_admission", detail: "the singleton physical cleanup service is already occupied" }`. | Adopted the canonical `slice60_batch_erase_sources.rs` pattern: moved `(pin_child, pin_out)` into `arm_erasure_before_primary_lock_hook_for_test` (releasing after `erase_source` holds `physical_service_gate`), added a bounded 5 s retry loop on `stage == "physical_admission"`, and asserted `pin_slot.is_none()` + `report.completed_pending_erasure == true`. Verified with `cargo fmt --check`, `cargo clippy --all-targets` (default & `operator test-hooks`), `taskset -c 0,1` full `slice55_almost_escape_hunt` (`14/14`), and `test_slice140_test_seam_boundary.py`. |
+
+## 2. Clean-Tree `W60-3` Qualification Matrix (`03077bc5c`)
+
+### Step 0 — Checkout-Owned Provisioning
+
+| Step | Exact Command | Exit Code | Observed Result & Notes |
+| --- | --- | --- | --- |
+| Python tools & owned `0.8.38` wheel | `bash scripts/setup-python-owned.sh --tools-only` (network for initial `.venv` pip dev tools) + `bash scripts/setup-python-owned.sh --build` (sandboxed on `03077bc5c`) | `0` | Owned `.venv` (CPython `3.12.3`) with `ruff==0.15.17`, `pyright==1.1.410`, `pytest==9.2.0`, `hypothesis==6.177.1`, `maturin==1.16.0`; noneditable wheel `fathomdb-0.8.38-cp310-abi3-manylinux_2_39_x86_64.whl` built (`8.21s`) and installed (`fathomdb.__version__ == 0.8.38`); receipt `.cache/agent/python-native.json` bound to clean `03077bc5c`. |
+| Root & TS Node deps + N-API builds | `npm ci --offline` (repo root, pre-populated) + `(cd src/ts && npm ci --offline && npm run build:native:debug && npm run build:native)` | `0` | Root (`88` pkgs) and `src/ts` (`4` pkgs) installed offline; debug and release N-API bindings built cleanly (`1m17s` release); `git status --short` empty. |
+
+### Step 1 — Local Release Dry-Run
+
+| Step | Exact Command | Exit Code | Observed Result & Notes |
+| --- | --- | --- | --- |
+| Local release dry-run (Steps 1–5) | `bash /mnt/data/worktrees/fathomdb-0.8.38-s60/scripts/release/local-dry-run.sh` (unconfined for Step 2 live `crates.io` query) | `0` | **GREEN:** Step 1/5 `verify-release-gates.sh` (`ok — event=workflow_dispatch, axis-W=0.8.38`); Step 2/5 `verify-embedder-api-no-drift.sh` (`OK — local fathomdb-embedder-api source surface matches published @0.8.0.`); Step 3/5 `cargo build --release --workspace` (`19.74s`); Step 4/5 leaf `cargo package --no-verify` (`4/4` leaves); Step 5/5 leaf `cargo publish --dry-run --no-verify` (`4/4` leaves). |
+
+### Step 2 — Full Workspace Gate (`agent-verify.sh`)
+
+| Step | Exact Command | Exit Code | Observed Result & Notes |
+| --- | --- | --- | --- |
+| Full workspace gate | `NPM_CONFIG_CACHE=/tmp/fathomdb-s60-npm-cache PATH="$PWD/.venv/bin:$PWD/target/debug:$HOME/.local/bin:$HOME/.cargo/bin:$PATH" ./scripts/agent-verify.sh` (sandboxed, `2566.22s` / `42m46s`) | `0` | `agent-lint` PASS (`skip lint-rust-tegra-pool` on `x86_64`); `agent-typecheck` PASS; `agent-security` PASS (`0 violation(s), 0 blocker(s), 1 downgrade(s)`: `AC-036` PASS sandboxed, `AC-037` live userns environmental downgrade / offline catch PASS, `AC-050a/c` PASS with `47` removals documented); `agent-test.sh`: **`68/70` suites passed (`0` failed, `2` skipped, `0` excluded)**. |
+
+**Accounted Skips in Step 2 (`2 / 70`):**
+
+- `test-surrealdb-competitive-driver` — optional external SurrealDB competitor runtime not installed on host.
+- `test-slice45-fuse-enospc-hardlink` — requires root/FUSE `ENOSPC` harness.
+- Inside `agent-lint`: `skip lint-rust-tegra-pool: needs aarch64 Linux and a CUDA toolkit at /usr/local/cuda` (host is `x86_64`).
+
+### Step 3 — Long-Run, Release `perf_gates`, `mkdocs --strict`, 2-Core Stress & Inspector `local-ci.sh`
+
+| Step | Exact Command | Exit Code | Observed Result & Notes |
+| --- | --- | --- | --- |
+| Long-run workspace (`check.sh`, debug) | `PATH="$PWD/.venv/bin:$PWD/target/debug:$HOME/.local/bin:$HOME/.cargo/bin:$PATH" AGENT_LONG=1 ./scripts/check.sh` (`3195.07s`) | `101` (debug `perf_gates` only) | `cargo fmt --check`, `cargo check --workspace`, and every non-`perf_gates` workspace Rust target under `AGENT_LONG=1` (including `AC-021` 60 s window and `AC-059b` ~1,000-iter cursor race) **PASSED (`0` failed)**. Only `-p fathomdb-engine --test perf_gates` failed two `--release` wall-clock latency budgets under unoptimized debug codegen (`15 passed; 2 failed; 8 ignored`): `ac_013_vector_retrieval_latency` (`n=10000 p50=187.28ms > 80ms`, `p99=300ms`) and `ac_081_absolute_read_performance` (`seq=1.081s > 500ms`, `conc=133.23ms > 100ms`, `ratio=8.11x`). |
+| Release `perf_gates` control (`AGENT_LONG=1`) | `AGENT_LONG=1 cargo test --release --locked --offline -p fathomdb-engine --features test-hooks --test perf_gates -- --nocapture --test-threads=1` (`392.87s` total; `370.18s` test execution) | `0` | **`17 passed; 0 failed; 7 ignored`** (retired/opt-in `AC-020`/`A.3` diagnostics): `ac_012` (`n=100000 p50=2ms p99=6ms`), `ac_013` (`n=10000 p50=56ms <= 80ms p99=68ms`), `ac_018` (`drain=57ms <= 2000ms`), `ac_019` (`stress_p99=131ms <= 740ms`), `ac_081` (`seq=270.50ms <= 500ms`, `conc=37.73ms <= 100ms`, `ratio=7.17x`). |
+| Remaining `check.sh` tail checks | `python3 -m compileall -q src/python/fathomdb src/python/tests && (cd src/ts && npm run typecheck) && PATH="$HOME/.local/bin:$PATH" mkdocs build --strict -d /tmp/fathomdb-s60-mkdocs-site` | `0` | Python bytecode compilation, TS `tsc --noEmit`, and `mkdocs build --strict` (`0.90s`) all exited `0`. |
+| 2-core constrained concurrency | `bash scripts/check-low-core-concurrency.sh --iterations 2 --require-taskset` (`109.98s`) | `0` | `check-low-core-concurrency: ok (2 iteration(s), 8 target(s), cpus=0,1)` across all 8 engine/MCP targets (`slice41_frozen_read_stability`, `slice40_status_cache`, `slice20_open_readonly_locking`, `slice40_stage1_replication_gdpr`, `slice50_coordinated_wal_checkpoints`, `slice55_almost_escape_hunt`, `slice58_remediation`, `probe_3b_readonly_coexistence`). |
+| Inspector fixture staging | `vector-fixture.py` (`vector`, `person`, `study-training`, `study-unseen`, `f06`) + `target/release/examples/fixture .../f06/work scale` + `lexical-deadline-fixture.py` under `/tmp/fathomdb-s60-inspector-fixtures` | `0` | All 6 fixtures (`vector`, `person`, `study-training`, `study-unseen`, `f06` `100k` scale, `lexical-deadline`) staged cleanly sandboxed. |
+| Inspector `local-ci.sh` | `INSPECTOR_FIXTURE_DIR=/tmp/fathomdb-s60-inspector-fixtures CARGO_TARGET_DIR=/mnt/data/worktrees/.fathomdb-s60-inspector-target bash src/inspector/tools/local-ci.sh --scoped --base HEAD` (`510.66s` total; `247.96s` installed suite) | `0` | **`local-ci PASS mode=scoped base=HEAD source=03077bc5c97654bccf9d6347f86d02e330431fab`** — **`91/91` installed Chromium/Playwright browser tests PASS** on first unconfined run (including `parity-0838.mjs`). Notes: (1) root SSD `/tmp` had only `8.7G` free so `CARGO_TARGET_DIR` was routed to `/mnt/data/worktrees/.fathomdb-s60-inspector-target` (`334G` free) and removed immediately afterward; (2) sandboxed attempt passed `source`–`extract` and hit expected `Xvfb` `/tmp/.X11-unix` bind restriction on `installed`. |
+
+### Step 4 — Tier 3 & Tier 4 Hardware Qualification
+
+#### Tier 3 — Local `windchill3` Single-GPU RTX 3090 GPU0 (CUDA `12.6`, Driver `580.196.07`)
+
+All GPU runs were serialized under `flock /tmp/fathomdb-gpu.lock` with explicit single-GPU pinning (`FATHOMDB_REQUIRE_LIVE=1 FATHOMDB_EMBED_DEVICE=cuda:0 FATHOMDB_RERANK_DEVICE=cuda:0 CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=GPU-5f9cfc90-2be1-06a7-ce39-5a6d294b209b CUDA_PATH=/usr/local/cuda-12.6 LIBRARY_PATH=/usr/local/cuda-12.6/targets/x86_64-linux/lib LD_LIBRARY_PATH=/usr/local/cuda-12.6/lib64 CUDA_COMPUTE_CAP=75 CARGO_TARGET_DIR=/mnt/data/worktrees/.fathomdb-s60-cuda-target`), executed completely sandboxed without mutating `/usr/local/cuda`, the NVIDIA driver, or the checkout `.venv`.
+
+| Target | Exact Command | Exit Code | Observed Result & Notes |
+| --- | --- | --- | --- |
+| Rust CUDA 1/4 | `cargo test --release --locked --offline -p fathomdb-embedder --features embed-cuda,rerank-cuda --test slice31_cuda_library_major -- --nocapture --test-threads=1` | `0` | **`6 passed; 0 failed; 1 ignored`** (`1.40s` run, `97.36s` incl. build). |
+| Rust CUDA 2/4 | `cargo test --release --locked --offline -p fathomdb-embedder --features embed-cuda,rerank-cuda --lib ce_windows -- --nocapture --test-threads=1` | `0` | **`7 passed; 0 failed; 0 ignored`** (`0.26s` run, `4.84s` total). |
+| Rust CUDA 3/4 | `cargo test --release --locked --offline -p fathomdb-engine --features embed-cuda,rerank-cuda,operator --test slice31_cuda_pool_x86 --test slice45_gpu_backup_compact -- --nocapture --test-threads=1` | `0` | `slice31_cuda_pool_x86`: **`1 passed; 0 failed`** (`6.23s`); `slice45_gpu_backup_compact`: **`1 passed; 0 failed`** (`6.35s`) + `1` ignored child helper (`69.42s` total). |
+| Rust CUDA 4/4 | `cargo test --release --locked --offline -p fathomdb-engine --features embed-cuda,rerank-cuda --lib rerank::tests -- --nocapture --test-threads=1` | `0` | **`30 passed; 0 failed; 0 ignored`** (`1.36s` run, `44.37s` total). |
+| Scratch CUDA+CE Python wheel | `(cd src/python && "$OLDPWD/.venv/bin/python" -m maturin build --release --locked --out /tmp/fathomdb-s60-cuda-wheels --features pyo3/extension-module,embed-cuda,rerank-cuda)` + install into isolated `/tmp/fathomdb-s60-cuda-venv` | `0` | Built `fathomdb-0.8.38-cp310-abi3-manylinux_2_39_x86_64.whl` (`21.6 MB`, `46.14s`) and installed into scratch venv without touching checkout `.venv`. |
+| Python `MTP-G1`–`MTP-G3` probe on RTX 3090 GPU0 | `/tmp/fathomdb-s60-cuda-venv/bin/python /tmp/fathomdb-s60-mtp-gpu-probe.py` (`38.33s`, offline caches) | `0` | **`MTP-G1`:** `auto` & `cuda:0` resolved `effective_device.kind == "cuda"` for both embedder and reranker with `cuda_compiled=True`, `reranker_compiled=True`, `rerank_available=True`, `visible_cuda_devices=[(0, "NVIDIA GeForce RTX 3090", "GPU-5f9cfc90-2be1-06a7-ce39-5a6d294b209b")]`; `cpu` resolved `cpu`/`cpu`; invalid `cuda:99` and `"bogus"` failed closed with `EmbedDevicePolicyError` / `RerankerDevicePolicyError`. **`MTP-G2`:** idle `release_models()` reloaded `fathomdb.rerank()` (`score_delta = 0.0`) without breaking an open `Engine` (`write`/`drain`/`search` returned `["g2-3"]`); concurrent `release_models()` vs active `fathomdb.rerank()` raised `OverloadedError` cleanly (`0` worker errors) followed by clean reload. **`MTP-G3`:** CPU vs RTX 3090 CUDA hybrid+CE (`rerank_depth=10`) across `4` queries on a `20`-document real `0.8.38` DB achieved **`4/4` exact top-5 matches, `4/4` exact top-10 matches, `max_score_delta = 1e-6`**. |
+
+#### Tier 4 — Jetson Orin (`10.83.10.13` `+tegra`) Read-Only Verification
+
+| Check | Exact Command | Exit Code | Observed Result & Notes |
+| --- | --- | --- | --- |
+| Crates.io Tegra pool resolution | `bash /mnt/data/worktrees/fathomdb-0.8.38-s60/scripts/check-tegra-pool-registry-build.sh --resolve-only` (unconfined for `index.crates.io`) | `0` | **PASS:** resolved `cudarc-fathomdb 0.21.0`, `candle-core-fathomdb 0.13.0`, `candle-nn-fathomdb 0.13.0`, `candle-transformers-fathomdb 0.13.0`, `candle-kernels-fathomdb 0.13.0` from `crates.io` with zero `[patch]` overrides and zero upstream leaks. |
+| Self-hosted runner reachability (read-only) | `gh api orgs/fathomadb/actions/runners` + `gh api repos/fathomadb/fathomdb/actions/runners` | `0` | Org runners: `total_count: 0` (ephemeral org GPU runner not started pre-tag). Repo runners: `jetson-fathomdb` (`id: 22`, `os: Linux`, `status: online`, `busy: false`, `version: 2.338.2`, labels `self-hosted, Linux, ARM64, jetson, aarch64`). Per guardrails, runner was not mutated and `jetson-tegra-cuda-evidence.yml` (`publish_to_pages=true`) remains deferred until authorized post-tag release publication. |
+
+## 3. Hygiene & Post-Run Verification
+
+- All temporary caches, Inspector fixtures, scratch CUDA wheels/venvs, and isolated `/mnt/data/worktrees/.fathomdb-s60-*` build targets removed (`ls -d /tmp/fathomdb-s60-* /mnt/data/worktrees/.fathomdb-s60-*` -> `No such file or directory`).
+- Process check confirmed zero lingering `fathomdb-inspector`, `fathomdb-mcp`, `Xvfb`, or `chrome-linux64` child processes.
+- Checkout `.venv` verified intact (`fathomdb.__version__ == 0.8.38`, `.cache/agent/python-native.json` bound to `03077bc5c`).
+- Post-receipt markdown and release-state validators (`bash scripts/agent-lint-md.sh` and `bash scripts/check-release-state-views.sh`) verified exit `0`.
+- Left `dev/plans/0.8.38/slice-60/status.md` ready for Coordinator commit on `feat/0.8.38-s60` and `W60-4` independent Gemini Carbon (Medium) code review.

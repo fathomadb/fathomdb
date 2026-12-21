@@ -1,6 +1,6 @@
 ---
 title: FathomDB 0.8.38 Slice 60 — Qualification, Public Docs Sync, and Pre-Publish Hold Plan
-status: DRAFT
+status: APPROVED
 target_release: 0.8.38
 date: 2026-12-21
 ---
@@ -107,10 +107,10 @@ Execute and record exact commands, exit codes, and counts in `dev/plans/0.8.38/s
      - Serialize GPU access under `flock /tmp/fathomdb-gpu.lock` with explicit single-GPU environment: `FATHOMDB_REQUIRE_LIVE=1 FATHOMDB_EMBED_DEVICE=cuda:0 FATHOMDB_RERANK_DEVICE=cuda:0 CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=GPU-5f9cfc90-2be1-06a7-ce39-5a6d294b209b CUDA_PATH=/usr/local/cuda-12.6 LIBRARY_PATH=/usr/local/cuda-12.6/targets/x86_64-linux/lib LD_LIBRARY_PATH=/usr/local/cuda-12.6/lib64 CUDA_COMPUTE_CAP=75 CARGO_TARGET_DIR=/tmp/fathomdb-s60-cuda-target`.
      - Run live `x86_64` CUDA Rust tests (non-vacuous via `FATHOMDB_REQUIRE_LIVE=1`):
        - `cargo test --release --locked --offline -p fathomdb-embedder --features embed-cuda,rerank-cuda --test slice31_cuda_library_major -- --nocapture --test-threads=1`
-       - `cargo test --release --locked --offline -p fathomdb-embedder --features embed-cuda,rerank-cuda ce_windows -- --nocapture --test-threads=1`
+       - `cargo test --release --locked --offline -p fathomdb-embedder --features embed-cuda,rerank-cuda --lib ce_windows -- --nocapture --test-threads=1`
        - `cargo test --release --locked --offline -p fathomdb-engine --features embed-cuda,rerank-cuda,operator --test slice31_cuda_pool_x86 --test slice45_gpu_backup_compact -- --nocapture --test-threads=1`
-       - `cargo test --release --locked --offline -p fathomdb-engine --features embed-cuda,rerank-cuda rerank::tests -- --nocapture --test-threads=1`
-     - Build a scratch CUDA+CE Python wheel (`maturin build --release --locked --out /tmp/fathomdb-s60-cuda-wheels --features pyo3/extension-module,embed-cuda,rerank-cuda`) installed into an isolated scratch venv `/tmp/fathomdb-s60-cuda-venv` (never mutating the checkout's canonical `.venv` or working tree!) and execute a real Python `MTP-G1`–`MTP-G3` probe on RTX 3090 GPU0 using the offline model caches (`~/.cache/fathomdb/embedders/` and `~/.cache/fathomdb/reranker/`):
+       - `cargo test --release --locked --offline -p fathomdb-engine --features embed-cuda,rerank-cuda --lib rerank::tests -- --nocapture --test-threads=1`
+     - Build a scratch CUDA+CE Python wheel from `src/python` (`(cd src/python && "$OLDPWD/.venv/bin/python" -m maturin build --release --locked --out /tmp/fathomdb-s60-cuda-wheels --features pyo3/extension-module,embed-cuda,rerank-cuda)`) installed into an isolated scratch venv `/tmp/fathomdb-s60-cuda-venv` (never mutating the checkout's canonical `.venv` or working tree!) and execute a real Python `MTP-G1`–`MTP-G3` probe on RTX 3090 GPU0 using the offline model caches (`~/.cache/fathomdb/embedders/` and `~/.cache/fathomdb/reranker/`):
        - `MTP-G1`: device policy (`auto`, `cpu`, `cuda:0`, invalid `cuda:99` / `"bogus"` fail-closed `EmbedDevicePolicyError` / `RerankerDevicePolicyError`), `OpenReport` truth (`cuda_compiled=True`, `reranker_compiled=True`, `rerank_available=True`, `embedder_device_resolution`, `reranker_device_resolution`, `visible_cuda_devices`).
        - `MTP-G2`: idle `release_models()` + clean reload of `fathomdb.rerank()` without breaking an open `Engine`'s embedder, plus concurrent `release_models()` vs active `rerank()` `OverloadedError` check.
        - `MTP-G3`: CPU vs RTX 3090 CUDA hybrid+CE ranking parity (top-K equivalence and score tolerance) on a real FathomDB `0.8.38` database.

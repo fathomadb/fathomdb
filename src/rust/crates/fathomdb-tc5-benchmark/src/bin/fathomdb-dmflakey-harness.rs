@@ -1603,7 +1603,7 @@ fn run_scenario(args: &RunArgs) -> Result<(), String> {
         }
         Scenario::BackupSafeExport => {
             let total = count.max(4);
-            let pad_bytes = if total >= 16 { 64_000 } else { 512 };
+            let pad_bytes = if total >= 16 { 16_000 } else { 512 };
             let seed_count = if total >= 16 { 32_u64 } else { 4_u64 };
             let parent = args.db.parent().unwrap_or_else(|| Path::new("."));
             let backups_dir = parent.join("backups");

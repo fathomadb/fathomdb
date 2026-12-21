@@ -388,7 +388,16 @@ s.connect(sock_path)
 s.recv(4096)
 s.sendall(b'{"execute":"qmp_capabilities"}\n')
 s.recv(4096)
+s.sendall(b'{"execute":"stop"}\n')
+try:
+    s.recv(4096)
+except OSError:
+    pass
 s.sendall(b'{"execute":"quit"}\n')
+try:
+    s.recv(4096)
+except OSError:
+    pass
 s.close()
 PY
   fi
@@ -443,13 +452,22 @@ while time.monotonic() < deadline:
         except ProcessLookupError:
             s.close()
             raise SystemExit("QEMU exited before READY_FOR_CUT marker arrived")
-    time.sleep(0.005)
+    time.sleep(0.002)
 
 if not found:
     s.close()
     raise SystemExit(f"timed out waiting {timeout_secs}s for {marker} in {oracle_path}")
 
+s.sendall(b'{"execute":"stop"}\n')
+try:
+    s.recv(4096)
+except OSError:
+    pass
 s.sendall(b'{"execute":"quit"}\n')
+try:
+    s.recv(4096)
+except OSError:
+    pass
 s.close()
 PY
 
@@ -855,17 +873,27 @@ run_single_cut_case() {
     marker="READY_FOR_ERROR_WRITES"
   fi
 
-  guest_ssh "nohup /usr/local/bin/fathomdb-dmflakey-harness run \
-    --db /mnt/flakey/fathom.db \
-    --sync-mode '$sync_mode' \
-    --scenario '$scenario' \
-    --oracle-device /dev/virtio-ports/oracle.0 \
-    $extra_run_flags >/tmp/harness.out 2>/tmp/harness.err </dev/null &"
-
   if [ "$use_immediate_inflight_cut" -eq 1 ]; then
     log "CUT_POWER $case_id via pre-connected QMP quit on $marker"
-    wait_marker_and_qmp_quit "$oracle_log" "$marker" "$qmp_sock" 120 || die "$case_id: failed immediate mid-INFLIGHT QMP cut on $marker"
+    wait_marker_and_qmp_quit "$oracle_log" "$marker" "$qmp_sock" 120 &
+    local cut_pid=$!
+    sleep 0.15
+    guest_ssh "nohup /usr/local/bin/fathomdb-dmflakey-harness run \
+      --db /mnt/flakey/fathom.db \
+      --sync-mode '$sync_mode' \
+      --scenario '$scenario' \
+      --oracle-device /dev/virtio-ports/oracle.0 \
+      $extra_run_flags >/tmp/harness.out 2>/tmp/harness.err </dev/null &" >/dev/null 2>&1 || true
+    wait "$cut_pid" || die "$case_id: failed immediate mid-INFLIGHT QMP cut on $marker"
+    cleanup_qemu
   else
+    guest_ssh "nohup /usr/local/bin/fathomdb-dmflakey-harness run \
+      --db /mnt/flakey/fathom.db \
+      --sync-mode '$sync_mode' \
+      --scenario '$scenario' \
+      --oracle-device /dev/virtio-ports/oracle.0 \
+      $extra_run_flags >/tmp/harness.out 2>/tmp/harness.err </dev/null &"
+
     wait_for_oracle_marker "$oracle_log" "$marker" 90 || die "$case_id: timed out waiting for $marker in $oracle_log"
 
     if [ "$fault_mode" = "drop_writes" ]; then

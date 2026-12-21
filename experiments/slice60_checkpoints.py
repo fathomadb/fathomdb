@@ -39,7 +39,11 @@ from fathomdb import (
 )
 
 from experiments.adapters import fathomdb_track1, fathomdb_track3
-from experiments.adapters._common import complete_evidence_recall, peak_rss_mib
+from experiments.adapters._common import (
+    complete_evidence_recall,
+    count_raw_scope_violations,
+    peak_rss_mib,
+)
 from experiments.fathomdb_test_setup import prepare_test_database
 
 PINNED_FP32_ONNX_SHA256 = (
@@ -86,6 +90,15 @@ def fractional_recall(retrieved_ids: Sequence[str], expected_ids: Sequence[str])
     if not expected:
         return 1.0
     return len(expected.intersection(retrieved_ids)) / len(expected)
+
+
+def count_scope_violations_raw(
+    candidate_ids: Sequence[str],
+    node_by_id: Mapping[str, Mapping[str, Any]],
+    allowed_scope: str | None,
+) -> int:
+    """Count raw out-of-scope and unknown candidate IDs before any post-filtering."""
+    return count_raw_scope_violations(candidate_ids, node_by_id, allowed_scope)
 
 
 def summarize_paired_metric(
@@ -360,25 +373,11 @@ def run_60a_paired_evaluation(
                 target_counts.append(len(expanded.targets))
 
                 if q_scope is not None:
-                    ctrl_ids = [
-                        lid
-                        for lid in ctrl_ids
-                        if str(node_by_id.get(lid, {}).get("scope", q_scope)) == str(q_scope)
-                    ]
-                    trt_ids = [
-                        lid
-                        for lid in trt_ids
-                        if str(node_by_id.get(lid, {}).get("scope", q_scope)) == str(q_scope)
-                    ]
-                    scope_violations_control += sum(
-                        1
-                        for lid in ctrl_ids
-                        if str(node_by_id.get(lid, {}).get("scope", q_scope)) != str(q_scope)
+                    scope_violations_control += count_scope_violations_raw(
+                        ctrl_ids, node_by_id, str(q_scope)
                     )
-                    scope_violations_treatment += sum(
-                        1
-                        for lid in trt_ids
-                        if str(node_by_id.get(lid, {}).get("scope", q_scope)) != str(q_scope)
+                    scope_violations_treatment += count_scope_violations_raw(
+                        trt_ids, node_by_id, str(q_scope)
                     )
 
                 if set(ctrl_ids) != set(trt_ids) or len(ctrl_ids) != len(trt_ids):

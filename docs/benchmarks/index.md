@@ -103,22 +103,26 @@ Executed with `gemini-4-hydrogen` as reader/judge (`HITL-02`).
 
 ## Track 3 — Property Graph & Multi-Hop vs. Kuzu, SurrealDB, HippoRAG-2
 
-| Workload | Queries | Adapter | Recall@5 | Recall@10 | nDCG@10 | MRR | Complete Support@10 | Exact Citation | Storage (MiB) | Mean Latency (ms) | Cost (USD) | Violations | `result_sha256` |
+> **Hold / Retraction Notice (`0.8.35` Track 3 IR Metrics):** The `0.8.35` Track 3 `Recall@5`, `Recall@10`, `nDCG@10`, `MRR`, and `Complete Support@10` figures below are **held pending rescoring** under the corrected standard IR formulas (`recall_at_k`, `ndcg_at_k`, `reciprocal_rank`, and `complete_support_at_k` in `experiments/adapters/_common.py`). A pre-qualification audit found that the `0.8.35` Track 3 adapters computed binary complete-set recall for `Recall@5`/`Recall@10`/`nDCG@10`, rank-1-only match for `MRR`, and uncapped candidate-pool recall for `Complete Support@10` (making `Complete Support@10` non-comparable against `HippoRAG-2`'s top-10 cutoff). Because raw per-query `0.8.35` Track 3 ranking logs were not preserved in git, these IR columns cannot be retroactively recomputed from receipts and must not be cited as valid IR comparisons until Track 3 is re-executed.
+
+| Workload | Queries | Adapter | Recall@5 (held) | Recall@10 (held) | nDCG@10 (held) | MRR (held) | Complete Support@10 (held) | Exact Citation | Storage (MiB) | Mean Latency (ms) | Cost (USD) | Violations | `result_sha256` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `graph-temporal` | `24` | `fathomdb-v2` | `1.00` | `1.00` | `1.00` | `0.00` | `1.00` | `0.25` | `0.742` | `0.95` | `$0.0` | `0` | `c20953b49a30` |
-| `graph-temporal` | `24` | `kuzu-v3` | `1.00` | `1.00` | `1.00` | `0.00` | `1.00` | `0.25` | `5.418` | `3.03` | `$0.0` | `0` | `8682c3a44d36` |
-| `graph-temporal` | `24` | `surrealdb-rocksdb-v2` | `1.00` | `1.00` | `1.00` | `0.00` | `1.00` | `0.25` | `0.034` | `0.62` | `$0.0` | `0` | `29475ed9b77b` |
-| `graph-temporal` | `24` | `surrealdb-surrealkv-v2` | `1.00` | `1.00` | `1.00` | `0.00` | `1.00` | `0.25` | `0.027` | `0.54` | `$0.0` | `0` | `0ce9ba7ad222` |
-| `musique` | `100` | `fathomdb-v2` | `0.55` | `0.62` | `0.62` | `0.36` | `0.99` | `0.52` | `25.504` | `56.61` | `$0.0` | `0` | `727620f225c4` |
-| `musique` | `100` | `kuzu-v3` | `0.59` | `0.70` | `0.70` | `0.36` | `0.99` | `0.53` | `9.355` | `20.68` | `$0.0` | `0` | `7c7df256ad57` |
-| `musique` | `100` | `surrealdb-rocksdb-v2` | `0.58` | `0.71` | `0.71` | `0.36` | `0.99` | `0.53` | `18.961` | `229.28` | `$0.0` | `0` | `f836f5b53f8e` |
-| `musique` | `100` | `surrealdb-surrealkv-2020` | `0.59` | `0.70` | `0.70` | `0.36` | `0.99` | `0.53` | `20.356` | `256.22` | `$0.0` | `0` | `a5ad1ffcff75` |
-| `musique` | `100` | `hipporag2-v3-cached` | `0.65` | `0.72` | `0.72` | `0.37` | `0.72` | `0.59` | `100.167` | `108.72` | `$9.1413` | `0` | `6507092f34b6` |
+| `graph-temporal` | `24` | `fathomdb-v2` | held (`1.00`*) | held (`1.00`*) | held (`1.00`*) | held (`0.00`*) | held (`1.00`*) | `0.25` | `0.742` | `0.95` | `$0.0` | `0` | `c20953b49a30` |
+| `graph-temporal` | `24` | `kuzu-v3` | held (`1.00`*) | held (`1.00`*) | held (`1.00`*) | held (`0.00`*) | held (`1.00`*) | `0.25` | `5.418` | `3.03` | `$0.0` | `0` | `8682c3a44d36` |
+| `graph-temporal` | `24` | `surrealdb-rocksdb-v2` | held (`1.00`*) | held (`1.00`*) | held (`1.00`*) | held (`0.00`*) | held (`1.00`*) | `0.25` | `0.034` | `0.62` | `$0.0` | `0` | `29475ed9b77b` |
+| `graph-temporal` | `24` | `surrealdb-surrealkv-v2` | held (`1.00`*) | held (`1.00`*) | held (`1.00`*) | held (`0.00`*) | held (`1.00`*) | `0.25` | `0.027` | `0.54` | `$0.0` | `0` | `0ce9ba7ad222` |
+| `musique` | `100` | `fathomdb-v2` | held (`0.55`*) | held (`0.62`*) | held (`0.62`*) | held (`0.36`*) | held (`0.99`*) | `0.52` | `25.504` | `56.61` | `$0.0` | `0` | `727620f225c4` |
+| `musique` | `100` | `kuzu-v3` | held (`0.59`*) | held (`0.70`*) | held (`0.70`*) | held (`0.36`*) | held (`0.99`*) | `0.53` | `9.355` | `20.68` | `$0.0` | `0` | `7c7df256ad57` |
+| `musique` | `100` | `surrealdb-rocksdb-v2` | held (`0.58`*) | held (`0.71`*) | held (`0.71`*) | held (`0.36`*) | held (`0.99`*) | `0.53` | `18.961` | `229.28` | `$0.0` | `0` | `f836f5b53f8e` |
+| `musique` | `100` | `surrealdb-surrealkv-2020` | held (`0.59`*) | held (`0.70`*) | held (`0.70`*) | held (`0.36`*) | held (`0.99`*) | `0.53` | `20.356` | `256.22` | `$0.0` | `0` | `a5ad1ffcff75` |
+| `musique` | `100` | `hipporag2-v3-cached` | held (`0.65`*) | held (`0.72`*) | held (`0.72`*) | held (`0.37`*) | held (`0.72`*) | `0.59` | `100.167` | `108.72` | `$9.1413` | `0` | `6507092f34b6` |
+
+*\*Historical `0.8.35` receipt values shown for provenance traceability only; held/retracted pending rescoring under corrected standard IR formulas.*
 
 **What Track 3 proves and what it does not establish:**
 
-- Proves FathomDB matches dedicated graph stores (`Kuzu`, `SurrealDB`) at `R@10 = 1.0` (`0` violations) on `graph-temporal` (`24q`), and achieves `0.99` `complete_support@10` on `musique` (`100q`) at `$0` LLM cost and `56.61 ms` mean latency (`4x` faster than `SurrealDB` on `musique`).
-- Does **not** establish higher `R@10` than `Kuzu`/`SurrealDB`/`HippoRAG-2` on `musique` (`0.62` vs `0.70–0.72`), where dedicated graph/PPR open-IE indexing (`HippoRAG-2` at `$9.1413` and `100.167 MiB`) retrieves more `R@10` hops at higher token/storage cost.
+- **IR quality claims held pending rescoring:** Previous `0.8.35` Track 3 `Recall@5`, `Recall@10`, `nDCG@10`, `MRR`, and `Complete Support@10` claims (including `graph-temporal` `R@10 = 1.0` and `musique` `0.99` `Complete Support@10`) are withdrawn pending rescoring under the corrected canonical IR formulas.
+- **Operational receipts only:** The `0.8.35` receipts retain valid latency, storage, and LLM-cost observations (`56.61 ms` mean latency and `$0.0` LLM cost for FathomDB vs. `229.28–256.22 ms` for `SurrealDB` and `$9.1413` / `100.167 MiB` for `HippoRAG-2` on `musique`), while retrieval-effectiveness comparisons require re-execution under the fixed Track 3 adapters.
 
 ---
 

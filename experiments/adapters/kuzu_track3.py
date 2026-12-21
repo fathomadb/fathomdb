@@ -20,12 +20,17 @@ from experiments.adapters._common import (
     abstention_f1,
     abstention_precision,
     abstention_recall,
+    build_checkpoint_identity,
     complete_evidence_recall,
+    complete_support_at_k,
+    count_raw_scope_violations,
     exact_citation_accuracy,
     filter_output_metrics,
     historical_path_exact_match,
+    ndcg_at_k,
     peak_rss_mib,
-    scope_isolation_violations,
+    recall_at_k,
+    reciprocal_rank,
     token_f1,
 )
 
@@ -245,8 +250,12 @@ def _build_metrics(
             "ndcg_at_10": sum(float(i.get("ndcg_at_10", 0.0)) for i in per_item) / n,
             "mrr": sum(float(i.get("mrr", 0.0)) for i in per_item) / n,
             "negative_abstention": abstention_recall(pred_abstain, gold_abstain),
-            "complete_support_at_10": sum(float(i.get("complete_recall", 0.0)) for i in per_item) / n,
-            "complete_evidence_recall": sum(float(i.get("complete_recall", 0.0)) for i in per_item) / n,
+            "complete_support_at_10": sum(
+                float(i.get("complete_support_at_10", 0.0)) for i in per_item
+            ) / n,
+            "complete_evidence_recall": sum(
+                float(i.get("complete_recall", 0.0)) for i in per_item
+            ) / n,
             "exact_citation_accuracy": sum(float(i.get("exact_citation", 0.0)) for i in per_item) / n,
             "abstention_precision": abstention_precision(pred_abstain, gold_abstain),
             "abstention_recall": abstention_recall(pred_abstain, gold_abstain),
@@ -286,8 +295,18 @@ def run(
     ctx = context if context is not None else json.loads(os.environ.get("FATHOMDB_ADAPTER_CONTEXT", "{}"))
     budget = ctx.get("budget") or {"cap_usd": 50.0, "reader_judge_model": "gemini-hydrogen", "dry_run": True}
     checkpoint_root = ctx.get("checkpoint_root") or (artifact_root / "checkpoints")
-    store = CheckpointStore(checkpoint_root)
     client = ReaderJudgeClient(budget)
+    store = CheckpointStore(
+        checkpoint_root,
+        identity=build_checkpoint_identity(
+            adapter="kuzu_track3",
+            definition=definition,
+            inputs=inputs,
+            model=client.model,
+            dry_run=client.dry_run,
+        ),
+    )
+    client.attach_checkpoint_store(store)
 
     nodes, edges, queries, gold = _load_graph_inputs(inputs)
     db_dir = artifact_root / "kuzu-db"
@@ -420,11 +439,7 @@ def run(
             gold_entry = {"answer": gold_entry}
         expected_ids = list(gold_entry.get("evidence_ids") or [])
         gold_path = list(gold_entry.get("path") or expected_ids)
-        returned_scopes = [
-            str(node_by_id.get(lid, {}).get("scope", q.get("scope") or "default"))
-            for lid in visited
-        ]
-        allowed_scope = str(q.get("scope") or "default")
+        raw_scope_violations = count_raw_scope_violations(visited, node_by_id, q_scope)
 
         scoreboard = definition["scoreboard"]
         if scoreboard == "answer":
@@ -437,7 +452,14 @@ def run(
             answer_ms = (time.perf_counter_ns() - a_t0) / 1_000_000.0
 
             j_t0 = time.perf_counter_ns()
-            judged = client.judge(q["text"], ans["answer"], gold_entry, item_id=qid)
+            judged = client.judge(
+                q["text"],
+                ans["answer"],
+                gold_entry,
+                item_id=qid,
+                evidence=evidence,
+                cited_ids=ans["cited_ids"],
+            )
             judge_ms = (time.perf_counter_ns() - j_t0) / 1_000_000.0
 
             gold_text = str(gold_entry.get("answer", ""))
@@ -445,7 +467,10 @@ def run(
                 1.0
                 if (
                     ans["abstained"]
-                    and gold_text.strip() in {"", "INSUFFICIENT_EVIDENCE", "ABSTAIN"}
+                    and (
+                        bool(gold_entry.get("abstain"))
+                        or gold_text.strip() in {"", "INSUFFICIENT_EVIDENCE", "ABSTAIN"}
+                    )
                 )
                 else token_f1(ans["answer"], gold_text)
             )
@@ -482,10 +507,11 @@ def run(
             "retrieved_ids": visited,
             "abstained": abstained,
             "gold_abstain": bool(gold_entry.get("abstain", False)),
-            "recall_at_5": complete_evidence_recall(visited[:5], expected_ids),
-            "recall_at_10": complete_evidence_recall(visited[:10], expected_ids),
-            "ndcg_at_10": complete_evidence_recall(visited[:10], expected_ids),
-            "mrr": 1.0 if expected_ids and visited and visited[0] in expected_ids else 0.0,
+            "recall_at_5": recall_at_k(visited, expected_ids, k=5),
+            "recall_at_10": recall_at_k(visited, expected_ids, k=10),
+            "ndcg_at_10": ndcg_at_k(visited, expected_ids, k=10),
+            "mrr": reciprocal_rank(visited, expected_ids, k=10),
+            "complete_support_at_10": complete_support_at_k(visited, expected_ids, k=10),
             "complete_recall": complete_evidence_recall(visited, expected_ids),
             "exact_citation": exact_citation_accuracy(cited_ids, expected_ids)
             if expected_ids
@@ -493,7 +519,7 @@ def run(
             "path_exact": historical_path_exact_match(visited, gold_path)
             if gold_path
             else 1.0,
-            "scope_violations": scope_isolation_violations(returned_scopes, allowed_scope),
+            "scope_violations": raw_scope_violations,
             "correct": correct,
             "f1": f1,
             "grounded": grounded,

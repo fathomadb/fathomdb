@@ -40,9 +40,9 @@ reparse-point `.lock`/`.rlock` sidecars are refused). Cross-process
 `Engine::open_readonly` coexists concurrently with a live writer via
 never-unlinked shared `<db>.rlock` (falling back to `immutable=1` in `0555`
 read-only directories and failing closed with `EngineError::ReadOnly` on any
-mutation), while `WalReplicationMode::{Local, ExternalLitestream}` coordinates
+mutation), while `WalReplicationMode::{Standard, ExternalLitestream}` coordinates
 post-`drain()` / bulk-ingest WAL checkpoints (`PRAGMA wal_autocheckpoint = 1000`
-in `Local` mode) or opt-in external Litestream replication reconciled with
+in `Standard` mode) or opt-in external Litestream replication reconciled with
 `ExplicitMaintenance` GDPR erasure (`ADR #108`, `ADR #109`). Committed Schema 37, 38, 39, and
 40 stores upgrade in one chain (`37 -> 38 -> 39 -> 40 -> 41`) via explicit
 offline `fathomdb migrate --backup-dir <dir> <db-path>` in `fathomdb-cli`

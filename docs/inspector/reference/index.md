@@ -17,7 +17,7 @@ technically qualified; no human-study validation is claimed.
 | Interface | Browser GUI served by a local application/service on loopback. |
 | Database | One existing local database per session, at the build's current supported schema (Schema 41 for FathomDB 0.8.38, validated via the `40`-table `TABLE_MANIFEST`, Path A packed-vector shape checks, and rogue `vector_default*` refusal with zero `sqlite-vec` linkage; Schema 40 and older refuse cleanly). |
 | Writes | No Inspector in-place editing, bootstrap, migration, restore, compaction, or repair controls; mutation-free `Engine::open_readonly` admission; explicit non-mutating **Backup DB** (`VACUUM INTO` + `.sha256`, supported live alongside an active writer) and **Export Archive (v2)** (`fathomdb.logical-export/v2` directory or `.tar`, fail-closed when a live writer holds `.lock`) write only to new user-chosen destinations under `D-01` and `HITL-3` guards. |
-| Availability | Coexists live alongside an active FathomDB writer via shared `<db>.rlock`, or opens `0555` read-only directories/snapshots via `immutable=1`, with WAL health telemetry exposed in API and UI. |
+| Availability | Coexists live alongside one active FathomDB writer (including nonempty `-wal`) via shared `<db>.rlock`, or opens clean lockfile-free snapshots and `0555` read-only directories via gated `immutable=1`, starting zero background writer, projection, or cleanup workers and surfacing WAL health telemetry in API and UI; raw external SQLite writers bypassing `.lock`/`.rlock` must stay stopped, exclusive offline maintenance fails closed when Inspector is attached, and live views observe separate committed snapshots rather than one frozen forensic image across the whole session. |
 | Retrieval | Supported real lexical, vector, hybrid, direct-read, and current/historical `as_of` graph operations with their actual contexts. |
 | Models | Compatible already-cached query assets only; no implicit download or repair. |
 | References | Database/session/class-qualified identities, revision evidence, and explicit unresolved/ambiguous outcomes. |
@@ -53,7 +53,15 @@ Inspector builds against the workspace FathomDB Engine targeting
 `0.8.38` (compiled Schema `41`, dynamically recorded in `candidate.json` and
 `build-description.json`, validated from the `40`-table
 `fathomdb_schema::TABLE_MANIFEST` including Path A packed-BLOB vector tables
-without `sqlite-vec`) and admits closed Schema `41` databases; Schema `40`
+without `sqlite-vec`) and admits Schema `41` databases mutation-free via
+`Engine::open_readonly` (coexisting live alongside one active FathomDB writer
+with nonempty `-wal` via shared `<db>.rlock`, or opening clean lockfile-free
+snapshots and `0555` read-only directories via gated `immutable=1`, with zero
+background writer, projection, or cleanup workers; raw external SQLite writers
+bypassing `.lock`/`.rlock` must stay stopped, live `database_backup` is
+supported while `database_export` and exclusive offline maintenance fail closed
+when `.lock` is held, and live views observe separate committed snapshots rather
+than one frozen forensic image across the whole session); Schema `40`
 (`0.8.35`) and older or missing-layout stores refuse cleanly. Inspector package
 version is independent of Engine/SDK versions. Existing retained
 legacy/incomplete provenance stays labeled; matching text never supplies an

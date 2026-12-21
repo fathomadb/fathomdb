@@ -1278,7 +1278,7 @@ option/`query_vector` validation, and profile identity checks compatibility only
   admin, or write-side call raises `fathomdb.errors.ReadOnlyError` (`50` shared
   error classes).
 - **Stage 1 replication (`EngineConfig(wal_replication_mode=...)`):** Accepts
-  `"local"` (default; sets `PRAGMA wal_autocheckpoint = 1000` and runs
+  `"standard"` (default; sets `PRAGMA wal_autocheckpoint = 1000` and runs
   coordinated post-`drain()` / bulk-ingest checkpoints without blocking
   concurrent `open_readonly` readers) or `"external_litestream"` (disables
   autonomous checkpoints with `wal_autocheckpoint = 0` and

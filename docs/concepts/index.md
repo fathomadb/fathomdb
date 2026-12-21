@@ -52,7 +52,7 @@ open → write / search / admin.configure / instrumentation → close → proces
 The **core** five, present in every binding:
 
 - `Engine.open(path, **config)` — open or create a writable DB (exclusive
-  `<db>.lock`), with opt-in `wal_replication_mode` (`"local"` default with
+  `<db>.lock`), with opt-in `wal_replication_mode` (`"standard"` default with
   coordinated post-`drain()` / bulk-ingest checkpoints, or
   `"external_litestream"` for Stage 1 external WAL replication).
 - `Engine.open_readonly(path, **config)` / `Engine.openReadonly(path, config)`

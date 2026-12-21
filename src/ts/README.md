@@ -70,7 +70,7 @@ Every write field accepts both the camelCase and the snake_case spelling.
 
 - **Engine lifecycle** — `Engine.open` (including
   `{ createIfMissing: false }` / `DatabaseNotFoundError` and opt-in
-  `walReplicationMode`: `"local"` default with coordinated post-`drain()` /
+  `walReplicationMode`: `"standard"` default with coordinated post-`drain()` /
   bulk-ingest WAL checkpoints or `"external_litestream"`), cross-process
   `Engine.openReadonly` (mutation-free reader coexistence via shared
   `<db>.rlock` or `0555` `immutable=1`, rejecting writes with `ReadOnlyError`),

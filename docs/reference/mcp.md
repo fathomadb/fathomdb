@@ -52,7 +52,7 @@ Unknown keys and the removed evaluation key `"write"` are rejected fail-closed.
 | `snippet_bytes` | integer 40..2000 | `300` | Match-centred snippet cap in UTF-8 bytes. |
 | `search_mode` | `"text"` or `"hybrid"` | `"text"` | Default search mode; `"hybrid"` requires `use_default_embedder: true` (`SC-09`). |
 | `use_default_embedder` | bool | `false` | Open stores with the built-in default embedder (requires `default-embedder` feature). |
-| `telemetry_dir` | path or null | `null` | Directory for per-open JSONL telemetry sinks and `feedback` recording. |
+| `telemetry_dir` | path or null | `null` | Directory for per-open JSONL telemetry sinks and `feedback` recording; forbidden by `SC-11` when any configured store is read-only (`allow_writes: false`), `roots` is non-empty, or a read-only / `open_readonly` hosted engine is registered. |
 | `result_format` | `"text"` or `"structured"` | `"text"` | Compact text (default) or JSON-schema-validated `structuredContent`. |
 | `hints` | bool | `true` | Include advisory `hints` sidecar unless overridden per call. |
 
@@ -66,7 +66,7 @@ Unknown keys and the removed evaluation key `"write"` are rejected fail-closed.
 | `allow_writes` | bool | `false` | Enables `actuate` and `put_latest_state` for this store; requires writable `scope` (`SC-01`, `SC-02`). |
 | `scope` | string or `{read: string[], write?: string}` or null | `null` | Caller `ScopePolicy`. String shorthand `"alpha"` maps to `read_write(["alpha"], "alpha")` when `allow_writes: true` or `read_only(["alpha"])` when `allow_writes: false`. |
 | `sync_mode` | `"normal"` or `"full"` | omitted (`"normal"`) | WAL durability sync mode (`OpenOptions::with_sync_mode`, `ADR-0.8.32` `#101`); permitted only on write-enabled stores (`allow_writes: true`, `SC-03`; forbidden on `roots`, `SC-05`; conflicting values across canonical aliases fail under `SC-06`). |
-| `wal_replication_mode` | `"local"` or `"external_litestream"` | omitted (`"local"`) | Stage 1 WAL replication mode (`ADR #109`); permitted only on write-enabled stores (`allow_writes: true`, `SC-03`; forbidden on `roots`, `SC-05`; conflicts fail under `SC-06`/`SC-10`). |
+| `wal_replication_mode` | `"standard"` or `"external_litestream"` | omitted (`"standard"`) | Stage 1 WAL replication mode (`ADR #109`); permitted only on write-enabled stores (`allow_writes: true`, `SC-03`; forbidden on `roots`, `SC-05`; `SC-09` forbids pairing `create: true` with `"external_litestream"`; conflicts fail under `SC-06`/`SC-10`). |
 | `allowed_kinds` | string[] or null | `null` | Optional write-only allowlist of canonical node and edge kinds (`SC-03`). |
 | `allowed_node_kinds` | string[] or null | `null` | Optional write-only allowlist of canonical node kinds (`SC-03`). |
 | `allowed_edge_kinds` | string[] or null | `null` | Optional write-only allowlist of canonical edge kinds (`SC-03`). |
@@ -84,7 +84,7 @@ Unknown keys and the removed evaluation key `"write"` are rejected fail-closed.
 | `SC-06` | Two store names resolving (via canonical path or symlink) to the same database file with incompatible settings (`scope`/`eager`/`create`/`sync_mode`/`wal_replication_mode`), or any duplicate alias where either enables `allow_writes: true` |
 | `SC-07` | Multiple `eager: true` stores when `max_open_stores == 1` |
 | `SC-08` | Malformed or contradictory `scope` grammar (empty/duplicate tokens, wildcard `"*"`, write scope not in read scopes, control/NUL bytes, bounds exceeded) |
-| `SC-09` | Non-addressable `default_store`, `search_mode: "hybrid"` with `use_default_embedder: false`, or `run_limit_ms < call_deadline_ms` |
+| `SC-09` | Non-addressable `default_store`, `search_mode: "hybrid"` with `use_default_embedder: false`, `run_limit_ms < call_deadline_ms`, or a write-enabled store pairing `create: true` with `wal_replication_mode: "external_litestream"` |
 | `SC-10` | Embedded `Adapter::register_engine[_with_policy]` conflicts with configured `stores[name]`, host `engine.config().scope_policy`, host `engine.config().sync_mode.unwrap_or_default()`, host `wal_replication_mode`, or read-only/writable handle mismatch (`AdapterError::PolicyConflict`, leaving the host engine untouched) |
 | `SC-11` | `telemetry_dir` configured alongside read-only (`open_readonly`) stores or `roots`, preventing read-only MCP instances from creating telemetry sinks or colliding with a live writer (`ADR #108`) |
 
@@ -158,7 +158,7 @@ quoting record bodies, secrets, or raw SQL):
 
 - `Adapter::new(config: config::Config) -> Result<Adapter, AdapterError>`
 - `Adapter::register_engine(&self, name: &str, engine: Arc<fathomdb_sdk::Engine>) -> Result<(), AdapterError>` (read-only default policy)
-- `Adapter::register_engine_with_policy(&self, name: &str, engine: Arc<fathomdb_sdk::Engine>, policy: HostedStorePolicy) -> Result<(), AdapterError>` (`HostedStorePolicy` supports `with_sync_mode(SyncMode)` and validates against host `engine.config().sync_mode.unwrap_or_default()` under `SC-10`)
+- `Adapter::register_engine_with_policy(&self, name: &str, engine: Arc<fathomdb_sdk::Engine>, policy: HostedStorePolicy) -> Result<(), AdapterError>` (`HostedStorePolicy` supports `with_sync_mode(SyncMode)` and `with_wal_replication_mode(WalReplicationMode)`, validating against host `engine.config().sync_mode.unwrap_or_default()`, host `wal_replication_mode` when `allow_writes: true`, and `engine.is_readonly()` under `SC-10` and `SC-11`)
 - `Adapter::connection(&self) -> edge::FathomServer`
 - `Adapter::shutdown(&self)` (enforces the blocking drain fence across active blocking SDK closures before closing adapter-opened stores)
 

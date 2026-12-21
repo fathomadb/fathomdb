@@ -368,7 +368,7 @@ cryptographic provenance); lexical and `search_expand*` routes exclude
   never-unlinked `<db>.rlock` (with `0555` read-only directory `immutable=1`
   fallback) and fails closed with `EngineError::ReadOnly` on every mutating path.
 - **Stage 1 replication & coordinated WAL checkpoints (`ADR #109`):** Default
-  `WalReplicationMode::Local` sets explicit `PRAGMA wal_autocheckpoint = 1000`
+  `WalReplicationMode::Standard` sets explicit `PRAGMA wal_autocheckpoint = 1000`
   and runs coordinated post-`drain()` and bulk-ingest checkpoints without
   blocking concurrent `open_readonly` readers; opt-in
   `WalReplicationMode::ExternalLitestream` disables autonomous checkpoints

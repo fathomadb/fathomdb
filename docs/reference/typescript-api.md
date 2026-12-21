@@ -1250,7 +1250,7 @@ to `Engine.searchTextOnly` or `Engine.searchProjectedText` rejects with
   admin, or write-side call rejects with `ReadOnlyError` (`FDB_READ_ONLY`, `50`
   shared error classes).
 - **Stage 1 replication (`walReplicationMode`):** `EngineConfig.walReplicationMode`
-  accepts `"local"` (default; sets `PRAGMA wal_autocheckpoint = 1000` and runs
+  accepts `"standard"` (default; sets `PRAGMA wal_autocheckpoint = 1000` and runs
   coordinated post-`drain()` / bulk-ingest checkpoints without blocking
   concurrent `openReadonly` readers) or `"external_litestream"` (disables
   autonomous checkpoints with `wal_autocheckpoint = 0` and

@@ -58,7 +58,7 @@ engine.close()
 
 - **Engine lifecycle** — `Engine.open` (including `create_if_missing=False` /
   `DatabaseNotFoundError`, opt-in `ScopePolicy` caller isolation defaulting to
-  `ScopePolicy.unscoped()`, opt-in `wal_replication_mode` (`"local"` default
+  `ScopePolicy.unscoped()`, opt-in `wal_replication_mode` (`"standard"` default
   with coordinated post-`drain()` / bulk-ingest WAL checkpoints or
   `"external_litestream"`), and opt-in `migrate=True` + explicit
   `migrate_backup_dir` with no default automatic migration; under `ADR-0.8.36`

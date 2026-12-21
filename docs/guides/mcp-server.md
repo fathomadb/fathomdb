@@ -147,7 +147,7 @@ tools by adding `actuate` and `put_latest_state`:
 - Auto-discovered `roots` directories remain strictly read-only (`SC-05`).
 - Write-enabled stores may optionally select `"sync_mode": "normal"` (default,
   checkpoint-bounded atomic prefix recovery) or `"sync_mode": "full"` (opt-in
-  per-commit WAL `fsync`), as well as `"wal_replication_mode": "local"`
+  per-commit WAL `fsync`), as well as `"wal_replication_mode": "standard"`
   (default) or `"external_litestream"` (`ADR #109`); setting write-only options
   on a read-only store or `roots` entry, or conflicting values across path
   aliases/hosted engines, fails fast under `SC-03`, `SC-05`, `SC-06`, and

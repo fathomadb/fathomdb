@@ -6,9 +6,10 @@
   - `a8dea1b45` — `chore(release): bump Axis W to 0.8.38 and sync public docs, authority, and version pins` (`W60-1` + `W60-2`)
   - `fd268aa89` — `fix(release): isolate synthetic npm README in verify-release-gates fixture and keep retained 0.8.37+tegra name in runbook`
   - `03077bc5c` — `test(engine): release MTP-E4 WAL pin inside erasure_before_primary_lock_hook to eliminate autonomous cleanup race`
+  - `bbd4bc95f` — recorded initial `W60-3` qualification receipts in `dev/plans/0.8.38/slice-60/status.md`
 - **Spec:** [`plan.md`](plan.md) (`APPROVED`, Ceremony Profile: `Full`)
 - **Hard Guardrails Verified:** `SCHEMA_VERSION = 41` unchanged; `scripts/governed-surface-pin.json` unchanged (`64` live canonical ops / `107` allowlist / `50` shared errors); Axis W `0.8.38`, Axis E `fathomdb-embedder-api` `0.8.0`, `fathomdb-inspector` `0.3.0`; pre-publication truth boundary preserved (`newest published release: 0.8.37`, `dev/platform-capabilities.json` at `0.8.37`, `publication_authorized: false`, `pages_publication_authorized: false`, `published` omitted, zero `v0.8.38` tag pushed, zero Pages deployment); zero mocked databases or locks; `$0.00` external API spend (`GEMINI_API_KEY` / `GOOGLE_API_KEY` / `OPENAI_API_KEY` unset); zero ambient `FATHOMDB_NAPI_PREBUILT_DEBUG` / `FATHOMDB_SKIP_NETWORK_TESTS` overrides during qualification; `/usr/local/cuda` (`12.6`), NVIDIA driver (`580.196.07`), and `jetson-fathomdb` runner untouched; zero lingering child processes; all scratch directories removed.
-- **State:** `W60-3` clean-tree local qualification and Tier 3/4 hardware checks are **GREEN** on `03077bc5c`. Ready for Coordinator commit of `status.md` and `W60-4` independent Gemini Carbon (Medium) code review.
+- **State:** `03077bc5c` is the full-gate qualified code/test candidate (`W60-3` clean-tree local qualification and Tier 3/4 hardware checks **GREEN**), `bbd4bc95f` recorded initial `W60-3` receipts, and `FIX-1` applies markdown-only documentation remediations (`1 P1 / 2 P2 / 2 Nit` from `carbon-s60-code`) verified with all scoped doc/pin/truth/mkdocs/release-gate validators per `AGENTS.md` §3, ready for `carbon-s60-code` `FIX-1` confirmation.
 
 ## 1. Pre-Qualification Remediations Surfaced During `W60-3` (`fd268aa89`, `03077bc5c`)
 
@@ -86,4 +87,31 @@ All GPU runs were serialized under `flock /tmp/fathomdb-gpu.lock` with explicit 
 - Process check confirmed zero lingering `fathomdb-inspector`, `fathomdb-mcp`, `Xvfb`, or `chrome-linux64` child processes.
 - Checkout `.venv` verified intact (`fathomdb.__version__ == 0.8.38`, `.cache/agent/python-native.json` bound to `03077bc5c`).
 - Post-receipt markdown and release-state validators (`bash scripts/agent-lint-md.sh` and `bash scripts/check-release-state-views.sh`) verified exit `0`.
-- Left `dev/plans/0.8.38/slice-60/status.md` ready for Coordinator commit on `feat/0.8.38-s60` and `W60-4` independent Gemini Carbon (Medium) code review.
+- `03077bc5c` remains the full-gate qualified code/test candidate, `bbd4bc95f` recorded initial `W60-3` receipts, and `FIX-1` is a markdown-only documentation remediation verified with all scoped doc/pin/truth/mkdocs/release-gate validators per `AGENTS.md` §3, ready for `carbon-s60-code` `FIX-1` confirmation.
+
+## 4. `W60-4` Carbon Code Review `FIX-1` Documentation Remediation & Scoped Verification
+
+Markdown-only remediation addressing all `0 P0 / 1 P1 / 2 P2 / 2 Nit` findings from `carbon-s60-code` (zero Rust, Python, TypeScript, script, `release-state-0.8.38.json`, `docs/benchmarks/index.md`, or `dev/platform-capabilities.json` changes):
+
+- **`[P1-1]` `WalReplicationMode::Standard` / `"standard"` / `Standard` canonicalization:** Replaced all non-existent `Local` variant references with `WalReplicationMode::Standard` / `"standard"` / `Standard` across all 18 affected markdown files (`docs/reference/{config,rust-api,rust-sdk,python-api,typescript-api,mcp}.md`, `docs/guides/mcp-server.md`, `docs/concepts/index.md`, `docs/compatibility/index.md`, `docs/operations/index.md`, `docs/release-notes/0.8.38.md`, `CHANGELOG.md`, `dev/design/fathomdb-data-plane-architecture-v2.md`, `src/python/README.md`, `src/ts/README.md`, `src/rust/crates/{fathomdb,fathomdb-engine,fathomdb-mcp}/README.md`).
+- **`[P2-1]` `docs/inspector/**` Slice 58-b (`5904daea5`) `Engine::open_readonly` reconciliation:** Reconciled `docs/inspector/operations/index.md`, `docs/inspector/ROADMAP.md`, `docs/inspector/reference/index.md`, and `docs/inspector/releases/0.3.0.md` (retaining Inspector `0.3.0`, targeting FathomDB `0.8.38` / Schema `41` without claiming publication) on mutation-free `Engine::open_readonly` attachment, live writer + nonempty `-wal` coexistence via shared `<db>.rlock`, clean lockfile-free snapshot / `0555` RO directory `immutable=1` support, zero background writer/projection/cleanup workers, live `database_backup` vs. fail-closed `database_export` / offline exclusive maintenance when `.lock` is held, raw external SQLite writer exclusion, and per-request committed snapshots rather than one frozen forensic session image.
+- **`[P2-2]` `docs/reference/mcp.md` parity with `dev/interfaces/mcp.md`:** Synced `telemetry_dir` (`SC-11` restriction), `wal_replication_mode` (`"standard"` default + `SC-09`/`SC-10`), `SC-09` (`create: true` + `"external_litestream"` refusal), and `HostedStorePolicy::with_wal_replication_mode(WalReplicationMode)` under `SC-10`.
+- **`[Nit-1]` `docs/reference/cli.md` read-only `doctor` list:** Included `` `status` `` in the 9 read-only database `doctor` verbs routed via `Engine::open_readonly` (and separated direct ledger read `migration-history`).
+- **`[Nit-2]` `dev/plans/0.8.38/slice-60/status.md`:** Removed pre-commit phrasing and recorded this scoped `FIX-1` verification table.
+
+| Validator | Exact Command | Exit Code | Observed Result |
+| --- | --- | --- | --- |
+| `WalReplicationMode` residual check | `git grep` for deprecated `Local` WAL replication variant across `CHANGELOG.md README.md docs/ dev/ src/` | `0` | Zero `WalReplicationMode` deprecated-variant matches across the repo (only unrelated Qdrant comparison prose and non-WAL test fixtures). |
+| Version file pins | `bash scripts/set-version.sh --check-files` | `0` | `ok: Axis W = 0.8.38; Axis E = 0.8.0` |
+| Release version pins | `python3 scripts/release/check-version-pins.py --version 0.8.38 --expected-published 0.8.37` | `0` | `OK check-version-pins: 70 file(s) clean for target=0.8.38 (expected_published=0.8.37)` |
+| Public doc truth | `python3 scripts/check-public-doc-truth.py` | `0` | `ok    public-doc-truth: documentation target 0.8.38; newest published receipt 0.8.37` |
+| Release contract truth | `python3 scripts/check-release-contract-truth.py` | `0` | `ok    release-contract-truth: 0.8.38 has 5 release-ready native triples` |
+| Design lifecycle | `python3 scripts/check-design-lifecycle.py` | `0` | `ok    design-lifecycle: 35 documents` |
+| Architecture authority | `python3 scripts/check-architecture-authority.py` | `0` | `ok    architecture-authority: dev/design/fathomdb-data-plane-architecture-v2.md` |
+| Traceability contracts | `python3 scripts/check-traceability-contracts.py` | `0` | `ok    traceability-contracts` |
+| Generated public docs | `python3 scripts/generate-public-docs.py --check` | `0` | `generated documentation: current` |
+| Removal changelog (`AC-050c`) | `bash scripts/security/check-removal-changelog.sh` | `0` | `AC-050c OK: 47 removals all documented.` |
+| Markdown lint | `bash scripts/agent-lint-md.sh` | `0` | Pass across all tracked non-`docs/` markdown + plans/design/findings/anchor checks. |
+| Public docs lint | `bash scripts/agent-lint-docs.sh` | `0` | Pass across `docs/` markdownlint + lychee link checks. |
+| Release-state views | `bash scripts/check-release-state-views.sh` | `0` | `ok    check-release-state-views: 21 generated block(s) across 17 release-state file(s) match their render` |
+| MkDocs strict build | `PATH="$HOME/.local/bin:$PATH" mkdocs build --strict -d /tmp/fathomdb-s60-fix1-mkdocs && rm -rf /tmp/fathomdb-s60-fix1-mkdocs` | `0` | `Documentation built in 0.74 seconds` (scratch output deleted). |

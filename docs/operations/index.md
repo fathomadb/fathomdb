@@ -63,7 +63,7 @@ layers; neither repairs a store.
 
 ### Stage 1 single-writer replication & coordinated WAL checkpoints (`0.8.38`, `ADR #109`)
 
-- **Coordinated WAL checkpoints (default `Local` mode):** Writable engines set
+- **Coordinated WAL checkpoints (default `Standard` mode):** Writable engines set
   explicit `PRAGMA wal_autocheckpoint = 1000` and run coordinated post-`drain()`
   and outer-loop bulk-ingest checkpoints (non-blocking `PASSIVE` followed by
   unpinned-only `busy_timeout(0)` `RESTART`). Concurrent `open_readonly`

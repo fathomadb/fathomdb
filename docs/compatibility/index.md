@@ -186,7 +186,7 @@ refused):
   `immutable=1`. Offline exclusive maintenance acquires `.lock -> .rlock` and
   exits `71` when any writer or reader is active.
 - **Stage 1 replication & coordinated WAL checkpoints (`ADR #109`):** Default
-  `Local` mode sets explicit `PRAGMA wal_autocheckpoint = 1000` and runs
+  `Standard` mode sets explicit `PRAGMA wal_autocheckpoint = 1000` and runs
   coordinated post-`drain()` / bulk-ingest checkpoints (non-blocking `PASSIVE`
   and unpinned-only `busy_timeout(0)` `RESTART`) without blocking concurrent
   readers. Opt-in `WalReplicationMode::ExternalLitestream` disables autonomous

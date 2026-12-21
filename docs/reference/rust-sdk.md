@@ -451,7 +451,7 @@ only (not cryptographic provenance). `TextSearchOptions`,
   admin, or write-side call returns `ErrorKind::ReadOnly` (`50` shared error
   classes).
 - **Stage 1 replication & coordinated WAL checkpoints (`ADR #109`):** Re-exports
-  `WalReplicationMode` (`Local` default with `PRAGMA wal_autocheckpoint = 1000`
+  `WalReplicationMode` (`Standard` default with `PRAGMA wal_autocheckpoint = 1000`
   and coordinated post-`drain()` / bulk-ingest checkpoints safe under concurrent
   `open_readonly` readers; `ExternalLitestream` opt-in with
   `wal_autocheckpoint = 0`, `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = 0`, fail-closed

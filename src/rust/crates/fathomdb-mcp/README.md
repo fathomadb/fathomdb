@@ -19,7 +19,7 @@ and served over stdio (standalone binary) or embedded as a Rust library via
   caller `scope` policy. Write-enabled profiles expose 9 tools (adding
   `actuate` and `put_latest_state`), optionally configure per-store WAL
   durability (`sync_mode: "normal" | "full"`) and Stage 1 WAL replication
-  (`wal_replication_mode: "local" | "external_litestream"`), enforce strict-only
+  (`wal_replication_mode: "standard" | "external_litestream"`), enforce strict-only
   atomic writes with idempotent `operation_id` replay and CAS
   `expected_write_boundary` preconditions, and never expose operator recovery or
   raw SQL escape hatches.

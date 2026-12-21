@@ -69,7 +69,7 @@ With default features the crate exposes the *governed application surface*:
   `ADR-0.8.36` `H2` and standing for future `41 -> 42+` upgrades with typed
   `EngineOpenError::MigrationError`, opt-in `ScopePolicy` isolation defaulting
   to `ScopePolicy::Unscoped`, `SyncMode::{Normal, Full}`, and
-  `WalReplicationMode::{Local, ExternalLitestream}` with coordinated post-`drain()`
+  `WalReplicationMode::{Standard, ExternalLitestream}` with coordinated post-`drain()`
   WAL checkpoints), `Engine::status` (`EngineStatus` `-wal` health telemetry),
   `OpenReport` capability booleans (`reranker_compiled`, `cuda_compiled`,
   `rerank_available`), plus engine counters and a subscriber seam

@@ -64,17 +64,19 @@ returns 0 for either completed comparison; a mismatch is not exit 65. Ordinary
 Engine-open failures still return 70 or 71. `trace` is the source-event diagnostic,
 not governed `trace_dependency` / `traceDependency`.
 
-In `0.8.38` (`ADR #108`), read-only `doctor` verbs — including live out-of-process
-`doctor safe-export`, `verify-embedder`, `trace`, `dump-schema`, `dump-row-counts`,
-`dump-profile`, `dump-mutations`, `orphan-provenance`, and `migration-history` —
-open via mutation-free `Engine::open_readonly` (`<db>.rlock`) so they can run
-concurrently alongside an active writer process without bootstrapping a missing
-path or starting workers. `safe-export` includes committed WAL data via SQLite
-`VACUUM INTO`, then writes the export manifest; occupied output/export failure
-returns `66`, while an earlier open refusal retains `70`/`71`. Offline
-exclusive maintenance verbs (`doctor data-plane-integrity`, `doctor compact`,
-`doctor recompute-mean`, `migrate`, `recover`, `export`, and `import`) acquire
-`.lock -> .rlock` exclusively and exit `71` when any writer or reader is active.
+In `0.8.38` (`ADR #108`), the nine read-only database `doctor` verbs — live
+out-of-process `doctor safe-export`, `status`, `verify-embedder`, `trace`,
+`dump-schema`, `dump-row-counts`, `dump-profile`, `dump-mutations`, and
+`orphan-provenance` — open via mutation-free `Engine::open_readonly`
+(`<db>.rlock`) so they can run concurrently alongside an active writer process
+without bootstrapping a missing path or starting workers (`migration-history`
+reads the migration ledger directly without acquiring an exclusive writer lock).
+`safe-export` includes committed WAL data via SQLite `VACUUM INTO`, then writes
+the export manifest; occupied output/export failure returns `66`, while an
+earlier open refusal retains `70`/`71`. Offline exclusive maintenance verbs
+(`doctor data-plane-integrity`, `doctor compact`, `doctor recompute-mean`,
+`migrate`, `recover`, `export`, and `import`) acquire `.lock -> .rlock`
+exclusively and exit `71` when any writer or reader is active.
 
 `check-integrity` (and `check-integrity --full`) opens via operator recovery
 admission (bypassing corrupt derived vector spans without starting autonomous

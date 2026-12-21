@@ -46,7 +46,7 @@ changes.
   preventing silent `-wal` bypass, and lightweight `stat("-wal")` health gauge
   on `Engine::status` / `EngineStatus`).
 - **Coordinated WAL Checkpoint Bounds (`ADR #109`, Slice 50):**
-  Added explicit `PRAGMA wal_autocheckpoint = 1000` in default `Local` mode and
+  Added explicit `PRAGMA wal_autocheckpoint = 1000` in default `Standard` mode and
   coordinated post-`drain()` and outer-loop bulk-ingest WAL checkpoints
   (non-blocking `PASSIVE` + unpinned-only `busy_timeout(0)` `RESTART`), keeping
   steady-state `-wal` bounded without blocking concurrent `open_readonly`

@@ -61,10 +61,16 @@ query runtimes, current-schema admission, non-destructive refusal guidance,
 shared-mechanism reuse assessment, and automated and actual installed browser
 interaction checks.
 
-Initial attachment is local with external writers stopped; Inspector may own
-and start the Engine. Normal Engine lifecycle effects are allowed and
-disclosed; an immutable forensic view is not promised. The disclosure policy
-and exact flags are adopted in
+Attachment is local and mutation-free via `Engine::open_readonly`: Inspector
+coexists live alongside one active FathomDB writer (including a nonempty `-wal`)
+via shared `<db>.rlock`, or opens clean lockfile-free snapshots and `0555`
+read-only directories via gated `immutable=1`, starting zero background writer,
+projection, or cleanup workers. Live `database_backup` is supported alongside
+an active writer while `database_export` and exclusive offline maintenance fail
+closed when `.lock` is held; raw external SQLite writers bypassing
+`.lock`/`.rlock` must still stay stopped; and live views observe separate
+committed snapshots rather than one frozen forensic image across the whole
+session. The disclosure policy and exact flags are adopted in
 [operating boundaries](operations/index.md#observations-and-disclosure),
 including narrow local export of still-retained erasure-pending content under
 `--show-erased` and other applicable gates. The selected installed pairing is
@@ -77,8 +83,8 @@ FathomDB database release numbering.
 
 The current release excludes Engine/SDK/MCP/schema/ranker changes,
 in-place editing/admin/repair (`restore`, `compact`, `migrate`, `recover`),
-remote/multiuser or extra platforms, live-app attachment,
-and historical-schema readers. Saved
+remote/multiuser or extra platforms, session-wide frozen forensic snapshot
+pinning across live writers, and historical-schema readers. Saved
 queries/workspaces, reproducible sessions, richer facets/statistics, advanced
 vector maps/ANN/relevance experiments and graph analytics remain later
 candidates. No tutorials, model training, GPU acceleration or plugin framework is added.
@@ -97,7 +103,7 @@ metadata/origins, metric and cached CPU semantic/hybrid remain required.
 | Deeper lexical inspection | Inspect inactive or historical lexical structures beyond supported active routes. |
 | Summaries and analysis | Role-distribution dashboards, broader field/distribution discovery, and bounded anomaly analysis. |
 | Compatibility | Older-schema read adapters and historical-file qualification. |
-| Availability | Initially WAL-present or forensic immutable inspection and, separately, attachment to an already-running application. |
+| Availability | Session-wide frozen forensic snapshot pinning across an active live writer (beyond per-request committed snapshots under live `Engine::open_readonly` coexistence and clean lockfile-free / `0555` `immutable=1` inspection). |
 | Investigation workflows | Saved investigations, reproducible shareable sessions, and ad-hoc subset/query export. |
 | Optional presentation | Explicitly labeled vector dimension or sampled reduced-dimension views. |
 | Implementation consolidation | Further snippet/shared-session reuse where the carried reuse assessment demonstrates value. |

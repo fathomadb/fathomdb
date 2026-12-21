@@ -489,15 +489,17 @@ def evaluate_track1_run(
             else artifact_root / "checkpoints"
         )
         ckpt_store = _common.CheckpointStore(
-            ckpt_root, filename="answer_checkpoints.jsonl"
+            ckpt_root,
+            filename="answer_checkpoints.jsonl",
+            identity=_common.build_checkpoint_identity(
+                adapter=str(definition.get("product", {}).get("name") or "track1"),
+                definition=definition,
+                inputs=inputs,
+                model=client.model,
+                dry_run=client.dry_run,
+            ),
         )
-        prior_totals = ckpt_store.totals()
-        if float(prior_totals["cost_usd"]) > 0.0 and client.spent_usd == 0.0:
-            client.spent_usd = float(prior_totals["cost_usd"])
-            client.prompt_tokens = int(prior_totals["prompt_tokens"])
-            client.completion_tokens = int(prior_totals["completion_tokens"])
-            client.total_tokens = int(prior_totals["total_tokens"])
-            client._check_budget(0.0)
+        client.attach_checkpoint_store(ckpt_store)
 
     # Retrieval & scope metrics
     recall5_vals: list[float] = []
@@ -593,7 +595,14 @@ def evaluate_track1_run(
                 ans_ms = (time.perf_counter_ns() - t_ans0) / 1_000_000.0
 
                 t_jdg0 = time.perf_counter_ns()
-                judged = client.judge(q["text"], ans["answer"], g, item_id=qid)
+                judged = client.judge(
+                    q["text"],
+                    ans["answer"],
+                    g,
+                    item_id=qid,
+                    evidence=hits,
+                    cited_ids=ans.get("cited_ids"),
+                )
                 jdg_ms = (time.perf_counter_ns() - t_jdg0) / 1_000_000.0
 
                 if ckpt_store is not None:

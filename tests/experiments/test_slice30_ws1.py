@@ -217,7 +217,16 @@ def test_evaluate_track1_run_checkpoint_resume_citations_and_query_classes(
             "total_tokens": 120,
         }
 
-    def _fake_judge(self: Any, query: str, answer: str, gold_ref: Any, *, item_id: str | None = None) -> dict[str, Any]:
+    def _fake_judge(
+        self: Any,
+        query: str,
+        answer: str,
+        gold_ref: Any,
+        *,
+        item_id: str | None = None,
+        evidence: Any = None,
+        cited_ids: Any = None,
+    ) -> dict[str, Any]:
         call_counts["judge"] += 1
         return {
             "correct": True,

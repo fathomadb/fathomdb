@@ -928,7 +928,19 @@ def _validate_fixture_v2(fixture: dict[str, Any]) -> dict[str, Any]:
 
     if "oracles" in fixture:
         oracles = fixture["oracles"]
-        if not isinstance(oracles, dict) or any(
+        oracle_mode = fixture.get("oracle_mode", "ids")
+        if oracle_mode == "receipt":
+            if not isinstance(oracles, dict) or any(
+                not isinstance(operation, str)
+                or not isinstance(by_query, dict)
+                or set(by_query) != seen_queries
+                or any(not isinstance(receipt, dict) for receipt in by_query.values())
+                for operation, by_query in oracles.items()
+            ):
+                raise ValueError(
+                    "fixture receipt oracles must map operation and every query to receipt objects"
+                )
+        elif not isinstance(oracles, dict) or any(
             not isinstance(operation, str)
             or not isinstance(by_query, dict)
             or set(by_query) != seen_queries
@@ -998,7 +1010,19 @@ def _load_fixture(binding: dict[str, str]) -> dict[str, Any]:
         raise ValueError("gold must map every query ID to relevance IDs")
     if "oracles" in fixture:
         oracles = fixture["oracles"]
-        if not isinstance(oracles, dict) or any(
+        oracle_mode = fixture.get("oracle_mode", "ids")
+        if oracle_mode == "receipt":
+            if not isinstance(oracles, dict) or any(
+                not isinstance(operation, str)
+                or not isinstance(by_query, dict)
+                or set(by_query) != seen_queries
+                or any(not isinstance(receipt, dict) for receipt in by_query.values())
+                for operation, by_query in oracles.items()
+            ):
+                raise ValueError(
+                    "fixture receipt oracles must map operation and every query to receipt objects"
+                )
+        elif not isinstance(oracles, dict) or any(
             not isinstance(operation, str)
             or not isinstance(by_query, dict)
             or set(by_query) != seen_queries
@@ -1015,24 +1039,68 @@ def _load_fixture(binding: dict[str, str]) -> dict[str, Any]:
     return fixture
 
 
+def _expected_receipt_for_query(
+    case: dict[str, Any], fixture: dict[str, Any], query_id: str
+) -> dict[str, Any] | None:
+    """Resolve the explicit expected receipt dict for ``(case, query_id)`` if declared."""
+    op_id = case["operation_id"]
+    oracles = fixture.get("oracles")
+    if isinstance(oracles, dict):
+        by_query = oracles.get(op_id)
+        if isinstance(by_query, dict) and query_id in by_query:
+            val = by_query[query_id]
+            if isinstance(val, dict):
+                return val
+            raise ValueError(
+                "receipt oracle mode requires expected receipt dict, not ID list"
+            )
+    gold_entry = fixture.get("gold", {}).get(query_id)
+    if isinstance(gold_entry, dict):
+        receipt_by_op = gold_entry.get("receipt_by_op")
+        if isinstance(receipt_by_op, dict) and op_id in receipt_by_op:
+            expected = receipt_by_op[op_id]
+            if not isinstance(expected, dict):
+                raise ValueError("gold.receipt_by_op entry must be a receipt dict")
+            return expected
+        if "receipt" in gold_entry:
+            expected = gold_entry["receipt"]
+            if not isinstance(expected, dict):
+                raise ValueError("gold.receipt entry must be a receipt dict")
+            return expected
+    return None
+
+
 def _check_oracle(
-    case: dict[str, Any], fixture: dict[str, Any], ordered_ids: dict[str, list[str]]
+    case: dict[str, Any],
+    fixture: dict[str, Any],
+    ordered_ids: dict[str, list[str]],
+    seen_receipts: dict[str, dict[str, Any]] | None = None,
 ) -> str:
     """Verify binding correctness independently of retrieval relevance gold."""
+    if fixture.get("oracle_mode") == "receipt":
+        query_ids = [q["id"] for q in fixture["queries"]]
+        expected_receipts: dict[str, dict[str, Any]] = {}
+        for qid in query_ids:
+            expected_receipt = _expected_receipt_for_query(case, fixture, qid)
+            if expected_receipt is None:
+                if case["family"] == "latency_capacity":
+                    raise ValueError(
+                        "latency receipt case requires an explicit expected receipt oracle"
+                    )
+                return "unverified"
+            expected_receipts[qid] = expected_receipt
+        if seen_receipts is None or set(seen_receipts) != set(query_ids):
+            raise ValueError(
+                "receipt oracle verification requires observed driver receipts for every query"
+            )
+        for qid, expected_receipt in expected_receipts.items():
+            observed = seen_receipts.get(qid)
+            if not isinstance(observed, dict) or observed != expected_receipt:
+                raise ValueError("driver receipt differs from operation oracle")
+        return "verified"
+
     expected = fixture.get("oracles", {}).get(case["operation_id"])
     if expected is None:
-        if fixture.get("oracle_mode") == "receipt" and all(
-            isinstance(fixture["gold"].get(q["id"]), dict)
-            and (
-                "receipt" in fixture["gold"][q["id"]]
-                or (
-                    isinstance(fixture["gold"][q["id"]].get("receipt_by_op"), dict)
-                    and case["operation_id"] in fixture["gold"][q["id"]]["receipt_by_op"]
-                )
-            )
-            for q in fixture["queries"]
-        ):
-            return "verified"
         if case["family"] == "latency_capacity":
             raise ValueError("latency case requires an exact operation oracle")
         return "unverified"
@@ -1548,7 +1616,7 @@ def _aggregate(
     fixture: dict[str, Any],
     *,
     seed: int = 0,
-) -> tuple[dict[str, float], dict[str, list[str]]]:
+) -> tuple[dict[str, float], dict[str, list[str]], dict[str, dict[str, Any]]]:
     queries = [row["id"] for row in fixture["queries"]]
     expected_count = len(queries)
     if not samples or len(samples) % expected_count:
@@ -1663,7 +1731,7 @@ def _aggregate(
             metrics["ndcg_at_10"] = sum(discounted_gains) / len(discounted_gains)
         if negative_count:
             metrics["negative_abstention"] = abstained_count / negative_count
-    return metrics, ordered_ids
+    return metrics, ordered_ids, seen_receipts
 
 
 def _write_retrieval_evidence(
@@ -1746,6 +1814,8 @@ def _begin_cell(
         "all_samples": [],
         "setup_witnesses": [],
         "repetitions": [],
+        "executed_warmup_queries": 0,
+        "effective_warmup_per_query": plan["sampling"]["warmup_per_query"],
         "status": "complete",
         "reason": None,
     }
@@ -1824,6 +1894,14 @@ def _run_cell_repetition(state: dict[str, Any], repetition: int) -> None:
     try:
         _verify_pinned(plan, state["arm_binding"], arm)
         use_default_embedder = bool(case["arguments"].get("use_default_embedder", False))
+        is_cold_open = case["operation_id"] == "engine.open" and (
+            plan["sampling"]["cache_state"] in {"cold", "first_pass_after_populated_reopen"}
+            or use_default_embedder
+        )
+        effective_warmup_per_query = (
+            0 if is_cold_open else plan["sampling"]["warmup_per_query"]
+        )
+        state["effective_warmup_per_query"] = effective_warmup_per_query
         if case["setup"] in PARITY_SETUPS:
             database_path, setup_witness = _prepare_repetition(
                 cell_root, arm, fixture, repetition, setup=case["setup"]
@@ -1839,7 +1917,7 @@ def _run_cell_repetition(state: dict[str, Any], repetition: int) -> None:
                 fixture,
                 repetition,
                 operation_id=case["operation_id"],
-                warmup_per_query=plan["sampling"]["warmup_per_query"],
+                warmup_per_query=effective_warmup_per_query,
                 cache_state=plan["sampling"]["cache_state"],
                 use_default_embedder=use_default_embedder,
             )
@@ -1850,7 +1928,7 @@ def _run_cell_repetition(state: dict[str, Any], repetition: int) -> None:
                 rep_root / "isolated",
                 database_path,
                 fixture["queries"],
-                plan["sampling"]["warmup_per_query"],
+                effective_warmup_per_query,
                 cache_state=plan["sampling"]["cache_state"],
             )
         state["setup_witnesses"].append(setup_witness)
@@ -1867,7 +1945,7 @@ def _run_cell_repetition(state: dict[str, Any], repetition: int) -> None:
                 for key, value in case["arguments"].items()
                 if key != "query_set"
             },
-            "warmup_per_query": plan["sampling"]["warmup_per_query"],
+            "warmup_per_query": effective_warmup_per_query,
             "timeout_ms": 30000,
             "expected_native_sha256": arm["native"]["sha256"],
         }
@@ -1887,10 +1965,6 @@ def _run_cell_repetition(state: dict[str, Any], repetition: int) -> None:
             request["mcp_bin"] = arm["native"]["path"]
             request["sdk_version"] = arm["sdk_version"]
 
-        is_cold_open = case["operation_id"] == "engine.open" and (
-            plan["sampling"]["cache_state"] in {"cold", "first_pass_after_populated_reopen"}
-            or use_default_embedder
-        )
         if case["operation_id"] == "engine.open" and not is_cold_open:
             request["per_query_open"] = True
 
@@ -1969,6 +2043,7 @@ def _run_cell_repetition(state: dict[str, Any], repetition: int) -> None:
             "identity": identity,
             "effective_options": effective,
             "resources": resources,
+            "warmup_per_query": effective_warmup_per_query,
             "response_sha256": _digest(rep_root / "response.json"),
         }
         if parity:
@@ -1977,6 +2052,9 @@ def _run_cell_repetition(state: dict[str, Any], repetition: int) -> None:
                 state, database_path, case, observed, rep_root
             )
         state["repetitions"].append(repetition_record)
+        state["executed_warmup_queries"] = state.get("executed_warmup_queries", 0) + (
+            len(fixture["queries"]) * effective_warmup_per_query
+        )
         state["all_samples"].extend(samples)
         _verify_pinned(plan, state["arm_binding"], arm)
     except Exception as exc:
@@ -2023,11 +2101,13 @@ def _finish_cell(state: dict[str, Any]) -> dict[str, Any]:
     oracle_status = "unverified"
     if state["status"] == "complete":
         try:
-            metrics, ordered_ids = _aggregate(
+            metrics, ordered_ids, seen_receipts = _aggregate(
                 case, state["all_samples"], fixture, seed=plan["sampling"]["seed"]
             )
             oracle_status = (
-                "verified" if case["setup"] in PARITY_SETUPS else _check_oracle(case, fixture, ordered_ids)
+                "verified"
+                if case["setup"] in PARITY_SETUPS
+                else _check_oracle(case, fixture, ordered_ids, seen_receipts)
             )
             metrics = _publishable_metrics(case, metrics, oracle_status)
             if case["family"] == "latency_capacity":
@@ -2085,10 +2165,11 @@ def _finish_cell(state: dict[str, Any]) -> dict[str, Any]:
         "samples": state["all_samples"] if state["status"] == "complete" else [],
         "work_counts": {
             "timed_queries": len(state["all_samples"]),
-            "warmup_queries": (
+            "warmup_queries": state.get(
+                "executed_warmup_queries",
                 len(fixture["queries"])
-                * plan["sampling"]["warmup_per_query"]
-                * len(state["repetitions"])
+                * state.get("effective_warmup_per_query", plan["sampling"]["warmup_per_query"])
+                * len(state["repetitions"]),
             ),
         },
         "repetitions": state["repetitions"],
@@ -2107,6 +2188,9 @@ def _finish_cell(state: dict[str, Any]) -> dict[str, Any]:
         suite_attempt_id=state["suite_attempt_id"],
         ts=state["ts"],
         result=result,
+        effective_warmup_per_query=state.get(
+            "effective_warmup_per_query", plan["sampling"]["warmup_per_query"]
+        ),
     )
 
 
@@ -2153,6 +2237,7 @@ def _persist_cell(
     suite_attempt_id: str,
     ts: datetime,
     result: dict[str, Any],
+    effective_warmup_per_query: int | None = None,
 ) -> dict[str, Any]:
     sdk = arm["sdk"]
     cell_id = f"{case['id']}-{sdk}"
@@ -2160,7 +2245,15 @@ def _persist_cell(
     status = result["status"]
     metrics = result["metrics"]
     result_sha = _write_json(cell_root / "result.json", result)
-    resolved_sampling = {**plan["sampling"], "timeout_ms": 30000}
+    resolved_sampling = {
+        **plan["sampling"],
+        "warmup_per_query": (
+            effective_warmup_per_query
+            if effective_warmup_per_query is not None
+            else plan["sampling"]["warmup_per_query"]
+        ),
+        "timeout_ms": 30000,
+    }
     safe_config = {
         "schema_version": "sdk.receipt-config.v1",
         "program_track": plan["program_track"],

@@ -241,7 +241,17 @@ def run(
     ckpt_root = ctx.get("checkpoint_root") or (Path(artifact_root) / "checkpoints")
     storage_root = Path(ctx["checkpoint_root"]) if ctx.get("checkpoint_root") else Path(artifact_root)
     storage_root.mkdir(parents=True, exist_ok=True)
-    store = _common.CheckpointStore(ckpt_root)
+    store = _common.CheckpointStore(
+        ckpt_root,
+        identity=_common.build_checkpoint_identity(
+            adapter="mem0_track2",
+            definition=definition,
+            inputs=inputs,
+            model=client.model,
+            dry_run=client.dry_run,
+        ),
+    )
+    client.attach_checkpoint_store(store)
 
     settings = definition["settings"]
     workload = definition["workload"]
@@ -414,7 +424,14 @@ def run(
                 gold_entry = gold_map.get(q["id"], {})
                 gold_text = str(gold_entry.get("answer", ""))
                 t_judge_start = time.perf_counter_ns()
-                judged = client.judge(q["text"], ans["answer"], gold_entry, item_id=item_id)
+                judged = client.judge(
+                    q["text"],
+                    ans["answer"],
+                    gold_entry,
+                    item_id=item_id,
+                    evidence=evidence,
+                    cited_ids=ans["cited_ids"],
+                )
                 judge_ms = (time.perf_counter_ns() - t_judge_start) / 1_000_000.0
             except _common.BudgetExceededError as exc:
                 return _write_blocked_summary(str(exc), store.totals())

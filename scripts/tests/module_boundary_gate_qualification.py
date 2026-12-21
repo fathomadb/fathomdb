@@ -95,7 +95,9 @@ case("lexical-use", "forbidden cycle reader_pool <-> search graph=item",
      ("reader_pool.rs", "pub(crate) fn recovery_lexical_pool() { crate::search::recovery_lexical_out(); }"))
 # Platform selection and deliberate unsupported forms are parser checks, not
 # falsely claimed active host compilations.
-case("cfg-nonlinux", "forbidden dependency read -> reader_pool configuration=default-nonlinux",
+case("cfg-nonlinux-macos", "forbidden dependency read -> reader_pool configuration=default-macos",
+     ("read.rs", '#[cfg(not(target_os = "linux"))] use crate::reader_pool as recovery_nonlinux;'), kind="parser")
+case("cfg-nonlinux-windows", "forbidden dependency read -> reader_pool configuration=default-windows",
      ("read.rs", '#[cfg(not(target_os = "linux"))] use crate::reader_pool as recovery_nonlinux;'), kind="parser")
 case("cfg-release", "forbidden dependency read -> reader_pool configuration=default-linux-release",
      ("read.rs", '#[cfg(not(debug_assertions))] use crate::reader_pool as recovery_release;'), kind="parser")

@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
+import re
 import subprocess
 import sys
 from typing import Any
@@ -13,6 +15,21 @@ from typing import Any
 
 class StateError(ValueError):
     """The selected release state cannot authorize preflight."""
+
+
+def parse_slice_id(raw: object) -> int | float:
+    """Parse an integer or dotted fractional slice id (e.g. 58 or 58.5)."""
+    if isinstance(raw, bool):
+        raise StateError("--expect-closed must be a numeric slice id")
+    text = str(raw).strip()
+    if not re.fullmatch(r"\d+(?:\.\d+)?", text):
+        raise StateError("--expect-closed must be a numeric slice id")
+    if "." in text:
+        value = float(text)
+        if not math.isfinite(value):
+            raise StateError("--expect-closed must be a numeric slice id")
+        return int(value) if value.is_integer() else value
+    return int(text)
 
 
 def git(repo_root: Path, *args: str) -> str:
@@ -163,17 +180,17 @@ def validate_state(
 
     dependency_sha: str | None = None
     if expect_closed is not None:
-        try:
-            wanted = int(str(expect_closed))
-        except ValueError as exc:
-            raise StateError("--expect-closed must be an integer slice id") from exc
+        wanted = parse_slice_id(expect_closed)
         ladder = state.get("ladder")
         if not isinstance(ladder, list):
             raise StateError("state ladder must be an array")
         matches = [
             item
             for item in ladder
-            if isinstance(item, dict) and item.get("slice") == wanted
+            if isinstance(item, dict)
+            and not isinstance(item.get("slice"), bool)
+            and isinstance(item.get("slice"), (int, float))
+            and item.get("slice") == wanted
         ]
         if len(matches) != 1:
             raise StateError(f"dependency Slice {wanted} must have exactly one ladder entry")

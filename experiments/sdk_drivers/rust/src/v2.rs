@@ -1028,8 +1028,9 @@ fn open_options_for_v2(request: &RunRequestV2) -> Result<OpenOptions, String> {
     let scope_policy = parse_scope_policy(request.scope_policy.as_ref())?;
     let use_default_embedder =
         request.arguments.get("use_default_embedder").and_then(Value::as_bool).unwrap_or(false);
-    Ok(OpenOptions { use_default_embedder, ..OpenOptions::default() }
-        .with_scope_policy(scope_policy))
+    let mut open_options = OpenOptions::default();
+    open_options.use_default_embedder = use_default_embedder;
+    Ok(open_options.with_scope_policy(scope_policy))
 }
 
 fn execute_mutating_op_on_engine(

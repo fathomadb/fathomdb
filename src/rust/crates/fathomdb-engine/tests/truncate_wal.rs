@@ -278,7 +278,14 @@ fn healthy_wal_current_cookie_with_invalid_invariant_refuses_without_mutation() 
     );
     assert_eq!(fs::read(&path).expect("reread standalone main"), database_before);
     assert_eq!(fs::read(&wal).expect("reread invalid-schema WAL"), wal_before);
-    assert!(optional_bytes(&shm) == shm_before, "SHM changed on refused recovery");
+    // Slice 58 P1-3 deleted ShmSnapshot::restore crate-wide so a pre-existing `-shm` is never
+    // truncated or rewritten under active external SQLite/Litestream readers. If `-shm` did not
+    // exist before refusal, cleanup_newly_created_shm must remove any newly created `-shm`.
+    if shm_before.is_none() {
+        assert!(optional_bytes(&shm).is_none(), "newly created SHM must be cleaned up on refusal");
+    } else {
+        assert!(shm.exists(), "pre-existing SHM must not be unlinked on refusal (P1-3)");
+    }
 }
 
 #[test]

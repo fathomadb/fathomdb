@@ -47,8 +47,11 @@ EXPECTED_RAW_OPENS = Counter({
     # Per-call private property FTS corpus: no database path or persistent-store role.
     # Exact owner, constructor, empty arguments and count; file opens remain forbidden.
     ("search.rs", "open_historical_property_corpus", "open_in_memory", ""): 1,
+    # 0.8.38 Slice 58-b: scratch in-memory FTS5 tokenizer for open_readonly BM25F query parsing.
+    ("search/bm25f.rs", "new", "open_in_memory", ""): 1,
     ("connection_runtime.rs", "open_managed_connection", "open", "path"): 1,
     ("connection_runtime.rs", "open_managed_readonly_connection", "open_with_flags", "uri," + RO_FLAGS): 1,
+    ("open.rs", "read_sqlite_header_user_version", "open_with_flags", "immutable_uri(path)," + RO_FLAGS): 1,
     ("open.rs", "read_effective_schema_version", "open_with_flags", "read_only_sqlite_uri(path)," + RO_FLAGS): 1,
     ("open.rs", "read_immutable_schema_version", "open_with_flags", "immutable_uri(path)," + RO_FLAGS): 1,
     # Pre-runtime persisted-policy probe: read-only URI + query_only, local RAII scope,
@@ -57,15 +60,14 @@ EXPECTED_RAW_OPENS = Counter({
     # Slice 103 shares WAL admission across truncate and owed-erasure recovery.
     ("operator/data_plane.rs", "open_recovery_connection", "open_with_flags", "immutable_sqlite_uri(&canonical_path)," + RO_FLAGS): 1,
     ("operator/data_plane.rs", "open_recovery_connection", "open_with_flags", "sqlite_uri(&canonical_path,\"mode=rw\"),rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE|rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX|rusqlite::OpenFlags::SQLITE_OPEN_URI,"): 1,
-    ("operator/data_plane.rs", "validate_effective_recovery_schema", "open_with_flags", "read_only_sqlite_uri(path)," + RO_FLAGS): 1,
+    ("operator/data_plane.rs", "validate_effective_recovery_schema", "open_with_flags", "uri," + RO_FLAGS): 1,
     ("operator/data_plane.rs", "inspect_data_plane_integrity", "open_with_flags", "immutable_sqlite_uri(&canonical_path),OpenFlags::SQLITE_OPEN_READ_ONLY|OpenFlags::SQLITE_OPEN_NO_MUTEX|OpenFlags::SQLITE_OPEN_URI,"): 1,
     ("operator/data_plane.rs", "inspect_data_plane_integrity", "open_with_flags", "read_only_sqlite_uri(&canonical_path),OpenFlags::SQLITE_OPEN_READ_ONLY|OpenFlags::SQLITE_OPEN_NO_MUTEX|OpenFlags::SQLITE_OPEN_URI,"): 1,
     # 0.8.34 Slice 20 un-gated offline Schema 37..=39 -> 40 migration runner (read-only preflights, history probe, restore verify, and exclusive-locked upgrade connection).
     ("migration_runner.rs", "restore_migration_backup", "open_with_flags", "immutable_uri(&part_path)," + RO_FLAGS): 1,
     ("migration_runner.rs", "read_migration_history", "open_with_flags", "read_only_sqlite_uri(&canonical_db)," + RO_FLAGS): 1,
     ("migration_runner.rs", "read_migration_history", "open_with_flags", "immutable_uri(&canonical_db)," + RO_FLAGS): 1,
-    ("migration_runner.rs", "run_stage2_readonly_preflights", "open_with_flags", "immutable_uri(canonical_path)," + RO_FLAGS): 1,
-    ("migration_runner.rs", "run_stage2_readonly_preflights", "open_with_flags", "read_only_sqlite_uri(canonical_path)," + RO_FLAGS): 1,
+    ("migration_runner.rs", "run_stage2_readonly_preflights", "open_with_flags", "uri," + RO_FLAGS): 1,
     ("migration_runner.rs", "open_hardened_rw_connection", "open_with_flags", "sqlite_uri(canonical_path,\"mode=rw\"),rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE|rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX|rusqlite::OpenFlags::SQLITE_OPEN_URI,"): 1,
     # 0.8.34 Slice 30 streaming logical export/import v2 (read-only export snapshot + exclusive-locked staged import target).
     ("logical_export_v2.rs", "export_under_lock", "open_with_flags", "read_only_sqlite_uri(canonical_db)," + RO_FLAGS): 1,
@@ -74,7 +76,7 @@ EXPECTED_RAW_OPENS = Counter({
     # 0.8.34 Slice 40 Day-2 ops (hot backup immutable verify, verify-export immutable verify, offline compact preflight + RW).
     ("day2_ops.rs", "verify_backup_part_integrity", "open_with_flags", "immutable_uri(part_path)," + RO_FLAGS): 1,
     ("day2_ops.rs", "verify_export_file", "open_with_flags", "immutable_uri(&sqlite_probe_path)," + RO_FLAGS): 1,
-    ("day2_ops.rs", "compact_offline", "open_with_flags", "read_only_sqlite_uri(&canonical_path)," + RO_FLAGS): 1,
+    ("day2_ops.rs", "compact_offline", "open_with_flags", "uri," + RO_FLAGS): 1,
     ("day2_ops.rs", "compact_offline", "open_with_flags", "sqlite_uri(&canonical_path,\"mode=rw\"),rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE|rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX|rusqlite::OpenFlags::SQLITE_OPEN_URI,"): 1,
 })
 

@@ -88,7 +88,7 @@
       "topic": "explicit-maintenance-erasure",
       "role": "contract",
       "owner": "dev/design/explicit-maintenance-erasure/contract.md",
-      "release": "current:0.8.28",
+      "release": "current:0.8.38",
       "successor": null
     },
     {
@@ -97,7 +97,7 @@
       "topic": "explicit-maintenance-erasure",
       "role": "production-design",
       "owner": "dev/design/explicit-maintenance-erasure/contract.md",
-      "release": "current:0.8.28",
+      "release": "current:0.8.38",
       "successor": null
     },
     {
@@ -106,7 +106,7 @@
       "topic": "data-plane",
       "role": "architecture",
       "owner": "dev/design/fathomdb-data-plane-architecture-v2.md",
-      "release": "current:0.8.37",
+      "release": "current:0.8.38",
       "successor": null
     },
     {
@@ -142,7 +142,7 @@
       "topic": "mcp-adapter-design",
       "role": "design",
       "owner": "dev/design/mcp-adapter/design.md",
-      "release": "current:0.8.37",
+      "release": "current:0.8.38",
       "successor": null
     },
     {
@@ -151,7 +151,7 @@
       "topic": "mcp-adapter-requirements",
       "role": "requirements",
       "owner": "dev/design/mcp-adapter/requirements.md",
-      "release": "current:0.8.37",
+      "release": "current:0.8.38",
       "successor": null
     },
     {

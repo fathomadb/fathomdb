@@ -6,9 +6,9 @@ AArch64/glibc, macOS x64/arm64, and Windows x64. See the
 
 ## Where to go
 
-- [0.8.37 release notes](../release-notes/0.8.37.md) — release changes,
-  compatibility boundaries, and schema migration guidance (newest published
-  release: `0.8.37`).
+- [0.8.38 release notes](../release-notes/0.8.38.md) — prepared `0.8.38`
+  changes (publication pending), compatibility boundaries, and schema migration
+  guidance (newest published release: `0.8.37`).
 
 - [Quickstart](quickstart.md) — install, open, write, search,
   counters, close, exit. ~5 minutes.
@@ -16,9 +16,9 @@ AArch64/glibc, macOS x64/arm64, and Windows x64. See the
 - [Install — TypeScript / Node.js](../install/typescript.md)
 - [Install — Rust](../install/rust.md)
 
-## Release 0.8.37 surface
+## Release 0.8.38 surface
 
-> **Release 0.8.37, pre-1.0 beta.**
+> **Release 0.8.38 target (publication pending; newest published release: `0.8.37`), pre-1.0 beta.**
 >
 > **Single-scope default:** By default a FathomDB database is **single-scope /
 > single-agent** (one agent per database, `scope = ""`, using the default
@@ -32,8 +32,11 @@ names and the same governed operation membership. The separate Rust facade
 exposes lower-level inherent methods and re-exported types:
 
 - **Core** — `Engine.open` (with optional `scope_policy` / `scopePolicy` to opt
-  into multi-agent scope isolation over the single-scope default), `write`,
-  `search`, `close`, `admin.configure`.
+  into multi-agent scope isolation over the single-scope default and opt-in
+  `wal_replication_mode` / `walReplicationMode` for Stage 1 external WAL
+  replication), cross-process `Engine.open_readonly` / `Engine.openReadonly`
+  (mutation-free reader coexistence via `<db>.rlock`), `write`, `search`,
+  `close`, `admin.configure`.
 - **Model lifetime** — standalone `release_models` / `releaseModels` releases
   CLS and cross-encoder caches; engine-owned providers close with their engine.
 - **Retrieval** — `search` (hybrid FTS5 + vector, RRF-fused, optional
@@ -124,7 +127,7 @@ surface. Rust users can also consume the lower-level `fathomdb` facade crate. Th
   production engine admission selects the pinned built-in default or none.
 - **No default automatic upgrades on `Engine.open`.** By default, a non-empty
   database must already have the compiled schema version (**41** Path A in
-  `0.8.36`/`0.8.37`; **40** in `0.8.35`; `39` in `0.8.32`); upgrade committed
+  `0.8.36`–`0.8.38`; **40** in `0.8.35`; `39` in `0.8.32`); upgrade committed
   pre-Schema-`41` (`37..=40`) `vec0` stores to Schema `41` offline with
   `fathomdb migrate --backup-dir <dir> <db_path>` (under `ADR-0.8.36` `H2`,
   opt-in SDK `Engine.open(..., migrate=True, migrate_backup_dir=...)` refuses

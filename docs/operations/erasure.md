@@ -203,7 +203,7 @@ specific caller source.
 
 ## Schedule an explicit maintenance window
 
-New format-41 stores (`0.8.36`/`0.8.37`; format-40 in `0.8.34`/`0.8.35`, format-39 in `0.8.32`) can opt
+New format-41 stores (`0.8.36`–`0.8.38`; format-40 in `0.8.34`/`0.8.35`, format-39 in `0.8.32`) can opt
 into persisted explicit maintenance:
 
 ```python
@@ -240,6 +240,11 @@ Authenticated original-sink reattachment is available through
 `window.reattach_original_erasure_sink(ticket, path)`; it never registers a replacement.
 Handle close/drop releases temporary ownership but cannot forgive durable debt.
 Explicit reopen preserves policy/fences and performs no autonomous cleanup.
+Under `0.8.38` `WalReplicationMode::ExternalLitestream` (`ADR #109`), direct
+online erasure and `ExplicitMaintenance` physical completion reconcile
+fail-closed so deleted bytes cannot linger un-truncated in an externally
+replicated `-wal`; follow the `ExplicitMaintenance` `TRUNCATE` handoff before
+resuming external WAL replication and purge downstream replicas separately.
 
 Autonomous remains the default. Direct online erase/purge under explicit policy
 refuses `maintenance_required`; use the window's selected ticket. Quiescent

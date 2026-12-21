@@ -3,13 +3,13 @@ title: FathomDB data-plane architecture v2
 status: ACTIVE
 architecture_version: 2.2
 implementation_status: active source authority for the integrated profile
-target_release: 0.8.37
+target_release: 0.8.38
 baseline: dev/design/fathomdb-data-plane-architecture-v1.md
 approval_status: APPROVED
 approved_by: 0.8.25 Slice 6 HITL seq-272..274
 activation_gate: 0.8.25 Slice 7 S7-07 GREEN
 activated_on: 2026-09-02
-last_reconciled: 2026-12-14 0.8.37 Slice 70 reconciliation (14 workspace members, Schema 41 Path A live, 40 TABLE_MANIFEST tables, 20 vis-trigger tables / 60 triggers, 63 governed ops / 105 allowlist, 49 error classes, 61 facade types, O8/O1 CE, 40A evidence pack, O4 bounded grouping, S50 precomputed query input)
+last_reconciled: 2026-12-21 0.8.38 Slice 60 reconciliation (14 workspace members, Schema 41 Path A live, 40 TABLE_MANIFEST tables, 20 vis-trigger tables / 60 triggers, 64 governed ops / 107 allowlist, 50 error classes, 63 facade types, ADR #108 open_readonly & dual-lockfile coexistence, ADR #109 Stage 1 replication & coordinated WAL checkpoints, Inspector 0.8.38 parity, Slice 58 seq-451 remediations)
 ---
 
 # FathomDB data-plane architecture v2
@@ -46,10 +46,11 @@ The current Rust workspace has **fourteen** members: `fathomdb`, `fathomdb-sdk`,
 the publishable `fathomdb-mcp` binary, the internal `fathomdb-tc5-benchmark`, and
 `fathomdb-inspector` (`src/inspector/`). The dedicated
 Rust application SDK is a peer of the Python and TypeScript SDKs, with the
-63 live governed operation endpoints (`105` allowlist members in
+64 live governed operation endpoints (`107` allowlist members in
 `scripts/governed-surface-pin.json`, `5` core, `5` `recovery_denylist`, `2`
-`runtime_controls`, `49` shared error classes, and `61` governed `fathomdb`
-facade types) across `Engine` (including hot `backup`, bounded `compact` per
+`runtime_controls`, `50` shared error classes, and `63` governed `fathomdb`
+facade types) across `Engine` (including cross-process `open_readonly` per
+`ADR-0.8.38 #108`, hot `backup`, bounded `compact` per
 `ADR-0.8.34 #104`, and batch `erase_sources`), `read`, `graph`, `admin`, and
 package-level helpers (`rerank`, `pack_context`, `pack_evidence`,
 `map_ce_winner_to_evidence`). The standalone `embed_batch_cls` and explicit `release_models` operations
@@ -633,3 +634,46 @@ and activation evidence remain in their release plans and Git history.
   answer-quality `UNAVAILABLE`, `60B-2` primary `win_4` `INCONCLUSIVE` /
   diagnostic `win_2` `PASS`, `60C` `UNMET`, `60D` `UNAVAILABLE` /
   `NO_GO_FOR_0_8_37_PRODUCTION_INTEGRATION`) with zero product code modified.
+
+## 0.8.38 data-plane additions
+
+- **Cross-process `Engine::open_readonly` & dual-lockfile coexistence (`ADR #108`,
+  Slices 20 & 30):** Introduces `<db>.rlock` (never unlinked; shared reader lock
+  vs. exclusive bootstrap and offline maintenance `.lock -> .rlock`) alongside
+  exclusive writer `<db>.lock` across Linux, macOS, and Windows while preserving
+  writer-vs-writer `DatabaseLocked` exclusion and `AC-024b` byte-identity.
+  `Engine::open_readonly` / `openReadonly` runs strictly mutation-free (with
+  `0555` read-only directory `immutable=1` fallback and exhaustive
+  `require_writable()` enforcement returning `EngineError::ReadOnly` /
+  `ErrorKind::ReadOnly`), expanding the governed surface to `64` live operations
+  / `107` allowlist members / `50` shared error classes / `63` `fathomdb` facade
+  types (`+EngineStatus`, `+WalReplicationMode`). Live out-of-process CLI
+  `doctor safe-export` and read-only `doctor` verbs plus read-only `fathomdb-mcp`
+  (`SC-10`/`SC-11` fail-closed telemetry guard) coexist concurrently with a live
+  writer while offline exclusive verbs retain `.lock -> .rlock` exit `71`.
+- **Stage 1 single-writer replication & GDPR reconciliation (`ADR #109`, Slice 40):**
+  Formalizes Path B (`Engine::backup` via `VACUUM INTO` + `.sha256` sidecar +
+  `doctor verify-export`) and adds opt-in Path A
+  `WalReplicationMode::ExternalLitestream` (`SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = 0`,
+  universal `PRAGMA wal_autocheckpoint = 0` on primary writer and runtime workers,
+  fail-closed `ExplicitMaintenance` GDPR physical-erasure enforcement preventing
+  silent `-wal` bypass, and lightweight `stat("-wal")` health gauge on
+  `Engine::status`).
+- **Coordinated WAL checkpoint bounds (`ADR #109`, Slice 50):** Sets explicit
+  `PRAGMA wal_autocheckpoint = 1000` in default `Local` mode and runs
+  coordinated post-`drain()` and outer-loop bulk-ingest WAL checkpoints
+  (non-blocking `PASSIVE` + unpinned-only `busy_timeout(0)` `RESTART`), bounding
+  steady-state `-wal` growth safely under concurrent `open_readonly` readers and
+  suppressing autonomous checkpoints under `WalReplicationMode::ExternalLitestream`.
+- **Inspector `0.8.38` parity (Slice 58-b / `58.5`):** Brings `fathomdb-inspector`
+  (`0.3.0`, targeting FathomDB `0.8.38` / Schema `41`) to full `open_readonly`
+  live-writer and `0555`/snapshot coexistence, removes raw-FD SQLite header
+  probing, surfaces WAL health telemetry in API/UI, distinguishes live backup
+  from fail-closed offline export, and routes `bm25f_search` tokenization on
+  `open_readonly` through an in-memory scratch connection.
+- **Slice 58 pre-qualification remediations (`seq-451`):** Remediates `28/28`
+  independent multi-reviewer and incoming `0.8.35`–`0.8.37` audit findings
+  (including POSIX lock-drop hardening, immutable-fallback lifetime exclusion,
+  SHM restore vs. Litestream safety, MCP `SC-06` canonicalization, live `4/4`
+  QEMU/KVM `dm-flakey` mid-`INFLIGHT` + `RESTART` power-loss proof, and the
+  `docs/benchmarks/index.md` Track 3 hold notice preserved verbatim).

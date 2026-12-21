@@ -3,7 +3,7 @@ title: Inspector engineering documentation
 date: 2026-12-14
 product: FathomDB Inspector
 target_release: 0.3.0
-desc: Entry map and ownership for the Inspector product through FathomDB 0.8.37 / Schema 41
+desc: Entry map and ownership for the Inspector product through FathomDB 0.8.38 / Schema 41
 status: ACTIVE
 ---
 
@@ -33,7 +33,7 @@ acceptance, subsystem design, and roadmap. Public usage prose belongs under
 retained in Git history.
 
 Inspector versions are independent of database release numbering. Inspector
-`0.3.0` targets FathomDB `0.8.37` (compiled Schema `41`, unchanged from `0.8.36`; `40`-table
+`0.3.0` targets FathomDB `0.8.38` (compiled Schema `41`, unchanged from `0.8.36`; `40`-table
 `TABLE_MANIFEST`-backed Path A vector admission without `sqlite-vec`, refusing
 Schema `40` and older) on native Ubuntu 24.04 (`glibc 2.39`, `D4 = B`) with
 Chromium and bundled SQLite. It carries forward outside-`body` node/edge

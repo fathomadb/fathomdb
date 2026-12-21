@@ -31,13 +31,17 @@ fathomdb-mcp --config ./mcp-config.json --check-config
 
 ## Security posture
 
-- **Read-only by default (`allow_writes: false`):** Read-only profiles expose
-  exactly 7 tools (`list_stores`, `use_store`, `orient`, `search`, `fetch`,
-  `expand`, `feedback`) with bounded frozen-evidence retrieval.
+- **Read-only by default (`allow_writes: false`):** Read-only profiles open
+  stores via live cross-process `Engine::open_readonly` (shared `<db>.rlock` or
+  `0555` `immutable=1`) so they coexist concurrently alongside an active writer
+  process, expose exactly 7 tools (`list_stores`, `use_store`, `orient`,
+  `search`, `fetch`, `expand`, `feedback`) with bounded frozen-evidence
+  retrieval, and enforce fail-closed telemetry isolation (`SC-11`).
 - **Opt-in scoped writes:** Enabling writes requires both per-store
   `allow_writes: true` and an explicit non-empty writable caller `scope`
   policy. Write-enabled profiles expose 9 tools (adding `actuate` and
-  `put_latest_state`). Auto-discovered `roots` directories are always strictly
+  `put_latest_state`), optionally configure per-store `sync_mode` and
+  `wal_replication_mode`. Auto-discovered `roots` directories are always strictly
   read-only.
 - **Stdio channel purity:** `stdout` carries MCP JSON-RPC frames only; all
   diagnostics go to `stderr`.
@@ -51,7 +55,7 @@ fathomdb-mcp --config ./mcp-config.json --check-config
 | --- | --- |
 | `0` | Normal shutdown (`stdin` closed) or valid `--check-config` |
 | `1` | Startup or MCP handshake protocol failure |
-| `2` | Invalid CLI arguments or configuration conflict (`SC-01`–`SC-10`) |
+| `2` | Invalid CLI arguments or configuration conflict (`SC-01`–`SC-11`) |
 
 ## License
 

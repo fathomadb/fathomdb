@@ -1,10 +1,10 @@
 # Python API
 
 Module: `fathomdb`. Authoritative spec:
-[`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.37/dev/interfaces/python.md).
+[`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/dev/interfaces/python.md).
 
-> **Release 0.8.37, pre-1.0 beta.**
-> Published on PyPI (newest published release: `0.8.37`).
+> **Release 0.8.38 target (publication pending), pre-1.0 beta.**
+> Release **0.8.37** is the current published release on PyPI (newest published release: `0.8.37`).
 
 ## Representative top-level imports
 
@@ -1179,7 +1179,7 @@ raise `WriteValidationError` and cross-scope evidence tokens raise
 - [Config knobs](config.md)
 - [Errors](errors.md)
 - [Erasure](../operations/erasure.md)
-- Locked spec: [`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.37/dev/interfaces/python.md)
+- Locked spec: [`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/dev/interfaces/python.md)
 
 ## 0.8.37 retrieval, evidence helpers, bounded grouping, and precomputed query vectors
 
@@ -1268,3 +1268,20 @@ outside `1.0 ± 1e-4` raise `InvalidArgumentError`; `-0.0` canonicalizes to
 option/`query_vector` validation, and profile identity checks compatibility only
 (not cryptographic provenance). Excluded from `search_text_only`,
 `search_projected_text`, `graph.search_expand`, and `search_expand_frozen`.
+
+## 0.8.38 cross-process read-only coexistence, Stage 1 replication & WAL checkpointing
+
+- **`Engine.open_readonly(path, ...)` (`64` governed operations):** Opens an
+  existing database mutation-free using never-unlinked shared `<db>.rlock` so
+  readers coexist concurrently with a live writer process (`<db>.lock`), falling
+  back to SQLite `immutable=1` in `0555` read-only directories. Any mutating,
+  admin, or write-side call raises `fathomdb.errors.ReadOnlyError` (`50` shared
+  error classes).
+- **Stage 1 replication (`EngineConfig(wal_replication_mode=...)`):** Accepts
+  `"local"` (default; sets `PRAGMA wal_autocheckpoint = 1000` and runs
+  coordinated post-`drain()` / bulk-ingest checkpoints without blocking
+  concurrent `open_readonly` readers) or `"external_litestream"` (disables
+  autonomous checkpoints with `wal_autocheckpoint = 0` and
+  `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = 0`, reconciles fail-closed with
+  `ExplicitMaintenance` GDPR physical erasure, and exposes lightweight
+  `stat("-wal")` health telemetry via `engine.status()`).

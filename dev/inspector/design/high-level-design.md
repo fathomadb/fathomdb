@@ -3,20 +3,20 @@ title: FathomDB Inspector — high-level design
 date: 2026-12-14
 product: FathomDB Inspector
 target_release: 0.3.0
-desc: Inspector-owned composition, operation contracts, capability evidence and evolution boundaries through FathomDB 0.8.37 / Schema 41
+desc: Inspector-owned composition, operation contracts, capability evidence and evolution boundaries through FathomDB 0.8.38 / Schema 41
 status: ACTIVE
 blast_radius: Inspector-owned composition and feature handoffs; dependency source remains unchanged
 ---
 
 # FathomDB Inspector — high-level design
 
-Current delivery scope is Inspector `0.3.0` targeting FathomDB `0.8.37`
-(compiled Schema `41`, unchanged from `0.8.36` Path A packed-BLOB vector storage without `sqlite-vec`).
+Current delivery scope is Inspector `0.3.0` targeting FathomDB `0.8.38`
+(compiled Schema `41`, unchanged from `0.8.36` Path A packed-BLOB vector storage without `sqlite-vec`, with `0.8.38` `Engine::open_readonly` live-writer/snapshot coexistence and WAL health telemetry).
 Original v0.1/0.2.0 mandatory obligations and qualification baselines carry
 forward unchanged; historical source/design baselines and V01 identifiers
 retain their meaning.
 
-## Current 0.3.0 / FathomDB 0.8.37 execution and release design
+## Current 0.3.0 / FathomDB 0.8.38 execution and release design
 
 Inspector builds on the completed `0.2.0` / `0.2.1` record, lexical, vector,
 graph, provenance, and A/B comparison foundation, carrying forward:
@@ -68,7 +68,7 @@ unavailable/not-applicable, not an architecture blocker. See the
 Historical baselines progressed from S16 (`0.8.27` / Schema `34`) through
 `0.2.0` (`0.8.29` / Schema `37`), `0.2.1` (`0.8.30` / Schema `37`), `0.3.0`
 (`0.8.31` / Schema `38`), `0.8.32` (Schema `39`), and `0.8.34`/`0.8.35`
-(Schema `40`). The current composition targets FathomDB `0.8.37` (compiled
+(Schema `40`). The current composition targets FathomDB `0.8.38` (compiled
 Schema `41`, unchanged from `0.8.36` `40`-table `TABLE_MANIFEST` Path A vector storage) with the
 workspace's locked Rust `1.95` dependency pins. It admits format `41` only and
 refuses Schema `40` and older without mutating files. Use exact format-`41`
@@ -870,7 +870,7 @@ retain their original strict global invalidation behavior.
 
 Historical `0.2.0` (Slice 70) built an Ubuntu 22.04 / `glibc 2.35` artifact
 (`GLIBC <= 2.34`) using X11 `Alt+F4` window close. Starting with `0.2.1` and
-carried forward through `0.3.0` / FathomDB `0.8.37`, Inspector adopts `D4 = B`:
+carried forward through `0.3.0` / FathomDB `0.8.38`, Inspector adopts `D4 = B`:
 native Ubuntu 24.04 (`glibc 2.39`) Linux x86_64 userland, kernel
 `7.0.0-43-generic` (Landlock ABI `>= 3`), Chromium `156.0.8078.4` with normal
 Chromium sandbox, bundled SQLite (zero `sqlite-vec`, GTK4/WebKitGTK, Docker,

@@ -1,6 +1,6 @@
 # Concepts
 
-Mental model for FathomDB **0.8.37** (newest published release: `0.8.37`). Detailed treatment lives in internal
+Mental model for FathomDB **0.8.38** (publication pending; newest published release: `0.8.37`). Detailed treatment lives in internal
 design docs under
 [`dev/design/`](https://github.com/fathomadb/fathomdb/tree/main/dev/design);
 this page is the consumer-facing overview.
@@ -15,7 +15,7 @@ open → write / search / admin.configure / instrumentation → close → proces
    at `path`. The handle owns the primary SQLite connection, the reader pool with
    thread-affine workers, the scheduler, the op-store, and the
    embedder pool. A missing or zero-length database is initialized at schema
-   **41** in `0.8.36`/`0.8.37` (`40` in `0.8.34`/`0.8.35`; `39` in `0.8.32`) with
+   **41** in `0.8.36`–`0.8.38` (`40` in `0.8.34`/`0.8.35`; `39` in `0.8.32`) with
    `PRAGMA auto_vacuum = INCREMENTAL` (existing Schema 37–40 databases upgraded
    in place retain `PRAGMA auto_vacuum = NONE` until rebuilt via
    `fathomdb export` / `import`). By default (`CurrentOnly`), a non-empty
@@ -35,7 +35,9 @@ open → write / search / admin.configure / instrumentation → close → proces
    mutates nor promises a separately opened read-only SQLite mode.
 3. **Close** — `engine.close()` shuts down the projection scheduler and reader workers,
    releases SQLite handles, and releases the on-disk lock (symlink/reparse-point
-   `.lock` sidecars are refused before acquisition since `0.8.36`).
+   `.lock`/`.rlock` sidecars are refused before acquisition; `<db>.rlock` is
+   never unlinked so concurrent `Engine.open_readonly` / `openReadonly` processes
+   can coexist safely across Linux, macOS, and Windows per `ADR #108`).
    Idempotent.
    Closing an Engine does not release process CLS/cross-encoder caches. Use
    [`release_models` / `releaseModels`](../embedder.md#release-module-models)
@@ -49,7 +51,14 @@ open → write / search / admin.configure / instrumentation → close → proces
 
 The **core** five, present in every binding:
 
-- `Engine.open(path, **config)` — open or create a DB.
+- `Engine.open(path, **config)` — open or create a writable DB (exclusive
+  `<db>.lock`), with opt-in `wal_replication_mode` (`"local"` default with
+  coordinated post-`drain()` / bulk-ingest checkpoints, or
+  `"external_litestream"` for Stage 1 external WAL replication).
+- `Engine.open_readonly(path, **config)` / `Engine.openReadonly(path, config)`
+  — open a mutation-free cross-process reader handle (shared `<db>.rlock`,
+  falling back to SQLite `immutable=1` in `0555` read-only directories; any
+  mutating call fails closed with `ReadOnlyError` / `ErrorKind::ReadOnly`).
 - `engine.write(batch)` — enqueue canonical rows.
 - `engine.search(query)` — hybrid retrieval (FTS5 + vector).
 - `engine.close()` — release resources.

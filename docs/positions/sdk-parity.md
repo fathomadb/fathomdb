@@ -1,9 +1,10 @@
 # SDK Parity
 
 Python, TypeScript, and Rust (`fathomdb-sdk`) share the high-level application
-operation surface (**`63`** governed ops / `49` shared error classes in
-`0.8.37`, adding `pack_evidence` and `map_ce_winner_to_evidence` over
-`0.8.36`'s `61` ops, `0.8.34`'s `60` ops, and `0.8.32`'s `58` ops).
+operation surface (**`64`** governed ops / `50` shared error classes in
+`0.8.38`, adding `open_readonly` / `openReadonly` and `ReadOnly` over
+`0.8.37`'s `63` ops, `0.8.36`'s `61` ops, `0.8.34`'s `60` ops, and `0.8.32`'s
+`58` ops).
 The CLI remains a separate operator surface.
 
 ## Shared behavior
@@ -19,9 +20,9 @@ The SDKs provide:
   `read.get_many` / `read.getMany` and `erase_source` / `eraseSource`;
 - equivalent error categories and structured payloads: Python uses
   `EngineError` subclasses, TypeScript uses `FathomDbError` subclasses, and
-  Rust uses one `Error` with an `ErrorKind` for each category. Release `0.8.37`
-  retains the `49` total shared error classes (`base + 48 leaf`), including the
-  three typed CUDA allocator and context errors, `ScopeViolation`,
+  Rust uses one `Error` with an `ErrorKind` for each category. Release `0.8.38`
+  exposes `50` total shared error classes (`base + 49 leaf`), adding `ReadOnly`
+  alongside the three typed CUDA allocator and context errors, `ScopeViolation`,
   `DatabaseNotFound`, and typed `MigrationError` attributes
   (`schema_version_before`, `schema_version_current`, `step_id`);
 - equivalent result shapes, including typed `SearchHit.id`.

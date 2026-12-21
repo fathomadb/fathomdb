@@ -1,10 +1,12 @@
 # MCP Server Reference (`fathomdb-mcp`)
 
-> **Release 0.8.37, pre-1.0 beta.**
-> Published across crates.io, PyPI, and GitHub Releases (newest published release:
-> `0.8.37`). `fathomdb-mcp` opens stores strictly `CurrentOnly` (no automatic
-> migration; upgrade legacy pre-Schema-`41` stores offline via
-> `fathomdb migrate`).
+> **Release 0.8.38 target (publication pending), pre-1.0 beta.**
+> Release **0.8.37** is the current published release across crates.io, PyPI, and
+> GitHub Releases (newest published release: `0.8.37`). `fathomdb-mcp` opens
+> stores strictly `CurrentOnly` (no automatic migration; upgrade legacy
+> pre-Schema-`41` stores offline via `fathomdb migrate`), using live
+> cross-process `Engine::open_readonly` (`<db>.rlock`) by default for read-only
+> stores (`ADR #108`).
 
 Client-facing reference for the `fathomdb-mcp` stdio server and Rust embedding
 library. The normative wire specification lives in `dev/interfaces/mcp.md`
@@ -23,7 +25,7 @@ fathomdb-mcp --config <path.json> --check-config
 | --- | --- |
 | `0` | Normal shutdown (`stdin` closed before or after `initialize`) or valid `--check-config` |
 | `1` | Startup or MCP handshake protocol failure |
-| `2` | Invalid CLI arguments or configuration / startup conflict (`SC-01`–`SC-10`) |
+| `2` | Invalid CLI arguments or configuration / startup conflict (`SC-01`–`SC-11`) |
 
 `stdout` carries MCP JSON-RPC frames exclusively; all diagnostics go to
 `stderr`. `--check-config` writes a single JSON object (`{"valid": ...}`) to
@@ -64,25 +66,27 @@ Unknown keys and the removed evaluation key `"write"` are rejected fail-closed.
 | `allow_writes` | bool | `false` | Enables `actuate` and `put_latest_state` for this store; requires writable `scope` (`SC-01`, `SC-02`). |
 | `scope` | string or `{read: string[], write?: string}` or null | `null` | Caller `ScopePolicy`. String shorthand `"alpha"` maps to `read_write(["alpha"], "alpha")` when `allow_writes: true` or `read_only(["alpha"])` when `allow_writes: false`. |
 | `sync_mode` | `"normal"` or `"full"` | omitted (`"normal"`) | WAL durability sync mode (`OpenOptions::with_sync_mode`, `ADR-0.8.32` `#101`); permitted only on write-enabled stores (`allow_writes: true`, `SC-03`; forbidden on `roots`, `SC-05`; conflicting values across canonical aliases fail under `SC-06`). |
+| `wal_replication_mode` | `"local"` or `"external_litestream"` | omitted (`"local"`) | Stage 1 WAL replication mode (`ADR #109`); permitted only on write-enabled stores (`allow_writes: true`, `SC-03`; forbidden on `roots`, `SC-05`; conflicts fail under `SC-06`/`SC-10`). |
 | `allowed_kinds` | string[] or null | `null` | Optional write-only allowlist of canonical node and edge kinds (`SC-03`). |
 | `allowed_node_kinds` | string[] or null | `null` | Optional write-only allowlist of canonical node kinds (`SC-03`). |
 | `allowed_edge_kinds` | string[] or null | `null` | Optional write-only allowlist of canonical edge kinds (`SC-03`). |
 | `allowed_collections` | string[] or null | `null` | Optional write-only allowlist of `latest_state` collections (`SC-03`). |
 
-## Fail-fast startup conflict matrix (`SC-01`–`SC-10`)
+## Fail-fast startup conflict matrix (`SC-01`–`SC-11`)
 
 | Rule | Rejected condition |
 | --- | --- |
 | `SC-01` | `allow_writes: true` with `scope` null, omitted, or empty `""` |
 | `SC-02` | `allow_writes: true` with a read-only `scope` grant (`write` omitted/null) |
-| `SC-03` | `allow_writes: false` with `scope.write`, `allowed_*`, `create: true`, or explicit `sync_mode` |
+| `SC-03` | `allow_writes: false` with `scope.write`, `allowed_*`, `create: true`, explicit `sync_mode`, or explicit `wal_replication_mode` |
 | `SC-04` | Legacy evaluation key `"write"` present |
-| `SC-05` | `roots` auto-discovery paired with write enablement (`allow_writes`, `write`, `create`, `scope`, or `sync_mode`) |
-| `SC-06` | Two store names resolving (via canonical path or symlink) to the same database file with incompatible settings (`scope`/`eager`/`create`/`sync_mode`), or any duplicate alias where either enables `allow_writes: true` |
+| `SC-05` | `roots` auto-discovery paired with write enablement (`allow_writes`, `write`, `create`, `scope`, `sync_mode`, or `wal_replication_mode`) |
+| `SC-06` | Two store names resolving (via canonical path or symlink) to the same database file with incompatible settings (`scope`/`eager`/`create`/`sync_mode`/`wal_replication_mode`), or any duplicate alias where either enables `allow_writes: true` |
 | `SC-07` | Multiple `eager: true` stores when `max_open_stores == 1` |
 | `SC-08` | Malformed or contradictory `scope` grammar (empty/duplicate tokens, wildcard `"*"`, write scope not in read scopes, control/NUL bytes, bounds exceeded) |
 | `SC-09` | Non-addressable `default_store`, `search_mode: "hybrid"` with `use_default_embedder: false`, or `run_limit_ms < call_deadline_ms` |
-| `SC-10` | Embedded `Adapter::register_engine[_with_policy]` conflicts with configured `stores[name]`, host `engine.config().scope_policy`, or host `engine.config().sync_mode.unwrap_or_default()` (`AdapterError::PolicyConflict`, leaving the host engine untouched) |
+| `SC-10` | Embedded `Adapter::register_engine[_with_policy]` conflicts with configured `stores[name]`, host `engine.config().scope_policy`, host `engine.config().sync_mode.unwrap_or_default()`, host `wal_replication_mode`, or read-only/writable handle mismatch (`AdapterError::PolicyConflict`, leaving the host engine untouched) |
+| `SC-11` | `telemetry_dir` configured alongside read-only (`open_readonly`) stores or `roots`, preventing read-only MCP instances from creating telemetry sinks or colliding with a live writer (`ADR #108`) |
 
 ## Tool surface
 

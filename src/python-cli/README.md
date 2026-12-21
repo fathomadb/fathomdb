@@ -30,7 +30,7 @@ fathomdb doctor platform --json
 
 ## Root commands
 
-- `fathomdb doctor <verb> [--json] [<db_path>]` — diagnostics, integrity checks (including resumable/unbounded `data-plane-integrity`, `compact`, `migration-history`, `verify-export`), exports, and maintenance
+- `fathomdb doctor <verb> [--json] [<db_path>]` — diagnostics, integrity checks, exports, and maintenance. Read-only `doctor` verbs — including live out-of-process `doctor safe-export`, `status` (WAL health gauge), `verify-embedder`, `trace`, `dump-*`, `orphan-provenance`, and `migration-history` — open via `Engine::open_readonly` (`<db>.rlock`) and coexist concurrently alongside an active writer process. Offline exclusive verbs (`data-plane-integrity`, `compact`, `recompute-mean`) acquire `.lock -> .rlock` exclusively and exit `71` when a writer or reader is active. `verify-export` verifies `Engine::backup` / `safe-export` snapshots.
 - `fathomdb migrate` (`--backup-dir <dir> [--allow-current]`, `--plan | --dry-run [--allow-current]`, or `--restore <backup>`) — explicit offline Schema `37..=40 -> 41` upgrade (carrying CLI-only `legacy-vec0-migrate` for pre-Schema-`41` `vec0` -> Path A cutover) with SHA-256-verified backup and full post-upgrade integrity check
 - `fathomdb export` / `fathomdb import` — streaming `fathomdb.logical-export/v2` logical export and import
 - `fathomdb recover --accept-data-loss [flags] <db_path>` — explicit lossy recovery operations

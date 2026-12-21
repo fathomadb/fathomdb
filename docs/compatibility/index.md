@@ -1,7 +1,7 @@
 # Compatibility
 
 Supported platforms, toolchains, and version-alignment policy for FathomDB
-**0.8.37** (newest published release: `0.8.37`).
+**0.8.38** (prepared on `release/0.8.38`, publication pending; newest published release: `0.8.37`).
 
 > **Pre-1.0 = beta.** FathomDB is on a pre-1.0 line. The surface may
 > change between micro releases; consult the
@@ -17,7 +17,7 @@ targets those three interpreters explicitly.
 
 ## Supported Node versions
 
-The 0.8.37 package supports Node **25.x** and **26.x** and declares
+The 0.8.38 package supports Node **25.x** and **26.x** and declares
 `engines.node = ">=25 <27"`. Target-native installed qualification covers all
 five generic native targets. Development uses Node **26.13.1** with npm
 **11.20.0**; held release and Tegra producers use Node **25.9.0** with npm
@@ -34,7 +34,7 @@ and release jobs.
 
 ## Prebuilt artifacts — five native targets
 
-⚠ **The 0.8.37 wheel and npm platform binaries target Linux
+⚠ **The 0.8.38 wheel and npm platform binaries target Linux
 `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` glibc, macOS x64 and
 arm64, and Windows x64.** Linux musl and other targets remain source-build-only.
 
@@ -66,38 +66,38 @@ same gate, not exempted from it: both numbers come from
 `scripts/check-glibc-floor-doc-truth.sh` fails if either claim on this page
 drifts from it.
 
-The `0.8.37+tegra` Python wheel and matching 0.8.37 Node addon are published
-through first-party GitHub Pages for classic Jetson Orin (newest
+The `0.8.38+tegra` Python wheel and matching 0.8.38 Node addon target
+first-party GitHub Pages for classic Jetson Orin once published (newest
 published release: `0.8.37`). Verify the exact retained
 version and digest in `scripts/release/tegra-pages-retained.json` before
-installing. Generic 0.8.37
+installing. Generic 0.8.38
 AArch64 packages remain CPU-only, including on Jetson. CUDA 13 artifact
-delivery is deferred beyond 0.8.37 (`0.8.37` retains the CUDA 12.6 + classic Jetson Orin stack).
+delivery is deferred beyond 0.8.38 (`0.8.38` retains the CUDA 12.6 + classic Jetson Orin stack).
 
-For a confirmed classic Jetson Orin only, the 0.8.37 distribution route for
-the exact `fathomdb==0.8.37+tegra` wheel is the interim first-party PEP 503
+For a confirmed classic Jetson Orin only, the 0.8.38 distribution route for
+the exact `fathomdb==0.8.38+tegra` wheel is the interim first-party PEP 503
 index. Install it only after the retained manifest lists the exact wheel and
 digest:
 
 ```bash
 python -m pip install --isolated --no-cache-dir --only-binary=:all: \
   --index-url https://fathomadb.github.io/fathomdb/tegra/simple/ \
-  'fathomdb==0.8.37+tegra'
+  'fathomdb==0.8.38+tegra'
 ```
 
 Do not use a floating requirement or `--extra-index-url`: pip merges candidate
-sets and does not prioritize indexes. The Pages route is interim 0.8.37
+sets and does not prioritize indexes. The Pages route is interim 0.8.38
 hosting, not a durable multi-version distribution decision. Use
 `fathomdb doctor platform --json` to distinguish classic Tegra from ARM64 SBSA
 before diagnosing an incompatible CUDA provider.
 
 For Node.js, the generic `linux-arm64-gnu` npm package stays CPU-only on every
-AArch64 host, including Jetson. In 0.8.37, a
+AArch64 host, including Jetson. In 0.8.38, a
 confirmed classic Jetson Orin can add the CUDA-capable
 `fathomdb-linux-arm64-gnu-tegra` package. It is distributed only as an
 exact-version tarball from the Tegra Pages site, never from the npm registry,
 and must match the `fathomdb` version exactly. Keep the main package at
-0.8.37 for this addon; do not combine different main/addon versions. Without an
+0.8.38 for this addon; do not combine different main/addon versions. Without an
 installed Tegra addon, the loader uses the generic CPU package. Check its SHA-256 against the release's retained artifact manifest before
 installation; follow the [verification procedure](../install/typescript.md#classic-jetson-orin-with-cuda):
 
@@ -126,7 +126,7 @@ Python and npm native packages in this release.
 
 Non-Tegra ARM hosts with NVIDIA GPUs are not in the known-working CUDA
 environment set. This configuration is unqualified and is excluded from the
-0.8.37 release qualification scope. Generic AArch64 CPU support and the separately
+0.8.38 release qualification scope. Generic AArch64 CPU support and the separately
 qualified classic Jetson route keep their existing scope.
 
 ## SQLite and Path A vector storage
@@ -146,8 +146,8 @@ qualified classic Jetson route keep their existing scope.
 
 ## On-disk schema
 
-The **0.8.37** release target sets `SCHEMA_VERSION` to **41** Path A packed-BLOB
-vector storage (unchanged from `0.8.36`; `0.8.34`/`0.8.35` used **40**; `0.8.32` used **39**). A
+The **0.8.38** release target sets `SCHEMA_VERSION` to **41** Path A packed-BLOB
+vector storage (unchanged from `0.8.36`/`0.8.37`; `0.8.34`/`0.8.35` used **40**; `0.8.32` used **39**). A
 missing or zero-length path bootstraps directly at the release's current schema
 with `PRAGMA auto_vacuum = INCREMENTAL`. Existing Schema 37–39 stores upgraded
 in place retain `PRAGMA auto_vacuum = NONE` until rebuilt via `fathomdb export`
@@ -169,13 +169,30 @@ mutation. There is no default automatic migration on `Engine::open` (and
   [CLI reference](../reference/cli.md)). Pre-37 formats have no in-place
   upgrade path.
 
-## Storage stack and durability boundary (0.8.37)
+## Storage stack and durability boundary (0.8.38)
 
 Automatic `Engine::open` WAL recovery assumes a **local POSIX filesystem**
 (e.g. `ext4` with barriers / `data=ordered`) over a block device that honors
-`fsync` / `FLUSH` / `FUA` write barriers, with single-Engine-per-file sidecar
-`.lock` exclusion (symlink and reparse-point `.lock` sidecars are refused):
+`fsync` / `FLUSH` / `FUA` write barriers, with dual-lockfile coordination
+(`ADR #108`): exclusive writer `<db>.lock` paired with never-unlinked shared
+reader `<db>.rlock` (symlink and reparse-point `.lock`/`.rlock` sidecars are
+refused):
 
+- **Cross-process read-only coexistence (`0.8.38`):** Concurrent processes can
+  open a live store via `Engine::open_readonly` / `openReadonly`, read-only
+  `fathomdb-mcp` (`SC-10`/`SC-11`), live `fathomdb doctor safe-export` / RO
+  `doctor` verbs, or `fathomdb-inspector` while a single writer holds
+  `<db>.lock`. Read-only directories (`0555`) fall back cleanly to SQLite
+  `immutable=1`. Offline exclusive maintenance acquires `.lock -> .rlock` and
+  exits `71` when any writer or reader is active.
+- **Stage 1 replication & coordinated WAL checkpoints (`ADR #109`):** Default
+  `Local` mode sets explicit `PRAGMA wal_autocheckpoint = 1000` and runs
+  coordinated post-`drain()` / bulk-ingest checkpoints (non-blocking `PASSIVE`
+  and unpinned-only `busy_timeout(0)` `RESTART`) without blocking concurrent
+  readers. Opt-in `WalReplicationMode::ExternalLitestream` disables autonomous
+  checkpoints (`wal_autocheckpoint = 0`, `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = 0`),
+  reconciles fail-closed with `ExplicitMaintenance` GDPR physical erasure, and
+  exposes `-wal` health telemetry via `Engine::status`.
 - `SyncMode::Normal` (default, `PRAGMA synchronous = NORMAL`) guarantees zero
   corruption and checkpoint-bounded atomic prefix recovery (un-checkpointed
   volatile-cache commits may roll back atomically as a contiguous suffix on
@@ -187,17 +204,19 @@ Automatic `Engine::open` WAL recovery assumes a **local POSIX filesystem**
   reliable `flock`/`fsync`, flush-ignoring write-back caches, silent hardware
   media corruption, in-process coexistence with a separate stdlib `sqlite3`
   connection to the same file (separate-process inspection is safe), and
-  processes bypassing `.lock` (see
+  processes bypassing `.lock`/`.rlock` (see
   [Operations — concurrency and durability limits](../operations/index.md#concurrency-and-durability-limits)).
-- **Empirical verification (`0.8.32` & `0.8.34`):** Both `SyncMode::Normal` and
-  `SyncMode::Full` passed all `11 / 11` live user-mode QEMU/KVM `dm-flakey`
-  power-loss scenarios (`cache=none`, QMP `quit`, two-phase `INFLIGHT`/`ACK`/`ERR`
-  external oracle, `ext4`, stale `.lock` reclamation, and fail-closed `EIO`),
-  plus `0.8.34` mid-migrate QEMU/KVM `dm-flakey` power-loss fault injection.
+- **Empirical verification (`0.8.32`, `0.8.34`, & `0.8.38`):** Both
+  `SyncMode::Normal` and `SyncMode::Full` passed all `11 / 11` live user-mode
+  QEMU/KVM `dm-flakey` power-loss scenarios (`cache=none`, QMP `quit`,
+  two-phase `INFLIGHT`/`ACK`/`ERR` external oracle, `ext4`, stale `.lock`
+  reclamation, and fail-closed `EIO`), `0.8.34` mid-migrate power-loss fault
+  injection, and `0.8.38` live `4 / 4` QEMU/KVM `dm-flakey` mid-`INFLIGHT` +
+  `RESTART` WAL-checkpoint / replication proofs.
 
 ## Versioning — two axes
 
-Release `0.8.37` uses two-axis versioning (`W = 0.8.37`, `E = 0.8.0`):
+Release `0.8.38` uses two-axis versioning (`W = 0.8.38`, `E = 0.8.0`):
 
 - **Axis W (workspace lockstep)** — the runtime / binding / CLI / MCP crates
   plus the Python and TypeScript packages all carry the same workspace
@@ -226,15 +245,15 @@ is the authoritative list.
 
 ## 0.5.x / 0.6.x compatibility
 
-**No 0.5.x compatibility shims or public migrations.** Do not point 0.8.37
+**No 0.5.x compatibility shims or public migrations.** Do not point 0.8.38
 binaries at a pre-Schema-37 non-empty database. Create a fresh schema-41
-database (`0.8.37`) and re-ingest through the public write surface.
+database (`0.8.38`) and re-ingest through the public write surface.
 
 ## Performance posture
 
 Release qualification validates concrete workloads on named machines; it is
 not a general latency SLA. Current qualification and its limits are recorded
-in the [0.8.37 release status](https://github.com/fathomadb/fathomdb/blob/release/0.8.37/dev/plans/runs/STATUS-0.8.37.md).
+in the [0.8.38 release status](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/dev/plans/runs/STATUS-0.8.38.md).
 
 Clients evaluating FathomDB for performance-sensitive workloads should still
 measure on their own corpus and hardware rather than treating a release-gate

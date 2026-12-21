@@ -30,26 +30,27 @@ authoritative:
   `<db>.rlock` (`try_lock_shared()`), which joins the `AC-002` allowed sibling
   set in `0.8.38` Slice `20` while offline exclusive maintenance acquires
   `.lock -> .rlock`.
-- **`AC-040a` (`doctor` verb count):** Expanded from 7 read-only verbs to 20
-  `doctor` verbs (including authorized non-lossy `recompute-mean` and `compact`)
-  across five CLI roots (`doctor`, `recover`, `migrate`, `export`, `import`)
-  per `ADR-0.8.26 #55` and `ADR-0.8.34 #104`; in `0.8.38` (`ADR #108`),
-  read-only `doctor` verbs including `safe-export` route through `open_readonly`
-  while offline exclusive verbs retain dual `.lock -> .rlock` exit `71`.
+- **`AC-040a` (`doctor` verb count):** Expanded from 7 read-only verbs to 21
+  `doctor` verbs (including authorized non-lossy `recompute-mean`, `compact`,
+  and `0.8.38` live WAL health `status`) across five CLI roots (`doctor`,
+  `recover`, `migrate`, `export`, `import`) per `ADR-0.8.26 #55`,
+  `ADR-0.8.34 #104`, `ADR-0.8.38 #108`, and `ADR-0.8.38 #109`; in `0.8.38`,
+  the nine read-only database `doctor` verbs (including `safe-export` and
+  `status`) route through `open_readonly` while offline exclusive verbs retain
+  dual `.lock -> .rlock` exit `71`.
 - **`AC-074` (Rust facade governed surface):** The original `17`-type `0.8.0`
-  Rust facade allowlist is superseded by the live `61`-type
+  Rust facade allowlist is superseded by the live `63`-type
   `GOVERNED_SURFACE_ALLOWLIST` in
-  `src/rust/crates/fathomdb/tests/governed_surface.rs` (published `v0.8.37`,
-  `55d4ae660` / `2026-12-14`, including `QueryVectorInput` and
-  `QueryVectorRepresentation`; `0.8.38` Slices `30`/`40` add `open_readonly`,
-  `ReadOnly`, and `WalReplicationMode` per Gate 1 `seq-447`).
+  `src/rust/crates/fathomdb/tests/governed_surface.rs` (expanding published
+  `v0.8.37` `61` types with `EngineStatus` and `WalReplicationMode` across
+  `0.8.38` Slices `30`/`40` alongside `open_readonly` and `ReadOnly` per Gate 1
+  `seq-447`).
 - **`AC-079` (governed surface allowlist):** The original `30`-member `0.6.0`
   allowlist baseline is superseded by `scripts/governed-surface-pin.json`
-  (`105` allowlist members / `63` live governed operations, `5` core, `5`
-  `recovery_denylist`, `2` `runtime_controls`, `49` shared error classes at
-  published `v0.8.37` `55d4ae660`; Gate 1 `seq-447` pre-signed `0.8.38` Slice
-  `30` expansion to `64` ops / `107` allowlist / `50` error classes and Slice
-  `40` `WalReplicationMode`).
+  (`107` allowlist members / `64` live governed operations, `5` core, `5`
+  `recovery_denylist`, `2` `runtime_controls`, `50` shared error classes in
+  `0.8.38`, expanding published `v0.8.37`'s `105` / `63` / `49` baseline via
+  Gate 1 `seq-447` `open_readonly`, `ReadOnly`, and `WalReplicationMode`).
 - **Schema `41` Path A vector storage (`AC-044`, `AC-055`, `AC-066`):** Historical
   `vec0` / `sqlite-vec` wording in locked `0.6.0` criteria is superseded by
   pure-Rust packed-BLOB `_fathomdb_vector_*` tables per `ADR-0.8.36 #105`

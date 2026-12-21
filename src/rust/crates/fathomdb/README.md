@@ -5,14 +5,15 @@ and agent workloads, built on SQLite.
 
 For the application surface shared with the Python and TypeScript SDKs
 (`Engine`, `read`, `graph`, `admin`, and the same option defaults and error
-categories), use `fathomdb-sdk` (`0.8.37`); follow the [SDK installation route](https://github.com/fathomadb/fathomdb/blob/release/0.8.37/docs/install/rust.md#install-the-application-sdk). This crate remains the lower-level engine facade. It is a thin
+categories), use `fathomdb-sdk` (`0.8.38`); follow the [SDK installation route](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/docs/install/rust.md#install-the-application-sdk). This crate remains the lower-level engine facade. It is a thin
 re-export of the public surface of [`fathomdb-engine`](https://crates.io/crates/fathomdb-engine), so
 you get one dependency and one import path instead of the workspace's internal crate split.
 
 ## Status: pre-1.0, beta
 
 Release **0.8.37** is the current published release (Schema **41** Path A
-packed-BLOB vectors; newest published release: `0.8.37`). The public surface can change
+packed-BLOB vectors; newest published release: `0.8.37`); **0.8.38** is prepared
+on `release/0.8.38` and pending registry publication. The public surface can change
 between minor releases, and scale/stability guarantees are staged for 0.9.x and
 later. Do not read the release engineering maturity of the 0.8.x publish pipeline
 as an API stability promise.
@@ -20,7 +21,7 @@ as an API stability promise.
 ## Install
 
 ```bash
-cargo add fathomdb@=0.8.37
+cargo add fathomdb@=0.8.38
 ```
 
 ## Example
@@ -59,14 +60,18 @@ fn main() {
 
 With default features the crate exposes the *governed application surface*:
 
-- open / close / drain (including `create_if_missing: false` returning
+- open / close / drain (including cross-process `Engine::open_readonly` via
+  shared `<db>.rlock` or `0555` `immutable=1` returning `EngineError::ReadOnly`
+  on writes, `create_if_missing: false` returning
   `EngineOpenError::DatabaseNotFound`, opt-in open-time migration via
   `Engine::open_with_choice_config_create_and_migrate` — refusing pre-Schema-`41`
   `vec0` stores fail-closed in favor of offline `fathomdb migrate` under
   `ADR-0.8.36` `H2` and standing for future `41 -> 42+` upgrades with typed
   `EngineOpenError::MigrationError`, opt-in `ScopePolicy` isolation defaulting
-  to `ScopePolicy::Unscoped`, and `SyncMode::{Normal, Full}`), `OpenReport`
-  capability booleans (`reranker_compiled`, `cuda_compiled`,
+  to `ScopePolicy::Unscoped`, `SyncMode::{Normal, Full}`, and
+  `WalReplicationMode::{Local, ExternalLitestream}` with coordinated post-`drain()`
+  WAL checkpoints), `Engine::status` (`EngineStatus` `-wal` health telemetry),
+  `OpenReport` capability booleans (`reranker_compiled`, `cuda_compiled`,
   `rerank_available`), plus engine counters and a subscriber seam
 - `write` of canonical nodes and edges (plus opt-in
   `write_with_options` / `WriteOptions::bulk_non_strict()` and

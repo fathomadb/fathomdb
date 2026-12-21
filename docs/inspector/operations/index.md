@@ -1,8 +1,11 @@
 # Inspector operating boundaries
 
-The local Inspector application starts and owns a FathomDB Engine
-(targeting 0.8.37 / Schema 41 Path A) to inspect one existing Schema 41 database
-(Schema 40 / `0.8.35` and older databases refuse cleanly). These boundaries
+The local Inspector application opens a FathomDB Engine via
+`Engine::open_readonly` (targeting 0.8.38 / Schema 41 Path A) to inspect one
+existing Schema 41 database (Schema 40 / `0.8.35` and older databases refuse
+cleanly), coexisting live alongside an active writer via shared `<db>.rlock` or
+on `0555` read-only directories via `immutable=1` without starting writer
+workers or probing raw SQLite FDs. These boundaries
 apply to all implemented record, outside-`body` `properties`, active-`scope`
 (subordinate to `D-01` nondisclosure so hidden-only scopes never appear in
 `catalog().scopes`, counts, or UI selectors), record-keyed lexical, vector,

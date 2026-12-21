@@ -16,19 +16,19 @@ releases.
 
 ## Install
 
-Install `0.8.37` (newest published release: `0.8.37`, published `2026-12-14`,
-commit `55d4ae660`; Schema `41`, Path A packed-BLOB vectors):
+Install `0.8.38` once published (newest published release: `0.8.37`, published
+`2026-12-14`, commit `55d4ae660`; Schema `41`, Path A packed-BLOB vectors):
 
 ```bash
-cargo install fathomdb-cli --version '=0.8.37' --locked
+cargo install fathomdb-cli --version '=0.8.38' --locked
 fathomdb --version
 ```
 
 That installs a binary named `fathomdb`. `fathomdb-cli` is also packaged as a
-lockstep PyPI binary wheel installable via `pip install 'fathomdb[cli]==0.8.37'`
+lockstep PyPI binary wheel installable via `pip install 'fathomdb[cli]==0.8.38'`
 while keeping the base `fathomdb` SDK wheel free of console scripts.
 
-`0.8.37` targets Schema **`41`** (Path A packed-BLOB vectors), upgrading
+`0.8.38` targets Schema **`41`** (Path A packed-BLOB vectors), upgrading
 `37..=40 -> 41` offline via `fathomdb migrate` and using `--rebuild-vectors`
 (replacing `0.8.35`'s Schema `40` and `--rebuild-vec0`).
 
@@ -44,10 +44,17 @@ fathomdb export --out <dir-or-tar> [--include-vectors] [--include-audit] [--json
 fathomdb import --in <dir-or-tar> [--reuse-vectors] [--auto-vacuum incremental|none] [--json] <new-db-path>          # streaming logical import
 ```
 
-`doctor` contains diagnostics, snapshots (`safe-export`), `verify-export`,
-`migration-history`, and offline `compact`. Ordinary-open commands can initialize
-a missing database or start projection workers; `recompute-mean` mutates the
-stored mean and sign-bit vectors. `recover` admits lossy repair, which is why
+`doctor` contains live read-only diagnostics and snapshots (`safe-export`,
+`status`, `verify-embedder`, `trace`, `dump-*`, `orphan-provenance`,
+`migration-history`), `verify-export`, and offline exclusive maintenance
+(`data-plane-integrity`, `compact`, `recompute-mean`). In `0.8.38` (`ADR #108`),
+read-only `doctor` verbs — including live out-of-process `doctor safe-export` —
+open via mutation-free `Engine::open_readonly` (shared `<db>.rlock`) and
+coexist concurrently alongside an active writer process without bootstrapping a
+missing database or starting workers, whereas offline exclusive verbs acquire
+`.lock -> .rlock` exclusively and exit `71` when any writer or reader is active.
+`recompute-mean` mutates the stored mean and sign-bit vectors. `recover` admits
+lossy repair, which is why
 every invocation requires an explicit `--accept-data-loss` acknowledgement:
 without it the command refuses with `E_RECOVER_REQUIRES_ACCEPT_DATA_LOSS` and
 exits 70. There is no way to run a lossy workflow by accident.
@@ -83,7 +90,7 @@ snapshot path created by `Engine::backup` or `doctor safe-export`.
 | --- | --- |
 | `check-integrity` | Structural integrity check; reports typed findings with locators |
 | `data-plane-integrity` | Bounded (`--resume <CURSOR>`), or full-store offline (`--unbounded`), dependency/projection/edge checks (including `edge_endpoint_integrity`) through an immutable, exact-schema operator boundary |
-| `safe-export` | Materialise a safe SQLite snapshot + manifest |
+| `safe-export` | Materialise a live or offline SQLite snapshot (`VACUUM INTO`) + manifest via `Engine::open_readonly` (safe alongside an active writer) |
 | `verify-export` | Verify an `Engine::backup` / `safe-export` SQLite snapshot (`.sha256` sidecar + `immutable=1` `PRAGMA quick_check`) |
 | `compact` | Run offline `PRAGMA incremental_vacuum` compaction (`--max-pages N`, default `4096`) and passive WAL checkpoint (`CompactReport`) |
 | `status` | Live read-only `-wal` byte growth and persisted `physical_erasure_policy` health check (`--wal-warn-bytes N`, default `64 MiB`) |

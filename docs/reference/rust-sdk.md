@@ -1,6 +1,6 @@
 # Rust SDK
 
-Crate: `fathomdb-sdk` (`0.8.37`; import `fathomdb_sdk`; newest published release: `0.8.37`). It has the same
+Crate: `fathomdb-sdk` (`0.8.38` target, publication pending; import `fathomdb_sdk`; newest published release: `0.8.37`). It has the same
 surface as the Python
 and TypeScript SDKs:
 
@@ -345,7 +345,7 @@ is added.
   until rebuilt via `fathomdb export` and `fathomdb import`.
 - **Opt-in open-time migration (`OpenOptions::with_migrate`):**
   Default `Engine::open` remains strictly `CurrentOnly` (`40` in `0.8.35`;
-  Schema `41` Path A in `0.8.36`/`0.8.37`). Calling
+  Schema `41` Path A in `0.8.36`–`0.8.38`). Calling
   `OpenOptions::default().with_migrate(backup_dir)` (or setting `migrate = true`
   and `migrate_backup_dir = Some(dir)`) requires a non-empty backup directory
   distinct from the database parent directory. Under `ADR-0.8.36` (`H2`),
@@ -441,3 +441,19 @@ option/`query_vector` validation. Profile identity fields check compatibility
 only (not cryptographic provenance). `TextSearchOptions`,
 `ProjectedTextSearchOptions`, and `SearchExpandOptions` intentionally omit
 `query_vector`.
+
+## 0.8.38 cross-process read-only coexistence, Stage 1 replication & WAL checkpointing
+
+- **`Engine::open_readonly(path, options)` (`64` governed operations):** Opens
+  an existing database mutation-free using never-unlinked shared `<db>.rlock` so
+  readers coexist concurrently with a live writer process (`<db>.lock`), falling
+  back to SQLite `immutable=1` in `0555` read-only directories. Any mutating,
+  admin, or write-side call returns `ErrorKind::ReadOnly` (`50` shared error
+  classes).
+- **Stage 1 replication & coordinated WAL checkpoints (`ADR #109`):** Re-exports
+  `WalReplicationMode` (`Local` default with `PRAGMA wal_autocheckpoint = 1000`
+  and coordinated post-`drain()` / bulk-ingest checkpoints safe under concurrent
+  `open_readonly` readers; `ExternalLitestream` opt-in with
+  `wal_autocheckpoint = 0`, `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = 0`, fail-closed
+  `ExplicitMaintenance` GDPR physical-erasure reconciliation, and `stat("-wal")`
+  health telemetry via `Engine::status` / `EngineStatus`).

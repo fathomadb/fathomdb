@@ -3,13 +3,13 @@ title: Inspector acceptance criteria
 date: 2026-12-14
 product: FathomDB Inspector
 target_release: 0.3.0
-desc: Stable Inspector criteria, fixtures, and active delivery signals through FathomDB 0.8.37 / Schema 41
+desc: Stable Inspector criteria, fixtures, and active delivery signals through FathomDB 0.8.38 / Schema 41
 status: ACTIVE
 ---
 
 # Inspector acceptance criteria
 
-Current delivery scope targets FathomDB `0.8.37` (Schema `41`, unchanged from `0.8.36`; `40`-table
+Current delivery scope targets FathomDB `0.8.38` (Schema `41`, unchanged from `0.8.36`; `40`-table
 `TABLE_MANIFEST`-backed Path A admission without `sqlite-vec`, active-`scope`
 UI, whole-database hot backup + `fathomdb.logical-export/v2` archive export,
 hosted `inspector-browser-smoke` CI, and GitHub Release `build-inspector`

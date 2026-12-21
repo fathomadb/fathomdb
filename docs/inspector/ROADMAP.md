@@ -1,9 +1,11 @@
 # Inspector ROADMAP
 
-## Current release line (FathomDB 0.8.37 / Schema 41 Path A)
+## Current release line (FathomDB 0.8.38 / Schema 41 Path A)
 
-Inspector targets FathomDB `0.8.37` (Schema `41`, Path A packed-BLOB vector
-storage with zero `sqlite-vec` linkage) and carries forward local attachment,
+Inspector targets FathomDB `0.8.38` (Schema `41`, Path A packed-BLOB vector
+storage with zero `sqlite-vec` linkage, plus `0.8.38` `Engine::open_readonly`
+live-writer and `0555`/snapshot coexistence and WAL health telemetry) and carries
+forward local attachment,
 complete record/tree inspection, native record-keyed FTS/BM25, stored
 vectors/L2, cache-only CPU hybrid, interactive directed graph, whole-body and
 partial UTF-8 source/dependency/history inspection, and in-session comparison

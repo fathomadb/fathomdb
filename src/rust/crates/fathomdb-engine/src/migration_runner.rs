@@ -35,10 +35,11 @@ use crate::open::{
     is_ro_dir_sqlite_open_error, ExclusiveMaintenanceLock, ReadOnlyLockAcquisition,
 };
 use crate::open::{
-    admit_current_database, classify_wal_sidecar, open_regular_file_nofollow,
-    probe_database_header, probe_open_integrity, read_only_sqlite_uri, reject_legacy_shape,
-    sqlite_uri, validate_dependency_generation_on_open, validate_sqlite_sidecars, ShmSnapshot,
-    WalSidecarHeader,
+    admit_current_database, classify_wal_sidecar, cleanup_newly_created_shm,
+    has_no_shm_and_empty_wal, open_regular_file_nofollow, probe_database_header,
+    probe_open_integrity, read_committed_wal_user_version, read_only_sqlite_uri,
+    read_sqlite_header_user_version, reject_legacy_shape, shm_sidecar_exists, sqlite_uri,
+    validate_dependency_generation_on_open, validate_sqlite_sidecars, WalSidecarHeader,
 };
 use crate::physical_erasure;
 use crate::projection_generation;
@@ -462,6 +463,165 @@ fn is_valid_tagged_vector_attr_value(val: &str) -> bool {
     val.starts_with('\u{1}') || val == "\u{2}b:0" || val == "\u{2}b:1"
 }
 
+#[cfg_attr(not(feature = "legacy-vec0-migrate"), allow(dead_code))]
+const MAX_MIGRATION_BUFFER_BYTES: usize = 64 * 1024 * 1024;
+
+#[cfg_attr(not(any(test, feature = "legacy-vec0-migrate")), allow(dead_code))]
+struct OwnedMigratedRow {
+    rowid: i64,
+    vector: Vec<f32>,
+    created_at: i64,
+    status: String,
+    lifecycle: u8,
+    valid_from: i64,
+    valid_until: i64,
+    attrs: Vec<(String, String)>,
+}
+
+#[cfg_attr(not(any(test, feature = "legacy-vec0-migrate")), allow(dead_code))]
+impl OwnedMigratedRow {
+    fn estimated_bytes(&self) -> usize {
+        let attr_bytes: usize = self
+            .attrs
+            .iter()
+            .map(|(k, v)| {
+                std::mem::size_of::<(String, String)>()
+                    .saturating_add(k.len())
+                    .saturating_add(v.len())
+            })
+            .sum();
+        std::mem::size_of::<Self>()
+            .saturating_add(self.vector.len().saturating_mul(std::mem::size_of::<f32>()))
+            .saturating_add(self.status.len())
+            .saturating_add(attr_bytes)
+    }
+}
+
+#[cfg_attr(not(any(test, feature = "legacy-vec0-migrate")), allow(dead_code))]
+struct MigrationPartitionBufferPool {
+    buffers: std::collections::BTreeMap<(String, String, String), (Vec<OwnedMigratedRow>, usize)>,
+    total_bytes: usize,
+    peak_bytes: usize,
+    max_bytes: usize,
+    flush_cap: usize,
+    eviction_flushes: usize,
+}
+
+#[cfg_attr(not(any(test, feature = "legacy-vec0-migrate")), allow(dead_code))]
+impl MigrationPartitionBufferPool {
+    fn new(flush_cap: usize, max_bytes: usize) -> Self {
+        Self {
+            buffers: std::collections::BTreeMap::new(),
+            total_bytes: 0,
+            peak_bytes: 0,
+            max_bytes,
+            flush_cap: flush_cap.max(1),
+            eviction_flushes: 0,
+        }
+    }
+
+    fn push<F>(
+        &mut self,
+        key: (String, String, String),
+        row: OwnedMigratedRow,
+        mut flush_fn: F,
+    ) -> Result<(), String>
+    where
+        F: FnMut(&str, &str, &str, &mut Vec<OwnedMigratedRow>) -> Result<(), String>,
+    {
+        let row_bytes = row.estimated_bytes();
+        while !self.buffers.is_empty()
+            && self.total_bytes.saturating_add(row_bytes) > self.max_bytes
+        {
+            let largest_key = self
+                .buffers
+                .iter()
+                .max_by(|(ka, (_, ba)), (kb, (_, bb))| ba.cmp(bb).then_with(|| kb.cmp(ka)))
+                .map(|(k, _)| k.clone())
+                .expect("buffers non-empty");
+            if let Some((mut buf, bytes)) = self.buffers.remove(&largest_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(bytes);
+                flush_fn(&largest_key.0, &largest_key.1, &largest_key.2, &mut buf)?;
+                self.eviction_flushes += 1;
+            }
+        }
+        let flush_now = {
+            let entry = self
+                .buffers
+                .entry(key.clone())
+                .or_insert_with(|| (Vec::with_capacity(self.flush_cap.min(64)), 0));
+            entry.0.push(row);
+            entry.1 = entry.1.saturating_add(row_bytes);
+            self.total_bytes = self.total_bytes.saturating_add(row_bytes);
+            self.peak_bytes = self.peak_bytes.max(self.total_bytes);
+            entry.0.len() >= self.flush_cap
+        };
+        if flush_now {
+            if let Some((mut buf, bytes)) = self.buffers.remove(&key) {
+                self.total_bytes = self.total_bytes.saturating_sub(bytes);
+                flush_fn(&key.0, &key.1, &key.2, &mut buf)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn flush_all<F>(mut self, mut flush_fn: F) -> Result<(), String>
+    where
+        F: FnMut(&str, &str, &str, &mut Vec<OwnedMigratedRow>) -> Result<(), String>,
+    {
+        for ((scope, kind, source_type), (mut buf, bytes)) in self.buffers {
+            self.total_bytes = self.total_bytes.saturating_sub(bytes);
+            flush_fn(&scope, &kind, &source_type, &mut buf)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg_attr(not(any(test, feature = "legacy-vec0-migrate")), allow(dead_code))]
+fn flush_migrated_partition_buffer(
+    conn: &Connection,
+    scope: &str,
+    kind: &str,
+    source_type: &str,
+    buf: &mut Vec<OwnedMigratedRow>,
+) -> Result<(), String> {
+    if buf.is_empty() {
+        return Ok(());
+    }
+    let attr_slices: Vec<Vec<(&str, &str)>> = buf
+        .iter()
+        .map(|r| r.attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect())
+        .collect();
+    let items: Vec<crate::packed_vector::PackedVecItem<'_>> = buf
+        .iter()
+        .zip(attr_slices.iter())
+        .map(|(r, attrs)| crate::packed_vector::PackedVecItem {
+            rowid: r.rowid,
+            vector: &r.vector,
+            lifecycle: r.lifecycle,
+            valid_from: r.valid_from,
+            valid_until: r.valid_until,
+            created_at: r.created_at,
+            status: &r.status,
+            attrs: attrs.as_slice(),
+        })
+        .collect();
+    crate::packed_vector::PackedVectorStore::upsert_batch_with_source_type_on_conn(
+        conn,
+        scope,
+        kind,
+        source_type,
+        &items,
+    )
+    .map_err(|err| {
+        format!(
+            "failed packing Path A vector batch (scope={scope:?}, kind={kind:?}, source_type={source_type:?}): {err}"
+        )
+    })?;
+    buf.clear();
+    Ok(())
+}
+
 /// Schema `40 -> 41` pre-stamp engine hook (`S41-PATH-A-VECTOR`, `ADR-0.8.36`).
 ///
 /// Packs all live `vector_default` rows into the five Path A `OptInVector` tables
@@ -616,9 +776,9 @@ pub(crate) fn apply_41_pre_stamp(conn: &Connection) -> Result<usize, String> {
 
     #[cfg(feature = "legacy-vec0-migrate")]
     {
-        use std::collections::{BTreeMap, BTreeSet};
+        use std::collections::BTreeSet;
 
-        use crate::packed_vector::{PackedVecItem, PackedVectorStore};
+        use crate::packed_vector::PackedVectorStore;
 
         let (dim, flush_cap) = validated_profile.ok_or_else(|| {
             "refusing Schema 41 migration: vector_default exists but _fathomdb_embedder_profiles lacks a 'default' row".to_string()
@@ -668,61 +828,6 @@ pub(crate) fn apply_41_pre_stamp(conn: &Connection) -> Result<usize, String> {
         let expected_count = usize::try_from(expected_count_i64)
             .map_err(|_| format!("invalid _fathomdb_vector_rows count: {expected_count_i64}"))?;
 
-        struct OwnedMigratedRow {
-            rowid: i64,
-            vector: Vec<f32>,
-            created_at: i64,
-            status: String,
-            lifecycle: u8,
-            valid_from: i64,
-            valid_until: i64,
-            attrs: Vec<(String, String)>,
-        }
-
-        fn flush_partition_buffer(
-            conn: &Connection,
-            scope: &str,
-            kind: &str,
-            source_type: &str,
-            buf: &mut Vec<OwnedMigratedRow>,
-        ) -> Result<(), String> {
-            if buf.is_empty() {
-                return Ok(());
-            }
-            let attr_slices: Vec<Vec<(&str, &str)>> = buf
-                .iter()
-                .map(|r| r.attrs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect())
-                .collect();
-            let items: Vec<PackedVecItem<'_>> = buf
-                .iter()
-                .zip(attr_slices.iter())
-                .map(|(r, attrs)| PackedVecItem {
-                    rowid: r.rowid,
-                    vector: &r.vector,
-                    lifecycle: r.lifecycle,
-                    valid_from: r.valid_from,
-                    valid_until: r.valid_until,
-                    created_at: r.created_at,
-                    status: &r.status,
-                    attrs: attrs.as_slice(),
-                })
-                .collect();
-            PackedVectorStore::upsert_batch_with_source_type_on_conn(
-                conn,
-                scope,
-                kind,
-                source_type,
-                &items,
-            )
-            .map_err(|err| {
-                format!(
-                    "failed packing Path A vector batch (scope={scope:?}, kind={kind:?}, source_type={source_type:?}): {err}"
-                )
-            })?;
-            buf.clear();
-            Ok(())
-        }
-
         let select_attrs = if attr_cols.is_empty() {
             String::new()
         } else {
@@ -740,8 +845,8 @@ pub(crate) fn apply_41_pre_stamp(conn: &Connection) -> Result<usize, String> {
              FROM vector_default ORDER BY rowid ASC"
         );
 
-        let mut buffers: BTreeMap<(String, String, String), Vec<OwnedMigratedRow>> =
-            BTreeMap::new();
+        let mut buffer_pool =
+            MigrationPartitionBufferPool::new(flush_cap, MAX_MIGRATION_BUFFER_BYTES);
         let mut prev_rowid: Option<i64> = None;
         let mut scanned_count = 0usize;
         {
@@ -849,21 +954,20 @@ pub(crate) fn apply_41_pre_stamp(conn: &Connection) -> Result<usize, String> {
                 }
 
                 let key = (scope, kind, source_type);
-                let buf =
-                    buffers.entry(key.clone()).or_insert_with(|| Vec::with_capacity(flush_cap));
-                buf.push(OwnedMigratedRow {
-                    rowid,
-                    vector,
-                    created_at,
-                    status,
-                    lifecycle: lifecycle_i64 as u8,
-                    valid_from,
-                    valid_until,
-                    attrs,
-                });
-                if buf.len() >= flush_cap {
-                    flush_partition_buffer(conn, &key.0, &key.1, &key.2, buf)?;
-                }
+                buffer_pool.push(
+                    key,
+                    OwnedMigratedRow {
+                        rowid,
+                        vector,
+                        created_at,
+                        status,
+                        lifecycle: lifecycle_i64 as u8,
+                        valid_from,
+                        valid_until,
+                        attrs,
+                    },
+                    |s, k, st, buf| flush_migrated_partition_buffer(conn, s, k, st, buf),
+                )?;
             }
         }
 
@@ -873,9 +977,8 @@ pub(crate) fn apply_41_pre_stamp(conn: &Connection) -> Result<usize, String> {
             ));
         }
 
-        for ((scope, kind, source_type), mut buf) in buffers {
-            flush_partition_buffer(conn, &scope, &kind, &source_type, &mut buf)?;
-        }
+        buffer_pool
+            .flush_all(|s, k, st, buf| flush_migrated_partition_buffer(conn, s, k, st, buf))?;
 
         // Verify packed integrity & 1:1 row count BEFORE deleting/dropping vector_default.
         let report = PackedVectorStore::verify_integrity(conn)
@@ -1354,7 +1457,7 @@ pub fn plan_migration_chain(db_path: impl AsRef<Path>) -> Result<MigratePlanRepo
         })?;
         register_legacy_vec0_if_enabled();
 
-        let shm = ShmSnapshot::capture(&canonical_path)
+        let shm_existed_before = shm_sidecar_exists(&canonical_path)
             .map_err(|err| map_open_error_for_migrate(err, target_version))?;
         let preflight_res = run_stage2_readonly_preflights(
             &canonical_path,
@@ -1363,7 +1466,9 @@ pub fn plan_migration_chain(db_path: impl AsRef<Path>) -> Result<MigratePlanRepo
             None,
             crate::WalReplicationMode::Standard,
         );
-        let _ = shm.restore();
+        if !shm_existed_before {
+            cleanup_newly_created_shm(&canonical_path);
+        }
         let stage2 = preflight_res?;
 
         let estimated_backup_bytes =
@@ -1489,8 +1594,8 @@ where
 {
     let target_version = options.target_version;
 
-    // Run Stages 1–3 before initializing .lock so any refusal leaves .lock and -shm untouched.
-    let stage2_res = (|| -> Result<(Stage2Preflight, ShmSnapshot), MigrateError> {
+    // Run Stages 1–3 before initializing .lock so any refusal leaves .lock and pre-existing -shm untouched.
+    let stage2_res = (|| -> Result<(Stage2Preflight, bool), MigrateError> {
         validate_database_file(canonical_path)
             .map_err(|err| map_open_error_for_migrate(err, target_version))?;
         validate_sqlite_sidecars(canonical_path)
@@ -1501,7 +1606,7 @@ where
         register_legacy_vec0_if_enabled();
         recover_hot_journal_under_lock(canonical_path, target_version)?;
 
-        let shm = ShmSnapshot::capture(canonical_path)
+        let shm_existed_before = shm_sidecar_exists(canonical_path)
             .map_err(|err| map_open_error_for_migrate(err, target_version))?;
         match run_stage2_readonly_preflights(
             canonical_path,
@@ -1510,18 +1615,22 @@ where
             requested_physical_erasure_policy,
             wal_replication_mode,
         ) {
-            Ok(stage2) => Ok((stage2, shm)),
+            Ok(stage2) => Ok((stage2, shm_existed_before)),
             Err(err) => {
-                let _ = shm.restore();
+                if !shm_existed_before {
+                    cleanup_newly_created_shm(canonical_path);
+                }
                 Err(err)
             }
         }
     })();
 
-    let (stage2, shm) = stage2_res?;
+    let (stage2, shm_existed_before) = stage2_res?;
 
     if stage2.seen_version == target_version {
-        let _ = shm.restore();
+        if !shm_existed_before {
+            cleanup_newly_created_shm(canonical_path);
+        }
         if options.allow_current {
             return Ok((
                 MigrateChainOutcome {
@@ -1555,7 +1664,9 @@ where
     let chain = match resolve_chain(stage2.seen_version, target_version) {
         Ok(chain) => chain,
         Err(err) => {
-            let _ = shm.restore();
+            if !shm_existed_before {
+                cleanup_newly_created_shm(canonical_path);
+            }
             return Err(err);
         }
     };
@@ -1564,13 +1675,14 @@ where
     let canon_backup_dir = match validate_and_prepare_backup_dir(backup_dir, canonical_path) {
         Ok(dir) => dir,
         Err(err) => {
-            let _ = shm.restore();
+            if !shm_existed_before {
+                cleanup_newly_created_shm(canonical_path);
+            }
             return Err(err);
         }
     };
     // We are entering the mutating WAL-truncate + free-space + backup phase;
     // keep the exclusive flock via `pending_lock`.
-    drop(shm);
 
     let connection = open_hardened_rw_connection(canonical_path, target_version)?;
     if let Err(err) = checkpoint_truncate_quiescent(&connection, canonical_path, target_version) {
@@ -2142,13 +2254,15 @@ pub fn read_migration_history(
 
     // Acquire shared `<db>.rlock` (blocking offline exclusive ops, coexisting with live
     // writers) or enter gated `0555` RO-dir `immutable=1` fallback strictly under Spike A `A6`
-    // preconditions (never opening `immutable=1` against a live writer with `-shm`).
-    let (mut _rlock_file, mut immutable) = match acquire_rlock_shared(&canonical_db)
-        .map_err(|err| map_open_error_for_migrate(err, SCHEMA_VERSION))?
-    {
-        ReadOnlyLockAcquisition::Shared(file) => (Some(file), false),
-        ReadOnlyLockAcquisition::ImmutableRoDir => (None, true),
-    };
+    // preconditions (retaining BOTH shared `.lock` and `.rlock` across the read — `P1-2`).
+    // Declared `_shared_lock_file` first so reverse-order drop releases `.rlock` then `.lock`.
+    let (mut _shared_lock_file, _rlock_file, mut immutable) =
+        match acquire_rlock_shared(&canonical_db)
+            .map_err(|err| map_open_error_for_migrate(err, SCHEMA_VERSION))?
+        {
+            ReadOnlyLockAcquisition::Shared(file) => (None, Some(file), false),
+            ReadOnlyLockAcquisition::ImmutableRoDir { shared_lock } => (shared_lock, None, true),
+        };
 
     let open_immutable = || {
         Connection::open_with_flags(
@@ -2181,10 +2295,9 @@ pub fn read_migration_history(
                             && is_parent_dir_or_rlock_readonly(&canonical_db) =>
                     {
                         drop(conn);
-                        check_ro_dir_immutable_preconditions(&canonical_db)
+                        _shared_lock_file = check_ro_dir_immutable_preconditions(&canonical_db)
                             .map_err(|e| map_open_error_for_migrate(e, SCHEMA_VERSION))?;
                         immutable = true;
-                        _rlock_file = None;
                         open_immutable().map_err(|e| {
                             MigrateError::simple(
                                 MigrateErrorCode::DatabaseInvalid,
@@ -2208,10 +2321,9 @@ pub fn read_migration_history(
                 if is_ro_dir_sqlite_open_error(&err)
                     && is_parent_dir_or_rlock_readonly(&canonical_db) =>
             {
-                check_ro_dir_immutable_preconditions(&canonical_db)
+                _shared_lock_file = check_ro_dir_immutable_preconditions(&canonical_db)
                     .map_err(|e| map_open_error_for_migrate(e, SCHEMA_VERSION))?;
                 immutable = true;
-                _rlock_file = None;
                 open_immutable().map_err(|e| {
                     MigrateError::simple(
                         MigrateErrorCode::DatabaseInvalid,
@@ -2229,13 +2341,22 @@ pub fn read_migration_history(
     };
     let _ = immutable;
     let _ = ro.pragma_update(None, "query_only", "ON");
-    let uv: u32 = ro.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(|err| {
+    // `P2-02`: Pin a single consistent SQLite read snapshot across `user_version`,
+    // `sqlite_master`, and `_fathomdb_schema_migrations`.
+    let tx = rusqlite::Transaction::new_unchecked(&ro, rusqlite::TransactionBehavior::Deferred)
+        .map_err(|err| {
+            MigrateError::simple(
+                MigrateErrorCode::DatabaseInvalid,
+                format!("failed to start read snapshot for migration-history: {err}"),
+            )
+        })?;
+    let uv: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(|err| {
         MigrateError::simple(
             MigrateErrorCode::DatabaseInvalid,
             format!("failed to read PRAGMA user_version: {err}"),
         )
     })?;
-    let has_table: bool = ro
+    let has_table: bool = tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='_fathomdb_schema_migrations')",
             [],
@@ -2248,49 +2369,54 @@ pub fn read_migration_history(
             )
         })?;
     if !has_table {
+        let _ = tx.commit();
         return Ok((uv, Vec::new()));
     }
-    let mut stmt = ro
-        .prepare(
-            "SELECT to_version, from_version, step_id, step_checksum_sha256,
-                    applied_at_ms, fathomdb_version, backup_sha256, duration_ms, mode
-             FROM _fathomdb_schema_migrations
-             ORDER BY to_version ASC",
-        )
-        .map_err(|err| {
-            MigrateError::simple(
-                MigrateErrorCode::DatabaseInvalid,
-                format!("failed to query _fathomdb_schema_migrations: {err}"),
+    let rows = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT to_version, from_version, step_id, step_checksum_sha256,
+                        applied_at_ms, fathomdb_version, backup_sha256, duration_ms, mode
+                 FROM _fathomdb_schema_migrations
+                 ORDER BY to_version ASC",
             )
-        })?;
-    let rows = stmt
-        .query_map([], |row| {
-            let duration_i64: i64 = row.get(7)?;
-            Ok(MigrationHistoryRow {
-                to_version: row.get(0)?,
-                from_version: row.get(1)?,
-                step_id: row.get(2)?,
-                step_checksum_sha256: row.get(3)?,
-                applied_at_ms: row.get(4)?,
-                fathomdb_version: row.get(5)?,
-                backup_sha256: row.get(6)?,
-                duration_ms: u64::try_from(duration_i64).unwrap_or(0),
-                mode: row.get(8)?,
+            .map_err(|err| {
+                MigrateError::simple(
+                    MigrateErrorCode::DatabaseInvalid,
+                    format!("failed to query _fathomdb_schema_migrations: {err}"),
+                )
+            })?;
+        let collected = stmt
+            .query_map([], |row| {
+                let duration_i64: i64 = row.get(7)?;
+                Ok(MigrationHistoryRow {
+                    to_version: row.get(0)?,
+                    from_version: row.get(1)?,
+                    step_id: row.get(2)?,
+                    step_checksum_sha256: row.get(3)?,
+                    applied_at_ms: row.get(4)?,
+                    fathomdb_version: row.get(5)?,
+                    backup_sha256: row.get(6)?,
+                    duration_ms: u64::try_from(duration_i64).unwrap_or(0),
+                    mode: row.get(8)?,
+                })
             })
-        })
-        .map_err(|err| {
-            MigrateError::simple(
-                MigrateErrorCode::DatabaseInvalid,
-                format!("failed to read _fathomdb_schema_migrations rows: {err}"),
-            )
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|err| {
-            MigrateError::simple(
-                MigrateErrorCode::DatabaseInvalid,
-                format!("failed to decode _fathomdb_schema_migrations rows: {err}"),
-            )
-        })?;
+            .map_err(|err| {
+                MigrateError::simple(
+                    MigrateErrorCode::DatabaseInvalid,
+                    format!("failed to read _fathomdb_schema_migrations rows: {err}"),
+                )
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|err| {
+                MigrateError::simple(
+                    MigrateErrorCode::DatabaseInvalid,
+                    format!("failed to decode _fathomdb_schema_migrations rows: {err}"),
+                )
+            })?;
+        collected
+    };
+    let _ = tx.commit();
     Ok((uv, rows))
 }
 
@@ -2372,35 +2498,7 @@ fn run_stage2_readonly_preflights(
     requested_physical_erasure_policy: Option<crate::PhysicalErasurePolicy>,
     wal_replication_mode: crate::WalReplicationMode,
 ) -> Result<Stage2Preflight, MigrateError> {
-    // Immutable probe on main database file first.
-    {
-        let immutable = Connection::open_with_flags(
-            immutable_uri(canonical_path),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
-                | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-        )
-        .map_err(|error| {
-            map_open_error_for_migrate(
-                map_open_sqlite_error(error, OpenStage::HeaderProbe),
-                target_version,
-            )
-        })?;
-        immutable.pragma_update(None, "query_only", "ON").map_err(|error| {
-            map_open_error_for_migrate(
-                map_open_sqlite_error(error, OpenStage::SchemaProbe),
-                target_version,
-            )
-        })?;
-        probe_database_header(&immutable)
-            .map_err(|err| map_open_error_for_migrate(err, target_version))?;
-        probe_open_integrity(&immutable)
-            .map_err(|err| map_open_error_for_migrate(err, target_version))?;
-        reject_legacy_shape(&immutable)
-            .map_err(|err| map_open_error_for_migrate(err, target_version))?;
-    }
-
-    // Refuse malformed or short non-empty WAL sidecar.
+    // Refuse malformed or short non-empty WAL sidecar first.
     let wal_header = classify_wal_sidecar(canonical_path)
         .map_err(|err| map_open_error_for_migrate(err, target_version))?;
     let malformed_wal = matches!(wal_header, WalSidecarHeader::Malformed { .. });
@@ -2429,16 +2527,45 @@ fn run_stage2_readonly_preflights(
         ));
     }
 
-    // WAL-aware read-only snapshot for strict schema admission, erasure debt, and edge preflight.
+    // `P1-1` / `P1-3` / `P2-05`: Use `immutable=1` when `-shm` is absent and `-wal` is
+    // absent/0-byte (zero `-shm` creation). Otherwise probe header + committed WAL
+    // `user_version` via SQLite's `SQLITE_FCNTL_FILE_POINTER` `xRead(0..100)` first so
+    // non-current / `SdkOptIn`-refused WAL stores are rejected BEFORE any `mode=ro` open
+    // creates or touches `-shm`.
+    let use_immutable = has_no_shm_and_empty_wal(canonical_path);
+    if !use_immutable {
+        let main_uv = read_sqlite_header_user_version(canonical_path)
+            .map_err(|err| map_open_error_for_migrate(err, target_version))?;
+        let effective_uv = read_committed_wal_user_version(canonical_path).unwrap_or(main_uv);
+        if effective_uv != target_version {
+            check_legacy_vec0_migrate_policy(
+                caller,
+                effective_uv,
+                target_version,
+                cfg!(feature = "legacy-vec0-migrate"),
+            )?;
+            let _ = resolve_chain(effective_uv, target_version)?;
+        }
+    }
+
+    // Read-only snapshot for strict schema admission, erasure debt, and edge preflight.
+    let uri = if use_immutable {
+        immutable_uri(canonical_path)
+    } else {
+        read_only_sqlite_uri(canonical_path)
+    };
     let ro = Connection::open_with_flags(
-        read_only_sqlite_uri(canonical_path),
+        uri,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
             | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
             | rusqlite::OpenFlags::SQLITE_OPEN_URI,
     )
     .map_err(|error| {
         map_open_error_for_migrate(
-            map_open_sqlite_error(error, OpenStage::WalReplay),
+            map_open_sqlite_error(
+                error,
+                if use_immutable { OpenStage::HeaderProbe } else { OpenStage::WalReplay },
+            ),
             target_version,
         )
     })?;
@@ -4456,5 +4583,63 @@ mod tests {
                 .unwrap();
             assert_eq!(got, expected_embs[&check_id], "embedding mismatch at rowid={check_id}");
         }
+    }
+
+    #[test]
+    fn s58_ext_p2_02_partition_buffer_pool_bounds_memory_and_preserves_bijection() {
+        let _ = crate::configure_runtime(crate::RuntimeSqliteMode::Performance);
+        let conn = Connection::open_in_memory().unwrap();
+        crate::packed_vector::PackedVectorStore::init_test_schema(
+            &conn,
+            64,
+            256,
+            crate::packed_vector::QuantMode::Bin1F32,
+        )
+        .unwrap();
+
+        // 120 distinct (scope, kind, source_type) partitions with 1 row each (64-dim vector =>
+        // ~350+ bytes per row) under a tight 4 KiB aggregate byte cap (flush_cap = 256 so
+        // per-partition cap is never hit, forcing aggregate byte-cap eviction flushes!).
+        let byte_cap = 4 * 1024;
+        let total_rows = 120usize;
+        let mut pool = MigrationPartitionBufferPool::new(256, byte_cap);
+        for i in 0..total_rows {
+            let rowid = (i + 1) as i64;
+            let mut vec = vec![0.0f32; 64];
+            vec[i % 64] = 1.0;
+            pool.push(
+                (format!("scope_{}", i % 40), format!("kind_{}", i % 3), "article".to_string()),
+                OwnedMigratedRow {
+                    rowid,
+                    vector: vec,
+                    created_at: 1000 + rowid,
+                    status: "active".to_string(),
+                    lifecycle: 0,
+                    valid_from: i64::MIN,
+                    valid_until: i64::MAX,
+                    attrs: vec![("k".to_string(), format!("\u{1}v{i}"))],
+                },
+                |s, k, st, buf| flush_migrated_partition_buffer(&conn, s, k, st, buf),
+            )
+            .unwrap();
+        }
+        let peak = pool.peak_bytes;
+        let evictions = pool.eviction_flushes;
+        pool.flush_all(|s, k, st, buf| flush_migrated_partition_buffer(&conn, s, k, st, buf))
+            .unwrap();
+
+        assert!(
+            peak <= byte_cap,
+            "EXT-P2-02: peak aggregate buffered bytes ({peak}) exceeded cap ({byte_cap})"
+        );
+        assert!(
+            evictions > 0,
+            "EXT-P2-02: test must trigger aggregate-cap eviction flushes (evictions={evictions})"
+        );
+        let report = crate::packed_vector::PackedVectorStore::verify_integrity(&conn).unwrap();
+        assert_eq!(
+            report.live_rows, total_rows,
+            "EXT-P2-02: 100% row bijection must be preserved across aggregate-bounded flushes"
+        );
     }
 }

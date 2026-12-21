@@ -79,6 +79,7 @@ if [ "${#targets[@]}" -eq 0 ]; then
     "slice40_stage1_replication_gdpr"
     "slice50_coordinated_wal_checkpoints"
     "slice55_almost_escape_hunt"
+    "slice58_remediation"
     "probe_3b_readonly_coexistence"
   )
 fi

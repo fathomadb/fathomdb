@@ -15,7 +15,10 @@ use std::time::{Duration, Instant};
 use fathomdb_sdk::{read, Engine, OpenOptions, ScopePolicy, SyncMode, WalReplicationMode};
 use tokio::sync::{watch, Notify, OwnedSemaphorePermit, Semaphore};
 
-use crate::config::{canonical_scope_key, validate_hosted_policy, Config, HostedStorePolicy};
+use crate::config::{
+    canonical_scope_key, same_canonical_target_path, validate_hosted_policy, Config,
+    HostedStorePolicy,
+};
 use crate::error::{Busy, BusyReason, ToolError};
 use crate::hooks::Hooks;
 use crate::names::{validate_store_name, NameError};
@@ -622,7 +625,11 @@ impl Registry {
                 // moves, and live symlink replacements cannot serve a stale slot
                 // even while `Phase::Ready` with `idle_timeout_secs == 0`.
                 match self.config.resolve(name) {
-                    Ok(resolution) if resolution.path == cached_path => return Ok(()),
+                    Ok(resolution)
+                        if same_canonical_target_path(&resolution.path, &cached_path) =>
+                    {
+                        return Ok(());
+                    }
                     Ok(resolution) => {
                         let mut inner = self.lock();
                         if let Some(slot) = inner.slots.get_mut(name) {
@@ -1124,11 +1131,11 @@ impl Registry {
         let slot = inner.slots.get_mut(name).expect("slot exists");
 
         if let Some(Ok(resolution)) = current_root.as_ref() {
-            if resolution.path.as_path() != opened_path {
+            if !same_canonical_target_path(resolution.path.as_path(), opened_path) {
                 if let Source::Managed { path, create, sync_mode, wal_replication_mode } =
                     &mut slot.source
                 {
-                    if path.as_path() == opened_path {
+                    if same_canonical_target_path(path.as_path(), opened_path) {
                         *path = resolution.path.clone();
                         *create = resolution.create;
                         *sync_mode = resolution.sync_mode;
@@ -1141,12 +1148,14 @@ impl Registry {
         match opened {
             Ok((engine, info)) => {
                 let root_still_matches = match current_root.as_ref() {
-                    Some(Ok(res)) => res.path.as_path() == opened_path,
+                    Some(Ok(res)) => same_canonical_target_path(res.path.as_path(), opened_path),
                     Some(Err(_)) => false,
                     None => true,
                 };
                 let source_matches = match &slot.source {
-                    Source::Managed { path, .. } => path.as_path() == opened_path,
+                    Source::Managed { path, .. } => {
+                        same_canonical_target_path(path.as_path(), opened_path)
+                    }
                     Source::Hosted => true,
                 };
                 slot.engine = Some(engine);
@@ -1163,7 +1172,8 @@ impl Registry {
             Err(error) => {
                 let source_retargeted = matches!(
                     &slot.source,
-                    Source::Managed { path, .. } if path.as_path() != opened_path
+                    Source::Managed { path, .. }
+                        if !same_canonical_target_path(path.as_path(), opened_path)
                 );
                 slot.phase = Phase::Closed;
                 slot.last_error =
@@ -1375,7 +1385,7 @@ fn open_store(
     // earlier root / SC-06 alias fails closed before touching `Engine::open_readonly`.
     if !config.stores.contains_key(name)
         && (!config.is_root_path_valid(name, path)
-            || !matches!(config.resolve(name), Ok(ref res) if res.path == path))
+            || !matches!(config.resolve(name), Ok(ref res) if same_canonical_target_path(&res.path, path)))
     {
         return Err(ToolError::unknown_store(name, config.addressable_names()));
     }

@@ -1112,6 +1112,15 @@ impl Engine {
     /// `busy_timeout` restoration. Never fails `drain()`, never blocks on the
     /// writer mutex, and never touches `self.wal_attribution`.
     pub(crate) fn coordinate_post_drain_wal_checkpoint(&self, timeout_ms: u64, started: Instant) {
+        self.coordinate_post_drain_wal_checkpoint_inner(timeout_ms, started, || {});
+    }
+
+    fn coordinate_post_drain_wal_checkpoint_inner(
+        &self,
+        timeout_ms: u64,
+        started: Instant,
+        on_locked: impl FnOnce(),
+    ) {
         if self.closed.load(Ordering::SeqCst)
             || self.is_readonly
             || self.resolved_config.wal_replication_mode != WalReplicationMode::Standard
@@ -1125,9 +1134,15 @@ impl Engine {
         }
         let Some(guard) = self.try_lock_writer_bounded(remaining.min(Duration::from_millis(25)))
         else {
-            emit_wal_checkpoint_skip_debug("post_drain", "writer_busy", None);
+            let wal_bytes = crate::status::stat_wal_sidecar(&self.path).ok().map(|(b, _)| b);
+            emit_wal_checkpoint_skip_debug("post_drain", "writer_busy", wal_bytes);
             return;
         };
+        on_locked();
+        if Duration::from_millis(timeout_ms).saturating_sub(started.elapsed()).is_zero() {
+            emit_wal_checkpoint_skip_debug("post_drain", "deadline_expired", None);
+            return;
+        }
         let Some(conn) = guard.as_ref() else {
             emit_wal_checkpoint_skip_debug("post_drain", "writer_closing", None);
             return;
@@ -1357,6 +1372,44 @@ mod tests {
         let stats_guarded = engine.coordinated_wal_checkpoint_stats_for_test();
         assert_eq!(stats_guarded.bulk_ingest_passive_runs, 1);
         assert_eq!(stats_guarded.dirty_bytes_since_backfill, 512);
+
+        engine.close().expect("close");
+    }
+
+    #[test]
+    fn s58_p2_06_post_mutex_deadline_expiry_skips_passive() {
+        let _ = crate::configure_runtime(crate::RuntimeSqliteMode::Performance);
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = dir.path().join("p2_06_deadline.sqlite");
+        let cfg = EngineConfig { scheduler_runtime_threads: Some(1), ..EngineConfig::default() };
+        let engine = Engine::open_with_choice_and_config(&db, EmbedderChoice::None, cfg)
+            .expect("open Standard")
+            .engine;
+
+        engine
+            .write(&[PreparedWrite::Node {
+                kind: "doc".to_string(),
+                body: "deadline probe body".to_string(),
+                source_id: SourceId::new("s58-p2-06").unwrap(),
+                logical_id: Some("p2-06-1".to_string()),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            }])
+            .expect("write");
+
+        let before = engine.coordinated_wal_checkpoint_stats_for_test().post_drain_passive_runs;
+        // Acquire writer mutex, then let deadline expire before PASSIVE runs -> MUST skip PASSIVE!
+        engine.coordinate_post_drain_wal_checkpoint_inner(5, Instant::now(), || {
+            thread::sleep(Duration::from_millis(12));
+        });
+        let after = engine.coordinated_wal_checkpoint_stats_for_test().post_drain_passive_runs;
+        assert_eq!(
+            after, before,
+            "P2-06: post-mutex deadline expiry must skip PASSIVE (before={before}, after={after})"
+        );
 
         engine.close().expect("close");
     }

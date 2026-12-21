@@ -1102,3 +1102,206 @@ async fn s40_wal_replication_mode_sc03_sc05_sc06_sc09_and_sc10_matrix() {
     adapter.shutdown().await;
     ls_engine.close().unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn s58_p1_4_symlink_parent_traversal_and_dangling_leaf_alias_rejected() {
+    use fathomdb_mcp::config::Root;
+    use fathomdb_sdk::{InitialState, PreparedWrite, SourceId};
+    use std::os::unix::fs::symlink;
+
+    let make_entry = |path: std::path::PathBuf,
+                      allow_writes: bool,
+                      create: bool,
+                      scope: Option<ScopePolicy>| StoreEntry {
+        path,
+        create,
+        eager: false,
+        allow_writes,
+        scope,
+        sync_mode: None,
+        wal_replication_mode: None,
+        allowed_kinds: None,
+        allowed_node_kinds: None,
+        allowed_edge_kinds: None,
+        allowed_collections: None,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let real_sub = dir.path().join("real").join("sub");
+    fs::create_dir_all(&real_sub).unwrap();
+    let scoped_db = real_sub.join("scoped.sqlite");
+    {
+        let engine = Engine::open(&scoped_db, OpenOptions::default()).unwrap();
+        engine
+            .write(&[PreparedWrite::Node {
+                kind: "note".to_string(),
+                body: "default secret body".to_string(),
+                source_id: SourceId::new("seed").unwrap(),
+                logical_id: Some("secret:default".to_string()),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            }])
+            .unwrap();
+        engine.close().unwrap();
+        let engine_a = Engine::open(
+            &scoped_db,
+            OpenOptions::default().with_scope_policy(ScopePolicy::single("tenant-a")),
+        )
+        .unwrap();
+        engine_a
+            .write(&[PreparedWrite::Node {
+                kind: "note".to_string(),
+                body: "tenant-a visible body".to_string(),
+                source_id: SourceId::new("seed").unwrap(),
+                logical_id: Some("doc:a".to_string()),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            }])
+            .unwrap();
+        engine_a.close().unwrap();
+    }
+
+    let link = dir.path().join("link");
+    symlink(&real_sub, &link).unwrap();
+
+    // Case A: `<tmp>/link/../sub/scoped.sqlite` resolves via OS symlink traversal to
+    // `<tmp>/real/sub/scoped.sqlite`. Pairing it as an explicit scoped store alongside a
+    // `roots` directory containing `<tmp>/real/sub` MUST fail `SC-06` and suppress `"scoped"`.
+    let mut cfg = Config::default();
+    cfg.stores.insert(
+        "tenant".to_string(),
+        make_entry(
+            link.join("..").join("sub").join("scoped.sqlite"),
+            false,
+            false,
+            Some(ScopePolicy::read_only(["tenant-a"])),
+        ),
+    );
+    cfg.roots.push(Root { path: real_sub.clone(), suffix: ".sqlite".to_string() });
+    let err = cfg.validate().expect_err(
+        "P1-4: symlink/.. traversal alias against root-discovered store must fail SC-06",
+    );
+    assert!(
+        err.to_string().contains("same database file"),
+        "expected SC-06 same-database-file error, got: {err}"
+    );
+    assert!(
+        cfg.resolve("scoped").is_err(),
+        "P1-4: conflicting root candidate must be suppressed by resolve()"
+    );
+    assert!(
+        !cfg.addressable_names().contains(&"scoped".to_string()),
+        "P1-4: conflicting root candidate must be suppressed by addressable_names()"
+    );
+
+    // Case B: Dangling leaf symlink `dangling.sqlite -> real/sub/future.sqlite` under `create: true`.
+    let future_db = real_sub.join("future.sqlite");
+    let dangling = dir.path().join("dangling.sqlite");
+    symlink(&future_db, &dangling).unwrap();
+    let mut cfg_dangling = Config::default();
+    cfg_dangling.stores.insert(
+        "a".to_string(),
+        make_entry(dangling, true, true, Some(ScopePolicy::single("alpha"))),
+    );
+    cfg_dangling.stores.insert(
+        "b".to_string(),
+        make_entry(future_db.clone(), true, true, Some(ScopePolicy::single("alpha"))),
+    );
+    assert!(
+        cfg_dangling.validate().is_err(),
+        "P1-4: dangling leaf symlink alias under create: true must fail SC-06"
+    );
+
+    // Case C: Non-existent intermediate `missing/..` tail folding.
+    let mut cfg_missing_tail = Config::default();
+    cfg_missing_tail.stores.insert(
+        "a".to_string(),
+        make_entry(
+            link.join("missing").join("..").join("future.sqlite"),
+            true,
+            true,
+            Some(ScopePolicy::single("alpha")),
+        ),
+    );
+    cfg_missing_tail.stores.insert(
+        "b".to_string(),
+        make_entry(future_db, true, true, Some(ScopePolicy::single("alpha"))),
+    );
+    assert!(
+        cfg_missing_tail.validate().is_err(),
+        "P1-4: symlink + missing/.. tail alias under create: true must fail SC-06"
+    );
+
+    // Case D: Symlink loop (`ELOOP`) must fail closed rather than bypassing SC-06.
+    let loop_a = dir.path().join("loop_a.sqlite");
+    let loop_b = dir.path().join("loop_b.sqlite");
+    symlink(&loop_b, &loop_a).unwrap();
+    symlink(&loop_a, &loop_b).unwrap();
+    let mut cfg_loop = Config::default();
+    cfg_loop.stores.insert("loopy".to_string(), make_entry(loop_a, false, false, None));
+    assert!(
+        cfg_loop.validate().is_err(),
+        "P1-4: symlink loop (ELOOP) must fail closed in Config::validate()"
+    );
+
+    // Case E: Bare relative path vs absolute `<cwd>/<name>` must canonicalize identically.
+    let cwd = std::env::current_dir().unwrap();
+    let rel_name = "s58-relative-alias-nonexistent.sqlite";
+    let mut cfg_rel = Config::default();
+    cfg_rel.stores.insert(
+        "a".to_string(),
+        make_entry(
+            std::path::PathBuf::from(rel_name),
+            true,
+            true,
+            Some(ScopePolicy::single("alpha")),
+        ),
+    );
+    cfg_rel.stores.insert(
+        "b".to_string(),
+        make_entry(cwd.join(rel_name), true, true, Some(ScopePolicy::single("alpha"))),
+    );
+    assert!(
+        cfg_rel.validate().is_err(),
+        "P1-4: bare relative filename vs absolute cwd path must fail SC-06"
+    );
+}
+
+#[test]
+fn s58_p2_4_programmatic_config_validate_rejects_invalid_root_suffixes() {
+    use fathomdb_mcp::config::{Config, Root};
+    use fathomdb_mcp::Adapter;
+
+    let dir = tempfile::tempdir().unwrap();
+    let invalid_suffixes = [
+        "",
+        "../.lock",
+        "sub/x.sqlite",
+        "sub\\x.sqlite",
+        "a..b.sqlite",
+        ".lock",
+        ".rlock",
+        "-wal",
+        "-shm",
+        "-journal",
+    ];
+    for suffix in invalid_suffixes {
+        let mut cfg = Config::default();
+        cfg.roots.push(Root { path: dir.path().to_path_buf(), suffix: suffix.to_string() });
+        assert!(
+            cfg.validate().is_err(),
+            "P2-04: Config::validate() must reject invalid root suffix {suffix:?}"
+        );
+        assert!(
+            Adapter::new(cfg).is_err(),
+            "P2-04: Adapter::new() must reject invalid root suffix {suffix:?}"
+        );
+    }
+}

@@ -339,11 +339,17 @@ impl Engine {
         let _operation = self.ensure_open()?;
         let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
         let connection = connection.as_ref().ok_or(EngineError::Closing)?;
-        let user_version: u32 = connection
+        let tx = rusqlite::Transaction::new_unchecked(
+            connection,
+            rusqlite::TransactionBehavior::Deferred,
+        )
+        .map_err(|_| EngineError::Storage)?;
+        let user_version: u32 = tx
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(|_| EngineError::Storage)?;
-        let tables = read_schema_objects(connection, "table")?;
-        let indexes = read_schema_objects(connection, "index")?;
+        let tables = read_schema_objects(&tx, "table")?;
+        let indexes = read_schema_objects(&tx, "index")?;
+        tx.commit().map_err(|_| EngineError::Storage)?;
         Ok(DumpSchemaReport { user_version, tables: order_canonical_first(tables), indexes })
     }
 
@@ -354,13 +360,19 @@ impl Engine {
         let _operation = self.ensure_open()?;
         let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
         let connection = connection.as_ref().ok_or(EngineError::Closing)?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            connection,
+            rusqlite::TransactionBehavior::Deferred,
+        )
+        .map_err(|_| EngineError::Storage)?;
         let mut counts = Vec::with_capacity(CANONICAL_TABLES.len());
         for name in CANONICAL_TABLES {
-            let rows: u64 = connection
+            let rows: u64 = tx
                 .query_row(&format!("SELECT COUNT(*) FROM {name}"), [], |row| row.get(0))
                 .map_err(|_| EngineError::Storage)?;
             counts.push(TableRowCount { name: (*name).to_string(), rows });
         }
+        tx.commit().map_err(|_| EngineError::Storage)?;
         Ok(DumpRowCountsReport { counts })
     }
 
@@ -475,16 +487,25 @@ impl Engine {
         let _operation = self.ensure_open()?;
         let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
         let connection = connection.as_ref().ok_or(EngineError::Closing)?;
-        let stored = load_default_profile(connection).map_err(|_| EngineError::Storage)?;
-        let mut stmt = connection
-            .prepare("SELECT kind FROM _fathomdb_vector_kinds ORDER BY kind")
-            .map_err(|_| EngineError::Storage)?;
-        let rows =
-            stmt.query_map([], |row| row.get::<_, String>(0)).map_err(|_| EngineError::Storage)?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            connection,
+            rusqlite::TransactionBehavior::Deferred,
+        )
+        .map_err(|_| EngineError::Storage)?;
+        let stored = load_default_profile(&tx).map_err(|_| EngineError::Storage)?;
         let mut vectorized_kinds = Vec::new();
-        for row in rows {
-            vectorized_kinds.push(row.map_err(|_| EngineError::Storage)?);
+        {
+            let mut stmt = tx
+                .prepare("SELECT kind FROM _fathomdb_vector_kinds ORDER BY kind")
+                .map_err(|_| EngineError::Storage)?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|_| EngineError::Storage)?;
+            for row in rows {
+                vectorized_kinds.push(row.map_err(|_| EngineError::Storage)?);
+            }
         }
+        tx.commit().map_err(|_| EngineError::Storage)?;
         Ok(DumpProfileReport {
             embedder_identity: format!("{}:{}", stored.name, stored.revision),
             embedder_dimension: stored.dimension,

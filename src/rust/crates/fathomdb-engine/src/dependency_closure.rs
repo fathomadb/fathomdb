@@ -2257,7 +2257,12 @@ impl Engine {
         let _operation = self.ensure_open()?;
         let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
         let connection = connection.as_ref().ok_or(EngineError::Closing)?;
-        valid_closure_sequence(connection)
+        let tx = rusqlite::Transaction::new_unchecked(
+            connection,
+            rusqlite::TransactionBehavior::Deferred,
+        )
+        .map_err(|_| EngineError::Storage)?;
+        valid_closure_sequence(&tx)
             .map_err(|_| EngineError::Storage)?
             .ok_or(EngineError::Storage)?;
         let scope = self.scope_predicate();
@@ -2288,7 +2293,7 @@ impl Engine {
             Option<String>,
             Option<i64>,
             Option<String>,
-        )> = connection
+        )> = tx
             .query_row(&sql, rusqlite::params_from_iter(params_values.iter()), |row| {
                 Ok((
                     row.get(0)?,
@@ -2326,6 +2331,7 @@ impl Engine {
             encoded_proof,
         )) = row
         else {
+            tx.commit().map_err(|_| EngineError::Storage)?;
             return Ok(None);
         };
         if schema != 1
@@ -2382,7 +2388,9 @@ impl Engine {
         if !phase_shape_valid {
             return Err(EngineError::Storage);
         }
-        let current_boundary = self.next_cursor.load(Ordering::SeqCst);
+        let current_boundary =
+            self.next_cursor.load(Ordering::SeqCst).max(crate::write_commit::load_next_cursor(&tx));
+        tx.commit().map_err(|_| EngineError::Storage)?;
         if proof.as_ref().is_some_and(|proof| proof.proof_write_boundary > current_boundary) {
             return Err(EngineError::Storage);
         }

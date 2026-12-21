@@ -453,6 +453,10 @@ impl Config {
             }
         }
 
+        for (index, root) in self.roots.iter().enumerate() {
+            validate_root_suffix(index, &root.suffix)?;
+        }
+
         let mut eager_count = 0usize;
         for (name, entry) in &self.stores {
             if validate_store_name(name).is_err() {
@@ -521,7 +525,7 @@ impl Config {
                          wal_replication_mode: WalReplicationMode,
                          scope: Option<&ScopePolicy>|
          -> Result<(), ConfigError> {
-            let canon = canonical_target_path(path);
+            let canon = canonical_target_path(path)?;
             let current = AliasEntry {
                 name,
                 allow_writes,
@@ -605,13 +609,18 @@ impl Config {
     /// differently-named explicit `self.stores` entry carrying `allow_writes: true`
     /// or incompatible `scope`/`eager`/`create`/`sync_mode`/`wal_replication_mode`.
     pub(crate) fn is_root_candidate_conflicting(&self, name: &str, candidate: &Path) -> bool {
-        let canon = canonical_target_path(candidate);
+        let Ok(canon) = canonical_target_path(candidate) else {
+            return true;
+        };
         let root_scope_key = canonical_scope_key(None);
         for (store_name, entry) in &self.stores {
             if store_name == name {
                 continue;
             }
-            if canonical_target_path(&entry.path) != canon {
+            let Ok(entry_canon) = canonical_target_path(&entry.path) else {
+                return true;
+            };
+            if entry_canon != canon {
                 continue;
             }
             let entry_scope_key = canonical_scope_key(entry.scope.as_ref());
@@ -1006,43 +1015,156 @@ pub(crate) fn canonical_scope_key(scope: Option<&ScopePolicy>) -> String {
     }
 }
 
-/// Canonicalize `path` (following symlinks where they exist, or canonicalizing
-/// the deepest existing ancestor for not-yet-created `create: true` targets).
-fn canonical_target_path(path: &Path) -> PathBuf {
-    let normalized = lexical_normalize(path);
-    if let Ok(canon) = fs::canonicalize(&normalized) {
-        return canon;
+const MAX_SYMLINK_HOPS: usize = 32;
+
+/// Canonicalize `path` matching OS / engine filesystem resolution:
+/// - Anchors relative paths to `std::env::current_dir()`.
+/// - Calls `fs::canonicalize` directly on the un-collapsed original path when it exists.
+/// - Otherwise resolves symlinks component-by-component with bounded `fs::read_link` hops
+///   (`<= 32`, failing closed on `ELOOP` / unreadable targets), canonicalizing the deepest
+///   existing prefix and lexically folding `.`/`..` only across verified-non-existent tail
+///   segments.
+pub(crate) fn canonical_target_path(path: &Path) -> Result<PathBuf, ConfigError> {
+    let anchored = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|err| ConfigError::new(format!("cannot resolve current directory: {err}")))?
+            .join(path)
+    };
+    if let Ok(canon) = fs::canonicalize(&anchored) {
+        return Ok(canon);
     }
-    // Walk up ancestors until one can be canonicalized, preserving the tail.
-    let mut current = normalized.as_path();
-    let mut tail = Vec::new();
-    while let Some(name) = current.file_name() {
-        tail.push(name.to_os_string());
-        let Some(parent) = current.parent() else { break };
-        if let Ok(canon_parent) = fs::canonicalize(parent) {
-            let mut joined = canon_parent;
-            for part in tail.into_iter().rev() {
-                joined.push(part);
-            }
-            return joined;
+
+    enum OwnedComponent {
+        Prefix(std::ffi::OsString),
+        RootDir,
+        CurDir,
+        ParentDir,
+        Normal(std::ffi::OsString),
+    }
+
+    fn push_components_front(queue: &mut std::collections::VecDeque<OwnedComponent>, p: &Path) {
+        let mut items = Vec::new();
+        for c in p.components() {
+            items.push(match c {
+                Component::Prefix(pre) => OwnedComponent::Prefix(pre.as_os_str().to_os_string()),
+                Component::RootDir => OwnedComponent::RootDir,
+                Component::CurDir => OwnedComponent::CurDir,
+                Component::ParentDir => OwnedComponent::ParentDir,
+                Component::Normal(s) => OwnedComponent::Normal(s.to_os_string()),
+            });
         }
-        current = parent;
+        for item in items.into_iter().rev() {
+            queue.push_front(item);
+        }
     }
-    normalized
+
+    let mut pending = std::collections::VecDeque::new();
+    push_components_front(&mut pending, &anchored);
+
+    let mut resolved = PathBuf::new();
+    let mut in_missing_tail = false;
+    let mut hops = 0usize;
+
+    while let Some(comp) = pending.pop_front() {
+        match comp {
+            OwnedComponent::Prefix(pre) => {
+                resolved.push(pre);
+                in_missing_tail = false;
+            }
+            OwnedComponent::RootDir => {
+                resolved.push(std::path::MAIN_SEPARATOR_STR);
+                in_missing_tail = false;
+            }
+            OwnedComponent::CurDir => {}
+            OwnedComponent::ParentDir => {
+                let _ = resolved.pop();
+                if in_missing_tail {
+                    if let Ok(canon) = fs::canonicalize(&resolved) {
+                        resolved = canon;
+                        in_missing_tail = false;
+                    }
+                }
+            }
+            OwnedComponent::Normal(seg) => {
+                if in_missing_tail {
+                    resolved.push(&seg);
+                    continue;
+                }
+                let candidate = resolved.join(&seg);
+                match fs::symlink_metadata(&candidate) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        hops += 1;
+                        if hops > MAX_SYMLINK_HOPS {
+                            return Err(ConfigError::new(format!(
+                                "path {}: exceeded {MAX_SYMLINK_HOPS} symlink hops (possible loop)",
+                                path.display()
+                            )));
+                        }
+                        let target = fs::read_link(&candidate).map_err(|err| {
+                            ConfigError::new(format!(
+                                "path {}: failed reading symlink {}: {err}",
+                                path.display(),
+                                candidate.display()
+                            ))
+                        })?;
+                        if target.is_absolute() {
+                            resolved.clear();
+                        }
+                        push_components_front(&mut pending, &target);
+                        in_missing_tail = false;
+                    }
+                    Ok(_) => {
+                        resolved = fs::canonicalize(&candidate).unwrap_or(candidate);
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        resolved = candidate;
+                        in_missing_tail = true;
+                    }
+                    Err(err) => {
+                        return Err(ConfigError::new(format!(
+                            "path {}: cannot inspect {}: {err}",
+                            path.display(),
+                            candidate.display()
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    if !in_missing_tail {
+        if let Ok(canon) = fs::canonicalize(&resolved) {
+            return Ok(canon);
+        }
+    }
+    Ok(resolved)
 }
 
-fn lexical_normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
+pub(crate) fn same_canonical_target_path(a: &Path, b: &Path) -> bool {
+    match (canonical_target_path(a), canonical_target_path(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
     }
-    out
+}
+
+fn validate_root_suffix(index: usize, suffix: &str) -> Result<(), ConfigError> {
+    if suffix.is_empty() {
+        return Err(ConfigError::new(format!("roots[{index}].suffix: must be a non-empty string")));
+    }
+    if suffix.contains('/') || suffix.contains('\\') || suffix.contains("..") {
+        return Err(ConfigError::new(format!(
+            "roots[{index}].suffix: must not contain path separators or '..'"
+        )));
+    }
+    if is_sidecar_filename(suffix) {
+        return Err(ConfigError::new(format!(
+            "roots[{index}].suffix: must not end with a coordination or WAL sidecar \
+             suffix (.lock, .rlock, -wal, -shm, -journal)"
+        )));
+    }
+    Ok(())
 }
 
 // Symlinks are not followed: a root may only expose files that are physically
@@ -1326,18 +1448,8 @@ fn parse_roots(value: Option<&Value>, base_dir: &Path) -> Result<Vec<Root>, Conf
         };
         let suffix = match entry.get("suffix") {
             None => ".sqlite".to_string(),
-            Some(Value::String(suffix)) if !suffix.is_empty() => {
-                if suffix.contains('/') || suffix.contains('\\') || suffix.contains("..") {
-                    return Err(ConfigError::new(format!(
-                        "roots[{index}].suffix: must not contain path separators or '..'"
-                    )));
-                }
-                if is_sidecar_filename(suffix) {
-                    return Err(ConfigError::new(format!(
-                        "roots[{index}].suffix: must not end with a coordination or WAL sidecar \
-                         suffix (.lock, .rlock, -wal, -shm, -journal)"
-                    )));
-                }
+            Some(Value::String(suffix)) => {
+                validate_root_suffix(index, suffix)?;
                 suffix.clone()
             }
             Some(_) => {

@@ -294,85 +294,35 @@ pub(crate) struct DatabaseOpenPlan {
     pub(crate) current_policy_prevalidated: bool,
 }
 
-pub(crate) struct ShmSnapshot {
-    path: PathBuf,
-    bytes: Option<Vec<u8>>,
+/// Check whether `<db>-shm` currently exists as a regular file via `symlink_metadata`
+/// (`lstat`, zero `open`/`close` FDs so sibling same-process POSIX `fcntl` locks on
+/// `<db>-shm` are never released).
+pub(crate) fn shm_sidecar_exists(database_path: &Path) -> Result<bool, EngineOpenError> {
+    let mut shm_path = database_path.as_os_str().to_os_string();
+    shm_path.push("-shm");
+    let path = PathBuf::from(shm_path);
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if !meta.file_type().is_symlink() && meta.file_type().is_file() => Ok(true),
+        Ok(_) => Err(EngineOpenError::Io {
+            message: "database shared-memory sidecar is a symlink or non-regular file".to_string(),
+        }),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(EngineOpenError::Io {
+            message: "database shared-memory sidecar is not accessible".to_string(),
+        }),
+    }
 }
 
-impl ShmSnapshot {
-    pub(crate) fn capture(database_path: &Path) -> Result<Self, EngineOpenError> {
-        let mut shm_path = database_path.as_os_str().to_os_string();
-        shm_path.push("-shm");
-        let path = PathBuf::from(shm_path);
-        let bytes = match open_regular_file_nofollow(&path, false, false) {
-            Ok(mut file) => {
-                let mut buf = Vec::new();
-                std::io::Read::read_to_end(&mut file, &mut buf).map_err(|_| {
-                    EngineOpenError::Io {
-                        message: "database shared-memory sidecar could not be read".to_string(),
-                    }
-                })?;
-                Some(buf)
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => {
-                return Err(EngineOpenError::Io {
-                    message: "database shared-memory sidecar is not accessible".to_string(),
-                })
-            }
-        };
-        Ok(Self { path, bytes })
-    }
-
-    pub(crate) fn restore(self) -> Result<(), EngineOpenError> {
-        match self.bytes {
-            Some(bytes) => {
-                let mut file = match open_regular_file_nofollow(&self.path, true, false) {
-                    Ok(f) => f,
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                        open_regular_file_nofollow(&self.path, true, true).map_err(|_| {
-                            EngineOpenError::Io {
-                                message: "database shared-memory sidecar could not be created"
-                                    .to_string(),
-                            }
-                        })?
-                    }
-                    Err(_) => {
-                        return Err(EngineOpenError::Io {
-                            message: "database shared-memory sidecar could not be opened"
-                                .to_string(),
-                        })
-                    }
-                };
-                file.set_len(0)
-                    .and_then(|()| file.seek(SeekFrom::Start(0)))
-                    .and_then(|_| file.write_all(&bytes))
-                    .map_err(|_| EngineOpenError::Io {
-                        message: "database shared-memory sidecar could not be restored".to_string(),
-                    })
-            }
-            None => match std::fs::symlink_metadata(&self.path) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
-                    Err(EngineOpenError::Io {
-                        message:
-                            "temporary database shared-memory sidecar is a symlink or non-regular file"
-                                .to_string(),
-                    })
-                }
-                Ok(_) => match std::fs::remove_file(&self.path) {
-                    Ok(()) => Ok(()),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                    Err(_) => Err(EngineOpenError::Io {
-                        message: "temporary database shared-memory sidecar could not be removed"
-                            .to_string(),
-                    }),
-                },
-                Err(_) => Err(EngineOpenError::Io {
-                    message: "temporary database shared-memory sidecar could not be inspected"
-                        .to_string(),
-                }),
-            },
+/// Unlink a `-shm` sidecar created ONLY by our own `mode=ro` probe when `-shm` was
+/// verified absent beforehand (`!shm_existed_before`) and admission/preflight refused.
+/// Never called when `-shm` pre-existed (`P1-3`).
+pub(crate) fn cleanup_newly_created_shm(database_path: &Path) {
+    let mut shm_path = database_path.as_os_str().to_os_string();
+    shm_path.push("-shm");
+    let path = PathBuf::from(shm_path);
+    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+        if !meta.file_type().is_symlink() && meta.file_type().is_file() {
+            let _ = std::fs::remove_file(&path);
         }
     }
 }
@@ -453,10 +403,10 @@ fn wal_checksum(bytes: &[u8], (mut s0, mut s1): (u32, u32), big_endian: bool) ->
 }
 
 /// Pure read-only scan of `<db>-wal` committed frames for Page 1's `user_version`
-/// (SQLite file format §1.3.12 offset 60, §4 WAL checksums). Used when no exclusive
-/// `.rlock` is held so legacy prior-schema WAL DBs are refused without creating or
-/// mutating `-shm` and without ever running `ShmSnapshot::restore()` under a reader.
-fn read_committed_wal_user_version(path: &Path) -> Option<u32> {
+/// (SQLite file format §1.3.12 offset 60, §4 WAL checksums). Opens only `-wal`
+/// (where SQLite holds zero `fcntl` locks) so legacy prior-schema WAL DBs are refused
+/// without creating or mutating `-shm` and without dropping same-process POSIX locks.
+pub(crate) fn read_committed_wal_user_version(path: &Path) -> Option<u32> {
     use std::io::Read;
 
     let mut wal = path.as_os_str().to_os_string();
@@ -530,35 +480,17 @@ fn read_committed_wal_user_version(path: &Path) -> Option<u32> {
     committed_uv
 }
 
-/// Read the SQLite 100-byte file header directly from `path` (via `O_NOFOLLOW`),
-/// verifying the 16-byte magic string `"SQLite format 3\0"` and returning the
-/// big-endian `u32` `user_version` at bytes `60..64` without opening `immutable=1`
-/// or scanning `sqlite_schema` (which ignores `-wal`).
-fn read_sqlite_header_user_version(path: &Path) -> Result<u32, EngineOpenError> {
-    use std::io::Read;
-
-    let mut file = open_regular_file_nofollow(path, false, false).map_err(|_| {
-        EngineOpenError::Io { message: "database file is inaccessible or a symlink".to_string() }
-    })?;
-    let mut header = [0u8; 100];
-    if let Err(error) = file.read_exact(&mut header) {
-        if error.kind() == std::io::ErrorKind::UnexpectedEof {
-            return Err(EngineOpenError::Corruption(CorruptionDetail {
-                kind: CorruptionKind::HeaderMalformed,
-                stage: OpenStage::HeaderProbe,
-                locator: CorruptionLocator::FileOffset { offset: 0 },
-                recovery_hint: RecoveryHint {
-                    code: "E_CORRUPT_HEADER",
-                    doc_anchor: "design/recovery.md#header-malformed",
-                },
-            }));
-        }
-        return Err(EngineOpenError::Io {
-            message: "database file header could not be read".to_string(),
-        });
-    }
-    if &header[0..16] != b"SQLite format 3\0" {
-        return Err(EngineOpenError::Corruption(CorruptionDetail {
+/// Read the SQLite 100-byte file header via SQLite's own `immutable=1` VFS file handle
+/// (`SQLITE_FCNTL_FILE_POINTER` + `xRead(0..100)`), verifying regular-file / non-symlink /
+/// length preconditions via `symlink_metadata` (`lstat`, zero raw `File::open` on `<db>` so
+/// closing never drops sibling same-process POSIX `fcntl` locks on `<db>` — `P1-1`).
+///
+/// Skips `sqlite3Init` offset-100 schema parsing (preserving mid-checkpoint Page-1 recovery),
+/// creates/mutates zero `-shm` bytes, and returns the big-endian `u32` `user_version` at
+/// bytes `60..64`.
+pub(crate) fn read_sqlite_header_user_version(path: &Path) -> Result<u32, EngineOpenError> {
+    let header_malformed = || {
+        EngineOpenError::Corruption(CorruptionDetail {
             kind: CorruptionKind::HeaderMalformed,
             stage: OpenStage::HeaderProbe,
             locator: CorruptionLocator::FileOffset { offset: 0 },
@@ -566,7 +498,83 @@ fn read_sqlite_header_user_version(path: &Path) -> Result<u32, EngineOpenError> 
                 code: "E_CORRUPT_HEADER",
                 doc_anchor: "design/recovery.md#header-malformed",
             },
-        }));
+        })
+    };
+
+    let meta = std::fs::symlink_metadata(path).map_err(|_| EngineOpenError::Io {
+        message: "database file is inaccessible or a symlink".to_string(),
+    })?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return Err(EngineOpenError::Io {
+                message: "database file is inaccessible or a symlink".to_string(),
+            });
+        }
+    }
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(EngineOpenError::Io {
+            message: "database file is inaccessible or a symlink".to_string(),
+        });
+    }
+    if meta.len() < 100 {
+        return Err(header_malformed());
+    }
+
+    let connection = Connection::open_with_flags(
+        immutable_uri(path),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(|error| map_open_sqlite_error(error, OpenStage::HeaderProbe))?;
+
+    let mut p_file: *mut rusqlite::ffi::sqlite3_file = std::ptr::null_mut();
+    // SAFETY: `connection.handle()` is a valid live `sqlite3*`, `c"main"` is NUL-terminated
+    // `*const c_char`, and `p_file` is a valid aligned out-pointer for `SQLITE_FCNTL_FILE_POINTER`.
+    let fcntl_rc = unsafe {
+        rusqlite::ffi::sqlite3_file_control(
+            connection.handle(),
+            c"main".as_ptr(),
+            rusqlite::ffi::SQLITE_FCNTL_FILE_POINTER,
+            (&raw mut p_file).cast::<std::ffi::c_void>(),
+        )
+    };
+    if fcntl_rc != rusqlite::ffi::SQLITE_OK || p_file.is_null() {
+        return Err(EngineOpenError::Io {
+            message: "database file header VFS handle could not be obtained".to_string(),
+        });
+    }
+
+    let mut header = [0u8; 100];
+    // SAFETY: `p_file` is owned by `connection` (alive across this call); we check
+    // `pMethods` and `xRead` non-null before invoking `xRead(p_file, buf, 100, 0)`.
+    let read_rc = unsafe {
+        let methods = (*p_file).pMethods;
+        if methods.is_null() {
+            return Err(EngineOpenError::Io {
+                message: "database file header VFS methods unavailable".to_string(),
+            });
+        }
+        let Some(x_read) = (*methods).xRead else {
+            return Err(EngineOpenError::Io {
+                message: "database file header VFS xRead unavailable".to_string(),
+            });
+        };
+        x_read(p_file, header.as_mut_ptr().cast::<std::ffi::c_void>(), 100, 0)
+    };
+    if read_rc == rusqlite::ffi::SQLITE_IOERR_SHORT_READ {
+        return Err(header_malformed());
+    }
+    if read_rc != rusqlite::ffi::SQLITE_OK {
+        return Err(EngineOpenError::Io {
+            message: "database file header could not be read".to_string(),
+        });
+    }
+    if &header[0..16] != b"SQLite format 3\0" {
+        return Err(header_malformed());
     }
     Ok(u32::from_be_bytes([header[60], header[61], header[62], header[63]]))
 }
@@ -614,13 +622,12 @@ pub(crate) fn ensure_existing_database_present(path: &Path) -> Result<(), Engine
 }
 
 pub(crate) fn admit_current_database(path: &Path) -> Result<(), EngineOpenError> {
-    admit_current_database_with_create_and_shm(path, true, true)
+    admit_current_database_with_create(path, true)
 }
 
-fn admit_current_database_with_create_and_shm(
+fn admit_current_database_with_create(
     path: &Path,
     create_if_missing: bool,
-    allow_shm_snapshot: bool,
 ) -> Result<(), EngineOpenError> {
     let metadata = match std::fs::metadata(path) {
         Ok(metadata) => metadata,
@@ -647,23 +654,19 @@ fn admit_current_database_with_create_and_shm(
         };
     }
     validate_sqlite_sidecars(path)?;
-    let shm = if allow_shm_snapshot { Some(ShmSnapshot::capture(path)?) } else { None };
-    let schema_result = if allow_shm_snapshot {
-        read_effective_schema_version(path)
-    } else {
-        read_schema_version_without_shm_restore(path)
-    };
+    let shm_existed_before = shm_sidecar_exists(path)?;
+    let schema_result = read_schema_version_without_shm_restore(path);
     match schema_result {
         Ok(seen) if seen == SCHEMA_VERSION => Ok(()),
         Ok(seen) => {
-            if let Some(shm) = shm {
-                shm.restore()?;
+            if !shm_existed_before {
+                cleanup_newly_created_shm(path);
             }
             Err(EngineOpenError::IncompatibleSchemaVersion { seen, supported: SCHEMA_VERSION })
         }
         Err(error) => {
-            if let Some(shm) = shm {
-                shm.restore()?;
+            if !shm_existed_before {
+                cleanup_newly_created_shm(path);
             }
             Err(error)
         }
@@ -1251,30 +1254,12 @@ pub(crate) fn acquire_rlock_exclusive(canonical_path: &Path) -> Result<File, Eng
     }
 }
 
-/// Non-destructively attempt to acquire an exclusive lock on `<db>.rlock` ONLY if it
-/// already exists (opened with `write: true` so Windows `LockFileEx` succeeds). Never
-/// creates or unlinks `<db>.rlock`.
-///
-/// `allow_shm_snapshot` is set strictly to `true` **if and only if** an exclusive `.rlock`
-/// guard (`bootstrap_rlock` or `preflight_rlock_guard`) is physically held.
-fn try_lock_existing_rlock_exclusive(canonical_path: &Path) -> Result<Option<File>, ()> {
-    let rlock = rlock_path(canonical_path);
-    let file = match open_regular_file_nofollow(&rlock, true, false) {
-        Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(()),
-    };
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(_) => Err(()),
-    }
-}
-
 pub(crate) enum ReadOnlyLockAcquisition {
     /// Held shared lock on 0-byte `<db>.rlock` (`O_RDONLY`-compatible handle; never unlinked).
     Shared(File),
-    /// Read-only directory fallback gated on Spike A `A6` preconditions (`immutable=1`).
-    ImmutableRoDir,
+    /// Read-only directory fallback gated on Spike A `A6` preconditions (`immutable=1`),
+    /// retaining an `O_RDONLY` shared lock on `<db>.lock` whenever `<db>.lock` exists (`P1-2`).
+    ImmutableRoDir { shared_lock: Option<File> },
 }
 
 enum ReadOnlyEmbedderSource {
@@ -1284,16 +1269,21 @@ enum ReadOnlyEmbedderSource {
 }
 
 /// Strictly verify all three Spike A `A6` preconditions before permitting `immutable=1`:
-/// 1. If `<db>.lock` exists, an `O_RDONLY` `try_lock_shared()` probe succeeds uncontended.
+/// 1. If `<db>.lock` exists, acquire and RETAIN an `O_RDONLY` `try_lock_shared()` handle
+///    for the lifetime of the reader (`P1-2`, even when `<db>.rlock` also exists, so a
+///    subsequent `chmod 0555 -> 0755` cannot admit a concurrent writer underneath `immutable=1`).
+///    When neither `<db>.lock` nor `<db>.rlock` exists (exported read-only snapshot on
+///    read-only media per `ADR-0.8.38 #108` §1.6), returns `Ok(None)` without ever opening
+///    a raw-FD lock on `<db>` itself (`P1-1`).
 /// 2. `<db>-shm` is absent.
 /// 3. `<db>-wal` is absent or has length `0` bytes (never drop uncommitted WAL rows).
 pub(crate) fn check_ro_dir_immutable_preconditions(
     canonical_path: &Path,
-) -> Result<(), EngineOpenError> {
+) -> Result<Option<File>, EngineOpenError> {
     let lock = lock_path(canonical_path);
-    match open_regular_file_nofollow(&lock, false, false) {
+    let shared_lock = match open_regular_file_nofollow(&lock, false, false) {
         Ok(file) => match file.try_lock_shared() {
-            Ok(()) => drop(file),
+            Ok(()) => Some(file),
             Err(std::fs::TryLockError::WouldBlock) => {
                 return Err(EngineOpenError::DatabaseLocked { holder_pid: read_holder_pid(&lock) });
             }
@@ -1304,13 +1294,13 @@ pub(crate) fn check_ro_dir_immutable_preconditions(
                 });
             }
         },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => {
             return Err(EngineOpenError::Io {
                 message: "database lock file is inaccessible or a symlink".to_string(),
             });
         }
-    }
+    };
 
     let mut shm = canonical_path.as_os_str().to_os_string();
     shm.push("-shm");
@@ -1348,7 +1338,7 @@ pub(crate) fn check_ro_dir_immutable_preconditions(
         }
     }
 
-    Ok(())
+    Ok(shared_lock)
 }
 
 /// Acquire a shared reader lock on `<db>.rlock` (using an `O_RDONLY`-compatible handle
@@ -1383,8 +1373,8 @@ pub(crate) fn acquire_rlock_shared(
                     })?
                 }
                 Err(create_err) if is_readonly_or_permission_error(&create_err) => {
-                    check_ro_dir_immutable_preconditions(canonical_path)?;
-                    return Ok(ReadOnlyLockAcquisition::ImmutableRoDir);
+                    let shared_lock = check_ro_dir_immutable_preconditions(canonical_path)?;
+                    return Ok(ReadOnlyLockAcquisition::ImmutableRoDir { shared_lock });
                 }
                 Err(_) => {
                     return Err(EngineOpenError::Io {
@@ -1394,8 +1384,8 @@ pub(crate) fn acquire_rlock_shared(
             }
         }
         Err(err) if is_readonly_or_permission_error(&err) => {
-            check_ro_dir_immutable_preconditions(canonical_path)?;
-            return Ok(ReadOnlyLockAcquisition::ImmutableRoDir);
+            let shared_lock = check_ro_dir_immutable_preconditions(canonical_path)?;
+            return Ok(ReadOnlyLockAcquisition::ImmutableRoDir { shared_lock });
         }
         Err(_) => {
             return Err(EngineOpenError::Io {
@@ -1642,51 +1632,19 @@ pub(crate) fn preflight_external_litestream_policy_if_no_rlock(
 }
 
 /// Shared `CurrentOnly` admission + persisted erasure-policy preflight
-/// (`P0-1` `-shm` hygiene preserved). Called under `.lock` before CUDA pool
-/// claims / default-embedder load and skipped in `open_with_migrations` when
-/// already pre-validated.
+/// (`P1-1`, `P1-3`, `P2-05` `-shm` hygiene preserved without `ShmSnapshot`). Called
+/// under `.lock` before CUDA pool claims / default-embedder load and skipped in
+/// `open_with_migrations` when already pre-validated.
 fn preflight_current_database_admission_and_policy(
     canonical_path: &Path,
     create_if_missing: bool,
-    pre_locked_rlock_held: bool,
     requested_policy: Option<PhysicalErasurePolicy>,
     wal_replication_mode: WalReplicationMode,
 ) -> Result<(), EngineOpenError> {
     configure_runtime_for_open().map_err(EngineOpenError::RuntimeConfiguration)?;
-    // `P0-1`: Never truncate or unlink `-shm` underneath an active `open_readonly`
-    // reader! `allow_shm_snapshot` is true IF AND ONLY IF an exclusive `.rlock` guard
-    // (`pre_locked_rlock_held` or `preflight_rlock_guard`) is physically held.
-    // Never restore `-shm` on successful admission.
-    let preflight_rlock_guard: Option<File> = if pre_locked_rlock_held {
-        None
-    } else {
-        match try_lock_existing_rlock_exclusive(canonical_path) {
-            Ok(Some(guard)) => Some(guard),
-            Ok(None) | Err(()) => None,
-        }
-    };
-    let allow_shm_snapshot = pre_locked_rlock_held || preflight_rlock_guard.is_some();
-    if let Err(error) = admit_current_database_with_create_and_shm(
-        canonical_path,
-        create_if_missing,
-        allow_shm_snapshot,
-    ) {
-        drop(preflight_rlock_guard);
-        return Err(error);
-    }
-    let policy_shm = if allow_shm_snapshot {
-        match ShmSnapshot::capture(canonical_path) {
-            Ok(snapshot) => Some(snapshot),
-            Err(error) => {
-                drop(preflight_rlock_guard);
-                return Err(error);
-            }
-        }
-    } else {
-        None
-    };
-    let prefer_immutable_policy_probe =
-        !allow_shm_snapshot && has_no_shm_and_empty_wal(canonical_path);
+    let shm_existed_before = shm_sidecar_exists(canonical_path)?;
+    admit_current_database_with_create(canonical_path, create_if_missing)?;
+    let prefer_immutable_policy_probe = has_no_shm_and_empty_wal(canonical_path);
     let policy_res = erasure_maintenance::validate_policy_before_open(
         canonical_path,
         requested_policy,
@@ -1694,14 +1652,11 @@ fn preflight_current_database_admission_and_policy(
         prefer_immutable_policy_probe,
     );
     if let Err(error) = policy_res {
-        if let Some(shm) = policy_shm {
-            let _ = shm.restore();
+        if !shm_existed_before {
+            cleanup_newly_created_shm(canonical_path);
         }
-        drop(preflight_rlock_guard);
         return Err(error);
     }
-    drop(policy_shm);
-    drop(preflight_rlock_guard);
     Ok(())
 }
 
@@ -1882,7 +1837,6 @@ impl Engine {
         } else if let Err(error) = preflight_current_database_admission_and_policy(
             &canonical_path,
             create_if_missing,
-            pre_locked_rlock.is_some(),
             config.physical_erasure_policy,
             resolved_config.wal_replication_mode,
         ) {
@@ -2454,7 +2408,6 @@ impl Engine {
             if let Err(error) = preflight_current_database_admission_and_policy(
                 &canonical_path,
                 create_if_missing,
-                bootstrap_rlock.is_some(),
                 config.physical_erasure_policy,
                 resolved_config.wal_replication_mode,
             ) {
@@ -2984,10 +2937,53 @@ impl Engine {
         }
 
         // Acquire shared `<db>.rlock` or enter gated `0555` RO-dir `immutable=1` fallback.
-        let (mut rlock_file, mut immutable) = match acquire_rlock_shared(&canonical_path)? {
-            ReadOnlyLockAcquisition::Shared(file) => (Some(file), false),
-            ReadOnlyLockAcquisition::ImmutableRoDir => (None, true),
-        };
+        // Declare `shared_lock_file` BEFORE `rlock_file` so early `?` unwinds drop `.rlock`
+        // first and `.lock` second (reverse canonical order, `P1-2`).
+        let (mut shared_lock_file, rlock_file, mut immutable) =
+            match acquire_rlock_shared(&canonical_path)? {
+                ReadOnlyLockAcquisition::Shared(file) => (None, Some(file), false),
+                ReadOnlyLockAcquisition::ImmutableRoDir { shared_lock } => {
+                    (shared_lock, None, true)
+                }
+            };
+
+        // `P2-05`: When `<db>.rlock` ALREADY existed, `acquire_rlock_shared` ran first
+        // (preserving `DatabaseLocked` precedence over an exclusive `.rlock` holder). Now
+        // run an `immutable=1` policy preflight when `has_no_shm_and_empty_wal` holds so
+        // `ExternalLitestream` refuses `Autonomous` stores BEFORE `open_primary(false)`
+        // (`mode=ro`) can create `-shm`.
+        if resolved_config.wal_replication_mode == WalReplicationMode::ExternalLitestream
+            && !immutable
+            && has_no_shm_and_empty_wal(&canonical_path)
+        {
+            #[cfg(any(test, feature = "test-hooks"))]
+            let preflight_registry = Arc::new(ManagedConnectionRegistry::default());
+            if let Ok((conn, _)) = open_primary(
+                true,
+                #[cfg(any(test, feature = "test-hooks"))]
+                &preflight_registry,
+            ) {
+                if probe_database_header(&conn).is_ok()
+                    && conn
+                        .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                        .ok()
+                        == Some(SCHEMA_VERSION)
+                {
+                    if let Ok(effective) = erasure_maintenance::read_policy(&conn) {
+                        if config.physical_erasure_policy.is_some_and(|p| p != effective) {
+                            return Err(EngineOpenError::EngineConfiguration(
+                                EngineConfigurationError::PhysicalErasurePolicyMismatch,
+                            ));
+                        }
+                        if effective != PhysicalErasurePolicy::ExplicitMaintenance {
+                            return Err(EngineOpenError::EngineConfiguration(
+                                EngineConfigurationError::ExternalLitestreamRequiresExplicitMaintenance,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
 
         let (connection, _) = match open_primary(
             immutable,
@@ -3003,9 +2999,11 @@ impl Engine {
                                 && is_parent_dir_or_rlock_readonly(&canonical_path) =>
                         {
                             drop(conn);
-                            check_ro_dir_immutable_preconditions(&canonical_path)?;
+                            // `P1-2`: retain shared `.lock` UNCONDITIONALLY alongside `.rlock`
+                            // (never drop `rlock_file`!).
+                            shared_lock_file =
+                                check_ro_dir_immutable_preconditions(&canonical_path)?;
                             immutable = true;
-                            rlock_file = None;
                             open_primary(
                                 true,
                                 #[cfg(any(test, feature = "test-hooks"))]
@@ -3026,9 +3024,9 @@ impl Engine {
                     && is_ro_dir_sqlite_open_error(&err)
                     && is_parent_dir_or_rlock_readonly(&canonical_path) =>
             {
-                check_ro_dir_immutable_preconditions(&canonical_path)?;
+                // `P1-2`: retain shared `.lock` UNCONDITIONALLY alongside `.rlock`.
+                shared_lock_file = check_ro_dir_immutable_preconditions(&canonical_path)?;
                 immutable = true;
-                rlock_file = None;
                 open_primary(
                     true,
                     #[cfg(any(test, feature = "test-hooks"))]
@@ -3403,8 +3401,9 @@ impl Engine {
                 physical_service_gate: Arc::new(Mutex::new(())),
                 physical_maintenance: physical_maintenance::PhysicalMaintenance::default(),
                 is_readonly: true,
-                exclusive_rlock: Mutex::new(None),
-                lock: Mutex::new(rlock_file),
+                // Canonical drop order in `runtime_lifecycle.rs`: `.rlock` first, `.lock` second.
+                exclusive_rlock: Mutex::new(rlock_file),
+                lock: Mutex::new(shared_lock_file),
                 connection: Arc::new(Mutex::new(Some(connection))),
                 reader_pool: ReaderWorkerPool::new_readonly(
                     readers,

@@ -53,6 +53,10 @@ grep -q -- '-p fathomdb-engine --features operator test-hooks --test slice55_alm
   printf 'FAIL [dry-run target]: missing fathomdb-engine slice55_almost_escape_hunt in:\n%s\n' "$dry_out" >&2
   exit 1
 }
+grep -q -- '-p fathomdb-engine --features operator test-hooks --test slice58_remediation' <<<"$dry_out" || {
+  printf 'FAIL [dry-run target]: missing fathomdb-engine slice58_remediation in:\n%s\n' "$dry_out" >&2
+  exit 1
+}
 grep -q -- '-p fathomdb-mcp --test probe_3b_readonly_coexistence' <<<"$dry_out" || {
   printf 'FAIL [dry-run target]: missing fathomdb-mcp probe_3b_readonly_coexistence in:\n%s\n' "$dry_out" >&2
   exit 1

@@ -42,6 +42,10 @@ impl Engine {
         if let Ok(mut contexts) = self.profile_contexts.lock() {
             contexts.clear();
         }
+        // Release locks in reverse canonical order (`.rlock` first, then `.lock`):
+        // writable/recovery handles store exclusive `.rlock`/`.lock` here, while
+        // `open_readonly` handles store shared `.rlock` and (in `immutable=1` RO-dir
+        // fallback) shared `.lock` (`P1-2`).
         if let Ok(mut exclusive_rlock) = self.exclusive_rlock.lock() {
             if let Some(file) = exclusive_rlock.take() {
                 let _ = file.unlock();

@@ -2204,3 +2204,106 @@ fn slice55_batch_and_single_erasure_preserve_interleaved_packed_boundary_survivo
         }
     }
 }
+
+#[test]
+fn s58_ext_p2_03_delete_rejects_inconsistent_live_count_without_deleting_survivor() {
+    let _ = crate::runtime_configuration::configure_runtime(
+        crate::runtime_configuration::RuntimeSqliteMode::Performance,
+    );
+    let mut db = Connection::open_in_memory().unwrap();
+    PackedVectorStore::init_test_schema(&db, 4, 8, QuantMode::Bin1Sq8F32).unwrap();
+    {
+        let mut tx = db.transaction().unwrap();
+        let v1 = [1.0f32, 0.0, 0.0, 0.0];
+        let v2 = [0.0f32, 1.0, 0.0, 0.0];
+        PackedVectorStore::upsert_batch(
+            &mut tx,
+            "",
+            "note",
+            &[PackedVecItem::active(10, &v1), PackedVecItem::active(20, &v2)],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    // Inject inconsistent live_count = 1 while active_mask has 2 live bits.
+    db.execute("UPDATE _fathomdb_vector_chunks SET live_count = 1", []).unwrap();
+
+    let mut tx = db.transaction().unwrap();
+    let err = PackedVectorStore::delete_rowid(&mut tx, 10)
+        .expect_err("EXT-P2-03: inconsistent live_count vs active_mask popcount must fail closed");
+    assert!(
+        matches!(err, PackedVecError::CorruptChunk { .. }),
+        "expected CorruptChunk, got {err:?}"
+    );
+    tx.rollback().unwrap();
+
+    // Surviving vector 20 and chunk must remain completely intact.
+    let chunk_count: i64 =
+        db.query_row("SELECT COUNT(*) FROM _fathomdb_vector_chunks", [], |r| r.get(0)).unwrap();
+    let loc20: i64 = db
+        .query_row("SELECT COUNT(*) FROM _fathomdb_vector_row_loc WHERE rowid = 20", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let f32_20: i64 = db
+        .query_row("SELECT COUNT(*) FROM _fathomdb_vector_f32 WHERE rowid = 20", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(chunk_count, 1, "chunk must not be deleted on CorruptChunk refusal");
+    assert_eq!(loc20, 1, "surviving rowid 20 loc must remain intact");
+    assert_eq!(f32_20, 1, "surviving rowid 20 embedding must remain intact");
+}
+
+#[test]
+fn s58_ext_p2_04_compact_streams_and_stops_at_max_chunks_limit() {
+    let _ = crate::runtime_configuration::configure_runtime(
+        crate::runtime_configuration::RuntimeSqliteMode::Performance,
+    );
+    let mut db = Connection::open_in_memory().unwrap();
+    PackedVectorStore::init_test_schema(&db, 4, 2, QuantMode::Bin1F32).unwrap();
+    let v = [1.0f32, 0.0, 0.0, 0.0];
+    {
+        let mut tx = db.transaction().unwrap();
+        // 3 chunks of 2 rows each = 6 rows.
+        let items: Vec<_> = (1..=6).map(|id| PackedVecItem::active(id, &v)).collect();
+        PackedVectorStore::upsert_batch(&mut tx, "", "note", &items).unwrap();
+        // Delete 1 row from each chunk -> all 3 chunks are 50% dead (sparse).
+        PackedVectorStore::delete_rowid(&mut tx, 1).unwrap();
+        PackedVectorStore::delete_rowid(&mut tx, 3).unwrap();
+        PackedVectorStore::delete_rowid(&mut tx, 5).unwrap();
+        tx.commit().unwrap();
+    }
+    let chunk_ids: Vec<i64> = {
+        let mut stmt = db
+            .prepare("SELECT chunk_id FROM _fathomdb_vector_chunks ORDER BY chunk_id ASC")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+    };
+    assert_eq!(chunk_ids.len(), 3);
+
+    // Corrupt chunk 2 (beyond max_chunks = Some(1)): streaming early-stop MUST stop after
+    // selecting chunk 1 without reading/validating chunk 2, retiring exactly 1 chunk.
+    db.execute(
+        "UPDATE _fathomdb_vector_chunks SET live_count = 0 WHERE chunk_id = ?1",
+        [chunk_ids[1]],
+    )
+    .unwrap();
+    {
+        let mut tx = db.transaction().unwrap();
+        let retired = PackedVectorStore::compact_dead_chunks(&mut tx, 1, 4, Some(1)).expect(
+            "EXT-P2-04: compact(Some(1)) must stop streaming immediately once 1 chunk is selected",
+        );
+        assert_eq!(retired, 1);
+        tx.commit().unwrap();
+    }
+
+    // Corrupt chunk 2 is now the first visited chunk -> MUST still fail closed with CorruptChunk.
+    {
+        let mut tx = db.transaction().unwrap();
+        let err = PackedVectorStore::compact_dead_chunks(&mut tx, 1, 4, Some(1))
+            .expect_err("EXT-P2-04: invalid counts on visited chunk must still fail closed");
+        assert!(
+            matches!(err, PackedVecError::CorruptChunk { .. }),
+            "expected CorruptChunk, got {err:?}"
+        );
+    }
+}

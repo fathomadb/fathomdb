@@ -436,3 +436,7 @@ required-features = ["operator", "test-hooks"]
 [[test]]
 name = "slice56_stateful_models"
 required-features = ["operator", "test-hooks"]
+
+[[test]]
+name = "slice58_remediation"
+required-features = ["operator", "test-hooks"]

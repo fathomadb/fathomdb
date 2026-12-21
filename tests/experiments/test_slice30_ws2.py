@@ -94,6 +94,10 @@ def test_prepare_track1_track4_fixtures_smoke_and_instantiation(tmp_path: Path):
             {"operation_id": "engine.actuate", "family": "latency_capacity"},
             mut_loaded,
             {},
+            {
+                q["id"]: mut_loaded["gold"][q["id"]]["receipt_by_op"]["engine.actuate"]
+                for q in mut_loaded["queries"]
+            },
         )
         == "verified"
     )

@@ -2264,6 +2264,28 @@ impl PackedVectorStore {
         let mut c = Self::load_chunk_row(conn, chunk_id, chunk_rows, bin_bytes)?;
         let slot = Self::validate_row_loc_slot(chunk_id, &c, slot_i64, rowid)?;
 
+        if (c.active_mask[slot >> 3] & (1u8 << (slot & 7))) == 0 {
+            return Err(PackedVecError::CorruptChunk {
+                chunk_id,
+                reason: format!("active_mask bit clear for slot {slot} (rowid={rowid})"),
+            });
+        }
+        let mut active_popcount = 0usize;
+        for s in 0..c.row_count {
+            if (c.active_mask[s >> 3] & (1u8 << (s & 7))) != 0 {
+                active_popcount += 1;
+            }
+        }
+        if active_popcount != c.live_count {
+            return Err(PackedVecError::CorruptChunk {
+                chunk_id,
+                reason: format!(
+                    "active_mask popcount {active_popcount} != live_count {} before delete of rowid={rowid}",
+                    c.live_count
+                ),
+            });
+        }
+
         c.active_mask[slot >> 3] &= !(1u8 << (slot & 7));
         c.rowids_blob[slot * 8..(slot + 1) * 8].fill(0);
         c.bin_blob[slot * bin_bytes..(slot + 1) * bin_bytes].fill(0);
@@ -2392,38 +2414,36 @@ impl PackedVectorStore {
         let bin_bytes = meta.dim.div_ceil(8);
         let sq8_stride = sq8_stride_for_dim(meta.dim)?;
         Self::with_savepoint(conn, "fathomdb_packed_compact", |sp| {
-            let candidates: Vec<(i64, String, String, String, i64, i64)> = {
+            let mut sparse_by_group: BTreeMap<(String, String, String), Vec<i64>> = BTreeMap::new();
+            let mut selected = 0usize;
+            {
                 let mut stmt = sp.prepare(
                     "SELECT chunk_id, scope, kind, source_type, row_count, live_count
                      FROM _fathomdb_vector_chunks
                      ORDER BY chunk_id ASC",
                 )?;
-                let rows = stmt
-                    .query_map([], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
-                rows
-            };
-
-            let mut sparse_by_group: BTreeMap<(String, String, String), Vec<i64>> = BTreeMap::new();
-            let mut selected = 0usize;
-            for (chunk_id, scope, kind, st, rc, lc) in candidates {
-                if rc <= 0 || lc <= 0 || lc > rc || rc as usize > meta.chunk_rows {
-                    return Err(PackedVecError::CorruptChunk {
-                        chunk_id,
-                        reason: format!("invalid counts rc={rc} lc={lc}"),
-                    });
-                }
-                let dead = (rc - lc) as usize;
-                if dead * min_dead_den >= (rc as usize) * min_dead_num {
-                    if let Some(limit) = max_chunks {
-                        if selected >= limit {
+                let mut rows = stmt.query([])?;
+                while let Some(r) = rows.next()? {
+                    let chunk_id: i64 = r.get(0)?;
+                    let scope: String = r.get(1)?;
+                    let kind: String = r.get(2)?;
+                    let st: String = r.get(3)?;
+                    let rc: i64 = r.get(4)?;
+                    let lc: i64 = r.get(5)?;
+                    if rc <= 0 || lc <= 0 || lc > rc || rc as usize > meta.chunk_rows {
+                        return Err(PackedVecError::CorruptChunk {
+                            chunk_id,
+                            reason: format!("invalid counts rc={rc} lc={lc}"),
+                        });
+                    }
+                    let dead = (rc - lc) as usize;
+                    if dead * min_dead_den >= (rc as usize) * min_dead_num {
+                        sparse_by_group.entry((scope, kind, st)).or_default().push(chunk_id);
+                        selected += 1;
+                        if max_chunks.is_some_and(|limit| selected >= limit) {
                             break;
                         }
                     }
-                    sparse_by_group.entry((scope, kind, st)).or_default().push(chunk_id);
-                    selected += 1;
                 }
             }
 
@@ -2636,6 +2656,7 @@ impl PackedVectorStore {
 
     /// Internal `&[f32]` vector query seam (`S8-P1`): reads vector metadata directly
     /// from `_fathomdb_embedder_profiles` without requiring a live `EmbedDispatcher`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn search_filtered_with_explain(
         conn: &Connection,
         filter: &PackedSearchFilter<'_>,
@@ -2643,6 +2664,49 @@ impl PackedVectorStore {
         top_k_bit: usize,
         final_limit: usize,
         explain_cosine: bool,
+    ) -> Result<Vec<PackedSearchHit>, PackedVecError> {
+        Self::search_filtered_with_explain_inner(
+            conn,
+            filter,
+            query_f32,
+            top_k_bit,
+            final_limit,
+            explain_cosine,
+            true,
+        )
+    }
+
+    /// Vector-arm search seam (`EXT-P2-05`): prunes SQ8 shortlist using `hydration_target`
+    /// (`sq8_keep = hydration_target.saturating_mul(4).max(32).min(heap.len())`) before
+    /// `_fathomdb_vector_f32` lookups, returning all already-rescored sorted hits without
+    /// truncating to `hydration_target` so post-hydration eligibility filtering retains headroom.
+    pub(crate) fn search_filtered_for_vector_arm(
+        conn: &Connection,
+        filter: &PackedSearchFilter<'_>,
+        query_f32: &[f32],
+        top_k_bit: usize,
+        hydration_target: usize,
+        explain_cosine: bool,
+    ) -> Result<Vec<PackedSearchHit>, PackedVecError> {
+        Self::search_filtered_with_explain_inner(
+            conn,
+            filter,
+            query_f32,
+            top_k_bit,
+            hydration_target,
+            explain_cosine,
+            false,
+        )
+    }
+
+    fn search_filtered_with_explain_inner(
+        conn: &Connection,
+        filter: &PackedSearchFilter<'_>,
+        query_f32: &[f32],
+        top_k_bit: usize,
+        final_limit: usize,
+        explain_cosine: bool,
+        truncate_to_final_limit: bool,
     ) -> Result<Vec<PackedSearchHit>, PackedVecError> {
         let meta = Self::load_meta(conn)?;
         validate_vector_f32(query_f32, meta.dim)?;
@@ -2776,7 +2840,15 @@ impl PackedVectorStore {
             )?;
         }
 
-        Self::finalize_bit_candidates(conn, &meta, heap, query_f32, final_limit, explain_cosine)
+        Self::finalize_bit_candidates(
+            conn,
+            &meta,
+            heap,
+            query_f32,
+            final_limit,
+            explain_cosine,
+            truncate_to_final_limit,
+        )
     }
 
     fn finalize_bit_candidates(
@@ -2786,6 +2858,7 @@ impl PackedVectorStore {
         query_f32: &[f32],
         final_limit: usize,
         explain_cosine: bool,
+        truncate_to_final_limit: bool,
     ) -> Result<Vec<PackedSearchHit>, PackedVecError> {
         if heap.is_empty() {
             return Ok(Vec::new());
@@ -2851,7 +2924,7 @@ impl PackedVectorStore {
             meta,
             &candidates,
             query_f32,
-            final_limit,
+            if truncate_to_final_limit { Some(final_limit) } else { None },
             explain_cosine,
         )
     }
@@ -2870,7 +2943,14 @@ impl PackedVectorStore {
         if final_limit == 0 || rowids.is_empty() {
             return Ok(Vec::new());
         }
-        Self::score_candidate_rowids(conn, &meta, rowids, query_f32, final_limit, explain_cosine)
+        Self::score_candidate_rowids(
+            conn,
+            &meta,
+            rowids,
+            query_f32,
+            Some(final_limit),
+            explain_cosine,
+        )
     }
 
     /// Filter preselected `rowid`s against chunk metadata (`scope`, `kind`,
@@ -2881,6 +2961,7 @@ impl PackedVectorStore {
     ///
     /// When surviving candidates `<= top_k_bit.max(final_limit)`, no candidate is
     /// evicted by Phase-1 Hamming (exact `f32` under `Bin1F32`).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn score_preselected_rowids_filtered(
         conn: &Connection,
         rowids: &[i64],
@@ -2889,6 +2970,53 @@ impl PackedVectorStore {
         top_k_bit: usize,
         final_limit: usize,
         explain_cosine: bool,
+    ) -> Result<Vec<PackedSearchHit>, PackedVecError> {
+        Self::score_preselected_rowids_filtered_inner(
+            conn,
+            rowids,
+            filter,
+            query_f32,
+            top_k_bit,
+            final_limit,
+            explain_cosine,
+            true,
+        )
+    }
+
+    /// Vector-arm preselected-rowid search seam (`EXT-P2-05`): prunes SQ8 shortlist
+    /// using `hydration_target` before `_fathomdb_vector_f32` lookups and returns all
+    /// already-rescored sorted hits for post-hydration eligibility headroom.
+    pub(crate) fn score_preselected_rowids_filtered_for_vector_arm(
+        conn: &Connection,
+        rowids: &[i64],
+        filter: &PackedSearchFilter<'_>,
+        query_f32: &[f32],
+        top_k_bit: usize,
+        hydration_target: usize,
+        explain_cosine: bool,
+    ) -> Result<Vec<PackedSearchHit>, PackedVecError> {
+        Self::score_preselected_rowids_filtered_inner(
+            conn,
+            rowids,
+            filter,
+            query_f32,
+            top_k_bit,
+            hydration_target,
+            explain_cosine,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn score_preselected_rowids_filtered_inner(
+        conn: &Connection,
+        rowids: &[i64],
+        filter: &PackedSearchFilter<'_>,
+        query_f32: &[f32],
+        top_k_bit: usize,
+        final_limit: usize,
+        explain_cosine: bool,
+        truncate_to_final_limit: bool,
     ) -> Result<Vec<PackedSearchHit>, PackedVecError> {
         let meta = Self::load_meta(conn)?;
         validate_vector_f32(query_f32, meta.dim)?;
@@ -3013,7 +3141,15 @@ impl PackedVectorStore {
             }
         }
 
-        Self::finalize_bit_candidates(conn, &meta, heap, query_f32, final_limit, explain_cosine)
+        Self::finalize_bit_candidates(
+            conn,
+            &meta,
+            heap,
+            query_f32,
+            final_limit,
+            explain_cosine,
+            truncate_to_final_limit,
+        )
     }
 
     /// Read the 1-bit quantized `bin_blob` slice for one live `rowid` (test/verification seam).
@@ -3044,7 +3180,7 @@ impl PackedVectorStore {
         meta: &MetaConfig,
         rowids: &[i64],
         query_f32: &[f32],
-        final_limit: usize,
+        truncate_limit: Option<usize>,
         explain_cosine: bool,
     ) -> Result<Vec<PackedSearchHit>, PackedVecError> {
         let mut reranked = Vec::with_capacity(rowids.len());
@@ -3083,7 +3219,9 @@ impl PackedVectorStore {
         reranked.sort_by(|a, b| {
             a.l2_distance.total_cmp(&b.l2_distance).then_with(|| a.rowid.cmp(&b.rowid))
         });
-        reranked.truncate(final_limit);
+        if let Some(limit) = truncate_limit {
+            reranked.truncate(limit);
+        }
         Ok(reranked)
     }
 

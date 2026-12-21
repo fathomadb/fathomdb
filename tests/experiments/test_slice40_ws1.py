@@ -391,7 +391,7 @@ def test_graphiti_live_wiring_resume_marker_and_circuit_breaker(
     monkeypatch.setattr(
         _common.ReaderJudgeClient,
         "judge",
-        lambda self, q, ans, gold, item_id=None: {
+        lambda self, q, ans, gold, item_id=None, evidence=None, cited_ids=None: {
             "correct": True,
             "grounded": True,
             "attributed": True,
@@ -522,7 +522,7 @@ def test_mem0_live_config_resume_marker_and_circuit_breaker(
     monkeypatch.setattr(
         _common.ReaderJudgeClient,
         "judge",
-        lambda self, q, ans, gold, item_id=None: {
+        lambda self, q, ans, gold, item_id=None, evidence=None, cited_ids=None: {
             "correct": True,
             "grounded": True,
             "attributed": True,

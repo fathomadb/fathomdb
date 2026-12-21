@@ -212,7 +212,7 @@ def test_latency_requires_exact_oracle_before_reporting_speed(tmp_path: Path):
 def test_unverified_retrieval_does_not_publish_timing(tmp_path: Path):
     fixture = json.loads(_fixture(tmp_path).read_text())
     case = json.loads(_plan(tmp_path).read_text())["cases"][0]
-    metrics, ordered = sdk_benchmark._aggregate(
+    metrics, ordered, _ = sdk_benchmark._aggregate(
         case, [{"query_id": "q1", "elapsed_ns": 100, "ids": []}], fixture
     )
     assert sdk_benchmark._check_oracle(case, fixture, ordered) == "unverified"
@@ -363,7 +363,7 @@ def test_retrieval_metrics_obey_rank_cutoff(tmp_path: Path):
     case = json.loads(_plan(tmp_path).read_text())["cases"][0]
     case["arguments"]["limit"] = 20
     ids = [f"l:irrelevant-{index}" for index in range(10)] + ["l:doc-1"]
-    metrics, _ = sdk_benchmark._aggregate(
+    metrics, _, _ = sdk_benchmark._aggregate(
         case, [{"query_id": "q1", "elapsed_ns": 100, "ids": ids}], fixture
     )
     assert metrics["recall_at_10"] == 0.0

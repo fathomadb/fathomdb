@@ -37,9 +37,9 @@ use crate::logical_export::{
 };
 use crate::mean::{identity_requires_mean_centering, MeanAccumulator, MEAN_VEC_PIN_THRESHOLD};
 use crate::open::{
-    canonical_database_path, classify_wal_sidecar, default_embedder_identity, lock_path,
-    open_regular_file_nofollow, read_only_sqlite_uri, rlock_path, sqlite_uri,
-    ExclusiveMaintenanceLock, ShmSnapshot, WalSidecarHeader,
+    canonical_database_path, classify_wal_sidecar, cleanup_newly_created_shm,
+    default_embedder_identity, lock_path, open_regular_file_nofollow, read_only_sqlite_uri,
+    rlock_path, shm_sidecar_exists, sqlite_uri, ExclusiveMaintenanceLock, WalSidecarHeader,
 };
 use crate::packed_vector::{PackedVecItem, PackedVectorStore};
 use crate::physical_erasure;
@@ -1790,38 +1790,25 @@ pub fn export_logical_archive_v2(
         }
     };
 
-    let shm_snapshot = if wal_nonempty {
-        match ShmSnapshot::capture(&canonical_db) {
-            Ok(snap) => Some(snap),
-            Err(err) => {
-                lock_guard.release();
-                return Err(LogicalExportV2Error::new(
-                    LogicalExportV2ErrorCode::DatabaseInvalid,
-                    format!("capture -shm snapshot: {err}"),
-                ));
-            }
+    let shm_existed_before = match shm_sidecar_exists(&canonical_db) {
+        Ok(exists) => exists,
+        Err(err) => {
+            lock_guard.release();
+            return Err(LogicalExportV2Error::new(
+                LogicalExportV2ErrorCode::DatabaseInvalid,
+                format!("inspect -shm sidecar: {err}"),
+            ));
         }
-    } else {
-        None
     };
 
     let result =
         export_under_lock(&canonical_db, &canon_out, container_kind, wal_nonempty, options);
 
-    let shm_restore_res = shm_snapshot.map(ShmSnapshot::restore);
-    lock_guard.release();
-
-    match (result, shm_restore_res) {
-        (Ok(_report), Some(Err(err))) => Err(LogicalExportV2Error::new(
-            LogicalExportV2ErrorCode::DatabaseInvalid,
-            format!("restore -shm snapshot after export: {err}"),
-        )),
-        (Err(mut exp_err), Some(Err(shm_err))) => {
-            exp_err.message.push_str(&format!("; also failed to restore -shm snapshot: {shm_err}"));
-            Err(exp_err)
-        }
-        (res, _) => res,
+    if wal_nonempty && !shm_existed_before && !lock_guard.is_read_only() {
+        cleanup_newly_created_shm(&canonical_db);
     }
+    lock_guard.release();
+    result
 }
 
 fn inspect_export_sidecars_under_lock(

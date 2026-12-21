@@ -8,7 +8,6 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 
-from fathomdb._fathomdb import FrozenReadContextV1 as _NativeFrozenReadContextV1
 from fathomdb._fathomdb import ReadContextV1 as _NativeReadContextV1
 from fathomdb._fathomdb import snippet_for as _native_snippet_for
 from fathomdb.errors import (
@@ -25,7 +24,7 @@ from fathomdb._sdk_ce import map_native_ce_observations, validate_ce_options
 # ReadView translator rather than duplicating it here, so the two search entry
 # points can never drift from the five read verbs. `fathomdb.read` imports
 # `fathomdb.engine` only under TYPE_CHECKING, so this is not circular at runtime.
-from fathomdb.read import _to_native_view
+from fathomdb.read import _to_native_frozen_context, _to_native_view
 from fathomdb.types import (
     ArmDegradation,
     CeWindowOptions,
@@ -270,15 +269,6 @@ def _to_native_read_context(context: ReadContextV1) -> Any:
             (p.key, p.op, p.value) for p in eligibility.property_predicates
         ]
         or None,
-    )
-
-
-def _to_native_frozen_context(context: FrozenReadContextV1) -> Any:
-    return _NativeFrozenReadContextV1(
-        context.effective_valid_at,
-        _to_native_read_context(context.context),
-        context.token,
-        schema_version=context.schema_version,
     )
 
 
@@ -846,7 +836,7 @@ def search_frozen(
 ) -> SearchResult:
     if not isinstance(context, FrozenReadContextV1):
         raise TypeError(f"context must be a FrozenReadContextV1, got {type(context).__name__!r}")
-    native_context = _to_native_frozen_context(context)
+    native_context = _to_native_frozen_context(context, native_engine=self._native)
     self._native.validate_frozen_read_context(native_context, use_graph_arm is True)
     if not isinstance(rerank_depth, int) or isinstance(rerank_depth, bool):
         raise TypeError("rerank_depth must be a non-negative integer")

@@ -39,7 +39,7 @@ use crate::search_types::{
     StructuralInclusionV1, StructuralLifecycleStateV1, StructuralProjectionOriginV1,
 };
 use crate::snippet::{SnippetOptions, SnippetV1};
-use crate::snippet_query::{snippets_for_hits, FtsRows};
+use crate::snippet_query::{snippets_for_hits, FtsRows, SnippetQueryError};
 use crate::structural_state::structural_dependency_state;
 use crate::temporal::ReadView;
 #[cfg(any(test, feature = "test-hooks"))]
@@ -656,7 +656,19 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                 };
                 if let Some(entry)=entry {rows.insert(hit.key(),entry);}
             }
-            let mut snippets=snippets_for_hits(&tx,&grouped.hits,&rows,&compiled.match_expression,&compiled.terms,options)?;
+            let mut snippets = snippets_for_hits(
+                &tx,
+                &grouped.hits,
+                &rows,
+                &compiled.match_expression,
+                &compiled.terms,
+                options,
+                Some(&grouped.ledger),
+            )
+            .map_err(|err| match err {
+                SnippetQueryError::Sqlite(e) => SearchReaderError::Sqlite(e),
+                SnippetQueryError::Bound(e) => SearchReaderError::Evidence(e),
+            })?;
             for (index, (hit, value)) in grouped.hits.iter().zip(&mut snippets).enumerate() {
                 if grouped.vector_membership[index] {
                     value.scored_bytes = scored_extent(&tx, hit.key(), &hit.body)
@@ -1337,7 +1349,12 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                 &compiled.match_expression,
                 &compiled.terms,
                 options,
-            )?;
+                None,
+            )
+            .map_err(|err| match err {
+                SnippetQueryError::Sqlite(e) => SearchReaderError::Sqlite(e),
+                SnippetQueryError::Bound(e) => SearchReaderError::Evidence(e),
+            })?;
             if let Some(keys) = &original_vector_keys {
                 for (hit, snippet) in results.iter().zip(&mut snippets) {
                     if keys.contains(&hit.key()) {

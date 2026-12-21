@@ -312,10 +312,27 @@ fn validate_recovery_database_file(path: &Path) -> Result<(), EngineOpenError> {
 
 #[cfg(feature = "operator")]
 fn validate_effective_recovery_schema(path: &Path) -> Result<(), EngineOpenError> {
-    let shm = ShmSnapshot::capture(path)?;
+    let shm_existed_before = crate::open::shm_sidecar_exists(path)?;
+    let use_immutable = crate::open::has_no_shm_and_empty_wal(path);
     let result = (|| {
+        if !use_immutable {
+            let main_uv = crate::open::read_sqlite_header_user_version(path)?;
+            let effective_uv =
+                crate::open::read_committed_wal_user_version(path).unwrap_or(main_uv);
+            if effective_uv != SCHEMA_VERSION {
+                return Err(EngineOpenError::IncompatibleSchemaVersion {
+                    seen: effective_uv,
+                    supported: SCHEMA_VERSION,
+                });
+            }
+        }
+        let uri = if use_immutable {
+            crate::open::immutable_uri(path)
+        } else {
+            read_only_sqlite_uri(path)
+        };
         let connection = Connection::open_with_flags(
-            read_only_sqlite_uri(path),
+            uri,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
                 | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
                 | rusqlite::OpenFlags::SQLITE_OPEN_URI,
@@ -341,7 +358,9 @@ fn validate_effective_recovery_schema(path: &Path) -> Result<(), EngineOpenError
     match result {
         Ok(()) => Ok(()),
         Err(error) => {
-            shm.restore()?;
+            if !shm_existed_before {
+                crate::open::cleanup_newly_created_shm(path);
+            }
             Err(error)
         }
     }
@@ -571,18 +590,31 @@ pub fn inspect_data_plane_integrity(
         )
     })?;
 
-    let shm_snapshot = if wal_nonempty {
-        Some(ShmSnapshot::capture(&canonical_path).map_err(|_| {
-            data_plane_inspection_error(
-                DataPlaneIntegrityErrorReasonV1::InspectionUnavailable,
-                "/dbPath",
-            )
-        })?)
-    } else {
-        None
-    };
+    let shm_existed_before = crate::open::shm_sidecar_exists(&canonical_path).map_err(|_| {
+        data_plane_inspection_error(
+            DataPlaneIntegrityErrorReasonV1::InspectionUnavailable,
+            "/dbPath",
+        )
+    })?;
 
     let run_res = (|| -> Result<DataPlaneIntegrityResultV1, EngineError> {
+        if wal_nonempty {
+            let main_uv =
+                crate::open::read_sqlite_header_user_version(&canonical_path).map_err(|_| {
+                    data_plane_inspection_error(
+                        DataPlaneIntegrityErrorReasonV1::IntegrityCorrupt,
+                        "",
+                    )
+                })?;
+            let effective_uv =
+                crate::open::read_committed_wal_user_version(&canonical_path).unwrap_or(main_uv);
+            if effective_uv != SCHEMA_VERSION {
+                return Err(data_plane_inspection_error(
+                    DataPlaneIntegrityErrorReasonV1::DatabaseSchemaMismatch,
+                    "/databaseSchemaVersion",
+                ));
+            }
+        }
         let mut connection = if wal_nonempty {
             Connection::open_with_flags(
                 read_only_sqlite_uri(&canonical_path),
@@ -625,8 +657,8 @@ pub fn inspect_data_plane_integrity(
         })
     })();
 
-    if let Some(shm) = shm_snapshot {
-        let _ = shm.restore();
+    if wal_nonempty && !shm_existed_before {
+        crate::open::cleanup_newly_created_shm(&canonical_path);
     }
     drop(_existing_inspection_rlock);
     drop(_existing_inspection_lock);

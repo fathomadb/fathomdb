@@ -117,6 +117,7 @@ pub(super) fn execute_vector_arm(
         #[cfg(any(test, feature = "slice30-observer"))]
         let sql_observation = crate::slice30_observer::span("vector_phase1_f32_sql");
         let candidate_limit = candidate_limit.max(final_limit).max(TOP_K_BIT_CANDIDATES);
+        let hydration_target = final_limit.max(VECTOR_FUSION_POOL);
         let map_packed_err = |err: PackedVecError| match err {
             PackedVecError::Sqlite(e) => SearchReaderError::Sqlite(e),
             PackedVecError::InvalidDimension(_)
@@ -167,13 +168,13 @@ pub(super) fn execute_vector_arm(
                 edge_now: view.edge_now(),
                 attr_predicates: &[],
             };
-            PackedVectorStore::score_preselected_rowids_filtered(
+            PackedVectorStore::score_preselected_rowids_filtered_for_vector_arm(
                 tx,
                 &pre_rowids,
                 &packed_filter,
                 query_vector,
                 candidate_limit,
-                candidate_limit,
+                hydration_target,
                 explain,
             )
             .map_err(map_packed_err)?
@@ -246,12 +247,12 @@ pub(super) fn execute_vector_arm(
                 edge_now: view.edge_now(),
                 attr_predicates: attr_preds.as_slice(),
             };
-            PackedVectorStore::search_filtered_with_explain(
+            PackedVectorStore::search_filtered_for_vector_arm(
                 tx,
                 &packed_filter,
                 query_vector,
                 candidate_limit,
-                candidate_limit,
+                hydration_target,
                 explain,
             )
             .map_err(map_packed_err)?
@@ -537,6 +538,9 @@ fn vector_arm_phase1_respects_candidate_limit_above_top_k_bit_candidates() {
     use crate::scope::ScopePredicate;
     use crate::temporal::ReadView;
 
+    let _ = crate::runtime_configuration::configure_runtime(
+        crate::runtime_configuration::RuntimeSqliteMode::Performance,
+    );
     let mut conn = Connection::open_in_memory().unwrap();
     fathomdb_schema::migrate(&conn).unwrap();
     conn.execute(
@@ -606,4 +610,137 @@ fn vector_arm_phase1_respects_candidate_limit_above_top_k_bit_candidates() {
         count,
         "Phase-1 shortlist must honor candidate_limit ({count}) > TOP_K_BIT_CANDIDATES ({TOP_K_BIT_CANDIDATES})"
     );
+}
+
+#[cfg(test)]
+#[test]
+fn s58_ext_p2_05_sq8_prunes_f32_lookups_and_preserves_fusion_pool_prefix() {
+    use crate::packed_vector::{PackedVecItem, QuantMode};
+    use crate::scope::ScopePredicate;
+    use crate::temporal::ReadView;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let _ = crate::runtime_configuration::configure_runtime(
+        crate::runtime_configuration::RuntimeSqliteMode::Performance,
+    );
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE canonical_nodes(
+            write_cursor INTEGER PRIMARY KEY,
+            scope TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            body TEXT NOT NULL,
+            logical_id TEXT,
+            source_id TEXT,
+            properties TEXT,
+            state TEXT NOT NULL DEFAULT 'active',
+            superseded_at INTEGER,
+            valid_from INTEGER,
+            valid_until INTEGER
+         );
+         CREATE TABLE canonical_edges(
+            write_cursor INTEGER PRIMARY KEY,
+            scope TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            body TEXT,
+            logical_id TEXT,
+            source_id TEXT,
+            properties TEXT,
+            state TEXT NOT NULL DEFAULT 'active',
+            superseded_at INTEGER,
+            valid_from INTEGER,
+            valid_until INTEGER
+         );
+         CREATE TABLE _fathomdb_vector_rows(rowid INTEGER PRIMARY KEY, kind TEXT, write_cursor INTEGER);",
+    )
+    .unwrap();
+    PackedVectorStore::init_test_schema(&conn, 8, 64, QuantMode::Bin1Sq8F32).unwrap();
+
+    let count = 220usize;
+    let mut vecs = Vec::with_capacity(count);
+    for i in 0..count {
+        let cursor = (i + 1) as i64;
+        conn.execute(
+            "INSERT INTO canonical_nodes(write_cursor, scope, kind, body) VALUES(?1, '', 'note', ?2)",
+            rusqlite::params![cursor, format!("body-{i}")],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO _fathomdb_vector_rows(rowid, kind, write_cursor) VALUES(?1, 'note', ?1)",
+            [cursor],
+        )
+        .unwrap();
+        vecs.push([1.0, (i as f32) * 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    }
+    let items: Vec<PackedVecItem<'_>> = (0..count)
+        .map(|i| PackedVecItem {
+            rowid: (i + 1) as i64,
+            vector: &vecs[i],
+            lifecycle: 0,
+            valid_from: i64::MIN,
+            valid_until: i64::MAX,
+            created_at: 1000,
+            status: "",
+            attrs: &[],
+        })
+        .collect();
+    PackedVectorStore::upsert_batch_with_source_type_on_conn(&conn, "", "note", "article", &items)
+        .unwrap();
+
+    let f32_lookups = Arc::new(AtomicUsize::new(0));
+    let f32_lookups_cb = Arc::clone(&f32_lookups);
+    conn.trace_v2(
+        rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
+        Some(move |event: rusqlite::trace::TraceEvent<'_>| {
+            if let rusqlite::trace::TraceEvent::Stmt(_, sql) = event {
+                if sql.contains("_fathomdb_vector_f32") {
+                    f32_lookups_cb.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }),
+    )
+    .unwrap();
+
+    let query = [1.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let mut run_arm = |final_limit: usize| {
+        f32_lookups.store(0, Ordering::Relaxed);
+        let tx = conn.transaction().unwrap();
+        let out = execute_vector_arm(
+            &tx,
+            Some(&query),
+            false,
+            final_limit,
+            TOP_K_BIT_CANDIDATES,
+            None,
+            FrozenView { view: ReadView::default(), now: Some(1000), edge_now: 1000 },
+            Some(1000),
+            &ScopePredicate::unscoped(),
+            true,
+            &|_, _| String::new(),
+            false,
+        )
+        .unwrap_or_else(|_| panic!("execute_vector_arm failed"));
+        let lookups = f32_lookups.load(Ordering::Relaxed);
+        (out.hits.into_iter().map(|h| h.write_cursor).collect::<Vec<_>>(), lookups)
+    };
+
+    let (hits_5, lookups_5) = run_arm(5);
+    let (hits_10, lookups_10) = run_arm(10);
+
+    let expected_sq8_keep = VECTOR_FUSION_POOL * 4;
+    assert!(
+        lookups_5 <= expected_sq8_keep,
+        "EXT-P2-05: Bin1Sq8F32 full-precision _fathomdb_vector_f32 lookups ({lookups_5}) must be bounded by sq8_keep ({expected_sq8_keep} << {TOP_K_BIT_CANDIDATES})"
+    );
+    assert_eq!(
+        lookups_5, lookups_10,
+        "EXT-P2-05: limit=5 and limit=10 must share identical VECTOR_FUSION_POOL={VECTOR_FUSION_POOL} hydration target"
+    );
+    assert_eq!(hits_5.len(), VECTOR_FUSION_POOL);
+    assert_eq!(
+        hits_5, hits_10,
+        "EXT-P2-05: limit=5 must preserve strict prefix stability with limit=10"
+    );
+    assert_eq!(&hits_5[..5], &[1, 2, 3, 4, 5], "EXT-P2-05: top-5 exactness must hold");
 }

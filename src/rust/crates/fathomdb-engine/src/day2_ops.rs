@@ -27,8 +27,10 @@ use crate::configure_runtime_for_open;
 use crate::errors::{map_open_sqlite_error, EngineOpenError, OpenStage};
 #[cfg(feature = "operator")]
 use crate::open::{
-    canonical_database_path, classify_wal_sidecar, probe_database_header, probe_open_integrity,
-    read_only_sqlite_uri, reject_legacy_shape, sqlite_uri, ExclusiveMaintenanceLock, ShmSnapshot,
+    canonical_database_path, classify_wal_sidecar, cleanup_newly_created_shm,
+    has_no_shm_and_empty_wal, probe_database_header, probe_open_integrity,
+    read_committed_wal_user_version, read_only_sqlite_uri, read_sqlite_header_user_version,
+    reject_legacy_shape, shm_sidecar_exists, sqlite_uri, ExclusiveMaintenanceLock,
     WalSidecarHeader,
 };
 
@@ -384,14 +386,16 @@ impl Engine {
         manifest: &Path,
     ) -> Result<crate::operator::SafeExportArtifact, EngineError> {
         let _operation = self.ensure_open()?;
-        let (target_out, _) = validate_export_target(out)?;
+        let (target_out, out_file_name) = validate_export_target(out)?;
         let (target_manifest, _) = validate_export_target(manifest)?;
+        let sha_path = append_suffix(&target_out, ".sha256");
         let fixed_out_part = append_suffix(&target_out, ".part");
+        let fixed_sha_part = append_suffix(&sha_path, ".part");
         let fixed_manifest_part = append_suffix(&target_manifest, ".part");
 
-        // Refuse `out == manifest` or any overlap between export and manifest paths/parts
-        // (including case-variant collisions in the same parent directory on APFS/NTFS).
-        for o in [&target_out, &fixed_out_part] {
+        // Refuse `out == manifest` or any overlap between export / `.sha256` and manifest
+        // paths/parts (including case-variant collisions in the same parent dir on APFS/NTFS).
+        for o in [&target_out, &fixed_out_part, &sha_path, &fixed_sha_part] {
             for m in [&target_manifest, &fixed_manifest_part] {
                 if paths_collide_same_parent_case_insensitive(o.as_path(), m.as_path()) {
                     return Err(EngineError::Storage);
@@ -401,7 +405,14 @@ impl Engine {
 
         reject_existing_or_live_collisions(
             &self.path,
-            &[&target_out, &fixed_out_part, &target_manifest, &fixed_manifest_part],
+            &[
+                &target_out,
+                &fixed_out_part,
+                &sha_path,
+                &fixed_sha_part,
+                &target_manifest,
+                &fixed_manifest_part,
+            ],
         )?;
 
         let staging_out = append_suffix(&target_out, &format!(".part.{}", random_hex_suffix()?));
@@ -441,6 +452,41 @@ impl Engine {
             let promoted_out = true;
             created_staging_out = false;
 
+            // Stage & promote companion `<target_out>.sha256` atomically without clobbering.
+            let sha_line = format!("{sha256_hex}  {}\n", out_file_name.to_string_lossy());
+            let staging_sha = append_suffix(&sha_path, &format!(".part.{}", random_hex_suffix()?));
+            #[cfg(windows)]
+            crate::connection_runtime::ensure_sqlite_local_verbatim_path_safe(&staging_sha)
+                .map_err(|_| EngineError::Storage)?;
+            let mut created_staging_sha = false;
+            let mut promoted_sha = false;
+            let sha_res = (|| -> Result<(), EngineError> {
+                match std::fs::symlink_metadata(&staging_sha) {
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    _ => return Err(EngineError::Storage),
+                }
+                let mut sha_file = open_regular_file_nofollow(&staging_sha, true, true)
+                    .map_err(|_| EngineError::Storage)?;
+                created_staging_sha = true;
+                sha_file.write_all(sha_line.as_bytes()).map_err(|_| EngineError::Storage)?;
+                sha_file.sync_all().map_err(|_| EngineError::Storage)?;
+                drop(sha_file);
+                promote_file_no_clobber(&staging_sha, &sha_path)
+                    .map_err(|_| EngineError::Storage)?;
+                created_staging_sha = false;
+                promoted_sha = true;
+                Ok(())
+            })();
+            if sha_res.is_err() {
+                if created_staging_sha {
+                    let _ = std::fs::remove_file(&staging_sha);
+                }
+                if promoted_out {
+                    let _ = std::fs::remove_file(&target_out);
+                }
+                return Err(EngineError::Storage);
+            }
+
             let export_abs = target_out.canonicalize().unwrap_or_else(|_| target_out.clone());
             let manifest_json = serde_json::json!({
                 "export_path": export_abs.to_string_lossy(),
@@ -475,6 +521,9 @@ impl Engine {
             if manifest_res.is_err() {
                 if created_staging_manifest {
                     let _ = std::fs::remove_file(&staging_manifest);
+                }
+                if promoted_sha {
+                    let _ = std::fs::remove_file(&sha_path);
                 }
                 if promoted_out {
                     let _ = std::fs::remove_file(&target_out);
@@ -1011,11 +1060,29 @@ pub fn compact_offline(
 
     configure_runtime_for_open().map_err(EngineOpenError::RuntimeConfiguration)?;
 
-    // Read-only schema & integrity preflight with ShmSnapshot restore on refusal.
-    let shm = ShmSnapshot::capture(&canonical_path)?;
+    // Read-only schema & integrity preflight without `ShmSnapshot` (`P1-1`, `P1-3`):
+    // use `immutable=1` when clean; otherwise check header + WAL `user_version` first,
+    // never touching pre-existing `-shm` on success or refusal.
+    let shm_existed_before = shm_sidecar_exists(&canonical_path)?;
+    let use_immutable = has_no_shm_and_empty_wal(&canonical_path);
     let preflight_res = (|| -> Result<(), EngineOpenError> {
+        if !use_immutable {
+            let main_uv = read_sqlite_header_user_version(&canonical_path)?;
+            let effective_uv = read_committed_wal_user_version(&canonical_path).unwrap_or(main_uv);
+            if effective_uv != SCHEMA_VERSION {
+                return Err(EngineOpenError::IncompatibleSchemaVersion {
+                    seen: effective_uv,
+                    supported: SCHEMA_VERSION,
+                });
+            }
+        }
+        let uri = if use_immutable {
+            immutable_uri(&canonical_path)
+        } else {
+            read_only_sqlite_uri(&canonical_path)
+        };
         let ro = Connection::open_with_flags(
-            read_only_sqlite_uri(&canonical_path),
+            uri,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
                 | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
                 | rusqlite::OpenFlags::SQLITE_OPEN_URI,
@@ -1038,7 +1105,9 @@ pub fn compact_offline(
         Ok(())
     })();
     if let Err(err) = preflight_res {
-        shm.restore()?;
+        if !shm_existed_before {
+            cleanup_newly_created_shm(&canonical_path);
+        }
         return Err(err);
     }
 

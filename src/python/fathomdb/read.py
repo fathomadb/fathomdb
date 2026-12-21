@@ -65,7 +65,14 @@ from fathomdb._fathomdb import ReadView as _NativeReadView
 from fathomdb._fathomdb import ReadContextV1 as _NativeReadContextV1
 from fathomdb._fathomdb import FrozenReadContextV1 as _NativeFrozenReadContextV1
 from fathomdb._fathomdb import BoundaryCrossing as _NativeBoundaryCrossing
-from fathomdb.errors import PageError, ProjectionGenerationError
+from fathomdb.errors import (
+    ClosingError,
+    EngineError,
+    EvidenceError,
+    FrozenReadError,
+    PageError,
+    ProjectionGenerationError,
+)
 from fathomdb.types import (
     BoundaryCrossing,
     EmbeddingOperation,
@@ -223,27 +230,106 @@ def _to_native_view(view: ReadView | None) -> _NativeReadView | None:
     )
 
 
-def _to_native_frozen_context(context: FrozenReadContextV1) -> _NativeFrozenReadContextV1:
-    eligibility = context.context.eligibility
-    native_context = _NativeReadContextV1(
-        view=_to_native_view(context.context.view),
-        source_type=eligibility.source_type,
-        kind=eligibility.kind,
-        created_after=eligibility.created_after,
-        status=eligibility.status,
-        attributes=builtins.list(eligibility.attributes),
-        schema_version=context.context.schema_version,
-        property_predicates=[
-            (p.key, p.op, p.value) for p in eligibility.property_predicates
-        ]
-        or None,
-    )
-    return _NativeFrozenReadContextV1(
-        context.effective_valid_at,
-        native_context,
-        context.token,
-        schema_version=context.schema_version,
-    )
+_I64_MIN = -(2**63)
+_I64_MAX = 2**63 - 1
+_U32_MAX = 2**32 - 1
+
+
+def _check_native_not_closing(native_engine: Any) -> None:
+    """Enforce ``ClosingError`` precedence before raising a Python-side refusal."""
+    if native_engine is None:
+        return
+    validate_fn = getattr(native_engine, "validate_frozen_read_context", None)
+    if validate_fn is None:
+        return
+    probe = _NativeFrozenReadContextV1(0, _NativeReadContextV1(), "")
+    try:
+        validate_fn(probe, False)
+    except ClosingError:
+        raise
+    except EngineError:
+        return
+
+
+def _to_native_frozen_context(
+    context: FrozenReadContextV1,
+    *,
+    native_engine: Any = None,
+    as_evidence: bool = False,
+    path_prefix: str = "",
+) -> _NativeFrozenReadContextV1:
+    def _refuse(reason: str, path: str) -> NoReturn:
+        _check_native_not_closing(native_engine)
+        if as_evidence:
+            raise EvidenceError(
+                "evidence_unavailable at /evidenceRef",
+                reason="evidence_unavailable",
+                field_path="/evidenceRef",
+            )
+        full_path = f"{path_prefix}{path}"
+        raise FrozenReadError(f"{reason} at {full_path}", reason=reason, field_path=full_path)
+
+    if (
+        isinstance(context.schema_version, bool)
+        or not isinstance(context.schema_version, int)
+        or not 0 <= context.schema_version <= _U32_MAX
+    ):
+        _refuse("unsupported_schema_version", "/schemaVersion")
+    if (
+        isinstance(context.effective_valid_at, bool)
+        or not isinstance(context.effective_valid_at, int)
+        or not _I64_MIN <= context.effective_valid_at <= _I64_MAX
+    ):
+        _refuse("context_invalid", "/effectiveValidAt")
+
+    inner = context.context
+    if (
+        isinstance(inner.schema_version, bool)
+        or not isinstance(inner.schema_version, int)
+        or not 0 <= inner.schema_version <= _U32_MAX
+    ):
+        _refuse("unsupported_schema_version", "/context/schemaVersion")
+
+    view = inner.view
+    if view is not None and view.valid_as_of is not None:
+        if (
+            isinstance(view.valid_as_of, bool)
+            or not isinstance(view.valid_as_of, int)
+            or not _I64_MIN <= view.valid_as_of <= _I64_MAX
+        ):
+            _refuse("context_invalid", "/context/view/validAsOf")
+
+    eligibility = inner.eligibility
+    if eligibility.created_after is not None:
+        if (
+            isinstance(eligibility.created_after, bool)
+            or not isinstance(eligibility.created_after, int)
+            or not _I64_MIN <= eligibility.created_after <= _I64_MAX
+        ):
+            _refuse("context_invalid", "/context/eligibility/createdAfter")
+
+    try:
+        native_context = _NativeReadContextV1(
+            view=_to_native_view(view),
+            source_type=eligibility.source_type,
+            kind=eligibility.kind,
+            created_after=eligibility.created_after,
+            status=eligibility.status,
+            attributes=builtins.list(eligibility.attributes),
+            schema_version=inner.schema_version,
+            property_predicates=[
+                (p.key, p.op, p.value) for p in eligibility.property_predicates
+            ]
+            or None,
+        )
+        return _NativeFrozenReadContextV1(
+            context.effective_valid_at,
+            native_context,
+            context.token,
+            schema_version=context.schema_version,
+        )
+    except OverflowError:
+        _refuse("context_invalid", "/effectiveValidAt")
 
 
 def _to_boundary_crossing(native: _NativeBoundaryCrossing) -> BoundaryCrossing:
@@ -432,7 +518,7 @@ def canonical_page(
     native = _native_canonical_page(
         engine._native,
         kind,
-        _to_native_frozen_context(context),
+        _to_native_frozen_context(context, native_engine=engine._native),
         page.limit,
         page.cursor,
         page.schema_version,
@@ -471,7 +557,9 @@ def operational_state(
         engine._native,
         collection,
         record_key,
-        None if context is None else _to_native_frozen_context(context),
+        None
+        if context is None
+        else _to_native_frozen_context(context, native_engine=engine._native),
     )
     return None if native is None else _to_operational_state_record(native)
 
@@ -488,7 +576,7 @@ def operational_state_page(
     native = _native_operational_state_page(
         engine._native,
         collection,
-        _to_native_frozen_context(context),
+        _to_native_frozen_context(context, native_engine=engine._native),
         page.limit,
         page.cursor,
         page.schema_version,

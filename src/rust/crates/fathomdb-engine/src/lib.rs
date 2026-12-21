@@ -557,7 +557,7 @@ use open::acquire_lock_without_metadata_mutation;
 #[cfg(feature = "operator")]
 use open::{
     canonical_database_path, classify_wal_sidecar, lock_path, probe_database_header,
-    probe_open_integrity, reject_legacy_shape, validate_dependency_generation_on_open, ShmSnapshot,
+    probe_open_integrity, reject_legacy_shape, validate_dependency_generation_on_open,
     WalSidecarHeader,
 };
 #[cfg(test)]

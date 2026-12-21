@@ -327,7 +327,17 @@ def run(
     budget = ctx.get("budget")
     client = _common.ReaderJudgeClient(budget)
     ckpt_root = ctx.get("checkpoint_root") or (Path(artifact_root) / "checkpoints")
-    store = _common.CheckpointStore(ckpt_root)
+    store = _common.CheckpointStore(
+        ckpt_root,
+        identity=_common.build_checkpoint_identity(
+            adapter="naive_rag_track2",
+            definition=definition,
+            inputs=inputs,
+            model=client.model,
+            dry_run=client.dry_run,
+        ),
+    )
+    client.attach_checkpoint_store(store)
 
     settings = definition["settings"]
     workload = definition["workload"]
@@ -397,7 +407,14 @@ def run(
                 gold_entry = gold_map.get(q["id"], {})
                 gold_text = str(gold_entry.get("answer", ""))
                 t_judge_start = time.perf_counter_ns()
-                judged = client.judge(q["text"], ans["answer"], gold_entry, item_id=item_id)
+                judged = client.judge(
+                    q["text"],
+                    ans["answer"],
+                    gold_entry,
+                    item_id=item_id,
+                    evidence=evidence,
+                    cited_ids=ans["cited_ids"],
+                )
                 judge_ms = (time.perf_counter_ns() - t_judge_start) / 1_000_000.0
             except _common.BudgetExceededError as exc:
                 totals = store.totals()

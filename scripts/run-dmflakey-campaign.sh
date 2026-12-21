@@ -49,7 +49,7 @@ Usage: scripts/run-dmflakey-campaign.sh [options]
 
 Options:
   --vm-dir <path>         Staging dir outside git (default: /mnt/data/worktrees/fathomdb-0.8.32-dmflakey-vm)
-  --harness-bin <path>    Path to fathomdb-dmflakey-harness release binary
+  --harness-bin <path>    Path to fathomdb-dmflakey-harness release binary (built with --features dmflakey-test-hooks)
   --cli-bin <path>        Path to fathomdb CLI release binary
   --ssh-port <port>       Local hostfwd TCP port for guest SSH (default: 22222)
   --ram-mb <mb>           Guest RAM in MiB (default: 2048)
@@ -388,10 +388,88 @@ s.connect(sock_path)
 s.recv(4096)
 s.sendall(b'{"execute":"qmp_capabilities"}\n')
 s.recv(4096)
+s.sendall(b'{"execute":"stop"}\n')
+try:
+    s.recv(4096)
+except OSError:
+    pass
 s.sendall(b'{"execute":"quit"}\n')
+try:
+    s.recv(4096)
+except OSError:
+    pass
 s.close()
 PY
   fi
+
+  local waited=0
+  while [ -n "$QEMU_PID" ] && kill -0 "$QEMU_PID" 2>/dev/null && [ "$waited" -lt 20 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  cleanup_qemu
+}
+
+wait_marker_and_qmp_quit() {
+  local oracle_log="$1"
+  local marker="$2"
+  local qmp_sock="$3"
+  local timeout_secs="${4:-90}"
+  local qemu_pid="${QEMU_PID:-0}"
+
+  python3 - "$oracle_log" "$marker" "$qmp_sock" "$timeout_secs" "$qemu_pid" <<'PY'
+import os, pathlib, socket, sys, time
+
+oracle_path = pathlib.Path(sys.argv[1])
+marker = sys.argv[2]
+sock_path = sys.argv[3]
+timeout_secs = float(sys.argv[4])
+qemu_pid = int(sys.argv[5])
+
+# Pre-connect QMP and negotiate capabilities BEFORE READY_FOR_CUT arrives so
+# `quit` fires within milliseconds of the guest flushing INFLIGHT + READY_FOR_CUT.
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(5.0)
+s.connect(sock_path)
+s.recv(4096)
+s.sendall(b'{"execute":"qmp_capabilities"}\n')
+s.recv(4096)
+
+deadline = time.monotonic() + timeout_secs
+found = False
+while time.monotonic() < deadline:
+    if oracle_path.exists():
+        text = oracle_path.read_text(encoding="utf-8", errors="replace")
+        if marker in text:
+            if "SCENARIO_COMPLETE" in text:
+                s.close()
+                raise SystemExit("scenario reached SCENARIO_COMPLETE before QMP poweroff cut")
+            found = True
+            break
+    if qemu_pid > 0:
+        try:
+            os.kill(qemu_pid, 0)
+        except ProcessLookupError:
+            s.close()
+            raise SystemExit("QEMU exited before READY_FOR_CUT marker arrived")
+    time.sleep(0.002)
+
+if not found:
+    s.close()
+    raise SystemExit(f"timed out waiting {timeout_secs}s for {marker} in {oracle_path}")
+
+s.sendall(b'{"execute":"stop"}\n')
+try:
+    s.recv(4096)
+except OSError:
+    pass
+s.sendall(b'{"execute":"quit"}\n')
+try:
+    s.recv(4096)
+except OSError:
+    pass
+s.close()
+PY
 
   local waited=0
   while [ -n "$QEMU_PID" ] && kill -0 "$QEMU_PID" 2>/dev/null && [ "$waited" -lt 20 ]; do
@@ -586,6 +664,12 @@ verify_after_reboot() {
   if [ "$scenario" = "migrate_cut" ]; then
     extra_flags="$extra_flags --backup-dir /mnt/flakey/backups"
   fi
+  if [ "$allow_drop_rollback" != "1" ] \
+    && { [ "$scenario" = "backup_safe_export" ] \
+      || [ "$scenario" = "post_drain_ckpt_ro" ] \
+      || [ "$scenario" = "litestream_explicit_truncate" ]; }; then
+    extra_flags="$extra_flags --require-inflight-cut"
+  fi
 
   local guest_out
   guest_out="$(guest_ssh "bash -s -- '$sync_mode' '$scenario' '$extra_flags'" <<'REMOTE'
@@ -693,6 +777,34 @@ if scenario == "backup_safe_export":
             raise SystemExit(f"case {case_id}: DOCTOR_VERIFY_EXPORT failed: {vex}")
 
 oracle_text = pathlib.Path(oracle_path).read_text(encoding="utf-8", errors="replace")
+if scenario in ("backup_safe_export", "post_drain_ckpt_ro", "litestream_explicit_truncate"):
+    if "SCENARIO_COMPLETE" in oracle_text:
+        raise SystemExit(f"case {case_id}: oracle recorded SCENARIO_COMPLETE (expected mid-INFLIGHT poweroff cut)")
+    max_inf = verify_result.get("max_inflight_index", 0)
+    last_ack = verify_result.get("last_acked_index", 0)
+    if max_inf <= last_ack:
+        raise SystemExit(
+            f"case {case_id}: expected genuine mid-INFLIGHT cut (max_inflight_index > last_acked_index), "
+            f"got max_inflight={max_inf} last_acked={last_ack}"
+        )
+    expected_ops = {
+        "backup_safe_export": {"backup", "safe_export"},
+        "post_drain_ckpt_ro": {"drain"},
+        "litestream_explicit_truncate": {"explicit_complete_erasure"},
+    }[scenario]
+    interrupted_op = verify_result.get("interrupted_inflight_op")
+    if interrupted_op not in expected_ops:
+        raise SystemExit(
+            f"case {case_id}: expected interrupted_inflight_op in {sorted(expected_ops)}, got {interrupted_op!r}"
+        )
+    if scenario == "post_drain_ckpt_ro":
+        p_tot = verify_result.get("ckpt_passive_delta_total") or 0
+        r_tot = verify_result.get("ckpt_restart_delta_total") or 0
+        if p_tot <= 0 or r_tot <= 0:
+            raise SystemExit(
+                f"case {case_id}: post_drain_ckpt_ro expected passive>0 and restart>0, "
+                f"got passive={p_tot} restart={r_tot}"
+            )
 wal_bytes = None
 for line in oracle_text.splitlines():
     if line.startswith("WAL_BYTES "):
@@ -744,8 +856,16 @@ run_single_cut_case() {
 
   local extra_run_flags=""
   local marker="READY_FOR_CUT"
+  local use_immediate_inflight_cut=0
   if [ "$fault_mode" = "drop_writes" ] || [ "$fault_mode" = "error_writes" ]; then
     extra_run_flags="--wait-signal-file /tmp/flakey-signal --step-delay-ms 30"
+  elif [ "$scenario" = "backup_safe_export" ] \
+    || [ "$scenario" = "post_drain_ckpt_ro" ] \
+    || [ "$scenario" = "litestream_explicit_truncate" ]; then
+    # Eliminate inter-step dead sleep so QMP quit deterministically lands mid-INFLIGHT
+    # inside the targeted operation immediately after READY_FOR_CUT is flushed.
+    extra_run_flags="--step-delay-ms 0 --hold-after-ms 0"
+    use_immediate_inflight_cut=1
   else
     extra_run_flags="--step-delay-ms 120 --hold-after-ms 1000"
   fi
@@ -753,35 +873,50 @@ run_single_cut_case() {
     marker="READY_FOR_ERROR_WRITES"
   fi
 
-  guest_ssh "nohup /usr/local/bin/fathomdb-dmflakey-harness run \
-    --db /mnt/flakey/fathom.db \
-    --sync-mode '$sync_mode' \
-    --scenario '$scenario' \
-    --oracle-device /dev/virtio-ports/oracle.0 \
-    $extra_run_flags >/tmp/harness.out 2>/tmp/harness.err </dev/null &"
-
-  wait_for_oracle_marker "$oracle_log" "$marker" 90 || die "$case_id: timed out waiting for $marker in $oracle_log"
-
-  if [ "$fault_mode" = "drop_writes" ]; then
-    guest_switch_flakey_mode "drop_writes"
-    guest_ssh "touch /tmp/flakey-signal"
-    # Allow phase-2 writes/erasure/checkpoint operations to stream into drop_writes, then hard power-off.
-    wait_for_oracle_marker "$oracle_log" "SCENARIO_COMPLETE" 4 || true
-    sleep 0.25
-  elif [ "$fault_mode" = "error_writes" ]; then
-    guest_switch_flakey_mode "error_writes"
-    guest_ssh "touch /tmp/flakey-signal"
-    wait_for_oracle_marker "$oracle_log" "ERROR_WRITES_OBSERVED" 45 || die "$case_id: timed out waiting for ERROR_WRITES_OBSERVED"
+  if [ "$use_immediate_inflight_cut" -eq 1 ]; then
+    log "CUT_POWER $case_id via pre-connected QMP quit on $marker"
+    wait_marker_and_qmp_quit "$oracle_log" "$marker" "$qmp_sock" 120 &
+    local cut_pid=$!
+    sleep 0.15
+    guest_ssh "nohup /usr/local/bin/fathomdb-dmflakey-harness run \
+      --db /mnt/flakey/fathom.db \
+      --sync-mode '$sync_mode' \
+      --scenario '$scenario' \
+      --oracle-device /dev/virtio-ports/oracle.0 \
+      $extra_run_flags >/tmp/harness.out 2>/tmp/harness.err </dev/null &" >/dev/null 2>&1 || true
+    wait "$cut_pid" || die "$case_id: failed immediate mid-INFLIGHT QMP cut on $marker"
+    cleanup_qemu
   else
-    # up_interval hard power-off: cut power genuinely mid-stream BEFORE SCENARIO_COMPLETE.
-    sleep 0.20
-    if grep -F "SCENARIO_COMPLETE" "$oracle_log" >/dev/null 2>&1; then
-      die "$case_id: scenario reached SCENARIO_COMPLETE before QMP poweroff cut"
-    fi
-  fi
+    guest_ssh "nohup /usr/local/bin/fathomdb-dmflakey-harness run \
+      --db /mnt/flakey/fathom.db \
+      --sync-mode '$sync_mode' \
+      --scenario '$scenario' \
+      --oracle-device /dev/virtio-ports/oracle.0 \
+      $extra_run_flags >/tmp/harness.out 2>/tmp/harness.err </dev/null &"
 
-  log "CUT_POWER $case_id via QMP quit"
-  qmp_hard_poweroff "$qmp_sock"
+    wait_for_oracle_marker "$oracle_log" "$marker" 90 || die "$case_id: timed out waiting for $marker in $oracle_log"
+
+    if [ "$fault_mode" = "drop_writes" ]; then
+      guest_switch_flakey_mode "drop_writes"
+      guest_ssh "touch /tmp/flakey-signal"
+      # Allow phase-2 writes/erasure/checkpoint operations to stream into drop_writes, then hard power-off.
+      wait_for_oracle_marker "$oracle_log" "SCENARIO_COMPLETE" 4 || true
+      sleep 0.25
+    elif [ "$fault_mode" = "error_writes" ]; then
+      guest_switch_flakey_mode "error_writes"
+      guest_ssh "touch /tmp/flakey-signal"
+      wait_for_oracle_marker "$oracle_log" "ERROR_WRITES_OBSERVED" 45 || die "$case_id: timed out waiting for ERROR_WRITES_OBSERVED"
+    else
+      # up_interval hard power-off: cut power genuinely mid-stream BEFORE SCENARIO_COMPLETE.
+      sleep 0.20
+      if grep -F "SCENARIO_COMPLETE" "$oracle_log" >/dev/null 2>&1; then
+        die "$case_id: scenario reached SCENARIO_COMPLETE before QMP poweroff cut"
+      fi
+    fi
+
+    log "CUT_POWER $case_id via QMP quit"
+    qmp_hard_poweroff "$qmp_sock"
+  fi
 
   verify_after_reboot "$case_id" "$sync_mode" "$scenario" "$data_disk" "$oracle_log" "" "$allow_drop_rollback" "$run_dir"
 }
@@ -802,11 +937,13 @@ run_reopen_replay_case() {
   local phase2_root="$run_dir/phase2-root.qcow2"
   local oracle1="$run_dir/oracle-phase1.log"
   local oracle2="$run_dir/oracle-phase2.log"
+  local p1_qmp="$VM_DIR/work/p1q.sock"
+  local p2_qmp="$VM_DIR/work/p2q.sock"
 
   # Cut 1: seed un-checkpointed WAL accumulation and hard power-off mid-stream.
   create_fresh_data_disk "$data_disk"
   create_ephemeral_root "$phase1_root"
-  start_vm "$phase1_root" "$data_disk" "$oracle1" "$run_dir/p1-qmp.sock" "$run_dir/p1-console.log"
+  start_vm "$phase1_root" "$data_disk" "$oracle1" "$p1_qmp" "$run_dir/p1-console.log"
   wait_for_ssh 120
   guest_setup_flakey_mount "format"
 
@@ -823,11 +960,11 @@ run_reopen_replay_case() {
   wait_for_oracle_marker "$oracle1" "READY_FOR_CUT" 90 || die "$case_id: phase1 timed out waiting for READY_FOR_CUT"
   sleep 0.20
   log "CUT_POWER_1 $case_id via QMP quit"
-  qmp_hard_poweroff "$run_dir/p1-qmp.sock"
+  qmp_hard_poweroff "$p1_qmp"
 
   # Cut 2: reboot cleanly (NO verify yet!), run reopen_replay as FIRST Engine::open to replay dirty WAL + write more, then inject phase-2 fault.
   create_ephemeral_root "$phase2_root"
-  start_vm "$phase2_root" "$data_disk" "$oracle2" "$run_dir/p2-qmp.sock" "$run_dir/p2-console.log"
+  start_vm "$phase2_root" "$data_disk" "$oracle2" "$p2_qmp" "$run_dir/p2-console.log"
   wait_for_ssh 120
   guest_setup_flakey_mount "reuse"
 
@@ -862,7 +999,7 @@ run_reopen_replay_case() {
     sleep 0.25
   fi
   log "CUT_POWER_2 $case_id via QMP quit"
-  qmp_hard_poweroff "$run_dir/p2-qmp.sock"
+  qmp_hard_poweroff "$p2_qmp"
 
   verify_after_reboot "$case_id" "$sync_mode" "reopen_replay" "$data_disk" "$oracle2" "$oracle1" "$allow_drop_rollback" "$run_dir"
 }
@@ -1037,7 +1174,15 @@ main() {
 
   require_host_tools
   select_cases
-  [ -x "$HARNESS_BIN" ] || die "harness binary missing or not executable: $HARNESS_BIN"
+  if [ ! -x "$HARNESS_BIN" ] && [ "$HARNESS_BIN" = "$REPO_ROOT/target/release/fathomdb-dmflakey-harness" ]; then
+    log "Building release fathomdb-dmflakey-harness with --features dmflakey-test-hooks"
+    cargo build --release --locked --offline \
+      --manifest-path "$REPO_ROOT/Cargo.toml" \
+      -p fathomdb-tc5-benchmark \
+      --features dmflakey-test-hooks \
+      --bin fathomdb-dmflakey-harness
+  fi
+  [ -x "$HARNESS_BIN" ] || die "harness binary missing or not executable: $HARNESS_BIN (build with: cargo build --release -p fathomdb-tc5-benchmark --features dmflakey-test-hooks --bin fathomdb-dmflakey-harness)"
   [ -x "$CLI_BIN" ] || die "fathomdb CLI binary missing or not executable: $CLI_BIN"
 
   verify_cloud_image

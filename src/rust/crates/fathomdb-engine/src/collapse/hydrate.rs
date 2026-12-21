@@ -11,16 +11,29 @@ pub(crate) struct TextLedger {
     used: usize,
 }
 impl TextLedger {
+    pub(crate) const CAP_BYTES: usize = 16 * 1024 * 1024;
     pub(crate) fn new() -> Self {
         Self { used: 4096 }
+    }
+    pub(crate) fn used(&self) -> usize {
+        self.used
     }
     pub(crate) fn reserve(&mut self, bytes: usize) -> Result<(), EngineError> {
         self.used = self
             .used
             .checked_add(bytes)
-            .filter(|used| *used <= 16 * 1024 * 1024)
+            .filter(|used| *used <= Self::CAP_BYTES)
             .ok_or_else(bound_error)?;
         Ok(())
+    }
+    /// Verify a transient allocation fits under the `16 MiB` ledger cap alongside
+    /// `self.used` without permanently charging `self.used`.
+    pub(crate) fn check_transient(&self, bytes: usize) -> Result<(), EngineError> {
+        self.used
+            .checked_add(bytes)
+            .filter(|total| *total <= Self::CAP_BYTES)
+            .map(|_| ())
+            .ok_or_else(bound_error)
     }
 }
 

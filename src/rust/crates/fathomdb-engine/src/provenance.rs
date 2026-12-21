@@ -264,45 +264,53 @@ impl Engine {
         }
         let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
         let connection = connection.as_ref().ok_or(EngineError::Closing)?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            connection,
+            rusqlite::TransactionBehavior::Deferred,
+        )
+        .map_err(|_| EngineError::Storage)?;
 
         let mut events: Vec<TraceEvent> = Vec::new();
-        let mut nodes = connection
-            .prepare(
-                "SELECT write_cursor, kind FROM canonical_nodes WHERE source_id = ?1
-                 ORDER BY write_cursor",
-            )
-            .map_err(|_| EngineError::Storage)?;
-        let node_rows = nodes
-            .query_map([source_id], |row| {
-                Ok(TraceEvent {
-                    write_cursor: row.get::<_, i64>(0)? as u64,
-                    kind: row.get::<_, String>(1)?,
-                    table: "canonical_nodes",
+        {
+            let mut nodes = tx
+                .prepare(
+                    "SELECT write_cursor, kind FROM canonical_nodes WHERE source_id = ?1
+                     ORDER BY write_cursor",
+                )
+                .map_err(|_| EngineError::Storage)?;
+            let node_rows = nodes
+                .query_map([source_id], |row| {
+                    Ok(TraceEvent {
+                        write_cursor: row.get::<_, i64>(0)? as u64,
+                        kind: row.get::<_, String>(1)?,
+                        table: "canonical_nodes",
+                    })
                 })
-            })
-            .map_err(|_| EngineError::Storage)?;
-        for row in node_rows {
-            events.push(row.map_err(|_| EngineError::Storage)?);
-        }
+                .map_err(|_| EngineError::Storage)?;
+            for row in node_rows {
+                events.push(row.map_err(|_| EngineError::Storage)?);
+            }
 
-        let mut edges = connection
-            .prepare(
-                "SELECT write_cursor, kind FROM canonical_edges WHERE source_id = ?1
-                 ORDER BY write_cursor",
-            )
-            .map_err(|_| EngineError::Storage)?;
-        let edge_rows = edges
-            .query_map([source_id], |row| {
-                Ok(TraceEvent {
-                    write_cursor: row.get::<_, i64>(0)? as u64,
-                    kind: row.get::<_, String>(1)?,
-                    table: "canonical_edges",
+            let mut edges = tx
+                .prepare(
+                    "SELECT write_cursor, kind FROM canonical_edges WHERE source_id = ?1
+                     ORDER BY write_cursor",
+                )
+                .map_err(|_| EngineError::Storage)?;
+            let edge_rows = edges
+                .query_map([source_id], |row| {
+                    Ok(TraceEvent {
+                        write_cursor: row.get::<_, i64>(0)? as u64,
+                        kind: row.get::<_, String>(1)?,
+                        table: "canonical_edges",
+                    })
                 })
-            })
-            .map_err(|_| EngineError::Storage)?;
-        for row in edge_rows {
-            events.push(row.map_err(|_| EngineError::Storage)?);
+                .map_err(|_| EngineError::Storage)?;
+            for row in edge_rows {
+                events.push(row.map_err(|_| EngineError::Storage)?);
+            }
         }
+        tx.commit().map_err(|_| EngineError::Storage)?;
 
         events.sort_by_key(|e| e.write_cursor);
         Ok(TraceReport { source_ref: source_id.to_string(), events })

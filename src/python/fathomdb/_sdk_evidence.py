@@ -19,9 +19,11 @@ from fathomdb.errors import (
     DependencyTraceError,
     EngineError,
     EvidenceError,
+    FrozenReadError,
     InvalidArgumentError,
     WriteValidationError,
 )
+from fathomdb.read import _check_native_not_closing
 from fathomdb._sdk_grouping import validate_collapse
 from fathomdb._sdk_query_vector import validate_query_vector
 from fathomdb._sdk_ce import validate_ce_options
@@ -626,7 +628,11 @@ def trace_dependency(self: Engine, request: DependencyTraceRequestV1) -> Depende
         _trace_response_error("trace_direction_invalid", "/direction")
     if not isinstance(request.context, FrozenReadContextV1):
         _trace_response_error("trace_corrupt", "/context")
-    context = _validate_frozen_trace_context(request.context)
+    try:
+        context = _validate_frozen_trace_context(request.context)
+    except FrozenReadError:
+        _check_native_not_closing(self._native)
+        raise
     if (
         not isinstance(request.max_relations, int)
         or isinstance(request.max_relations, bool)
@@ -642,7 +648,7 @@ def trace_dependency(self: Engine, request: DependencyTraceRequestV1) -> Depende
     encoded = self._native.trace_dependency(
         request.root_revision_id,
         request.direction,
-        _to_native_frozen_context(context),
+        _to_native_frozen_context(context, native_engine=self._native, path_prefix="/context"),
         request.max_relations,
         request.max_work_units,
     )
@@ -666,7 +672,9 @@ def search_with_evidence(
             f"context must be a FrozenReadContextV1, got {type(request.context).__name__!r}"
         )
     try:
-        native_context = _to_native_frozen_context(request.context)
+        native_context = _to_native_frozen_context(
+            request.context, native_engine=self._native, as_evidence=True
+        )
         self._native.validate_frozen_read_context(
             native_context, getattr(request, "use_graph_arm", False) is True
         )
@@ -737,13 +745,19 @@ def search_with_evidence(
 def resolve_evidence(self: Engine, request: EvidenceResolveRequestV1) -> ResolvedEvidenceV1:
     if not isinstance(request, EvidenceResolveRequestV1):
         raise TypeError("request must be an EvidenceResolveRequestV1")
-    if request.schema_version != 1:
+    if isinstance(request.schema_version, bool) or request.schema_version != 1:
         raise EvidenceError(
             "unsupported_schema_version at /schemaVersion",
             reason="unsupported_schema_version",
             field_path="/schemaVersion",
         )
-    native_context = _to_native_frozen_context(request.context)
+    if not isinstance(request.context, FrozenReadContextV1):
+        raise TypeError(
+            f"context must be a FrozenReadContextV1, got {type(request.context).__name__!r}"
+        )
+    native_context = _to_native_frozen_context(
+        request.context, native_engine=self._native, as_evidence=True
+    )
     return _map_native_resolved_evidence(
         self._native.resolve_evidence(request.evidence_ref, native_context)
     )
@@ -790,7 +804,9 @@ def resolve_evidence_many(
         raise TypeError(
             f"context must be a FrozenReadContextV1, got {type(request.context).__name__!r}"
         )
-    native_context = _to_native_frozen_context(request.context)
+    native_context = _to_native_frozen_context(
+        request.context, native_engine=self._native, as_evidence=True
+    )
     native_items = self._native.resolve_evidence_many(
         request.schema_version,
         refs,

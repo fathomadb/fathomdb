@@ -743,13 +743,19 @@ def resolve_graph_evidence(
 ) -> ResolvedGraphEvidenceV1:
     if not isinstance(request, GraphEvidenceResolveRequestV1):
         raise TypeError("request must be a GraphEvidenceResolveRequestV1")
-    if request.schema_version != 1:
+    if isinstance(request.schema_version, bool) or request.schema_version != 1:
         raise EvidenceError(
             "unsupported_schema_version at /schemaVersion",
             reason="unsupported_schema_version",
             field_path="/schemaVersion",
         )
-    native_context = _to_native_frozen_context(request.context)
+    if not isinstance(request.context, FrozenReadContextV1):
+        raise TypeError(
+            f"context must be a FrozenReadContextV1, got {type(request.context).__name__!r}"
+        )
+    native_context = _to_native_frozen_context(
+        request.context, native_engine=self._native, as_evidence=True
+    )
     try:
         raw = json.loads(self._native.resolve_graph_evidence(request.evidence_ref, native_context))
     except (TypeError, ValueError):
@@ -768,7 +774,7 @@ def search_expand_frozen(
 ) -> SearchExpandResult:
     if not isinstance(context, FrozenReadContextV1):
         raise TypeError(f"context must be a FrozenReadContextV1, got {type(context).__name__!r}")
-    native_context = _to_native_frozen_context(context)
+    native_context = _to_native_frozen_context(context, native_engine=self._native)
     self._native.validate_frozen_read_context(native_context, True)
     if not isinstance(depth, int) or isinstance(depth, bool):
         raise TypeError("depth must be an integer in 0..=3")

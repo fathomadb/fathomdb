@@ -489,8 +489,9 @@ def test_receipt_mode_aggregate_and_retrieval_evidence(tmp_path: Path):
             "receipt": {"outcome": "committed", "affected_revision_count": 1},
         },
     ]
-    metrics, ordered_ids = sdk_benchmark._aggregate(case, samples, fixture, seed=1)
+    metrics, ordered_ids, seen_receipts = sdk_benchmark._aggregate(case, samples, fixture, seed=1)
     assert ordered_ids == {"q_1.alpha": []}
+    assert seen_receipts == {"q_1.alpha": {"outcome": "committed", "affected_revision_count": 1}}
     assert metrics["negative_abstention"] == 1.0
 
     sha = sdk_benchmark._write_retrieval_evidence(

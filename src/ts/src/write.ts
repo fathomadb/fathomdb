@@ -617,8 +617,14 @@ export async function eraseSource(nativeEngine: NativeEngine, sourceId: string):
   }
 
 export async function eraseSources(nativeEngine: NativeEngine, sourceIds: readonly string[]): Promise<EraseReport> {
+    if (!Array.isArray(sourceIds)) {
+      throw new TypeError("sourceIds must be an array of strings");
+    }
     const validated: string[] = [];
     for (const sourceId of sourceIds) {
+      if (typeof sourceId !== "string") {
+        throw new TypeError("each sourceId must be a string");
+      }
       validateSourceIdFfiString(sourceId);
       validated.push(sourceId);
     }

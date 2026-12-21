@@ -1044,6 +1044,14 @@ pub(crate) fn filter_needs_preselection(
     if filter.property_predicates.iter().any(|pred| !is_packed_pushable_property_predicate(pred)) {
         return Ok(true);
     }
+    if filter.attributes.iter().any(|(_, value)| {
+        value == "true"
+            || value == "false"
+            || value.parse::<i64>().is_ok()
+            || value.parse::<f64>().is_ok_and(f64::is_finite)
+    }) {
+        return Ok(true);
+    }
     Ok(false)
 }
 
@@ -2293,5 +2301,39 @@ fn fvp_preselection_merges_same_key_range_pushes_metadata_and_merges_lexical_cpv
     assert!(
         lex_sql.contains("write_cursor = +cn.write_cursor"),
         "lexical arm must preserve unary +cn.write_cursor guard: {lex_sql}"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn s58_ext_p2_01_numeric_and_bool_attr_values_route_to_preselection() {
+    let default_view = ReadView::default();
+
+    for (key, val) in
+        [("n", "1"), ("neg", "-42"), ("x", "1.5"), ("flag", "true"), ("flag", "false")]
+    {
+        let mut attrs: Vec<(String, String)> =
+            (0..9).map(|i| (format!("extra_{i}"), format!("v{i}"))).collect();
+        attrs.push((key.to_string(), val.to_string()));
+        let filter = SearchFilter { attributes: attrs, ..SearchFilter::default() };
+        assert!(
+            filter_needs_preselection(None, Some(&filter), &default_view).unwrap(),
+            "EXT-P2-01: canonical-text attr {key}={val:?} must route through preselection"
+        );
+    }
+
+    let pure_strings = SearchFilter {
+        attributes: (0..12)
+            .map(|i| (format!("attr_{i}"), format!("v{i}")))
+            .chain([
+                ("nan_str".to_string(), "NaN".to_string()),
+                ("inf_str".to_string(), "inf".to_string()),
+            ])
+            .collect(),
+        ..SearchFilter::default()
+    };
+    assert!(
+        !filter_needs_preselection(None, Some(&pure_strings), &default_view).unwrap(),
+        "EXT-P2-01: pure non-numeric/non-boolean strings must remain on packed fast path"
     );
 }

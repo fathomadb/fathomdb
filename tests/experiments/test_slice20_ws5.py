@@ -129,7 +129,7 @@ def test_aggregate_enforces_limit_on_pure_search_ops(op_id: str):
     case = {"operation_id": op_id, "family": "latency_capacity", "arguments": {"limit": 2}}
 
     ok_samples = [{"query_id": "q1", "elapsed_ns": 1000, "ids": ["l:1", "l:2"]}]
-    metrics, _ = sdk_benchmark._aggregate(case, ok_samples, fixture)
+    metrics, _, _ = sdk_benchmark._aggregate(case, ok_samples, fixture)
     assert "p50_ms" in metrics
 
     bad_samples = [{"query_id": "q1", "elapsed_ns": 1000, "ids": ["l:1", "l:2", "l:3"]}]
@@ -144,7 +144,7 @@ def test_aggregate_allows_expanded_ids_above_limit(op_id: str):
     samples = [
         {"query_id": "q1", "elapsed_ns": 1000, "ids": ["l:1", "l:2", "l:3", "l:4"]}
     ]
-    metrics, ordered = sdk_benchmark._aggregate(case, samples, fixture)
+    metrics, ordered, _ = sdk_benchmark._aggregate(case, samples, fixture)
     assert "p50_ms" in metrics
     assert ordered["q1"] == ["l:1", "l:2", "l:3", "l:4"]
 

@@ -1,6 +1,6 @@
 ---
 title: Gemini Carbon (Medium) Adversarial Reviews — FathomDB 0.8.38 Slice 60
-status: IN_PROGRESS
+status: COMPLETE
 target_release: 0.8.38
 date: 2026-12-21
 ---
@@ -20,4 +20,15 @@ date: 2026-12-21
 
 ## 2. Code & Verification Review (`carbon-s60-code`, `gemini-4-carbon-medium`)
 
-- *Pending execution of `W60-1`–`W60-3` on `feat/0.8.38-s60`.*
+- **Reviewed range:** `32e3524cf..bbd4bc95f` (Round 1) -> `bbd4bc95f..9798e3211` (`FIX-1`; full stack `32e3524cf..9798e3211`, merged `--no-ff` onto `dev/0.8.38` at `ca4322e5c`)
+- **Round 1 Verdict:** `REQUEST_CHANGES` (`0` P0, `1` P1, `2` P2, `2` Nit; zero code, test, schema, surface-pin, or version-pin issues)
+- **`FIX-1` Verdict (`9798e3211`):** **`APPROVE`** (`0` P0, `0` P1, `0` P2, `0` Nit)
+- **Key code & documentation review catches resolved in `FIX-1` (`9798e3211`):**
+  1. **`P1-1` (`WalReplicationMode::Standard` / `"standard"`):** Replaced erroneous `WalReplicationMode::Local` / `"local"` / `Local` mode with exact `WalReplicationMode::Standard` / `"standard"` / `Standard` across all 18 affected docs, `CHANGELOG.md`, `fathomdb-data-plane-architecture-v2.md`, and shipped READMEs (confirmed zero `WalReplicationMode` residuals repo-wide).
+  2. **`P2-1` (`docs/inspector/**` parity reconciliation):** Removed contradictory pre-`0.8.38` "stop all writers" passages across `docs/inspector/{operations/index,ROADMAP,reference/index,releases/0.3.0}.md`, aligning all 4 pages with Slice 58-b (`5904daea5`) `Engine::open_readonly` live-writer & `0555`/snapshot coexistence while keeping Inspector `0.3.0` targeting FathomDB `0.8.38` / Schema `41`.
+  3. **`P2-2` (`docs/reference/mcp.md`):** Documented `telemetry_dir` `SC-11`, `wal_replication_mode` `"standard"` + `SC-09`/`SC-10`, `SC-09` `create: true` + `"external_litestream"` refusal, and `HostedStorePolicy::with_wal_replication_mode(WalReplicationMode)`.
+  4. **`Nit-1` / `Nit-2`:** Added `status` to the 9 read-only `doctor` verbs list in `docs/reference/cli.md:67-73` and updated `dev/plans/0.8.38/slice-60/status.md` with clean `FIX-1` scoped verification receipts.
+- **Verified Sound via Live Read-Only Spot-Checks (all exit `0` on `9798e3211`):**
+  - Audited surgical code/test commits `fd268aa89` (`test_verify_release_gates.sh` `17a`–`17c` + `tegra-pages-publication.md` `0.8.37+tegra`) and `03077bc5c` (`slice55_almost_escape_hunt.rs` `erasure_before_primary_lock_hook` race fix).
+  - Confirmed `set-version.sh --check-files`, `check-version-pins.py --version 0.8.38 --expected-published 0.8.37` (`70` files), `check-public-doc-truth.py`, `check-release-contract-truth.py`, `check-design-lifecycle.py`, `check-architecture-authority.py`, `check-traceability-contracts.py`, `generate-public-docs.py --check`, `check-sdk-surface-parity.py`, `check-governed-surface-pin.sh`, `check-removal-changelog.sh`, `agent-lint-md.sh`, `agent-lint-docs.sh`, `check-release-state-views.sh`, and `mkdocs build --strict` all exit `0`.
+  - Confirmed all non-negotiable guardrails untouched (`SCHEMA_VERSION = 41`, `scripts/governed-surface-pin.json`, `docs/benchmarks/index.md` Track 3 hold, `dev/platform-capabilities.json` `0.8.37`, `fathomdb-embedder-api` `0.8.0`, `fathomdb-inspector` `0.3.0`, `publication_authorized: false`, `pages_publication_authorized: false`).

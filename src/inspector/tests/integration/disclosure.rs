@@ -373,10 +373,14 @@ fn substantial_real_queue_keeps_catalog_and_unrelated_page_usable_and_fresh() {
         .unwrap();
     let handle = page["items"][0]["handle"].as_str().unwrap().to_string();
     assert_eq!(reader.detail(&handle).unwrap_err(), "refused");
-    assert_eq!(
-        reader.session.engine().unwrap().withdraw_queued_erasure(&ticket).unwrap(),
-        WithdrawResult::WithdrawnBeforeRemoval
-    );
+    {
+        let writer = Engine::open_with_choice(&path, EmbedderChoice::None).unwrap();
+        assert_eq!(
+            writer.engine.withdraw_queued_erasure(&ticket).unwrap(),
+            WithdrawResult::WithdrawnBeforeRemoval
+        );
+        writer.engine.close().unwrap();
+    }
     let current =
         reader.detail(&handle).expect("a fresh read must not reuse the prior queued scope");
     assert_eq!(current["record"]["retained_erasure_pending"], false);

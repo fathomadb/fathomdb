@@ -32,22 +32,25 @@ fn recorded_source_and_projection_associations_are_distinct_and_exact() {
 
 #[test]
 fn reactivated_canonical_source_is_not_classified_from_its_historical_closure() {
-    use fathomdb_engine::{LifecycleState, SourceDependencyRegistrationV1};
+    use fathomdb_engine::{EmbedderChoice, Engine, LifecycleState, SourceDependencyRegistrationV1};
     let dir = tempfile::tempdir().unwrap();
     let path = database(dir.path());
     add_related(&path);
     let mut r = Reader::new(
         Session::attach(&path, Policy { no_show_inactive: true, ..Policy::default() }).unwrap(),
     );
-    r.session
-        .engine()
-        .unwrap()
-        .register_source_dependency(
-            SourceDependencyRegistrationV1::new("dep", "source-r1", "derived-r1").unwrap(),
-        )
-        .unwrap();
-    r.session.engine().unwrap().transition("source", LifecycleState::Deleted, None).unwrap();
-    r.session.engine().unwrap().transition("source", LifecycleState::Active, None).unwrap();
+    {
+        let writer = Engine::open_with_choice(&path, EmbedderChoice::None).unwrap();
+        writer
+            .engine
+            .register_source_dependency(
+                SourceDependencyRegistrationV1::new("dep", "source-r1", "derived-r1").unwrap(),
+            )
+            .unwrap();
+        writer.engine.transition("source", LifecycleState::Deleted, None).unwrap();
+        writer.engine.transition("source", LifecycleState::Active, None).unwrap();
+        writer.engine.close().unwrap();
+    }
     let p = r
         .page(Class::Node, 0, 200, Filter { identity: Some("source".into()), ..Filter::default() })
         .unwrap();
@@ -106,11 +109,14 @@ fn materialized_attribute_has_its_own_exact_origin_and_full_chunk_access() {
         r.chunk(handle, "logical_id", 0, 10).is_err(),
         "attribute handle cannot be coerced to canonical record"
     );
-    r.session
-        .engine()
-        .unwrap()
-        .transition("large-attribute", fathomdb_engine::LifecycleState::Deleted, None)
-        .unwrap();
+    {
+        let writer = Engine::open_with_choice(&path, EmbedderChoice::None).unwrap();
+        writer
+            .engine
+            .transition("large-attribute", fathomdb_engine::LifecycleState::Deleted, None)
+            .unwrap();
+        writer.engine.close().unwrap();
+    }
     assert!(
         r.detail(handle).is_err(),
         "removed materialization must not substitute canonical content"
@@ -225,11 +231,13 @@ fn projection_presence_constraint_returns_only_exact_scalar_materialization_orig
         assert_eq!(r.page(class, 0, 10, filter("title")), Err("unsupported_constraint"));
     }
     r.session.policy.no_show_inactive = true;
-    r.session
-        .engine()
-        .unwrap()
-        .transition("source", fathomdb_engine::LifecycleState::Deleted, None)
-        .unwrap();
+    {
+        let writer =
+            fathomdb_engine::Engine::open_with_choice(&path, fathomdb_engine::EmbedderChoice::None)
+                .unwrap();
+        writer.engine.transition("source", fathomdb_engine::LifecycleState::Deleted, None).unwrap();
+        writer.engine.close().unwrap();
+    }
     let page = r.page(Class::Node, 0, 200, filter("title")).unwrap();
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
     assert_eq!(page["items"][0]["logical_id"], "derived");

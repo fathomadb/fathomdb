@@ -1,10 +1,14 @@
-use crate::admission::{admit, fingerprint, readonly, Fingerprint};
+#[cfg(test)]
+use crate::admission::admit;
+use crate::admission::{fingerprint, readonly, Admitted, Fingerprint};
 use crate::failure::Failure;
 use crate::policy::Policy;
-use fathomdb_engine::{EmbedderChoice, Engine, EngineConfig, ScopePolicy};
+use fathomdb_engine::{EmbedderChoice, Engine, EngineConfig, EngineOpenError, ScopePolicy};
 use rusqlite::Connection;
 use std::cell::OnceCell;
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 
 pub(crate) struct ReadConnection {
     connection: Connection,
@@ -102,12 +106,12 @@ pub(crate) struct Session {
     pub(crate) engine_scope: String,
     open_default_embedder: bool,
     pub(crate) cached_cpu: bool,
+    pub(crate) immutable: bool,
     pub(crate) private_root: Option<PathBuf>,
     pub(crate) source_cache: Option<PathBuf>,
     pub(crate) source_cache_hint: Option<PathBuf>,
     pub(crate) path: PathBuf,
     pub(crate) fingerprint: Fingerprint,
-    pub(crate) lock_fingerprint: Fingerprint,
     pub(crate) database_id: String,
     pub(crate) policy: Policy,
 }
@@ -116,16 +120,24 @@ impl Session {
     pub(crate) fn attach(path: &Path, policy: Policy) -> Result<Self, Failure> {
         Self::attach_mode(path, policy, false)
     }
+    #[cfg(test)]
     pub(crate) fn attach_mode(
         path: &Path,
         policy: Policy,
         cached_cpu: bool,
     ) -> Result<Self, Failure> {
         let admitted = admit(path)?;
+        Self::attach_admitted(admitted, policy, cached_cpu)
+    }
+    pub(crate) fn attach_admitted(
+        admitted: Admitted,
+        policy: Policy,
+        cached_cpu: bool,
+    ) -> Result<Self, Failure> {
         if fingerprint(&admitted.path)? != admitted.fingerprint {
             return Err(Failure::preflight("expired"));
         }
-        let opened = Engine::open_with_choice_and_config(
+        let opened = Engine::open_readonly_with_choice_and_config(
             &admitted.path,
             if cached_cpu { EmbedderChoice::Default } else { EmbedderChoice::None },
             EngineConfig {
@@ -136,8 +148,11 @@ impl Session {
                 ..EngineConfig::default()
             },
         )
-        .map_err(|_| Failure::startup())?;
-        let c = readonly(&admitted.path, false).map_err(|_| Failure::startup())?;
+        .map_err(|err| match err {
+            EngineOpenError::DatabaseLocked { .. } => Failure::preflight("locked"),
+            _ => Failure::startup(),
+        })?;
+        let c = readonly(&admitted.path, admitted.immutable).map_err(|_| Failure::startup())?;
         let database_id = c
             .query_row(
                 "SELECT value FROM _fathomdb_open_state WHERE key='_fathomdb_database_id'",
@@ -145,19 +160,17 @@ impl Session {
                 |r| r.get(0),
             )
             .map_err(|_| Failure::startup())?;
-        let lock_fingerprint = fingerprint(Path::new(&format!("{}.lock", admitted.path.display())))
-            .map_err(|_| Failure::startup())?;
         Ok(Self {
             engine: Some(opened.engine),
             engine_scope: String::new(),
             open_default_embedder: cached_cpu,
             cached_cpu,
+            immutable: admitted.immutable,
             private_root: None,
             source_cache: None,
             source_cache_hint: None,
             path: admitted.path,
             fingerprint: admitted.fingerprint,
-            lock_fingerprint,
             database_id,
             policy,
         })
@@ -172,11 +185,8 @@ impl Session {
         if !valid_engine_scope(target_scope) {
             return Err(Failure::read("invalid_range"));
         }
-        let lock_path = PathBuf::from(format!("{}.lock", self.path.display()));
         if fingerprint(&self.path).map_err(|_| Failure::read("attachment_expired"))?
             != self.fingerprint
-            || fingerprint(&lock_path).map_err(|_| Failure::read("attachment_expired"))?
-                != self.lock_fingerprint
         {
             return Err(Failure::read("attachment_expired"));
         }
@@ -188,7 +198,7 @@ impl Session {
         } else {
             ScopePolicy::read_only(vec![target_scope.to_string()])
         };
-        let opened = Engine::open_with_choice_and_config(
+        let opened = Engine::open_readonly_with_choice_and_config(
             &self.path,
             if self.open_default_embedder { EmbedderChoice::Default } else { EmbedderChoice::None },
             EngineConfig {
@@ -202,9 +212,7 @@ impl Session {
         .map_err(|_| Failure::read("attachment_expired"))?;
         let current_fp =
             fingerprint(&self.path).map_err(|_| Failure::read("attachment_expired"))?;
-        let current_lock_fp =
-            fingerprint(&lock_path).map_err(|_| Failure::read("attachment_expired"))?;
-        if current_fp != self.fingerprint || current_lock_fp != self.lock_fingerprint {
+        if current_fp != self.fingerprint {
             let _ = opened.engine.close();
             return Err(Failure::read("attachment_expired"));
         }
@@ -222,10 +230,7 @@ impl Session {
         if self.engine.is_some() {
             return Ok(());
         }
-        let lock_path = PathBuf::from(format!("{}.lock", self.path.display()));
-        if fingerprint(&self.path).map_err(|_| "attachment_expired")? != self.fingerprint
-            || fingerprint(&lock_path).map_err(|_| "attachment_expired")? != self.lock_fingerprint
-        {
+        if fingerprint(&self.path).map_err(|_| "attachment_expired")? != self.fingerprint {
             return Err("attachment_expired");
         }
         let scope_policy = if self.engine_scope.is_empty() {
@@ -233,7 +238,7 @@ impl Session {
         } else {
             ScopePolicy::read_only(vec![self.engine_scope.clone()])
         };
-        let opened = Engine::open_with_choice_and_config(
+        let opened = Engine::open_readonly_with_choice_and_config(
             &self.path,
             if self.open_default_embedder { EmbedderChoice::Default } else { EmbedderChoice::None },
             EngineConfig {
@@ -246,12 +251,11 @@ impl Session {
         )
         .map_err(|_| "attachment_expired")?;
         let current_fp = fingerprint(&self.path).map_err(|_| "attachment_expired")?;
-        let current_lock_fp = fingerprint(&lock_path).map_err(|_| "attachment_expired")?;
-        if current_fp != self.fingerprint || current_lock_fp != self.lock_fingerprint {
+        if current_fp != self.fingerprint {
             let _ = opened.engine.close();
             return Err("attachment_expired");
         }
-        let c = readonly(&self.path, false).map_err(|_| {
+        let c = readonly(&self.path, self.immutable).map_err(|_| {
             let _ = opened.engine.close();
             "attachment_expired"
         })?;
@@ -280,14 +284,10 @@ impl Session {
             return Err("attachment_expired");
         }
         let started_epoch_ms = epoch_ms();
-        if fingerprint(&self.path).map_err(|_| "attachment_expired")? != self.fingerprint
-            || fingerprint(Path::new(&format!("{}.lock", self.path.display())))
-                .map_err(|_| "attachment_expired")?
-                != self.lock_fingerprint
-        {
+        if fingerprint(&self.path).map_err(|_| "attachment_expired")? != self.fingerprint {
             return Err("attachment_expired");
         }
-        let c = readonly(&self.path, false)?;
+        let c = readonly(&self.path, self.immutable)?;
         c.execute_batch("BEGIN").map_err(|_| "storage")?;
         let version: u32 = c
             .pragma_query_value(None, "user_version", |r| r.get(0))

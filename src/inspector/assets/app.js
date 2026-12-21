@@ -1,4 +1,4 @@
-import { propertyChoices, epochUTC } from "/presentation.mjs";
+import { propertyChoices, epochUTC, formatPosture, formatWalHealth } from "/presentation.mjs";
 import { entries, comparisonPage, canonicalCorrespondence } from "/comparison.mjs";
 const BUILD = "__INSPECTOR_BUILD__";
 const root = document.getElementById("app"),
@@ -119,7 +119,7 @@ function recordDisplay(parent, preview) {
   parent.append(el("p",`Stored label unavailable: ${reasons[preview.state]??"unavailable in this observation"}; use exact identity.`,{class:"record-display-fallback muted"}));
 }
 function attachmentStatus() {
-  document.getElementById("session-status").textContent = pair?.attachment ? "Attached database · owned Engine session." : "Local session authenticated. No database attached.";
+  document.getElementById("session-status").textContent = pair?.attachment ? "Attached database · read-only Engine session." : "Local session authenticated. No database attached.";
 }
 function say(text) {
   notice.textContent = text;
@@ -367,14 +367,14 @@ async function run(action) {
     if (error.silent || feedback !== feedbackSerial) return;
     const messages = {
       initial_sidecar:
-        "Attachment refused: a nonempty WAL or journal exists. Preserve the database and sidecars; investigate and stop their owner. Do not delete sidecars.",
+        "Attachment refused: a corrupt WAL, non-empty rollback journal, symlink sidecar, or non-empty WAL in a read-only directory exists. Preserve the database and sidecars; do not delete sidecars.",
       unsupported_encoding:
         "Attachment refused: this build reads UTF-8 database text only. The existing file was preserved.",
       unsupported_schema:
         "Attachment refused: schema differs from this compiled build. No migration was attempted.",
       missing_lock:
-        "Attachment refused: the existing product lock is missing. Preserve the store and investigate its owner.",
-      locked: "Attachment refused: another owner holds the database lock.",
+        "Attachment refused: database lock sidecar is inaccessible or not a regular file. Preserve the store and investigate.",
+      locked: "Attachment refused: an exclusive database maintenance or bootstrap lock is held by another owner.",
       missing: "Select an existing database file.",
       empty: "Attachment refused: the selected file is empty.",
       startup_failed_effects_possible:
@@ -476,7 +476,7 @@ function selector() {
   panel.append(
     el(
       "p",
-      "Inspector owns an Engine session. Normal startup, background maintenance and shutdown may change files. Stop every external writer before attaching. Preserve any existing WAL or journal.",
+      "Inspector attaches via a read-only Engine session that coexists live with active writers (or immutable mode on read-only directories). Live Backup DB works alongside writers; offline Export Archive (v2) requires exclusive access. Preserve any existing WAL or journal.",
     ),
   );
   const [label, path] = labelInput("Database path", initialPath);
@@ -975,6 +975,25 @@ function renderInventory() {
     }
     panel.append(switcherSection);
   }
+  const healthSection = el("section", null, {
+    class: "wal-health",
+    "aria-label": "Read-only posture and WAL health",
+  });
+  healthSection.append(el("h3", "Read-only posture & WAL health"));
+  const posture = formatPosture(data.database);
+  const walHealth = formatWalHealth(data.database);
+  const healthList = el("dl");
+  healthList.append(
+    el("dt", "Attachment posture"),
+    el("dd", posture),
+    el("dt", "WAL health"),
+    el("dd", walHealth.summary),
+  );
+  healthSection.append(healthList);
+  if (walHealth.warning && walHealth.warningText) {
+    healthSection.append(el("p", walHealth.warningText, { class: "warning", role: "alert" }));
+  }
+  panel.append(healthSection);
   metadata(panel, data.database);
   const counts = el("dl");
   for (const [k, v] of Object.entries(data.counts)) {

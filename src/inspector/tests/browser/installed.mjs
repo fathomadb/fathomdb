@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {request as httpRequest} from 'node:http';
 import {DatabaseSync} from 'node:sqlite';
 import assert from 'node:assert/strict';
+import {existsSync} from 'node:fs';
 import {readFile,writeFile,copyFile,access,mkdtemp,mkdir,symlink,readdir,lstat,readlink,rename,rm} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
 import {installedWorkspace} from './installed-harness.mjs';
@@ -26,7 +27,7 @@ async function until(action,ms=30000){const end=performance.now()+ms;while(perfo
 async function gone(pid){try{await access(`/proc/${pid}`);return false;}catch{return true;}}
 async function cpu(pid){const stat=await readFile(`/proc/${pid}/task/${pid}/stat`,'utf8');const f=stat.slice(stat.lastIndexOf(')')+2).split(' ');return Number(f[11])+Number(f[12]);}
 async function worker(meta){for(const pid of await meta.tree()){try{if((await readFile(`/proc/${pid}/cmdline`,'utf8')).includes('--session-worker'))return pid;}catch{}}throw Error('actual owned native worker required');}
-function lockFree(db){boundedExecFileSync('flock',['--nonblock',`${db}.lock`,'true'],{},10000);}
+function lockFree(db){boundedExecFileSync('flock',['--nonblock',`${db}.lock`,'true'],{},10000);if(existsSync(`${db}.rlock`))boundedExecFileSync('flock',['--nonblock',`${db}.rlock`,'true'],{},10000);}
 
 test('installed structured document/tree, exact copy, hostile content and keyboard Back',{timeout:45000},async()=>installedWorkspace(async(page,_child,_iter,meta)=>{
  await meta.context.grantPermissions(['clipboard-read','clipboard-write'],{origin:new URL(page.url()).origin});

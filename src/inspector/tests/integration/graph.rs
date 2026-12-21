@@ -115,7 +115,11 @@ fn graph_and_history_obey_all_eight_disclosure_combinations_and_fresh_withdrawal
     let current = handle(&mut r, Class::Node, "derived", true);
     r.session.policy = Policy::default();
     assert_eq!(r.investigate(&current), Err("refused"));
-    r.session.engine().unwrap().withdraw_queued_erasure(&ticket).unwrap();
+    {
+        let writer = Engine::open_with_choice(&path, EmbedderChoice::None).unwrap();
+        writer.engine.withdraw_queued_erasure(&ticket).unwrap();
+        writer.engine.close().unwrap();
+    }
     assert!(r.investigate(&current).is_ok());
     assert!(r.graph(&current, Direction::Outgoing, None, 1, vec![current.clone()]).is_ok());
     r.session.close().unwrap();

@@ -8,6 +8,75 @@ fn main() {
         println!("{}", fixtures::comparison_policy(&dir).display());
         return;
     }
+    if std::env::args().nth(2).as_deref() == Some("parity-0838-wal-warning") {
+        use std::io::{BufRead, Write};
+        let path = dir.join("parity-0838.sqlite");
+        let opened = fathomdb_engine::Engine::open_with_choice_and_config(
+            &path,
+            fathomdb_engine::EmbedderChoice::None,
+            fathomdb_engine::EngineConfig {
+                wal_replication_mode: Some(fathomdb_engine::WalReplicationMode::ExternalLitestream),
+                physical_erasure_policy: Some(
+                    fathomdb_engine::PhysicalErasurePolicy::ExplicitMaintenance,
+                ),
+                ..fathomdb_engine::EngineConfig::default()
+            },
+        )
+        .unwrap();
+        opened.engine.write(&[fixtures::node("parity-anchor", "initial anchor row")]).unwrap();
+        let pinner = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .unwrap();
+        pinner.execute_batch("BEGIN DEFERRED;").unwrap();
+        let _: i64 =
+            pinner.query_row("SELECT count(*) FROM canonical_nodes", [], |r| r.get(0)).unwrap();
+        let payload = "W".repeat(3_600_000);
+        for i in 0..20_u32 {
+            opened
+                .engine
+                .write(&[fixtures::node(&format!("parity-wal-batch-{i}"), &payload)])
+                .unwrap();
+        }
+        let wal_bytes = std::fs::metadata(format!("{}-wal", path.display())).unwrap().len();
+        println!(
+            "{}",
+            serde_json::json!({
+                "status": "ready",
+                "db": path.to_string_lossy(),
+                "wal_bytes": wal_bytes,
+            })
+        );
+        std::io::stdout().flush().unwrap();
+        let stdin = std::io::stdin();
+        for line in stdin.lock().lines() {
+            let Ok(cmd) = line else {
+                break;
+            };
+            match cmd.trim() {
+                "COMMIT_MORE" => {
+                    opened
+                        .engine
+                        .write(&[fixtures::node(
+                            "parity-live-commit",
+                            "live commit observed in browser UI",
+                        )])
+                        .unwrap();
+                    println!("{}", serde_json::json!({"status": "committed"}));
+                    std::io::stdout().flush().unwrap();
+                }
+                "CLOSE" => break,
+                "" => continue,
+                other => panic!("unexpected parity-0838-wal-warning command: {other}"),
+            }
+        }
+        drop(pinner);
+        opened.engine.close().unwrap();
+        println!("{}", serde_json::json!({"status": "closed"}));
+        std::io::stdout().flush().unwrap();
+        return;
+    }
     let path = fixtures::database(&dir);
     let opened =
         fathomdb_engine::Engine::open_with_choice(&path, fathomdb_engine::EmbedderChoice::None)

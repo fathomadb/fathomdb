@@ -31,8 +31,22 @@ fn current_existing_admission_and_refusals_preserve_product() {
         .open(format!("{}.lock", path.display()))
         .unwrap();
     lock.lock().unwrap();
-    assert_eq!(preflight(&path).unwrap_err(), "locked");
+    assert_eq!(
+        preflight(&path).expect("active writer .lock must coexist with read-only preflight").path,
+        path
+    );
     drop(lock);
+    let rlock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(format!("{}.rlock", path.display()))
+        .unwrap();
+    rlock.lock().unwrap();
+    assert_eq!(preflight(&path).unwrap_err(), "locked");
+    drop(rlock);
+    let _ = fs::remove_file(format!("{}.rlock", path.display()));
     for version in [33_u32, 35, 37, 38, 39, 40, 42] {
         let target = dir.path().join(format!("schema{version}.sqlite"));
         let mut contents = original.clone();
@@ -44,7 +58,13 @@ fn current_existing_admission_and_refusals_preserve_product() {
     }
     let no_lock = dir.path().join("no-lock.sqlite");
     fs::write(&no_lock, &original).unwrap();
-    assert_eq!(preflight(&no_lock).unwrap_err(), "missing_lock");
+    let no_lock_admitted = preflight(&no_lock)
+        .expect("lockfile-free snapshot in writable 0755 dir must admit read-only");
+    assert!(!no_lock_admitted.immutable);
+    assert!(
+        !Path::new(&format!("{}.rlock", no_lock.display())).exists(),
+        "preflight must not create .rlock sidecar"
+    );
     assert_eq!(bytes(&no_lock), original);
 }
 

@@ -1,7 +1,7 @@
 use crate::failure::{Failure, Phase};
 use fathomdb_engine::{configure_runtime, RuntimeSqliteMode, MEAN_VEC_PIN_THRESHOLD};
 use rusqlite::{Connection, OpenFlags};
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions, TryLockError};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -16,6 +16,7 @@ pub(crate) struct Fingerprint {
 pub(crate) struct Admitted {
     pub(crate) path: PathBuf,
     pub(crate) fingerprint: Fingerprint,
+    pub(crate) immutable: bool,
 }
 pub(crate) fn fingerprint(path: &Path) -> Result<Fingerprint, &'static str> {
     let metadata = path.metadata().map_err(|_| "missing")?;
@@ -25,7 +26,7 @@ pub(crate) fn initialize() -> Result<(), &'static str> {
     configure_runtime(RuntimeSqliteMode::Diagnostics).map_err(|_| "runtime_configuration")?;
     Ok(())
 }
-pub(crate) fn readonly(path: &Path, immutable: bool) -> Result<Connection, &'static str> {
+fn readonly_uri(path: &Path, immutable: bool) -> Result<String, &'static str> {
     let path = path.to_str().ok_or("invalid_path")?;
     let encoded: String = path
         .bytes()
@@ -37,8 +38,11 @@ pub(crate) fn readonly(path: &Path, immutable: bool) -> Result<Connection, &'sta
             }
         })
         .collect();
+    Ok(format!("file:{encoded}?mode=ro{}", if immutable { "&immutable=1" } else { "" }))
+}
+pub(crate) fn readonly(path: &Path, immutable: bool) -> Result<Connection, &'static str> {
     let mut connection = Connection::open_with_flags(
-        format!("file:{encoded}?mode=ro{}", if immutable { "&immutable=1" } else { "" }),
+        readonly_uri(path, immutable)?,
         OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_URI
             | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -71,6 +75,242 @@ pub(crate) fn admit(path: &Path) -> Result<Admitted, Failure> {
 pub(crate) fn preflight(path: &Path) -> Result<Admitted, &'static str> {
     admit(path).map_err(|error| error.error)
 }
+
+fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+fn is_reparse_point(meta: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+fn is_readonly_or_permission_error(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::PermissionDenied {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        matches!(err.raw_os_error(), Some(libc::EACCES | libc::EROFS))
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+fn open_ro_nofollow(path: &Path) -> Result<File, std::io::Error> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = opts.open(path)?;
+    let meta = file.metadata()?;
+    if meta.file_type().is_symlink() || is_reparse_point(&meta) || !meta.file_type().is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "non-regular or symlink sidecar",
+        ));
+    }
+    Ok(file)
+}
+
+fn is_parent_dir_readonly(canonical_path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        if let Some(parent) = canonical_path.parent() {
+            if let Ok(c_parent) = CString::new(parent.as_os_str().as_bytes()) {
+                if unsafe { libc::access(c_parent.as_ptr(), libc::W_OK) } != 0 {
+                    let err = std::io::Error::last_os_error();
+                    return is_readonly_or_permission_error(&err);
+                }
+            }
+        }
+        false
+    }
+    #[cfg(not(unix))]
+    {
+        let rlock = sidecar_path(canonical_path, ".rlock");
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true);
+        match opts.open(&rlock) {
+            Ok(_) => false,
+            Err(err) => is_readonly_or_permission_error(&err),
+        }
+    }
+}
+
+/// Read the 100-byte SQLite header through SQLite's own `immutable=1` VFS
+/// (`SQLITE_FCNTL_FILE_POINTER` + `xRead(0..100)`), avoiding any raw `File::open`
+/// on `<db>` (`P1-1` POSIX lock safety).
+fn read_header_via_vfs(path: &Path) -> Result<[u8; 100], Failure> {
+    let uri = readonly_uri(path, true).map_err(Failure::preflight)?;
+    let connection = Connection::open_with_flags(
+        uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|_| Failure::preflight("malformed_header"))?;
+
+    let mut p_file: *mut rusqlite::ffi::sqlite3_file = std::ptr::null_mut();
+    // SAFETY: `connection.handle()` is a valid live `sqlite3*`, `c"main"` is NUL-terminated
+    // `*const c_char`, and `p_file` is a valid aligned out-pointer for `SQLITE_FCNTL_FILE_POINTER`.
+    let fcntl_rc = unsafe {
+        rusqlite::ffi::sqlite3_file_control(
+            connection.handle(),
+            c"main".as_ptr(),
+            rusqlite::ffi::SQLITE_FCNTL_FILE_POINTER,
+            (&raw mut p_file).cast::<std::ffi::c_void>(),
+        )
+    };
+    if fcntl_rc != rusqlite::ffi::SQLITE_OK || p_file.is_null() {
+        return Err(Failure::preflight("malformed_header"));
+    }
+
+    let mut header = [0_u8; 100];
+    // SAFETY: `p_file` is owned by `connection` (alive across this call); we verify
+    // `pMethods` and `xRead` are non-null before reading 100 bytes at offset 0.
+    let read_rc = unsafe {
+        let methods = (*p_file).pMethods;
+        if methods.is_null() {
+            return Err(Failure::preflight("malformed_header"));
+        }
+        let Some(x_read) = (*methods).xRead else {
+            return Err(Failure::preflight("malformed_header"));
+        };
+        x_read(p_file, header.as_mut_ptr().cast::<std::ffi::c_void>(), 100, 0)
+    };
+    drop(connection);
+    if read_rc != rusqlite::ffi::SQLITE_OK || &header[..16] != b"SQLite format 3\0" {
+        return Err(Failure::preflight("malformed_header"));
+    }
+    Ok(header)
+}
+
+fn wal_checksum(bytes: &[u8], (mut s0, mut s1): (u32, u32), big_endian: bool) -> (u32, u32) {
+    for chunk in bytes.chunks_exact(8) {
+        let (x0, x1) = if big_endian {
+            (
+                u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
+                u32::from_be_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]),
+            )
+        } else {
+            (
+                u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
+                u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]),
+            )
+        };
+        s0 = s0.wrapping_add(x0).wrapping_add(s1);
+        s1 = s1.wrapping_add(x1).wrapping_add(s0);
+    }
+    (s0, s1)
+}
+
+/// Validate a non-empty `<db>-wal` header and scan committed Page-1 frames for
+/// effective `(encoding, user_version)`. Opens only `-wal` read-only (zero SQLite
+/// `fcntl` locks).
+fn scan_wal_header_and_page1(path: &Path) -> Result<Option<(u32, u32)>, Failure> {
+    let wal_path = sidecar_path(path, "-wal");
+    let mut file =
+        open_ro_nofollow(&wal_path).map_err(|_| Failure::preflight("initial_sidecar"))?;
+    let mut header = [0_u8; 32];
+    file.read_exact(&mut header).map_err(|_| Failure::preflight("initial_sidecar"))?;
+    let magic = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+    let big_endian = match magic {
+        0x377f_0682 => false,
+        0x377f_0683 => true,
+        _ => return Err(Failure::preflight("initial_sidecar")),
+    };
+    let format = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
+    if format != 3_007_000 {
+        return Err(Failure::preflight("initial_sidecar"));
+    }
+    let raw_page_size = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
+    let page_size: usize = match raw_page_size {
+        1 => 65_536,
+        n if (512..=65_536).contains(&n) && n.is_power_of_two() => n as usize,
+        _ => return Err(Failure::preflight("initial_sidecar")),
+    };
+    let salt1 = u32::from_be_bytes([header[16], header[17], header[18], header[19]]);
+    let salt2 = u32::from_be_bytes([header[20], header[21], header[22], header[23]]);
+    let hdr_s0 = u32::from_be_bytes([header[24], header[25], header[26], header[27]]);
+    let hdr_s1 = u32::from_be_bytes([header[28], header[29], header[30], header[31]]);
+    let mut cksum = wal_checksum(&header[0..24], (0, 0), big_endian);
+    if cksum != (hdr_s0, hdr_s1) {
+        return Err(Failure::preflight("initial_sidecar"));
+    }
+
+    let mut frame_hdr = [0_u8; 24];
+    let mut page_buf = vec![0_u8; page_size];
+    let mut pending_page1: Option<(u32, u32)> = None;
+    let mut committed_page1: Option<(u32, u32)> = None;
+    loop {
+        if file.read_exact(&mut frame_hdr).is_err() || file.read_exact(&mut page_buf).is_err() {
+            break;
+        }
+        let pgno = u32::from_be_bytes([frame_hdr[0], frame_hdr[1], frame_hdr[2], frame_hdr[3]]);
+        let db_size = u32::from_be_bytes([frame_hdr[4], frame_hdr[5], frame_hdr[6], frame_hdr[7]]);
+        let f_salt1 =
+            u32::from_be_bytes([frame_hdr[8], frame_hdr[9], frame_hdr[10], frame_hdr[11]]);
+        let f_salt2 =
+            u32::from_be_bytes([frame_hdr[12], frame_hdr[13], frame_hdr[14], frame_hdr[15]]);
+        if f_salt1 != salt1 || f_salt2 != salt2 {
+            break;
+        }
+        let f_s0 = u32::from_be_bytes([frame_hdr[16], frame_hdr[17], frame_hdr[18], frame_hdr[19]]);
+        let f_s1 = u32::from_be_bytes([frame_hdr[20], frame_hdr[21], frame_hdr[22], frame_hdr[23]]);
+        cksum = wal_checksum(&frame_hdr[0..8], cksum, big_endian);
+        cksum = wal_checksum(&page_buf, cksum, big_endian);
+        if cksum != (f_s0, f_s1) {
+            break;
+        }
+        if pgno == 1 && page_buf.len() >= 64 {
+            let enc = u32::from_be_bytes([page_buf[56], page_buf[57], page_buf[58], page_buf[59]]);
+            let uv = u32::from_be_bytes([page_buf[60], page_buf[61], page_buf[62], page_buf[63]]);
+            pending_page1 = Some((enc, uv));
+        }
+        if db_size != 0 {
+            if let Some(vals) = pending_page1.take() {
+                committed_page1 = Some(vals);
+            }
+        }
+    }
+    Ok(committed_page1)
+}
+
+fn cleanup_newly_created_shm(path: &Path) {
+    let shm = sidecar_path(path, "-shm");
+    if let Ok(meta) = std::fs::symlink_metadata(&shm) {
+        if !meta.file_type().is_symlink() && !is_reparse_point(&meta) && meta.file_type().is_file()
+        {
+            let _ = std::fs::remove_file(&shm);
+        }
+    }
+}
+
 fn preflight_inner(path: &Path) -> Result<Admitted, Failure> {
     initialize()?;
     let metadata = path.metadata().map_err(|_| "missing")?;
@@ -80,68 +320,128 @@ fn preflight_inner(path: &Path) -> Result<Admitted, Failure> {
     if metadata.len() == 0 {
         return Err(Failure::preflight("empty"));
     }
-    let path = path.canonicalize().map_err(|_| "missing")?;
-    for suffix in ["-wal", "-journal"] {
-        match std::fs::metadata(format!("{}{suffix}", path.display())) {
-            Ok(m) if !m.is_file() || m.len() != 0 => {
-                return Err(Failure::preflight("initial_sidecar"))
-            }
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(Failure::preflight("initial_sidecar"))
-            }
-            _ => {}
-        }
-    }
-    let lock_path = format!("{}{}", path.display(), fathomdb_schema::LOCK_SUFFIX);
-    let lock = {
-        let mut opts = OpenOptions::new();
-        opts.read(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-            opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-        }
-        let file = opts.open(&lock_path).map_err(|_| "missing_lock")?;
-        let meta = file.metadata().map_err(|_| "missing_lock")?;
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-                return Err(Failure::preflight("missing_lock"));
-            }
-        }
-        if !meta.file_type().is_file() {
-            return Err(Failure::preflight("missing_lock"));
-        }
-        file
-    };
-    lock.try_lock().map_err(|_| "locked")?;
-    let mut header = [0_u8; 100];
-    File::open(&path)
-        .and_then(|mut f| f.read_exact(&mut header))
-        .map_err(|_| "malformed_header")?;
-    if &header[..16] != b"SQLite format 3\0" {
+    if metadata.len() < 100 {
         return Err(Failure::preflight("malformed_header"));
     }
-    let observed = u32::from_be_bytes(header[60..64].try_into().unwrap());
-    if observed != fathomdb_schema::SCHEMA_VERSION {
-        return Err(Failure::schema(observed));
+    let path = path.canonicalize().map_err(|_| "missing")?;
+
+    let mut wal_nonempty = false;
+    let mut shm_exists = false;
+    for suffix in ["-wal", "-shm", "-journal"] {
+        match std::fs::symlink_metadata(sidecar_path(&path, suffix)) {
+            Ok(m) => {
+                if m.file_type().is_symlink() || is_reparse_point(&m) || !m.file_type().is_file() {
+                    return Err(Failure::preflight("initial_sidecar"));
+                }
+                if suffix == "-journal" && m.len() != 0 {
+                    return Err(Failure::preflight("initial_sidecar"));
+                }
+                if suffix == "-wal" && m.len() != 0 {
+                    wal_nonempty = true;
+                }
+                if suffix == "-shm" {
+                    shm_exists = true;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(Failure::preflight("initial_sidecar")),
+        }
     }
-    if u32::from_be_bytes(header[56..60].try_into().unwrap()) != 1 {
-        return Err(Failure::preflight("unsupported_encoding"));
+
+    let mut lock_exists = false;
+    let mut rlock_exists = false;
+    for (suffix, flag) in
+        [(fathomdb_schema::LOCK_SUFFIX, &mut lock_exists), (".rlock", &mut rlock_exists)]
+    {
+        match std::fs::symlink_metadata(sidecar_path(&path, suffix)) {
+            Ok(m) => {
+                if m.file_type().is_symlink() || is_reparse_point(&m) || !m.file_type().is_file() {
+                    return Err(Failure::preflight("missing_lock"));
+                }
+                *flag = true;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(Failure::preflight("missing_lock")),
+        }
     }
-    let connection = readonly(&path, true)?;
-    validate_layout(&connection)?;
-    drop(connection);
-    drop(lock);
-    Ok(Admitted { fingerprint: fingerprint(&path)?, path })
+
+    // Probe existing `.rlock` with shared flock before reading schema/layout
+    // (also prevents racing writer bootstrap when writer holds exclusive `.rlock`).
+    let _rlock_guard = if rlock_exists {
+        let rlock = open_ro_nofollow(&sidecar_path(&path, ".rlock"))
+            .map_err(|_| Failure::preflight("missing_lock"))?;
+        match rlock.try_lock_shared() {
+            Ok(()) => Some(rlock),
+            Err(TryLockError::WouldBlock) | Err(_) => return Err(Failure::preflight("locked")),
+        }
+    } else {
+        None
+    };
+
+    // Enforce Spike A A6 preconditions strictly for EACCES/EROFS read-only parent dirs.
+    // Writable 0755 directories always remain `immutable = false`.
+    let ro_dir = is_parent_dir_readonly(&path);
+    let (_ro_lock_guard, immutable) = if ro_dir {
+        if shm_exists || wal_nonempty {
+            return Err(Failure::preflight("initial_sidecar"));
+        }
+        let guard = if lock_exists {
+            let lock = open_ro_nofollow(&sidecar_path(&path, fathomdb_schema::LOCK_SUFFIX))
+                .map_err(|_| Failure::preflight("missing_lock"))?;
+            match lock.try_lock_shared() {
+                Ok(()) => Some(lock),
+                Err(TryLockError::WouldBlock) | Err(_) => return Err(Failure::preflight("locked")),
+            }
+        } else {
+            None
+        };
+        (guard, true)
+    } else {
+        (None, false)
+    };
+
+    let header = read_header_via_vfs(&path)?;
+    let main_encoding = u32::from_be_bytes(header[56..60].try_into().unwrap());
+    let main_uv = u32::from_be_bytes(header[60..64].try_into().unwrap());
+
+    if !shm_exists && !wal_nonempty {
+        // Branch A: quiescent store, snapshot, or 0555 read-only directory.
+        if main_encoding != 1 {
+            return Err(Failure::preflight("unsupported_encoding"));
+        }
+        if main_uv != fathomdb_schema::SCHEMA_VERSION {
+            return Err(Failure::schema(main_uv));
+        }
+        let connection = readonly(&path, true)?;
+        validate_layout(&connection)?;
+        drop(connection);
+    } else {
+        // Branch B: active WAL or SHM in a writable directory.
+        let wal_page1 = if wal_nonempty { scan_wal_header_and_page1(&path)? } else { None };
+        let (effective_encoding, effective_uv) = wal_page1.unwrap_or((main_encoding, main_uv));
+        if effective_encoding != 1 {
+            return Err(Failure::preflight("unsupported_encoding"));
+        }
+        if effective_uv != fathomdb_schema::SCHEMA_VERSION {
+            return Err(Failure::schema(effective_uv));
+        }
+        let shm_existed_before = shm_exists;
+        let layout_result = (|| -> Result<(), Failure> {
+            let connection = readonly(&path, false)?;
+            validate_layout(&connection)?;
+            Ok(())
+        })();
+        if let Err(err) = layout_result {
+            if !shm_existed_before {
+                cleanup_newly_created_shm(&path);
+            }
+            return Err(err);
+        }
+    }
+
+    drop(_ro_lock_guard);
+    drop(_rlock_guard);
+    Ok(Admitted { fingerprint: fingerprint(&path)?, path, immutable })
 }
 fn manifest_columns(table: &str) -> &'static str {
     match table {

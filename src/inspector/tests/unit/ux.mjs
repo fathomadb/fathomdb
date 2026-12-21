@@ -36,3 +36,31 @@ test('UTC display uses exact declared epoch units and leaves unknown values unfo
  for(const value of ['9007199254740993','8640000000001','1.2','unknown','',null])assert.equal(presentation.epochUTC(value),null);
  for(let value=-3000;value<=3000;value+=37)assert.equal(Date.parse(presentation.epochUTC(String(value))),value*1000);
 });
+
+test('read-only posture and WAL health formatters handle absent, empty, active, and warning states',()=>{
+ assert.equal(typeof presentation.formatPosture,'function','formatPosture must be exported');
+ assert.equal(typeof presentation.formatWalHealth,'function','formatWalHealth must be exported');
+ assert.equal(presentation.formatPosture({is_readonly:true,immutable:false}),'Read-only (coexists with active writer)');
+ assert.equal(presentation.formatPosture({is_readonly:true,immutable:true}),'Read-only immutable');
+
+ const absent=presentation.formatWalHealth({wal_exists:false,wal_bytes:0,wal_warning_threshold_bytes:67108864,wal_growth_warning:false});
+ assert.equal(absent.summary,'0 B (no -wal sidecar)');
+ assert.equal(absent.warning,false);
+ assert.equal(absent.warningText,null);
+
+ const empty=presentation.formatWalHealth({wal_exists:true,wal_bytes:0,wal_warning_threshold_bytes:67108864,wal_growth_warning:false});
+ assert.equal(empty.summary,'0 B (-wal present, empty)');
+ assert.equal(empty.warning,false);
+ assert.equal(empty.warningText,null);
+
+ const active=presentation.formatWalHealth({wal_exists:true,wal_bytes:4194304,wal_warning_threshold_bytes:67108864,wal_growth_warning:false});
+ assert.match(active.summary,/4\.0 MiB/);
+ assert.match(active.summary,/64\.0 MiB/);
+ assert.equal(active.warning,false);
+
+ const warn=presentation.formatWalHealth({wal_exists:true,wal_bytes:75497472,wal_warning_threshold_bytes:67108864,wal_growth_warning:true});
+ assert.match(warn.summary,/72\.0 MiB/);
+ assert.match(warn.summary,/64\.0 MiB/);
+ assert.equal(warn.warning,true);
+ assert.match(warn.warningText,/WAL|checkpoint|Litestream/i);
+});

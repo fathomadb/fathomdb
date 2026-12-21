@@ -15,10 +15,17 @@ fn admitted_session_owns_engine_lock_and_releases_on_close() {
         .write(true)
         .open(format!("{}.lock", path.display()))
         .unwrap();
-    assert!(lock.try_lock().is_err());
-    session.close().unwrap();
-    assert!(lock.try_lock().is_ok());
+    assert!(lock.try_lock().is_ok(), "read-only session must coexist with writer .lock");
     drop(lock);
+    let rlock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(format!("{}.rlock", path.display()))
+        .unwrap();
+    assert!(rlock.try_lock().is_err(), "read-only session must hold shared .rlock");
+    session.close().unwrap();
+    assert!(rlock.try_lock().is_ok(), "closing session must release .rlock");
+    drop(rlock);
     let after = rusqlite::Connection::open(&path)
         .unwrap()
         .query_row("SELECT group_concat(logical_id||':'||body) FROM canonical_nodes", [], |r| {

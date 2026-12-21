@@ -442,7 +442,7 @@ fn execute(queue: mpsc::Receiver<Job>, state: &State, executable: &Path, scratch
                             worker = Some(w);
                             state.core.lock().unwrap().attachment = Some(attachment.clone());
                             Ok(
-                                json!({"status":"complete","attachment":attachment,"mode":"owned_engine","effects":"qualified startup/background/shutdown effects permitted"}),
+                                json!({"status":"complete","attachment":attachment,"mode":"readonly_engine","effects":"read-only session (coexists with active writer)"}),
                             )
                         }
                         Err(code) => {

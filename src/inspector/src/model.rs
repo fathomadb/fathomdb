@@ -93,11 +93,8 @@ impl Snapshot {
         Ok(Self { _files: files })
     }
 }
-pub(crate) fn ready(path: &Path) -> bool {
-    let Ok(mut c) = rusqlite::Connection::open_with_flags(
-        path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    ) else {
+pub(crate) fn ready(path: &Path, immutable: bool) -> bool {
+    let Ok(mut c) = crate::admission::readonly(path, immutable) else {
         return false;
     };
     let start = std::time::Instant::now();
@@ -449,6 +446,11 @@ mod boundary_tests {
         std::fs::create_dir(&cache).unwrap();
         std::fs::create_dir(&work).unwrap();
         std::fs::write(cache.join("asset"), b"abc").unwrap();
+        let db_before = std::fs::read(&path).unwrap();
+        let lock_path = std::path::PathBuf::from(format!("{}.lock", path.display()));
+        let lock_before = std::fs::read(&lock_path).ok();
+        let wal_path = std::path::PathBuf::from(format!("{}-wal", path.display()));
+        let wal_before = std::fs::read(&wal_path).ok();
         let result = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -468,6 +470,87 @@ mod boundary_tests {
             String::from_utf8_lossy(&result.stderr)
         );
         assert_eq!(std::fs::read(cache.join("asset")).unwrap(), b"abc");
+        assert_eq!(std::fs::read(&path).unwrap(), db_before, "open_readonly must not mutate <db>");
+        assert_eq!(
+            std::fs::read(&lock_path).ok(),
+            lock_before,
+            "open_readonly must not mutate <db>.lock"
+        );
+        assert_eq!(
+            std::fs::read(&wal_path).ok(),
+            wal_before,
+            "open_readonly must not mutate <db>-wal"
+        );
+
+        // Also prove confinement on a 0555 read-only directory snapshot (immutable=1):
+        // zero sidecars created or mutated in parent dir while Engine::backup into work/ succeeds.
+        use std::os::unix::fs::PermissionsExt;
+        let ro_parent = tempfile::tempdir().unwrap();
+        let ro_db = ro_parent.path().join("ro-confined.sqlite");
+        {
+            let opened = fathomdb_engine::Engine::open_with_choice(
+                &path,
+                fathomdb_engine::EmbedderChoice::None,
+            )
+            .unwrap();
+            opened.engine.backup(&ro_db).unwrap();
+            opened.engine.close().unwrap();
+        }
+        let _ = std::fs::remove_file(format!("{}.sha256", ro_db.display()));
+        let ro_bytes_before = std::fs::read(&ro_db).unwrap();
+        std::fs::set_permissions(ro_parent.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let ro_work = scratch.path().join("ro-work");
+        std::fs::create_dir(&ro_work).unwrap();
+        let ro_res = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "worker::model::boundary_tests::confinement_ro_dir_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("INSPECTOR_BOUNDARY_DB", &ro_db)
+            .env("INSPECTOR_BOUNDARY_CACHE", &cache)
+            .env("INSPECTOR_BOUNDARY_WORK", &ro_work)
+            .output()
+            .unwrap();
+        let ro_entries: Vec<_> =
+            std::fs::read_dir(ro_parent.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let ro_bytes_after = std::fs::read(&ro_db).unwrap();
+        let _ = std::fs::set_permissions(ro_parent.path(), std::fs::Permissions::from_mode(0o755));
+        assert!(
+            ro_res.status.success(),
+            "0555 confinement child failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&ro_res.stdout),
+            String::from_utf8_lossy(&ro_res.stderr)
+        );
+        assert_eq!(ro_entries.len(), 1, "zero sidecars may be created in 0555 RO dir");
+        assert_eq!(ro_bytes_after, ro_bytes_before);
+    }
+    #[test]
+    #[ignore = "owned subprocess only; mutates its process security boundary"]
+    fn confinement_ro_dir_child() {
+        let path = std::path::PathBuf::from(std::env::var_os("INSPECTOR_BOUNDARY_DB").unwrap());
+        let cache = std::path::PathBuf::from(std::env::var_os("INSPECTOR_BOUNDARY_CACHE").unwrap());
+        let work = std::path::PathBuf::from(std::env::var_os("INSPECTOR_BOUNDARY_WORK").unwrap());
+        super::confine(&[path.parent().unwrap(), &work], &cache).unwrap();
+        fathomdb_engine::configure_runtime(fathomdb_engine::RuntimeSqliteMode::Performance)
+            .unwrap();
+        super::deny_dense_writes().unwrap();
+        let opened = fathomdb_engine::Engine::open_readonly_with_choice_and_config(
+            &path,
+            fathomdb_engine::EmbedderChoice::None,
+            fathomdb_engine::EngineConfig::default(),
+        )
+        .expect("Engine::open_readonly must succeed on 0555 RO dir under confinement");
+        let bak_path = work.join("ro-confined-backup.sqlite");
+        let report = opened
+            .engine
+            .backup(&bak_path)
+            .expect("Engine::backup from 0555 RO dir into work/ must succeed under confinement");
+        assert!(report.bytes > 0);
+        assert_eq!(report.sha256.len(), 64);
+        assert!(std::path::PathBuf::from(format!("{}.sha256", report.path.display())).is_file());
+        opened.engine.close().unwrap();
     }
     #[test]
     #[ignore = "owned subprocess only; mutates its process security boundary"]
@@ -493,11 +576,15 @@ mod boundary_tests {
         fathomdb_engine::configure_runtime(fathomdb_engine::RuntimeSqliteMode::Performance)
             .unwrap();
         super::deny_dense_writes().unwrap();
-        // `Engine::backup` (`VACUUM INTO ?1`) writes only to SQLite's attached
-        // `"vacuum_db"` schema inside `work/` and must succeed under both
-        // Landlock confinement and `deny_dense_writes()`. Open `Engine` before
-        // any raw `rusqlite::Connection::open` so SQLite runtime config runs first.
-        let opened = fathomdb_engine::Engine::open(&path).unwrap();
+        // `Engine::open_readonly_with_choice_and_config` + `Engine::backup` (`VACUUM INTO ?1`)
+        // writes only to SQLite's attached `"vacuum_db"` schema inside `work/` and must succeed
+        // under both Landlock confinement and `deny_dense_writes()`.
+        let opened = fathomdb_engine::Engine::open_readonly_with_choice_and_config(
+            &path,
+            fathomdb_engine::EmbedderChoice::None,
+            fathomdb_engine::EngineConfig::default(),
+        )
+        .unwrap();
         let bak_path = work.join("confined-backup.sqlite");
         let report = opened
             .engine
@@ -721,7 +808,10 @@ mod boundary_tests {
                 .unwrap();
             }
         }
-        assert!(super::ready(&path), "clean reconciled store must report model::ready() == true");
+        assert!(
+            super::ready(&path, false),
+            "clean reconciled store must report model::ready() == true"
+        );
 
         // Tampering _fathomdb_vector_attr_digest must make model::ready() return false.
         {
@@ -733,7 +823,7 @@ mod boundary_tests {
             .unwrap();
         }
         assert!(
-            !super::ready(&path),
+            !super::ready(&path, false),
             "tampered _fathomdb_vector_attr_digest must make model::ready() return false"
         );
 
@@ -747,7 +837,7 @@ mod boundary_tests {
             )
             .unwrap();
         }
-        assert!(super::ready(&path));
+        assert!(super::ready(&path, false));
         {
             let c = rusqlite::Connection::open(&path).unwrap();
             let chunk_id: i64 = c
@@ -761,7 +851,7 @@ mod boundary_tests {
             .unwrap();
         }
         assert!(
-            !super::ready(&path),
+            !super::ready(&path, false),
             "unregistered _fathomdb_vector_chunk_attrs key must make model::ready() return false"
         );
     }
@@ -776,12 +866,15 @@ mod boundary_tests {
         fathomdb_engine::configure_runtime(fathomdb_engine::RuntimeSqliteMode::Performance)
             .unwrap();
         super::deny_dense_writes().unwrap();
-        let opened =
-            fathomdb_engine::Engine::open_with_choice(&path, fathomdb_engine::EmbedderChoice::None)
-                .expect(
-                    "Engine::open must succeed under deny_dense_writes() without writing \
+        let opened = fathomdb_engine::Engine::open_readonly_with_choice_and_config(
+            &path,
+            fathomdb_engine::EmbedderChoice::None,
+            fathomdb_engine::EngineConfig::default(),
+        )
+        .expect(
+            "Engine::open_readonly must succeed under deny_dense_writes() without writing \
              _fathomdb_vector_chunk_attrs when _fathomdb_vector_attr_digest matches",
-                );
+        );
         opened.engine.close().unwrap();
         let c = rusqlite::Connection::open(&path).unwrap();
         assert!(

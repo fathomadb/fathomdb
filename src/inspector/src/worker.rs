@@ -180,11 +180,13 @@ fn fixture(
             if identity.is_empty() || identity.len() > 65536 {
                 return Err("invalid_range");
             }
-            reader.session.ensure_engine_scope("").map_err(|_| "fixture_failed")?;
-            reader
-                .session
-                .engine()
-                .map_err(|_| "fixture_failed")?
+            let writer = fathomdb_engine::Engine::open_with_choice(
+                &reader.session.path,
+                fathomdb_engine::EmbedderChoice::None,
+            )
+            .map_err(|_| "fixture_failed")?;
+            let result = writer
+                .engine
                 .transition(
                     &identity,
                     if deleted {
@@ -194,10 +196,13 @@ fn fixture(
                     },
                     None,
                 )
-                .map_err(|_| "fixture_failed")?;
+                .map_err(|_| "fixture_failed");
+            let close_result = writer.engine.close().map_err(|_| "fixture_failed");
+            result?;
+            close_result?;
         }
     }
-    Ok(json!({"status":"complete","effects":"fixture_owned_engine_transition"}))
+    Ok(json!({"status":"complete","effects":"fixture_coexisting_writer_transition"}))
 }
 fn dispatch(reader: &mut Reader, value: Value) -> Result<Value, &'static str> {
     match serde_json::from_value(value).map_err(|_| "unsupported_operation")? {
@@ -325,7 +330,7 @@ pub(crate) fn run() -> Result<(), &'static str> {
     let mut source_cache = None;
     let snapshot = match (initial.model_cache.as_deref(), initial.model_view.as_deref()) {
         (Some(cache), Some(view))
-            if cfg!(feature = "cached-cpu") && model::ready(&admitted.path) =>
+            if cfg!(feature = "cached-cpu") && model::ready(&admitted.path, admitted.immutable) =>
         {
             let work = Path::new(&scratch);
             let view = Path::new(view);
@@ -356,7 +361,7 @@ pub(crate) fn run() -> Result<(), &'static str> {
         }
         _ => None,
     };
-    match Session::attach_mode(&admitted.path, initial.policy, snapshot.is_some()) {
+    match Session::attach_admitted(admitted, initial.policy, snapshot.is_some()) {
         Err(failure) => {
             send(&mut stream, &failure.json())?;
             Err(failure.error)

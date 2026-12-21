@@ -43,13 +43,20 @@ fn real_cleared_session_worker_owns_lock_and_preserves_header_under_hostile_pare
         .write(true)
         .open(format!("{}.lock", path.display()))
         .unwrap();
-    assert!(lock.try_lock().is_err());
+    assert!(lock.try_lock().is_ok(), "read-only worker must coexist with writer .lock");
+    drop(lock);
+    let rlock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(format!("{}.rlock", path.display()))
+        .unwrap();
+    assert!(rlock.try_lock().is_err(), "read-only worker must hold shared .rlock");
     let catalog = worker.call(json!({"op":"catalog"})).unwrap();
     assert_eq!(catalog["counts"]["node"]["revisions"], "2");
     worker.close().unwrap();
     assert!(!Path::new(&format!("/proc/{pid}")).exists());
-    assert!(lock.try_lock().is_ok());
-    drop(lock);
+    assert!(rlock.try_lock().is_ok(), "closing worker must release .rlock");
+    drop(rlock);
     let c = rusqlite::Connection::open(&path).unwrap();
     assert_eq!(
         c.pragma_query_value(None, "application_id", |r| r.get::<_, i64>(0)).unwrap(),

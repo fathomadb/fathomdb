@@ -125,8 +125,9 @@ test("owned blocked worker bounds queue, cancellation, late data, memory and loc
     }
     execFileSync(`${root}/.venv/bin/python`, [
       "-c",
-      'import fcntl,sys; f=open(sys.argv[1],"r+");fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)',
+      'import fcntl,os,sys\nfor p in sys.argv[1:]:\n if os.path.exists(p):\n  with open(p,"r+") as f: fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)',
       `${db}.lock`,
+      `${db}.rlock`,
     ]);
     console.log(
       JSON.stringify({

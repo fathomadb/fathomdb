@@ -15,7 +15,7 @@ fn main() {
         return;
     }
     if args == ["--help"] {
-        println!(concat!("fathomdb-inspector ", env!("CARGO_PKG_VERSION"), "\nfathomdb-inspector [--no-show-inactive] [--show-erased] [--show-payloads] [--] DATABASE_PATH\nUse --build-description for offline artifact identity.\nDefault: retained inactive/history visible; retained erasure content and telemetry payloads withheld. Qualified Engine startup/worker/shutdown effects may change files. All external writers must stop."));
+        println!(concat!("fathomdb-inspector ", env!("CARGO_PKG_VERSION"), "\nfathomdb-inspector [--no-show-inactive] [--show-erased] [--show-payloads] [--] DATABASE_PATH\nUse --build-description for offline artifact identity.\nDefault: retained inactive/history visible; retained erasure content and telemetry payloads withheld. Opens read-only Engine sessions that coexist with active writers (or immutable mode on 0555 read-only directories)."));
         return;
     }
     let (policy, path) = match policy::Policy::parse(&args) {
@@ -142,6 +142,11 @@ mod backup_export_tests;
 #[path = "../tests/integration/preflight_guards.rs"]
 #[cfg(target_os = "linux")]
 mod preflight_guard_tests;
+
+#[cfg(test)]
+#[path = "../tests/integration/parity_0838.rs"]
+#[cfg(target_os = "linux")]
+mod parity_0838_tests;
 
 #[cfg(target_os = "linux")]
 mod failure;

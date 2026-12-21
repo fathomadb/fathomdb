@@ -97,6 +97,6 @@ Reviewed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.38:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 58** (`PRE-QUAL-REVIEW-REMEDIATION`) — Remediate independent multi-reviewer 4 P1 blockers (POSIX lock drop, immutable fallback lifetime exclusion, SHM restore vs Litestream, MCP SC-06 canonicalization), 8 P2 findings, KVM mid-INFLIGHT oracle proof, and any incoming pre-qualification reviewer findings
+**IMMEDIATE NEXT: Slice 60** (`QUALIFICATION-DOCS-AND-PREPUBLISH`) — Public docs sync, version-pin audit, full local + AGENT_LONG + cross-OS CI qualification, and pre-publish hold awaiting owner authorization
 
-**Remaining ladder:** 58 → 60.<!-- END GENERATED release-state:0.8.38:plan-immediate-next -->
+**Remaining ladder:** 60.<!-- END GENERATED release-state:0.8.38:plan-immediate-next -->

@@ -32,11 +32,18 @@ process model layered on top:
 - **Records have a lifecycle.** `transition` and `purge` move and hard-erase governed nodes;
   `ReadView` selects existence and world-time validity for the read verbs.
 
-Public open in `0.8.37` creates missing/empty databases at schema **41**
+Public open in `0.8.38` creates missing/empty databases at schema **41**
 (Path A packed-BLOB vectors; `40` in `0.8.34`/`0.8.35`, `39` in `0.8.32`) with
 `PRAGMA auto_vacuum = INCREMENTAL` and defaults to accepting only committed
 Schema **41** for nonempty stores (no default automatic migration; symlink and
-reparse-point `.lock` sidecars are refused). Committed Schema 37, 38, 39, and
+reparse-point `.lock`/`.rlock` sidecars are refused). Cross-process
+`Engine::open_readonly` coexists concurrently with a live writer via
+never-unlinked shared `<db>.rlock` (falling back to `immutable=1` in `0555`
+read-only directories and failing closed with `EngineError::ReadOnly` on any
+mutation), while `WalReplicationMode::{Standard, ExternalLitestream}` coordinates
+post-`drain()` / bulk-ingest WAL checkpoints (`PRAGMA wal_autocheckpoint = 1000`
+in `Standard` mode) or opt-in external Litestream replication reconciled with
+`ExplicitMaintenance` GDPR erasure (`ADR #108`, `ADR #109`). Committed Schema 37, 38, 39, and
 40 stores upgrade in one chain (`37 -> 38 -> 39 -> 40 -> 41`) via explicit
 offline `fathomdb migrate --backup-dir <dir> <db-path>` in `fathomdb-cli`
 (which carries CLI-only `legacy-vec0-migrate` for pre-`41` `vec0` stores;

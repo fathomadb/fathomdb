@@ -6,7 +6,7 @@ Inspector is a separate product area in the FathomDB repository:
 - `docs/inspector/` contains public product documentation following the existing getting-started, concepts, guides, reference, operations and contributing layout.
 - `src/inspector/` is the application source home; it contains the Rust application, embedded browser UI, tests and packaging.
 
-Inspector targets FathomDB `0.8.37` (Schema `41`, `40`-table
+Inspector targets FathomDB `0.8.38` (Schema `41`, `40`-table
 `TABLE_MANIFEST`-backed Path A admission without `sqlite-vec`, refusing Schema
 `40` and older), carrying forward active-`scope` switching and per-view scope
 filters strictly subordinate to `D-01` nondisclosure, whole-database hot backup

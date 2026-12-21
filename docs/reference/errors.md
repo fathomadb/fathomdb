@@ -90,6 +90,7 @@ try {
 | `DependencyTraceError`             | A bounded dependency trace request is malformed or exceeds its contract       | `reason`, `field_path` / `fieldPath` | correct the root, direction, context, or bounds |
 | `GraphExpansionError`              | A constrained graph request or native response violates its closed contract (including `graph_edge_predicates_invalid` and `graph_target_predicates_invalid`) | `reason`, `field_path` / `fieldPath` | correct seeds, read context, filters, predicates, or work bounds |
 | `ScopeViolationError`              | A read-only scoped handle invoked a write, mutation, or admin verb, or a `bulk_non_strict` write referenced an active edge endpoint in another scope | `FDB_SCOPE_VIOLATION` (TS envelope code; message-only detail in Py)      | reopen with `ScopePolicy.single` / `read_write` / `readWrite` authorizing the target scope, or keep bulk edges within the caller's `write_scope` |
+| `ReadOnlyError`                    | A mutation, admin, maintenance, or write-side verb was invoked on a cross-process `Engine.open_readonly` / `openReadonly` handle (`0.8.38`, `ADR #108`) | `FDB_READ_ONLY` (TS envelope code; message detail in Py; `ErrorKind::ReadOnly` in Rust) | open a writable `Engine.open(...)` handle in the owning writer process |
 
 Per-engine configuration errors are separate from process-start SQLite mode
 errors: Rust returns `EngineOpenError::EngineConfiguration`, which maps to
@@ -107,11 +108,12 @@ provider retry; started failures/timeouts use the fixed retry ladder and may
 record a failed terminal. Closing cancels queued work; a provider still
 running after the shared 30-second drain budget yields `SchedulerError`.
 
-`EngineError` (Python) and `FathomDbError` (TypeScript) share **48** concrete
-leaf subclasses (**49** total shared error classes including the base class,
-matching Rust `fathomdb_sdk::ErrorKind::ALL`, with typed `MigrationError`
-attributes added in `0.8.34` alongside `ScopeViolationError` and
-`DatabaseNotFoundError` from `0.8.32`).
+`EngineError` (Python) and `FathomDbError` (TypeScript) share **49** concrete
+leaf subclasses (**50** total shared error classes including the base class,
+matching Rust `fathomdb_sdk::ErrorKind::ALL`, adding `ReadOnlyError` /
+`ErrorKind::ReadOnly` in `0.8.38` alongside typed `MigrationError` attributes
+from `0.8.34` and `ScopeViolationError` / `DatabaseNotFoundError` from
+`0.8.32`).
 
 ## Caller scope isolation and D-01 nondisclosure (0.8.32)
 

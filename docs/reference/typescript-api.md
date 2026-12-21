@@ -1,10 +1,10 @@
 # TypeScript API
 
 Package: `fathomdb`. Authoritative spec:
-[`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.37/dev/interfaces/typescript.md).
+[`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/dev/interfaces/typescript.md).
 
-> **Release 0.8.37, pre-1.0 beta.**
-> Published on npm (newest published release: `0.8.37`).
+> **Release 0.8.38 target (publication pending), pre-1.0 beta.**
+> Release **0.8.37** is the current published release on npm (newest published release: `0.8.37`).
 
 The TypeScript, Python, and Rust SDKs share the governed operation surface
 and error categories. Language calling conventions differ. See
@@ -1151,7 +1151,7 @@ reject with `WriteValidationError` and cross-scope evidence tokens reject with
 - [Config knobs](config.md)
 - [Errors](errors.md)
 - [Erasure](../operations/erasure.md)
-- Locked spec: [`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.37/dev/interfaces/typescript.md)
+- Locked spec: [`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/dev/interfaces/typescript.md)
 - TS↔Python parity matrix: [`dev/notes/12-TX-parity-matrix.md`](https://github.com/fathomadb/fathomdb/blob/main/dev/notes/12-TX-parity-matrix.md)
 
 ## 0.8.37 retrieval, evidence helpers, bounded grouping, and precomputed query vectors
@@ -1240,3 +1240,20 @@ authentication precedes option/`queryVector` validation, and profile identity
 checks compatibility only (not cryptographic provenance). Passing `queryVector`
 to `Engine.searchTextOnly` or `Engine.searchProjectedText` rejects with
 `InvalidArgumentError`.
+
+## 0.8.38 cross-process read-only coexistence, Stage 1 replication & WAL checkpointing
+
+- **`Engine.openReadonly(path, options?)` (`64` governed operations):** Opens an
+  existing database mutation-free using never-unlinked shared `<db>.rlock` so
+  readers coexist concurrently with a live writer process (`<db>.lock`), falling
+  back to SQLite `immutable=1` in `0555` read-only directories. Any mutating,
+  admin, or write-side call rejects with `ReadOnlyError` (`FDB_READ_ONLY`, `50`
+  shared error classes).
+- **Stage 1 replication (`walReplicationMode`):** `EngineConfig.walReplicationMode`
+  accepts `"standard"` (default; sets `PRAGMA wal_autocheckpoint = 1000` and runs
+  coordinated post-`drain()` / bulk-ingest checkpoints without blocking
+  concurrent `openReadonly` readers) or `"external_litestream"` (disables
+  autonomous checkpoints with `wal_autocheckpoint = 0` and
+  `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = 0`, reconciles fail-closed with
+  `ExplicitMaintenance` GDPR physical erasure, and exposes lightweight
+  `stat("-wal")` health telemetry via `engine.status()`).

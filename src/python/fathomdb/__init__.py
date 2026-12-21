@@ -398,4 +398,4 @@ __all__ = [
     "rerank",
     "snippet_for",
 ]
-__version__ = "0.8.37"
+__version__ = "0.8.38"

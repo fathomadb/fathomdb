@@ -10,6 +10,78 @@ AC-050c) gates merges against this invariant.
 
 ## Unreleased
 
+## 0.8.38 — 2026-12-21
+
+Prepared for release (`2026-12-21`; Schema **41** unchanged, Axis W `0.8.38`,
+Axis E `fathomdb-embedder-api` unchanged at `0.8.0`, `fathomdb-inspector`
+unchanged at `0.3.0`; **registry publication pending** — newest published
+release remains `0.8.37`). Focuses strictly on live multi-process concurrency,
+Stage 1 single-writer replication, coordinated WAL checkpointing, Inspector
+`0.8.38` parity, and pre-qualification hardening with zero retrieval-code scope
+changes.
+
+### Added
+
+- **Cross-Process `Engine::open_readonly` & Dual-Lockfile Coexistence (`ADR #108`, Slices 20 & 30):**
+  Added `<db>.rlock` (never unlinked; shared reader lock vs. exclusive bootstrap
+  and offline maintenance `.lock -> .rlock`) alongside exclusive writer
+  `<db>.lock` across Linux, macOS, and Windows while preserving writer-vs-writer
+  `DatabaseLocked` exclusion and `AC-024b` byte-identity. Added governed
+  `Engine::open_readonly` / `openReadonly` across Rust (`fathomdb`,
+  `fathomdb-sdk`), Python (`fathomdb`), and TypeScript (`fathomdb`) — expanding
+  the governed SDK surface from `63` to `64` live operations (`107` allowlist
+  members, `63` `fathomdb` facade types) — plus `EngineError::ReadOnly` /
+  `ErrorKind::ReadOnly` / `ReadOnlyError` (`49 -> 50` shared error classes).
+  Includes `0555` read-only directory `immutable=1` fallback, exhaustive
+  `require_writable()` enforcement, live out-of-process CLI `fathomdb doctor
+  safe-export` and read-only `doctor` coexistence while offline exclusive verbs
+  retain `.lock -> .rlock` exit `71`, and read-only `fathomdb-mcp`
+  (`SC-10`/`SC-11` fail-closed telemetry guard).
+- **Stage 1 Single-Writer Replication & GDPR Reconciliation (`ADR #109`, Slice 40):**
+  Formalized Path B snapshot replication via `Engine::backup` (`VACUUM INTO` +
+  `.sha256` sidecar + `fathomdb doctor verify-export`) and added opt-in Path A
+  `WalReplicationMode::ExternalLitestream` (`SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = 0`,
+  universal `PRAGMA wal_autocheckpoint = 0` on primary writer and runtime
+  workers, fail-closed `ExplicitMaintenance` GDPR physical-erasure enforcement
+  preventing silent `-wal` bypass, and lightweight `stat("-wal")` health gauge
+  on `Engine::status` / `EngineStatus`).
+- **Coordinated WAL Checkpoint Bounds (`ADR #109`, Slice 50):**
+  Added explicit `PRAGMA wal_autocheckpoint = 1000` in default `Standard` mode and
+  coordinated post-`drain()` and outer-loop bulk-ingest WAL checkpoints
+  (non-blocking `PASSIVE` + unpinned-only `busy_timeout(0)` `RESTART`), keeping
+  steady-state `-wal` bounded without blocking concurrent `open_readonly`
+  readers and suppressing autonomous checkpoints under
+  `WalReplicationMode::ExternalLitestream`.
+
+### Changed
+
+- **`fathomdb-inspector` `0.8.38` Parity (Slice 58-b / `58.5`):**
+  Updated `fathomdb-inspector` (`0.3.0`, targeting FathomDB `0.8.38` / Schema
+  `41`) to open databases through `Engine::open_readonly` for full live-writer
+  and `0555`/snapshot coexistence, removed raw-FD SQLite header probing,
+  surfaced WAL health telemetry in API/UI, and aligned live backup vs.
+  fail-closed offline export exclusion.
+- **Documentation & Governance Sync (Slice 60):**
+  Reconciled public docs, shipped READMEs, architecture v2, lifecycle/authority
+  catalogs, and generated SDK operation/contributor maps (`64` governed ops) for
+  target `0.8.38` while preserving the `docs/benchmarks/index.md` Track 3 hold
+  notice (`seq-451`) and `newest published release: 0.8.37` banners until
+  authorized publication.
+
+### Fixed
+
+- **Pre-Qualification Adversarial, Fuzz, Chaos & Audit Remediations (Slices 55–59):**
+  Fixed verified defects surfaced across Slice 55 almost-escape-hunt (`13`
+  defects), Slice 56 ASan libFuzzer & stateful proptest/hypothesis campaigns
+  (`1` defect), Slice 57 black-box polyglot/MCP E2E, chaos, `dm-flakey`, and
+  soak (`2` defects), Slice 58 independent multi-reviewer & incoming
+  `0.8.35`–`0.8.37` audit (`28/28` findings fixed, including POSIX lock-drop
+  hardening, immutable-fallback lifetime exclusion, SHM restore vs. Litestream
+  safety, MCP `SC-06` canonicalization, and live `4/4` QEMU/KVM `dm-flakey`
+  mid-`INFLIGHT` + `RESTART` proof), Slice 58-b `bm25f_search` in-memory scratch
+  tokenization under `open_readonly`, and Slice 59 post-remediation full-gate
+  drift fixes (`9` items).
+
 ## 0.8.37 — 2026-12-14
 
 Published `2026-12-14` (tag `v0.8.37`, commit `55d4ae660`, release run

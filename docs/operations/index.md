@@ -1,6 +1,6 @@
 # Operations
 
-Operations docs cover FathomDB **0.8.37** (newest published release: `0.8.37`).
+Operations docs cover FathomDB **0.8.38** (publication pending; newest published release: `0.8.37`).
 
 ## Single-scope default and multi-agent isolation (0.8.32+, Schema 39/40)
 
@@ -29,21 +29,54 @@ configuring `ScopePolicy`.
 
 ## Concurrency and durability limits
 
-Use one Engine per database file, and share that handle across application
-calls. The sidecar lock rejects a second Engine in the same process or another
-process. Reader workers and projection workers have their own connections;
-projection readiness can lag committed canonical writes. Use `drain` or the
-receipt/generation readiness APIs when your next step requires derived state.
-Close handles explicitly and wait for admitted work to finish.
+FathomDB enforces single-writer ownership per database file via exclusive
+`<db>.lock` and supports concurrent cross-process read-only handles via
+never-unlinked shared `<db>.rlock` (`ADR #108`):
 
-A committed WAL can contain records absent from the main file. Quiesce and
-close the application Engine before running `doctor safe-export` for a logical
-snapshot. For offline inspection, follow the
-[quiescence procedure](integrity-inspection.md). Do not treat a copied
-main file alone as a complete WAL-mode backup. `doctor check-integrity --full`
-and `doctor data-plane-integrity` inspect different layers; neither repairs a
-store. Ordinary-open doctor commands may bootstrap a missing path or start
-workers, while data-plane integrity uses the immutable inspection route.
+- **One writer per database file:** Share the writable `Engine` handle across
+  application calls in the writer process. `<db>.lock` rejects a second writer
+  `Engine` in the same process or another process with `DatabaseLockedError`.
+- **Concurrent cross-process readers (`0.8.38`):** Other processes can open the
+  live store concurrently via `Engine.open_readonly` / `Engine.openReadonly`,
+  read-only `fathomdb-mcp` (`SC-10`/`SC-11`), live `fathomdb doctor safe-export`
+  and read-only `doctor` verbs, or `fathomdb-inspector` while the writer is
+  active. Read-only directories (`0555`) use SQLite `immutable=1` fallback; any
+  mutation on a read-only handle fails closed with `ReadOnlyError` /
+  `ErrorKind::ReadOnly`.
+- **Offline exclusive maintenance:** `fathomdb doctor data-plane-integrity`,
+  `fathomdb migrate`, `fathomdb recover`, `fathomdb export`, `fathomdb import`,
+  and `fathomdb doctor compact` / `recompute-mean` acquire `.lock -> .rlock`
+  exclusively and exit `71` when any writer or reader holds a lock.
+- **Projection lag & shutdown:** Reader workers and projection workers have
+  their own connections; projection readiness can lag committed canonical
+  writes. Use `drain` or the receipt/generation readiness APIs when your next
+  step requires derived state. Close handles explicitly and wait for admitted
+  work to finish.
+
+A committed WAL can contain records absent from the main file. In `0.8.38`,
+`fathomdb doctor safe-export` can run live out-of-process against an active
+writer (via `open_readonly` + `VACUUM INTO`), while offline integrity
+inspection still requires the [quiescence procedure](integrity-inspection.md).
+Do not treat a copied main file alone as a complete WAL-mode backup. `doctor
+check-integrity --full` and `doctor data-plane-integrity` inspect different
+layers; neither repairs a store.
+
+### Stage 1 single-writer replication & coordinated WAL checkpoints (`0.8.38`, `ADR #109`)
+
+- **Coordinated WAL checkpoints (default `Standard` mode):** Writable engines set
+  explicit `PRAGMA wal_autocheckpoint = 1000` and run coordinated post-`drain()`
+  and outer-loop bulk-ingest checkpoints (non-blocking `PASSIVE` followed by
+  unpinned-only `busy_timeout(0)` `RESTART`). Concurrent `open_readonly`
+  readers are never blocked; if a reader pins older WAL frames, `RESTART`
+  defers cleanly until unpinned.
+- **Path B snapshots (`Engine::backup`):** Hot whole-database `VACUUM INTO`
+  snapshots with `.sha256` sidecars verified by `fathomdb doctor verify-export`.
+- **Path A opt-in `WalReplicationMode::ExternalLitestream`:** Disables
+  autonomous checkpoints (`PRAGMA wal_autocheckpoint = 0` across primary writer
+  and runtime workers, `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = 0`), exposes
+  lightweight `stat("-wal")` health telemetry via `Engine::status`, and
+  reconciles fail-closed with `ExplicitMaintenance` GDPR physical erasure (see
+  [Erasure](erasure.md#schedule-an-explicit-maintenance-window)).
 
 ### Declared WAL durability contract (`SyncMode`, 0.8.32)
 
@@ -106,11 +139,11 @@ projection-worker/runtime connections:
   `sqlite-vec 0.1.9` 280 B `LSan` allocation in `vec0_init` documented
   separately). No general MC/DC or hardware-wide fault-model claim follows.
 
-## Backup, compaction, restore, and rebuild runbook (0.8.37)
+## Backup, compaction, restore, and rebuild runbook (0.8.38)
 
 Because a WAL-mode database can hold committed transactions in `<db>-wal` that
 are not yet checkpointed into the main file, **never back up a live store by
-copying only the main SQLite file**. Release target `0.8.37` provides three governed
+copying only the main SQLite file**. Release target `0.8.38` provides three governed
 maintenance tools:
 
 - **Online hot backup (`Engine::backup`):** In-process `VACUUM INTO` snapshot
@@ -141,14 +174,14 @@ maintenance tools:
   portable backup, embedder switches, and cross-database migration. See
   [Postgres exit & multi-DB combine](postgres-exit-and-combine.md).
 
-For offline SQLite-level snapshot and rebuild, use `fathomdb doctor safe-export` to
-create a self-contained logical snapshot (`VACUUM INTO`) with a SHA-256
-manifest, and rebuild derived indexes on a restored copy via separate `recover`
-invocations when needed:
+For out-of-process SQLite-level snapshot and rebuild, `fathomdb doctor
+safe-export` runs live alongside an active writer in `0.8.38` (via
+`open_readonly` + `VACUUM INTO`) to create a self-contained logical snapshot
+with a SHA-256 manifest, while offline rebuild of derived indexes on a restored
+copy uses separate `recover` invocations when needed:
 
-1. **Quiesce and close the application `Engine`.** Ensure no process holds
-   `<db>.lock` and all admitted writes have returned.
-2. **Export a consistent snapshot and manifest:**
+1. **Export a consistent snapshot and manifest** (safe live alongside an active
+   writer in `0.8.38`, or offline when quiesced):
 
    ```bash
    fathomdb doctor safe-export ./backup.sqlite \
@@ -158,13 +191,13 @@ invocations when needed:
 
    Verify the exported file's SHA-256 matches `sha256` in
    `backup.manifest.json`.
-3. **Copy the verified snapshot to the restore destination:**
+2. **Copy the verified snapshot to the restore destination:**
 
    ```bash
    cp ./backup.sqlite ./restored.sqlite
    ```
 
-4. **Rebuild derived projections and Path A vector storage (when required):**
+3. **Rebuild derived projections and Path A vector storage (when required):**
    `fathomdb recover` executes one selected action per command, so run
    `--rebuild-projections` and `--rebuild-vectors` as **separate** invocations
    (each exits `64` on accepted-loss completion):
@@ -174,7 +207,7 @@ invocations when needed:
    fathomdb recover --accept-data-loss --rebuild-vectors --json ./restored.sqlite
    ```
 
-5. **Re-materialize dense vectors (if the store uses embeddings):** Reopen
+4. **Re-materialize dense vectors (if the store uses embeddings):** Reopen
    `./restored.sqlite` with its matching embedder enabled
    (`use_default_embedder=True` in Python, `useDefaultEmbedder: true` in
    TypeScript, or `OpenOptions { use_default_embedder: true,
@@ -187,7 +220,7 @@ invocations when needed:
    fathomdb recover --accept-data-loss --complete-erasures --json ./restored.sqlite
    ```
 
-6. **Verify post-restore integrity across both operator layers:**
+5. **Verify post-restore integrity across both operator layers:**
 
    ```bash
    fathomdb doctor check-integrity --full --json ./restored.sqlite

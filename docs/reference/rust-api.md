@@ -1,6 +1,6 @@
 # Rust API
 
-Crate: `fathomdb` (`0.8.37`; newest published release: `0.8.37`). The facade re-exports the supported application
+Crate: `fathomdb` (`0.8.38` target, publication pending; newest published release: `0.8.37`). The facade re-exports the supported application
 surface from `fathomdb-engine`; generated item-level documentation is published
 at [`docs.rs/fathomdb`](https://docs.rs/fathomdb/). The locked
 [Rust interface](https://github.com/fathomadb/fathomdb/blob/main/dev/interfaces/rust.md)
@@ -9,7 +9,7 @@ owns the contract and feature-gating details.
 ## Surface model
 
 This facade is not namespace-identical to the Python and TypeScript SDKs;
-for that surface in Rust, use [`fathomdb-sdk`](rust-sdk.md) (`0.8.37`). Application
+for that surface in Rust, use [`fathomdb-sdk`](rust-sdk.md) (`0.8.38`). Application
 operations are inherent `Engine` methods and public carriers are facade
 re-exports. The default feature set contains no recovery-named or raw-SQL
 method. The `operator` feature enables the diagnostic and recovery seam used by
@@ -74,7 +74,7 @@ See [filter semantics](../guides/hybrid-search-filtering.md) for metadata and
 historical-view limits. Application SDK users pass `TextSearchOptions.filter`.
 
 `0.8.28–0.8.30` used format 37, `0.8.31` used format 38, `0.8.32` used format
-39, `0.8.34`/`0.8.35` used format 40, and `0.8.36`/`0.8.37` use format 41 Path A
+39, `0.8.34`/`0.8.35` used format 40, and `0.8.36`–`0.8.38` use format 41 Path A
 (`_fathomdb_schema_migrations` ledger + fresh `PRAGMA auto_vacuum = INCREMENTAL`;
 under `ADR-0.8.36` `H2`, `37..=40 -> 41` requires explicit offline
 `fathomdb migrate`, while SDK `migrate = true` refuses `< 41` stores fail-closed
@@ -241,7 +241,7 @@ is built-in default or none, with no caller-provider injection.
 
 - **Schema 40/41 & opt-in open-time migration (`Engine::open_with_choice_config_create_and_migrate`):**
   Fresh/empty stores bootstrap at the release's current schema (`40` in
-  `0.8.35`; Schema `41` Path A in `0.8.36`/`0.8.37`, with `_fathomdb_schema_migrations`
+  `0.8.35`; Schema `41` Path A in `0.8.36`–`0.8.38`, with `_fathomdb_schema_migrations`
   ledger + `PRAGMA auto_vacuum = INCREMENTAL`). Existing Schema 37–39 stores
   upgraded in place retain `PRAGMA auto_vacuum = NONE` until rebuilt via
   `fathomdb export` / `fathomdb import`. Default opens remain strictly
@@ -358,3 +358,20 @@ without silent renormalization or boundary `mean_vec` subtraction, and
 `EvidenceRefV1`. Profile identity fields check compatibility only (not
 cryptographic provenance); lexical and `search_expand*` routes exclude
 `query_vector`.
+
+## 0.8.38 cross-process read-only coexistence, Stage 1 replication & WAL checkpointing
+
+- **`Engine::open_readonly` & `EngineError::ReadOnly`:** Re-exports
+  `Engine::open_readonly` (and config/choice variants), `EngineStatus`,
+  `WalReplicationMode`, and `DEFAULT_WAL_WARNING_THRESHOLD_BYTES` (`63` governed
+  facade types in `GOVERNED_SURFACE_ALLOWLIST`). `open_readonly` acquires shared
+  never-unlinked `<db>.rlock` (with `0555` read-only directory `immutable=1`
+  fallback) and fails closed with `EngineError::ReadOnly` on every mutating path.
+- **Stage 1 replication & coordinated WAL checkpoints (`ADR #109`):** Default
+  `WalReplicationMode::Standard` sets explicit `PRAGMA wal_autocheckpoint = 1000`
+  and runs coordinated post-`drain()` and bulk-ingest checkpoints without
+  blocking concurrent `open_readonly` readers; opt-in
+  `WalReplicationMode::ExternalLitestream` disables autonomous checkpoints
+  (`wal_autocheckpoint = 0`, `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = 0`), reconciles
+  fail-closed with `ExplicitMaintenance` GDPR physical erasure, and surfaces
+  lightweight `stat("-wal")` health telemetry via `Engine::status()`.

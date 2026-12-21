@@ -3,13 +3,13 @@ title: Inspector ROADMAP
 date: 2026-12-14
 product: FathomDB Inspector
 target_release: 0.3.0
-desc: Adopted release commitment and explicitly deferred product work through FathomDB 0.8.37 / Schema 41
+desc: Adopted release commitment and explicitly deferred product work through FathomDB 0.8.38 / Schema 41
 status: ACTIVE
 ---
 
 # Inspector ROADMAP
 
-Current delivery targets FathomDB `0.8.37` (Schema `41`, unchanged from `0.8.36` Path A packed-BLOB
+Current delivery targets FathomDB `0.8.38` (Schema `41`, unchanged from `0.8.36` Path A packed-BLOB
 vector storage without `sqlite-vec`), building on `0.8.34`/`0.8.35` (Schema
 `40`), `0.8.32` (Schema `39`, `R32-06`), Inspector `0.3.0` (`R31-08`, Slice
 60), `0.2.1`, and the `0.2.0` ladder, while retaining `D4 = B` native Ubuntu

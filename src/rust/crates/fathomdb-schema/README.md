@@ -10,7 +10,7 @@ Applications should use [`fathomdb-sdk`](https://crates.io/crates/fathomdb-sdk),
 the Rust peer of the Python and TypeScript SDKs. The
 [`fathomdb`](https://crates.io/crates/fathomdb) crate remains the lower-level facade.
 
-Public `Engine::open` in `0.8.37` bootstraps a missing or zero-length database
+Public `Engine::open` in `0.8.38` bootstraps a missing or zero-length database
 at schema **41** (Path A packed-BLOB vectors; `40` in `0.8.34`/`0.8.35`, `39`
 in `0.8.32`) with `PRAGMA auto_vacuum = INCREMENTAL`, or by default opens a
 nonempty database only when its committed `user_version` is exactly **41**
@@ -22,7 +22,7 @@ via explicit offline `fathomdb migrate --backup-dir <dir> <db-path>` in
 `vec0` stores; opt-in SDK `Engine.open(..., migrate=True, migrate_backup_dir=...)`
 refuses `< 41` fail-closed and handles future `41 -> 42+` upgrades), recording
 steps in `_fathomdb_schema_migrations`.
-See the [schema contract](https://github.com/fathomadb/fathomdb/blob/release/0.8.37/docs/compatibility/index.md#on-disk-schema).
+See the [schema contract](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/docs/compatibility/index.md#on-disk-schema).
 
 This crate is published separately because it is a **leaf** — it depends only on `rusqlite` — and
 because it is the useful thing to reach for when you need to reason about a FathomDB database file
@@ -44,7 +44,7 @@ re-ingest through the current public write surface.
 
 ## What it contains
 
-- `SCHEMA_VERSION` — **41** in `0.8.36`/`0.8.37` (**40** in `0.8.34`/`0.8.35`), the
+- `SCHEMA_VERSION` — **41** in `0.8.36`–`0.8.38` (**40** in `0.8.34`/`0.8.35`), the
   current bootstrap version and exact nonempty-store version accepted by
   default `CurrentOnly` open.
 - `TABLE_MANIFEST` — the single-source table/shadow/trigger manifest (**40**

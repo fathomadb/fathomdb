@@ -2084,7 +2084,7 @@ fn s55_p7_mtp_e1_e2_e4_actuate_correct_forget_purge_and_erasure_retry() {
     engine
         .write(&[node_write("e4-target", "e4 blocked erasure token", "src-e4")])
         .expect("seed e4");
-    let (mut pin_child, mut pin_out) =
+    let (pin_child, mut pin_out) =
         spawn_ignored_helper("_s55_child_wal_pin", &[(ENV_DB_PATH, db.to_str().unwrap())]);
     wait_for_line(&mut pin_out, "PINNED");
 
@@ -2096,13 +2096,35 @@ fn s55_p7_mtp_e1_e2_e4_actuate_correct_forget_purge_and_erasure_retry() {
         "expected ErasureIncomplete, got {blocked:?}"
     );
 
-    send_line(&mut pin_child, "RELEASE");
-    wait_for_line(&mut pin_out, "RELEASED");
-    send_line(&mut pin_child, "REATTACH");
-    wait_for_line(&mut pin_out, "REATTACHED");
-    pin_child.wait_success();
+    // Release the WAL pin inside `erasure_before_primary_lock_hook` (after
+    // `erase_source` holds `physical_service_gate`) so background
+    // `PhysicalMaintenance` cannot race ahead and occupy or finalize the
+    // pending debt before this foreground retry runs.
+    let pin_slot = Arc::new(std::sync::Mutex::new(Some((pin_child, pin_out))));
+    let hook_slot = Arc::clone(&pin_slot);
+    engine.arm_erasure_before_primary_lock_hook_for_test(Box::new(move || {
+        if let Some((mut pin_child, mut pin_out)) = hook_slot.lock().unwrap().take() {
+            send_line(&mut pin_child, "RELEASE");
+            wait_for_line(&mut pin_out, "RELEASED");
+            send_line(&mut pin_child, "REATTACH");
+            wait_for_line(&mut pin_out, "REATTACHED");
+            pin_child.wait_success();
+        }
+    }));
 
-    let report = engine.erase_source("src-e4").expect("MTP-E4 retry must complete");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let report = loop {
+        match engine.erase_source("src-e4") {
+            Ok(report) => break report,
+            Err(EngineError::ErasureIncomplete { ref stage, .. })
+                if stage == "physical_admission" && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(err) => panic!("MTP-E4 retry must complete: {err:?}"),
+        }
+    };
+    assert!(pin_slot.lock().unwrap().is_none(), "MTP-E4 hook must have released the WAL pin child");
     assert!(
         report.completed_pending_erasure,
         "MTP-E4 retry must report completed_pending_erasure == true: {report:?}"

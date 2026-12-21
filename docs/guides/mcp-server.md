@@ -1,7 +1,7 @@
 # MCP Server (`fathomdb-mcp`)
 
-> **Release 0.8.37, pre-1.0 beta.**
-> Published across crates.io, PyPI, and GitHub Releases (newest published release: `0.8.37`).
+> **Release 0.8.38 target (publication pending), pre-1.0 beta.**
+> Release **0.8.37** is the current published release across crates.io, PyPI, and GitHub Releases (newest published release: `0.8.37`).
 
 `fathomdb-mcp` exposes FathomDB databases to Model Context Protocol (MCP)
 clients over stdio (or embedded in a Rust host via `fathomdb_mcp::Adapter`). It
@@ -16,14 +16,16 @@ and supports per-store opt-in governed writes bound to an explicit caller
   configure `ScopePolicy`.
 - **MCP server default (`allow_writes: false`):** Every configured store and
   every auto-discovered `roots` directory is read-only unless explicitly opted
-  in. Read-only MCP profiles advertise the exact `7`-tool read-only surface
+  in, opening via live cross-process `Engine::open_readonly` (`<db>.rlock`) so
+  an active writer process can coexist cleanly (`ADR #108`). Read-only MCP
+  profiles advertise the exact `7`-tool read-only surface
   (`list_stores`, `use_store`, `orient`, `search`, `fetch`, `expand`,
   `feedback`) and refuse direct calls to write tools with
   `invalid_request/writes_disabled` and zero database mutation.
 
-## Installation channels (`0.8.37`)
+## Installation channels (`0.8.38`)
 
-`fathomdb-mcp` is published across three synchronized channels for `0.8.37`
+`fathomdb-mcp` targets three synchronized channels for `0.8.38` once published
 (newest published release: `0.8.37`;
 npm wrapper packaging is deferred):
 
@@ -145,10 +147,15 @@ tools by adding `actuate` and `put_latest_state`:
 - Auto-discovered `roots` directories remain strictly read-only (`SC-05`).
 - Write-enabled stores may optionally select `"sync_mode": "normal"` (default,
   checkpoint-bounded atomic prefix recovery) or `"sync_mode": "full"` (opt-in
-  per-commit WAL `fsync`); setting `sync_mode` on a read-only store or `roots`
-  entry, or conflicting values across path aliases/hosted engines, fails fast
-  under `SC-03`, `SC-05`, `SC-06`, and `SC-10`.
-- Conflicting or legacy configurations (`SC-01`–`SC-10`, including the removed
+  per-commit WAL `fsync`), as well as `"wal_replication_mode": "standard"`
+  (default) or `"external_litestream"` (`ADR #109`); setting write-only options
+  on a read-only store or `roots` entry, or conflicting values across path
+  aliases/hosted engines, fails fast under `SC-03`, `SC-05`, `SC-06`, and
+  `SC-10`.
+- Read-only stores enforce fail-closed telemetry guard `SC-11`: enabling
+  telemetry sinks or mutating feedback side-effects against a read-only store
+  fails fast rather than mutating disk or colliding with a live writer.
+- Conflicting or legacy configurations (`SC-01`–`SC-11`, including the removed
   evaluation key `"write"`) fail fast at startup before touching disk.
 
 ## Embedding in a Rust host

@@ -27,7 +27,7 @@ removing only its owned extraction folder/archive; preserve databases and caches
 Inspector attaches via a read-only Engine session (`Engine::open_readonly`)
 that coexists live alongside an active writer (acquiring a shared `<db>.rlock`
 on writable directories, or gated `immutable=1` on `0555` read-only
-directories) and builds against FathomDB `0.8.37` Engine source (compiled
+directories) and builds against FathomDB `0.8.38` Engine source (compiled
 schema `41`, bundled SQLite, `TABLE_MANIFEST`-backed table/column admission
 and Path A packed-vector shape validation). Schema `40` (`0.8.35`) and older
 or non-conforming layouts refuse cleanly without mutating the file. Live

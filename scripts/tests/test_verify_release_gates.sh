@@ -45,6 +45,8 @@ cp "$SRC_REPO_ROOT/src/python-mcp/pyproject.toml" "$REPO_ROOT/src/python-mcp/pyp
 cp "$SRC_REPO_ROOT/src/ts/package.json" "$SRC_REPO_ROOT/src/ts/package-lock.json" "$REPO_ROOT/src/ts/"
 if [ -d "$SRC_REPO_ROOT/src/ts/npm" ]; then
   cp -R "$SRC_REPO_ROOT/src/ts/npm" "$REPO_ROOT/src/ts/npm"
+  # Fixture keeps only platform package.json manifests; test 17 supplies its own tracked README.md without leaking live pre-publish banners.
+  rm -f "$REPO_ROOT/src/ts/npm/README.md"
 fi
 for _crate_toml in "$SRC_REPO_ROOT"/src/rust/crates/*/Cargo.toml; do
   _crate_name="$(basename "$(dirname "$_crate_toml")")"
@@ -498,6 +500,25 @@ else
     && pass "version-pins(17b): stale README pin fails verify-release-gates.sh with diagnostic" \
     || fail "version-pins(17b): wrong diagnostic for stale pin; got: $out"
 fi
+
+mkdir -p "$REPO_ROOT/dev/plans"
+cat > "$REPO_ROOT/dev/plans/release-state-0.0.1.json" <<'EOF'
+{"release":"0.0.1","published":{"tag":"v0.0.1"}}
+EOF
+cat > "$REPO_ROOT/README.md" <<EOF
+# FathomDB Fixture
+
+pip install 'fathomdb==${WS}'
+newest published release: 0.0.1
+EOF
+git -C "$REPO_ROOT" add dev/plans/release-state-0.0.1.json README.md
+git -C "$REPO_ROOT" commit -qm "add pre-publish release-state receipt and matching README pins"
+if out="$(RELEASE_GATES_SKIP_VERSION_PINS=0 GITHUB_REF_NAME="v${WS}" "$VRG" 2>&1)"; then
+  pass "version-pins(17c): pre-publish target!=expected_published passes verify-release-gates.sh"
+else
+  fail "version-pins(17c): pre-publish target!=expected_published should pass; got: $out"
+fi
+git -C "$REPO_ROOT" rm -qf dev/plans/release-state-0.0.1.json
 
 restore
 

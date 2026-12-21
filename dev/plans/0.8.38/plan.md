@@ -99,6 +99,6 @@ Reviewed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.38:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 58.5** (`INSPECTOR-0838-PARITY`) — Slice 58-b: Bring fathomdb-inspector to full 0.8.38 parity (Engine::open_readonly live-writer & 0555/snapshot coexistence, zero raw-FD header probe, WAL health telemetry in API/UI, live backup & fail-closed export exclusion, and Rust/browser parity proof)
+**IMMEDIATE NEXT: Slice 59** (`POST-REMEDIATION-FULL-TESTING`) — Post-Slice-58 full-surface testing round: full agent-verify across all 14 crates (incl. fathomdb-inspector), AGENT_LONG=1 check.sh, 2-core stress, full Slice 57 real-binary E2E/MCP/chaos/soak re-run, and full offline tests/experiments sweep, fixing any regressions via TDD
 
-**Remaining ladder:** 58.5 → 59 → 60.<!-- END GENERATED release-state:0.8.38:plan-immediate-next -->
+**Remaining ladder:** 59 → 60.<!-- END GENERATED release-state:0.8.38:plan-immediate-next -->

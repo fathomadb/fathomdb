@@ -93,6 +93,15 @@ impl ChildWriter {
     }
 }
 
+impl Drop for ChildWriter {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
 #[test]
 #[ignore = "child helper for parity_0838 multi-process writer coexistence"]
 fn parity_writer_child() {
@@ -557,4 +566,65 @@ fn scenario_5_external_litestream_wal_growth_warning_telemetry() {
     reader.session.close().unwrap();
     drop(pinner);
     opened.engine.close().unwrap();
+}
+
+#[test]
+fn scenario_6_wal_scan_vanished_or_empty_vs_corrupt_and_immutable_posture_drift_expiry() {
+    use crate::admission::{scan_wal_header_and_page1, WalScan};
+
+    // P1-3: scan_wal_header_and_page1 treats absent or 0-byte -wal (concurrent writer
+    // clean close or wal_checkpoint(TRUNCATE)) as VanishedOrEmpty, while non-zero <32B
+    // garbage still refuses with "initial_sidecar".
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::fixtures::database(dir.path());
+    let wal_path = PathBuf::from(format!("{}-wal", db.display()));
+    let _ = fs::remove_file(&wal_path);
+    assert_eq!(scan_wal_header_and_page1(&db).unwrap(), WalScan::VanishedOrEmpty);
+    fs::write(&wal_path, b"").unwrap();
+    assert_eq!(scan_wal_header_and_page1(&db).unwrap(), WalScan::VanishedOrEmpty);
+    fs::write(&wal_path, b"preserve sidecar").unwrap();
+    assert_eq!(scan_wal_header_and_page1(&db).unwrap_err().error, "initial_sidecar");
+    let _ = fs::remove_file(&wal_path);
+
+    // P2-2: Attaching to a clean snapshot in a 0555 dir sets `immutable = true`. If the
+    // directory is later chmod 0755'd and a live writer opens it (creating -wal/-shm),
+    // connection(), ensure_engine_scope(), and resume_engine() must fail closed with
+    // "attachment_expired" instead of reading stale immutable=1 state.
+    let ro_dir = dir.path().join("ro-drift-dir");
+    fs::create_dir(&ro_dir).unwrap();
+    let ro_snap = ro_dir.join("drift-snap.sqlite");
+    {
+        let opened = Engine::open_with_choice(&db, EmbedderChoice::None).unwrap();
+        opened.engine.backup(&ro_snap).unwrap();
+        opened.engine.close().unwrap();
+    }
+    let _ = fs::remove_file(format!("{}.sha256", ro_snap.display()));
+    fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let _guard = DirModeGuard { dir: ro_dir.clone(), mode: 0o755 };
+
+    let mut session = Session::attach(&ro_snap, Policy::default()).unwrap();
+    assert!(session.immutable);
+    assert!(session.connection().is_ok());
+
+    // Flip directory to writable 0755 and start a live writer that creates -wal/-shm.
+    fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let writer = ChildWriter::spawn(&ro_snap);
+    assert_eq!(
+        session.connection().err(),
+        Some("attachment_expired"),
+        "connection() must expire immutable session once -wal/-shm appear"
+    );
+    assert_eq!(
+        session.ensure_engine_scope("other").unwrap_err().error,
+        "attachment_expired",
+        "ensure_engine_scope() must expire immutable session after chmod 0555 -> 0755"
+    );
+    session.release_engine().unwrap();
+    assert_eq!(
+        session.resume_engine().unwrap_err(),
+        "attachment_expired",
+        "resume_engine() must expire immutable session after chmod 0555 -> 0755"
+    );
+    session.close().unwrap();
+    writer.stop();
 }

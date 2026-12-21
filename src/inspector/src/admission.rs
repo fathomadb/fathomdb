@@ -2,7 +2,7 @@ use crate::failure::{Failure, Phase};
 use fathomdb_engine::{configure_runtime, RuntimeSqliteMode, MEAN_VEC_PIN_THRESHOLD};
 use rusqlite::{Connection, OpenFlags};
 use std::fs::{File, Metadata, OpenOptions, TryLockError};
-use std::io::Read;
+use std::io::{BufReader, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -17,6 +17,7 @@ pub(crate) struct Admitted {
     pub(crate) path: PathBuf,
     pub(crate) fingerprint: Fingerprint,
     pub(crate) immutable: bool,
+    pub(crate) quiescent: bool,
 }
 pub(crate) fn fingerprint(path: &Path) -> Result<Fingerprint, &'static str> {
     let metadata = path.metadata().map_err(|_| "missing")?;
@@ -135,7 +136,27 @@ fn open_ro_nofollow(path: &Path) -> Result<File, std::io::Error> {
     Ok(file)
 }
 
-fn is_parent_dir_readonly(canonical_path: &Path) -> bool {
+pub(crate) fn has_no_shm_and_empty_wal(path: &Path) -> bool {
+    let shm_absent = matches!(
+        std::fs::symlink_metadata(sidecar_path(path, "-shm")),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+    );
+    if !shm_absent {
+        return false;
+    }
+    match std::fs::symlink_metadata(sidecar_path(path, "-wal")) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+        Ok(meta) => {
+            !meta.file_type().is_symlink()
+                && !is_reparse_point(&meta)
+                && meta.file_type().is_file()
+                && meta.len() == 0
+        }
+        Err(_) => false,
+    }
+}
+
+pub(crate) fn is_parent_dir_readonly(canonical_path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::ffi::CString;
@@ -229,15 +250,35 @@ fn wal_checksum(bytes: &[u8], (mut s0, mut s1): (u32, u32), big_endian: bool) ->
     (s0, s1)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum WalScan {
+    /// `<db>-wal` had a valid 32-byte header; `Some((encoding, user_version))` if a
+    /// committed Page-1 frame was observed, otherwise `None`.
+    Found(Option<(u32, u32)>),
+    /// `<db>-wal` vanished (`NotFound`) or was truncated to 0 bytes concurrently
+    /// (e.g. writer clean close or `wal_checkpoint(TRUNCATE)`).
+    VanishedOrEmpty,
+}
+
 /// Validate a non-empty `<db>-wal` header and scan committed Page-1 frames for
 /// effective `(encoding, user_version)`. Opens only `-wal` read-only (zero SQLite
 /// `fcntl` locks).
-fn scan_wal_header_and_page1(path: &Path) -> Result<Option<(u32, u32)>, Failure> {
+pub(crate) fn scan_wal_header_and_page1(path: &Path) -> Result<WalScan, Failure> {
     let wal_path = sidecar_path(path, "-wal");
-    let mut file =
-        open_ro_nofollow(&wal_path).map_err(|_| Failure::preflight("initial_sidecar"))?;
+    let file = match open_ro_nofollow(&wal_path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(WalScan::VanishedOrEmpty);
+        }
+        Err(_) => return Err(Failure::preflight("initial_sidecar")),
+    };
+    let meta = file.metadata().map_err(|_| Failure::preflight("initial_sidecar"))?;
+    if meta.len() == 0 {
+        return Ok(WalScan::VanishedOrEmpty);
+    }
+    let mut reader = BufReader::with_capacity(256 * 1024, file);
     let mut header = [0_u8; 32];
-    file.read_exact(&mut header).map_err(|_| Failure::preflight("initial_sidecar"))?;
+    reader.read_exact(&mut header).map_err(|_| Failure::preflight("initial_sidecar"))?;
     let magic = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
     let big_endian = match magic {
         0x377f_0682 => false,
@@ -268,7 +309,7 @@ fn scan_wal_header_and_page1(path: &Path) -> Result<Option<(u32, u32)>, Failure>
     let mut pending_page1: Option<(u32, u32)> = None;
     let mut committed_page1: Option<(u32, u32)> = None;
     loop {
-        if file.read_exact(&mut frame_hdr).is_err() || file.read_exact(&mut page_buf).is_err() {
+        if reader.read_exact(&mut frame_hdr).is_err() || reader.read_exact(&mut page_buf).is_err() {
             break;
         }
         let pgno = u32::from_be_bytes([frame_hdr[0], frame_hdr[1], frame_hdr[2], frame_hdr[3]]);
@@ -298,7 +339,7 @@ fn scan_wal_header_and_page1(path: &Path) -> Result<Option<(u32, u32)>, Failure>
             }
         }
     }
-    Ok(committed_page1)
+    Ok(WalScan::Found(committed_page1))
 }
 
 fn cleanup_newly_created_shm(path: &Path) {
@@ -365,20 +406,8 @@ fn preflight_inner(path: &Path) -> Result<Admitted, Failure> {
         }
     }
 
-    // Probe existing `.rlock` with shared flock before reading schema/layout
-    // (also prevents racing writer bootstrap when writer holds exclusive `.rlock`).
-    let _rlock_guard = if rlock_exists {
-        let rlock = open_ro_nofollow(&sidecar_path(&path, ".rlock"))
-            .map_err(|_| Failure::preflight("missing_lock"))?;
-        match rlock.try_lock_shared() {
-            Ok(()) => Some(rlock),
-            Err(TryLockError::WouldBlock) | Err(_) => return Err(Failure::preflight("locked")),
-        }
-    } else {
-        None
-    };
-
-    // Enforce Spike A A6 preconditions strictly for EACCES/EROFS read-only parent dirs.
+    // Enforce Spike A A6 preconditions strictly for EACCES/EROFS read-only parent dirs,
+    // acquiring `.lock` before `.rlock` (canonical ADR #108 §1.2 lock order).
     // Writable 0755 directories always remain `immutable = false`.
     let ro_dir = is_parent_dir_readonly(&path);
     let (_ro_lock_guard, immutable) = if ro_dir {
@@ -400,11 +429,25 @@ fn preflight_inner(path: &Path) -> Result<Admitted, Failure> {
         (None, false)
     };
 
+    // Probe existing `.rlock` with shared flock before reading schema/layout
+    // (also prevents racing writer bootstrap when writer holds exclusive `.rlock`).
+    let _rlock_guard = if rlock_exists {
+        let rlock = open_ro_nofollow(&sidecar_path(&path, ".rlock"))
+            .map_err(|_| Failure::preflight("missing_lock"))?;
+        match rlock.try_lock_shared() {
+            Ok(()) => Some(rlock),
+            Err(TryLockError::WouldBlock) | Err(_) => return Err(Failure::preflight("locked")),
+        }
+    } else {
+        None
+    };
+
     let header = read_header_via_vfs(&path)?;
     let main_encoding = u32::from_be_bytes(header[56..60].try_into().unwrap());
     let main_uv = u32::from_be_bytes(header[60..64].try_into().unwrap());
+    let quiescent = !shm_exists && !wal_nonempty;
 
-    if !shm_exists && !wal_nonempty {
+    if quiescent {
         // Branch A: quiescent store, snapshot, or 0555 read-only directory.
         if main_encoding != 1 {
             return Err(Failure::preflight("unsupported_encoding"));
@@ -417,8 +460,23 @@ fn preflight_inner(path: &Path) -> Result<Admitted, Failure> {
         drop(connection);
     } else {
         // Branch B: active WAL or SHM in a writable directory.
-        let wal_page1 = if wal_nonempty { scan_wal_header_and_page1(&path)? } else { None };
-        let (effective_encoding, effective_uv) = wal_page1.unwrap_or((main_encoding, main_uv));
+        let (effective_encoding, effective_uv) = if wal_nonempty {
+            match scan_wal_header_and_page1(&path)? {
+                WalScan::Found(Some(vals)) => vals,
+                WalScan::Found(None) => (main_encoding, main_uv),
+                WalScan::VanishedOrEmpty => {
+                    // Writer cleanly closed or ran wal_checkpoint(TRUNCATE) between
+                    // symlink_metadata and WAL scan: re-read post-checkpoint Page 1.
+                    let refreshed = read_header_via_vfs(&path)?;
+                    (
+                        u32::from_be_bytes(refreshed[56..60].try_into().unwrap()),
+                        u32::from_be_bytes(refreshed[60..64].try_into().unwrap()),
+                    )
+                }
+            }
+        } else {
+            (main_encoding, main_uv)
+        };
         if effective_encoding != 1 {
             return Err(Failure::preflight("unsupported_encoding"));
         }
@@ -439,9 +497,10 @@ fn preflight_inner(path: &Path) -> Result<Admitted, Failure> {
         }
     }
 
-    drop(_ro_lock_guard);
+    // Release in reverse acquisition order: `.rlock` then `.lock`.
     drop(_rlock_guard);
-    Ok(Admitted { fingerprint: fingerprint(&path)?, path, immutable })
+    drop(_ro_lock_guard);
+    Ok(Admitted { fingerprint: fingerprint(&path)?, path, immutable, quiescent })
 }
 fn manifest_columns(table: &str) -> &'static str {
     match table {
@@ -487,6 +546,10 @@ fn manifest_columns(table: &str) -> &'static str {
     }
 }
 fn validate_layout(c: &Connection) -> Result<(), &'static str> {
+    // Pin a single DEFERRED read snapshot across all layout, marker, profile,
+    // vector-shape, and visibility queries so a concurrent live writer cannot
+    // cause torn reads (e.g. mean_vec vs vector row count).
+    c.execute_batch("BEGIN").map_err(|_| "storage")?;
     for entry in fathomdb_schema::TABLE_MANIFEST {
         let table = entry.name;
         let columns = manifest_columns(table);

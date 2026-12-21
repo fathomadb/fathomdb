@@ -330,7 +330,8 @@ pub(crate) fn run() -> Result<(), &'static str> {
     let mut source_cache = None;
     let snapshot = match (initial.model_cache.as_deref(), initial.model_view.as_deref()) {
         (Some(cache), Some(view))
-            if cfg!(feature = "cached-cpu") && model::ready(&admitted.path, admitted.immutable) =>
+            if cfg!(feature = "cached-cpu")
+                && model::ready(&admitted.path, admitted.immutable || admitted.quiescent) =>
         {
             let work = Path::new(&scratch);
             let view = Path::new(view);

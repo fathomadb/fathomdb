@@ -1,13 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { access, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
-import { closeBrowserBounded, killDescendantTree, stopChildBounded } from "./helpers.mjs";
+import {
+  boundedExecFileSync,
+  closeBrowserBounded,
+  killDescendantTree,
+  stopChildBounded,
+} from "./helpers.mjs";
 
 const root = resolve(import.meta.dirname, "../../../..");
 const { chromium } = await import(
@@ -80,22 +86,25 @@ test(
     const dir = await mkdtemp(`${tmpdir()}/inspector-parity-0838-`);
     const outDir = await mkdtemp(`${tmpdir()}/inspector-parity-out-`);
     const writer = startWalWarningWriter(dir);
-    let inspectorChild, browser, cdp;
+    let inspectorChild, browser, cdp, launchTmp, installedExited, db;
     try {
       const ready = await writer.nextMessage();
       assert.equal(ready.status, "ready");
       assert.ok(ready.wal_bytes > 67_108_864, `expected WAL > 64 MiB, got ${ready.wal_bytes}`);
-      const db = ready.db;
+      db = ready.db;
 
       let page;
       let devApi = null;
       if (process.env.INSPECTOR_QUALIFY_BINARY) {
         const binary = process.env.INSPECTOR_QUALIFY_BINARY;
-        const launchTmp = await mkdtemp(join(tmpdir(), "i58b-installed-"));
+        launchTmp = await mkdtemp(join(tmpdir(), "i58b-installed-"));
         inspectorChild = spawn(binary, [db], {
           env: { ...process.env, TMPDIR: launchTmp },
           stdio: ["ignore", "ignore", "pipe"],
         });
+        installedExited = new Promise((r) =>
+          inspectorChild.once("exit", (code, signal) => r({ code, signal })),
+        );
         let stderr = "";
         inspectorChild.stderr.on("data", (chunk) => {
           stderr += chunk.toString();
@@ -215,9 +224,16 @@ test(
       assert.match(await page.locator("#session-status").textContent(), /Attached database/);
       await assert.rejects(() => access(exportDest));
 
-      // 5. Step writer via stdin/stdout barrier to commit a new row, then observe it in UI!
+      // 5. Step writer via stdin/stdout barrier to commit a new row. Wait deterministically
+      //    for app.js's 500 ms poller to detect the generation change and render
+      //    "Refresh this view", click it, and then browse to observe the live commit!
       const committed = await writer.command("COMMIT_MORE");
       assert.equal(committed.status, "committed");
+
+      const refreshBtn = page.getByRole("button", { name: "Refresh this view", exact: true });
+      await refreshBtn.waitFor({ timeout: 10000 });
+      await refreshBtn.click();
+      await page.getByRole("heading", { name: "Database inventory", exact: true }).waitFor();
 
       await page.getByRole("button", { name: "Canonical nodes", exact: true }).click();
       await page.getByRole("heading", { name: "node records", exact: true }).waitFor();
@@ -227,11 +243,22 @@ test(
 
       if (cdp) {
         await cdp.send("Browser.close").catch(() => page.close().catch(() => {}));
+        const res = await Promise.race([
+          installedExited,
+          delay(15000, undefined, { ref: false }).then(() => null),
+        ]);
+        assert.deepEqual(res, { code: 0, signal: null }, "installed inspector must exit cleanly");
       }
     } finally {
       await closeBrowserBounded(browser, 5000);
       if (inspectorChild) {
         if (process.env.INSPECTOR_QUALIFY_BINARY) {
+          if (inspectorChild.exitCode === null) {
+            await Promise.race([
+              installedExited,
+              delay(5000, undefined, { ref: false }),
+            ]);
+          }
           if (inspectorChild.exitCode === null) {
             await killDescendantTree(inspectorChild.pid, "SIGKILL");
             await stopChildBounded(inspectorChild);
@@ -240,7 +267,11 @@ test(
           await stopChildBounded(inspectorChild);
         }
       }
+      if (db && existsSync(`${db}.rlock`)) {
+        boundedExecFileSync("flock", ["--nonblock", `${db}.rlock`, "true"], {}, 10000);
+      }
       await writer.close();
+      if (launchTmp) await rm(launchTmp, { recursive: true, force: true });
       await rm(dir, { recursive: true, force: true });
       await rm(outDir, { recursive: true, force: true });
     }

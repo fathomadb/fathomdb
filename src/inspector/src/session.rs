@@ -178,6 +178,18 @@ impl Session {
     pub(crate) fn engine(&self) -> Result<&Engine, &'static str> {
         self.engine.as_ref().ok_or("attachment_expired")
     }
+    fn verify_immutable_posture(&self, check_dir_readonly: bool) -> Result<(), &'static str> {
+        if !self.immutable {
+            return Ok(());
+        }
+        if !crate::admission::has_no_shm_and_empty_wal(&self.path) {
+            return Err("attachment_expired");
+        }
+        if check_dir_readonly && !crate::admission::is_parent_dir_readonly(&self.path) {
+            return Err("attachment_expired");
+        }
+        Ok(())
+    }
     pub(crate) fn ensure_engine_scope(&mut self, target_scope: &str) -> Result<(), Failure> {
         if self.engine_scope == target_scope && self.engine.is_some() {
             return Ok(());
@@ -185,6 +197,7 @@ impl Session {
         if !valid_engine_scope(target_scope) {
             return Err(Failure::read("invalid_range"));
         }
+        self.verify_immutable_posture(true).map_err(Failure::read)?;
         if fingerprint(&self.path).map_err(|_| Failure::read("attachment_expired"))?
             != self.fingerprint
         {
@@ -230,6 +243,7 @@ impl Session {
         if self.engine.is_some() {
             return Ok(());
         }
+        self.verify_immutable_posture(true)?;
         if fingerprint(&self.path).map_err(|_| "attachment_expired")? != self.fingerprint {
             return Err("attachment_expired");
         }
@@ -284,6 +298,7 @@ impl Session {
             return Err("attachment_expired");
         }
         let started_epoch_ms = epoch_ms();
+        self.verify_immutable_posture(false)?;
         if fingerprint(&self.path).map_err(|_| "attachment_expired")? != self.fingerprint {
             return Err("attachment_expired");
         }

@@ -94,7 +94,10 @@ impl Snapshot {
     }
 }
 pub(crate) fn ready(path: &Path, immutable: bool) -> bool {
-    let Ok(mut c) = crate::admission::readonly(path, immutable) else {
+    // Use `immutable=1` on quiescent stores (`!shm_exists && !wal_nonempty`) too so
+    // `model::ready` never creates `-shm` before `Session::attach_admitted` acquires `.rlock`.
+    let use_immutable = immutable || crate::admission::has_no_shm_and_empty_wal(path);
+    let Ok(mut c) = crate::admission::readonly(path, use_immutable) else {
         return false;
     };
     let start = std::time::Instant::now();
@@ -108,6 +111,11 @@ pub(crate) fn ready(path: &Path, immutable: bool) -> bool {
     )
     .is_err()
     {
+        return false;
+    }
+    // Pin a single DEFERRED read snapshot so concurrent writer commits (e.g.
+    // projection registration + _fathomdb_vector_attr_digest update) cannot tear.
+    if c.execute_batch("BEGIN").is_err() {
         return false;
     }
     let identity:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM _fathomdb_embedder_profiles WHERE profile='default' AND name=?1 AND revision=?2 AND dimension=?3)",rusqlite::params![env!("INSPECTOR_DEFAULT_NAME"),env!("INSPECTOR_DEFAULT_REVISION"),env!("INSPECTOR_DEFAULT_DIMENSION").parse::<u32>().unwrap()],|r|r.get(0)).unwrap_or(false);
@@ -785,6 +793,7 @@ mod boundary_tests {
             )
             .unwrap();
         assert_eq!(digest_after, digest_before);
+        drop(c);
 
         // Seed the 45-row embed probe baseline so `model::ready()` exercises the
         // `_fathomdb_vector_attr_digest` and `_fathomdb_vector_chunk_attrs` checks.
@@ -807,11 +816,43 @@ mod boundary_tests {
                 )
                 .unwrap();
             }
+            c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
         }
+        // P2-1: quiescent writable store must report ready() == true without creating -shm.
+        assert!(
+            !std::path::PathBuf::from(format!("{}-shm", path.display())).exists(),
+            "checkpointed closed store should start without -shm"
+        );
         assert!(
             super::ready(&path, false),
             "clean reconciled store must report model::ready() == true"
         );
+        assert!(
+            !std::path::PathBuf::from(format!("{}-shm", path.display())).exists(),
+            "model::ready on quiescent writable store must not spuriously create -shm"
+        );
+
+        // P2-4: clean 45-probe snapshot in a chmod 0555 RO dir must report ready(true) == true
+        // with zero sidecar files created.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let ro_ready_dir = tempfile::tempdir().unwrap();
+            let ro_ready_db = ro_ready_dir.path().join("ro-ready.sqlite");
+            std::fs::copy(&path, &ro_ready_db).unwrap();
+            std::fs::set_permissions(ro_ready_dir.path(), std::fs::Permissions::from_mode(0o555))
+                .unwrap();
+            let ok = super::ready(&ro_ready_db, true);
+            let entries: Vec<_> = std::fs::read_dir(ro_ready_dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            let _ = std::fs::set_permissions(
+                ro_ready_dir.path(),
+                std::fs::Permissions::from_mode(0o755),
+            );
+            assert!(ok, "0555 RO dir 45-probe store must report model::ready(true) == true");
+            assert_eq!(entries.len(), 1, "zero sidecars created in 0555 dir by model::ready");
+        }
 
         // Tampering _fathomdb_vector_attr_digest must make model::ready() return false.
         {

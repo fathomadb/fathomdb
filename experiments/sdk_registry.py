@@ -74,6 +74,7 @@ _OBSERVE = {
 }
 _EXCLUDED = {
     "engine.erase_sources": "batch erasure fixture and cross-SDK aggregate receipt comparison pending",
+    "engine.open_readonly": "cross-process read-only open benchmark fixture and multi-process driver harness pending",
     "rerank": "pinned reranker artifact and oracle pending",
     "engine.embed": "pinned embedder artifact and oracle pending",
     "context_item_from_hit": "pure client helper; not a database query benchmark",

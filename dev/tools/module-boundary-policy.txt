@@ -178,6 +178,7 @@ reported unit_tests::slice90_close_review_tests
 reported unit_tests::slice90_close_tests
 reported unit_tests::slice90_concurrent_close_tests
 reported unit_tests::slice90_post_probe_real_error_tests
+reported unit_tests::snippet_query_tests
 reported unit_tests::stored_coverage_tests
 reported unit_tests::visibility_admission_tests
 reported unit_tests::visibility_coalescing_tests

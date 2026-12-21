@@ -556,10 +556,8 @@ fn run(request: &RunRequest) -> Value {
     if let Err(error) = admin::configure_runtime(RuntimeSqliteMode::Performance) {
         return blocked(DriverError::sdk(&error), Some(&native_sha256), Some(request));
     }
-    let open_options = OpenOptions {
-        use_default_embedder: request.arguments.use_default_embedder(),
-        ..OpenOptions::default()
-    };
+    let mut open_options = OpenOptions::default();
+    open_options.use_default_embedder = request.arguments.use_default_embedder();
     let engine = match Engine::open(&request.database_path, open_options) {
         Ok(engine) => engine,
         Err(error) => {

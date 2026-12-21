@@ -362,6 +362,14 @@ class RealPreflightRegressionTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn(f'"release":"{release}"', result.stdout)
 
+    def test_parse_slice_id_accepts_integer_and_fractional_and_rejects_invalid(self):
+        self.assertEqual(MODULE.parse_slice_id("58"), 58)
+        self.assertEqual(MODULE.parse_slice_id("58.5"), 58.5)
+        self.assertEqual(MODULE.parse_slice_id("58.0"), 58)
+        for bad in (True, False, "", "abc", "58.x", "-1", "NaN", "inf", "1e2", "58."):
+            with self.assertRaises(MODULE.StateError):
+                MODULE.parse_slice_id(bad)
+
 
 if __name__ == "__main__":
     unittest.main()

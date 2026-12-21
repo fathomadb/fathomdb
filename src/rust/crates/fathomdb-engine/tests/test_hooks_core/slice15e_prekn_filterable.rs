@@ -199,9 +199,19 @@ fn filterable_predicate_compiles_into_prekn_match_clause() {
     assert!(csql.contains("AND kind = ?2"), "metadata field filters chunks:\n{csql}");
 
     let mut spaced = SearchFilter::default();
-    spaced.attributes = vec![("due date".to_string(), "2020".to_string())];
+    spaced.attributes = vec![("due date".to_string(), "2020-01".to_string())];
     let ssql = vector_phase1_sql_for_test(Some(&spaced));
     assert!(ssql.contains("FROM _fathomdb_vector_chunks"), "space-containing name works:\n{ssql}");
+
+    // Slice 58 EXT-P2-01: numeric-parseable attribute values route through canonical_attributes
+    // preselection so typed JSON ints/floats match canonical string filters.
+    let mut numeric = SearchFilter::default();
+    numeric.attributes = vec![("due date".to_string(), "2020".to_string())];
+    let nsql = vector_phase1_sql_for_test(Some(&numeric));
+    assert!(
+        nsql.contains("FROM canonical_attributes"),
+        "numeric attribute value routes through preselection per EXT-P2-01:\n{nsql}"
+    );
     let _ = attr_col("priority");
 }
 

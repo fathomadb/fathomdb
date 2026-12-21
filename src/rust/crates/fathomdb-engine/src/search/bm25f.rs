@@ -17,26 +17,41 @@ use std::collections::{BTreeSet, HashMap};
 /// variants (codex §9 fix-1 finding 1). Reusing FTS5 itself makes scoring
 /// tokenization-faithful without re-implementing porter/unicode61 in Rust.
 ///
-/// Mechanism: round-trip `text` through a temp single-column FTS5 table with the
-/// identical tokenizer, then read the emitted token instances back via the
-/// `fts5vocab(..., 'instance')` companion. The token multiset is returned in
-/// index order (duplicates kept) so callers count tf and field length directly.
-/// Query terms and every candidate field go through this one path, so all four
-/// statistics are consistent with each other and with the FTS5 index the scorer
-/// ranks.
-fn fts5_tokenize(connection: &Connection, text: &str) -> rusqlite::Result<Vec<String>> {
-    connection.execute_batch(
-        "CREATE VIRTUAL TABLE IF NOT EXISTS temp.bm25f_tok
-             USING fts5(t, tokenize = 'porter unicode61 remove_diacritics 2');
-         CREATE VIRTUAL TABLE IF NOT EXISTS temp.bm25f_tok_vocab
-             USING fts5vocab('bm25f_tok', 'instance');
-         DELETE FROM temp.bm25f_tok;",
-    )?;
-    connection.execute("INSERT INTO temp.bm25f_tok(t) VALUES(?1)", params![text])?;
-    let mut stmt =
-        connection.prepare("SELECT term FROM temp.bm25f_tok_vocab ORDER BY \"offset\"")?;
-    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-    rows.collect()
+/// Mechanism: round-trip `text` through a dedicated in-memory single-column
+/// FTS5 table with the identical tokenizer, then read the emitted token
+/// instances back via the `fts5vocab(..., 'instance')` companion. Keeping the
+/// scratch tokenizer on its own `:memory:` connection avoids mutating `temp.*`
+/// on the caller's database handle (which fails with `SQLITE_READONLY` on
+/// `Engine::open_readonly` handles where `PRAGMA query_only = ON`, and must
+/// stay side-effect-free on `0555` read-only directories). The token multiset
+/// is returned in index order (duplicates kept) so callers count tf and field
+/// length directly. Query terms and every candidate field go through this one
+/// path, so all four statistics are consistent with each other and with the
+/// FTS5 index the scorer ranks.
+struct Fts5Tokenizer {
+    conn: Connection,
+}
+
+impl Fts5Tokenizer {
+    fn new() -> rusqlite::Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE VIRTUAL TABLE bm25f_tok
+                 USING fts5(t, tokenize = 'porter unicode61 remove_diacritics 2');
+             CREATE VIRTUAL TABLE bm25f_tok_vocab
+                 USING fts5vocab('bm25f_tok', 'instance');",
+        )?;
+        Ok(Self { conn })
+    }
+
+    fn tokenize(&self, text: &str) -> rusqlite::Result<Vec<String>> {
+        self.conn.execute("DELETE FROM bm25f_tok", [])?;
+        self.conn.execute("INSERT INTO bm25f_tok(t) VALUES(?1)", params![text])?;
+        let mut stmt =
+            self.conn.prepare_cached("SELECT term FROM bm25f_tok_vocab ORDER BY \"offset\"")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.collect()
+    }
 }
 
 /// F5 (0.8.14 Slice 10) — build the FTS5 `MATCH` expression for candidate
@@ -101,9 +116,10 @@ pub(crate) fn bm25f_search_inner(
     plan: &Bm25fQueryPlan,
     scope: &crate::scope::ScopePredicate,
 ) -> rusqlite::Result<Vec<(u64, f64)>> {
+    let tokenizer = Fts5Tokenizer::new()?;
     let query_terms: Vec<String> = {
         let mut seen = BTreeSet::new();
-        fts5_tokenize(connection, query)?.into_iter().filter(|t| seen.insert(t.clone())).collect()
+        tokenizer.tokenize(query)?.into_iter().filter(|t| seen.insert(t.clone())).collect()
     };
     if query_terms.is_empty() {
         return Ok(Vec::new());
@@ -135,7 +151,7 @@ pub(crate) fn bm25f_search_inner(
             doc_count += 1;
             let mut present: BTreeSet<String> = BTreeSet::new();
             for (i, field) in fields.iter().enumerate() {
-                let toks = fts5_tokenize(connection, field)?;
+                let toks = tokenizer.tokenize(field)?;
                 total_len[i] += toks.len() as f64;
                 for tok in toks {
                     if query_terms.contains(&tok) {
@@ -192,19 +208,19 @@ pub(crate) fn bm25f_search_inner(
 
             let mut tf_kind: HashMap<String, u32> = HashMap::new();
             let mut len_kind = 0.0_f64;
-            for tok in fts5_tokenize(connection, &kind)? {
+            for tok in tokenizer.tokenize(&kind)? {
                 len_kind += 1.0;
                 *tf_kind.entry(tok).or_insert(0) += 1;
             }
             let mut tf_body: HashMap<String, u32> = HashMap::new();
             let mut len_body = 0.0_f64;
-            for tok in fts5_tokenize(connection, &body)? {
+            for tok in tokenizer.tokenize(&body)? {
                 len_body += 1.0;
                 *tf_body.entry(tok).or_insert(0) += 1;
             }
             let mut tf_status: HashMap<String, u32> = HashMap::new();
             let mut len_status = 0.0_f64;
-            for tok in fts5_tokenize(connection, &status)? {
+            for tok in tokenizer.tokenize(&status)? {
                 len_status += 1.0;
                 *tf_status.entry(tok).or_insert(0) += 1;
             }

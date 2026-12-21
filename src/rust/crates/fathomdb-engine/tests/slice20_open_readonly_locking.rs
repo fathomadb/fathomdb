@@ -2050,3 +2050,97 @@ fn s20_5_fix2_concurrent_compact_offline_and_writer_open_no_split_inode() {
     final_writer.engine.close().unwrap();
     ro.engine.close().unwrap();
 }
+
+#[test]
+fn s20_bm25f_search_on_open_readonly_matches_writer_and_preserves_0555_dir() {
+    let dir = TempDir::new().unwrap();
+    let db = dir.path().join("bm25f_readonly.sqlite");
+    let writer = Engine::open_with_choice(&db, EmbedderChoice::None).unwrap();
+    writer
+        .engine
+        .write(&[
+            PreparedWrite::Node {
+                kind: "doc".to_string(),
+                body: "running café orchid orchid".to_string(),
+                source_id: SourceId::new("src-bm25f").unwrap(),
+                logical_id: Some("bm25f-1".to_string()),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            },
+            PreparedWrite::Node {
+                kind: "doc".to_string(),
+                body: "single orchid note".to_string(),
+                source_id: SourceId::new("src-bm25f").unwrap(),
+                logical_id: Some("bm25f-2".to_string()),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            },
+        ])
+        .unwrap();
+
+    let plan = fathomdb_engine::Bm25fQueryPlan::default();
+    let expected = writer
+        .engine
+        .bm25f_search("run cafe orchid", &plan)
+        .expect("writable Engine::bm25f_search baseline");
+    assert_eq!(expected.len(), 2);
+
+    // 1. Live open_readonly alongside active writer must return identical BM25F results/scores.
+    let ro = Engine::open_readonly(&db).expect("open_readonly alongside writer");
+    let ro_hits = ro
+        .engine
+        .bm25f_search("run cafe orchid", &plan)
+        .expect("open_readonly bm25f_search must succeed under PRAGMA query_only = ON");
+    assert_eq!(ro_hits.len(), expected.len());
+    for ((wc_a, score_a), (wc_b, score_b)) in expected.iter().zip(ro_hits.iter()) {
+        assert_eq!(wc_a, wc_b);
+        assert!((score_a - score_b).abs() < 1e-12, "score mismatch: {score_a} vs {score_b}");
+    }
+    ro.engine.close().unwrap();
+    writer.engine.close().unwrap();
+
+    // 2. Clean snapshot in a chmod 0555 RO directory (immutable=1) must execute bm25f_search
+    //    with identical scores and zero sidecar creations/mutations.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        struct RestoreDirMode(PathBuf);
+        impl Drop for RestoreDirMode {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        let ro_dir = dir.path().join("ro_bm25f_0555");
+        fs::create_dir_all(&ro_dir).unwrap();
+        let ro_db = ro_dir.join("clean.sqlite");
+        {
+            let w = Engine::open_with_choice(&db, EmbedderChoice::None).unwrap();
+            w.engine.backup(&ro_db).unwrap();
+            w.engine.close().unwrap();
+        }
+        let _ = fs::remove_file(format!("{}.sha256", ro_db.display()));
+        let hashes_before = snapshot_db_hashes(&ro_db);
+        let _restore = RestoreDirMode(ro_dir.clone());
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let imm = Engine::open_readonly(&ro_db).expect("0555 open_readonly");
+        let imm_hits = imm
+            .engine
+            .bm25f_search("run cafe orchid", &plan)
+            .expect("0555 immutable open_readonly bm25f_search must succeed");
+        assert_eq!(imm_hits.len(), expected.len());
+        for ((wc_a, score_a), (wc_b, score_b)) in expected.iter().zip(imm_hits.iter()) {
+            assert_eq!(wc_a, wc_b);
+            assert!((score_a - score_b).abs() < 1e-12, "score mismatch: {score_a} vs {score_b}");
+        }
+        imm.engine.close().unwrap();
+        assert_eq!(snapshot_db_hashes(&ro_db), hashes_before, "0555 dir mutated");
+        assert_eq!(fs::read_dir(&ro_dir).unwrap().count(), 1, "zero sidecars created in 0555 dir");
+    }
+}

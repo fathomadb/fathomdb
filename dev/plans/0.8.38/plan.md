@@ -99,6 +99,6 @@ Reviewed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.38:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 59** (`POST-REMEDIATION-FULL-TESTING`) — Post-Slice-58 full-surface testing round: full agent-verify across all 14 crates (incl. fathomdb-inspector), AGENT_LONG=1 check.sh, 2-core stress, full Slice 57 real-binary E2E/MCP/chaos/soak re-run, and full offline tests/experiments sweep, fixing any regressions via TDD
+**IMMEDIATE NEXT: Slice 60** (`QUALIFICATION-DOCS-AND-PREPUBLISH`) — Public docs sync, version-pin audit, full local + AGENT_LONG + cross-OS CI qualification, and pre-publish hold awaiting owner authorization
 
-**Remaining ladder:** 59 → 60.<!-- END GENERATED release-state:0.8.38:plan-immediate-next -->
+**Remaining ladder:** 60.<!-- END GENERATED release-state:0.8.38:plan-immediate-next -->

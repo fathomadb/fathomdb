@@ -277,6 +277,13 @@
         "status": "RULED",
         "source": "dev/steward/steward-ledger.jsonl seq-449",
         "record": "dev/plans/0.8.38/plan.md"
+      },
+      {
+        "id": "SLICE58-INCOMING-AUDIT-SCOPE",
+        "topic": "Fold 16 verified 0.8.35-0.8.37 audit findings (3 P1 + 13 P2) into Slice 58 alongside Wave 1 findings, authorizing a narrow defect-only seq-445 exception strictly for EXT-P2-01 (vector_arm dense filter), EXT-P2-05 (packed_vector SQ8 shortlist limit), and EXT-P2-06 (collapse/hydrate snippet memory ledger), and holding affected docs/benchmarks/index.md Track 3 claims pending rescoring",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-451",
+        "record": "dev/plans/0.8.38/slice-58/plan.md"
       }
     ],
     "unruled": []

@@ -38,7 +38,7 @@ Slice `58` landed 28 targeted fixes across `59` files spanning `open.rs`, `migra
 
 - **Testing-only baseline (zero source edits if green):** Only `dev/plans/0.8.38/slice-59/{plan,carbon-review,status}.md` are created/updated.
 - **If any defect surfaces:** Edits are strictly scoped to the verified root cause + deterministic TDD RED -> GREEN regression test(s), preserving Schema `41`, `governed-surface-pin.json`, and `seq-445`/`seq-451` guardrails.
-- **Note on `fathomdb-inspector` `0.8.38` feature parity:** `fathomdb-inspector` was not modified in `0.8.38` and still attaches via exclusive `Engine::open` (`owned_engine` mode) rather than `Engine::open_readonly`. Slice `59` verifies Inspector has zero regressions on `0.8.38`; any decision to add `open_readonly` / live-WAL support to Inspector requires an explicit owner scope ruling (recommended for `0.8.39`).
+- **Note on `fathomdb-inspector` `0.8.38` parity:** **Slice `58-b` (`58.5`, [`slice-58b/plan.md`](../slice-58b/plan.md), `seq-453`)** lands before Slice `59` to bring `fathomdb-inspector` to full `0.8.38` parity (`Engine::open_readonly` live-writer/WAL/`0555` coexistence, WAL health telemetry, live backup & export contention). Slice `59` (`T59-1` & `T59-4`) re-verifies the full `fathomdb-inspector` suite alongside the rest of the workspace.
 
 ## 4. Exit & Independent Re-Review Gate
 

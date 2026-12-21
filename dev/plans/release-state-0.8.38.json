@@ -200,11 +200,25 @@
       ]
     },
     {
+      "slice": 58.5,
+      "short": "INSPECTOR-0838-PARITY",
+      "title": "Slice 58-b: Bring fathomdb-inspector to full 0.8.38 parity (Engine::open_readonly live-writer & 0555/snapshot coexistence, zero raw-FD header probe, WAL health telemetry in API/UI, live backup & fail-closed export exclusion, and Rust/browser parity proof)",
+      "depends_on": [
+        58
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.38/plan.md",
+        "dev/plans/0.8.38/slice-58b/plan.md"
+      ]
+    },
+    {
       "slice": 59,
       "short": "POST-REMEDIATION-FULL-TESTING",
       "title": "Post-Slice-58 full-surface testing round: full agent-verify across all 14 crates (incl. fathomdb-inspector), AGENT_LONG=1 check.sh, 2-core stress, full Slice 57 real-binary E2E/MCP/chaos/soak re-run, and full offline tests/experiments sweep, fixing any regressions via TDD",
       "depends_on": [
-        58
+        58,
+        58.5
       ],
       "status": "NOT_STARTED",
       "design_refs": [
@@ -221,6 +235,7 @@
         56,
         57,
         58,
+        58.5,
         59
       ],
       "status": "NOT_STARTED",
@@ -242,10 +257,11 @@
     58
   ],
   "remaining_ladder": [
+    58.5,
     59,
     60
   ],
-  "next_slice": 59,
+  "next_slice": 58.5,
   "decisions": {
     "ruled": [
       {
@@ -309,6 +325,13 @@
         "status": "RULED",
         "source": "dev/steward/steward-ledger.jsonl seq-452",
         "record": "dev/plans/0.8.38/slice-59/plan.md"
+      },
+      {
+        "id": "LADDER-AMEND-038-S58B",
+        "topic": "Insert Slice 58-b (machine id 58.5, INSPECTOR-0838-PARITY) before Slice 59 to migrate fathomdb-inspector to Engine::open_readonly coexistence, zero raw-FD header probing, WAL health telemetry in API/UI, live backup & fail-closed export exclusion, and full Rust/browser parity proof",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-453",
+        "record": "dev/plans/0.8.38/slice-58b/plan.md"
       }
     ],
     "unruled": []
@@ -316,7 +339,7 @@
   "publish_gate": {
     "status": "NOT_STARTED",
     "publication_authorized": false,
-    "scope": "Slices 10, 20, 30, 40, 50 (405695f97), 55 (7123dcad3), 56 (5f3d2e58f), 57 (81f369fd2), and 58 (826e524f6; 28 findings remediated + 4/4 live KVM mid-INFLIGHT & RESTART proof + Carbon APPROVE 0/0/0/2) landed on dev/0.8.38; next is Slice 59 (POST-REMEDIATION-FULL-TESTING, seq-452) before Slice 60 (QUALIFICATION-DOCS-AND-PREPUBLISH). Tag/registry/Pages publication remains held until explicit release-publish-gate authorization."
+    "scope": "Slices 10, 20, 30, 40, 50 (405695f97), 55 (7123dcad3), 56 (5f3d2e58f), 57 (81f369fd2), and 58 (826e524f6; 28 findings remediated + 4/4 live KVM mid-INFLIGHT & RESTART proof + Carbon APPROVE 0/0/0/2) landed on dev/0.8.38; next is Slice 58-b (58.5 INSPECTOR-0838-PARITY, seq-453) -> Slice 59 (POST-REMEDIATION-FULL-TESTING, seq-452) -> Slice 60 (QUALIFICATION-DOCS-AND-PREPUBLISH). Tag/registry/Pages publication remains held until explicit release-publish-gate authorization."
   },
   "release_readiness": {
     "status": "GATE1_APPROVED_EXECUTION_READY",

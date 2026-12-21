@@ -1690,7 +1690,7 @@ def test_e57_1b_multi_compartment_synthesis_hub_and_bulk_50mb(tmp_path: Path) ->
         f4.erase_source("src:msrc-a")
         assert read.get(f4, "msrc-a") is None
         assert read.get(f4, "derived-ab") is None, "derived node depending on erased source A must be closed/removed"
-        assert len(graph.neighbors(f4, "msrc-b", depth=1, direction="outgoing")) == 0
+        assert len(graph.neighbors(f4, "msrc-b", depth=1, direction="both")) == 0
         surv_b = read.get(f4, "msrc-b")
         assert surv_b is not None and surv_b.body == s_b, "surviving source B must remain intact verbatim"
     finally:

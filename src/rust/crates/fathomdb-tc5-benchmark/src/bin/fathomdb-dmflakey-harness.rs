@@ -184,6 +184,16 @@ struct MigrateStartInfo {
     fixture_sha256: String,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct CkptStatsEvent {
+    seq: u64,
+    label: String,
+    passive_delta: u64,
+    restart_delta: u64,
+    wal_bytes_before: u64,
+    wal_bytes_after: u64,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct OracleTimeline {
     baseline_seq: Option<u64>,
@@ -193,6 +203,8 @@ struct OracleTimeline {
     migrate_start: Option<MigrateStartInfo>,
     survivor_count: Option<u64>,
     litestream_tickets: Vec<(u64, String, String)>,
+    ckpt_stats: Vec<CkptStatsEvent>,
+    scenario_complete: bool,
 }
 
 impl OracleTimeline {
@@ -203,6 +215,21 @@ impl OracleTimeline {
             .rev()
             .find(|(_, ev)| ev.status == EventStatus::Acked)
             .map_or(0, |(idx, _)| idx + 1)
+    }
+
+    fn total_ckpt_passive_delta(&self) -> u64 {
+        self.ckpt_stats.iter().map(|ev| ev.passive_delta).sum()
+    }
+
+    fn total_ckpt_restart_delta(&self) -> u64 {
+        self.ckpt_stats.iter().map(|ev| ev.restart_delta).sum()
+    }
+
+    fn interrupted_inflight_op(&self) -> Option<OpKind> {
+        if self.events.len() <= self.last_acked_index() {
+            return None;
+        }
+        self.events.last().filter(|ev| ev.status == EventStatus::InflightOnly).map(|ev| ev.op_kind)
     }
 
     fn last_acked_write_record_seq(&self) -> u64 {
@@ -262,6 +289,7 @@ struct VerifyArgs {
     allow_drop_writes_rollback: bool,
     skip_post_write: bool,
     backup_dir: Option<PathBuf>,
+    require_inflight_cut: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -280,6 +308,12 @@ struct VerifySummary {
     integrity_check: String,
     data_plane_findings: usize,
     post_recovery_write_ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interrupted_inflight_op: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ckpt_passive_delta_total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ckpt_restart_delta_total: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -719,6 +753,7 @@ fn emit_backup(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_safe_export(
     engine: &Engine,
     oracle: &mut OracleWriter,
@@ -726,10 +761,17 @@ fn emit_safe_export(
     out_path: &Path,
     manifest_path: &Path,
     label: &str,
+    ready_marker: Option<&str>,
+    wait_signal_file: Option<&Path>,
+    wait_timeout_secs: u64,
 ) -> Result<bool, String> {
     *event_seq += 1;
     let seq = *event_seq;
     oracle.emit(&format!("INFLIGHT {seq} {} {label}", OpKind::SafeExport.as_str()))?;
+    if let Some(tag) = ready_marker {
+        oracle.emit(&format!("READY_FOR_CUT {tag} {seq}"))?;
+        wait_for_signal_file(wait_signal_file, wait_timeout_secs)?;
+    }
     match engine.safe_export(out_path, manifest_path) {
         Ok(_) => {
             oracle.emit(&format!("ACK {seq} 0 {} {label}", OpKind::SafeExport.as_str()))?;
@@ -746,19 +788,40 @@ fn emit_safe_export(
     }
 }
 
-fn emit_drain(
+#[allow(clippy::too_many_arguments)]
+fn emit_drain_with_ckpt_stats(
     engine: &Engine,
+    db: &Path,
     oracle: &mut OracleWriter,
     event_seq: &mut u64,
     label: &str,
-) -> Result<bool, String> {
+    timeout_ms: u64,
+    ready_marker: Option<&str>,
+    wait_signal_file: Option<&Path>,
+    wait_timeout_secs: u64,
+) -> Result<Option<(u64, u64, u64, u64)>, String> {
     *event_seq += 1;
     let seq = *event_seq;
+    let before = engine.coordinated_wal_checkpoint_stats_for_test();
+    let wal_before = fs::metadata(wal_file_path(db)).map(|m| m.len()).unwrap_or(0);
     oracle.emit(&format!("INFLIGHT {seq} {} {label}", OpKind::Drain.as_str()))?;
-    match engine.drain(5_000) {
+    if let Some(tag) = ready_marker {
+        oracle.emit(&format!("READY_FOR_CUT {tag} {seq}"))?;
+        wait_for_signal_file(wait_signal_file, wait_timeout_secs)?;
+    }
+    match engine.drain(timeout_ms) {
         Ok(_) => {
+            let after = engine.coordinated_wal_checkpoint_stats_for_test();
+            let wal_after = fs::metadata(wal_file_path(db)).map(|m| m.len()).unwrap_or(0);
+            let passive_delta =
+                after.post_drain_passive_runs.saturating_sub(before.post_drain_passive_runs);
+            let restart_delta =
+                after.post_drain_restart_runs.saturating_sub(before.post_drain_restart_runs);
+            oracle.emit(&format!(
+                "CKPT_STATS {seq} {label} {passive_delta} {restart_delta} {wal_before} {wal_after}"
+            ))?;
             oracle.emit(&format!("ACK {seq} 0 {} {label}", OpKind::Drain.as_str()))?;
-            Ok(true)
+            Ok(Some((passive_delta, restart_delta, wal_before, wal_after)))
         }
         Err(err) => {
             oracle.emit(&format!(
@@ -766,7 +829,7 @@ fn emit_drain(
                 OpKind::Drain.as_str(),
                 sanitize_single_line(&format!("{err}"))
             ))?;
-            Ok(false)
+            Ok(None)
         }
     }
 }
@@ -1031,7 +1094,7 @@ fn run_litestream_explicit_truncate(
     let engine = open_litestream_engine(&args.db, args.sync_mode, &args.scope, true)?;
     let survivor_count: u64 = 8;
     let canary_count = args.count.unwrap_or_else(|| args.scenario.default_count()).max(4);
-    let pad_bytes = if canary_count >= 16 { 16_384 } else { 1024 };
+    let pad_bytes = if canary_count >= 16 { 64_000 } else { 1024 };
 
     for k in 1..=survivor_count {
         let src = SourceId::new(litestream_survivor_source(k))
@@ -1095,15 +1158,19 @@ fn run_litestream_explicit_truncate(
     }
 
     let mut event_seq: u64 = 0;
-    oracle.emit(&format!("READY_FOR_CUT litestream_explicit_truncate {event_seq}"))?;
-    wait_for_signal_file(args.wait_signal_file.as_deref(), args.wait_timeout_secs)?;
-
-    for (k, _src, ticket) in &tickets {
+    // Complete tickets 1..=2 BEFORE READY_FOR_CUT so ACK'd canary non-resurrection
+    // is always exercised, then emit READY_FOR_CUT inside INFLIGHT for ticket 3 so
+    // QMP quit deterministically lands mid-`explicit_complete_erasure`.
+    for (idx, (k, _src, ticket)) in tickets.iter().enumerate() {
         event_seq += 1;
         oracle.emit(&format!(
             "INFLIGHT {event_seq} {} {ticket}",
             OpKind::ExplicitCompleteErasure.as_str()
         ))?;
+        if idx == 2 {
+            oracle.emit(&format!("READY_FOR_CUT litestream_explicit_truncate {event_seq}"))?;
+            wait_for_signal_file(args.wait_signal_file.as_deref(), args.wait_timeout_secs)?;
+        }
         match maint.complete_physical_erasure(ticket) {
             Ok(CleanupResult::Complete { .. }) => {
                 oracle.emit(&format!(
@@ -1536,8 +1603,8 @@ fn run_scenario(args: &RunArgs) -> Result<(), String> {
         }
         Scenario::BackupSafeExport => {
             let total = count.max(4);
-            let pad_bytes = if total >= 16 { 32_768 } else { 512 };
-            let seed_count = if total >= 16 { 16_u64 } else { 4_u64 };
+            let pad_bytes = if total >= 16 { 64_000 } else { 512 };
+            let seed_count = if total >= 16 { 32_u64 } else { 4_u64 };
             let parent = args.db.parent().unwrap_or_else(|| Path::new("."));
             let backups_dir = parent.join("backups");
             let exports_dir = parent.join("exports");
@@ -1554,36 +1621,43 @@ fn run_scenario(args: &RunArgs) -> Result<(), String> {
                     r,
                     args.scenario,
                     pad_bytes,
-                    false,
+                    r.is_multiple_of(4),
                 )? {
                     return Err(format!("backup_safe_export seed write failed at {r}"));
                 }
             }
 
-            oracle.emit(&format!("READY_FOR_CUT backup_safe_export {event_seq}"))?;
-            wait_for_signal_file(args.wait_signal_file.as_deref(), args.wait_timeout_secs)?;
+            // Complete 1 baseline backup + 1 baseline safe_export BEFORE READY_FOR_CUT so
+            // post-reboot verification checks both ACK'd durability and mid-INFLIGHT safety.
+            let b0_name = "b-000.sqlite";
+            let b0_path = backups_dir.join(b0_name);
+            if !emit_backup(&engine, &mut oracle, &mut event_seq, &b0_path, b0_name)? {
+                return Err(format!("backup_safe_export baseline backup failed at {b0_name}"));
+            }
+            let e0_name = "e-000.sqlite";
+            let e0_path = exports_dir.join(e0_name);
+            let m0_path = exports_dir.join(format!("{e0_name}.manifest.json"));
+            if !emit_safe_export(
+                &engine,
+                &mut oracle,
+                &mut event_seq,
+                &e0_path,
+                &m0_path,
+                e0_name,
+                None,
+                None,
+                0,
+            )? {
+                return Err(format!("backup_safe_export baseline safe_export failed at {e0_name}"));
+            }
 
+            // Sustained back-to-back targeted safe_export / backup loop with READY_FOR_CUT
+            // emitted immediately inside step 1's INFLIGHT safe_export and zero inter-op sleep.
             for step in 1..=total {
-                let record_num = seed_count + step;
-                if !emit_write_or_actuate(
-                    &engine,
-                    &mut oracle,
-                    &mut event_seq,
-                    record_num,
-                    args.scenario,
-                    pad_bytes,
-                    step % 3 == 0,
-                )? {
-                    return Err(format!("backup_safe_export loop write failed at {record_num}"));
-                }
-                let b_name = format!("b-{step:03}.sqlite");
-                let b_path = backups_dir.join(&b_name);
-                if !emit_backup(&engine, &mut oracle, &mut event_seq, &b_path, &b_name)? {
-                    return Err(format!("backup_safe_export backup failed at {b_name}"));
-                }
                 let e_name = format!("e-{step:03}.sqlite");
                 let e_path = exports_dir.join(&e_name);
                 let m_path = exports_dir.join(format!("{e_name}.manifest.json"));
+                let ready = if step == 1 { Some("backup_safe_export") } else { None };
                 if !emit_safe_export(
                     &engine,
                     &mut oracle,
@@ -1591,92 +1665,214 @@ fn run_scenario(args: &RunArgs) -> Result<(), String> {
                     &e_path,
                     &m_path,
                     &e_name,
+                    ready,
+                    args.wait_signal_file.as_deref(),
+                    args.wait_timeout_secs,
                 )? {
                     return Err(format!("backup_safe_export safe_export failed at {e_name}"));
+                }
+                let b_name = format!("b-{step:03}.sqlite");
+                let b_path = backups_dir.join(&b_name);
+                if !emit_backup(&engine, &mut oracle, &mut event_seq, &b_path, &b_name)? {
+                    return Err(format!("backup_safe_export backup failed at {b_name}"));
                 }
                 maybe_pace(args.step_delay_ms);
             }
         }
         Scenario::PostDrainCkptRo => {
             let total = count.max(4);
-            let pad_bytes = if total >= 16 { 8_192 } else { 512 };
             let seed_count = 4_u64;
-            for r in 1..=seed_count {
+            let mut next_record_num = 1_u64;
+            for _ in 0..seed_count {
                 if !emit_write_or_actuate(
                     &engine,
                     &mut oracle,
                     &mut event_seq,
-                    r,
+                    next_record_num,
                     args.scenario,
-                    pad_bytes,
+                    512,
                     false,
                 )? {
-                    return Err(format!("post_drain_ckpt_ro seed write failed at {r}"));
+                    return Err(format!(
+                        "post_drain_ckpt_ro seed write failed at {next_record_num}"
+                    ));
                 }
+                next_record_num += 1;
             }
-            let mut ro_engine = open_readonly_engine(&args.db, &args.scope)?;
-
-            oracle.emit(&format!("READY_FOR_CUT post_drain_ckpt_ro {event_seq}"))?;
-            wait_for_signal_file(args.wait_signal_file.as_deref(), args.wait_timeout_secs)?;
-
+            let ro_engine = open_readonly_engine(&args.db, &args.scope)?;
             let view = ReadView::default();
-            for step in 1..=total {
-                let record_num = seed_count + step;
+
+            // Phase 1 (P2-08): Hold a pinned WAL reader snapshot while writing > 1,000 WAL
+            // frames (> 4.5 MiB) so wal_autocheckpoint cannot rewind `-wal`. Execute one pinned
+            // drain (proving passive_delta > 0 && restart_delta == 0), drop the pin, then execute
+            // one unpinned drain (proving restart_delta > 0) BEFORE READY_FOR_CUT.
+            let pin_conn = Connection::open_with_flags(&args.db, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|e| format!("post_drain_ckpt_ro open WAL pin failed: {e}"))?;
+            pin_conn
+                .execute_batch("BEGIN DEFERRED;")
+                .map_err(|e| format!("post_drain_ckpt_ro BEGIN DEFERRED failed: {e}"))?;
+            let _pin_cnt: i64 = pin_conn
+                .query_row("SELECT count(*) FROM canonical_nodes", [], |r| r.get(0))
+                .map_err(|e| format!("post_drain_ckpt_ro WAL pin query failed: {e}"))?;
+
+            const PHASE1_WAL_TARGET_BYTES: u64 = 5_000_000;
+            for _ in 0..32_u64 {
                 if !emit_write_or_actuate(
                     &engine,
                     &mut oracle,
                     &mut event_seq,
-                    record_num,
+                    next_record_num,
                     args.scenario,
-                    pad_bytes,
-                    step % 3 == 0,
+                    160_000,
+                    next_record_num.is_multiple_of(5),
                 )? {
-                    return Err(format!("post_drain_ckpt_ro write failed at {record_num}"));
+                    return Err(format!(
+                        "post_drain_ckpt_ro phase1 WAL growth write failed at {next_record_num}"
+                    ));
                 }
-                let probe_id = format!("{}-a", base_id_for_record(record_num));
-                if step % 2 == 1 {
-                    // Hold an active SQLite WAL read snapshot + frozen RO context across drain
-                    // to exercise the PASSIVE checkpoint path while RO reader is pinned.
-                    let pin_conn =
-                        Connection::open_with_flags(&args.db, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                            .map_err(|e| format!("post_drain_ckpt_ro open WAL pin failed: {e}"))?;
-                    pin_conn
-                        .execute_batch("BEGIN DEFERRED;")
-                        .map_err(|e| format!("post_drain_ckpt_ro BEGIN DEFERRED failed: {e}"))?;
-                    let _cnt: i64 = pin_conn
-                        .query_row("SELECT count(*) FROM canonical_nodes", [], |r| r.get(0))
-                        .map_err(|e| format!("post_drain_ckpt_ro WAL pin query failed: {e}"))?;
-                    let read_ctx = ReadContextV1::new(ReadView::default(), SearchFilter::default())
-                        .map_err(|e| {
-                            format!("post_drain_ckpt_ro build ReadContextV1 failed: {e}")
-                        })?;
-                    let _frozen = ro_engine
-                        .freeze_read_context(&read_ctx)
-                        .map_err(|e| format!("post_drain_ckpt_ro freeze failed: {e}"))?;
-                    let _ = ro_engine
-                        .read_get(&probe_id, &view)
-                        .map_err(|e| format!("post_drain_ckpt_ro RO read_get failed: {e}"))?;
-                    if !emit_drain(&engine, &mut oracle, &mut event_seq, "passive")? {
-                        return Err(format!("post_drain_ckpt_ro passive drain failed at {step}"));
+                next_record_num += 1;
+                let wal_len = fs::metadata(wal_file_path(&args.db)).map(|m| m.len()).unwrap_or(0);
+                if wal_len >= PHASE1_WAL_TARGET_BYTES {
+                    break;
+                }
+            }
+            let phase1_wal = fs::metadata(wal_file_path(&args.db)).map(|m| m.len()).unwrap_or(0);
+            if phase1_wal < 4_300_000 {
+                return Err(format!(
+                    "post_drain_ckpt_ro expected > 1000 WAL frames (>= 4.3 MiB) under pin, got {phase1_wal} bytes"
+                ));
+            }
+            let read_ctx = ReadContextV1::new(ReadView::default(), SearchFilter::default())
+                .map_err(|e| format!("post_drain_ckpt_ro build ReadContextV1 failed: {e}"))?;
+            let _frozen = ro_engine
+                .freeze_read_context(&read_ctx)
+                .map_err(|e| format!("post_drain_ckpt_ro freeze failed: {e}"))?;
+            let probe_id = format!("{}-a", base_id_for_record(next_record_num - 1));
+            let _ = ro_engine
+                .read_get(&probe_id, &view)
+                .map_err(|e| format!("post_drain_ckpt_ro RO read_get failed: {e}"))?;
+
+            let Some((p_delta, r_delta, _, _)) = emit_drain_with_ckpt_stats(
+                &engine,
+                &args.db,
+                &mut oracle,
+                &mut event_seq,
+                "passive",
+                5_000,
+                None,
+                None,
+                0,
+            )?
+            else {
+                return Err("post_drain_ckpt_ro pinned passive drain failed".to_string());
+            };
+            if p_delta == 0 || r_delta != 0 {
+                return Err(format!(
+                    "post_drain_ckpt_ro pinned drain expected passive_delta>0 && restart_delta==0, got passive={p_delta} restart={r_delta}"
+                ));
+            }
+
+            pin_conn
+                .execute_batch("COMMIT;")
+                .map_err(|e| format!("post_drain_ckpt_ro pin COMMIT failed: {e}"))?;
+            drop(pin_conn);
+
+            let Some((unpinned_p, unpinned_r, _, _)) = emit_drain_with_ckpt_stats(
+                &engine,
+                &args.db,
+                &mut oracle,
+                &mut event_seq,
+                "restart",
+                5_000,
+                None,
+                None,
+                0,
+            )?
+            else {
+                return Err("post_drain_ckpt_ro unpinned restart drain failed".to_string());
+            };
+            if unpinned_p == 0 || unpinned_r == 0 {
+                return Err(format!(
+                    "post_drain_ckpt_ro unpinned drain expected passive_delta>0 && restart_delta>0, got passive={unpinned_p} restart={unpinned_r}"
+                ));
+            }
+
+            // Phase 2: Accumulate a fresh dirty WAL under a pin (large ~16 MiB batch for KVM
+            // so post-drain PASSIVE+RESTART checkpoint runs substantial real disk I/O), drop the
+            // pin, and emit READY_FOR_CUT right after INFLIGHT `drain` so QMP quit deterministically
+            // cuts power mid-`drain`.
+            let pin2 = Connection::open_with_flags(&args.db, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|e| format!("post_drain_ckpt_ro open phase2 WAL pin failed: {e}"))?;
+            pin2.execute_batch("BEGIN DEFERRED;")
+                .map_err(|e| format!("post_drain_ckpt_ro phase2 BEGIN DEFERRED failed: {e}"))?;
+            let _pin2_cnt: i64 = pin2
+                .query_row("SELECT count(*) FROM canonical_nodes", [], |r| r.get(0))
+                .map_err(|e| format!("post_drain_ckpt_ro phase2 WAL pin query failed: {e}"))?;
+
+            if total >= 16 {
+                const PHASE2_WAL_TARGET_BYTES: u64 = 16_000_000;
+                for _ in 0..64_u64 {
+                    if !emit_write_or_actuate(
+                        &engine,
+                        &mut oracle,
+                        &mut event_seq,
+                        next_record_num,
+                        args.scenario,
+                        160_000,
+                        false,
+                    )? {
+                        return Err(format!(
+                            "post_drain_ckpt_ro phase2 write failed at {next_record_num}"
+                        ));
                     }
-                    let _ = pin_conn.execute_batch("COMMIT;");
-                    drop(pin_conn);
-                } else {
-                    // No pinned snapshot across drain to exercise unpinned RESTART checkpoint.
-                    let _ = ro_engine
-                        .read_get(&probe_id, &view)
-                        .map_err(|e| format!("post_drain_ckpt_ro RO read_get failed: {e}"))?;
-                    if !emit_drain(&engine, &mut oracle, &mut event_seq, "restart")? {
-                        return Err(format!("post_drain_ckpt_ro restart drain failed at {step}"));
-                    }
-                    if step % 4 == 0 {
-                        ro_engine
-                            .close()
-                            .map_err(|e| format!("post_drain_ckpt_ro RO close failed: {e}"))?;
-                        ro_engine = open_readonly_engine(&args.db, &args.scope)?;
+                    next_record_num += 1;
+                    let wal_len =
+                        fs::metadata(wal_file_path(&args.db)).map(|m| m.len()).unwrap_or(0);
+                    if wal_len >= PHASE2_WAL_TARGET_BYTES {
+                        break;
                     }
                 }
-                maybe_pace(args.step_delay_ms);
+            } else {
+                for _ in 0..2_u64 {
+                    if !emit_write_or_actuate(
+                        &engine,
+                        &mut oracle,
+                        &mut event_seq,
+                        next_record_num,
+                        args.scenario,
+                        512,
+                        false,
+                    )? {
+                        return Err(format!(
+                            "post_drain_ckpt_ro phase2 small write failed at {next_record_num}"
+                        ));
+                    }
+                    next_record_num += 1;
+                }
+            }
+            pin2.execute_batch("COMMIT;")
+                .map_err(|e| format!("post_drain_ckpt_ro phase2 pin COMMIT failed: {e}"))?;
+            drop(pin2);
+
+            let latest_id = format!("{}-a", base_id_for_record(next_record_num - 1));
+            let _ = ro_engine
+                .read_get(&latest_id, &view)
+                .map_err(|e| format!("post_drain_ckpt_ro phase2 RO read_get failed: {e}"))?;
+
+            if emit_drain_with_ckpt_stats(
+                &engine,
+                &args.db,
+                &mut oracle,
+                &mut event_seq,
+                "restart_cut",
+                10_000,
+                Some("post_drain_ckpt_ro"),
+                args.wait_signal_file.as_deref(),
+                args.wait_timeout_secs,
+            )?
+            .is_none()
+            {
+                return Err("post_drain_ckpt_ro cut-window drain failed".to_string());
             }
             let _ = ro_engine.close();
         }
@@ -1731,8 +1927,35 @@ fn parse_oracle_log(raw: &str) -> Result<OracleTimeline, String> {
             ["SESSION_START", _, _, _]
             | ["READY_FOR_CUT", _, _]
             | ["READY_FOR_CUT", _]
-            | ["SCENARIO_COMPLETE", _, _]
             | ["WAL_BYTES", _] => {}
+            ["SCENARIO_COMPLETE", _, _] => {
+                timeline.scenario_complete = true;
+            }
+            ["CKPT_STATS", raw_seq, label, raw_p, raw_r, raw_wb, raw_wa] => {
+                let seq = raw_seq
+                    .parse::<u64>()
+                    .map_err(|e| format!("invalid CKPT_STATS seq '{raw_seq}': {e}"))?;
+                let passive_delta = raw_p
+                    .parse::<u64>()
+                    .map_err(|e| format!("invalid CKPT_STATS passive_delta '{raw_p}': {e}"))?;
+                let restart_delta = raw_r
+                    .parse::<u64>()
+                    .map_err(|e| format!("invalid CKPT_STATS restart_delta '{raw_r}': {e}"))?;
+                let wal_bytes_before = raw_wb
+                    .parse::<u64>()
+                    .map_err(|e| format!("invalid CKPT_STATS wal_bytes_before '{raw_wb}': {e}"))?;
+                let wal_bytes_after = raw_wa
+                    .parse::<u64>()
+                    .map_err(|e| format!("invalid CKPT_STATS wal_bytes_after '{raw_wa}': {e}"))?;
+                timeline.ckpt_stats.push(CkptStatsEvent {
+                    seq,
+                    label: (*label).to_string(),
+                    passive_delta,
+                    restart_delta,
+                    wal_bytes_before,
+                    wal_bytes_after,
+                });
+            }
             ["BASELINE", raw_seq] => {
                 let b = raw_seq
                     .parse::<u64>()
@@ -2037,6 +2260,48 @@ fn verify_state_against_oracle(
     }
 
     Ok(PrefixMatch { matched_prefix_index, last_acked_index, max_inflight_index })
+}
+
+fn verify_inflight_cut_contract(
+    scenario: Scenario,
+    timeline: &OracleTimeline,
+    require_inflight_cut: bool,
+) -> Result<Option<String>, String> {
+    let interrupted = timeline.interrupted_inflight_op();
+    if require_inflight_cut {
+        if timeline.scenario_complete {
+            return Err(format!(
+                "{} expected genuine mid-INFLIGHT cut before SCENARIO_COMPLETE, but oracle recorded SCENARIO_COMPLETE",
+                scenario.as_str()
+            ));
+        }
+        let max_inflight = timeline.events.len();
+        let last_acked = timeline.last_acked_index();
+        if max_inflight <= last_acked {
+            return Err(format!(
+                "{} expected genuine mid-INFLIGHT cut (max_inflight_index > last_acked_index), got max_inflight={max_inflight} last_acked={last_acked}",
+                scenario.as_str()
+            ));
+        }
+        let op_ok = match scenario {
+            Scenario::BackupSafeExport => {
+                matches!(interrupted, Some(OpKind::Backup | OpKind::SafeExport))
+            }
+            Scenario::PostDrainCkptRo => matches!(interrupted, Some(OpKind::Drain)),
+            Scenario::LitestreamExplicitTruncate => {
+                matches!(interrupted, Some(OpKind::ExplicitCompleteErasure))
+            }
+            _ => interrupted.is_some(),
+        };
+        if !op_ok {
+            return Err(format!(
+                "{} expected interrupted INFLIGHT op to be scenario target op, got {:?}",
+                scenario.as_str(),
+                interrupted.map(OpKind::as_str)
+            ));
+        }
+    }
+    Ok(interrupted.map(|op| op.as_str().to_string()))
 }
 
 fn verify_migrate_cut(args: &VerifyArgs) -> Result<VerifySummary, String> {
@@ -2488,6 +2753,11 @@ fn verify_migrate_cut(args: &VerifyArgs) -> Result<VerifySummary, String> {
         integrity_check: "ok".to_string(),
         data_plane_findings: dpi.findings.len(),
         post_recovery_write_ok: true,
+        interrupted_inflight_op: timeline
+            .interrupted_inflight_op()
+            .map(|op| op.as_str().to_string()),
+        ckpt_passive_delta_total: None,
+        ckpt_restart_delta_total: None,
         error: None,
     })
 }
@@ -2622,6 +2892,8 @@ fn verify_litestream_explicit_truncate(args: &VerifyArgs) -> Result<VerifySummar
     let raw_oracle = fs::read_to_string(&args.oracle_log)
         .map_err(|e| format!("read oracle log {}: {e}", args.oracle_log.display()))?;
     let timeline = parse_oracle_log(&raw_oracle)?;
+    let interrupted_inflight_op =
+        verify_inflight_cut_contract(args.scenario, &timeline, args.require_inflight_cut)?;
     let survivor_count = timeline.survivor_count.ok_or_else(|| {
         "litestream_explicit_truncate oracle log missing SURVIVOR_COUNT".to_string()
     })?;
@@ -2838,6 +3110,9 @@ fn verify_litestream_explicit_truncate(args: &VerifyArgs) -> Result<VerifySummar
         integrity_check: "ok".to_string(),
         data_plane_findings: dpi.findings.len(),
         post_recovery_write_ok,
+        interrupted_inflight_op,
+        ckpt_passive_delta_total: None,
+        ckpt_restart_delta_total: None,
         error: None,
     })
 }
@@ -2859,6 +3134,22 @@ fn verify_database(args: &VerifyArgs) -> Result<VerifySummary, String> {
     let raw_oracle = fs::read_to_string(&args.oracle_log)
         .map_err(|e| format!("read oracle log {}: {e}", args.oracle_log.display()))?;
     let timeline = parse_oracle_log(&raw_oracle)?;
+    let interrupted_inflight_op =
+        verify_inflight_cut_contract(args.scenario, &timeline, args.require_inflight_cut)?;
+    let (ckpt_passive_delta_total, ckpt_restart_delta_total) = if args.scenario
+        == Scenario::PostDrainCkptRo
+    {
+        let passive_total = timeline.total_ckpt_passive_delta();
+        let restart_total = timeline.total_ckpt_restart_delta();
+        if passive_total == 0 || restart_total == 0 {
+            return Err(format!(
+                    "post_drain_ckpt_ro requires real PASSIVE and RESTART checkpoint execution in CKPT_STATS (passive_delta_total={passive_total}, restart_delta_total={restart_total})"
+                ));
+        }
+        (Some(passive_total), Some(restart_total))
+    } else {
+        (None, None)
+    };
     let prev_timeline = match &args.prev_oracle_log {
         Some(path) => {
             let raw_prev = fs::read_to_string(path)
@@ -3034,6 +3325,9 @@ fn verify_database(args: &VerifyArgs) -> Result<VerifySummary, String> {
         integrity_check: "ok".to_string(),
         data_plane_findings: dpi.findings.len(),
         post_recovery_write_ok,
+        interrupted_inflight_op,
+        ckpt_passive_delta_total,
+        ckpt_restart_delta_total,
         error: None,
     })
 }
@@ -3136,6 +3430,7 @@ fn parse_verify_args(args: &[String]) -> Result<VerifyArgs, String> {
     let mut allow_drop_writes_rollback = false;
     let mut skip_post_write = false;
     let mut backup_dir: Option<PathBuf> = None;
+    let mut require_inflight_cut = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -3159,6 +3454,7 @@ fn parse_verify_args(args: &[String]) -> Result<VerifyArgs, String> {
             "--backup-dir" => {
                 backup_dir = Some(PathBuf::from(next_arg(args, &mut i, "--backup-dir")?));
             }
+            "--require-inflight-cut" => require_inflight_cut = true,
             other => return Err(format!("unknown verify flag: {other}")),
         }
         i += 1;
@@ -3174,13 +3470,14 @@ fn parse_verify_args(args: &[String]) -> Result<VerifyArgs, String> {
         allow_drop_writes_rollback,
         skip_post_write,
         backup_dir,
+        require_inflight_cut,
     })
 }
 
 fn usage() -> &'static str {
     "Usage:\n  \
      fathomdb-dmflakey-harness run --db <path> --sync-mode <normal|full> --scenario <active_commit|wal_accum|checkpoint_erasure|reopen_replay|erasure_lock_fault|error_writes_full|migrate_cut|backup_safe_export|post_drain_ckpt_ro|litestream_explicit_truncate> --oracle-device <path|stdout> [--count N] [--scope NAME] [--step-delay-ms MS] [--wait-signal-file PATH] [--wait-timeout-secs SECS] [--hold-after-ms MS] [--keep-lock-on-exit] [--source-fixture PATH] [--backup-dir PATH]\n  \
-     fathomdb-dmflakey-harness verify --db <path> --sync-mode <normal|full> --scenario <name> --oracle-log <path> [--prev-oracle-log PATH] [--scope NAME] [--allow-drop-writes-rollback] [--skip-post-write] [--backup-dir PATH]"
+     fathomdb-dmflakey-harness verify --db <path> --sync-mode <normal|full> --scenario <name> --oracle-log <path> [--prev-oracle-log PATH] [--scope NAME] [--allow-drop-writes-rollback] [--skip-post-write] [--backup-dir PATH] [--require-inflight-cut]"
 }
 
 fn main() -> ExitCode {
@@ -3229,6 +3526,9 @@ fn main() -> ExitCode {
                         integrity_check: "failed".to_string(),
                         data_plane_findings: 0,
                         post_recovery_write_ok: false,
+                        interrupted_inflight_op: None,
+                        ckpt_passive_delta_total: None,
+                        ckpt_restart_delta_total: None,
                         error: Some(err.clone()),
                     };
                     let json = serde_json::to_string(&failed)
@@ -3567,6 +3867,7 @@ ERROR_WRITES_OBSERVED 0 1
                     allow_drop_writes_rollback: false,
                     skip_post_write: false,
                     backup_dir: None,
+                    require_inflight_cut: false,
                 };
                 let summary = verify_database(&verify_args).unwrap_or_else(|e| {
                     panic!("verify {scenario:?} ({sync_mode:?}) failed: {e}");
@@ -3636,6 +3937,7 @@ ERROR_WRITES_OBSERVED 0 1
             allow_drop_writes_rollback: false,
             skip_post_write: false,
             backup_dir: None,
+            require_inflight_cut: false,
         })
         .expect("verify reopen_replay");
         assert!(summary.ok);
@@ -3677,6 +3979,7 @@ ERROR_WRITES_OBSERVED 0 1
             allow_drop_writes_rollback: false,
             skip_post_write: true,
             backup_dir: None,
+            require_inflight_cut: false,
         })
         .expect_err("erasure_lock_fault verify must fail closed when stale .lock is absent");
         assert!(
@@ -3823,6 +4126,7 @@ INFLIGHT 3 erase_source src-dmf-000002
                 allow_drop_writes_rollback: false,
                 skip_post_write: true,
                 backup_dir: Some(backup_dir),
+                require_inflight_cut: false,
             })
             .expect("verify migrate_cut Outcome B v39");
             assert!(summary.ok);
@@ -3861,6 +4165,7 @@ INFLIGHT 3 erase_source src-dmf-000002
                 allow_drop_writes_rollback: true,
                 skip_post_write: true,
                 backup_dir: Some(backup_dir),
+                require_inflight_cut: false,
             })
             .expect("verify migrate_cut Outcome A rollback + resume");
             assert!(summary.ok);
@@ -3898,6 +4203,7 @@ INFLIGHT 3 erase_source src-dmf-000002
                 allow_drop_writes_rollback: false,
                 skip_post_write: true,
                 backup_dir: Some(backup_dir),
+                require_inflight_cut: false,
             })
             .expect_err("lost SyncMode::Full migrate ACK must fail closed");
             assert!(err.contains("LOST ACK-recorded migrate_step"), "unexpected err: {err}");
@@ -3937,6 +4243,7 @@ INFLIGHT 3 erase_source src-dmf-000002
                 allow_drop_writes_rollback: false,
                 skip_post_write: false,
                 backup_dir: None,
+                require_inflight_cut: false,
             })
             .unwrap_or_else(|e| panic!("verify {scenario:?} failed: {e}"));
             assert!(summary.ok, "summary must be ok: {summary:?}");
@@ -3980,6 +4287,7 @@ INFLIGHT 3 erase_source src-dmf-000002
                 allow_drop_writes_rollback: false,
                 skip_post_write: false,
                 backup_dir: None,
+                require_inflight_cut: false,
             })
             .expect("verify litestream_explicit_truncate Outcome B");
             assert!(summary.ok);
@@ -4084,6 +4392,7 @@ INFLIGHT 3 erase_source src-dmf-000002
                 allow_drop_writes_rollback: false,
                 skip_post_write: false,
                 backup_dir: None,
+                require_inflight_cut: false,
             })
             .expect("verify litestream_explicit_truncate Outcome A resume");
             assert!(summary.ok);
@@ -4091,5 +4400,181 @@ INFLIGHT 3 erase_source src-dmf-000002
             assert_eq!(summary.active_nodes, 8);
             assert_eq!(summary.data_plane_findings, 0);
         }
+    }
+
+    #[test]
+    fn p2_08_post_drain_ckpt_ro_emits_real_passive_and_restart_ckpt_stats_before_ready() {
+        let dir = TempDir::new().expect("tempdir");
+        let db = dir.path().join("fathom.db");
+        let oracle = dir.path().join("oracle.log");
+        run_scenario(&RunArgs {
+            db: db.clone(),
+            sync_mode: SyncMode::Full,
+            scenario: Scenario::PostDrainCkptRo,
+            oracle_device: oracle.to_string_lossy().into_owned(),
+            count: Some(4),
+            scope: DEFAULT_SCOPE.to_string(),
+            step_delay_ms: 0,
+            wait_signal_file: None,
+            wait_timeout_secs: 5,
+            hold_after_ms: 0,
+            keep_lock_on_exit: true,
+            source_fixture: None,
+            backup_dir: None,
+        })
+        .expect("run post_drain_ckpt_ro");
+
+        let raw = fs::read_to_string(&oracle).expect("read oracle");
+        let ready_pos = raw.find("READY_FOR_CUT post_drain_ckpt_ro").expect("READY_FOR_CUT marker");
+        let pre_cut = &raw[..ready_pos];
+        let mut passive_total: u64 = 0;
+        let mut restart_total: u64 = 0;
+        for line in pre_cut.lines() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if let ["CKPT_STATS", _seq, _label, p, r, _wb, _wa] = parts.as_slice() {
+                passive_total += p.parse::<u64>().expect("passive delta");
+                restart_total += r.parse::<u64>().expect("restart delta");
+            }
+        }
+        assert!(passive_total > 0, "expected real passive_delta > 0 before READY_FOR_CUT:\n{raw}");
+        assert!(restart_total > 0, "expected real restart_delta > 0 before READY_FOR_CUT:\n{raw}");
+
+        let summary = verify_database(&VerifyArgs {
+            db,
+            sync_mode: SyncMode::Full,
+            scenario: Scenario::PostDrainCkptRo,
+            oracle_log: oracle,
+            prev_oracle_log: None,
+            scope: DEFAULT_SCOPE.to_string(),
+            allow_drop_writes_rollback: false,
+            skip_post_write: true,
+            backup_dir: None,
+            require_inflight_cut: false,
+        })
+        .expect("verify post_drain_ckpt_ro");
+        assert!(summary.ckpt_passive_delta_total.unwrap_or(0) > 0);
+        assert!(summary.ckpt_restart_delta_total.unwrap_or(0) > 0);
+    }
+
+    #[test]
+    fn p2_08_verify_enforces_ckpt_stats_and_require_inflight_cut_contract() {
+        // 1. Genuine mid-INFLIGHT targeted cuts pass for all 3 0.8.38 scenarios.
+        let backup_inflight = parse_oracle_log(
+            "SESSION_START backup_safe_export full tenant-flakey\n\
+             INFLIGHT 1 write dmf-000001\n\
+             ACK 1 2 write dmf-000001\n\
+             INFLIGHT 2 safe_export e-001.sqlite\n\
+             READY_FOR_CUT backup_safe_export 2\n",
+        )
+        .expect("parse backup inflight");
+        assert_eq!(
+            verify_inflight_cut_contract(Scenario::BackupSafeExport, &backup_inflight, true)
+                .expect("backup mid-INFLIGHT must pass"),
+            Some("safe_export".to_string())
+        );
+
+        let drain_inflight = parse_oracle_log(
+            "SESSION_START post_drain_ckpt_ro full tenant-flakey\n\
+             INFLIGHT 1 drain passive\n\
+             CKPT_STATS 1 passive 1 0 5200000 5200000\n\
+             ACK 1 0 drain passive\n\
+             INFLIGHT 2 drain restart\n\
+             CKPT_STATS 2 restart 1 1 5200000 0\n\
+             ACK 2 0 drain restart\n\
+             INFLIGHT 3 drain restart_cut\n\
+             READY_FOR_CUT post_drain_ckpt_ro 3\n",
+        )
+        .expect("parse drain inflight");
+        assert_eq!(
+            verify_inflight_cut_contract(Scenario::PostDrainCkptRo, &drain_inflight, true)
+                .expect("drain mid-INFLIGHT must pass"),
+            Some("drain".to_string())
+        );
+        assert_eq!(drain_inflight.total_ckpt_passive_delta(), 2);
+        assert_eq!(drain_inflight.total_ckpt_restart_delta(), 1);
+
+        let litestream_inflight = parse_oracle_log(
+            "SESSION_START litestream_explicit_truncate full tenant-flakey\n\
+             SURVIVOR_COUNT 8\n\
+             INFLIGHT 1 explicit_complete_erasure t1\n\
+             ACK 1 0 explicit_complete_erasure t1\n\
+             INFLIGHT 2 explicit_complete_erasure t2\n\
+             READY_FOR_CUT litestream_explicit_truncate 2\n",
+        )
+        .expect("parse litestream inflight");
+        assert_eq!(
+            verify_inflight_cut_contract(
+                Scenario::LitestreamExplicitTruncate,
+                &litestream_inflight,
+                true
+            )
+            .expect("litestream mid-INFLIGHT must pass"),
+            Some("explicit_complete_erasure".to_string())
+        );
+
+        // 2. Non-mid-INFLIGHT (all ACK'd), SCENARIO_COMPLETE, or wrong-op INFLIGHT MUST FAIL.
+        let between_ops = parse_oracle_log(
+            "SESSION_START backup_safe_export full tenant-flakey\n\
+             INFLIGHT 1 safe_export e-001.sqlite\n\
+             ACK 1 0 safe_export e-001.sqlite\n",
+        )
+        .expect("parse between ops");
+        assert!(
+            verify_inflight_cut_contract(Scenario::BackupSafeExport, &between_ops, true).is_err(),
+            "cut between ACK and INFLIGHT must fail --require-inflight-cut"
+        );
+
+        let wrong_op = parse_oracle_log(
+            "SESSION_START post_drain_ckpt_ro full tenant-flakey\n\
+             INFLIGHT 1 write dmf-000001\n",
+        )
+        .expect("parse wrong op");
+        assert!(
+            verify_inflight_cut_contract(Scenario::PostDrainCkptRo, &wrong_op, true).is_err(),
+            "mid-INFLIGHT write instead of drain must fail --require-inflight-cut"
+        );
+
+        let completed = parse_oracle_log(
+            "SESSION_START post_drain_ckpt_ro full tenant-flakey\n\
+             INFLIGHT 1 drain restart_cut\n\
+             SCENARIO_COMPLETE post_drain_ckpt_ro 1\n",
+        )
+        .expect("parse completed");
+        assert!(
+            verify_inflight_cut_contract(Scenario::PostDrainCkptRo, &completed, true).is_err(),
+            "SCENARIO_COMPLETE must fail --require-inflight-cut"
+        );
+
+        // 3. PostDrainCkptRo verify MUST fail closed when restart_delta == 0.
+        let dir = TempDir::new().expect("tempdir");
+        let db = dir.path().join("fathom.db");
+        let eng = open_engine(&db, SyncMode::Full, DEFAULT_SCOPE, true).expect("open");
+        eng.close().expect("close");
+        let oracle_no_restart = dir.path().join("no-restart.log");
+        fs::write(
+            &oracle_no_restart,
+            "SESSION_START post_drain_ckpt_ro full tenant-flakey\n\
+             INFLIGHT 1 drain passive\n\
+             CKPT_STATS 1 passive 1 0 1000 1000\n\
+             ACK 1 0 drain passive\n",
+        )
+        .expect("write log");
+        let err = verify_database(&VerifyArgs {
+            db,
+            sync_mode: SyncMode::Full,
+            scenario: Scenario::PostDrainCkptRo,
+            oracle_log: oracle_no_restart,
+            prev_oracle_log: None,
+            scope: DEFAULT_SCOPE.to_string(),
+            allow_drop_writes_rollback: false,
+            skip_post_write: true,
+            backup_dir: None,
+            require_inflight_cut: false,
+        })
+        .expect_err("zero restart_delta must fail closed");
+        assert!(
+            err.contains("requires real PASSIVE and RESTART checkpoint execution"),
+            "unexpected err: {err}"
+        );
     }
 }

@@ -7,6 +7,7 @@ publish = false
 
 [features]
 default = []
+dmflakey-test-hooks = ["fathomdb-engine/test-hooks"]
 tc5-benchmark = [
     "fathomdb-engine/tc5-benchmark",
     "dep:fathomdb-embedder",
@@ -42,3 +43,4 @@ required-features = ["tc5-benchmark"]
 [[bin]]
 name = "fathomdb-dmflakey-harness"
 path = "src/bin/fathomdb-dmflakey-harness.rs"
+required-features = ["dmflakey-test-hooks"]

@@ -53,12 +53,17 @@ cargo build -p fathomdb-inspector --features cached-cpu --locked --offline
 ./target/debug/fathomdb-inspector /absolute/path/to/existing.sqlite
 ```
 
-Launch without a path to select one in the UI. Stop external writers first.
-Inspector owns an ordinary Engine session; allowed startup, background work
-and shutdown can change product files. Initial nonempty WAL/journal, unsupported
-schema or encoding, missing lock, held ownership and incompatible layout/profile
-are actionable refusals. Preserve the original files and sidecars; Inspector
-provides no migration, recovery or repair control.
+Launch without a path to select one in the UI. Inspector opens a read-only
+Engine session (`Engine::open_readonly`, acquiring a shared `<db>.rlock` on
+writable directories or gated `immutable=1` on `0555` read-only directories)
+and coexists live alongside an active writer or peer readers without mutating
+database rows. Corrupt or non-empty rollback journals, non-empty WALs inside
+read-only directories, unsupported schema or encoding, symlink/non-regular
+sidecars, exclusive offline maintenance locks, and incompatible layout/profile
+are actionable refusals. Offline **Export Archive (v2)** requires exclusive
+access and refuses with `locked` while an external writer or peer reader is
+active; live **Backup DB** works concurrently. Preserve the original files and
+sidecars; Inspector provides no migration, recovery or repair control.
 
 The three independent launch flags are `--no-show-inactive`, `--show-erased`
 and `--show-payloads`. Defaults show retained inactive/history revisions and

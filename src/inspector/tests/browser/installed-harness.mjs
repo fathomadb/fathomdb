@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
+import {existsSync} from 'node:fs';
 import {mkdtemp,mkdir,cp,readdir,readFile,rm} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
 import {tmpdir} from 'node:os';
@@ -71,7 +72,7 @@ export async function installedWorkspace(action,fixture='linked',flags=[],nodes=
   const closeStart=performance.now();
   await cdp.send('Browser.close').catch(()=>page.close().catch(()=>{}));
   const result=await Promise.race([exited,delay(30000,undefined,{ref:false}).then(()=>{throw new Error('actual native window close deadline');})]);
-  assert.deepEqual(result,{code:0,signal:null},stderr);clearInterval(sample);await until(async()=>{if(sampling)return false;for(const [pid,start]of owned){const current=await identity(pid);if(current?.live&&current.start===start)return false;}return true;},Math.max(1,30000-(performance.now()-closeStart)));assert.ok(performance.now()-closeStart<30000);closed=true;boundedExecFileSync('flock',['--nonblock',`${db}.lock`,'true'],{},10000);
+  assert.deepEqual(result,{code:0,signal:null},stderr);clearInterval(sample);await until(async()=>{if(sampling)return false;for(const [pid,start]of owned){const current=await identity(pid);if(current?.live&&current.start===start)return false;}return true;},Math.max(1,30000-(performance.now()-closeStart)));assert.ok(performance.now()-closeStart<30000);closed=true;boundedExecFileSync('flock',['--nonblock',`${db}.lock`,'true'],{},10000);if(existsSync(`${db}.rlock`))boundedExecFileSync('flock',['--nonblock',`${db}.rlock`,'true'],{},10000);
   const retained=(await readdir(dir)).filter(n=>n.startsWith('fdi-'));assert.deepEqual(retained,[],'private native launch resources released');
   assert.deepEqual(external,[],'no external UI requests');
   console.log(JSON.stringify({qualification:'installed_native_window',fixture,build:JSON.parse(boundedExecFileSync(binary,['--build-description'],{encoding:'utf8',env:{}},15000)).build,native_window_closed:true,close_ms:performance.now()-closeStart,sample_ms:25,samples,attached_service_rss:attachedBaseline,service_sampled_peak_rss:servicePeak,browser_tree_sampled_peak_rss:browserRssPeak,total_tree_sampled_peak_rss:totalRssPeak,model_residency_conservative_upper_bound:servicePeak,owned_descendants_no_longer_live:true,browser_heap_growth:heapPeak-heapStart}));

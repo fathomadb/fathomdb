@@ -24,17 +24,20 @@ sha256sum --check SHA256SUMS
 
 Omit the database path to select it in the local UI. Close the application before
 removing only its owned extraction folder/archive; preserve databases and caches.
-Stop all external writers before attach. Inspector builds against
-FathomDB `0.8.37` Engine source (compiled schema `41`, bundled SQLite,
-`TABLE_MANIFEST`-backed table/column admission and Path A packed-vector
-shape validation) and admits closed Schema `41` databases; Schema `40`
-(`0.8.35`) and older or non-conforming layouts refuse cleanly without mutating
-the file. Normal owned Engine startup/background/shutdown can change files after
-admission.
-Missing/held lock, nonempty initial WAL/journal, unsupported schema/layout/encoding
-and corrupt input refuse. Preserve original files/sidecars; do not delete WAL or
-create a missing lock to force admission. There is no migration, recovery or
-repair control.
+Inspector attaches via a read-only Engine session (`Engine::open_readonly`)
+that coexists live alongside an active writer (acquiring a shared `<db>.rlock`
+on writable directories, or gated `immutable=1` on `0555` read-only
+directories) and builds against FathomDB `0.8.37` Engine source (compiled
+schema `41`, bundled SQLite, `TABLE_MANIFEST`-backed table/column admission
+and Path A packed-vector shape validation). Schema `40` (`0.8.35`) and older
+or non-conforming layouts refuse cleanly without mutating the file. Live
+**Backup DB** runs alongside active writers, while offline **Export Archive
+(v2)** requires exclusive access and refuses cleanly when a writer or peer
+reader is active.
+Exclusive offline locks, corrupt WALs, non-empty rollback journals, non-empty
+WALs in read-only directories, unsupported schema/layout/encoding and corrupt
+input refuse. Preserve original files/sidecars; do not delete WAL or lock
+files to force admission. There is no migration, recovery or repair control.
 
 ## Exact qualified environment
 

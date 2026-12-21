@@ -221,7 +221,13 @@ fn stored_vectors_obey_all_disclosure_combinations_and_fresh_queue_state() {
         })
         .unwrap();
     drop(c);
-    reader.session.engine().unwrap().withdraw_queued_erasure(&ticket).unwrap();
+    {
+        let writer =
+            fathomdb_engine::Engine::open_with_choice(&path, fathomdb_engine::EmbedderChoice::None)
+                .unwrap();
+        writer.engine.withdraw_queued_erasure(&ticket).unwrap();
+        writer.engine.close().unwrap();
+    }
     let vectors = dispatch(&mut reader, json!({"op":"vectors","handle":handle})).unwrap();
     assert_eq!(
         vectors["items"][0]["origin"]["targets"][0]["record"]["retained_erasure_pending"],
@@ -422,6 +428,21 @@ fn cached_cpu_candle013_serving_preserves_equal_body_records_reports_timeout_and
     opened.engine.drain(30_000).unwrap();
     opened.engine.close().unwrap();
 
+    // Second writable Default open establishes the Engine-owned 45-probe baseline and
+    // verdict cache before Inspector attaches strictly read-only.
+    let baseline = Engine::open_with_choice_and_config(
+        &path,
+        EmbedderChoice::Default,
+        EngineConfig {
+            scheduler_runtime_threads: Some(1),
+            embedder_pool_size: Some(1),
+            embedder_call_timeout_ms: Some(25_000),
+            ..EngineConfig::default()
+        },
+    )
+    .unwrap();
+    baseline.engine.close().unwrap();
+
     // 1. Reopen via Inspector cached-cpu session (exercises deferred vector_spans::capture
     //    + retain_matching_open_seed + Candle 0.13 CPU serving).
     let mut reader = Reader::new(Session::attach_mode(&path, Policy::default(), true).unwrap());
@@ -482,7 +503,7 @@ fn cached_cpu_candle013_serving_preserves_equal_body_records_reports_timeout_and
         Reader::new(Session::attach_mode(&path, Policy::default(), true).unwrap());
     timed_reader.session.engine.take().unwrap().close().unwrap();
     timed_reader.session.engine = Some(
-        Engine::open_with_choice_and_config(
+        Engine::open_readonly_with_choice_and_config(
             &path,
             EmbedderChoice::Default,
             EngineConfig {
@@ -495,9 +516,6 @@ fn cached_cpu_candle013_serving_preserves_equal_body_records_reports_timeout_and
         .unwrap()
         .engine,
     );
-    timed_reader.session.lock_fingerprint =
-        crate::admission::fingerprint(std::path::Path::new(&format!("{}.lock", path.display())))
-            .unwrap();
     let timed = dispatch(
         &mut timed_reader,
         json!({"op":"serving","query":"orbital telemetry calibration beacon","limit":10}),

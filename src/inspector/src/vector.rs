@@ -86,7 +86,7 @@ impl Reader {
             items.push(item);
         }
         Self::lexical_bounded(
-            json!({"status":if partial{"partial"}else{"complete"},"items":items,"context":Self::finished(context),"scope":{"origin":origin,"materialization":if items.is_empty(){"not_observed"}else{"observed"},"retrieval_eligibility":"not_evaluated","representation":"stored_uncentered_f32","policy":self.session.policy,"item_cap":200,"runtime":{"dense_query":if self.session.cached_cpu{"available"}else{"unavailable"},"device":if self.session.cached_cpu{Some("cpu")}else{None},"reason":if self.session.cached_cpu{"production_default_sealed_cache_cpu"}else{"no_qualified_cached_runtime"},"scope":"current_owned_engine_session"},"response_byte_cap":RESPONSE}}),
+            json!({"status":if partial{"partial"}else{"complete"},"items":items,"context":Self::finished(context),"scope":{"origin":origin,"materialization":if items.is_empty(){"not_observed"}else{"observed"},"retrieval_eligibility":"not_evaluated","representation":"stored_uncentered_f32","policy":self.session.policy,"item_cap":200,"runtime":{"dense_query":if self.session.cached_cpu{"available"}else{"unavailable"},"device":if self.session.cached_cpu{Some("cpu")}else{None},"reason":if self.session.cached_cpu{"production_default_sealed_cache_cpu"}else{"no_qualified_cached_runtime"},"scope":"current_readonly_engine_session"},"response_byte_cap":RESPONSE}}),
         )
     }
 }

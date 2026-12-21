@@ -12,3 +12,57 @@ export function epochUTC(value,unit='seconds') {
   if(ms>8640000000000000n||ms< -8640000000000000n)return null;
   return new Date(Number(ms)).toISOString();
 }
+
+/** Format a non-negative byte count using binary IEC units (B, KiB, MiB, GiB). */
+export function formatBytes(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return 'unknown';
+  if (n < 1024) return `${Math.trunc(n)} B`;
+  const units = ['KiB', 'MiB', 'GiB', 'TiB'];
+  let scaled = n / 1024;
+  let idx = 0;
+  while (scaled >= 1024 && idx + 1 < units.length) {
+    scaled /= 1024;
+    idx++;
+  }
+  return `${scaled.toFixed(1)} ${units[idx]}`;
+}
+
+/** Format the read-only attachment posture for the Database inventory view. */
+export function formatPosture(database) {
+  if (database?.immutable === true) {
+    return 'Read-only immutable';
+  }
+  return 'Read-only (coexists with active writer)';
+}
+
+/** Format WAL sidecar size, threshold, and growth warning for the Database inventory view. */
+export function formatWalHealth(database) {
+  const walExists = database?.wal_exists === true;
+  const walBytes = Number(database?.wal_bytes ?? 0);
+  const thresholdBytes = Number(database?.wal_warning_threshold_bytes ?? 64 * 1024 * 1024);
+  const warning = database?.wal_growth_warning === true;
+
+  if (!walExists) {
+    return {
+      summary: '0 B (no -wal sidecar)',
+      warning: false,
+      warningText: null,
+    };
+  }
+  if (walBytes === 0) {
+    return {
+      summary: '0 B (-wal present, empty)',
+      warning: false,
+      warningText: null,
+    };
+  }
+  const summary = `${formatBytes(walBytes)} (warning threshold: ${formatBytes(thresholdBytes)})`;
+  return {
+    summary,
+    warning,
+    warningText: warning
+      ? `WAL growth warning: -wal (${formatBytes(walBytes)}) reached or exceeded the ${formatBytes(thresholdBytes)} warning threshold. Check for stalled WAL checkpointing, a long-running reader, or a stalled external Litestream replicator.`
+      : null,
+  };
+}

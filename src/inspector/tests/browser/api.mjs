@@ -46,8 +46,12 @@ test("paired local service attaches the actual supervised Engine and reads exact
     }
     const attached = await api({ op: "attach", path: db });
     assert.equal(attached.status, "complete");
+    assert.equal(attached.mode, "readonly_engine");
     assert.ok(attached.attachment);
     const catalog = await api({ op: "catalog" });
+    assert.equal(catalog.database.mode, "readonly_engine");
+    assert.equal(catalog.database.is_readonly, true);
+    assert.equal(catalog.database.immutable, false);
     assert.equal(catalog.counts.node.revisions, "3");
     const page = await api({
       op: "page",

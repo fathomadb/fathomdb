@@ -372,7 +372,6 @@ impl OwnedWorker {
         let canon_dest = Path::new(
             prepared["destination"].as_str().ok_or_else(|| Failure::read("invalid_destination"))?,
         );
-        let lock_path = std::path::PathBuf::from(format!("{}.lock", db_path.display()));
         let check_fp = |p: &Path, dev_key: &str, ino_key: &str| -> bool {
             let Ok(meta) = std::fs::symlink_metadata(p) else {
                 return false;
@@ -383,9 +382,7 @@ impl OwnedWorker {
                 && prepared[ino_key].as_str().and_then(|v| v.parse::<u64>().ok())
                     == Some(meta.ino())
         };
-        let export_result = if !check_fp(db_path, "db_device", "db_inode")
-            || !check_fp(&lock_path, "lock_device", "lock_inode")
-        {
+        let export_result = if !check_fp(db_path, "db_device", "db_inode") {
             Err(Failure::read("attachment_expired"))
         } else {
             fathomdb_engine::export_logical_archive_v2(

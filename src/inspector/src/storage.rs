@@ -1360,7 +1360,8 @@ impl Reader {
                 })
             })
             .collect();
-        let result = json!({"status":if exact{"complete"}else{"partial"},"database":{"identity":self.session.database_id,"location":self.session.path,"schema":fathomdb_schema::SCHEMA_VERSION,"mode":"owned_engine","model_runtime":if self.session.cached_cpu{"available_cached_cpu"}else{"unavailable_no_model_loaded"},"model_support":if cfg!(feature="cached-cpu"){"compiled_cached_cpu"}else{"not_compiled"}},"context":Self::finished(context),"counts":counts,"scopes":scopes_list,"groups":groups,"collections":collections,"projections":projections,"scope":{"policy":self.session.policy,"active_scope":scope_filter,"scopes_complete":scopes_complete,"exact":exact,"examined":examined,"metadata_examined":metadata_examined,"work_deadline_millis":WORK_TIME.as_millis(),"time_capped":time_capped,"reason":if time_capped{Some("operation_work_deadline")}else if budget.partial{Some("shared_item_or_byte_cap")}else{None},"collections_complete":collections_complete,"projections_complete":projections_complete,"groups_complete":groups_complete,"returned_metadata_and_groups":budget.returned,"metadata_or_group_truncated":budget.partial||!collections_complete||!projections_complete||!groups_complete,"metadata_bytes_with_envelope_reserve":budget.bytes,"reserved_envelope_bytes":65536,"response_byte_cap":RESPONSE,"response_item_cap":200,"item_scope":"collection/declaration/group entries; fixed envelope and count facts separately bounded","row_cap":100000,"group_limit":200,"ordering":"declarations_then_class_keysets","observed_fields":"use bounded record tree; no exhaustive schema inference"}});
+        let engine_status = self.session.engine()?.status().map_err(|_| "storage")?;
+        let result = json!({"status":if exact{"complete"}else{"partial"},"database":{"identity":self.session.database_id,"location":self.session.path,"schema":fathomdb_schema::SCHEMA_VERSION,"mode":"readonly_engine","is_readonly":engine_status.is_readonly,"immutable":self.session.immutable,"wal_exists":engine_status.wal_exists,"wal_bytes":engine_status.wal_bytes,"wal_warning_threshold_bytes":engine_status.wal_warning_threshold_bytes,"wal_growth_warning":engine_status.wal_growth_warning,"model_runtime":if self.session.cached_cpu{"available_cached_cpu"}else{"unavailable_no_model_loaded"},"model_support":if cfg!(feature="cached-cpu"){"compiled_cached_cpu"}else{"not_compiled"}},"context":Self::finished(context),"counts":counts,"scopes":scopes_list,"groups":groups,"collections":collections,"projections":projections,"scope":{"policy":self.session.policy,"active_scope":scope_filter,"scopes_complete":scopes_complete,"exact":exact,"examined":examined,"metadata_examined":metadata_examined,"work_deadline_millis":WORK_TIME.as_millis(),"time_capped":time_capped,"reason":if time_capped{Some("operation_work_deadline")}else if budget.partial{Some("shared_item_or_byte_cap")}else{None},"collections_complete":collections_complete,"projections_complete":projections_complete,"groups_complete":groups_complete,"returned_metadata_and_groups":budget.returned,"metadata_or_group_truncated":budget.partial||!collections_complete||!projections_complete||!groups_complete,"metadata_bytes_with_envelope_reserve":budget.bytes,"reserved_envelope_bytes":65536,"response_byte_cap":RESPONSE,"response_item_cap":200,"item_scope":"collection/declaration/group entries; fixed envelope and count facts separately bounded","row_cap":100000,"group_limit":200,"ordering":"declarations_then_class_keysets","observed_fields":"use bounded record tree; no exhaustive schema inference"}});
         if serde_json::to_vec(&result).map_err(|_| "storage")?.len() > RESPONSE {
             return Err("budget_exhausted");
         }
@@ -1687,7 +1688,7 @@ impl Reader {
             .map_err(|_| "invalid_destination")?;
         let destination = parent.join(destination.file_name().ok_or("invalid_destination")?);
         let product = self.session.path.as_os_str().to_string_lossy();
-        if ["", ".lock", "-wal", "-shm", "-journal"]
+        if ["", ".lock", ".rlock", "-wal", "-shm", "-journal"]
             .iter()
             .any(|suffix| destination == std::path::Path::new(&format!("{product}{suffix}")))
         {
@@ -1955,7 +1956,6 @@ impl Reader {
             return Err("invalid_destination");
         }
         let file_name = raw_path.file_name().ok_or("invalid_destination")?;
-        Self::check_nonexistent_path(raw_path)?;
         let parent = raw_path
             .parent()
             .ok_or("invalid_destination")?
@@ -1965,16 +1965,10 @@ impl Reader {
             return Err("invalid_destination");
         }
         let destination = parent.join(file_name);
-        Self::check_nonexistent_path(&destination)?;
-        for suffix in companions {
-            let mut os = destination.as_os_str().to_os_string();
-            os.push(suffix);
-            Self::check_nonexistent_path(std::path::Path::new(&os))?;
-        }
         let live_db =
             self.session.path.canonicalize().unwrap_or_else(|_| self.session.path.clone());
         let product = live_db.as_os_str().to_string_lossy();
-        if ["", ".lock", "-wal", "-shm", "-journal"]
+        if ["", ".lock", ".rlock", "-wal", "-shm", "-journal"]
             .iter()
             .any(|suffix| destination == std::path::Path::new(&format!("{product}{suffix}")))
         {
@@ -1999,6 +1993,13 @@ impl Reader {
             || current_cache.as_ref().is_some_and(|p| destination.starts_with(p))
         {
             return Err("invalid_destination");
+        }
+        Self::check_nonexistent_path(raw_path)?;
+        Self::check_nonexistent_path(&destination)?;
+        for suffix in companions {
+            let mut os = destination.as_os_str().to_os_string();
+            os.push(suffix);
+            Self::check_nonexistent_path(std::path::Path::new(&os))?;
         }
         Ok(destination)
     }
@@ -2110,8 +2111,6 @@ impl Reader {
             "db_path": self.session.path,
             "db_device": self.session.fingerprint.device.to_string(),
             "db_inode": self.session.fingerprint.inode.to_string(),
-            "lock_device": self.session.lock_fingerprint.device.to_string(),
-            "lock_inode": self.session.lock_fingerprint.inode.to_string(),
             "destination": destination,
             "format": format,
             "include_vectors": include_vectors,

@@ -209,6 +209,7 @@ fn mtp_o1_version_dpi_live_lock_and_golden_migrations_38_39_40_to_41() {
 
 #[test]
 fn mtp_o2_dirty_erasure_blocks_migrate_queued_survives_and_schema41_recover_clears() {
+    let _ = fathomdb_engine::configure_runtime(fathomdb_engine::RuntimeSqliteMode::Performance);
     // Part (a1): On Schema 38, 39, and 40, dirty active erasure debt refuses `migrate`
     // fail-closed with E_MIGRATE_PENDING_ERASURE (exit 70, zero backup/DB mutation).
     for fixture_name in [

@@ -51,3 +51,11 @@ date: 2026-12-21
 - **Scope (`2` test files, `+62/-29` lines, zero production edits):**
   1. `src/rust/crates/fathomdb-engine/tests/slice55_almost_escape_hunt.rs:481-637`: Moves the post-open `-wal` unlink/replacement swap probe (directory/symlink/FIFO beneath an active `open_readonly` handle) and Unix-only `victim*` locals into `#[cfg(unix)]` (NTFS forbids unlinking an open Win32 `-wal` handle), preserving pre-open directory sidecar rejection across all 5 suffixes on Windows (`-D warnings`-clean on Windows and Unix).
   2. `src/rust/crates/fathomdb-engine/tests/slice40_reader_page_cache.rs:31-223`: Adds `settle_workers()` (`25ms`) after `cache_status_per_worker_for_test` / prior passes, a bounded 5-attempt settled warmup precondition loop, and an anti-vacuity non-spill assertion `after_heavy[heavy_reader].cache_miss > after_third[heavy_reader].cache_miss`, eliminating the rendezvous `sync_channel(0)` idle-first `try_send` skip race on 2-vCPU runners without weakening `warm_misses == vec![0; READERS]`, `used <= bound`, or `robbed.is_empty()`.
+
+## 5. Hosted-CI Pre-Existing Test-Race Fix Review (`carbon-s60-cifix3`, `gemini-4-carbon-medium`)
+
+- **Reviewed commit:** `f9423e3e2` (`16d726280..f9423e3e2`, merged `--no-ff` onto `dev/0.8.38` at `e9b60cebb`)
+- **Verdict:** **`APPROVE`** (`0` P0, `0` P1, `0` P2, `1` pre-existing non-blocking Nit)
+- **Scope (`2` test files, `+116/-72` lines, zero production edits):**
+  1. `src/rust/crates/fathomdb-engine/tests/test_hooks_core/slice20c_flush_barrier.rs:76-119, 1127-1272`: Records embedded input texts in `CountingEmbedder` and replaces the racy `calls - calls_at_open == 1` delta with exact input-text counts (`SESSION2_BODY == 1`, `SESSION1_BODY == 0`, `calls >= 1`), eliminating the `open_with_embedder_for_test`-vs-projection-worker scheduling race.
+  2. `src/rust/crates/fathomdb-engine/tests/op_hooks_suite/slice38_erasure_and_audit.rs:1032, 1087-1183`: Keeps the WAL `pin` held until released inside `arm_erasure_before_primary_lock_hook_for_test` with canonical 5 s `stage == "physical_admission"` retry loops (verified zero deadlock/hook-ordering hazards) and pre-configures `RuntimeSqliteMode::Performance` in `native_raw_wal_checkpoint_handles_negative_wal_counts_and_busy_writer`.

@@ -480,10 +480,6 @@ fn s55_p1_fifo_child_probe() {
 #[test]
 fn s55_p1_sidecar_symlink_fifo_dir_fail_closed() {
     let dir = TempDir::new().unwrap();
-    let victim = dir.path().join("victim.bin");
-    let victim_payload = b"SENSITIVE_VICTIM_SENTINEL_BYTES_DO_NOT_CLOBBER_0838";
-    fs::write(&victim, victim_payload).unwrap();
-    let victim_sha_before = sha256_file_if_exists(&victim).unwrap();
 
     // Directory sidecar attacks on all platforms for [-wal, -shm, -journal, .lock, .rlock]
     for suffix in ["-wal", "-shm", "-journal", ".lock", ".rlock"] {
@@ -517,32 +513,37 @@ fn s55_p1_sidecar_symlink_fifo_dir_fail_closed() {
         let _ = fs::remove_dir(&sc);
     }
 
-    // status() must also fail closed on non-regular -wal (directory, symlink, FIFO)
+    #[cfg(unix)]
     {
-        let db = dir.path().join("status-sidecar.sqlite");
-        seed_store(&db);
-        let ro = Engine::open_readonly(&db).expect("open_readonly for status probe").engine;
-        let wal = sidecar(&db, "-wal");
-        let _ = fs::remove_file(&wal);
-        fs::create_dir(&wal).unwrap();
-        assert_eq!(ro.status(), Err(EngineError::Storage), "status() must reject dir -wal");
-        fs::remove_dir(&wal).unwrap();
-        #[cfg(unix)]
+        use std::os::unix::fs::symlink;
+
+        let victim = dir.path().join("victim.bin");
+        let victim_payload = b"SENSITIVE_VICTIM_SENTINEL_BYTES_DO_NOT_CLOBBER_0838";
+        fs::write(&victim, victim_payload).unwrap();
+        let victim_sha_before = sha256_file_if_exists(&victim).unwrap();
+
+        // status() must also fail closed on non-regular -wal (directory, symlink, FIFO)
+        // swapped beneath a live open_readonly engine. POSIX allows unlinking an open
+        // -wal beneath an active SQLite reader, whereas Windows NTFS forbids unlinking
+        // an open Win32 -wal handle (pre-open directory sidecar rejection on Windows is
+        // already verified in the loop above).
         {
-            use std::os::unix::fs::symlink;
+            let db = dir.path().join("status-sidecar.sqlite");
+            seed_store(&db);
+            let ro = Engine::open_readonly(&db).expect("open_readonly for status probe").engine;
+            let wal = sidecar(&db, "-wal");
+            let _ = fs::remove_file(&wal);
+            fs::create_dir(&wal).unwrap();
+            assert_eq!(ro.status(), Err(EngineError::Storage), "status() must reject dir -wal");
+            fs::remove_dir(&wal).unwrap();
             symlink(&victim, &wal).unwrap();
             assert_eq!(ro.status(), Err(EngineError::Storage), "status() must reject symlink -wal");
             fs::remove_file(&wal).unwrap();
             create_fifo(&wal);
             assert_eq!(ro.status(), Err(EngineError::Storage), "status() must reject FIFO -wal");
             fs::remove_file(&wal).unwrap();
+            ro.close().expect("close ro");
         }
-        ro.close().expect("close ro");
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::symlink;
 
         for suffix in ["-wal", "-shm", "-journal", ".lock", ".rlock"] {
             let db =

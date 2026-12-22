@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use fathomdb_engine::{
     CacheStatusReply, Engine, InitialState, PreparedWrite, ProjectionFts, ProjectionRole,
@@ -31,6 +31,8 @@ static CACHE_LOCK: Mutex<()> = Mutex::new(());
 const READERS: usize = 8;
 const WARM_DOCS: usize = 40;
 const HEAVY_DOCS: usize = 100;
+const WORKER_SETTLE_DELAY: Duration = Duration::from_millis(25);
+const WARM_PRECONDITION_ATTEMPTS: usize = 5;
 
 /// SQLite's default `cache_size` is `-2000`: a 2,000 KiB budget per
 /// connection, which the production open path keeps. SQLite turns it into
@@ -114,24 +116,53 @@ fn misses(after: &[CacheStatusReply], before: &[CacheStatusReply]) -> Vec<i32> {
     after.iter().zip(before).map(|(a, b)| a.cache_miss - b.cache_miss).collect()
 }
 
-/// Three warm passes, then the heavy read on the next reader. Returns that
-/// reader, the status after the heavy read, and the first pass's ids.
+/// Pause briefly so reader worker threads that just sent a reply (for example
+/// from `cache_status_per_worker_for_test` or a previous search) can loop back
+/// into `rx.recv()`. Otherwise `ReaderWorkerPool::dispatch`'s idle-first
+/// `try_send` over rendezvous channels can spill onto the next worker on a
+/// busy CI runner.
+fn settle_workers() {
+    std::thread::sleep(WORKER_SETTLE_DELAY);
+}
+
+/// Warm every reader on its own working set until a settled pass records zero
+/// misses, then run the heavy read on the next reader. Returns that reader,
+/// the status after the heavy read, and the first pass's ids.
 fn warm_then_heavy(engine: &Engine) -> (usize, Vec<CacheStatusReply>, Vec<Vec<String>>) {
+    settle_workers();
     let first = pass(engine);
+    settle_workers();
     pass(engine);
-    let before_third = engine.cache_status_per_worker_for_test("before third pass");
-    assert_eq!(before_third.len(), READERS);
-    assert_eq!(pass(engine), first, "warm passes return the same ids");
-    let after_third = engine.cache_status_per_worker_for_test("after third pass");
+    let mut after_third = Vec::new();
+    let mut warm_misses = Vec::new();
+    for _ in 0..WARM_PRECONDITION_ATTEMPTS {
+        let before_third = engine.cache_status_per_worker_for_test("before third pass");
+        assert_eq!(before_third.len(), READERS);
+        settle_workers();
+        assert_eq!(pass(engine), first, "warm passes return the same ids");
+        after_third = engine.cache_status_per_worker_for_test("after third pass");
+        warm_misses = misses(&after_third, &before_third);
+        if warm_misses.iter().all(|&m| m == 0) {
+            break;
+        }
+        settle_workers();
+    }
     assert_eq!(
-        misses(&after_third, &before_third),
+        warm_misses,
         vec![0; READERS],
         "precondition: each reader's warm set fits in its own cache"
     );
+    settle_workers();
     let heavy_reader = engine.next_reader_worker_index_for_test();
     let heavy = engine.search_text_only_with_limit(HEAVY_TERM, 100).expect("heavy search");
     assert_eq!(heavy.results.len(), HEAVY_DOCS, "the heavy read returns the whole heavy set");
     let after_heavy = engine.cache_status_per_worker_for_test("after heavy read");
+    assert!(
+        after_heavy[heavy_reader].cache_miss > after_third[heavy_reader].cache_miss,
+        "heavy read must execute on reader {heavy_reader} without spilling: before={}, after={}",
+        after_third[heavy_reader].cache_miss,
+        after_heavy[heavy_reader].cache_miss,
+    );
     (heavy_reader, after_heavy, first)
 }
 
@@ -174,6 +205,7 @@ fn other_readers_keep_their_page_caches_after_a_heavy_read() {
     build(&path);
     let opened = Engine::open(&path).expect("reopen");
     let (heavy_reader, after_heavy, first) = warm_then_heavy(&opened.engine);
+    settle_workers();
     assert_eq!(pass(&opened.engine), first, "a page cache cannot change results");
     let after_pass = opened.engine.cache_status_per_worker_for_test("after the next pass");
     let delta = misses(&after_pass, &after_heavy);

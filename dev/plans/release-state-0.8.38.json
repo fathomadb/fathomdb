@@ -246,7 +246,7 @@
         59
       ],
       "status": "PREP_COMPLETE_PUBLISH_HELD",
-      "sha": "ba7e02fac",
+      "sha": "45ed86e9d",
       "design_refs": [
         "dev/plans/0.8.38/plan.md",
         "dev/plans/0.8.38/memex-consumer-test-plan.md",
@@ -350,7 +350,7 @@
   "publish_gate": {
     "status": "PREP_COMPLETE_PUBLISH_HELD",
     "publication_authorized": false,
-    "scope": "Slices 10, 20, 30, 40, 50, 55, 56, 57, 58, 58.5, 59, and Slice 60 (ca4322e5c + hosted-CI test-harness remediation ba7e02fac after Carbon Medium APPROVE 0/0/0/0) landed on dev/0.8.38; read-only publish preflight and security-audit.yml run 50925947752 completed; re-running hosted 5-platform ci.yml on release/0.8.38. Tag/registry/Pages publication remains held until explicit release-publish-gate authorization."
+    "scope": "Slices 10, 20, 30, 40, 50, 55, 56, 57, 58, 58.5, 59, and Slice 60 (ca4322e5c + hosted-CI test-harness remediations ba7e02fac and 45ed86e9d after Carbon Medium APPROVE 0/0/0/0) landed on dev/0.8.38; read-only publish preflight and security-audit.yml run 50925947752 completed; re-running hosted 5-platform ci.yml on release/0.8.38. Tag/registry/Pages publication remains held until explicit release-publish-gate authorization."
   },
   "release_readiness": {
     "status": "PREP_COMPLETE_PUBLISH_HELD",

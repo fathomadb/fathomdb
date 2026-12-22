@@ -149,3 +149,14 @@ Hard-won operational rules governing day-to-day agent execution in FathomDB.
   and dedicated Cargo target/debug directory to PATH and verify actual resolution.
   Some unchanged CLI tests use PATH rather than CARGO_TARGET_DIR. Correct the
   launch environment instead of weakening their discovery or behavior assertions.
+
+- **Local `nextest`, grouped-suite, skipped-FUSE, and local Windows VM pre-checks before hosted `ci.yml`:**
+  Before dispatching the ~25-minute 5-platform hosted `ci.yml` matrix, run
+  `cargo nextest run` locally on all new or modified Rust tests (single-process
+  `cargo test` masks process-per-test `configure_runtime` `TooLate` errors), run
+  `python3 scripts/check-test-target-coverage.py` (grouped engine suites such as
+  `op_hooks_suite` forbid process-global `configure_runtime` mutations), audit
+  or run canonically skipped local suites (such as FUSE ENOSPC) whenever
+  lock/sidecar contracts change, and exercise Windows-sensitive lock, WAL, and
+  sidecar tests on the host's local Windows VM (`virsh list --all`) rather than
+  discovering NTFS behavior on hosted CI.

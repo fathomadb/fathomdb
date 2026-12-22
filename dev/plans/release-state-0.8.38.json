@@ -343,20 +343,30 @@
         "status": "RULED",
         "source": "dev/steward/steward-ledger.jsonl seq-453",
         "record": "dev/plans/0.8.38/slice-58b/plan.md"
+      },
+      {
+        "id": "PUBLISH-038-AUTHORIZED",
+        "topic": "Owner authorized FathomDB 0.8.38 multi-registry, GitHub Release, Jetson Tegra, and Docs Pages publication (v0.8.38) and deferred the 7 Rust cargo-deny advisories from security-audit.yml run 50925947752 to 0.8.39 Slice 10",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-454",
+        "publication_authorized": true,
+        "pages_publication_authorized": true
       }
     ],
     "unruled": []
   },
   "publish_gate": {
-    "status": "PREP_COMPLETE_PUBLISH_HELD",
-    "publication_authorized": false,
-    "scope": "Slices 10, 20, 30, 40, 50, 55, 56, 57, 58, 58.5, 59, and Slice 60 (ca4322e5c + CI remediations through bce8568e9) landed on dev/0.8.38 and release/0.8.38; hosted 5-platform ci.yml run 50967140590 PASSED 27/27 GREEN on bce8568e9; read-only publish preflight & security-audit.yml run 50925947752 completed (7 Rust cargo-deny advisories surfaced for owner ruling). Hard-stopped before main merge, v0.8.38 tag, or Pages deployment awaiting explicit single-envelope owner authorization."
+    "status": "HITL_AUTHORIZED",
+    "publication_authorized": true,
+    "scope": "Slices 10, 20, 30, 40, 50, 55, 56, 57, 58, 58.5, 59, and Slice 60 landed on main (bf1429d8c); hosted main CI (50982012458, 27/27 green), CodeQL (50982002343, 4/4 green), docs-pages.yml auth-skip (50982012472), release/0.8.38 CI (50967140590, 27/27 green on bce8568e9), and local-dry-run.sh (5/5) all green; owner explicitly authorized v0.8.38 tag push, multi-registry publish, Jetson Tegra, and Docs Pages deployment while deferring Rust security-audit.yml advisories (50925947752) to 0.8.39 Slice 10 (seq-454, 2026-12-21)."
   },
   "release_readiness": {
-    "status": "PREP_COMPLETE_PUBLISH_HELD",
-    "publication_authorized": false,
-    "pages_publication_authorized": false
+    "status": "HITL_AUTHORIZED",
+    "publication_authorized": true,
+    "pages_publication_authorized": true
   },
+  "publication_authorized": true,
+  "pages_publication_authorized": true,
   "planning_review": {
     "status": "APPROVE_AFTER_FIX1_AND_SPIKE_CLOSURE",
     "report": "dev/plans/0.8.38/prework/review-gate-1.md",

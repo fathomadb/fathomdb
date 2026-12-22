@@ -115,3 +115,15 @@ Markdown-only remediation addressing all `0 P0 / 1 P1 / 2 P2 / 2 Nit` findings f
 | Public docs lint | `bash scripts/agent-lint-docs.sh` | `0` | Pass across `docs/` markdownlint + lychee link checks. |
 | Release-state views | `bash scripts/check-release-state-views.sh` | `0` | `ok    check-release-state-views: 21 generated block(s) across 17 release-state file(s) match their render` |
 | MkDocs strict build | `PATH="$HOME/.local/bin:$PATH" mkdocs build --strict -d /tmp/fathomdb-s60-fix1-mkdocs && rm -rf /tmp/fathomdb-s60-fix1-mkdocs` | `0` | `Documentation built in 0.74 seconds` (scratch output deleted). |
+
+## Hosted 5-Platform CI Run `50925929460` Remediation (`61cd35aed`, Merged at `ba7e02fac`)
+
+Hosted 5-platform `ci.yml` Run `50925929460` on `ebc4c2b00` passed all 5 native platform runtime validations (`linux-x64-gnu`, `linux-arm64-gnu`, `darwin-x64`, `darwin-arm64`, `win32-x64-msvc`) and `24/28` jobs, failing only on 4 test-harness checks (zero production defects). Commit `61cd35aed` (`4` test files, `+47/-7` lines; independent Gemini Carbon Medium `APPROVE` `0/0/0/0` + `1` outside-diff nit, merged `--no-ff` onto `dev/0.8.38` at `ba7e02fac`) remediated all 4 checks:
+
+| Gate / Target | Exact Command | Exit Code | Observed Result |
+| --- | --- | --- | --- |
+| `verify-heavy-slices` FUSE ENOSPC test | `python3 -m py_compile scripts/tests/test_slice45_fuse_enospc_hardlink.py` + `ruff check` | `0` | Allows solely intentionally never-unlinked 0-byte `imported.sqlite.rlock` (`ADR-0.8.38 #108` Spike A `A4`); zero other leftovers. |
+| `verify-rust-shard (2)` CLI migration test | `cargo nextest run --locked --offline -p fathomdb-cli --test slice57_migrate_recover_e2e` + `cargo test` | `0` | `3 passed` under both `nextest` and `cargo test` (`RuntimeSqliteMode::Performance` configured before raw `rusqlite::Connection::open`). |
+| `verify-rust-shard (2)` Inspector parity | `cargo nextest run --locked --offline -p fathomdb-inspector parity_0838_tests` + `cargo test -- --test-threads=1` | `0` | `6 passed, 2 ignored` under both `nextest` and `cargo test` (`RuntimeSqliteMode::Diagnostics` configured in `scenario_1`–`scenario_6`); full `cargo nextest run --locked --offline -p fathomdb-inspector` exit `0`. |
+| `windows-wal-attribution` hot backup test | `cargo nextest run --locked --offline -p fathomdb-engine --features "operator test-hooks" --test slice40_day2_ops` + `cargo test` | `0` | `9 passed`; exercises `>= 3` concurrent writes + concurrent erasure interaction during `Engine::backup`, completes `erase_source` post-backup, and verifies post-erasure write + full snapshot integrity/DPI. |
+| Workspace fmt, clippy & seam/nextest guards | `cargo fmt --all -- --check`, `cargo clippy --locked --offline -p fathomdb-engine -p fathomdb-cli -p fathomdb-inspector --all-targets -- -D warnings`, `test_slice140_test_seam_boundary.py`, `test_nextest_config_selectors.sh` | `0` | All passed cleanly (`248` binaries, `4078` static test paths). |

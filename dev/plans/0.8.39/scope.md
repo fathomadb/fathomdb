@@ -14,8 +14,10 @@ polish (`PR-14` / `Item 8`), expanded structured property filtering (`F3` +
 Multi-device Need 1 `read.catalog()`), 50-neighbor graph truncation
 truthfulness and pagination (`1F`), Node 24 + 26 LTS & prebuilt CLI delivery
 (`PR-10`, gated on pre-`0.8.39` Jetson Node test), experiment-gated Candle
-CPU projection batch pacing (`3a`), and `0.8.38`-retrospective Slice 10
-security & CI/preflight hardening (`seq-454`).
+CPU projection batch pacing (`3a`), `0.8.38`-retrospective Slice 10
+security & CI/preflight hardening (`seq-454`), and full closure of the **8
+remaining cross-release remediation & follow-up items** (`EXT-P1-03`,
+`EXT-P2-03`, `EXT-P2-02`, `EXT-P2-06`, `EXT-P1-02`, `FOLLOWUP-01`–`03`).
 
 > **CUDA `13.0` Rescheduled (`2026-12-15`, `seq-445` `3c`):** Active CUDA `13.0`
 > dual-artifact and Jetson/host transition decisions are deferred out of
@@ -131,6 +133,45 @@ resurface after final qualification:
    - Included if and only if the pre-`0.8.39` `3a` experiment passes all four
      Go/No-Go gates (`10k / 300s` dense readiness, mixed foreground p95, peak
      RSS, and exact `L2 = 0` / zero sign flips).
+6. **Remaining `0.8.35`–`0.8.38` Review Remediation & Benchmark Integrity Closure (8 items):**
+   - Full specification, counterexamples, primary inspection locations,
+     regression matrices, acceptance criteria, and required closeout table live
+     in [`remediation-backlog-0.8.35-0.8.38.md`](remediation-backlog-0.8.35-0.8.38.md)
+     (inspection baseline: `a06954e4e` → `ecea52b20` → `0822b1986`).
+   - **Recommended execution order:**
+     1. **`EXT-P2-03`** (`P2`, reassess escalation) — Batch packed-vector
+        deletion active-mask population validation before chunk deletion
+        (`packed_vector/mod.rs`, `vector_storage.rs`).
+     2. **`EXT-P1-03`** (`P1`) — Shared cumulative paid-benchmark budget
+        authority & conservative prompt-token upper bounds across
+        `experiments/adapters/{_common,graphiti_track2,mem0_track2,hipporag2_track3}.py`.
+     3. **`EXT-P2-06`** (`P2`) — Pre-allocation grouped FTS5 `highlight()`
+        memory-ledger enforcement via borrowed SQLite value inspection
+        (`snippet_query.rs`, `ADR-0.8.37` §6, line 96).
+     4. **`EXT-P2-02`** (`P2`) — Schema 40 → 41 `MigrationPartitionBufferPool`
+        reserved-capacity (`Vec::capacity()`) & partition-key allocation
+        accounting (`migration_runner.rs`).
+     5. **`FOLLOWUP-02`** (`P2`, related `EXT-P2-11`) — Derive effective
+        `cache_state` receipt metadata from actual cold-open/subprocess
+        execution (`experiments/sdk_benchmark.py`).
+     6. **`FOLLOWUP-03`** (`P2`, related `EXT-P2-12`) — Cross-adapter raw
+        scope-violation accounting across HippoRAG, Kuzu, SurrealDB, and
+        FathomDB Track 3 adapters (distinguishing native constraints,
+        post-filtering, and unavailable raw observations).
+     7. **`FOLLOWUP-01`** (`P2`, related `EXT-P2-09`) — Audit and qualify,
+        withdraw, or relabel historical Grounded and Attribution benchmark
+        claims generated under the pre-`0.8.38` evidence-free judge input
+        (`docs/benchmarks/index.md`).
+     8. **`EXT-P1-02`** (`P1`, gated on spending authorization) — Execute
+        replacement Track 3 benchmark campaign (graph-temporal & MuSiQue)
+        using the corrected spending, scope-accounting, and receipt
+        instrumentation above; retain the `docs/benchmarks/index.md` hold
+        until validated replacement measurements land.
+   - **Hard rules:** Independently confirm each finding against current `HEAD`,
+     require TDD RED → GREEN regression proof on real DBs / deterministic
+     zero-cost fixtures, run independent read-only adversarial review on each
+     remediation diff, never initiate paid benchmark runs without explicit
+     spending authorization, and deliver the 8-row consolidated closeout matrix.
 
 ## Non-Goals
 

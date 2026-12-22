@@ -16,13 +16,13 @@ use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 use fathomdb_engine::{
     arm_physical_erasure_hook_for_test, audit_schema_38_sqlite_master,
     audit_schema_39_sqlite_master, classify_schema_38_table, classify_schema_39_table,
-    ActuationBatchV1, ActuationOperationV1, ArtifactRevisionId, CleanupResult,
+    configure_runtime, ActuationBatchV1, ActuationOperationV1, ArtifactRevisionId, CleanupResult,
     DataPlaneIntegrityCheckV1, DataPlaneIntegrityFindingCodeV1, DataPlaneIntegrityRequestV1,
     EmbedderChoice, Engine, EngineConfig, EngineError, ExciseReport, ExportClass, InitialState,
     LifecycleState, PhysicalErasurePolicy, PhysicalErasureSelector, PreparedWrite, ProjectionFts,
     ProjectionRole, ProjectionSpec, ProjectionVector, PropertyEntityClass, PropertyMap,
-    PropertyValue, ProvenancedNodeV1, QueueResult, ReadView, SourceId, SourceVersionId,
-    WriteProvenanceV1,
+    PropertyValue, ProvenancedNodeV1, QueueResult, ReadView, RuntimeSqliteMode, SourceId,
+    SourceVersionId, WriteProvenanceV1,
 };
 use fathomdb_schema::{SQLITE_SUFFIX, TABLE_MANIFEST};
 use rusqlite::Connection;
@@ -1026,6 +1026,10 @@ fn slice38_w12_3c_release_mode_wal_attribution_without_env() {
 
 #[test]
 fn native_raw_wal_checkpoint_handles_negative_wal_counts_and_busy_writer() {
+    // Latch SQLite through FathomDB's runtime configuration before opening a raw
+    // `rusqlite::Connection` so sibling tests running in the same `cargo test`
+    // process do not fail `Engine::open` with `RuntimeConfiguration(TooLate)`.
+    configure_runtime(RuntimeSqliteMode::Performance).expect("configure test runtime");
     let dir = TempDir::new().expect("tempdir");
     let non_wal_path = dir.path().join("non_wal.sqlite");
     {
@@ -1080,71 +1084,102 @@ fn slice57_suppress_duplicate_audit_never_regresses_canonical_write_boundary() {
         .expect("seed source versions");
     }
 
-    let run_case = |seed_src: &str, run_retry: &dyn Fn(&Engine)| {
-        let held_pin: Arc<Mutex<Option<Connection>>> = Arc::new(Mutex::new(None));
-        {
-            let pin_slot = Arc::clone(&held_pin);
-            let pin_path = path.clone();
-            arm_physical_erasure_hook_for_test(
-                "after_redacted_commit",
-                Box::new(move || {
-                    let c = Connection::open(&pin_path).unwrap();
-                    c.execute_batch("BEGIN; SELECT COUNT(*) FROM canonical_nodes;").unwrap();
-                    *pin_slot.lock().unwrap() = Some(c);
-                    Ok(())
-                }),
-            );
-        }
-        assert!(matches!(
-            engine.erase_source(seed_src),
-            Err(EngineError::ErasureIncomplete { ref stage, .. }) if stage == "wal_checkpoint"
-        ));
-        let pin = held_pin.lock().unwrap().take().expect("captured WAL pin");
-        drop(pin);
+    let run_case =
+        |seed_src: &str,
+         label: &str,
+         run_retry: &dyn Fn(&Engine) -> Result<ExciseReport, EngineError>| {
+            let held_pin: Arc<Mutex<Option<Connection>>> = Arc::new(Mutex::new(None));
+            {
+                let pin_slot = Arc::clone(&held_pin);
+                let pin_path = path.clone();
+                arm_physical_erasure_hook_for_test(
+                    "after_redacted_commit",
+                    Box::new(move || {
+                        let c = Connection::open(&pin_path).unwrap();
+                        c.execute_batch("BEGIN; SELECT COUNT(*) FROM canonical_nodes;").unwrap();
+                        *pin_slot.lock().unwrap() = Some(c);
+                        Ok(())
+                    }),
+                );
+            }
+            let seed_deadline = Instant::now() + Duration::from_secs(5);
+            let seed_outcome = loop {
+                match engine.erase_source(seed_src) {
+                    Err(EngineError::ErasureIncomplete { ref stage, .. })
+                        if stage == "physical_admission" && Instant::now() < seed_deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    other => break other,
+                }
+            };
+            assert!(matches!(
+                seed_outcome,
+                Err(EngineError::ErasureIncomplete { ref stage, .. }) if stage == "wal_checkpoint"
+            ));
+            let pin = held_pin.lock().unwrap().take().expect("captured WAL pin");
 
-        let before = engine.read_visibility_state().expect("vis before").canonical_write_boundary;
-        let observed_during: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
-        {
-            let slot = Arc::clone(&observed_during);
-            let probe_path = path.clone();
-            arm_physical_erasure_hook_for_test(
-                "after_delete_commit",
-                Box::new(move || {
-                    let c = Connection::open(&probe_path).unwrap();
-                    let debt_boundary: Option<i64> = c
+            let before =
+                engine.read_visibility_state().expect("vis before").canonical_write_boundary;
+            let observed_during: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
+            {
+                let slot = Arc::clone(&observed_during);
+                let probe_path = path.clone();
+                arm_physical_erasure_hook_for_test(
+                    "after_delete_commit",
+                    Box::new(move || {
+                        let c = Connection::open(&probe_path).unwrap();
+                        let debt_boundary: Option<i64> = c
                         .query_row(
                             "SELECT json_extract(value, '$.boundary') FROM _fathomdb_open_state WHERE key = '_fathomdb_physical_erasure'",
                             [],
                             |r| r.get(0),
                         )
                         .unwrap_or(None);
-                    if let Some(b) = debt_boundary {
-                        *slot.lock().unwrap() = Some(b as u64);
+                        if let Some(b) = debt_boundary {
+                            *slot.lock().unwrap() = Some(b as u64);
+                        }
+                        Ok(())
+                    }),
+                );
+            }
+            // Keep the WAL pin held until our foreground retry owns `physical_service_gate`
+            // so background autonomous cleanup can neither steal the pending debt nor race
+            // us out of `physical_admission`.
+            let release_pin = Arc::new(Mutex::new(Some(pin)));
+            engine.arm_erasure_before_primary_lock_hook_for_test(Box::new(move || {
+                if let Some(pin) = release_pin.lock().unwrap().take() {
+                    pin.execute_batch("ROLLBACK").expect("release pin");
+                    drop(pin);
+                }
+            }));
+            let retry_deadline = Instant::now() + Duration::from_secs(5);
+            let rep = loop {
+                match run_retry(&engine) {
+                    Ok(report) => break report,
+                    Err(EngineError::ErasureIncomplete { ref stage, .. })
+                        if stage == "physical_admission" && Instant::now() < retry_deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
                     }
-                    Ok(())
-                }),
-            );
-        }
-        run_retry(&engine);
-        let after = engine.read_visibility_state().expect("vis after").canonical_write_boundary;
-        let during = observed_during
-            .lock()
-            .unwrap()
-            .expect("after_delete_commit must have observed admitted physical debt");
-        assert!(
+                    Err(err) => panic!("{label} failed unexpectedly: {err:?}"),
+                }
+            };
+            assert!(rep.completed_pending_erasure);
+
+            let after = engine.read_visibility_state().expect("vis after").canonical_write_boundary;
+            let during = observed_during
+                .lock()
+                .unwrap()
+                .expect("after_delete_commit must have observed admitted physical debt");
+            assert!(
             during >= before && after >= during,
             "canonical_write_boundary must never spike above durable cursor and regress on finalize: before={before} during(debt.boundary)={during} after={after}"
         );
-    };
+        };
 
-    run_case("src-a", &|eng| {
-        let rep = eng.erase_source("src-meta-single").expect("erase_source retry");
-        assert!(rep.completed_pending_erasure);
-    });
-    run_case("src-b", &|eng| {
-        let rep = eng.erase_sources(&["src-meta-batch"]).expect("erase_sources retry");
-        assert!(rep.completed_pending_erasure);
-    });
+    run_case("src-a", "erase_source retry", &|eng| eng.erase_source("src-meta-single"));
+    run_case("src-b", "erase_sources retry", &|eng| eng.erase_sources(&["src-meta-batch"]));
 
     engine.close().expect("close");
 }

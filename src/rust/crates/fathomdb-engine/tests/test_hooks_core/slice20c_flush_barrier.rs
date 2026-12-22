@@ -76,6 +76,7 @@ use tempfile::TempDir;
 struct CountingEmbedder {
     identity: EmbedderIdentity,
     calls: Arc<AtomicUsize>,
+    texts: Arc<std::sync::Mutex<Vec<String>>>,
     /// fix-1 — a settable per-call delay. Default `0`, so every pre-existing
     /// test is unaffected. Leg C raises it AFTER its fixture has settled, which
     /// is what makes "`drain` does not wait on a dropped projection's work"
@@ -93,6 +94,7 @@ impl CountingEmbedder {
         Self {
             identity,
             calls: Arc::new(AtomicUsize::new(0)),
+            texts: Arc::new(std::sync::Mutex::new(Vec::new())),
             delay_ms: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -103,8 +105,9 @@ impl Embedder for CountingEmbedder {
         self.identity.clone()
     }
 
-    fn embed(&self, _text: &str) -> Result<Vector, EmbedderError> {
+    fn embed(&self, text: &str) -> Result<Vector, EmbedderError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.texts.lock().unwrap_or_else(|e| e.into_inner()).push(text.to_string());
         let delay = self.delay_ms.load(Ordering::SeqCst);
         if delay > 0 {
             std::thread::sleep(Duration::from_millis(delay));
@@ -1122,6 +1125,9 @@ fn fts_row_exists(conn: &rusqlite::Connection, cursor: i64) -> bool {
 /// so a joined probe would return a hollow zero.
 #[test]
 fn a_no_embedder_session_leaves_an_enrolled_kinds_write_recoverable() {
+    const SESSION1_BODY: &str = r#"{"summary":"embedded in session one"}"#;
+    const SESSION2_BODY: &str = r#"{"summary":"written with no dense arm"}"#;
+
     let dir = TempDir::new().unwrap();
     let path = db_path(&dir, "flush_barrier_no_embedder_recoverable");
 
@@ -1139,9 +1145,7 @@ fn a_no_embedder_session_leaves_an_enrolled_kinds_write_recoverable() {
         let opened = Engine::open_with_embedder_for_test(&path, Arc::new(embedder)).expect("open");
         let engine = &opened.engine;
         engine.configure_projections(&[vector_spec("summary")], &[]).expect("configure");
-        engine
-            .write(&[node("doc", "N1", r#"{"summary":"embedded in session one"}"#)])
-            .expect("write N1");
+        engine.write(&[node("doc", "N1", SESSION1_BODY)]).expect("write N1");
         engine.drain(30_000).expect("session 1 drain");
 
         let conn = ro(&path);
@@ -1170,9 +1174,7 @@ fn a_no_embedder_session_leaves_an_enrolled_kinds_write_recoverable() {
             "fixture: the kind stays enrolled across the reopen — that is the whole finding"
         );
 
-        engine
-            .write(&[node("doc", "N2", r#"{"summary":"written with no dense arm"}"#)])
-            .expect("write N2");
+        engine.write(&[node("doc", "N2", SESSION2_BODY)]).expect("write N2");
 
         // THE CONSUMER-VISIBLE CONSEQUENCE, pinned. An enrolled row with no
         // vector is outstanding, and this session has no way to satisfy it.
@@ -1227,13 +1229,9 @@ fn a_no_embedder_session_leaves_an_enrolled_kinds_write_recoverable() {
     // NO further write — the ordinary scheduler is the whole recovery path.
     let embedder = CountingEmbedder::with_identity(identity);
     let calls = Arc::clone(&embedder.calls);
+    let texts = Arc::clone(&embedder.texts);
     let opened = Engine::open_with_embedder_for_test(&path, Arc::new(embedder)).expect("reopen");
     let engine = &opened.engine;
-    // `_fathomdb_vector_kinds` is non-empty on this database, so `Engine::open`
-    // engages the 0.8.18 vector-equivalence probe, which embeds its reference set
-    // AT OPEN (measured: 90 calls). Those are NOT projection work, so the count
-    // below is a DELTA from this post-open baseline.
-    let calls_at_open = calls.load(Ordering::SeqCst);
 
     engine.drain(30_000).expect("drain flushes the row the no-embedder session left pending");
     assert_eq!(readiness(engine, "summary"), Some(DenseReadiness::Ready));
@@ -1247,12 +1245,23 @@ fn a_no_embedder_session_leaves_an_enrolled_kinds_write_recoverable() {
     );
     assert!(vector_row_exists(&conn, c2), "the recovered row's vector must exist at rest");
     assert!(vec0_row_exists(&conn, c2), "…including its vec0 row");
+    // `_fathomdb_vector_kinds` is non-empty on this database, so `Engine::open`
+    // engages the 0.8.18 vector-equivalence probe and spawns the projection
+    // worker before returning. Checking recorded input texts rather than a
+    // post-open counter delta is immune to open-vs-worker scheduling while
+    // proving strictly which canonical rows were embedded.
+    let embedded_texts = texts.lock().unwrap();
     assert_eq!(
-        calls.load(Ordering::SeqCst) - calls_at_open,
+        embedded_texts.iter().filter(|text| text.as_str() == SESSION2_BODY).count(),
         1,
-        "exactly the ONE outstanding row was embedded — the recovery must not re-embed session \
-         1's row"
+        "exactly the ONE outstanding row was embedded — session 2's row must be embedded once"
     );
+    assert_eq!(
+        embedded_texts.iter().filter(|text| text.as_str() == SESSION1_BODY).count(),
+        0,
+        "the recovery must not re-embed session 1's row"
+    );
+    assert!(calls.load(Ordering::SeqCst) >= 1, "session 3 must invoke the embedder for recovery");
     assert_eq!(
         projection_failure_rows(&conn),
         0,

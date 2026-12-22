@@ -186,6 +186,7 @@ fn parity_compact_child() {
 
 #[test]
 fn scenario_1_live_active_writer_coexistence_and_live_backup() {
+    let _ = fathomdb_engine::configure_runtime(fathomdb_engine::RuntimeSqliteMode::Diagnostics);
     let dir = tempfile::tempdir().unwrap();
     let db = crate::fixtures::database(dir.path());
     let scratch = tempfile::tempdir().unwrap();
@@ -319,6 +320,7 @@ fn scenario_1_live_active_writer_coexistence_and_live_backup() {
 
 #[test]
 fn scenario_2_offline_compact_refused_while_inspector_attached_then_succeeds() {
+    let _ = fathomdb_engine::configure_runtime(fathomdb_engine::RuntimeSqliteMode::Diagnostics);
     let dir = tempfile::tempdir().unwrap();
     let db = crate::fixtures::database(dir.path());
     let scratch = tempfile::tempdir().unwrap();
@@ -356,6 +358,7 @@ fn scenario_2_offline_compact_refused_while_inspector_attached_then_succeeds() {
 
 #[test]
 fn scenario_3_database_export_fails_closed_under_live_writer_and_resumes_cleanly() {
+    let _ = fathomdb_engine::configure_runtime(fathomdb_engine::RuntimeSqliteMode::Diagnostics);
     let dir = tempfile::tempdir().unwrap();
     let db = crate::fixtures::database(dir.path());
     let scratch = tempfile::tempdir().unwrap();
@@ -412,6 +415,7 @@ fn scenario_3_database_export_fails_closed_under_live_writer_and_resumes_cleanly
 
 #[test]
 fn scenario_4_readonly_0555_dir_and_writable_0755_lockfile_free_snapshot() {
+    let _ = fathomdb_engine::configure_runtime(fathomdb_engine::RuntimeSqliteMode::Diagnostics);
     let dir = tempfile::tempdir().unwrap();
     let src_db = crate::fixtures::database(dir.path());
     let ro_dir = dir.path().join("ro-snapshot-dir");
@@ -509,6 +513,7 @@ fn scenario_4_readonly_0555_dir_and_writable_0755_lockfile_free_snapshot() {
 
 #[test]
 fn scenario_5_external_litestream_wal_growth_warning_telemetry() {
+    let _ = fathomdb_engine::configure_runtime(fathomdb_engine::RuntimeSqliteMode::Diagnostics);
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("litestream-wal-warning.sqlite");
     let opened = Engine::open_with_choice_and_config(
@@ -570,6 +575,7 @@ fn scenario_5_external_litestream_wal_growth_warning_telemetry() {
 
 #[test]
 fn scenario_6_wal_scan_vanished_or_empty_vs_corrupt_and_immutable_posture_drift_expiry() {
+    let _ = fathomdb_engine::configure_runtime(fathomdb_engine::RuntimeSqliteMode::Diagnostics);
     use crate::admission::{scan_wal_header_and_page1, WalScan};
 
     // P1-3: scan_wal_header_and_page1 treats absent or 0-byte -wal (concurrent writer

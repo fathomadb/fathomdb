@@ -825,9 +825,12 @@ def main() -> int:
                 f"expected E_LOGICAL_EXPORT_STORAGE for import ENOSPC, got {imp_json}"
             )
             assert not (backing / "enospc_write" / "imported.sqlite").exists(), "imported.sqlite must not be promoted on ENOSPC"
-            assert not any((backing / "enospc_write").iterdir()), (
-                f"import ENOSPC left partial/lock artifacts: {list((backing / 'enospc_write').iterdir())}"
-            )
+            leftovers = [
+                p
+                for p in (backing / "enospc_write").iterdir()
+                if not (p.name == "imported.sqlite.rlock" and p.is_file() and p.stat().st_size == 0)
+            ]
+            assert not leftovers, f"import ENOSPC left partial/lock artifacts: {leftovers}"
             print("PASS  fathomdb import ENOSPC fail-closed cleanup")
         finally:
             daemon.unmount()

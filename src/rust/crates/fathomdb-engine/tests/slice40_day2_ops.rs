@@ -44,6 +44,7 @@ fn slice40_backup_happy_path_and_concurrent_writes() {
     let writer_stop = Arc::clone(&stop);
     let writer = thread::spawn(move || {
         let mut idx = 0u64;
+        let mut erasure_deferred = false;
         while !writer_stop.load(Ordering::Relaxed) || idx < 3 {
             writer_engine
                 .write(&[node_write(
@@ -52,20 +53,49 @@ fn slice40_backup_happy_path_and_concurrent_writes() {
                     "src-conc",
                 )])
                 .expect("concurrent write should succeed during hot backup");
-            if idx == 1 {
-                let _ = writer_engine.erase_source("src-conc");
+            if idx == 2 {
+                match writer_engine.erase_source("src-conc") {
+                    Ok(_) => {}
+                    Err(EngineError::ErasureIncomplete { .. }) => {
+                        erasure_deferred = true;
+                        idx += 1;
+                        break;
+                    }
+                    Err(err) => {
+                        panic!(
+                            "unexpected concurrent erase_source error during hot backup: {err:?}"
+                        )
+                    }
+                }
             }
             idx += 1;
         }
-        idx
+        (idx, erasure_deferred)
     });
 
     let out_path = dir.path().join("snapshot.sqlite");
     let report: BackupReport = engine.backup(&out_path).expect("hot backup should succeed");
 
     stop.store(true, Ordering::Relaxed);
-    let writes_done = writer.join().unwrap();
+    let (writes_done, erasure_deferred) = writer.join().unwrap();
     assert!(writes_done >= 3);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match engine.erase_source("src-conc") {
+            Ok(_) => break,
+            Err(EngineError::ErasureIncomplete { ref stage, .. })
+                if stage == "physical_admission" && std::time::Instant::now() < deadline =>
+            {
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(err) => panic!(
+                "post-backup erasure completion must succeed (erasure_deferred={erasure_deferred}): {err:?}"
+            ),
+        }
+    }
+    engine
+        .write(&[node_write("post-backup-after-erasure", "post-backup payload", "src-post")])
+        .expect("post-erasure write should succeed cleanly");
     engine.drain(5_000).unwrap();
 
     assert_eq!(report.sha256.len(), 64);

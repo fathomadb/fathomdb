@@ -96,9 +96,9 @@ Reviewed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 - **Disposition for `0.8.38` (unchanged):** Retain `ADR-0.8.28`'s **CUDA `12.6` (`V12.6.68`)** floor (`x86_64` `compute_75` + Jetson Orin JetPack 6 `compute_87`, `cudarc-fathomdb 0.21.0`, `candle-*-fathomdb 0.13.0`) and immutable `windchill3` / Orin hosts unchanged.
 - **No action in `0.8.38`:** Active CUDA `13.0` usage collection, dual-artifact packaging, and Blackwell/JetPack 7.2 experiments (`E1`–`E5`) are explicitly owner-deferred (`seq-445` `3c`) to **January 2027** following `windchill3`'s scheduled Maxwell Quadro K620 display-card upgrade. No `ADR-0.8.28` amendment is proposed for `0.8.38`.
 
-## 6. Immediate Next Slice
+## 6. Publication Closure
 
-<!-- BEGIN GENERATED release-state:0.8.38:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 60** (`QUALIFICATION-DOCS-AND-PREPUBLISH`) — Public docs sync, version-pin audit, full local + AGENT_LONG + cross-OS CI qualification, and pre-publish hold awaiting owner authorization
+**PUBLISHED COMPLETE (`v0.8.38`, `2026-12-22`, tag commit `ecea52b20`, tag object `37fe6bc4f`).** All slices (`10`–`60`, including `58.5`) are landed on `main` and published across `crates.io` (`T1`–`T7`, all 10 crates), PyPI (`fathomdb`, `fathomdb-cli`, `fathomdb-mcp`), npm (`latest = 0.8.38` + 5 platform packages), GitHub Releases (`27` assets, `release.yml` run `51067594498`), and Jetson Orin Tegra Pages (`51075630661`, `7/7` green; `seq-455`). Rust `security-audit.yml` advisories (`50925947752`) are deferred to `0.8.39` Slice 10 per owner ruling (`seq-454`). **Remaining ladder:** none.
 
-**Remaining ladder:** 60.<!-- END GENERATED release-state:0.8.38:plan-immediate-next -->
+<!-- BEGIN GENERATED release-state:0.8.38:plan-landed-roll-up -->
+**LANDED on `origin/main`, in full:** Slices 10 (`5ac088c66`) · 20 (`2448e86a9`) · 30 (`0e8f7187c`) · 40 (`bc402abd9`) · 50 (`405695f97`) · 55 (`7123dcad3`) · 56 (`5f3d2e58f`) · 57 (`81f369fd2`) · 58 (`826e524f6`) · 58.5 (`5904daea5`) · 59 (`9f6b6c3ce`) · 60 (`ecea52b2090882b5fe7fd893110bc7700ed0a536`). SCHEMA is 41; remaining ladder = none.<!-- END GENERATED release-state:0.8.38:plan-landed-roll-up -->

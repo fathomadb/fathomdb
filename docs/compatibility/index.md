@@ -1,7 +1,7 @@
 # Compatibility
 
 Supported platforms, toolchains, and version-alignment policy for FathomDB
-**0.8.38** (prepared on `release/0.8.38`, publication pending; newest published release: `0.8.37`).
+**0.8.38** (newest published release: `0.8.38`).
 
 > **Pre-1.0 = beta.** FathomDB is on a pre-1.0 line. The surface may
 > change between micro releases; consult the
@@ -23,7 +23,7 @@ five generic native targets. Development uses Node **26.13.1** with npm
 **11.20.0**; held release and Tegra producers use Node **25.9.0** with npm
 **11.12.1**. npm OIDC promotion separately uses npm **11.21.0**.
 
-Newest published release: `0.8.37`. The older
+Newest published release: `0.8.38`. The older
 0.8.29 package retains its Node 25-only contract; a newer development runtime
 does not extend that older package's support.
 
@@ -66,9 +66,9 @@ same gate, not exempted from it: both numbers come from
 `scripts/check-glibc-floor-doc-truth.sh` fails if either claim on this page
 drifts from it.
 
-The `0.8.38+tegra` Python wheel and matching 0.8.38 Node addon target
-first-party GitHub Pages for classic Jetson Orin once published (newest
-published release: `0.8.37`). Verify the exact retained
+The `0.8.38+tegra` Python wheel and matching 0.8.38 Node addon are published
+through first-party GitHub Pages for classic Jetson Orin (newest
+published release: `0.8.38`). Verify the exact retained
 version and digest in `scripts/release/tegra-pages-retained.json` before
 installing. Generic 0.8.38
 AArch64 packages remain CPU-only, including on Jetson. CUDA 13 artifact
@@ -146,7 +146,7 @@ qualified classic Jetson route keep their existing scope.
 
 ## On-disk schema
 
-The **0.8.38** release target sets `SCHEMA_VERSION` to **41** Path A packed-BLOB
+The **0.8.38** release sets `SCHEMA_VERSION` to **41** Path A packed-BLOB
 vector storage (unchanged from `0.8.36`/`0.8.37`; `0.8.34`/`0.8.35` used **40**; `0.8.32` used **39**). A
 missing or zero-length path bootstraps directly at the release's current schema
 with `PRAGMA auto_vacuum = INCREMENTAL`. Existing Schema 37–39 stores upgraded

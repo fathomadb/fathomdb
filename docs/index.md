@@ -4,14 +4,13 @@ FathomDB is a local-first retrieval and graph-oriented data system
 designed for application and agent workloads. This site is the public
 documentation source for users, operators, and SDK consumers.
 
-> **Release 0.8.38 target, pre-1.0 beta.**
-> The surface may change between micro releases. Release **0.8.37** is the
-> current published release (newest published release: `0.8.37`) across
-> crates.io (including `fathomdb-vector-simd` and `fathomdb-mcp`), PyPI
-> (`fathomdb`, `fathomdb-cli`, and `fathomdb-mcp`), npm, GitHub Releases (with
-> 5-target `fathomdb-mcp` archives and FathomDB Inspector `0.3.0`), and
-> first-party GitHub Pages (`0.8.37+tegra` wheel and Node addon). Release
-> `0.8.38` is prepared on `release/0.8.38` (publication pending), retains
+> **Release 0.8.38, pre-1.0 beta.**
+> The surface may change between micro releases. `0.8.38` is the current
+> published release (newest published release: `0.8.38`) across crates.io
+> (including `fathomdb-vector-simd` and `fathomdb-mcp`), PyPI (`fathomdb`,
+> `fathomdb-cli`, and `fathomdb-mcp`), npm, GitHub Releases (with 5-target
+> `fathomdb-mcp` archives and FathomDB Inspector `0.3.0`), and first-party
+> GitHub Pages (`0.8.38+tegra` wheel and Node addon). Release `0.8.38` retains
 > Schema **41** (pure-Rust SIMD Path A packed-BLOB vector engine), and adds
 > cross-process `Engine::open_readonly` / `openReadonly` with dual-lockfile
 > (`<db>.lock` + `<db>.rlock`) coexistence (`64` governed SDK operations, `50`
@@ -69,7 +68,7 @@ AArch64/glibc, macOS x64/arm64, and Windows x64. See the
   [0.8.31 release notes](release-notes/0.8.31.md), and earlier
   [0.8.30 release notes](release-notes/0.8.30.md).
 - [Benchmarks](benchmarks/index.md) — audited Tracks 1–4 and TC5 results.
-- [Release changelog](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/CHANGELOG.md) — 0.8.38 changes (publication pending).
+- [Release changelog](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/CHANGELOG.md) — 0.8.38 changes.
   Earlier detailed changes are recorded in the repo
   [CHANGELOG](https://github.com/fathomadb/fathomdb/blob/main/CHANGELOG.md).
 

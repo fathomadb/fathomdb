@@ -160,3 +160,10 @@ Hard-won operational rules governing day-to-day agent execution in FathomDB.
   lock/sidecar contracts change, and exercise Windows-sensitive lock, WAL, and
   sidecar tests on the host's local Windows VM (`virsh list --all`) rather than
   discovering NTFS behavior on hosted CI.
+
+- **Run security/dependency advisory bumps in Prework / before Slice 10, never after final qualification:**
+  Execute `cargo deny check advisories` / online `security-audit.yml` triage and
+  land any required dependency bumps during Prework (before Slice 10) rather than
+  discovering advisories after final multi-round qualification and hosted CI.
+  Late dependency bumps force either a redundant full re-qualification cycle or
+  an unnecessary release deferral (`0.8.38` `seq-454`).

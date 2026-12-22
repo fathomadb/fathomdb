@@ -3,8 +3,8 @@
 Package: `fathomdb`. Authoritative spec:
 [`dev/interfaces/typescript.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/dev/interfaces/typescript.md).
 
-> **Release 0.8.38 target (publication pending), pre-1.0 beta.**
-> Release **0.8.37** is the current published release on npm (newest published release: `0.8.37`).
+> **Release 0.8.38, pre-1.0 beta.**
+> Published on npm (newest published release: `0.8.38`).
 
 The TypeScript, Python, and Rust SDKs share the governed operation surface
 and error categories. Language calling conventions differ. See

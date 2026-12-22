@@ -6,9 +6,9 @@ AArch64/glibc, macOS x64/arm64, and Windows x64. See the
 
 ## Where to go
 
-- [0.8.38 release notes](../release-notes/0.8.38.md) — prepared `0.8.38`
-  changes (publication pending), compatibility boundaries, and schema migration
-  guidance (newest published release: `0.8.37`).
+- [0.8.38 release notes](../release-notes/0.8.38.md) — release changes,
+  compatibility boundaries, and schema migration guidance (newest published
+  release: `0.8.38`).
 
 - [Quickstart](quickstart.md) — install, open, write, search,
   counters, close, exit. ~5 minutes.
@@ -18,7 +18,7 @@ AArch64/glibc, macOS x64/arm64, and Windows x64. See the
 
 ## Release 0.8.38 surface
 
-> **Release 0.8.38 target (publication pending; newest published release: `0.8.37`), pre-1.0 beta.**
+> **Release 0.8.38 (newest published release: `0.8.38`), pre-1.0 beta.**
 >
 > **Single-scope default:** By default a FathomDB database is **single-scope /
 > single-agent** (one agent per database, `scope = ""`, using the default

@@ -10,15 +10,21 @@ AC-050c) gates merges against this invariant.
 
 ## Unreleased
 
-## 0.8.38 — 2026-12-21
+## 0.8.38 — 2026-12-22
 
-Prepared for release (`2026-12-21`; Schema **41** unchanged, Axis W `0.8.38`,
-Axis E `fathomdb-embedder-api` unchanged at `0.8.0`, `fathomdb-inspector`
-unchanged at `0.3.0`; **registry publication pending** — newest published
-release remains `0.8.37`). Focuses strictly on live multi-process concurrency,
-Stage 1 single-writer replication, coordinated WAL checkpointing, Inspector
-`0.8.38` parity, and pre-qualification hardening with zero retrieval-code scope
-changes.
+Published `2026-12-22` (tag `v0.8.38`, commit `ecea52b20`, release run
+`51067594498`, Tegra run `51075630661`; Schema **41** unchanged, Axis W
+`0.8.38`, Axis E `fathomdb-embedder-api` unchanged at `0.8.0`,
+`fathomdb-inspector` unchanged at `0.3.0`; newest published release: `0.8.38`)
+across `crates.io`, PyPI (`fathomdb`, `fathomdb-cli`, `fathomdb-mcp`), npm
+(`latest`), GitHub Releases (`27` assets), and Jetson Tegra Pages
+(`fathomdb-0.8.38+tegra-cp310-abi3-linux_aarch64.whl` SHA-256
+`c37c8c5e6c1a350e88d9d70c39e2cc5edb170eb5dd67a84a6fa8b98af5f06f98`;
+`fathomdb-linux-arm64-gnu-tegra-0.8.38.tgz` SHA-256
+`8fac65748d235b3203b9ed10b64108d386e45a5dc79acc9c6155dd77c2cec2b2`). Focuses
+strictly on live multi-process concurrency, Stage 1 single-writer replication,
+coordinated WAL checkpointing, Inspector `0.8.38` parity, and
+pre-qualification hardening with zero retrieval-code scope changes.
 
 ### Added
 
@@ -64,9 +70,9 @@ changes.
 - **Documentation & Governance Sync (Slice 60):**
   Reconciled public docs, shipped READMEs, architecture v2, lifecycle/authority
   catalogs, and generated SDK operation/contributor maps (`64` governed ops) for
-  target `0.8.38` while preserving the `docs/benchmarks/index.md` Track 3 hold
-  notice (`seq-451`) and `newest published release: 0.8.37` banners until
-  authorized publication.
+  `0.8.38` while preserving the `docs/benchmarks/index.md` Track 3 hold
+  notice (`seq-451`), and updated `newest published release: 0.8.38` banners and
+  retained Tegra digests after authorized publication.
 
 ### Fixed
 

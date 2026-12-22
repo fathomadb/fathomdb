@@ -4,22 +4,22 @@ Rust application code uses `fathomdb-sdk`, the peer of the Python and
 TypeScript SDKs. The lower-level facade and operator CLI remain separate
 consumption routes:
 
-- **`fathomdb-sdk`** (`0.8.38` target) — the
+- **`fathomdb-sdk`** (`0.8.38`) — the
   [Rust SDK](../reference/rust-sdk.md) with the Python/TypeScript surface.
 - **`fathomdb` facade crate** — re-exports the runtime verbs from
   `fathomdb-engine` for downstream Rust libraries and applications.
 - **`fathomdb-cli` operator CLI** — `fathomdb doctor`, `fathomdb recover`,
   `fathomdb export` / `import`, and offline `fathomdb migrate` verbs.
   Operator-only; does **not** ship `search` / `get` / `list` query verbs.
-- **`fathomdb-mcp` MCP server** (`0.8.38` target) — stdio MCP
+- **`fathomdb-mcp` MCP server** (`0.8.38`) — stdio MCP
   server and embeddable Rust library over `fathomdb-sdk` with default read-only
   posture (`allow_writes: false`, live cross-process `open_readonly` with
   `SC-10`/`SC-11` guards) and opt-in per-store scoped writes (`default = []`
   on crates.io; pass `--features default-embedder` for hybrid search). See the
   [MCP reference](../reference/mcp.md).
 
-> **Release 0.8.38 target (publication pending), pre-1.0 beta.**
-> Release **0.8.37** is the current published release on crates.io (newest published release: `0.8.37`).
+> **Release 0.8.38, pre-1.0 beta.**
+> Published on crates.io (newest published release: `0.8.38`).
 
 ## Requirements
 
@@ -37,7 +37,7 @@ consumption routes:
 
 ## Install the lower-level facade, CLI, and MCP server
 
-Use the exact-version commands on this page for `0.8.38` once published (newest published release: `0.8.37`). Source consumers can use the trusted
+Use the exact-version commands on this page for `0.8.38` (newest published release: `0.8.38`). Source consumers can use the trusted
 release checkout.
 
 Lower-level library:

@@ -3,8 +3,8 @@
 Module: `fathomdb`. Authoritative spec:
 [`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/dev/interfaces/python.md).
 
-> **Release 0.8.38 target (publication pending), pre-1.0 beta.**
-> Release **0.8.37** is the current published release on PyPI (newest published release: `0.8.37`).
+> **Release 0.8.38, pre-1.0 beta.**
+> Published on PyPI (newest published release: `0.8.38`).
 
 ## Representative top-level imports
 

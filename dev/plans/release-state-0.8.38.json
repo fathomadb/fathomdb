@@ -1,7 +1,7 @@
 {
   "release": "0.8.38",
   "public_docs_target_release": "0.8.38",
-  "release_kind": "Active FathomDB 0.8.38 (Full profile — cross-process open_readonly, Stage 1 single-writer replication & GDPR reconciliation, coordinated post-drain WAL checkpoints; zero retrieval scope per seq-445).",
+  "release_kind": "Published FathomDB 0.8.38 (v0.8.38 at ecea52b20, release run 51067594498, Tegra run 51075630661; seq-455).",
   "board": "dev/plans/runs/STATUS-0.8.38.md",
   "plan": "dev/plans/0.8.38/plan.md",
   "master": "dev/plans/0.8.38/plan.md",
@@ -11,6 +11,19 @@
   "schema_version": 41,
   "ceremony_profile": "Full",
   "rotate_after_slices": 2,
+  "published": {
+    "tag": "v0.8.38",
+    "tag_object": "37fe6bc4f00dc59eb539c2f0735d379aca066b0d",
+    "tag_commit": "ecea52b2090882b5fe7fd893110bc7700ed0a536",
+    "published_on": "2026-12-22",
+    "npm_dist_tag": "latest",
+    "release_run_id": 51067594498,
+    "tegra_run_id": 51075630661
+  },
+  "completion": {
+    "ref": "origin/release/0.8.38",
+    "main_integration": "COMPLETE"
+  },
   "prework": [
     {
       "slice": 0,
@@ -245,8 +258,8 @@
         58.5,
         59
       ],
-      "status": "PREP_COMPLETE_PUBLISH_HELD",
-      "sha": "bce8568e9",
+      "status": "LANDED",
+      "sha": "ecea52b2090882b5fe7fd893110bc7700ed0a536",
       "design_refs": [
         "dev/plans/0.8.38/plan.md",
         "dev/plans/0.8.38/memex-consumer-test-plan.md",
@@ -267,12 +280,11 @@
     57,
     58,
     58.5,
-    59
-  ],
-  "remaining_ladder": [
+    59,
     60
   ],
-  "next_slice": 60,
+  "remaining_ladder": [],
+  "next_slice": null,
   "decisions": {
     "ruled": [
       {
@@ -356,14 +368,15 @@
     "unruled": []
   },
   "publish_gate": {
-    "status": "HITL_AUTHORIZED",
+    "status": "PUBLISHED",
     "publication_authorized": true,
-    "scope": "Slices 10, 20, 30, 40, 50, 55, 56, 57, 58, 58.5, 59, and Slice 60 landed on main (bf1429d8c); hosted main CI (50982012458, 27/27 green), CodeQL (50982002343, 4/4 green), docs-pages.yml auth-skip (50982012472), release/0.8.38 CI (50967140590, 27/27 green on bce8568e9), and local-dry-run.sh (5/5) all green; owner explicitly authorized v0.8.38 tag push, multi-registry publish, Jetson Tegra, and Docs Pages deployment while deferring Rust security-audit.yml advisories (50925947752) to 0.8.39 Slice 10 (seq-454, 2026-12-21)."
+    "scope": "Slices 10-60 (incl. 58.5) complete and v0.8.38 published and verified across crates.io (T1-T7), PyPI (fathomdb + fathomdb-cli + fathomdb-mcp), npm latest, GitHub Release v0.8.38 (27 assets, run 51067594498 green), 5/5 local live consumer smokes, and Jetson Orin Tegra Pages (run 51075630661 7/7 green; seq-455)."
   },
   "release_readiness": {
-    "status": "HITL_AUTHORIZED",
+    "status": "PUBLISHED_COMPLETE",
     "publication_authorized": true,
-    "pages_publication_authorized": true
+    "pages_publication_authorized": true,
+    "public_release_notes": "https://fathomadb.github.io/fathomdb/release-notes/0.8.38/"
   },
   "publication_authorized": true,
   "pages_publication_authorized": true,
@@ -389,19 +402,9 @@
   },
   "generated_views": [
     {
-      "id": "plan-immediate-next",
+      "id": "plan-landed-roll-up",
       "file": "dev/plans/0.8.38/plan.md",
-      "location": "Plan section 6 Immediate Next Slice"
-    },
-    {
-      "id": "status-current-state",
-      "file": "dev/plans/runs/STATUS-0.8.38.md",
-      "location": "Board Current state summary"
-    },
-    {
-      "id": "status-next-action",
-      "file": "dev/plans/runs/STATUS-0.8.38.md",
-      "location": "Board Next action summary"
+      "location": "Final landed source roll-up; completed ladder has no next-slice controls"
     }
   ]
 }

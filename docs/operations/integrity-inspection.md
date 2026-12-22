@@ -7,8 +7,8 @@ authority.
 ## Before you run it
 
 1. Install the exact CLI version paired with the store and confirm
-   `fathomdb --version`. For `0.8.38` once published (newest published
-   release: `0.8.37`), use
+   `fathomdb --version`. For `0.8.38` (newest published
+   release: `0.8.38`), use
    `cargo install fathomdb-cli --version '=0.8.38' --locked` or install the
    lockstep `fathomdb-cli` PyPI binary wheel via `pip install 'fathomdb[cli]==0.8.38'`
    (`pip install fathomdb-cli==0.8.38`).

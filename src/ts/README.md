@@ -9,9 +9,8 @@ embedder can download its weights. Retrieval runs in your own process.
 
 ## Status: pre-1.0, beta
 
-Release **0.8.37** is the current published release (`2026-12-14`, tag `v0.8.37`;
-newest published release: `0.8.37`); **0.8.38** is prepared on `release/0.8.38`
-and pending registry publication. The 0.8.x line is pre-1.0 beta:
+Release **0.8.38** is the current published release (`2026-12-22`, tag `v0.8.38`;
+newest published release: `0.8.38`). The 0.8.x line is pre-1.0 beta:
 the public surface can change between minor releases, and scale/stability
 guarantees are staged for 0.9.x and later.
 
@@ -26,11 +25,11 @@ The package is a thin TypeScript wrapper (ESM, with type declarations) over a na
 this package: each host triple ships as its own package (for example
 `fathomdb-linux-x64-gnu` or `fathomdb-linux-arm64-gnu`), declared as an optional dependency and
 resolved automatically on a matching host. You install `fathomdb` and nothing else. The
-0.8.38 release target covers Linux x86_64 and Linux AArch64 glibc, macOS x64 and arm64, and Windows
+0.8.38 release covers Linux x86_64 and Linux AArch64 glibc, macOS x64 and arm64, and Windows
 x64 packages. Linux musl remains without an installable native package.
 Generic Linux AArch64 packages are CPU-only. Classic Jetson Orin can use
-the matching 0.8.38 Tegra CUDA addon through the GitHub Pages route once published
-(newest published release: `0.8.37`); follow
+the matching 0.8.38 Tegra CUDA addon through the GitHub Pages route
+(newest published release: `0.8.38`); follow
 [the Tegra installation guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/docs/install/typescript.md#classic-jetson-orin-with-cuda).
 Keep the main/addon versions matched. When no Tegra
 addon is installed the loader uses the generic CPU package; mismatched

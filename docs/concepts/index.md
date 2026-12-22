@@ -1,6 +1,6 @@
 # Concepts
 
-Mental model for FathomDB **0.8.38** (publication pending; newest published release: `0.8.37`). Detailed treatment lives in internal
+Mental model for FathomDB **0.8.38** (newest published release: `0.8.38`). Detailed treatment lives in internal
 design docs under
 [`dev/design/`](https://github.com/fathomadb/fathomdb/tree/main/dev/design);
 this page is the consumer-facing overview.

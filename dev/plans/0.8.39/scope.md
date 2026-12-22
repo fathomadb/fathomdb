@@ -2,7 +2,7 @@
 title: FathomDB 0.8.39 release scope — low-latency observability, expanded property filtering, graph neighbor pagination, Node 24/26 LTS & pre-0.9.0 SDK polish
 status: PROPOSED
 target_release: 0.8.39
-date: 2026-12-17
+date: 2026-12-22
 ---
 
 # FathomDB `0.8.39` Release Scope
@@ -13,14 +13,70 @@ Dedicated hot-path latency-gated observability, error ergonomics, and SDK
 polish (`PR-14` / `Item 8`), expanded structured property filtering (`F3` +
 Multi-device Need 1 `read.catalog()`), 50-neighbor graph truncation
 truthfulness and pagination (`1F`), Node 24 + 26 LTS & prebuilt CLI delivery
-(`PR-10`, gated on pre-`0.8.39` Jetson Node test), and experiment-gated Candle
-CPU projection batch pacing (`3a`).
+(`PR-10`, gated on pre-`0.8.39` Jetson Node test), experiment-gated Candle
+CPU projection batch pacing (`3a`), and `0.8.38`-retrospective Slice 10
+security & CI/preflight hardening (`seq-454`).
 
 > **CUDA `13.0` Rescheduled (`2026-12-15`, `seq-445` `3c`):** Active CUDA `13.0`
 > dual-artifact and Jetson/host transition decisions are deferred out of
 > December `0.8.39` to **January 2027** to align with the scheduled upgrade of
 > `windchill3`'s Maxwell Quadro K620 display card and the 5-step research plan
 > in [`cuda-13-jetson-and-host-transition.md`](../../design/cuda-13-jetson-and-host-transition.md).
+
+## Slice 10 Baseline, Security & CI/Workflow Hardening (`0.8.38` Retrospective)
+
+Land all five mechanical hygiene/CI fixes in **Slice 10** before starting
+feature Slices `20+` so security advisories and test-harness gaps never
+resurface after final qualification:
+
+1. **Resolve the 7 deferred `0.8.38` Rust advisories (`seq-454`) & harden
+   `security-audit.yml`:**
+   - Bump `url >= 2.5.9` (`RUSTSEC-2026-0592`) and `serde_json`
+     (`RUSTSEC-2026-0649`/`0650`/`0659`) across root `Cargo.lock` and
+     `experiments/sdk_drivers/rust/Cargo.lock` (the two lockfiles carrying
+     those crates; `dev/tools/module-boundary-gate/Cargo.lock` stays covered
+     under `cargo audit` without unnecessary churn).
+   - Record and execute the owner ruling on `rmcp = "=3.5.1"` (upgrade to
+     `>= 3.9.0` with full MCP regression verification vs. documented
+     uncompiled-feature ignores for `RUSTSEC-2026-0457`/`0461`/`0462` in
+     `deny.toml` and `.cargo/audit.toml` backed by a feature-guard check).
+   - Add `if: always()` to `Run cargo audit` in
+     `.github/workflows/security-audit.yml` so a `cargo deny` failure never
+     suppresses `cargo audit` output; extend
+     `scripts/tests/test_security_audit_workflow.sh`.
+2. **Fix `ci.yml` `--failed` rerun artifact naming:**
+   - Remove `-${{ github.run_attempt }}` from **both** upload (`ci.yml:479`,
+     adding `overwrite: true` so full reruns of `verify-rust-build` do not
+     collide) and download (`ci.yml:548`) of `workspace-tests-${{ github.run_id }}`
+     (mirroring `native-artifact-receipt-*` naming without `run_attempt`) so
+     `gh run rerun --failed` on a single Rust shard reuses attempt 1's
+     compiled archive; lock with a contract assertion in
+     `scripts/tests/test_ci_rust_workspace_gate.sh`.
+3. **Wire fast local pre-CI parity (`check-test-target-coverage` + `nextest`):**
+   - Also run `scripts/check-test-target-coverage.py` inside
+     `scripts/agent-lint.sh` for ~1 s lint-only feedback on grouped-suite
+     `configure_runtime` violations while keeping the existing `fast`-tier
+     entry in `scripts/agent-test.sh` intact (`scripts/tests/test_test_targets.py`).
+   - Exercise `cargo nextest run` locally on modified Rust tests (using
+     `scripts/test-rust-workspace.sh --nextest`), audit canonically skipped
+     local suites (e.g., FUSE sidecar tests) when storage/lock contracts
+     change, and run OS-sensitive tests on the local Windows VM (`virsh`)
+     before dispatching hosted 5-platform `ci.yml`.
+4. **Align `AGENT_LONG=1 ./scripts/check.sh` `perf_gates` profile:**
+   - Stop running release-budget wall-clock latency tests (`perf_gates`) under
+     unoptimized debug codegen in `scripts/check.sh`; execute non-`perf_gates`
+     workspace tests serially and run `perf_gates` with
+     `cargo test --release --locked -p fathomdb-engine --features test-hooks --test perf_gates -- --test-threads=1`
+     so `AGENT_LONG=1 ./scripts/check.sh` is a self-contained exit-`0` gate
+     (keeping `scripts/agent-test.sh` heavy-tier coverage consistent); update
+     `scripts/tests/test_ci_rust_workspace_gate.sh` (and
+     `scripts/tests/test_rust_workspace_gate.sh` if `--serial` options change).
+5. **Add dual-partition disk & `/tmp` hygiene checks to `scripts/preflight.sh`:**
+   - Check **both** `$WT_PARENT` (existing `--min-disk-gb`) and root `/` +
+     `/tmp` (warn `< 25 GB`, hard-fail `< 15 GB`, configurable via
+     `--min-root-disk-gb`, deduplicating cleanly when both resolve to the same
+     mount), and warn when `/tmp` holds `> 100` stale `fathomdb-*` directories
+     older than 24 h; add unit test coverage under `scripts/tests/`.
 
 ## Pre-`0.8.39` Experiments & Prerequisites (`seq-445`)
 
@@ -50,9 +106,9 @@ CPU projection batch pacing (`3a`).
      strictly gated by matched before/after hot-path latency regression tests
      per [low-latency-observability.md](../../design/low-latency-observability.md).
 2. **Multi-device Need 1 & expanded structured property filtering (`F3`):**
-   - Governed `read.catalog()` (if not pulled into `0.8.38`) and expanded
-     structured `properties` filtering on canonical kind schemas building
-     directly on `0.8.36` Path A dynamic `_fathomdb_vector_chunk_attrs`.
+   - Governed `read.catalog()` (deferred from `0.8.38` per `seq-447`) and
+     expanded structured `properties` filtering on canonical kind schemas
+     building directly on `0.8.36` Path A dynamic `_fathomdb_vector_chunk_attrs`.
    - **Priority 1 (`F3` — `PropertyPredicate` `in` operator & bounded OR groups):**
      Extend the closed property-predicate grammar (via ADR amending implicit-AND
      filter rules, `FrozenReadContextV1` wire codec update, Path A packed-attr
@@ -85,3 +141,19 @@ CPU projection batch pacing (`3a`).
   ([`cuda-13-jetson-and-host-transition.md`](../../design/cuda-13-jetson-and-host-transition.md)).
 - **No formally parked items (`1H-1`–`1H-4`, `1C`, `1D` auto-graph, `1F` Cypher):**
   Governed by [`parked-decisions-2026-12-17.md`](../../notes/parked-decisions-2026-12-17.md).
+
+## Execution Practices to Keep (`0.8.38` Reinforcements)
+
+- **Prove high-risk unknowns with timeboxed empirical spikes first:** Execute
+  the `3a` Candle CPU micro-batch and `3b` Jetson Node `24`/`26` spikes before
+  locking `0.8.39` design ADRs (just as `0.8.38` Spikes A & B prevented
+  mid-slice rework).
+- **Exercise a real downstream consumer before final qualification:** Validate
+  new `0.8.39` engine/SDK APIs (`read.catalog()`, `F3` predicates, `1F` graph
+  pagination, observability hooks) through at least one real consumer surface
+  (CLI, MCP, or `fathomdb-inspector`) before cutting the release candidate.
+- **Keep Ceremony Profile proportional and Non-Goals strict:** Match profile
+  weight (`Standard` vs. `Full`) to actual schema/ABI risk, avoid stacking
+  redundant full-workspace runs during iteration, and preserve the single-try
+  release-gate sequence (`local-dry-run.sh` → `check-version-pins.py` →
+  helper-script runner routing → live smokes → `post-release-closeout.sh`).

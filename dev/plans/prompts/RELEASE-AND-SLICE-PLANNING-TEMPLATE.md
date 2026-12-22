@@ -136,15 +136,16 @@ Resolve every abstract tier and primitive in Sections 1–2 using **only** your 
    - **Toolchains & runtimes:** `.venv` / Python version, `npm` / Node / TypeScript, Rust / compiler toolchains.
    - **Platforms & clients:** OS/architecture targets (Linux/Windows/macOS, x86_64/arm64) and required browsers/runtimes (Chrome, Firefox, etc.).
    - **Compute & CI infrastructure:** existence, access, and location of external hosts, VMs, GPUs, or GitHub/remote runners.
+   - **Host disk & temp-dir headroom:** check available space on **both** the worktree partition and root `/` + `/tmp` (flag `< 25 GB` free or stale `/tmp` build/test directories before builds start).
 4. **Stop gate:** Write `<plan-dir>/prework/slice-0.md`; take no action beyond branch/worktree/plan scaffold.
 
 #### Slices 1–7 · Independent Read-Only Audits (Fan Out in Parallel)
 Spawn `ROLE_AUDITOR` subagents for Slices 1–7. Each writes `<plan-dir>/prework/slice-<N>.md` and **takes no mutating action**:
 
 - **Slice 1 · Library & Security Sweep** (`TIER_STANDARD`):
-  - Enumerate libraries needing upgrades, Dependabot/advisory alerts, and lockfile drift.
+  - Enumerate libraries needing upgrades, online security-audit / Dependabot advisory alerts (`cargo deny` / `cargo audit` / `npm audit` / `pip-audit`), and lockfile drift.
   - Audit every pinned version or fork source: record *why* it is pinned (compatibility, upstream bug, transitive constraint) before proposing any change.
-  - Draft an upgrade execution plan.
+  - Draft a concrete **Slice 10** upgrade & advisory-disposition plan — **never defer security/dependency bumps until after final qualification**.
 - **Slice 2 · Repo-Wide Cruft Review** (`TIER_FAST`):
   - Audit program docs, internal engineering docs (`dev/`: requirements, acceptance criteria, architecture, design, code/test notes, intermediate docs), developer docs, and public docs.
   - Enumerate candidates and propose an action for each: `keep` | `deprecate-in-place` | `archive` | `delete`.
@@ -154,6 +155,7 @@ Spawn `ROLE_AUDITOR` subagents for Slices 1–7. Each writes `<plan-dir>/prework
 - **Slice 4 · Architecture Review & Code Alignment** (`TIER_ANALYSIS_PLAN`):
   - Synthesize Slices 0–3 outputs; draft any needed architecture CRUD changes and allocate them to slices.
   - Perform a high-level code-to-architecture alignment review; propose whether code or architecture should change where drift exists.
+  - Identify OS-level, concurrency, ABI, or external-tool unknowns where a short, timeboxed **empirical spike** before locking ADRs will prevent mid-slice rework.
 - **Slice 5 · Testing & Verification Adequacy** (`TIER_ANALYSIS_PLAN`):
   - Trace coverage: (a) do requirements have acceptance criteria, and (b) do acceptance criteria have tests?
   - Assess broader adequacy against overall product goals and confirm whether critical paths are identified and tested.
@@ -172,7 +174,7 @@ Spawn `ROLE_AUDITOR` subagents for Slices 1–7. Each writes `<plan-dir>/prework
 
 2. **HITL Gate 1:** Present the scored triage clearly and concisely using your harness's native HITL mechanism — every decision item must present concrete numbered options plus a clear recommendation with justification. **STOP and collect owner decisions.**
 3. Record all owner decisions durably.
-4. Draft the **Slice 10 implementation plan** (`<plan-dir>/slice-10/plan.md`) covering every approved prework item (`TIER_ANALYSIS_PLAN`).
+4. Draft the **Slice 10 implementation plan** (`<plan-dir>/slice-10/plan.md`) covering every approved prework item (`TIER_ANALYSIS_PLAN`), explicitly executing approved security/dependency lockfile bumps and advisory rulings up front (before feature Slices `20+`).
 5. **Plan Review Loop (up to 4 `FIX-n` cycles):**
    - Run `ROLE_REVIEWER` (`TIER_DEEP`) against the Slice 10 plan.
    - Address findings and re-submit until `APPROVE` (max 4 cycles; escalate to HITL if blocked).
@@ -256,10 +258,13 @@ Copy and instantiate the block below when dispatching a subagent (or starting a 
 - Spawn `ROLE_VERIFIER` (`TIER_STANDARD` / `terra` / `browser` as applicable per Section 0) to independently run the slice's verification suite against real artifacts/databases (no mocks) and report raw results.
 - Run fast per-slice cross-cutting guards before closing any feature slice (do not defer them to the final qualification slice):
   - `cargo check --workspace --all-targets --all-features`
+  - `python3 scripts/check-test-target-coverage.py` and `cargo nextest run` on new or modified Rust tests (when `cargo-nextest` is installed, e.g. `scripts/test-rust-workspace.sh --nextest`; catches grouped-suite and process-per-test isolation issues that single-process `cargo test` masks)
   - `bash scripts/check-release-smoke-sdk-compile.sh`
   - `bash scripts/check-low-core-concurrency.sh` (for slices touching WAL, frozen-read, or concurrent-reader state, and mandatory during release qualification)
   - `bash scripts/check-module-boundaries.sh`
   - `python3 scripts/check-sdk-surface-parity.py` (and `AC-050a` verb-surface check when public SDK/engine methods changed)
+  - When a slice changes storage, locking, sidecar, or cross-OS filesystem semantics: audit canonically skipped local suites (e.g., FUSE tests) and run Windows-sensitive tests on the local Windows VM (`virsh`) when available before dispatching hosted multi-OS CI.
+  - Before final qualification of new core/SDK APIs, exercise at least one real downstream consumer surface (CLI, MCP, or Inspector) against the new behavior so integration assumptions are tested end-to-end.
   - Review affected `README.md`, `docs/`, and `dev/interfaces/*.md` diffs in the same slice so documentation stays in lockstep.
   - **Pre-CI version-numbering audit (mandatory before pushing to `main` / running cross-OS `ci.yml` on a release candidate):** run `python3 scripts/release/check-version-pins.py --version <X.Y.Z> --expected-published <PREV>` to audit root `README.md`, all package/crate READMEs (`src/python*/README.md`, `src/ts/README.md`, `src/ts/npm/README.md`, `src/inspector/README.md`, and every `src/rust/crates/*/README.md`), and non-historical `docs/**/*.md` for stale prior-release version pins (`cargo add`, `cargo install`, `pip install`, `npm install`), `blob/release/<prev>/` links, and published-release banners (retaining `newest published release: <prev>` until publication completes). Verify with `scripts/agent-lint-md.sh`, `scripts/agent-lint-docs.sh`, `scripts/check-public-doc-truth.py`, and `mkdocs build --strict` before pre-CI merge/push.
 

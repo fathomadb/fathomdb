@@ -16,13 +16,13 @@ use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 use fathomdb_engine::{
     arm_physical_erasure_hook_for_test, audit_schema_38_sqlite_master,
     audit_schema_39_sqlite_master, classify_schema_38_table, classify_schema_39_table,
-    configure_runtime, ActuationBatchV1, ActuationOperationV1, ArtifactRevisionId, CleanupResult,
+    ActuationBatchV1, ActuationOperationV1, ArtifactRevisionId, CleanupResult,
     DataPlaneIntegrityCheckV1, DataPlaneIntegrityFindingCodeV1, DataPlaneIntegrityRequestV1,
     EmbedderChoice, Engine, EngineConfig, EngineError, ExciseReport, ExportClass, InitialState,
     LifecycleState, PhysicalErasurePolicy, PhysicalErasureSelector, PreparedWrite, ProjectionFts,
     ProjectionRole, ProjectionSpec, ProjectionVector, PropertyEntityClass, PropertyMap,
-    PropertyValue, ProvenancedNodeV1, QueueResult, ReadView, RuntimeSqliteMode, SourceId,
-    SourceVersionId, WriteProvenanceV1,
+    PropertyValue, ProvenancedNodeV1, QueueResult, ReadView, SourceId, SourceVersionId,
+    WriteProvenanceV1,
 };
 use fathomdb_schema::{SQLITE_SUFFIX, TABLE_MANIFEST};
 use rusqlite::Connection;
@@ -1026,10 +1026,6 @@ fn slice38_w12_3c_release_mode_wal_attribution_without_env() {
 
 #[test]
 fn native_raw_wal_checkpoint_handles_negative_wal_counts_and_busy_writer() {
-    // Latch SQLite through FathomDB's runtime configuration before opening a raw
-    // `rusqlite::Connection` so sibling tests running in the same `cargo test`
-    // process do not fail `Engine::open` with `RuntimeConfiguration(TooLate)`.
-    configure_runtime(RuntimeSqliteMode::Performance).expect("configure test runtime");
     let dir = TempDir::new().expect("tempdir");
     let non_wal_path = dir.path().join("non_wal.sqlite");
     {

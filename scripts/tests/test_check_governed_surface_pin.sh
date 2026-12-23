@@ -8,7 +8,7 @@
 # Slice 22 C5 pair, the explicitly commissioned Slice 30 addition, and the
 # owner-approved later additions through 0.8.32 Slice 30 (Gate1-D4 Pin B) — pinned to the exact content of
 # src/conformance/governed-surface-allowlist.json at the provenance commit
-# recorded in the pin (109 allowlist members, 5 core, recovery_denylist unchanged
+# recorded in the pin (110 allowlist members, 5 core, recovery_denylist unchanged
 # at the five REQ-054 names, and 2 runtime controls). A signature keyed to specific content is worth
 # exactly as much as the mechanism that notices when that content moves.
 #
@@ -145,7 +145,7 @@ expect_routes_to_hitl() {
 run_checker
 expect_rc 0 "the real repo's governed surface matches the pin (default args)"
 expect_out 'ok +governed-surface-pin' "the passing run says ok"
-expect_out '109 allowlist / 5 core / 5 recovery_denylist / 2 runtime_controls' \
+expect_out '110 allowlist / 5 core / 5 recovery_denylist / 2 runtime_controls' \
   "the passing run states the pinned counts it verified"
 
 PIN_SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "$REAL_PIN")"
@@ -156,11 +156,11 @@ else
   fail "the real allowlist json no longer matches the pin's sha256 ($REAL_SHA vs $PIN_SHA)"
 fi
 
-# The accumulated signed/approved surface is an exact 109-member shape, not
+# The accumulated signed/approved surface is an exact 110-member shape, not
 # merely a count increase. This rejects a stale pin and a re-pin that swaps an
 # unrelated name while retaining the same count. The full list is deliberately
 # explicit here: it is the reviewable test oracle for the complete accumulated
-# signed and approved surface through owner-approved 0.8.39 Slice 30 (seq-456).
+# signed and approved surface through owner-approved 0.8.39 Slice 40 (seq-456).
 set +e
 SLICE60_SHAPE="$(python3 - "$REAL_FILE" "$REAL_PIN" <<'PY'
 import json
@@ -282,8 +282,9 @@ expected_allowlist = [
     "Engine.openReadonly",
     "metrics_snapshot",
     "metricsSnapshot",
+    "read.catalog",
 ]
-expected_counts = {"allowlist": 109, "core": 5, "recovery_denylist": 5, "runtime_controls": 2}
+expected_counts = {"allowlist": 110, "core": 5, "recovery_denylist": 5, "runtime_controls": 2}
 expected_denylist = ["recover", "restore", "repair", "fix", "rebuild"]
 expected_runtime_controls = ["admin.configure_runtime", "admin.configureRuntime"]
 expected_ac_provenance = "0.8.23 Slice 30"
@@ -313,9 +314,9 @@ expected_0828_slice41_comment = "0.8.28 Slice 41 — owner approval 2026-10-16"
 
 problems = []
 if allowlist.get("allowlist") != expected_allowlist:
-    problems.append("allowlist is not the exact approved 109-member accumulated shape")
+    problems.append("allowlist is not the exact approved 110-member accumulated shape")
 if pin.get("allowlist") != expected_allowlist:
-    problems.append("pin allowlist is not the exact approved 109-member accumulated shape")
+    problems.append("pin allowlist is not the exact approved 110-member accumulated shape")
 if pin.get("counts") != expected_counts:
     problems.append(f"pin counts are {pin.get('counts')!r}, not {expected_counts!r}")
 if allowlist.get("recovery_denylist") != expected_denylist:
@@ -397,10 +398,14 @@ if "0.8.39 Slice 30 under seq-456" not in pin.get("ac", ""):
     problems.append("pin lacks 0.8.39 Slice 30 (seq-456) provenance in its ac field")
 if "0.8.39 Slice 30 (LOW-LATENCY-OBSERVABILITY-SDK-POLISH)" not in "\n".join(pin.get("_comment", [])):
     problems.append("pin lacks 0.8.39 Slice 30 (seq-456) provenance in its comment")
+if "0.8.39 Slice 40 under seq-456" not in pin.get("ac", ""):
+    problems.append("pin lacks 0.8.39 Slice 40 (seq-456) provenance in its ac field")
+if "0.8.39 Slice 40 (READ-CATALOG-AND-F3-PREDICATES)" not in "\n".join(pin.get("_comment", [])):
+    problems.append("pin lacks 0.8.39 Slice 40 (seq-456) provenance in its comment")
 
 if problems:
     raise SystemExit("; ".join(problems))
-print("exact approved 109-member accumulated shape and explicit provenance")
+print("exact approved 110-member accumulated shape and explicit provenance")
 PY
 )"
 SLICE60_SHAPE_RC=$?
@@ -408,7 +413,7 @@ set -e
 if [ "$SLICE60_SHAPE_RC" -eq 0 ]; then
   pass "$SLICE60_SHAPE"
 else
-  fail "the pin must retain the exact approved 109-member accumulated shape and explicit provenance: $SLICE60_SHAPE"
+  fail "the pin must retain the exact approved 110-member accumulated shape and explicit provenance: $SLICE60_SHAPE"
 fi
 
 # The pin must really describe the allowlist at its own provenance commit. Reading
@@ -459,7 +464,7 @@ check_fixture "$F"
 expect_rc 1 "an ADDED allowlist member (70) HARD-fails"
 expect_out "'allowlist' diverges from the pin" "added-member names the diverging key"
 expect_out 'ADDED shiny.new_verb' "added-member NAMES the member that appeared"
-expect_out 'Pinned 109 member\(s\), on disk 110' "added-member states pinned-vs-on-disk counts"
+expect_out 'Pinned 110 member\(s\), on disk 111' "added-member states pinned-vs-on-disk counts"
 expect_out 'content differs from the pin' "added-member reports the content-hash divergence too"
 expect_routes_to_hitl "added-member"
 
@@ -469,11 +474,11 @@ mutate "$F" 'd["allowlist"].remove("purge")'
 check_fixture "$F"
 expect_rc 1 "a REMOVED allowlist member (68) HARD-fails"
 expect_out 'REMOVED purge' "removed-member NAMES the member that vanished"
-expect_out 'Pinned 109 member\(s\), on disk 108' "removed-member states pinned-vs-on-disk counts"
+expect_out 'Pinned 110 member\(s\), on disk 109' "removed-member states pinned-vs-on-disk counts"
 expect_routes_to_hitl "removed-member"
 
 # Each newly approved spelling is protected by the same exact member/count/HITL oracle.
-for MEMBER in pack_evidence packEvidence map_ce_winner_to_evidence mapCeWinnerToEvidence Engine.open_readonly Engine.openReadonly metrics_snapshot metricsSnapshot; do
+for MEMBER in pack_evidence packEvidence map_ce_winner_to_evidence mapCeWinnerToEvidence Engine.open_readonly Engine.openReadonly metrics_snapshot metricsSnapshot read.catalog; do
   F="$(copy_file "removed-s30-$MEMBER")"
   python3 - "$F" "$MEMBER" <<'PYCASE'
 import json, sys
@@ -486,7 +491,7 @@ PYCASE
   check_fixture "$F"
   expect_rc 1 "a REMOVED approved spelling $MEMBER HARD-fails"
   expect_out "REMOVED $MEMBER" "removed approved spelling is named exactly"
-  expect_out 'Pinned 109 member\(s\), on disk 108' "removed approved spelling preserves exact count drift"
+  expect_out 'Pinned 110 member\(s\), on disk 109' "removed approved spelling preserves exact count drift"
   expect_routes_to_hitl "removed approved spelling $MEMBER"
 done
 
@@ -572,7 +577,7 @@ PY
 check_fixture "$F" "$LAZY_PIN"
 expect_rc 1 "a LAZY RE-PIN (hashes updated, signed member list untouched) still HARD-fails"
 expect_out 'ADDED smuggled.verb' "lazy-repin names the smuggled member"
-expect_out 'counts block says 109' "lazy-repin is also caught by the counts assertion"
+expect_out 'counts block says 110' "lazy-repin is also caught by the counts assertion"
 if printf '%s' "$OUT" | grep -q 'content differs from the pin'; then
   fail "lazy-repin's hashes DO match by construction; a hash complaint means the arm is not testing what it claims: $OUT"
 else

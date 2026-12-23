@@ -467,6 +467,9 @@ fn is_valid_tagged_vector_attr_value(val: &str) -> bool {
 const MAX_MIGRATION_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 
 #[cfg_attr(not(any(test, feature = "legacy-vec0-migrate")), allow(dead_code))]
+type PartitionKey = (String, String, String);
+
+#[cfg_attr(not(any(test, feature = "legacy-vec0-migrate")), allow(dead_code))]
 struct OwnedMigratedRow {
     rowid: i64,
     vector: Vec<f32>,
@@ -480,26 +483,80 @@ struct OwnedMigratedRow {
 
 #[cfg_attr(not(any(test, feature = "legacy-vec0-migrate")), allow(dead_code))]
 impl OwnedMigratedRow {
-    fn estimated_bytes(&self) -> usize {
-        let attr_bytes: usize = self
+    /// Heap capacity owned by this row's nested allocations (`vector`, `status`,
+    /// and `attrs` backing arrays + key/value strings). Inline `OwnedMigratedRow`
+    /// struct bytes are charged via `PartitionEntry.rows.capacity()` so nothing
+    /// is double-counted.
+    fn reserved_payload_bytes(&self) -> usize {
+        let attr_str_bytes: usize = self
             .attrs
             .iter()
-            .map(|(k, v)| {
-                std::mem::size_of::<(String, String)>()
-                    .saturating_add(k.len())
-                    .saturating_add(v.len())
-            })
-            .sum();
-        std::mem::size_of::<Self>()
-            .saturating_add(self.vector.len().saturating_mul(std::mem::size_of::<f32>()))
-            .saturating_add(self.status.len())
-            .saturating_add(attr_bytes)
+            .map(|(k, v)| k.capacity().saturating_add(v.capacity()))
+            .fold(0usize, usize::saturating_add);
+        self.vector
+            .capacity()
+            .saturating_mul(std::mem::size_of::<f32>())
+            .saturating_add(self.status.capacity())
+            .saturating_add(
+                self.attrs.capacity().saturating_mul(std::mem::size_of::<(String, String)>()),
+            )
+            .saturating_add(attr_str_bytes)
     }
 }
 
 #[cfg_attr(not(any(test, feature = "legacy-vec0-migrate")), allow(dead_code))]
+struct PartitionEntry {
+    rows: Vec<OwnedMigratedRow>,
+    rows_payload_bytes: usize,
+    charged_bytes: usize,
+}
+
+/// Conservative per-partition container overhead across `buffers` (`BTreeMap`)
+/// and `evict_order` (`BTreeSet`), including 64 bytes of BTree node slack.
+#[cfg_attr(not(any(test, feature = "legacy-vec0-migrate")), allow(dead_code))]
+const BTREE_ENTRY_OVERHEAD_BYTES: usize =
+    std::mem::size_of::<(std::sync::Arc<PartitionKey>, PartitionEntry)>()
+        + std::mem::size_of::<(usize, std::cmp::Reverse<std::sync::Arc<PartitionKey>>)>()
+        + 64;
+
+#[cfg_attr(not(any(test, feature = "legacy-vec0-migrate")), allow(dead_code))]
+fn partition_key_bytes(key: &PartitionKey) -> usize {
+    std::mem::size_of::<PartitionKey>()
+        .saturating_add(key.0.capacity())
+        .saturating_add(key.1.capacity())
+        .saturating_add(key.2.capacity())
+        .saturating_add(16) // ArcInner strong + weak refcount header
+}
+
+#[cfg_attr(not(any(test, feature = "legacy-vec0-migrate")), allow(dead_code))]
+fn entry_charged_bytes(key: &PartitionKey, rows_cap: usize, rows_payload_bytes: usize) -> usize {
+    partition_key_bytes(key)
+        .saturating_add(BTREE_ENTRY_OVERHEAD_BYTES)
+        .saturating_add(rows_cap.saturating_mul(std::mem::size_of::<OwnedMigratedRow>()))
+        .saturating_add(rows_payload_bytes)
+}
+
+/// Aggregate-memory-bounded partition staging pool for Schema `40 -> 41` migration.
+///
+/// ### Documented memory envelope (`total_bytes <= max_bytes`)
+/// - **Covered retained allocations:** `Vec::capacity()` of each partition's row
+///   buffer (`OwnedMigratedRow` slots), per-row `vector`/`status`/`attrs` capacities
+///   (including attr key/value `String` capacities), single-copy `Arc<PartitionKey>`
+///   key storage, and `BTREE_ENTRY_OVERHEAD_BYTES` for `buffers` + `evict_order`.
+/// - **`peak_bytes` semantics:** Tracks peak **retained** pool bytes across pushes.
+///   Single rows whose fresh entry exceeds `max_bytes` are flushed directly after
+///   draining buffered partitions so retained `peak_bytes <= max_bytes` holds (not
+///   transient single-row flush RSS).
+/// - **Excluded / transient allocations:** SQLite page cache,
+///   `flush_migrated_partition_buffer`'s transient `attr_slices`/`items`, and
+///   `PackedVectorStore` chunk staging buffers sit outside this pool's counter.
+#[cfg_attr(not(any(test, feature = "legacy-vec0-migrate")), allow(dead_code))]
 struct MigrationPartitionBufferPool {
-    buffers: std::collections::BTreeMap<(String, String, String), (Vec<OwnedMigratedRow>, usize)>,
+    buffers: std::collections::BTreeMap<std::sync::Arc<PartitionKey>, PartitionEntry>,
+    /// Eviction order: `pop_last()` / `last()` yields `(charged_bytes DESC, key ASC)`
+    /// in `O(log P)` time with single-copy `Arc<PartitionKey>` sharing.
+    evict_order:
+        std::collections::BTreeSet<(usize, std::cmp::Reverse<std::sync::Arc<PartitionKey>>)>,
     total_bytes: usize,
     peak_bytes: usize,
     max_bytes: usize,
@@ -512,6 +569,7 @@ impl MigrationPartitionBufferPool {
     fn new(flush_cap: usize, max_bytes: usize) -> Self {
         Self {
             buffers: std::collections::BTreeMap::new(),
+            evict_order: std::collections::BTreeSet::new(),
             total_bytes: 0,
             peak_bytes: 0,
             max_bytes,
@@ -520,47 +578,152 @@ impl MigrationPartitionBufferPool {
         }
     }
 
+    fn evict_largest<F>(&mut self, flush_fn: &mut F) -> Result<bool, String>
+    where
+        F: FnMut(&str, &str, &str, &mut Vec<OwnedMigratedRow>) -> Result<(), String>,
+    {
+        let Some((charged, std::cmp::Reverse(victim_key))) = self.evict_order.pop_last() else {
+            return Ok(false);
+        };
+        if let Some(mut entry) = self.buffers.remove(victim_key.as_ref()) {
+            self.total_bytes = self.total_bytes.saturating_sub(charged);
+            flush_fn(&victim_key.0, &victim_key.1, &victim_key.2, &mut entry.rows)?;
+            self.eviction_flushes += 1;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn flush_partition<F>(
+        &mut self,
+        key: &PartitionKey,
+        count_as_eviction: bool,
+        flush_fn: &mut F,
+    ) -> Result<(), String>
+    where
+        F: FnMut(&str, &str, &str, &mut Vec<OwnedMigratedRow>) -> Result<(), String>,
+    {
+        if let Some((arc_key, mut entry)) = self.buffers.remove_entry(key) {
+            self.evict_order.remove(&(entry.charged_bytes, std::cmp::Reverse(arc_key.clone())));
+            self.total_bytes = self.total_bytes.saturating_sub(entry.charged_bytes);
+            flush_fn(&arc_key.0, &arc_key.1, &arc_key.2, &mut entry.rows)?;
+            if count_as_eviction {
+                self.eviction_flushes += 1;
+            }
+        }
+        Ok(())
+    }
+
     fn push<F>(
         &mut self,
-        key: (String, String, String),
+        key: PartitionKey,
         row: OwnedMigratedRow,
         mut flush_fn: F,
     ) -> Result<(), String>
     where
         F: FnMut(&str, &str, &str, &mut Vec<OwnedMigratedRow>) -> Result<(), String>,
     {
-        let row_bytes = row.estimated_bytes();
-        while !self.buffers.is_empty()
-            && self.total_bytes.saturating_add(row_bytes) > self.max_bytes
+        let row_payload = row.reserved_payload_bytes();
+        let fresh_entry_bytes = entry_charged_bytes(&key, 1, row_payload);
+
+        // Single row exceeding max_bytes: drain buffered partitions (preserving
+        // prior order for `key`) and flush this row directly without retaining it.
+        if fresh_entry_bytes > self.max_bytes {
+            while self.evict_largest(&mut flush_fn)? {}
+            let mut single = vec![row];
+            flush_fn(&key.0, &key.1, &key.2, &mut single)?;
+            return Ok(());
+        }
+
+        // Existing partition path: project Vec capacity doubling delta before push()
+        // and guard explicitly against evicting `key` out from under ourselves.
+        if let Some((old_charged, len, cap)) =
+            self.buffers.get(&key).map(|e| (e.charged_bytes, e.rows.len(), e.rows.capacity()))
         {
-            let largest_key = self
-                .buffers
-                .iter()
-                .max_by(|(ka, (_, ba)), (kb, (_, bb))| ba.cmp(bb).then_with(|| kb.cmp(ka)))
-                .map(|(k, _)| k.clone())
-                .expect("buffers non-empty");
-            if let Some((mut buf, bytes)) = self.buffers.remove(&largest_key) {
-                self.total_bytes = self.total_bytes.saturating_sub(bytes);
-                flush_fn(&largest_key.0, &largest_key.1, &largest_key.2, &mut buf)?;
-                self.eviction_flushes += 1;
+            let target_cap =
+                if len == cap { cap.max(1).saturating_mul(2).min(self.flush_cap) } else { cap };
+            let projected_cap_delta = target_cap
+                .saturating_sub(cap)
+                .saturating_mul(std::mem::size_of::<OwnedMigratedRow>());
+            let total_needed = row_payload.saturating_add(projected_cap_delta);
+
+            if old_charged.saturating_add(total_needed) > self.max_bytes {
+                // `key` + `row` + doubled Vec cannot fit even alone: flush `key` first,
+                // then fall through to insert `row` into a fresh Vec::with_capacity(1).
+                self.flush_partition(&key, true, &mut flush_fn)?;
+            } else {
+                let mut target_flushed = false;
+                while !self.buffers.is_empty()
+                    && self.total_bytes.saturating_add(total_needed) > self.max_bytes
+                {
+                    let is_self = self
+                        .evict_order
+                        .last()
+                        .is_some_and(|(_, std::cmp::Reverse(vk))| vk.as_ref() == &key);
+                    if is_self {
+                        self.flush_partition(&key, true, &mut flush_fn)?;
+                        target_flushed = true;
+                        break;
+                    }
+                    self.evict_largest(&mut flush_fn)?;
+                }
+
+                if !target_flushed {
+                    let (arc_key, entry) =
+                        self.buffers.remove_entry(&key).expect("existing partition present");
+                    self.evict_order.remove(&(old_charged, std::cmp::Reverse(arc_key.clone())));
+                    let mut entry = entry;
+                    if entry.rows.len() == entry.rows.capacity() {
+                        entry.rows.reserve_exact(target_cap - entry.rows.len());
+                    }
+                    entry.rows.push(row);
+                    entry.rows_payload_bytes = entry.rows_payload_bytes.saturating_add(row_payload);
+                    let new_charged = entry_charged_bytes(
+                        &arc_key,
+                        entry.rows.capacity(),
+                        entry.rows_payload_bytes,
+                    );
+                    entry.charged_bytes = new_charged;
+                    self.total_bytes =
+                        self.total_bytes.saturating_sub(old_charged).saturating_add(new_charged);
+                    self.peak_bytes = self.peak_bytes.max(self.total_bytes);
+                    let flush_now = entry.rows.len() >= self.flush_cap;
+                    if flush_now {
+                        self.total_bytes = self.total_bytes.saturating_sub(new_charged);
+                        flush_fn(&arc_key.0, &arc_key.1, &arc_key.2, &mut entry.rows)?;
+                    } else {
+                        self.evict_order.insert((new_charged, std::cmp::Reverse(arc_key.clone())));
+                        self.buffers.insert(arc_key, entry);
+                    }
+                    return Ok(());
+                }
             }
         }
-        let flush_now = {
-            let entry = self
-                .buffers
-                .entry(key.clone())
-                .or_insert_with(|| (Vec::with_capacity(self.flush_cap.min(64)), 0));
-            entry.0.push(row);
-            entry.1 = entry.1.saturating_add(row_bytes);
-            self.total_bytes = self.total_bytes.saturating_add(row_bytes);
-            self.peak_bytes = self.peak_bytes.max(self.total_bytes);
-            entry.0.len() >= self.flush_cap
-        };
+
+        // New partition path (or post-target-flush fallback): evict largest partitions
+        // until a fresh Vec::with_capacity(1) entry fits cleanly under max_bytes.
+        while !self.buffers.is_empty()
+            && self.total_bytes.saturating_add(fresh_entry_bytes) > self.max_bytes
+        {
+            self.evict_largest(&mut flush_fn)?;
+        }
+
+        let arc_key = std::sync::Arc::new(key);
+        let mut rows = Vec::with_capacity(1);
+        rows.push(row);
+        let charged_bytes = entry_charged_bytes(&arc_key, rows.capacity(), row_payload);
+        self.total_bytes = self.total_bytes.saturating_add(charged_bytes);
+        self.peak_bytes = self.peak_bytes.max(self.total_bytes);
+        let flush_now = rows.len() >= self.flush_cap;
         if flush_now {
-            if let Some((mut buf, bytes)) = self.buffers.remove(&key) {
-                self.total_bytes = self.total_bytes.saturating_sub(bytes);
-                flush_fn(&key.0, &key.1, &key.2, &mut buf)?;
-            }
+            self.total_bytes = self.total_bytes.saturating_sub(charged_bytes);
+            flush_fn(&arc_key.0, &arc_key.1, &arc_key.2, &mut rows)?;
+        } else {
+            self.evict_order.insert((charged_bytes, std::cmp::Reverse(arc_key.clone())));
+            self.buffers.insert(
+                arc_key,
+                PartitionEntry { rows, rows_payload_bytes: row_payload, charged_bytes },
+            );
         }
         Ok(())
     }
@@ -569,11 +732,21 @@ impl MigrationPartitionBufferPool {
     where
         F: FnMut(&str, &str, &str, &mut Vec<OwnedMigratedRow>) -> Result<(), String>,
     {
-        for ((scope, kind, source_type), (mut buf, bytes)) in self.buffers {
-            self.total_bytes = self.total_bytes.saturating_sub(bytes);
-            flush_fn(&scope, &kind, &source_type, &mut buf)?;
+        for (key, mut entry) in self.buffers {
+            self.total_bytes = self.total_bytes.saturating_sub(entry.charged_bytes);
+            flush_fn(&key.0, &key.1, &key.2, &mut entry.rows)?;
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn for_each_buffered_partition<F>(&self, mut f: F)
+    where
+        F: FnMut(&PartitionKey, &Vec<OwnedMigratedRow>),
+    {
+        for (key, entry) in &self.buffers {
+            f(key.as_ref(), &entry.rows);
+        }
     }
 }
 
@@ -4641,5 +4814,418 @@ mod tests {
             report.live_rows, total_rows,
             "EXT-P2-02: 100% row bijection must be preserved across aggregate-bounded flushes"
         );
+    }
+
+    /// Independently sums real heap capacities held by `MigrationPartitionBufferPool`
+    /// without trusting `pool.total_bytes`: `Vec::capacity()` for each partition's row
+    /// buffer, vector/status/attr capacities per row, and owned partition-key `String`
+    /// capacities (excluding BTree node overhead so it is a strict lower bound on real
+    /// retained bytes).
+    fn s20_independent_retained_capacity_bytes(pool: &MigrationPartitionBufferPool) -> usize {
+        let mut bytes = 0usize;
+        pool.for_each_buffered_partition(|key, rows| {
+            bytes = bytes
+                .saturating_add(std::mem::size_of::<(String, String, String)>())
+                .saturating_add(key.0.capacity())
+                .saturating_add(key.1.capacity())
+                .saturating_add(key.2.capacity())
+                .saturating_add(
+                    rows.capacity().saturating_mul(std::mem::size_of::<OwnedMigratedRow>()),
+                );
+            for row in rows {
+                bytes = bytes
+                    .saturating_add(
+                        row.vector.capacity().saturating_mul(std::mem::size_of::<f32>()),
+                    )
+                    .saturating_add(row.status.capacity())
+                    .saturating_add(
+                        row.attrs
+                            .capacity()
+                            .saturating_mul(std::mem::size_of::<(String, String)>()),
+                    );
+                for (k, v) in &row.attrs {
+                    bytes = bytes.saturating_add(k.capacity()).saturating_add(v.capacity());
+                }
+            }
+        });
+        bytes
+    }
+
+    #[test]
+    fn s20_ext_p2_02_ten_thousand_single_row_384d_partitions_respect_independent_capacity_cap() {
+        // Backlog concrete counterexample: 10,000 distinct partitions x 1 row of 384-dim f32.
+        // With eager Vec::with_capacity(64), row arrays alone reserve ~68 MiB > 64 MiB while
+        // the old len-only counter thinks it used ~16 MiB and never evicts.
+        let mut pool = MigrationPartitionBufferPool::new(256, MAX_MIGRATION_BUFFER_BYTES);
+        let mut flushed_rowids = Vec::with_capacity(10_000);
+        let mut max_independent = 0usize;
+
+        for i in 0..10_000usize {
+            let rowid = (i + 1) as i64;
+            let mut vec = vec![0.0f32; 384];
+            vec[i % 384] = 1.0;
+            pool.push(
+                (format!("tenant-{i:05}"), "doc".to_string(), "article".to_string()),
+                OwnedMigratedRow {
+                    rowid,
+                    vector: vec,
+                    created_at: rowid,
+                    status: "active".to_string(),
+                    lifecycle: 0,
+                    valid_from: i64::MIN,
+                    valid_until: i64::MAX,
+                    attrs: vec![("k".to_string(), format!("\u{1}v{i}"))],
+                },
+                |_s, _k, _st, buf| {
+                    flushed_rowids.extend(buf.iter().map(|r| r.rowid));
+                    buf.clear();
+                    Ok(())
+                },
+            )
+            .unwrap();
+            if i % 100 == 99 || i == 9_999 {
+                let actual = s20_independent_retained_capacity_bytes(&pool);
+                max_independent = max_independent.max(actual);
+                assert!(
+                    actual <= MAX_MIGRATION_BUFFER_BYTES,
+                    "EXT-P2-02: independent retained capacity ({actual} B) exceeded 64 MiB cap at row {i}"
+                );
+                assert!(
+                    pool.total_bytes >= actual,
+                    "EXT-P2-02: pool.total_bytes ({}) must not undercount independent capacity ({actual})",
+                    pool.total_bytes
+                );
+            }
+        }
+        assert!(
+            pool.peak_bytes <= MAX_MIGRATION_BUFFER_BYTES,
+            "pool.peak_bytes ({}) exceeded 64 MiB",
+            pool.peak_bytes
+        );
+        // With Vec::with_capacity(1) instead of 64, 10,000 single-row 384-dim partitions
+        // (~1.9 KiB each including key & BTree overhead) stay well under 32 MiB!
+        assert!(
+            max_independent < 32 * 1024 * 1024,
+            "EXT-P2-02: low-occupancy partitions must not eagerly over-reserve (max_independent={max_independent})"
+        );
+        pool.flush_all(|_s, _k, _st, buf| {
+            flushed_rowids.extend(buf.iter().map(|r| r.rowid));
+            buf.clear();
+            Ok(())
+        })
+        .unwrap();
+        flushed_rowids.sort_unstable();
+        assert_eq!(flushed_rowids.len(), 10_000);
+        assert_eq!(flushed_rowids.first().copied(), Some(1));
+        assert_eq!(flushed_rowids.last().copied(), Some(10_000));
+    }
+
+    #[test]
+    fn s20_ext_p2_02_overallocated_capacities_interleaved_mixed_and_tie_break_eviction() {
+        // 1. Over-allocated Vec/String capacities (tiny len, large capacity) must be charged!
+        let byte_cap = 16 * 1024;
+        let mut pool = MigrationPartitionBufferPool::new(64, byte_cap);
+        let mut flushed = Vec::new();
+
+        for i in 0..40usize {
+            let mut big_status = String::with_capacity(2048);
+            big_status.push_str("ok");
+            let mut big_attr_val = String::with_capacity(2048);
+            big_attr_val.push_str("\u{1}x");
+            let mut big_vec = Vec::with_capacity(512);
+            big_vec.extend_from_slice(&[1.0f32; 4]);
+            pool.push(
+                (format!("p{:02}", i % 10), "doc".to_string(), "article".to_string()),
+                OwnedMigratedRow {
+                    rowid: (i + 1) as i64,
+                    vector: big_vec,
+                    created_at: i as i64,
+                    status: big_status,
+                    lifecycle: 0,
+                    valid_from: 0,
+                    valid_until: i64::MAX,
+                    attrs: vec![("tag".to_string(), big_attr_val)],
+                },
+                |s, _k, _st, buf| {
+                    flushed.extend(buf.iter().map(|r| (s.to_string(), r.rowid)));
+                    buf.clear();
+                    Ok(())
+                },
+            )
+            .unwrap();
+            let actual = s20_independent_retained_capacity_bytes(&pool);
+            assert!(
+                actual <= byte_cap,
+                "independent retained capacity ({actual}) exceeded cap ({byte_cap}) at i={i}"
+            );
+            assert!(
+                pool.total_bytes >= actual,
+                "pool.total_bytes ({}) must cover actual capacities ({actual}) at i={i}",
+                pool.total_bytes
+            );
+        }
+        assert!(pool.eviction_flushes > 0, "over-allocated capacities must trigger eviction");
+        assert!(pool.peak_bytes <= byte_cap);
+        pool.flush_all(|s, _k, _st, buf| {
+            flushed.extend(buf.iter().map(|r| (s.to_string(), r.rowid)));
+            buf.clear();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(flushed.len(), 40);
+
+        // 2. Deterministic (bytes DESC, key ASC) tie-break and mixture of large + small partitions
+        //    including growing a large partition past Vec doubling without target self-eviction bugs.
+        let cap2 = 4096;
+        let mut pool2 = MigrationPartitionBufferPool::new(32, cap2);
+        let mut evicted_keys: Vec<String> = Vec::new();
+        let make_row = |rowid: i64, dims: usize| OwnedMigratedRow {
+            rowid,
+            vector: vec![0.5f32; dims],
+            created_at: rowid,
+            status: "a".to_string(),
+            lifecycle: 0,
+            valid_from: 0,
+            valid_until: i64::MAX,
+            attrs: Vec::new(),
+        };
+        // Insert two equal-size partitions "p-b" and "p-a" (same byte sizes, same key lengths).
+        pool2
+            .push(("p-b".into(), "d".into(), "a".into()), make_row(1, 300), |s, _, _, buf| {
+                evicted_keys.push(s.to_string());
+                buf.clear();
+                Ok(())
+            })
+            .unwrap();
+        pool2
+            .push(("p-a".into(), "d".into(), "a".into()), make_row(2, 300), |s, _, _, buf| {
+                evicted_keys.push(s.to_string());
+                buf.clear();
+                Ok(())
+            })
+            .unwrap();
+        // Push "p-c" large enough to force exactly 1 eviction between equal-sized "p-a" and "p-b":
+        // tie-break (bytes DESC, key ASC) MUST evict "p-a" before "p-b".
+        pool2
+            .push(("p-c".into(), "d".into(), "a".into()), make_row(3, 300), |s, _, _, buf| {
+                evicted_keys.push(s.to_string());
+                buf.clear();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            evicted_keys.first().map(String::as_str),
+            Some("p-a"),
+            "equal-byte eviction tie-break must pick lexicographically smallest key (key ASC)"
+        );
+
+        // Grow "p-c" repeatedly to force Vec capacity doubling and target-flush fallback.
+        let mut all_rows: Vec<i64> = Vec::new();
+        for r in 4..=20i64 {
+            pool2
+                .push(("p-c".into(), "d".into(), "a".into()), make_row(r, 128), |_, _, _, buf| {
+                    all_rows.extend(buf.iter().map(|x| x.rowid));
+                    buf.clear();
+                    Ok(())
+                })
+                .unwrap();
+            let actual = s20_independent_retained_capacity_bytes(&pool2);
+            assert!(
+                actual <= cap2,
+                "target partition growth exceeded cap2 ({actual} > {cap2}) at row {r}"
+            );
+            assert!(pool2.peak_bytes <= cap2);
+        }
+        pool2
+            .flush_all(|_, _, _, buf| {
+                all_rows.extend(buf.iter().map(|x| x.rowid));
+                buf.clear();
+                Ok(())
+            })
+            .unwrap();
+        // Rows 4..=20 plus row 3 (and maybe row 1 from p-b) must all be flushed.
+        for r in 3..=20i64 {
+            assert!(all_rows.contains(&r), "missing flushed rowid={r}");
+        }
+    }
+
+    #[test]
+    fn s20_ext_p2_02_single_row_exceeding_max_bytes_flushes_directly_preserving_peak_and_order() {
+        let byte_cap = 2048;
+        let mut pool = MigrationPartitionBufferPool::new(32, byte_cap);
+        let mut flushed_order: Vec<(String, i64)> = Vec::new();
+
+        // Buffer one small row in "s1" first.
+        pool.push(
+            ("s1".into(), "doc".into(), "article".into()),
+            OwnedMigratedRow {
+                rowid: 1,
+                vector: vec![1.0f32; 16],
+                created_at: 1,
+                status: "active".into(),
+                lifecycle: 0,
+                valid_from: 0,
+                valid_until: i64::MAX,
+                attrs: Vec::new(),
+            },
+            |s, _, _, buf| {
+                flushed_order.extend(buf.iter().map(|r| (s.to_string(), r.rowid)));
+                buf.clear();
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        // Now push a single row for "s1" whose vector + status alone is > 8 KiB (> 2 KiB cap).
+        pool.push(
+            ("s1".into(), "doc".into(), "article".into()),
+            OwnedMigratedRow {
+                rowid: 2,
+                vector: vec![2.0f32; 1024], // 4096 bytes > 2048 cap
+                created_at: 2,
+                status: "x".repeat(4096),
+                lifecycle: 0,
+                valid_from: 0,
+                valid_until: i64::MAX,
+                attrs: vec![("k".into(), "\u{1}".to_string() + &"v".repeat(2048))],
+            },
+            |s, _, _, buf| {
+                flushed_order.extend(buf.iter().map(|r| (s.to_string(), r.rowid)));
+                buf.clear();
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert!(
+            pool.peak_bytes <= byte_cap,
+            "EXT-P2-02: retained peak_bytes ({}) must stay <= max_bytes ({byte_cap}) even on oversized single row",
+            pool.peak_bytes
+        );
+        assert_eq!(pool.total_bytes, 0, "oversized single row must not remain buffered");
+        assert_eq!(
+            flushed_order,
+            vec![("s1".to_string(), 1), ("s1".to_string(), 2)],
+            "prior row for same partition must flush before oversized row"
+        );
+        pool.flush_all(|s, _, _, buf| {
+            flushed_order.extend(buf.iter().map(|r| (s.to_string(), r.rowid)));
+            buf.clear();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(flushed_order.len(), 2);
+    }
+
+    #[cfg(feature = "legacy-vec0-migrate")]
+    #[test]
+    fn s20_ext_p2_02_schema_40_to_41_high_partition_cardinality_parity_and_integrity() {
+        let _ = crate::configure_runtime(crate::RuntimeSqliteMode::Performance);
+        register_sqlite_vec_extension();
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = dir.path().join("high_cardinality_400.sqlite");
+        std::fs::copy(repo_root.join("dev/fixtures/golden-0.8.35-schema40.sqlite"), &db).unwrap();
+
+        let mut conn = Connection::open(&db).unwrap();
+        let dim = 16usize;
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS vector_default;
+             DELETE FROM _fathomdb_vector_rows;
+             DELETE FROM _fathomdb_vector_spans;
+             DELETE FROM _fathomdb_embedder_profiles;
+             INSERT INTO _fathomdb_embedder_profiles(profile, name, revision, dimension)
+               VALUES ('default', 'test-high-card', 'rev-1', 16);
+             CREATE VIRTUAL TABLE vector_default USING vec0(
+               embedding float[16],
+               source_type text,
+               kind text,
+               created_at integer,
+               status text,
+               lifecycle integer,
+               valid_from integer,
+               valid_until integer,
+               scope text,
+               attr_746167 text
+             );",
+        )
+        .unwrap();
+
+        // 400 rows interleaved across 200 distinct (scope, kind) partitions (2 rows each)
+        // with varied statuses and filterable attrs.
+        let total_rows = 400usize;
+        let mut expected_embs = std::collections::BTreeMap::new();
+        {
+            let tx = conn.transaction().unwrap();
+            let mut vr_stmt = tx
+                .prepare("INSERT INTO _fathomdb_vector_rows(rowid, kind, write_cursor) VALUES (?1, ?2, ?3)")
+                .unwrap();
+            let mut vec_stmt = tx
+                .prepare(
+                    "INSERT INTO vector_default(
+                        rowid, embedding, source_type, kind, created_at, status,
+                        lifecycle, valid_from, valid_until, scope, attr_746167
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                )
+                .unwrap();
+            for i in 1..=total_rows {
+                let rowid = i as i64;
+                let scope = format!("tenant-{:03}", i % 100);
+                let kind = if (i / 100) % 2 == 0 { "doc" } else { "note" };
+                let mut emb = Vec::with_capacity(dim * 4);
+                for d in 0..dim {
+                    let v = ((i * 19 + d * 13) % 97) as f32 / 97.0 - 0.5;
+                    emb.extend_from_slice(&v.to_le_bytes());
+                }
+                let attr_val = if i % 2 == 0 { "\u{1}even" } else { "\u{2}b:1" };
+                vr_stmt.execute(rusqlite::params![rowid, kind, rowid]).unwrap();
+                vec_stmt
+                    .execute(rusqlite::params![
+                        rowid,
+                        emb.as_slice(),
+                        "article",
+                        kind,
+                        1_700_000_000i64 + rowid,
+                        if i % 4 == 0 { "draft" } else { "active" },
+                        (i % 4) as i64,
+                        1_600_000_000i64,
+                        1_900_000_000i64,
+                        scope,
+                        attr_val,
+                    ])
+                    .unwrap();
+                expected_embs.insert(rowid, emb);
+            }
+            drop(vec_stmt);
+            drop(vr_stmt);
+            tx.commit().unwrap();
+        }
+
+        let migrated = run_staged_40_to_41_migration(&mut conn, false)
+            .expect("high-cardinality 40->41 migration must succeed");
+        assert_eq!(migrated, total_rows);
+
+        let report = crate::packed_vector::PackedVectorStore::verify_integrity(&conn).unwrap();
+        assert_eq!(report.live_rows, total_rows);
+
+        for check_id in [1i64, 50, 100, 101, 200, 250, 399, 400] {
+            let got: Vec<u8> = conn
+                .query_row(
+                    "SELECT embedding FROM _fathomdb_vector_f32 WHERE rowid = ?1",
+                    [check_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(got, expected_embs[&check_id], "embedding mismatch at rowid={check_id}");
+        }
+        // Verify attrs were preserved in _fathomdb_vector_chunk_attrs.
+        let attr_chunks: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM _fathomdb_vector_chunk_attrs WHERE attr_key = 'tag'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(attr_chunks > 0, "filterable attr 'tag' must be preserved after migration");
     }
 }

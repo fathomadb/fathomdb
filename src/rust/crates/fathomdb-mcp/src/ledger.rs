@@ -27,7 +27,7 @@ use crate::shape::CanonicalSearch;
 pub(crate) const GROUPED_ENVELOPE_BYTES: usize = 16 * 1024 * 1024;
 /// Tokio 1.54.1 blocking stdout chunk cap (`min(F, 2 MiB)`).
 pub(crate) const STDOUT_CHUNK_CAP: usize = 2 * 1024 * 1024;
-/// Exact `rmcp =3.5.1` stdio framing bytes for `JsonRpcResponse` + `\n`:
+/// Exact `rmcp =3.9.0` stdio framing bytes for `JsonRpcResponse` + `\n`:
 /// `{"jsonrpc":"2.0","id":` (22) + `,"result":` (10) + `}\n` (2) = 34.
 pub(crate) const STDIO_FRAME_OVERHEAD: usize = 34;
 /// Reserved transient scratch during grouped output shaping/rendering.

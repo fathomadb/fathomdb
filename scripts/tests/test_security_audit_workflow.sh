@@ -23,6 +23,7 @@ for required_path in (
     "Cargo.lock",
     "dev/tools/module-boundary-gate/Cargo.lock",
     "dev/tools/mermaid/package-lock.json",
+    "experiments/sdk_drivers/rust/Cargo.lock",
     "src/python/pyproject.toml",
     "src/python-cli/pyproject.toml",
     "src/python-mcp/pyproject.toml",
@@ -32,14 +33,25 @@ for required_path in (
 
 jobs = doc.get("jobs") or {}
 
-# 1. Blocking rust-supply-chain must audit root + module-boundary-gate, NOT eval-only surrealdb.
+# 1. Blocking rust-supply-chain must audit root + module-boundary-gate + rust sdk driver,
+# NOT eval-only surrealdb, and must run cargo audit with `if: always()` so cargo-deny
+# failures cannot mask cargo-audit findings.
 rust_job = jobs.get("rust-supply-chain") or {}
-rust_runs = "\n".join(str(s.get("run", "")) for s in rust_job.get("steps") or [])
+rust_steps = rust_job.get("steps") or []
+rust_runs = "\n".join(str(s.get("run", "")) for s in rust_steps)
 assert "dev/tools/module-boundary-gate/Cargo.lock" in rust_runs, (
     "rust-supply-chain must audit dev/tools/module-boundary-gate/Cargo.lock"
 )
+assert "experiments/sdk_drivers/rust/Cargo.lock" in rust_runs, (
+    "rust-supply-chain must audit experiments/sdk_drivers/rust/Cargo.lock"
+)
 assert "experiments/comp_drivers/surrealdb/Cargo.lock" not in rust_runs, (
     "blocking rust-supply-chain must not audit eval-only surrealdb Cargo.lock"
+)
+audit_steps = [s for s in rust_steps if s.get("name") == "Run cargo audit"]
+assert len(audit_steps) == 1, f"expected single 'Run cargo audit' step, got {len(audit_steps)}"
+assert audit_steps[0].get("if") == "always()", (
+    f"'Run cargo audit' must set if: always() so cargo-deny failures never skip cargo-audit, got {audit_steps[0].get('if')!r}"
 )
 
 # 2. Eval-only surrealdb audit must live in advisory rust-audit-experiments.

@@ -87,6 +87,94 @@ fn rmcp_is_pinned_exactly() {
     assert!(version.starts_with('='), "rmcp must be pinned with `=`, got {version}");
 }
 
+fn is_forbidden_rmcp_feature(feature: &str) -> bool {
+    feature == "auth"
+        || feature.starts_with("transport-streamable-http-")
+        || feature.starts_with("transport-sse-")
+}
+
+fn all_dependency_tables(manifest: &toml::Table) -> Vec<(String, toml::Table)> {
+    let mut tables = dependency_tables(manifest);
+    if let Some(table) = manifest.get("dev-dependencies").and_then(toml::Value::as_table) {
+        tables.push(("dev-dependencies".to_string(), table.clone()));
+    }
+    if let Some(targets) = manifest.get("target").and_then(toml::Value::as_table) {
+        for (target, spec) in targets {
+            if let Some(table) = spec.get("dev-dependencies").and_then(toml::Value::as_table) {
+                tables.push((format!("target.{target}.dev-dependencies"), table.clone()));
+            }
+        }
+    }
+    tables
+}
+
+fn check_rmcp_forbidden_features(manifest: &toml::Table) -> Vec<String> {
+    let mut violations = Vec::new();
+    for (section, table) in all_dependency_tables(manifest) {
+        for (name, spec) in &table {
+            if package_name(name, spec) != "rmcp" {
+                continue;
+            }
+            if let Some(features) = spec.get("features").and_then(toml::Value::as_array) {
+                for feature in features.iter().filter_map(toml::Value::as_str) {
+                    if is_forbidden_rmcp_feature(feature) {
+                        violations.push(format!(
+                            "[{section}].{name} enables forbidden rmcp feature `{feature}`"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(features) = manifest.get("features").and_then(toml::Value::as_table) {
+        for (feature, members) in features {
+            if let Some(arr) = members.as_array() {
+                for member in arr.iter().filter_map(toml::Value::as_str) {
+                    if let Some((dep, dep_feature)) = member.split_once('/') {
+                        let dep = dep.trim_start_matches("dep:").trim_end_matches('?');
+                        if dep == "rmcp" && is_forbidden_rmcp_feature(dep_feature) {
+                            violations.push(format!(
+                                "[features].{feature} forwards forbidden rmcp feature `{dep_feature}`"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    violations
+}
+
+#[test]
+fn rmcp_forbids_http_sse_and_auth_features() {
+    let manifest = manifest();
+    let violations = check_rmcp_forbidden_features(&manifest);
+    assert!(
+        violations.is_empty(),
+        "fathomdb-mcp must stay stdio-only and never enable rmcp auth/HTTP/SSE features:\n{}",
+        violations.join("\n")
+    );
+
+    // Self-check that the guard catches forbidden prod, dev, and forwarded features.
+    let bad_manifest: toml::Table = toml::from_str(
+        r#"
+        [dependencies]
+        rmcp = { version = "=3.9.0", features = ["server", "auth"] }
+        [dev-dependencies]
+        rmcp = { version = "=3.9.0", features = ["client", "transport-streamable-http-server"] }
+        [features]
+        bad = ["rmcp/transport-sse-server"]
+        "#,
+    )
+    .unwrap();
+    let bad_violations = check_rmcp_forbidden_features(&bad_manifest);
+    assert_eq!(
+        bad_violations.len(),
+        3,
+        "feature guard must catch auth, transport-streamable-http-*, and transport-sse-*: {bad_violations:?}"
+    );
+}
+
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();

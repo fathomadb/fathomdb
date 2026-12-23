@@ -79,6 +79,6 @@ Executed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.39:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 20** (`CROSS-RELEASE-REMEDIATION`) — Remediate all 8 items in remediation-backlog-0.8.35-0.8.38.md (EXT-P2-03, EXT-P1-03, EXT-P2-06, EXT-P2-02, FOLLOWUP-02, FOLLOWUP-03, FOLLOWUP-01, EXT-P1-02) with TDD RED->GREEN, 8-row closeout matrix, and gated <= $25 USD replacement benchmark campaign
+**IMMEDIATE NEXT: Slice 30** (`LOW-LATENCY-OBSERVABILITY-SDK-POLISH`) — Implement PR-14 / Item 8 (ADR #110): lock-free counters/24-bucket histograms, QueryTrace.timings_ms + GraphFrontierStats, governed metrics_snapshot(), errors_by_code Py/TS parity, is_retryable()/WriteValidationError diagnostics, and SDK lifecycle polish gated by matched latency benchmarks
 
-**Remaining ladder:** 20 → 30 → 40 → 50 → 52 → 53 → 55 → 60.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->
+**Remaining ladder:** 30 → 40 → 50 → 52 → 53 → 55 → 60.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->

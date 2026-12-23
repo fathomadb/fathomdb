@@ -68,10 +68,12 @@
       "depends_on": [
         10
       ],
-      "status": "NOT_STARTED",
+      "status": "LANDED",
+      "sha": "69c378556",
       "design_refs": [
         "dev/plans/0.8.39/plan.md",
         "dev/plans/0.8.39/slice-20/plan.md",
+        "dev/plans/0.8.39/slice-20/status.md",
         "dev/plans/0.8.39/remediation-backlog-0.8.35-0.8.38.md"
       ]
     },
@@ -115,6 +117,7 @@
       "status": "NOT_STARTED",
       "design_refs": [
         "dev/plans/0.8.39/plan.md",
+        "dev/plans/0.8.39/slice-50/plan.md",
         "dev/notes/parked-decisions-2026-12-17.md"
       ]
     },
@@ -129,6 +132,7 @@
       "status": "NOT_STARTED",
       "design_refs": [
         "dev/plans/0.8.39/plan.md",
+        "dev/plans/0.8.39/slice-52/plan.md",
         "dev/plans/0.8.39/research/spike-3b-jetson-node-lts.md"
       ]
     },
@@ -145,6 +149,7 @@
       "status": "NOT_STARTED",
       "design_refs": [
         "dev/plans/0.8.39/plan.md",
+        "dev/plans/0.8.39/slice-53/plan.md",
         "dev/plans/0.8.39/research/spike-3a-candle-cpu-batching.md"
       ]
     },
@@ -179,10 +184,10 @@
     }
   ],
   "landed": [
-    10
+    10,
+    20
   ],
   "remaining_ladder": [
-    20,
     30,
     40,
     50,
@@ -191,7 +196,7 @@
     55,
     60
   ],
-  "next_slice": 20,
+  "next_slice": 30,
   "decisions": {
     "ruled": [
       {

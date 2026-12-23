@@ -4,7 +4,7 @@ Baseline `origin/main` commit `f5edfd54879199138d5c419c513d983e0263022e`. Profil
 
 ## Current state
 
-<!-- BEGIN GENERATED release-state:0.8.39:status-current-state -->**Next is Slice 30 (LOW-LATENCY-OBSERVABILITY-SDK-POLISH), NOT_STARTED.** Completed on local `dev/0.8.39` per release state: 10 (`5993806ba`) · 20 (`69c378556`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.39:status-current-state -->
+<!-- BEGIN GENERATED release-state:0.8.39:status-current-state -->**Next is Slice 40 (READ-CATALOG-AND-F3-PREDICATES), NOT_STARTED.** Completed on local `dev/0.8.39` per release state: 10 (`5993806ba`) · 20 (`69c378556`) · 30 (`dfa54ea1c`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.39:status-current-state -->
 
 - **Prework (`Slices 0–9`) & Gate 1 (`seq-456`):** Complete and independently reviewed (`APPROVE` after `FIX-1`, [`review-gate-1.md`](../0.8.39/prework/review-gate-1.md)). All five Gate 1 decisions are **RULED** in [`gate-1-rulings.md`](../0.8.39/prework/gate-1-rulings.md), backed by empirical Spikes `3a` & `3b` ([`spike-3a-candle-cpu-batching.md`](../0.8.39/research/spike-3a-candle-cpu-batching.md), [`spike-3b-jetson-node-lts.md`](../0.8.39/research/spike-3b-jetson-node-lts.md)) and the per-release CUDA version review ([`cuda-version-adoption.md`](../0.8.39/research/cuda-version-adoption.md)).
 - **Schema version:** `41` unchanged (owner-ratified `seq-456`; zero DDL/migrations).
@@ -13,7 +13,7 @@ Baseline `origin/main` commit `f5edfd54879199138d5c419c513d983e0263022e`. Profil
 
 ## Next action
 
-<!-- BEGIN GENERATED release-state:0.8.39:status-next-action -->**Commission Slice 30 (LOW-LATENCY-OBSERVABILITY-SDK-POLISH)** — Implement PR-14 / Item 8 (ADR #110): lock-free counters/24-bucket histograms, QueryTrace.timings_ms + GraphFrontierStats, governed metrics_snapshot(), errors_by_code Py/TS parity, is_retryable()/WriteValidationError diagnostics, and SDK lifecycle polish gated by matched latency benchmarks. **Remaining ladder:** 30 → 40 → 50 → 52 → 53 → 55 → 60.<!-- END GENERATED release-state:0.8.39:status-next-action -->
+<!-- BEGIN GENERATED release-state:0.8.39:status-next-action -->**Commission Slice 40 (READ-CATALOG-AND-F3-PREDICATES)** — Implement governed read.catalog() (ADR #112, MCP orient adoption) and F3 PropertyPredicate in + bounded OR (ADR #111, additive FrozenReadContextV1 0x50 0x02 framing, Path A pushdown/preselection, SQL parity across read/search/graph.expand, Rust/Py/TS parity, fuzz extensions). **Remaining ladder:** 40 → 50 → 52 → 53 → 55 → 60.<!-- END GENERATED release-state:0.8.39:status-next-action -->
 
 ## Implementation ladder
 

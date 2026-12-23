@@ -79,6 +79,6 @@ Executed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.39:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 30** (`LOW-LATENCY-OBSERVABILITY-SDK-POLISH`) — Implement PR-14 / Item 8 (ADR #110): lock-free counters/24-bucket histograms, QueryTrace.timings_ms + GraphFrontierStats, governed metrics_snapshot(), errors_by_code Py/TS parity, is_retryable()/WriteValidationError diagnostics, and SDK lifecycle polish gated by matched latency benchmarks
+**IMMEDIATE NEXT: Slice 40** (`READ-CATALOG-AND-F3-PREDICATES`) — Implement governed read.catalog() (ADR #112, MCP orient adoption) and F3 PropertyPredicate in + bounded OR (ADR #111, additive FrozenReadContextV1 0x50 0x02 framing, Path A pushdown/preselection, SQL parity across read/search/graph.expand, Rust/Py/TS parity, fuzz extensions)
 
-**Remaining ladder:** 30 → 40 → 50 → 52 → 53 → 55 → 60.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->
+**Remaining ladder:** 40 → 50 → 52 → 53 → 55 → 60.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->

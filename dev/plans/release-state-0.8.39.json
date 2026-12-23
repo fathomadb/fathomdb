@@ -85,10 +85,12 @@
         10,
         20
       ],
-      "status": "NOT_STARTED",
+      "status": "LANDED",
+      "sha": "dfa54ea1c",
       "design_refs": [
         "dev/plans/0.8.39/plan.md",
         "dev/plans/0.8.39/slice-30/plan.md",
+        "dev/plans/0.8.39/slice-30/status.md",
         "dev/design/low-latency-observability.md"
       ]
     },
@@ -185,10 +187,10 @@
   ],
   "landed": [
     10,
-    20
+    20,
+    30
   ],
   "remaining_ladder": [
-    30,
     40,
     50,
     52,
@@ -196,7 +198,7 @@
     55,
     60
   ],
-  "next_slice": 30,
+  "next_slice": 40,
   "decisions": {
     "ruled": [
       {

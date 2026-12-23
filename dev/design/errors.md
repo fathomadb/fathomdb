@@ -83,7 +83,7 @@ different remediation or cross-doc ownership.
 | `DependencyTraceErrorV1`        | bounded dependency trace                           | `EngineError`     | `design/retrieval.md` | trace root, context, and work-bound failures remain distinct |
 | `GraphExpansionErrorV1`         | constrained graph expansion                        | `EngineError`     | `design/retrieval.md` | closed recursive request and work-accounting failures |
 | `RuntimeConfigurationError`     | process-start SQLite mode selection                | direct / `EngineOpenError` | `design/engine.md` | late/conflicting/runtime failure carries requested/effective mode |
-| `InvalidArgument { msg }`       | caller-argument rejections OUTSIDE the write-validation boundary | `EngineError`     | `design/engine.md`      | carries an actionable message naming the offending argument; `WriteValidation` is a unit variant and cannot |
+| `InvalidArgument { msg }`       | caller-argument rejections OUTSIDE the write-validation boundary | `EngineError`     | `design/engine.md`      | carries an actionable message naming the offending argument; `WriteValidation` carries only static zero-echo `(field, reason)` |
 | `SchemaValidationError`         | JSON Schema rejection for op-store payloads        | `EngineError`     | `design/op-store.md`    | fix payload contents against registered `schema_id`                             |
 | `EmbedderIdentityMismatchError` | open-time stored-vs-supplied identity comparison   | `EngineOpenError` | `design/embedder.md`    | open-time incompatibility, not runtime write/query failure                      |
 | `MigrationError`                | schema migration execution                         | `EngineOpenError` | `design/migrations.md`  | open-time schema transition failure with per-step reporting                     |
@@ -322,6 +322,20 @@ provider panics keep their operation-specific panic boundary.
 | `EngineError::ScopeViolation`        | `ScopeViolationError`            | `ScopeViolationError`            | scope violation       |
 | `EngineOpenError::DatabaseNotFound`  | `DatabaseNotFoundError`          | `DatabaseNotFoundError`          | database not found    |
 | `EngineError::ReadOnly`              | `ReadOnlyError`                  | `ReadOnlyError`                  | read-only handle      |
+
+2026-12-23 amendment (`0.8.39` Slice 30, [`ADR-0.8.39 #110`](../adr/ADR-0.8.39-low-latency-observability-and-error-ergonomics.md), `seq-456`):
+replaces the unit variant `EngineError::WriteValidation` with a static-only
+zero-echo payload `EngineError::WriteValidation { field: Option<&'static str>, reason: &'static str }`
+rendered as `"write validation error: {field}: {reason}"` or
+`"write validation error: {reason}"`, and enforces static `(field, reason)` with
+zero caller-value echo across Rust, PyO3, NAPI, and host TypeScript
+`WriteValidationError` raises (the TC-33 `reject_unrenderable_edge_epoch`
+`InvalidArgument` exception remains intentionally untouched). Adds closed
+four-variant programmatic classification (`ErrorCategory`: `Transient`,
+`Caller`, `Capacity`, `Fatal`) and `is_retryable()` / `isRetryable()` across
+Rust SDK, Python, and TypeScript (`50` shared error classes unchanged), with
+locked instance-level refinements for `FrozenRead`, `Maintenance`, and
+`ErasureIncomplete` ([`dev/interfaces/contracts/errors.md`](../interfaces/contracts/errors.md#3-programmatic-error-classification--zero-echo-writevalidationerror-0839-adr-110)).
 
 2026-12-18 amendment (`0.8.38` Slice 20): added `ReadOnly`
 (`ReadOnlyError` / `FDB_READ_ONLY` — raised when any mutating method is invoked

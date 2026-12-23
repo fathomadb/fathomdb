@@ -64,6 +64,7 @@
     {"id":"read.operational_collection","state":"live","signed_members":["read.operational_collection","read.operationalCollection"],"python":{"locator":"read","spelling":"operational_collection"},"typescript":{"locator":"read","spelling":"operationalCollection"},"rust":{"locator":"read","spelling":"operational_collection"}},
     {"id":"read.visibility_state","state":"live","signed_members":["read.visibility_state","read.visibilityState"],"python":{"locator":"read","spelling":"visibility_state"},"typescript":{"locator":"read","spelling":"visibilityState"},"rust":{"locator":"read","spelling":"visibility_state"}},
     {"id":"engine.backup","state":"live","signed_members":["backup"],"python":{"locator":"engine_instance","spelling":"backup"},"typescript":{"locator":"engine_instance","spelling":"backup"},"rust":{"locator":"engine_instance","spelling":"backup"}},
-    {"id":"engine.compact","state":"live","signed_members":["compact"],"python":{"locator":"engine_instance","spelling":"compact"},"typescript":{"locator":"engine_instance","spelling":"compact"},"rust":{"locator":"engine_instance","spelling":"compact"}}
+    {"id":"engine.compact","state":"live","signed_members":["compact"],"python":{"locator":"engine_instance","spelling":"compact"},"typescript":{"locator":"engine_instance","spelling":"compact"},"rust":{"locator":"engine_instance","spelling":"compact"}},
+    {"id":"engine.metrics_snapshot","state":"live","signed_members":["metrics_snapshot","metricsSnapshot"],"python":{"locator":"engine_instance","spelling":"metrics_snapshot"},"typescript":{"locator":"engine_instance","spelling":"metricsSnapshot"},"rust":{"locator":"engine_instance","spelling":"metrics_snapshot"}}
   ]
 }

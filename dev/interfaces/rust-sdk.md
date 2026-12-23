@@ -1,8 +1,8 @@
 ---
 title: Rust SDK Interface (fathomdb-sdk)
-date: 2026-12-19
-target_release: 0.8.38
-desc: Public contract of fathomdb-sdk and its Rust-specific deltas over shared capability contracts for 0.8.38
+date: 2026-12-23
+target_release: 0.8.39
+desc: Public contract of fathomdb-sdk and its Rust-specific deltas over shared capability contracts for 0.8.39
 blast_radius: src/rust/crates/fathomdb-sdk; src/conformance/governed-operation-parity.json; scripts/check-sdk-surface-parity.py
 status: locked
 ---
@@ -11,7 +11,7 @@ status: locked
 
 Decision: [`ADR-0.8.27-rust-sdk-parity.md`](../adr/ADR-0.8.27-rust-sdk-parity.md).
 `fathomdb-sdk` is the Rust peer of the Python ([`python.md`](python.md)) and
-TypeScript ([`typescript.md`](typescript.md)) SDKs across all **`64` live
+TypeScript ([`typescript.md`](typescript.md)) SDKs across all **`65` live
 governed operations** ([`docs/generated/sdk-operation-map.md`](../../docs/generated/sdk-operation-map.md),
 enforced by `scripts/check-sdk-surface-parity.py` and
 `src/rust/crates/fathomdb-sdk/tests/surface.rs`).
@@ -32,9 +32,10 @@ The lower-level `fathomdb` facade keeps its separate contract in
 
 - Exports `Engine`, `EngineConfig`, `OpenOptions`, `SyncMode`,
   `WalReplicationMode`, `EngineStatus`, `DEFAULT_WAL_WARNING_THRESHOLD_BYTES`,
-  `ScopePolicy`,
+  `MetricsSnapshot`, `HistogramSnapshot`, `QueryTimings`, `GraphFrontierStats`,
+  `ModelDeviceState`, `ScopePolicy`,
   `ScopePolicyError`, `MAX_READ_SCOPES`, `MAX_SCOPE_TOKEN_BYTES`, option
-  structs, `SearchFilterArg`, `Error`, `ErrorKind`, `Result`, standalone
+  structs, `SearchFilterArg`, `Error`, `ErrorKind`, `ErrorCategory`, `Result`, standalone
   helpers (`rerank`, `embed_batch_cls`, `release_models`, `snippet_for`,
   `search_hints`, `pack_context`, `encode_round_body`, `decode_round_body`,
   `context_item_from_hit`, `pack_evidence`, `map_ce_winner_to_evidence`),
@@ -120,10 +121,11 @@ The lower-level `fathomdb` facade keeps its separate contract in
     `operational_collection`, `visibility_state`).
   - `graph::*` (`expand`, `neighbors`, `search_expand`).
   - `admin::configure`.
-- **Shared non-command members (outside the 64-op map):** `open_report`,
+- **Shared non-command members (outside the 65-op map):** `open_report`,
   `config`, `is_readonly`, `status`, `drain(timeout_ms)`, `enable_telemetry`,
   `last_telemetry_query_id`, `record_feedback`, `counters`, `set_profiling`,
-  `set_slow_threshold_ms`, `attach_subscriber`.
+  `set_slow_threshold_ms`, `attach_subscriber`. (`metrics_snapshot` is a
+  governed `Engine` operation in the 65-op map.)
 
 ## 4. Cargo features
 
@@ -204,3 +206,28 @@ operations). `TextSearchOptions`, `ProjectedTextSearchOptions`, and
 `SearchExpandOptions` intentionally omit `query_vector`. See the shared
 [precomputed query vector contract](contracts/search-filter.md#8-compatible-precomputed-query-vector-input-0837)
 and [frozen/evidence contract](contracts/graph-evidence.md#precomputed-query-vectors-under-frozen-and-evidence-authority-0837).
+
+## Low-latency observability & error ergonomics delta (0.8.39)
+
+[`ADR-0.8.39 #110`](../adr/ADR-0.8.39-low-latency-observability-and-error-ergonomics.md)
+(`seq-456`) advances the shared live governed operation census (`64 -> 65`) with
+`Engine::metrics_snapshot(&self) -> Result<MetricsSnapshot>`, re-exports
+`ErrorCategory`, `MetricsSnapshot`, `HistogramSnapshot`, `QueryTimings`,
+`GraphFrontierStats`, and `ModelDeviceState`, and keeps the `50` shared error
+classes unchanged:
+
+- **Programmatic error classification:** `ErrorKind::category(self) -> ErrorCategory`,
+  `ErrorKind::is_retryable(self) -> bool`, `Error::category(&self) -> ErrorCategory`,
+  and `Error::is_retryable(&self) -> bool` implement the closed four-variant
+  classifier (`Transient`, `Caller`, `Capacity`, `Fatal`) with locked
+  instance-level refinements for `FrozenRead`, `Maintenance`, and
+  `ErasureIncomplete` ([`contracts/errors.md`](contracts/errors.md#3-programmatic-error-classification--zero-echo-writevalidationerror-0839-adr-110)).
+- **Static-only zero-echo `WriteValidation`:** `Error::Engine(EngineError::WriteValidation { field, reason })`
+  exposes static field/reason diagnostics with zero caller-value echo.
+- **SQLite-lock-free `status()` vs. governed `metrics_snapshot()`:** `Engine::status()`
+  remains non-command and SQLite-lock-free (`lstat("-wal")` only);
+  `Engine::metrics_snapshot()` composes `status()` with lock-free counters,
+  fixed 24-bucket microsecond histograms, `D01`-redacted storage/projection/erasure
+  gauges, and cached model/GPU/`tegra-pool` gauges.
+- **Opt-in explain timings & `GraphFrontierStats`:** `QueryTrace.timings_ms` and
+  `QueryTrace.graph_frontier` populate strictly when explained/profiled/sampled.

@@ -65,13 +65,13 @@ Per-binding _signatures_ still belong in `interfaces/{python,ts,cli}.md`. This f
 
 Both Python and TypeScript SDK public application-command surfaces MUST equal
 the live canonical-operation set. The raw-byte-pinned signed source remains
-`src/conformance/governed-surface-allowlist.json` (`107` signed allowlist
+`src/conformance/governed-surface-allowlist.json` (`109` signed allowlist
 spellings, `5` core, `5` `recovery_denylist`, `2` `runtime_controls`, pinned in
 `scripts/governed-surface-pin.json`). `src/conformance/governed-operation-parity.json`
 is the executable companion map that groups those tokens into canonical
 operation identities and records each binding's locator and idiomatic runtime
-spelling. The companion currently defines **`64` live canonical operations**
-(alongside `50` shared error classes and `63` governed `fathomdb` Rust facade
+spelling. The companion currently defines **`65` live canonical operations**
+(alongside `50` shared error classes and `68` governed `fathomdb` Rust facade
 types).
 
 The executable oracle introspects all governed command locations: package
@@ -144,6 +144,7 @@ Protocol commitments (apply to every binding):
 - **One concrete class per variant.** Never a generic `EngineError` with a `kind` discriminator string. Tests dispatch on `except <Specific>` (Python) and `instanceof <Specific>` (TS) without inspecting messages. (REQ-056; AC-060a.)
 - **Single rooted hierarchy.** Every binding's exception/error hierarchy roots at one base class (Python: `fathomdb.EngineError`; TS: `FathomDbError`) so callers can catch broad failures while still narrowing per variant.
 - **Typed attributes, not stringified payloads.** Variant fields surface as typed attributes on the exception/error object, not as `args[0]` tuples or stringified blobs. The exact attribute spelling (idiomatic per binding) is owned by `interfaces/{python,ts}.md`; this file commits that the attribute exists and is structurally typed.
+- **Programmatic classification & zero-echo `WriteValidationError` (`0.8.39`, `ADR #110`):** Every SDK exposes closed `ErrorCategory` (`Transient` / `Caller` / `Capacity` / `Fatal`) and `is_retryable()` / `isRetryable()` with identical class defaults across all `50` classes plus locked instance-level refinements for `FrozenRead`, `Maintenance`, and `ErasureIncomplete` ([`dev/interfaces/contracts/errors.md`](../interfaces/contracts/errors.md#3-programmatic-error-classification--zero-echo-writevalidationerror-0839-adr-110)). Every engine, PyO3, NAPI, and host TS `WriteValidationError` raise carries static `(field, reason)` with zero caller-value echo.
 - **Stable dispatch key for `CorruptionError`.** `recovery_hint.code` (idiomatic casing per binding) is the stable dispatch key per ADR-0.6.0-corruption-open-behavior § 2; `recovery_hint.doc_anchor` is the doc pointer. Bindings do not flatten or stringify `recovery_hint`.
 - **CLI is structural.** Each variant maps to a stable exit code + a structured stderr line carrying the variant's stable code (e.g. `recovery_hint.code` for `Corruption`). The exit-code table itself lives in `interfaces/cli.md`; the variant→exit-code authority is in `design/errors.md`.
 - **Top-level Rust error type plurality.** The Rust surface exposes more than one top-level error type (`EngineError` for runtime ops, `EngineOpenError` for `Engine.open` per ADR-0.6.0-corruption-open-behavior). `design/errors.md` enumerates which top-level Rust types exist and how each variant routes to a binding class; Python and TypeScript expose one catch-all base while preserving distinct leaf classes.
@@ -262,6 +263,10 @@ event-loop turn, while cumulative loss reporting makes overload visible.
 Diagnostic payload bytes have no separate cap. Close detaches at
 call entry before scheduling engine shutdown, preserving the public
 `Promise<void>` shape and preventing new listener calls after close begins.
+Per `ADR-0.8.39 #110`, both the Python and TypeScript drop-on-full paths also
+increment the single engine-wide `dropped_events` atomic counter, and the
+TypeScript adapter refuses re-entrant `Engine` calls synchronously via an
+`IN_SUBSCRIBER` thread-local guard before spawning async tasks.
 No binding heartbeat timer is installed: the current engine provides no
 operation-scoped progress signal for one to report truthfully.
 

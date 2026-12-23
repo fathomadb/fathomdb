@@ -1,7 +1,7 @@
 ---
 title: Rust Facade Interface (fathomdb)
-date: 2026-12-20
-target_release: 0.8.38
+date: 2026-12-23
+target_release: 0.8.39
 desc: Public contract of the lower-level fathomdb Rust facade crate (governed allowlist, operator/legacy-vec0-migrate feature gates, and Rust-specific deltas)
 blast_radius: src/rust/crates/fathomdb/**; dev/design/bindings.md; dev/design/lifecycle.md; dev/design/retrieval.md
 status: locked
@@ -22,7 +22,7 @@ shapes, and error categories are owned by [`dev/interfaces/contracts/`](README.m
   [Errors](contracts/errors.md)
 
 For the high-level application SDK crate (`fathomdb-sdk`, peer of Python and
-TypeScript across all `64` governed operations), see [`rust-sdk.md`](rust-sdk.md).
+TypeScript across all `65` governed operations), see [`rust-sdk.md`](rust-sdk.md).
 
 ## 1. Governed-surface contract (`AC-074`)
 
@@ -31,11 +31,12 @@ Python/TypeScript verb set. Three load-bearing properties hold (enforced by
 `src/rust/crates/fathomdb/tests/governed_surface.rs`, `tests/reexports.rs`, and
 byte-frozen `tests/no_recovery_surface.rs`):
 
-1. **Positive allowlist (`GOVERNED_SURFACE_ALLOWLIST`, `63` types):** The facade
-   re-exports the 63 compile-time-pinned governed types (`Engine`,
+1. **Positive allowlist (`GOVERNED_SURFACE_ALLOWLIST`, `68` types):** The facade
+   re-exports the 68 compile-time-pinned governed types (`Engine`,
    `OpenedEngine`, `OpenReport`, `BackupReport`, `CompactReport`,
-   `EngineStatus`, `WalReplicationMode`, `WriteReceipt`, `SearchResult`,
-   `PreparedWrite`,
+   `EngineStatus`, `WalReplicationMode`, `MetricsSnapshot`, `HistogramSnapshot`,
+   `QueryTimings`, `GraphFrontierStats`, `ModelDeviceState`, `WriteReceipt`,
+   `SearchResult`, `PreparedWrite`,
    `EngineError`, `EngineOpenError`, `CorruptionDetail`, `CorruptionKind`,
    `CorruptionLocator`, `OpenStage`, `RecoveryHint`, `SoftFallback`,
    `SoftFallbackBranch`, `CounterSnapshot`, `Subscription`, `ReadView`,
@@ -106,8 +107,9 @@ byte-frozen `tests/no_recovery_surface.rs`):
 
 - **Engine-attached instrumentation/control:** `drain(timeout)`,
   `enable_telemetry(sink_path)`, `last_telemetry_query_id()`,
-  `record_feedback(...)`, `counters()`, `status()`, `set_profiling(bool)`,
-  `set_slow_threshold_ms(u64)`, `attach_subscriber(Arc<dyn Subscriber>)`.
+  `record_feedback(...)`, `counters()`, `status()`, `metrics_snapshot()`,
+  `set_profiling(bool)`, `set_slow_threshold_ms(u64)`,
+  `attach_subscriber(Arc<dyn Subscriber>)`.
 - **Facade Cargo features (`src/rust/crates/fathomdb/Cargo.toml`):** `default = []`,
   `operator`, `legacy-vec0-migrate` (CLI-only `sqlite-vec` bridge for pre-`41`
   `fathomdb migrate` upgrades — must **not** be enabled by SDK/application
@@ -195,3 +197,34 @@ checkpointing with zero SQLite locks, and checkpoint contention never fails a
 completed `drain()`.
 See [`contracts/open-config.md`](contracts/open-config.md#6-stage-1-wal-replication-mode--enginestatus-health-gauge-0838)
 and [`contracts/erasure-maintenance.md`](contracts/erasure-maintenance.md).
+
+## Low-latency observability & error ergonomics delta (0.8.39)
+
+[`ADR-0.8.39 #110`](../adr/ADR-0.8.39-low-latency-observability-and-error-ergonomics.md)
+(`seq-456`) adds five engine DTOs to the curated facade allowlist (`63 -> 68`
+types: `MetricsSnapshot`, `HistogramSnapshot`, `QueryTimings`,
+`GraphFrontierStats`, `ModelDeviceState`; `ErrorCategory` lives on
+`fathomdb-sdk`), advances the governed SDK operation census (`64 -> 65` ops /
+`107 -> 109` allowlist members) with `Engine::metrics_snapshot(&self) -> Result<MetricsSnapshot, EngineError>`,
+and keeps the `50`-class error taxonomy and `SCHEMA_VERSION = 41` unchanged:
+
+- **SQLite-lock-free `status()` vs. governed `metrics_snapshot()`:**
+  `Engine::status()` remains strictly non-SQLite (`lstat("-wal")` only; never
+  enters `maintenance_admission` or acquires SQLite locks). `Engine::metrics_snapshot()`
+  enforces `ensure_open()` (returning `MaintenanceBusy` during exclusive
+  `ErasureMaintenance`), composes `self.status()?` with lock-free `[AtomicU64; N]`
+  counters, fixed 24-bucket power-of-2 microsecond histograms (`write_commit`,
+  `writer_lock_wait`, `embed_dispatch_wait`, `reader_pool_wait`), on-demand RO
+  SQLite storage/projection/erasure gauges (`D01` `ScopePolicy`-redacted to
+  `storage_gauges_available: false` and `None` for scoped callers), and cached
+  model/GPU/`tegra-pool` gauges (zero CUDA driver calls on pull).
+- **Opt-in explain timings & bounded push channel:** `QueryTrace` adds
+  `timings_ms: Option<QueryTimings>` and `graph_frontier: Option<GraphFrontierStats>`
+  populated strictly when `explain = true`, profiling is enabled, or sampling
+  triggers (zero new `Instant::now()` calls on ordinary `explain = false`
+  queries). `BoundedChannelSubscriber` provides non-blocking `sync_channel(4096)`
+  `try_send` drop-on-full delivery with engine-wide `dropped_events` accounting
+  and re-entry guard.
+- **Static-only zero-echo `WriteValidation`:** `EngineError::WriteValidation { field: Option<&'static str>, reason: &'static str }`
+  replaces the unit variant while echoing zero caller-supplied values
+  ([`contracts/errors.md`](contracts/errors.md#3-programmatic-error-classification--zero-echo-writevalidationerror-0839-adr-110)).

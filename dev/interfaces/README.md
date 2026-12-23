@@ -1,15 +1,15 @@
 ---
 title: Interface Contracts Index
-date: 2026-12-19
-target_release: 0.8.38
+date: 2026-12-23
+target_release: 0.8.39
 desc: Routing index for FathomDB shared capability contracts, language deltas, CLI, wire, and MCP interfaces
 status: ACTIVE
 ---
 
 # Interface Contracts
 
-Canonical internal contracts for the `0.8.38` published baseline (Schema `41`, `64` live
-governed SDK operations / `107` allowlist members, `50` shared error classes =
+Canonical internal contracts for the `0.8.39` Slice `30` baseline (Schema `41`, `65` live
+governed SDK operations / `109` allowlist members, `50` shared error classes =
 `1` base + `49` leaf, `21` CLI doctor verbs).
 Shared semantics live once under [`contracts/`](contracts/open-config.md);
 language files carry only per-language spelling, type mapping, and runtime
@@ -37,7 +37,7 @@ loud warnings by `scripts/check-dev-hygiene.sh`.
 
 | Surface | File | Role |
 | --- | --- | --- |
-| Rust facade (`fathomdb`) | [`rust.md`](rust.md) | Governed allowlist (`63` types), `operator` feature (`53` types + `15` functions), `#[non_exhaustive]`, CUDA/open error shapes |
+| Rust facade (`fathomdb`) | [`rust.md`](rust.md) | Governed allowlist (`68` types), `operator` feature (`53` types + `15` functions), `#[non_exhaustive]`, CUDA/open error shapes |
 | Rust SDK (`fathomdb-sdk`) | [`rust-sdk.md`](rust-sdk.md) | `ADR-0.8.27` peer SDK boundary, `snake_case`/sync/`Default` options, `read`/`graph`/`admin` modules, features |
 | Python SDK (`fathomdb`) | [`python.md`](python.md) | GIL/blocking rules, `TypedDict`/`@dataclass`, `.pyi` stub, `default-embedder` & `test-hooks` boundary |
 | TypeScript SDK (`fathomdb`) | [`typescript.md`](typescript.md) | Async Promise API, `camelCase`, `FathomDbError.code`, `bigint` 64-bit integers, `default-embedder` & `test-hooks` |

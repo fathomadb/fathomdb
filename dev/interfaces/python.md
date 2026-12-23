@@ -1,8 +1,8 @@
 ---
 title: Python SDK Interface (fathomdb)
-date: 2026-12-19
-target_release: 0.8.38
-desc: Public contract of the Python fathomdb package and its Python-specific deltas over shared capability contracts for 0.8.38
+date: 2026-12-23
+target_release: 0.8.39
+desc: Public contract of the Python fathomdb package and its Python-specific deltas over shared capability contracts for 0.8.39
 blast_radius: src/rust/crates/fathomdb-py/**; src/python/fathomdb/**; src/python/tests/**
 status: locked
 ---
@@ -11,7 +11,7 @@ status: locked
 
 Authoritative contract for the Python `fathomdb` package (`src/python/fathomdb`
 and the PyO3 native extension `fathomdb._fathomdb` from `src/rust/crates/fathomdb-py`)
-covering all **`64` live governed operations**
+covering all **`65` live governed operations**
 ([`docs/generated/sdk-operation-map.md`](../../docs/generated/sdk-operation-map.md)).
 
 Shared operation semantics, defaults, validation rules, and error categories are
@@ -38,8 +38,9 @@ owned by [`dev/interfaces/contracts/`](README.md):
   `fathomdb-mcp` ship in lockstep; base `fathomdb` exposes optional extras
   `fathomdb[cli]` and `fathomdb[mcp]` while keeping zero `[project.scripts]` on
   base `fathomdb` (`AC-041`).
-- **Stub & surface parity pins:** Public types are declared in
-  `src/python/fathomdb/_fathomdb.pyi` (SHA-256 pinned in
+- **PEP 561 typing & surface parity pins:** `src/python/fathomdb/py.typed`
+  ships inside both built `.whl` archives and installed packages. Public types
+  are declared in `src/python/fathomdb/_fathomdb.pyi` (SHA-256 pinned in
   `src/python/tests/python_surface_additions.json`), enforced alongside
   `test_slice130_package_boundary.py`, `test_sdk_surface_parity_oracle.py`,
   `test_surface.py`, and `scripts/check-sdk-surface-parity.py`.
@@ -51,8 +52,9 @@ owned by [`dev/interfaces/contracts/`](README.md):
   multi-threaded Python callers make concurrent progress against the 8-worker
   reader pool.
 - **Context manager & close:** `Engine` supports `with Engine.open(...) as db:`
-  (`__enter__` / `__exit__` calls idempotent `close()`). `Engine.path` exposes
-  the opened database path string.
+  (`__enter__(self) -> "Engine"` and `__exit__` calling idempotent `close()`
+  without swallowing exceptions or in-callback `close()` refusals).
+  `Engine.path` exposes the opened database path string.
 - **Data shapes:** Options and requests accept `TypedDict` / `@dataclass` or
   plain dicts matching `snake_case` field names; results return frozen
   `@dataclass` / typed objects or immutable tuples. Keyword-only `limit: int = 10`
@@ -227,3 +229,37 @@ Private native JSON bridges do not add an engine method or model call.
   check compatibility with the stored profile; they do not cryptographically
   prove how an external vector was computed, and provider-free queries never
   mutate stored profiles or projection backlog state.
+
+## Low-latency observability, error ergonomics & SDK polish delta (0.8.39)
+
+[`ADR-0.8.39 #110`](../adr/ADR-0.8.39-low-latency-observability-and-error-ergonomics.md)
+(`seq-456`) advances the shared live governed operation census (`64 -> 65`) with
+`Engine.metrics_snapshot() -> MetricsSnapshot` and keeps the `50` shared error
+classes unchanged:
+
+- **Pull-first observability & 7-field `CounterSnapshot` parity:**
+  `Engine.counters()` returns all `7` fields including
+  `errors_by_code: dict[str, int]` (omitting zero-count codes), matching Rust
+  and TypeScript. `Engine.status()` stays SQLite-lock-free (`lstat("-wal")`
+  only); `Engine.metrics_snapshot()` composes `status()` with lock-free
+  counters, 24-bucket `HistogramSnapshot` distributions (`buckets: list[int]`,
+  length `24`), `D01`-redacted storage/projection/erasure gauges, and cached
+  model/GPU/`tegra-pool` gauges.
+- **Opt-in `QueryTrace.timings_ms` & `graph_frontier`:** `QueryTrace` exposes
+  `timings_ms: QueryTimings | None` and `graph_frontier: GraphFrontierStats | None`
+  strictly when explained/profiled/sampled (preserving wrapper compatibility
+  with older mock traces).
+- **Bounded push delivery:** `attach_logging_handler` keeps `sync_channel(4096)`
+  - `IN_LOGGER` re-entry refusal while incrementing the engine-wide
+  `dropped_events` atomic counter on `TrySendError::Full`.
+- **Programmatic error classification & static zero-echo `WriteValidationError`:**
+  `fathomdb.errors` and `fathomdb` export `ErrorCategory(str, Enum)`
+  (`TRANSIENT`, `CALLER`, `CAPACITY`, `FATAL`); `EngineError.category` and
+  `EngineError.is_retryable()` implement the locked `50`-class defaults plus
+  `FrozenReadError`, `MaintenanceError`, and `ErasureIncompleteError`
+  instance refinements ([`contracts/errors.md`](contracts/errors.md#3-programmatic-error-classification--zero-echo-writevalidationerror-0839-adr-110)).
+  Every native and PyO3 `WriteValidationError` carries static `.field: str | None`
+  and `.reason: str` with zero caller-value echo.
+- **SDK polish:** Ships 0-byte PEP 561 `fathomdb/py.typed` inside built wheels
+  and installed packages, plus `Engine.__enter__` / `__exit__` matching
+  `ErasureMaintenance` with Python 3.10 forward-reference typing (`"Engine"`).

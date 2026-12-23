@@ -24,6 +24,7 @@
   "_slice40_pin_c_visibility_state_signature": "Owner pre-authorized 0.8.32 Slice 40 (HITL Gate 1 Decision 4 Pin C; ADR-0.8.32-mcp-read-write-and-distribution.md #99): adds pure content-free visibility snapshot read read.visibility_state/read.visibilityState returning VisibilityStateV1 on one deferred reader transaction without acquiring the writer lock, alongside non-command PutLatestState actuation operation and OpenOptions.create_if_missing/DatabaseNotFoundError. Core membership, runtime controls, and the five-name recovery denylist are unchanged.",
   "_slice60_batch_erase_sources_signature": "Owner authorized 0.8.36 batch source erasure verb erase_sources/eraseSources (Engine.erase_sources in Rust/Python, Engine.eraseSources in TypeScript) reusing existing ExciseReport/EraseReport so multi-source cohorts retire in one logical-delete transaction and one at-rest FTS5 sanitation + WAL-truncation pass within MAX_TARGET_CURSORS. Core membership, runtime controls, and the five-name recovery denylist are unchanged.",
   "_slice30_open_readonly_signature": "Owner pre-authorized 0.8.38 HITL Gate 1 (seq-447; ADR-0.8.38 #108): adds explicit cross-process read-only open constructor Engine.open_readonly/Engine.openReadonly across Rust, Rust SDK, Python, and TypeScript alongside non-command Engine.is_readonly/isReadonly state accessor and EngineError::ReadOnly/ReadOnlyError (49 -> 50 shared error classes). Live operations 63 -> 64; signed allowlist members 105 -> 107; core (5), runtime controls (2), and recovery denylist (5) unchanged.",
+  "_slice30_observability_signature": "Owner pre-authorized 0.8.39 HITL Gate 1 (seq-456; ADR-0.8.39 #110): adds pull-first governed observability read Engine.metrics_snapshot/Engine.metricsSnapshot across Rust, Rust SDK, Python, and TypeScript (composing SQLite-lock-free Engine.status() with lock-free atomic counters, fixed 24-bucket microsecond histograms, D01-redacted storage/projection/erasure gauges, and cached model/GPU/tegra-pool gauges), alongside non-command CounterSnapshot.errors_by_code 3-SDK parity, opt-in QueryTrace.timings_ms + GraphFrontierStats, ErrorCategory + is_retryable() classification, static-only zero-echo WriteValidationError, and SDK resource-management polish (py.typed, Python Engine.__enter__/__exit__, TypeScript Symbol.asyncDispose + optional drain timeout). Live operations 64 -> 65; signed allowlist members 107 -> 109; core (5), runtime controls (2), recovery denylist (5), and shared error classes (50) unchanged.",
   "allowlist": [
     "Engine.open",
     "admin.configure",
@@ -131,7 +132,9 @@
     "map_ce_winner_to_evidence",
     "mapCeWinnerToEvidence",
     "Engine.open_readonly",
-    "Engine.openReadonly"
+    "Engine.openReadonly",
+    "metrics_snapshot",
+    "metricsSnapshot"
   ],
   "core": [
     "Engine.open",

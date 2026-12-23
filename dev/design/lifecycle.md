@@ -373,3 +373,35 @@ Primary AC coverage owned here:
 - AC-007a/b
 - AC-008
 - AC-009
+
+## 0.8.39 Slice 30 low-latency observability delta (`ADR #110`)
+
+[`ADR-0.8.39 #110`](../adr/ADR-0.8.39-low-latency-observability-and-error-ergonomics.md)
+(`seq-456`) and [`low-latency-observability.md`](low-latency-observability.md)
+extend the lifecycle and telemetry surfaces while preserving all `REQ-001..REQ-007`
+and `AC-001..AC-009` contracts:
+
+- **Lock-free hot-path counters:** Replaces `Mutex<BTreeMap<String, u64>>` in
+  `Counters::errors_by_code` with fixed-discriminant `[AtomicU64; N]` arrays
+  (`Ordering::Relaxed`), materializing `BTreeMap<String, u64>` keys strictly on
+  snapshot pull (omitting zero-count entries) and restoring full 7-field
+  `CounterSnapshot` (`errors_by_code` / `errorsByCode`) parity across Rust,
+  Python, and TypeScript.
+- **Fixed 24-bucket microsecond histograms:** Adds zero-dependency lock-free
+  `[AtomicU64; 24]` power-of-2 microsecond histograms (`[0, 32) µs` through
+  `>= 134.2 s`) for `write_commit`, `writer_lock_wait`, `embed_dispatch_wait`,
+  and `reader_pool_wait`.
+- **SQLite-lock-free `status()` vs. governed `metrics_snapshot()`:** `Engine::status()`
+  remains strictly non-SQLite (`lstat("-wal")` only; never acquires SQLite locks
+  or enters `maintenance_admission`). Governed `Engine::metrics_snapshot()`
+  composes `status()` with `Relaxed` counters, histograms, on-demand RO SQLite
+  storage/projection/erasure gauges (`D01`-redacted for scoped callers), and
+  cached model/GPU/`tegra-pool` gauges.
+- **Opt-in `QueryTrace.timings_ms` & `GraphFrontierStats`:** Populated strictly
+  when `explain = true`, profiling is enabled, or deterministic sampling fires
+  (zero new `Instant::now()` calls on ordinary `explain = false` queries).
+- **Bounded push channels:** Adds Rust `BoundedChannelSubscriber`
+  (`mpsc::sync_channel(4096)` + `try_send` drop-on-full + re-entry guard) and
+  wires Rust, Python, and TypeScript drop-on-full paths into the single
+  engine-wide `dropped_events` atomic counter alongside synchronous re-entry
+  refusal.

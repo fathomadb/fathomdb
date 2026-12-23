@@ -1,7 +1,7 @@
 ---
 title: Wire Format & On-Disk Layout
 date: 2026-12-23
-target_release: 0.8.38
+target_release: 0.8.39
 desc: On-disk Schema 41 Path A file layout, TABLE_MANIFEST, migrate boundary, frozen-read 0x53 0x39 trailers, and V1 wire token/envelope grammars
 blast_radius: dev/design/fathomdb-data-plane-architecture-v2.md; dev/design/engine.md; dev/design/migrations.md; dev/design/rust-vec-path-a-design.md
 status: locked
@@ -203,3 +203,22 @@ native, Python, TypeScript, or MCP wire surface.
   with `EvidenceUnavailable`. Grouped `MintWitness` streams `0x00` or
   `0x01 || request_commitment || profile_mean_commitment` into
   `fathomdb.grouped.evidence-sequence.v1\0`.
+
+## Low-latency observability & zero-echo `WriteValidationError` delta (0.8.39)
+
+[`ADR-0.8.39 #110`](../adr/ADR-0.8.39-low-latency-observability-and-error-ergonomics.md)
+makes **zero** on-disk schema, `TABLE_MANIFEST` (`40` tables), `SCHEMA_VERSION = 41`,
+frozen-read token, or evidence-reference grammar changes:
+
+- **`WriteValidationError` payload:** Replaces the message-less unit payload
+  with static-only `{ field, reason }` (`field: string | null`, `reason: string`
+  lower-snake token; zero caller data echoed) on Rust, PyO3, and NAPI envelopes.
+- **Pull-first `MetricsSnapshot` & 7-field `CounterSnapshot`:** `CounterSnapshot`
+  restores `errors_by_code` / `errorsByCode` across all three SDKs (omitting
+  zero-count codes). `MetricsSnapshot` carries fixed 24-bucket power-of-2
+  microsecond `HistogramSnapshot` arrays (`[0, 32) µs` through `>= 134.2 s`),
+  `D01`-redacted storage/projection/erasure gauges, and cached model/GPU/`tegra-pool`
+  gauges.
+- **Opt-in `QueryTrace` fields:** `QueryTrace` adds optional `timings_ms` /
+  `timingsMs` and `graph_frontier` / `graphFrontier` strictly when explained,
+  profiled, or sampled.

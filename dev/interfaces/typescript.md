@@ -1,8 +1,8 @@
 ---
 title: TypeScript SDK Interface (fathomdb)
-date: 2026-12-19
-target_release: 0.8.38
-desc: Public contract of the TypeScript/Node fathomdb package and its TypeScript-specific deltas over shared capability contracts for 0.8.38
+date: 2026-12-23
+target_release: 0.8.39
+desc: Public contract of the TypeScript/Node fathomdb package and its TypeScript-specific deltas over shared capability contracts for 0.8.39
 blast_radius: src/rust/crates/fathomdb-napi/**; src/ts/src/**; src/ts/tests/**
 status: locked
 ---
@@ -11,7 +11,7 @@ status: locked
 
 Authoritative contract for the TypeScript / Node.js `fathomdb` package
 (`src/ts/src/` + napi-rs native addon `src/rust/crates/fathomdb-napi`) covering
-all **`64` live governed operations**
+all **`65` live governed operations**
 ([`docs/generated/sdk-operation-map.md`](../../docs/generated/sdk-operation-map.md)).
 
 Shared operation semantics, defaults, validation rules, and error categories are
@@ -38,7 +38,7 @@ owned by [`dev/interfaces/contracts/`](README.md):
   optional platform package (`fathomdb-linux-x64-gnu`, `fathomdb-linux-arm64-gnu`,
   `fathomdb-darwin-x64`, `fathomdb-darwin-arm64`, `fathomdb-win32-x64-msvc`);
   unsupported hosts throw `UnsupportedPlatformError`.
-- **Parity pins:** `src/ts/tests/sdk-surface-parity.test.ts` (`64/64` governed
+- **Parity pins:** `src/ts/tests/sdk-surface-parity.test.ts` (`65/65` governed
   ops, `ENGINE_NON_COMMAND`, `PACKAGE_NON_COMMAND`), `src/ts/tests/surface.test.ts`,
   and `scripts/check-sdk-surface-parity.py` enforce exact contract parity.
 
@@ -227,3 +227,44 @@ The helpers use one shared Rust kernel and call no model. See
   check compatibility with the stored profile; they do not cryptographically
   prove how an external vector was computed, and provider-free queries never
   mutate stored profiles or projection backlog state.
+
+## Low-latency observability, error ergonomics & SDK polish delta (0.8.39)
+
+[`ADR-0.8.39 #110`](../adr/ADR-0.8.39-low-latency-observability-and-error-ergonomics.md)
+(`seq-456`) advances the shared live governed operation census (`64 -> 65`) with
+`Engine.metricsSnapshot(): Promise<MetricsSnapshot>` and keeps the `50` shared
+error classes unchanged:
+
+- **Pull-first observability & 7-field `CounterSnapshot` parity:**
+  `Engine.counters()` returns all `7` fields including
+  `errorsByCode: Record<string, number>` (omitting zero-count codes), matching
+  Rust and Python. `Engine.status()` stays SQLite-lock-free (`lstat("-wal")`
+  only); `Engine.metricsSnapshot()` composes `status()` with lock-free
+  counters, 24-bucket `HistogramSnapshot` distributions (`buckets: number[]`,
+  length `24`), `D01`-redacted storage/projection/erasure gauges, and cached
+  model/GPU/`tegra-pool` gauges.
+- **Opt-in `QueryTrace.timingsMs` & `graphFrontier`:** `QueryTrace` exposes
+  optional `timingsMs?: QueryTimings` and `graphFrontier?: GraphFrontierStats`
+  strictly when explained/profiled/sampled.
+- **Bounded push delivery & synchronous re-entry refusal:** `attachSubscriber`
+  keeps `CAPACITY = 4096` and `droppedRecordsTotal`, increments the engine-wide
+  `dropped_events` atomic counter on drop-on-full, and refuses re-entrant
+  `Engine` calls synchronously via `IN_SUBSCRIBER` TLS guard before spawning
+  async work.
+- **Programmatic error classification & static zero-echo `WriteValidationError`:**
+  `src/ts/src/errors.ts` and `src/ts/src/index.ts` export
+  `type ErrorCategory = "transient" | "caller" | "capacity" | "fatal"`;
+  `FathomDbError.category` and `FathomDbError.isRetryable()` implement the
+  locked `50`-class defaults plus `FrozenReadError`, `MaintenanceError`, and
+  `ErasureIncompleteError` instance refinements
+  ([`contracts/errors.md`](contracts/errors.md#3-programmatic-error-classification--zero-echo-writevalidationerror-0839-adr-110)).
+  Every native, NAPI, and host TS `WriteValidationError` carries static
+  `readonly field: string | null` and `readonly reason: string` with zero
+  caller-value echo.
+- **SDK resource-management polish:**
+  - `Engine[Symbol.asyncDispose](): Promise<void>` delegates to `await this.close()`
+    (typed via `"lib": ["ES2022", "ESNext.Disposable"]` in `src/ts/tsconfig.json`).
+  - `Engine.drain(timeoutMs?: number): Promise<void>` defaults omitted or
+    `undefined` `timeoutMs` to `0` ms while rejecting `null`, non-number,
+    non-integer, negative, or `> 0xffff_ffff` values with `TypeError` /
+    `RangeError` (matching `compact(maxPages?: number)`).

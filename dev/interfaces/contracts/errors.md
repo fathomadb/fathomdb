@@ -1,16 +1,17 @@
 ---
 title: Shared Error Taxonomy Contract
-date: 2026-12-18
-target_release: 0.8.38
-desc: Cross-language 50-class error taxonomy contract across Rust Engine/SDK, Python, TypeScript, CLI, and MCP
+date: 2026-12-23
+target_release: 0.8.39
+desc: Cross-language 50-class error taxonomy, programmatic ErrorCategory/is_retryable() classification, and static-only zero-echo WriteValidationError contract across Rust Engine/SDK, Python, TypeScript, CLI, and MCP
 blast_radius: fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-cli; fathomdb-mcp
 status: locked
 ---
 
 # Shared Error Taxonomy Contract
 
-Cross-language error taxonomy for FathomDB `0.8.38`. Semantic authority lives in
-[`dev/design/errors.md`](../../design/errors.md) and
+Cross-language error taxonomy for FathomDB `0.8.39` (amending `0.8.38` via
+[`ADR-0.8.39 #110`](../../adr/ADR-0.8.39-low-latency-observability-and-error-ergonomics.md)).
+Semantic authority lives in [`dev/design/errors.md`](../../design/errors.md) and
 [`ADR-0.6.0-error-taxonomy.md`](../../adr/ADR-0.6.0-error-taxonomy.md).
 
 ## 1. Shared 50-class inventory
@@ -56,7 +57,7 @@ Rust SDK (`1` catch-all base + `49` concrete leaf classes, verified by
   `EmbedderError`, `EmbedderNotConfiguredError`, `EmbedderRequiredError`
   (`FDB_EMBEDDER_REQUIRED`: `operation`, `state`, ordered `remediations`,
   `documentation_url`/`documentationUrl`), `SchedulerError`, `OpStoreError`,
-  `WriteValidationError` (fixed message-less unit variant),
+  `WriteValidationError` (static-only zero-echo `{ field: Option<&'static str>, reason: &'static str }` payload per [`ADR-0.8.39 #110`](../../adr/ADR-0.8.39-low-latency-observability-and-error-ergonomics.md); renders `"write validation error: {field}: {reason}"` or `"write validation error: {reason}"` and never echoes caller-supplied values; TC-33 `reject_unrenderable_edge_epoch` stays `InvalidArgument`),
   `SchemaValidationError`, `ProvenanceError`, `DependencyError`,
   `DependencyClosureError`, `ActuationError`, `OverloadedError`,
   `ClosingError`, `ExtractorError`, `ConsolidatorError`, `InvalidFilterError`,
@@ -96,3 +97,28 @@ Rust SDK (`1` catch-all base + `49` concrete leaf classes, verified by
   classes `{0, 64, 65, 66, 70, 71}` ([`cli.md`](../cli.md)); `fathomdb-mcp`
   projects errors into `{invalid_request, not_found, conflict, not_ready, unavailable, timeout, busy, internal}`
   with fixed templates and SDK `ErrorKind` in `detail` ([`mcp.md`](../mcp.md)).
+
+## 3. Programmatic error classification & zero-echo `WriteValidationError` (`0.8.39`, `ADR #110`)
+
+Without expanding the `50` shared error classes, every SDK (`fathomdb-sdk`, Python
+`fathomdb.errors`, TypeScript `src/ts/src/errors.ts`) exposes a closed four-variant
+classifier (`ErrorCategory`: `Transient` / `Caller` / `Capacity` / `Fatal` in Rust;
+`TRANSIENT = "transient"` / `CALLER = "caller"` / `CAPACITY = "capacity"` /
+`FATAL = "fatal"` in Python; `"transient" | "caller" | "capacity" | "fatal"` in
+TypeScript) plus `is_retryable()` / `isRetryable()` returning `true` iff `category`
+is `Transient` or `Capacity`:
+
+| Category | Retryable | Default shared `ErrorKind` classes (`2 + 3 + 29 + 16 = 50`) |
+| --- | --- | --- |
+| `Capacity` (2) | `true` | `Overloaded`, `CudaPoolExhausted` |
+| `Transient` (3) | `true` | `DatabaseLocked`, `ErasureIncomplete` *(refined below)*, `Scheduler` |
+| `Caller` (29) | `false` | `RuntimeConfiguration`, `KindNotVectorIndexed`, `EmbedDevicePolicy`, `RerankerDevicePolicy`, `EmbedderNotConfigured`, `EmbedderRequired`, `OpStore`, `WriteValidation`, `SchemaValidation`, `Provenance`, `Dependency`, `DependencyClosure`, `Actuation`, `DatabaseNotFound`, `EmbedderIdentityMismatch`, `EmbedderDimensionMismatch`, `InvalidFilter`, `FrozenRead` *(refined below)*, `Evidence`, `Page`, `DependencyTrace`, `GraphExpansion`, `InvalidArgument`, `IllegalTransition`, `NotLifecycleAddressable`, `Maintenance` *(refined below)*, `ProjectionDestructive`, `ScopeViolation`, `ReadOnly` |
+| `Fatal` (16) | `false` | `Engine` *(incl. `operator` `DataPlaneIntegrity`)*, `Storage` *(fail-closed)*, `Projection`, `ProjectionGeneration`, `Vector`, `Embedder`, `Closing`, `Corruption`, `IncompatibleSchemaVersion`, `Migration`, `Extractor`, `Consolidator`, `VectorEquivalenceMismatch`, `VectorVerification`, `CudaContextLost`, `CudaPrivateBuildRefused` |
+
+**Locked instance-level refinements (identical across Rust, Python, and TypeScript):**
+
+- **`FrozenRead`:** `reason == "state_drifted"` -> `Transient` (`retryable = true`); all other or absent reasons -> `Caller` (`retryable = false`).
+- **`Maintenance`:** `reason == "maintenance_busy"` -> `Transient` (`retryable = true`); `reason == "capacity"` -> `Capacity` (`retryable = true`); all other or absent reasons -> `Caller` (`retryable = false`).
+- **`ErasureIncomplete`:** `stage == "wal_checkpoint"` or `stage == "telemetry_redaction"` -> `Transient` (`retryable = true`); `stage == "physical_admission"` or unknown/absent stage -> fail-closed `Caller` (`retryable = false`).
+
+**Static-only zero-echo `WriteValidationError`:** `EngineError::WriteValidation { field: Option<&'static str>, reason: &'static str }` replaces the unit variant everywhere, and every engine, PyO3, NAPI, and host TS `WriteValidationError` raise carries deterministic static `(field, reason)` (`field: None`/`null` or static field identifier; `reason`: static lower-snake constraint token) with zero caller-supplied values echoed in either message or payload. TC-33 `reject_unrenderable_edge_epoch` stays `InvalidArgument`.

@@ -1,0 +1,272 @@
+{
+  "release": "0.8.39",
+  "release_kind": "Active FathomDB 0.8.39 development ladder on dev/0.8.39 (Prework 0-9 + Gate 1 seq-456 complete; publication held).",
+  "board": "dev/plans/runs/STATUS-0.8.39.md",
+  "plan": "dev/plans/0.8.39/plan.md",
+  "master": "dev/plans/0.8.39/plan.md",
+  "active_ref": "refs/heads/dev/0.8.39",
+  "baseline_ref": "origin/main",
+  "baseline_sha": "f5edfd54879199138d5c419c513d983e0263022e",
+  "schema_version": 41,
+  "ceremony_profile": "Full",
+  "rotate_after_slices": 2,
+  "prework": [
+    {
+      "slice": 0,
+      "short": "ENV-AND-SCAFFOLD",
+      "title": "Environment audit, preflight, live security sweep, and dev/0.8.39 worktree scaffold",
+      "depends_on": [],
+      "status": "PREWORK_COMPLETE",
+      "design_refs": [
+        "dev/plans/0.8.39/prework/slice-0.md"
+      ]
+    },
+    {
+      "slice": 9,
+      "short": "PREWORK-TRIAGE",
+      "title": "Slices 1-7 parallel prework audits synthesized (69 proposals); Spikes 3a & 3b and CUDA review completed; Gate 1 decisions locked (seq-456)",
+      "depends_on": [
+        0
+      ],
+      "status": "PREWORK_COMPLETE",
+      "design_refs": [
+        "dev/plans/0.8.39/prework/slice-9-triage.md",
+        "dev/plans/0.8.39/prework/review-gate-1.md",
+        "dev/plans/0.8.39/prework/gate-1-rulings.md",
+        "dev/plans/0.8.39/research/spike-3a-candle-cpu-batching.md",
+        "dev/plans/0.8.39/research/spike-3b-jetson-node-lts.md",
+        "dev/plans/0.8.39/research/cuda-version-adoption.md",
+        "dev/plans/0.8.39/plan.md"
+      ]
+    }
+  ],
+  "ladder": [
+    {
+      "slice": 10,
+      "short": "BASELINE-SECURITY-CI-AND-HYGIENE",
+      "title": "Resolve Rust security advisories (serde_json, url, webpki-roots, rustix, rmcp upgrade + feature guard), harden security-audit.yml and ci.yml reruns, wire local pre-CI parity/preflight/check.sh fixes, land 0.8.39 ADRs (#110-#115), and clean bounded doc/cruft drift",
+      "depends_on": [],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.39/plan.md",
+        "dev/plans/0.8.39/slice-10/plan.md",
+        "dev/plans/0.8.39/prework/gate-1-rulings.md"
+      ]
+    },
+    {
+      "slice": 20,
+      "short": "CROSS-RELEASE-REMEDIATION",
+      "title": "Remediate all 8 items in remediation-backlog-0.8.35-0.8.38.md (EXT-P2-03, EXT-P1-03, EXT-P2-06, EXT-P2-02, FOLLOWUP-02, FOLLOWUP-03, FOLLOWUP-01, EXT-P1-02) with TDD RED->GREEN, 8-row closeout matrix, and gated <= $25 USD replacement benchmark campaign",
+      "depends_on": [
+        10
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.39/plan.md",
+        "dev/plans/0.8.39/remediation-backlog-0.8.35-0.8.38.md"
+      ]
+    },
+    {
+      "slice": 30,
+      "short": "LOW-LATENCY-OBSERVABILITY-SDK-POLISH",
+      "title": "Implement PR-14 / Item 8 (ADR #110): lock-free counters/24-bucket histograms, QueryTrace.timings_ms + GraphFrontierStats, governed metrics_snapshot(), errors_by_code Py/TS parity, is_retryable()/WriteValidationError diagnostics, and SDK lifecycle polish gated by matched latency benchmarks",
+      "depends_on": [
+        10,
+        20
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.39/plan.md",
+        "dev/design/low-latency-observability.md"
+      ]
+    },
+    {
+      "slice": 40,
+      "short": "READ-CATALOG-AND-F3-PREDICATES",
+      "title": "Implement governed read.catalog() (ADR #112, MCP orient adoption) and F3 PropertyPredicate in + bounded OR (ADR #111, additive FrozenReadContextV1 0x50 0x02 framing, Path A pushdown/preselection, SQL parity across read/search/graph.expand, Rust/Py/TS parity, fuzz extensions)",
+      "depends_on": [
+        10,
+        30
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.39/plan.md",
+        "dev/plans/0.8.39/prework/slice-4.md"
+      ]
+    },
+    {
+      "slice": 50,
+      "short": "GRAPH-PAGINATION-1F",
+      "title": "Implement 1F 50-neighbor graph truncation truthfulness and bounded cursor pagination across graph.expand (including cte_cap=2500 and codec complete=false) and graph.neighbors (in-place pre-1.0 replacement) with MCP expand parity",
+      "depends_on": [
+        40
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.39/plan.md",
+        "dev/notes/parked-decisions-2026-12-17.md"
+      ]
+    },
+    {
+      "slice": 52,
+      "short": "NODE-LTS-AND-PREBUILT-CLI",
+      "title": "Implement PR-10 / Spike 3b (ADR #114): switch to Node 24 LTS + 26 LTS window across src/ts/package.json and CI/release/Tegra workflows, reconcile npm pin skew, and attach 5-target prebuilt fathomdb CLI binaries + SHA-256 checksums to GitHub Releases",
+      "depends_on": [
+        10,
+        50
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.39/plan.md",
+        "dev/plans/0.8.39/research/spike-3b-jetson-node-lts.md"
+      ]
+    },
+    {
+      "slice": 53,
+      "short": "CANDLE-CPU-BATCH-PACING-AND-CONSUMER-CHECK",
+      "title": "Implement Spike 3a Candle CPU micro-batch + foreground-yield pacing (ADR #115, gated on exact-token-length L2=0.0, 4-core taskset 10k/300s, and anti-starvation proof before default promotion & 1H-3 ORT parking) and execute real CLI/MCP/Inspector downstream consumer verification",
+      "depends_on": [
+        30,
+        40,
+        50,
+        52
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.39/plan.md",
+        "dev/plans/0.8.39/research/spike-3a-candle-cpu-batching.md"
+      ]
+    },
+    {
+      "slice": 55,
+      "short": "ALMOST-ESCAPE-HUNT",
+      "title": "Pre-tag adversarial almost-escape-hunt hardening pass across new 0.8.39 surfaces, 2-core constrained concurrency, local Windows VM, RTX 3090, Jetson Orin, and bounded fuzz runs, fixing all verified defects via TDD",
+      "depends_on": [
+        20,
+        30,
+        40,
+        50,
+        52,
+        53
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.39/plan.md"
+      ]
+    },
+    {
+      "slice": 60,
+      "short": "QUALIFICATION-DOCS-AND-PREPUBLISH",
+      "title": "Public docs sync, version-pin audit, full clean-tree qualification (local, AGENT_LONG, low-core, Windows VM, RTX 3090, Jetson, hosted 5-platform ci.yml, CodeQL, security-audit), Trusted Publisher preflight, and pre-publish hold awaiting owner authorization",
+      "depends_on": [
+        55
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.39/plan.md"
+      ]
+    }
+  ],
+  "landed": [],
+  "remaining_ladder": [
+    10,
+    20,
+    30,
+    40,
+    50,
+    52,
+    53,
+    55,
+    60
+  ],
+  "next_slice": 10,
+  "decisions": {
+    "ruled": [
+      {
+        "id": "G1-RMCP-351",
+        "topic": "Upgrade rmcp exact pin from =3.5.1 to =3.17.0 (or =3.9.0 if breaking churn) across fathomdb-mcp and fuzz, verify stdio framing & full MCP suite, and add manifest feature-guard test forbidding auth/streamable-http",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-456",
+        "record": "dev/plans/0.8.39/prework/gate-1-rulings.md"
+      },
+      {
+        "id": "G1-SPIKE-3A-AND-3B",
+        "topic": "Confirm Node 24 LTS + 26 LTS lock in Slice 52 (Spike 3b 4/4 PASS on Jetson) and include Spike 3a Candle CPU pacing in dedicated Slice 53 strictly gated on closing all 5 empirical caveats before default promotion & 1H-3 post-1.5 ORT parking",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-456",
+        "record": "dev/plans/0.8.39/prework/gate-1-rulings.md"
+      },
+      {
+        "id": "G1-SURFACE-AND-CODECS",
+        "topic": "Keep Schema 41 unchanged; pre-authorize governed metrics_snapshot() (+1 op / +2 members, Slice 30) and read.catalog() (+1 op / +1 member, Slice 40, MCP orient adoption), additive FrozenReadContextV1 0x50 0x02 F3 framing (within 468 B headroom; MCP property_predicates excluded), pre-1.0 in-place paginated graph.neighbors + complete=false/cte_cap=2500 on graph.expand (+0 ops), and static-only zero-echo WriteValidationError diagnostics",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-456",
+        "record": "dev/plans/0.8.39/prework/gate-1-rulings.md"
+      },
+      {
+        "id": "G1-SLICE-LADDER",
+        "topic": "Approve 9-slice Full-profile ladder (10, 20, 30, 40, 50, 52, 53, 55, 60) with 2-slice rotation and 4-commit Slice 10 plan",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-456",
+        "record": "dev/plans/0.8.39/prework/gate-1-rulings.md"
+      },
+      {
+        "id": "G1-PAID-BENCHMARK-SPEND",
+        "topic": "Authorize hard cap of $25.00 USD covering Track 3 replacement campaign (EXT-P1-02) plus Track 1/2 evidence-aware rejudging/replacement (FOLLOWUP-01), strictly gated after EXT-P1-03 + FOLLOWUP-02/03 land and pass independent adversarial review in Slice 20",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-456",
+        "record": "dev/plans/0.8.39/prework/gate-1-rulings.md"
+      }
+    ],
+    "unruled": []
+  },
+  "publish_gate": {
+    "status": "HELD",
+    "publication_authorized": false,
+    "scope": "Pre-publish hold active until all 0.8.39 slices (10-60), local + hosted qualification gates, and owner single-envelope $release-publish-gate authorization complete."
+  },
+  "release_readiness": {
+    "status": "PREWORK_COMPLETE_EXECUTION_READY",
+    "publication_authorized": false,
+    "pages_publication_authorized": false
+  },
+  "publication_authorized": false,
+  "pages_publication_authorized": false,
+  "planning_review": {
+    "status": "APPROVE_AFTER_FIX1",
+    "report": "dev/plans/0.8.39/prework/review-gate-1.md",
+    "date": "2026-12-22",
+    "implementation_authorized": true
+  },
+  "gate1": {
+    "status": "APPROVED",
+    "source": "dev/steward/steward-ledger.jsonl seq-456",
+    "record": "dev/plans/0.8.39/prework/gate-1-rulings.md",
+    "ruled": [
+      "G1-RMCP-351",
+      "G1-SPIKE-3A-AND-3B",
+      "G1-SURFACE-AND-CODECS",
+      "G1-SLICE-LADDER",
+      "G1-PAID-BENCHMARK-SPEND"
+    ],
+    "paid_benchmark_cap_usd": 25.0,
+    "publication_authorized": false
+  },
+  "generated_views": [
+    {
+      "id": "plan-immediate-next",
+      "file": "dev/plans/0.8.39/plan.md",
+      "location": "Section 6 Immediate next slice control"
+    },
+    {
+      "id": "status-current-state",
+      "file": "dev/plans/runs/STATUS-0.8.39.md",
+      "location": "Current state summary"
+    },
+    {
+      "id": "status-next-action",
+      "file": "dev/plans/runs/STATUS-0.8.39.md",
+      "location": "Next action pointer"
+    }
+  ]
+}

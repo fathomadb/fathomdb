@@ -128,19 +128,20 @@ pub(crate) fn map_runtime_embedder_error(err: RuntimeEmbedderError) -> EngineErr
 /// arm (`Ok(None)`, the sparse fallback), except actual engine shutdown and CUDA
 /// pool kinds, which are raised typed. Bounded fallback causes are recorded in `degradations`
 /// (see [`query_vector_or_degradation`]). A provider panic resumes.
-pub(crate) fn search_query_vector(
+pub(crate) fn search_query_vector_with_wait(
     dispatcher: &EmbedDispatcher,
     text: &str,
     degradations: &mut Vec<ArmDegradation>,
-) -> Result<Option<Vec<f32>>, EngineError> {
-    match dispatch_embed_vector(dispatcher, text) {
+) -> Result<(Option<Vec<f32>>, std::time::Duration), EngineError> {
+    let (embedded, queue_wait) = dispatch_embed_vector_with_wait(dispatcher, text);
+    match embedded {
         Err(DispatchError::Closing) => Err(EngineError::Closing),
         Err(DispatchError::Provider(
             error @ (RuntimeEmbedderError::CudaPoolExhausted { .. }
             | RuntimeEmbedderError::CudaContextLost { .. }
             | RuntimeEmbedderError::CudaPrivateBuildRefused { .. }),
         )) => Err(map_runtime_embedder_error(error)),
-        embedded => Ok(query_vector_or_degradation(embedded, degradations)),
+        embedded => Ok((query_vector_or_degradation(embedded, degradations), queue_wait)),
     }
 }
 
@@ -148,12 +149,26 @@ pub(crate) fn dispatch_embed_vector(
     dispatcher: &EmbedDispatcher,
     text: &str,
 ) -> Result<Vec<f32>, DispatchError> {
-    match dispatcher.submit_text(text.to_owned())?.wait()? {
-        EmbedOutput::One(vector) => Ok(vector),
-        EmbedOutput::Batch(_) | EmbedOutput::Projection(_) => {
+    dispatch_embed_vector_with_wait(dispatcher, text).0
+}
+
+fn dispatch_embed_vector_with_wait(
+    dispatcher: &EmbedDispatcher,
+    text: &str,
+) -> (Result<Vec<f32>, DispatchError>, std::time::Duration) {
+    let reply = match dispatcher.submit_text(text.to_owned()) {
+        Ok(reply) => reply,
+        Err(err) => return (Err(err), std::time::Duration::ZERO),
+    };
+    let (outcome, waited) = reply.wait_with_queue_wait();
+    let mapped = match outcome {
+        Ok(EmbedOutput::One(vector)) => Ok(vector),
+        Ok(EmbedOutput::Batch(_) | EmbedOutput::Projection(_)) => {
             unreachable!("single embed request returned another output kind")
         }
-    }
+        Err(err) => Err(err),
+    };
+    (mapped, waited)
 }
 
 /// The query vector, or `None` with the reason recorded when the embedding was
@@ -376,7 +391,8 @@ mod closing_tests {
         let (helper_tx, helper_rx) = mpsc::channel();
         cleanup.actors.push(thread::spawn(move || {
             let mut degradations = Vec::new();
-            let outcome = search_query_vector(&dispatch, HELD_QUERY, &mut degradations);
+            let outcome = search_query_vector_with_wait(&dispatch, HELD_QUERY, &mut degradations)
+                .map(|(v, _)| v);
             let _ = helper_tx.send((outcome, degradations));
         }));
         let reached = reached_rx.recv_timeout(Duration::from_secs(2));

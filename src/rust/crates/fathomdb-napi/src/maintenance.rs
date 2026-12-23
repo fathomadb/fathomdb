@@ -22,75 +22,91 @@ pub(crate) fn service_state(value: fathomdb_engine::ErasureServiceState) -> Stri
 #[napi]
 impl ErasureMaintenance {
     /// Heavy non-destructive admission inside the exclusive window.
-    #[napi]
-    pub async fn queue_physical_erasure(
+    #[napi(ts_return_type = "Promise<unknown>")]
+    pub fn queue_physical_erasure(
         &self,
+        env: Env,
         selector: JsonValue,
         key: String,
-    ) -> Result<JsonValue> {
+    ) -> Result<JsObject> {
+        subscriber::reject_reentry()?;
         let selector = serde_json::from_value(selector)
             .map_err(|_| write_validation_napi_err(Some("selector"), "invalid_erasure_selector"))?;
         let handle = Arc::clone(&self.inner);
-        let result = call_engine(move || {
-            let guard = handle.try_lock().map_err(|error| match error {
-                std::sync::TryLockError::WouldBlock => {
-                    RustEngineError::Maintenance(fathomdb_engine::MaintenanceError::MaintenanceBusy)
-                }
-                std::sync::TryLockError::Poisoned(_) => RustEngineError::Storage,
-            })?;
-            guard.queue_physical_erasure(selector, &key)
+        spawn_napi_future(env, async move {
+            let result = call_engine(move || {
+                let guard = handle.try_lock().map_err(|error| match error {
+                    std::sync::TryLockError::WouldBlock => RustEngineError::Maintenance(
+                        fathomdb_engine::MaintenanceError::MaintenanceBusy,
+                    ),
+                    std::sync::TryLockError::Poisoned(_) => RustEngineError::Storage,
+                })?;
+                guard.queue_physical_erasure(selector, &key)
+            })
+            .await?;
+            serde_json::to_value(result).map_err(|_| engine_error_to_napi(RustEngineError::Storage))
         })
-        .await?;
-        serde_json::to_value(result).map_err(|_| engine_error_to_napi(RustEngineError::Storage))
     }
 
     /// Attempt exact physical completion; a lost Promise never cancels native work.
-    #[napi]
-    pub async fn complete_physical_erasure(&self, ticket: String) -> Result<JsonValue> {
+    #[napi(ts_return_type = "Promise<unknown>")]
+    pub fn complete_physical_erasure(&self, env: Env, ticket: String) -> Result<JsObject> {
         let handle = Arc::clone(&self.inner);
         #[cfg(feature = "test-hooks")]
         let pause = Arc::clone(&self.pause);
-        let result = call_engine(move || {
-            let guard = handle.try_lock().map_err(|error| match error {
-                std::sync::TryLockError::WouldBlock => {
-                    RustEngineError::Maintenance(fathomdb_engine::MaintenanceError::MaintenanceBusy)
-                }
-                std::sync::TryLockError::Poisoned(_) => RustEngineError::Storage,
-            })?;
-            #[cfg(feature = "test-hooks")]
-            install_erasure_pause(&pause)?;
-            guard.complete_physical_erasure(&ticket)
+        spawn_napi_future(env, async move {
+            let result = call_engine(move || {
+                let guard = handle.try_lock().map_err(|error| match error {
+                    std::sync::TryLockError::WouldBlock => RustEngineError::Maintenance(
+                        fathomdb_engine::MaintenanceError::MaintenanceBusy,
+                    ),
+                    std::sync::TryLockError::Poisoned(_) => RustEngineError::Storage,
+                })?;
+                #[cfg(feature = "test-hooks")]
+                install_erasure_pause(&pause)?;
+                guard.complete_physical_erasure(&ticket)
+            })
+            .await?;
+            serde_json::to_value(result).map_err(|_| engine_error_to_napi(RustEngineError::Storage))
         })
-        .await?;
-        serde_json::to_value(result).map_err(|_| engine_error_to_napi(RustEngineError::Storage))
     }
 
     /// Reattach only a recorded authenticated original; never creates a sink.
-    #[napi]
-    pub async fn reattach_original_erasure_sink(&self, ticket: String, path: String) -> Result<()> {
+    #[napi(ts_return_type = "Promise<void>")]
+    pub fn reattach_original_erasure_sink(
+        &self,
+        env: Env,
+        ticket: String,
+        path: String,
+    ) -> Result<JsObject> {
+        subscriber::reject_reentry()?;
         validate_ffi_string_napi(&path)?;
         let handle = Arc::clone(&self.inner);
-        call_engine(move || {
-            let guard = handle.try_lock().map_err(|error| match error {
-                std::sync::TryLockError::WouldBlock => {
-                    RustEngineError::Maintenance(fathomdb_engine::MaintenanceError::MaintenanceBusy)
-                }
-                std::sync::TryLockError::Poisoned(_) => RustEngineError::Storage,
-            })?;
-            guard.reattach_original_erasure_sink(&ticket, &path)
+        spawn_napi_future(env, async move {
+            call_engine(move || {
+                let guard = handle.try_lock().map_err(|error| match error {
+                    std::sync::TryLockError::WouldBlock => RustEngineError::Maintenance(
+                        fathomdb_engine::MaintenanceError::MaintenanceBusy,
+                    ),
+                    std::sync::TryLockError::Poisoned(_) => RustEngineError::Storage,
+                })?;
+                guard.reattach_original_erasure_sink(&ticket, &path)
+            })
+            .await
         })
-        .await
     }
 
     /// Release temporary ownership; durable physical debt remains owed.
-    #[napi]
-    pub async fn close(&self) -> Result<String> {
+    #[napi(ts_return_type = "Promise<string>")]
+    pub fn close(&self, env: Env) -> Result<JsObject> {
         let handle = Arc::clone(&self.inner);
-        call_engine(move || {
-            let mut guard = handle.lock().map_err(|_| RustEngineError::Storage)?;
-            guard.close().map(service_state)
+        spawn_napi_future(env, async move {
+            call_engine(move || {
+                let mut guard = handle.lock().map_err(|_| RustEngineError::Storage)?;
+                guard.close().map(service_state)
+            })
+            .await
         })
-        .await
     }
 }
 
@@ -125,18 +141,20 @@ pub struct ErasurePause {
 #[cfg(feature = "test-hooks")]
 #[napi]
 impl ErasurePause {
-    #[napi]
+    #[napi(ts_return_type = "Promise<void>")]
     /// Wait at most ten seconds for actual post-delete native entry.
-    pub async fn wait_entered(&self) -> Result<()> {
+    pub fn wait_entered(&self, env: Env) -> Result<JsObject> {
         let ready = Arc::clone(&self.ready);
-        call_engine(move || {
-            ready
-                .lock()
-                .map_err(|_| RustEngineError::Storage)?
-                .recv_timeout(std::time::Duration::from_secs(10))
-                .map_err(|_| RustEngineError::Storage)
+        spawn_napi_future(env, async move {
+            call_engine(move || {
+                ready
+                    .lock()
+                    .map_err(|_| RustEngineError::Storage)?
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .map_err(|_| RustEngineError::Storage)
+            })
+            .await
         })
-        .await
     }
     #[napi]
     /// Release a paused native turn; repeated release is harmless.

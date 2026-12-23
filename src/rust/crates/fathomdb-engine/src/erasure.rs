@@ -958,6 +958,7 @@ impl Engine {
     }
 
     pub fn purge(&self, logical_id: &str) -> Result<(), EngineError> {
+        #[cfg(feature = "tracing-spans")]
         let _span = tracing::debug_span!(target: "fathomdb::erasure", "purge").entered();
         let result = self.purge_impl(logical_id);
         self.observe_erasure_result(result)
@@ -1385,6 +1386,7 @@ impl Engine {
     /// reserved `source_id`; [`EngineError::ErasureIncomplete`] if the erasure
     /// could not be completed at rest (see [`Engine::complete_erasure_at_rest`]).
     pub fn erase_source(&self, source_id: &str) -> Result<ExciseReport, EngineError> {
+        #[cfg(feature = "tracing-spans")]
         let _span = tracing::debug_span!(target: "fathomdb::erasure", "erase_source").entered();
         self.require_writable()?;
         let _operation = self.ensure_open()?;
@@ -1417,6 +1419,7 @@ impl Engine {
     /// batch exceeds `MAX_TARGET_CURSORS` (`stage == "physical_admission"`) or
     /// physical completion at rest could not finish.
     pub fn erase_sources(&self, source_ids: &[&str]) -> Result<ExciseReport, EngineError> {
+        #[cfg(feature = "tracing-spans")]
         let _span = tracing::debug_span!(
             target: "fathomdb::erasure",
             "erase_sources",
@@ -2669,7 +2672,7 @@ impl Engine {
             });
         }
         let report = self.excise_collection_record_inner(collection, record_key)?;
-        self.complete_erasure_at_rest("excise_collection_record")?;
+        self.observe_erasure_result(self.complete_erasure_at_rest("excise_collection_record"))?;
         Ok(report)
     }
 

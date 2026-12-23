@@ -242,9 +242,10 @@ classes unchanged:
   `errors_by_code: dict[str, int]` (omitting zero-count codes), matching Rust
   and TypeScript. `Engine.status()` stays SQLite-lock-free (`lstat("-wal")`
   only); `Engine.metrics_snapshot()` composes `status()` with lock-free
-  counters, 24-bucket `HistogramSnapshot` distributions (`buckets: list[int]`,
-  length `24`), `D01`-redacted storage/projection/erasure gauges, and cached
-  model/GPU/`tegra-pool` gauges.
+  counters, 24-bucket `HistogramSnapshot` distributions (`buckets: tuple[int, ...]`
+  on the frozen `fathomdb.types.HistogramSnapshot` wrapper vs `list[int]` on the
+  raw `_fathomdb.HistogramSnapshot` native binding, length `24`), `D01`-redacted
+  storage/projection/erasure gauges, and cached model/GPU/`tegra-pool` gauges.
 - **Opt-in `QueryTrace.timings_ms` & `graph_frontier`:** `QueryTrace` exposes
   `timings_ms: QueryTimings | None` and `graph_frontier: GraphFrontierStats | None`
   strictly when explained/profiled/sampled (preserving wrapper compatibility

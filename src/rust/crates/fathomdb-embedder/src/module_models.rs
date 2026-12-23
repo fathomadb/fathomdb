@@ -89,9 +89,10 @@ pub(crate) fn record_tegra_pool_bytes(used: u64, reserved: u64) {
 
 /// Read the last cached Tegra private CUDA pool `(used_bytes, reserved_bytes)`.
 ///
-/// Returns `None` whenever running on a non-Tegra platform, when `tegra-pool`
-/// is disabled, or before any Tegra pool allocation has been sampled. Never
-/// calls CUDA driver APIs on pull.
+/// Reflects cached samples recorded when the Tegra pool diagnostic probe or
+/// private pool updates run; returns `None` whenever running on a non-Tegra
+/// platform, when `tegra-pool` is disabled, or before any Tegra pool sample has
+/// been recorded. Never invokes CUDA driver APIs on pull.
 #[must_use]
 pub fn tegra_pool_bytes() -> Option<(u64, u64)> {
     #[cfg(not(all(target_os = "linux", target_arch = "aarch64", feature = "tegra-pool")))]

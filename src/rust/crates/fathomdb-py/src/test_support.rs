@@ -282,7 +282,7 @@ mod tests {
     #[test]
     fn validate_ffi_string_rejects_embedded_nul() {
         let err = validate_ffi_string("a\0b").unwrap_err();
-        assert!(err.contains("NUL"), "expected NUL diagnostic, got {err:?}");
+        assert_eq!(err, "embedded_nul", "expected static embedded_nul reason, got {err:?}");
     }
 
     #[test]

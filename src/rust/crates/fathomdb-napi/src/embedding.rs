@@ -8,12 +8,13 @@ use super::*;
 /// It is deliberately distinct from [`Engine::embed`], which uses the
 /// engine's Mean-pooling read path. Work runs on a blocking worker so the Node
 /// event loop remains available while model loading or the forward pass runs.
-#[napi(js_name = "embedBatchCls")]
-pub async fn embed_batch_cls(texts: Vec<String>) -> Result<Vec<Vec<f64>>> {
+#[napi(js_name = "embedBatchCls", ts_return_type = "Promise<Array<Array<number>>>")]
+pub fn embed_batch_cls(env: Env, texts: Vec<String>) -> Result<JsObject> {
+    subscriber::reject_reentry()?;
     for text in &texts {
         validate_ffi_string_napi(text)?;
     }
-    embed_batch_cls_impl(texts).await
+    spawn_napi_future(env, async move { embed_batch_cls_impl(texts).await })
 }
 
 /// One caller-supplied passage accepted by standalone reranking.
@@ -36,68 +37,60 @@ pub struct RerankResult {
 ///
 /// `rerank_depth == 0` or an empty input is a model-free identity path. Builds
 /// without the default reranker retain that identity behavior for every depth.
-#[napi(js_name = "rerank")]
-pub async fn rerank(
+#[napi(js_name = "rerank", ts_return_type = "Promise<Array<RerankResult>>")]
+pub fn rerank(
+    env: Env,
     query: String,
     passages: Vec<RerankPassageInput>,
     rerank_depth: u32,
     alpha: Option<f64>,
     pool_n: Option<u32>,
-) -> Result<Vec<RerankResult>> {
+) -> Result<JsObject> {
+    subscriber::reject_reentry()?;
     validate_ffi_string_napi(&query)?;
     if !alpha.unwrap_or(0.3).is_finite() {
-        return Err(typed_error(CODE_WRITE_VALIDATION, "alpha must be finite", JsonValue::Null));
+        return Err(write_validation_napi_err(Some("alpha"), "non_finite"));
     }
     let mut tuples = Vec::with_capacity(passages.len());
     for passage in passages {
         if passage.id < 0 {
-            return Err(typed_error(
-                CODE_WRITE_VALIDATION,
-                "passage id must be a non-negative integer",
-                JsonValue::Null,
-            ));
+            return Err(write_validation_napi_err(Some("passages"), "negative_id"));
         }
         validate_ffi_string_napi(&passage.body)?;
         if !passage.score.is_finite() {
-            return Err(typed_error(
-                CODE_WRITE_VALIDATION,
-                "passage score must be finite",
-                JsonValue::Null,
-            ));
+            return Err(write_validation_napi_err(Some("passages"), "non_finite_score"));
         }
         tuples.push((passage.id as u64, passage.body, passage.score));
     }
     let depth = rerank_depth as usize;
     let alpha = alpha.unwrap_or(0.3);
     let pool_n = pool_n.map(|value| value as usize).unwrap_or(depth);
-    let joined = tokio::task::spawn_blocking(move || {
-        catch_unwind(AssertUnwindSafe(|| {
-            rust_rerank_passages(&query, tuples, depth, alpha, pool_n)
-        }))
+    spawn_napi_future::<Vec<RerankResult>, _>(env, async move {
+        let joined = tokio::task::spawn_blocking(move || {
+            catch_unwind(AssertUnwindSafe(|| {
+                rust_rerank_passages(&query, tuples, depth, alpha, pool_n)
+            }))
+        })
+        .await;
+        match joined {
+            Ok(Ok(Ok(values))) => values
+                .into_iter()
+                .map(|(id, score, ce_score)| {
+                    let id = i64::try_from(id).map_err(|_| {
+                        write_validation_napi_err(Some("passages"), "id_out_of_range")
+                    })?;
+                    Ok(RerankResult { id, score, ce_score })
+                })
+                .collect(),
+            Ok(Ok(Err(error))) => Err(rerank_passages_error_to_napi(error)),
+            Ok(Err(_panic)) => Err(panic_error()),
+            Err(join_error) => Err(typed_error(
+                CODE_PANIC,
+                format!("spawn_blocking join error: {join_error}"),
+                JsonValue::Null,
+            )),
+        }
     })
-    .await;
-    match joined {
-        Ok(Ok(Ok(values))) => values
-            .into_iter()
-            .map(|(id, score, ce_score)| {
-                let id = i64::try_from(id).map_err(|_| {
-                    typed_error(
-                        CODE_WRITE_VALIDATION,
-                        "rerank result id exceeds the TypeScript integer boundary",
-                        JsonValue::Null,
-                    )
-                })?;
-                Ok(RerankResult { id, score, ce_score })
-            })
-            .collect(),
-        Ok(Ok(Err(error))) => Err(rerank_passages_error_to_napi(error)),
-        Ok(Err(_panic)) => Err(panic_error()),
-        Err(join_error) => Err(typed_error(
-            CODE_PANIC,
-            format!("spawn_blocking join error: {join_error}"),
-            JsonValue::Null,
-        )),
-    }
 }
 
 /// A standalone rerank refusal: invalid input is `FDB_WRITE_VALIDATION`; a
@@ -200,19 +193,21 @@ pub(crate) async fn embed_batch_cls_impl(_texts: Vec<String>) -> Result<Vec<Vec<
 /// FDB_OVERLOADED without clearing either cache during admitted model work or
 /// teardown. Empty/repeated release is model-free; engine providers and terminal
 /// CUDA generation loss are unaffected.
-#[napi(js_name = "releaseModels")]
-pub async fn release_models() -> Result<()> {
-    match tokio::task::spawn_blocking(|| {
-        catch_unwind(AssertUnwindSafe(fathomdb_embedder::module_models::release_models))
+#[napi(js_name = "releaseModels", ts_return_type = "Promise<void>")]
+pub fn release_models(env: Env) -> Result<JsObject> {
+    spawn_napi_future(env, async move {
+        match tokio::task::spawn_blocking(|| {
+            catch_unwind(AssertUnwindSafe(fathomdb_embedder::module_models::release_models))
+        })
+        .await
+        {
+            Ok(Ok(result)) => result.map_err(reranker_device_policy_error_to_napi),
+            Ok(Err(_)) => Err(panic_error()),
+            Err(error) => Err(typed_error(
+                CODE_PANIC,
+                format!("spawn_blocking join error: {error}"),
+                JsonValue::Null,
+            )),
+        }
     })
-    .await
-    {
-        Ok(Ok(result)) => result.map_err(reranker_device_policy_error_to_napi),
-        Ok(Err(_)) => Err(panic_error()),
-        Err(error) => Err(typed_error(
-            CODE_PANIC,
-            format!("spawn_blocking join error: {error}"),
-            JsonValue::Null,
-        )),
-    }
 }

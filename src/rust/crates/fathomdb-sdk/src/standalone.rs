@@ -63,9 +63,10 @@ pub fn rerank(
 
 fn rerank_error(error: fathomdb_engine::RerankPassagesError) -> Error {
     match error {
-        fathomdb_engine::RerankPassagesError::WriteValidation { message } => {
-            Error::sdk(ErrorKind::WriteValidation, message)
-        }
+        fathomdb_engine::RerankPassagesError::WriteValidation { .. } => Error::sdk(
+            ErrorKind::WriteValidation,
+            "write validation error: passages: non_finite_score",
+        ),
         fathomdb_engine::RerankPassagesError::Reranker(error) => {
             Error::from(fathomdb_engine::EngineError::from(error))
         }

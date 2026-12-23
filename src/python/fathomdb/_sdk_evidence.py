@@ -791,9 +791,17 @@ def resolve_evidence_many(
         if not isinstance(ref, str):
             raise TypeError("evidence_refs entries must be str")
         if "\x00" in ref:
-            raise WriteValidationError("evidence_refs entries must not contain NUL bytes")
+            raise WriteValidationError(
+                "write validation error: evidence_refs: embedded_nul",
+                field="evidence_refs",
+                reason="embedded_nul",
+            )
         if any(0xD800 <= ord(ch) <= 0xDFFF for ch in ref):
-            raise WriteValidationError("evidence_refs entries must not contain lone surrogates")
+            raise WriteValidationError(
+                "write validation error: evidence_refs: lone_surrogate",
+                field="evidence_refs",
+                reason="lone_surrogate",
+            )
         refs.append(ref)
     if len(refs) == 0 or len(refs) > EVIDENCE_RESOLVE_MANY_MAX:
         raise InvalidArgumentError(

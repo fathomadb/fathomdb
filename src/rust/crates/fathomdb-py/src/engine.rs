@@ -534,8 +534,9 @@ impl PyEngine {
         })
     }
 
-    fn open_report(&self, py: Python<'_>) -> PyOpenReport {
-        PyOpenReport::from_rust(py, &self.open_report)
+    fn open_report(&self, py: Python<'_>) -> PyResult<PyOpenReport> {
+        crate::logging_subscriber::reject_reentry()?;
+        Ok(PyOpenReport::from_rust(py, &self.open_report))
     }
 
     /// Mint a restart-stable authenticated read context.
@@ -1356,8 +1357,9 @@ impl PyEngine {
 
     /// 0.8.8 Slice 15 — the most-recent captured `query_id` (for `record_feedback`),
     /// or `None` when telemetry is off / no query captured yet.
-    fn last_telemetry_query_id(&self) -> Option<String> {
-        self.inner.last_telemetry_query_id()
+    fn last_telemetry_query_id(&self) -> PyResult<Option<String>> {
+        crate::logging_subscriber::reject_reentry()?;
+        Ok(self.inner.last_telemetry_query_id())
     }
 
     /// 0.8.8 Slice 15 — attach agent relevance labels for a captured `query_id`.
@@ -1456,9 +1458,10 @@ impl PyEngine {
         Ok(PyConsolidateReceipt::from_rust(receipt))
     }
 
-    fn counters(&self) -> PyCounterSnapshot {
+    fn counters(&self) -> PyResult<PyCounterSnapshot> {
+        crate::logging_subscriber::reject_reentry()?;
         let snap = self.inner.counters();
-        PyCounterSnapshot {
+        Ok(PyCounterSnapshot {
             queries: snap.queries,
             writes: snap.writes,
             write_rows: snap.write_rows,
@@ -1466,7 +1469,7 @@ impl PyEngine {
             cache_hit: snap.cache_hit,
             cache_miss: snap.cache_miss,
             errors_by_code: snap.errors_by_code,
-        }
+        })
     }
 
     fn metrics_snapshot(&self, py: Python<'_>) -> PyResult<PyMetricsSnapshot> {
@@ -1476,10 +1479,12 @@ impl PyEngine {
     }
 
     fn set_profiling(&self, enabled: bool) -> PyResult<()> {
+        crate::logging_subscriber::reject_reentry()?;
         self.inner.set_profiling(enabled).map_err(engine_error_to_py)
     }
 
     fn set_slow_threshold_ms(&self, value: u64) -> PyResult<()> {
+        crate::logging_subscriber::reject_reentry()?;
         self.inner.set_slow_threshold_ms(value).map_err(engine_error_to_py)
     }
 

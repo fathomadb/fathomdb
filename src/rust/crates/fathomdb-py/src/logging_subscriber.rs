@@ -35,18 +35,20 @@ pub(crate) fn reject_reentry() -> PyResult<()> {
     })
 }
 
-struct LoggerCallGuard;
+struct LoggerCallGuard {
+    prev: bool,
+}
 
 impl LoggerCallGuard {
     fn enter() -> Self {
-        IN_LOGGER.with(|flag| flag.set(true));
-        Self
+        let prev = IN_LOGGER.with(|flag| flag.replace(true));
+        Self { prev }
     }
 }
 
 impl Drop for LoggerCallGuard {
     fn drop(&mut self) {
-        IN_LOGGER.with(|flag| flag.set(false));
+        IN_LOGGER.with(|flag| flag.set(self.prev));
     }
 }
 

@@ -454,65 +454,79 @@ pub struct ReadCollectionOptions {
     pub limit: i64,
 }
 
-#[napi(js_name = "readGet")]
-pub async fn read_get(
+#[napi(js_name = "readGet", ts_return_type = "Promise<NodeRecord | null>")]
+pub fn read_get(
+    env: Env,
     engine: &Engine,
     logical_id: String,
     view: Option<ReadViewInput>,
-) -> Result<Option<NodeRecord>> {
+) -> Result<JsObject> {
+    subscriber::reject_reentry()?;
     validate_ffi_string_napi(&logical_id)?;
     let view = read_view_or_default(view);
     let inner = Arc::clone(&engine.inner);
-    let record = call_engine(move || inner.read_get(&logical_id, &view)).await?;
-    Ok(record.as_ref().map(NodeRecord::from_rust))
+    spawn_napi_future(env, async move {
+        let record = call_engine(move || inner.read_get(&logical_id, &view)).await?;
+        Ok(record.as_ref().map(NodeRecord::from_rust))
+    })
 }
 
-#[napi(js_name = "readGetMany")]
-pub async fn read_get_many(
+#[napi(js_name = "readGetMany", ts_return_type = "Promise<Array<NodeRecord | null>>")]
+pub fn read_get_many(
+    env: Env,
     engine: &Engine,
     logical_ids: Vec<String>,
     view: Option<ReadViewInput>,
-) -> Result<Vec<Option<NodeRecord>>> {
+) -> Result<JsObject> {
+    subscriber::reject_reentry()?;
     for id in &logical_ids {
         validate_ffi_string_napi(id)?;
     }
     let view = read_view_or_default(view);
     let inner = Arc::clone(&engine.inner);
-    let rows = call_engine(move || inner.read_get_many(&logical_ids, &view)).await?;
-    Ok(rows.iter().map(|r| r.as_ref().map(NodeRecord::from_rust)).collect())
+    spawn_napi_future(env, async move {
+        let rows = call_engine(move || inner.read_get_many(&logical_ids, &view)).await?;
+        Ok(rows.iter().map(|r| r.as_ref().map(NodeRecord::from_rust)).collect::<Vec<_>>())
+    })
 }
 
-#[napi(js_name = "readCollection")]
-pub async fn read_collection(
+#[napi(js_name = "readCollection", ts_return_type = "Promise<Array<OpStoreRow>>")]
+pub fn read_collection(
+    env: Env,
     engine: &Engine,
     collection: String,
     options: ReadCollectionOptions,
-) -> Result<Vec<OpStoreRow>> {
-    read_collection_impl(engine, collection, options).await
+) -> Result<JsObject> {
+    read_collection_napi(env, engine, collection, options)
 }
 
-#[napi(js_name = "readMutations")]
-pub async fn read_mutations(
+#[napi(js_name = "readMutations", ts_return_type = "Promise<Array<OpStoreRow>>")]
+pub fn read_mutations(
+    env: Env,
     engine: &Engine,
     collection: String,
     options: ReadCollectionOptions,
-) -> Result<Vec<OpStoreRow>> {
-    read_collection_impl(engine, collection, options).await
+) -> Result<JsObject> {
+    read_collection_napi(env, engine, collection, options)
 }
 
-pub(crate) async fn read_collection_impl(
+fn read_collection_napi(
+    env: Env,
     engine: &Engine,
     collection: String,
     options: ReadCollectionOptions,
-) -> Result<Vec<OpStoreRow>> {
+) -> Result<JsObject> {
+    subscriber::reject_reentry()?;
     validate_ffi_string_napi(&collection)?;
     let after_id = options.after_id;
     // A negative limit is meaningless; clamp the floor to 0 (empty read). The
     // engine clamps the ceiling to the ~1M cap.
     let limit = options.limit.max(0) as usize;
     let inner = Arc::clone(&engine.inner);
-    let rows = call_engine(move || inner.read_collection(&collection, after_id, limit)).await?;
-    Ok(rows.iter().map(OpStoreRow::from_rust).collect())
+    spawn_napi_future(env, async move {
+        let rows = call_engine(move || inner.read_collection(&collection, after_id, limit)).await?;
+        Ok(rows.iter().map(OpStoreRow::from_rust).collect::<Vec<_>>())
+    })
 }
 
 // ===== read.list (G4 / Slice 35) ======================================
@@ -567,14 +581,16 @@ pub(crate) fn napi_predicate_to_rust(pred: PredicateInput) -> Result<RustPredica
     }
 }
 
-#[napi(js_name = "readList")]
-pub async fn read_list(
+#[napi(js_name = "readList", ts_return_type = "Promise<Array<NodeRecord>>")]
+pub fn read_list(
+    env: Env,
     engine: &Engine,
     kind: String,
     predicates: Option<Vec<PredicateInput>>,
     limit: Option<i64>,
     view: Option<ReadViewInput>,
-) -> Result<Vec<NodeRecord>> {
+) -> Result<JsObject> {
+    subscriber::reject_reentry()?;
     validate_ffi_string_napi(&kind)?;
     let mut rust_predicates: Vec<RustPredicate> = Vec::new();
     if let Some(plist) = predicates {
@@ -585,8 +601,11 @@ pub async fn read_list(
     let limit = limit.unwrap_or(100).max(0) as usize;
     let view = read_view_or_default(view);
     let inner = Arc::clone(&engine.inner);
-    let rows = call_engine(move || inner.read_list(&kind, &rust_predicates, limit, &view)).await?;
-    Ok(rows.iter().map(NodeRecord::from_rust).collect())
+    spawn_napi_future(env, async move {
+        let rows =
+            call_engine(move || inner.read_list(&kind, &rust_predicates, limit, &view)).await?;
+        Ok(rows.iter().map(NodeRecord::from_rust).collect::<Vec<_>>())
+    })
 }
 
 /// 0.8.11 Slice 40 (#17) — one term of the unified `Filter` grammar. `term` ∈
@@ -648,14 +667,16 @@ pub(crate) fn napi_filter_term_to_rust(term: FilterTermInput) -> Result<RustFilt
 /// 0.8.11 Slice 40 (#17) — unified `Filter` → `read.list` backend. The engine
 /// performs the authoritative total dispatch (Json `json_extract`;
 /// SourceType/Kind constant-fold vs the partition kind).
-#[napi(js_name = "readListFilter")]
-pub async fn read_list_filter(
+#[napi(js_name = "readListFilter", ts_return_type = "Promise<Array<NodeRecord>>")]
+pub fn read_list_filter(
+    env: Env,
     engine: &Engine,
     kind: String,
     terms: Option<Vec<FilterTermInput>>,
     limit: Option<i64>,
     view: Option<ReadViewInput>,
-) -> Result<Vec<NodeRecord>> {
+) -> Result<JsObject> {
+    subscriber::reject_reentry()?;
     validate_ffi_string_napi(&kind)?;
     let mut rust_terms: Vec<RustFilterTerm> = Vec::new();
     if let Some(tlist) = terms {
@@ -667,47 +688,64 @@ pub async fn read_list_filter(
     let limit = limit.unwrap_or(100).max(0) as usize;
     let inner = Arc::clone(&engine.inner);
     let view = read_view_or_default(view);
-    let rows = call_engine(move || inner.read_list_filter(&kind, &filter, limit, &view)).await?;
-    Ok(rows.iter().map(NodeRecord::from_rust).collect())
+    spawn_napi_future(env, async move {
+        let rows =
+            call_engine(move || inner.read_list_filter(&kind, &filter, limit, &view)).await?;
+        Ok(rows.iter().map(NodeRecord::from_rust).collect::<Vec<_>>())
+    })
 }
 
-#[napi(js_name = "readCanonicalPage")]
-pub async fn read_canonical_page(
+#[napi(js_name = "readCanonicalPage", ts_return_type = "Promise<NodePageV1>")]
+pub fn read_canonical_page(
+    env: Env,
     engine: &Engine,
     kind: String,
     context: FrozenReadContextV1,
     page: PageRequestV1,
-) -> Result<NodePageV1> {
+) -> Result<JsObject> {
+    subscriber::reject_reentry()?;
     validate_ffi_string_napi(&kind)?;
     let frozen = frozen_context_to_rust(context)?;
     let page = page.into_rust()?;
     let inner = Arc::clone(&engine.inner);
-    call_engine(move || inner.read_canonical_page(&kind, &frozen, &page))
-        .await
-        .map(NodePageV1::from_rust)
+    spawn_napi_future(env, async move {
+        call_engine(move || inner.read_canonical_page(&kind, &frozen, &page))
+            .await
+            .map(NodePageV1::from_rust)
+    })
 }
 
-#[napi(js_name = "readOperationalCollections")]
-pub async fn read_operational_collections(
-    engine: &Engine,
-) -> Result<Vec<OperationalCollectionInfo>> {
+#[napi(
+    js_name = "readOperationalCollections",
+    ts_return_type = "Promise<Array<OperationalCollectionInfo>>"
+)]
+pub fn read_operational_collections(env: Env, engine: &Engine) -> Result<JsObject> {
     let inner = Arc::clone(&engine.inner);
-    let rows = call_engine(move || inner.read_operational_collections()).await?;
-    Ok(rows.iter().map(OperationalCollectionInfo::from_rust).collect())
+    spawn_napi_future(env, async move {
+        let rows = call_engine(move || inner.read_operational_collections()).await?;
+        Ok(rows.iter().map(OperationalCollectionInfo::from_rust).collect::<Vec<_>>())
+    })
 }
 
-#[napi(js_name = "readVisibilityState")]
-pub async fn read_visibility_state(engine: &Engine) -> Result<VisibilityStateV1> {
+#[napi(js_name = "readVisibilityState", ts_return_type = "Promise<VisibilityStateV1>")]
+pub fn read_visibility_state(env: Env, engine: &Engine) -> Result<JsObject> {
     let inner = Arc::clone(&engine.inner);
-    let state = call_engine(move || inner.read_visibility_state()).await?;
-    Ok(VisibilityStateV1::from_rust(&state))
+    spawn_napi_future(env, async move {
+        let state = call_engine(move || inner.read_visibility_state()).await?;
+        Ok(VisibilityStateV1::from_rust(&state))
+    })
 }
 
-#[napi(js_name = "readOperationalCollectionInfo")]
-pub async fn read_operational_collection_info(
+#[napi(
+    js_name = "readOperationalCollectionInfo",
+    ts_return_type = "Promise<OperationalCollectionInfo | null>"
+)]
+pub fn read_operational_collection_info(
+    env: Env,
     engine: &Engine,
     name: String,
-) -> Result<Option<OperationalCollectionInfo>> {
+) -> Result<JsObject> {
+    subscriber::reject_reentry()?;
     validate_ffi_string_napi(&name)?;
     if name.trim().is_empty() {
         return Err(typed_error(
@@ -724,42 +762,55 @@ pub async fn read_operational_collection_info(
         ));
     }
     let inner = Arc::clone(&engine.inner);
-    let row = call_engine(move || inner.read_operational_collection_info(&name)).await?;
-    Ok(row.as_ref().map(OperationalCollectionInfo::from_rust))
+    spawn_napi_future(env, async move {
+        let row = call_engine(move || inner.read_operational_collection_info(&name)).await?;
+        Ok(row.as_ref().map(OperationalCollectionInfo::from_rust))
+    })
 }
 
-#[napi(js_name = "readOperationalState")]
-pub async fn read_operational_state(
+#[napi(
+    js_name = "readOperationalState",
+    ts_return_type = "Promise<OperationalStateRecordV1 | null>"
+)]
+pub fn read_operational_state(
+    env: Env,
     engine: &Engine,
     collection: String,
     record_key: String,
     context: Option<FrozenReadContextV1>,
-) -> Result<Option<OperationalStateRecordV1>> {
+) -> Result<JsObject> {
+    subscriber::reject_reentry()?;
     validate_ffi_string_napi(&collection)?;
     validate_ffi_string_napi(&record_key)?;
     let frozen = context.map(frozen_context_to_rust).transpose()?;
     let inner = Arc::clone(&engine.inner);
-    let record = call_engine(move || {
-        inner.read_operational_state(&collection, &record_key, frozen.as_ref())
+    spawn_napi_future(env, async move {
+        let record = call_engine(move || {
+            inner.read_operational_state(&collection, &record_key, frozen.as_ref())
+        })
+        .await?;
+        Ok(record.as_ref().map(OperationalStateRecordV1::from_rust))
     })
-    .await?;
-    Ok(record.as_ref().map(OperationalStateRecordV1::from_rust))
 }
 
-#[napi(js_name = "readOperationalStatePage")]
-pub async fn read_operational_state_page(
+#[napi(js_name = "readOperationalStatePage", ts_return_type = "Promise<OperationalStatePageV1>")]
+pub fn read_operational_state_page(
+    env: Env,
     engine: &Engine,
     collection: String,
     context: FrozenReadContextV1,
     page: PageRequestV1,
-) -> Result<OperationalStatePageV1> {
+) -> Result<JsObject> {
+    subscriber::reject_reentry()?;
     validate_ffi_string_napi(&collection)?;
     let frozen = frozen_context_to_rust(context)?;
     let page = page.into_rust()?;
     let inner = Arc::clone(&engine.inner);
-    call_engine(move || inner.read_operational_state_page(&collection, &frozen, &page))
-        .await
-        .map(OperationalStatePageV1::from_rust)
+    spawn_napi_future(env, async move {
+        call_engine(move || inner.read_operational_state_page(&collection, &frozen, &page))
+            .await
+            .map(OperationalStatePageV1::from_rust)
+    })
 }
 
 #[napi(object)]

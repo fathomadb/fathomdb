@@ -37,6 +37,9 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Stora
 [features]
 cuda-pool-observer = ["fathomdb-embedder/cuda-pool-observer"]
 default = []
+# ADR-0.8.39 #110 (Slice 30): opt-in outer lifecycle `tracing::debug_span!` spans.
+# Disabled by default so unsubscribed hot paths incur zero span-entry overhead.
+tracing-spans = []
 # Private bounded Slice30 diagnostics; never forwarded by shipped artifacts.
 slice30-observer = []
 # Private eager-body comparison only; never enables general test hooks.

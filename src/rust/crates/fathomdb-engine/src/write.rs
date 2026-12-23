@@ -309,6 +309,7 @@ impl Engine {
         batch: &[PreparedWrite],
         options: &WriteOptions,
     ) -> Result<WriteReceipt, EngineError> {
+        #[cfg(feature = "tracing-spans")]
         let _span =
             tracing::debug_span!(target: "fathomdb::write", "write", batch_len = batch.len())
                 .entered();

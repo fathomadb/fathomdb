@@ -8,7 +8,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(test)]
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -112,12 +112,27 @@ struct ReplyValue {
 
 struct ReplyState {
     deadline: Instant,
+    queue_wait_us: AtomicU64,
     value: Mutex<ReplyValue>,
     ready: Condvar,
     #[cfg(feature = "test-hooks")]
     observation: Option<(Arc<Collector>, u64)>,
     #[cfg(test)]
     start_pause: Mutex<Option<StartPause>>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum StartDisposition {
+    Started,
+    NewlyExpired,
+    AlreadyFinished,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RetainDisposition {
+    Keep,
+    NewlyExpired,
+    AlreadyFinished,
 }
 
 #[cfg(test)]
@@ -134,6 +149,7 @@ impl ReplyState {
     ) -> Self {
         Self {
             deadline,
+            queue_wait_us: AtomicU64::new(0),
             value: Mutex::new(ReplyValue { phase: ReplyPhase::Queued, outcome: None }),
             ready: Condvar::new(),
             #[cfg(feature = "test-hooks")]
@@ -190,7 +206,7 @@ impl ReplyState {
         true
     }
 
-    fn start(&self) -> bool {
+    fn start(&self) -> StartDisposition {
         #[cfg(test)]
         let pause = self.start_pause.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
         #[cfg(test)]
@@ -198,36 +214,36 @@ impl ReplyState {
             gate.reached.send(()).expect("report pre-lock start handoff");
             gate.resume.recv_timeout(Duration::from_secs(2)).expect("release start handoff");
         }
-        let started = {
+        let disposition = {
             let mut value = self.value.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let now = Instant::now();
             if !matches!(value.phase, ReplyPhase::Queued) {
-                false
+                StartDisposition::AlreadyFinished
             } else if now >= self.deadline {
                 value.phase = ReplyPhase::Finished;
                 value.outcome = Some(Err(DispatchError::QueuedExpired));
                 #[cfg(feature = "test-hooks")]
                 self.observe_terminal();
                 self.ready.notify_all();
-                false
+                StartDisposition::NewlyExpired
             } else {
                 value.phase = ReplyPhase::Started;
                 #[cfg(feature = "test-hooks")]
                 self.observe_start();
-                true
+                StartDisposition::Started
             }
         };
         #[cfg(test)]
         if let Some(gate) = pause {
             gate.completed.send(()).expect("report completed start handoff");
         }
-        started
+        disposition
     }
 
-    fn expired_or_finished(&self, now: Instant) -> bool {
+    fn check_queued_retention(&self, now: Instant) -> RetainDisposition {
         let mut value = self.value.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if matches!(value.phase, ReplyPhase::Finished) {
-            return true;
+            return RetainDisposition::AlreadyFinished;
         }
         if now >= self.deadline && matches!(value.phase, ReplyPhase::Queued) {
             value.phase = ReplyPhase::Finished;
@@ -235,9 +251,9 @@ impl ReplyState {
             #[cfg(feature = "test-hooks")]
             self.observe_terminal();
             self.ready.notify_all();
-            return true;
+            return RetainDisposition::NewlyExpired;
         }
-        false
+        RetainDisposition::Keep
     }
 
     fn wait(&self) -> Result<EmbedOutput, DispatchError> {
@@ -274,6 +290,13 @@ pub(crate) struct EmbedReply {
 }
 
 impl EmbedReply {
+    #[allow(dead_code)] // Standalone dispatcher tests include this module without Engine.
+    pub(crate) fn wait_with_queue_wait(self) -> (Result<EmbedOutput, DispatchError>, Duration) {
+        let outcome = self.reply.wait();
+        let waited = Duration::from_micros(self.reply.queue_wait_us.load(Ordering::Relaxed));
+        (outcome, waited)
+    }
+
     pub(crate) fn deadline(&self) -> Instant {
         self.reply.deadline
     }
@@ -325,7 +348,7 @@ struct Shared {
     timeout_ms: AtomicU64,
     state: Mutex<QueueState>,
     changed: Condvar,
-    metrics: Mutex<Option<Arc<dyn DispatchMetricsSink>>>,
+    metrics: OnceLock<Arc<dyn DispatchMetricsSink>>,
     #[cfg(feature = "test-hooks")]
     observation: Mutex<Option<Arc<Collector>>>,
 }
@@ -412,7 +435,7 @@ impl EmbedDispatcher {
                 late_panics: 0,
             }),
             changed: Condvar::new(),
-            metrics: Mutex::new(None),
+            metrics: OnceLock::new(),
             #[cfg(feature = "test-hooks")]
             observation: Mutex::new(None),
         });
@@ -493,22 +516,24 @@ impl EmbedDispatcher {
             return Err(DispatchError::Closing);
         }
         let now = Instant::now();
-        let before_retain = state.waiting.len();
-        state.waiting.retain(|request| !request.reply.expired_or_finished(now));
-        let expired_dropped = before_retain.saturating_sub(state.waiting.len());
-        if expired_dropped > 0 {
-            if let Some(sink) =
-                shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned()
-            {
-                for _ in 0..expired_dropped {
+        let mut newly_expired: usize = 0;
+        state.waiting.retain(|request| match request.reply.check_queued_retention(now) {
+            RetainDisposition::Keep => true,
+            RetainDisposition::NewlyExpired => {
+                newly_expired += 1;
+                false
+            }
+            RetainDisposition::AlreadyFinished => false,
+        });
+        if newly_expired > 0 {
+            if let Some(sink) = shared.metrics.get() {
+                for _ in 0..newly_expired {
                     sink.record_overloaded();
                 }
             }
         }
         if state.waiting.len() == shared.queue_capacity {
-            if let Some(sink) =
-                shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned()
-            {
+            if let Some(sink) = shared.metrics.get() {
                 sink.record_overloaded();
             }
             #[cfg(feature = "test-hooks")]
@@ -525,7 +550,7 @@ impl EmbedDispatcher {
     #[allow(dead_code)] // Standalone dispatcher tests include this module without Engine.
     pub(crate) fn attach_metrics_sink(&self, sink: Arc<dyn DispatchMetricsSink>) {
         if let Some(shared) = &self.shared {
-            *shared.metrics.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
+            let _ = shared.metrics.set(sink);
         }
     }
 
@@ -811,22 +836,25 @@ fn worker_loop(shared: Arc<Shared>) {
                     break None;
                 }
                 if let Some(request) = state.waiting.pop_front() {
-                    if request.reply.start() {
-                        if let Some(sink) = shared
-                            .metrics
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .as_ref()
-                            .cloned()
-                        {
-                            sink.record_wait(request.queued_at.elapsed());
+                    match request.reply.start() {
+                        StartDisposition::Started => {
+                            let waited = request.queued_at.elapsed();
+                            request.reply.queue_wait_us.store(
+                                u64::try_from(waited.as_micros()).unwrap_or(u64::MAX),
+                                Ordering::Relaxed,
+                            );
+                            if let Some(sink) = shared.metrics.get() {
+                                sink.record_wait(waited);
+                            }
+                            state.active.push(Arc::clone(&request.reply));
+                            break Some(request);
                         }
-                        state.active.push(Arc::clone(&request.reply));
-                        break Some(request);
-                    } else if let Some(sink) =
-                        shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned()
-                    {
-                        sink.record_overloaded();
+                        StartDisposition::NewlyExpired => {
+                            if let Some(sink) = shared.metrics.get() {
+                                sink.record_overloaded();
+                            }
+                        }
+                        StartDisposition::AlreadyFinished => {}
                     }
                     continue;
                 }

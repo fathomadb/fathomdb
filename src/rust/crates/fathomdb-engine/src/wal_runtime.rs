@@ -1149,6 +1149,7 @@ impl Engine {
             return;
         };
 
+        #[cfg(feature = "tracing-spans")]
         let _span = tracing::debug_span!(
             target: "fathomdb::wal_checkpoint",
             "post_drain_wal_checkpoint",

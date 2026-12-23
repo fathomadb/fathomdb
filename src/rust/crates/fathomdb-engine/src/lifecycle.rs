@@ -140,14 +140,14 @@ impl SubscriberRegistry {
     }
 
     pub(crate) fn has_subscribers(&self) -> bool {
-        self.subscriber_count.load(Ordering::Relaxed) > 0
+        self.subscriber_count.load(Ordering::Acquire) > 0
     }
 
     pub(crate) fn attach(self: &Arc<Self>, subscriber: Arc<dyn Subscriber>) -> Subscription {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut entries) = self.entries.lock() {
             entries.push((id, subscriber));
-            self.subscriber_count.fetch_add(1, Ordering::Relaxed);
+            self.subscriber_count.fetch_add(1, Ordering::Release);
         }
         Subscription { id, registry: Arc::downgrade(self) }
     }
@@ -156,7 +156,7 @@ impl SubscriberRegistry {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut entries) = self.entries.lock() {
             entries.push((id, subscriber));
-            self.subscriber_count.fetch_add(1, Ordering::Relaxed);
+            self.subscriber_count.fetch_add(1, Ordering::Release);
         }
     }
 
@@ -166,7 +166,7 @@ impl SubscriberRegistry {
             entries.retain(|(eid, _)| *eid != id);
             let removed = before.saturating_sub(entries.len());
             if removed > 0 {
-                self.subscriber_count.fetch_sub(removed, Ordering::Relaxed);
+                self.subscriber_count.fetch_sub(removed, Ordering::Release);
             }
         }
     }
@@ -487,6 +487,7 @@ pub(crate) enum ErasureStageSlot {
     WalCheckpoint = 0,
     TelemetryRedaction,
     PhysicalAdmission,
+    DependencyClosure,
     Count,
 }
 
@@ -494,13 +495,14 @@ impl ErasureStageSlot {
     pub(crate) const COUNT: usize = Self::Count as usize;
 
     pub(crate) const NAMES: [&'static str; Self::COUNT] =
-        ["wal_checkpoint", "telemetry_redaction", "physical_admission"];
+        ["wal_checkpoint", "telemetry_redaction", "physical_admission", "dependency_closure"];
 
     pub(crate) fn from_stage(stage: &str) -> Option<Self> {
         match stage {
             "wal_checkpoint" => Some(Self::WalCheckpoint),
             "telemetry_redaction" => Some(Self::TelemetryRedaction),
             "physical_admission" => Some(Self::PhysicalAdmission),
+            "dependency_closure" => Some(Self::DependencyClosure),
             _ => None,
         }
     }

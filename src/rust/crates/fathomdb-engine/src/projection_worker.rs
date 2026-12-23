@@ -542,6 +542,7 @@ pub(crate) fn projection_worker_loop(
             drop(observation);
             drop(observation_scope);
         }
+        #[cfg(feature = "tracing-spans")]
         let _span = tracing::debug_span!(
             target: "fathomdb::projection",
             "projection_commit",

@@ -1336,32 +1336,40 @@ fn read_metrics_storage_gauges_in_tx(
     let db_bytes = page_count.saturating_mul(page_size);
     let fragmentation_ratio =
         if page_count == 0 { 0.0 } else { (freelist_count as f64) / (page_count as f64) };
-    let write_cursor = crate::write_commit::load_next_cursor(&tx).saturating_sub(1);
-    let projection_cursor = crate::projection_commit::load_projection_cursor(&tx).unwrap_or(0);
+    let write_cursor = crate::write_commit::load_next_cursor(&tx);
+    let projection_cursor = crate::projection_commit::load_projection_cursor(&tx)
+        .map_err(|_| crate::errors::EngineError::Storage)?;
     let projection_lag_rows = write_cursor.saturating_sub(projection_cursor);
-    let req_count: u64 = tx
+    let pending_closures =
+        u64::try_from(crate::dependency_closure::pending_physical_closures(&tx)?.len())
+            .unwrap_or(u64::MAX);
+    // Active physical erasure state (root debt or cleaning/finalizing phase; NOT
+    // `has_diagnostics`, which marks ordinary post-write FTS state as "dirty" per
+    // `logical_export_v2.rs`). Avoid double-counting `pending_closures` since
+    // `physical_erasure::active` also returns true when closures are pending.
+    let active_physical =
+        if pending_closures == 0 { u64::from(crate::physical_erasure::active(&tx)?) } else { 0 };
+    let non_terminal_requests: u64 = tx
         .query_row(
             "SELECT COUNT(*) FROM _fathomdb_erasure_requests \
-             WHERE phase IN ('queued','executing','sanitizing','finalizing')",
+             WHERE phase NOT IN ('complete', 'withdrawn_before_removal')",
             [],
             |row| row.get::<_, i64>(0),
         )
-        .unwrap_or(0)
+        .map_err(|_| crate::errors::EngineError::Storage)?
         .max(0) as u64;
-    let closure_count: u64 = tx
-        .query_row("SELECT COUNT(*) FROM _fathomdb_erasure_pending_closures", [], |row| {
-            row.get::<_, i64>(0)
-        })
-        .unwrap_or(0)
+    let pending_redactions: u64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM operational_mutations WHERE collection_name = ?1",
+            [crate::erasure::ERASURE_PENDING_REDACTION_COLLECTION],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(|_| crate::errors::EngineError::Storage)?
         .max(0) as u64;
-    let redaction_count: u64 = tx
-        .query_row("SELECT COUNT(*) FROM _fathomdb_erasure_pending_redactions", [], |row| {
-            row.get::<_, i64>(0)
-        })
-        .unwrap_or(0)
-        .max(0) as u64;
-    let owed_physical_erasures_count =
-        req_count.saturating_add(closure_count).saturating_add(redaction_count);
+    let owed_physical_erasures_count = pending_closures
+        .saturating_add(active_physical)
+        .saturating_add(non_terminal_requests)
+        .saturating_add(pending_redactions);
     Ok(MetricsStorageGauges {
         db_bytes,
         page_count,

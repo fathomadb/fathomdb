@@ -77,10 +77,13 @@ impl Engine {
     /// Composes [`Engine::status`] with lock-free atomic counters, fixed
     /// 24-bucket microsecond histograms, on-demand RO SQLite storage/projection/
     /// erasure gauges (`D01`-redacted to `None` when scoped), and cached
-    /// model/GPU/`tegra-pool` gauges. Fails closed with [`EngineError::Closing`]
-    /// after [`Engine::close`] and [`crate::MaintenanceError::MaintenanceBusy`]
-    /// during an active exclusive `ErasureMaintenance` window. Never perturbs
-    /// any counter or histogram (`AC-004c`).
+    /// model/GPU/`tegra-pool` gauges (`tegra_pool_*_bytes` reflect cached
+    /// samples when populated by diagnostic probes or Tegra pool updates and
+    /// never invoke CUDA driver APIs on pull). Fails closed with
+    /// [`EngineError::Closing`] after [`Engine::close`] and
+    /// [`crate::MaintenanceError::MaintenanceBusy`] during an active exclusive
+    /// `ErasureMaintenance` window. Never perturbs any counter or histogram
+    /// (`AC-004c`).
     pub fn metrics_snapshot(&self) -> Result<MetricsSnapshot, EngineError> {
         let _operation = self.ensure_open()?;
         let status = self.status()?;

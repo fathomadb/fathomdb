@@ -108,33 +108,39 @@ impl Engine {
         snippet: Option<SnippetOptions>,
         graph_options: Option<GraphArmOptions>,
     ) -> Result<SearchResult, EngineError> {
-        let _operation = self.ensure_open()?;
-        let scope = self.scope_predicate();
-        let binding = {
-            let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
-            let connection = connection.as_ref().ok_or(EngineError::Closing)?;
-            frozen_read::authenticate(connection, frozen, &scope)?
-        };
-        self.search_inner_with_frozen_binding_and_stats(
-            query,
-            Some(frozen.context.eligibility.clone()),
-            rerank_depth,
-            use_graph_arm,
-            alpha,
-            pool_n,
-            explain,
-            frozen.context.view,
-            limit,
-            Some(binding),
-            snippet,
-            graph_options,
-        )
-        .map(|(mut result, _stats, _expanded)| {
-            if result.explanation.is_some() {
-                self.finalize_search_observability(query, &mut result);
-            }
-            result
-        })
+        let outcome = (|| -> Result<SearchResult, EngineError> {
+            let _operation = self.ensure_open()?;
+            let scope = self.scope_predicate();
+            let binding = {
+                let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
+                let connection = connection.as_ref().ok_or(EngineError::Closing)?;
+                frozen_read::authenticate(connection, frozen, &scope)?
+            };
+            self.search_inner_with_frozen_binding_and_stats(
+                query,
+                Some(frozen.context.eligibility.clone()),
+                rerank_depth,
+                use_graph_arm,
+                alpha,
+                pool_n,
+                explain,
+                frozen.context.view,
+                limit,
+                Some(binding),
+                snippet,
+                graph_options,
+            )
+            .map(|(mut result, _stats, _expanded)| {
+                if result.explanation.is_some() {
+                    self.finalize_search_observability(query, &mut result);
+                }
+                result
+            })
+        })();
+        if let Err(ref err) = outcome {
+            self.counters.record_engine_error(err);
+        }
+        outcome
     }
 
     /// Frozen ranked search with explicit CE observations/window controls.
@@ -216,61 +222,74 @@ impl Engine {
                 hints,
             );
         }
-        let _operation = self.ensure_open()?;
-        let scope = self.scope_predicate();
-        let surface = if use_graph_arm {
-            frozen_read::ReadSurface::GraphOrEdge
-        } else {
-            frozen_read::ReadSurface::SearchNoGraph
-        };
-        let binding = {
-            let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
-            let connection = connection.as_ref().ok_or(EngineError::Closing)?;
-            let binding = frozen_read::authenticate(connection, frozen, &scope)?;
-            frozen_read::validate_snapshot(connection, &frozen.context, &binding, &scope, surface)?;
-            binding
-        };
-        if let Some(collapse) = collapse {
-            collapse.validate_view(&frozen.context.view)?;
-            if use_graph_arm {
-                return Err(crate::collapse::bound_error());
+        let outcome = (|| -> Result<SearchResult, EngineError> {
+            let _operation = self.ensure_open()?;
+            let scope = self.scope_predicate();
+            let surface = if use_graph_arm {
+                frozen_read::ReadSurface::GraphOrEdge
+            } else {
+                frozen_read::ReadSurface::SearchNoGraph
+            };
+            let binding = {
+                let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
+                let connection = connection.as_ref().ok_or(EngineError::Closing)?;
+                let binding = frozen_read::authenticate(connection, frozen, &scope)?;
+                frozen_read::validate_snapshot(
+                    connection,
+                    &frozen.context,
+                    &binding,
+                    &scope,
+                    surface,
+                )?;
+                binding
+            };
+            if let Some(collapse) = collapse {
+                collapse.validate_view(&frozen.context.view)?;
+                if use_graph_arm {
+                    return Err(crate::collapse::bound_error());
+                }
             }
+            ce_options.validate(rerank_depth)?;
+            ce_options.validate_query(query)?;
+            let limit = validate_search_result_limit(limit)?;
+            validate_snippet(snippet)?;
+            graph_options.validate()?;
+            if query.trim().is_empty() || query.as_bytes().contains(&0) {
+                return Err(EngineError::write_validation(Some("query"), "empty_or_whitespace"));
+            }
+            let mut result = self
+                .search_inner_with_frozen_binding_expansion_ce(
+                    query,
+                    Some(frozen.context.eligibility.clone()),
+                    rerank_depth,
+                    use_graph_arm,
+                    alpha,
+                    pool_n,
+                    explain,
+                    frozen.context.view,
+                    limit,
+                    Some(binding),
+                    None,
+                    snippet.copied(),
+                    Some(graph_options.clone()),
+                    Some(ce_options.clone()),
+                    collapse.cloned(),
+                    query_vector,
+                )?
+                .0;
+            if result.explanation.is_some() {
+                self.finalize_search_observability(query, &mut result);
+            }
+            if hints {
+                result.hints =
+                    Some(self.compute_search_hints(&result, limit, query_vector.is_some()));
+            }
+            Ok(result)
+        })();
+        if let Err(ref err) = outcome {
+            self.counters.record_engine_error(err);
         }
-        ce_options.validate(rerank_depth)?;
-        ce_options.validate_query(query)?;
-        let limit = validate_search_result_limit(limit)?;
-        validate_snippet(snippet)?;
-        graph_options.validate()?;
-        if query.trim().is_empty() || query.as_bytes().contains(&0) {
-            return Err(EngineError::write_validation(Some("query"), "empty_or_whitespace"));
-        }
-        let mut result = self
-            .search_inner_with_frozen_binding_expansion_ce(
-                query,
-                Some(frozen.context.eligibility.clone()),
-                rerank_depth,
-                use_graph_arm,
-                alpha,
-                pool_n,
-                explain,
-                frozen.context.view,
-                limit,
-                Some(binding),
-                None,
-                snippet.copied(),
-                Some(graph_options.clone()),
-                Some(ce_options.clone()),
-                collapse.cloned(),
-                query_vector,
-            )?
-            .0;
-        if result.explanation.is_some() {
-            self.finalize_search_observability(query, &mut result);
-        }
-        if hints {
-            result.hints = Some(self.compute_search_hints(&result, limit, query_vector.is_some()));
-        }
-        Ok(result)
+        outcome
     }
 
     /// [`search_frozen`][Engine::search_frozen] with optional EP-17
@@ -474,6 +493,8 @@ impl Engine {
         .with_ce_options(Some(ce_options))
         .with_collapse(request.collapse.clone())
         .with_precomputed_query_vector(canonical_query_vector);
+        let stage_clock = crate::search_types::StageClock::new(request.include_explanation);
+        let snapshot_mark = stage_clock.start();
         let (response_tx, response_rx) = mpsc::sync_channel::<EvidenceReaderResponse>(1);
         self.reader_pool
             .dispatch(ReaderRequest::search_evidence(
@@ -511,11 +532,15 @@ impl Engine {
                 return Err(EngineError::Storage);
             }
         };
+        let snapshot_roundtrip_ms = crate::search_types::StageClock::elapsed_ms(snapshot_mark);
         if let Some(explanation) = result.search_result.explanation.as_mut() {
             if explanation.trace.embedder_id.is_empty() {
                 let identity = &self.runtime_embedder_identity;
                 explanation.trace.embedder_id =
                     format!("{}@{} (dim={})", identity.name, identity.revision, identity.dimension);
+            }
+            if let Some(timings) = explanation.trace.timings_ms.as_mut() {
+                timings.snapshot_wait_ms = (snapshot_roundtrip_ms - timings.total_tx_ms).max(0.0);
             }
         }
         if result.search_result.explanation.is_some() {
@@ -780,29 +805,35 @@ impl Engine {
         depth: u32,
         limit: usize,
     ) -> Result<SearchExpandResult, EngineError> {
-        let _operation = self.ensure_open()?;
-        let scope = self.scope_predicate();
-        let binding = {
-            let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
-            let connection = connection.as_ref().ok_or(EngineError::Closing)?;
-            frozen_read::authenticate(connection, frozen, &scope)?
-        };
-        let (_search, _stats, expanded) = self.search_inner_with_frozen_binding_and_expansion(
-            query,
-            Some(frozen.context.eligibility.clone()),
-            0,
-            false,
-            0.3,
-            0,
-            false,
-            frozen.context.view,
-            limit,
-            Some(binding),
-            Some(depth),
-            None,
-            None,
-        )?;
-        expanded.ok_or(EngineError::Storage)
+        let outcome = (|| -> Result<SearchExpandResult, EngineError> {
+            let _operation = self.ensure_open()?;
+            let scope = self.scope_predicate();
+            let binding = {
+                let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
+                let connection = connection.as_ref().ok_or(EngineError::Closing)?;
+                frozen_read::authenticate(connection, frozen, &scope)?
+            };
+            let (_search, _stats, expanded) = self.search_inner_with_frozen_binding_and_expansion(
+                query,
+                Some(frozen.context.eligibility.clone()),
+                0,
+                false,
+                0.3,
+                0,
+                false,
+                frozen.context.view,
+                limit,
+                Some(binding),
+                Some(depth),
+                None,
+                None,
+            )?;
+            expanded.ok_or(EngineError::Storage)
+        })();
+        if let Err(ref err) = outcome {
+            self.counters.record_engine_error(err);
+        }
+        outcome
     }
 
     /// Executes the TC-5 benchmark-only direct vector stage on one reader-worker
@@ -1052,18 +1083,25 @@ impl Engine {
         let stage_clock = crate::search_types::StageClock::new(explain);
         let mut degradations = Vec::new();
         let embed_mark = stage_clock.start();
-        let query_vector = if is_frozen || collapse.is_some() || precomputed_query_vector.is_some()
-        {
-            None
-        } else {
-            #[cfg(any(test, feature = "slice30-observer"))]
-            let phase = crate::slice30_observer::span("query_embedding_dispatch_wall");
-            let vector = search_query_vector(&self.embed_dispatch, query, &mut degradations)?;
-            #[cfg(any(test, feature = "slice30-observer"))]
-            phase.success();
-            vector
-        };
-        let outer_embed_ms = crate::search_types::StageClock::elapsed_ms(embed_mark);
+        let (query_vector, outer_embed_queue_wait) =
+            if is_frozen || collapse.is_some() || precomputed_query_vector.is_some() {
+                (None, std::time::Duration::ZERO)
+            } else {
+                #[cfg(any(test, feature = "slice30-observer"))]
+                let phase = crate::slice30_observer::span("query_embedding_dispatch_wall");
+                let pair = crate::embedding::search_query_vector_with_wait(
+                    &self.embed_dispatch,
+                    query,
+                    &mut degradations,
+                )?;
+                #[cfg(any(test, feature = "slice30-observer"))]
+                phase.success();
+                pair
+            };
+        let outer_embed_total_ms = crate::search_types::StageClock::elapsed_ms(embed_mark);
+        let outer_embed_wait_ms =
+            (outer_embed_queue_wait.as_secs_f64() * 1000.0).min(outer_embed_total_ms);
+        let outer_embed_compute_ms = (outer_embed_total_ms - outer_embed_wait_ms).max(0.0);
         let frozen_query_runtime = (is_frozen || collapse.is_some()).then(|| {
             Box::new(FrozenQueryRuntime::new(
                 Arc::clone(&self.embed_dispatch),
@@ -1165,12 +1203,7 @@ impl Engine {
                 return Err(EngineError::from(error));
             }
             Err(SearchReaderError::FrozenRead(error)) => {
-                if error.reason == crate::frozen_read::FrozenReadErrorReason::StateDrifted {
-                    self.counters.record_frozen_read_state_drifted();
-                }
-                let err = EngineError::FrozenRead(error);
-                self.counters.record_engine_error(&err);
-                return Err(err);
+                return Err(EngineError::FrozenRead(error));
             }
             Err(SearchReaderError::WriteValidation { field, reason }) => {
                 return Err(EngineError::WriteValidation { field, reason });
@@ -1213,7 +1246,8 @@ impl Engine {
                     format!("{}@{} (dim={})", id.name, id.revision, id.dimension);
             }
             if let Some(timings) = exp.trace.timings_ms.as_mut() {
-                timings.embed_compute_ms += outer_embed_ms;
+                timings.embed_wait_ms += outer_embed_wait_ms;
+                timings.embed_compute_ms += outer_embed_compute_ms;
                 timings.snapshot_wait_ms = (snapshot_roundtrip_ms - timings.total_tx_ms).max(0.0);
             }
             exp
@@ -2147,6 +2181,7 @@ impl Engine {
         collapse: Option<crate::collapse::CollapseOptions>,
         precomputed_query_vector: Option<&QueryVectorInput>,
     ) -> Result<SearchResult, EngineError> {
+        #[cfg(feature = "tracing-spans")]
         let _span = tracing::debug_span!(
             target: "fathomdb::search",
             "search",
@@ -2328,7 +2363,6 @@ impl Engine {
         }
     }
 }
-use crate::embedding::search_query_vector;
 use crate::errors::EngineError;
 use crate::evidence::{
     self, EvidenceArmV1, EvidenceArtifactClassV1, EvidenceArtifactLifecycleV1,

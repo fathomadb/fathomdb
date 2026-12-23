@@ -1343,14 +1343,195 @@ fn s30_counters_actuation_replay_degradations_timings_frontier_and_zero_echo() {
         "WriteValidation Display must never echo caller input: {rendered}"
     );
 
-    // 7. Verify always-on counters in MetricsSnapshot.
+    // 7. Verify always-on counters in MetricsSnapshot (exact single-counting per A-P1-2).
     let snap = engine.metrics_snapshot().unwrap();
-    assert!(snap.actuation_idempotent_replay_count >= 1);
+    assert_eq!(snap.actuation_idempotent_replay_count, 1);
     assert!(snap.degradations_by_reason.get("embedder_absent").copied().unwrap_or(0) >= 1);
     assert!(snap.rerank_fallback_count >= 1);
-    assert!(snap.frozen_read_state_drifted_count >= 1);
-    assert!(snap.counters.errors_by_code.get("FrozenReadError").copied().unwrap_or(0) >= 1);
-    assert!(snap.counters.errors_by_code.get("WriteValidationError").copied().unwrap_or(0) >= 1);
+    assert_eq!(snap.frozen_read_state_drifted_count, 1);
+    assert_eq!(snap.counters.errors_by_code.get("FrozenReadError").copied(), Some(1));
+    assert_eq!(snap.counters.errors_by_code.get("WriteValidationError").copied(), Some(1));
 
     engine.close().unwrap();
+}
+
+#[test]
+fn slice30_owed_erasure_projection_lag_compact_and_status_liveness() {
+    use fathomdb_engine::{EmbedderChoice, EngineError, PhysicalErasureSelector, SourceId};
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("s30-gauges.sqlite");
+
+    // 1. Real owed physical erasure debt + status() liveness during ErasureMaintenance.
+    {
+        let cfg = fathomdb_engine::EngineConfig {
+            physical_erasure_policy: Some(
+                fathomdb_engine::PhysicalErasurePolicy::ExplicitMaintenance,
+            ),
+            ..Default::default()
+        };
+        let engine = Arc::new(
+            Engine::open_with_choice_and_config(&db_path, EmbedderChoice::None, cfg)
+                .unwrap()
+                .engine,
+        );
+        engine
+            .write(&[PreparedWrite::Node {
+                kind: "note".into(),
+                body: "subject to explicit erasure".into(),
+                source_id: SourceId::new("src:owed-1").unwrap(),
+                logical_id: Some("l:owed-1".into()),
+                state: fathomdb_engine::InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            }])
+            .unwrap();
+        engine.drain(5_000).unwrap();
+
+        let before = engine.metrics_snapshot().unwrap();
+        assert_eq!(before.owed_physical_erasures_count, Some(0));
+        assert_eq!(before.projection_lag_rows, Some(0));
+
+        let ticket = match engine
+            .queue_physical_erasure(
+                PhysicalErasureSelector::SourceAllAtCut { source_id: "src:owed-1".into() },
+                "00000000000000000000000000000030",
+            )
+            .unwrap()
+        {
+            fathomdb_engine::QueueResult::Accepted { ticket, .. } => ticket,
+            fathomdb_engine::QueueResult::NeedsMaintenanceAdmission => {
+                let mut q_maint = engine.begin_erasure_maintenance(5_000).unwrap();
+                let ticket = match q_maint
+                    .queue_physical_erasure(
+                        PhysicalErasureSelector::SourceAllAtCut { source_id: "src:owed-1".into() },
+                        "00000000000000000000000000000030",
+                    )
+                    .unwrap()
+                {
+                    fathomdb_engine::QueueResult::Accepted { ticket, .. } => ticket,
+                    other => panic!("expected maintenance QueueResult::Accepted, got {other:?}"),
+                };
+                q_maint.close().unwrap();
+                ticket
+            }
+        };
+        let with_debt = engine.metrics_snapshot().unwrap();
+        assert_eq!(
+            with_debt.owed_physical_erasures_count,
+            Some(1),
+            "queued non-terminal erasure request must surface exact owed count"
+        );
+
+        let mut maint = engine.begin_erasure_maintenance(5_000).unwrap();
+        // `status()` remains strictly non-SQLite and succeeds during ErasureMaintenance.
+        let live_status = engine.status().expect("status() must stay live during maintenance");
+        assert!(!live_status.is_readonly);
+        // `metrics_snapshot()` fails closed with MaintenanceBusy during ErasureMaintenance.
+        let busy_err = engine
+            .metrics_snapshot()
+            .expect_err("metrics_snapshot() must fail closed during ErasureMaintenance");
+        assert!(matches!(
+            busy_err,
+            EngineError::Maintenance(fathomdb_engine::MaintenanceError::MaintenanceBusy)
+        ));
+        let done = maint.complete_physical_erasure(&ticket).unwrap();
+        assert!(matches!(done, fathomdb_engine::CleanupResult::Complete { .. }));
+        maint.close().unwrap();
+
+        let after_clear = engine.metrics_snapshot().unwrap();
+        assert_eq!(after_clear.owed_physical_erasures_count, Some(0));
+        engine.close().unwrap();
+    }
+
+    // 2. Exact projection_lag_rows == 1 when projection_cursor lags write_cursor by 1.
+    {
+        let lag_path = dir.path().join("s30-lag.sqlite");
+        let engine = Engine::open(&lag_path).unwrap().engine;
+        engine
+            .write(&[
+                PreparedWrite::Node {
+                    kind: "note".into(),
+                    body: "row one".into(),
+                    source_id: SourceId::new("src:lag-1").unwrap(),
+                    logical_id: Some("l:lag-1".into()),
+                    state: fathomdb_engine::InitialState::Active,
+                    reason: None,
+                    valid_from: None,
+                    valid_until: None,
+                    properties: None,
+                },
+                PreparedWrite::Node {
+                    kind: "note".into(),
+                    body: "row two".into(),
+                    source_id: SourceId::new("src:lag-2").unwrap(),
+                    logical_id: Some("l:lag-2".into()),
+                    state: fathomdb_engine::InitialState::Active,
+                    reason: None,
+                    valid_from: None,
+                    valid_until: None,
+                    properties: None,
+                },
+            ])
+            .unwrap();
+        engine.drain(5_000).unwrap();
+        assert_eq!(engine.metrics_snapshot().unwrap().projection_lag_rows, Some(0));
+        engine.close().unwrap();
+
+        // Roll projection_cursor back by 1 in the real SQLite store and verify RO snapshot.
+        let conn = rusqlite::Connection::open(&lag_path).unwrap();
+        let current: u64 = conn
+            .query_row(
+                "SELECT value FROM _fathomdb_open_state WHERE key = 'projection_cursor'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(current >= 2);
+        conn.execute(
+            "UPDATE _fathomdb_open_state SET value = ?1 WHERE key = 'projection_cursor'",
+            [&(current - 1).to_string()],
+        )
+        .unwrap();
+        drop(conn);
+
+        let ro = Engine::open_readonly(&lag_path).unwrap().engine;
+        assert_eq!(
+            ro.metrics_snapshot().unwrap().projection_lag_rows,
+            Some(1),
+            "projection_lag_rows must equal exact write_cursor - projection_cursor without off-by-1"
+        );
+        ro.close().unwrap();
+    }
+
+    // 3. Real incremental_vacuum_pages_reclaimed > 0 after deletions + compact(4096).
+    {
+        let compact_path = dir.path().join("s30-compact.sqlite");
+        let engine = Engine::open(&compact_path).unwrap().engine;
+        let big_body = "x".repeat(4096);
+        let batch: Vec<PreparedWrite> = (0..120)
+            .map(|i| PreparedWrite::Node {
+                kind: "note".into(),
+                body: format!("{big_body}-{i}"),
+                source_id: SourceId::new("src:compact-bulk").unwrap(),
+                logical_id: Some(format!("l:c-{i}")),
+                state: fathomdb_engine::InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            })
+            .collect();
+        engine.write(&batch).unwrap();
+        engine.drain(10_000).unwrap();
+        engine.erase_source("src:compact-bulk").unwrap();
+        let report = engine.compact(4096).unwrap();
+        assert!(report.pages_reclaimed > 0, "compact must reclaim freed pages");
+        let snap = engine.metrics_snapshot().unwrap();
+        assert_eq!(snap.incremental_vacuum_pages_reclaimed, report.pages_reclaimed);
+        engine.close().unwrap();
+    }
 }

@@ -1089,6 +1089,7 @@ impl ErasureMaintenance {
                     })
                 }
                 Err(EngineError::ErasureIncomplete { stage, .. }) => {
+                    self.engine.counters.record_erasure_incomplete(&stage);
                     let mut request = load(c, ticket)?.ok_or(EngineError::Storage)?;
                     request.status.blocker = Some(match stage.as_str() {
                         "physical_admission" => ErasureBlocker::ResourceEnvelopeChanged,
@@ -1146,7 +1147,8 @@ impl ErasureMaintenance {
                 }
                 match physical_erasure::envelope(c) {
                     Ok(()) => {}
-                    Err(EngineError::ErasureIncomplete { .. }) => {
+                    Err(EngineError::ErasureIncomplete { stage, .. }) => {
+                        self.engine.counters.record_erasure_incomplete(&stage);
                         request.status.blocker = Some(ErasureBlocker::ResourceEnvelopeChanged);
                         physical_erasure::transaction(c, || {
                             store_in_scope(c, &row_scope, &request)

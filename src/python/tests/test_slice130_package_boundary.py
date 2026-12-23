@@ -1333,6 +1333,15 @@ class GpuAllocationWitness:
             "class EngineError(Exception): ...\n",
         ),
         (
+            "    # InvalidArgumentError carrying both bounds). WriteValidationError carries\n"
+            "    # only static `field` and `reason` tokens (zero caller-value echo), so the\n"
+            "    # offending bounds are NOT recoverable from the error — validate the pair\n"
+            "    # before calling.\n",
+            "    # InvalidArgumentError carrying both bounds). WriteValidationError is\n"
+            "    # message-less here, so the offending bounds are NOT recoverable from the\n"
+            "    # error — validate the pair before calling.\n",
+        ),
+        (
             "class WriteValidationError(EngineError):\n"
             "    field: str | None\n"
             "    reason: str\n"

@@ -12,7 +12,6 @@ use super::{
     SearchReaderWork,
 };
 use crate::dependency_closure;
-use crate::embedding::search_query_vector;
 use crate::errors::EngineError;
 use crate::filter::{validate_filter_attributes_on_snapshot, SearchFilter};
 use crate::frozen_read::{self, FrozenReadBinding, FrozenReadError, FrozenReadErrorReason};
@@ -435,10 +434,17 @@ fn read_search_in_tx<C: SearchOriginCapture>(
             (&owned_compiled, Some(canonical.values()))
         } else {
             let embed_mark = stage_clock.start();
-            owned_query_vector =
-                search_query_vector(&runtime.embed_dispatch, raw_query, &mut degradations)
-                    .map_err(SearchReaderError::Evidence)?;
-            timings.embed_compute_ms = crate::search_types::StageClock::elapsed_ms(embed_mark);
+            let (embedded, queue_wait) = crate::embedding::search_query_vector_with_wait(
+                &runtime.embed_dispatch,
+                raw_query,
+                &mut degradations,
+            )
+            .map_err(SearchReaderError::Evidence)?;
+            owned_query_vector = embedded;
+            let embed_total_ms = crate::search_types::StageClock::elapsed_ms(embed_mark);
+            let embed_wait_ms = queue_wait.as_secs_f64() * 1000.0;
+            timings.embed_wait_ms = embed_wait_ms.min(embed_total_ms);
+            timings.embed_compute_ms = (embed_total_ms - timings.embed_wait_ms).max(0.0);
             (&owned_compiled, owned_query_vector.as_deref())
         }
     } else {
@@ -719,8 +725,12 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         tx.commit()?;
         return Ok(result);
     }
-    let vec_mark = stage_clock.start();
-    let VectorArmOutput { hits: vector_results, cosines: vector_cosines } = execute_vector_arm(
+    let VectorArmOutput {
+        hits: vector_results,
+        cosines: vector_cosines,
+        phase1_bit_ms,
+        phase2_f32_ms,
+    } = execute_vector_arm(
         &tx,
         query_vector,
         vector_eligibility_degraded,
@@ -733,8 +743,10 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         store_only_default_scope,
         &read_dependency_eligibility,
         explain,
+        stage_clock,
     )?;
-    timings.vec_phase2_f32_ms = crate::search_types::StageClock::elapsed_ms(vec_mark);
+    timings.vec_phase1_bit_ms = phase1_bit_ms;
+    timings.vec_phase2_f32_ms = phase2_f32_ms;
     let exp_vector_cosines = explain.then_some(vector_cosines);
     let original_vector_keys =
         snippet.map(|_| vector_results.iter().map(FusionHit::key).collect::<HashSet<RecordKey>>());
@@ -946,6 +958,8 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                         crate::ce_observation::CePhase::GraphSeed,
                         Some(&mut ce_cache),
                         ce_context.as_mut(),
+                        stage_clock,
+                        &mut timings.rerank_ms,
                     )?;
                     Some(
                         reranked_pool
@@ -1044,6 +1058,8 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                     crate::ce_observation::CePhase::Final,
                     Some(&mut ce_cache),
                     ce_context.as_mut(),
+                    stage_clock,
+                    &mut timings.rerank_ms,
                 )?
             } else {
                 let fused = apply_recency_reweight_records(
@@ -1091,6 +1107,8 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                     crate::ce_observation::CePhase::Final,
                     None,
                     ce_context.as_mut(),
+                    stage_clock,
+                    &mut timings.rerank_ms,
                 )?
             }
         } else if use_graph_arm {
@@ -1113,6 +1131,8 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                     crate::ce_observation::CePhase::GraphSeed,
                     Some(&mut ce_cache),
                     ce_context.as_mut(),
+                    stage_clock,
+                    &mut timings.rerank_ms,
                 )?)
             } else {
                 None
@@ -1187,6 +1207,8 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                 crate::ce_observation::CePhase::Final,
                 Some(&mut ce_cache),
                 ce_context.as_mut(),
+                stage_clock,
+                &mut timings.rerank_ms,
             )?
         } else {
             let fused = apply_recency_reweight_ranked(
@@ -1216,6 +1238,8 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                 crate::ce_observation::CePhase::Final,
                 None,
                 ce_context.as_mut(),
+                stage_clock,
+                &mut timings.rerank_ms,
             )?
         };
 
@@ -1227,7 +1251,8 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         results
     };
     timings.fusion_ms = (crate::search_types::StageClock::elapsed_ms(fusion_and_rerank_mark)
-        - timings.graph_arm_ms)
+        - timings.graph_arm_ms
+        - timings.rerank_ms)
         .max(0.0);
 
     if !importance_enabled && track_contributions && !vector_stage_only {
@@ -1442,14 +1467,20 @@ fn rerank_phase(
     phase: crate::ce_observation::CePhase,
     cache: Option<&mut CeScoreCache>,
     observations: Option<&mut CeQueryContext>,
+    stage_clock: crate::search_types::StageClock,
+    rerank_ms: &mut f64,
 ) -> Result<Vec<FusionHit>, SearchReaderError> {
-    if let Some(context) = observations {
-        return try_rerank_observed(query, hits, depth, alpha, pool, phase, context)
-            .map_err(SearchReaderError::Evidence);
-    }
-    match cache {
-        Some(cache) => try_rerank_ranked_with_cache(query, hits, depth, alpha, pool, cache),
-        None => try_rerank_ranked(query, hits, depth, alpha, pool),
-    }
-    .map_err(SearchReaderError::RerankerDevicePolicy)
+    let rerank_mark = stage_clock.start();
+    let outcome = if let Some(context) = observations {
+        try_rerank_observed(query, hits, depth, alpha, pool, phase, context)
+            .map_err(SearchReaderError::Evidence)
+    } else {
+        match cache {
+            Some(cache) => try_rerank_ranked_with_cache(query, hits, depth, alpha, pool, cache),
+            None => try_rerank_ranked(query, hits, depth, alpha, pool),
+        }
+        .map_err(SearchReaderError::RerankerDevicePolicy)
+    };
+    *rerank_ms += crate::search_types::StageClock::elapsed_ms(rerank_mark);
+    outcome
 }

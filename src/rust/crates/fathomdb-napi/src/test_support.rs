@@ -57,19 +57,25 @@ impl Engine {
         })
     }
 
-    #[napi]
-    pub async fn configure_vector_kind_for_test(&self, kind: String) -> Result<()> {
+    #[napi(ts_return_type = "Promise<void>")]
+    pub fn configure_vector_kind_for_test(&self, env: Env, kind: String) -> Result<JsObject> {
+        subscriber::reject_reentry()?;
         validate_ffi_string_napi(&kind)?;
         let engine = Arc::clone(&self.inner);
-        call_engine(move || engine.configure_vector_kind_for_test(&kind)).await
+        spawn_napi_future(env, async move {
+            call_engine(move || engine.configure_vector_kind_for_test(&kind)).await
+        })
     }
 
-    #[napi]
-    pub async fn write_vector_for_test(&self, kind: String, text: String) -> Result<()> {
+    #[napi(ts_return_type = "Promise<void>")]
+    pub fn write_vector_for_test(&self, env: Env, kind: String, text: String) -> Result<JsObject> {
+        subscriber::reject_reentry()?;
         validate_ffi_string_napi(&kind)?;
         validate_ffi_string_napi(&text)?;
         let engine = Arc::clone(&self.inner);
-        call_engine(move || engine.write_vector_for_test(&kind, &text).map(|_| ())).await
+        spawn_napi_future(env, async move {
+            call_engine(move || engine.write_vector_for_test(&kind, &text).map(|_| ())).await
+        })
     }
 }
 
@@ -77,24 +83,31 @@ impl Engine {
 #[napi]
 impl Engine {
     /// Return private managed-connection facts for installed-binding tests.
-    #[napi]
-    pub async fn binding_connection_inventory_for_test(&self) -> Result<String> {
+    #[napi(ts_return_type = "Promise<string>")]
+    pub fn binding_connection_inventory_for_test(&self, env: Env) -> Result<JsObject> {
         let engine = Arc::clone(&self.inner);
-        call_engine(move || engine.binding_connection_inventory_for_test()).await
+        spawn_napi_future(env, async move {
+            call_engine(move || engine.binding_connection_inventory_for_test()).await
+        })
     }
 }
 
 #[cfg(all(any(test, feature = "test-hooks"), any(debug_assertions, feature = "test-hooks")))]
 #[napi]
 impl Engine {
-    #[napi]
-    pub async fn set_legacy_projection_search_subobjects_for_test(
+    #[napi(ts_return_type = "Promise<void>")]
+    pub fn set_legacy_projection_search_subobjects_for_test(
         &self,
+        env: Env,
         name: String,
-    ) -> Result<()> {
+    ) -> Result<JsObject> {
+        subscriber::reject_reentry()?;
         validate_ffi_string_napi(&name)?;
         let engine = Arc::clone(&self.inner);
-        call_engine(move || engine.set_legacy_projection_search_subobjects_for_test(&name)).await
+        spawn_napi_future(env, async move {
+            call_engine(move || engine.set_legacy_projection_search_subobjects_for_test(&name))
+                .await
+        })
     }
 }
 
@@ -320,7 +333,7 @@ mod tests {
     #[test]
     fn validate_ffi_string_rejects_embedded_nul() {
         let err = validate_ffi_string("a\0b").unwrap_err();
-        assert!(err.contains("NUL"), "expected NUL diagnostic, got {err:?}");
+        assert_eq!(err, "embedded_nul", "expected static embedded_nul reason, got {err:?}");
     }
 
     #[test]
@@ -355,11 +368,11 @@ mod tests {
         rewrite_schema_header(&path, 33);
 
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let error = match runtime.block_on(Engine::open(path.to_string_lossy().into_owned(), None))
-        {
-            Ok(_) => panic!("N-API open must refuse schema 33"),
-            Err(error) => error,
-        };
+        let error =
+            match runtime.block_on(Engine::open_async(path.to_string_lossy().into_owned(), None)) {
+                Ok(_) => panic!("N-API open must refuse schema 33"),
+                Err(error) => error,
+            };
         let envelope: JsonValue = serde_json::from_str(&error.reason).unwrap();
         assert_eq!(envelope["code"], CODE_INCOMPATIBLE_SCHEMA_VERSION);
         assert_eq!(envelope["payload"]["seen"], 33);
@@ -816,7 +829,9 @@ mod tests {
                 message: "non-finite".to_owned(),
             }));
         assert_eq!(invalid["code"], "FDB_WRITE_VALIDATION");
-        assert_eq!(invalid["message"], "non-finite");
+        assert_eq!(invalid["message"], "write validation error: score: non_finite");
+        assert_eq!(invalid["payload"]["field"], "score");
+        assert_eq!(invalid["payload"]["reason"], "non_finite");
     }
 
     /// 0.8.28 Slice 31 (D-18) — the loaded CUDA libraries reach the binding

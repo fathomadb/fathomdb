@@ -25,19 +25,17 @@ pub fn admin_configure_runtime(options: RuntimeConfigureOptions) -> Result<Runti
         .map_err(runtime_configuration_error_to_napi)
 }
 
-#[napi(js_name = "adminConfigure")]
-pub async fn admin_configure(
+#[napi(js_name = "adminConfigure", ts_return_type = "Promise<WriteReceipt>")]
+pub fn admin_configure(
+    env: Env,
     engine: &Engine,
     options: AdminConfigureOptions,
-) -> Result<WriteReceipt> {
+) -> Result<JsObject> {
+    subscriber::reject_reentry()?;
     validate_ffi_string_napi(&options.name)?;
     validate_ffi_string_napi(&options.body)?;
     if options.name.is_empty() {
-        return Err(typed_error(
-            CODE_WRITE_VALIDATION,
-            "admin.configure requires a non-empty name",
-            JsonValue::Null,
-        ));
+        return Err(write_validation_napi_err(Some("name"), "empty_or_whitespace"));
     }
     // why: `dev/interfaces/typescript.md` § Runtime surface pins the
     // admin.configure({ name, body }) signature; the engine's
@@ -51,8 +49,10 @@ pub async fn admin_configure(
         retention_json: "{}".to_string(),
     }];
     let inner = Arc::clone(&engine.inner);
-    let receipt = call_engine(move || inner.write(&batch)).await?;
-    Ok(WriteReceipt::from_rust(receipt))
+    spawn_napi_future(env, async move {
+        let receipt = call_engine(move || inner.write(&batch)).await?;
+        Ok(WriteReceipt::from_rust(receipt))
+    })
 }
 
 #[napi(object)]

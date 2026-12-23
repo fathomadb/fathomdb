@@ -39,18 +39,20 @@ pub(crate) fn reject_reentry() -> Result<()> {
     })
 }
 
-struct SubscriberCallGuard;
+struct SubscriberCallGuard {
+    prev: bool,
+}
 
 impl SubscriberCallGuard {
     fn enter() -> Self {
-        IN_SUBSCRIBER.with(|flag| flag.set(true));
-        Self
+        let prev = IN_SUBSCRIBER.with(|flag| flag.replace(true));
+        Self { prev }
     }
 }
 
 impl Drop for SubscriberCallGuard {
     fn drop(&mut self) {
-        IN_SUBSCRIBER.with(|flag| flag.set(false));
+        IN_SUBSCRIBER.with(|flag| flag.set(self.prev));
     }
 }
 

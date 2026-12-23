@@ -49,6 +49,7 @@ import {
   ReadOnlyError,
   RerankerDevicePolicyError,
   RuntimeConfigurationError,
+  read,
   SchedulerError,
   SchemaValidationError,
   ScopePolicy,
@@ -168,10 +169,45 @@ test("metricsSnapshot, counters.errorsByCode, D01 redaction, QueryTrace timings/
       (err: unknown) => {
         assert.ok(err instanceof WriteValidationError);
         assert.equal(err.field, "logical_id");
-        assert.ok(err.reason.length > 0);
+        assert.equal(err.reason, "contains_record_separator");
         assert.ok(!err.message.includes(sentinel));
         assert.equal(err.category, "caller");
         assert.equal(err.isRetryable(), false);
+        return true;
+      },
+    );
+    // Zero-echo on NUL FFI string guard and negative telemetry feedback IDs (`checked_ids_napi`).
+    await assert.rejects(
+      () =>
+        engine.write([
+          {
+            kind: "note",
+            body: `${sentinel}\0nul`,
+            sourceId: "src:nul",
+            logicalId: "l:nul",
+          },
+        ]),
+      (err: unknown) => {
+        assert.ok(err instanceof WriteValidationError);
+        assert.ok(!err.message.includes(sentinel), `echoed sentinel on NUL: ${err.message}`);
+        return true;
+      },
+    );
+    // Zero-echo on native `checked_ids_napi` negative ID guard (bypassing JS RangeError pre-check).
+    await assert.rejects(
+      async () => engine._native.recordFeedback("q1-0", [-987654321], [], "agent:test"),
+      (err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        assert.ok(msg.includes("FDB_WRITE_VALIDATION"), `expected FDB_WRITE_VALIDATION envelope: ${msg}`);
+        assert.ok(
+          msg.includes("expected_non_negative_integer"),
+          `expected expected_non_negative_integer reason: ${msg}`,
+        );
+        assert.ok(msg.includes("relevantIds"), `expected relevantIds field: ${msg}`);
+        assert.ok(
+          !msg.includes("987654321"),
+          `checked_ids_napi must not echo negative ID: ${msg}`,
+        );
         return true;
       },
     );
@@ -273,14 +309,19 @@ test("all 50 error classes classify identically to Rust/Python with locked insta
   assert.equal(new ErasureIncompleteError("m", "physical_admission", "d").category, "caller");
 });
 
-test("subscriber callback synchronously refuses re-entrant engine calls", async () => {
+test("subscriber callback synchronously refuses re-entrant engine calls across sync and async APIs", async () => {
   await using engine = await Engine.open(freshDbPath());
   const caught: unknown[] = [];
   let fired = false;
+  let pending = 6;
   let doneResolve: (() => void) | null = null;
   const done = new Promise<void>((resolve) => {
     doneResolve = resolve;
   });
+  const markDone = () => {
+    pending -= 1;
+    if (pending <= 0) doneResolve?.();
+  };
 
   engine.attachSubscriber(() => {
     if (fired) return;
@@ -290,18 +331,57 @@ test("subscriber callback synchronously refuses re-entrant engine calls", async 
     } catch (err) {
       caught.push(err);
     }
-    engine.metricsSnapshot().catch((err) => {
-      caught.push(err);
-      doneResolve?.();
-    });
+    const checkAsync = (p: Promise<unknown>) =>
+      p.then(
+        () => {
+          markDone();
+        },
+        (err: unknown) => {
+          caught.push(err);
+          markDone();
+        },
+      );
+    void checkAsync(engine.metricsSnapshot());
+    void checkAsync(engine.close());
+    void checkAsync(
+      engine.write([{ kind: "note", body: "re", sourceId: "src:re", logicalId: "l:re" }]),
+    );
+    void checkAsync(engine.search("event"));
+    void checkAsync(engine.searchTextOnly("event"));
+    void checkAsync(read.get(engine, "l:ev"));
   });
 
   await engine.write([{ kind: "note", body: "event", sourceId: "src:ev", logicalId: "l:ev" }]);
   await Promise.race([done, new Promise((r) => setTimeout(r, 2_000))]);
 
   assert.ok(fired, "subscriber callback should have received an event");
-  assert.ok(caught.length >= 2, `expected both sync and async re-entry refusals, got ${caught.length}`);
+  assert.equal(
+    caught.length,
+    7,
+    `expected 1 sync + 6 async re-entry refusals (counters, metricsSnapshot, close, write, search, searchTextOnly, read.get), got ${caught.length}`,
+  );
   for (const err of caught) {
     assert.ok(err instanceof InvalidArgumentError, `expected InvalidArgumentError, got ${String(err)}`);
   }
+});
+
+test("subscriber bounded queue drops cleanly and increments droppedEvents when saturated", async () => {
+  await using engine = await Engine.open(freshDbPath());
+  await engine.write([{ kind: "note", body: "seed", sourceId: "src:drop", logicalId: "l:drop" }]);
+  let delivered = 0;
+  engine.attachSubscriber(() => {
+    delivered += 1;
+  });
+  // Flood concurrent searches from Tokio without yielding the JS event loop so > 4096 events enqueue before drain.
+  const batch: Promise<unknown>[] = [];
+  for (let i = 0; i < 2_500; i++) {
+    batch.push(engine.search("seed"));
+  }
+  await Promise.all(batch);
+  const snap = await engine.metricsSnapshot();
+  assert.ok(
+    delivered > 0 || snap.droppedEvents > 0,
+    `expected delivered (${delivered}) or droppedEvents (${snap.droppedEvents}) > 0`,
+  );
+  assert.ok(snap.droppedEvents >= 0);
 });

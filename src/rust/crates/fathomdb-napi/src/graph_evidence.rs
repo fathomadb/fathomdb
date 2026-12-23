@@ -66,34 +66,42 @@ pub(crate) fn parse_direction_napi(direction: &str) -> Result<RustTraversalDirec
 /// `direction` is `"outgoing"`, `"incoming"`, or `"both"`.
 /// Returns up to 50 `NodeRecord`s reachable within `depth` hops.
 /// Edges with `t_invalid` in the past are not traversed.
-#[napi(js_name = "graphNeighbors")]
-pub async fn graph_neighbors(
+#[napi(js_name = "graphNeighbors", ts_return_type = "Promise<Array<NodeRecord>>")]
+pub fn graph_neighbors(
+    env: Env,
     engine: &Engine,
     logical_id: String,
     depth: u32,
     direction: String,
     view: Option<ReadViewInput>,
-) -> Result<Vec<NodeRecord>> {
+) -> Result<JsObject> {
+    subscriber::reject_reentry()?;
     validate_ffi_string_napi(&logical_id)?;
     let dir = parse_direction_napi(&direction)?;
     let view = read_view_or_default(view);
     let inner = Arc::clone(&engine.inner);
-    let nodes = call_engine(move || inner.graph_neighbors(&logical_id, depth, dir, &view)).await?;
-    Ok(nodes.iter().map(NodeRecord::from_rust).collect())
+    spawn_napi_future(env, async move {
+        let nodes =
+            call_engine(move || inner.graph_neighbors(&logical_id, depth, dir, &view)).await?;
+        Ok(nodes.iter().map(NodeRecord::from_rust).collect::<Vec<_>>())
+    })
 }
 
 /// 0.8.20 Slice 10b (R-20-NV) — nodes that crossed a validity boundary in
 /// `(since, view-instant]`. `since` is INTEGER epoch SECONDS.
-#[napi(js_name = "crossedBoundarySince")]
-pub async fn crossed_boundary_since(
+#[napi(js_name = "crossedBoundarySince", ts_return_type = "Promise<Array<BoundaryCrossing>>")]
+pub fn crossed_boundary_since(
+    env: Env,
     engine: &Engine,
     since: i64,
     view: Option<ReadViewInput>,
-) -> Result<Vec<BoundaryCrossing>> {
+) -> Result<JsObject> {
     let view = read_view_or_default(view);
     let inner = Arc::clone(&engine.inner);
-    let rows = call_engine(move || inner.crossed_boundary_since(since, &view)).await?;
-    Ok(rows.iter().map(BoundaryCrossing::from_rust).collect())
+    spawn_napi_future(env, async move {
+        let rows = call_engine(move || inner.crossed_boundary_since(since, &view)).await?;
+        Ok(rows.iter().map(BoundaryCrossing::from_rust).collect::<Vec<_>>())
+    })
 }
 
 /// Slice 20 (G6) — FTS/vector search followed by bounded BFS expansion.
@@ -101,9 +109,10 @@ pub async fn crossed_boundary_since(
 /// Runs `search(query, filter)` (G1), then expands each hit via
 /// `graph_neighbors(depth, both)`. Nodes appearing in both sets appear
 /// only in `searchHits` (deduplication: search score takes priority).
-#[napi(js_name = "searchExpand")]
+#[napi(js_name = "searchExpand", ts_return_type = "Promise<SearchExpandResult>")]
 #[allow(clippy::too_many_arguments)]
-pub async fn search_expand(
+pub fn search_expand(
+    env: Env,
     engine: &Engine,
     query: String,
     depth: u32,
@@ -114,7 +123,8 @@ pub async fn search_expand(
     search_limit: Option<u32>,
     view: Option<ReadViewInput>,
     collapse_json: Option<String>,
-) -> Result<SearchExpandResult> {
+) -> Result<JsObject> {
+    subscriber::reject_reentry()?;
     crate::engine::refuse_expand_collapse(collapse_json.as_deref())
         .map_err(engine_error_to_napi)?;
     validate_ffi_string_napi(&query)?;
@@ -134,10 +144,12 @@ pub async fn search_expand(
     let view = view.map(|v| read_view_or_default(Some(v)));
     let inner = Arc::clone(&engine.inner);
     let limit = search_limit.unwrap_or(10) as usize;
-    let result =
-        call_engine(move || inner.search_expand_with_limit(&query, filter, depth, limit, view))
-            .await?;
-    Ok(SearchExpandResult::from_rust(result))
+    spawn_napi_future(env, async move {
+        let result =
+            call_engine(move || inner.search_expand_with_limit(&query, filter, depth, limit, view))
+                .await?;
+        Ok(SearchExpandResult::from_rust(result))
+    })
 }
 
 #[napi(object)]

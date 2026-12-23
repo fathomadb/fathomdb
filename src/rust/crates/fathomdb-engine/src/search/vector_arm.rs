@@ -23,6 +23,8 @@ use std::collections::HashMap;
 pub(super) struct VectorArmOutput {
     pub(super) hits: Vec<FusionHit>,
     pub(super) cosines: HashMap<RecordKey, Option<f64>>,
+    pub(super) phase1_bit_ms: f64,
+    pub(super) phase2_f32_ms: f64,
 }
 
 pub(crate) fn cosine_similarity_from_distance(distance: Option<f64>) -> Option<f64> {
@@ -102,16 +104,23 @@ pub(super) fn execute_vector_arm(
     store_only_default_scope: bool,
     read_dependency_eligibility: &dyn Fn(&str, usize) -> String,
     explain: bool,
+    stage_clock: crate::search_types::StageClock,
 ) -> Result<VectorArmOutput, SearchReaderError> {
     let Some(query_vector) = query_vector.filter(|_| !vector_eligibility_degraded) else {
         #[cfg(any(test, feature = "slice30-observer"))]
         crate::slice30_observer::not_run("vector_retrieval", "vector_unavailable_or_ineligible");
-        return Ok(VectorArmOutput { hits: Vec::new(), cosines: HashMap::new() });
+        return Ok(VectorArmOutput {
+            hits: Vec::new(),
+            cosines: HashMap::new(),
+            phase1_bit_ms: 0.0,
+            phase2_f32_ms: 0.0,
+        });
     };
     #[cfg(test)]
     let rank_probe = crate::slice30_observer::rank_probe_route();
     #[cfg(any(test, feature = "slice30-observer"))]
     let vector_observation = crate::slice30_observer::span("vector_retrieval");
+    let phase1_mark = stage_clock.start();
     let rowids: Vec<(i64, f64, Option<f64>)>;
     {
         #[cfg(any(test, feature = "slice30-observer"))]
@@ -273,6 +282,8 @@ pub(super) fn execute_vector_arm(
         #[cfg(any(test, feature = "slice30-observer"))]
         sql_observation.counted_success(rowids.len());
     }
+    let phase1_bit_ms = crate::search_types::StageClock::elapsed_ms(phase1_mark);
+    let phase2_mark = stage_clock.start();
     #[cfg(any(test, feature = "slice30-observer"))]
     let hydration_observation = crate::slice30_observer::span("vector_hydration");
     let mut results = Vec::new();
@@ -418,7 +429,8 @@ pub(super) fn execute_vector_arm(
         hydration_observation.counted_success(results.len());
         vector_observation.counted_success(results.len());
     }
-    Ok(VectorArmOutput { hits: results, cosines })
+    let phase2_f32_ms = crate::search_types::StageClock::elapsed_ms(phase2_mark);
+    Ok(VectorArmOutput { hits: results, cosines, phase1_bit_ms, phase2_f32_ms })
 }
 
 pub(super) fn detect_vector_soft_fallback(
@@ -601,6 +613,7 @@ fn vector_arm_phase1_respects_candidate_limit_above_top_k_bit_candidates() {
         true,
         &|_, _| String::new(),
         false,
+        crate::search_types::StageClock::new(false),
     ) {
         Ok(out) => out,
         Err(_) => panic!("execute_vector_arm failed"),
@@ -719,6 +732,7 @@ fn s58_ext_p2_05_sq8_prunes_f32_lookups_and_preserves_fusion_pool_prefix() {
             true,
             &|_, _| String::new(),
             false,
+            crate::search_types::StageClock::new(false),
         )
         .unwrap_or_else(|_| panic!("execute_vector_arm failed"));
         let lookups = f32_lookups.load(Ordering::Relaxed);

@@ -21,32 +21,22 @@ pub(crate) fn json_get<'a>(v: &'a JsonValue, key: &str) -> Option<&'a JsonValue>
     v.as_object().and_then(|m| m.get(key))
 }
 
-pub(crate) fn json_str(v: &JsonValue, key: &str) -> Result<Option<String>> {
+pub(crate) fn json_str(v: &JsonValue, key: &'static str) -> Result<Option<String>> {
     match json_get(v, key) {
         Some(JsonValue::Null) | None => Ok(None),
         Some(JsonValue::String(s)) => {
             validate_ffi_string_napi(s)?;
             Ok(Some(s.clone()))
         }
-        Some(_other) => Err(typed_error(
-            CODE_WRITE_VALIDATION,
-            format!("field {key:?} must be a string"),
-            JsonValue::Null,
-        )),
+        Some(_other) => Err(write_validation_napi_err(Some(key), "must_be_string")),
     }
 }
 
-pub(crate) fn json_str_required(v: &JsonValue, key: &str) -> Result<String> {
-    json_str(v, key)?.ok_or_else(|| {
-        typed_error(
-            CODE_WRITE_VALIDATION,
-            format!("write item missing required field {key:?}"),
-            JsonValue::Null,
-        )
-    })
+pub(crate) fn json_str_required(v: &JsonValue, key: &'static str) -> Result<String> {
+    json_str(v, key)?.ok_or_else(|| write_validation_napi_err(Some(key), "missing_required_field"))
 }
 
-pub(crate) fn json_serialised(v: &JsonValue, key: &str) -> Result<Option<String>> {
+pub(crate) fn json_serialised(v: &JsonValue, key: &'static str) -> Result<Option<String>> {
     match json_get(v, key) {
         Some(JsonValue::Null) | None => Ok(None),
         Some(JsonValue::String(s)) => {
@@ -54,36 +44,22 @@ pub(crate) fn json_serialised(v: &JsonValue, key: &str) -> Result<Option<String>
             Ok(Some(s.clone()))
         }
         Some(other) => {
-            let serialised = serde_json::to_string(other).map_err(|e| {
-                typed_error(
-                    CODE_WRITE_VALIDATION,
-                    format!("field {key:?} not serialisable: {e}"),
-                    JsonValue::Null,
-                )
-            })?;
+            let serialised = serde_json::to_string(other)
+                .map_err(|_| write_validation_napi_err(Some(key), "not_serializable"))?;
             validate_ffi_string_napi(&serialised)?;
             Ok(Some(serialised))
         }
     }
 }
 
-pub(crate) fn json_serialised_required(v: &JsonValue, key: &str) -> Result<String> {
-    json_serialised(v, key)?.ok_or_else(|| {
-        typed_error(
-            CODE_WRITE_VALIDATION,
-            format!("write item missing required field {key:?}"),
-            JsonValue::Null,
-        )
-    })
+pub(crate) fn json_serialised_required(v: &JsonValue, key: &'static str) -> Result<String> {
+    json_serialised(v, key)?
+        .ok_or_else(|| write_validation_napi_err(Some(key), "missing_required_field"))
 }
 
 pub(crate) fn translate_write_item(item: JsonValue) -> Result<PreparedWrite> {
     if !item.is_object() {
-        return Err(typed_error(
-            CODE_WRITE_VALIDATION,
-            "write item must be an object",
-            JsonValue::Null,
-        ));
+        return Err(write_validation_napi_err(None, "item_must_be_object"));
     }
     if let Some(inner) = json_get(&item, "edge") {
         return translate_edge(inner);
@@ -104,21 +80,24 @@ pub(crate) fn translate_write_item(item: JsonValue) -> Result<PreparedWrite> {
 /// Look up `camelCase` first, then `snake_case`, returning the first
 /// present string. Both forms are checked so callers porting from the
 /// Python stub keep working without surface-level rewrites.
-pub(crate) fn json_str_alt(item: &JsonValue, camel: &str, snake: &str) -> Result<Option<String>> {
+pub(crate) fn json_str_alt(
+    item: &JsonValue,
+    camel: &'static str,
+    snake: &'static str,
+) -> Result<Option<String>> {
     if let Some(v) = json_str(item, camel)? {
         return Ok(Some(v));
     }
     json_str(item, snake)
 }
 
-pub(crate) fn json_str_alt_required(item: &JsonValue, camel: &str, snake: &str) -> Result<String> {
-    json_str_alt(item, camel, snake)?.ok_or_else(|| {
-        typed_error(
-            CODE_WRITE_VALIDATION,
-            format!("write item missing required field {camel:?}"),
-            JsonValue::Null,
-        )
-    })
+pub(crate) fn json_str_alt_required(
+    item: &JsonValue,
+    camel: &'static str,
+    snake: &'static str,
+) -> Result<String> {
+    json_str_alt(item, camel, snake)?
+        .ok_or_else(|| write_validation_napi_err(Some(camel), "missing_required_field"))
 }
 
 /// 0.8.20 Slice 5c (R-20-E3) — `sourceId` is now MANDATORY on every canonical
@@ -793,8 +772,8 @@ pub(crate) fn translate_json_provenance(value: &JsonValue) -> Result<WriteProven
 
 pub(crate) fn json_serialised_alt(
     item: &JsonValue,
-    camel: &str,
-    snake: &str,
+    camel: &'static str,
+    snake: &'static str,
 ) -> Result<Option<String>> {
     if let Some(v) = json_serialised(item, camel)? {
         return Ok(Some(v));
@@ -804,16 +783,11 @@ pub(crate) fn json_serialised_alt(
 
 pub(crate) fn json_serialised_alt_required(
     item: &JsonValue,
-    camel: &str,
-    snake: &str,
+    camel: &'static str,
+    snake: &'static str,
 ) -> Result<String> {
-    json_serialised_alt(item, camel, snake)?.ok_or_else(|| {
-        typed_error(
-            CODE_WRITE_VALIDATION,
-            format!("write item missing required field {camel:?}"),
-            JsonValue::Null,
-        )
-    })
+    json_serialised_alt(item, camel, snake)?
+        .ok_or_else(|| write_validation_napi_err(Some(camel), "missing_required_field"))
 }
 
 pub(crate) fn json_property_map(item: &JsonValue, key: &str) -> Result<Option<RustPropertyMap>> {
@@ -823,66 +797,51 @@ pub(crate) fn json_property_map(item: &JsonValue, key: &str) -> Result<Option<Ru
     if raw.is_null() {
         return Ok(None);
     }
-    let obj = raw.as_object().ok_or_else(|| {
-        typed_error(CODE_WRITE_VALIDATION, "properties must be an object or null", JsonValue::Null)
-    })?;
+    let obj = raw
+        .as_object()
+        .ok_or_else(|| write_validation_napi_err(Some("properties"), "invalid_property_map"))?;
     let mut map = RustPropertyMap::new();
     if obj.len() == 1 {
         if let Some(entries_val) = obj.get("__fdb_props_v1__") {
             let entries = entries_val.as_array().ok_or_else(|| {
-                typed_error(
-                    CODE_WRITE_VALIDATION,
-                    "invalid encoded properties payload",
-                    JsonValue::Null,
-                )
+                write_validation_napi_err(Some("properties"), "invalid_property_map")
             })?;
             for entry in entries {
                 let eobj = entry.as_object().ok_or_else(|| {
-                    typed_error(
-                        CODE_WRITE_VALIDATION,
-                        "invalid encoded property entry",
-                        JsonValue::Null,
-                    )
+                    write_validation_napi_err(Some("properties"), "invalid_property_map")
                 })?;
                 let k = eobj.get("key").and_then(JsonValue::as_str).ok_or_else(|| {
-                    typed_error(
-                        CODE_WRITE_VALIDATION,
-                        "property key must be string",
-                        JsonValue::Null,
-                    )
+                    write_validation_napi_err(Some("properties"), "invalid_property_key")
                 })?;
                 validate_ffi_string_napi(k)?;
                 if k.is_empty() || k.contains('\x1e') {
-                    return Err(typed_error(
-                        CODE_WRITE_VALIDATION,
-                        "property key must be non-empty and contain no record separator bytes",
-                        JsonValue::Null,
+                    return Err(write_validation_napi_err(
+                        Some("properties"),
+                        if k.contains('\x1e') {
+                            "contains_record_separator"
+                        } else {
+                            "invalid_property_key"
+                        },
                     ));
                 }
                 let value_type =
                     eobj.get("valueType").and_then(JsonValue::as_str).ok_or_else(|| {
-                        typed_error(
-                            CODE_WRITE_VALIDATION,
-                            "property valueType missing",
-                            JsonValue::Null,
-                        )
+                        write_validation_napi_err(Some("properties"), "invalid_property_value")
                     })?;
                 let prop_val = match value_type {
                     "string" => {
                         let s =
                             eobj.get("stringVal").and_then(JsonValue::as_str).ok_or_else(|| {
-                                typed_error(
-                                    CODE_WRITE_VALIDATION,
-                                    "string property requires stringVal",
-                                    JsonValue::Null,
+                                write_validation_napi_err(
+                                    Some("properties"),
+                                    "invalid_property_value",
                                 )
                             })?;
                         validate_ffi_string_napi(s)?;
                         if s.contains('\x1e') {
-                            return Err(typed_error(
-                                CODE_WRITE_VALIDATION,
-                                "property string value must not contain record separator bytes",
-                                JsonValue::Null,
+                            return Err(write_validation_napi_err(
+                                Some("properties"),
+                                "contains_record_separator",
                             ));
                         }
                         RustPropertyValue::String(s.to_string())
@@ -890,35 +849,25 @@ pub(crate) fn json_property_map(item: &JsonValue, key: &str) -> Result<Option<Ru
                     "int" => {
                         let text =
                             eobj.get("intVal").and_then(JsonValue::as_str).ok_or_else(|| {
-                                typed_error(
-                                    CODE_WRITE_VALIDATION,
-                                    "int property requires intVal",
-                                    JsonValue::Null,
+                                write_validation_napi_err(
+                                    Some("properties"),
+                                    "invalid_property_value",
                                 )
                             })?;
                         let i = text.parse::<i64>().map_err(|_| {
-                            typed_error(
-                                CODE_WRITE_VALIDATION,
-                                "integer property value out of signed 64-bit range",
-                                JsonValue::Null,
-                            )
+                            write_validation_napi_err(Some("properties"), "integer_out_of_range")
                         })?;
                         RustPropertyValue::Int(i)
                     }
                     "float" => {
                         let f =
                             eobj.get("floatVal").and_then(JsonValue::as_f64).ok_or_else(|| {
-                                typed_error(
-                                    CODE_WRITE_VALIDATION,
-                                    "float property requires finite floatVal",
-                                    JsonValue::Null,
-                                )
+                                write_validation_napi_err(Some("properties"), "non_finite_float")
                             })?;
                         if !f.is_finite() {
-                            return Err(typed_error(
-                                CODE_WRITE_VALIDATION,
-                                "float property value must be finite",
-                                JsonValue::Null,
+                            return Err(write_validation_napi_err(
+                                Some("properties"),
+                                "non_finite_float",
                             ));
                         }
                         RustPropertyValue::Float(if f == 0.0 { 0.0 } else { f })
@@ -926,19 +875,17 @@ pub(crate) fn json_property_map(item: &JsonValue, key: &str) -> Result<Option<Ru
                     "bool" => {
                         let b =
                             eobj.get("boolVal").and_then(JsonValue::as_bool).ok_or_else(|| {
-                                typed_error(
-                                    CODE_WRITE_VALIDATION,
-                                    "bool property requires boolVal",
-                                    JsonValue::Null,
+                                write_validation_napi_err(
+                                    Some("properties"),
+                                    "invalid_property_value",
                                 )
                             })?;
                         RustPropertyValue::Bool(b)
                     }
                     _ => {
-                        return Err(typed_error(
-                            CODE_WRITE_VALIDATION,
-                            "unknown property valueType",
-                            JsonValue::Null,
+                        return Err(write_validation_napi_err(
+                            Some("properties"),
+                            "invalid_property_value",
                         ));
                     }
                 };
@@ -950,20 +897,22 @@ pub(crate) fn json_property_map(item: &JsonValue, key: &str) -> Result<Option<Ru
     for (k, v) in obj {
         validate_ffi_string_napi(k)?;
         if k.is_empty() || k.contains('\x1e') {
-            return Err(typed_error(
-                CODE_WRITE_VALIDATION,
-                "property key must be non-empty and contain no record separator bytes",
-                JsonValue::Null,
+            return Err(write_validation_napi_err(
+                Some("properties"),
+                if k.contains('\x1e') {
+                    "contains_record_separator"
+                } else {
+                    "invalid_property_key"
+                },
             ));
         }
         let prop_val = match v {
             JsonValue::String(s) => {
                 validate_ffi_string_napi(s)?;
                 if s.contains('\x1e') {
-                    return Err(typed_error(
-                        CODE_WRITE_VALIDATION,
-                        "property string value must not contain record separator bytes",
-                        JsonValue::Null,
+                    return Err(write_validation_napi_err(
+                        Some("properties"),
+                        "contains_record_separator",
                     ));
                 }
                 RustPropertyValue::String(s.clone())
@@ -974,26 +923,23 @@ pub(crate) fn json_property_map(item: &JsonValue, key: &str) -> Result<Option<Ru
                     RustPropertyValue::Int(i)
                 } else if let Some(f) = n.as_f64() {
                     if !f.is_finite() {
-                        return Err(typed_error(
-                            CODE_WRITE_VALIDATION,
-                            "float property value must be finite",
-                            JsonValue::Null,
+                        return Err(write_validation_napi_err(
+                            Some("properties"),
+                            "non_finite_float",
                         ));
                     }
                     RustPropertyValue::Float(if f == 0.0 { 0.0 } else { f })
                 } else {
-                    return Err(typed_error(
-                        CODE_WRITE_VALIDATION,
-                        "numeric property value out of supported range",
-                        JsonValue::Null,
+                    return Err(write_validation_napi_err(
+                        Some("properties"),
+                        "integer_out_of_range",
                     ));
                 }
             }
             JsonValue::Null | JsonValue::Array(_) | JsonValue::Object(_) => {
-                return Err(typed_error(
-                    CODE_WRITE_VALIDATION,
-                    "property value must be string, number, bigint, or boolean",
-                    JsonValue::Null,
+                return Err(write_validation_napi_err(
+                    Some("properties"),
+                    "invalid_property_value",
                 ));
             }
         };

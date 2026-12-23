@@ -81,8 +81,10 @@ pub struct HistogramSnapshot {
 }
 
 impl HistogramSnapshot {
-    /// Return the inclusive upper bound in microseconds of the bucket containing
-    /// quantile `p` (`0.0..=1.0`), or `None` when empty or `p` is out of range.
+    /// Return the exclusive upper bound in microseconds (`upper` of `[start, upper)`)
+    /// of the bucket containing quantile `p` (`0.0..=1.0`), or `None` when empty or
+    /// `p` is out of range. For the overflow bucket (`23`), returns
+    /// `max_us.max(134_217_728)`.
     #[must_use]
     pub fn percentile_upper_us(&self, p: f64) -> Option<u64> {
         if self.count == 0 || !p.is_finite() || !(0.0..=1.0).contains(&p) {
@@ -657,19 +659,198 @@ mod slice30_telemetry_unit_tests {
 
     #[test]
     fn error_code_slot_names_match_all_engine_error_stable_codes() {
+        use std::collections::BTreeSet;
+        assert_eq!(ErrorCodeSlot::NAMES.len(), ErrorCodeSlot::COUNT);
+        let unique_names: BTreeSet<&str> = ErrorCodeSlot::NAMES.iter().copied().collect();
+        assert_eq!(
+            unique_names.len(),
+            ErrorCodeSlot::COUNT,
+            "every ErrorCodeSlot must have a distinct stable_code name"
+        );
+        for name in ErrorCodeSlot::NAMES {
+            assert!(name.ends_with("Error"), "stable_code must end with Error: {name}");
+        }
+
+        // Verify bijection between representative EngineError variants and every slot.
+        let samples: Vec<(ErrorCodeSlot, EngineError)> = vec![
+            (ErrorCodeSlot::Maintenance, EngineError::Maintenance(MaintenanceError::InvalidKey)),
+            (ErrorCodeSlot::Storage, EngineError::Storage),
+            (ErrorCodeSlot::Projection, EngineError::Projection),
+            (ErrorCodeSlot::Vector, EngineError::Vector),
+            (ErrorCodeSlot::Embedder, EngineError::Embedder),
+            (ErrorCodeSlot::EmbedderNotConfigured, EngineError::EmbedderNotConfigured),
+            (
+                ErrorCodeSlot::RerankerDevicePolicy,
+                EngineError::RerankerDevicePolicy(
+                    fathomdb_embedder::RerankerDevicePolicyError::ModelBusy,
+                ),
+            ),
+            (
+                ErrorCodeSlot::CudaPoolExhausted,
+                EngineError::CudaPoolExhausted {
+                    ordinal: 0,
+                    max_size_bytes: 1,
+                    message: "oom".into(),
+                },
+            ),
+            (
+                ErrorCodeSlot::CudaContextLost,
+                EngineError::CudaContextLost {
+                    recorded_context_id: 1,
+                    current_context_id: Some(2),
+                    driver_error: "err".into(),
+                    operation: "op".into(),
+                },
+            ),
+            (
+                ErrorCodeSlot::CudaPrivateBuildRefused,
+                EngineError::CudaPrivateBuildRefused { ordinal: 0, message: "refused".into() },
+            ),
+            (
+                ErrorCodeSlot::EmbedderRequired,
+                EngineError::EmbedderRequired(crate::embedding::EmbedderRequired {
+                    code: "FDB_EMBEDDER_REQUIRED",
+                    operation: crate::embedding::EmbeddingOperation::VectorProjection,
+                    state: crate::embedding::EmbeddingReadinessState::Blocked,
+                    remediations: vec![],
+                    documentation_url: "",
+                }),
+            ),
+            (ErrorCodeSlot::KindNotVectorIndexed, EngineError::KindNotVectorIndexed),
+            (
+                ErrorCodeSlot::EmbedderDimensionMismatch,
+                EngineError::EmbedderDimensionMismatch { expected: 384, actual: 768 },
+            ),
+            (ErrorCodeSlot::Scheduler, EngineError::Scheduler),
+            (ErrorCodeSlot::OpStore, EngineError::OpStore),
+            (ErrorCodeSlot::WriteValidation, EngineError::write_validation(Some("kind"), "empty")),
+            (ErrorCodeSlot::SchemaValidation, EngineError::SchemaValidation),
+            (
+                ErrorCodeSlot::Provenance,
+                EngineError::Provenance(crate::provenance::ProvenanceError {
+                    reason: crate::provenance::ProvenanceErrorReason::RevisionIdInvalid,
+                    field_path: "/provenance".into(),
+                }),
+            ),
+            (
+                ErrorCodeSlot::Dependency,
+                EngineError::Dependency(crate::dependency::DependencyError {
+                    reason: crate::dependency::DependencyErrorReason::DependencyIdInvalid,
+                    field_path: "/dependency".into(),
+                }),
+            ),
+            (
+                ErrorCodeSlot::DependencyClosure,
+                EngineError::DependencyClosure(crate::dependency_closure::DependencyClosureError {
+                    reason: crate::dependency_closure::DependencyClosureErrorReason::UnknownField,
+                    field_path: "/closure".into(),
+                }),
+            ),
+            (
+                ErrorCodeSlot::Actuation,
+                EngineError::Actuation(crate::actuation::ActuationError {
+                    reason: crate::actuation::ActuationErrorReason::UnknownField,
+                    field_path: "/actuation".into(),
+                }),
+            ),
+            (
+                ErrorCodeSlot::FrozenRead,
+                EngineError::FrozenRead(crate::frozen_read::FrozenReadError {
+                    reason: crate::frozen_read::FrozenReadErrorReason::TokenMalformed,
+                    field_path: "/token".into(),
+                }),
+            ),
+            (
+                ErrorCodeSlot::Page,
+                EngineError::Page(crate::pagination::PageError {
+                    reason: crate::pagination::PageErrorReason::InvalidPageLimit,
+                    field_path: "/limit".into(),
+                }),
+            ),
+            (
+                ErrorCodeSlot::ProjectionGeneration,
+                EngineError::ProjectionGeneration(
+                    crate::projection_generation::ProjectionGenerationError {
+                        reason:
+                            crate::projection_generation::ProjectionGenerationErrorReason::UnknownField,
+                        field_path: "/projection".into(),
+                    },
+                ),
+            ),
+            (
+                ErrorCodeSlot::Evidence,
+                EngineError::Evidence(crate::evidence::EvidenceErrorV1::unavailable()),
+            ),
+            (
+                ErrorCodeSlot::DependencyTrace,
+                EngineError::DependencyTrace(crate::dependency_trace::DependencyTraceErrorV1 {
+                    schema_version: 1,
+                    reason: crate::dependency_trace::DependencyTraceErrorReasonV1::UnknownField,
+                    field_path: "/trace".into(),
+                }),
+            ),
+            (
+                ErrorCodeSlot::GraphExpansion,
+                EngineError::GraphExpansion(crate::graph_expand::GraphExpansionErrorV1 {
+                    schema_version: 1,
+                    reason: crate::graph_expand::GraphExpansionErrorReasonV1::UnknownField,
+                    field_path: "/graph".into(),
+                }),
+            ),
+            (ErrorCodeSlot::Overloaded, EngineError::Overloaded),
+            (ErrorCodeSlot::Closing, EngineError::Closing),
+            (ErrorCodeSlot::Extractor, EngineError::Extractor),
+            (ErrorCodeSlot::Consolidator, EngineError::Consolidator),
+            (ErrorCodeSlot::InvalidFilter, EngineError::InvalidFilter { reason: "bad".into() }),
+            (ErrorCodeSlot::InvalidArgument, EngineError::InvalidArgument { msg: "bad".into() }),
+            (
+                ErrorCodeSlot::VectorEquivalenceMismatch,
+                EngineError::VectorEquivalenceMismatch { reason: "drift".into() },
+            ),
+            (
+                ErrorCodeSlot::IllegalTransition,
+                EngineError::IllegalTransition {
+                    from_state: crate::record_lifecycle::LifecycleState::Active,
+                    to_state: crate::record_lifecycle::LifecycleState::Pending,
+                    legal: vec![],
+                },
+            ),
+            (
+                ErrorCodeSlot::NotLifecycleAddressable,
+                EngineError::NotLifecycleAddressable { id_space: crate::identity::IdSpaceKind::Content },
+            ),
+            (
+                ErrorCodeSlot::ErasureIncomplete,
+                EngineError::ErasureIncomplete { stage: "wal_checkpoint".into(), detail: "b".into() },
+            ),
+            (
+                ErrorCodeSlot::ProjectionDestructive,
+                EngineError::ProjectionDestructive { name: "p".into(), delta: "d".into() },
+            ),
+            (ErrorCodeSlot::ScopeViolation, EngineError::ScopeViolation { detail: "s".into() }),
+            (ErrorCodeSlot::ReadOnly, EngineError::ReadOnly),
+        ];
+
         let counters = Counters::new();
-        let sample = EngineError::write_validation(Some("kind"), "empty_kind");
-        assert_eq!(ErrorCodeSlot::NAMES[sample.error_code_slot() as usize], sample.stable_code());
-        counters.record_engine_error(&sample);
-        counters.record_engine_error(&EngineError::Storage);
-        counters.record_engine_error(&EngineError::Overloaded);
-        counters.record_engine_error(&EngineError::ReadOnly);
+        let mut seen_slots = BTreeSet::new();
+        for (expected_slot, err) in &samples {
+            let slot = err.error_code_slot();
+            assert_eq!(slot, *expected_slot);
+            assert_eq!(ErrorCodeSlot::NAMES[slot as usize], err.stable_code());
+            assert!(seen_slots.insert(slot as usize));
+            counters.record_engine_error(err);
+        }
+        // All slots except operator-only `DataPlaneIntegrity` (tested when operator feature is on).
+        assert_eq!(seen_slots.len() + 1, ErrorCodeSlot::COUNT);
+        assert_eq!(
+            ErrorCodeSlot::NAMES[ErrorCodeSlot::DataPlaneIntegrity as usize],
+            "DataPlaneIntegrityError"
+        );
         let snap = counters.snapshot();
-        assert_eq!(snap.errors_by_code.get("WriteValidationError"), Some(&1));
-        assert_eq!(snap.errors_by_code.get("StorageError"), Some(&1));
-        assert_eq!(snap.errors_by_code.get("OverloadedError"), Some(&1));
-        assert_eq!(snap.errors_by_code.get("ReadOnlyError"), Some(&1));
-        assert_eq!(snap.errors_by_code.len(), 4);
+        assert_eq!(snap.errors_by_code.len(), samples.len());
+        for (_, err) in &samples {
+            assert_eq!(snap.errors_by_code.get(err.stable_code()), Some(&1));
+        }
     }
 
     proptest! {

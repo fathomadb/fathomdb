@@ -1231,32 +1231,52 @@ export function mapCandidateNativeExplanation(
     if (mapped.ceScore !== hitCeScore) invalid(`${prefix}/ceScore`);
     return mapped;
   });
-  const timingsMs: QueryTimings | undefined =
-    trace.timingsMs != null
-      ? {
-          embedWaitMs: trace.timingsMs.embedWaitMs,
-          embedComputeMs: trace.timingsMs.embedComputeMs,
-          ftsNodeMs: trace.timingsMs.ftsNodeMs,
-          ftsEdgeMs: trace.timingsMs.ftsEdgeMs,
-          vecPhase1BitMs: trace.timingsMs.vecPhase1BitMs,
-          vecPhase2F32Ms: trace.timingsMs.vecPhase2F32Ms,
-          graphArmMs: trace.timingsMs.graphArmMs,
-          fusionMs: trace.timingsMs.fusionMs,
-          rerankMs: trace.timingsMs.rerankMs,
-          snapshotWaitMs: trace.timingsMs.snapshotWaitMs,
-          totalTxMs: trace.timingsMs.totalTxMs,
-        }
-      : undefined;
-  const graphFrontier: GraphFrontierStats | undefined =
-    trace.graphFrontier != null
-      ? {
-          seedsConsidered: trace.graphFrontier.seedsConsidered,
-          seedsResolved: trace.graphFrontier.seedsResolved,
-          frontierNonempty: trace.graphFrontier.frontierNonempty,
-          graphCandidatesEmitted: trace.graphFrontier.graphCandidatesEmitted,
-          boundReached: trace.graphFrontier.boundReached,
-        }
-      : undefined;
+  const finiteMs = (candidate: unknown, path: string): number => {
+    if (typeof candidate !== "number" || !Number.isFinite(candidate) || candidate < 0) {
+      invalid(path);
+    }
+    return candidate as number;
+  };
+  let timingsMs: QueryTimings | undefined;
+  if (trace.timingsMs !== undefined && trace.timingsMs !== null) {
+    if (typeof trace.timingsMs !== "object") invalid("/trace/timingsMs");
+    timingsMs = {
+      embedWaitMs: finiteMs(trace.timingsMs.embedWaitMs, "/trace/timingsMs/embedWaitMs"),
+      embedComputeMs: finiteMs(trace.timingsMs.embedComputeMs, "/trace/timingsMs/embedComputeMs"),
+      ftsNodeMs: finiteMs(trace.timingsMs.ftsNodeMs, "/trace/timingsMs/ftsNodeMs"),
+      ftsEdgeMs: finiteMs(trace.timingsMs.ftsEdgeMs, "/trace/timingsMs/ftsEdgeMs"),
+      vecPhase1BitMs: finiteMs(trace.timingsMs.vecPhase1BitMs, "/trace/timingsMs/vecPhase1BitMs"),
+      vecPhase2F32Ms: finiteMs(trace.timingsMs.vecPhase2F32Ms, "/trace/timingsMs/vecPhase2F32Ms"),
+      graphArmMs: finiteMs(trace.timingsMs.graphArmMs, "/trace/timingsMs/graphArmMs"),
+      fusionMs: finiteMs(trace.timingsMs.fusionMs, "/trace/timingsMs/fusionMs"),
+      rerankMs: finiteMs(trace.timingsMs.rerankMs, "/trace/timingsMs/rerankMs"),
+      snapshotWaitMs: finiteMs(trace.timingsMs.snapshotWaitMs, "/trace/timingsMs/snapshotWaitMs"),
+      totalTxMs: finiteMs(trace.timingsMs.totalTxMs, "/trace/timingsMs/totalTxMs"),
+    };
+  }
+  let graphFrontier: GraphFrontierStats | undefined;
+  if (trace.graphFrontier !== undefined && trace.graphFrontier !== null) {
+    if (typeof trace.graphFrontier !== "object") invalid("/trace/graphFrontier");
+    if (typeof trace.graphFrontier.frontierNonempty !== "boolean") {
+      invalid("/trace/graphFrontier/frontierNonempty");
+    }
+    if (typeof trace.graphFrontier.boundReached !== "boolean") {
+      invalid("/trace/graphFrontier/boundReached");
+    }
+    graphFrontier = {
+      seedsConsidered: u32(
+        trace.graphFrontier.seedsConsidered,
+        "/trace/graphFrontier/seedsConsidered",
+      ),
+      seedsResolved: u32(trace.graphFrontier.seedsResolved, "/trace/graphFrontier/seedsResolved"),
+      frontierNonempty: trace.graphFrontier.frontierNonempty,
+      graphCandidatesEmitted: u32(
+        trace.graphFrontier.graphCandidatesEmitted,
+        "/trace/graphFrontier/graphCandidatesEmitted",
+      ),
+      boundReached: trace.graphFrontier.boundReached,
+    };
+  }
   return {
     trace: {
       queryChars,

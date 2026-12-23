@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -185,7 +186,7 @@ def test_metrics_snapshot_counters_errors_by_code_d01_and_explain_timings(tmp_pa
             )
         err = exc_info.value
         assert err.field == "logical_id"
-        assert isinstance(err.reason, str) and len(err.reason) > 0
+        assert err.reason == "contains_record_separator"
         assert sentinel not in str(err)
         assert err.category is ErrorCategory.CALLER
         assert err.is_retryable() is False
@@ -290,9 +291,23 @@ def test_all_50_error_classes_category_and_refinements() -> None:
     assert ErasureIncompleteError("adm", stage="physical_admission", detail="b").category is ErrorCategory.CALLER
 
 
+def test_engine_context_manager_propagates_exception_and_closes(tmp_path: Path) -> None:
+    db = str(tmp_path / "ctx-exc.sqlite")
+    captured: Engine | None = None
+    with pytest.raises(RuntimeError, match="boom"):
+        with Engine.open(db) as engine:
+            captured = engine
+            engine.write([{"kind": "note", "body": "exc", "source_id": "src:e", "logical_id": "l:e"}])
+            raise RuntimeError("boom")
+    assert captured is not None
+    with pytest.raises(ClosingError):
+        captured.metrics_snapshot()
+
+
 def test_logging_subscriber_reentry_refuses_close_and_metrics(tmp_path: Path) -> None:
     db = str(tmp_path / "reentry.sqlite")
     reentry_errors: list[Exception] = []
+    fired = threading.Event()
 
     class ReentrantHandler(logging.Handler):
         def __init__(self, eng: Engine) -> None:
@@ -304,11 +319,14 @@ def test_logging_subscriber_reentry_refuses_close_and_metrics(tmp_path: Path) ->
             if self._tried:
                 return
             self._tried = True
-            for fn in (self._eng.metrics_snapshot, self._eng.close):
-                try:
-                    fn()
-                except Exception as exc:  # noqa: BLE001
-                    reentry_errors.append(exc)
+            try:
+                for fn in (self._eng.metrics_snapshot, self._eng.close):
+                    try:
+                        fn()
+                    except Exception as exc:  # noqa: BLE001
+                        reentry_errors.append(exc)
+            finally:
+                fired.set()
 
     logger = logging.getLogger(f"fathomdb.s30.reentry.{tmp_path.name}")
     logger.setLevel(logging.DEBUG)
@@ -319,6 +337,42 @@ def test_logging_subscriber_reentry_refuses_close_and_metrics(tmp_path: Path) ->
             engine.attach_logging_subscriber(logger)
             engine.write([{"kind": "note", "body": "trigger", "source_id": "src:r", "logical_id": "l:r"}])
             engine.drain(timeout_s=5)
+            assert fired.wait(timeout=5.0), "ReentrantHandler.emit must fire within 5s"
         finally:
             logger.removeHandler(handler)
+    assert len(reentry_errors) == 2, f"expected 2 re-entry errors, got {reentry_errors!r}"
     assert all(isinstance(err, InvalidArgumentError) for err in reentry_errors)
+
+
+def test_logging_subscriber_drop_on_full_tracks_dropped_events(tmp_path: Path) -> None:
+    db = str(tmp_path / "drop-full.sqlite")
+    gate = threading.Event()
+    entered = threading.Event()
+    delivered = 0
+
+    class BlockingHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            nonlocal delivered
+            entered.set()
+            gate.wait(timeout=5.0)
+            delivered += 1
+
+    logger = logging.getLogger(f"fathomdb.s30.drop.{tmp_path.name}")
+    logger.setLevel(logging.DEBUG)
+    with Engine.open(db) as engine:
+        handler = BlockingHandler()
+        logger.addHandler(handler)
+        try:
+            engine.attach_logging_subscriber(logger)
+            # Trigger first event so consumer blocks inside emit(), then flood > 4096 events.
+            engine.write([{"kind": "note", "body": "seed", "source_id": "src:d", "logical_id": "l:seed"}])
+            assert entered.wait(timeout=5.0), "BlockingHandler must enter emit()"
+            for idx in range(2_400):
+                # Each search emits Started + Finished (2 events -> 4800 > 4096 queue capacity).
+                engine.search("seed")
+            snap = engine.metrics_snapshot()
+            assert snap.dropped_events > 0, "flooding blocked 4096-slot subscriber must record dropped_events"
+        finally:
+            gate.set()
+            logger.removeHandler(handler)
+    assert delivered > 0

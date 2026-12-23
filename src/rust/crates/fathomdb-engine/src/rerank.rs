@@ -312,13 +312,10 @@ pub fn rerank_passages(
     // A NaN or ±inf score would produce NaN blended scores and an unstable sort
     // order — surface the error early as the typed WriteValidationError at the
     // pyo3 boundary (mirroring the malformed-passage loud-fail contract).
-    for (id, _, score) in &passages {
+    for (_, _, score) in &passages {
         if !score.is_finite() {
             return Err(RerankPassagesError::WriteValidation {
-                message: format!(
-                    "rerank: non-finite score for passage id={id}: {score} \
-                     (NaN/\u{00b1}inf must not reach the normalization/sort step)"
-                ),
+                message: "rerank: non-finite passage score".to_owned(),
             });
         }
     }

@@ -747,9 +747,10 @@ class Engine:
     # valid_until` raises WriteValidationError, and so does a non-integer
     # bound (including bool) — ONE family for the whole write-validation
     # boundary (0.8.20 Slice 22, decision #18; this pair used to raise
-    # InvalidArgumentError carrying both bounds). WriteValidationError is
-    # message-less here, so the offending bounds are NOT recoverable from the
-    # error — validate the pair before calling.
+    # InvalidArgumentError carrying both bounds). WriteValidationError carries
+    # only static `field` and `reason` tokens (zero caller-value echo), so the
+    # offending bounds are NOT recoverable from the error — validate the pair
+    # before calling.
     # See `fathomdb.engine.Engine.write`.
     def write(self, batch: Iterable[Any]) -> WriteReceipt: ...
     def write_with_options(

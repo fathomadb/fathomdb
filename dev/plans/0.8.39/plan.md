@@ -79,6 +79,6 @@ Executed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.39:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 10** (`BASELINE-SECURITY-CI-AND-HYGIENE`) — Resolve Rust security advisories (serde_json, url, webpki-roots, rustix, rmcp upgrade + feature guard), harden security-audit.yml and ci.yml reruns, wire local pre-CI parity/preflight/check.sh fixes, land 0.8.39 ADRs (#110-#115), and clean bounded doc/cruft drift
+**IMMEDIATE NEXT: Slice 20** (`CROSS-RELEASE-REMEDIATION`) — Remediate all 8 items in remediation-backlog-0.8.35-0.8.38.md (EXT-P2-03, EXT-P1-03, EXT-P2-06, EXT-P2-02, FOLLOWUP-02, FOLLOWUP-03, FOLLOWUP-01, EXT-P1-02) with TDD RED->GREEN, 8-row closeout matrix, and gated <= $25 USD replacement benchmark campaign
 
-**Remaining ladder:** 10 → 20 → 30 → 40 → 50 → 52 → 53 → 55 → 60.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->
+**Remaining ladder:** 20 → 30 → 40 → 50 → 52 → 53 → 55 → 60.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->

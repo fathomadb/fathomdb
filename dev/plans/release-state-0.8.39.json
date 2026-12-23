@@ -46,11 +46,19 @@
       "short": "BASELINE-SECURITY-CI-AND-HYGIENE",
       "title": "Resolve Rust security advisories (serde_json, url, webpki-roots, rustix, rmcp upgrade + feature guard), harden security-audit.yml and ci.yml reruns, wire local pre-CI parity/preflight/check.sh fixes, land 0.8.39 ADRs (#110-#115), and clean bounded doc/cruft drift",
       "depends_on": [],
-      "status": "NOT_STARTED",
+      "status": "LANDED",
+      "sha": "5993806ba",
       "design_refs": [
         "dev/plans/0.8.39/plan.md",
         "dev/plans/0.8.39/slice-10/plan.md",
-        "dev/plans/0.8.39/prework/gate-1-rulings.md"
+        "dev/plans/0.8.39/slice-10/status.md",
+        "dev/plans/0.8.39/prework/gate-1-rulings.md",
+        "dev/adr/ADR-0.8.39-low-latency-observability-and-error-ergonomics.md",
+        "dev/adr/ADR-0.8.39-f3-property-predicate-in-and-bounded-or.md",
+        "dev/adr/ADR-0.8.39-governed-read-catalog.md",
+        "dev/adr/ADR-0.8.39-graph-neighbor-pagination-and-truthfulness.md",
+        "dev/adr/ADR-0.8.39-node-lts-window-and-cli-release-binaries.md",
+        "dev/adr/ADR-0.8.39-candle-cpu-batch-pacing-and-ort-parking.md"
       ]
     },
     {
@@ -63,6 +71,7 @@
       "status": "NOT_STARTED",
       "design_refs": [
         "dev/plans/0.8.39/plan.md",
+        "dev/plans/0.8.39/slice-20/plan.md",
         "dev/plans/0.8.39/remediation-backlog-0.8.35-0.8.38.md"
       ]
     },
@@ -77,6 +86,7 @@
       "status": "NOT_STARTED",
       "design_refs": [
         "dev/plans/0.8.39/plan.md",
+        "dev/plans/0.8.39/slice-30/plan.md",
         "dev/design/low-latency-observability.md"
       ]
     },
@@ -91,6 +101,7 @@
       "status": "NOT_STARTED",
       "design_refs": [
         "dev/plans/0.8.39/plan.md",
+        "dev/plans/0.8.39/slice-40/plan.md",
         "dev/plans/0.8.39/prework/slice-4.md"
       ]
     },
@@ -167,9 +178,10 @@
       ]
     }
   ],
-  "landed": [],
+  "landed": [
+    10
+  ],
   "remaining_ladder": [
-    10,
     20,
     30,
     40,
@@ -179,7 +191,7 @@
     55,
     60
   ],
-  "next_slice": 10,
+  "next_slice": 20,
   "decisions": {
     "ruled": [
       {

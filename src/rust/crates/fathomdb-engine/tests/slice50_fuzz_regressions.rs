@@ -429,7 +429,7 @@ fn fuzz_regression_property_predicates_numeric_and_projection_edges() {
             valid_until: None,
             properties: Some(bad_props),
         }]);
-        assert!(matches!(res, Err(EngineError::WriteValidation)));
+        assert!(matches!(res, Err(EngineError::WriteValidation { .. })));
     }
 
     // Valid extreme integer and float boundaries round-trip and compare accurately.

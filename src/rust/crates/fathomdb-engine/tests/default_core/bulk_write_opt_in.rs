@@ -127,7 +127,7 @@ fn default_write_remains_strict_for_missing_inactive_superseded_and_cross_scope_
         let err = alpha
             .write(&[node("companion-1", "must roll back"), edge(None, "rel", "n-active", "ghost")])
             .unwrap_err();
-        assert!(matches!(err, EngineError::WriteValidation), "got {err:?}");
+        assert!(matches!(err, EngineError::WriteValidation { .. }), "got {err:?}");
         assert_eq!(
             alpha
                 .query_i64_col_for_test(
@@ -141,7 +141,7 @@ fn default_write_remains_strict_for_missing_inactive_superseded_and_cross_scope_
         for bad_target in ["n-pending", "n-deleted", "n-purged", "n-superseded"] {
             let err = alpha.write(&[edge(None, "rel", "n-active", bad_target)]).unwrap_err();
             assert!(
-                matches!(err, EngineError::WriteValidation),
+                matches!(err, EngineError::WriteValidation { .. }),
                 "target {bad_target}: expected WriteValidation, got {err:?}"
             );
         }
@@ -153,7 +153,7 @@ fn default_write_remains_strict_for_missing_inactive_superseded_and_cross_scope_
         let beta = open_scoped(&path, ScopePolicy::single("beta"));
         beta.write(&[node("beta-only", "in beta")]).unwrap();
         let err = beta.write(&[edge(None, "rel", "beta-only", "n-active")]).unwrap_err();
-        assert!(matches!(err, EngineError::WriteValidation), "got {err:?}");
+        assert!(matches!(err, EngineError::WriteValidation { .. }), "got {err:?}");
         beta.close().unwrap();
     }
 }
@@ -466,7 +466,7 @@ fn bulk_non_strict_keeps_batch_invariants_and_read_only_scope_strict() {
                 &WriteOptions::bulk_non_strict(),
             )
             .unwrap_err();
-        assert!(matches!(err, EngineError::WriteValidation), "got {err:?}");
+        assert!(matches!(err, EngineError::WriteValidation { .. }), "got {err:?}");
 
         // Invalid property value (non-finite float) rolls back atomically.
         let mut bad_props = PropertyMap::new();
@@ -488,11 +488,11 @@ fn bulk_non_strict_keeps_batch_invariants_and_read_only_scope_strict() {
                 &WriteOptions::bulk_non_strict(),
             )
             .unwrap_err();
-        assert!(matches!(err, EngineError::WriteValidation), "got {err:?}");
+        assert!(matches!(err, EngineError::WriteValidation { .. }), "got {err:?}");
 
         // Empty batch rejected without advancing cursor.
         let err = engine.write_with_options(&[], &WriteOptions::bulk_non_strict()).unwrap_err();
-        assert!(matches!(err, EngineError::WriteValidation), "got {err:?}");
+        assert!(matches!(err, EngineError::WriteValidation { .. }), "got {err:?}");
 
         assert_eq!(
             engine.query_i64_col_for_test("SELECT COUNT(*) FROM canonical_edges").unwrap(),
@@ -549,7 +549,7 @@ fn write_with_options_preserves_lifecycle_instrumentation_envelope() {
             &WriteOptions::strict(),
         )
         .unwrap_err();
-    assert!(matches!(err, EngineError::WriteValidation));
+    assert!(matches!(err, EngineError::WriteValidation { .. }));
 
     let captured = capture.0.lock().unwrap().clone();
     assert!(captured.contains(&(Phase::Started, EventCategory::Writer, None)));

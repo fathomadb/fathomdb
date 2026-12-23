@@ -7,14 +7,16 @@
 
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use crate::errors::{CorruptionLocator, EngineOpenError};
+use crate::errors::{CorruptionLocator, EngineError, EngineOpenError};
+use crate::frozen_read::FrozenReadErrorReason;
+use crate::search_types::DegradationReason;
+use crate::telemetry::{CounterSnapshot, HistogramSnapshot, LatencyHistogram};
 use crate::Engine;
-
-use crate::telemetry::CounterSnapshot;
 
 /// Lifecycle phase tag.
 ///
@@ -121,12 +123,13 @@ pub struct SlowStatement {
 #[derive(Default)]
 pub(crate) struct SubscriberRegistry {
     next_id: AtomicU64,
+    subscriber_count: AtomicUsize,
     entries: Mutex<Vec<(u64, Arc<dyn Subscriber>)>>,
 }
 
 impl std::fmt::Debug for SubscriberRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let count = self.entries.lock().map(|e| e.len()).unwrap_or(0);
+        let count = self.subscriber_count.load(Ordering::Relaxed);
         f.debug_struct("SubscriberRegistry").field("subscribers", &count).finish()
     }
 }
@@ -136,10 +139,15 @@ impl SubscriberRegistry {
         Self::default()
     }
 
+    pub(crate) fn has_subscribers(&self) -> bool {
+        self.subscriber_count.load(Ordering::Relaxed) > 0
+    }
+
     pub(crate) fn attach(self: &Arc<Self>, subscriber: Arc<dyn Subscriber>) -> Subscription {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut entries) = self.entries.lock() {
             entries.push((id, subscriber));
+            self.subscriber_count.fetch_add(1, Ordering::Relaxed);
         }
         Subscription { id, registry: Arc::downgrade(self) }
     }
@@ -148,12 +156,18 @@ impl SubscriberRegistry {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut entries) = self.entries.lock() {
             entries.push((id, subscriber));
+            self.subscriber_count.fetch_add(1, Ordering::Relaxed);
         }
     }
 
     fn detach(&self, id: u64) {
         if let Ok(mut entries) = self.entries.lock() {
+            let before = entries.len();
             entries.retain(|(eid, _)| *eid != id);
+            let removed = before.saturating_sub(entries.len());
+            if removed > 0 {
+                self.subscriber_count.fetch_sub(removed, Ordering::Relaxed);
+            }
         }
     }
 
@@ -249,11 +263,281 @@ pub struct StressFailureContext {
     pub projection_state: String,
 }
 
-/// Internal cumulative counters backing [`CounterSnapshot`].
+/// Default slot capacity for [`BoundedChannelSubscriber`] (matches Python and
+/// TypeScript non-blocking subscriber channels per `ADR-0.8.39 #110`).
+pub const BOUNDED_SUBSCRIBER_CAPACITY: usize = 4096;
+
+/// Owned diagnostic message transported through [`BoundedChannelSubscriber`].
+#[derive(Debug, Clone)]
+pub enum SubscriberMessage {
+    Event(Event),
+    Profile(ProfileRecord),
+    SlowStatement(SlowStatement),
+    StressFailure(StressFailureContext),
+}
+
+/// Non-blocking bounded push-channel [`Subscriber`] (`ADR-0.8.39 #110`).
 ///
-/// Public snapshot key set is owned by `dev/design/lifecycle.md` § Public
-/// key set. Snapshotting performs only atomic loads and a map clone — it
-/// must not perturb counters (AC-004c).
+/// Enqueues owned [`SubscriberMessage`] values via `try_send` so slow or
+/// stalled downstream sinks never back-pressure reader workers or the single
+/// writer. Drops on full queue increment both the local drop counter and the
+/// shared engine-wide `dropped_events` atomic counter.
+#[derive(Debug)]
+pub struct BoundedChannelSubscriber {
+    sender: SyncSender<SubscriberMessage>,
+    dropped_local: Arc<AtomicU64>,
+    dropped_engine: Arc<AtomicU64>,
+}
+
+impl BoundedChannelSubscriber {
+    /// Create a bounded non-blocking subscriber with the default `4096`-slot
+    /// channel wired into `engine_dropped_events`.
+    #[must_use]
+    pub fn new(engine_dropped_events: Arc<AtomicU64>) -> (Arc<Self>, Receiver<SubscriberMessage>) {
+        Self::with_capacity(BOUNDED_SUBSCRIBER_CAPACITY, engine_dropped_events)
+    }
+
+    /// Create a bounded non-blocking subscriber with an explicit slot capacity.
+    #[must_use]
+    pub fn with_capacity(
+        capacity: usize,
+        engine_dropped_events: Arc<AtomicU64>,
+    ) -> (Arc<Self>, Receiver<SubscriberMessage>) {
+        let (sender, receiver) = mpsc::sync_channel(capacity.max(1));
+        let sub = Arc::new(Self {
+            sender,
+            dropped_local: Arc::new(AtomicU64::new(0)),
+            dropped_engine: engine_dropped_events,
+        });
+        (sub, receiver)
+    }
+
+    /// Total messages dropped by this subscriber due to a full channel.
+    #[must_use]
+    pub fn dropped_count(&self) -> u64 {
+        self.dropped_local.load(Ordering::Relaxed)
+    }
+
+    /// Drain messages from `receiver`, invoking `handler` inside a
+    /// [`crate::maintenance_admission::Callback`] guard so re-entrant
+    /// maintenance calls fail closed instead of deadlocking.
+    pub fn drain_with_callback(
+        receiver: Receiver<SubscriberMessage>,
+        mut handler: impl FnMut(SubscriberMessage),
+    ) {
+        while let Ok(message) = receiver.recv() {
+            let _callback = crate::maintenance_admission::Callback::enter();
+            let _ = catch_unwind(AssertUnwindSafe(|| handler(message)));
+        }
+    }
+
+    fn enqueue(&self, message: SubscriberMessage) {
+        if let Err(TrySendError::Full(_)) = self.sender.try_send(message) {
+            self.dropped_local.fetch_add(1, Ordering::Relaxed);
+            self.dropped_engine.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Subscriber for BoundedChannelSubscriber {
+    fn on_event(&self, event: &Event) {
+        self.enqueue(SubscriberMessage::Event(event.clone()));
+    }
+
+    fn on_profile(&self, record: &ProfileRecord) {
+        self.enqueue(SubscriberMessage::Profile(*record));
+    }
+
+    fn on_slow_statement(&self, signal: &SlowStatement) {
+        self.enqueue(SubscriberMessage::SlowStatement(signal.clone()));
+    }
+
+    fn on_stress_failure(&self, context: &StressFailureContext) {
+        self.enqueue(SubscriberMessage::StressFailure(context.clone()));
+    }
+}
+
+/// Fixed lock-free discriminant slots for `Counters::errors_by_code`.
+///
+/// `DataPlaneIntegrity` is reserved unconditionally so slot indices never shift
+/// across `operator` / default builds (`ADR-0.8.39 #110`).
+#[repr(usize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ErrorCodeSlot {
+    Maintenance = 0,
+    Storage,
+    Projection,
+    Vector,
+    Embedder,
+    EmbedderNotConfigured,
+    RerankerDevicePolicy,
+    CudaPoolExhausted,
+    CudaContextLost,
+    CudaPrivateBuildRefused,
+    EmbedderRequired,
+    KindNotVectorIndexed,
+    EmbedderDimensionMismatch,
+    Scheduler,
+    OpStore,
+    WriteValidation,
+    SchemaValidation,
+    Provenance,
+    Dependency,
+    DependencyClosure,
+    Actuation,
+    FrozenRead,
+    Page,
+    ProjectionGeneration,
+    Evidence,
+    DependencyTrace,
+    GraphExpansion,
+    #[allow(dead_code)]
+    DataPlaneIntegrity,
+    Overloaded,
+    Closing,
+    Extractor,
+    Consolidator,
+    InvalidFilter,
+    InvalidArgument,
+    VectorEquivalenceMismatch,
+    IllegalTransition,
+    NotLifecycleAddressable,
+    ErasureIncomplete,
+    ProjectionDestructive,
+    ScopeViolation,
+    ReadOnly,
+    Count,
+}
+
+impl ErrorCodeSlot {
+    pub(crate) const COUNT: usize = Self::Count as usize;
+
+    pub(crate) const NAMES: [&'static str; Self::COUNT] = [
+        "MaintenanceError",
+        "StorageError",
+        "ProjectionError",
+        "VectorError",
+        "EmbedderError",
+        "EmbedderNotConfiguredError",
+        "RerankerDevicePolicyError",
+        "CudaPoolExhaustedError",
+        "CudaContextLostError",
+        "CudaPrivateBuildRefusedError",
+        "EmbedderRequiredError",
+        "KindNotVectorIndexedError",
+        "EmbedderDimensionMismatchError",
+        "SchedulerError",
+        "OpStoreError",
+        "WriteValidationError",
+        "SchemaValidationError",
+        "ProvenanceError",
+        "DependencyError",
+        "DependencyClosureError",
+        "ActuationError",
+        "FrozenReadError",
+        "PageError",
+        "ProjectionGenerationError",
+        "EvidenceError",
+        "DependencyTraceError",
+        "GraphExpansionError",
+        "DataPlaneIntegrityError",
+        "OverloadedError",
+        "ClosingError",
+        "ExtractorError",
+        "ConsolidatorError",
+        "InvalidFilterError",
+        "InvalidArgumentError",
+        "VectorEquivalenceMismatchError",
+        "IllegalTransitionError",
+        "NotLifecycleAddressableError",
+        "ErasureIncompleteError",
+        "ProjectionDestructiveError",
+        "ScopeViolationError",
+        "ReadOnlyError",
+    ];
+}
+
+#[repr(usize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DegradationReasonSlot {
+    EmbedderAbsent = 0,
+    EmbedderTimeout,
+    EmbedderOverloaded,
+    Count,
+}
+
+impl DegradationReasonSlot {
+    pub(crate) const COUNT: usize = Self::Count as usize;
+
+    pub(crate) const NAMES: [&'static str; Self::COUNT] =
+        ["embedder_absent", "embedder_timeout", "embedder_overloaded"];
+
+    pub(crate) const fn from_reason(reason: DegradationReason) -> Option<Self> {
+        match reason {
+            DegradationReason::EmbedderAbsent => Some(Self::EmbedderAbsent),
+            DegradationReason::EmbedderTimeout => Some(Self::EmbedderTimeout),
+            DegradationReason::EmbedderOverloaded => Some(Self::EmbedderOverloaded),
+        }
+    }
+}
+
+#[repr(usize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ErasureStageSlot {
+    WalCheckpoint = 0,
+    TelemetryRedaction,
+    PhysicalAdmission,
+    Count,
+}
+
+impl ErasureStageSlot {
+    pub(crate) const COUNT: usize = Self::Count as usize;
+
+    pub(crate) const NAMES: [&'static str; Self::COUNT] =
+        ["wal_checkpoint", "telemetry_redaction", "physical_admission"];
+
+    pub(crate) fn from_stage(stage: &str) -> Option<Self> {
+        match stage {
+            "wal_checkpoint" => Some(Self::WalCheckpoint),
+            "telemetry_redaction" => Some(Self::TelemetryRedaction),
+            "physical_admission" => Some(Self::PhysicalAdmission),
+            _ => None,
+        }
+    }
+}
+
+/// Snapshot of extended always-on counters and latency histograms read by
+/// [`Engine::metrics_snapshot`] without perturbing any counter (`AC-004c`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ExtendedCountersSnapshot {
+    pub(crate) counters: CounterSnapshot,
+    pub(crate) degradations_by_reason: BTreeMap<String, u64>,
+    pub(crate) soft_fallback_count: u64,
+    pub(crate) rerank_fallback_count: u64,
+    pub(crate) frozen_read_state_drifted_count: u64,
+    pub(crate) projection_commit_failures: u64,
+    pub(crate) overloaded_rejections: u64,
+    pub(crate) wal_checkpoint_busy_count: u64,
+    pub(crate) incremental_vacuum_pages_reclaimed: u64,
+    pub(crate) reader_pool_busy_count: u64,
+    pub(crate) dropped_events: u64,
+    pub(crate) cuda_pool_exhausted_count: u64,
+    pub(crate) cuda_context_lost_count: u64,
+    pub(crate) erasure_incomplete_by_stage: BTreeMap<String, u64>,
+    pub(crate) actuation_idempotent_replay_count: u64,
+    pub(crate) write_commit: HistogramSnapshot,
+    pub(crate) writer_lock_wait: HistogramSnapshot,
+    pub(crate) embed_dispatch_wait: HistogramSnapshot,
+    pub(crate) reader_pool_wait: HistogramSnapshot,
+}
+
+/// Internal lock-free cumulative counters backing [`CounterSnapshot`] and
+/// [`crate::telemetry::MetricsSnapshot`].
+///
+/// Every hot-path `record_*` method performs strictly `Ordering::Relaxed`
+/// atomic increments with zero mutexes, zero heap allocations, and zero string
+/// formatting (`ADR-0.8.39 #110`). String keys are materialized strictly on
+/// snapshot pull, omitting zero-count entries (preserving `AC-004a`/`AC-004c`).
 #[derive(Debug)]
 pub(crate) struct Counters {
     queries: AtomicU64,
@@ -262,7 +546,25 @@ pub(crate) struct Counters {
     admin_ops: AtomicU64,
     cache_hit: AtomicU64,
     cache_miss: AtomicU64,
-    errors_by_code: Mutex<BTreeMap<String, u64>>,
+    errors_by_code: [AtomicU64; ErrorCodeSlot::COUNT],
+    degradations_by_reason: [AtomicU64; DegradationReasonSlot::COUNT],
+    soft_fallback_count: AtomicU64,
+    rerank_fallback_count: AtomicU64,
+    frozen_read_state_drifted_count: AtomicU64,
+    projection_commit_failures: AtomicU64,
+    overloaded_rejections: AtomicU64,
+    wal_checkpoint_busy_count: AtomicU64,
+    reader_pool_busy_count: AtomicU64,
+    cuda_pool_exhausted_count: AtomicU64,
+    cuda_context_lost_count: AtomicU64,
+    erasure_incomplete_by_stage: [AtomicU64; ErasureStageSlot::COUNT],
+    actuation_idempotent_replay_count: AtomicU64,
+    dropped_events: Arc<AtomicU64>,
+    incremental_vacuum_pages_reclaimed: AtomicU64,
+    write_commit_hist: LatencyHistogram,
+    writer_lock_wait_hist: LatencyHistogram,
+    embed_dispatch_wait_hist: LatencyHistogram,
+    reader_pool_wait_hist: LatencyHistogram,
 }
 
 impl Counters {
@@ -274,8 +576,30 @@ impl Counters {
             admin_ops: AtomicU64::new(0),
             cache_hit: AtomicU64::new(0),
             cache_miss: AtomicU64::new(0),
-            errors_by_code: Mutex::new(BTreeMap::new()),
+            errors_by_code: std::array::from_fn(|_| AtomicU64::new(0)),
+            degradations_by_reason: std::array::from_fn(|_| AtomicU64::new(0)),
+            soft_fallback_count: AtomicU64::new(0),
+            rerank_fallback_count: AtomicU64::new(0),
+            frozen_read_state_drifted_count: AtomicU64::new(0),
+            projection_commit_failures: AtomicU64::new(0),
+            overloaded_rejections: AtomicU64::new(0),
+            wal_checkpoint_busy_count: AtomicU64::new(0),
+            reader_pool_busy_count: AtomicU64::new(0),
+            cuda_pool_exhausted_count: AtomicU64::new(0),
+            cuda_context_lost_count: AtomicU64::new(0),
+            erasure_incomplete_by_stage: std::array::from_fn(|_| AtomicU64::new(0)),
+            actuation_idempotent_replay_count: AtomicU64::new(0),
+            dropped_events: Arc::new(AtomicU64::new(0)),
+            incremental_vacuum_pages_reclaimed: AtomicU64::new(0),
+            write_commit_hist: LatencyHistogram::new(),
+            writer_lock_wait_hist: LatencyHistogram::new(),
+            embed_dispatch_wait_hist: LatencyHistogram::new(),
+            reader_pool_wait_hist: LatencyHistogram::new(),
         }
+    }
+
+    pub(crate) fn dropped_events_counter(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.dropped_events)
     }
 
     pub(crate) fn record_write(&self, rows: u64) {
@@ -291,10 +615,98 @@ impl Counters {
         self.admin_ops.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub(crate) fn record_error(&self, code: &str) {
-        if let Ok(mut map) = self.errors_by_code.lock() {
-            *map.entry(code.to_string()).or_insert(0) += 1;
+    pub(crate) fn record_error(&self, slot: ErrorCodeSlot) {
+        self.errors_by_code[slot as usize].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Record an [`EngineError`] in `errors_by_code` plus any specialized
+    /// domain counter (`cuda_pool_exhausted_count`, `cuda_context_lost_count`,
+    /// `erasure_incomplete_by_stage`, `frozen_read_state_drifted_count`) once.
+    pub(crate) fn record_engine_error(&self, err: &EngineError) {
+        self.record_error(err.error_code_slot());
+        match err {
+            EngineError::CudaPoolExhausted { .. } => self.record_cuda_pool_exhausted(),
+            EngineError::CudaContextLost { .. } => self.record_cuda_context_lost(),
+            EngineError::ErasureIncomplete { stage, .. } => self.record_erasure_incomplete(stage),
+            EngineError::FrozenRead(fe) if fe.reason == FrozenReadErrorReason::StateDrifted => {
+                self.record_frozen_read_state_drifted();
+            }
+            _ => {}
         }
+    }
+
+    pub(crate) fn record_degradation(&self, reason: DegradationReason) {
+        if let Some(slot) = DegradationReasonSlot::from_reason(reason) {
+            self.degradations_by_reason[slot as usize].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn record_soft_fallback(&self) {
+        self.soft_fallback_count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_rerank_fallback(&self) {
+        self.rerank_fallback_count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_frozen_read_state_drifted(&self) {
+        self.frozen_read_state_drifted_count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_projection_commit_failure(&self) {
+        self.projection_commit_failures.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_overloaded_rejection(&self) {
+        self.overloaded_rejections.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_wal_checkpoint_busy(&self) {
+        self.wal_checkpoint_busy_count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_reader_pool_busy(&self) {
+        self.reader_pool_busy_count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_cuda_pool_exhausted(&self) {
+        self.cuda_pool_exhausted_count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_cuda_context_lost(&self) {
+        self.cuda_context_lost_count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_erasure_incomplete(&self, stage: &str) {
+        if let Some(slot) = ErasureStageSlot::from_stage(stage) {
+            self.erasure_incomplete_by_stage[slot as usize].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn record_actuation_idempotent_replay(&self) {
+        self.actuation_idempotent_replay_count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_incremental_vacuum_pages(&self, pages: u64) {
+        if pages > 0 {
+            self.incremental_vacuum_pages_reclaimed.fetch_add(pages, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn record_write_commit_duration(&self, duration: Duration) {
+        self.write_commit_hist.record_duration(duration);
+    }
+
+    pub(crate) fn record_writer_lock_wait_duration(&self, duration: Duration) {
+        self.writer_lock_wait_hist.record_duration(duration);
+    }
+
+    pub(crate) fn record_embed_dispatch_wait_duration(&self, duration: Duration) {
+        self.embed_dispatch_wait_hist.record_duration(duration);
+    }
+
+    pub(crate) fn record_reader_pool_wait_duration(&self, duration: Duration) {
+        self.reader_pool_wait_hist.record_duration(duration);
     }
 
     #[allow(dead_code)]
@@ -308,8 +720,13 @@ impl Counters {
     }
 
     pub(crate) fn snapshot(&self) -> CounterSnapshot {
-        // Treat poisoned lock as zero-error snapshot — prefer non-perturbing read over panic.
-        let errors_by_code = self.errors_by_code.lock().map(|map| map.clone()).unwrap_or_default();
+        let mut errors_by_code = BTreeMap::new();
+        for (idx, atomic) in self.errors_by_code.iter().enumerate() {
+            let count = atomic.load(Ordering::Relaxed);
+            if count > 0 {
+                errors_by_code.insert(ErrorCodeSlot::NAMES[idx].to_owned(), count);
+            }
+        }
         CounterSnapshot {
             queries: self.queries.load(Ordering::Relaxed),
             writes: self.writes.load(Ordering::Relaxed),
@@ -318,6 +735,50 @@ impl Counters {
             admin_ops: self.admin_ops.load(Ordering::Relaxed),
             cache_hit: self.cache_hit.load(Ordering::Relaxed),
             cache_miss: self.cache_miss.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(crate) fn extended_snapshot(&self) -> ExtendedCountersSnapshot {
+        let mut degradations_by_reason = BTreeMap::new();
+        for (idx, atomic) in self.degradations_by_reason.iter().enumerate() {
+            let count = atomic.load(Ordering::Relaxed);
+            if count > 0 {
+                degradations_by_reason.insert(DegradationReasonSlot::NAMES[idx].to_owned(), count);
+            }
+        }
+        let mut erasure_incomplete_by_stage = BTreeMap::new();
+        for (idx, atomic) in self.erasure_incomplete_by_stage.iter().enumerate() {
+            let count = atomic.load(Ordering::Relaxed);
+            if count > 0 {
+                erasure_incomplete_by_stage.insert(ErasureStageSlot::NAMES[idx].to_owned(), count);
+            }
+        }
+        ExtendedCountersSnapshot {
+            counters: self.snapshot(),
+            degradations_by_reason,
+            soft_fallback_count: self.soft_fallback_count.load(Ordering::Relaxed),
+            rerank_fallback_count: self.rerank_fallback_count.load(Ordering::Relaxed),
+            frozen_read_state_drifted_count: self
+                .frozen_read_state_drifted_count
+                .load(Ordering::Relaxed),
+            projection_commit_failures: self.projection_commit_failures.load(Ordering::Relaxed),
+            overloaded_rejections: self.overloaded_rejections.load(Ordering::Relaxed),
+            wal_checkpoint_busy_count: self.wal_checkpoint_busy_count.load(Ordering::Relaxed),
+            incremental_vacuum_pages_reclaimed: self
+                .incremental_vacuum_pages_reclaimed
+                .load(Ordering::Relaxed),
+            reader_pool_busy_count: self.reader_pool_busy_count.load(Ordering::Relaxed),
+            dropped_events: self.dropped_events.load(Ordering::Relaxed),
+            cuda_pool_exhausted_count: self.cuda_pool_exhausted_count.load(Ordering::Relaxed),
+            cuda_context_lost_count: self.cuda_context_lost_count.load(Ordering::Relaxed),
+            erasure_incomplete_by_stage,
+            actuation_idempotent_replay_count: self
+                .actuation_idempotent_replay_count
+                .load(Ordering::Relaxed),
+            write_commit: self.write_commit_hist.snapshot(),
+            writer_lock_wait: self.writer_lock_wait_hist.snapshot(),
+            embed_dispatch_wait: self.embed_dispatch_wait_hist.snapshot(),
+            reader_pool_wait: self.reader_pool_wait_hist.snapshot(),
         }
     }
 }

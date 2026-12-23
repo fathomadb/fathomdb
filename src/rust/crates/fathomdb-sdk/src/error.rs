@@ -263,6 +263,40 @@ impl Error {
             }
         }
     }
+
+    /// Programmatic error category (`ADR-0.8.39 #110`) with deterministic
+    /// instance-level refinements for `FrozenRead`, `Maintenance`, and
+    /// `ErasureIncomplete`.
+    #[must_use]
+    pub fn category(&self) -> ErrorCategory {
+        match self {
+            Self::Engine(EngineError::FrozenRead(fe)) => {
+                if fe.reason == fathomdb_engine::FrozenReadErrorReason::StateDrifted {
+                    ErrorCategory::Transient
+                } else {
+                    ErrorCategory::Caller
+                }
+            }
+            Self::Engine(EngineError::Maintenance(me)) => match me {
+                fathomdb_engine::MaintenanceError::MaintenanceBusy => ErrorCategory::Transient,
+                fathomdb_engine::MaintenanceError::Capacity => ErrorCategory::Capacity,
+                _ => ErrorCategory::Caller,
+            },
+            Self::Engine(EngineError::ErasureIncomplete { stage, .. }) => match stage.as_str() {
+                "wal_checkpoint" | "telemetry_redaction" => ErrorCategory::Transient,
+                _ => ErrorCategory::Caller,
+            },
+            Self::Sdk { kind: ErrorKind::ErasureIncomplete, .. } => ErrorCategory::Caller,
+            _ => self.kind().category(),
+        }
+    }
+
+    /// Whether retrying the operation may succeed (`category` is
+    /// [`ErrorCategory::Transient`] or [`ErrorCategory::Capacity`]).
+    #[must_use]
+    pub fn is_retryable(&self) -> bool {
+        self.category().is_retryable()
+    }
 }
 
 // Mirrors `engine_error_to_py` in `fathomdb-py/src/errors.rs`.
@@ -285,7 +319,7 @@ fn engine_kind(error: &EngineError) -> ErrorKind {
         EngineError::EmbedderDimensionMismatch { .. } => ErrorKind::EmbedderDimensionMismatch,
         EngineError::Scheduler => ErrorKind::Scheduler,
         EngineError::OpStore => ErrorKind::OpStore,
-        EngineError::WriteValidation => ErrorKind::WriteValidation,
+        EngineError::WriteValidation { .. } => ErrorKind::WriteValidation,
         EngineError::SchemaValidation => ErrorKind::SchemaValidation,
         EngineError::Provenance(_) => ErrorKind::Provenance,
         EngineError::Dependency(_) => ErrorKind::Dependency,
@@ -474,7 +508,104 @@ error_kinds! {
     ReadOnly => "ReadOnlyError",
 }
 
+/// Closed four-variant programmatic error category shared across Rust, Python,
+/// and TypeScript SDKs (`ADR-0.8.39 #110`).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ErrorCategory {
+    Transient,
+    Caller,
+    Capacity,
+    Fatal,
+}
+
+impl ErrorCategory {
+    /// Stable lowercase wire label matching Python (`ErrorCategory.value`) and
+    /// TypeScript (`ErrorCategory`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Transient => "transient",
+            Self::Caller => "caller",
+            Self::Capacity => "capacity",
+            Self::Fatal => "fatal",
+        }
+    }
+
+    /// `true` iff this category is retryable (`Transient` or `Capacity`).
+    #[must_use]
+    pub const fn is_retryable(self) -> bool {
+        matches!(self, Self::Transient | Self::Capacity)
+    }
+}
+
 impl ErrorKind {
+    /// Default class-level programmatic category across all `50` shared error
+    /// classes (`ADR-0.8.39 #110`).
+    #[must_use]
+    pub const fn category(self) -> ErrorCategory {
+        match self {
+            // Capacity (2)
+            Self::Overloaded | Self::CudaPoolExhausted => ErrorCategory::Capacity,
+            // Transient (3)
+            Self::DatabaseLocked | Self::ErasureIncomplete | Self::Scheduler => {
+                ErrorCategory::Transient
+            }
+            // Caller (29)
+            Self::RuntimeConfiguration
+            | Self::KindNotVectorIndexed
+            | Self::EmbedDevicePolicy
+            | Self::RerankerDevicePolicy
+            | Self::EmbedderNotConfigured
+            | Self::EmbedderRequired
+            | Self::OpStore
+            | Self::WriteValidation
+            | Self::SchemaValidation
+            | Self::Provenance
+            | Self::Dependency
+            | Self::DependencyClosure
+            | Self::Actuation
+            | Self::DatabaseNotFound
+            | Self::EmbedderIdentityMismatch
+            | Self::EmbedderDimensionMismatch
+            | Self::InvalidFilter
+            | Self::FrozenRead
+            | Self::Evidence
+            | Self::Page
+            | Self::DependencyTrace
+            | Self::GraphExpansion
+            | Self::InvalidArgument
+            | Self::IllegalTransition
+            | Self::NotLifecycleAddressable
+            | Self::Maintenance
+            | Self::ProjectionDestructive
+            | Self::ScopeViolation
+            | Self::ReadOnly => ErrorCategory::Caller,
+            // Fatal (16)
+            Self::Engine
+            | Self::Storage
+            | Self::Projection
+            | Self::ProjectionGeneration
+            | Self::Vector
+            | Self::Embedder
+            | Self::Closing
+            | Self::Corruption
+            | Self::IncompatibleSchemaVersion
+            | Self::Migration
+            | Self::Extractor
+            | Self::Consolidator
+            | Self::VectorEquivalenceMismatch
+            | Self::VectorVerification
+            | Self::CudaContextLost
+            | Self::CudaPrivateBuildRefused => ErrorCategory::Fatal,
+        }
+    }
+
+    /// Class-level default retryability (`self.category().is_retryable()`).
+    #[must_use]
+    pub const fn is_retryable(self) -> bool {
+        self.category().is_retryable()
+    }
+
     /// The intermediate class this kind derives from, if any: `Embedder` for
     /// the embedder-policy family and the CUDA pool kinds, `Vector` for
     /// `KindNotVectorIndexed`.

@@ -469,7 +469,9 @@ pub(crate) fn try_rerank_observed(
 #[cfg(any(feature = "default-reranker", test, feature = "test-hooks"))]
 pub(super) fn observed_error(error: CeObservationError) -> EngineError {
     match error {
-        CeObservationError::InvalidOutput => EngineError::WriteValidation,
+        CeObservationError::InvalidOutput => {
+            EngineError::write_validation(Some("ce_output"), "invalid_output")
+        }
         CeObservationError::Request(msg) => EngineError::InvalidArgument { msg },
         CeObservationError::Reranker(error) => EngineError::from(error),
     }

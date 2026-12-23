@@ -327,14 +327,14 @@ fn tc34_unsatisfiable_window_is_a_typed_refusal() {
     // Strictly inverted.
     let inverted = engine.write(&[node_win("BAD", "inverted", Some(2000), Some(1000))]);
     assert!(
-        matches!(inverted, Err(EngineError::WriteValidation)),
+        matches!(inverted, Err(EngineError::WriteValidation { .. })),
         "an inverted window must be a typed WriteValidation refusal, got {inverted:?}"
     );
 
     // Empty (from == until) — half-open, so this matches nothing either.
     let empty = engine.write(&[node_win("BAD", "empty", Some(1500), Some(1500))]);
     assert!(
-        matches!(empty, Err(EngineError::WriteValidation)),
+        matches!(empty, Err(EngineError::WriteValidation { .. })),
         "an empty half-open window must be a typed refusal, got {empty:?}"
     );
 
@@ -368,7 +368,7 @@ fn tc34_unsatisfiable_window_rejects_the_whole_batch() {
 
     let result = engine
         .write(&[node("GOOD", "well formed"), node_win("BAD", "inverted", Some(2000), Some(1000))]);
-    assert!(matches!(result, Err(EngineError::WriteValidation)));
+    assert!(matches!(result, Err(EngineError::WriteValidation { .. })));
 
     engine.close().expect("close");
     assert_eq!(row_count(&path, "GOOD"), 0, "batch rejection must not commit the sibling row");

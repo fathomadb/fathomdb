@@ -235,6 +235,9 @@ pub use fathomdb_engine::{
 pub use fathomdb_engine::{BackupReport, CompactReport};
 pub use fathomdb_engine::{EndpointValidationMode, WriteOptions};
 pub use fathomdb_engine::{EngineStatus, WalReplicationMode, DEFAULT_WAL_WARNING_THRESHOLD_BYTES};
+pub use fathomdb_engine::{
+    GraphFrontierStats, HistogramSnapshot, MetricsSnapshot, ModelDeviceState, QueryTimings,
+};
 pub use fathomdb_engine::{ScopePolicy, ScopePolicyError, MAX_READ_SCOPES, MAX_SCOPE_TOKEN_BYTES};
 
 // The operator-seam report types (`dev/interfaces/rust.md` § 2b) — CLI-only,

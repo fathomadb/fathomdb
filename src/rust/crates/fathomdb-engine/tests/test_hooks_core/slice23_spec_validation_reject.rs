@@ -152,9 +152,8 @@ fn an_fts_sub_object_without_the_searchable_role_is_rejected() {
             "R-20-SV (HITL 2026-07-24, plan §11 item 4): an `fts` sub-object without the \
              `searchable` role is an INVALID SPEC and must be REJECTED, not accepted-inert",
         );
-    assert_eq!(
-        err,
-        EngineError::WriteValidation,
+    assert!(
+        matches!(err, EngineError::WriteValidation { .. }),
         "decision #18 settles the write-SHAPE boundary on ONE family; this is a shape reject"
     );
 
@@ -172,7 +171,7 @@ fn a_vector_sub_object_without_the_searchable_role_is_rejected() {
     let err = engine
         .configure_projections(&[spec("status", &[ProjectionRole::Filterable], false, true)], &[])
         .expect_err("a `vector` sub-object without the `searchable` role is an invalid spec");
-    assert_eq!(err, EngineError::WriteValidation);
+    assert!(matches!(err, EngineError::WriteValidation { .. }));
 
     opened.engine.close().unwrap();
 }
@@ -201,7 +200,10 @@ fn the_reject_is_keyed_on_searchable_alone_not_on_the_other_roles() {
                     "{label} with fts={fts} vector={vector} declares a sub-target of a \
                      `searchable` projection that does not exist"
                 ));
-            assert_eq!(err, EngineError::WriteValidation, "{label} fts={fts} vector={vector}");
+            assert!(
+                matches!(err, EngineError::WriteValidation { .. }),
+                "{label} fts={fts} vector={vector}"
+            );
         }
     }
 
@@ -282,7 +284,7 @@ fn a_rejected_spec_makes_the_whole_request_a_total_no_op() {
             &[fathomdb_engine::ProjectionTarget::node("summary")],
         )
         .expect_err("the invalid second spec rejects the request");
-    assert_eq!(err, EngineError::WriteValidation);
+    assert!(matches!(err, EngineError::WriteValidation { .. }));
 
     assert_eq!(
         registry_rows(&path),
@@ -367,15 +369,15 @@ fn name_rejections_keep_invalid_argument_while_the_shape_reject_is_write_validat
     );
 
     // …and the shape reject, in the same function, in the same session.
-    assert_eq!(
+    assert!(matches!(
         engine
             .configure_projections(
                 &[spec("status", &[ProjectionRole::Filterable], false, true)],
                 &[]
             )
             .expect_err("the shape reject"),
-        EngineError::WriteValidation,
-    );
+        EngineError::WriteValidation { .. }
+    ));
 
     opened.engine.close().unwrap();
 }
@@ -445,9 +447,8 @@ fn a_legacy_registry_row_reads_back_verbatim_but_no_longer_re_applies() {
     let err = engine
         .configure_projections(&back, &[])
         .expect_err("re-applying the legacy shape now raises");
-    assert_eq!(
-        err,
-        EngineError::WriteValidation,
+    assert!(
+        matches!(err, EngineError::WriteValidation { .. }),
         "BREAKING, by design: for the legacy fts/vector-without-`searchable` population the \
          read.projections -> configure_projections round-trip no longer closes. Add the \
          `searchable` role or drop the sub-object"

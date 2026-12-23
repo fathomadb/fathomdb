@@ -950,7 +950,20 @@ impl Engine {
     /// redaction and successful WAL truncation. The standing SQLite
     /// `secure_delete=ON` zeroes freed ordinary/shadow pages; it does not by itself
     /// remove retained FTS terms. Durable root debt fences mutation until complete.
+    fn observe_erasure_result<T>(&self, result: Result<T, EngineError>) -> Result<T, EngineError> {
+        if let Err(EngineError::ErasureIncomplete { stage, .. }) = &result {
+            self.counters.record_erasure_incomplete(stage);
+        }
+        result
+    }
+
     pub fn purge(&self, logical_id: &str) -> Result<(), EngineError> {
+        let _span = tracing::debug_span!(target: "fathomdb::erasure", "purge").entered();
+        let result = self.purge_impl(logical_id);
+        self.observe_erasure_result(result)
+    }
+
+    fn purge_impl(&self, logical_id: &str) -> Result<(), EngineError> {
         self.require_writable()?;
         let _operation = self.ensure_open()?;
         let write_scope = self.scope_predicate().require_write_scope("purge")?.to_string();
@@ -1372,6 +1385,7 @@ impl Engine {
     /// reserved `source_id`; [`EngineError::ErasureIncomplete`] if the erasure
     /// could not be completed at rest (see [`Engine::complete_erasure_at_rest`]).
     pub fn erase_source(&self, source_id: &str) -> Result<ExciseReport, EngineError> {
+        let _span = tracing::debug_span!(target: "fathomdb::erasure", "erase_source").entered();
         self.require_writable()?;
         let _operation = self.ensure_open()?;
         let write_scope = self.scope_predicate().require_write_scope("erase_source")?.to_string();
@@ -1379,7 +1393,8 @@ impl Engine {
         // Construct-to-validate: reuse the newtype's rule rather than restating
         // it, so the erasure boundary and the write boundary cannot drift.
         let _validated = SourceId::new(source_id)?;
-        self.erase_source_shared("erase_source", Some(&write_scope), source_id)
+        let result = self.erase_source_shared("erase_source", Some(&write_scope), source_id);
+        self.observe_erasure_result(result)
     }
 
     /// Governed batch erasure verb — deletes every canonical row attributable
@@ -1402,6 +1417,12 @@ impl Engine {
     /// batch exceeds `MAX_TARGET_CURSORS` (`stage == "physical_admission"`) or
     /// physical completion at rest could not finish.
     pub fn erase_sources(&self, source_ids: &[&str]) -> Result<ExciseReport, EngineError> {
+        let _span = tracing::debug_span!(
+            target: "fathomdb::erasure",
+            "erase_sources",
+            count = source_ids.len()
+        )
+        .entered();
         self.require_writable()?;
         let _operation = self.ensure_open()?;
         let write_scope = self.scope_predicate().require_write_scope("erase_sources")?.to_string();
@@ -1414,7 +1435,9 @@ impl Engine {
         unique_ids.dedup();
         // Bound distinct source_ids alongside affected cursors so denied_sources
         // in RootDebt stays bounded by MAX_TARGET_CURSORS even on 0-row cohorts.
-        physical_erasure::check_target_cursor_count(unique_ids.len())?;
+        if let Err(err) = physical_erasure::check_target_cursor_count(unique_ids.len()) {
+            return self.observe_erasure_result(Err(err));
+        }
         if unique_ids.is_empty() {
             return Ok(ExciseReport {
                 source_ref: String::new(),
@@ -1425,10 +1448,13 @@ impl Engine {
             });
         }
         if unique_ids.len() == 1 {
-            return self.erase_source_shared("erase_source", Some(&write_scope), unique_ids[0]);
+            let result =
+                self.erase_source_shared("erase_source", Some(&write_scope), unique_ids[0]);
+            return self.observe_erasure_result(result);
         }
         let batch_ref = batch_source_ref(&unique_ids);
-        self.erase_sources_shared(&write_scope, &unique_ids, &batch_ref)
+        let result = self.erase_sources_shared(&write_scope, &unique_ids, &batch_ref);
+        self.observe_erasure_result(result)
     }
 
     fn erase_sources_shared(
@@ -1530,9 +1556,13 @@ impl Engine {
         self.require_autonomous_erasure()?;
         if source_id.is_empty() {
             let _operation = self.ensure_open()?;
-            return Err(EngineError::WriteValidation);
+            return Err(EngineError::write_validation(
+                Some("source_id"),
+                "invalid_erasure_selector",
+            ));
         }
-        self.erase_source_shared("excise_source", None, source_id)
+        let result = self.erase_source_shared("excise_source", None, source_id);
+        self.observe_erasure_result(result)
     }
 
     /// The single erasure implementation behind [`Engine::erase_source`] and
@@ -2617,7 +2647,10 @@ impl Engine {
         self.require_writable()?;
         let _operation = self.ensure_open()?;
         if collection.is_empty() || record_key.is_empty() {
-            return Err(EngineError::WriteValidation);
+            return Err(EngineError::write_validation(
+                Some("selector"),
+                "invalid_erasure_selector",
+            ));
         }
         // 0.8.20 Slice 5 fix-3 (codex §9 round-3 P1) — the engine's own erasure
         // bookkeeping is not caller data and is not excisable. See

@@ -292,7 +292,7 @@ pub(crate) fn engine_error_code(err: &EngineError) -> &'static str {
         EngineError::EmbedderDimensionMismatch { .. } => "EmbedderDimensionMismatchError",
         EngineError::Scheduler => "SchedulerError",
         EngineError::OpStore => "OpStoreError",
-        EngineError::WriteValidation => "WriteValidationError",
+        EngineError::WriteValidation { .. } => "WriteValidationError",
         EngineError::Provenance(_) => "ProvenanceError",
         EngineError::Dependency(_) => "DependencyError",
         EngineError::DependencyClosure(_) => "DependencyClosureError",

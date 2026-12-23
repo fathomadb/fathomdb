@@ -2596,6 +2596,14 @@ impl Engine {
                 .map_err(|_| EngineOpenError::Io {
                     message: "could not validate stored-head coverage token".into(),
                 })?;
+                let counters = Arc::new(lifecycle::Counters::new());
+                embed_dispatch
+                    .attach_metrics_sink(Arc::clone(&counters)
+                        as Arc<dyn crate::embed_dispatch::DispatchMetricsSink>);
+                let mean_device = telemetry::ModelDeviceState::from_embedder_resolution(
+                    report.embedder_device_resolution.as_ref(),
+                    runtime_embedder.is_some(),
+                );
                 let projection_runtime = ProjectionRuntime::new(
                     canonical_path.clone(),
                     scheduler_embedder,
@@ -2603,6 +2611,7 @@ impl Engine {
                     embedder_identity.clone(),
                     report.embedder_mean_vec_pinned,
                     Arc::clone(&subscribers),
+                    Arc::clone(&counters),
                     Arc::clone(&wal_attribution),
                     resolved_config.clone(),
                     #[cfg(any(test, feature = "test-hooks"))]
@@ -2714,8 +2723,10 @@ impl Engine {
                             status_cache,
                             #[cfg(any(test, feature = "test-hooks"))]
                             Arc::clone(&managed_connections),
-                        ),
-                        counters: lifecycle::Counters::new(),
+                        )
+                        .with_counters(Arc::clone(&counters)),
+                        counters,
+                        mean_device,
                         subscribers,
                         profiling_enabled,
                         slow_threshold_ms,
@@ -3307,12 +3318,17 @@ impl Engine {
         #[cfg(not(test))]
         let profile_contexts = raw_profile_contexts;
 
+        let counters = Arc::new(lifecycle::Counters::new());
+        embed_dispatch.attach_metrics_sink(
+            Arc::clone(&counters) as Arc<dyn crate::embed_dispatch::DispatchMetricsSink>
+        );
         let projection_runtime = ProjectionRuntime::readonly_inert(
             canonical_path.clone(),
             Arc::clone(&embed_dispatch),
             embedder_identity.clone(),
             runtime_embedder.is_some(),
             Arc::clone(&subscribers),
+            Arc::clone(&counters),
             Arc::clone(&wal_attribution),
             resolved_config.clone(),
             #[cfg(any(test, feature = "test-hooks"))]
@@ -3366,6 +3382,10 @@ impl Engine {
                 && fathomdb_embedder::reranker_locally_ready();
         }
 
+        let mean_device = telemetry::ModelDeviceState::from_embedder_resolution(
+            report.embedder_device_resolution.as_ref(),
+            runtime_embedder.is_some(),
+        );
         let reader_scope = resolved_config.scope_policy.predicate();
         let provenance_row_cap = resolved_config.provenance_row_cap;
         let opened = OpenedEngine {
@@ -3413,8 +3433,10 @@ impl Engine {
                     status_cache,
                     #[cfg(any(test, feature = "test-hooks"))]
                     Arc::clone(&managed_connections),
-                ),
-                counters: lifecycle::Counters::new(),
+                )
+                .with_counters(Arc::clone(&counters)),
+                counters,
+                mean_device,
                 subscribers,
                 profiling_enabled,
                 slow_threshold_ms,

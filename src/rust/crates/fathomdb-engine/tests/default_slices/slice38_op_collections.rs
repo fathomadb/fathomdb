@@ -97,7 +97,7 @@ fn slice38_read_operational_collections_sorted_and_kind_conflict_refused() {
         ])
         .expect_err("append_only_log -> latest_state conflict must fail");
     assert!(
-        matches!(err_log_to_state, EngineError::WriteValidation),
+        matches!(err_log_to_state, EngineError::WriteValidation { .. }),
         "expected WriteValidation, got {err_log_to_state:?}"
     );
     // Zero mutation from atomic refusal: neither `untouched_new` nor `alpha_log` changed.
@@ -115,7 +115,7 @@ fn slice38_read_operational_collections_sorted_and_kind_conflict_refused() {
         .write(&[admin_schema("zeta_state", "append_only_log", r#"{}"#, r#"{}"#)])
         .expect_err("latest_state -> append_only_log conflict must fail");
     assert!(
-        matches!(err_state_to_log, EngineError::WriteValidation),
+        matches!(err_state_to_log, EngineError::WriteValidation { .. }),
         "expected WriteValidation, got {err_state_to_log:?}"
     );
     assert_eq!(
@@ -135,7 +135,7 @@ fn slice38_read_operational_collections_sorted_and_kind_conflict_refused() {
         ])
         .expect_err("same-batch kind conflict must fail");
     assert!(
-        matches!(err_same_batch, EngineError::WriteValidation),
+        matches!(err_same_batch, EngineError::WriteValidation { .. }),
         "expected WriteValidation for same-batch conflict, got {err_same_batch:?}"
     );
     assert_eq!(

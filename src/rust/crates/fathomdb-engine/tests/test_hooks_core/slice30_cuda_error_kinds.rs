@@ -236,10 +236,10 @@ fn rerank_passages_error_converts_a_reranker_error_to_the_typed_engine_variant()
         EngineError::from(error),
         EngineError::CudaPoolExhausted { ordinal: 0, max_size_bytes: 1, message: "m".to_owned() }
     );
-    assert_eq!(
+    assert!(matches!(
         EngineError::from(RerankPassagesError::WriteValidation { message: "w".to_owned() }),
-        EngineError::WriteValidation
-    );
+        EngineError::WriteValidation { .. }
+    ));
 }
 
 fn open_armed(

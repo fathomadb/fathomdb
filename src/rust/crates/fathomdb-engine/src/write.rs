@@ -139,12 +139,9 @@ pub enum PreparedWrite {
         /// default read could ever return. A ONE-SIDED window is never empty and is
         /// never refused, however extreme its single bound.
         ///
-        /// **BREAKING (0.8.20 Slice 22, decision #18).** This refusal used to be
-        /// [`EngineError::InvalidArgument`] NAMING both bounds. It is now the
-        /// message-less `WriteValidation` unit variant — the one family the
-        /// taxonomy of record assigns to a malformed submitted write SHAPE — so
-        /// **the offending bounds are no longer carried in the error**. A caller
-        /// that parsed them out must validate the pair before calling.
+        /// **0.8.39 Slice 30 (`ADR #110`):** Refuses inverted windows with
+        /// static-only zero-echo `EngineError::WriteValidation { field: Some("valid_from"), reason: "inverted_validity_window" }`
+        /// (never echoing caller-supplied bounds).
         valid_until: Option<i64>,
         /// Optional typed scalar properties stored outside `body`.
         properties: Option<PropertyMap>,
@@ -263,7 +260,7 @@ impl Engine {
     ) -> Result<(), EngineError> {
         self.require_writable()?;
         if !importance.is_finite() || !(0.0..=1.0).contains(&importance) {
-            return Err(EngineError::WriteValidation);
+            return Err(EngineError::write_validation(Some("importance"), "out_of_range"));
         }
         let _operation = self.ensure_open()?;
         let write_scope =
@@ -312,6 +309,9 @@ impl Engine {
         batch: &[PreparedWrite],
         options: &WriteOptions,
     ) -> Result<WriteReceipt, EngineError> {
+        let _span =
+            tracing::debug_span!(target: "fathomdb::write", "write", batch_len = batch.len())
+                .entered();
         self.require_writable()?;
         let _operation = self.ensure_open()?;
         let category = if batch_is_admin(batch) {
@@ -325,6 +325,7 @@ impl Engine {
         self.detect_slow(started, category);
         match outcome {
             Ok(receipt) => {
+                self.counters.record_write_commit_duration(started.elapsed());
                 let rows = u64::try_from(batch.len()).unwrap_or(u64::MAX);
                 if batch_is_admin(batch) {
                     self.counters.record_admin();
@@ -336,7 +337,7 @@ impl Engine {
             }
             Err(err) => {
                 let code = err.stable_code();
-                self.counters.record_error(code);
+                self.counters.record_engine_error(&err);
                 // AC-003d: capture-ordinal < raise-ordinal — Failed and Error
                 // events both fire before the EngineError returns to the caller.
                 self.emit_event(lifecycle::Phase::Failed, category, Some(code));
@@ -529,7 +530,7 @@ impl Engine {
         let write_scope = self.scope_predicate().require_write_scope("write")?.to_string();
 
         if batch.is_empty() {
-            return Err(EngineError::WriteValidation);
+            return Err(EngineError::write_validation(Some("batch"), "empty_batch"));
         }
 
         let _metric_scope = physical_metrics::scope(&self.physical_maintenance.metrics);
@@ -537,7 +538,19 @@ impl Engine {
         let _turn = self.physical_maintenance.writer_turn()?;
         drop(turn_wait);
         let writer_wait = physical_metrics::stage("foreground_writer_wait");
-        let mut connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
+        let mut connection = match self.connection.try_lock() {
+            Ok(guard) => {
+                self.counters.record_writer_lock_wait_duration(Duration::ZERO);
+                guard
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let wait_started = Instant::now();
+                let guard = self.connection.lock().map_err(|_| EngineError::Storage)?;
+                self.counters.record_writer_lock_wait_duration(wait_started.elapsed());
+                guard
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => return Err(EngineError::Storage),
+        };
         drop(writer_wait);
         let _writer_hold = physical_metrics::stage("foreground_writer_hold");
         let connection = connection.as_mut().ok_or(EngineError::Closing)?;

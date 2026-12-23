@@ -203,12 +203,12 @@ fn declare_legacy_filterable_vector(
     name: &str,
 ) -> fathomdb_engine::ProjectionDelta {
     // Front door, pinned shut.
-    assert_eq!(
+    assert!(matches!(
         engine.configure_projections(&[filterable_vector_spec(name)], &[]).expect_err(
             "R-20-SV: a `vector` sub-object without `searchable` is now an invalid spec"
         ),
-        fathomdb_engine::EngineError::WriteValidation,
-    );
+        fathomdb_engine::EngineError::WriteValidation { .. }
+    ));
     // Valid half through the verb — this is what builds the EAV projection.
     let delta = engine
         .configure_projections(&[filterable_only_spec(name)], &[])
@@ -619,15 +619,15 @@ fn demoting_a_searchable_vector_projection_to_filterable_un_enrols_the_kind() {
     // would have persisted in the same call. Splitting them is STRICTER: the
     // surviving legacy sub-object must not resurrect the arm afterwards either,
     // which is asserted below.
-    assert_eq!(
+    assert!(matches!(
         engine
             .configure_projections(
                 &[filterable_vector_spec("summary")],
                 &[fathomdb_engine::ProjectionTarget::node("summary")],
             )
             .expect_err("R-20-SV: the demoted shape is no longer a valid spec"),
-        fathomdb_engine::EngineError::WriteValidation,
-    );
+        fathomdb_engine::EngineError::WriteValidation { .. }
+    ));
     let delta = engine
         .configure_projections(
             &[filterable_only_spec("summary")],
@@ -825,12 +825,12 @@ fn a_filterable_vector_declaration_round_trips_verbatim_without_an_embedder() {
     // so the legacy population's operators are not left to discover it. The
     // idempotent re-apply that used to diff to a no-op RAISES, because the spec
     // it would re-apply is the invalid one…
-    assert_eq!(
+    assert!(matches!(
         engine
             .configure_projections(std::slice::from_ref(&spec), &[])
             .expect_err("re-applying the legacy shape now raises"),
-        fathomdb_engine::EngineError::WriteValidation,
-    );
+        fathomdb_engine::EngineError::WriteValidation { .. }
+    ));
     // …and re-declaring only its VALID half is a DESTRUCTIVE change (it removes
     // the stored `vector` sub-object), so it is refused too. A legacy row has
     // exactly two remedies: ADD the `searchable` role (non-destructive), or name

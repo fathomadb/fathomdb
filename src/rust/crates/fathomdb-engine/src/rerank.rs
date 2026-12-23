@@ -268,7 +268,9 @@ impl std::error::Error for RerankPassagesError {}
 impl From<RerankPassagesError> for EngineError {
     fn from(error: RerankPassagesError) -> Self {
         match error {
-            RerankPassagesError::WriteValidation { .. } => Self::WriteValidation,
+            RerankPassagesError::WriteValidation { .. } => {
+                Self::write_validation(Some("passages"), "invalid_output")
+            }
             RerankPassagesError::Reranker(error) => Self::from(error),
         }
     }

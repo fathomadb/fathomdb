@@ -210,14 +210,14 @@ fn nested_composite_terminal_rejects_write_and_backfill_atomically() {
         false,
     );
     engine.configure_projections(std::slice::from_ref(&spec), &[]).unwrap();
-    assert_eq!(
+    assert!(matches!(
         engine.write(&[node(
             "object",
             "slice45:object",
             r#"{"attributes":{"core:deadline":{"value":{"not":"scalar"}}}}"#,
         )]),
-        Err(EngineError::WriteValidation)
-    );
+        Err(EngineError::WriteValidation { .. })
+    ));
     assert!(eav_values(&path, "value").is_empty());
 
     let backfill_path = db_path(&dir, "backfill_composite");
@@ -230,10 +230,10 @@ fn nested_composite_terminal_rejects_write_and_backfill_atomically() {
             r#"{"attributes":{"core:deadline":{"value":[]}}}"#,
         )])
         .unwrap();
-    assert_eq!(
+    assert!(matches!(
         backfill.engine.configure_projections(&[spec], &[]),
-        Err(EngineError::WriteValidation)
-    );
+        Err(EngineError::WriteValidation { .. })
+    ));
     assert!(backfill.engine.read_projections().unwrap().is_empty());
 
     let searchable_backfill_path = db_path(&dir, "searchable_backfill_composite");
@@ -252,11 +252,11 @@ fn nested_composite_terminal_rejects_write_and_backfill_atomically() {
         &[ProjectionRole::Searchable],
         true,
     );
-    assert_eq!(
-        searchable_backfill
-            .engine
-            .configure_projections(&[searchable_only], &[]),
-        Err(EngineError::WriteValidation),
+    assert!(
+        matches!(
+            searchable_backfill.engine.configure_projections(&[searchable_only], &[]),
+            Err(EngineError::WriteValidation { .. })
+        ),
         "a nested composite terminal is invalid regardless of whether the projection also wants EAV"
     );
     assert!(searchable_backfill.engine.read_projections().unwrap().is_empty());
@@ -490,10 +490,10 @@ fn promoting_a_preexisting_composite_nested_source_is_rejected() {
             &[],
         )
         .unwrap();
-    assert_eq!(
+    assert!(matches!(
         engine.transition("pending", LifecycleState::Active, None),
-        Err(EngineError::WriteValidation)
-    );
+        Err(EngineError::WriteValidation { .. })
+    ));
 }
 
 proptest! {

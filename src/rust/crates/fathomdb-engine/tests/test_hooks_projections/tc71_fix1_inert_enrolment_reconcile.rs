@@ -153,12 +153,12 @@ fn filterable_vector_spec(name: &str) -> ProjectionSpec {
 // Uses `Engine::set_legacy_projection_vector_declared_for_test`, a debug-build-only hook.
 #[cfg(debug_assertions)]
 fn declare_inert_filterable_vector_for_test(engine: &Engine, name: &str) {
-    assert_eq!(
+    assert!(matches!(
         engine.configure_projections(&[filterable_vector_spec(name)], &[]).expect_err(
             "R-20-SV: a `vector` sub-object without `searchable` is now an invalid spec"
         ),
-        fathomdb_engine::EngineError::WriteValidation,
-    );
+        fathomdb_engine::EngineError::WriteValidation { .. }
+    ));
     engine
         .configure_projections(&[filterable_only_spec(name)], &[])
         .expect("the `filterable` half is still a valid declaration");

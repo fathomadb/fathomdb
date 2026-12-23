@@ -485,6 +485,19 @@ impl CandleTinyBertReranker {
         Self::from_weights(&weights, &resolution)
     }
 
+    pub(crate) fn device_for_metrics(&self) -> crate::module_models::ModuleModelDevice {
+        match self.device.location() {
+            candle_core::DeviceLocation::Cuda { gpu_id } => {
+                crate::module_models::ModuleModelDevice::Cuda(
+                    u32::try_from(gpu_id).unwrap_or(u32::MAX),
+                )
+            }
+            candle_core::DeviceLocation::Cpu | candle_core::DeviceLocation::Metal { .. } => {
+                crate::module_models::ModuleModelDevice::Cpu
+            }
+        }
+    }
+
     fn from_weights(
         w: &LoadedWeights,
         resolution: &RerankerDeviceResolution,

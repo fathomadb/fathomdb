@@ -870,7 +870,10 @@ fn validate_projection_source_backfill(
         if nested_projection_terminal_is_composite(conn, &body, name, stored)
             .map_err(|_| EngineError::Storage)?
         {
-            return Err(EngineError::WriteValidation);
+            return Err(EngineError::write_validation(
+                Some("projections"),
+                "invalid_projection_spec",
+            ));
         }
     }
     Ok(())
@@ -949,7 +952,10 @@ fn validate_nested_projection_sources_for_body_in_registry(
         if nested_projection_terminal_is_composite(conn, body, name, stored)
             .map_err(|_| EngineError::Storage)?
         {
-            return Err(EngineError::WriteValidation);
+            return Err(EngineError::write_validation(
+                Some("projections"),
+                "invalid_projection_spec",
+            ));
         }
     }
     Ok(())
@@ -2013,7 +2019,10 @@ fn apply_projection_config(
     let mut seen_spec_keys: BTreeSet<(PropertyEntityClass, &str)> = BTreeSet::new();
     for spec in specs {
         if spec.vector.as_ref().is_some_and(|vector| vector.embedder.is_some()) {
-            return Err(EngineError::WriteValidation);
+            return Err(EngineError::write_validation(
+                Some("projections"),
+                "invalid_projection_spec",
+            ));
         }
         if !is_valid_attribute_name(&spec.name) {
             return Err(EngineError::InvalidArgument {
@@ -2088,21 +2097,26 @@ fn apply_projection_config(
     // ("Validation boundary") states that split; keeping the two loops apart keeps
     // the split visible in the code and this change one-line-reversible.
     //
-    // KNOWN COST (TC-95/TC-98, HITL-deferred): `WriteValidation` is a UNIT
-    // variant, so this refusal cannot name WHICH spec in `specs` was invalid —
-    // strictly worse than the name rejections above. Recorded, not worked around.
+    // `ADR-0.8.39 #110`: `WriteValidation` carries static zero-echo `(field, reason)`
+    // diagnostics without echoing caller-supplied spec names.
     for spec in specs {
         if spec.entity_class == PropertyEntityClass::Edge
             && (spec.roles.contains(&ProjectionRole::Searchable)
                 || spec.roles.contains(&ProjectionRole::Rankable)
                 || spec.source.is_some())
         {
-            return Err(EngineError::WriteValidation);
+            return Err(EngineError::write_validation(
+                Some("projections"),
+                "edge_role_unsupported",
+            ));
         }
         if !spec.roles.contains(&ProjectionRole::Searchable)
             && (spec.fts.is_some() || spec.vector.is_some())
         {
-            return Err(EngineError::WriteValidation);
+            return Err(EngineError::write_validation(
+                Some("projections"),
+                "invalid_projection_spec",
+            ));
         }
         if let Some(kinds) = spec.vector.as_ref().and_then(|vector| vector.kinds.as_ref()) {
             for kind in kinds {
@@ -2111,7 +2125,10 @@ fn apply_projection_config(
                     || kind.contains('\x1e')
                     || kind == "edge_fact"
                 {
-                    return Err(EngineError::WriteValidation);
+                    return Err(EngineError::write_validation(
+                        Some("projections"),
+                        "invalid_projection_spec",
+                    ));
                 }
             }
         }

@@ -242,7 +242,7 @@ impl Engine {
         validate_snippet(snippet)?;
         graph_options.validate()?;
         if query.trim().is_empty() || query.as_bytes().contains(&0) {
-            return Err(EngineError::WriteValidation);
+            return Err(EngineError::write_validation(Some("query"), "empty_or_whitespace"));
         }
         let mut result = self
             .search_inner_with_frozen_binding_expansion_ce(
@@ -433,7 +433,7 @@ impl Engine {
         let graph_options = request.graph_arm_options();
         graph_options.validate()?;
         if request.query.trim().is_empty() || request.query.as_bytes().contains(&0) {
-            return Err(EngineError::WriteValidation);
+            return Err(EngineError::write_validation(Some("query"), "empty_or_whitespace"));
         }
         let canonical_query_vector =
             request.query_vector.as_ref().map(CanonicalQueryVector::validate).transpose()?;
@@ -494,10 +494,15 @@ impl Engine {
             Err(SearchReaderError::RerankerDevicePolicy(error)) => {
                 return Err(EngineError::from(error));
             }
-            Err(SearchReaderError::FrozenRead(_)) => {
-                return Err(EngineError::Evidence(EvidenceErrorV1::unavailable()))
+            Err(SearchReaderError::FrozenRead(error)) => {
+                if error.reason == crate::frozen_read::FrozenReadErrorReason::StateDrifted {
+                    self.counters.record_frozen_read_state_drifted();
+                }
+                return Err(EngineError::Evidence(EvidenceErrorV1::unavailable()));
             }
-            Err(SearchReaderError::WriteValidation) => return Err(EngineError::WriteValidation),
+            Err(SearchReaderError::WriteValidation { field, reason }) => {
+                return Err(EngineError::WriteValidation { field, reason });
+            }
             Err(SearchReaderError::InvalidArgument(msg)) => {
                 return Err(EngineError::InvalidArgument { msg });
             }
@@ -978,7 +983,7 @@ impl Engine {
         let _operation = self.ensure_open()?;
         let is_frozen = frozen_binding.is_some();
         if !is_frozen && (query.trim().is_empty() || query.as_bytes().contains(&0)) {
-            return Err(EngineError::WriteValidation);
+            return Err(EngineError::write_validation(Some("query"), "empty_or_whitespace"));
         }
         let precomputed_query_vector =
             precomputed_query_vector.map(CanonicalQueryVector::validate).transpose()?;
@@ -1044,7 +1049,9 @@ impl Engine {
         // mirrors the write path: identity must be MC-required AND a
         // mean_vec must be pinned. NoopEmbedder collapses to
         // `query_vector_bin == query_vector` until EU-5b.
+        let stage_clock = crate::search_types::StageClock::new(explain);
         let mut degradations = Vec::new();
+        let embed_mark = stage_clock.start();
         let query_vector = if is_frozen || collapse.is_some() || precomputed_query_vector.is_some()
         {
             None
@@ -1056,6 +1063,7 @@ impl Engine {
             phase.success();
             vector
         };
+        let outer_embed_ms = crate::search_types::StageClock::elapsed_ms(embed_mark);
         let frozen_query_runtime = (is_frozen || collapse.is_some()).then(|| {
             Box::new(FrozenQueryRuntime::new(
                 Arc::clone(&self.embed_dispatch),
@@ -1117,6 +1125,7 @@ impl Engine {
             .with_precomputed_query_vector(precomputed_query_vector),
             response_tx,
         );
+        let snapshot_mark = stage_clock.start();
         let search_result = {
             #[cfg(any(test, feature = "slice30-observer"))]
             let phase = crate::slice30_observer::span("reader_wait");
@@ -1128,6 +1137,7 @@ impl Engine {
             phase.success();
             result
         };
+        let snapshot_roundtrip_ms = crate::search_types::StageClock::elapsed_ms(snapshot_mark);
         #[cfg(any(test, feature = "slice30-observer"))]
         let response_phase = crate::slice30_observer::span("final_response");
         let (
@@ -1155,10 +1165,15 @@ impl Engine {
                 return Err(EngineError::from(error));
             }
             Err(SearchReaderError::FrozenRead(error)) => {
-                return Err(EngineError::FrozenRead(error));
+                if error.reason == crate::frozen_read::FrozenReadErrorReason::StateDrifted {
+                    self.counters.record_frozen_read_state_drifted();
+                }
+                let err = EngineError::FrozenRead(error);
+                self.counters.record_engine_error(&err);
+                return Err(err);
             }
-            Err(SearchReaderError::WriteValidation) => {
-                return Err(EngineError::WriteValidation);
+            Err(SearchReaderError::WriteValidation { field, reason }) => {
+                return Err(EngineError::WriteValidation { field, reason });
             }
             Err(SearchReaderError::InvalidArgument(msg)) => {
                 return Err(EngineError::InvalidArgument { msg });
@@ -1172,18 +1187,34 @@ impl Engine {
         // Exactly one side embeds the query: this function when not frozen, the
         // reader when frozen.
         degradations.extend(frozen_degradations);
+        for deg in &degradations {
+            self.counters.record_degradation(deg.reason);
+        }
+        if soft_fallback.is_some() {
+            self.counters.record_soft_fallback();
+        }
+        if rerank_depth > 0
+            && !results.is_empty()
+            && !results.iter().any(|hit| hit.ce_score.is_some())
+        {
+            self.counters.record_rerank_fallback();
+        }
         if let Some(expanded) = expanded.as_mut() {
             expanded.degradations.clone_from(&degradations);
         }
 
         // The worker (`read_search_in_tx`) has no embedder identity; fill the
-        // trace's `embedder_id` here, where `self.runtime_embedder_identity` is in
-        // scope. Only on the explain path (`explanation` is `Some`).
+        // trace's `embedder_id` and outer timings here, where
+        // `self.runtime_embedder_identity` is in scope. Only on the explain path.
         let explanation = explanation.map(|mut exp| {
             if exp.trace.embedder_id.is_empty() {
                 let id = &self.runtime_embedder_identity;
                 exp.trace.embedder_id =
                     format!("{}@{} (dim={})", id.name, id.revision, id.dimension);
+            }
+            if let Some(timings) = exp.trace.timings_ms.as_mut() {
+                timings.embed_compute_ms += outer_embed_ms;
+                timings.snapshot_wait_ms = (snapshot_roundtrip_ms - timings.total_tx_ms).max(0.0);
             }
             exp
         });
@@ -1879,7 +1910,7 @@ impl Engine {
         }
         let _operation = self.ensure_open()?;
         if query.trim().is_empty() {
-            return Err(EngineError::WriteValidation);
+            return Err(EngineError::write_validation(Some("query"), "empty_or_whitespace"));
         }
         let compiled = {
             #[cfg(any(test, feature = "slice30-observer"))]
@@ -1940,8 +1971,8 @@ impl Engine {
             Err(SearchReaderError::FrozenRead(error)) => {
                 return Err(EngineError::FrozenRead(error));
             }
-            Err(SearchReaderError::WriteValidation) => {
-                return Err(EngineError::WriteValidation);
+            Err(SearchReaderError::WriteValidation { field, reason }) => {
+                return Err(EngineError::WriteValidation { field, reason });
             }
             Err(SearchReaderError::InvalidArgument(msg)) => {
                 return Err(EngineError::InvalidArgument { msg });
@@ -2024,7 +2055,7 @@ impl Engine {
         }
         let _operation = self.ensure_open()?;
         if query.trim().is_empty() {
-            return Err(EngineError::WriteValidation);
+            return Err(EngineError::write_validation(Some("query"), "empty_or_whitespace"));
         }
 
         let (response_tx, response_rx) = mpsc::sync_channel(1);
@@ -2048,7 +2079,9 @@ impl Engine {
             }
             Err(SearchReaderError::RerankerDevicePolicy(error)) => Err(EngineError::from(error)),
             Err(SearchReaderError::FrozenRead(error)) => Err(EngineError::FrozenRead(error)),
-            Err(SearchReaderError::WriteValidation) => Err(EngineError::WriteValidation),
+            Err(SearchReaderError::WriteValidation { field, reason }) => {
+                Err(EngineError::WriteValidation { field, reason })
+            }
             Err(SearchReaderError::InvalidArgument(msg)) => {
                 Err(EngineError::InvalidArgument { msg })
             }
@@ -2114,9 +2147,23 @@ impl Engine {
         collapse: Option<crate::collapse::CollapseOptions>,
         precomputed_query_vector: Option<&QueryVectorInput>,
     ) -> Result<SearchResult, EngineError> {
+        let _span = tracing::debug_span!(
+            target: "fathomdb::search",
+            "search",
+            explain,
+            use_graph_arm,
+            limit
+        )
+        .entered();
         let _operation = self.ensure_open()?;
         self.emit_event(lifecycle::Phase::Started, lifecycle::EventCategory::Search, None);
-        let started = Instant::now();
+        let started = if self.subscribers.has_subscribers()
+            || self.profiling_enabled.load(Ordering::Relaxed)
+        {
+            Some(Instant::now())
+        } else {
+            None
+        };
         let outcome = self
             .search_inner_with_frozen_binding_expansion_ce(
                 query,
@@ -2137,7 +2184,9 @@ impl Engine {
                 precomputed_query_vector,
             )
             .map(|(result, _stats, _expanded)| result);
-        self.detect_slow(started, lifecycle::EventCategory::Search);
+        if let Some(started) = started {
+            self.detect_slow(started, lifecycle::EventCategory::Search);
+        }
         match outcome {
             Ok(mut result) => {
                 self.counters.record_query();
@@ -2147,7 +2196,7 @@ impl Engine {
             }
             Err(err) => {
                 let code = err.stable_code();
-                self.counters.record_error(code);
+                self.counters.record_engine_error(&err);
                 self.emit_event(
                     lifecycle::Phase::Failed,
                     lifecycle::EventCategory::Search,

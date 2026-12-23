@@ -22,7 +22,7 @@ fn engine_error_runtime_variants_exist() {
         EngineError::Embedder,
         EngineError::Scheduler,
         EngineError::OpStore,
-        EngineError::WriteValidation,
+        EngineError::write_validation(Some("kind"), "empty_kind"),
         EngineError::SchemaValidation,
         EngineError::Overloaded,
         EngineError::Closing,
@@ -186,7 +186,13 @@ fn search_rejects_empty_query_via_write_validation_variant() {
     let dir = TempDir::new().unwrap();
     let opened = Engine::open(dir.path().join("rewrite.sqlite")).expect("engine should open");
     let err = opened.engine.search("").expect_err("empty query must be rejected");
-    assert_eq!(err, EngineError::WriteValidation);
+    assert!(
+        matches!(
+            err,
+            EngineError::WriteValidation { field: Some("query"), reason: "empty_or_whitespace" }
+        ),
+        "expected static WriteValidation for empty query, got {err:?}"
+    );
 }
 
 #[test]
@@ -289,9 +295,8 @@ fn write_validation_boundary_is_exactly_one_error_family() {
 
     for (label, result) in rejections {
         let err = result.expect_err(&format!("{label} must be refused"));
-        assert_eq!(
-            err,
-            EngineError::WriteValidation,
+        assert!(
+            matches!(err, EngineError::WriteValidation { .. }),
             "decision #18: `{label}` must be WriteValidation, the ONE write-validation \
              family — got {err:?}"
         );
@@ -350,9 +355,11 @@ fn invalid_argument_survives_and_still_carries_a_message() {
         EngineError::InvalidArgument { msg } => assert!(!msg.is_empty()),
         other => panic!("expected InvalidArgument, got {other:?}"),
     }
-    // The contrast decision #18 accepts: WriteValidation is message-less.
-    assert!(
-        !EngineError::WriteValidation.to_string().contains("valid_from"),
-        "WriteValidation is a unit variant and carries no caller-supplied detail"
-    );
+    // ADR-0.8.39 #110: WriteValidation carries static-only (field, reason) metadata
+    // and never echoes caller-supplied values.
+    let wv = EngineError::write_validation(Some("valid_from"), "invalid_validity_window");
+    let wv_rendered = wv.to_string();
+    assert!(wv_rendered.contains("valid_from"));
+    assert!(wv_rendered.contains("invalid_validity_window"));
+    assert!(!wv_rendered.contains("SENTINEL_SECRET_VALUE_99"));
 }

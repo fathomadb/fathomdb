@@ -1371,14 +1371,18 @@ fn a_changed_registry_row_reports_its_deferral_even_when_already_deferred() {
     // 0.8.20 Slice 23 — the mutation this test used to make (`rankable` →
     // `rankable + vector`) is now an INVALID SPEC, and its refusal is what makes
     // the `unchanged = true` lie unconstructible. Asserted, not assumed.
-    assert_eq!(
-        engine
-            .configure_projections(
-                &[spec("importance", &[ProjectionRole::Rankable], false, true)],
-                &[]
-            )
-            .expect_err("R-20-SV: a `vector` sub-object without `searchable` is an invalid spec"),
-        fathomdb_engine::EngineError::WriteValidation,
+    assert!(
+        matches!(
+            engine
+                .configure_projections(
+                    &[spec("importance", &[ProjectionRole::Rankable], false, true)],
+                    &[]
+                )
+                .expect_err(
+                    "R-20-SV: a `vector` sub-object without `searchable` is an invalid spec"
+                ),
+            fathomdb_engine::EngineError::WriteValidation { .. }
+        ),
         "every deferred-ONLY mutation needs roles ⊆ {{Rankable}} and a change in fts/vector, so \
          the reject makes the whole class unconstructible through the verb"
     );

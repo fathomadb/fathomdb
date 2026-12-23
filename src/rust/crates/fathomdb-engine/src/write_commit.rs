@@ -1744,7 +1744,11 @@ pub(crate) fn apply_batch_in_transaction(
                     .query_row([name], |row| row.get(0))
                     .optional()?;
                 if existing_kind.as_deref().is_some_and(|existing| existing != kind.as_str()) {
-                    return Err(EngineError::WriteValidation.into());
+                    return Err(EngineError::write_validation(
+                        Some("admin_schema.kind"),
+                        "kind_mismatch",
+                    )
+                    .into());
                 }
                 tx.prepare_cached(
                     "INSERT INTO operational_collections(
@@ -1985,7 +1989,10 @@ fn validate_strict_batch_edge_endpoints(
             )?
         };
         if count as usize != chunk.len() {
-            return Err(CommitBatchError::Engine(EngineError::WriteValidation));
+            return Err(CommitBatchError::Engine(EngineError::write_validation(
+                Some("edges"),
+                "dangling_endpoint",
+            )));
         }
     }
     Ok(())
@@ -2378,7 +2385,13 @@ mod tests {
             let strict_err = validate_strict_batch_edge_endpoints(connection, "", &[edge])
                 .expect_err("Dangling edge must be rejected with WriteValidation");
             assert!(
-                matches!(strict_err, CommitBatchError::Engine(EngineError::WriteValidation)),
+                matches!(
+                    strict_err,
+                    CommitBatchError::Engine(EngineError::WriteValidation {
+                        field: Some("edges"),
+                        reason: "dangling_endpoint",
+                    })
+                ),
                 "expected CommitBatchError::Engine(WriteValidation), got {strict_err:?}"
             );
             assert!(

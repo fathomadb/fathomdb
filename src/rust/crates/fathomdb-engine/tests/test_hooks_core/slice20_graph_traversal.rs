@@ -663,7 +663,7 @@ fn write_rejects_logical_id_containing_record_separator() {
         properties: None,
     }]);
     assert!(
-        matches!(result, Err(EngineError::WriteValidation)),
+        matches!(result, Err(EngineError::WriteValidation { .. })),
         "logical_id containing 0x1E must be rejected; got {result:?}"
     );
 
@@ -691,7 +691,7 @@ fn write_rejects_edge_endpoint_containing_record_separator() {
         properties: None,
     }]);
     assert!(
-        matches!(result, Err(EngineError::WriteValidation)),
+        matches!(result, Err(EngineError::WriteValidation { .. })),
         "edge to containing 0x1E must be rejected; got {result:?}"
     );
 

@@ -219,7 +219,8 @@ pub(crate) fn properties_to_json_value(
     validate_property_map(map)?;
     let mut obj = serde_json::Map::new();
     for (k, v) in map {
-        let json_val = property_value_to_json(v).ok_or(EngineError::WriteValidation)?;
+        let json_val = property_value_to_json(v)
+            .ok_or(EngineError::write_validation(Some("properties"), "invalid_property_value"))?;
         obj.insert(k.clone(), json_val);
     }
     Ok(serde_json::Value::Object(obj))
@@ -248,14 +249,20 @@ pub(crate) fn decode_properties_value(
 pub(crate) fn validate_property_map(map: &PropertyMap) -> Result<(), EngineError> {
     for (key, value) in map {
         if !is_valid_property_key(key) {
-            return Err(EngineError::WriteValidation);
+            return Err(EngineError::write_validation(Some("properties"), "invalid_property_key"));
         }
         match value {
             PropertyValue::String(s) if !is_valid_property_string(s) => {
-                return Err(EngineError::WriteValidation);
+                return Err(EngineError::write_validation(
+                    Some("properties"),
+                    "invalid_property_value",
+                ));
             }
             PropertyValue::Float(f) if !f.is_finite() => {
-                return Err(EngineError::WriteValidation);
+                return Err(EngineError::write_validation(
+                    Some("properties"),
+                    "invalid_property_value",
+                ));
             }
             PropertyValue::String(_)
             | PropertyValue::Int(_)
@@ -277,7 +284,9 @@ pub(crate) fn encode_properties_json(
         return Ok(None);
     }
     let json_val = properties_to_json_value(map)?;
-    serde_json::to_string(&json_val).map(Some).map_err(|_| EngineError::WriteValidation)
+    serde_json::to_string(&json_val)
+        .map(Some)
+        .map_err(|_| EngineError::write_validation(Some("properties"), "invalid_property_map"))
 }
 
 /// Decode a stored canonical JSON property object into `Option<PropertyMap>`.
@@ -571,9 +580,11 @@ mod tests {
         ] {
             let mut m = PropertyMap::new();
             m.insert(bad_key.into(), bad_val);
-            assert_eq!(
-                validate_property_map(&m),
-                Err(EngineError::WriteValidation),
+            assert!(
+                matches!(
+                    validate_property_map(&m),
+                    Err(EngineError::WriteValidation { field: Some("properties"), .. })
+                ),
                 "expected WriteValidation for key={bad_key:?}"
             );
         }
@@ -970,7 +981,11 @@ mod tests {
                 map.insert("valid".into(), PropertyValue::String(bad.clone()));
                 PropertyPredicate { key: "valid".into(), op: PropertyComparisonOp::Eq, value: PropertyValue::String(bad) }
             };
-            prop_assert_eq!(validate_property_map(&map), Err(EngineError::WriteValidation));
+            let is_write_validation = matches!(
+                validate_property_map(&map),
+                Err(EngineError::WriteValidation { field: Some("properties"), .. })
+            );
+            prop_assert!(is_write_validation);
             let pred_res = validate_property_predicate(&pred);
             prop_assert!(
                 matches!(pred_res, Err(EngineError::InvalidFilter { .. })),

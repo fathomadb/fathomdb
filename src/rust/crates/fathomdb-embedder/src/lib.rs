@@ -19,6 +19,10 @@
 
 #[doc(hidden)]
 pub mod module_models;
+#[doc(hidden)]
+pub use module_models::{
+    model_runtime_snapshot, tegra_pool_bytes, ModuleModelDevice, ModuleModelRuntimeSnapshot,
+};
 
 use std::path::PathBuf;
 

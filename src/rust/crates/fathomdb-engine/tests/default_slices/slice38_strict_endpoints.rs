@@ -170,7 +170,7 @@ fn assert_atomic_rejection_on_empty_store(name: &str, batch: Vec<PreparedWrite>)
             .write(&batch)
             .expect_err("strict write must reject batch with dangling/inactive edge endpoint");
         assert!(
-            matches!(err, EngineError::WriteValidation),
+            matches!(err, EngineError::WriteValidation { .. }),
             "case `{name}` expected EngineError::WriteValidation, got {err:?}"
         );
         opened.engine.close().expect("close");
@@ -290,7 +290,10 @@ fn strict_write_rejects_existing_pending_and_transitioned_deleted_and_superseded
                     edge("rel", "A", "B", Some("E_INACTIVE"), Some("edge rollback witness")),
                 ])
                 .expect_err("must reject edge to non-active endpoint");
-            assert!(matches!(err, EngineError::WriteValidation), "case `{case_name}` got {err:?}");
+            assert!(
+                matches!(err, EngineError::WriteValidation { .. }),
+                "case `{case_name}` got {err:?}"
+            );
             opened.engine.close().expect("close after rejected write");
         }
 
@@ -343,7 +346,7 @@ fn strict_write_rejects_existing_pending_and_transitioned_deleted_and_superseded
                 edge("rel", "A", "S", Some("E_SUP"), Some("edge witness")),
             ])
             .expect_err("must reject edge to superseded-only endpoint");
-        assert!(matches!(err, EngineError::WriteValidation), "got {err:?}");
+        assert!(matches!(err, EngineError::WriteValidation { .. }), "got {err:?}");
         opened.engine.close().expect("close");
     }
     assert_eq!(snapshot_counts(&path), baseline);
@@ -404,7 +407,7 @@ fn strict_write_preserves_syntactic_and_provenance_validation_precedence() {
         .engine
         .write(&[edge("", "MISSING_A", "MISSING_B", None, None)])
         .expect_err("empty kind must fail");
-    assert!(matches!(err, EngineError::WriteValidation));
+    assert!(matches!(err, EngineError::WriteValidation { .. }));
 
     // 2. Provenance failure (SourceRevisionMissing) on a ProvenancedEdge with dangling endpoints
     // must still fail with EngineError::Provenance, NOT WriteValidation.
@@ -560,7 +563,7 @@ fn actuate_preserves_deferred_simulation_for_edge_before_node_and_refused_dangli
     assert_eq!(ok_receipt.outcome, ActuationOutcomeV1::Committed);
 
     // 2. Dangling [PutDerivedEdge] returns ActuationOutcomeV1::Refused { ReferenceUnavailable }
-    // with exact index and path (NOT Err(EngineError::WriteValidation)), and idempotent replay.
+    // with exact index and path (NOT Err(EngineError::WriteValidation { .. })), and idempotent replay.
     let dangling = ActuationBatchV1::new(
         "op-dangling",
         vec![ActuationOperationV1::PutDerivedEdge(derived_edge(
@@ -701,7 +704,7 @@ fn ingest_with_extractor_rejects_unlisted_and_deactivated_endpoints_atomically()
         .engine
         .ingest_with_extractor(&unlisted_refs, &docs2)
         .expect_err("unlisted endpoint must fail tx2 with WriteValidation");
-    assert!(matches!(err, EngineError::WriteValidation), "got {err:?}");
+    assert!(matches!(err, EngineError::WriteValidation { .. }), "got {err:?}");
 
     // 3. Deactivated endpoint (Bob transitioned to Deleted before doc:3 references Alice -> Bob
     // without re-creating Bob) fails tx2 atomically with WriteValidation.
@@ -735,7 +738,7 @@ fn ingest_with_extractor_rejects_unlisted_and_deactivated_endpoints_atomically()
         .engine
         .ingest_with_extractor(&deactivated_refs, &docs3)
         .expect_err("deactivated endpoint must fail tx2 with WriteValidation");
-    assert!(matches!(err, EngineError::WriteValidation), "got {err:?}");
+    assert!(matches!(err, EngineError::WriteValidation { .. }), "got {err:?}");
 
     opened.engine.close().expect("close");
 

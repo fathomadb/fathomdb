@@ -255,7 +255,7 @@ fn auto_vacuum_mode_str(raw: i64) -> &'static str {
     }
 }
 
-fn read_page_stats(conn: &rusqlite::Connection) -> Result<(i64, u64, u64), EngineError> {
+pub(crate) fn read_page_stats(conn: &rusqlite::Connection) -> Result<(i64, u64, u64), EngineError> {
     let auto_vacuum: i64 = conn
         .query_row("PRAGMA auto_vacuum", [], |row| row.get(0))
         .map_err(|_| EngineError::Storage)?;
@@ -613,11 +613,15 @@ impl Engine {
                 remaining = remaining.saturating_sub(chunk);
             }
         }
+        self.counters.record_incremental_vacuum_pages(reclaimed_total);
 
         let (wal_busy, wal_log, wal_checkpointed, page_count_after, freelist_after) = {
             let guard = self.physical_writer(false)?;
             let conn = guard.as_ref().ok_or(EngineError::Closing)?;
             let (busy, log, ckpt) = crate::wal_runtime::run_wal_checkpoint_passive_raw(conn)?;
+            if busy != 0 {
+                self.counters.record_wal_checkpoint_busy();
+            }
             let (_, pc_after, fl_after) = read_page_stats(conn)?;
             (busy, log, ckpt, pc_after, fl_after)
         };

@@ -1599,14 +1599,15 @@ pub fn decode_dependency_trace_result_v1(
 #[cfg(feature = "test-hooks")]
 pub fn encode_dependency_trace_root_for_test(root: &str) -> Result<Vec<u8>, EngineError> {
     if !valid_caller_identity(root) {
-        return Err(EngineError::WriteValidation);
+        return Err(EngineError::write_validation(Some("cursor"), "invalid_cursor"));
     }
     Ok(root.as_bytes().to_vec())
 }
 
 #[cfg(feature = "test-hooks")]
 pub fn decode_dependency_trace_root_for_test(bytes: &[u8]) -> Result<String, EngineError> {
-    String::from_utf8(bytes.to_vec()).map_err(|_| EngineError::WriteValidation)
+    String::from_utf8(bytes.to_vec())
+        .map_err(|_| EngineError::write_validation(Some("cursor"), "invalid_cursor"))
 }
 
 pub(crate) const DEPENDENCY_GENERATION_KEY: &str = "_fathomdb_dependency_generation";

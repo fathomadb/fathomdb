@@ -417,7 +417,7 @@ pub(crate) enum SearchReaderError {
     InvalidFilter(String),
     RerankerDevicePolicy(RerankerDevicePolicyError),
     FrozenRead(FrozenReadError),
-    WriteValidation,
+    WriteValidation { field: Option<&'static str>, reason: &'static str },
     InvalidArgument(String),
 }
 

@@ -248,7 +248,7 @@ impl SourceId {
     pub fn new(id: impl Into<String>) -> Result<Self, EngineError> {
         let id = id.into();
         if id.trim().is_empty() || id.starts_with('_') {
-            return Err(EngineError::WriteValidation);
+            return Err(EngineError::write_validation(Some("source_id"), "invalid_source_id"));
         }
         Ok(Self(id))
     }

@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Engine, EngineError, WalReplicationMode};
+use super::{Engine, EngineError, MetricsSnapshot, ModelDeviceState, WalReplicationMode};
 
 /// Default `-wal` byte threshold at or above which
 /// [`EngineStatus::wal_growth_warning`] becomes `true` (`64 MiB`,
@@ -69,6 +69,116 @@ impl Engine {
             wal_growth_warning: wal_bytes >= wal_warning_threshold_bytes,
             wal_replication_mode: self.resolved_config.wal_replication_mode,
             is_readonly: self.is_readonly,
+        })
+    }
+
+    /// Pull-first operational metrics snapshot (`ADR-0.8.39 #110`).
+    ///
+    /// Composes [`Engine::status`] with lock-free atomic counters, fixed
+    /// 24-bucket microsecond histograms, on-demand RO SQLite storage/projection/
+    /// erasure gauges (`D01`-redacted to `None` when scoped), and cached
+    /// model/GPU/`tegra-pool` gauges. Fails closed with [`EngineError::Closing`]
+    /// after [`Engine::close`] and [`crate::MaintenanceError::MaintenanceBusy`]
+    /// during an active exclusive `ErasureMaintenance` window. Never perturbs
+    /// any counter or histogram (`AC-004c`).
+    pub fn metrics_snapshot(&self) -> Result<MetricsSnapshot, EngineError> {
+        let _operation = self.ensure_open()?;
+        let status = self.status()?;
+        let ext = self.counters.extended_snapshot();
+
+        let (
+            storage_gauges_available,
+            db_bytes,
+            page_count,
+            freelist_count,
+            page_size,
+            fragmentation_ratio,
+            projection_lag_rows,
+            owed_physical_erasures_count,
+        ) = if self.scope_policy().is_unscoped() {
+            let gauges = self.read_metrics_storage_gauges()?;
+            (
+                true,
+                Some(gauges.db_bytes),
+                Some(gauges.page_count),
+                Some(gauges.freelist_count),
+                Some(gauges.page_size),
+                Some(gauges.fragmentation_ratio),
+                Some(gauges.projection_lag_rows),
+                Some(gauges.owed_physical_erasures_count),
+            )
+        } else {
+            (false, None, None, None, None, None, None, None)
+        };
+
+        let dispatch_snap = self.embed_dispatch.accounting().map(|acc| acc.snapshot());
+        let embed_dispatch_queue_depth =
+            dispatch_snap.as_ref().map_or(0, |s| u64::try_from(s.queued).unwrap_or(u64::MAX));
+        let embed_dispatch_active =
+            dispatch_snap.as_ref().map_or(0, |s| u64::try_from(s.active).unwrap_or(u64::MAX));
+        let projection_queue_depth =
+            u64::try_from(self.projection_runtime.queue_depth()).unwrap_or(u64::MAX);
+
+        let mean_device = self.mean_device;
+        let module_snap = fathomdb_embedder::model_runtime_snapshot();
+        let cls_device = ModelDeviceState::from(module_snap.cls_device);
+        let reranker_device = ModelDeviceState::from(module_snap.reranker_device);
+        let mut models_loaded_bitmap: u8 = 0;
+        if mean_device.is_loaded() {
+            models_loaded_bitmap |= 1 << 0;
+        }
+        if module_snap.cls_loaded {
+            models_loaded_bitmap |= 1 << 1;
+        }
+        if module_snap.reranker_loaded {
+            models_loaded_bitmap |= 1 << 2;
+        }
+        let (tegra_pool_used_bytes, tegra_pool_reserved_bytes) =
+            match fathomdb_embedder::tegra_pool_bytes() {
+                Some((used, reserved)) => (Some(used), Some(reserved)),
+                None => (None, None),
+            };
+
+        Ok(MetricsSnapshot {
+            status,
+            counters: ext.counters,
+            degradations_by_reason: ext.degradations_by_reason,
+            soft_fallback_count: ext.soft_fallback_count,
+            rerank_fallback_count: ext.rerank_fallback_count,
+            frozen_read_state_drifted_count: ext.frozen_read_state_drifted_count,
+            projection_lag_rows,
+            projection_queue_depth,
+            projection_commit_failures: ext.projection_commit_failures,
+            embed_dispatch_queue_depth,
+            embed_dispatch_active,
+            overloaded_rejections: ext.overloaded_rejections,
+            storage_gauges_available,
+            db_bytes,
+            page_count,
+            freelist_count,
+            page_size,
+            fragmentation_ratio,
+            wal_checkpoint_busy_count: ext.wal_checkpoint_busy_count,
+            incremental_vacuum_pages_reclaimed: ext.incremental_vacuum_pages_reclaimed,
+            reader_pool_busy_count: ext.reader_pool_busy_count,
+            dropped_events: ext.dropped_events,
+            write_commit: ext.write_commit,
+            writer_lock_wait: ext.writer_lock_wait,
+            embed_dispatch_wait: ext.embed_dispatch_wait,
+            reader_pool_wait: ext.reader_pool_wait,
+            mean_device,
+            cls_device,
+            reranker_device,
+            models_loaded_bitmap,
+            release_models_calls: module_snap.release_models_calls,
+            release_models_busy_rejections: module_snap.release_models_busy_rejections,
+            tegra_pool_used_bytes,
+            tegra_pool_reserved_bytes,
+            cuda_pool_exhausted_count: ext.cuda_pool_exhausted_count,
+            cuda_context_lost_count: ext.cuda_context_lost_count,
+            owed_physical_erasures_count,
+            erasure_incomplete_by_stage: ext.erasure_incomplete_by_stage,
+            actuation_idempotent_replay_count: ext.actuation_idempotent_replay_count,
         })
     }
 }

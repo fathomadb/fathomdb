@@ -260,7 +260,7 @@ impl Engine {
     pub fn trace_source_ref(&self, source_id: &str) -> Result<TraceReport, EngineError> {
         let _operation = self.ensure_open()?;
         if source_id.is_empty() {
-            return Err(EngineError::WriteValidation);
+            return Err(EngineError::write_validation(Some("provenance"), "invalid_provenance"));
         }
         let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
         let connection = connection.as_ref().ok_or(EngineError::Closing)?;

@@ -98,6 +98,7 @@ mod hardware {
         fn read(&mut self) -> Result<Sample, String> {
             let used = self.read_used().map_err(|error| error.to_string())?;
             let reserved = self.read_reserved().map_err(|error| error.to_string())?;
+            crate::module_models::record_tegra_pool_bytes(used, reserved);
             let global = self.read_global().map_err(|error| error.to_string())?;
             Ok(Sample { used, reserved, global })
         }

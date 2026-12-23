@@ -373,7 +373,10 @@ fn read_search_in_tx<C: SearchOriginCapture>(
             })?;
         }
         if raw_query.trim().is_empty() || raw_query.as_bytes().contains(&0) {
-            return Err(SearchReaderError::WriteValidation);
+            return Err(SearchReaderError::WriteValidation {
+                field: Some("query"),
+                reason: "empty_or_whitespace",
+            });
         }
         let _ = runtime;
         precomputed_query_vector
@@ -423,14 +426,19 @@ fn read_search_in_tx<C: SearchOriginCapture>(
     if let Some(filter) = filter {
         validate_filter_attributes_on_snapshot(&tx, filter)?;
     }
+    let stage_clock = crate::search_types::StageClock::new(explain);
+    let tx_mark = stage_clock.start();
+    let mut timings = crate::search_types::QueryTimings::default();
     let (compiled, query_vector) = if let Some(runtime) = frozen_query_runtime {
         owned_compiled = compile_text_query_with(raw_query, stop_words);
         if let Some((canonical, _)) = validated_precomputed.as_ref() {
             (&owned_compiled, Some(canonical.values()))
         } else {
+            let embed_mark = stage_clock.start();
             owned_query_vector =
                 search_query_vector(&runtime.embed_dispatch, raw_query, &mut degradations)
                     .map_err(SearchReaderError::Evidence)?;
+            timings.embed_compute_ms = crate::search_types::StageClock::elapsed_ms(embed_mark);
             (&owned_compiled, owned_query_vector.as_deref())
         }
     } else {
@@ -621,6 +629,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                     })
                 })
                 .collect::<rusqlite::Result<Vec<_>>>()?;
+            timings.total_tx_ms = crate::search_types::StageClock::elapsed_ms(tx_mark);
             Some(Explanation {
                 trace: QueryTrace {
                     query_chars: raw_query.chars().count() as u32,
@@ -637,6 +646,8 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                     graph_hits: 0,
                     dropped_edge_hits: 0,
                     stop_words_sha256: stop_words.sha256().to_string(),
+                    timings_ms: Some(timings),
+                    graph_frontier: None,
                 },
                 per_hit,
                 correlation_id: String::new(),
@@ -708,6 +719,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         tx.commit()?;
         return Ok(result);
     }
+    let vec_mark = stage_clock.start();
     let VectorArmOutput { hits: vector_results, cosines: vector_cosines } = execute_vector_arm(
         &tx,
         query_vector,
@@ -722,6 +734,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         &read_dependency_eligibility,
         explain,
     )?;
+    timings.vec_phase2_f32_ms = crate::search_types::StageClock::elapsed_ms(vec_mark);
     let exp_vector_cosines = explain.then_some(vector_cosines);
     let original_vector_keys =
         snippet.map(|_| vector_results.iter().map(FusionHit::key).collect::<HashSet<RecordKey>>());
@@ -742,6 +755,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         scope,
     )?;
     let mut fts_rows = FtsRows::new();
+    let fts_node_mark = stage_clock.start();
     let NodeFtsOutcome {
         candidates: text_candidates,
         deferred_node_candidates,
@@ -771,7 +785,9 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         snippet,
         &mut fts_rows,
     )?;
+    timings.fts_node_ms = crate::search_types::StageClock::elapsed_ms(fts_node_mark);
     let mut text_results: Vec<FusionHit> = text_candidates;
+    let fts_edge_mark = stage_clock.start();
     let edge_candidates = collect_edge_fts_candidates(
         &tx,
         compiled,
@@ -782,6 +798,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         snippet.is_some(),
         &mut fts_rows,
     )?;
+    timings.fts_edge_ms = crate::search_types::StageClock::elapsed_ms(fts_edge_mark);
     let dropped_edge_hits = count_dropped_edge_hits(&tx, compiled, view, filter, scope, explain)?;
     text_results.extend(edge_candidates);
     #[cfg(test)]
@@ -882,6 +899,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
             }
         })
         .transpose()?;
+    let fusion_and_rerank_mark = stage_clock.start();
     let mut results = {
         #[cfg(any(test, feature = "slice30-observer"))]
         let mut fusion_observation = Some(crate::slice30_observer::span("fusion_final_ranking"));
@@ -945,6 +963,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                         (_, Some(reranked)) => reranked,
                         (_, None) => &two_arm_fused,
                     };
+                let graph_mark = stage_clock.start();
                 let BfsGraphArmOutput {
                     candidates: graph_candidates,
                     stats,
@@ -965,6 +984,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                     &read_dependency_eligibility,
                     &mut capture,
                 )?;
+                timings.graph_arm_ms = crate::search_types::StageClock::elapsed_ms(graph_mark);
                 graph_stats = stats;
                 if track_contributions {
                     exp_graph_ranks = Some(record_rank_map(&graph_candidates));
@@ -1103,6 +1123,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                     (_, Some(reranked)) => reranked,
                     (_, None) => &two_arm_fused,
                 };
+            let graph_mark = stage_clock.start();
             let BfsGraphArmOutput {
                 candidates: graph_candidates,
                 stats,
@@ -1123,6 +1144,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                 &read_dependency_eligibility,
                 &mut capture,
             )?;
+            timings.graph_arm_ms = crate::search_types::StageClock::elapsed_ms(graph_mark);
             graph_stats = stats;
             if track_contributions {
                 exp_graph_ranks = Some(record_rank_map(&graph_candidates));
@@ -1204,6 +1226,9 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         }
         results
     };
+    timings.fusion_ms = (crate::search_types::StageClock::elapsed_ms(fusion_and_rerank_mark)
+        - timings.graph_arm_ms)
+        .max(0.0);
 
     if !importance_enabled && track_contributions && !vector_stage_only {
         let (imp_map, mut conf_map) = build_importance_confidence_maps(&tx, &results)?;
@@ -1288,6 +1313,7 @@ fn read_search_in_tx<C: SearchOriginCapture>(
             })
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let ce_active = rerank_depth > 0 && per_hit.iter().any(|p| p.ce_score.is_some());
+        timings.total_tx_ms = crate::search_types::StageClock::elapsed_ms(tx_mark);
         Some(Explanation {
             trace: QueryTrace {
                 query_chars: raw_query.chars().count() as u32,
@@ -1304,6 +1330,8 @@ fn read_search_in_tx<C: SearchOriginCapture>(
                 graph_hits: exp_graph_n,
                 dropped_edge_hits,
                 stop_words_sha256: stop_words.sha256().to_string(),
+                timings_ms: Some(timings),
+                graph_frontier: use_graph_arm.then_some(graph_stats),
             },
             per_hit,
             correlation_id: String::new(),

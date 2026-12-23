@@ -162,7 +162,10 @@ fn validate_selector(selector: &PhysicalErasureSelector) -> Result<(), EngineErr
         }
         PhysicalErasureSelector::DeletedLogicalAllAtCut { logical_id } => {
             if logical_id.is_empty() || logical_id.contains(':') || logical_id.len() > 1024 {
-                return Err(EngineError::WriteValidation);
+                return Err(EngineError::write_validation(
+                    Some("selector"),
+                    "invalid_erasure_selector",
+                ));
             }
         }
     }

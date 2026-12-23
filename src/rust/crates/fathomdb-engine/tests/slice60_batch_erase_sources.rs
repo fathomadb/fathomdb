@@ -128,7 +128,7 @@ fn erase_sources_rejects_invalid_or_reserved_source_fail_closed() {
     for bad in ["", "   ", "_engine:internal", "_legacy:pre-0.8.20"] {
         let err = engine.erase_sources(&["valid-src", bad]).unwrap_err();
         assert!(
-            matches!(err, EngineError::WriteValidation),
+            matches!(err, EngineError::WriteValidation { .. }),
             "expected WriteValidation for {bad:?}, got {err:?}"
         );
     }

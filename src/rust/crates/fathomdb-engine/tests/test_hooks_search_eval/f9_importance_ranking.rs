@@ -156,7 +156,10 @@ fn importance_write_read_roundtrip_and_range_validation() {
     // Out-of-range rejected on the write path (mirror canonical_edges.confidence).
     for bad in [-0.1_f64, 1.1] {
         assert!(
-            matches!(engine.write_node_importance(cursor, bad), Err(EngineError::WriteValidation)),
+            matches!(
+                engine.write_node_importance(cursor, bad),
+                Err(EngineError::WriteValidation { .. })
+            ),
             "importance {bad} out of [0,1] must be rejected"
         );
     }

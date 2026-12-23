@@ -885,6 +885,7 @@ impl Engine {
             self.coordinated_wal_checkpoints.note_truncated();
             TruncateWalStatus::Done
         } else {
+            self.counters.record_wal_checkpoint_busy();
             TruncateWalStatus::Busy
         };
         Ok(TruncateWalReport {
@@ -1148,12 +1149,21 @@ impl Engine {
             return;
         };
 
+        let _span = tracing::debug_span!(
+            target: "fathomdb::wal_checkpoint",
+            "post_drain_wal_checkpoint",
+            timeout_ms
+        )
+        .entered();
         let passive_started = Instant::now();
         let (busy, log_frames, checkpointed_frames) =
             run_wal_checkpoint_passive_raw(conn).unwrap_or((1, 0, 0));
         let passive_elapsed_us =
             u64::try_from(passive_started.elapsed().as_micros()).unwrap_or(u64::MAX);
         self.coordinated_wal_checkpoints.post_drain_passive_runs.fetch_add(1, Ordering::Relaxed);
+        if busy != 0 {
+            self.counters.record_wal_checkpoint_busy();
+        }
         if busy == 0 && checkpointed_frames == log_frames {
             if let Ok((wal_bytes, _)) = crate::status::stat_wal_sidecar(&self.path) {
                 self.coordinated_wal_checkpoints.note_full_backfill(wal_bytes);
@@ -1210,6 +1220,7 @@ impl Engine {
             u64::try_from(restart_started.elapsed().as_micros()).unwrap_or(u64::MAX);
         self.coordinated_wal_checkpoints.post_drain_restart_runs.fetch_add(1, Ordering::Relaxed);
         if restart_busy != 0 {
+            self.counters.record_wal_checkpoint_busy();
             self.coordinated_wal_checkpoints
                 .post_drain_restart_busy_runs
                 .fetch_add(1, Ordering::Relaxed);
@@ -1267,6 +1278,9 @@ impl Engine {
             run_wal_checkpoint_passive_raw(conn).unwrap_or((1, 0, 0));
         let elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
         self.coordinated_wal_checkpoints.bulk_ingest_passive_runs.fetch_add(1, Ordering::Relaxed);
+        if busy != 0 {
+            self.counters.record_wal_checkpoint_busy();
+        }
         if busy == 0 && checkpointed_frames == log_frames {
             let current_wal_bytes =
                 crate::status::stat_wal_sidecar(&self.path).map(|(b, _)| b).unwrap_or(wal_bytes);

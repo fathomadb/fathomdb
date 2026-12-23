@@ -77,7 +77,7 @@ fn s20_edge_to_one_missing_endpoint_is_rejected_atomically() {
             .engine
             .write(&[node("doc", "a", Some("A")), edge("rel", "A", "MISSING", None)])
             .expect_err("missing endpoint must be rejected");
-        assert!(matches!(err, EngineError::WriteValidation), "got {err:?}");
+        assert!(matches!(err, EngineError::WriteValidation { .. }), "got {err:?}");
         opened.engine.close().unwrap();
     }
     assert_eq!(count_rows(&path, "canonical_nodes"), 0);
@@ -141,7 +141,7 @@ fn s20_edge_to_superseded_node_is_rejected_atomically() {
             .engine
             .write(&[edge("rel", "S", "S", None)])
             .expect_err("write edge to superseded must be rejected");
-        assert!(matches!(err, EngineError::WriteValidation), "got {err:?}");
+        assert!(matches!(err, EngineError::WriteValidation { .. }), "got {err:?}");
         opened.engine.close().unwrap();
     }
     assert_eq!(count_rows(&path, "canonical_edges"), 0);
@@ -159,7 +159,7 @@ fn s20_strict_write_refuses_dangling_batch_atomically() {
             .engine
             .write(&[edge("rel", "GHOST_A", "GHOST_B", None)])
             .expect_err("write must reject dangling edge");
-        assert!(matches!(err, EngineError::WriteValidation), "got {err:?}");
+        assert!(matches!(err, EngineError::WriteValidation { .. }), "got {err:?}");
         opened.engine.close().unwrap();
     }
     assert_eq!(count_rows(&path, "canonical_edges"), 0);
@@ -182,7 +182,7 @@ fn s20_mixed_clean_and_dangling_batch_rolls_back_completely() {
                 edge("rel", "X1", "X2", None),
             ])
             .expect_err("batch with any dangling edge must reject atomically");
-        assert!(matches!(err, EngineError::WriteValidation), "got {err:?}");
+        assert!(matches!(err, EngineError::WriteValidation { .. }), "got {err:?}");
         opened.engine.close().unwrap();
     }
     assert_eq!(count_rows(&path, "canonical_nodes"), 0);
@@ -208,7 +208,7 @@ fn s20_on_supersession_rejects_earlier_in_batch_dangling_edge() {
                 edge("rel", "A", "A", Some("E")),
             ])
             .expect_err("in-batch superseded dangling edge must be rejected");
-        assert!(matches!(err, EngineError::WriteValidation), "got {err:?}");
+        assert!(matches!(err, EngineError::WriteValidation { .. }), "got {err:?}");
         opened.engine.close().unwrap();
     }
     assert_eq!(count_rows(&path, "canonical_nodes"), 0);
@@ -269,7 +269,7 @@ fn s20_legacy_null_logical_id_endpoints_are_rejected_atomically() {
                 edge("rel", "l0", "l1", None),
             ])
             .expect_err("edges referencing NULL-logical_id nodes must be rejected");
-        assert!(matches!(err, EngineError::WriteValidation), "got {err:?}");
+        assert!(matches!(err, EngineError::WriteValidation { .. }), "got {err:?}");
         opened.engine.close().unwrap();
     }
     assert_eq!(count_rows(&path, "canonical_nodes"), 0);

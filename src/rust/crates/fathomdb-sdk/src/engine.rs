@@ -662,6 +662,16 @@ impl Engine {
         self.core.counters()
     }
 
+    /// Pull-first operational metrics snapshot (`ADR-0.8.39 #110`).
+    ///
+    /// Composes SQLite-lock-free [`Engine::status`] with lock-free atomic
+    /// counters, fixed 24-bucket microsecond histograms, on-demand RO SQLite
+    /// storage/projection/erasure gauges (`D01`-redacted for scoped callers),
+    /// and cached model/GPU/`tegra-pool` gauges.
+    pub fn metrics_snapshot(&self) -> Result<crate::MetricsSnapshot> {
+        Ok(self.core.metrics_snapshot()?)
+    }
+
     /// Turn per-statement profiling on or off.
     pub fn set_profiling(&self, enabled: bool) -> Result<()> {
         Ok(self.core.set_profiling(enabled)?)

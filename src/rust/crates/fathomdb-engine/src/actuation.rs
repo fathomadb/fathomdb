@@ -1965,7 +1965,7 @@ fn map_domain_error(
         let suffix = match error {
             EngineError::OpStore => "/collection",
             EngineError::SchemaValidation => "/payloadJson",
-            EngineError::WriteValidation => {
+            EngineError::WriteValidation { .. } => {
                 if state.collection.trim().is_empty() {
                     "/collection"
                 } else if state.record_key.trim().is_empty() {
@@ -1983,7 +1983,7 @@ fn map_domain_error(
         });
     }
     let (reason, suffix) = match error {
-        EngineError::WriteValidation | EngineError::SchemaValidation => {
+        EngineError::WriteValidation { .. } | EngineError::SchemaValidation => {
             (ActuationRefusalReasonV1::WriteRefused, "/record")
         }
         EngineError::Provenance(ref provenance)
@@ -2224,12 +2224,15 @@ impl Engine {
             load_receipt(connection, &write_scope, &request.operation_id, &digest, Some(&request))
         };
         match initial {
-            Ok(Some(receipt)) => return Ok(receipt),
+            Ok(Some(receipt)) => {
+                self.counters.record_actuation_idempotent_replay();
+                return Ok(receipt);
+            }
             Ok(None) => {}
             Err(error) => {
                 self.emit_event(lifecycle::Phase::Started, lifecycle::EventCategory::Writer, None);
                 let code = error.stable_code();
-                self.counters.record_error(code);
+                self.counters.record_engine_error(&error);
                 self.emit_event(
                     lifecycle::Phase::Failed,
                     lifecycle::EventCategory::Writer,
@@ -2254,12 +2257,14 @@ impl Engine {
         let mut admitted_started = None;
         let result = self.actuate_new(&write_scope, &request, &digest, &mut admitted_started);
         match result {
-            Ok(ActuationAttempt::Replay(receipt)) => Ok(receipt),
+            Ok(ActuationAttempt::Replay(receipt)) => {
+                self.counters.record_actuation_idempotent_replay();
+                Ok(receipt)
+            }
             Ok(ActuationAttempt::New(receipt)) => {
-                self.detect_slow(
-                    admitted_started.expect("new actuation has an admission timestamp"),
-                    lifecycle::EventCategory::Writer,
-                );
+                let started = admitted_started.expect("new actuation has an admission timestamp");
+                self.counters.record_write_commit_duration(started.elapsed());
+                self.detect_slow(started, lifecycle::EventCategory::Writer);
                 let rows = if receipt.outcome == ActuationOutcomeV1::Committed {
                     request
                         .operations
@@ -2292,7 +2297,7 @@ impl Engine {
                     );
                 }
                 let code = error.stable_code();
-                self.counters.record_error(code);
+                self.counters.record_engine_error(&error);
                 self.emit_event(
                     lifecycle::Phase::Failed,
                     lifecycle::EventCategory::Writer,

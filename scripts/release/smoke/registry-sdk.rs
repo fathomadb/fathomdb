@@ -3,7 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fathomdb_sdk::{
-    read, Engine, ErrorKind, InitialState, OpenOptions, PreparedWrite, SourceId, WalReplicationMode,
+    read, Engine, EngineError, ErrorCategory, ErrorKind, InitialState, OpenOptions, PreparedWrite,
+    SourceId, WalReplicationMode,
 };
 
 const RECORD_ID: &str = "registry-smoke:record";
@@ -121,6 +122,23 @@ fn main() -> fathomdb_sdk::Result<()> {
     let status = engine.status()?;
     assert_eq!(status.wal_replication_mode, WalReplicationMode::Standard);
     assert!(!status.is_readonly);
+    let metrics = engine.metrics_snapshot()?;
+    assert_eq!(metrics.status.wal_replication_mode, WalReplicationMode::Standard);
+    assert!(metrics.storage_gauges_available);
+    assert_eq!(metrics.write_commit.buckets.len(), 24);
+    let bad_err = engine
+        .write(&[])
+        .expect_err("empty write batch must fail with static zero-echo WriteValidation");
+    assert_eq!(bad_err.kind(), ErrorKind::WriteValidation);
+    assert_eq!(bad_err.category(), ErrorCategory::Caller);
+    assert!(!bad_err.is_retryable());
+    assert!(matches!(
+        bad_err,
+        fathomdb_sdk::Error::Engine(EngineError::WriteValidation {
+            field: Some("batch"),
+            reason: "empty_batch",
+        })
+    ));
     if phase == "write" {
         engine.write(&[PreparedWrite::Node {
             kind: "doc".to_owned(),

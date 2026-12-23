@@ -442,7 +442,12 @@ pub enum EngineError {
     },
     Scheduler,
     OpStore,
-    WriteValidation,
+    /// Malformed typed write or request validation refusal carrying static-only,
+    /// zero-echo constraint diagnostics (`ADR-0.8.39 #110`).
+    WriteValidation {
+        field: Option<&'static str>,
+        reason: &'static str,
+    },
     SchemaValidation,
     /// Immutable revision/source provenance validation or ownership refusal.
     Provenance(ProvenanceError),
@@ -694,7 +699,12 @@ impl Display for EngineError {
             }
             Self::Scheduler => write!(f, "scheduler error"),
             Self::OpStore => write!(f, "op-store error"),
-            Self::WriteValidation => write!(f, "write validation error"),
+            Self::WriteValidation { field: Some(field), reason } => {
+                write!(f, "write validation error: {field}: {reason}")
+            }
+            Self::WriteValidation { field: None, reason } => {
+                write!(f, "write validation error: {reason}")
+            }
             Self::SchemaValidation => write!(f, "schema validation error"),
             Self::Provenance(error) => write!(f, "provenance: {error}"),
             Self::Dependency(error) => write!(f, "dependency: {error}"),
@@ -751,54 +761,66 @@ impl Display for EngineError {
 }
 
 impl EngineError {
+    /// Construct a static-only, zero-echo [`Self::WriteValidation`] error.
+    #[must_use]
+    pub const fn write_validation(field: Option<&'static str>, reason: &'static str) -> Self {
+        Self::WriteValidation { field, reason }
+    }
+
     /// Stable machine-readable code for `errors_by_code` keys.
     ///
     /// Names match the binding-facing class stems in
     /// `dev/design/errors.md` § Binding-facing class matrix.
     pub(crate) fn stable_code(&self) -> &'static str {
+        crate::lifecycle::ErrorCodeSlot::NAMES[self.error_code_slot() as usize]
+    }
+
+    /// Fixed lock-free discriminant slot backing `Counters::errors_by_code`.
+    pub(crate) fn error_code_slot(&self) -> crate::lifecycle::ErrorCodeSlot {
+        use crate::lifecycle::ErrorCodeSlot;
         match self {
-            Self::Maintenance(_) => "MaintenanceError",
-            Self::Storage => "StorageError",
-            Self::Projection => "ProjectionError",
-            Self::Vector => "VectorError",
-            Self::Embedder => "EmbedderError",
-            Self::EmbedderNotConfigured => "EmbedderNotConfiguredError",
-            Self::RerankerDevicePolicy(_) => "RerankerDevicePolicyError",
-            Self::CudaPoolExhausted { .. } => "CudaPoolExhaustedError",
-            Self::CudaContextLost { .. } => "CudaContextLostError",
-            Self::CudaPrivateBuildRefused { .. } => "CudaPrivateBuildRefusedError",
-            Self::EmbedderRequired(_) => "EmbedderRequiredError",
-            Self::KindNotVectorIndexed => "KindNotVectorIndexedError",
-            Self::EmbedderDimensionMismatch { .. } => "EmbedderDimensionMismatchError",
-            Self::Scheduler => "SchedulerError",
-            Self::OpStore => "OpStoreError",
-            Self::WriteValidation => "WriteValidationError",
-            Self::SchemaValidation => "SchemaValidationError",
-            Self::Provenance(_) => "ProvenanceError",
-            Self::Dependency(_) => "DependencyError",
-            Self::DependencyClosure(_) => "DependencyClosureError",
-            Self::Actuation(_) => "ActuationError",
-            Self::FrozenRead(_) => "FrozenReadError",
-            Self::Page(_) => "PageError",
-            Self::ProjectionGeneration(_) => "ProjectionGenerationError",
-            Self::Evidence(_) => "EvidenceError",
-            Self::DependencyTrace(_) => "DependencyTraceError",
-            Self::GraphExpansion(_) => "GraphExpansionError",
+            Self::Maintenance(_) => ErrorCodeSlot::Maintenance,
+            Self::Storage => ErrorCodeSlot::Storage,
+            Self::Projection => ErrorCodeSlot::Projection,
+            Self::Vector => ErrorCodeSlot::Vector,
+            Self::Embedder => ErrorCodeSlot::Embedder,
+            Self::EmbedderNotConfigured => ErrorCodeSlot::EmbedderNotConfigured,
+            Self::RerankerDevicePolicy(_) => ErrorCodeSlot::RerankerDevicePolicy,
+            Self::CudaPoolExhausted { .. } => ErrorCodeSlot::CudaPoolExhausted,
+            Self::CudaContextLost { .. } => ErrorCodeSlot::CudaContextLost,
+            Self::CudaPrivateBuildRefused { .. } => ErrorCodeSlot::CudaPrivateBuildRefused,
+            Self::EmbedderRequired(_) => ErrorCodeSlot::EmbedderRequired,
+            Self::KindNotVectorIndexed => ErrorCodeSlot::KindNotVectorIndexed,
+            Self::EmbedderDimensionMismatch { .. } => ErrorCodeSlot::EmbedderDimensionMismatch,
+            Self::Scheduler => ErrorCodeSlot::Scheduler,
+            Self::OpStore => ErrorCodeSlot::OpStore,
+            Self::WriteValidation { .. } => ErrorCodeSlot::WriteValidation,
+            Self::SchemaValidation => ErrorCodeSlot::SchemaValidation,
+            Self::Provenance(_) => ErrorCodeSlot::Provenance,
+            Self::Dependency(_) => ErrorCodeSlot::Dependency,
+            Self::DependencyClosure(_) => ErrorCodeSlot::DependencyClosure,
+            Self::Actuation(_) => ErrorCodeSlot::Actuation,
+            Self::FrozenRead(_) => ErrorCodeSlot::FrozenRead,
+            Self::Page(_) => ErrorCodeSlot::Page,
+            Self::ProjectionGeneration(_) => ErrorCodeSlot::ProjectionGeneration,
+            Self::Evidence(_) => ErrorCodeSlot::Evidence,
+            Self::DependencyTrace(_) => ErrorCodeSlot::DependencyTrace,
+            Self::GraphExpansion(_) => ErrorCodeSlot::GraphExpansion,
             #[cfg(feature = "operator")]
-            Self::DataPlaneIntegrity(_) => "DataPlaneIntegrityError",
-            Self::Overloaded => "OverloadedError",
-            Self::Closing => "ClosingError",
-            Self::Extractor => "ExtractorError",
-            Self::Consolidator => "ConsolidatorError",
-            Self::InvalidFilter { .. } => "InvalidFilterError",
-            Self::InvalidArgument { .. } => "InvalidArgumentError",
-            Self::VectorEquivalenceMismatch { .. } => "VectorEquivalenceMismatchError",
-            Self::IllegalTransition { .. } => "IllegalTransitionError",
-            Self::NotLifecycleAddressable { .. } => "NotLifecycleAddressableError",
-            Self::ErasureIncomplete { .. } => "ErasureIncompleteError",
-            Self::ProjectionDestructive { .. } => "ProjectionDestructiveError",
-            Self::ScopeViolation { .. } => "ScopeViolationError",
-            Self::ReadOnly => "ReadOnlyError",
+            Self::DataPlaneIntegrity(_) => ErrorCodeSlot::DataPlaneIntegrity,
+            Self::Overloaded => ErrorCodeSlot::Overloaded,
+            Self::Closing => ErrorCodeSlot::Closing,
+            Self::Extractor => ErrorCodeSlot::Extractor,
+            Self::Consolidator => ErrorCodeSlot::Consolidator,
+            Self::InvalidFilter { .. } => ErrorCodeSlot::InvalidFilter,
+            Self::InvalidArgument { .. } => ErrorCodeSlot::InvalidArgument,
+            Self::VectorEquivalenceMismatch { .. } => ErrorCodeSlot::VectorEquivalenceMismatch,
+            Self::IllegalTransition { .. } => ErrorCodeSlot::IllegalTransition,
+            Self::NotLifecycleAddressable { .. } => ErrorCodeSlot::NotLifecycleAddressable,
+            Self::ErasureIncomplete { .. } => ErrorCodeSlot::ErasureIncomplete,
+            Self::ProjectionDestructive { .. } => ErrorCodeSlot::ProjectionDestructive,
+            Self::ScopeViolation { .. } => ErrorCodeSlot::ScopeViolation,
+            Self::ReadOnly => ErrorCodeSlot::ReadOnly,
         }
     }
 }

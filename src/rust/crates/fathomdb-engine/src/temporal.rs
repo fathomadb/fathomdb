@@ -597,12 +597,12 @@ const MAX_RENDERABLE_EPOCH: i64 = 253_402_300_799; // 9999-12-31T23:59:59Z
 /// never a silent coercion.
 ///
 /// ⚠ It no longer mirrors the `validate_write` Node branch's
-/// `valid_from >= valid_until` refusal: decision #18 (0.8.20 Slice 22) moved
-/// THAT refusal onto the message-less [`EngineError::WriteValidation`] unit
-/// variant, which carries no value at all. The two refusals are deliberately in
-/// different families now — a malformed submitted write SHAPE is
-/// `WriteValidation`; an out-of-domain scalar on this render path stays
-/// `InvalidArgument`. Do not restate them as one pattern.
+/// `valid_from >= valid_until` refusal: decision #18 (0.8.20 Slice 22) and
+/// `ADR-0.8.39 #110` place THAT refusal onto static-only zero-echo
+/// [`EngineError::WriteValidation`], which echoes no caller value. The two
+/// refusals are deliberately in different families now — a malformed submitted
+/// write SHAPE is `WriteValidation`; an out-of-domain scalar on this render
+/// path stays `InvalidArgument`. Do not restate them as one pattern.
 pub(crate) fn reject_unrenderable_edge_epoch(
     field: &str,
     value: Option<i64>,
@@ -675,9 +675,9 @@ fn json_type_name(value: &Value) -> &'static str {
 ///
 /// ⚠ This is NOT the same pattern as the `validate_write` `Node` branch's
 /// `valid_from >= valid_until` check, which that comment used to cite: decision
-/// #18 (0.8.20 Slice 22) moved that refusal onto the message-less
-/// [`EngineError::WriteValidation`] unit variant, which carries **no value at
-/// all**. Both the family AND the carry-the-value property differ.
+/// #18 (0.8.20 Slice 22) and `ADR-0.8.39 #110` place that refusal onto
+/// static-only zero-echo [`EngineError::WriteValidation`], which echoes **no
+/// caller value**. Both the family AND the carry-the-value property differ.
 pub(crate) fn normalize_extractor_timestamp(
     connection: &Connection,
     field: &str,

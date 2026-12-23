@@ -588,7 +588,7 @@ fn schema41_custom_enrolled_node_vector_kind_and_edge_fact_rejection() {
     assert!(
         matches!(
             opened.engine.configure_projections(&[reserved_spec], &[]),
-            Err(EngineError::WriteValidation)
+            Err(EngineError::WriteValidation { .. })
         ),
         "Schema 41 must reject reserved 'edge_fact' as an enrolled node vector kind"
     );

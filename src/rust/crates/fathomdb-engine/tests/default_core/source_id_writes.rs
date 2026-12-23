@@ -141,19 +141,22 @@ fn empty_or_reserved_source_id_is_rejected_by_the_constructor() {
     use fathomdb_engine::{EngineError, SourceId};
 
     assert!(
-        matches!(SourceId::new(String::new()), Err(EngineError::WriteValidation)),
+        matches!(SourceId::new(String::new()), Err(EngineError::WriteValidation { .. })),
         "an empty id names no source"
     );
     assert!(
-        matches!(SourceId::new("   "), Err(EngineError::WriteValidation)),
+        matches!(SourceId::new("   "), Err(EngineError::WriteValidation { .. })),
         "a whitespace-only id names no source"
     );
     assert!(
-        matches!(SourceId::new("_engine:coverage"), Err(EngineError::WriteValidation)),
+        matches!(SourceId::new("_engine:coverage"), Err(EngineError::WriteValidation { .. })),
         "the `_engine:` namespace is reserved for engine-derived rows"
     );
     assert!(
-        matches!(SourceId::new(SourceId::LEGACY_PRE_0_8_20), Err(EngineError::WriteValidation)),
+        matches!(
+            SourceId::new(SourceId::LEGACY_PRE_0_8_20),
+            Err(EngineError::WriteValidation { .. })
+        ),
         "a caller must not be able to hide rows among the step-21 backfill"
     );
 

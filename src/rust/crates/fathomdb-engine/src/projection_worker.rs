@@ -542,6 +542,12 @@ pub(crate) fn projection_worker_loop(
             drop(observation);
             drop(observation_scope);
         }
+        let _span = tracing::debug_span!(
+            target: "fathomdb::projection",
+            "projection_commit",
+            jobs = jobs.len()
+        )
+        .entered();
         if let Err(err) = commit_result {
             // Host subscribers are arbitrary application code. Their panic must
             // not bypass the mandatory state cleanup below, or the durable
@@ -737,6 +743,7 @@ fn commit_projection_panic_failures(
 /// rusqlite-layer error is an engine storage failure rather than a fabricated
 /// SQLite diagnostic.
 fn report_projection_commit_failure(shared: &ProjectionRuntimeShared, err: &rusqlite::Error) {
+    shared.counters.record_projection_commit_failure();
     let event = if let Some(code) = sqlite_extended_code_name(err) {
         lifecycle::Event {
             phase: lifecycle::Phase::Failed,

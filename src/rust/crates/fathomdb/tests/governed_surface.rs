@@ -142,6 +142,12 @@ const GOVERNED_SURFACE_ALLOWLIST: &[&str] = &[
     // 0.8.38 Slice 40 (ADR-0.8.38 #109 / seq-448) — Stage 1 WAL replication mode & stat("-wal") health gauge.
     "WalReplicationMode",
     "EngineStatus",
+    // 0.8.39 Slice 30 (ADR-0.8.39 #110 / seq-456) — pull-first metrics snapshot, histograms, model device state, and opt-in search trace timings/frontier.
+    "GraphFrontierStats",
+    "HistogramSnapshot",
+    "MetricsSnapshot",
+    "ModelDeviceState",
+    "QueryTimings",
 ];
 
 /// The permanent five-name recovery denylist. Identical to the single shared
@@ -241,11 +247,17 @@ fn t_074_rust_governed_surface_resolves() {
     // 0.8.38 Slice 40 (ADR-0.8.38 #109 / seq-448)
     let _ = type_name::<fathomdb::WalReplicationMode>();
     let _ = type_name::<fathomdb::EngineStatus>();
+    // 0.8.39 Slice 30 (ADR-0.8.39 #110 / seq-456)
+    let _ = type_name::<fathomdb::GraphFrontierStats>();
+    let _ = type_name::<fathomdb::HistogramSnapshot>();
+    let _ = type_name::<fathomdb::MetricsSnapshot>();
+    let _ = type_name::<fathomdb::ModelDeviceState>();
+    let _ = type_name::<fathomdb::QueryTimings>();
 
     assert_eq!(
         GOVERNED_SURFACE_ALLOWLIST.len(),
-        63,
-        "GOVERNED_SURFACE_ALLOWLIST must list exactly the 63 resolved governed types"
+        68,
+        "GOVERNED_SURFACE_ALLOWLIST must list exactly the 68 resolved governed types"
     );
 
     // 0.8.38 Slice 30 (seq-447 / ADR-0.8.38 #108) — governed read-only open constructors,
@@ -261,6 +273,8 @@ fn t_074_rust_governed_surface_resolves() {
     let _: fathomdb::EngineError = fathomdb::EngineError::ReadOnly;
     let _: fn(&fathomdb::Engine) -> Result<fathomdb::EngineStatus, fathomdb::EngineError> =
         fathomdb::Engine::status;
+    let _: fn(&fathomdb::Engine) -> Result<fathomdb::MetricsSnapshot, fathomdb::EngineError> =
+        fathomdb::Engine::metrics_snapshot;
 }
 
 /// P3 — the governed surface contains no recovery verb (allowlist-scope; the

@@ -54,7 +54,7 @@ fn string_projection_provider_selectors_are_rejected_before_mutation() {
         assert!(
             matches!(
                 opened.engine.configure_projections(&[spec], &[]),
-                Err(EngineError::WriteValidation)
+                Err(EngineError::WriteValidation { .. })
             ),
             "unsupported selector {selector:?} must be rejected"
         );
@@ -364,7 +364,11 @@ proptest::proptest! {
         let opened = Engine::open(&path).unwrap();
         let mut spec = ProjectionSpec { name: "body".into(), roles: [ProjectionRole::Searchable].into(), fts: None,
             vector: Some(ProjectionVector { embedder: Some(selector), dense_readiness: None, kinds: None }), source: None, entity_class: fathomdb_engine::PropertyEntityClass::Node };
-        proptest::prop_assert!(matches!(opened.engine.configure_projections(&[spec.clone()], &[]), Err(EngineError::WriteValidation)));
+        let rejected = matches!(
+            opened.engine.configure_projections(&[spec.clone()], &[]),
+            Err(EngineError::WriteValidation { .. })
+        );
+        proptest::prop_assert!(rejected);
         proptest::prop_assert!(opened.engine.read_projections().unwrap().is_empty());
         spec.vector.as_mut().unwrap().embedder = None;
         opened.engine.configure_projections(&[spec], &[]).unwrap();

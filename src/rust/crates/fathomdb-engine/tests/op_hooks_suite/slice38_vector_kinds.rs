@@ -234,7 +234,7 @@ fn slice38_vector_kind_rejects_edge_fact_and_preserves_tc67() {
             .configure_projections(&[vector_spec("body", Some(vec![bad_kind.into()]))], &[])
             .expect_err(&format!("invalid vector kind {bad_kind:?} must reject"));
         assert!(
-            matches!(err, EngineError::WriteValidation),
+            matches!(err, EngineError::WriteValidation { .. }),
             "expected WriteValidation for {bad_kind:?}, got {err:?}"
         );
     }
@@ -276,7 +276,7 @@ fn slice38_vector_kind_rejects_edge_fact_and_preserves_tc67() {
             &[],
         )
         .expect_err("vector_kinds without Searchable must reject");
-    assert!(matches!(filter_only_with_kinds, EngineError::WriteValidation));
+    assert!(matches!(filter_only_with_kinds, EngineError::WriteValidation { .. }));
 
     // Preserve TC-67: unenrolled "entity" / "invoice" kinds remain excluded and reported in vector_unsupported_kinds.
     engine.configure_projections(&[vector_spec("notes", None)], &[]).expect("reset vector spec");

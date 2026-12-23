@@ -306,7 +306,7 @@ fn structural_validation_refusal_leaves_full_state_unchanged() {
     ]);
     fixture.assert_unchanged(&before);
     let error = outcome.unwrap_err();
-    assert_eq!(error, EngineError::WriteValidation);
+    assert!(matches!(error, EngineError::WriteValidation { .. }));
     fixture.assert_next_cursor_unconsumed();
 }
 
@@ -499,7 +499,7 @@ fn armed_commit_abort_does_not_survive_validation_refusal() {
         Some(20),
         Some(10),
     )]);
-    assert_eq!(outcome.unwrap_err(), EngineError::WriteValidation);
+    assert!(matches!(outcome.unwrap_err(), EngineError::WriteValidation { .. }));
     fixture.assert_next_cursor_unconsumed();
 }
 
@@ -725,7 +725,8 @@ fn validation_precedes_mutation_for_generated_batches() {
             let outcome = fixture.engine().write(&batch);
             let after = fixture.settled_snapshot();
             prop_assert_eq!(after, before);
-            prop_assert_eq!(outcome.unwrap_err(), EngineError::WriteValidation);
+            let rejected = matches!(outcome.unwrap_err(), EngineError::WriteValidation { .. });
+            prop_assert!(rejected);
             Ok(())
         })
         .unwrap();

@@ -20,7 +20,10 @@ pub(crate) fn validate_batch(
         if let PreparedWrite::AdminSchema { name, kind, .. } = write {
             if let Some(prev_kind) = seen_admin_kinds.insert(name.as_str(), kind.as_str()) {
                 if prev_kind != kind.as_str() {
-                    return Err(EngineError::WriteValidation);
+                    return Err(EngineError::write_validation(
+                        Some("admin_schema.kind"),
+                        "kind_mismatch",
+                    ));
                 }
             }
         }
@@ -121,46 +124,27 @@ pub(crate) fn validate_write(
         PreparedWrite::Node {
             kind, body, logical_id, valid_from, valid_until, properties, ..
         } => {
-            if kind.trim().is_empty() || body.trim().is_empty() {
-                return Err(EngineError::WriteValidation);
+            if kind.trim().is_empty() {
+                return Err(EngineError::write_validation(Some("kind"), "empty_or_whitespace"));
+            }
+            if body.trim().is_empty() {
+                return Err(EngineError::write_validation(Some("body"), "empty_or_whitespace"));
             }
             if let Some(props) = properties {
-                crate::properties::validate_property_map(props)
-                    .map_err(|_| EngineError::WriteValidation)?;
+                crate::properties::validate_property_map(props)?;
             }
             // 0.8.20 Slice 15b (TC-34) — the validity window is HALF-OPEN
             // `[valid_from, valid_until)`, so a pair with `from >= until` selects
-            // no instant at all: the row would be written but no default read
-            // could ever return it. Silently accepting that is a trap, so it is a
-            // typed refusal.
-            //
-            // 0.8.20 Slice 22 (R-20-VC) — **decision #18, SETTLED: one family.**
-            // This site used to return `EngineError::InvalidArgument { msg }`
-            // carrying both bounds, which made `validate_write` — ONE function —
-            // reject across TWO error families, so the same `write` call raised
-            // `InvalidArgumentError` for an inverted window and
-            // `WriteValidationError` for a non-integer bound. `dev/design/errors.md`
-            // (status: locked) defines `WriteValidationError` as "malformed typed
-            // write shape" / "the submitted typed write is malformed **before**
-            // schema-sensitive payload checks run" — which is exactly this
-            // boundary — so the code now agrees with the taxonomy of record.
-            // `InvalidArgument` stays the family for caller-argument rejections
-            // OUTSIDE this boundary (see the errors.md 2026-07-28 amendment).
-            //
-            // **The cost, stated:** `WriteValidation` is a UNIT variant and both
-            // bindings map it to a fixed message-less string, so the offending
-            // bounds are no longer recoverable from the error. That is a breaking
-            // behaviour change on a published surface (CHANGELOG 0.8.20) and it is
-            // the diagnostic the prior split existed to preserve. Restoring it
-            // needs a message-carrying `WriteValidation { msg }`, which is a
-            // cross-cutting change across every engine + binding raise site and
-            // both binding payload shapes — its own slice, not this one.
-            //
+            // no instant at all and is refused with static-only zero-echo
+            // `EngineError::WriteValidation` (`ADR-0.8.39 #110`).
             // Only the PAIR can be empty. A one-sided window is unbounded on the
             // missing side and can never be empty, so it is never refused.
             if let (Some(from), Some(until)) = (valid_from, valid_until) {
                 if from >= until {
-                    return Err(EngineError::WriteValidation);
+                    return Err(EngineError::write_validation(
+                        Some("valid_from"),
+                        "inverted_validity_window",
+                    ));
                 }
             }
             // R-20-E3: `source_id` needs no emptiness check here — `SourceId`
@@ -171,8 +155,14 @@ pub(crate) fn validate_write(
             // Also reject char(30) = \x1e (ASCII RS), which is the BFS cycle-guard
             // delimiter; allowing it would corrupt the visited-path substring test.
             if let Some(logical_id) = logical_id {
-                if logical_id.is_empty() || logical_id.contains('\x1e') {
-                    return Err(EngineError::WriteValidation);
+                if logical_id.is_empty() {
+                    return Err(EngineError::write_validation(Some("logical_id"), "empty"));
+                }
+                if logical_id.contains('\x1e') {
+                    return Err(EngineError::write_validation(
+                        Some("logical_id"),
+                        "contains_record_separator",
+                    ));
                 }
             }
             Ok(WritePlan::Node)
@@ -180,22 +170,39 @@ pub(crate) fn validate_write(
         PreparedWrite::Edge {
             kind, from, to, logical_id, t_valid, t_invalid, properties, ..
         } => {
-            if kind.trim().is_empty() || from.trim().is_empty() || to.trim().is_empty() {
-                return Err(EngineError::WriteValidation);
+            if kind.trim().is_empty() {
+                return Err(EngineError::write_validation(Some("kind"), "empty_or_whitespace"));
+            }
+            if from.trim().is_empty() {
+                return Err(EngineError::write_validation(Some("from"), "empty_or_whitespace"));
+            }
+            if to.trim().is_empty() {
+                return Err(EngineError::write_validation(Some("to"), "empty_or_whitespace"));
             }
             if let Some(props) = properties {
-                crate::properties::validate_property_map(props)
-                    .map_err(|_| EngineError::WriteValidation)?;
+                crate::properties::validate_property_map(props)?;
             }
             // Reject char(30) in from/to: these become from_id/to_id in canonical_edges
             // and appear in BFS visited strings — an \x1e there would corrupt the guard.
-            if from.contains('\x1e') || to.contains('\x1e') {
-                return Err(EngineError::WriteValidation);
+            if from.contains('\x1e') {
+                return Err(EngineError::write_validation(
+                    Some("from"),
+                    "contains_record_separator",
+                ));
+            }
+            if to.contains('\x1e') {
+                return Err(EngineError::write_validation(Some("to"), "contains_record_separator"));
             }
             // R-20-E3: see the Node branch — emptiness is a `SourceId` invariant.
             if let Some(logical_id) = logical_id {
-                if logical_id.is_empty() || logical_id.contains('\x1e') {
-                    return Err(EngineError::WriteValidation);
+                if logical_id.is_empty() {
+                    return Err(EngineError::write_validation(Some("logical_id"), "empty"));
+                }
+                if logical_id.contains('\x1e') {
+                    return Err(EngineError::write_validation(
+                        Some("logical_id"),
+                        "contains_record_separator",
+                    ));
                 }
             }
             // TC-33 fix-1 (codex §9 P2) — an epoch SQLite cannot render to
@@ -227,13 +234,25 @@ pub(crate) fn validate_write(
                 .optional()
                 .map_err(|_| EngineError::Storage)?;
             if existing_kind.as_deref().is_some_and(|existing| existing != kind.as_str()) {
-                return Err(EngineError::WriteValidation);
+                return Err(EngineError::write_validation(
+                    Some("admin_schema.kind"),
+                    "kind_mismatch",
+                ));
             }
             Ok(WritePlan::AdminSchema)
         }
         PreparedWrite::OpStore { collection, record_key, schema_id, body } => {
-            if collection.trim().is_empty() || record_key.trim().is_empty() {
-                return Err(EngineError::WriteValidation);
+            if collection.trim().is_empty() {
+                return Err(EngineError::write_validation(
+                    Some("collection"),
+                    "empty_or_whitespace",
+                ));
+            }
+            if record_key.trim().is_empty() {
+                return Err(EngineError::write_validation(
+                    Some("record_key"),
+                    "empty_or_whitespace",
+                ));
             }
             let (kind, schema_json) = collection_metadata(connection, collection)?;
             if let Some(schema_id) = schema_id {
@@ -263,8 +282,17 @@ pub(crate) fn validate_latest_state_actuation(
     record_key: &str,
     payload_json: &str,
 ) -> Result<WritePlan, EngineError> {
-    if collection.trim().is_empty() || record_key.trim().is_empty() {
-        return Err(EngineError::WriteValidation);
+    if collection.trim().is_empty() {
+        return Err(EngineError::write_validation(
+            Some("collection"),
+            "invalid_latest_state_actuation",
+        ));
+    }
+    if record_key.trim().is_empty() {
+        return Err(EngineError::write_validation(
+            Some("record_key"),
+            "invalid_latest_state_actuation",
+        ));
     }
     let (kind, schema_json) = collection_metadata(connection, collection)?;
     if kind != "latest_state" {

@@ -1250,8 +1250,8 @@ fn cross_scope_edge_endpoints_and_derived_provenance_preserve_d01_nondisclosure(
         .unwrap_err();
     let err_cross =
         b.write(&[plain_edge("local-b", "target-a", "rel", "b", "e-cross", "src-b")]).unwrap_err();
-    assert_eq!(err_missing, EngineError::WriteValidation);
-    assert_eq!(err_cross, EngineError::WriteValidation);
+    assert!(matches!(err_missing, EngineError::WriteValidation { .. }));
+    assert!(matches!(err_cross, EngineError::WriteValidation { .. }));
 
     let act_miss = b
         .actuate(

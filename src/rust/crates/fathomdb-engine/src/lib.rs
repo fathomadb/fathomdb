@@ -215,7 +215,10 @@ mod structural_state;
 #[cfg(feature = "tc5-benchmark")]
 pub mod tc5_benchmark;
 mod telemetry;
-pub use telemetry::CounterSnapshot;
+pub use telemetry::{
+    CounterSnapshot, HistogramSnapshot, MetricsSnapshot, ModelDeviceState,
+    LATENCY_HISTOGRAM_BUCKETS,
+};
 mod temporal;
 mod test_hooks;
 mod vector_equivalence;
@@ -482,7 +485,7 @@ pub use search_types::vector_fusion_pool_for_test;
 pub use search_types::{
     ArmDegradation, Bm25fFieldWeights, Bm25fQueryPlan, DegradationReason, Explanation,
     GraphArmOptions, GraphArmSeedSource, GraphFrontierStats, GraphSeedMode, PerHitExplain,
-    QueryTrace, SearchHit, SearchResult, SoftFallback, SoftFallbackBranch,
+    QueryTimings, QueryTrace, SearchHit, SearchResult, SoftFallback, SoftFallbackBranch,
     StructuralDegradationCodeV1, StructuralDependencyStateV1, StructuralInclusionStateV1,
     StructuralInclusionV1, StructuralLifecycleStateV1, StructuralProjectionOriginV1,
     DEFAULT_GRAPH_SEED_K, DEFAULT_SEARCH_RESULT_LIMIT, MAX_GRAPH_EDGE_PREDICATES, MAX_GRAPH_SEED_K,
@@ -620,6 +623,28 @@ use sha2::Sha256;
 #[cfg(test)]
 const PROJECTION_WORKERS: usize = 2;
 
+impl crate::embed_dispatch::DispatchMetricsSink for lifecycle::Counters {
+    fn record_wait(&self, wait: Duration) {
+        self.record_embed_dispatch_wait_duration(wait);
+    }
+
+    fn record_overloaded(&self) {
+        self.record_overloaded_rejection();
+    }
+}
+
+impl Engine {
+    /// Engine-only binding seam exposing the shared `dropped_events` atomic
+    /// counter so Rust, Python, and TypeScript bounded push channels all update
+    /// the single engine-wide counter (`ADR-0.8.39 #110`). Intentionally NOT
+    /// re-exported on `fathomdb-sdk`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn dropped_events_counter(&self) -> Arc<AtomicU64> {
+        self.counters.dropped_events_counter()
+    }
+}
+
 pub struct Engine {
     path: PathBuf,
     requested_config: EngineConfig,
@@ -659,7 +684,8 @@ pub struct Engine {
     lock: Mutex<Option<File>>,
     connection: Arc<Mutex<Option<Connection>>>,
     reader_pool: ReaderWorkerPool,
-    counters: lifecycle::Counters,
+    counters: Arc<lifecycle::Counters>,
+    mean_device: telemetry::ModelDeviceState,
     subscribers: Arc<lifecycle::SubscriberRegistry>,
     profiling_enabled: Arc<AtomicBool>,
     slow_threshold_ms: Arc<AtomicU64>,

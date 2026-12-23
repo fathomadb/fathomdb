@@ -473,6 +473,25 @@ pub struct StructuralInclusionV1 {
     pub degradation_codes: Vec<StructuralDegradationCodeV1>,
 }
 
+/// Opt-in per-stage retrieval timings in milliseconds (`ADR-0.8.39 #110`),
+/// populated on [`QueryTrace::timings_ms`] strictly when `explain = true`,
+/// profiling is enabled, or deterministic sampling fires.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
+pub struct QueryTimings {
+    pub embed_wait_ms: f64,
+    pub embed_compute_ms: f64,
+    pub fts_node_ms: f64,
+    pub fts_edge_ms: f64,
+    pub vec_phase1_bit_ms: f64,
+    pub vec_phase2_f32_ms: f64,
+    pub graph_arm_ms: f64,
+    pub fusion_ms: f64,
+    pub rerank_ms: f64,
+    pub snapshot_wait_ms: f64,
+    pub total_tx_ms: f64,
+}
+
 /// 0.8.8 EXP-OBS (Slice 5) — query-level retrieval trace. Reuses the existing
 /// `search_reranked` knobs + the active embedder identity; timings are coarse
 /// per-stage wall-clock (monotonic) captured only on the explain path.
@@ -522,6 +541,11 @@ pub struct QueryTrace {
     /// [`DEFAULT_STOP_WORDS_SHA256`](crate::DEFAULT_STOP_WORDS_SHA256) for the
     /// built-in list.
     pub stop_words_sha256: String,
+    /// Opt-in per-stage wall-clock timings in milliseconds (`ADR-0.8.39 #110`).
+    /// `Some(...)` strictly when `explain = true` (or profiling/sampling active).
+    pub timings_ms: Option<QueryTimings>,
+    /// Graph-arm frontier summary (`Some(...)` when `explain = true && use_graph_arm`).
+    pub graph_frontier: Option<GraphFrontierStats>,
 }
 
 /// 0.8.8 EXP-OBS (Slice 5) — per-hit provenance + score breakdown. One entry per
@@ -693,5 +717,34 @@ impl Default for Bm25fFieldWeights {
 impl Default for Bm25fQueryPlan {
     fn default() -> Self {
         Self { weights: Bm25fFieldWeights::default(), b: 0.75, k1: 1.2 }
+    }
+}
+
+/// Opt-in stage timer for retrieval explain paths (`ADR-0.8.39 #110`).
+///
+/// Executes zero `Instant::now()` calls when `active == false`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StageClock {
+    active: bool,
+}
+
+impl StageClock {
+    #[inline]
+    pub(crate) const fn new(active: bool) -> Self {
+        Self { active }
+    }
+
+    #[inline]
+    pub(crate) fn start(self) -> Option<std::time::Instant> {
+        if self.active {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub(crate) fn elapsed_ms(mark: Option<std::time::Instant>) -> f64 {
+        mark.map_or(0.0, |started| started.elapsed().as_secs_f64() * 1000.0)
     }
 }

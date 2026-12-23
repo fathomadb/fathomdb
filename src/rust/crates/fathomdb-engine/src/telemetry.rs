@@ -1,4 +1,219 @@
 use crate::erasure_maintenance::{MaintenanceError, PhysicalErasurePolicy};
+use crate::status::EngineStatus;
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::AtomicU64;
+use std::time::Duration;
+
+/// Number of fixed power-of-2 microsecond buckets in [`LatencyHistogram`] and
+/// [`HistogramSnapshot`] (`ADR-0.8.39 #110`).
+pub const LATENCY_HISTOGRAM_BUCKETS: usize = 24;
+
+/// Branchless mapping from duration in microseconds to bucket index `0..=23`:
+///
+/// - Bucket `0`: `[0, 32) µs`
+/// - Bucket `i` (`1..=22`): `[32 << (i - 1), 32 << i) µs`
+/// - Bucket `23`: `>= 134_217_728 µs` (`>= 134.2 s`) overflow catch-all
+#[inline]
+pub(crate) fn bucket_index_us(us: u64) -> usize {
+    if us < 32 {
+        0
+    } else {
+        (64 - (us >> 5).leading_zeros() as usize).min(LATENCY_HISTOGRAM_BUCKETS - 1)
+    }
+}
+
+/// Lock-free fixed 24-bucket power-of-2 microsecond latency histogram (`216 B`
+/// total: `192 B` for 24 buckets + `24 B` for `count`/`sum_us`/`max_us`).
+#[derive(Debug)]
+pub(crate) struct LatencyHistogram {
+    buckets: [AtomicU64; LATENCY_HISTOGRAM_BUCKETS],
+    count: AtomicU64,
+    sum_us: AtomicU64,
+    max_us: AtomicU64,
+}
+
+const _: () = assert!(std::mem::size_of::<LatencyHistogram>() == 216);
+
+impl LatencyHistogram {
+    pub(crate) fn new() -> Self {
+        Self {
+            buckets: std::array::from_fn(|_| AtomicU64::new(0)),
+            count: AtomicU64::new(0),
+            sum_us: AtomicU64::new(0),
+            max_us: AtomicU64::new(0),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn record_us(&self, us: u64) {
+        let idx = bucket_index_us(us);
+        self.buckets[idx].fetch_add(1, Ordering::Relaxed);
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.sum_us.fetch_add(us, Ordering::Relaxed);
+        self.max_us.fetch_max(us, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(crate) fn record_duration(&self, duration: Duration) {
+        let us = u64::try_from(duration.as_micros()).unwrap_or(u64::MAX);
+        self.record_us(us);
+    }
+
+    pub(crate) fn snapshot(&self) -> HistogramSnapshot {
+        let buckets = std::array::from_fn(|idx| self.buckets[idx].load(Ordering::Relaxed));
+        HistogramSnapshot {
+            count: self.count.load(Ordering::Relaxed),
+            sum_us: self.sum_us.load(Ordering::Relaxed),
+            max_us: self.max_us.load(Ordering::Relaxed),
+            buckets,
+        }
+    }
+}
+
+/// Pull snapshot of a fixed 24-bucket power-of-2 microsecond latency histogram
+/// (`ADR-0.8.39 #110`).
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HistogramSnapshot {
+    pub count: u64,
+    pub sum_us: u64,
+    pub max_us: u64,
+    pub buckets: [u64; LATENCY_HISTOGRAM_BUCKETS],
+}
+
+impl HistogramSnapshot {
+    /// Return the inclusive upper bound in microseconds of the bucket containing
+    /// quantile `p` (`0.0..=1.0`), or `None` when empty or `p` is out of range.
+    #[must_use]
+    pub fn percentile_upper_us(&self, p: f64) -> Option<u64> {
+        if self.count == 0 || !p.is_finite() || !(0.0..=1.0).contains(&p) {
+            return None;
+        }
+        let target = if p <= 0.0 {
+            1
+        } else {
+            ((p * (self.count as f64)).ceil() as u64).clamp(1, self.count)
+        };
+        let mut cumulative: u64 = 0;
+        for (idx, &bucket_count) in self.buckets.iter().enumerate() {
+            cumulative = cumulative.saturating_add(bucket_count);
+            if cumulative >= target {
+                return Some(if idx == LATENCY_HISTOGRAM_BUCKETS - 1 {
+                    self.max_us.max(32u64 << (LATENCY_HISTOGRAM_BUCKETS - 2))
+                } else {
+                    32u64 << idx
+                });
+            }
+        }
+        Some(self.max_us)
+    }
+}
+
+/// Active runtime device for an embedded ML model (`mean`, `cls`, or `reranker`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelDeviceState {
+    #[default]
+    Unloaded,
+    Cpu,
+    Cuda(u32),
+}
+
+impl ModelDeviceState {
+    /// Stable lowercase device label (`"unloaded"`, `"cpu"`, or `"cuda:N"`).
+    #[must_use]
+    pub fn as_label(self) -> String {
+        match self {
+            Self::Unloaded => "unloaded".to_owned(),
+            Self::Cpu => "cpu".to_owned(),
+            Self::Cuda(ordinal) => format!("cuda:{ordinal}"),
+        }
+    }
+
+    pub(crate) fn is_loaded(self) -> bool {
+        self != Self::Unloaded
+    }
+
+    pub(crate) fn from_embedder_resolution(
+        resolution: Option<&fathomdb_embedder::DeviceResolution>,
+        has_runtime_embedder: bool,
+    ) -> Self {
+        if let Some(res) = resolution {
+            match &res.effective_device {
+                fathomdb_embedder::EffectiveEmbedDevice::Cuda(info) => {
+                    Self::Cuda(u32::try_from(info.ordinal).unwrap_or(u32::MAX))
+                }
+                fathomdb_embedder::EffectiveEmbedDevice::Cpu => Self::Cpu,
+            }
+        } else if has_runtime_embedder {
+            Self::Cpu
+        } else {
+            Self::Unloaded
+        }
+    }
+}
+
+impl From<fathomdb_embedder::ModuleModelDevice> for ModelDeviceState {
+    fn from(device: fathomdb_embedder::ModuleModelDevice) -> Self {
+        match device {
+            fathomdb_embedder::ModuleModelDevice::Unloaded => Self::Unloaded,
+            fathomdb_embedder::ModuleModelDevice::Cpu => Self::Cpu,
+            fathomdb_embedder::ModuleModelDevice::Cuda(ordinal) => Self::Cuda(ordinal),
+        }
+    }
+}
+
+/// Pull-first operational metrics snapshot returned by [`Engine::metrics_snapshot`]
+/// (`ADR-0.8.39 #110`).
+///
+/// Composes SQLite-lock-free [`EngineStatus`] with lock-free atomic counters,
+/// fixed 24-bucket microsecond histograms, on-demand RO SQLite storage/projection/
+/// erasure gauges (redacted to `None` with `storage_gauges_available == false`
+/// for scoped callers per `D01` nondisclosure), and cached model/GPU/`tegra-pool`
+/// gauges without invoking CUDA driver APIs or perturbing counters (`AC-004c`).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct MetricsSnapshot {
+    pub status: EngineStatus,
+    pub counters: CounterSnapshot,
+    pub degradations_by_reason: BTreeMap<String, u64>,
+    pub soft_fallback_count: u64,
+    pub rerank_fallback_count: u64,
+    pub frozen_read_state_drifted_count: u64,
+    pub projection_lag_rows: Option<u64>,
+    pub projection_queue_depth: u64,
+    pub projection_commit_failures: u64,
+    pub embed_dispatch_queue_depth: u64,
+    pub embed_dispatch_active: u64,
+    pub overloaded_rejections: u64,
+    pub storage_gauges_available: bool,
+    pub db_bytes: Option<u64>,
+    pub page_count: Option<u64>,
+    pub freelist_count: Option<u64>,
+    pub page_size: Option<u64>,
+    pub fragmentation_ratio: Option<f64>,
+    pub wal_checkpoint_busy_count: u64,
+    pub incremental_vacuum_pages_reclaimed: u64,
+    pub reader_pool_busy_count: u64,
+    pub dropped_events: u64,
+    pub write_commit: HistogramSnapshot,
+    pub writer_lock_wait: HistogramSnapshot,
+    pub embed_dispatch_wait: HistogramSnapshot,
+    pub reader_pool_wait: HistogramSnapshot,
+    pub mean_device: ModelDeviceState,
+    pub cls_device: ModelDeviceState,
+    pub reranker_device: ModelDeviceState,
+    pub models_loaded_bitmap: u8,
+    pub release_models_calls: u64,
+    pub release_models_busy_rejections: u64,
+    pub tegra_pool_used_bytes: Option<u64>,
+    pub tegra_pool_reserved_bytes: Option<u64>,
+    pub cuda_pool_exhausted_count: u64,
+    pub cuda_context_lost_count: u64,
+    pub owed_physical_erasures_count: Option<u64>,
+    pub erasure_incomplete_by_stage: BTreeMap<String, u64>,
+    pub actuation_idempotent_replay_count: u64,
+}
+
 /// REQ-006a / AC-007a default slow-statement threshold. Mutated at runtime
 /// via [`Engine::set_slow_threshold_ms`].
 pub(crate) const DEFAULT_SLOW_THRESHOLD_MS: u64 = 100;
@@ -396,11 +611,94 @@ impl Engine {
         if self.physical_policy == PhysicalErasurePolicy::ExplicitMaintenance
             && self.explicit_debt.load(Ordering::Acquire)
         {
+            self.counters.record_erasure_incomplete("physical_admission");
             return Err(EngineError::ErasureIncomplete {
                 stage: "physical_admission".into(),
                 detail: "explicit physical cleanup remains owed".into(),
             });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod slice30_telemetry_unit_tests {
+    use super::*;
+    use crate::lifecycle::{Counters, ErrorCodeSlot};
+    use proptest::prelude::*;
+
+    #[test]
+    fn latency_histogram_bucket_boundaries_and_percentiles() {
+        assert_eq!(std::mem::size_of::<LatencyHistogram>(), 216);
+        assert_eq!(bucket_index_us(0), 0);
+        assert_eq!(bucket_index_us(31), 0);
+        assert_eq!(bucket_index_us(32), 1);
+        assert_eq!(bucket_index_us(63), 1);
+        assert_eq!(bucket_index_us(64), 2);
+        assert_eq!(bucket_index_us(u64::MAX), LATENCY_HISTOGRAM_BUCKETS - 1);
+
+        let hist = LatencyHistogram::new();
+        assert_eq!(hist.snapshot().percentile_upper_us(0.5), None);
+        hist.record_us(10);
+        hist.record_us(50);
+        hist.record_us(1_000);
+        let snap = hist.snapshot();
+        assert_eq!(snap.count, 3);
+        assert_eq!(snap.sum_us, 1_060);
+        assert_eq!(snap.max_us, 1_000);
+        assert_eq!(snap.buckets.iter().sum::<u64>(), 3);
+        assert_eq!(snap.percentile_upper_us(0.0), Some(32));
+        assert_eq!(snap.percentile_upper_us(0.5), Some(64));
+        assert_eq!(snap.percentile_upper_us(1.0), Some(1_024));
+        assert_eq!(snap.percentile_upper_us(-0.1), None);
+        assert_eq!(snap.percentile_upper_us(1.1), None);
+        assert_eq!(snap.percentile_upper_us(f64::NAN), None);
+    }
+
+    #[test]
+    fn error_code_slot_names_match_all_engine_error_stable_codes() {
+        let counters = Counters::new();
+        let sample = EngineError::write_validation(Some("kind"), "empty_kind");
+        assert_eq!(ErrorCodeSlot::NAMES[sample.error_code_slot() as usize], sample.stable_code());
+        counters.record_engine_error(&sample);
+        counters.record_engine_error(&EngineError::Storage);
+        counters.record_engine_error(&EngineError::Overloaded);
+        counters.record_engine_error(&EngineError::ReadOnly);
+        let snap = counters.snapshot();
+        assert_eq!(snap.errors_by_code.get("WriteValidationError"), Some(&1));
+        assert_eq!(snap.errors_by_code.get("StorageError"), Some(&1));
+        assert_eq!(snap.errors_by_code.get("OverloadedError"), Some(&1));
+        assert_eq!(snap.errors_by_code.get("ReadOnlyError"), Some(&1));
+        assert_eq!(snap.errors_by_code.len(), 4);
+    }
+
+    proptest! {
+        #[test]
+        fn latency_histogram_bucket_index_is_monotonic_and_bounded(a in any::<u64>(), b in any::<u64>()) {
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            let i_lo = bucket_index_us(lo);
+            let i_hi = bucket_index_us(hi);
+            prop_assert!(i_lo < LATENCY_HISTOGRAM_BUCKETS);
+            prop_assert!(i_hi < LATENCY_HISTOGRAM_BUCKETS);
+            prop_assert!(i_lo <= i_hi);
+        }
+
+        #[test]
+        fn latency_histogram_preserves_count_sum_max_and_bucket_total(
+            samples in proptest::collection::vec(0u64..10_000_000u64, 1..64),
+        ) {
+            let hist = LatencyHistogram::new();
+            for &us in &samples {
+                hist.record_us(us);
+            }
+            let snap = hist.snapshot();
+            prop_assert_eq!(snap.count, samples.len() as u64);
+            prop_assert_eq!(snap.sum_us, samples.iter().sum::<u64>());
+            prop_assert_eq!(snap.max_us, *samples.iter().max().unwrap());
+            prop_assert_eq!(snap.buckets.iter().sum::<u64>(), snap.count);
+            let p50 = snap.percentile_upper_us(0.5).unwrap();
+            let p99 = snap.percentile_upper_us(0.99).unwrap();
+            prop_assert!(p50 <= p99);
+        }
     }
 }

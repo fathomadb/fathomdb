@@ -210,6 +210,7 @@ pub(crate) struct ProjectionRuntimeShared {
     /// Host-owned lifecycle diagnostics for worker failures, which occur on
     /// background connections rather than through an `Engine` method call.
     pub(crate) subscribers: Arc<lifecycle::SubscriberRegistry>,
+    pub(crate) counters: Arc<lifecycle::Counters>,
     pub(crate) wal_attribution: Arc<WalAttributionCollector>,
     #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) managed_connections: Arc<ManagedConnectionRegistry>,
@@ -410,6 +411,7 @@ impl ProjectionRuntime {
         embedder_identity: EmbedderIdentity,
         has_embedder: bool,
         subscribers: Arc<lifecycle::SubscriberRegistry>,
+        counters: Arc<lifecycle::Counters>,
         wal_attribution: Arc<WalAttributionCollector>,
         config: ResolvedRuntimeConfiguration,
         #[cfg(any(test, feature = "test-hooks"))] managed_connections: Arc<
@@ -426,6 +428,7 @@ impl ProjectionRuntime {
             embed_dispatch,
             embedder_identity,
             subscribers,
+            counters,
             wal_attribution,
             #[cfg(any(test, feature = "test-hooks"))]
             managed_connections,
@@ -468,6 +471,10 @@ impl ProjectionRuntime {
         Self { shared, dispatcher: Mutex::new(None), workers: Mutex::new(Vec::new()) }
     }
 
+    pub(crate) fn queue_depth(&self) -> usize {
+        self.shared.queue.lock().map(|q| q.len()).unwrap_or(0)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         path: PathBuf,
@@ -476,6 +483,7 @@ impl ProjectionRuntime {
         embedder_identity: EmbedderIdentity,
         mean_already_pinned: bool,
         subscribers: Arc<lifecycle::SubscriberRegistry>,
+        counters: Arc<lifecycle::Counters>,
         wal_attribution: Arc<WalAttributionCollector>,
         config: ResolvedRuntimeConfiguration,
         #[cfg(any(test, feature = "test-hooks"))] managed_connections: Arc<
@@ -489,6 +497,7 @@ impl ProjectionRuntime {
             embedder_identity,
             mean_already_pinned,
             subscribers,
+            counters,
             wal_attribution,
             config,
             #[cfg(any(test, feature = "test-hooks"))]
@@ -528,6 +537,7 @@ impl ProjectionRuntime {
             embedder_identity,
             mean_already_pinned,
             subscribers,
+            Arc::new(lifecycle::Counters::new()),
             wal_attribution,
             config,
             managed_connections,
@@ -544,6 +554,7 @@ impl ProjectionRuntime {
         embedder_identity: EmbedderIdentity,
         mean_already_pinned: bool,
         subscribers: Arc<lifecycle::SubscriberRegistry>,
+        counters: Arc<lifecycle::Counters>,
         wal_attribution: Arc<WalAttributionCollector>,
         config: ResolvedRuntimeConfiguration,
         #[cfg(any(test, feature = "test-hooks"))] managed_connections: Arc<
@@ -574,6 +585,7 @@ impl ProjectionRuntime {
             embed_dispatch,
             embedder_identity,
             subscribers,
+            counters,
             wal_attribution,
             #[cfg(any(test, feature = "test-hooks"))]
             managed_connections,

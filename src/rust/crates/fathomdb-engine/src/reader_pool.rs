@@ -1,5 +1,17 @@
 use crate::physical_reader_admission;
 
+/// On-demand SQLite RO gauges returned by `ReaderRequest::MetricsSnapshot`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct MetricsStorageGauges {
+    pub(crate) db_bytes: u64,
+    pub(crate) page_count: u64,
+    pub(crate) freelist_count: u64,
+    pub(crate) page_size: u64,
+    pub(crate) fragmentation_ratio: f64,
+    pub(crate) projection_lag_rows: u64,
+    pub(crate) owed_physical_erasures_count: u64,
+}
+
 #[cfg(test)]
 mod diagnostic_admission_tests {
     use super::*;
@@ -125,6 +137,7 @@ pub(crate) struct ReaderWorkerPool {
     shutdown: Arc<AtomicBool>,
     live_workers: Arc<AtomicUsize>,
     physical_admission: Arc<physical_reader_admission::PhysicalReaderAdmission>,
+    counters: Option<Arc<crate::lifecycle::Counters>>,
 }
 
 impl std::fmt::Debug for ReaderWorkerPool {
@@ -260,6 +273,12 @@ pub(crate) enum ReaderRequest {
     },
     VisibilityState {
         respond: SyncSender<Result<VisibilityStateV1, crate::errors::EngineError>>,
+    },
+    /// 0.8.39 Slice 30 (`ADR #110`) — pull-only deferred RO transaction reading
+    /// SQLite page/freelist stats, projection lag, and owed physical erasures
+    /// without acquiring the writer lock (works on `Engine::open_readonly`).
+    MetricsSnapshot {
+        respond: SyncSender<Result<MetricsStorageGauges, crate::errors::EngineError>>,
     },
     /// 0.8.34 Slice 40 (`PR-03` Phase A) — execute `VACUUM INTO ?1` on a pooled
     /// WAL reader connection with an RAII `query_only` restore guard and
@@ -916,6 +935,18 @@ fn reader_worker_loop(
                 );
                 let _ = respond.send(result);
             }
+            ReaderRequest::MetricsSnapshot { respond } => {
+                let result = crate::connection_runtime::internal_debt_probe(|| {
+                    read_metrics_storage_gauges_in_tx(&mut connection, &wal_attribution, worker_idx)
+                });
+                finish_reader_request(
+                    &connection,
+                    &wal_attribution,
+                    worker_idx,
+                    physical_read.take(),
+                );
+                let _ = respond.send(result);
+            }
             ReaderRequest::VacuumInto { target_path, respond } => {
                 struct QueryOnlyRestoreGuard<'a>(&'a Connection);
                 impl Drop for QueryOnlyRestoreGuard<'_> {
@@ -1288,6 +1319,68 @@ fn reader_worker_loop(
 /// the response. Keeping this at the response handoff, rather than at the
 /// worker-loop tail, makes the collector represent live SQLite state rather
 /// than channel scheduling.
+fn read_metrics_storage_gauges_in_tx(
+    connection: &mut Connection,
+    wal_attribution: &WalAttributionCollector,
+    worker_idx: usize,
+) -> Result<MetricsStorageGauges, crate::errors::EngineError> {
+    wal_attribution.set(WalAttributionRole::ReaderWorker, worker_idx, true, "metrics_snapshot");
+    let tx = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)
+        .map_err(|_| crate::errors::EngineError::Storage)?;
+    let (_, page_count, freelist_count) = crate::day2_ops::read_page_stats(&tx)?;
+    let page_size: u64 = tx
+        .query_row("PRAGMA page_size", [], |row| row.get::<_, i64>(0))
+        .map_err(|_| crate::errors::EngineError::Storage)?
+        .max(0) as u64;
+    let db_bytes = page_count.saturating_mul(page_size);
+    let fragmentation_ratio =
+        if page_count == 0 { 0.0 } else { (freelist_count as f64) / (page_count as f64) };
+    let write_cursor = crate::write_commit::load_next_cursor(&tx).saturating_sub(1);
+    let projection_cursor = crate::projection_commit::load_projection_cursor(&tx).unwrap_or(0);
+    let projection_lag_rows = write_cursor.saturating_sub(projection_cursor);
+    let req_count: u64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM _fathomdb_erasure_requests \
+             WHERE phase IN ('queued','executing','sanitizing','finalizing')",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        .max(0) as u64;
+    let closure_count: u64 = tx
+        .query_row("SELECT COUNT(*) FROM _fathomdb_erasure_pending_closures", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap_or(0)
+        .max(0) as u64;
+    let redaction_count: u64 = tx
+        .query_row("SELECT COUNT(*) FROM _fathomdb_erasure_pending_redactions", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap_or(0)
+        .max(0) as u64;
+    let owed_physical_erasures_count =
+        req_count.saturating_add(closure_count).saturating_add(redaction_count);
+    Ok(MetricsStorageGauges {
+        db_bytes,
+        page_count,
+        freelist_count,
+        page_size,
+        fragmentation_ratio,
+        projection_lag_rows,
+        owed_physical_erasures_count,
+    })
+}
+
+impl crate::Engine {
+    pub(crate) fn read_metrics_storage_gauges(
+        &self,
+    ) -> Result<MetricsStorageGauges, crate::errors::EngineError> {
+        self.reader_pool.metrics_storage_gauges()
+    }
+}
+
 fn finish_reader_request(
     connection: &Connection,
     wal_attribution: &WalAttributionCollector,
@@ -1492,7 +1585,22 @@ impl ReaderWorkerPool {
             shutdown,
             live_workers,
             physical_admission,
+            counters: None,
         }
+    }
+
+    pub(crate) fn with_counters(mut self, counters: Arc<crate::lifecycle::Counters>) -> Self {
+        self.counters = Some(counters);
+        self
+    }
+
+    pub(crate) fn metrics_storage_gauges(
+        &self,
+    ) -> Result<MetricsStorageGauges, crate::errors::EngineError> {
+        let (respond, rx) = mpsc::sync_channel(1);
+        self.dispatch(ReaderRequest::MetricsSnapshot { respond })
+            .map_err(|_| crate::errors::EngineError::Closing)?;
+        rx.recv().map_err(|_| crate::errors::EngineError::Closing)?
     }
 
     pub(crate) fn physical_admission(
@@ -1795,7 +1903,15 @@ impl ReaderWorkerPool {
                 }
             }
         }
-        self.senders[start].send(request).map_err(|err| err.0)
+        if let Some(counters) = &self.counters {
+            counters.record_reader_pool_busy();
+        }
+        let wait_started = std::time::Instant::now();
+        let res = self.senders[start].send(request).map_err(|err| err.0);
+        if let Some(counters) = &self.counters {
+            counters.record_reader_pool_wait_duration(wait_started.elapsed());
+        }
+        res
     }
 
     /// Signal every worker to exit and join its thread. Idempotent —

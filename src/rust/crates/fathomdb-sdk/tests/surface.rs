@@ -19,28 +19,29 @@ use fathomdb_sdk::{
     DependencyDerivedLookupV1, DependencyListV1, DependencySourceLookupV1,
     DependencyTraceRequestV1, DependencyTraceResultV1, DeviceResolution, EmbedderEvent,
     EmbedderIdentity, EmbeddingReadiness, EndpointValidationMode, Engine, EngineConfig,
-    EngineError, EngineOpenError, EngineStatus, EraseReport, Error, ErrorKind,
+    EngineError, EngineOpenError, EngineStatus, EraseReport, Error, ErrorCategory, ErrorKind,
     EvidenceResolveManyItemV1, EvidenceResolveManyRequestV1, EvidenceResolveRequestV1,
     EvidenceSearchRequestV1, EvidenceSearchResultV1, ExtractDocument, Filter, FilterTerm,
     FrozenReadContextV1, FrozenSearchOptions, GpuAllocationMeasurement, GpuAllocationWitness,
     GraphArmOptions, GraphArmSeedSource, GraphEvidenceResolveRequestV1, GraphExpandRequestV1,
-    GraphExpandResultV1, GraphReadContextV1, GraphSeedMode, GraphSeedV1, Hint, HintAction, HintArm,
-    HintCause, HintMode, HintReason, IdSpace, IdSpaceKind, IngestWithExtractorReceipt,
-    LatestStateActuationV1, LifecycleState, ListOptions, MigrationStepReport, ModuleLoadInit,
+    GraphExpandResultV1, GraphFrontierStats, GraphReadContextV1, GraphSeedMode, GraphSeedV1, Hint,
+    HintAction, HintArm, HintCause, HintMode, HintReason, HistogramSnapshot, IdSpace, IdSpaceKind,
+    IngestWithExtractorReceipt, LatestStateActuationV1, LifecycleState, ListOptions,
+    MetricsSnapshot, MigrationStepReport, ModelDeviceState, ModuleLoadInit,
     MutationProjectionStatusRequestV1, MutationProjectionStatusV1, NeighborsOptions, NodeRecord,
     OpStoreRow, OpenOptions, OpenReport, OperationalCollectionInfo, OperationalStateRecordV1,
     PageRequestV1, PageV1, Predicate, PreparedWrite, ProjectedTextSearchOptions, ProjectionDelta,
     ProjectionGenerationStatusV1, ProjectionRuntimeStatus, ProjectionSpec, ProjectionTarget,
     PropertyComparisonOp, PropertyEntityClass, PropertyMap, PropertyPredicate, PropertyValue,
-    QueryVectorInput, QueryVectorRepresentation, ReadContextV1, ReadView, ReleaseThreshold,
-    RerankOptions, RerankPassage, RerankResult, RerankerDeviceResolution, ResolvedEvidenceV1,
-    ResolvedGraphEvidenceV1, Result, RuntimeConfiguration, RuntimeConfigurationError,
-    RuntimeSqliteMode, ScopePolicy, ScopePolicyError, SearchExpandOptions, SearchExpandResult,
-    SearchFilter, SearchFilterArg, SearchHit, SearchOptions, SearchResult,
-    SourceDependencyRegistrationV1, SourceDependencyV1, SourceId, Subscriber, SubscriberEvent,
-    TextSearchOptions, TraversalDirection, VisibilityStateV1, WalReplicationMode, WriteOptions,
-    WriteReceipt, DEFAULT_WAL_WARNING_THRESHOLD_BYTES, EVIDENCE_RESOLVE_MANY_MAX, MAX_READ_SCOPES,
-    MAX_SCOPE_TOKEN_BYTES,
+    QueryTimings, QueryVectorInput, QueryVectorRepresentation, ReadContextV1, ReadView,
+    ReleaseThreshold, RerankOptions, RerankPassage, RerankResult, RerankerDeviceResolution,
+    ResolvedEvidenceV1, ResolvedGraphEvidenceV1, Result, RuntimeConfiguration,
+    RuntimeConfigurationError, RuntimeSqliteMode, ScopePolicy, ScopePolicyError,
+    SearchExpandOptions, SearchExpandResult, SearchFilter, SearchFilterArg, SearchHit,
+    SearchOptions, SearchResult, SourceDependencyRegistrationV1, SourceDependencyV1, SourceId,
+    Subscriber, SubscriberEvent, TextSearchOptions, TraversalDirection, VisibilityStateV1,
+    WalReplicationMode, WriteOptions, WriteReceipt, DEFAULT_WAL_WARNING_THRESHOLD_BYTES,
+    EVIDENCE_RESOLVE_MANY_MAX, MAX_READ_SCOPES, MAX_SCOPE_TOKEN_BYTES,
 };
 
 #[test]
@@ -133,6 +134,15 @@ fn engine_instrumentation_signatures() {
     let _: fn(&Engine, &str, &[u64], &[u64], &str) -> Result<()> = Engine::record_feedback;
     let _: fn(&Engine) -> CounterSnapshot = Engine::counters;
     let _: fn(&Engine) -> Result<EngineStatus> = Engine::status;
+    let _: fn(&Engine) -> Result<MetricsSnapshot> = Engine::metrics_snapshot;
+    let _ = std::any::type_name::<HistogramSnapshot>();
+    let _ = std::any::type_name::<ModelDeviceState>();
+    let _ = std::any::type_name::<QueryTimings>();
+    let _ = std::any::type_name::<GraphFrontierStats>();
+    let _: fn(&Error) -> ErrorCategory = Error::category;
+    let _: fn(&Error) -> bool = Error::is_retryable;
+    let _: fn(ErrorKind) -> ErrorCategory = ErrorKind::category;
+    let _: fn(ErrorKind) -> bool = ErrorKind::is_retryable;
     let _: fn(OpenOptions, WalReplicationMode) -> OpenOptions =
         OpenOptions::with_wal_replication_mode;
     let _ = DEFAULT_WAL_WARNING_THRESHOLD_BYTES;

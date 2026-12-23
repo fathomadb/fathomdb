@@ -981,3 +981,376 @@ fn counter_snapshot_default_is_zero() {
     assert_eq!(s.cache_miss, 0);
     assert!(s.errors_by_code.is_empty());
 }
+
+// =========================================================================
+// Slice 30 (`ADR-0.8.39 #110`) — Low-Latency Observability & SDK Polish
+// =========================================================================
+
+#[test]
+fn s30_status_is_sqlite_lock_free_during_erasure_maintenance() {
+    use fathomdb_engine::{EngineError, SourceId};
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("s30-status-lockfree.sqlite");
+    let cfg = fathomdb_engine::EngineConfig {
+        physical_erasure_policy: Some(fathomdb_engine::PhysicalErasurePolicy::ExplicitMaintenance),
+        ..Default::default()
+    };
+    let opened =
+        Engine::open_with_choice_and_config(&path, fathomdb_engine::EmbedderChoice::None, cfg)
+            .unwrap();
+    let engine = Arc::new(opened.engine);
+    engine
+        .write(&[PreparedWrite::Node {
+            kind: "note".into(),
+            body: "status lock-free payload".into(),
+            source_id: SourceId::new("src:s30-status").unwrap(),
+            logical_id: Some("l:s30-status".into()),
+            state: fathomdb_engine::InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+        }])
+        .unwrap();
+
+    let mut maintenance = Arc::clone(&engine).begin_erasure_maintenance(1_000).unwrap();
+    let started = Instant::now();
+    let status = engine.status().expect("status() must stay SQLite-lock-free");
+    assert!(
+        started.elapsed() < Duration::from_millis(250),
+        "status() must complete under 250 ms during active ErasureMaintenance"
+    );
+    assert!(!status.is_readonly);
+
+    let metrics_err = engine.metrics_snapshot().expect_err(
+        "metrics_snapshot() must refuse with MaintenanceBusy during ErasureMaintenance",
+    );
+    assert_eq!(
+        metrics_err,
+        EngineError::Maintenance(fathomdb_engine::MaintenanceError::MaintenanceBusy)
+    );
+
+    maintenance.close().unwrap();
+    engine.close().unwrap();
+}
+
+#[test]
+fn s30_metrics_snapshot_unscoped_readonly_d01_and_non_perturbation() {
+    use fathomdb_engine::SourceId;
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("s30-metrics.sqlite");
+    let opened = Engine::open(&path).unwrap();
+
+    // Seed several nodes and delete one to exercise freelist/vacuum & histograms.
+    let batch: Vec<PreparedWrite> = (0..12)
+        .map(|i| PreparedWrite::Node {
+            kind: "doc".into(),
+            body: format!("document {i} {}", "payload ".repeat(256)),
+            source_id: SourceId::new(format!("src:doc-{i}")).unwrap(),
+            logical_id: Some(format!("l:doc-{i}")),
+            state: fathomdb_engine::InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+        })
+        .collect();
+    opened.engine.write(&batch).unwrap();
+    opened.engine.drain(5_000).unwrap();
+
+    let snap1 = opened.engine.metrics_snapshot().unwrap();
+    assert!(snap1.storage_gauges_available);
+    assert!(snap1.db_bytes.unwrap_or(0) > 0);
+    assert!(snap1.page_count.unwrap_or(0) > 0);
+    assert!(snap1.page_size.unwrap_or(0) > 0);
+    assert!(snap1.fragmentation_ratio.is_some());
+    assert_eq!(snap1.owed_physical_erasures_count, Some(0));
+    assert!(snap1.write_commit.count >= 1);
+    assert!(snap1.writer_lock_wait.count >= 1);
+    assert_eq!(snap1.mean_device, fathomdb_engine::ModelDeviceState::Unloaded);
+    assert_eq!(snap1.tegra_pool_used_bytes, None);
+    assert_eq!(snap1.tegra_pool_reserved_bytes, None);
+
+    // AC-004c non-perturbation: repeated metrics_snapshot() must not increment query/write/admin counters.
+    let snap2 = opened.engine.metrics_snapshot().unwrap();
+    assert_eq!(snap1.counters, snap2.counters);
+
+    // Compact exercises incremental_vacuum_pages_reclaimed tracking cleanly.
+    let _ = opened.engine.compact(4096).unwrap();
+
+    // open_readonly supports metrics_snapshot() with is_readonly = true.
+    let ro = Engine::open_readonly(&path).unwrap();
+    let ro_snap = ro.engine.metrics_snapshot().unwrap();
+    assert!(ro_snap.status.is_readonly);
+    assert!(ro_snap.storage_gauges_available);
+    ro.engine.close().unwrap();
+
+    opened.engine.close().unwrap();
+
+    // D01 nondisclosure: scoped handle redacts cross-scope storage/projection/erasure gauges.
+    let scoped_cfg = fathomdb_engine::EngineConfig::default()
+        .with_scope_policy(fathomdb_engine::ScopePolicy::single("tenant-a"));
+    let scoped = Engine::open_with_choice_and_config(
+        &path,
+        fathomdb_engine::EmbedderChoice::None,
+        scoped_cfg,
+    )
+    .unwrap();
+    let scoped_snap = scoped.engine.metrics_snapshot().unwrap();
+    assert!(!scoped_snap.storage_gauges_available);
+    assert_eq!(scoped_snap.db_bytes, None);
+    assert_eq!(scoped_snap.page_count, None);
+    assert_eq!(scoped_snap.freelist_count, None);
+    assert_eq!(scoped_snap.page_size, None);
+    assert_eq!(scoped_snap.fragmentation_ratio, None);
+    assert_eq!(scoped_snap.projection_lag_rows, None);
+    assert_eq!(scoped_snap.owed_physical_erasures_count, None);
+    scoped.engine.close().unwrap();
+}
+
+#[test]
+fn s30_bounded_channel_subscriber_drop_on_full_and_reentry_refusal() {
+    use fathomdb_engine::lifecycle::{
+        BoundedChannelSubscriber, Event, EventCategory, EventSource, Phase,
+    };
+    use fathomdb_engine::EngineError;
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("s30-bounded-sub.sqlite");
+    let cfg = fathomdb_engine::EngineConfig {
+        physical_erasure_policy: Some(fathomdb_engine::PhysicalErasurePolicy::ExplicitMaintenance),
+        ..Default::default()
+    };
+    let engine = Arc::new(
+        Engine::open_with_choice_and_config(&path, fathomdb_engine::EmbedderChoice::None, cfg)
+            .unwrap()
+            .engine,
+    );
+
+    let (sub, rx) = BoundedChannelSubscriber::new(engine.dropped_events_counter());
+    let subscription = engine.subscribe(Arc::clone(&sub) as Arc<dyn Subscriber>);
+
+    let sent = 10_000u64;
+    let ev = Event {
+        phase: Phase::Started,
+        source: EventSource::Engine,
+        category: EventCategory::Search,
+        code: None,
+    };
+    let start = Instant::now();
+    for _ in 0..sent {
+        sub.on_event(&ev);
+    }
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "BoundedChannelSubscriber must never block producers on full channel"
+    );
+
+    let mut delivered = 0u64;
+    let mut reentry_err: Option<EngineError> = None;
+    let engine_cb = Arc::clone(&engine);
+    drop(subscription);
+    drop(sub);
+    // Re-create a tiny 1-event callback check alongside exact delivered+dropped accounting.
+    let mut first = true;
+    BoundedChannelSubscriber::drain_with_callback(rx, |_msg| {
+        delivered += 1;
+        if first {
+            first = false;
+            reentry_err = Arc::clone(&engine_cb).begin_erasure_maintenance(500).err();
+        }
+    });
+    let dropped = engine.metrics_snapshot().unwrap().dropped_events;
+    assert!(dropped > 0, "10,000 events into 4,096-slot channel must drop excess");
+    assert_eq!(delivered + dropped, sent, "delivered + dropped must equal sent");
+    assert!(
+        matches!(
+            reentry_err,
+            Some(EngineError::Maintenance(fathomdb_engine::MaintenanceError::SelfPinnedReader))
+        ),
+        "re-entrant maintenance from subscriber callback must fail closed, got {reentry_err:?}"
+    );
+
+    engine.close().unwrap();
+}
+
+#[test]
+fn s30_counters_actuation_replay_degradations_timings_frontier_and_zero_echo() {
+    use fathomdb_engine::{
+        ActuationBatchV1, ActuationOperationV1, ActuationOutcomeV1, EngineError,
+        LatestStateActuationV1, ReadContextV1, ReadView, SearchFilter, SourceId,
+    };
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("s30-counters.sqlite");
+    let opened = Engine::open(&path).unwrap();
+    let engine = &opened.engine;
+
+    // 1. Write two connected nodes for graph-arm + explain timings/frontier verification.
+    engine
+        .write(&[
+            PreparedWrite::Node {
+                kind: "note".into(),
+                body: "quantum photonics crystal lattice".into(),
+                source_id: SourceId::new("src:s30-a").unwrap(),
+                logical_id: Some("l:node-a".into()),
+                state: fathomdb_engine::InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            },
+            PreparedWrite::Node {
+                kind: "note".into(),
+                body: "superconducting waveguide coupler".into(),
+                source_id: SourceId::new("src:s30-b").unwrap(),
+                logical_id: Some("l:node-b".into()),
+                state: fathomdb_engine::InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            },
+            PreparedWrite::Edge {
+                kind: "related_to".into(),
+                from: "l:node-a".into(),
+                to: "l:node-b".into(),
+                source_id: SourceId::new("src:s30-e").unwrap(),
+                logical_id: Some("l:edge-ab".into()),
+                body: None,
+                t_valid: None,
+                t_invalid: None,
+                confidence: None,
+                extractor_model_id: None,
+                temporal_fallback: None,
+                properties: None,
+            },
+        ])
+        .unwrap();
+
+    // 2. Actuation idempotent replay counter.
+    engine
+        .write(&[PreparedWrite::AdminSchema {
+            name: "s30_state".into(),
+            kind: "latest_state".into(),
+            schema_json: r#"{"type":"object","properties":{"status":{"type":"string"}}}"#.into(),
+            retention_json: "{}".into(),
+        }])
+        .unwrap();
+    let batch = ActuationBatchV1::new(
+        "s30-idemp-key-1",
+        vec![ActuationOperationV1::PutLatestState(
+            LatestStateActuationV1::new("s30_state", "k1", r#"{"status":"ok"}"#).unwrap(),
+        )],
+    )
+    .unwrap();
+    let r1 = engine.actuate(batch.clone()).unwrap();
+    assert_eq!(r1.outcome, ActuationOutcomeV1::Committed);
+    let r2 = engine.actuate(batch).unwrap();
+    assert_eq!(r2.outcome, ActuationOutcomeV1::Committed);
+
+    // 3. Default explain=false returns explanation == None.
+    let plain = engine.search("quantum photonics").unwrap();
+    assert!(plain.explanation.is_none());
+
+    // 4. Opt-in explain=true + use_graph_arm=true + rerank_depth=5 populates timings_ms,
+    // graph_frontier, and increments rerank_fallback_count (no reranker compiled/loaded).
+    let explained = engine
+        .search_reranked_view_with_query_vector(
+            "quantum photonics",
+            None,
+            5,
+            true,
+            0.3,
+            5,
+            true,
+            &ReadView::default(),
+            10,
+            None,
+            &fathomdb_engine::GraphArmOptions::default(),
+            false,
+            &fathomdb_engine::CeSearchOptions::default(),
+            None,
+            None,
+        )
+        .unwrap();
+    let exp = explained.explanation.expect("explain=true must return explanation");
+    let timings = exp.trace.timings_ms.expect("explain=true must populate timings_ms");
+    assert!(timings.total_tx_ms >= 0.0 && timings.total_tx_ms.is_finite());
+    assert!(timings.fts_node_ms >= 0.0 && timings.fts_node_ms.is_finite());
+    assert!(timings.fusion_ms >= 0.0 && timings.fusion_ms.is_finite());
+    let frontier = exp
+        .trace
+        .graph_frontier
+        .expect("use_graph_arm=true + explain=true must populate graph_frontier");
+    assert!(frontier.seeds_considered >= 1);
+    assert!(frontier.frontier_nonempty);
+
+    // 5. FrozenRead StateDrifted counter.
+    let frozen = engine
+        .freeze_read_context(
+            &ReadContextV1::new(ReadView::default(), SearchFilter::default()).unwrap(),
+        )
+        .unwrap();
+    engine
+        .write(&[PreparedWrite::Node {
+            kind: "note".into(),
+            body: "drift trigger".into(),
+            source_id: SourceId::new("src:s30-drift").unwrap(),
+            logical_id: Some("l:drift".into()),
+            state: fathomdb_engine::InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+        }])
+        .unwrap();
+    let drift_err = engine
+        .search_frozen("quantum", &frozen, 0, false, 0.3, 0, false, 10)
+        .expect_err("mutating after freeze must return FrozenRead StateDrifted");
+    assert!(matches!(
+        drift_err,
+        EngineError::FrozenRead(ref fe) if fe.reason == fathomdb_engine::FrozenReadErrorReason::StateDrifted
+    ));
+
+    // 6. Static zero-echo WriteValidation sentinel check.
+    let sentinel = "SENTINEL_SECRET_VALUE_99";
+    let wv_err = engine
+        .write(&[PreparedWrite::Node {
+            kind: "note".into(),
+            body: sentinel.into(),
+            source_id: SourceId::new("src:s30-wv").unwrap(),
+            logical_id: Some(format!("{sentinel}\x1ebad")),
+            state: fathomdb_engine::InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+        }])
+        .expect_err("record separator in logical_id must reject with WriteValidation");
+    match wv_err {
+        EngineError::WriteValidation { field, reason } => {
+            assert_eq!(field, Some("logical_id"));
+            assert!(!reason.is_empty());
+        }
+        other => panic!("expected WriteValidation, got {other:?}"),
+    }
+    let rendered = wv_err.to_string();
+    assert!(
+        !rendered.contains(sentinel),
+        "WriteValidation Display must never echo caller input: {rendered}"
+    );
+
+    // 7. Verify always-on counters in MetricsSnapshot.
+    let snap = engine.metrics_snapshot().unwrap();
+    assert!(snap.actuation_idempotent_replay_count >= 1);
+    assert!(snap.degradations_by_reason.get("embedder_absent").copied().unwrap_or(0) >= 1);
+    assert!(snap.rerank_fallback_count >= 1);
+    assert!(snap.frozen_read_state_drifted_count >= 1);
+    assert!(snap.counters.errors_by_code.get("FrozenReadError").copied().unwrap_or(0) >= 1);
+    assert!(snap.counters.errors_by_code.get("WriteValidationError").copied().unwrap_or(0) >= 1);
+
+    engine.close().unwrap();
+}

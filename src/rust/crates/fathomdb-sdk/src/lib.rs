@@ -51,7 +51,7 @@ pub mod read;
 
 pub use engine::Engine;
 mod maintenance;
-pub use error::{CudaErrorDetails, Error, ErrorKind, Result};
+pub use error::{CudaErrorDetails, Error, ErrorCategory, ErrorKind, Result};
 pub use fathomdb_engine::{
     CeHitObservation, CeObservations, CePhase, CePoolSummary, CeScoreStatus, CeSearchOptions,
     CeWindowOptions, CeWinnerSpan, CleanupResult, CollapseOptions, ErasureBlocker,
@@ -146,6 +146,10 @@ pub use fathomdb_engine::{
 pub use fathomdb_engine::{BackupReport, CompactReport};
 pub use fathomdb_engine::{EndpointValidationMode, WriteOptions};
 pub use fathomdb_engine::{EngineStatus, WalReplicationMode, DEFAULT_WAL_WARNING_THRESHOLD_BYTES};
+pub use fathomdb_engine::{
+    GraphFrontierStats, HistogramSnapshot, MetricsSnapshot, ModelDeviceState, QueryTimings,
+    LATENCY_HISTOGRAM_BUCKETS,
+};
 pub use fathomdb_engine::{
     QueryStopWords, StopWordBase, StopWordRejection, DEFAULT_STOP_WORDS_SHA256,
 };

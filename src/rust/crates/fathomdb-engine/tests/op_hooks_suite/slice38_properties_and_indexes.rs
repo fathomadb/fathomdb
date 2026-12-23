@@ -496,7 +496,7 @@ fn slice38_property_validation_rejects_malformed_atomically() {
             ])
             .expect_err(&format!("malformed node {label} must fail"));
         assert!(
-            matches!(node_err, EngineError::WriteValidation),
+            matches!(node_err, EngineError::WriteValidation { .. }),
             "expected WriteValidation for node {label}, got {node_err:?}"
         );
         assert!(
@@ -524,7 +524,7 @@ fn slice38_property_validation_rejects_malformed_atomically() {
             ])
             .expect_err(&format!("malformed edge {label} must fail"));
         assert!(
-            matches!(edge_err, EngineError::WriteValidation),
+            matches!(edge_err, EngineError::WriteValidation { .. }),
             "expected WriteValidation for edge {label}, got {edge_err:?}"
         );
         assert!(
@@ -601,7 +601,7 @@ fn slice38_declared_filterable_indexes_vec0_budget_and_lifecycle() {
         };
         let err = engine.configure_projections(&[bad_spec], &[]).expect_err("edge non-filterable");
         assert!(
-            matches!(err, EngineError::WriteValidation),
+            matches!(err, EngineError::WriteValidation { .. }),
             "expected WriteValidation for edge role {bad_role:?}, got {err:?}"
         );
     }
@@ -1522,7 +1522,7 @@ fn slice38_actuate_invalid_properties_returns_write_validation_without_consuming
             .actuate(make_batch("op-reusable-after-invalid", bad_props))
             .expect_err(&format!("invalid properties ({label}) must return Err(WriteValidation)"));
         assert!(
-            matches!(err, EngineError::WriteValidation),
+            matches!(err, EngineError::WriteValidation { .. }),
             "expected EngineError::WriteValidation for {label}, got {err:?}"
         );
     }

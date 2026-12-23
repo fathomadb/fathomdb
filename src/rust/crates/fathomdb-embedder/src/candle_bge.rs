@@ -730,6 +730,19 @@ impl CandleBgeEmbedder {
             candle_core::DeviceLocation::Metal { gpu_id } => format!("metal:{gpu_id}"),
         }
     }
+
+    pub(crate) fn device_for_metrics(&self) -> crate::module_models::ModuleModelDevice {
+        match self.device.location() {
+            candle_core::DeviceLocation::Cuda { gpu_id } => {
+                crate::module_models::ModuleModelDevice::Cuda(
+                    u32::try_from(gpu_id).unwrap_or(u32::MAX),
+                )
+            }
+            candle_core::DeviceLocation::Cpu | candle_core::DeviceLocation::Metal { .. } => {
+                crate::module_models::ModuleModelDevice::Cpu
+            }
+        }
+    }
 }
 
 impl Embedder for CandleBgeEmbedder {

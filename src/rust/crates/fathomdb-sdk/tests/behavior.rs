@@ -410,7 +410,7 @@ fn core_error_variants_map_to_shared_kinds() {
         ),
         (EngineError::Scheduler, ErrorKind::Scheduler),
         (EngineError::OpStore, ErrorKind::OpStore),
-        (EngineError::WriteValidation, ErrorKind::WriteValidation),
+        (EngineError::write_validation(Some("kind"), "empty_kind"), ErrorKind::WriteValidation),
         (EngineError::SchemaValidation, ErrorKind::SchemaValidation),
         (EngineError::Overloaded, ErrorKind::Overloaded),
         (EngineError::Closing, ErrorKind::Closing),

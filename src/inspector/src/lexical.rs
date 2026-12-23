@@ -187,7 +187,9 @@ pub(crate) struct Query {
 fn engine_error(error: EngineError) -> &'static str {
     match error {
         EngineError::InvalidFilter { .. } => "unsupported_constraint",
-        EngineError::InvalidArgument { .. } | EngineError::WriteValidation => "invalid_range",
+        EngineError::InvalidArgument { .. } | EngineError::WriteValidation { .. } => {
+            "invalid_range"
+        }
         _ => "storage",
     }
 }

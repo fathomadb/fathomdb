@@ -1,8 +1,114 @@
 #[cfg(any(test, feature = "default-reranker"))]
 use crate::RerankerDevicePolicyError;
+#[cfg(any(test, feature = "embed-cuda", feature = "tegra-pool"))]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 #[cfg(any(test, feature = "default-embedder", feature = "default-reranker"))]
 use std::sync::{Arc, Condvar};
+
+/// Active runtime device for a module-managed model (`cls` or `reranker`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ModuleModelDevice {
+    Unloaded,
+    Cpu,
+    Cuda(u32),
+}
+
+impl ModuleModelDevice {
+    #[allow(dead_code)]
+    const fn encode(self) -> u64 {
+        match self {
+            Self::Unloaded => 0,
+            Self::Cpu => 1,
+            Self::Cuda(ordinal) => 2 + ordinal as u64,
+        }
+    }
+
+    fn decode(code: u64) -> Self {
+        match code {
+            0 => Self::Unloaded,
+            1 => Self::Cpu,
+            n => Self::Cuda(u32::try_from(n.saturating_sub(2)).unwrap_or(u32::MAX)),
+        }
+    }
+}
+
+/// Lock-free pull snapshot of module-managed model runtime state (`cls` and
+/// `reranker`) and explicit model-release counters.
+///
+/// Never acquires model mutexes, loads weights, or invokes CUDA driver APIs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ModuleModelRuntimeSnapshot {
+    pub cls_device: ModuleModelDevice,
+    pub reranker_device: ModuleModelDevice,
+    pub cls_loaded: bool,
+    pub reranker_loaded: bool,
+    pub release_models_calls: u64,
+    pub release_models_busy_rejections: u64,
+}
+
+static RELEASE_MODELS_CALLS: AtomicU64 = AtomicU64::new(0);
+static RELEASE_MODELS_BUSY_REJECTIONS: AtomicU64 = AtomicU64::new(0);
+static CLS_DEVICE_CODE: AtomicU64 = AtomicU64::new(0);
+static RERANKER_DEVICE_CODE: AtomicU64 = AtomicU64::new(0);
+#[cfg(any(test, feature = "embed-cuda", feature = "tegra-pool"))]
+#[allow(dead_code)]
+static TEGRA_POOL_SAMPLED: AtomicBool = AtomicBool::new(false);
+#[cfg(any(test, feature = "embed-cuda", feature = "tegra-pool"))]
+#[allow(dead_code)]
+static TEGRA_POOL_USED_BYTES: AtomicU64 = AtomicU64::new(0);
+#[cfg(any(test, feature = "embed-cuda", feature = "tegra-pool"))]
+#[allow(dead_code)]
+static TEGRA_POOL_RESERVED_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// Read a lock-free snapshot of module-managed model state (`cls` and
+/// `reranker`) and `release_models` counters.
+#[must_use]
+pub fn model_runtime_snapshot() -> ModuleModelRuntimeSnapshot {
+    let cls_device = ModuleModelDevice::decode(CLS_DEVICE_CODE.load(Ordering::Relaxed));
+    let reranker_device = ModuleModelDevice::decode(RERANKER_DEVICE_CODE.load(Ordering::Relaxed));
+    ModuleModelRuntimeSnapshot {
+        cls_device,
+        reranker_device,
+        cls_loaded: cls_device != ModuleModelDevice::Unloaded,
+        reranker_loaded: reranker_device != ModuleModelDevice::Unloaded,
+        release_models_calls: RELEASE_MODELS_CALLS.load(Ordering::Relaxed),
+        release_models_busy_rejections: RELEASE_MODELS_BUSY_REJECTIONS.load(Ordering::Relaxed),
+    }
+}
+
+/// Record cached Tegra private CUDA pool byte counts from an active pool update.
+#[cfg(any(test, feature = "embed-cuda", feature = "tegra-pool"))]
+#[allow(dead_code)]
+pub(crate) fn record_tegra_pool_bytes(used: u64, reserved: u64) {
+    TEGRA_POOL_USED_BYTES.store(used, Ordering::Relaxed);
+    TEGRA_POOL_RESERVED_BYTES.store(reserved, Ordering::Relaxed);
+    TEGRA_POOL_SAMPLED.store(true, Ordering::Release);
+}
+
+/// Read the last cached Tegra private CUDA pool `(used_bytes, reserved_bytes)`.
+///
+/// Returns `None` whenever running on a non-Tegra platform, when `tegra-pool`
+/// is disabled, or before any Tegra pool allocation has been sampled. Never
+/// calls CUDA driver APIs on pull.
+#[must_use]
+pub fn tegra_pool_bytes() -> Option<(u64, u64)> {
+    #[cfg(not(all(target_os = "linux", target_arch = "aarch64", feature = "tegra-pool")))]
+    {
+        None
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64", feature = "tegra-pool"))]
+    {
+        if !TEGRA_POOL_SAMPLED.load(Ordering::Acquire) {
+            return None;
+        }
+        Some((
+            TEGRA_POOL_USED_BYTES.load(Ordering::Relaxed),
+            TEGRA_POOL_RESERVED_BYTES.load(Ordering::Relaxed),
+        ))
+    }
+}
 
 #[derive(Debug, Eq, PartialEq)]
 struct Busy;
@@ -144,6 +250,7 @@ static GATE: Gate = Gate::new();
 /// the terminal CUDA generation-loss record are unaffected. Empty/repeated
 /// release succeeds without loading a model or initializing CUDA.
 pub fn release_models() -> Result<(), crate::RerankerDevicePolicyError> {
+    RELEASE_MODELS_CALLS.fetch_add(1, Ordering::Relaxed);
     GATE.release(|| {
         #[cfg(all(feature = "default-embedder", feature = "default-reranker"))]
         clear_both(&CLS, &RERANKER);
@@ -151,8 +258,13 @@ pub fn release_models() -> Result<(), crate::RerankerDevicePolicyError> {
         drop(CLS.take());
         #[cfg(all(feature = "default-reranker", not(feature = "default-embedder")))]
         drop(RERANKER.take());
+        CLS_DEVICE_CODE.store(0, Ordering::Relaxed);
+        RERANKER_DEVICE_CODE.store(0, Ordering::Relaxed);
     })
-    .map_err(|_| crate::RerankerDevicePolicyError::ModelBusy)
+    .map_err(|_| {
+        RELEASE_MODELS_BUSY_REJECTIONS.fetch_add(1, Ordering::Relaxed);
+        crate::RerankerDevicePolicyError::ModelBusy
+    })
 }
 
 /// An owned admission lease covering standalone reranker native preflight.
@@ -194,7 +306,12 @@ pub fn embed_batch_cls(texts: &[&str]) -> Result<Vec<Vec<f32>>, ModuleEmbeddingE
     }
     CLS.with(
         &GATE,
-        || crate::CandleBgeEmbedder::new().map(|model| model.with_pooling(crate::Pooling::Cls)),
+        || {
+            crate::CandleBgeEmbedder::new().map(|model| {
+                CLS_DEVICE_CODE.store(model.device_for_metrics().encode(), Ordering::Relaxed);
+                model.with_pooling(crate::Pooling::Cls)
+            })
+        },
         |model| model.embed_batch(texts),
     )
     .map_err(|error| match error {
@@ -328,7 +445,15 @@ pub fn with_reranker<R>(
     get_or_load(
         &RERANKER,
         &GATE,
-        || crate::CandleTinyBertReranker::try_load().map_err(classify_reranker_load_error),
+        || {
+            crate::CandleTinyBertReranker::try_load()
+                .map(|model| {
+                    RERANKER_DEVICE_CODE
+                        .store(model.device_for_metrics().encode(), Ordering::Relaxed);
+                    model
+                })
+                .map_err(classify_reranker_load_error)
+        },
         use_model,
     )
 }
@@ -732,5 +857,16 @@ mod tests {
             "both owners must be detached before either destructor runs"
         );
         gate.release(|| clear_both(&first, &second)).unwrap();
+    }
+
+    #[test]
+    fn model_runtime_snapshot_and_tegra_pool_bytes_are_lock_free() {
+        let before = model_runtime_snapshot();
+        release_models().expect("empty release_models succeeds");
+        let after = model_runtime_snapshot();
+        assert!(after.release_models_calls > before.release_models_calls);
+        assert_eq!(after.cls_device, ModuleModelDevice::Unloaded);
+        assert_eq!(after.reranker_device, ModuleModelDevice::Unloaded);
+        assert_eq!(tegra_pool_bytes(), None);
     }
 }

@@ -87,9 +87,16 @@ enum RequestBody {
     ProjectionBatch(Vec<String>),
 }
 
+#[allow(dead_code)] // Standalone dispatcher tests include this module without Engine.
+pub(crate) trait DispatchMetricsSink: Send + Sync {
+    fn record_wait(&self, wait: Duration);
+    fn record_overloaded(&self);
+}
+
 struct Request {
     body: RequestBody,
     reply: Arc<ReplyState>,
+    queued_at: Instant,
 }
 
 enum ReplyPhase {
@@ -318,6 +325,7 @@ struct Shared {
     timeout_ms: AtomicU64,
     state: Mutex<QueueState>,
     changed: Condvar,
+    metrics: Mutex<Option<Arc<dyn DispatchMetricsSink>>>,
     #[cfg(feature = "test-hooks")]
     observation: Mutex<Option<Arc<Collector>>>,
 }
@@ -404,6 +412,7 @@ impl EmbedDispatcher {
                 late_panics: 0,
             }),
             changed: Condvar::new(),
+            metrics: Mutex::new(None),
             #[cfg(feature = "test-hooks")]
             observation: Mutex::new(None),
         });
@@ -484,17 +493,40 @@ impl EmbedDispatcher {
             return Err(DispatchError::Closing);
         }
         let now = Instant::now();
+        let before_retain = state.waiting.len();
         state.waiting.retain(|request| !request.reply.expired_or_finished(now));
+        let expired_dropped = before_retain.saturating_sub(state.waiting.len());
+        if expired_dropped > 0 {
+            if let Some(sink) =
+                shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned()
+            {
+                for _ in 0..expired_dropped {
+                    sink.record_overloaded();
+                }
+            }
+        }
         if state.waiting.len() == shared.queue_capacity {
+            if let Some(sink) =
+                shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned()
+            {
+                sink.record_overloaded();
+            }
             #[cfg(feature = "test-hooks")]
             reply.resolve(Err(DispatchError::Saturated));
             return Err(DispatchError::Saturated);
         }
         #[cfg(feature = "test-hooks")]
         reply.observe_queued();
-        state.waiting.push_back(Request { body, reply: Arc::clone(&reply) });
+        state.waiting.push_back(Request { body, reply: Arc::clone(&reply), queued_at: now });
         shared.changed.notify_one();
         Ok(EmbedReply { reply })
+    }
+
+    #[allow(dead_code)] // Standalone dispatcher tests include this module without Engine.
+    pub(crate) fn attach_metrics_sink(&self, sink: Arc<dyn DispatchMetricsSink>) {
+        if let Some(shared) = &self.shared {
+            *shared.metrics.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
+        }
     }
 
     #[cfg(feature = "test-hooks")]
@@ -780,8 +812,21 @@ fn worker_loop(shared: Arc<Shared>) {
                 }
                 if let Some(request) = state.waiting.pop_front() {
                     if request.reply.start() {
+                        if let Some(sink) = shared
+                            .metrics
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .as_ref()
+                            .cloned()
+                        {
+                            sink.record_wait(request.queued_at.elapsed());
+                        }
                         state.active.push(Arc::clone(&request.reply));
                         break Some(request);
+                    } else if let Some(sink) =
+                        shared.metrics.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned()
+                    {
+                        sink.record_overloaded();
                     }
                     continue;
                 }

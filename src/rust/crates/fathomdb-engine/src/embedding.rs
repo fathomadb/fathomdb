@@ -250,6 +250,17 @@ impl Engine {
                 }
                 DispatchError::Panic(payload) => std::panic::resume_unwind(payload),
             });
+        if let Err(err) = &result {
+            match err {
+                EngineError::CudaPoolExhausted { .. } => {
+                    self.counters.record_cuda_pool_exhausted();
+                }
+                EngineError::CudaContextLost { .. } => {
+                    self.counters.record_cuda_context_lost();
+                }
+                _ => {}
+            }
+        }
         #[cfg(any(test, feature = "slice30-observer"))]
         if result.is_ok() {
             phase.success();

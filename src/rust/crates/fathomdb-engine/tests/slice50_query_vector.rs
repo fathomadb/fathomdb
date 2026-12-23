@@ -588,7 +588,10 @@ fn fail_closed_validation_refusals_perform_zero_vector_scans() {
         .unwrap_err();
     let trace = take_slice41_sql_trace_for_test();
     set_slice41_sql_trace_enabled_for_test(false);
-    assert!(matches!(err, EngineError::WriteValidation), "expected WriteValidation, got {err:?}");
+    assert!(
+        matches!(err, EngineError::WriteValidation { .. }),
+        "expected WriteValidation, got {err:?}"
+    );
     assert_zero_vector_scan(&trace, "empty query");
 
     let mut nan_v = unit_vec_384();

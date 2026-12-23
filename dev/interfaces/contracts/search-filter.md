@@ -219,19 +219,19 @@ text weight three). Diversity layers select capacity; stage scores order the
 export. Deterministic stage order and full scope/class/physical-record ties do
 not imply input-permutation or layout invariance.
 
-One shared arena owns at most1024 thin descriptors and1024 live keys, with
-four256 source reservations, at most1MiB owned key capacity,4096 encoded
-bytes/key,64KiB new grouped scratch and16MiB shared owned text/result/staging.
+One shared arena owns at most 1024 thin descriptors and 1024 live keys, with
+four 256 source reservations, at most 1 MiB owned key capacity, 4096 encoded
+bytes/key, 64 KiB new grouped scratch and 16 MiB shared owned text/result/staging.
 Exceeding a required key/text/work envelope fails content-free
 `InvalidArgument`; results are not silently shortened. Vector enumeration
-charges at most100000 physical slots; each lexical source charges at most100000
+charges at most 100000 physical slots; each lexical source charges at most 100000
 eligible rows. Exact-cap termination is conservatively incomplete without
 lookahead. SQLite/model/chunk allocations are excluded from these logical
 bounds, which are not an RSS or latency guarantee.
 
 Positive-depth CE fixes a diverse population once, refuses effective admission
-above160, preserves original fused scores, and reserves every actual sampled
-pair before inference. Existing O1 max4 windows and max160 pairs still apply.
+above 160, preserves original fused scores, and reserves every actual sampled
+pair before inference. Existing O1 max 4 windows and max 160 pairs still apply.
 No refill follows scoring or final quota shortfall. A blended head sorts by
 blend then physical tie; the unreranked tail follows in its original order
 without comparing their numeric scales. Wholly unavailable CE restores fused

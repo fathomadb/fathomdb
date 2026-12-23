@@ -41,9 +41,9 @@ default automatic migration) and `REQ-037`/`AC-041` remain intact via companion
 `[project.scripts]` empty).
 Current release-local needs/requirements and accepted measurement replacements
 live in the canonical active release selected by `scripts/release-current.py`
-(published `v0.8.37` at `55d4ae660` / `2026-12-14` / Schema `41` is the latest
+(published `v0.8.38` at `ecea52b20` / `2026-12-22` / Schema `41` is the latest
 published baseline; active branch development is
-[`dev/plans/0.8.38/plan.md`](plans/0.8.38/plan.md)).
+[`dev/plans/0.8.39/plan.md`](plans/0.8.39/plan.md)).
 Historical migration fixtures do not establish a default automatic upgrade
 path; global acceptance IDs/thresholds in `dev/acceptance.md` are unchanged.
 

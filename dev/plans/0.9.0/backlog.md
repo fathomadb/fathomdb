@@ -10,7 +10,7 @@ date: 2026-11-19
 Candidate work for release planning, not an executable release plan. The owner
 placed the Vercel UI SDK research here at seq-404. No 0.9.0 implementation,
 release-state activation or publication is commissioned by this placement.
-Current session work remains focused on 0.8.30 robustness and its approved plan.
+Current release-line work remains focused on the active approved `0.8.39` plan.
 
 ## Agent data interfaces informed by Vercel UI SDK
 
@@ -33,4 +33,4 @@ Vercel's benchmark results as a FathomDB performance promise.
 This backlog preserves research for review. It does not approve every proposed
 API, new MCP tools, universal namespaces, multi-source provenance, write trust
 policy or an engine redesign. Those require their applicable design and scope
-decisions. The research introduces no additional 0.8.30 feature work.
+decisions. The research introduces no additional unscheduled pre-`0.9.0` feature work.

@@ -65,6 +65,14 @@ Verify the exact trusted local snapshot revision and the model, config and
 tokenizer hashes recorded in the Candle loader before using this toolchain.
 Use only the pinned `model.safetensors` weights.
 
+> **Offline-freeze & Dependabot posture (`0.8.39` Slice 10):** `export-requirements.txt`
+> is a non-shipped, `--require-hashes --no-deps` offline export freeze whose
+> exact wheels reproduce the pinned model SHA-256
+> `4346fadab58746974cd43c20e3dca57ca69be69a3b8d5e69ea35185c5189feda`. Never
+> accept unhashed or single-line Dependabot bumps (such as PR `#271`) without
+> regenerating all transitive `--hash=sha256:...` pins and re-verifying exact
+> exported-model SHA-256 equivalence.
+
 ## Run
 
 ```sh

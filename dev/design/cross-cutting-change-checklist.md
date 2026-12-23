@@ -24,7 +24,7 @@ Every shared cross-language contract lives under `dev/interfaces/contracts/`
 | Search, filters, `read.*`, hints | [`../interfaces/contracts/search-filter.md`](../interfaces/contracts/search-filter.md) | `dev/interfaces/{rust,rust-sdk,python,typescript,mcp-tools}.md` |
 | Graph, frozen reads, evidence | [`../interfaces/contracts/graph-evidence.md`](../interfaces/contracts/graph-evidence.md) | `dev/interfaces/{wire,rust-sdk,python,typescript,mcp-tools}.md` |
 | Purge, erasure, maintenance | [`../interfaces/contracts/erasure-maintenance.md`](../interfaces/contracts/erasure-maintenance.md) | `dev/interfaces/{cli,rust-sdk,python,typescript}.md` |
-| Shared error taxonomy (`49`) | [`../interfaces/contracts/errors.md`](../interfaces/contracts/errors.md) | `dev/design/errors.md`, `dev/interfaces/{cli,mcp}.md` |
+| Shared error taxonomy (`50`) | [`../interfaces/contracts/errors.md`](../interfaces/contracts/errors.md) | `dev/design/errors.md`, `dev/interfaces/{cli,mcp}.md` |
 
 ## 1. Schema and table additions (`TABLE_MANIFEST` & `ExportClass`)
 
@@ -81,19 +81,20 @@ error type across Rust, Python, and TypeScript:
 1. **Core, facade & three SDK implementations in lockstep:**
    - Core & facade: `src/rust/crates/fathomdb-engine/`, `src/rust/crates/fathomdb/src/lib.rs`,
      and facade pins `src/rust/crates/fathomdb/tests/{governed_surface.rs,reexports.rs,no_recovery_surface.rs}`
-     (`GOVERNED_SURFACE_ALLOWLIST` `61` types).
+     (`GOVERNED_SURFACE_ALLOWLIST` `63` types).
    - Rust SDK: `src/rust/crates/fathomdb-sdk/` and compile-time surface pin
-     `src/rust/crates/fathomdb-sdk/tests/surface.rs` (`SHARED_ERROR_CLASSES: [&str; 49]`).
+     `src/rust/crates/fathomdb-sdk/tests/surface.rs` (`SHARED_ERROR_CLASSES: [&str; 50]`).
    - Python SDK: `src/rust/crates/fathomdb-py/`, `src/python/fathomdb/`,
      `src/python/fathomdb/_fathomdb.pyi`, `src/python/tests/python_surface_additions.json`
      (`native_stub_sha256`), and boundary/parity tests
      `src/python/tests/{test_slice130_package_boundary.py,test_sdk_surface_parity_oracle.py,test_surface.py}`.
    - TypeScript SDK: `src/rust/crates/fathomdb-napi/`, `src/ts/src/`, and parity
      tests `src/ts/tests/sdk-surface-parity.test.ts` (`ENGINE_NON_COMMAND`,
-     `PACKAGE_NON_COMMAND`, `63/63` assertion) and `src/ts/tests/surface.test.ts`.
+     `PACKAGE_NON_COMMAND`, `64/64` assertion) and `src/ts/tests/surface.test.ts`.
    - Include `EngineConfig` knobs (`scope_policy`/`scopePolicy`,
-     `sync_mode`/`syncMode`, etc.) and `fathomdb-mcp` store config parity
-     (`SC-03`/`SC-05`/`SC-06`/`SC-10`).
+     `sync_mode`/`syncMode`, `wal_replication_mode`/`walReplicationMode`, etc.)
+     and `fathomdb-mcp` store config parity
+     (`SC-03`/`SC-05`/`SC-06`/`SC-10`/`SC-11`).
 2. **Conformance manifests & HITL surface pin:**
    - Update `src/conformance/governed-operation-parity.json` and
      `src/conformance/governed-surface-allowlist.json`.

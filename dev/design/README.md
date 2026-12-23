@@ -26,7 +26,7 @@ those authorities override explanatory design prose.
 
 ## Live subsystem owner map (`"class": "maintained"`)
 
-All 26 maintained design documents in [`document-lifecycle.json`](document-lifecycle.json):
+All 27 maintained design documents in [`document-lifecycle.json`](document-lifecycle.json):
 
 | Subsystem / topic | Role | Maintained owner | Scope summary |
 | --- | --- | --- | --- |
@@ -36,8 +36,9 @@ All 26 maintained design documents in [`document-lifecycle.json`](document-lifec
 | Engine (`engine`) | `design` | [`engine.md`](engine.md) | Core engine runtime, write/read paths, and v1 boundary |
 | Actuation (`actuation`) | `design` | [`actuation.md`](actuation.md) | Bounded atomic actuation semantics |
 | Lifecycle (`lifecycle-observability`) | `design` | [`lifecycle.md`](lifecycle.md) | Record lifecycle transitions and observability |
+| Low-latency observability (`low-latency-observability`) | `design` | [`low-latency-observability.md`](low-latency-observability.md) | Zero-overhead-when-disabled `PR-14` metrics, `QueryTrace` timings, `tracing`, and error ergonomics |
 | MCP server (`mcp-adapter-design`) | `design` | [`mcp-adapter/design.md`](mcp-adapter/design.md) | Production read+write `fathomdb-mcp` architecture, `rmcp` confinement, and 3-channel distribution |
-| MCP requirements (`mcp-adapter-requirements`) | `requirements` | [`mcp-adapter/requirements.md`](mcp-adapter/requirements.md) | `MR-###`, `SC-01`–`SC-10`, and `AC32-MCP-SAFETY-01`–`09` behavioral acceptance criteria |
+| MCP requirements (`mcp-adapter-requirements`) | `requirements` | [`mcp-adapter/requirements.md`](mcp-adapter/requirements.md) | `MR-###`, `SC-01`–`SC-11`, and `AC32-MCP-SAFETY-01`–`09` behavioral acceptance criteria |
 | Operational store (`op-store`) | `design` | [`op-store.md`](op-store.md) | Same-file operational state collections and mutations |
 | Migrations (`migrations`) | `design` | [`migrations.md`](migrations.md) | Schema versioning and fresh-database boundary policy |
 | Schema management (`schema-management`) | `design` | [`schema-management/design.md`](schema-management/design.md) | Standing multi-version `MigrationChainRunner`, Schema `40`/`41`, and streaming `fathomdb.logical-export/v2` design |

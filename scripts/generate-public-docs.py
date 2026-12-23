@@ -15,7 +15,6 @@ except ModuleNotFoundError:
 
 VERBS = ('build', 'lint', 'typecheck', 'test', 'verify')
 LOCATORS = {'engine_static', 'engine_instance', 'read', 'graph', 'admin', 'package'}
-SOURCE_URL = 'https://github.com/fathomadb/fathomdb/blob/release/0.8.38/'
 
 
 def source(root: Path, relative: str) -> Path:
@@ -27,24 +26,33 @@ def source(root: Path, relative: str) -> Path:
     return path
 
 
+def source_url(root: Path) -> str:
+    workspace = tomllib.loads(source(root, 'Cargo.toml').read_text())
+    version = workspace.get('workspace', {}).get('package', {}).get('version')
+    if not isinstance(version, str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
+        raise ValueError(f'invalid workspace.package.version in Cargo.toml: {version!r}')
+    return f'https://github.com/fathomadb/fathomdb/blob/release/{version}/'
+
+
 def identifier(value: object, label: str) -> str:
     if not isinstance(value, str) or not re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_.-]*', value):
         raise ValueError(f'invalid {label}: {value!r}')
     return value
 
 
-def link(relative: str) -> str:
-    return f'[{relative}]({SOURCE_URL}{relative})'
+def link(relative: str, base_url: str) -> str:
+    return f'[{relative}]({base_url}{relative})'
 
 
-def preamble(title: str, sources: list[str]) -> list[str]:
+def preamble(title: str, sources: list[str], base_url: str) -> list[str]:
     return [f'# {title}', '',
             'Generated from tracked source; do not edit this page by hand.',
             'Regenerate with `python3 scripts/generate-public-docs.py --write`.', '',
-            'Sources: ' + ', '.join(link(path) for path in sources) + '.', '']
+            'Sources: ' + ', '.join(link(path, base_url) for path in sources) + '.', '']
 
 
 def operation_index(root: Path) -> str:
+    base_url = source_url(root)
     manifest = 'src/conformance/governed-operation-parity.json'
     data = json.loads(source(root, manifest).read_text())
     if data.get('schema_version') != 'fathomdb.governed-operation-parity/v1':
@@ -52,7 +60,7 @@ def operation_index(root: Path) -> str:
     operations = data.get('operations')
     if not isinstance(operations, list) or not operations:
         raise ValueError('operation parity input must contain operations')
-    lines = preamble('SDK operation map', [manifest])
+    lines = preamble('SDK operation map', [manifest], base_url)
     lines += ['This operation index lists governed names and owners. It does not specify',
               'signatures, options, return shapes, or error behavior. Use the maintained',
               '[Python API](../reference/python-api.md),',
@@ -83,11 +91,12 @@ def operation_index(root: Path) -> str:
 
 
 def contributor_index(root: Path) -> str:
+    base_url = source_url(root)
     workspace = tomllib.loads(source(root, 'Cargo.toml').read_text())
     members = workspace.get('workspace', {}).get('members')
     if not isinstance(members, list) or not members:
         raise ValueError('workspace must contain member manifest paths')
-    lines = preamble('Contributor source map', ['Cargo.toml'])
+    lines = preamble('Contributor source map', ['Cargo.toml'], base_url)
     lines += ['This index lists workspace owners and typed developer entry points.',
               'For TDD, worktree isolation, verification, and release-state guidance,',
               'see [Contributing](../contributing/index.md). Package versions are omitted.', '',
@@ -102,7 +111,7 @@ def contributor_index(root: Path) -> str:
         if name in seen:
             raise ValueError(f'duplicate workspace package: {name}')
         seen.add(name)
-        lines.append(f'| `{name}` | {link(relative)} |')
+        lines.append(f'| `{name}` | {link(relative, base_url)} |')
     lines += ['', '## Python and TypeScript packages', '',
               '| Language | Package | Manifest |', '| --- | --- | --- |']
     python_manifest = 'src/python/pyproject.toml'
@@ -123,10 +132,10 @@ def contributor_index(root: Path) -> str:
     ts_name = ts_metadata.get('name')
     if not isinstance(ts_name, str) or not re.fullmatch(r'(?:@[a-zA-Z0-9_.-]+/)?[a-zA-Z0-9_.-]+', ts_name):
         raise ValueError(f'invalid TypeScript package name: {ts_name!r}')
-    lines.append(f'| Python | `{python_name}` | {link(python_manifest)} |')
-    lines.append(f'| Python | `{python_cli_name}` | {link(python_cli_manifest)} |')
-    lines.append(f'| Python | `{python_mcp_name}` | {link(python_mcp_manifest)} |')
-    lines.append(f'| TypeScript | `{ts_name}` | {link(ts_manifest)} |')
+    lines.append(f'| Python | `{python_name}` | {link(python_manifest, base_url)} |')
+    lines.append(f'| Python | `{python_cli_name}` | {link(python_cli_manifest, base_url)} |')
+    lines.append(f'| Python | `{python_mcp_name}` | {link(python_mcp_manifest, base_url)} |')
+    lines.append(f'| TypeScript | `{ts_name}` | {link(ts_manifest, base_url)} |')
     lines += ['', '## Typed developer entry points', '',
               '| Verb | Script |', '| --- | --- |']
     for verb in VERBS:
@@ -134,7 +143,7 @@ def contributor_index(root: Path) -> str:
         content = source(root, relative).read_bytes()
         if not content.startswith(b'#!/usr/bin/env bash\n'):
             raise ValueError(f'typed entry point is not a Bash script: {relative}')
-        lines.append(f'| `{verb}` | {link(relative)} |')
+        lines.append(f'| `{verb}` | {link(relative, base_url)} |')
     lines.append('')
     for verb in VERBS:
         relative = f'scripts/agent-{verb}.sh'

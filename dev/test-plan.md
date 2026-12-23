@@ -17,28 +17,21 @@ are owned by accepted [ADRs](adr/ADR-0.6.0-decision-index.md), maintained
 [interfaces](interfaces/README.md) (shared capability contracts under
 `interfaces/contracts/` and thin deltas including [rust.md](interfaces/rust.md)),
 and the [active architecture](design/fathomdb-data-plane-architecture-v2.md).
-The current `0.8.37` workspace (published baseline `0.8.36` / Schema `41`)
-admits Schema `41` (Path A packed-BLOB vectors, `40`-table `TABLE_MANIFEST`,
-`20` visibility-trigger tables / `60` triggers, `63`-op / `105`-allowlist SDK,
-`49` shared error classes, `61` Rust facade types) with offline
-`fathomdb migrate` (`37..=40 -> 41`, CLI-only `legacy-vec0-migrate`) and opt-in
+The current `0.8.39` workspace (published baseline `v0.8.38` at `ecea52b20` /
+`2026-12-22` / Schema `41`) admits Schema `41` (Path A packed-BLOB vectors,
+`40`-table `TABLE_MANIFEST`, `20` visibility-trigger tables / `60` triggers,
+`64`-op / `107`-allowlist SDK, `50` shared error classes, `63` Rust facade
+types) with offline `fathomdb migrate` (`37..=40 -> 41`, CLI-only
+`legacy-vec0-migrate`) and opt-in
 `Engine.open(..., migrate=True, migrate_backup_dir=...)` (`ADR-0.8.34 #104`,
 amended by `ADR-0.8.36 #105` so `< 41 -> >= 41` upgrades are CLI-only),
 `logical_id`-alone active identity, engine-enforced caller `scope`,
 built-in-provider-or-none admission, hot `Engine.backup()`, bounded
-`Engine.compact()`, streaming `fathomdb.logical-export/v2`, and explicit
-maintenance as documented there. Release `0.8.37` adds O8/O1 CE score receipts
-and opt-in bounded multi-window CE (Slice 20), bounded Candle profiling with
-unchanged defaults (Slice 30), stateless exact evidence packaging (Slice 40A),
-O4 group-aware bounded grouping (`ADR-0.8.37 #107`, Slice 40B), compatible
-provider-free `QueryVectorInput` (`ADR-0.8.28 #67` Slice 50 amendment, Slice
-50), and four non-blocking empirical checkpoints (Slice 60). Current
-release-local needs and requirements live in the
-[0.8.38 release plan](plans/0.8.38/plan.md), and the consumer workload,
-historical regression watchlist (`0.8.26`–`0.8.36`), forward-compatibility
-workloads (`MTP-F1`–`MTP-F4`), and 5-tier execution/qualification matrix live in
-[memex-consumer-test-plan.md](plans/0.8.38/memex-consumer-test-plan.md)
-(allocated across `0.8.38` Slices `55`, `56`, `57`, and `60`).
+`Engine.compact()`, streaming `fathomdb.logical-export/v2`, cross-process
+`open_readonly` / dual-lockfile coexistence (`ADR-0.8.38 #108`), Stage 1
+single-writer replication & coordinated WAL checkpoints (`ADR-0.8.38 #109`),
+and explicit maintenance as documented there. Current release-local needs and
+requirements live in the [0.8.39 release plan](plans/0.8.39/plan.md).
 Historical migration fixtures do not establish a general public upgrade path;
 global acceptance IDs and thresholds are unchanged.
 
@@ -83,7 +76,7 @@ anchor. No test id is valid without an AC back-reference.
 The lock-blocking fixture set from `acceptance.md` is implemented once and
 reused across suites:
 
-- 1M chunk-row corpus with FTS5 + `vec0` indexes
+- 1M chunk-row corpus with FTS5 + Path A packed-BLOB vector (`fathomdb-vector-simd`) indexes
 - 1GB seeded DB
 - open-path corruption matrix: WAL replay, header probe, schema probe,
   embedder-profile corruption

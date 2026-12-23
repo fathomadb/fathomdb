@@ -127,7 +127,8 @@ fn doctor_gpu_help_contains_the_exact_tegra_pages_install_procedure() {
     let output = fathomdb().args(["doctor", "gpu", "--help"]).output().expect("spawn");
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).expect("UTF-8 help");
-    assert!(stdout.contains("fathomdb==0.8.27+tegra"));
+    let expected_pin = format!("fathomdb=={}+tegra", env!("CARGO_PKG_VERSION"));
+    assert!(stdout.contains(&expected_pin), "expected {expected_pin} in:\n{stdout}");
     assert!(stdout.contains("https://fathomadb.github.io/fathomdb/tegra/simple/"));
 }
 

@@ -17,15 +17,16 @@ are owned by accepted [ADRs](adr/ADR-0.6.0-decision-index.md), maintained
 [interfaces](interfaces/README.md) (shared capability contracts under
 `interfaces/contracts/` and thin deltas including [rust.md](interfaces/rust.md)),
 and the [active architecture](design/fathomdb-data-plane-architecture-v2.md).
-Published `v0.8.37` (`55d4ae660` / `2026-12-14`) / active `0.8.38` workspace
+Published `v0.8.38` (`ecea52b20` / `2026-12-22`) / active `0.8.39` workspace
 admits Schema `41` (Path A packed-BLOB vectors, `40`-table `TABLE_MANIFEST`,
-`20` visibility-trigger tables / `60` triggers, `63` governed ops / `105`
-allowlist spellings, `49` shared error classes, `61` Rust facade types at
-published `v0.8.37`; offline `fathomdb migrate` for `37..=40 -> 41`),
+`20` visibility-trigger tables / `60` triggers, `64` governed ops / `107`
+allowlist spellings, `50` shared error classes, `63` Rust facade types at
+published `v0.8.38`; offline `fathomdb migrate` for `37..=40 -> 41`),
 `logical_id`-alone active identity, engine-enforced caller `scope`,
-built-in-provider-or-none admission, and explicit maintenance as documented
-there. Current release-local needs and requirements live in the
-[0.8.38 release plan](plans/0.8.38/plan.md).
+built-in-provider-or-none admission, cross-process `open_readonly` /
+dual-lockfile coexistence, Stage 1 replication, and explicit maintenance as
+documented there. Current release-local needs and requirements live in the
+[0.8.39 release plan](plans/0.8.39/plan.md).
 Historical migration fixtures do not establish a general public upgrade path;
 global acceptance IDs and thresholds are unchanged.
 

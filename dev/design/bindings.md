@@ -1,7 +1,7 @@
 ---
 title: Bindings Subsystem Design
-date: 2026-04-29
-target_release: 0.6.0
+date: 2026-12-23
+target_release: 0.8.38
 desc: Cross-language binding strategy (Python, TypeScript, CLI) — concerns that span all bindings collectively, distinct from per-surface signatures owned by interfaces/{python,ts,cli}.md
 blast_radius: src/rust/crates/fathomdb (Rust facade); src/rust/crates/fathomdb-embedder-api (semver-pinned trait crate; REQ-047 link-time check); src/python/ (PyO3 cdylib); src/ts/ (napi-rs cdylib); src/rust/crates/fathomdb-cli (binary); interfaces/{python,ts,cli,rust,wire}.md (per-surface signatures); design/errors.md (variant→class matrix owner); design/release.md (CI smoke gate owner); ADR-error-taxonomy + ADR-async-surface + ADR-python-api-shape + ADR-typescript-api-shape + ADR-cli-scope + ADR-embedder-protocol + ADR-prepared-write-shape + ADR-corruption-open-behavior; design/lifecycle.md (event and profile payload authority); build pipelines (pip + npm)
 status: locked
@@ -9,7 +9,7 @@ status: locked
 
 # Bindings — Design
 
-## Current profile (0.8.37)
+## Current profile (0.8.38)
 
 Rust, Python, and TypeScript expose one changed-in-place V1 actuation grammar
 with the same six operation capabilities (`0.8.32` added `PutLatestState`) and
@@ -30,13 +30,15 @@ open error unless opt-in SDK `OpenOptions { migrate, migrate_backup_dir }`
 requested. `data-plane-integrity` remains CLI-only and is absent from governed
 Python and TypeScript surfaces.
 
-The `0.8.28`–`0.8.37` additions preserve three-SDK spelling/default parity for
+The `0.8.28`–`0.8.38` additions preserve three-SDK spelling/default parity for
 context pack, query stop words, independent historical-view flags,
 metadata/property filters, filtered direct body FTS, explicit erasure
 maintenance, bounded CE observations/windows (`0.8.37` Slice 20), stateless
 exact evidence packaging (`0.8.37` Slice 40A), group-aware bounded grouping
-(`0.8.37` Slice 40B), and compatible provider-free `QueryVectorInput`
-(`0.8.37` Slice 50). Detailed contracts remain in the interfaces and maintained
+(`0.8.37` Slice 40B), compatible provider-free `QueryVectorInput` (`0.8.37`
+Slice 50), and cross-process read-only coexistence `Engine::open_readonly` /
+`openReadonly` + Stage 1 `WalReplicationMode` + `Engine::status` (`0.8.38`,
+`ADR #108`/`ADR #109`). Detailed contracts remain in the interfaces and maintained
 retrieval/maintenance owners. Rust's application SDK is distinct from the
 lower-level facade; PyO3/NAPI remain native transport bindings, not three
 interchangeable ABI implementations.
@@ -63,13 +65,13 @@ Per-binding _signatures_ still belong in `interfaces/{python,ts,cli}.md`. This f
 
 Both Python and TypeScript SDK public application-command surfaces MUST equal
 the live canonical-operation set. The raw-byte-pinned signed source remains
-`src/conformance/governed-surface-allowlist.json` (`105` signed allowlist
+`src/conformance/governed-surface-allowlist.json` (`107` signed allowlist
 spellings, `5` core, `5` `recovery_denylist`, `2` `runtime_controls`, pinned in
 `scripts/governed-surface-pin.json`). `src/conformance/governed-operation-parity.json`
 is the executable companion map that groups those tokens into canonical
 operation identities and records each binding's locator and idiomatic runtime
-spelling. The companion currently defines **`63` live canonical operations**
-(alongside `49` shared error classes and `61` governed `fathomdb` Rust facade
+spelling. The companion currently defines **`64` live canonical operations**
+(alongside `50` shared error classes and `63` governed `fathomdb` Rust facade
 types).
 
 The executable oracle introspects all governed command locations: package
@@ -216,15 +218,15 @@ CLI is not an SDK binding.
 
 ## 7. Lock + process-exclusivity contract
 
-Per `architecture.md` § 5 + ADR-0.6.0-database-lock-mechanism-reader-pool-revision (#31, supersedes #30), only one `Engine` instance per database file may be open at a time. The lock mechanism is the sidecar `{database_path}.lock` flock (Rust std `File::try_lock`, per-OFD exclusion semantics). Sidecar = pre-open fail-fast + operator-diagnostic PID + load-bearing layer for both cross-process and same-process two-`Engine` exclusion. The writer connection runs WAL with default (NORMAL) locking_mode; `PRAGMA locking_mode=EXCLUSIVE` is NOT applied — it is incompatible with the Phase 8 reader pool because EXCLUSIVE causes SQLite to skip the WAL shared-memory wal-index. Reader connections use default (NORMAL) locking_mode and benefit from WAL multi-reader concurrency (REQ-018). `-shm` is created as a normal WAL artifact.
+Per `architecture.md` § 5, `ADR-0.6.0-database-lock-mechanism-reader-pool-revision` (#31, supersedes #30), and `ADR-0.8.38-cross-process-readonly-lock-coexistence` (#108), at most **one writable `Engine` instance** per database file may be open at a time, while **multiple concurrent read-only handles** (`Engine::open_readonly` / `openReadonly`) may coexist across processes alongside zero or one live writer. The dual-lockfile protocol uses `{database_path}.lock` (exclusive writer flock, Rust std `File::try_lock`, per-OFD exclusion semantics) paired with `{database_path}.rlock` (never unlinked; shared lock held by live read-only openers, acquired exclusively after `.lock` in `.lock -> .rlock` order during fresh bootstrap and offline exclusive maintenance). Sidecar `.lock` = pre-open fail-fast + operator-diagnostic PID + load-bearing layer for both cross-process and same-process two-writer exclusion. The writer connection runs WAL with default (NORMAL) locking_mode; `PRAGMA locking_mode=EXCLUSIVE` is NOT applied — it is incompatible with the Phase 8 reader pool and cross-process WAL readers because EXCLUSIVE causes SQLite to skip the WAL shared-memory wal-index. Reader connections use default (NORMAL) locking_mode and benefit from WAL multi-reader concurrency (REQ-018). `-shm` is created as a normal WAL artifact (and `open_readonly` supports an `immutable=1` fallback on `0555` read-only directories).
 
 Cross-binding consequences:
 
-- Python in process A holding `Engine.open(path)` → TS in process B calling `Engine.open(path)` MUST fail with `DatabaseLocked { holder_pid }` regardless of binding identity. The sidecar flock is the load-bearing layer for cross-process exclusion; it surfaces BEFORE SQLite I/O begins, so Engine.open does not pay migration / embedder warmup cost on a doomed open.
+- Python in process A holding writable `Engine.open(path)` → TS in process B calling writable `Engine.open(path)` MUST fail with `DatabaseLocked { holder_pid }` regardless of binding identity, while calling `Engine.openReadonly(path)` / `Engine.open_readonly(path)` acquires shared `.rlock` and serves mutation-free reads (mutating verbs fail closed with `ReadOnlyError`). The sidecar flock is the load-bearing layer for cross-process exclusion; it surfaces BEFORE SQLite I/O begins, so `Engine.open` does not pay migration / embedder warmup cost on a doomed open.
 - The lock's lifetime is bound to the `Engine` instance; closing or dropping the engine releases it (drops the sidecar lock fd + closes SQLite connections). `Engine.close` is required (REQ-020a; AC-022a).
-- Same-process two-`Engine` (Python `Engine` and TS `Engine` in the _same_ process targeting the _same_ path) is also forbidden. The second `Engine.open` opens a NEW `File` handle for the sidecar; per-OFD `flock` semantics return `WouldBlock`, surfacing as `DatabaseLocked`. Bindings do NOT maintain an in-process registry of held paths.
-- Path canonicalization: for an existing database, `Engine.open` resolves the
-  complete path before deriving `{...}.lock`, so a final-component symlink and
+- Same-process two-writer `Engine` (Python `Engine` and TS `Engine` in the _same_ process targeting the _same_ path) is also forbidden. The second writable `Engine.open` opens a NEW `File` handle for `{database_path}.lock`; per-OFD `flock` semantics return `WouldBlock`, surfacing as `DatabaseLocked`. Bindings do NOT maintain an in-process registry of held paths.
+- Path canonicalization: for an existing database, `Engine.open` and `Engine.open_readonly` resolve the
+  complete path before deriving `{...}.lock` and `{...}.rlock`, so a final-component symlink and
   its target share one product-lock and recovery-sidecar namespace. A genuinely
   missing fresh path retains normalized-parent-plus-leaf identity; a dangling
   final-component symlink is refused rather than bootstrapped. Bindings do not

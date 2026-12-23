@@ -2,12 +2,12 @@
 
 This file parks future runtime and read-performance candidates; entries do not
 commission implementation or change the release plan of record. For the active
-release schedule (`v0.8.37` published `2026-12-14`; `0.8.38` active on
-`dev/0.8.38`), see [`dev/ROADMAP.md`](dev/ROADMAP.md).
+release schedule (`v0.8.38` published `2026-12-22`; `0.8.39` active on
+`dev/0.8.39`), see [`dev/ROADMAP.md`](dev/ROADMAP.md).
 
 ## Deferred additions to admin.configure_runtime
 
-The published `0.8.37` API provides SQLite memory-statistics configuration
+The published `0.8.38` API provides SQLite memory-statistics configuration
 (introduced in 0.8.25):
 performance (`MEMSTATUS=0`) and diagnostics (`MEMSTATUS=1`), selected before
 SQLite initialization, with an application restart to change modes. Its current

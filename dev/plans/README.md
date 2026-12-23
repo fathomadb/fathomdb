@@ -70,6 +70,6 @@ normal release work — see inline threshold rationales in
 | `0.8.20`–`0.8.29` | Shipped / closed | `plan-0.8.<N>.md`, `release-state-0.8.<N>.json`, `runs/STATUS-0.8.<N>.md` |
 | `0.8.30`–`0.8.32` | Shipped / published | `<version>/plan.md`, `release-state-<version>.json`, `runs/STATUS-<version>.md` |
 | `0.8.33` | Internal-only hygiene (complete) | [`0.8.33/CLOSEOUT.md`](0.8.33/CLOSEOUT.md), [`0.8.33/plan.md`](0.8.33/plan.md), [`0.8.33/scope.md`](0.8.33/scope.md) (no tag or publish) |
-| `0.8.34`–`0.8.37` | Shipped / published (`v0.8.37` latest published) | [`0.8.34/plan.md`](0.8.34/plan.md), [`0.8.35/plan.md`](0.8.35/plan.md), [`0.8.36/plan.md`](0.8.36/plan.md), [`0.8.37/plan.md`](0.8.37/plan.md), [`runs/STATUS-0.8.37.md`](runs/STATUS-0.8.37.md) |
-| `0.8.38` | Active qualification (Schema `41` unchanged; `ADR #108` `open_readonly` & dual-lockfile coexistence, `ADR #109` Stage 1 replication & coordinated WAL checkpoints, Inspector `0.8.38` parity; publication pending) | [`0.8.38/plan.md`](0.8.38/plan.md), [`0.8.38/scope.md`](0.8.38/scope.md), [`runs/STATUS-0.8.38.md`](runs/STATUS-0.8.38.md) |
-| `0.8.39`, `0.9.0` | Proposed / backlog | [`0.8.39/scope.md`](0.8.39/scope.md), [`0.9.0/backlog.md`](0.9.0/backlog.md) |
+| `0.8.34`–`0.8.38` | Shipped / published (`v0.8.38` latest published) | [`0.8.34/plan.md`](0.8.34/plan.md), [`0.8.35/plan.md`](0.8.35/plan.md), [`0.8.36/plan.md`](0.8.36/plan.md), [`0.8.37/plan.md`](0.8.37/plan.md), [`0.8.38/plan.md`](0.8.38/plan.md), [`runs/STATUS-0.8.38.md`](runs/STATUS-0.8.38.md) |
+| `0.8.39` | Active (`dev/0.8.39`, Schema `41` unchanged; Gate 1 ruled `seq-456`) | [`0.8.39/plan.md`](0.8.39/plan.md), [`0.8.39/scope.md`](0.8.39/scope.md), [`runs/STATUS-0.8.39.md`](runs/STATUS-0.8.39.md) |
+| `0.9.0` | Proposed / backlog | [`0.9.0/backlog.md`](0.9.0/backlog.md) |

@@ -1,7 +1,7 @@
 ---
 title: FathomDB Path to Production Readiness Checklist
 status: ACTIVE
-updated: 2026-12-18
+updated: 2026-12-23
 baseline_version: 0.8.30
 baseline_commit: 2d0132a1b
 baseline_score: 2.99
@@ -12,7 +12,7 @@ baseline_tier: Tier 1 (Pre-Production Beta)
 
 Living engineering checklist derived from the independent competitive rubric ([RUBRIC.md](RUBRIC.md)) and baseline `0.8.30` assessment ([REPORT.md](runs/2026-11-28-v0.8.30/REPORT.md)). Use this file during development to prioritize work, check off completed gates with commit/PR evidence, and measure progress toward **Tier 2** and **Tier 3** production readiness.
 
-> **Post-`v0.8.37` / `0.8.38` Refresh Note (`2026-12-18`):** The table below preserves the immutable `0.8.30` baseline rubric snapshot for historical comparison. Since `0.8.30`, `v0.8.34`–`v0.8.37` closed the Tier 2 D2/D6 blockers (`HG-3` standing migration + `logical-export/v2`, `HG-4` `Engine::backup` + `doctor data-plane-integrity`) and replaced `sqlite-vec` with Path A `fathomdb-vector-simd` (`HG-8`, `ADR #105`). Active release `0.8.38` executes `PR-08` (`Engine::open_readonly` dual-lockfile coexistence, `ADR #108`), `PR-03` Phase B (Stage 1 single-writer replication), and coordinated post-`drain()` WAL checkpoint bounds (`ADR #109`).
+> **Post-`v0.8.38` / `0.8.39` Refresh Note (`2026-12-23`):** The table below preserves the immutable `0.8.30` baseline rubric snapshot for historical comparison. Since `0.8.30`, `v0.8.34`–`v0.8.38` closed the Tier 2 D2/D6 blockers (`HG-3` standing migration + `logical-export/v2`, `HG-4` `Engine::backup` + `doctor data-plane-integrity`), replaced `sqlite-vec` with Path A `fathomdb-vector-simd` (`HG-8`, `ADR #105`), and shipped `PR-08` (`Engine::open_readonly` dual-lockfile coexistence, `ADR #108`), `PR-03` Phase B (Stage 1 single-writer replication + coordinated WAL checkpoints, `ADR #109`), and `PR-09` (`SyncMode` + FUSE `ENOSPC` + live QEMU/KVM `dm-flakey` OS-crash qualification). Active release `0.8.39` executes `PR-14` (`QW-01`–`QW-05`), `PR-10` (prebuilt CLI binaries + Node 24/26 LTS), `F3`/`read.catalog()`, and `1F` graph pagination.
 
 ## Current Readiness Snapshot
 
@@ -92,19 +92,19 @@ Living engineering checklist derived from the independent competitive rubric ([R
 
 *Goal: Lift all domains `>= 3.5` (**D1 >= 4.0**, **D2/D3/D4/D6/D10 >= 3.8**), composite **>= 3.70**, and pass **HG-7..HG-10**.*
 
-- [ ] **PR-08 — Cross-Process Read-Only Coexistence (`Engine::open_readonly`)** `[D3, D6, D9]` *(Target: `0.8.38`)*
+- [x] **PR-08 — Cross-Process Read-Only Coexistence (`Engine::open_readonly`)** `[D3, D6, D9]` *(Landed in `v0.8.38`, `ADR #108`, `ecea52b20`)*
   - **Gap:** Exclusive `.lock` prevents running `fathomdb doctor`, `fathomdb-mcp`, or read-only workers while the application holds the DB open.
   - **Acceptance:** Support shared/reader lock protocol (or WAL-safe read-only handle) so read-only CLI inspection and `fathomdb-mcp` can query a live writer DB concurrently without corruption or write interference; add NFS/network-FS detection warning.
   - **Verification:** Probe 3B — live writer process + concurrent CLI `doctor` & MCP reader process hammering one DB for 60s with zero corruption or false lock errors.
 
-- [ ] **PR-09 — Configurable Durability Mode (`synchronous = FULL`) & OS-Crash / `ENOSPC` Qualification** `[D1, D10, HG-1]`
+- [x] **PR-09 — Configurable Durability Mode (`synchronous = FULL`) & OS-Crash / `ENOSPC` Qualification** `[D1, D10, HG-1]` *(Landed across `0.8.32` `SyncMode` + `0.8.38` FUSE `ENOSPC` & live QEMU/KVM `dm-flakey` power-loss proof)*
   - **Gap:** Writer hardcodes `synchronous = NORMAL` (asymmetric with projection workers' default `FULL`); `AC-034c` OS-crash test is permanently `#[ignore]`; `SQLITE_FULL` is tested only via `max_page_count`.
   - **Acceptance:** Align writer/runtime `synchronous` policy and expose explicit durability config (`Normal` vs `Full`); add real loopback/tmpfs `ENOSPC` test and vm/dm-flakey or power-loss-model qualification (`AC-034c`); evaluate enabling `PRAGMA foreign_keys = ON`.
   - **Verification:** Passing `ENOSPC` and durability-mode tests in `fathomdb-engine`.
 
-- [ ] **PR-10 — Prebuilt `fathomdb-cli` Binaries & Node `24 LTS + 26 LTS` 2-Version Window** `[D9, D10]` *(Target: `0.8.39`, `seq-445` `3b`; `fathomdb-mcp` published in `0.8.32`)*
+- [ ] **PR-10 — Prebuilt `fathomdb-cli` Binaries & Node `24 LTS + 26 LTS` 2-Version Window** `[D9, D10]` *(Active in `0.8.39` Slice `52`, `seq-456`; Spike `3b` passed `4/4` on live Jetson Orin; `fathomdb-mcp` published in `0.8.32`)*
   - **Gap:** CLI requires Rust 1.95 `cargo install` for non-Python users; Node `engines` (`>=25 <27`) pairs Node 26 with EOL odd-numbered Node 25 and excludes Node 24 LTS.
-  - **Acceptance:** Attach prebuilt `fathomdb` CLI binaries for all 5 generic targets to GitHub Releases (with SHA-256 checksums); after verifying Node 24/26 execution on Jetson Orin (`3b`), enforce the 2-Node-version policy by supporting strictly **Node `24 LTS` + Node `26 LTS`** (retiring EOL Node 25 and excluding Node 22).
+  - **Acceptance:** Attach prebuilt `fathomdb` CLI binaries for all 5 generic targets to GitHub Releases (with SHA-256 checksums); enforce the 2-Node-version policy by supporting strictly **Node `24 LTS` + Node `26 LTS`** (retiring EOL Node 25 and excluding Node 22).
   - **Verification:** Post-publish smoke tests install and execute prebuilt CLI and Node 24/26 artifacts on clean runners.
 
 - [x] **PR-11 — Vector Scale Curve (10k/100k/250k/500k), `< 100 ms` Forecast, Engine Vector Scaling & Evidence-Gated Chunking** `[D5, D4, HG-8]` *(Cleared for pre-`1.0` scale in `0.8.36` Path A + `0.8.37` Best-Window CE; Path B ANN formally parked post-`1.0` per `1H-2` on `2026-12-17`)*
@@ -124,7 +124,7 @@ Living engineering checklist derived from the independent competitive rubric ([R
   - **Acceptance:** Add `cargo-fuzz` targets for query/filter compiler, wire/cursor/frozen decoders, and MCP argument parsing with CI smoke budget; retire/map the 7 `recovery_cli.rs` placeholders with real assertions; add scheduled nightly `AGENT_LONG=1` soak CI job.
   - **Verification:** Zero crashes across fuzz smoke runs and retired `#[ignore]` placeholders.
 
-- [ ] **PR-14 — Dedicated Release Focus: Low-Latency Observability, Error Ergonomics & SDK Polish** `[D8, D9]` *(Roadmap: Needs discussion before planning — candidate `0.8.39` / `0.9.0`; see `dev/design/low-latency-observability.md`)*
+- [ ] **PR-14 — Dedicated Release Focus: Low-Latency Observability, Error Ergonomics & SDK Polish** `[D8, D9]` *(Active in `0.8.39` Slice `30`, `seq-456`; see `dev/design/low-latency-observability.md`)*
   - **Scope & Scheduling Direction:** Schedule as a **dedicated focused release** covering D8 + D9 together, with strict latency-preservation gates so observability never clogs the low-latency hot path.
   - **Gap:** `QueryTrace` lacks per-stage `timings_ms` (deferred Q3) and `GraphFrontierStats`; zero `tracing`/OTel hooks in `fathomdb-engine`/`sdk`/`cli`; `CounterSnapshot` omits `errors_by_code` in Python/TS; no `is_retryable()` classifier; `WriteValidationError` is message-less.
   - **Acceptance:**
@@ -174,11 +174,11 @@ Living engineering checklist derived from the independent competitive rubric ([R
 
 Can be tackled opportunistically in any upcoming slice:
 
-- [ ] **QW-01:** Add PEP 561 `src/python/fathomdb/py.typed` marker file and include it in wheel packaging `[D9]`.
-- [ ] **QW-02:** Implement `__enter__` / `__exit__` context manager on Python `Engine` (`src/python/fathomdb/engine.py`) `[D9]`.
-- [ ] **QW-03:** Implement `[Symbol.asyncDispose]()` on TypeScript `Engine` (`src/ts/src/core.ts`) `[D9]`.
-- [ ] **QW-04:** Expose `errors_by_code` in Python & TypeScript `CounterSnapshot` bindings for Rust parity `[D8, D9]`.
-- [ ] **QW-05:** Add `Error::is_retryable()` / failure-category helper across Rust SDK, Python, and TypeScript `[D8]`.
+- [ ] **QW-01:** Add PEP 561 `src/python/fathomdb/py.typed` marker file and include it in wheel packaging `[D9]` *(Active in `0.8.39` Slice `30`)*.
+- [ ] **QW-02:** Implement `__enter__` / `__exit__` context manager on Python `Engine` (`src/python/fathomdb/engine.py`) `[D9]` *(Active in `0.8.39` Slice `30`)*.
+- [ ] **QW-03:** Implement `[Symbol.asyncDispose]()` on TypeScript `Engine` (`src/ts/src/core.ts`) `[D9]` *(Active in `0.8.39` Slice `30`)*.
+- [ ] **QW-04:** Expose `errors_by_code` in Python & TypeScript `CounterSnapshot` bindings for Rust parity `[D8, D9]` *(Active in `0.8.39` Slice `30`)*.
+- [ ] **QW-05:** Add `Error::is_retryable()` / failure-category helper across Rust SDK, Python, and TypeScript `[D8]` *(Active in `0.8.39` Slice `30`)*.
 - [x] **QW-06:** Stream SHA-256 hashing in `Engine::safe_export` instead of `std::fs::read(out)` (`0.8.34` Slice 40, `cd840f034`) `[D6, D5]`.
 - [ ] **QW-07:** Align `open_runtime_connection` `PRAGMA synchronous` explicitly with writer connection (`connection_runtime.rs:204-223`) `[D1]`.
 - [x] **QW-08:** Move `docs/operations/worktree-consolidation.md` out of public `docs/operations/` into `dev/tools/` (`0.8.34` Slice 10) `[D9]`.

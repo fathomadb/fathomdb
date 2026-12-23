@@ -36,12 +36,13 @@ corruption during FathomDB releases.
   and bind OIDC to `release.yml` before tagging. Also verify any new cross-OS
   `upload-artifact-retry` glob stages under a workspace-relative forward-slash
   path (never raw `${{ runner.temp }}/...` mixed with Windows backslashes).
-- **npm `promote-npm-latest` OIDC note (`0.8.32` follow-up):** In `v0.8.32`,
-  `release.yml`'s `promote-npm-latest` failed with `E403` (`46080698565`),
-  while `promote-npm-release.yml` (`46088912921`) promoted `fathomdb@0.8.32`
-  to `latest` via OIDC cleanly. Audit `https://www.npmjs.com/package/fathomdb/access`
-  in the next public release's Slice 0 (rolled forward from internal-only
-  `0.8.33`) so `release.yml` finishes 53/53 on the first attempt.
+- **npm `promote-npm-latest` OIDC note (`0.8.32` -> resolved in `v0.8.38`):** In
+  `v0.8.32`, `release.yml`'s `promote-npm-latest` failed with `E403`
+  (`46080698565`), while `promote-npm-release.yml` (`46088912921`) promoted
+  `fathomdb@0.8.32` to `latest` via OIDC cleanly. Resolved in `v0.8.38`
+  (`release.yml` Run `51067594498` completed `53/53` green on the first attempt,
+  promoting `fathomdb@0.8.38` to `latest` directly per
+  `dev/plans/runs/STATUS-0.8.38.md`).
 - **`docs-pages.yml` push vs. explicit dispatch authorization:**
   `.github/workflows/docs-pages.yml` narrows `push: main` paths to Pages/docs
   sources only (`docs/**`, `mkdocs.yml`, `.github/workflows/docs-pages.yml`,

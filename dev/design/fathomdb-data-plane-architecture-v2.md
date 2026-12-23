@@ -574,14 +574,14 @@ reuses, amends, or supersedes them.
 Run `python3 scripts/release-current.py` to find the current release state
 and its allocation. The [engineering index](../README.md#where-the-live-work-is)
 links the plan and board conventions. Accepted ADRs and maintained interface
-contracts define semantics. Published `v0.8.37` (`55d4ae660` / `2026-12-14`,
+contracts define semantics. Published `v0.8.38` (`ecea52b20` / `2026-12-22`,
 Schema `41` Path A, `40` `TABLE_MANIFEST` tables, `20` visibility-trigger
-tables / `60` triggers, `O8`/`O1` CE observations/windows, `40A` exact evidence
-packaging, `O4` bounded grouping, and Slice `50` provider-free
-`QueryVectorInput`) is the latest published release baseline while `dev/0.8.38`
-prepares `0.8.38` (`ADR #108` cross-process `Engine::open_readonly` &
-dual-lockfile coexistence, `ADR #109` Stage 1 single-writer replication &
-coordinated WAL checkpoints; `SCHEMA_VERSION = 41` unchanged).
+tables / `60` triggers, `64` governed SDK ops / `107` allowlist members / `50`
+shared error classes / `63` `fathomdb` facade types, `ADR #108` cross-process
+`Engine::open_readonly` & dual-lockfile coexistence, `ADR #109` Stage 1
+single-writer replication & coordinated WAL checkpoints) is the latest published
+release baseline while `dev/0.8.39` prepares `0.8.39` (`SCHEMA_VERSION = 41`
+unchanged).
 Historical release notes retain their original scope; historical allocations
 and activation evidence remain in their release plans and Git history.
 
@@ -671,9 +671,11 @@ and activation evidence remain in their release plans and Git history.
   probing, surfaces WAL health telemetry in API/UI, distinguishes live backup
   from fail-closed offline export, and routes `bm25f_search` tokenization on
   `open_readonly` through an in-memory scratch connection.
-- **Slice 58 pre-qualification remediations (`seq-451`):** Remediates `28/28`
+- **Slice 58 pre-qualification remediations (`seq-451`):** Addressed the `28`
   independent multi-reviewer and incoming `0.8.35`–`0.8.37` audit findings
   (including POSIX lock-drop hardening, immutable-fallback lifetime exclusion,
   SHM restore vs. Litestream safety, MCP `SC-06` canonicalization, live `4/4`
   QEMU/KVM `dm-flakey` mid-`INFLIGHT` + `RESTART` power-loss proof, and the
-  `docs/benchmarks/index.md` Track 3 hold notice preserved verbatim).
+  `docs/benchmarks/index.md` Track 3 hold notice preserved verbatim); `8`
+  residual open/partial benchmark-integrity items were carried into `0.8.39`
+  Slice `20` ([`remediation-backlog-0.8.35-0.8.38.md`](../plans/0.8.39/remediation-backlog-0.8.35-0.8.38.md)).

@@ -130,12 +130,12 @@ open-source database candidate** — documenting the complete stabilized
   posture with Schema 39 `scope` isolating multi-agent deployments; review and
   relax that default guidance in `0.8.33` docs/recipes as multi-agent
   shared-store patterns mature.
-- **Audit `fathomdb` npm Trusted Publisher workflow configuration (`0.8.32` retrospective):**
+- **Audit `fathomdb` npm Trusted Publisher workflow configuration (`0.8.32` retrospective — resolved in `v0.8.38`):**
   In `v0.8.32`, `release.yml`'s `promote-npm-latest` hit `E403` (`46080698565`)
   while `promote-npm-release.yml` (`46088912921`) promoted `fathomdb@0.8.32` to
-  `latest` via OIDC cleanly. Audit `https://www.npmjs.com/package/fathomdb/access`
-  in Slice 0 so `release.yml` promotes `latest` on the first attempt without
-  needing recovery dispatch.
+  `latest` via OIDC cleanly. Resolved in `v0.8.38` (`release.yml` Run
+  `51067594498` completed `53/53` on the first attempt per
+  `dev/plans/runs/STATUS-0.8.38.md`).
 
 ### 5. User-facing value proposition, visual illustrations, and tested recipes
 

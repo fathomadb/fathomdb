@@ -11,10 +11,11 @@
 //!
 //! # What it does
 //!
-//! One `Engine` owns an embedded SQLite database (FTS5 + `sqlite-vec`), the
-//! single writer thread, a thread-affine reader pool serving DEFERRED-tx
-//! snapshots, the background projection scheduler, and — optionally — an
-//! in-process embedder. There is no server and no sidecar.
+//! One `Engine` owns an embedded SQLite database (FTS5 + Path A packed-BLOB
+//! vectors via `fathomdb-vector-simd`), the single writer thread, a
+//! thread-affine reader pool serving DEFERRED-tx snapshots, the background
+//! projection scheduler, and — optionally — an in-process embedder. There is no
+//! server and no sidecar.
 //!
 //! - **Hybrid retrieval.** A vector branch and an FTS5 branch, fused by
 //!   Reciprocal Rank Fusion on ordinal *rank* (never on raw, non-comparable
@@ -40,9 +41,11 @@
 //!
 //! # Stability
 //!
-//! Pre-1.0, so **beta**. `SCHEMA_VERSION` is the on-disk contract; migrations
-//! run at open and only there. `PreparedWrite`, `SearchFilter` and
-//! `EngineError` are `#[non_exhaustive]` or documented as additive.
+//! Pre-1.0, so **beta**. `SCHEMA_VERSION` is the on-disk contract; default
+//! `Engine::open` is `CurrentOnly` (offline `fathomdb migrate` upgrades `< 41`
+//! stores, and opt-in `OpenOptions { migrate, migrate_backup_dir }` handles
+//! standing `>= 41` hops). `PreparedWrite`, `SearchFilter` and `EngineError`
+//! are `#[non_exhaustive]` or documented as additive.
 
 mod actuation;
 mod collapse;

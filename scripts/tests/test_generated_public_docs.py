@@ -66,6 +66,13 @@ class GeneratedDocs(unittest.TestCase):
             self.assertIn('https://github.com/fathomadb/fathomdb/blob/release/0.8.38/', text)
             self.assertNotIn('https://github.com/fathomadb/fathomdb/blob/main/', text)
 
+        cargo = self.root / 'Cargo.toml'
+        cargo.write_text(cargo.read_text().replace('version = "0.8.38"', 'version = "0.8.39"', 1))
+        for page in self.generate():
+            text = page.read_text()
+            self.assertIn('https://github.com/fathomadb/fathomdb/blob/release/0.8.39/', text)
+            self.assertNotIn('https://github.com/fathomadb/fathomdb/blob/release/0.8.38/', text)
+
     def test_changed_source_stale_check_is_read_only(self):
         pages = self.generate()
         before = [p.read_bytes() for p in pages]

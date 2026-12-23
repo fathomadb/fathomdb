@@ -1,7 +1,7 @@
 ---
 title: Wire Format & On-Disk Layout
-date: 2026-12-14
-target_release: 0.8.37
+date: 2026-12-23
+target_release: 0.8.38
 desc: On-disk Schema 41 Path A file layout, TABLE_MANIFEST, migrate boundary, frozen-read 0x53 0x39 trailers, and V1 wire token/envelope grammars
 blast_radius: dev/design/fathomdb-data-plane-architecture-v2.md; dev/design/engine.md; dev/design/migrations.md; dev/design/rust-vec-path-a-design.md
 status: locked
@@ -17,8 +17,9 @@ envelopes. Layout and admission owners: [`engine.md`](../design/engine.md),
 
 ## 1. File set & Schema `41` compatibility boundary
 
-On-disk files: `<db>.sqlite`, `<db>.sqlite-wal`, `<db>.sqlite.lock`, and
-optional `<db>.sqlite-journal`. No secondary version manifest exists.
+On-disk files: `<db>.sqlite`, `<db>.sqlite-wal`, `<db>.sqlite.lock`,
+`<db>.sqlite.rlock` (persistent shared-reader lock sidecar, `ADR-0.8.38 #108`),
+and optional `<db>.sqlite-journal`. No secondary version manifest exists.
 
 - **Sentinel:** SQLite `PRAGMA user_version` (`fathomdb_schema::SCHEMA_VERSION = 41`).
 - **Fresh open:** Missing or zero-length path with `create_if_missing = true`
@@ -111,7 +112,7 @@ Across cross-SDK V1 JSON objects (`schemaVersion: 1`):
   `FDB_EVIDENCE`, `FDB_DEPENDENCY_TRACE`, `FDB_GRAPH_EXPANSION`,
   `FDB_EMBEDDER_REQUIRED`, `FDB_SCOPE_VIOLATION`, and
   `FDB_DATA_PLANE_INTEGRITY`.
-- Shared error taxonomy carries **`49` shared error classes** (`1` base + `48`
+- Shared error taxonomy carries **`50` shared error classes** (`1` base + `49`
   concrete leaf classes; [`contracts/errors.md`](contracts/errors.md)).
 
 ## 4. Token grammars & partitioned frozen-read trailers

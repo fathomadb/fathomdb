@@ -116,7 +116,7 @@ for candidate in .venv/bin/python python3.13 python3.12 python3.11 python3; do
   fi
 done
 if [ -z "$python311_bin" ]; then
-  printf 'FAIL lint-python311: Python >=3.11 is required for generated-public-docs and measurement-classification. Run scripts/bootstrap.sh in a clean non-worktree checkout.\n' >&2
+  printf 'FAIL lint-python311: Python >=3.11 is required for test-target-coverage, generated-public-docs, and measurement-classification. Run scripts/bootstrap.sh in a clean non-worktree checkout.\n' >&2
   exit 1
 fi
 run_capped test-target-coverage "$python311_bin" "$SCRIPT_DIR/check-test-target-coverage.py"

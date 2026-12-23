@@ -134,10 +134,23 @@ for ((iter = 1; iter <= iterations; iter++)); do
       printf '[iter %d/%d] %s\n' "$iter" "$iterations" "${cmd[*]}"
     else
       printf 'check-low-core-concurrency: [iter %d/%d] running %s\n' "$iter" "$iterations" "$target"
+      run_log="$(mktemp "${TMPDIR:-/tmp}/fathomdb-low-core-XXXXXX.log")"
+      rc=0
       (
         cd "$REPO_ROOT"
         "${cmd[@]}"
-      )
+      ) >"$run_log" 2>&1 || rc=$?
+      cat "$run_log"
+      if [ "$rc" -ne 0 ]; then
+        rm -f "$run_log"
+        exit "$rc"
+      fi
+      if ! grep -qE 'test result: ok\. [1-9][0-9]* passed;' "$run_log"; then
+        printf 'check-low-core-concurrency: FAIL %s executed 0 passing tests (filter=%q)\n' "$target" "$filter" >&2
+        rm -f "$run_log"
+        exit 1
+      fi
+      rm -f "$run_log"
     fi
   done
 done

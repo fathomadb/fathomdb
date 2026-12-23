@@ -57,13 +57,20 @@ while [ $# -gt 0 ]; do
     --expect-closed)    EXPECT_CLOSED="${2:?--expect-closed needs a slice id}"; shift 2 ;;
     --plan)             PLAN="${2:?--plan needs a file}"; shift 2 ;;
     --min-disk-gb)      MIN_DISK_GB="${2:?--min-disk-gb needs a number}"; shift 2 ;;
-    --min-root-disk-gb) MIN_ROOT_DISK_GB="${2:?--min-root-disk-gb needs a number}"; shift 2 ;;
+    --min-root-disk-gb)
+      if [ "$#" -lt 2 ]; then
+        printf 'preflight: --min-root-disk-gb needs a positive integer\n' >&2
+        exit 2
+      fi
+      MIN_ROOT_DISK_GB="$2"
+      shift 2
+      ;;
     *) printf 'preflight: unknown arg %q\n' "$1" >&2; exit 2 ;;
   esac
 done
 
 if ! [[ "$MIN_ROOT_DISK_GB" =~ ^[1-9][0-9]*$ ]]; then
-  printf 'preflight: --min-root-disk-gb must be a positive integer (got %q)\n' "$MIN_ROOT_DISK_GB" >&2
+  printf 'preflight: --min-root-disk-gb must be a positive integer without leading zeros (got %q)\n' "$MIN_ROOT_DISK_GB" >&2
   exit 2
 fi
 
@@ -121,60 +128,102 @@ else
 fi
 
 # --- 3. Dual-partition disk headroom & /tmp hygiene -----------------------------
-df_avail_gb() {
-  local raw
-  raw="$(df -BG --output=avail "$1" 2>/dev/null || true)"
-  printf '%s\n' "$raw" | tail -n 1 | tr -dc '0-9'
+# Parse POSIX `df -Pk` (portable across Linux/macOS, floors KiB -> GiB so 14.9 GiB
+# is 14, handles mount points with spaces, and tolerates blank-FS container rows).
+df_pk_output() {
+  df -Pk "$1" 2>/dev/null || return 1
 }
 
-df_mount_target() {
-  local raw
-  raw="$(df --output=target "$1" 2>/dev/null || true)"
-  printf '%s\n' "$raw" | tail -n 1
+df_avail_gb_from_pk() {
+  awk 'NR==2 {
+    for (i = 4; i <= NF; i++) {
+      if ($i ~ /^[0-9]+%$/ && $(i-1) ~ /^[0-9]+$/ && $(i-2) ~ /^[0-9]+$/ && $(i-3) ~ /^[0-9]+$/) {
+        printf "%d\n", int($(i-1) / 1048576)
+        exit
+      }
+    }
+  }' <<<"$1"
+}
+
+df_mount_target_from_pk() {
+  awk 'NR==2 {
+    if (sub(/^[[:space:]]*([^[:space:]]+[[:space:]]+)?[0-9]+[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+[0-9]+%[[:space:]]+/, "")) {
+      print
+    }
+  }' <<<"$1"
 }
 
 check_root_tmp_headroom() {
-  local path="$1" free_gb
-  free_gb="$(df_avail_gb "$path")"
-  if [ -n "$free_gb" ] && [ "$free_gb" -lt "$MIN_ROOT_DISK_GB" ]; then
+  local path="$1" free_gb="$2"
+  if ! [[ "$free_gb" =~ ^[0-9]+$ ]]; then
+    hard "unable to determine free disk headroom on $path (df -Pk returned non-numeric availability)"
+  elif [ "$free_gb" -lt "$MIN_ROOT_DISK_GB" ]; then
     hard "only ${free_gb}G free on $path (need >= ${MIN_ROOT_DISK_GB}G; free root/tmp space before continuing)"
-  elif [ -n "$free_gb" ] && [ "$free_gb" -lt "$ROOT_WARN_DISK_GB" ]; then
+  elif [ "$free_gb" -lt "$ROOT_WARN_DISK_GB" ]; then
     warn "low disk headroom on $path: ${free_gb}G free (< ${ROOT_WARN_DISK_GB}G warn, >= ${MIN_ROOT_DISK_GB}G min)"
   else
-    ok "disk headroom on $path: ${free_gb:-?}G free (>= ${MIN_ROOT_DISK_GB}G)"
+    ok "disk headroom on $path: ${free_gb}G free (>= ${MIN_ROOT_DISK_GB}G)"
   fi
 }
 
 TMP_CHECK_DIR="${PREFLIGHT_TMP_DIR:-/tmp}"
-ROOT_MOUNT="$(df_mount_target "/")"
-check_root_tmp_headroom "/"
+ROOT_MOUNT=""
+ROOT_DF_PK=""
+if ROOT_DF_PK="$(df_pk_output "/")"; then
+  ROOT_MOUNT="$(df_mount_target_from_pk "$ROOT_DF_PK")"
+  ROOT_FREE_GB="$(df_avail_gb_from_pk "$ROOT_DF_PK")"
+  if [ -z "$ROOT_MOUNT" ]; then
+    hard "unable to determine mount point for / (df -Pk output unparseable)"
+  else
+    check_root_tmp_headroom "/" "$ROOT_FREE_GB"
+  fi
+else
+  hard "unable to determine disk headroom on / (df -Pk failed)"
+fi
 
-TMP_MOUNT="$(df_mount_target "$TMP_CHECK_DIR")"
-if [ -z "$TMP_MOUNT" ] || [ -z "$ROOT_MOUNT" ] || [ "$TMP_MOUNT" != "$ROOT_MOUNT" ]; then
-  check_root_tmp_headroom "$TMP_CHECK_DIR"
+TMP_MOUNT=""
+TMP_DF_PK=""
+if TMP_DF_PK="$(df_pk_output "$TMP_CHECK_DIR")"; then
+  TMP_MOUNT="$(df_mount_target_from_pk "$TMP_DF_PK")"
+  TMP_FREE_GB="$(df_avail_gb_from_pk "$TMP_DF_PK")"
+  if [ -z "$TMP_MOUNT" ]; then
+    hard "unable to determine mount point for $TMP_CHECK_DIR (df -Pk output unparseable)"
+  elif [ "$TMP_MOUNT" != "$ROOT_MOUNT" ]; then
+    check_root_tmp_headroom "$TMP_CHECK_DIR" "$TMP_FREE_GB"
+  fi
+else
+  hard "unable to determine disk headroom on $TMP_CHECK_DIR (df -Pk failed)"
 fi
 
 WT_PARENT="${WT:+$(dirname "$WT")}"
 WT_PARENT="${WT_PARENT:-$TMP_CHECK_DIR}"
-WT_MOUNT="$(df_mount_target "$WT_PARENT")"
-FREE_GB="$(df_avail_gb "$WT_PARENT")"
-if [ -n "$FREE_GB" ] && [ "$FREE_GB" -lt "$MIN_DISK_GB" ]; then
-  hard "only ${FREE_GB}G free on $WT_PARENT (need >= ${MIN_DISK_GB}G; prune stale worktrees)"
-elif [ -z "$WT_MOUNT" ] || { [ "$WT_MOUNT" != "$ROOT_MOUNT" ] && [ "$WT_MOUNT" != "$TMP_MOUNT" ]; }; then
-  ok "disk headroom on $WT_PARENT: ${FREE_GB:-?}G free (>= ${MIN_DISK_GB}G)"
+WT_MOUNT=""
+WT_DF_PK=""
+if WT_DF_PK="$(df_pk_output "$WT_PARENT")"; then
+  WT_MOUNT="$(df_mount_target_from_pk "$WT_DF_PK")"
+  FREE_GB="$(df_avail_gb_from_pk "$WT_DF_PK")"
+  if [ -z "$WT_MOUNT" ] || ! [[ "$FREE_GB" =~ ^[0-9]+$ ]]; then
+    hard "unable to determine disk headroom on $WT_PARENT (df -Pk output unparseable)"
+  elif [ "$FREE_GB" -lt "$MIN_DISK_GB" ]; then
+    hard "only ${FREE_GB}G free on $WT_PARENT (need >= ${MIN_DISK_GB}G; prune stale worktrees)"
+  elif [ "$WT_MOUNT" != "$ROOT_MOUNT" ] && [ "$WT_MOUNT" != "$TMP_MOUNT" ]; then
+    ok "disk headroom on $WT_PARENT: ${FREE_GB}G free (>= ${MIN_DISK_GB}G)"
+  fi
+else
+  hard "unable to determine disk headroom on $WT_PARENT (df -Pk failed)"
 fi
 
 if [ -d "$TMP_CHECK_DIR" ]; then
-  STALE_TMP_LIST="$(find "$TMP_CHECK_DIR" -maxdepth 1 -mindepth 1 -type d -name 'fathomdb-*' -mmin +1440 2>/dev/null || true)"
-  if [ -n "$STALE_TMP_LIST" ]; then
-    STALE_TMP_COUNT="$(printf '%s\n' "$STALE_TMP_LIST" | wc -l | tr -dc '0-9')"
+  STALE_TMP_DOTS="$(find "$TMP_CHECK_DIR" -maxdepth 1 -mindepth 1 -type d -name 'fathomdb-*' -mmin +1440 -exec printf '%.0s.\n' {} + 2>/dev/null || true)"
+  if [ -n "$STALE_TMP_DOTS" ]; then
+    STALE_TMP_COUNT="$(printf '%s\n' "$STALE_TMP_DOTS" | wc -l | tr -dc '0-9')"
   else
     STALE_TMP_COUNT=0
   fi
   if [ "$STALE_TMP_COUNT" -gt 100 ]; then
     warn "${STALE_TMP_COUNT} stale ${TMP_CHECK_DIR}/fathomdb-* directories older than 24h (> 100) — prune old temp dirs"
   else
-    ok "/tmp hygiene: ${STALE_TMP_COUNT} stale fathomdb-* dir(s) >24h (<= 100)"
+    ok "${TMP_CHECK_DIR} hygiene: ${STALE_TMP_COUNT} stale fathomdb-* dir(s) >24h (<= 100)"
   fi
 fi
 

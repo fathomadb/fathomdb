@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib.util
 import json
 from pathlib import Path
+import re
 import shutil
 import tempfile
 from types import ModuleType
@@ -1526,8 +1527,12 @@ def test_repository_wiring(tt: ModuleType) -> None:
     ):
         assert line in agent_test, line
     agent_lint = (ROOT / "scripts" / "agent-lint.sh").read_text()
-    assert "check-test-target-coverage.py" in agent_lint, (
-        "scripts/agent-lint.sh must invoke scripts/check-test-target-coverage.py for fast local pre-CI parity"
+    assert re.search(
+        r"^[ \t]*run_capped[ \t]+test-target-coverage[ \t]+.*check-test-target-coverage\.py\b",
+        agent_lint,
+        re.MULTILINE,
+    ), (
+        "scripts/agent-lint.sh must actively invoke scripts/check-test-target-coverage.py via run_capped test-target-coverage"
     )
     # The committed matrix is exactly what --write-matrix renders, including
     # the gate-derived extra sets for item-level feature tests no target

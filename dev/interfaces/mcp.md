@@ -142,7 +142,7 @@ Enforced identically by `--check-config`, `Config::{load,from_json_str,validate}
     output, JSON DOM, or text (`retained_owned + owned_output + 3*F + 3*min(F, 2 MiB) + scratch <= 16 MiB`,
     where `F = I + P + 34` binds borrowed request-ID JSON bytes `I` without
     cloning or echoing the ID into errors, `P` is exact `CallToolResult` JSON
-    bytes, and `34` is the pinned `rmcp =3.5.1` stdio framing overhead).
+    bytes, and `34` is the pinned `rmcp =3.9.0` stdio framing overhead).
     Grouped continuation state is bounded to `<= 1 MiB` per entry and
     `<= 16 MiB` aggregate across the entire session across all `(store, scope_key)`
     buckets with global LRU eviction and lifetime-aware `Arc` drop accounting

@@ -92,3 +92,17 @@ assert_fail_code 1 "fails closed when taskset missing under --require-taskset" \
 bash "$SCRIPT" --iterations 1 --target slice41_frozen_read_stability \
   --filter concurrent_disjoint_kind_write_and_actuate_zero_drift
 printf 'PASS live 1-iteration 2-core run succeeded\n'
+
+# Arm 5: non-matching --filter fails closed (never silently passes with 0 tests).
+assert_fail_code 1 "fails closed when --filter executes 0 tests" \
+  bash "$SCRIPT" --iterations 1 --target slice41_frozen_read_stability \
+    --filter nonexistent_low_core_filter_xyz
+
+# Arm 6: live 1-iteration filtered runs verify all 3 newly added targets compile and execute real tests.
+bash "$SCRIPT" --iterations 1 --target slice40_reader_page_cache \
+  --filter bundled_sqlite_keeps_a_page_cache_per_connection
+bash "$SCRIPT" --iterations 1 --target test_hooks_core \
+  --filter batched_write_produces_one_vec0_row_per_node
+bash "$SCRIPT" --iterations 1 --target op_hooks_suite \
+  --filter ac_040a_dump_profile_returns_stored_identity_and_dimension
+printf 'PASS live 1-iteration 2-core runs succeeded for slice40_reader_page_cache, test_hooks_core, and op_hooks_suite\n'

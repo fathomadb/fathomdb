@@ -24,7 +24,7 @@ inputs:
 Graduated in `0.8.32` (`dev/adr/ADR-0.8.32-mcp-read-write-and-distribution.md`)
 as FathomDB's production read+write MCP server over `fathomdb-sdk`, preserving
 `MR-070.2` (only `fathomdb-sdk` in runtime dependencies; zero `rusqlite` or
-direct `fathomdb-engine` linkage) and `rmcp = "=3.5.1"` confinement to
+direct `fathomdb-engine` linkage) and `rmcp = "=3.9.0"` confinement to
 `src/edge.rs` and `src/main.rs`.
 
 - **Default read-only posture (`allow_writes: false`) & cross-process coexistence (`0.8.38`):**
@@ -69,7 +69,8 @@ exposed via `fathomdb[mcp]`) build with `--features default-embedder`
 | Dependency | Version | Features | Why |
 | --- | --- | --- | --- |
 | `fathomdb-sdk` | workspace | `default-embedder` optional, forwarded | The only FathomDB dependency (MR-070.2). |
-| `rmcp` | `=3.5.1` | `server`, `macros`, `transport-io` (dev: `client`, `transport-async-rw`) | Protocol edge. |
+| `rmcp` | `=3.9.0` | `server`, `macros`, `transport-io` (dev: `client`, `transport-async-rw`) | Protocol edge (stdio-only; `auth` / HTTP / SSE features forbidden by `tests/manifest.rs`). |
+| `rmcp-macros` | `=3.9.0` | — | Lockstep exact pin paired with `rmcp = "=3.9.0"` (`rmcp 3.9.0` declares caret `rmcp-macros = "3.9.0"`, while `rmcp-macros >= 3.17` emits `reject_cursor` absent in `rmcp 3.9.0`). |
 | `tokio` | 1 | `rt-multi-thread`, `macros`, `sync`, `time`, `io-std` | rmcp runtime; blocking hand-off. |
 | `serde`, `serde_json` | 1 | `derive` | Config and results. |
 | `schemars` | 1 (the version rmcp uses) | — | Tool input and output schemas, draft 2020-12 (MR-071). |
@@ -363,7 +364,7 @@ owns exact grammar and serialized-field presentation classifications.
   config and a per-connection `Session`. Each `#[tool]` takes the raw argument
   object (`JsonObject`) and parses it in the handler into a typed
   `Args: Deserialize + JsonSchema` (`deny_unknown_fields`). A parse failure is
-  then a typed `invalid_request/bad_argument` tool error; with rmcp 3.5.1's
+  then a typed `invalid_request/bad_argument` tool error; with rmcp 3.9.0's
   `Parameters<Args>` it would be an unstructured text error. The input schema
   is attached explicitly from `Args`. Each tool returns `CallToolResult`:
   the configured compact text, or structured content with its exact final JSON
@@ -371,12 +372,12 @@ owns exact grammar and serialized-field presentation classifications.
   structured attaches them from the same connection's configured router.
 - Structured-mode output schemas: attached explicitly as `anyOf[<result>, {error}]` with a
   root `"type": "object"`, because tool errors also carry structured content.
-  rmcp 3.5.1 derives an output schema only from a `Json<T>` return. The shared
+  rmcp 3.9.0 derives an output schema only from a `Json<T>` return. The shared
   test clients validate every structured result in the suite against it,
   which also guards rmcp issue #1374.
 - Per-call task: `ServerHandler::call_tool` runs each call on its own detached
   tokio task. A handler panic becomes a JSON-RPC internal error for that
-  request while the connection keeps serving (MR-002.2), because rmcp 3.5.1
+  request while the connection keeps serving (MR-002.2), because rmcp 3.9.0
   does not catch handler panics. A client's `notifications/cancelled` stops
   the client waiting, but it does not stop the engine call already running
   on its blocking thread. That call keeps its admission slot until it

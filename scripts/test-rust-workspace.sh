@@ -11,6 +11,10 @@ Usage: test-rust-workspace.sh --serial [--release-perf-gates]|--parallel-report|
   --serial                     Run the release-gating Rust workspace suite serially.
   --release-perf-gates         With --serial, skip wall-clock perf_gates tests in the debug pass
                                and run fathomdb-engine perf_gates under --release.
+                               Note: AGENT_LONG=1 alone exercises ac_013/ac_017/ac_018/ac_081
+                               hard budgets; ac_011a/ac_011b also require
+                               FATHOMDB_TIER1_WRITE_PERF=1, and ac_012 defaults to report-only
+                               100_000 rows unless AC012_CORPUS_N <= 10000.
   --parallel-report            Run the equivalent parallel diagnostic suite.
   --nextest                    Run local workspace tests via cargo-nextest plus doc-tests.
   --archive <path>             Build workspace test binaries into a nextest archive (no doc-tests).

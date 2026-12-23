@@ -2,6 +2,7 @@
 //! reaches FathomDB only through `fathomdb-sdk`, never `rusqlite`, and only
 //! the protocol edge and the binary name rmcp.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -82,14 +83,44 @@ fn features_only_forward_to_fathomdb_sdk() {
 #[test]
 fn rmcp_is_pinned_exactly() {
     let manifest = manifest();
-    let rmcp = &manifest["dependencies"]["rmcp"];
-    let version = rmcp.get("version").and_then(toml::Value::as_str).unwrap();
-    assert!(version.starts_with('='), "rmcp must be pinned with `=`, got {version}");
+    let rmcp_version =
+        manifest["dependencies"]["rmcp"].get("version").and_then(toml::Value::as_str).unwrap();
+    assert!(
+        rmcp_version.starts_with('='),
+        "[dependencies].rmcp must be pinned with `=`, got {rmcp_version}"
+    );
+
+    let dev_rmcp_version =
+        manifest["dev-dependencies"]["rmcp"].get("version").and_then(toml::Value::as_str).unwrap();
+    assert!(
+        dev_rmcp_version.starts_with('='),
+        "[dev-dependencies].rmcp must be pinned with `=`, got {dev_rmcp_version}"
+    );
+    assert_eq!(
+        dev_rmcp_version, rmcp_version,
+        "[dev-dependencies].rmcp must match [dependencies].rmcp pin"
+    );
+
+    let macros_spec = &manifest["dependencies"]["rmcp-macros"];
+    let macros_version = macros_spec
+        .as_str()
+        .or_else(|| macros_spec.get("version").and_then(toml::Value::as_str))
+        .unwrap();
+    assert!(
+        macros_version.starts_with('='),
+        "[dependencies].rmcp-macros must be pinned with `=`, got {macros_version}"
+    );
+    assert_eq!(
+        macros_version, rmcp_version,
+        "[dependencies].rmcp-macros must stay in exact lockstep with [dependencies].rmcp"
+    );
 }
 
 fn is_forbidden_rmcp_feature(feature: &str) -> bool {
     feature == "auth"
+        || feature == "transport-streamable-http"
         || feature.starts_with("transport-streamable-http-")
+        || feature == "transport-sse"
         || feature.starts_with("transport-sse-")
 }
 
@@ -110,11 +141,13 @@ fn all_dependency_tables(manifest: &toml::Table) -> Vec<(String, toml::Table)> {
 
 fn check_rmcp_forbidden_features(manifest: &toml::Table) -> Vec<String> {
     let mut violations = Vec::new();
+    let mut rmcp_aliases = BTreeSet::from(["rmcp".to_string()]);
     for (section, table) in all_dependency_tables(manifest) {
         for (name, spec) in &table {
             if package_name(name, spec) != "rmcp" {
                 continue;
             }
+            rmcp_aliases.insert(name.clone());
             if let Some(features) = spec.get("features").and_then(toml::Value::as_array) {
                 for feature in features.iter().filter_map(toml::Value::as_str) {
                     if is_forbidden_rmcp_feature(feature) {
@@ -132,9 +165,9 @@ fn check_rmcp_forbidden_features(manifest: &toml::Table) -> Vec<String> {
                 for member in arr.iter().filter_map(toml::Value::as_str) {
                     if let Some((dep, dep_feature)) = member.split_once('/') {
                         let dep = dep.trim_start_matches("dep:").trim_end_matches('?');
-                        if dep == "rmcp" && is_forbidden_rmcp_feature(dep_feature) {
+                        if rmcp_aliases.contains(dep) && is_forbidden_rmcp_feature(dep_feature) {
                             violations.push(format!(
-                                "[features].{feature} forwards forbidden rmcp feature `{dep_feature}`"
+                                "[features].{feature} forwards forbidden rmcp feature `{dep_feature}` via `{dep}`"
                             ));
                         }
                     }
@@ -155,23 +188,25 @@ fn rmcp_forbids_http_sse_and_auth_features() {
         violations.join("\n")
     );
 
-    // Self-check that the guard catches forbidden prod, dev, and forwarded features.
+    // Self-check that the guard catches forbidden prod, dev, exact/prefixed,
+    // and renamed-alias forwarded features.
     let bad_manifest: toml::Table = toml::from_str(
         r#"
         [dependencies]
-        rmcp = { version = "=3.9.0", features = ["server", "auth"] }
+        rmcp = { version = "=3.9.0", features = ["server", "auth", "transport-streamable-http"] }
+        rmcp_alt = { package = "rmcp", version = "=3.9.0", optional = true }
         [dev-dependencies]
-        rmcp = { version = "=3.9.0", features = ["client", "transport-streamable-http-server"] }
+        rmcp = { version = "=3.9.0", features = ["client", "transport-streamable-http-server", "transport-sse"] }
         [features]
-        bad = ["rmcp/transport-sse-server"]
+        bad = ["rmcp/transport-sse-server", "rmcp_alt?/auth"]
         "#,
     )
     .unwrap();
     let bad_violations = check_rmcp_forbidden_features(&bad_manifest);
     assert_eq!(
         bad_violations.len(),
-        3,
-        "feature guard must catch auth, transport-streamable-http-*, and transport-sse-*: {bad_violations:?}"
+        6,
+        "feature guard must catch auth, exact/prefixed HTTP/SSE, and renamed alias forwards: {bad_violations:?}"
     );
 }
 

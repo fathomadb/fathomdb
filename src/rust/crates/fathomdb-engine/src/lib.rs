@@ -43,9 +43,11 @@
 //!
 //! Pre-1.0, so **beta**. `SCHEMA_VERSION` is the on-disk contract; default
 //! `Engine::open` is `CurrentOnly` (offline `fathomdb migrate` upgrades `< 41`
-//! stores, and opt-in `OpenOptions { migrate, migrate_backup_dir }` handles
-//! standing `>= 41` hops). `PreparedWrite`, `SearchFilter` and `EngineError`
-//! are `#[non_exhaustive]` or documented as additive.
+//! stores, and opt-in `fathomdb_sdk::OpenOptions` `migrate` /
+//! `migrate_backup_dir` — engine seam
+//! `Engine::open_with_choice_config_create_and_migrate` — handles standing
+//! `>= 41` hops). `PreparedWrite`, `SearchFilter` and `EngineError` are
+//! `#[non_exhaustive]` or documented as additive.
 
 mod actuation;
 mod collapse;

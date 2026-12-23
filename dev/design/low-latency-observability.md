@@ -40,7 +40,7 @@ There is no SQLite "observability plugin" suited for an embedded Rust retrieval 
 
 ## 3. Six Hot-Path Latency Guardrails
 
-Every observability change in the dedicated release MUST satisfy all six engineering guardrails:
+Every observability change in `0.8.39` Slice `30` MUST satisfy all six engineering guardrails:
 
 1. **No unconditional clock reads on ordinary queries:** Never invoke `Instant::now()` on the search/read hot path unless `explain = true`, `profiling_enabled.load(Relaxed)` is `true`, or deterministic sampling (`query_seq % sample_rate == 0`) triggers.
 2. **Zero hot-path heap allocations or string formatting:** Never construct `String`, `format!(...)`, `Vec`, or `HashMap` entries on normal execution paths. Index counters by fixed enum discriminants (`ErrorKind`, `ArmKind`, `DegradationCode`) backed by fixed-size `[AtomicU64; N]` arrays; materialize maps/names only when a caller pulls a snapshot.

@@ -97,6 +97,57 @@ else
   fail "--serial --release-perf-gates must fail fast when debug pass fails (rc=$RUN_RC calls=$(cat "$ARGS_FILE" 2>/dev/null || true))"
 fi
 
+# Verify AGENT_LONG=1 propagates into every invocation, including the --release perf_gates pass.
+ARGS_FILE="$TMPROOT/serial-release-perf-long.args"
+ENV_FILE="$TMPROOT/serial-release-perf-long.env"
+RUN_OUTPUT="$TMPROOT/serial-release-perf-long.out"
+set +e
+AGENT_LONG=1 PATH="$FAKE_BIN:$PATH" FAKE_CARGO_ARGS="$ARGS_FILE" FAKE_CARGO_ENV="$ENV_FILE" \
+  "$RUNNER" --serial --release-perf-gates >"$RUN_OUTPUT" 2>&1
+RUN_RC=$?
+set -e
+LAST_CALL="$(tail -n1 "$ARGS_FILE" 2>/dev/null || true)"
+if [ "$RUN_RC" -eq 0 ] \
+  && [ "$(wc -l <"$ENV_FILE")" -eq 3 ] \
+  && [ "$(grep -cx '1' "$ENV_FILE")" -eq 3 ] \
+  && grep -q -- '--release --locked -p fathomdb-engine --features test-hooks --test perf_gates' <<<"$LAST_CALL"; then
+  pass "--serial --release-perf-gates propagates AGENT_LONG=1 into the --release perf_gates invocation"
+else
+  fail "--serial --release-perf-gates must propagate AGENT_LONG=1 to all 3 calls (rc=$RUN_RC env=$(cat "$ENV_FILE" 2>/dev/null || true))"
+fi
+
+# Cross-check every --skip entry in scripts/test-rust-workspace.sh against actual #[test] fns in perf_gates.rs.
+if python3 - "$RUNNER" "$REPO_ROOT/src/rust/crates/fathomdb-engine/tests/perf_gates.rs" <<'PY'
+import pathlib, re, sys
+
+runner = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+perf_gates = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+
+skips = re.findall(r"--skip\s+([A-Za-z0-9_]+)", runner)
+assert len(skips) == 9, f"expected 9 --skip entries in test-rust-workspace.sh, got {len(skips)}: {skips}"
+assert len(set(skips)) == len(skips), f"duplicate --skip entries: {skips}"
+
+lines = perf_gates.splitlines()
+test_fns = set()
+for idx, line in enumerate(lines):
+    if line.strip() == "#[test]":
+        j = idx + 1
+        while j < len(lines) and not lines[j].lstrip().startswith("fn "):
+            j += 1
+        if j < len(lines):
+            m = re.match(r"\s*fn\s+([A-Za-z0-9_]+)\s*\(", lines[j])
+            if m:
+                test_fns.add(m.group(1))
+
+missing = [name for name in skips if name not in test_fns]
+assert not missing, f"--skip targets absent from perf_gates.rs #[test] functions: {missing}"
+PY
+then
+  pass "every --skip entry in test-rust-workspace.sh matches a real #[test] fn in perf_gates.rs"
+else
+  fail "test-rust-workspace.sh --skip list drifted from perf_gates.rs"
+fi
+
 ARGS_FILE="$TMPROOT/serial-long.args"
 ENV_FILE="$TMPROOT/serial-long.env"
 RUN_OUTPUT="$TMPROOT/serial-long.out"

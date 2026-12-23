@@ -70,23 +70,28 @@ const artifactAssignment = 'artifact_name="rust-workspace-parallel-${GITHUB_RUN_
 const rustBuildJob = jobs["verify-rust-build"] || {};
 const rustShardJob = jobs["verify-rust-shard"] || {};
 const rustDoctestJob = jobs["verify-rust-doctests"] || {};
-const linuxArtifactsJob = jobs["build-linux-test-artifacts"] || {};
 const verifyJob = jobs["verify"] || {};
 const shardNeeds = Array.isArray(rustShardJob.needs) ? rustShardJob.needs : [];
 const shardMatrix = (((rustShardJob.strategy || {}).matrix) || {}).shard || [];
 const verifyNeeds = Array.isArray(verifyJob.needs) ? verifyJob.needs : [];
 
-const wsUpload = steps("verify-rust-build").find(
-  (s) => (s.uses || "").startsWith("actions/upload-artifact@")
-    && s.with && String(s.with.name || "").startsWith("workspace-tests-")
+const wsUploads = Object.values(jobs).flatMap((j) =>
+  ((j && j.steps) || []).filter(
+    (s) => (s.uses || "").startsWith("actions/upload-artifact@")
+      && s.with && String(s.with.name || "").startsWith("workspace-tests-")
+  )
 );
-const wsDownload = steps("verify-rust-shard").find(
-  (s) => (s.uses || "").startsWith("actions/download-artifact@")
-    && s.with && String(s.with.name || "").startsWith("workspace-tests-")
+const wsDownloads = Object.values(jobs).flatMap((j) =>
+  ((j && j.steps) || []).filter(
+    (s) => (s.uses || "").startsWith("actions/download-artifact@")
+      && s.with && String(s.with.name || "").startsWith("workspace-tests-")
+  )
 );
-const linuxUpload = steps("build-linux-test-artifacts").find(
-  (s) => (s.uses || "").startsWith("actions/upload-artifact@")
-    && s.with && String(s.with.name || "").startsWith("linux-test-artifacts-")
+const linuxUploads = Object.values(jobs).flatMap((j) =>
+  ((j && j.steps) || []).filter(
+    (s) => (s.uses || "").startsWith("actions/upload-artifact@")
+      && s.with && String(s.with.name || "").startsWith("linux-test-artifacts-")
+  )
 );
 const linuxDownloads = Object.values(jobs).flatMap((j) =>
   ((j && j.steps) || []).filter(
@@ -108,12 +113,17 @@ const requiredVerifyNeeds = [
 console.log(JSON.stringify({
   rust_build_uses_archive: runs("verify-rust-build").some((body) => body.includes("scripts/test-rust-workspace.sh") && body.includes("--archive")),
   ws_archive_rerun_safe: Boolean(
-    wsUpload && wsUpload.with.name === "workspace-tests-${{ github.run_id }}" && wsUpload.with.overwrite === true
-    && wsDownload && wsDownload.with.name === "workspace-tests-${{ github.run_id }}"
+    wsUploads.length === 1
+    && wsUploads[0].with.name === "workspace-tests-${{ github.run_id }}"
+    && wsUploads[0].with.overwrite === true
+    && wsDownloads.length === 1
+    && wsDownloads[0].with.name === "workspace-tests-${{ github.run_id }}"
   ),
   linux_artifacts_rerun_safe: Boolean(
-    linuxUpload && linuxUpload.with.name === "linux-test-artifacts-${{ github.run_id }}" && linuxUpload.with.overwrite === true
-    && linuxDownloads.length >= 3
+    linuxUploads.length === 1
+    && linuxUploads[0].with.name === "linux-test-artifacts-${{ github.run_id }}"
+    && linuxUploads[0].with.overwrite === true
+    && linuxDownloads.length === 3
     && linuxDownloads.every((s) => s.with.name === "linux-test-artifacts-${{ github.run_id }}")
   ),
   rust_shard_needs_build: shardNeeds.includes("verify-rust-build") && String(rustShardJob.if || "").includes("needs.verify-rust-build.result == 'success'"),

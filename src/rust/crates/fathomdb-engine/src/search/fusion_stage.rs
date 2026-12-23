@@ -646,7 +646,16 @@ fn read_search_in_tx<C: SearchOriginCapture>(
         };
         let snippets=snippet.map(|options| {
             // The grouped path has already fixed final physical membership. Only final text owners get FTS point rows.
-            grouped.ledger.reserve(grouped.hits.len()*(std::mem::size_of::<SnippetV1>()+std::mem::size_of::<(RecordKey,(crate::snippet_query::FtsTable,i64))>()+256)).map_err(SearchReaderError::Evidence)?;
+            let per_hit_snippet_bytes = std::mem::size_of::<SnippetV1>()
+                .checked_add(std::mem::size_of::<(RecordKey, (crate::snippet_query::FtsTable, i64))>())
+                .and_then(|bytes| bytes.checked_add(256))
+                .ok_or_else(|| SearchReaderError::Evidence(crate::collapse::bound_error()))?;
+            let snippet_reserve = grouped
+                .hits
+                .len()
+                .checked_mul(per_hit_snippet_bytes)
+                .ok_or_else(|| SearchReaderError::Evidence(crate::collapse::bound_error()))?;
+            grouped.ledger.reserve(snippet_reserve).map_err(SearchReaderError::Evidence)?;
             let mut rows=FtsRows::with_capacity(grouped.hits.len());
             for hit in &grouped.hits {
                 let entry=match hit.ownership {

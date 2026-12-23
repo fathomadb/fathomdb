@@ -115,14 +115,43 @@ pub(crate) fn snippets_for_hits(
                 return Ok(approximate);
             }
             term_pool -= terms.len();
-            let mut live_spans_bytes =
-                spans.len().saturating_mul(std::mem::size_of::<(u32, u32)>());
-            let mut term_spans = Vec::with_capacity(terms.len());
+            let spans_bytes = spans
+                .capacity()
+                .checked_mul(std::mem::size_of::<(u32, u32)>())
+                .ok_or_else(crate::collapse::bound_error)?;
+            let outer_min_bytes = terms
+                .len()
+                .checked_mul(std::mem::size_of::<Vec<(u32, u32)>>())
+                .ok_or_else(crate::collapse::bound_error)?;
+            let mut live_spans_bytes = spans_bytes
+                .checked_add(outer_min_bytes)
+                .ok_or_else(crate::collapse::bound_error)?;
+            if let Some(ledger) = ledger {
+                ledger.check_transient(live_spans_bytes)?;
+            }
+            let mut term_spans: Vec<Vec<(u32, u32)>> = Vec::new();
+            term_spans
+                .try_reserve_exact(terms.len())
+                .map_err(|_| crate::collapse::bound_error())?;
+            let outer_bytes = term_spans
+                .capacity()
+                .checked_mul(std::mem::size_of::<Vec<(u32, u32)>>())
+                .ok_or_else(crate::collapse::bound_error)?;
+            live_spans_bytes =
+                spans_bytes.checked_add(outer_bytes).ok_or_else(crate::collapse::bound_error)?;
+            if let Some(ledger) = ledger {
+                ledger.check_transient(live_spans_bytes)?;
+            }
             for term in terms {
                 let ts = match_spans(tx, table, rowid, term, &hit.body, ledger, live_spans_bytes)?
                     .unwrap_or_default();
+                let ts_bytes = ts
+                    .capacity()
+                    .checked_mul(std::mem::size_of::<(u32, u32)>())
+                    .ok_or_else(crate::collapse::bound_error)?;
                 live_spans_bytes = live_spans_bytes
-                    .saturating_add(ts.len().saturating_mul(std::mem::size_of::<(u32, u32)>()));
+                    .checked_add(ts_bytes)
+                    .ok_or_else(crate::collapse::bound_error)?;
                 if let Some(ledger) = ledger {
                     ledger.check_transient(live_spans_bytes)?;
                 }
@@ -132,6 +161,8 @@ pub(crate) fn snippets_for_hits(
         })
         .collect()
 }
+
+type MatchSpansOutcome = Result<Option<Vec<(u32, u32)>>, SnippetQueryError>;
 
 /// The spans `match_expression` marks in the row's body, or `None` when the
 /// marked text does not strip back to `body`.
@@ -143,7 +174,7 @@ fn match_spans(
     body: &str,
     ledger: Option<&TextLedger>,
     held_transient_bytes: usize,
-) -> Result<Option<Vec<(u32, u32)>>, SnippetQueryError> {
+) -> MatchSpansOutcome {
     // The first pair whose code points are both absent from the body; none
     // free means no highlighting, so the hit gets the record start.
     let Some((open, close)) =
@@ -151,33 +182,75 @@ fn match_spans(
     else {
         return Ok(None);
     };
-    let marked: Option<String> = tx
+    let mut open_buf = [0u8; 4];
+    let mut close_buf = [0u8; 4];
+    let open_str: &str = open.encode_utf8(&mut open_buf);
+    let close_str: &str = close.encode_utf8(&mut close_buf);
+
+    let outcome: Option<MatchSpansOutcome> = tx
         .prepare_cached(table.highlight_sql())?
-        .query_row(
-            rusqlite::params![open.to_string(), close.to_string(), match_expression, rowid],
-            |row| row.get(0),
-        )
+        .query_row(rusqlite::params![open_str, close_str, match_expression, rowid], |row| {
+            let bytes = match row.get_ref(0)? {
+                rusqlite::types::ValueRef::Null => return Ok(Ok(None)),
+                rusqlite::types::ValueRef::Text(bytes) => bytes,
+                other => {
+                    return Err(rusqlite::Error::InvalidColumnType(
+                        0,
+                        "highlight".to_string(),
+                        other.data_type(),
+                    ));
+                }
+            };
+            let marked_len = bytes.len();
+            let max_spans_bytes = if let Some(ledger) = ledger {
+                let Some(base) = held_transient_bytes.checked_add(marked_len) else {
+                    return Ok(Err(SnippetQueryError::Bound(crate::collapse::bound_error())));
+                };
+                if let Err(err) = ledger.check_transient(base) {
+                    return Ok(Err(SnippetQueryError::Bound(err)));
+                }
+                let Some(used_plus_base) =
+                    ledger.used().checked_add(base).filter(|total| *total <= TextLedger::CAP_BYTES)
+                else {
+                    return Ok(Err(SnippetQueryError::Bound(crate::collapse::bound_error())));
+                };
+                Some(TextLedger::CAP_BYTES - used_plus_base)
+            } else {
+                None
+            };
+            let marked = std::str::from_utf8(bytes).map_err(|err| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(err),
+                )
+            })?;
+            let spans = match parse_marked_bounded(body, marked, open, close, max_spans_bytes) {
+                Ok(Some(spans)) => spans,
+                Ok(None) => return Ok(Ok(None)),
+                Err(err) => return Ok(Err(SnippetQueryError::Bound(err))),
+            };
+            if let Some(ledger) = ledger {
+                let Some(total_transient) = spans
+                    .capacity()
+                    .checked_mul(std::mem::size_of::<(u32, u32)>())
+                    .and_then(|spans_bytes| {
+                        held_transient_bytes.checked_add(marked_len)?.checked_add(spans_bytes)
+                    })
+                else {
+                    return Ok(Err(SnippetQueryError::Bound(crate::collapse::bound_error())));
+                };
+                if let Err(err) = ledger.check_transient(total_transient) {
+                    return Ok(Err(SnippetQueryError::Bound(err)));
+                }
+            }
+            Ok(Ok(Some(spans)))
+        })
         .optional()?;
-    let Some(marked) = marked else {
-        return Ok(None);
-    };
-    let max_spans_bytes = if let Some(ledger) = ledger {
-        let base = held_transient_bytes.saturating_add(marked.len());
-        ledger.check_transient(base)?;
-        Some(TextLedger::CAP_BYTES.saturating_sub(ledger.used()).saturating_sub(base))
-    } else {
-        None
-    };
-    let Some(spans) = parse_marked_bounded(body, &marked, open, close, max_spans_bytes)? else {
-        return Ok(None);
-    };
-    if let Some(ledger) = ledger {
-        let spans_bytes = spans.len().saturating_mul(std::mem::size_of::<(u32, u32)>());
-        ledger.check_transient(
-            held_transient_bytes.saturating_add(marked.len()).saturating_add(spans_bytes),
-        )?;
+    match outcome {
+        Some(res) => res,
+        None => Ok(None),
     }
-    Ok(Some(spans))
 }
 
 /// Parses `marked` once, left to right, without allocating a stripped copy of
@@ -190,6 +263,8 @@ pub(crate) fn parse_marked_bounded(
     close: char,
     max_spans_bytes: Option<usize>,
 ) -> Result<Option<Vec<(u32, u32)>>, EngineError> {
+    const SPAN_BYTES: usize = std::mem::size_of::<(u32, u32)>();
+    let cap_elems = max_spans_bytes.map(|cap| cap / SPAN_BYTES);
     let mut spans = Vec::new();
     let mut start = None;
     let mut body_offset = 0usize;
@@ -207,12 +282,26 @@ pub(crate) fn parse_marked_bounded(
             let (Ok(s_u32), Ok(e_u32)) = (u32::try_from(s), u32::try_from(body_offset)) else {
                 return Ok(None);
             };
-            if let Some(cap) = max_spans_bytes {
-                let next_bytes =
-                    spans.len().saturating_add(1).saturating_mul(std::mem::size_of::<(u32, u32)>());
-                if next_bytes > cap {
+            if let (Some(cap_bytes), Some(max_elems)) = (max_spans_bytes, cap_elems) {
+                if spans.len() >= max_elems {
                     return Err(crate::collapse::bound_error());
                 }
+                if spans.len() == spans.capacity() {
+                    let target_cap = spans.capacity().max(2).saturating_mul(2).min(max_elems);
+                    let additional = target_cap - spans.len();
+                    spans
+                        .try_reserve_exact(additional)
+                        .map_err(|_| crate::collapse::bound_error())?;
+                    let reserved_bytes = spans
+                        .capacity()
+                        .checked_mul(SPAN_BYTES)
+                        .ok_or_else(crate::collapse::bound_error)?;
+                    if reserved_bytes > cap_bytes {
+                        return Err(crate::collapse::bound_error());
+                    }
+                }
+            } else if spans.len() == spans.capacity() {
+                spans.try_reserve(1).map_err(|_| crate::collapse::bound_error())?;
             }
             spans.push((s_u32, e_u32));
         } else {

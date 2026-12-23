@@ -893,6 +893,30 @@ export function searchFilterToFilter(sf: SearchFilter): Filter {
  * text); `embedderId` is `"name@rev (dim=N)"` (`""` when none). Field
  * names/order mirror the Python `QueryTrace` (cross-binding parity).
  */
+/** Opt-in per-stage wall-clock retrieval timings in milliseconds (`ADR-0.8.39 #110`). */
+export interface QueryTimings {
+  embedWaitMs: number;
+  embedComputeMs: number;
+  ftsNodeMs: number;
+  ftsEdgeMs: number;
+  vecPhase1BitMs: number;
+  vecPhase2F32Ms: number;
+  graphArmMs: number;
+  fusionMs: number;
+  rerankMs: number;
+  snapshotWaitMs: number;
+  totalTxMs: number;
+}
+
+/** Opt-in graph-arm frontier diagnostics (`ADR-0.8.39 #110`). */
+export interface GraphFrontierStats {
+  seedsConsidered: number;
+  seedsResolved: number;
+  frontierNonempty: boolean;
+  graphCandidatesEmitted: number;
+  boundReached: boolean;
+}
+
 export interface QueryTrace {
   queryChars: number;
   k: number;
@@ -923,6 +947,10 @@ export interface QueryTrace {
    * and joined by newline; {@link DEFAULT_STOP_WORDS_SHA256} for the built-in list.
    */
   stopWordsSha256: string;
+  /** Opt-in per-stage wall-clock timings (`ADR-0.8.39 #110`). */
+  timingsMs?: QueryTimings;
+  /** Opt-in graph-arm frontier diagnostics (`ADR-0.8.39 #110`). */
+  graphFrontier?: GraphFrontierStats;
 }
 
 /**
@@ -1203,6 +1231,32 @@ export function mapCandidateNativeExplanation(
     if (mapped.ceScore !== hitCeScore) invalid(`${prefix}/ceScore`);
     return mapped;
   });
+  const timingsMs: QueryTimings | undefined =
+    trace.timingsMs != null
+      ? {
+          embedWaitMs: trace.timingsMs.embedWaitMs,
+          embedComputeMs: trace.timingsMs.embedComputeMs,
+          ftsNodeMs: trace.timingsMs.ftsNodeMs,
+          ftsEdgeMs: trace.timingsMs.ftsEdgeMs,
+          vecPhase1BitMs: trace.timingsMs.vecPhase1BitMs,
+          vecPhase2F32Ms: trace.timingsMs.vecPhase2F32Ms,
+          graphArmMs: trace.timingsMs.graphArmMs,
+          fusionMs: trace.timingsMs.fusionMs,
+          rerankMs: trace.timingsMs.rerankMs,
+          snapshotWaitMs: trace.timingsMs.snapshotWaitMs,
+          totalTxMs: trace.timingsMs.totalTxMs,
+        }
+      : undefined;
+  const graphFrontier: GraphFrontierStats | undefined =
+    trace.graphFrontier != null
+      ? {
+          seedsConsidered: trace.graphFrontier.seedsConsidered,
+          seedsResolved: trace.graphFrontier.seedsResolved,
+          frontierNonempty: trace.graphFrontier.frontierNonempty,
+          graphCandidatesEmitted: trace.graphFrontier.graphCandidatesEmitted,
+          boundReached: trace.graphFrontier.boundReached,
+        }
+      : undefined;
   return {
     trace: {
       queryChars,
@@ -1219,6 +1273,8 @@ export function mapCandidateNativeExplanation(
       graphHits,
       droppedEdgeHits,
       stopWordsSha256,
+      ...(timingsMs !== undefined ? { timingsMs } : {}),
+      ...(graphFrontier !== undefined ? { graphFrontier } : {}),
     },
     perHit,
     correlationId: value.correlationId,

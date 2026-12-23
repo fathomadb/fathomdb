@@ -10,10 +10,22 @@
 // that envelope and constructs the matching leaf class so `instanceof
 // FathomDbError` narrowing works on the TS side.
 
+/** Closed four-variant programmatic error category (`ADR-0.8.39 #110`). */
+export type ErrorCategory = "transient" | "caller" | "capacity" | "fatal";
+
 export class FathomDbError extends Error {
   constructor(message: string) {
     super(message);
     this.name = new.target.name;
+  }
+
+  get category(): ErrorCategory {
+    return classifyError(this);
+  }
+
+  isRetryable(): boolean {
+    const cat = this.category;
+    return cat === "transient" || cat === "capacity";
   }
 }
 
@@ -34,7 +46,21 @@ export class VectorError extends FathomDbError {}
 export class EmbedderError extends FathomDbError {}
 export class SchedulerError extends FathomDbError {}
 export class OpStoreError extends FathomDbError {}
-export class WriteValidationError extends FathomDbError {}
+export interface WriteValidationErrorPayload {
+  field?: string | null;
+  reason?: string;
+}
+
+export class WriteValidationError extends FathomDbError {
+  readonly field: string | null;
+  readonly reason: string;
+
+  constructor(message: string, payload?: WriteValidationErrorPayload) {
+    super(message);
+    this.field = payload?.field ?? null;
+    this.reason = payload?.reason ?? "invalid_write";
+  }
+}
 export class SchemaValidationError extends FathomDbError {}
 export class ProvenanceError extends FathomDbError {
   readonly code = "FDB_PROVENANCE";
@@ -707,7 +733,10 @@ function build(envelope: Envelope): Error {
     case "FDB_OP_STORE":
       return new OpStoreError(envelope.message);
     case "FDB_WRITE_VALIDATION":
-      return new WriteValidationError(envelope.message);
+      return new WriteValidationError(envelope.message, {
+        field: typeof p.field === "string" ? p.field : null,
+        reason: typeof p.reason === "string" ? p.reason : "invalid_write",
+      });
     case "FDB_SCHEMA_VALIDATION":
       return new SchemaValidationError(envelope.message);
     case "FDB_PROVENANCE":
@@ -851,6 +880,68 @@ function build(envelope: Envelope): Error {
       return new Error(`unrecognised error code: ${String(_exhaustive)}`);
     }
   }
+}
+
+function classifyError(error: FathomDbError): ErrorCategory {
+  if (error instanceof FrozenReadError) {
+    return error.reason === "state_drifted" ? "transient" : "caller";
+  }
+  if (error instanceof MaintenanceError) {
+    if (error.reason === "maintenance_busy") return "transient";
+    if (error.reason === "capacity") return "capacity";
+    return "caller";
+  }
+  if (error instanceof ErasureIncompleteError) {
+    if (error.stage === "wal_checkpoint" || error.stage === "telemetry_redaction") {
+      return "transient";
+    }
+    return "caller";
+  }
+  // Capacity (2)
+  if (error instanceof OverloadedError || error instanceof CudaPoolExhaustedError) {
+    return "capacity";
+  }
+  // Transient (3; ErasureIncomplete handled above)
+  if (error instanceof DatabaseLockedError || error instanceof SchedulerError) {
+    return "transient";
+  }
+  // Caller (29; FrozenRead/Maintenance handled above)
+  if (
+    error instanceof RuntimeConfigurationError ||
+    error instanceof KindNotVectorIndexedError ||
+    error instanceof EmbedDevicePolicyError ||
+    error instanceof RerankerDevicePolicyError ||
+    error instanceof EmbedderNotConfiguredError ||
+    error instanceof EmbedderRequiredError ||
+    error instanceof OpStoreError ||
+    error instanceof WriteValidationError ||
+    error instanceof SchemaValidationError ||
+    error instanceof ProvenanceError ||
+    error instanceof DependencyError ||
+    error instanceof DependencyClosureError ||
+    error instanceof ActuationError ||
+    error instanceof DatabaseNotFoundError ||
+    error instanceof EmbedderIdentityMismatchError ||
+    error instanceof EmbedderDimensionMismatchError ||
+    error instanceof InvalidFilterError ||
+    error instanceof EvidenceError ||
+    error instanceof PageError ||
+    error instanceof DependencyTraceError ||
+    error instanceof GraphExpansionError ||
+    error instanceof InvalidArgumentError ||
+    error instanceof IllegalTransitionError ||
+    error instanceof NotLifecycleAddressableError ||
+    error instanceof ProjectionDestructiveError ||
+    error instanceof ScopeViolationError ||
+    error instanceof ReadOnlyError
+  ) {
+    return "caller";
+  }
+  // Fatal (16): FathomDbError, StorageError, ProjectionError, ProjectionGenerationError,
+  // VectorError, EmbedderError, ClosingError, CorruptionError, IncompatibleSchemaVersionError,
+  // MigrationError, ExtractorError, ConsolidatorError, VectorEquivalenceMismatchError,
+  // VectorVerificationError, CudaContextLostError, CudaPrivateBuildRefusedError.
+  return "fatal";
 }
 
 /**

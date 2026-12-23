@@ -43,7 +43,7 @@ impl PyErasureMaintenance {
         key: String,
     ) -> PyResult<String> {
         let selector = serde_json::from_str(&selector_json)
-            .map_err(|_| WriteValidationError::new_err("invalid erasure selector"))?;
+            .map_err(|_| write_validation_py_err(Some("selector"), "invalid_erasure_selector"))?;
         let handle = Arc::clone(&self.inner);
         let result = call_engine(py, move || {
             let guard = handle.try_lock().map_err(|error| match error {

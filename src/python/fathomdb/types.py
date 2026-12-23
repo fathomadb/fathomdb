@@ -1364,6 +1364,34 @@ class SearchFilter:
 
 
 @dataclass(frozen=True)
+class QueryTimings:
+    """Opt-in per-stage wall-clock retrieval timings in milliseconds (`ADR-0.8.39 #110`)."""
+
+    embed_wait_ms: float = 0.0
+    embed_compute_ms: float = 0.0
+    fts_node_ms: float = 0.0
+    fts_edge_ms: float = 0.0
+    vec_phase1_bit_ms: float = 0.0
+    vec_phase2_f32_ms: float = 0.0
+    graph_arm_ms: float = 0.0
+    fusion_ms: float = 0.0
+    rerank_ms: float = 0.0
+    snapshot_wait_ms: float = 0.0
+    total_tx_ms: float = 0.0
+
+
+@dataclass(frozen=True)
+class GraphFrontierStats:
+    """Opt-in graph-arm frontier diagnostics (`ADR-0.8.39 #110`)."""
+
+    seeds_considered: int = 0
+    seeds_resolved: int = 0
+    frontier_nonempty: bool = False
+    graph_candidates_emitted: int = 0
+    bound_reached: bool = False
+
+
+@dataclass(frozen=True)
 class QueryTrace:
     """0.8.8 EXP-OBS — query-level retrieval trace (mirror of engine `QueryTrace`).
 
@@ -1400,6 +1428,10 @@ class QueryTrace:
     #: sorted and joined by newline; ``DEFAULT_STOP_WORDS_SHA256`` for the
     #: built-in list.
     stop_words_sha256: str = ""
+    #: Opt-in per-stage wall-clock timings (`ADR-0.8.39 #110`).
+    timings_ms: QueryTimings | None = None
+    #: Opt-in graph-arm frontier diagnostics (`ADR-0.8.39 #110`).
+    graph_frontier: GraphFrontierStats | None = None
 
 
 @dataclass(frozen=True)
@@ -2018,6 +2050,17 @@ class CounterSnapshot:
     admin_ops: int = 0
     cache_hit: int = 0
     cache_miss: int = 0
+    errors_by_code: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class HistogramSnapshot:
+    """Fixed 24-bucket power-of-2 microsecond latency histogram (`ADR-0.8.39 #110`)."""
+
+    count: int = 0
+    sum_us: int = 0
+    max_us: int = 0
+    buckets: tuple[int, ...] = (0,) * 24
 
 
 @dataclass(frozen=True)
@@ -2030,6 +2073,51 @@ class EngineStatus:
     wal_growth_warning: bool
     wal_replication_mode: Literal["standard", "external_litestream"]
     is_readonly: bool
+
+
+@dataclass(frozen=True)
+class MetricsSnapshot:
+    """Pull-first operational metrics snapshot returned by ``engine.metrics_snapshot()``."""
+
+    status: EngineStatus
+    counters: CounterSnapshot
+    degradations_by_reason: dict[str, int]
+    soft_fallback_count: int
+    rerank_fallback_count: int
+    frozen_read_state_drifted_count: int
+    projection_lag_rows: int | None
+    projection_queue_depth: int
+    projection_commit_failures: int
+    embed_dispatch_queue_depth: int
+    embed_dispatch_active: int
+    overloaded_rejections: int
+    storage_gauges_available: bool
+    db_bytes: int | None
+    page_count: int | None
+    freelist_count: int | None
+    page_size: int | None
+    fragmentation_ratio: float | None
+    wal_checkpoint_busy_count: int
+    incremental_vacuum_pages_reclaimed: int
+    reader_pool_busy_count: int
+    dropped_events: int
+    write_commit: HistogramSnapshot
+    writer_lock_wait: HistogramSnapshot
+    embed_dispatch_wait: HistogramSnapshot
+    reader_pool_wait: HistogramSnapshot
+    mean_device: str
+    cls_device: str
+    reranker_device: str
+    models_loaded_bitmap: int
+    release_models_calls: int
+    release_models_busy_rejections: int
+    tegra_pool_used_bytes: int | None
+    tegra_pool_reserved_bytes: int | None
+    cuda_pool_exhausted_count: int
+    cuda_context_lost_count: int
+    owed_physical_erasures_count: int | None
+    erasure_incomplete_by_stage: dict[str, int]
+    actuation_idempotent_replay_count: int
 
 
 __all__ = [
@@ -2122,6 +2210,10 @@ __all__ = [
     "PropertyMap",
     "PropertyPredicate",
     "PropertyValue",
+    "GraphFrontierStats",
+    "HistogramSnapshot",
+    "MetricsSnapshot",
+    "QueryTimings",
     "QueryTrace",
     "QueryVectorInput",
     "QueryVectorRepresentation",

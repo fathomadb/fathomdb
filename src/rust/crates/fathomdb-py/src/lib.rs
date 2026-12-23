@@ -84,9 +84,11 @@ use fathomdb_engine::{
     FilterTerm as RustFilterTerm, FrozenReadContextV1 as RustFrozenReadContextV1,
     GraphArmOptions as RustGraphArmOptions, GraphEvidenceRefV1 as RustGraphEvidenceRefV1,
     GraphEvidenceResolveRequestV1 as RustGraphEvidenceResolveRequestV1,
-    GraphSeedMode as RustGraphSeedMode, Hint as RustHint, IdSpace as RustIdSpace,
+    GraphFrontierStats as RustGraphFrontierStats, GraphSeedMode as RustGraphSeedMode,
+    Hint as RustHint, HistogramSnapshot as RustHistogramSnapshot, IdSpace as RustIdSpace,
     IngestWithExtractorReceipt as RustIngestWithExtractorReceipt, InitialState,
     LatestStateActuationV1, LifecycleActuationV1, LifecycleState as RustLifecycleState,
+    MetricsSnapshot as RustMetricsSnapshot,
     MutationProjectionStatusRequestV1 as RustMutationProjectionStatusRequestV1,
     MutationProjectionStatusV1 as RustMutationProjectionStatusV1, NodeRecord as RustNodeRecord,
     OpStoreRow as RustOpStoreRow, OpenReport as RustOpenReport, OpenStage,
@@ -104,7 +106,8 @@ use fathomdb_engine::{
     PropertyEntityClass as RustPropertyEntityClass, PropertyMap as RustPropertyMap,
     PropertyPredicate as RustPropertyPredicate, PropertyValue as RustPropertyValue,
     ProvenanceError as RustProvenanceError, ProvenancedEdgeV1, ProvenancedNodeV1,
-    QueryTrace as RustQueryTrace, ReadContextV1 as RustReadContextV1, ReadView as RustReadView,
+    QueryTimings as RustQueryTimings, QueryTrace as RustQueryTrace,
+    ReadContextV1 as RustReadContextV1, ReadView as RustReadView,
     ResolvedEvidenceV1 as RustResolvedEvidenceV1, RuntimeConfiguration as RustRuntimeConfiguration,
     RuntimeConfigurationError as RustRuntimeConfigurationError,
     RuntimeSqliteMode as RustRuntimeSqliteMode, ScalarValue as RustScalarValue,
@@ -253,11 +256,15 @@ fn _fathomdb(py: Python<'_>, m: Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyResolvedEvidenceV1>()?;
     m.add_class::<PyEvidenceResolveManyItemV1>()?;
     // 0.8.8 EXP-OBS (Slice 10) — explanation sidecar types.
+    m.add_class::<PyQueryTimings>()?;
+    m.add_class::<PyGraphFrontierStats>()?;
     m.add_class::<PyQueryTrace>()?;
     m.add_class::<PyPerHitExplain>()?;
     m.add_class::<PyStructuralInclusionV1>()?;
     m.add_class::<PyExplanation>()?;
     m.add_class::<PyCounterSnapshot>()?;
+    m.add_class::<PyHistogramSnapshot>()?;
+    m.add_class::<PyMetricsSnapshot>()?;
     m.add_class::<PyMigrationStepReport>()?;
     m.add_class::<PyEmbedderIdentity>()?;
     m.add_class::<PyCudaAllocatorReport>()?;

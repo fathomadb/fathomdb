@@ -1238,6 +1238,111 @@ class GpuAllocationWitness:
     for approved_stub, old_stub in slice40_s40_status_deltas:
         assert pre_027_delta_stub.count(approved_stub) == 1
         pre_027_delta_stub = pre_027_delta_stub.replace(approved_stub, old_stub, 1)
+    # 0.8.39 Slice 30 (LOW-LATENCY-OBSERVABILITY-SDK-POLISH / ADR-0.8.39 #110) —
+    # QueryTimings, GraphFrontierStats, HistogramSnapshot, MetricsSnapshot,
+    # CounterSnapshot.errors_by_code, Engine.metrics_snapshot, EngineError.{category,is_retryable},
+    # WriteValidationError.{field,reason}.
+    slice30_observability_deltas = (
+        (
+            "class QueryTimings:\n"
+            "    embed_wait_ms: float\n"
+            "    embed_compute_ms: float\n"
+            "    fts_node_ms: float\n"
+            "    fts_edge_ms: float\n"
+            "    vec_phase1_bit_ms: float\n"
+            "    vec_phase2_f32_ms: float\n"
+            "    graph_arm_ms: float\n"
+            "    fusion_ms: float\n"
+            "    rerank_ms: float\n"
+            "    snapshot_wait_ms: float\n"
+            "    total_tx_ms: float\n\n"
+            "class GraphFrontierStats:\n"
+            "    seeds_considered: int\n"
+            "    seeds_resolved: int\n"
+            "    frontier_nonempty: bool\n"
+            "    graph_candidates_emitted: int\n"
+            "    bound_reached: bool\n\n",
+            "",
+        ),
+        (
+            "    stop_words_sha256: str\n"
+            "    timings_ms: QueryTimings | None\n"
+            "    graph_frontier: GraphFrontierStats | None\n",
+            "    stop_words_sha256: str\n",
+        ),
+        (
+            "    cache_miss: int\n"
+            "    errors_by_code: dict[str, int]\n\n"
+            "class HistogramSnapshot:\n"
+            "    count: int\n"
+            "    sum_us: int\n"
+            "    max_us: int\n"
+            "    buckets: list[int]\n\n"
+            "class MetricsSnapshot:\n"
+            "    status: EngineStatus\n"
+            "    counters: CounterSnapshot\n"
+            "    degradations_by_reason: dict[str, int]\n"
+            "    soft_fallback_count: int\n"
+            "    rerank_fallback_count: int\n"
+            "    frozen_read_state_drifted_count: int\n"
+            "    projection_lag_rows: int | None\n"
+            "    projection_queue_depth: int\n"
+            "    projection_commit_failures: int\n"
+            "    embed_dispatch_queue_depth: int\n"
+            "    embed_dispatch_active: int\n"
+            "    overloaded_rejections: int\n"
+            "    storage_gauges_available: bool\n"
+            "    db_bytes: int | None\n"
+            "    page_count: int | None\n"
+            "    freelist_count: int | None\n"
+            "    page_size: int | None\n"
+            "    fragmentation_ratio: float | None\n"
+            "    wal_checkpoint_busy_count: int\n"
+            "    incremental_vacuum_pages_reclaimed: int\n"
+            "    reader_pool_busy_count: int\n"
+            "    dropped_events: int\n"
+            "    write_commit: HistogramSnapshot\n"
+            "    writer_lock_wait: HistogramSnapshot\n"
+            "    embed_dispatch_wait: HistogramSnapshot\n"
+            "    reader_pool_wait: HistogramSnapshot\n"
+            "    mean_device: str\n"
+            "    cls_device: str\n"
+            "    reranker_device: str\n"
+            "    models_loaded_bitmap: int\n"
+            "    release_models_calls: int\n"
+            "    release_models_busy_rejections: int\n"
+            "    tegra_pool_used_bytes: int | None\n"
+            "    tegra_pool_reserved_bytes: int | None\n"
+            "    cuda_pool_exhausted_count: int\n"
+            "    cuda_context_lost_count: int\n"
+            "    owed_physical_erasures_count: int | None\n"
+            "    erasure_incomplete_by_stage: dict[str, int]\n"
+            "    actuation_idempotent_replay_count: int\n",
+            "    cache_miss: int\n",
+        ),
+        (
+            "    def counters(self) -> CounterSnapshot: ...\n"
+            "    def metrics_snapshot(self) -> MetricsSnapshot: ...\n",
+            "    def counters(self) -> CounterSnapshot: ...\n",
+        ),
+        (
+            "class EngineError(Exception):\n"
+            "    @property\n"
+            "    def category(self) -> Any: ...\n"
+            "    def is_retryable(self) -> bool: ...\n",
+            "class EngineError(Exception): ...\n",
+        ),
+        (
+            "class WriteValidationError(EngineError):\n"
+            "    field: str | None\n"
+            "    reason: str\n"
+            "    def __init__(self, *args: Any, field: str | None = ..., reason: str = ...) -> None: ...\n",
+            "class WriteValidationError(EngineError): ...\n",
+        ),
+    )
+    for approved_stub, old_stub in slice30_observability_deltas:
+        assert pre_027_delta_stub.count(approved_stub) == 1
+        pre_027_delta_stub = pre_027_delta_stub.replace(approved_stub, old_stub, 1)
     assert (
         hashlib.sha256(pre_027_delta_stub.encode()).hexdigest() == additions["native_stub_sha256"]
     )

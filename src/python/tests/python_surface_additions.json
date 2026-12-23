@@ -6021,6 +6021,1338 @@
         "path": "fathomdb.engine.Engine.status",
         "signature": "def status(self) -> EngineStatus"
       }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CounterSnapshot.errors_by_code",
+        "kind": "python-attribute",
+        "signature": "errors_by_code: dict[str, int] = field(default_factory=dict)"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.Engine.__enter__",
+        "kind": "python-method",
+        "signature": "def __enter__(self) -> 'Engine'"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.Engine.__exit__",
+        "kind": "python-method",
+        "signature": "def __exit__(self, *_args: Any) -> None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.Engine.metrics_snapshot",
+        "kind": "python-method",
+        "signature": "def metrics_snapshot(self) -> MetricsSnapshot"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.ErrorCategory",
+        "kind": "python-class",
+        "signature": "class ErrorCategory(str, Enum)"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.ErrorCategory.CALLER",
+        "kind": "python-attribute",
+        "signature": "CALLER = 'caller'"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.ErrorCategory.CAPACITY",
+        "kind": "python-attribute",
+        "signature": "CAPACITY = 'capacity'"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.ErrorCategory.FATAL",
+        "kind": "python-attribute",
+        "signature": "FATAL = 'fatal'"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.ErrorCategory.TRANSIENT",
+        "kind": "python-attribute",
+        "signature": "TRANSIENT = 'transient'"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.GraphFrontierStats",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class GraphFrontierStats"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.GraphFrontierStats.bound_reached",
+        "kind": "python-attribute",
+        "signature": "bound_reached: bool = False"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.GraphFrontierStats.frontier_nonempty",
+        "kind": "python-attribute",
+        "signature": "frontier_nonempty: bool = False"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.GraphFrontierStats.graph_candidates_emitted",
+        "kind": "python-attribute",
+        "signature": "graph_candidates_emitted: int = 0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.GraphFrontierStats.seeds_considered",
+        "kind": "python-attribute",
+        "signature": "seeds_considered: int = 0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.GraphFrontierStats.seeds_resolved",
+        "kind": "python-attribute",
+        "signature": "seeds_resolved: int = 0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.HistogramSnapshot",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class HistogramSnapshot"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.HistogramSnapshot.buckets",
+        "kind": "python-attribute",
+        "signature": "buckets: tuple[int, ...] = (0,) * 24"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.HistogramSnapshot.count",
+        "kind": "python-attribute",
+        "signature": "count: int = 0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.HistogramSnapshot.max_us",
+        "kind": "python-attribute",
+        "signature": "max_us: int = 0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.HistogramSnapshot.sum_us",
+        "kind": "python-attribute",
+        "signature": "sum_us: int = 0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class MetricsSnapshot"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.actuation_idempotent_replay_count",
+        "kind": "python-attribute",
+        "signature": "actuation_idempotent_replay_count: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.cls_device",
+        "kind": "python-attribute",
+        "signature": "cls_device: str"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.counters",
+        "kind": "python-attribute",
+        "signature": "counters: CounterSnapshot"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.cuda_context_lost_count",
+        "kind": "python-attribute",
+        "signature": "cuda_context_lost_count: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.cuda_pool_exhausted_count",
+        "kind": "python-attribute",
+        "signature": "cuda_pool_exhausted_count: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.db_bytes",
+        "kind": "python-attribute",
+        "signature": "db_bytes: int | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.degradations_by_reason",
+        "kind": "python-attribute",
+        "signature": "degradations_by_reason: dict[str, int]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.dropped_events",
+        "kind": "python-attribute",
+        "signature": "dropped_events: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.embed_dispatch_active",
+        "kind": "python-attribute",
+        "signature": "embed_dispatch_active: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.embed_dispatch_queue_depth",
+        "kind": "python-attribute",
+        "signature": "embed_dispatch_queue_depth: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.embed_dispatch_wait",
+        "kind": "python-attribute",
+        "signature": "embed_dispatch_wait: HistogramSnapshot"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.erasure_incomplete_by_stage",
+        "kind": "python-attribute",
+        "signature": "erasure_incomplete_by_stage: dict[str, int]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.fragmentation_ratio",
+        "kind": "python-attribute",
+        "signature": "fragmentation_ratio: float | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.freelist_count",
+        "kind": "python-attribute",
+        "signature": "freelist_count: int | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.frozen_read_state_drifted_count",
+        "kind": "python-attribute",
+        "signature": "frozen_read_state_drifted_count: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.incremental_vacuum_pages_reclaimed",
+        "kind": "python-attribute",
+        "signature": "incremental_vacuum_pages_reclaimed: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.mean_device",
+        "kind": "python-attribute",
+        "signature": "mean_device: str"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.models_loaded_bitmap",
+        "kind": "python-attribute",
+        "signature": "models_loaded_bitmap: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.overloaded_rejections",
+        "kind": "python-attribute",
+        "signature": "overloaded_rejections: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.owed_physical_erasures_count",
+        "kind": "python-attribute",
+        "signature": "owed_physical_erasures_count: int | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.page_count",
+        "kind": "python-attribute",
+        "signature": "page_count: int | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.page_size",
+        "kind": "python-attribute",
+        "signature": "page_size: int | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.projection_commit_failures",
+        "kind": "python-attribute",
+        "signature": "projection_commit_failures: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.projection_lag_rows",
+        "kind": "python-attribute",
+        "signature": "projection_lag_rows: int | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.projection_queue_depth",
+        "kind": "python-attribute",
+        "signature": "projection_queue_depth: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.reader_pool_busy_count",
+        "kind": "python-attribute",
+        "signature": "reader_pool_busy_count: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.reader_pool_wait",
+        "kind": "python-attribute",
+        "signature": "reader_pool_wait: HistogramSnapshot"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.release_models_busy_rejections",
+        "kind": "python-attribute",
+        "signature": "release_models_busy_rejections: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.release_models_calls",
+        "kind": "python-attribute",
+        "signature": "release_models_calls: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.rerank_fallback_count",
+        "kind": "python-attribute",
+        "signature": "rerank_fallback_count: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.reranker_device",
+        "kind": "python-attribute",
+        "signature": "reranker_device: str"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.soft_fallback_count",
+        "kind": "python-attribute",
+        "signature": "soft_fallback_count: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.status",
+        "kind": "python-attribute",
+        "signature": "status: EngineStatus"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.storage_gauges_available",
+        "kind": "python-attribute",
+        "signature": "storage_gauges_available: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.tegra_pool_reserved_bytes",
+        "kind": "python-attribute",
+        "signature": "tegra_pool_reserved_bytes: int | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.tegra_pool_used_bytes",
+        "kind": "python-attribute",
+        "signature": "tegra_pool_used_bytes: int | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.wal_checkpoint_busy_count",
+        "kind": "python-attribute",
+        "signature": "wal_checkpoint_busy_count: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.write_commit",
+        "kind": "python-attribute",
+        "signature": "write_commit: HistogramSnapshot"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.MetricsSnapshot.writer_lock_wait",
+        "kind": "python-attribute",
+        "signature": "writer_lock_wait: HistogramSnapshot"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.QueryTimings",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class QueryTimings"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.QueryTimings.embed_compute_ms",
+        "kind": "python-attribute",
+        "signature": "embed_compute_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.QueryTimings.embed_wait_ms",
+        "kind": "python-attribute",
+        "signature": "embed_wait_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.QueryTimings.fts_edge_ms",
+        "kind": "python-attribute",
+        "signature": "fts_edge_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.QueryTimings.fts_node_ms",
+        "kind": "python-attribute",
+        "signature": "fts_node_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.QueryTimings.fusion_ms",
+        "kind": "python-attribute",
+        "signature": "fusion_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.QueryTimings.graph_arm_ms",
+        "kind": "python-attribute",
+        "signature": "graph_arm_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.QueryTimings.rerank_ms",
+        "kind": "python-attribute",
+        "signature": "rerank_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.QueryTimings.snapshot_wait_ms",
+        "kind": "python-attribute",
+        "signature": "snapshot_wait_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.QueryTimings.total_tx_ms",
+        "kind": "python-attribute",
+        "signature": "total_tx_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.QueryTimings.vec_phase1_bit_ms",
+        "kind": "python-attribute",
+        "signature": "vec_phase1_bit_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.QueryTimings.vec_phase2_f32_ms",
+        "kind": "python-attribute",
+        "signature": "vec_phase2_f32_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.QueryTrace.graph_frontier",
+        "kind": "python-attribute",
+        "signature": "graph_frontier: GraphFrontierStats | None = None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.QueryTrace.timings_ms",
+        "kind": "python-attribute",
+        "signature": "timings_ms: QueryTimings | None = None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.engine.Engine.__enter__",
+        "kind": "python-method",
+        "signature": "def __enter__(self) -> 'Engine'"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.engine.Engine.__exit__",
+        "kind": "python-method",
+        "signature": "def __exit__(self, *_args: Any) -> None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.engine.Engine.metrics_snapshot",
+        "kind": "python-method",
+        "signature": "def metrics_snapshot(self) -> MetricsSnapshot"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.errors.ErrorCategory",
+        "kind": "python-class",
+        "signature": "class ErrorCategory(str, Enum)"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.errors.ErrorCategory.CALLER",
+        "kind": "python-attribute",
+        "signature": "CALLER = 'caller'"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.errors.ErrorCategory.CAPACITY",
+        "kind": "python-attribute",
+        "signature": "CAPACITY = 'capacity'"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.errors.ErrorCategory.FATAL",
+        "kind": "python-attribute",
+        "signature": "FATAL = 'fatal'"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.errors.ErrorCategory.TRANSIENT",
+        "kind": "python-attribute",
+        "signature": "TRANSIENT = 'transient'"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CounterSnapshot.errors_by_code",
+        "kind": "python-attribute",
+        "signature": "errors_by_code: dict[str, int] = field(default_factory=dict)"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.GraphFrontierStats",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class GraphFrontierStats"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.GraphFrontierStats.bound_reached",
+        "kind": "python-attribute",
+        "signature": "bound_reached: bool = False"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.GraphFrontierStats.frontier_nonempty",
+        "kind": "python-attribute",
+        "signature": "frontier_nonempty: bool = False"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.GraphFrontierStats.graph_candidates_emitted",
+        "kind": "python-attribute",
+        "signature": "graph_candidates_emitted: int = 0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.GraphFrontierStats.seeds_considered",
+        "kind": "python-attribute",
+        "signature": "seeds_considered: int = 0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.GraphFrontierStats.seeds_resolved",
+        "kind": "python-attribute",
+        "signature": "seeds_resolved: int = 0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.HistogramSnapshot",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class HistogramSnapshot"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.HistogramSnapshot.buckets",
+        "kind": "python-attribute",
+        "signature": "buckets: tuple[int, ...] = (0,) * 24"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.HistogramSnapshot.count",
+        "kind": "python-attribute",
+        "signature": "count: int = 0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.HistogramSnapshot.max_us",
+        "kind": "python-attribute",
+        "signature": "max_us: int = 0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.HistogramSnapshot.sum_us",
+        "kind": "python-attribute",
+        "signature": "sum_us: int = 0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class MetricsSnapshot"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.actuation_idempotent_replay_count",
+        "kind": "python-attribute",
+        "signature": "actuation_idempotent_replay_count: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.cls_device",
+        "kind": "python-attribute",
+        "signature": "cls_device: str"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.counters",
+        "kind": "python-attribute",
+        "signature": "counters: CounterSnapshot"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.cuda_context_lost_count",
+        "kind": "python-attribute",
+        "signature": "cuda_context_lost_count: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.cuda_pool_exhausted_count",
+        "kind": "python-attribute",
+        "signature": "cuda_pool_exhausted_count: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.db_bytes",
+        "kind": "python-attribute",
+        "signature": "db_bytes: int | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.degradations_by_reason",
+        "kind": "python-attribute",
+        "signature": "degradations_by_reason: dict[str, int]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.dropped_events",
+        "kind": "python-attribute",
+        "signature": "dropped_events: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.embed_dispatch_active",
+        "kind": "python-attribute",
+        "signature": "embed_dispatch_active: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.embed_dispatch_queue_depth",
+        "kind": "python-attribute",
+        "signature": "embed_dispatch_queue_depth: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.embed_dispatch_wait",
+        "kind": "python-attribute",
+        "signature": "embed_dispatch_wait: HistogramSnapshot"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.erasure_incomplete_by_stage",
+        "kind": "python-attribute",
+        "signature": "erasure_incomplete_by_stage: dict[str, int]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.fragmentation_ratio",
+        "kind": "python-attribute",
+        "signature": "fragmentation_ratio: float | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.freelist_count",
+        "kind": "python-attribute",
+        "signature": "freelist_count: int | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.frozen_read_state_drifted_count",
+        "kind": "python-attribute",
+        "signature": "frozen_read_state_drifted_count: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.incremental_vacuum_pages_reclaimed",
+        "kind": "python-attribute",
+        "signature": "incremental_vacuum_pages_reclaimed: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.mean_device",
+        "kind": "python-attribute",
+        "signature": "mean_device: str"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.models_loaded_bitmap",
+        "kind": "python-attribute",
+        "signature": "models_loaded_bitmap: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.overloaded_rejections",
+        "kind": "python-attribute",
+        "signature": "overloaded_rejections: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.owed_physical_erasures_count",
+        "kind": "python-attribute",
+        "signature": "owed_physical_erasures_count: int | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.page_count",
+        "kind": "python-attribute",
+        "signature": "page_count: int | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.page_size",
+        "kind": "python-attribute",
+        "signature": "page_size: int | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.projection_commit_failures",
+        "kind": "python-attribute",
+        "signature": "projection_commit_failures: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.projection_lag_rows",
+        "kind": "python-attribute",
+        "signature": "projection_lag_rows: int | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.projection_queue_depth",
+        "kind": "python-attribute",
+        "signature": "projection_queue_depth: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.reader_pool_busy_count",
+        "kind": "python-attribute",
+        "signature": "reader_pool_busy_count: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.reader_pool_wait",
+        "kind": "python-attribute",
+        "signature": "reader_pool_wait: HistogramSnapshot"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.release_models_busy_rejections",
+        "kind": "python-attribute",
+        "signature": "release_models_busy_rejections: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.release_models_calls",
+        "kind": "python-attribute",
+        "signature": "release_models_calls: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.rerank_fallback_count",
+        "kind": "python-attribute",
+        "signature": "rerank_fallback_count: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.reranker_device",
+        "kind": "python-attribute",
+        "signature": "reranker_device: str"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.soft_fallback_count",
+        "kind": "python-attribute",
+        "signature": "soft_fallback_count: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.status",
+        "kind": "python-attribute",
+        "signature": "status: EngineStatus"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.storage_gauges_available",
+        "kind": "python-attribute",
+        "signature": "storage_gauges_available: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.tegra_pool_reserved_bytes",
+        "kind": "python-attribute",
+        "signature": "tegra_pool_reserved_bytes: int | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.tegra_pool_used_bytes",
+        "kind": "python-attribute",
+        "signature": "tegra_pool_used_bytes: int | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.wal_checkpoint_busy_count",
+        "kind": "python-attribute",
+        "signature": "wal_checkpoint_busy_count: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.write_commit",
+        "kind": "python-attribute",
+        "signature": "write_commit: HistogramSnapshot"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.MetricsSnapshot.writer_lock_wait",
+        "kind": "python-attribute",
+        "signature": "writer_lock_wait: HistogramSnapshot"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.QueryTimings",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class QueryTimings"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.QueryTimings.embed_compute_ms",
+        "kind": "python-attribute",
+        "signature": "embed_compute_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.QueryTimings.embed_wait_ms",
+        "kind": "python-attribute",
+        "signature": "embed_wait_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.QueryTimings.fts_edge_ms",
+        "kind": "python-attribute",
+        "signature": "fts_edge_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.QueryTimings.fts_node_ms",
+        "kind": "python-attribute",
+        "signature": "fts_node_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.QueryTimings.fusion_ms",
+        "kind": "python-attribute",
+        "signature": "fusion_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.QueryTimings.graph_arm_ms",
+        "kind": "python-attribute",
+        "signature": "graph_arm_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.QueryTimings.rerank_ms",
+        "kind": "python-attribute",
+        "signature": "rerank_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.QueryTimings.snapshot_wait_ms",
+        "kind": "python-attribute",
+        "signature": "snapshot_wait_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.QueryTimings.total_tx_ms",
+        "kind": "python-attribute",
+        "signature": "total_tx_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.QueryTimings.vec_phase1_bit_ms",
+        "kind": "python-attribute",
+        "signature": "vec_phase1_bit_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.QueryTimings.vec_phase2_f32_ms",
+        "kind": "python-attribute",
+        "signature": "vec_phase2_f32_ms: float = 0.0"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.QueryTrace.graph_frontier",
+        "kind": "python-attribute",
+        "signature": "graph_frontier: GraphFrontierStats | None = None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-30",
+      "adr": "ADR-0.8.39 #110 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.QueryTrace.timings_ms",
+        "kind": "python-attribute",
+        "signature": "timings_ms: QueryTimings | None = None"
+      }
     }
   ],
   "native_stub_sha256": "4f3939dbb5bff1f0616cdc3520d1d7d9bcf7f946d9c2d1421d1e7b7f8a2f7dac",

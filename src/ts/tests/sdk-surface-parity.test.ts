@@ -97,7 +97,7 @@ test("TypeScript surface equals the live canonical operation set", async () => {
       ],
       { encoding: "utf8" },
     );
-    assert.match(output, /ok +sdk-surface-parity: typescript 64\/64 live canonical operations/);
+    assert.match(output, /ok +sdk-surface-parity: typescript 65\/65 live canonical operations/);
   } finally {
     await engine.close();
   }

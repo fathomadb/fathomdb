@@ -29,7 +29,7 @@ impl ErasureMaintenance {
         key: String,
     ) -> Result<JsonValue> {
         let selector = serde_json::from_value(selector)
-            .map_err(|_| engine_error_to_napi(RustEngineError::WriteValidation))?;
+            .map_err(|_| write_validation_napi_err(Some("selector"), "invalid_erasure_selector"))?;
         let handle = Arc::clone(&self.inner);
         let result = call_engine(move || {
             let guard = handle.try_lock().map_err(|error| match error {

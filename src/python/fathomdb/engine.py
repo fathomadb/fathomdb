@@ -59,6 +59,7 @@ from fathomdb.types import (
     CompactReport,
     CounterSnapshot,
     EngineStatus,
+    MetricsSnapshot,
     DependencyDerivedLookupV1,
     DependencyListV1,
     DependencySourceLookupV1,
@@ -289,11 +290,10 @@ class Engine:
         coerced (``True`` is rejected too, even though ``bool`` subclasses
         ``int``). One family for the whole write-validation boundary.
 
-        **BREAKING (0.8.20 Slice 22, decision #18).** The unsatisfiable-window
-        pair used to raise ``InvalidArgumentError`` carrying both bounds. It is
-        now ``WriteValidationError``, and that error is **message-less** — the
-        offending bounds are no longer recoverable from it, so validate the
-        pair before calling.
+        **BREAKING (0.8.20 Slice 22, decision #18; amended ADR-0.8.39 #110).**
+        The unsatisfiable-window pair raises ``WriteValidationError`` carrying
+        static-only zero-echo ``field`` and ``reason`` metadata (never echoing
+        caller-supplied bounds or values).
         """
         return _sdk_write.write(self, batch)
 
@@ -750,6 +750,12 @@ class Engine:
     def close(self) -> None:
         self._native.close()
 
+    def __enter__(self) -> "Engine":
+        return self
+
+    def __exit__(self, *_args: Any) -> None:
+        self.close()
+
     def drain(self, *, timeout_s: float | int = 0) -> None:
         """Block until in-flight writes drain or `timeout_s` elapses."""
 
@@ -797,6 +803,10 @@ class Engine:
     def status(self) -> EngineStatus:
         """Return a deterministic, non-SQLite ``lstat("-wal")`` health snapshot."""
         return _sdk_instrumentation.status(self)
+
+    def metrics_snapshot(self) -> MetricsSnapshot:
+        """Return a pull-first operational metrics snapshot (`ADR-0.8.39 #110`)."""
+        return _sdk_instrumentation.metrics_snapshot(self)
 
     def set_profiling(self, *, enabled: bool) -> None:
         _sdk_instrumentation.set_profiling(self, enabled=enabled)

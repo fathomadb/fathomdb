@@ -107,38 +107,50 @@ pub(crate) fn typed_error(
 /// some malformed inputs; this helper rejects them for content/control
 /// strings before the writer transaction opens. `source_id` follows the
 /// Engine identity grammar and may contain NUL.
-pub fn validate_ffi_string(value: &str) -> std::result::Result<(), String> {
+pub(crate) fn write_validation_napi_err(
+    field: Option<&'static str>,
+    reason: &'static str,
+) -> Error {
+    let message = match field {
+        Some(field) => format!("write validation error: {field}: {reason}"),
+        None => format!("write validation error: {reason}"),
+    };
+    typed_error(
+        CODE_WRITE_VALIDATION,
+        message,
+        json!({
+            "field": field,
+            "reason": reason,
+        }),
+    )
+}
+
+pub fn validate_ffi_string(value: &str) -> std::result::Result<(), &'static str> {
     if value.as_bytes().contains(&0) {
-        return Err("embedded NUL byte in FFI string".to_string());
+        return Err("embedded_nul");
     }
     for ch in value.chars() {
         let cp = ch as u32;
         if (0xD800..=0xDFFF).contains(&cp) {
-            return Err(format!("unpaired UTF-16 surrogate U+{cp:04X} in FFI string"));
+            return Err("lone_surrogate");
         }
     }
     Ok(())
 }
 
 pub(crate) fn validate_ffi_string_napi(value: &str) -> Result<()> {
-    validate_ffi_string(value)
-        .map_err(|msg| typed_error(CODE_WRITE_VALIDATION, msg, JsonValue::Null))
+    validate_ffi_string(value).map_err(|reason| write_validation_napi_err(None, reason))
 }
 
 /// codex §9 [P2] — convert a napi `i64` id list to the engine's `u64`, rejecting
 /// any negative id (which `as u64` would silently wrap). Mirrors the TS/Python
 /// wrapper `validateIdArray`/`_validate_id_list` guards so a raw-napi caller
 /// cannot smuggle a wrapped id past the boundary.
-pub(crate) fn checked_ids_napi(name: &str, ids: &[i64]) -> Result<Vec<u64>> {
+pub(crate) fn checked_ids_napi(name: &'static str, ids: &[i64]) -> Result<Vec<u64>> {
     ids.iter()
         .map(|&x| {
-            u64::try_from(x).map_err(|_| {
-                typed_error(
-                    CODE_WRITE_VALIDATION,
-                    format!("{name} must contain only non-negative integers, got {x}"),
-                    JsonValue::Null,
-                )
-            })
+            u64::try_from(x)
+                .map_err(|_| write_validation_napi_err(Some(name), "expected_non_negative_integer"))
         })
         .collect()
 }
@@ -210,8 +222,8 @@ pub(crate) fn engine_error_to_napi(err: RustEngineError) -> Error {
             typed_error(CODE_SCHEDULER, "scheduler error", JsonValue::Null)
         }
         RustEngineError::OpStore => typed_error(CODE_OP_STORE, "op-store error", JsonValue::Null),
-        RustEngineError::WriteValidation => {
-            typed_error(CODE_WRITE_VALIDATION, "write validation error", JsonValue::Null)
+        RustEngineError::WriteValidation { field, reason } => {
+            write_validation_napi_err(field, reason)
         }
         RustEngineError::SchemaValidation => {
             typed_error(CODE_SCHEMA_VALIDATION, "schema validation error", JsonValue::Null)

@@ -34,21 +34,23 @@ function encodePropertyScalar(
   value: unknown,
   asFilter: boolean,
 ): Omit<NativePropertyEntry, "key"> {
-  const fail = (msg: string): never => {
-    throw asFilter ? new InvalidFilterError(msg) : new WriteValidationError(msg);
+  const fail = (msg: string, reason: string): never => {
+    throw asFilter
+      ? new InvalidFilterError(msg)
+      : new WriteValidationError(msg, { field: "properties", reason });
   };
   if (typeof value === "boolean") {
     return { valueType: "bool", boolVal: value };
   }
   if (typeof value === "bigint") {
     if (value < I64_MIN || value > I64_MAX) {
-      fail("integer property value out of signed 64-bit range");
+      fail("integer property value out of signed 64-bit range", "int_out_of_range");
     }
     return { valueType: "int", intVal: value.toString() };
   }
   if (typeof value === "number") {
     if (!Number.isFinite(value)) {
-      fail("float property value must be finite");
+      fail("float property value must be finite", "non_finite_float");
     }
     if (Object.is(value, -0)) {
       return { valueType: "float", floatVal: 0 };
@@ -61,11 +63,17 @@ function encodePropertyScalar(
   if (typeof value === "string") {
     validateFfiString(value);
     if (value.includes("\x1e")) {
-      fail("property string value must not contain record separator bytes");
+      fail(
+        "property string value must not contain record separator bytes",
+        "record_separator_in_value",
+      );
     }
     return { valueType: "string", stringVal: value };
   }
-  return fail("property value must be string, number, bigint, or boolean");
+  return fail(
+    "property value must be string, number, bigint, or boolean",
+    "invalid_property_value_type",
+  );
 }
 
 /**
@@ -75,16 +83,25 @@ function encodePropertyScalar(
 export function encodePropertiesForWrite(props: unknown): unknown {
   if (props === undefined || props === null) return null;
   if (typeof props !== "object" || Array.isArray(props)) {
-    throw new WriteValidationError("properties must be an object or null");
+    throw new WriteValidationError("properties must be an object or null", {
+      field: "properties",
+      reason: "expected_object_or_null",
+    });
   }
   const entries: NativePropertyEntry[] = [];
   for (const [key, val] of Object.entries(props as Record<string, unknown>)) {
     validateFfiString(key);
     if (key.length === 0) {
-      throw new WriteValidationError("property key must not be empty");
+      throw new WriteValidationError("property key must not be empty", {
+        field: "properties",
+        reason: "empty_property_key",
+      });
     }
     if (key.includes("\x1e")) {
-      throw new WriteValidationError("property key must not contain record separator bytes");
+      throw new WriteValidationError("property key must not contain record separator bytes", {
+        field: "properties",
+        reason: "record_separator_in_key",
+      });
     }
     const encoded = encodePropertyScalar(val, false);
     entries.push({ key, ...encoded });

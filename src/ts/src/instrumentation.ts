@@ -1,7 +1,7 @@
 import type { NativeEngine, NativeEngineStatus } from "./binding.js";
 import { intercept, interceptSync } from "./native-call.js";
 import { validateFfiString } from "./validation.js";
-import type { CounterSnapshot, SubscriberCallback } from "./open.js";
+import type { CounterSnapshot, MetricsSnapshot, SubscriberCallback } from "./open.js";
 // Private instrumentation owner for the TypeScript SDK package root.
 
 /**
@@ -43,11 +43,73 @@ export async function recordFeedback(nativeEngine: NativeEngine, queryId: string
   }
 
 export function counters(nativeEngine: NativeEngine): CounterSnapshot {
-    return interceptSync(() => nativeEngine.counters());
+    const snap = interceptSync(() => nativeEngine.counters());
+    return {
+      queries: snap.queries,
+      writes: snap.writes,
+      writeRows: snap.writeRows,
+      adminOps: snap.adminOps,
+      cacheHit: snap.cacheHit,
+      cacheMiss: snap.cacheMiss,
+      errorsByCode: { ...(snap.errorsByCode ?? {}) },
+    };
   }
 
 export async function status(nativeEngine: NativeEngine): Promise<NativeEngineStatus> {
     return intercept(() => nativeEngine.status());
+  }
+
+export async function metricsSnapshot(nativeEngine: NativeEngine): Promise<MetricsSnapshot> {
+    const raw = await intercept(() => nativeEngine.metricsSnapshot());
+    return {
+      status: raw.status,
+      counters: {
+        queries: raw.counters.queries,
+        writes: raw.counters.writes,
+        writeRows: raw.counters.writeRows,
+        adminOps: raw.counters.adminOps,
+        cacheHit: raw.counters.cacheHit,
+        cacheMiss: raw.counters.cacheMiss,
+        errorsByCode: { ...(raw.counters.errorsByCode ?? {}) },
+      },
+      degradationsByReason: { ...(raw.degradationsByReason ?? {}) },
+      softFallbackCount: raw.softFallbackCount,
+      rerankFallbackCount: raw.rerankFallbackCount,
+      frozenReadStateDriftedCount: raw.frozenReadStateDriftedCount,
+      projectionLagRows: raw.projectionLagRows ?? null,
+      projectionQueueDepth: raw.projectionQueueDepth,
+      projectionCommitFailures: raw.projectionCommitFailures,
+      embedDispatchQueueDepth: raw.embedDispatchQueueDepth,
+      embedDispatchActive: raw.embedDispatchActive,
+      overloadedRejections: raw.overloadedRejections,
+      storageGaugesAvailable: raw.storageGaugesAvailable,
+      dbBytes: raw.dbBytes ?? null,
+      pageCount: raw.pageCount ?? null,
+      freelistCount: raw.freelistCount ?? null,
+      pageSize: raw.pageSize ?? null,
+      fragmentationRatio: raw.fragmentationRatio ?? null,
+      walCheckpointBusyCount: raw.walCheckpointBusyCount,
+      incrementalVacuumPagesReclaimed: raw.incrementalVacuumPagesReclaimed,
+      readerPoolBusyCount: raw.readerPoolBusyCount,
+      droppedEvents: raw.droppedEvents,
+      writeCommit: raw.writeCommit,
+      writerLockWait: raw.writerLockWait,
+      embedDispatchWait: raw.embedDispatchWait,
+      readerPoolWait: raw.readerPoolWait,
+      meanDevice: raw.meanDevice,
+      clsDevice: raw.clsDevice,
+      rerankerDevice: raw.rerankerDevice,
+      modelsLoadedBitmap: raw.modelsLoadedBitmap,
+      releaseModelsCalls: raw.releaseModelsCalls,
+      releaseModelsBusyRejections: raw.releaseModelsBusyRejections,
+      tegraPoolUsedBytes: raw.tegraPoolUsedBytes ?? null,
+      tegraPoolReservedBytes: raw.tegraPoolReservedBytes ?? null,
+      cudaPoolExhaustedCount: raw.cudaPoolExhaustedCount,
+      cudaContextLostCount: raw.cudaContextLostCount,
+      owedPhysicalErasuresCount: raw.owedPhysicalErasuresCount ?? null,
+      erasureIncompleteByStage: { ...(raw.erasureIncompleteByStage ?? {}) },
+      actuationIdempotentReplayCount: raw.actuationIdempotentReplayCount,
+    };
   }
 
 export function setProfiling(nativeEngine: NativeEngine, enabled: boolean): void {

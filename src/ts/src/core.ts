@@ -38,6 +38,7 @@ import {
   recordFeedback,
   counters,
   status,
+  metricsSnapshot,
   setProfiling,
   setSlowThresholdMs,
   attachSubscriber,
@@ -107,7 +108,7 @@ import {
   EvidenceSearchResultV1,
   ResolvedEvidenceV1,
 } from "./evidence.js";
-import { OpenReport, CounterSnapshot, SubscriberCallback } from "./open.js";
+import { OpenReport, CounterSnapshot, MetricsSnapshot, SubscriberCallback } from "./open.js";
 
 import { intercept, interceptSync } from "./native-call.js";
 import { InvalidArgumentError } from "./errors.js";
@@ -605,12 +606,10 @@ export class Engine {
    * rejects with `WriteValidationError` too — it is never truncated or
    * coerced. One family for the whole write-validation boundary.
    *
-   * **BREAKING (0.8.20 Slice 22, decision #18).** The unsatisfiable-window
-   * pair used to reject with `InvalidArgumentError` (napi code
-   * `FDB_INVALID_ARGUMENT`) carrying both bounds in `message`. It is now
-   * `WriteValidationError` (`FDB_WRITE_VALIDATION`) with the fixed message
-   * `"write validation error"` and `data: null` — the offending bounds are no
-   * longer recoverable from the error, so validate the pair before calling.
+   * **BREAKING (0.8.20 Slice 22, decision #18; amended ADR-0.8.39 #110).**
+   * The unsatisfiable-window pair rejects with `WriteValidationError`
+   * (`FDB_WRITE_VALIDATION`) carrying static-only zero-echo `field` and
+   * `reason` metadata — never echoing caller-supplied bounds or values.
    */
   async write(batch: unknown[] = []): Promise<WriteReceipt> { return write(this.#native, batch); }
 
@@ -818,7 +817,19 @@ export class Engine {
     await intercept(() => this.#native.close());
   }
 
-  async drain(timeoutMs: number): Promise<void> {
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.close();
+  }
+
+  async drain(timeoutMs?: number): Promise<void> {
+    if (timeoutMs !== undefined) {
+      if (typeof timeoutMs !== "number") {
+        throw new TypeError("timeoutMs must be a number");
+      }
+      if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 0xffff_ffff) {
+        throw new RangeError("timeoutMs must be an integer in 0..=4294967295");
+      }
+    }
     await intercept(() => this.#native.drain(timeoutMs));
   }
 
@@ -924,6 +935,9 @@ export class Engine {
 
   /** Return a deterministic, non-SQLite `lstat("-wal")` health snapshot. */
   async status(): Promise<EngineStatus> { return status(this.#native); }
+
+  /** Return a pull-first operational metrics snapshot (`ADR-0.8.39 #110`). */
+  async metricsSnapshot(): Promise<MetricsSnapshot> { return metricsSnapshot(this.#native); }
 
   openReport(): OpenReport { return openReport(this.#native); }
 

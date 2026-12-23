@@ -130,8 +130,15 @@ pub(crate) fn json_str_alt_required(item: &JsonValue, camel: &str, snake: &str) 
 ///
 /// The rationale is not tidiness: `excise_source` addresses rows BY `source_id`,
 /// so a row written without one is reachable by no erasure call — un-erasable.
-pub(crate) fn source_id_write_error(message: String, field_path: Option<&str>) -> Error {
-    let payload = field_path.map_or(JsonValue::Null, |path| json!({ "fieldPath": path }));
+pub(crate) fn source_id_write_error(
+    reason: &'static str,
+    message: String,
+    field_path: Option<&str>,
+) -> Error {
+    let payload = match field_path {
+        Some(path) => json!({ "field": "source_id", "reason": reason, "fieldPath": path }),
+        None => json!({ "field": "source_id", "reason": reason }),
+    };
     typed_error(CODE_WRITE_VALIDATION, message, payload)
 }
 
@@ -146,6 +153,7 @@ pub(crate) fn json_source_id_required_at(
         .map(str::to_string)
         .ok_or_else(|| {
             source_id_write_error(
+                "missing_required_field",
                 format!(
                     "{kind} write item missing required field \"sourceId\": provenance is mandatory \
                      since 0.8.20 — a row written without it can never be erased by excise_source"
@@ -155,6 +163,7 @@ pub(crate) fn json_source_id_required_at(
         })?;
     SourceId::new(raw).map_err(|_| {
         source_id_write_error(
+            "empty_or_reserved_source_id",
             "\"sourceId\" must be a non-empty identifier outside the engine's reserved \
              \"_\"-prefixed namespace"
                 .to_string(),
@@ -1011,15 +1020,8 @@ pub(crate) fn translate_node_at(
     // out-of-subset value (`deleted`/`purged`/unknown) is a TYPED write-validation
     // rejection — you cannot CREATE a deleted/purged node. Thin pass-through.
     let state = match json_str_alt(item, "state", "state")? {
-        Some(s) => InitialState::from_create_str(&s).ok_or_else(|| {
-            typed_error(
-                CODE_WRITE_VALIDATION,
-                format!(
-                    "cannot create a node with state {s:?}: only \"pending\" or \"active\" are creatable (deleted/purged require transition/purge)"
-                ),
-                JsonValue::Null,
-            )
-        })?,
+        Some(s) => InitialState::from_create_str(&s)
+            .ok_or_else(|| write_validation_napi_err(Some("state"), "invalid_create_state"))?,
         None => InitialState::Active,
     };
     let reason = json_str_alt(item, "reason", "reason")?;
@@ -1070,28 +1072,25 @@ pub(crate) fn translate_node(item: &JsonValue) -> Result<PreparedWrite> {
 /// rather than truncated or coerced: a silently truncated instant is a wrong
 /// answer that only surfaces at the window boundary. `serde_json`'s `as_i64`
 /// returns `None` for any non-integral number, which is exactly the test wanted.
-pub(crate) fn json_i64(v: &JsonValue, key: &str) -> Result<Option<i64>> {
+pub(crate) fn json_i64(v: &JsonValue, key: &'static str) -> Result<Option<i64>> {
     match json_get(v, key) {
         Some(JsonValue::Null) | None => Ok(None),
-        Some(JsonValue::Number(n)) => n.as_i64().map(Some).ok_or_else(|| {
-            typed_error(
-                CODE_WRITE_VALIDATION,
-                format!("field {key:?} must be an integer (epoch seconds), not {n}"),
-                JsonValue::Null,
-            )
-        }),
-        Some(_other) => Err(typed_error(
-            CODE_WRITE_VALIDATION,
-            format!("field {key:?} must be an integer (epoch seconds) or null"),
-            JsonValue::Null,
-        )),
+        Some(JsonValue::Number(n)) => n
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| write_validation_napi_err(Some(key), "expected_integer_epoch_seconds")),
+        Some(_other) => Err(write_validation_napi_err(Some(key), "expected_integer_epoch_seconds")),
     }
 }
 
 /// The `json_str_alt` analogue for integers: accept the camelCase spelling
 /// first, then the snake_case one, so a caller porting from the Python stub
 /// keeps working. See [`json_str_alt`].
-pub(crate) fn json_i64_alt(item: &JsonValue, camel: &str, snake: &str) -> Result<Option<i64>> {
+pub(crate) fn json_i64_alt(
+    item: &JsonValue,
+    camel: &'static str,
+    snake: &'static str,
+) -> Result<Option<i64>> {
     if let Some(v) = json_i64(item, camel)? {
         return Ok(Some(v));
     }

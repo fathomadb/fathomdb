@@ -481,7 +481,7 @@ impl PyEngine {
         key: String,
     ) -> PyResult<String> {
         let selector = serde_json::from_str(&selector_json)
-            .map_err(|_| WriteValidationError::new_err("invalid erasure selector"))?;
+            .map_err(|_| write_validation_py_err(Some("selector"), "invalid_erasure_selector"))?;
         let engine = Arc::clone(&self.inner);
         let result = call_engine(py, move || engine.queue_physical_erasure(selector, &key))?;
         serde_json::to_string(&result)
@@ -1394,7 +1394,7 @@ impl PyEngine {
             .iter()
             .map(|item| {
                 item.extract::<String>()
-                    .map_err(|_| WriteValidationError::new_err("cmd elements must be strings"))
+                    .map_err(|_| write_validation_py_err(Some("cmd"), "expected_string_element"))
             })
             .collect::<PyResult<_>>()?;
 
@@ -1404,7 +1404,7 @@ impl PyEngine {
             .map(|item| {
                 let dict = item
                     .cast::<PyDict>()
-                    .map_err(|_| WriteValidationError::new_err("document must be a dict"))?;
+                    .map_err(|_| write_validation_py_err(Some("documents"), "expected_dict"))?;
                 let source_doc_id = dict_str_required(dict, "source_doc_id")?;
                 let body = dict_str_required(dict, "body")?;
                 Ok(RustExtractDocument { source_doc_id, body })
@@ -1433,7 +1433,7 @@ impl PyEngine {
             .iter()
             .map(|item| {
                 item.extract::<String>()
-                    .map_err(|_| WriteValidationError::new_err("cmd elements must be strings"))
+                    .map_err(|_| write_validation_py_err(Some("cmd"), "expected_string_element"))
             })
             .collect::<PyResult<_>>()?;
 
@@ -1442,7 +1442,7 @@ impl PyEngine {
             .map(|item| {
                 let dict = item
                     .cast::<PyDict>()
-                    .map_err(|_| WriteValidationError::new_err("axis must be a dict"))?;
+                    .map_err(|_| write_validation_py_err(Some("axes"), "expected_dict"))?;
                 let subject_logical_id = dict_str_required(dict, "subject_logical_id")?;
                 let relation = dict_str_required(dict, "relation")?;
                 Ok(RustConsolidateAxis { subject_logical_id, relation })
@@ -1465,7 +1465,14 @@ impl PyEngine {
             admin_ops: snap.admin_ops,
             cache_hit: snap.cache_hit,
             cache_miss: snap.cache_miss,
+            errors_by_code: snap.errors_by_code,
         }
+    }
+
+    fn metrics_snapshot(&self, py: Python<'_>) -> PyResult<PyMetricsSnapshot> {
+        let engine = Arc::clone(&self.inner);
+        let snapshot = call_engine(py, move || engine.metrics_snapshot())?;
+        Ok(PyMetricsSnapshot::from_rust(snapshot))
     }
 
     fn set_profiling(&self, enabled: bool) -> PyResult<()> {

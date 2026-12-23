@@ -48,7 +48,10 @@ export type NativeCleanupResult =
 
 export function erasureSelector(selector: PhysicalErasureSelector): unknown {
   if (selector === null || typeof selector !== "object" || Array.isArray(selector)) {
-    throw new WriteValidationError("invalid erasure selector");
+    throw new WriteValidationError("invalid erasure selector", {
+      field: "selector",
+      reason: "invalid_erasure_selector",
+    });
   }
   const keys = Object.keys(selector);
   if (selector.kind === "source_all_at_cut" && typeof selector.sourceId === "string" &&
@@ -61,7 +64,10 @@ export function erasureSelector(selector: PhysicalErasureSelector): unknown {
     validateSourceIdFfiString(selector.logicalId);
     return { kind: selector.kind, logical_id: selector.logicalId };
   }
-  throw new WriteValidationError("invalid erasure selector");
+  throw new WriteValidationError("invalid erasure selector", {
+    field: "selector",
+    reason: "invalid_erasure_selector",
+  });
 }
 
 export function queueResult(result: NativeQueueResult): QueueResult {

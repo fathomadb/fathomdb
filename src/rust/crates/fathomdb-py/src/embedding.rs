@@ -17,25 +17,20 @@ use super::*;
 // escaping panic surfaces as a `PanicException`, never an abort.
 
 /// Extract a required non-negative integer `id` from a passage dict.
-pub(super) fn dict_u64_required(d: &Bound<'_, PyDict>, key: &str) -> PyResult<u64> {
-    let v = dict_get(d, key)?.filter(|v| !v.is_none()).ok_or_else(|| {
-        WriteValidationError::new_err(format!("passage missing required field {key:?}"))
-    })?;
-    v.extract::<u64>().map_err(|_| {
-        WriteValidationError::new_err(format!(
-            "passage field {key:?} must be a non-negative integer"
-        ))
-    })
+pub(super) fn dict_u64_required(d: &Bound<'_, PyDict>, key: &'static str) -> PyResult<u64> {
+    let v = dict_get(d, key)?
+        .filter(|v| !v.is_none())
+        .ok_or_else(|| write_validation_py_err(Some(key), "missing_required_field"))?;
+    v.extract::<u64>()
+        .map_err(|_| write_validation_py_err(Some(key), "expected_non_negative_integer"))
 }
 
 /// Extract a required finite float `score` from a passage dict.
-pub(super) fn dict_f64_required(d: &Bound<'_, PyDict>, key: &str) -> PyResult<f64> {
-    let v = dict_get(d, key)?.filter(|v| !v.is_none()).ok_or_else(|| {
-        WriteValidationError::new_err(format!("passage missing required field {key:?}"))
-    })?;
-    v.extract::<f64>().map_err(|_| {
-        WriteValidationError::new_err(format!("passage field {key:?} must be a number"))
-    })
+pub(super) fn dict_f64_required(d: &Bound<'_, PyDict>, key: &'static str) -> PyResult<f64> {
+    let v = dict_get(d, key)?
+        .filter(|v| !v.is_none())
+        .ok_or_else(|| write_validation_py_err(Some(key), "missing_required_field"))?;
+    v.extract::<f64>().map_err(|_| write_validation_py_err(Some(key), "expected_number"))
 }
 
 #[pyfunction]
@@ -61,7 +56,7 @@ pub(super) fn rerank(
         .map(|item| {
             let dict = item
                 .cast::<PyDict>()
-                .map_err(|_| WriteValidationError::new_err("passage must be a dict"))?;
+                .map_err(|_| write_validation_py_err(Some("passages"), "expected_dict"))?;
             let id = dict_u64_required(dict, "id")?;
             let body = dict_str_required(dict, "body")?;
             let score = dict_f64_required(dict, "score")?;
@@ -109,8 +104,8 @@ pub(super) fn rerank(
 /// reranker refusal keeps its typed class.
 pub(super) fn rerank_passages_error_to_py(error: fathomdb_engine::RerankPassagesError) -> PyErr {
     match error {
-        fathomdb_engine::RerankPassagesError::WriteValidation { message } => {
-            WriteValidationError::new_err(message)
+        fathomdb_engine::RerankPassagesError::WriteValidation { .. } => {
+            write_validation_py_err(Some("score"), "non_finite")
         }
         fathomdb_engine::RerankPassagesError::Reranker(error) => {
             reranker_device_policy_error_to_py(error)

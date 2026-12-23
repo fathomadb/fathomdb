@@ -20,6 +20,8 @@ instance attributes.
 
 from __future__ import annotations
 
+from enum import Enum
+
 from fathomdb._fathomdb import (
     ClosingError as _ClosingError,
 )
@@ -202,9 +204,116 @@ ScopeViolationError = _ScopeViolationError
 ReadOnlyError = _ReadOnlyError
 
 
-def _install_typed_init(cls: type, fields: tuple[str, ...]) -> None:
+class ErrorCategory(str, Enum):
+    """Closed four-variant programmatic error category (`ADR-0.8.39 #110`)."""
+
+    TRANSIENT = "transient"
+    CALLER = "caller"
+    CAPACITY = "capacity"
+    FATAL = "fatal"
+
+
+_CLASS_ERROR_CATEGORY: dict[type[BaseException], ErrorCategory] = {
+    # Capacity (2)
+    OverloadedError: ErrorCategory.CAPACITY,
+    CudaPoolExhaustedError: ErrorCategory.CAPACITY,
+    # Transient (3)
+    DatabaseLockedError: ErrorCategory.TRANSIENT,
+    ErasureIncompleteError: ErrorCategory.TRANSIENT,
+    SchedulerError: ErrorCategory.TRANSIENT,
+    # Caller (29)
+    RuntimeConfigurationError: ErrorCategory.CALLER,
+    KindNotVectorIndexedError: ErrorCategory.CALLER,
+    EmbedDevicePolicyError: ErrorCategory.CALLER,
+    RerankerDevicePolicyError: ErrorCategory.CALLER,
+    EmbedderNotConfiguredError: ErrorCategory.CALLER,
+    EmbedderRequiredError: ErrorCategory.CALLER,
+    OpStoreError: ErrorCategory.CALLER,
+    WriteValidationError: ErrorCategory.CALLER,
+    SchemaValidationError: ErrorCategory.CALLER,
+    ProvenanceError: ErrorCategory.CALLER,
+    DependencyError: ErrorCategory.CALLER,
+    DependencyClosureError: ErrorCategory.CALLER,
+    ActuationError: ErrorCategory.CALLER,
+    DatabaseNotFoundError: ErrorCategory.CALLER,
+    EmbedderIdentityMismatchError: ErrorCategory.CALLER,
+    EmbedderDimensionMismatchError: ErrorCategory.CALLER,
+    InvalidFilterError: ErrorCategory.CALLER,
+    FrozenReadError: ErrorCategory.CALLER,
+    EvidenceError: ErrorCategory.CALLER,
+    PageError: ErrorCategory.CALLER,
+    DependencyTraceError: ErrorCategory.CALLER,
+    GraphExpansionError: ErrorCategory.CALLER,
+    InvalidArgumentError: ErrorCategory.CALLER,
+    IllegalTransitionError: ErrorCategory.CALLER,
+    NotLifecycleAddressableError: ErrorCategory.CALLER,
+    MaintenanceError: ErrorCategory.CALLER,
+    ProjectionDestructiveError: ErrorCategory.CALLER,
+    ScopeViolationError: ErrorCategory.CALLER,
+    ReadOnlyError: ErrorCategory.CALLER,
+    # Fatal (16)
+    EngineError: ErrorCategory.FATAL,
+    StorageError: ErrorCategory.FATAL,
+    ProjectionError: ErrorCategory.FATAL,
+    ProjectionGenerationError: ErrorCategory.FATAL,
+    VectorError: ErrorCategory.FATAL,
+    EmbedderError: ErrorCategory.FATAL,
+    ClosingError: ErrorCategory.FATAL,
+    CorruptionError: ErrorCategory.FATAL,
+    IncompatibleSchemaVersionError: ErrorCategory.FATAL,
+    MigrationError: ErrorCategory.FATAL,
+    ExtractorError: ErrorCategory.FATAL,
+    ConsolidatorError: ErrorCategory.FATAL,
+    VectorEquivalenceMismatchError: ErrorCategory.FATAL,
+    VectorVerificationError: ErrorCategory.FATAL,
+    CudaContextLostError: ErrorCategory.FATAL,
+    CudaPrivateBuildRefusedError: ErrorCategory.FATAL,
+}
+
+
+def _error_category(self: BaseException) -> ErrorCategory:
+    if isinstance(self, FrozenReadError):
+        return (
+            ErrorCategory.TRANSIENT
+            if getattr(self, "reason", None) == "state_drifted"
+            else ErrorCategory.CALLER
+        )
+    if isinstance(self, MaintenanceError):
+        reason = getattr(self, "reason", None)
+        if reason == "maintenance_busy":
+            return ErrorCategory.TRANSIENT
+        if reason == "capacity":
+            return ErrorCategory.CAPACITY
+        return ErrorCategory.CALLER
+    if isinstance(self, ErasureIncompleteError):
+        stage = getattr(self, "stage", None)
+        if stage in ("wal_checkpoint", "telemetry_redaction"):
+            return ErrorCategory.TRANSIENT
+        return ErrorCategory.CALLER
+    for cls in type(self).__mro__:
+        cat = _CLASS_ERROR_CATEGORY.get(cls)
+        if cat is not None:
+            return cat
+    return ErrorCategory.FATAL
+
+
+def _error_is_retryable(self: BaseException) -> bool:
+    return _error_category(self) in (ErrorCategory.TRANSIENT, ErrorCategory.CAPACITY)
+
+
+setattr(EngineError, "category", property(_error_category))
+setattr(EngineError, "is_retryable", _error_is_retryable)
+
+
+def _install_typed_init(
+    cls: type,
+    fields: tuple[str, ...],
+    defaults: dict[str, object] | None = None,
+) -> None:
+    field_defaults = defaults or {}
+
     def __init__(self, *args, **kwargs):  # type: ignore[no-untyped-def]
-        payload = {name: kwargs.pop(name, None) for name in fields}
+        payload = {name: kwargs.pop(name, field_defaults.get(name, None)) for name in fields}
         if kwargs:
             unexpected = ", ".join(sorted(kwargs))
             raise TypeError(f"unexpected keyword arguments: {unexpected}")
@@ -266,6 +375,11 @@ _install_typed_init(EvidenceError, ("reason", "field_path"))
 _install_typed_init(DependencyTraceError, ("reason", "field_path"))
 _install_typed_init(PageError, ("reason", "field_path"))
 _install_typed_init(GraphExpansionError, ("reason", "field_path"))
+_install_typed_init(
+    WriteValidationError,
+    ("field", "reason"),
+    defaults={"field": None, "reason": "invalid_write"},
+)
 
 
 __all__ = [
@@ -287,6 +401,7 @@ __all__ = [
     "EmbedderRequiredError",
     "ConsolidatorError",
     "EngineError",
+    "ErrorCategory",
     "ErasureIncompleteError",
     "MaintenanceError",
     "EvidenceError",

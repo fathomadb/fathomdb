@@ -68,6 +68,7 @@ _INSTRUMENTATION = frozenset(
         "drain",
         "counters",
         "status",
+        "metrics_snapshot",
         "set_profiling",
         "set_slow_threshold_ms",
         "attach_logging_subscriber",
@@ -283,6 +284,7 @@ def test_engine_exposes_instrumentation_methods() -> None:
         "drain",
         "counters",
         "status",
+        "metrics_snapshot",
         "set_profiling",
         "set_slow_threshold_ms",
         "attach_logging_subscriber",
@@ -400,6 +402,9 @@ def test_counters_snapshot_carries_six_canonical_fields(db_path: str) -> None:
             assert isinstance(getattr(snap, f), int), (
                 f"CounterSnapshot.{f} must be int (parity with TS CounterSnapshot)"
             )
+        assert isinstance(snap.errors_by_code, dict), (
+            "CounterSnapshot.errors_by_code must be dict[str, int] (ADR-0.8.39 #110 parity)"
+        )
     finally:
         engine.close()
 

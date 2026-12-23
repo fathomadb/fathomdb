@@ -105,8 +105,8 @@ pub async fn rerank(
 /// `FDB_RERANKER_DEVICE_POLICY`).
 pub(crate) fn rerank_passages_error_to_napi(error: fathomdb_engine::RerankPassagesError) -> Error {
     match error {
-        fathomdb_engine::RerankPassagesError::WriteValidation { message } => {
-            typed_error(CODE_WRITE_VALIDATION, message, JsonValue::Null)
+        fathomdb_engine::RerankPassagesError::WriteValidation { .. } => {
+            write_validation_napi_err(Some("score"), "non_finite")
         }
         fathomdb_engine::RerankPassagesError::Reranker(error) => {
             reranker_device_policy_error_to_napi(error)

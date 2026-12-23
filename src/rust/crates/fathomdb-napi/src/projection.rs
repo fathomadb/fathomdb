@@ -271,10 +271,9 @@ impl ProjectionSpec {
                 validate_ffi_string_napi(kind)?;
             }
             if !self.vector && !kinds.is_empty() {
-                return Err(typed_error(
-                    CODE_WRITE_VALIDATION,
-                    format!("projection {:?}: vectorKinds requires vector=true", self.name),
-                    JsonValue::Null,
+                return Err(write_validation_napi_err(
+                    Some("vector_kinds"),
+                    "requires_vector_enabled",
                 ));
             }
         }

@@ -130,6 +130,8 @@ export {
   Filter,
   filterToSearchFilter,
   searchFilterToFilter,
+  QueryTimings,
+  GraphFrontierStats,
   QueryTrace,
   PerHitExplain,
   StructuralInclusionStateV1,
@@ -189,6 +191,8 @@ export {
   DeviceResolution,
   mapOpenReport,
   CounterSnapshot,
+  HistogramSnapshot,
+  MetricsSnapshot,
   SubscriberEvent,
   SubscriberCallback,
 } from "./open.js";

@@ -390,6 +390,8 @@ pub struct QueryTrace {
     pub graph_hits: u32,
     pub dropped_edge_hits: u32,
     pub stop_words_sha256: String,
+    pub timings_ms: Option<QueryTimings>,
+    pub graph_frontier: Option<GraphFrontierStats>,
 }
 
 impl QueryTrace {
@@ -409,6 +411,8 @@ impl QueryTrace {
             graph_hits: t.graph_hits,
             dropped_edge_hits: t.dropped_edge_hits,
             stop_words_sha256: t.stop_words_sha256.clone(),
+            timings_ms: t.timings_ms.as_ref().map(QueryTimings::from_rust),
+            graph_frontier: t.graph_frontier.as_ref().map(GraphFrontierStats::from_rust),
         }
     }
 }

@@ -509,6 +509,56 @@ export interface CounterSnapshot {
   adminOps: number;
   cacheHit: number;
   cacheMiss: number;
+  errorsByCode: Record<string, number>;
+}
+
+export interface HistogramSnapshot {
+  readonly count: number;
+  readonly sumUs: number;
+  readonly maxUs: number;
+  readonly buckets: readonly number[];
+}
+
+export interface MetricsSnapshot {
+  readonly status: import("./binding.js").NativeEngineStatus;
+  readonly counters: CounterSnapshot;
+  readonly degradationsByReason: Record<string, number>;
+  readonly softFallbackCount: number;
+  readonly rerankFallbackCount: number;
+  readonly frozenReadStateDriftedCount: number;
+  readonly projectionLagRows: number | null;
+  readonly projectionQueueDepth: number;
+  readonly projectionCommitFailures: number;
+  readonly embedDispatchQueueDepth: number;
+  readonly embedDispatchActive: number;
+  readonly overloadedRejections: number;
+  readonly storageGaugesAvailable: boolean;
+  readonly dbBytes: number | null;
+  readonly pageCount: number | null;
+  readonly freelistCount: number | null;
+  readonly pageSize: number | null;
+  readonly fragmentationRatio: number | null;
+  readonly walCheckpointBusyCount: number;
+  readonly incrementalVacuumPagesReclaimed: number;
+  readonly readerPoolBusyCount: number;
+  readonly droppedEvents: number;
+  readonly writeCommit: HistogramSnapshot;
+  readonly writerLockWait: HistogramSnapshot;
+  readonly embedDispatchWait: HistogramSnapshot;
+  readonly readerPoolWait: HistogramSnapshot;
+  readonly meanDevice: string;
+  readonly clsDevice: string;
+  readonly rerankerDevice: string;
+  readonly modelsLoadedBitmap: number;
+  readonly releaseModelsCalls: number;
+  readonly releaseModelsBusyRejections: number;
+  readonly tegraPoolUsedBytes: number | null;
+  readonly tegraPoolReservedBytes: number | null;
+  readonly cudaPoolExhaustedCount: number;
+  readonly cudaContextLostCount: number;
+  readonly owedPhysicalErasuresCount: number | null;
+  readonly erasureIncompleteByStage: Record<string, number>;
+  readonly actuationIdempotentReplayCount: number;
 }
 
 export type SubscriberEvent =

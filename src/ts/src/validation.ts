@@ -20,19 +20,31 @@ function validateFfiStringEncoding(value: string, allowNul: boolean): void {
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
     if (code === 0 && !allowNul) {
-      throw new WriteValidationError("embedded NUL byte in FFI string");
+      throw new WriteValidationError("embedded NUL byte in FFI string", {
+        field: null,
+        reason: "embedded_nul",
+      });
     }
     if (code >= 0xd800 && code <= 0xdbff) {
       if (i + 1 >= value.length) {
-        throw new WriteValidationError("unpaired UTF-16 high surrogate in FFI string");
+        throw new WriteValidationError("unpaired UTF-16 high surrogate in FFI string", {
+          field: null,
+          reason: "lone_surrogate",
+        });
       }
       const next = value.charCodeAt(i + 1);
       if (next < 0xdc00 || next > 0xdfff) {
-        throw new WriteValidationError("unpaired UTF-16 high surrogate in FFI string");
+        throw new WriteValidationError("unpaired UTF-16 high surrogate in FFI string", {
+          field: null,
+          reason: "lone_surrogate",
+        });
       }
       i++;
     } else if (code >= 0xdc00 && code <= 0xdfff) {
-      throw new WriteValidationError("unpaired UTF-16 low surrogate in FFI string");
+      throw new WriteValidationError("unpaired UTF-16 low surrogate in FFI string", {
+        field: null,
+        reason: "lone_surrogate",
+      });
     }
   }
 }

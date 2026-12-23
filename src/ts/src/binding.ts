@@ -356,6 +356,28 @@ interface NativeSearchHit {
   properties?: NativePropertyEntry[] | null;
 }
 
+interface NativeQueryTimings {
+  embedWaitMs: number;
+  embedComputeMs: number;
+  ftsNodeMs: number;
+  ftsEdgeMs: number;
+  vecPhase1BitMs: number;
+  vecPhase2F32Ms: number;
+  graphArmMs: number;
+  fusionMs: number;
+  rerankMs: number;
+  snapshotWaitMs: number;
+  totalTxMs: number;
+}
+
+interface NativeGraphFrontierStats {
+  seedsConsidered: number;
+  seedsResolved: number;
+  frontierNonempty: boolean;
+  graphCandidatesEmitted: number;
+  boundReached: boolean;
+}
+
 interface NativeQueryTrace {
   queryChars: number;
   k: number;
@@ -371,6 +393,8 @@ interface NativeQueryTrace {
   graphHits: number;
   droppedEdgeHits: number;
   stopWordsSha256?: string;
+  timingsMs?: NativeQueryTimings | null;
+  graphFrontier?: NativeGraphFrontierStats | null;
 }
 
 export interface NativePerHitExplain {
@@ -807,6 +831,14 @@ interface NativeCounterSnapshot {
   adminOps: number;
   cacheHit: number;
   cacheMiss: number;
+  errorsByCode?: Record<string, number>;
+}
+
+export interface NativeHistogramSnapshot {
+  count: number;
+  sumUs: number;
+  maxUs: number;
+  buckets: number[];
 }
 
 export interface NativeEngineStatus {
@@ -816,6 +848,48 @@ export interface NativeEngineStatus {
   walGrowthWarning: boolean;
   walReplicationMode: "standard" | "external_litestream";
   isReadonly: boolean;
+}
+
+export interface NativeMetricsSnapshot {
+  status: NativeEngineStatus;
+  counters: NativeCounterSnapshot;
+  degradationsByReason: Record<string, number>;
+  softFallbackCount: number;
+  rerankFallbackCount: number;
+  frozenReadStateDriftedCount: number;
+  projectionLagRows?: number | null;
+  projectionQueueDepth: number;
+  projectionCommitFailures: number;
+  embedDispatchQueueDepth: number;
+  embedDispatchActive: number;
+  overloadedRejections: number;
+  storageGaugesAvailable: boolean;
+  dbBytes?: number | null;
+  pageCount?: number | null;
+  freelistCount?: number | null;
+  pageSize?: number | null;
+  fragmentationRatio?: number | null;
+  walCheckpointBusyCount: number;
+  incrementalVacuumPagesReclaimed: number;
+  readerPoolBusyCount: number;
+  droppedEvents: number;
+  writeCommit: NativeHistogramSnapshot;
+  writerLockWait: NativeHistogramSnapshot;
+  embedDispatchWait: NativeHistogramSnapshot;
+  readerPoolWait: NativeHistogramSnapshot;
+  meanDevice: string;
+  clsDevice: string;
+  rerankerDevice: string;
+  modelsLoadedBitmap: number;
+  releaseModelsCalls: number;
+  releaseModelsBusyRejections: number;
+  tegraPoolUsedBytes?: number | null;
+  tegraPoolReservedBytes?: number | null;
+  cudaPoolExhaustedCount: number;
+  cudaContextLostCount: number;
+  owedPhysicalErasuresCount?: number | null;
+  erasureIncompleteByStage: Record<string, number>;
+  actuationIdempotentReplayCount: number;
 }
 
 interface NativeEngineConfig {
@@ -1075,10 +1149,11 @@ export interface NativeEngine {
     collapseJson?: string,
   ): Promise<NativeSearchResult>;
   close(): Promise<void>;
-  drain(timeoutMs: number): Promise<void>;
+  drain(timeoutMs?: number): Promise<void>;
   isReadonly(): boolean;
   counters(): NativeCounterSnapshot;
   status(): Promise<NativeEngineStatus>;
+  metricsSnapshot(): Promise<NativeMetricsSnapshot>;
   openReport(): NativeOpenReport;
   setProfiling(enabled: boolean): void;
   setSlowThresholdMs(value: number): void;

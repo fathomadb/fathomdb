@@ -8,21 +8,21 @@ use super::*;
 /// Both are valid Python `str` values but invalid for content/control fields;
 /// AC-068a/b requires the binding to reject them BEFORE the writer transaction
 /// opens. Source identities use the Engine grammar and retain embedded NUL.
-pub fn validate_ffi_string(value: &str) -> Result<(), String> {
+pub fn validate_ffi_string(value: &str) -> Result<(), &'static str> {
     if value.as_bytes().contains(&0) {
-        return Err("embedded NUL byte in FFI string".to_string());
+        return Err("embedded_nul");
     }
     for ch in value.chars() {
         let cp = ch as u32;
         if (0xD800..=0xDFFF).contains(&cp) {
-            return Err(format!("unpaired UTF-16 surrogate U+{cp:04X} in FFI string"));
+            return Err("lone_surrogate");
         }
     }
     Ok(())
 }
 
 pub(super) fn validate_ffi_string_py(value: &str) -> PyResult<()> {
-    validate_ffi_string(value).map_err(WriteValidationError::new_err)
+    validate_ffi_string(value).map_err(|reason| write_validation_py_err(None, reason))
 }
 
 /// Extract a Python string into a Rust `String` and run
@@ -41,9 +41,7 @@ pub(super) fn extract_validated_str(value: &Bound<'_, PyAny>) -> PyResult<String
 pub(super) fn extract_source_id_str(value: &Bound<'_, PyAny>) -> PyResult<String> {
     match value.extract::<String>() {
         Ok(s) => Ok(s),
-        Err(_) => Err(WriteValidationError::new_err(
-            "string contains characters not representable as UTF-8 (lone surrogate)",
-        )),
+        Err(_) => Err(write_validation_py_err(None, "invalid_utf8_or_surrogate")),
     }
 }
 

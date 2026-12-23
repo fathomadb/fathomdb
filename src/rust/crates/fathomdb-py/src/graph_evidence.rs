@@ -458,6 +458,8 @@ pub(super) struct PyQueryTrace {
     graph_hits: u32,
     dropped_edge_hits: u32,
     stop_words_sha256: String,
+    timings_ms: Option<PyQueryTimings>,
+    graph_frontier: Option<PyGraphFrontierStats>,
 }
 
 impl PyQueryTrace {
@@ -477,6 +479,8 @@ impl PyQueryTrace {
             graph_hits: t.graph_hits,
             dropped_edge_hits: t.dropped_edge_hits,
             stop_words_sha256: t.stop_words_sha256.clone(),
+            timings_ms: t.timings_ms.as_ref().map(PyQueryTimings::from_rust),
+            graph_frontier: t.graph_frontier.as_ref().map(PyGraphFrontierStats::from_rust),
         }
     }
 }

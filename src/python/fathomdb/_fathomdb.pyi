@@ -131,6 +131,26 @@ class SearchHit:
     ce_score: float | None
     properties: PropertyMap | None
 
+class QueryTimings:
+    embed_wait_ms: float
+    embed_compute_ms: float
+    fts_node_ms: float
+    fts_edge_ms: float
+    vec_phase1_bit_ms: float
+    vec_phase2_f32_ms: float
+    graph_arm_ms: float
+    fusion_ms: float
+    rerank_ms: float
+    snapshot_wait_ms: float
+    total_tx_ms: float
+
+class GraphFrontierStats:
+    seeds_considered: int
+    seeds_resolved: int
+    frontier_nonempty: bool
+    graph_candidates_emitted: int
+    bound_reached: bool
+
 class QueryTrace:
     # 0.8.8 EXP-OBS (Slice 10) — query-level retrieval trace.
     query_chars: int
@@ -147,6 +167,8 @@ class QueryTrace:
     graph_hits: int
     dropped_edge_hits: int
     stop_words_sha256: str
+    timings_ms: QueryTimings | None
+    graph_frontier: GraphFrontierStats | None
 
 class PerHitExplain:
     # 0.8.8 EXP-OBS (Slice 10) — per-hit provenance + score breakdown.
@@ -284,6 +306,54 @@ class CounterSnapshot:
     admin_ops: int
     cache_hit: int
     cache_miss: int
+    errors_by_code: dict[str, int]
+
+class HistogramSnapshot:
+    count: int
+    sum_us: int
+    max_us: int
+    buckets: list[int]
+
+class MetricsSnapshot:
+    status: EngineStatus
+    counters: CounterSnapshot
+    degradations_by_reason: dict[str, int]
+    soft_fallback_count: int
+    rerank_fallback_count: int
+    frozen_read_state_drifted_count: int
+    projection_lag_rows: int | None
+    projection_queue_depth: int
+    projection_commit_failures: int
+    embed_dispatch_queue_depth: int
+    embed_dispatch_active: int
+    overloaded_rejections: int
+    storage_gauges_available: bool
+    db_bytes: int | None
+    page_count: int | None
+    freelist_count: int | None
+    page_size: int | None
+    fragmentation_ratio: float | None
+    wal_checkpoint_busy_count: int
+    incremental_vacuum_pages_reclaimed: int
+    reader_pool_busy_count: int
+    dropped_events: int
+    write_commit: HistogramSnapshot
+    writer_lock_wait: HistogramSnapshot
+    embed_dispatch_wait: HistogramSnapshot
+    reader_pool_wait: HistogramSnapshot
+    mean_device: str
+    cls_device: str
+    reranker_device: str
+    models_loaded_bitmap: int
+    release_models_calls: int
+    release_models_busy_rejections: int
+    tegra_pool_used_bytes: int | None
+    tegra_pool_reserved_bytes: int | None
+    cuda_pool_exhausted_count: int
+    cuda_context_lost_count: int
+    owed_physical_erasures_count: int | None
+    erasure_incomplete_by_stage: dict[str, int]
+    actuation_idempotent_replay_count: int
 
 class NodeRecord:
     logical_id: str
@@ -792,6 +862,7 @@ class Engine:
         ...
     def counters(self) -> CounterSnapshot: ...
     def status(self) -> EngineStatus: ...
+    def metrics_snapshot(self) -> MetricsSnapshot: ...
     def set_profiling(self, enabled: bool) -> None: ...
     def set_slow_threshold_ms(self, value: int) -> None: ...
     def attach_logging_subscriber(
@@ -1094,7 +1165,10 @@ def embed_batch_cls(texts: list[str]) -> list[list[float]]:
     """
     ...
 
-class EngineError(Exception): ...
+class EngineError(Exception):
+    @property
+    def category(self) -> Any: ...
+    def is_retryable(self) -> bool: ...
 
 class FrozenReadError(EngineError):
     reason: str
@@ -1159,7 +1233,10 @@ class EmbedderRequiredError(EmbedderError):
 
 class SchedulerError(EngineError): ...
 class OpStoreError(EngineError): ...
-class WriteValidationError(EngineError): ...
+class WriteValidationError(EngineError):
+    field: str | None
+    reason: str
+    def __init__(self, *args: Any, field: str | None = ..., reason: str = ...) -> None: ...
 class SchemaValidationError(EngineError): ...
 class OverloadedError(EngineError): ...
 class ClosingError(EngineError): ...

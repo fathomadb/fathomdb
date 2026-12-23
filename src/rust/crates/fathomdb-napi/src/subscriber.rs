@@ -1,5 +1,6 @@
 //! Bounded, best-effort delivery of engine diagnostics to the Node event loop.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -15,8 +16,43 @@ use fathomdb_engine::Subscription;
 use napi::{sys, Env, Error, JsFunction, NapiRaw, Result, Status};
 use serde_json::{json, Value};
 
+use crate::errors::{typed_error, CODE_INVALID_ARGUMENT};
+
 const CAPACITY: usize = 4096;
 const DRAIN_BATCH: usize = 64;
+
+thread_local! {
+    static IN_SUBSCRIBER: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn reject_reentry() -> Result<()> {
+    IN_SUBSCRIBER.with(|flag| {
+        if flag.get() {
+            Err(typed_error(
+                CODE_INVALID_ARGUMENT,
+                "database work is not allowed from a FathomDB subscriber callback",
+                Value::Null,
+            ))
+        } else {
+            Ok(())
+        }
+    })
+}
+
+struct SubscriberCallGuard;
+
+impl SubscriberCallGuard {
+    fn enter() -> Self {
+        IN_SUBSCRIBER.with(|flag| flag.set(true));
+        Self
+    }
+}
+
+impl Drop for SubscriberCallGuard {
+    fn drop(&mut self) {
+        IN_SUBSCRIBER.with(|flag| flag.set(false));
+    }
+}
 
 #[derive(Default)]
 struct Queue {
@@ -27,6 +63,7 @@ struct Queue {
 pub(crate) struct Attachment {
     active: AtomicBool,
     dropped: AtomicU64,
+    engine_dropped: Option<Arc<AtomicU64>>,
     callback_faults: AtomicU64,
     queue: Mutex<Queue>,
     // The handle is represented as an address because N-API's opaque pointer
@@ -65,10 +102,15 @@ impl SubscriberState {
 }
 
 impl Attachment {
-    pub(crate) fn new(env: Env, callback: JsFunction) -> Result<Arc<Self>> {
+    pub(crate) fn new(
+        env: Env,
+        callback: JsFunction,
+        engine_dropped: Arc<AtomicU64>,
+    ) -> Result<Arc<Self>> {
         let attachment = Arc::new(Self {
             active: AtomicBool::new(false),
             dropped: AtomicU64::new(0),
+            engine_dropped: Some(engine_dropped),
             callback_faults: AtomicU64::new(0),
             queue: Mutex::new(Queue::default()),
             handle: Mutex::new(None),
@@ -236,8 +278,10 @@ impl Attachment {
                 break;
             }
             self.disclose_drops(&mut record);
-            let outcome =
-                catch_unwind(AssertUnwindSafe(|| unsafe { call_listener(env, callback, &record) }));
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                let _guard = SubscriberCallGuard::enter();
+                unsafe { call_listener(env, callback, &record) }
+            }));
             if !matches!(outcome, Ok(true)) {
                 self.callback_faults.fetch_add(1, Ordering::Relaxed);
                 unsafe { clear_exception(env) };
@@ -256,6 +300,9 @@ impl Attachment {
         let _ = self.dropped.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
             Some(value.saturating_add(1))
         });
+        if let Some(counter) = &self.engine_dropped {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     fn finish_drain(&self) -> bool {
@@ -421,6 +468,7 @@ mod tests {
         Arc::new(Attachment {
             active: AtomicBool::new(true),
             dropped: AtomicU64::new(0),
+            engine_dropped: None,
             callback_faults: AtomicU64::new(0),
             queue: Mutex::new(Queue::default()),
             handle: Mutex::new(Some(1)),

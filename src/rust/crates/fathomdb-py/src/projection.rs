@@ -293,10 +293,10 @@ impl PyProjectionSpec {
                 validate_ffi_string_py(kind)?;
             }
             if !self.vector && !kinds.is_empty() {
-                return Err(WriteValidationError::new_err(format!(
-                    "projection {:?}: vector_kinds requires vector=true",
-                    self.name
-                )));
+                return Err(write_validation_py_err(
+                    Some("vector_kinds"),
+                    "requires_vector_enabled",
+                ));
             }
         }
         let entity_class = RustPropertyEntityClass::parse(&self.entity_class).ok_or_else(|| {

@@ -2,11 +2,16 @@ use super::*;
 
 // Shared native carriers and conversions.
 
-fn prop_err(as_filter: bool, msg: impl Into<String>) -> PyErr {
+fn prop_err(
+    as_filter: bool,
+    field: Option<&'static str>,
+    reason: &'static str,
+    filter_msg: &'static str,
+) -> PyErr {
     if as_filter {
-        InvalidFilterError::new_err(msg.into())
+        InvalidFilterError::new_err(filter_msg)
     } else {
-        WriteValidationError::new_err(msg.into())
+        write_validation_py_err(field, reason)
     }
 }
 
@@ -19,15 +24,24 @@ pub(super) fn py_property_value_to_rust(
         return Ok(RustPropertyValue::Bool(value.extract::<bool>()?));
     }
     if value.is_instance_of::<PyInt>() {
-        return value
-            .extract::<i64>()
-            .map(RustPropertyValue::Int)
-            .map_err(|_| prop_err(as_filter, "integer property value out of signed 64-bit range"));
+        return value.extract::<i64>().map(RustPropertyValue::Int).map_err(|_| {
+            prop_err(
+                as_filter,
+                Some("properties"),
+                "int_out_of_range",
+                "integer property value out of signed 64-bit range",
+            )
+        });
     }
     if value.is_instance_of::<pyo3::types::PyFloat>() {
         let f = value.extract::<f64>()?;
         if !f.is_finite() {
-            return Err(prop_err(as_filter, "float property value must be finite"));
+            return Err(prop_err(
+                as_filter,
+                Some("properties"),
+                "non_finite_float",
+                "float property value must be finite",
+            ));
         }
         let f = if f == 0.0 { 0.0 } else { f };
         return Ok(RustPropertyValue::Float(f));
@@ -37,12 +51,19 @@ pub(super) fn py_property_value_to_rust(
         if s.contains('\x1e') {
             return Err(prop_err(
                 as_filter,
+                Some("properties"),
+                "record_separator_in_value",
                 "property string value must not contain record separator bytes",
             ));
         }
         return Ok(RustPropertyValue::String(s));
     }
-    Err(prop_err(as_filter, "property value must be str, int, float, or bool"))
+    Err(prop_err(
+        as_filter,
+        Some("properties"),
+        "invalid_property_value_type",
+        "property value must be str, int, float, or bool",
+    ))
 }
 
 pub(super) fn py_property_map_to_rust(
@@ -56,20 +77,18 @@ pub(super) fn py_property_map_to_rust(
     }
     let dict = val
         .cast::<PyDict>()
-        .map_err(|_| WriteValidationError::new_err("properties must be a dict or None"))?;
+        .map_err(|_| write_validation_py_err(Some("properties"), "expected_dict_or_none"))?;
     let mut map = RustPropertyMap::new();
     for (k, v) in dict.iter() {
         if !k.is_instance_of::<pyo3::types::PyString>() {
-            return Err(WriteValidationError::new_err("property key must be a str"));
+            return Err(write_validation_py_err(Some("properties"), "key_must_be_str"));
         }
         let key = extract_validated_str(&k)?;
         if key.is_empty() {
-            return Err(WriteValidationError::new_err("property key must not be empty"));
+            return Err(write_validation_py_err(Some("properties"), "empty_property_key"));
         }
         if key.contains('\x1e') {
-            return Err(WriteValidationError::new_err(
-                "property key must not contain record separator bytes",
-            ));
+            return Err(write_validation_py_err(Some("properties"), "record_separator_in_key"));
         }
         let prop_val = py_property_value_to_rust(&v, false)?;
         map.insert(key, prop_val);
@@ -417,6 +436,200 @@ pub(super) struct PyCounterSnapshot {
     pub(super) admin_ops: u64,
     pub(super) cache_hit: u64,
     pub(super) cache_miss: u64,
+    pub(super) errors_by_code: std::collections::BTreeMap<String, u64>,
+}
+
+#[pyclass(
+    module = "fathomdb._fathomdb",
+    name = "HistogramSnapshot",
+    frozen,
+    get_all,
+    skip_from_py_object
+)]
+#[derive(Clone)]
+pub(super) struct PyHistogramSnapshot {
+    pub(super) count: u64,
+    pub(super) sum_us: u64,
+    pub(super) max_us: u64,
+    pub(super) buckets: Vec<u64>,
+}
+
+impl PyHistogramSnapshot {
+    pub(super) fn from_rust(h: &RustHistogramSnapshot) -> Self {
+        Self { count: h.count, sum_us: h.sum_us, max_us: h.max_us, buckets: h.buckets.to_vec() }
+    }
+}
+
+#[pyclass(
+    module = "fathomdb._fathomdb",
+    name = "MetricsSnapshot",
+    frozen,
+    get_all,
+    skip_from_py_object
+)]
+#[derive(Clone)]
+pub(super) struct PyMetricsSnapshot {
+    pub(super) status: PyEngineStatus,
+    pub(super) counters: PyCounterSnapshot,
+    pub(super) degradations_by_reason: std::collections::BTreeMap<String, u64>,
+    pub(super) soft_fallback_count: u64,
+    pub(super) rerank_fallback_count: u64,
+    pub(super) frozen_read_state_drifted_count: u64,
+    pub(super) projection_lag_rows: Option<u64>,
+    pub(super) projection_queue_depth: u64,
+    pub(super) projection_commit_failures: u64,
+    pub(super) embed_dispatch_queue_depth: u64,
+    pub(super) embed_dispatch_active: u64,
+    pub(super) overloaded_rejections: u64,
+    pub(super) storage_gauges_available: bool,
+    pub(super) db_bytes: Option<u64>,
+    pub(super) page_count: Option<u64>,
+    pub(super) freelist_count: Option<u64>,
+    pub(super) page_size: Option<u64>,
+    pub(super) fragmentation_ratio: Option<f64>,
+    pub(super) wal_checkpoint_busy_count: u64,
+    pub(super) incremental_vacuum_pages_reclaimed: u64,
+    pub(super) reader_pool_busy_count: u64,
+    pub(super) dropped_events: u64,
+    pub(super) write_commit: PyHistogramSnapshot,
+    pub(super) writer_lock_wait: PyHistogramSnapshot,
+    pub(super) embed_dispatch_wait: PyHistogramSnapshot,
+    pub(super) reader_pool_wait: PyHistogramSnapshot,
+    pub(super) mean_device: String,
+    pub(super) cls_device: String,
+    pub(super) reranker_device: String,
+    pub(super) models_loaded_bitmap: u8,
+    pub(super) release_models_calls: u64,
+    pub(super) release_models_busy_rejections: u64,
+    pub(super) tegra_pool_used_bytes: Option<u64>,
+    pub(super) tegra_pool_reserved_bytes: Option<u64>,
+    pub(super) cuda_pool_exhausted_count: u64,
+    pub(super) cuda_context_lost_count: u64,
+    pub(super) owed_physical_erasures_count: Option<u64>,
+    pub(super) erasure_incomplete_by_stage: std::collections::BTreeMap<String, u64>,
+    pub(super) actuation_idempotent_replay_count: u64,
+}
+
+impl PyMetricsSnapshot {
+    pub(super) fn from_rust(m: RustMetricsSnapshot) -> Self {
+        Self {
+            status: PyEngineStatus::from_rust(m.status),
+            counters: PyCounterSnapshot {
+                queries: m.counters.queries,
+                writes: m.counters.writes,
+                write_rows: m.counters.write_rows,
+                admin_ops: m.counters.admin_ops,
+                cache_hit: m.counters.cache_hit,
+                cache_miss: m.counters.cache_miss,
+                errors_by_code: m.counters.errors_by_code,
+            },
+            degradations_by_reason: m.degradations_by_reason,
+            soft_fallback_count: m.soft_fallback_count,
+            rerank_fallback_count: m.rerank_fallback_count,
+            frozen_read_state_drifted_count: m.frozen_read_state_drifted_count,
+            projection_lag_rows: m.projection_lag_rows,
+            projection_queue_depth: m.projection_queue_depth,
+            projection_commit_failures: m.projection_commit_failures,
+            embed_dispatch_queue_depth: m.embed_dispatch_queue_depth,
+            embed_dispatch_active: m.embed_dispatch_active,
+            overloaded_rejections: m.overloaded_rejections,
+            storage_gauges_available: m.storage_gauges_available,
+            db_bytes: m.db_bytes,
+            page_count: m.page_count,
+            freelist_count: m.freelist_count,
+            page_size: m.page_size,
+            fragmentation_ratio: m.fragmentation_ratio,
+            wal_checkpoint_busy_count: m.wal_checkpoint_busy_count,
+            incremental_vacuum_pages_reclaimed: m.incremental_vacuum_pages_reclaimed,
+            reader_pool_busy_count: m.reader_pool_busy_count,
+            dropped_events: m.dropped_events,
+            write_commit: PyHistogramSnapshot::from_rust(&m.write_commit),
+            writer_lock_wait: PyHistogramSnapshot::from_rust(&m.writer_lock_wait),
+            embed_dispatch_wait: PyHistogramSnapshot::from_rust(&m.embed_dispatch_wait),
+            reader_pool_wait: PyHistogramSnapshot::from_rust(&m.reader_pool_wait),
+            mean_device: m.mean_device.as_label(),
+            cls_device: m.cls_device.as_label(),
+            reranker_device: m.reranker_device.as_label(),
+            models_loaded_bitmap: m.models_loaded_bitmap,
+            release_models_calls: m.release_models_calls,
+            release_models_busy_rejections: m.release_models_busy_rejections,
+            tegra_pool_used_bytes: m.tegra_pool_used_bytes,
+            tegra_pool_reserved_bytes: m.tegra_pool_reserved_bytes,
+            cuda_pool_exhausted_count: m.cuda_pool_exhausted_count,
+            cuda_context_lost_count: m.cuda_context_lost_count,
+            owed_physical_erasures_count: m.owed_physical_erasures_count,
+            erasure_incomplete_by_stage: m.erasure_incomplete_by_stage,
+            actuation_idempotent_replay_count: m.actuation_idempotent_replay_count,
+        }
+    }
+}
+
+#[pyclass(
+    module = "fathomdb._fathomdb",
+    name = "QueryTimings",
+    frozen,
+    get_all,
+    skip_from_py_object
+)]
+#[derive(Clone)]
+pub(super) struct PyQueryTimings {
+    pub(super) embed_wait_ms: f64,
+    pub(super) embed_compute_ms: f64,
+    pub(super) fts_node_ms: f64,
+    pub(super) fts_edge_ms: f64,
+    pub(super) vec_phase1_bit_ms: f64,
+    pub(super) vec_phase2_f32_ms: f64,
+    pub(super) graph_arm_ms: f64,
+    pub(super) fusion_ms: f64,
+    pub(super) rerank_ms: f64,
+    pub(super) snapshot_wait_ms: f64,
+    pub(super) total_tx_ms: f64,
+}
+
+impl PyQueryTimings {
+    pub(super) fn from_rust(t: &RustQueryTimings) -> Self {
+        Self {
+            embed_wait_ms: t.embed_wait_ms,
+            embed_compute_ms: t.embed_compute_ms,
+            fts_node_ms: t.fts_node_ms,
+            fts_edge_ms: t.fts_edge_ms,
+            vec_phase1_bit_ms: t.vec_phase1_bit_ms,
+            vec_phase2_f32_ms: t.vec_phase2_f32_ms,
+            graph_arm_ms: t.graph_arm_ms,
+            fusion_ms: t.fusion_ms,
+            rerank_ms: t.rerank_ms,
+            snapshot_wait_ms: t.snapshot_wait_ms,
+            total_tx_ms: t.total_tx_ms,
+        }
+    }
+}
+
+#[pyclass(
+    module = "fathomdb._fathomdb",
+    name = "GraphFrontierStats",
+    frozen,
+    get_all,
+    skip_from_py_object
+)]
+#[derive(Clone)]
+pub(super) struct PyGraphFrontierStats {
+    pub(super) seeds_considered: u32,
+    pub(super) seeds_resolved: u32,
+    pub(super) frontier_nonempty: bool,
+    pub(super) graph_candidates_emitted: u32,
+    pub(super) bound_reached: bool,
+}
+
+impl PyGraphFrontierStats {
+    pub(super) fn from_rust(g: &RustGraphFrontierStats) -> Self {
+        Self {
+            seeds_considered: g.seeds_considered,
+            seeds_resolved: g.seeds_resolved,
+            frontier_nonempty: g.frontier_nonempty,
+            graph_candidates_emitted: g.graph_candidates_emitted,
+            bound_reached: g.bound_reached,
+        }
+    }
 }
 
 #[pyclass(

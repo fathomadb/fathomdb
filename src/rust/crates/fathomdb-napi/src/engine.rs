@@ -270,7 +270,7 @@ impl Engine {
         key: String,
     ) -> Result<JsonValue> {
         let selector = serde_json::from_value(selector)
-            .map_err(|_| engine_error_to_napi(RustEngineError::WriteValidation))?;
+            .map_err(|_| write_validation_napi_err(Some("selector"), "invalid_erasure_selector"))?;
         let engine = Arc::clone(&self.inner);
         let result = call_engine(move || engine.queue_physical_erasure(selector, &key)).await?;
         serde_json::to_value(result).map_err(|_| engine_error_to_napi(RustEngineError::Storage))
@@ -340,26 +340,33 @@ impl Engine {
         call_engine_sync(move || Ok(OpenReport::from_rust(&report)))
     }
 
-    #[napi]
-    pub async fn write(&self, batch: Vec<JsonValue>) -> Result<WriteReceipt> {
+    #[napi(ts_return_type = "Promise<WriteReceipt>")]
+    pub fn write(&self, env: Env, batch: Vec<JsonValue>) -> Result<JsObject> {
+        subscriber::reject_reentry()?;
         let prepared = translate_batch(batch)?;
         let engine = Arc::clone(&self.inner);
-        let receipt = call_engine(move || engine.write(&prepared)).await?;
-        Ok(WriteReceipt::from_rust(receipt))
+        spawn_napi_future(env, async move {
+            let receipt = call_engine(move || engine.write(&prepared)).await?;
+            Ok(WriteReceipt::from_rust(receipt))
+        })
     }
 
-    #[napi]
-    pub async fn write_with_options(
+    #[napi(ts_return_type = "Promise<WriteReceipt>")]
+    pub fn write_with_options(
         &self,
+        env: Env,
         batch: Vec<JsonValue>,
         options: Option<WriteOptions>,
-    ) -> Result<WriteReceipt> {
+    ) -> Result<JsObject> {
+        subscriber::reject_reentry()?;
         let rust_options = options.map(WriteOptions::into_rust).transpose()?.unwrap_or_default();
         let prepared = translate_batch(batch)?;
         let engine = Arc::clone(&self.inner);
-        let receipt =
-            call_engine(move || engine.write_with_options(&prepared, &rust_options)).await?;
-        Ok(WriteReceipt::from_rust(receipt))
+        spawn_napi_future(env, async move {
+            let receipt =
+                call_engine(move || engine.write_with_options(&prepared, &rust_options)).await?;
+            Ok(WriteReceipt::from_rust(receipt))
+        })
     }
 
     #[napi]
@@ -886,10 +893,11 @@ impl Engine {
         Ok(SearchExpandResult::from_rust(result))
     }
 
-    #[napi]
+    #[napi(ts_return_type = "Promise<SearchResult>")]
     #[allow(clippy::too_many_arguments)]
-    pub async fn search(
+    pub fn search(
         &self,
+        env: Env,
         query: String,
         filter: Option<SearchFilterInput>,
         rerank_depth: Option<u32>,
@@ -924,7 +932,8 @@ impl Engine {
         ce_windows_json: Option<String>,
         collapse_json: Option<String>,
         query_vector_json: Option<String>,
-    ) -> Result<SearchResult> {
+    ) -> Result<JsObject> {
+        subscriber::reject_reentry()?;
         let ce_options = ce_options_from_json(ce_observations, ce_windows_json)?;
         let collapse =
             collapse_options_from_json(collapse_json.as_deref()).map_err(engine_error_to_napi)?;
@@ -932,11 +941,7 @@ impl Engine {
             query_vector_from_json(query_vector_json.as_deref()).map_err(engine_error_to_napi)?;
         validate_ffi_string_napi(&query)?;
         if query.trim().is_empty() {
-            return Err(typed_error(
-                CODE_WRITE_VALIDATION,
-                "query must not be empty",
-                JsonValue::Null,
-            ));
+            return Err(write_validation_napi_err(Some("query"), "empty_query"));
         }
         // G10 filter strings cross the FFI exactly like `query` and the write
         // fields, so they go through the same Rust-side guard BEFORE the engine
@@ -966,27 +971,29 @@ impl Engine {
         let engine = Arc::clone(&self.inner);
         // fix-2: ONE call — `explain` is a parameter of the full-arity view entry
         // point, so the two arms can no longer drift on `view`.
-        let result = call_engine(move || {
-            engine.search_reranked_view_with_query_vector(
-                &query,
-                filter,
-                depth,
-                graph_arm,
-                alpha,
-                pool_n,
-                explain,
-                &view,
-                limit,
-                snippet.as_ref(),
-                &graph_options,
-                hints,
-                &ce_options,
-                collapse.as_ref(),
-                query_vector.as_ref(),
-            )
+        spawn_napi_future(env, async move {
+            let result = call_engine(move || {
+                engine.search_reranked_view_with_query_vector(
+                    &query,
+                    filter,
+                    depth,
+                    graph_arm,
+                    alpha,
+                    pool_n,
+                    explain,
+                    &view,
+                    limit,
+                    snippet.as_ref(),
+                    &graph_options,
+                    hints,
+                    &ce_options,
+                    collapse.as_ref(),
+                    query_vector.as_ref(),
+                )
+            })
+            .await?;
+            crate::read_search::convert_search_result(result)
         })
-        .await?;
-        crate::read_search::convert_search_result(result)
     }
 
     /// Lexically search one declared property-FTS projection only.
@@ -1074,6 +1081,7 @@ impl Engine {
 
     #[napi(ts_return_type = "Promise<void>")]
     pub fn close(&self, env: Env) -> Result<JsObject> {
+        subscriber::reject_reentry()?;
         let (deferred, promise) = env.create_deferred::<(), _>()?;
         self.subscriber.lock().unwrap_or_else(|poison| poison.into_inner()).close();
         let engine = Arc::clone(&self.inner);
@@ -1086,11 +1094,11 @@ impl Engine {
         Ok(promise)
     }
 
-    #[napi]
-    pub async fn drain(&self, timeout_ms: u32) -> Result<()> {
+    #[napi(ts_return_type = "Promise<void>")]
+    pub fn drain(&self, env: Env, timeout_ms: Option<u32>) -> Result<JsObject> {
         let engine = Arc::clone(&self.inner);
-        let ms = timeout_ms as u64;
-        call_engine(move || engine.drain(ms)).await
+        let ms = u64::from(timeout_ms.unwrap_or(0));
+        spawn_napi_future(env, async move { call_engine(move || engine.drain(ms)).await })
     }
 
     /// 0.8.8 Slice 15 (OPP-9) — enable opt-in local telemetry capture to a JSONL
@@ -1263,11 +1271,22 @@ impl Engine {
         Ok(CompactReport::from_rust(report))
     }
 
-    #[napi]
-    pub async fn status(&self) -> Result<EngineStatus> {
+    #[napi(ts_return_type = "Promise<EngineStatus>")]
+    pub fn status(&self, env: Env) -> Result<JsObject> {
         let engine = Arc::clone(&self.inner);
-        let status = call_engine(move || engine.status()).await?;
-        Ok(EngineStatus::from_rust(status))
+        spawn_napi_future(env, async move {
+            let status = call_engine(move || engine.status()).await?;
+            Ok(EngineStatus::from_rust(status))
+        })
+    }
+
+    #[napi(ts_return_type = "Promise<MetricsSnapshot>")]
+    pub fn metrics_snapshot(&self, env: Env) -> Result<JsObject> {
+        let engine = Arc::clone(&self.inner);
+        spawn_napi_future(env, async move {
+            let snapshot = call_engine(move || engine.metrics_snapshot()).await?;
+            Ok(MetricsSnapshot::from_rust(snapshot))
+        })
     }
 
     #[napi]
@@ -1276,12 +1295,17 @@ impl Engine {
         call_engine_sync(move || {
             let snap = engine.counters();
             Ok(CounterSnapshot {
-                queries: snap.queries as i64,
-                writes: snap.writes as i64,
-                write_rows: snap.write_rows as i64,
-                admin_ops: snap.admin_ops as i64,
-                cache_hit: snap.cache_hit as i64,
-                cache_miss: snap.cache_miss as i64,
+                queries: i64::try_from(snap.queries).unwrap_or(i64::MAX),
+                writes: i64::try_from(snap.writes).unwrap_or(i64::MAX),
+                write_rows: i64::try_from(snap.write_rows).unwrap_or(i64::MAX),
+                admin_ops: i64::try_from(snap.admin_ops).unwrap_or(i64::MAX),
+                cache_hit: i64::try_from(snap.cache_hit).unwrap_or(i64::MAX),
+                cache_miss: i64::try_from(snap.cache_miss).unwrap_or(i64::MAX),
+                errors_by_code: snap
+                    .errors_by_code
+                    .into_iter()
+                    .map(|(k, v)| (k, i64::try_from(v).unwrap_or(i64::MAX)))
+                    .collect(),
             })
         })
     }
@@ -1307,7 +1331,9 @@ impl Engine {
         ts_args_type = "callback: (event: { kind: 'event' | 'profile' | 'slowStatement' | 'stressFailure'; droppedRecordsTotal: string; [key: string]: unknown }) => void"
     )]
     pub fn attach_subscriber(&self, env: Env, callback: JsFunction) -> Result<()> {
-        let attachment = subscriber::Attachment::new(env, callback)?;
+        subscriber::reject_reentry()?;
+        let attachment =
+            subscriber::Attachment::new(env, callback, self.inner.dropped_events_counter())?;
         let mut state = self.subscriber.lock().unwrap_or_else(|poison| poison.into_inner());
         if state.closing {
             attachment.detach();

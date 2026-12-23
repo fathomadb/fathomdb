@@ -8,6 +8,185 @@ pub struct CounterSnapshot {
     pub admin_ops: i64,
     pub cache_hit: i64,
     pub cache_miss: i64,
+    pub errors_by_code: HashMap<String, i64>,
+}
+
+#[napi(object)]
+pub struct HistogramSnapshot {
+    pub count: i64,
+    pub sum_us: i64,
+    pub max_us: i64,
+    pub buckets: Vec<i64>,
+}
+
+impl HistogramSnapshot {
+    pub(crate) fn from_rust(h: &RustHistogramSnapshot) -> Self {
+        Self {
+            count: i64::try_from(h.count).unwrap_or(i64::MAX),
+            sum_us: i64::try_from(h.sum_us).unwrap_or(i64::MAX),
+            max_us: i64::try_from(h.max_us).unwrap_or(i64::MAX),
+            buckets: h.buckets.iter().map(|&v| i64::try_from(v).unwrap_or(i64::MAX)).collect(),
+        }
+    }
+}
+
+#[napi(object)]
+pub struct QueryTimings {
+    pub embed_wait_ms: f64,
+    pub embed_compute_ms: f64,
+    pub fts_node_ms: f64,
+    pub fts_edge_ms: f64,
+    pub vec_phase1_bit_ms: f64,
+    pub vec_phase2_f32_ms: f64,
+    pub graph_arm_ms: f64,
+    pub fusion_ms: f64,
+    pub rerank_ms: f64,
+    pub snapshot_wait_ms: f64,
+    pub total_tx_ms: f64,
+}
+
+impl QueryTimings {
+    pub(crate) fn from_rust(t: &RustQueryTimings) -> Self {
+        Self {
+            embed_wait_ms: t.embed_wait_ms,
+            embed_compute_ms: t.embed_compute_ms,
+            fts_node_ms: t.fts_node_ms,
+            fts_edge_ms: t.fts_edge_ms,
+            vec_phase1_bit_ms: t.vec_phase1_bit_ms,
+            vec_phase2_f32_ms: t.vec_phase2_f32_ms,
+            graph_arm_ms: t.graph_arm_ms,
+            fusion_ms: t.fusion_ms,
+            rerank_ms: t.rerank_ms,
+            snapshot_wait_ms: t.snapshot_wait_ms,
+            total_tx_ms: t.total_tx_ms,
+        }
+    }
+}
+
+#[napi(object)]
+pub struct GraphFrontierStats {
+    pub seeds_considered: u32,
+    pub seeds_resolved: u32,
+    pub frontier_nonempty: bool,
+    pub graph_candidates_emitted: u32,
+    pub bound_reached: bool,
+}
+
+impl GraphFrontierStats {
+    pub(crate) fn from_rust(g: &RustGraphFrontierStats) -> Self {
+        Self {
+            seeds_considered: g.seeds_considered,
+            seeds_resolved: g.seeds_resolved,
+            frontier_nonempty: g.frontier_nonempty,
+            graph_candidates_emitted: g.graph_candidates_emitted,
+            bound_reached: g.bound_reached,
+        }
+    }
+}
+
+#[napi(object)]
+pub struct MetricsSnapshot {
+    pub status: EngineStatus,
+    pub counters: CounterSnapshot,
+    pub degradations_by_reason: HashMap<String, i64>,
+    pub soft_fallback_count: i64,
+    pub rerank_fallback_count: i64,
+    pub frozen_read_state_drifted_count: i64,
+    pub projection_lag_rows: Option<i64>,
+    pub projection_queue_depth: i64,
+    pub projection_commit_failures: i64,
+    pub embed_dispatch_queue_depth: i64,
+    pub embed_dispatch_active: i64,
+    pub overloaded_rejections: i64,
+    pub storage_gauges_available: bool,
+    pub db_bytes: Option<i64>,
+    pub page_count: Option<i64>,
+    pub freelist_count: Option<i64>,
+    pub page_size: Option<i64>,
+    pub fragmentation_ratio: Option<f64>,
+    pub wal_checkpoint_busy_count: i64,
+    pub incremental_vacuum_pages_reclaimed: i64,
+    pub reader_pool_busy_count: i64,
+    pub dropped_events: i64,
+    pub write_commit: HistogramSnapshot,
+    pub writer_lock_wait: HistogramSnapshot,
+    pub embed_dispatch_wait: HistogramSnapshot,
+    pub reader_pool_wait: HistogramSnapshot,
+    pub mean_device: String,
+    pub cls_device: String,
+    pub reranker_device: String,
+    pub models_loaded_bitmap: u32,
+    pub release_models_calls: i64,
+    pub release_models_busy_rejections: i64,
+    pub tegra_pool_used_bytes: Option<i64>,
+    pub tegra_pool_reserved_bytes: Option<i64>,
+    pub cuda_pool_exhausted_count: i64,
+    pub cuda_context_lost_count: i64,
+    pub owed_physical_erasures_count: Option<i64>,
+    pub erasure_incomplete_by_stage: HashMap<String, i64>,
+    pub actuation_idempotent_replay_count: i64,
+}
+
+fn u64_to_i64(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+fn map_u64_to_i64(map: std::collections::BTreeMap<String, u64>) -> HashMap<String, i64> {
+    map.into_iter().map(|(k, v)| (k, u64_to_i64(v))).collect()
+}
+
+impl MetricsSnapshot {
+    pub(crate) fn from_rust(m: RustMetricsSnapshot) -> Self {
+        Self {
+            status: EngineStatus::from_rust(m.status),
+            counters: CounterSnapshot {
+                queries: u64_to_i64(m.counters.queries),
+                writes: u64_to_i64(m.counters.writes),
+                write_rows: u64_to_i64(m.counters.write_rows),
+                admin_ops: u64_to_i64(m.counters.admin_ops),
+                cache_hit: u64_to_i64(m.counters.cache_hit),
+                cache_miss: u64_to_i64(m.counters.cache_miss),
+                errors_by_code: map_u64_to_i64(m.counters.errors_by_code),
+            },
+            degradations_by_reason: map_u64_to_i64(m.degradations_by_reason),
+            soft_fallback_count: u64_to_i64(m.soft_fallback_count),
+            rerank_fallback_count: u64_to_i64(m.rerank_fallback_count),
+            frozen_read_state_drifted_count: u64_to_i64(m.frozen_read_state_drifted_count),
+            projection_lag_rows: m.projection_lag_rows.map(u64_to_i64),
+            projection_queue_depth: u64_to_i64(m.projection_queue_depth),
+            projection_commit_failures: u64_to_i64(m.projection_commit_failures),
+            embed_dispatch_queue_depth: u64_to_i64(m.embed_dispatch_queue_depth),
+            embed_dispatch_active: u64_to_i64(m.embed_dispatch_active),
+            overloaded_rejections: u64_to_i64(m.overloaded_rejections),
+            storage_gauges_available: m.storage_gauges_available,
+            db_bytes: m.db_bytes.map(u64_to_i64),
+            page_count: m.page_count.map(u64_to_i64),
+            freelist_count: m.freelist_count.map(u64_to_i64),
+            page_size: m.page_size.map(u64_to_i64),
+            fragmentation_ratio: m.fragmentation_ratio,
+            wal_checkpoint_busy_count: u64_to_i64(m.wal_checkpoint_busy_count),
+            incremental_vacuum_pages_reclaimed: u64_to_i64(m.incremental_vacuum_pages_reclaimed),
+            reader_pool_busy_count: u64_to_i64(m.reader_pool_busy_count),
+            dropped_events: u64_to_i64(m.dropped_events),
+            write_commit: HistogramSnapshot::from_rust(&m.write_commit),
+            writer_lock_wait: HistogramSnapshot::from_rust(&m.writer_lock_wait),
+            embed_dispatch_wait: HistogramSnapshot::from_rust(&m.embed_dispatch_wait),
+            reader_pool_wait: HistogramSnapshot::from_rust(&m.reader_pool_wait),
+            mean_device: m.mean_device.as_label(),
+            cls_device: m.cls_device.as_label(),
+            reranker_device: m.reranker_device.as_label(),
+            models_loaded_bitmap: u32::from(m.models_loaded_bitmap),
+            release_models_calls: u64_to_i64(m.release_models_calls),
+            release_models_busy_rejections: u64_to_i64(m.release_models_busy_rejections),
+            tegra_pool_used_bytes: m.tegra_pool_used_bytes.map(u64_to_i64),
+            tegra_pool_reserved_bytes: m.tegra_pool_reserved_bytes.map(u64_to_i64),
+            cuda_pool_exhausted_count: u64_to_i64(m.cuda_pool_exhausted_count),
+            cuda_context_lost_count: u64_to_i64(m.cuda_context_lost_count),
+            owed_physical_erasures_count: m.owed_physical_erasures_count.map(u64_to_i64),
+            erasure_incomplete_by_stage: map_u64_to_i64(m.erasure_incomplete_by_stage),
+            actuation_idempotent_replay_count: u64_to_i64(m.actuation_idempotent_replay_count),
+        }
+    }
 }
 
 /// 0.8.8 EXP-OBS (Slice 10) — the explanation sidecar (mirror of engine

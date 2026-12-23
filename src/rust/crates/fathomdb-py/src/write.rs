@@ -24,10 +24,8 @@ pub(super) fn dict_str(d: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<Stri
     }
 }
 
-pub(super) fn dict_str_required(d: &Bound<'_, PyDict>, key: &str) -> PyResult<String> {
-    dict_str(d, key)?.ok_or_else(|| {
-        WriteValidationError::new_err(format!("write item missing required field {key:?}"))
-    })
+pub(super) fn dict_str_required(d: &Bound<'_, PyDict>, key: &'static str) -> PyResult<String> {
+    dict_str(d, key)?.ok_or_else(|| write_validation_py_err(Some(key), "missing_required_field"))
 }
 
 /// 0.8.20 Slice 5c (R-20-E3) — `source_id` is now MANDATORY on every canonical
@@ -38,26 +36,17 @@ pub(super) fn dict_str_required(d: &Bound<'_, PyDict>, key: &str) -> PyResult<St
 ///
 /// The rationale is not tidiness: `excise_source` addresses rows BY `source_id`,
 /// so a row written without one is reachable by no erasure call — un-erasable.
-pub(super) fn dict_source_id_required(d: &Bound<'_, PyDict>, kind: &str) -> PyResult<SourceId> {
+pub(super) fn dict_source_id_required(d: &Bound<'_, PyDict>, _kind: &str) -> PyResult<SourceId> {
     let raw = match dict_get(d, "source_id")? {
-        Some(value) if !value.is_none() => value.extract::<String>().map_err(|_| {
-            WriteValidationError::new_err(
-                "source_id contains characters not representable as UTF-8 (lone surrogate)",
-            )
-        })?,
+        Some(value) if !value.is_none() => value
+            .extract::<String>()
+            .map_err(|_| write_validation_py_err(Some("source_id"), "invalid_utf8_or_surrogate"))?,
         _ => {
-            return Err(WriteValidationError::new_err(format!(
-                "{kind} write item missing required field \"source_id\": provenance is mandatory \
-                 since 0.8.20 — a row written without it can never be erased by excise_source"
-            )))
+            return Err(write_validation_py_err(Some("source_id"), "missing_required_field"));
         }
     };
-    SourceId::new(raw).map_err(|_| {
-        WriteValidationError::new_err(
-            "\"source_id\" must be a non-empty identifier outside the engine's reserved \
-             \"_\"-prefixed namespace",
-        )
-    })
+    SourceId::new(raw)
+        .map_err(|_| write_validation_py_err(Some("source_id"), "empty_or_reserved_source_id"))
 }
 
 pub(super) fn snake_to_camel(value: &str) -> String {
@@ -744,9 +733,7 @@ pub(super) fn translate_provenance(value: &Bound<'_, PyAny>) -> PyResult<WritePr
 }
 
 pub(super) fn translate_write_item(item: &Bound<'_, PyAny>) -> PyResult<PreparedWrite> {
-    let dict = item
-        .cast::<PyDict>()
-        .map_err(|_| WriteValidationError::new_err("write item must be a dict"))?;
+    let dict = item.cast::<PyDict>().map_err(|_| write_validation_py_err(None, "expected_dict"))?;
 
     if let Some(inner) = dict_get(dict, "edge")? {
         return translate_edge(&inner);
@@ -769,7 +756,7 @@ pub(super) fn translate_write_item(item: &Bound<'_, PyAny>) -> PyResult<Prepared
 pub(super) fn translate_node(item: &Bound<'_, PyAny>) -> PyResult<PreparedWrite> {
     let dict = item
         .cast::<PyDict>()
-        .map_err(|_| WriteValidationError::new_err("node write item must be a dict"))?;
+        .map_err(|_| write_validation_py_err(Some("node"), "expected_dict"))?;
     let kind = dict_str_required(dict, "kind")?;
     let body = dict_str(dict, "body")?.unwrap_or_else(|| "{}".to_string());
     let source_id = dict_source_id_required(dict, "node")?;
@@ -779,11 +766,8 @@ pub(super) fn translate_node(item: &Bound<'_, PyAny>) -> PyResult<PreparedWrite>
     // out-of-subset value (`deleted`/`purged`/unknown) is a TYPED write-validation
     // rejection — you cannot CREATE a deleted/purged node. Thin pass-through.
     let state = match dict_str(dict, "state")? {
-        Some(s) => InitialState::from_create_str(&s).ok_or_else(|| {
-            WriteValidationError::new_err(format!(
-                "cannot create a node with state {s:?}: only \"pending\" or \"active\" are creatable (deleted/purged require transition/purge)"
-            ))
-        })?,
+        Some(s) => InitialState::from_create_str(&s)
+            .ok_or_else(|| write_validation_py_err(Some("state"), "invalid_create_state"))?,
         None => InitialState::Active,
     };
     let reason = dict_str(dict, "reason")?;
@@ -833,26 +817,25 @@ pub(super) fn translate_node(item: &Bound<'_, PyAny>) -> PyResult<PreparedWrite>
 /// bare `extract::<i64>()` would silently accept `True` as the instant `1` —
 /// a silent coercion of exactly the kind this field must never perform. Floats
 /// are rejected by `extract::<i64>()` itself.
-pub(super) fn dict_epoch_seconds(d: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<i64>> {
+pub(super) fn dict_epoch_seconds(
+    d: &Bound<'_, PyDict>,
+    key: &'static str,
+) -> PyResult<Option<i64>> {
     let Some(v) = dict_get(d, key)?.filter(|v| !v.is_none()) else {
         return Ok(None);
     };
     if v.is_instance_of::<pyo3::types::PyBool>() {
-        return Err(WriteValidationError::new_err(format!(
-            "field {key:?} must be an integer (epoch seconds) or None, not a bool"
-        )));
+        return Err(write_validation_py_err(Some(key), "expected_integer_epoch_seconds"));
     }
-    v.extract::<i64>().map(Some).map_err(|_| {
-        WriteValidationError::new_err(format!(
-            "field {key:?} must be an integer (epoch seconds) or None"
-        ))
-    })
+    v.extract::<i64>()
+        .map(Some)
+        .map_err(|_| write_validation_py_err(Some(key), "expected_integer_epoch_seconds"))
 }
 
 pub(super) fn translate_edge(item: &Bound<'_, PyAny>) -> PyResult<PreparedWrite> {
     let dict = item
         .cast::<PyDict>()
-        .map_err(|_| WriteValidationError::new_err("edge write item must be a dict"))?;
+        .map_err(|_| write_validation_py_err(Some("edge"), "expected_dict"))?;
     let kind = dict_str_required(dict, "kind")?;
     let from = dict_str_required(dict, "from")?;
     let to = dict_str_required(dict, "to")?;
@@ -915,7 +898,7 @@ pub(super) fn translate_edge(item: &Bound<'_, PyAny>) -> PyResult<PreparedWrite>
 pub(super) fn translate_op_store(item: &Bound<'_, PyAny>) -> PyResult<PreparedWrite> {
     let dict = item
         .cast::<PyDict>()
-        .map_err(|_| WriteValidationError::new_err("op_store write item must be a dict"))?;
+        .map_err(|_| write_validation_py_err(Some("op_store"), "expected_dict"))?;
     let collection = dict_str_required(dict, "collection")?;
     let record_key = dict_str_required(dict, "record_key")?;
     let schema_id = dict_str(dict, "schema_id")?;

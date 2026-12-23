@@ -74,17 +74,19 @@ struct Queue {
     sender: SyncSender<Message>,
     enabled: AtomicBool,
     dropped: AtomicU64,
+    engine_dropped: Option<Arc<AtomicU64>>,
     exited: AtomicBool,
 }
 
 impl Queue {
-    fn new() -> Self {
+    fn new(engine_dropped: Option<Arc<AtomicU64>>) -> Self {
         let (sender, receiver) = mpsc::sync_channel(CAPACITY);
         Self {
             state: Mutex::new(QueueState { enabled: true, receiver, reported_drop_last: false }),
             sender,
             enabled: AtomicBool::new(true),
             dropped: AtomicU64::new(0),
+            engine_dropped,
             exited: AtomicBool::new(false),
         }
     }
@@ -102,7 +104,12 @@ impl Queue {
         // Consumer bookkeeping cannot turn spare queue capacity into event loss.
         match self.sender.try_send(Message::Record(record)) {
             Ok(()) => {}
-            Err(TrySendError::Full(_)) => self.add_dropped(1),
+            Err(TrySendError::Full(_)) => {
+                self.add_dropped(1);
+                if let Some(counter) = &self.engine_dropped {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                }
+            }
             Err(TrySendError::Disconnected(_)) => self.enabled.store(false, Ordering::Release),
         }
     }
@@ -369,7 +376,7 @@ impl LoggingSlot {
         if slot.retiring.as_ref().is_some_and(|queue| !queue.exited.load(Ordering::Acquire)) {
             return Err(OverloadedError::new_err("previous logger callback is still running"));
         }
-        let queue = Arc::new(Queue::new());
+        let queue = Arc::new(Queue::new(Some(engine.dropped_events_counter())));
         let subscription = Arc::new(Mutex::new(Some(
             engine.subscribe(Arc::new(PythonSubscriber { queue: Arc::clone(&queue) })),
         )));
@@ -440,7 +447,7 @@ mod tests {
 
     #[test]
     fn bookkeeping_contention_preserves_non_overloaded_event_pairs() {
-        let queue = Arc::new(Queue::new());
+        let queue = Arc::new(Queue::new(None));
         let state = queue.state.lock().unwrap();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let producer_queue = Arc::clone(&queue);
@@ -475,13 +482,16 @@ mod tests {
 
     #[test]
     fn overload_is_bounded_reported_and_disabled_atomically() {
-        let queue = Queue::new();
+        let engine_dropped = Arc::new(AtomicU64::new(0));
+        let queue = Queue::new(Some(Arc::clone(&engine_dropped)));
         for _ in 0..CAPACITY {
             queue.push(event());
         }
         queue.push(event());
+        assert_eq!(engine_dropped.load(Ordering::Relaxed), 1);
         assert!(matches!(queue.next(), Some(Record::Dropped(1))));
         queue.push(event());
+        assert_eq!(engine_dropped.load(Ordering::Relaxed), 2);
         assert!(matches!(queue.next(), Some(Record::Event(_))));
         assert!(matches!(queue.next(), Some(Record::Dropped(1))));
         for _ in 1..CAPACITY {
@@ -502,7 +512,7 @@ mod tests {
 
     #[test]
     fn overflow_loss_saturates_and_remains_fair_while_loss_is_deferred() {
-        let queue = Queue::new();
+        let queue = Queue::new(None);
         for _ in 0..CAPACITY {
             queue.push(event());
         }
@@ -523,7 +533,7 @@ mod tests {
 
     #[test]
     fn disabling_wakes_an_idle_consumer_before_its_poll_timeout() {
-        let queue = Arc::new(Queue::new());
+        let queue = Arc::new(Queue::new(None));
         let (started_tx, started_rx) = mpsc::channel();
         let (woke_tx, woke_rx) = mpsc::channel();
         let consumer_queue = Arc::clone(&queue);
@@ -563,7 +573,7 @@ mod tests {
 
     #[test]
     fn poison_and_disconnect_end_delivery_without_an_enabled_dead_consumer() {
-        let queue = Arc::new(Queue::new());
+        let queue = Arc::new(Queue::new(None));
         let poisoning_queue = Arc::clone(&queue);
         let poisoned = thread::spawn(move || {
             let _state = poisoning_queue.state.lock().unwrap();
@@ -575,7 +585,7 @@ mod tests {
         queue.disable();
         assert!(!queue.state.lock().err().unwrap().into_inner().enabled);
         for through_push in [false, true] {
-            let queue = Queue::new();
+            let queue = Queue::new(None);
             let (sender, receiver) = mpsc::sync_channel(CAPACITY);
             queue.state.lock().unwrap().receiver = receiver;
             drop(sender);

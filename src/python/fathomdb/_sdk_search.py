@@ -33,12 +33,14 @@ from fathomdb.types import (
     Explanation,
     FrozenReadContextV1,
     GraphArmSeedSource,
+    GraphFrontierStats,
     GraphSeedMode,
     Hint,
     IdSpace,
     NodeRecord,
     PerHitExplain,
     PropertyPredicate,
+    QueryTimings,
     QueryTrace,
     QueryVectorInput,
     ReadContextV1,
@@ -640,6 +642,36 @@ def _map_candidate_native_explanation(
         if _out_hit_fields is not None:
             _out_hit_fields.append((hit_branch, hit_score, hit_ce_score))
         mapped.append(item)
+    raw_timings = getattr(trace, "timings_ms", None)
+    timings_ms = (
+        QueryTimings(
+            embed_wait_ms=float(raw_timings.embed_wait_ms),
+            embed_compute_ms=float(raw_timings.embed_compute_ms),
+            fts_node_ms=float(raw_timings.fts_node_ms),
+            fts_edge_ms=float(raw_timings.fts_edge_ms),
+            vec_phase1_bit_ms=float(raw_timings.vec_phase1_bit_ms),
+            vec_phase2_f32_ms=float(raw_timings.vec_phase2_f32_ms),
+            graph_arm_ms=float(raw_timings.graph_arm_ms),
+            fusion_ms=float(raw_timings.fusion_ms),
+            rerank_ms=float(raw_timings.rerank_ms),
+            snapshot_wait_ms=float(raw_timings.snapshot_wait_ms),
+            total_tx_ms=float(raw_timings.total_tx_ms),
+        )
+        if raw_timings is not None
+        else None
+    )
+    raw_frontier = getattr(trace, "graph_frontier", None)
+    graph_frontier = (
+        GraphFrontierStats(
+            seeds_considered=int(raw_frontier.seeds_considered),
+            seeds_resolved=int(raw_frontier.seeds_resolved),
+            frontier_nonempty=bool(raw_frontier.frontier_nonempty),
+            graph_candidates_emitted=int(raw_frontier.graph_candidates_emitted),
+            bound_reached=bool(raw_frontier.bound_reached),
+        )
+        if raw_frontier is not None
+        else None
+    )
     return Explanation(
         trace=QueryTrace(
             query_chars=query_chars,
@@ -656,6 +688,8 @@ def _map_candidate_native_explanation(
             graph_hits=counts[2],
             dropped_edge_hits=counts[3],
             stop_words_sha256=stop_words_sha256,
+            timings_ms=timings_ms,
+            graph_frontier=graph_frontier,
         ),
         per_hit=mapped,
         correlation_id=correlation,

@@ -79,6 +79,20 @@ create_exception!(_fathomdb, CudaPrivateBuildRefusedError, EmbedderError);
 
 // ===== Error mapping ==================================================
 
+pub(super) fn write_validation_py_err(field: Option<&'static str>, reason: &'static str) -> PyErr {
+    let message = match field {
+        Some(field) => format!("write validation error: {field}: {reason}"),
+        None => format!("write validation error: {reason}"),
+    };
+    let exc = WriteValidationError::new_err(message);
+    Python::attach(|py| {
+        let value = exc.value(py);
+        let _ = value.setattr("field", field);
+        let _ = value.setattr("reason", reason);
+    });
+    exc
+}
+
 /// Translate every `EngineError` variant to its Python counterpart.
 ///
 /// No catch-all arm: drift between the Rust enum and the Python class
@@ -140,7 +154,9 @@ pub(super) fn engine_error_to_py(err: RustEngineError) -> PyErr {
         }
         RustEngineError::Scheduler => SchedulerError::new_err("scheduler error"),
         RustEngineError::OpStore => OpStoreError::new_err("op-store error"),
-        RustEngineError::WriteValidation => WriteValidationError::new_err("write validation error"),
+        RustEngineError::WriteValidation { field, reason } => {
+            write_validation_py_err(field, reason)
+        }
         RustEngineError::SchemaValidation => {
             SchemaValidationError::new_err("schema validation error")
         }

@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -22,10 +25,41 @@ def _sha_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _ensure_fathomdb_doctor_cli(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Provide a minimal ``fathomdb doctor`` stub only when the CLI binary is absent from PATH."""
+    configured = os.environ.get("FATHOMDB_BIN")
+    if configured and Path(configured).is_file():
+        return
+    if shutil.which("fathomdb") is not None:
+        return
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    stub = bin_dir / "fathomdb"
+    stub.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "sub = sys.argv[2] if len(sys.argv) > 2 else ''\n"
+        "if sub == 'gpu':\n"
+        "    print(json.dumps({'status': 'ok', 'device': 'cpu', 'cuda_available': False}))\n"
+        "elif sub == 'platform':\n"
+        "    print(json.dumps({'status': 'ok', 'platform': sys.platform}))\n"
+        "elif sub == 'check-integrity':\n"
+        "    print(json.dumps({'status': 'ok', 'ok': True}))\n"
+        "else:\n"
+        "    print(json.dumps({'status': 'ok'}))\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    monkeypatch.setenv("FATHOMDB_BIN", str(stub))
+
+
 def test_s20_native_fathomdb_track3_scope_observation_and_rankings_recompute(
-    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Real FathomDB engine Track 3 run enforces native scope isolation and emits recomputable rankings.jsonl."""
+    _ensure_fathomdb_doctor_cli(monkeypatch, tmp_path)
     nodes = [
         {"id": "a1", "body": "tenant alpha root node", "scope": "alpha"},
         {"id": "a2", "body": "tenant alpha hop target", "scope": "alpha"},

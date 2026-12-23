@@ -119,6 +119,7 @@ if [ -z "$python311_bin" ]; then
   printf 'FAIL lint-python311: Python >=3.11 is required for generated-public-docs and measurement-classification. Run scripts/bootstrap.sh in a clean non-worktree checkout.\n' >&2
   exit 1
 fi
+run_capped test-target-coverage "$python311_bin" "$SCRIPT_DIR/check-test-target-coverage.py"
 run_capped generated-public-docs "$python311_bin" "$SCRIPT_DIR/generate-public-docs.py" --check
 run_capped measurement-classification "$python311_bin" -m experiments.measurement_classification validate-tree --repository-root .
 

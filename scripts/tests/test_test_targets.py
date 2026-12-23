@@ -1525,6 +1525,10 @@ def test_repository_wiring(tt: ModuleType) -> None:
         "run_tier_suite fast test-test-targets python3 scripts/tests/test_test_targets.py",
     ):
         assert line in agent_test, line
+    agent_lint = (ROOT / "scripts" / "agent-lint.sh").read_text()
+    assert "check-test-target-coverage.py" in agent_lint, (
+        "scripts/agent-lint.sh must invoke scripts/check-test-target-coverage.py for fast local pre-CI parity"
+    )
     # The committed matrix is exactly what --write-matrix renders, including
     # the gate-derived extra sets for item-level feature tests no target
     # requires.

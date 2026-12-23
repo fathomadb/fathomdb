@@ -111,7 +111,16 @@ class PublishedReleasePreflightTests(unittest.TestCase):
 
             def preflight() -> subprocess.CompletedProcess:
                 return subprocess.run(
-                    ["bash", str(ROOT / "scripts/preflight.sh"), "--expect-closed", "120"],
+                    [
+                        "bash",
+                        str(ROOT / "scripts/preflight.sh"),
+                        "--min-disk-gb",
+                        "1",
+                        "--min-root-disk-gb",
+                        "1",
+                        "--expect-closed",
+                        "120",
+                    ],
                     cwd=repo, capture_output=True, text=True, check=False,
                 )
 
@@ -348,6 +357,8 @@ class RealPreflightRegressionTest(unittest.TestCase):
             "--plan",
             state["plan"],
             "--min-disk-gb",
+            "1",
+            "--min-root-disk-gb",
             "1",
         ])
 

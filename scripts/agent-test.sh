@@ -207,6 +207,7 @@ run_tier_suite fast test-release-publish-and-smoke bash scripts/lib/run-script-b
   scripts/tests/test_native_artifact_receipts.py \
   scripts/tests/test_slice50_evidence_matrix.py \
   scripts/tests/test_check_license_consistency.sh \
+  scripts/tests/test_preflight_disk_hygiene.sh \
   scripts/tests/test_preflight_landing.sh \
   scripts/tests/test_preflight_release_state.py \
   scripts/tests/test_check_board_currency.sh \
@@ -489,7 +490,8 @@ if [ -n "$python_bin" ] && "$python_bin" -c 'import pytest' >/dev/null 2>&1; the
     tests/experiments/test_slice25_mcp_driver.py
     tests/experiments/test_slice30_ws2.py
     tests/experiments/test_slice35_virtual_mutation_audit.py
-    tests/experiments/test_slice40_ws2.py)
+    tests/experiments/test_slice40_ws2.py
+    experiments/tests/test_slice58_benchmark_integrity.py)
 else
   experiment_track_runner_skip_reason="pytest not installed"
 fi

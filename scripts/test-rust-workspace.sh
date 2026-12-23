@@ -6,9 +6,11 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'USAGE'
-Usage: test-rust-workspace.sh --serial|--parallel-report|--nextest|--archive <path>|--run-archive <path> --partition <spec> [--workspace-remap <dir>]
+Usage: test-rust-workspace.sh --serial [--release-perf-gates]|--parallel-report|--nextest|--archive <path>|--run-archive <path> --partition <spec> [--workspace-remap <dir>]
 
   --serial                     Run the release-gating Rust workspace suite serially.
+  --release-perf-gates         With --serial, skip wall-clock perf_gates tests in the debug pass
+                               and run fathomdb-engine perf_gates under --release.
   --parallel-report            Run the equivalent parallel diagnostic suite.
   --nextest                    Run local workspace tests via cargo-nextest plus doc-tests.
   --archive <path>             Build workspace test binaries into a nextest archive (no doc-tests).
@@ -25,6 +27,7 @@ mode=""
 archive_path=""
 partition=""
 workspace_remap=""
+release_perf_gates=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -34,6 +37,14 @@ while [ "$#" -gt 0 ]; do
         exit 2
       fi
       mode="serial"
+      shift
+      ;;
+    --release-perf-gates)
+      if [ "$release_perf_gates" -ne 0 ]; then
+        usage
+        exit 2
+      fi
+      release_perf_gates=1
       shift
       ;;
     --parallel-report)
@@ -98,6 +109,11 @@ if [ -z "$mode" ]; then
   exit 2
 fi
 
+if [ "$mode" != "serial" ] && [ "$release_perf_gates" -ne 0 ]; then
+  usage
+  exit 2
+fi
+
 if [ "$mode" != "run-archive" ] && { [ -n "$partition" ] || [ -n "$workspace_remap" ]; }; then
   usage
   exit 2
@@ -115,6 +131,19 @@ cd "$REPO_ROOT"
 case "$mode" in
   serial)
     cargo test --workspace --quiet --no-run
+    if [ "$release_perf_gates" -eq 1 ]; then
+      cargo test --workspace --quiet --no-fail-fast --jobs 1 -- --test-threads=1 \
+        --skip ac_011a_write_throughput_1kb \
+        --skip ac_011b_write_throughput_100kb \
+        --skip ac_012_text_query_latency_on_fts5_path \
+        --skip ac_013_vector_retrieval_latency \
+        --skip ac_013b_recall_at_10_floor \
+        --skip ac_017_vector_projection_freshness_p99_le_five_seconds \
+        --skip ac_018_drain_of_100_vectors_le_two_seconds \
+        --skip ac_019_mixed_retrieval_stress_workload_tail \
+        --skip ac_081_absolute_read_performance
+      exec cargo test --release --locked -p fathomdb-engine --features test-hooks --test perf_gates -- --test-threads=1
+    fi
     exec cargo test --workspace --quiet --no-fail-fast --jobs 1 -- --test-threads=1
     ;;
   parallel-report)

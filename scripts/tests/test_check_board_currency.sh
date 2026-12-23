@@ -987,7 +987,7 @@ run_preflight() {
   local cwd="$1"; shift
   set +e
   # These tiny fixture repos do not need build-worktree disk headroom.
-  OUT="$(cd "$cwd" && bash "$PREFLIGHT" --min-disk-gb 1 "$@" 2>&1)"
+  OUT="$(cd "$cwd" && bash "$PREFLIGHT" --min-disk-gb 1 --min-root-disk-gb 1 "$@" 2>&1)"
   RC=$?
   set -e
 }

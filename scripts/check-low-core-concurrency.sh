@@ -80,6 +80,9 @@ if [ "${#targets[@]}" -eq 0 ]; then
     "slice50_coordinated_wal_checkpoints"
     "slice55_almost_escape_hunt"
     "slice58_remediation"
+    "slice40_reader_page_cache"
+    "test_hooks_core"
+    "op_hooks_suite"
     "probe_3b_readonly_coexistence"
   )
 fi

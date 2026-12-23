@@ -29,8 +29,11 @@ printf '%s\n' "$*" >>"$FAKE_CARGO_ARGS"
 if [ -n "${FAKE_CARGO_ENV:-}" ]; then
   printf '%s\n' "${AGENT_LONG:-unset}" >>"$FAKE_CARGO_ENV"
 fi
-if [ -n "${FAKE_CARGO_FAIL_ON:-}" ] && [[ "$*" == *"$FAKE_CARGO_FAIL_ON"* ]]; then
-  exit "${FAKE_CARGO_RC:-1}"
+if [ -n "${FAKE_CARGO_FAIL_ON:-}" ]; then
+  if [[ "$*" == *"$FAKE_CARGO_FAIL_ON"* ]]; then
+    exit "${FAKE_CARGO_RC:-1}"
+  fi
+  exit 0
 fi
 exit "${FAKE_CARGO_RC:-0}"
 EOF
@@ -69,6 +72,30 @@ fi
 assert_calls --serial \
   "test --workspace --quiet --no-run" \
   "test --workspace --quiet --no-fail-fast --jobs 1 -- --test-threads=1"
+
+run_runner serial-release-perf --serial --release-perf-gates
+if [ "$RUN_RC" -eq 0 ]; then
+  pass "--serial --release-perf-gates returns Cargo's zero exit unchanged"
+else
+  fail "--serial --release-perf-gates returned $RUN_RC, expected 0: $(cat "$RUN_OUTPUT")"
+fi
+assert_calls --serial-release-perf \
+  "test --workspace --quiet --no-run" \
+  "test --workspace --quiet --no-fail-fast --jobs 1 -- --test-threads=1 --skip ac_011a_write_throughput_1kb --skip ac_011b_write_throughput_100kb --skip ac_012_text_query_latency_on_fts5_path --skip ac_013_vector_retrieval_latency --skip ac_013b_recall_at_10_floor --skip ac_017_vector_projection_freshness_p99_le_five_seconds --skip ac_018_drain_of_100_vectors_le_two_seconds --skip ac_019_mixed_retrieval_stress_workload_tail --skip ac_081_absolute_read_performance" \
+  "test --release --locked -p fathomdb-engine --features test-hooks --test perf_gates -- --test-threads=1"
+
+ARGS_FILE="$TMPROOT/serial-release-perf-failfast.args"
+RUN_OUTPUT="$TMPROOT/serial-release-perf-failfast.out"
+set +e
+PATH="$FAKE_BIN:$PATH" FAKE_CARGO_ARGS="$ARGS_FILE" FAKE_CARGO_FAIL_ON="--no-fail-fast" FAKE_CARGO_RC=101 \
+  "$RUNNER" --serial --release-perf-gates >"$RUN_OUTPUT" 2>&1
+RUN_RC=$?
+set -e
+if [ "$RUN_RC" -eq 101 ] && [ "$(wc -l <"$ARGS_FILE")" -eq 2 ]; then
+  pass "--serial --release-perf-gates stops before release perf_gates when debug workspace pass fails"
+else
+  fail "--serial --release-perf-gates must fail fast when debug pass fails (rc=$RUN_RC calls=$(cat "$ARGS_FILE" 2>/dev/null || true))"
+fi
 
 ARGS_FILE="$TMPROOT/serial-long.args"
 ENV_FILE="$TMPROOT/serial-long.env"
@@ -183,7 +210,7 @@ fi
 assert_calls --run-archive-remap \
   "nextest run --no-pager --profile ci --archive-file $ARCHIVE_FILE --extract-to /tmp/custom-ws --extract-overwrite --workspace-remap /tmp/custom-ws --partition hash:3/4 -E not (binary(compile_fail_provenance) | test(slice55_explanation_hook_surface) | test(ac32_fuzz_01_shipping_crates_have_zero_fuzz_dependencies))"
 
-for invalid_case in missing repeated unknown run-archive-no-partition partition-with-serial remap-with-archive empty-archive; do
+for invalid_case in missing repeated unknown run-archive-no-partition partition-with-serial remap-with-archive empty-archive release-perf-with-nextest release-perf-repeated; do
   label="invalid-$invalid_case"
   ARGS_FILE="$TMPROOT/$label.args"
   RUN_OUTPUT="$TMPROOT/$label.out"
@@ -209,6 +236,12 @@ for invalid_case in missing repeated unknown run-archive-no-partition partition-
       ;;
     empty-archive)
       PATH="$FAKE_BIN:$PATH" FAKE_CARGO_ARGS="$ARGS_FILE" "$RUNNER" --archive "" >"$RUN_OUTPUT" 2>&1
+      ;;
+    release-perf-with-nextest)
+      PATH="$FAKE_BIN:$PATH" FAKE_CARGO_ARGS="$ARGS_FILE" "$RUNNER" --nextest --release-perf-gates >"$RUN_OUTPUT" 2>&1
+      ;;
+    release-perf-repeated)
+      PATH="$FAKE_BIN:$PATH" FAKE_CARGO_ARGS="$ARGS_FILE" "$RUNNER" --serial --release-perf-gates --release-perf-gates >"$RUN_OUTPUT" 2>&1
       ;;
   esac
   RUN_RC=$?

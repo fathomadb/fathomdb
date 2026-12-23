@@ -70,10 +70,30 @@ const artifactAssignment = 'artifact_name="rust-workspace-parallel-${GITHUB_RUN_
 const rustBuildJob = jobs["verify-rust-build"] || {};
 const rustShardJob = jobs["verify-rust-shard"] || {};
 const rustDoctestJob = jobs["verify-rust-doctests"] || {};
+const linuxArtifactsJob = jobs["build-linux-test-artifacts"] || {};
 const verifyJob = jobs["verify"] || {};
 const shardNeeds = Array.isArray(rustShardJob.needs) ? rustShardJob.needs : [];
 const shardMatrix = (((rustShardJob.strategy || {}).matrix) || {}).shard || [];
 const verifyNeeds = Array.isArray(verifyJob.needs) ? verifyJob.needs : [];
+
+const wsUpload = steps("verify-rust-build").find(
+  (s) => (s.uses || "").startsWith("actions/upload-artifact@")
+    && s.with && String(s.with.name || "").startsWith("workspace-tests-")
+);
+const wsDownload = steps("verify-rust-shard").find(
+  (s) => (s.uses || "").startsWith("actions/download-artifact@")
+    && s.with && String(s.with.name || "").startsWith("workspace-tests-")
+);
+const linuxUpload = steps("build-linux-test-artifacts").find(
+  (s) => (s.uses || "").startsWith("actions/upload-artifact@")
+    && s.with && String(s.with.name || "").startsWith("linux-test-artifacts-")
+);
+const linuxDownloads = Object.values(jobs).flatMap((j) =>
+  ((j && j.steps) || []).filter(
+    (s) => (s.uses || "").startsWith("actions/download-artifact@")
+      && s.with && String(s.with.name || "").startsWith("linux-test-artifacts-")
+  )
+);
 const requiredVerifyNeeds = [
   "changes",
   "verify-rust-build",
@@ -87,6 +107,15 @@ const requiredVerifyNeeds = [
 
 console.log(JSON.stringify({
   rust_build_uses_archive: runs("verify-rust-build").some((body) => body.includes("scripts/test-rust-workspace.sh") && body.includes("--archive")),
+  ws_archive_rerun_safe: Boolean(
+    wsUpload && wsUpload.with.name === "workspace-tests-${{ github.run_id }}" && wsUpload.with.overwrite === true
+    && wsDownload && wsDownload.with.name === "workspace-tests-${{ github.run_id }}"
+  ),
+  linux_artifacts_rerun_safe: Boolean(
+    linuxUpload && linuxUpload.with.name === "linux-test-artifacts-${{ github.run_id }}" && linuxUpload.with.overwrite === true
+    && linuxDownloads.length >= 3
+    && linuxDownloads.every((s) => s.with.name === "linux-test-artifacts-${{ github.run_id }}")
+  ),
   rust_shard_needs_build: shardNeeds.includes("verify-rust-build") && String(rustShardJob.if || "").includes("needs.verify-rust-build.result == 'success'"),
   rust_shard_matrix_4: JSON.stringify(shardMatrix) === JSON.stringify([1, 2, 3, 4]),
   rust_shard_uses_run_archive: runs("verify-rust-shard").some((body) => body.includes("scripts/test-rust-workspace.sh") && body.includes("--run-archive") && body.includes("--partition") && body.includes("--workspace-remap")),
@@ -136,6 +165,8 @@ assert_true() {
 }
 
 assert_true rust_build_uses_archive "verify-rust-build produces archive through canonical wrapper"
+assert_true ws_archive_rerun_safe "workspace-tests archive omits run_attempt and sets overwrite: true for --failed reruns"
+assert_true linux_artifacts_rerun_safe "linux-test-artifacts archive omits run_attempt and sets overwrite: true for --failed reruns"
 assert_true rust_shard_needs_build "verify-rust-shard gates explicitly on verify-rust-build success"
 assert_true rust_shard_matrix_4 "verify-rust-shard fans out cleanly across shards 1..4"
 assert_true rust_shard_uses_run_archive "verify-rust-shard executes pure binaries with partition and workspace-remap"
@@ -156,11 +187,11 @@ assert_true upload_exact_log "parallel reporter uploads the complete reporter lo
 assert_true upload_artifact_template "parallel reporter upload has the reviewed dynamic artifact name"
 assert_true warning_names_dynamic_artifact "parallel warning names its exact dynamic artifact"
 
-if grep -qE '^[[:space:]]*AGENT_LONG=1[[:space:]]+bash[[:space:]]+scripts/test-rust-workspace\.sh[[:space:]]+--serial$' "$CHECK_SCRIPT" \
+if grep -qE '^[[:space:]]*AGENT_LONG=1[[:space:]]+bash[[:space:]]+scripts/test-rust-workspace\.sh[[:space:]]+--serial[[:space:]]+--release-perf-gates$' "$CHECK_SCRIPT" \
   && ! grep -q 'cargo test --workspace' "$CHECK_SCRIPT"; then
-  pass "check.sh retains long-test coverage through the canonical serial runner"
+  pass "check.sh retains long-test coverage through the canonical serial runner with --release perf_gates"
 else
-  fail "check.sh must route its long Rust workspace test through --serial without direct Cargo"
+  fail "check.sh must route its long Rust workspace test through --serial --release-perf-gates without direct Cargo"
 fi
 if grep -qE '^run_tier_suite heavy test-rust bash scripts/test-rust-workspace\.sh --serial$' "$AGENT_TEST" \
   && ! grep -q 'cargo test --workspace' "$AGENT_TEST"; then

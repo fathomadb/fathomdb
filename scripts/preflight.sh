@@ -20,7 +20,7 @@
 #   scripts/preflight.sh --worktree /tmp/fdb-slice-5-... # + stale-base guard on a freshly cut WT
 #   scripts/preflight.sh --expect-closed 5 --plan dev/plans/plan-0.8.6.md
 #   scripts/preflight.sh --landing                    # TC-RUBRIC-5: refuse to land in the primary checkout
-#   scripts/preflight.sh --worktree <wt> --expect-closed 5 --plan <plan> --min-disk-gb 15
+#   scripts/preflight.sh --worktree <wt> --expect-closed 5 --plan <plan> --min-disk-gb 15 --min-root-disk-gb 15
 #
 # --landing composes with every other flag and is inert unless passed: without it
 # the script behaves exactly as it did before the flag existed.
@@ -46,18 +46,26 @@ WT=""
 EXPECT_CLOSED=""
 PLAN=""
 MIN_DISK_GB=10
+MIN_ROOT_DISK_GB=15
+ROOT_WARN_DISK_GB=25
 LANDING=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --landing)       LANDING=1; shift ;;
-    --worktree)      WT="${2:?--worktree needs a path}"; shift 2 ;;
-    --expect-closed) EXPECT_CLOSED="${2:?--expect-closed needs a slice id}"; shift 2 ;;
-    --plan)          PLAN="${2:?--plan needs a file}"; shift 2 ;;
-    --min-disk-gb)   MIN_DISK_GB="${2:?--min-disk-gb needs a number}"; shift 2 ;;
+    --landing)          LANDING=1; shift ;;
+    --worktree)         WT="${2:?--worktree needs a path}"; shift 2 ;;
+    --expect-closed)    EXPECT_CLOSED="${2:?--expect-closed needs a slice id}"; shift 2 ;;
+    --plan)             PLAN="${2:?--plan needs a file}"; shift 2 ;;
+    --min-disk-gb)      MIN_DISK_GB="${2:?--min-disk-gb needs a number}"; shift 2 ;;
+    --min-root-disk-gb) MIN_ROOT_DISK_GB="${2:?--min-root-disk-gb needs a number}"; shift 2 ;;
     *) printf 'preflight: unknown arg %q\n' "$1" >&2; exit 2 ;;
   esac
 done
+
+if ! [[ "$MIN_ROOT_DISK_GB" =~ ^[1-9][0-9]*$ ]]; then
+  printf 'preflight: --min-root-disk-gb must be a positive integer (got %q)\n' "$MIN_ROOT_DISK_GB" >&2
+  exit 2
+fi
 
 HARD_FAILS=()
 WARNS=()
@@ -112,13 +120,62 @@ else
   ok "tracked source (src/ scripts/ mkdocs.yml) is clean"
 fi
 
-# --- 3. Disk headroom (worktrees + per-worktree target/ are not free) ------------
-WT_PARENT="${WT:+$(dirname "$WT")}"; WT_PARENT="${WT_PARENT:-/tmp}"
-FREE_GB="$(df -BG --output=avail "$WT_PARENT" 2>/dev/null | tail -1 | tr -dc '0-9')"
+# --- 3. Dual-partition disk headroom & /tmp hygiene -----------------------------
+df_avail_gb() {
+  local raw
+  raw="$(df -BG --output=avail "$1" 2>/dev/null || true)"
+  printf '%s\n' "$raw" | tail -n 1 | tr -dc '0-9'
+}
+
+df_mount_target() {
+  local raw
+  raw="$(df --output=target "$1" 2>/dev/null || true)"
+  printf '%s\n' "$raw" | tail -n 1
+}
+
+check_root_tmp_headroom() {
+  local path="$1" free_gb
+  free_gb="$(df_avail_gb "$path")"
+  if [ -n "$free_gb" ] && [ "$free_gb" -lt "$MIN_ROOT_DISK_GB" ]; then
+    hard "only ${free_gb}G free on $path (need >= ${MIN_ROOT_DISK_GB}G; free root/tmp space before continuing)"
+  elif [ -n "$free_gb" ] && [ "$free_gb" -lt "$ROOT_WARN_DISK_GB" ]; then
+    warn "low disk headroom on $path: ${free_gb}G free (< ${ROOT_WARN_DISK_GB}G warn, >= ${MIN_ROOT_DISK_GB}G min)"
+  else
+    ok "disk headroom on $path: ${free_gb:-?}G free (>= ${MIN_ROOT_DISK_GB}G)"
+  fi
+}
+
+TMP_CHECK_DIR="${PREFLIGHT_TMP_DIR:-/tmp}"
+ROOT_MOUNT="$(df_mount_target "/")"
+check_root_tmp_headroom "/"
+
+TMP_MOUNT="$(df_mount_target "$TMP_CHECK_DIR")"
+if [ -z "$TMP_MOUNT" ] || [ -z "$ROOT_MOUNT" ] || [ "$TMP_MOUNT" != "$ROOT_MOUNT" ]; then
+  check_root_tmp_headroom "$TMP_CHECK_DIR"
+fi
+
+WT_PARENT="${WT:+$(dirname "$WT")}"
+WT_PARENT="${WT_PARENT:-$TMP_CHECK_DIR}"
+WT_MOUNT="$(df_mount_target "$WT_PARENT")"
+FREE_GB="$(df_avail_gb "$WT_PARENT")"
 if [ -n "$FREE_GB" ] && [ "$FREE_GB" -lt "$MIN_DISK_GB" ]; then
   hard "only ${FREE_GB}G free on $WT_PARENT (need >= ${MIN_DISK_GB}G; prune stale worktrees)"
-else
+elif [ -z "$WT_MOUNT" ] || { [ "$WT_MOUNT" != "$ROOT_MOUNT" ] && [ "$WT_MOUNT" != "$TMP_MOUNT" ]; }; then
   ok "disk headroom on $WT_PARENT: ${FREE_GB:-?}G free (>= ${MIN_DISK_GB}G)"
+fi
+
+if [ -d "$TMP_CHECK_DIR" ]; then
+  STALE_TMP_LIST="$(find "$TMP_CHECK_DIR" -maxdepth 1 -mindepth 1 -type d -name 'fathomdb-*' -mmin +1440 2>/dev/null || true)"
+  if [ -n "$STALE_TMP_LIST" ]; then
+    STALE_TMP_COUNT="$(printf '%s\n' "$STALE_TMP_LIST" | wc -l | tr -dc '0-9')"
+  else
+    STALE_TMP_COUNT=0
+  fi
+  if [ "$STALE_TMP_COUNT" -gt 100 ]; then
+    warn "${STALE_TMP_COUNT} stale ${TMP_CHECK_DIR}/fathomdb-* directories older than 24h (> 100) — prune old temp dirs"
+  else
+    ok "/tmp hygiene: ${STALE_TMP_COUNT} stale fathomdb-* dir(s) >24h (<= 100)"
+  fi
 fi
 
 # Resolve state only for checks that need release/dependency facts. Plain health

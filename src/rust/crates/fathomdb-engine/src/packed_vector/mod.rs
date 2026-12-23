@@ -1404,6 +1404,7 @@ impl PackedVectorStore {
 
         for chunk_id in chunk_ids {
             let mut c = Self::load_chunk_row(sp, chunk_id, meta.chunk_rows, bin_bytes)?;
+            Self::validate_active_mask_popcount(chunk_id, &c, "mean requantization")?;
             for slot in 0..c.row_count {
                 if (c.active_mask[slot >> 3] >> (slot & 7)) & 1 == 0 {
                     continue;
@@ -1561,6 +1562,7 @@ impl PackedVectorStore {
 
             if let Some(chunk_id) = open_chunk_id {
                 let mut c = Self::load_chunk_row(sp, chunk_id, meta.chunk_rows, bin_bytes)?;
+                Self::validate_active_mask_popcount(chunk_id, &c, "upsert append")?;
                 let old_row_count = c.row_count;
                 let space = meta.chunk_rows - old_row_count;
                 let take = space.min(items.len());
@@ -1873,6 +1875,29 @@ impl PackedVectorStore {
         Ok(slot)
     }
 
+    fn validate_active_mask_popcount(
+        chunk_id: i64,
+        c: &ChunkRow,
+        op: &str,
+    ) -> Result<usize, PackedVecError> {
+        let mut active_popcount = 0usize;
+        for s in 0..c.row_count {
+            if (c.active_mask[s >> 3] & (1u8 << (s & 7))) != 0 {
+                active_popcount += 1;
+            }
+        }
+        if active_popcount != c.live_count {
+            return Err(PackedVecError::CorruptChunk {
+                chunk_id,
+                reason: format!(
+                    "active_mask popcount {active_popcount} != live_count {} before {op}",
+                    c.live_count
+                ),
+            });
+        }
+        Ok(active_popcount)
+    }
+
     /// O(1) in-place lifecycle & validity update without rewriting `f32` or `sq8`
     /// payloads or fragmenting chunks.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1910,6 +1935,7 @@ impl PackedVectorStore {
                 return Err(PackedVecError::NotFound(rowid));
             };
             let mut c = Self::load_chunk_row(sp, chunk_id, meta.chunk_rows, bin_bytes)?;
+            Self::validate_active_mask_popcount(chunk_id, &c, "eligibility update")?;
             let slot = Self::validate_row_loc_slot(chunk_id, &c, slot_i64, rowid)?;
             c.lc_blob[slot] = lifecycle;
             c.vf_blob[slot * 8..(slot + 1) * 8].copy_from_slice(&valid_from.to_le_bytes());
@@ -1974,6 +2000,7 @@ impl PackedVectorStore {
                 return Err(PackedVecError::NotFound(rowid));
             };
             let c = Self::load_chunk_row(sp, chunk_id, meta.chunk_rows, bin_bytes)?;
+            Self::validate_active_mask_popcount(chunk_id, &c, "attrs update")?;
             let slot = Self::validate_row_loc_slot(chunk_id, &c, slot_i64, rowid)?;
 
             let mut chunk_attrs = Self::load_all_chunk_attrs(sp, chunk_id, c.row_count)?;
@@ -2108,6 +2135,31 @@ impl PackedVectorStore {
         };
 
         Self::with_savepoint(conn, "fathomdb_packed_delete_batch", |sp| {
+            // Phase 1: load and validate every target chunk before mutating any table
+            // (including unlocated _fathomdb_vector_f32 rows).
+            let mut validated_chunks = Vec::with_capacity(by_chunk.len());
+            for (&chunk_id, entries) in &by_chunk {
+                let c = Self::load_chunk_row(sp, chunk_id, chunk_rows, bin_bytes)?;
+                let active_popcount =
+                    Self::validate_active_mask_popcount(chunk_id, &c, "batch delete")?;
+                let mut slots = Vec::with_capacity(entries.len());
+                for &(rowid, slot_i64) in entries {
+                    let slot = Self::validate_row_loc_slot(chunk_id, &c, slot_i64, rowid)?;
+                    slots.push((rowid, slot));
+                }
+                let new_live = active_popcount.checked_sub(slots.len()).ok_or_else(|| {
+                    PackedVecError::CorruptChunk {
+                        chunk_id,
+                        reason: format!(
+                            "batch delete count {} exceeds active_mask popcount {active_popcount}",
+                            slots.len()
+                        ),
+                    }
+                })?;
+                validated_chunks.push((chunk_id, c, slots, new_live));
+            }
+
+            // Phase 2: apply all deletions atomically inside the savepoint.
             let mut count = 0usize;
             if !unlocated.is_empty() {
                 let mut f32_del =
@@ -2118,14 +2170,7 @@ impl PackedVectorStore {
                     }
                 }
             }
-            for (chunk_id, entries) in &by_chunk {
-                let mut c = Self::load_chunk_row(sp, *chunk_id, chunk_rows, bin_bytes)?;
-                let mut slots = Vec::with_capacity(entries.len());
-                for &(rowid, slot_i64) in entries {
-                    let slot = Self::validate_row_loc_slot(*chunk_id, &c, slot_i64, rowid)?;
-                    slots.push((rowid, slot));
-                }
-
+            for (chunk_id, mut c, slots, new_live) in validated_chunks {
                 {
                     let mut loc_del =
                         sp.prepare_cached("DELETE FROM _fathomdb_vector_row_loc WHERE rowid = ?1")?;
@@ -2138,7 +2183,6 @@ impl PackedVectorStore {
                     }
                 }
 
-                let new_live = c.live_count.saturating_sub(slots.len());
                 if new_live == 0 {
                     sp.prepare_cached("DELETE FROM _fathomdb_vector_chunks WHERE chunk_id = ?1")?
                         .execute([chunk_id])?;
@@ -2163,7 +2207,7 @@ impl PackedVectorStore {
                         c.ca_blob[slot * 8..(slot + 1) * 8].fill(0);
                     }
                     let new_statuses = rebuild_statuses_blob_zeroing_slots(
-                        *chunk_id,
+                        chunk_id,
                         c.row_count,
                         &c.statuses_blob,
                         &zero_slots,
@@ -2203,7 +2247,7 @@ impl PackedVectorStore {
                     ])?;
                     if quant_mode == QuantMode::Bin1Sq8F32 {
                         let mut sq8_blob =
-                            Self::load_chunk_sq8_blob(sp, *chunk_id, c.row_count, sq8_stride)?;
+                            Self::load_chunk_sq8_blob(sp, chunk_id, c.row_count, sq8_stride)?;
                         for &(_, slot) in &slots {
                             sq8_blob[slot * sq8_stride..(slot + 1) * sq8_stride].fill(0);
                         }
@@ -2212,7 +2256,7 @@ impl PackedVectorStore {
                         )?
                         .execute(rusqlite::params![chunk_id, sq8_blob.as_slice()])?;
                     }
-                    let chunk_attrs = Self::load_all_chunk_attrs(sp, *chunk_id, c.row_count)?;
+                    let chunk_attrs = Self::load_all_chunk_attrs(sp, chunk_id, c.row_count)?;
                     for (k, mut attr_slots) in chunk_attrs {
                         for &(_, slot) in &slots {
                             attr_slots[slot] = None;
@@ -2263,28 +2307,16 @@ impl PackedVectorStore {
         let sq8_stride = sq8_stride_for_dim(dim)?;
         let mut c = Self::load_chunk_row(conn, chunk_id, chunk_rows, bin_bytes)?;
         let slot = Self::validate_row_loc_slot(chunk_id, &c, slot_i64, rowid)?;
+        let active_popcount =
+            Self::validate_active_mask_popcount(chunk_id, &c, &format!("delete of rowid={rowid}"))?;
 
-        if (c.active_mask[slot >> 3] & (1u8 << (slot & 7))) == 0 {
-            return Err(PackedVecError::CorruptChunk {
-                chunk_id,
-                reason: format!("active_mask bit clear for slot {slot} (rowid={rowid})"),
-            });
-        }
-        let mut active_popcount = 0usize;
-        for s in 0..c.row_count {
-            if (c.active_mask[s >> 3] & (1u8 << (s & 7))) != 0 {
-                active_popcount += 1;
-            }
-        }
-        if active_popcount != c.live_count {
-            return Err(PackedVecError::CorruptChunk {
+        let new_live =
+            active_popcount.checked_sub(1).ok_or_else(|| PackedVecError::CorruptChunk {
                 chunk_id,
                 reason: format!(
-                    "active_mask popcount {active_popcount} != live_count {} before delete of rowid={rowid}",
-                    c.live_count
+                    "delete of rowid={rowid} underflows active_mask popcount {active_popcount}"
                 ),
-            });
-        }
+            })?;
 
         c.active_mask[slot >> 3] &= !(1u8 << (slot & 7));
         c.rowids_blob[slot * 8..(slot + 1) * 8].fill(0);
@@ -2295,8 +2327,6 @@ impl PackedVectorStore {
         c.ca_blob[slot * 8..(slot + 1) * 8].fill(0);
         let new_statuses =
             rebuild_statuses_blob_zeroing_slot(chunk_id, c.row_count, &c.statuses_blob, slot)?;
-
-        let new_live = c.live_count.saturating_sub(1);
 
         conn.execute("DELETE FROM _fathomdb_vector_row_loc WHERE rowid = ?1", [rowid])?;
         conn.execute("DELETE FROM _fathomdb_vector_f32 WHERE rowid = ?1", [rowid])?;
@@ -2488,6 +2518,7 @@ impl PackedVectorStore {
                 let mut live_slots: Vec<LiveSlot> = Vec::new();
                 for &cid in &chunk_ids {
                     let c = Self::load_chunk_row(sp, cid, meta.chunk_rows, bin_bytes)?;
+                    Self::validate_active_mask_popcount(cid, &c, "compaction")?;
                     let sq8_blob = if meta.quant_mode == QuantMode::Bin1Sq8F32 {
                         Some(Self::load_chunk_sq8_blob(sp, cid, c.row_count, sq8_stride)?)
                     } else {

@@ -2307,3 +2307,415 @@ fn s58_ext_p2_04_compact_streams_and_stops_at_max_chunks_limit() {
         );
     }
 }
+
+#[derive(Debug, PartialEq)]
+struct PackedTablesSnapshot {
+    chunks: Vec<(i64, i64, i64, Vec<u8>)>,
+    locs: Vec<(i64, i64, i64)>,
+    f32s: Vec<(i64, Vec<u8>)>,
+    sq8s: Vec<(i64, Vec<u8>)>,
+    attrs: Vec<(i64, String, Vec<u8>)>,
+}
+
+fn s20_snapshot_packed_tables(conn: &Connection) -> PackedTablesSnapshot {
+    let chunks = {
+        let mut s = conn
+            .prepare("SELECT chunk_id, row_count, live_count, active_mask FROM _fathomdb_vector_chunks ORDER BY chunk_id")
+            .unwrap();
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+    let locs = {
+        let mut s = conn
+            .prepare("SELECT rowid, chunk_id, slot FROM _fathomdb_vector_row_loc ORDER BY rowid")
+            .unwrap();
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+    let f32s = {
+        let mut s = conn
+            .prepare("SELECT rowid, embedding FROM _fathomdb_vector_f32 ORDER BY rowid")
+            .unwrap();
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect()
+    };
+    let sq8s = {
+        let mut s = conn
+            .prepare("SELECT chunk_id, sq8_blob FROM _fathomdb_vector_chunk_sq8 ORDER BY chunk_id")
+            .unwrap();
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect()
+    };
+    let attrs = {
+        let mut s = conn
+            .prepare("SELECT chunk_id, attr_key, values_blob FROM _fathomdb_vector_chunk_attrs ORDER BY chunk_id, attr_key")
+            .unwrap();
+        s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+    PackedTablesSnapshot { chunks, locs, f32s, sq8s, attrs }
+}
+
+fn s20_packed_item_with_attr<'a>(
+    rowid: i64,
+    vector: &'a [f32],
+    attrs: &'a [(&'a str, &'a str)],
+) -> PackedVecItem<'a> {
+    PackedVecItem {
+        rowid,
+        vector,
+        lifecycle: 0,
+        valid_from: 0,
+        valid_until: i64::MAX,
+        created_at: rowid,
+        status: "active",
+        attrs,
+    }
+}
+
+#[test]
+fn s20_ext_p2_03_batch_delete_counterexample_three_active_live_count_two_preserves_all_tables() {
+    let _ = crate::runtime_configuration::configure_runtime(
+        crate::runtime_configuration::RuntimeSqliteMode::Performance,
+    );
+    let mut db = Connection::open_in_memory().unwrap();
+    PackedVectorStore::init_test_schema(&db, 4, 8, QuantMode::Bin1Sq8F32).unwrap();
+    let v1 = [1.0f32, 0.0, 0.0, 0.0];
+    let v2 = [0.0f32, 1.0, 0.0, 0.0];
+    let v3 = [0.0f32, 0.0, 1.0, 0.0];
+    {
+        let mut tx = db.transaction().unwrap();
+        PackedVectorStore::upsert_batch(
+            &mut tx,
+            "s",
+            "note",
+            &[
+                s20_packed_item_with_attr(10, &v1, &[("owner", "a")]),
+                s20_packed_item_with_attr(20, &v2, &[("owner", "b")]),
+                s20_packed_item_with_attr(30, &v3, &[("owner", "c")]),
+            ],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    // Concrete counterexample: 3 active slots, stored live_count = 2, batch delete of 2.
+    db.execute("UPDATE _fathomdb_vector_chunks SET live_count = 2", []).unwrap();
+    let before = s20_snapshot_packed_tables(&db);
+
+    let err = PackedVectorStore::delete_rowids_batch_by_conn(&db, &[10, 20])
+        .expect_err("EXT-P2-03: batch delete must reject active_mask popcount != live_count");
+    assert!(
+        matches!(err, PackedVecError::CorruptChunk { .. }),
+        "expected CorruptChunk, got {err:?}"
+    );
+    assert_eq!(
+        s20_snapshot_packed_tables(&db),
+        before,
+        "failed batch delete must leave chunk, loc, f32, sq8, and attr rows completely intact"
+    );
+
+    // Duplicate rowids on corrupt chunk must also fail closed without mutating anything.
+    let err_dup = PackedVectorStore::delete_rowids_batch_by_conn(&db, &[10, 20, 10, 20])
+        .expect_err("EXT-P2-03: duplicate rowids on corrupt chunk must fail closed");
+    assert!(matches!(err_dup, PackedVecError::CorruptChunk { .. }));
+    assert_eq!(s20_snapshot_packed_tables(&db), before);
+}
+
+#[test]
+fn s20_ext_p2_03_production_batch_caller_counterexample_and_duplicate_cursors() {
+    let _ = crate::runtime_configuration::configure_runtime(
+        crate::runtime_configuration::RuntimeSqliteMode::Performance,
+    );
+    let db = Connection::open_in_memory().unwrap();
+    fathomdb_schema::migrate(&db).unwrap();
+    db.execute(
+        "INSERT INTO _fathomdb_embedder_profiles(profile, name, revision, dimension)
+         VALUES('default', 'test-emb', 'rev-1', 4)",
+        [],
+    )
+    .unwrap();
+    let v1 = [1.0f32, 0.0, 0.0, 0.0];
+    let v2 = [0.0f32, 1.0, 0.0, 0.0];
+    let v3 = [0.0f32, 0.0, 1.0, 0.0];
+    for (rowid, cursor, vec, owner) in
+        [(101i64, 10i64, &v1, "a"), (102, 20, &v2, "b"), (103, 30, &v3, "c")]
+    {
+        db.execute(
+            "INSERT INTO _fathomdb_vector_rows(rowid, kind, write_cursor) VALUES(?1, 'note', ?2)",
+            rusqlite::params![rowid, cursor],
+        )
+        .unwrap();
+        PackedVectorStore::upsert_batch_with_source_type_on_conn(
+            &db,
+            "s",
+            "note",
+            "article",
+            &[s20_packed_item_with_attr(rowid, vec, &[("owner", owner)])],
+        )
+        .unwrap();
+    }
+    // Corrupt live_count = 2 with 3 active slots, then invoke production caller delete_vector_record_rows_batch.
+    db.execute("UPDATE _fathomdb_vector_chunks SET live_count = 2", []).unwrap();
+    let before = s20_snapshot_packed_tables(&db);
+
+    let err = crate::vector_storage::delete_vector_record_rows_batch(&db, &[10, 20, 10])
+        .expect_err("production batch caller must fail closed on inconsistent live_count");
+    assert!(
+        matches!(err, rusqlite::Error::InvalidQuery),
+        "expected map_packed_err_to_sqlite(CorruptChunk) -> InvalidQuery, got {err:?}"
+    );
+    assert_eq!(
+        s20_snapshot_packed_tables(&db),
+        before,
+        "production batch caller failure must preserve surviving vector 103 and all packed tables"
+    );
+}
+
+#[test]
+fn s20_ext_p2_03_underreported_and_overreported_live_count_fail_closed() {
+    let _ = crate::runtime_configuration::configure_runtime(
+        crate::runtime_configuration::RuntimeSqliteMode::Performance,
+    );
+    let mut db = Connection::open_in_memory().unwrap();
+    PackedVectorStore::init_test_schema(&db, 4, 8, QuantMode::Bin1Sq8F32).unwrap();
+    let v = [1.0f32, 0.0, 0.0, 0.0];
+    {
+        let mut tx = db.transaction().unwrap();
+        PackedVectorStore::upsert_batch(
+            &mut tx,
+            "s",
+            "note",
+            &[
+                s20_packed_item_with_attr(1, &v, &[("k", "1")]),
+                s20_packed_item_with_attr(2, &v, &[("k", "2")]),
+                s20_packed_item_with_attr(3, &v, &[("k", "3")]),
+                s20_packed_item_with_attr(4, &v, &[("k", "4")]),
+            ],
+        )
+        .unwrap();
+        // Delete 1 row cleanly -> row_count = 4, active popcount = 3, live_count = 3.
+        PackedVectorStore::delete_rowid(&mut tx, 4).unwrap();
+        tx.commit().unwrap();
+    }
+
+    // Case A: Underreported live_count = 1 (< popcount 3).
+    db.execute("UPDATE _fathomdb_vector_chunks SET live_count = 1", []).unwrap();
+    let before_under = s20_snapshot_packed_tables(&db);
+    let err = PackedVectorStore::delete_rowids_batch_by_conn(&db, &[1, 2])
+        .expect_err("underreported live_count must fail closed");
+    assert!(matches!(err, PackedVecError::CorruptChunk { .. }));
+    assert_eq!(s20_snapshot_packed_tables(&db), before_under);
+
+    // Case B: Overreported live_count = 4 (> popcount 3, <= row_count 4).
+    db.execute("UPDATE _fathomdb_vector_chunks SET live_count = 4", []).unwrap();
+    let before_over = s20_snapshot_packed_tables(&db);
+    let err = PackedVectorStore::delete_rowids_batch_by_conn(&db, &[1, 2])
+        .expect_err("overreported live_count must fail closed");
+    assert!(matches!(err, PackedVecError::CorruptChunk { .. }));
+    assert_eq!(s20_snapshot_packed_tables(&db), before_over);
+}
+
+#[test]
+fn s20_ext_p2_03_multi_chunk_and_unlocated_atomic_rollback_on_later_corrupt_chunk() {
+    let _ = crate::runtime_configuration::configure_runtime(
+        crate::runtime_configuration::RuntimeSqliteMode::Performance,
+    );
+    let mut db = Connection::open_in_memory().unwrap();
+    // chunk_rows = 2 so rows (1,2) land in chunk 1 and rows (3,4) in chunk 2.
+    PackedVectorStore::init_test_schema(&db, 4, 2, QuantMode::Bin1Sq8F32).unwrap();
+    let v = [0.5f32, 0.5, 0.5, 0.5];
+    {
+        let mut tx = db.transaction().unwrap();
+        PackedVectorStore::upsert_batch(
+            &mut tx,
+            "s",
+            "note",
+            &[
+                s20_packed_item_with_attr(1, &v, &[("tag", "c1a")]),
+                s20_packed_item_with_attr(2, &v, &[("tag", "c1b")]),
+                s20_packed_item_with_attr(3, &v, &[("tag", "c2a")]),
+                s20_packed_item_with_attr(4, &v, &[("tag", "c2b")]),
+            ],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    // Insert a stray unlocated row in _fathomdb_vector_f32 (no _fathomdb_vector_row_loc entry).
+    let stray_emb = vec_to_le_bytes(&v);
+    db.execute(
+        "INSERT INTO _fathomdb_vector_f32(rowid, embedding) VALUES(999, ?1)",
+        [stray_emb.as_slice()],
+    )
+    .unwrap();
+
+    let chunk_ids: Vec<i64> = {
+        let mut stmt = db
+            .prepare("SELECT chunk_id FROM _fathomdb_vector_chunks ORDER BY chunk_id ASC")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+    };
+    assert_eq!(chunk_ids.len(), 2);
+
+    // Corrupt ONLY chunk 2 (live_count = 1 while 2 active bits set). Chunk 1 is healthy.
+    db.execute(
+        "UPDATE _fathomdb_vector_chunks SET live_count = 1 WHERE chunk_id = ?1",
+        [chunk_ids[1]],
+    )
+    .unwrap();
+    let before = s20_snapshot_packed_tables(&db);
+
+    // Batch includes unlocated row 999, healthy chunk-1 rows (1,2), and corrupt chunk-2 row 3.
+    let err = PackedVectorStore::delete_rowids_batch_by_conn(&db, &[999, 1, 2, 3])
+        .expect_err("multi-chunk batch with corrupt later chunk must fail closed");
+    assert!(matches!(err, PackedVecError::CorruptChunk { .. }));
+    assert_eq!(
+        s20_snapshot_packed_tables(&db),
+        before,
+        "chunk 1, chunk 2, and unlocated row 999 must all be rolled back / untouched"
+    );
+}
+
+#[test]
+fn s20_ext_p2_03_healthy_partial_complete_and_survivor_batch_deletes() {
+    let _ = crate::runtime_configuration::configure_runtime(
+        crate::runtime_configuration::RuntimeSqliteMode::Performance,
+    );
+    let mut db = Connection::open_in_memory().unwrap();
+    PackedVectorStore::init_test_schema(&db, 4, 3, QuantMode::Bin1Sq8F32).unwrap();
+    let v1 = [1.0f32, 0.0, 0.0, 0.0];
+    let v2 = [0.0f32, 1.0, 0.0, 0.0];
+    let v3 = [0.0f32, 0.0, 1.0, 0.0];
+    let v4 = [0.0f32, 0.0, 0.0, 1.0];
+    {
+        let mut tx = db.transaction().unwrap();
+        // Chunk 1: rowids 1, 2, 3. Chunk 2: rowids 4, 5.
+        PackedVectorStore::upsert_batch(
+            &mut tx,
+            "s",
+            "note",
+            &[
+                s20_packed_item_with_attr(1, &v1, &[("k", "v1")]),
+                s20_packed_item_with_attr(2, &v2, &[("k", "v2")]),
+                s20_packed_item_with_attr(3, &v3, &[("k", "v3")]),
+                s20_packed_item_with_attr(4, &v4, &[("k", "v4")]),
+                s20_packed_item_with_attr(5, &v1, &[("k", "v5")]),
+            ],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
+    // Partial chunk-1 deletion with duplicate rowids + surviving row 3 in chunk 1 & rows 4,5 in chunk 2.
+    let deleted = PackedVectorStore::delete_rowids_batch_by_conn(&db, &[1, 2, 1]).unwrap();
+    assert_eq!(deleted, 2);
+    PackedVectorStore::verify_integrity(&db).unwrap();
+
+    // Complete chunk-2 deletion (4, 5) leaves chunk 1 with survivor 3 intact and searchable.
+    let deleted2 = PackedVectorStore::delete_rowids_batch_by_conn(&db, &[4, 5]).unwrap();
+    assert_eq!(deleted2, 2);
+    PackedVectorStore::verify_integrity(&db).unwrap();
+
+    let remaining_chunks: i64 =
+        db.query_row("SELECT COUNT(*) FROM _fathomdb_vector_chunks", [], |r| r.get(0)).unwrap();
+    let remaining_locs: Vec<i64> = {
+        let mut s =
+            db.prepare("SELECT rowid FROM _fathomdb_vector_row_loc ORDER BY rowid").unwrap();
+        s.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+    };
+    assert_eq!(remaining_chunks, 1);
+    assert_eq!(remaining_locs, vec![3]);
+}
+
+#[test]
+fn s20_ext_p2_03_sibling_mutators_fail_closed_on_inconsistent_live_count() {
+    let _ = crate::runtime_configuration::configure_runtime(
+        crate::runtime_configuration::RuntimeSqliteMode::Performance,
+    );
+    let make_corrupt_db = |live_count_override: i64| -> Connection {
+        let mut db = Connection::open_in_memory().unwrap();
+        PackedVectorStore::init_test_schema(&db, 4, 8, QuantMode::Bin1Sq8F32).unwrap();
+        let v1 = [1.0f32, 0.0, 0.0, 0.0];
+        let v2 = [0.0f32, 1.0, 0.0, 0.0];
+        let v3 = [0.0f32, 0.0, 1.0, 0.0];
+        {
+            let mut tx = db.transaction().unwrap();
+            PackedVectorStore::upsert_batch(
+                &mut tx,
+                "s",
+                "note",
+                &[
+                    s20_packed_item_with_attr(1, &v1, &[("k", "1")]),
+                    s20_packed_item_with_attr(2, &v2, &[("k", "2")]),
+                    s20_packed_item_with_attr(3, &v3, &[("k", "3")]),
+                ],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        db.execute("UPDATE _fathomdb_vector_chunks SET live_count = ?1", [live_count_override])
+            .unwrap();
+        db
+    };
+
+    // 1. upsert_batch_with_source_type_on_conn (chunk append)
+    {
+        let db = make_corrupt_db(2);
+        let before = s20_snapshot_packed_tables(&db);
+        let v4 = [0.0f32, 0.0, 0.0, 1.0];
+        let err = PackedVectorStore::upsert_batch_with_source_type_on_conn(
+            &db,
+            "s",
+            "note",
+            "article",
+            &[s20_packed_item_with_attr(4, &v4, &[("k", "4")])],
+        )
+        .expect_err("upsert append must reject active_mask popcount != live_count");
+        assert!(matches!(err, PackedVecError::CorruptChunk { .. }));
+        assert_eq!(s20_snapshot_packed_tables(&db), before);
+    }
+
+    // 2. compact_dead_chunks_on_conn (with live_count = 1, row_count = 3 -> looks >= 50% dead, but popcount = 3)
+    {
+        let db = make_corrupt_db(1);
+        let before = s20_snapshot_packed_tables(&db);
+        let err = PackedVectorStore::compact_dead_chunks_on_conn(&db, 1, 2, None)
+            .expect_err("compact_dead_chunks must reject active_mask popcount != live_count");
+        assert!(matches!(err, PackedVecError::CorruptChunk { .. }));
+        assert_eq!(s20_snapshot_packed_tables(&db), before);
+    }
+
+    // 3. update_eligibility_for_rowid_on_conn
+    {
+        let db = make_corrupt_db(2);
+        let before = s20_snapshot_packed_tables(&db);
+        let err = PackedVectorStore::update_eligibility_for_rowid_on_conn(&db, 1, 1, 10, 20)
+            .expect_err("update_eligibility must reject active_mask popcount != live_count");
+        assert!(matches!(err, PackedVecError::CorruptChunk { .. }));
+        assert_eq!(s20_snapshot_packed_tables(&db), before);
+    }
+
+    // 4. update_attrs_for_rowid_on_conn
+    {
+        let db = make_corrupt_db(2);
+        let before = s20_snapshot_packed_tables(&db);
+        let err = PackedVectorStore::update_attrs_for_rowid_on_conn(&db, 1, &[("k", "updated")])
+            .expect_err("update_attrs must reject active_mask popcount != live_count");
+        assert!(matches!(err, PackedVecError::CorruptChunk { .. }));
+        assert_eq!(s20_snapshot_packed_tables(&db), before);
+    }
+
+    // 5. requantize_bins_with_mean_on_conn
+    {
+        let db = make_corrupt_db(2);
+        let before = s20_snapshot_packed_tables(&db);
+        let mean = [0.25f32; 4];
+        let err = PackedVectorStore::requantize_bins_with_mean_on_conn(&db, Some(&mean))
+            .expect_err("requantize_bins must reject active_mask popcount != live_count");
+        assert!(matches!(err, PackedVecError::CorruptChunk { .. }));
+        assert_eq!(s20_snapshot_packed_tables(&db), before);
+    }
+}

@@ -167,8 +167,8 @@ class ParityValidatorTests(unittest.TestCase):
         ) as handle:
             companion = json.load(handle)
         checker.validate_contract(signed, companion)
-        self.assertEqual(len(signed["allowlist"]), 107)
-        self.assertEqual(len(checker.live_canonical_ids(companion)), 64)
+        self.assertEqual(len(signed["allowlist"]), 109)
+        self.assertEqual(len(checker.live_canonical_ids(companion)), 65)
         rows = {row["id"]: row for row in companion["operations"]}
         self.assertEqual(
             rows["engine.open_readonly"],
@@ -179,6 +179,17 @@ class ParityValidatorTests(unittest.TestCase):
                 "python": endpoint("engine_static", "open_readonly"),
                 "typescript": endpoint("engine_static", "openReadonly"),
                 "rust": endpoint("engine_static", "open_readonly"),
+            },
+        )
+        self.assertEqual(
+            rows["engine.metrics_snapshot"],
+            {
+                "id": "engine.metrics_snapshot",
+                "state": "live",
+                "signed_members": ["metrics_snapshot", "metricsSnapshot"],
+                "python": endpoint("engine_instance", "metrics_snapshot"),
+                "typescript": endpoint("engine_instance", "metricsSnapshot"),
+                "rust": endpoint("engine_instance", "metrics_snapshot"),
             },
         )
         for snake, camel in (
@@ -386,8 +397,9 @@ class RustSdkObserverTests(unittest.TestCase):
             checker.validate_observed(companion, "rust", observed),
             checker.live_canonical_ids(companion),
         )
-        self.assertEqual(len(observed), 64)
+        self.assertEqual(len(observed), 65)
         self.assertIn("engine_static:open_readonly", observed)
+        self.assertIn("engine_instance:metrics_snapshot", observed)
         self.assertIn("package:pack_evidence", observed)
         self.assertIn("package:map_ce_winner_to_evidence", observed)
 

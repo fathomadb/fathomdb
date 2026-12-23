@@ -22,7 +22,7 @@ shapes, and error categories are owned by [`dev/interfaces/contracts/`](README.m
   [Errors](contracts/errors.md)
 
 For the high-level application SDK crate (`fathomdb-sdk`, peer of Python and
-TypeScript across all `65` governed operations), see [`rust-sdk.md`](rust-sdk.md).
+TypeScript across all `66` governed operations), see [`rust-sdk.md`](rust-sdk.md).
 
 ## 1. Governed-surface contract (`AC-074`)
 
@@ -31,11 +31,14 @@ Python/TypeScript verb set. Three load-bearing properties hold (enforced by
 `src/rust/crates/fathomdb/tests/governed_surface.rs`, `tests/reexports.rs`, and
 byte-frozen `tests/no_recovery_surface.rs`):
 
-1. **Positive allowlist (`GOVERNED_SURFACE_ALLOWLIST`, `68` types):** The facade
-   re-exports the 68 compile-time-pinned governed types (`Engine`,
+1. **Positive allowlist (`GOVERNED_SURFACE_ALLOWLIST`, `76` types):** The facade
+   re-exports the 76 compile-time-pinned governed types (`Engine`,
    `OpenedEngine`, `OpenReport`, `BackupReport`, `CompactReport`,
    `EngineStatus`, `WalReplicationMode`, `MetricsSnapshot`, `HistogramSnapshot`,
-   `QueryTimings`, `GraphFrontierStats`, `ModelDeviceState`, `WriteReceipt`,
+   `QueryTimings`, `GraphFrontierStats`, `ModelDeviceState`, `CatalogV1`,
+   `CatalogBoundsV1`, `CatalogKindCountV1`, `CatalogPropertyKeyV1`,
+   `CatalogCollectionEntryV1`, `CatalogProjectionEntryV1`,
+   `CatalogEmbedderSummaryV1`, `CatalogNamespaceCountsV1`, `WriteReceipt`,
    `SearchResult`, `PreparedWrite`,
    `EngineError`, `EngineOpenError`, `CorruptionDetail`, `CorruptionKind`,
    `CorruptionLocator`, `OpenStage`, `RecoveryHint`, `SoftFallback`,
@@ -228,3 +231,26 @@ and keeps the `50`-class error taxonomy and `SCHEMA_VERSION = 41` unchanged:
 - **Static-only zero-echo `WriteValidation`:** `EngineError::WriteValidation { field: Option<&'static str>, reason: &'static str }`
   replaces the unit variant while echoing zero caller-supplied values
   ([`contracts/errors.md`](contracts/errors.md#3-programmatic-error-classification--zero-echo-writevalidationerror-0839-adr-110)).
+
+## Governed `read.catalog()` & `F3` `PropertyPredicate` delta (0.8.39)
+
+[`ADR-0.8.39 #112`](../adr/ADR-0.8.39-governed-read-catalog.md) and
+[`ADR-0.8.39 #111`](../adr/ADR-0.8.39-f3-property-predicate-in-and-bounded-or.md)
+(`seq-456`) advance the curated facade allowlist (`68 -> 76` types) and governed
+SDK operation census (`65 -> 66` ops / `109 -> 110` allowlist members) while
+keeping the `50`-class error taxonomy, `core`/`runtime_controls`/`recovery_denylist`,
+and `SCHEMA_VERSION = 41` unchanged:
+
+- **Governed `Engine::read_catalog(&self) -> Result<CatalogV1, EngineError>`:**
+  Re-exports the `8` `#[non_exhaustive]` catalog DTOs (`CatalogV1`,
+  `CatalogBoundsV1`, `CatalogKindCountV1`, `CatalogPropertyKeyV1`,
+  `CatalogCollectionEntryV1`, `CatalogProjectionEntryV1`,
+  `CatalogEmbedderSummaryV1`, `CatalogNamespaceCountsV1`), executing on one
+  `DEFERRED` reader snapshot compatible with `Engine::open_readonly` under
+  `CatalogBudget` bounds and `D01` `ScopePolicy` nondisclosure
+  ([`contracts/search-filter.md`](contracts/search-filter.md#10-governed-readcatalog-store-introspection-0839)).
+- **Closed 4-variant `PropertyPredicate` enum (zero compat shims):** Replaces
+  the pre-1.0 struct with `PropertyPredicate::{Compare { key, op, value }, In { key, values }, And(Vec<PropertyPredicate>), Or(Vec<PropertyPredicate>)}`
+  and constructors `PropertyPredicate::{compare, in_list, and, or}` (adding `0`
+  governed verbs; [`contracts/search-filter.md`](contracts/search-filter.md#9-f3-expanded-propertypredicate-in--bounded-andor-0839),
+  [`wire.md`](wire.md)).

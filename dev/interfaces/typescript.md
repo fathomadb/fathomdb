@@ -11,7 +11,7 @@ status: locked
 
 Authoritative contract for the TypeScript / Node.js `fathomdb` package
 (`src/ts/src/` + napi-rs native addon `src/rust/crates/fathomdb-napi`) covering
-all **`65` live governed operations**
+all **`66` live governed operations**
 ([`docs/generated/sdk-operation-map.md`](../../docs/generated/sdk-operation-map.md)).
 
 Shared operation semantics, defaults, validation rules, and error categories are
@@ -38,7 +38,7 @@ owned by [`dev/interfaces/contracts/`](README.md):
   optional platform package (`fathomdb-linux-x64-gnu`, `fathomdb-linux-arm64-gnu`,
   `fathomdb-darwin-x64`, `fathomdb-darwin-arm64`, `fathomdb-win32-x64-msvc`);
   unsupported hosts throw `UnsupportedPlatformError`.
-- **Parity pins:** `src/ts/tests/sdk-surface-parity.test.ts` (`65/65` governed
+- **Parity pins:** `src/ts/tests/sdk-surface-parity.test.ts` (`66/66` governed
   ops, `ENGINE_NON_COMMAND`, `PACKAGE_NON_COMMAND`), `src/ts/tests/surface.test.ts`,
   and `scripts/check-sdk-surface-parity.py` enforce exact contract parity.
 
@@ -268,3 +268,36 @@ error classes unchanged:
     `undefined` `timeoutMs` to `0` ms while rejecting `null`, non-number,
     non-integer, negative, or `> 0xffff_ffff` values with `TypeError` /
     `RangeError` (matching `compact(maxPages?: number)`).
+
+## Governed `read.catalog()` & `F3` `PropertyPredicate` delta (0.8.39)
+
+[`ADR-0.8.39 #112`](../adr/ADR-0.8.39-governed-read-catalog.md) and
+[`ADR-0.8.39 #111`](../adr/ADR-0.8.39-f3-property-predicate-in-and-bounded-or.md)
+(`seq-456`) advance the shared live governed operation census (`65 -> 66`) while
+keeping the `50` shared error classes unchanged:
+
+- **Single-spelling `read.catalog(engine: Engine): Promise<CatalogV1>`:**
+  Executes off the event loop on one `DEFERRED` reader transaction
+  (`openReadonly`-compatible;
+  [`contracts/search-filter.md`](contracts/search-filter.md#10-governed-readcatalog-store-introspection-0839)).
+  Exports `camelCase` DTO interfaces `CatalogV1`, `CatalogBoundsV1`,
+  `CatalogKindCountV1`, `CatalogPropertyKeyV1`, `CatalogCollectionEntryV1`,
+  `CatalogProjectionEntryV1`, `CatalogEmbedderSummaryV1`, and
+  `CatalogNamespaceCountsV1`. Bounded count/cap fields use IEEE-754 safe JS
+  `number` values (matching `VisibilityStateV1`, strictly `<= 2_097_152` bytes
+  or `100_000` rows, well below `Number.MAX_SAFE_INTEGER`).
+- **`F3` `PropertyPredicate` interfaces (`0` new verbs):** Retains existing
+  `PropertyPredicate` for scalar comparisons and adds
+  `PropertyInPredicate { key: string; op: "in"; values: PropertyValue[] }`,
+  `PropertyAndGroup { op: "and"; predicates: PropertyPredicateExpr[] }`,
+  `PropertyOrGroup { op: "or"; predicates: PropertyPredicateExpr[] }`, and union
+  `PropertyPredicateExpr` across `SearchFilter`, unified `Filter`, `read.list`,
+  `read.canonicalPage`, and `graph.expand`
+  ([`contracts/search-filter.md`](contracts/search-filter.md#9-f3-expanded-propertypredicate-in--bounded-andor-0839)).
+  - **`-0` homogeneity caveat:** Because `encodePropertyScalar` encodes
+    `Object.is(value, -0)` as `float` (`0`) whereas safe JS integers (`0`, `1`)
+    encode as `int`, mixing `-0` and `0` in one `in` list fails homogeneity as
+    mixed `float`/`int`. Callers targeting `Int` pass uniform integers or
+    `bigint`; callers targeting `Float` do not mix bare integer literals with
+    `-0` or fractional floats (once validated as `Float`, `-0.0` normalizes to
+    `+0.0`).

@@ -25,6 +25,7 @@
   "_slice60_batch_erase_sources_signature": "Owner authorized 0.8.36 batch source erasure verb erase_sources/eraseSources (Engine.erase_sources in Rust/Python, Engine.eraseSources in TypeScript) reusing existing ExciseReport/EraseReport so multi-source cohorts retire in one logical-delete transaction and one at-rest FTS5 sanitation + WAL-truncation pass within MAX_TARGET_CURSORS. Core membership, runtime controls, and the five-name recovery denylist are unchanged.",
   "_slice30_open_readonly_signature": "Owner pre-authorized 0.8.38 HITL Gate 1 (seq-447; ADR-0.8.38 #108): adds explicit cross-process read-only open constructor Engine.open_readonly/Engine.openReadonly across Rust, Rust SDK, Python, and TypeScript alongside non-command Engine.is_readonly/isReadonly state accessor and EngineError::ReadOnly/ReadOnlyError (49 -> 50 shared error classes). Live operations 63 -> 64; signed allowlist members 105 -> 107; core (5), runtime controls (2), and recovery denylist (5) unchanged.",
   "_slice30_observability_signature": "Owner pre-authorized 0.8.39 HITL Gate 1 (seq-456; ADR-0.8.39 #110): adds pull-first governed observability read Engine.metrics_snapshot/Engine.metricsSnapshot across Rust, Rust SDK, Python, and TypeScript (composing SQLite-lock-free Engine.status() with lock-free atomic counters, fixed 24-bucket microsecond histograms, D01-redacted storage/projection/erasure gauges, and cached model/GPU/tegra-pool gauges), alongside non-command CounterSnapshot.errors_by_code 3-SDK parity, opt-in QueryTrace.timings_ms + GraphFrontierStats, ErrorCategory + is_retryable() classification, static-only zero-echo WriteValidationError, and SDK resource-management polish (py.typed, Python Engine.__enter__/__exit__, TypeScript Symbol.asyncDispose + optional drain timeout). Live operations 64 -> 65; signed allowlist members 107 -> 109; core (5), runtime controls (2), recovery denylist (5), and shared error classes (50) unchanged.",
+  "_slice40_read_catalog_signature": "Owner pre-authorized 0.8.39 HITL Gate 1 (seq-456; ADR-0.8.39 #112): adds single-spelling governed store-introspection read read.catalog across Rust (Engine::read_catalog / fathomdb-sdk read::catalog), Python (read.catalog), and TypeScript (read.catalog), executing on one DEFERRED reader transaction compatible with Engine::open_readonly with Inspector CatalogBudget bounds (200 items/section, 100,000 row scans, 2 MiB byte budget, 4,096 B name preview, 25 s deadline), truthful completeness flags, D01 ScopePolicy nondisclosure, and MCP orient adoption clearing kinds/counts from not_in_this_release (leaving only verdict). Companion ADR-0.8.39 #111 (F3 PropertyPredicate in membership + bounded AND/OR groups, encode-only FrozenReadContextV1 0x50 0x02 framing, and fdbgev1. tag-4 canonical bytes) adds 0 governed verbs. Live operations 65 -> 66; signed allowlist members 109 -> 110; core (5), runtime controls (2), recovery denylist (5), and shared error classes (50) unchanged.",
   "allowlist": [
     "Engine.open",
     "admin.configure",
@@ -134,7 +135,8 @@
     "Engine.open_readonly",
     "Engine.openReadonly",
     "metrics_snapshot",
-    "metricsSnapshot"
+    "metricsSnapshot",
+    "read.catalog"
   ],
   "core": [
     "Engine.open",

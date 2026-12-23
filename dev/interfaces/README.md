@@ -8,8 +8,8 @@ status: ACTIVE
 
 # Interface Contracts
 
-Canonical internal contracts for the `0.8.39` Slice `30` baseline (Schema `41`, `65` live
-governed SDK operations / `109` allowlist members, `50` shared error classes =
+Canonical internal contracts for the `0.8.39` Slice `40` baseline (Schema `41`, `66` live
+governed SDK operations / `110` allowlist members, `50` shared error classes =
 `1` base + `49` leaf, `21` CLI doctor verbs).
 Shared semantics live once under [`contracts/`](contracts/open-config.md);
 language files carry only per-language spelling, type mapping, and runtime
@@ -28,7 +28,7 @@ loud warnings by `scripts/check-dev-hygiene.sh`.
 | [`contracts/open-config.md`](contracts/open-config.md) | Schema 41 open boundary, `open_readonly` / `is_readonly`, `create_if_missing`, opt-in `migrate`/`migrate_backup_dir` (`< 41` CLI-only), `EngineConfig`, `ScopePolicy`, `SyncMode`, built-in embedder/CUDA admission, `OpenReport`, `release_models`, `visibility_state` | [`engine.md`](../design/engine.md), [`embedder.md`](../design/embedder.md), [`ADR-0.8.34 #104`](../adr/ADR-0.8.34-standing-migration-and-day2-maintenance.md), [`ADR-0.8.36 #105`](../adr/ADR-0.8.36-path-a-vector-storage.md), [`ADR-0.8.38 #108`](../adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md) |
 | [`contracts/write-actuate.md`](contracts/write-actuate.md) | `PreparedWrite`, `write_with_options` bulk mode, `actuate`, `put_latest_state`, inline properties, validity windows, provenance, dependencies, closure, extractor/consolidator | [`actuation.md`](../design/actuation.md), [`op-store.md`](../design/op-store.md), [`ADR-0.8.32 #100`](../adr/ADR-0.8.32-caller-scope-isolation.md) |
 | [`contracts/projections.md`](contracts/projections.md) | `ProjectionSpec`, `ProjectionRole`, `ProjectionDelta`, `configure_projections`, nested-source projections, `DenseReadiness`, generation/status reads, `search_projected_text` | [`projections.md`](../design/projections.md), [`recovery.md`](../design/recovery.md#projection-generation) |
-| [`contracts/search-filter.md`](contracts/search-filter.md) | `search`, `search_text_only`, `Filter`/`Predicate`, `read.*`, `ReadView`, `1..=100` limits, `SearchResult`, EP-17 snippets, stop words, `pack_context`, stored-head coverage, `SearchHints` | [`retrieval.md`](../design/retrieval.md), [`rust-vec-path-a-design.md`](../design/rust-vec-path-a-design.md) |
+| [`contracts/search-filter.md`](contracts/search-filter.md) | `search`, `search_text_only`, `Filter`/`Predicate` (incl. `F3` `in` + bounded `and`/`or`), `read.*` (incl. `read.catalog`), `ReadView`, `1..=100` limits, `SearchResult`, EP-17 snippets, stop words, `pack_context`, stored-head coverage, `SearchHints` | [`retrieval.md`](../design/retrieval.md), [`rust-vec-path-a-design.md`](../design/rust-vec-path-a-design.md), [`ADR-0.8.39 #111`](../adr/ADR-0.8.39-f3-property-predicate-in-and-bounded-or.md), [`ADR-0.8.39 #112`](../adr/ADR-0.8.39-governed-read-catalog.md) |
 | [`contracts/graph-evidence.md`](contracts/graph-evidence.md) | `graph.{expand,neighbors,search_expand}`, strict endpoint integrity, traversal predicates, fused seeding, `as_of` graph reconstruction, `freeze_read_context`, `search_frozen`, additive stability, evidence resolution, `GraphArm` | [`retrieval.md`](../design/retrieval.md), [`ADR-0.8.32 #103`](../adr/ADR-0.8.32-frozen-read-additive-stability-and-evidence-eligibility.md) |
 | [`contracts/erasure-maintenance.md`](contracts/erasure-maintenance.md) | Public recovery-name-free posture, `purge`, `erase_source`, `erase_sources`, purge lineage, `queue_physical_erasure`, `physical_erasure_{policy,status}`, `withdraw_queued_erasure`, `begin_erasure_maintenance` | [`explicit-maintenance-erasure/contract.md`](../design/explicit-maintenance-erasure/contract.md), [`lifecycle.md`](../design/lifecycle.md) |
 | [`contracts/errors.md`](contracts/errors.md) | `50` shared error classes (`1` base + `49` leaf), `EngineOpenError`/`EngineError` categories, SDK `ErrorKind`, vector/scope/endpoint/maintenance/readonly mappings | [`errors.md`](../design/errors.md), [`ADR-0.6.0-error-taxonomy.md`](../adr/ADR-0.6.0-error-taxonomy.md) |
@@ -37,7 +37,7 @@ loud warnings by `scripts/check-dev-hygiene.sh`.
 
 | Surface | File | Role |
 | --- | --- | --- |
-| Rust facade (`fathomdb`) | [`rust.md`](rust.md) | Governed allowlist (`68` types), `operator` feature (`53` types + `15` functions), `#[non_exhaustive]`, CUDA/open error shapes |
+| Rust facade (`fathomdb`) | [`rust.md`](rust.md) | Governed allowlist (`76` types), `operator` feature (`53` types + `15` functions), `#[non_exhaustive]`, CUDA/open error shapes |
 | Rust SDK (`fathomdb-sdk`) | [`rust-sdk.md`](rust-sdk.md) | `ADR-0.8.27` peer SDK boundary, `snake_case`/sync/`Default` options, `read`/`graph`/`admin` modules, features |
 | Python SDK (`fathomdb`) | [`python.md`](python.md) | GIL/blocking rules, `TypedDict`/`@dataclass`, `.pyi` stub, `default-embedder` & `test-hooks` boundary |
 | TypeScript SDK (`fathomdb`) | [`typescript.md`](typescript.md) | Async Promise API, `camelCase`, `FathomDbError.code`, `bigint` 64-bit integers, `default-embedder` & `test-hooks` |

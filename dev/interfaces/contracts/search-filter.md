@@ -1,8 +1,8 @@
 ---
 title: Search, Filtering, Read Namespace & Context Contract
-date: 2026-12-13
-target_release: 0.8.37
-desc: Cross-language contract for search, search_text_only, Filter/Predicate, read.*, ReadView, limits, snippets, stop words, pack_context, stored-head coverage, and hints
+date: 2026-12-23
+target_release: 0.8.39
+desc: Cross-language contract for search, search_text_only, Filter/Predicate (including F3 in and bounded AND/OR), read.* (including read.catalog), ReadView, limits, snippets, stop words, pack_context, stored-head coverage, and hints
 blast_radius: fathomdb-query; fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-mcp
 status: locked
 ---
@@ -10,11 +10,13 @@ status: locked
 # Search, Filtering, Read Namespace & Context Contract
 
 Cross-language contract for `engine.search`, `engine.search_text_only`,
-`engine.embed`, `read.{get,get_many,list,collection,mutations,canonical_page,operational_state,operational_state_page,operational_collections,operational_collection,crossed_boundary_since}`,
+`engine.embed`, `read.{get,get_many,list,collection,mutations,canonical_page,operational_state,operational_state_page,operational_collections,operational_collection,crossed_boundary_since,catalog}`,
 and stateless helpers (`rerank`, `pack_context`, `encode_round_body`,
 `decode_round_body`, `context_item_from_hit`, `snippet_for`, `search_hints`).
-Design authority: [`retrieval.md`](../../design/retrieval.md) and
-[`rust-vec-path-a-design.md`](../../design/rust-vec-path-a-design.md).
+Design authority: [`retrieval.md`](../../design/retrieval.md),
+[`rust-vec-path-a-design.md`](../../design/rust-vec-path-a-design.md),
+[`ADR-0.8.39 #111`](../../adr/ADR-0.8.39-f3-property-predicate-in-and-bounded-or.md),
+and [`ADR-0.8.39 #112`](../../adr/ADR-0.8.39-governed-read-catalog.md).
 
 ## 1. Ranked search & result limits
 
@@ -49,8 +51,9 @@ Design authority: [`retrieval.md`](../../design/retrieval.md) and
   `created_after` (inclusive epoch seconds against stored projection creation
   time), `attributes: [(ProjectionName, CanonicalText)]` (AND of existential
   equality predicates on `Filterable` node projections; non-empty `attributes`
-  excludes edge hits), and `property_predicates` (flat typed inline-property
-  comparisons `eq | ne | lt | lte | gt | gte`).
+  excludes edge hits), and `property_predicates` (closed `F3` typed
+  inline-property predicates: scalar comparisons `eq | ne | lt | lte | gt | gte`,
+  non-empty homogeneous `in` membership, and bounded `and`/`or` groups; §9).
 - **Unified `Filter` / `Predicate`:** Closed six-variant grammar (`SourceType`,
   `Kind`, `CreatedAfter`, `Status`, `Json`, `Property(PropertyPredicate)`)
   across Rust, Python (`fathomdb.filter.Property`), and TypeScript
@@ -59,9 +62,10 @@ Design authority: [`retrieval.md`](../../design/retrieval.md) and
   reverse, preserving `property_predicates`); converting a `SearchFilter`
   carrying `attributes` to `Filter` or lowering an unsupported `Json` term
   fails with `InvalidFilter`. Under default active `ReadView`, `read.list` and
-  `read.canonical_page` drive selective `property_predicates` (`eq`, ranges)
-  directly from the `canonical_property_values_{text,num,bool}_idx` covering
-  indexes rather than scanning `canonical_nodes`.
+  `read.canonical_page` drive selective `property_predicates` (`eq`, `in`, and
+  ranges — using `driver_is_eq = false` on `canonical_page` for `in`) directly
+  from the `canonical_property_values_{text,num,bool}_idx` covering indexes
+  rather than scanning `canonical_nodes`.
 - **`ReadView`:** Carries `valid_as_of` (optional epoch seconds; default now),
   `include_superseded` (default `false`), `include_inactive` (default `false`),
   and `include_out_of_window` (default `false`). Independent flags widen only
@@ -102,6 +106,9 @@ Design authority: [`retrieval.md`](../../design/retrieval.md) and
 - **Frozen pagination:** `read.canonical_page` and `read.operational_state_page`
   take `PageRequestV1 { schemaVersion: 1, limit, cursor? }` and return
   `PageV1<T>` with opaque HMAC-authenticated cursors (`<= 2 KiB`, `FDB_PAGE`).
+- **Store introspection (`0.8.39`):** `read.catalog(engine)` returns a bounded,
+  snapshot-consistent, `D01` `ScopePolicy`-nondisclosing `CatalogV1` overview
+  on one `DEFERRED` reader transaction (`open_readonly`-compatible; §10).
 - **Stored mapped-head coverage (`0.8.29`):** Reports exact stored UTF-8 head
   coverage across mapped vector rows (`records`, `known_records`,
   `unknown_records`, `truncated_known_records`, `known_body_bytes`,
@@ -307,3 +314,107 @@ Direct lexical routes (`search_text_only`, `search_projected_text`) and
   queries (`rerank_depth == 0`) are ML-free; explicit CE (`rerank_depth > 0` /
   `ce_windows`) uses `query` text and may load the reranker without loading an
   embedder.
+
+## 9. `F3` expanded `PropertyPredicate` (`in` + bounded `and`/`or`) (0.8.39)
+
+Authority: [`ADR-0.8.39 #111`](../../adr/ADR-0.8.39-f3-property-predicate-in-and-bounded-or.md)
+(`seq-456`). Extends `PropertyPredicate` with zero DDL (`SCHEMA_VERSION = 41`)
+and zero new governed operations across Rust, Python, and TypeScript.
+`fathomdb-mcp` `search` and `expand` intentionally do **not** expose
+`property_predicates` in `0.8.39` (continuing to fail closed with
+`invalid_request/unknown_argument`).
+
+- **Closed four-form grammar:**
+  - `Compare`: scalar comparison leaf (`eq | ne | lt | lte | gt | gte`; ordering
+    ops invalid on `Bool`).
+  - `In`: closed non-empty homogeneous scalar membership test (`String | Int |
+    Float | Bool`; mixed types and empty lists fail closed).
+  - `And` / `Or`: non-empty bounded conjunctive and disjunctive groups over
+    nested `PropertyPredicate` expressions.
+- **Hard structural bounds (all fail closed; never silently clamped):**
+  - `MAX_IN_LIST_CARDINALITY = 64` raw items per `In` node (checked **before**
+    deduplication).
+  - `MAX_PREDICATE_DEPTH = 2` (top-level implicit AND list = depth `0`; each
+    entered `And`/`Or` increments depth by `1`; depth `>= 3` fails closed).
+  - `MAX_OR_BRANCHES = MAX_GROUP_BRANCHES = 8` raw branches per `Or` or `And`
+    group (checked before deduplication).
+  - `MAX_TOTAL_PREDICATE_TERMS = 64` total leaf (`Compare` + `In`) terms across
+    one filter expression (unified across `search`, `read.*`,
+    `FrozenReadContextV1`, and `graph.expand`).
+  - `MAX_TOTAL_PREDICATE_BIND_VALUES = 512` total raw scalar bind values (`1`
+    per `Compare`, `values.len()` per `In`) across one filter expression.
+  - Existing scalar guards apply to every key/value (non-empty keys, no `\0` or
+    `\x1e`, finite floats, `-0.0` normalized to `+0.0`). `In` sets deduplicate
+    and sort canonically (`String` UTF-8 bytes, `Int` `i64::cmp`, `Float`
+    `f64::total_cmp`, `Bool` `false < true`); sibling nodes in `And`, `Or`, and
+    top-level implicit AND deduplicate and sort canonically when encoded into
+    `FrozenReadContextV1` (`0x50 0x02`) and `fdbgev1.` tag `4` ([`wire.md`](../wire.md)).
+- **Per-surface error mapping:** Query-time filters fail with `InvalidFilter`;
+  `FrozenReadContextV1` validates the predicate tree before encoding and maps
+  violations to `FrozenReadError(ContextInvalid, "/eligibility/propertyPredicates")`
+  (`> 64 KiB` encoded context bytes maps to `"/eligibility"`); `graph.expand`
+  maps violations to `GraphExpansionErrorV1` (`GraphEdgePredicatesInvalid` /
+  `GraphTargetPredicatesInvalid` / `GraphContextInvalid`) with nested RFC 6901
+  `fieldPath`s; `grouped_v1` (`collapse`) retains its `16,384 B` / `49,152 B`
+  working ceilings and fails closed with `InvalidArgument` for oversized trees.
+- **Path A pushdown vs. SQL preselection & query coverage:** Only `Compare`
+  (`Eq | Ne` over `String | Bool`) and homogeneous `String | Bool` `In` push
+  down into `_fathomdb_vector_chunk_attrs` (`InSet` with compile-time
+  intersection). Any `Int`/`Float` leaf, range op, `And`/`Or` group, or relaxed
+  `ReadView` routes through SQLite `canonical_property_values_*` preselection or
+  inline JSON evaluation, preventing Schema `41`'s `Int`/`Float`/`missing` `""`
+  sentinel collision. All compiled SQL uses `?N` positional binds across
+  `search` (ordinary, frozen, evidence, text-only, projected-text), `read.list`,
+  `read.canonical_page`, `graph.expand`, and `collapse`. Artifact-scoped
+  `property_predicates` (including `In`/`And`/`Or`) clear atomically on source
+  re-authorization in ranked and graph evidence resolution.
+
+## 10. Governed `read.catalog()` store introspection (0.8.39)
+
+Authority: [`ADR-0.8.39 #112`](../../adr/ADR-0.8.39-governed-read-catalog.md)
+(`seq-456`). Adds single shared governed operation `read.catalog` (`65 -> 66`
+live ops / `109 -> 110` allowlist members) taking `engine` alone and evaluating
+canonical records under `ReadView::default()` with zero DDL (`SCHEMA_VERSION = 41`).
+
+- **Execution & `open_readonly` compatibility:** Executes on a single `DEFERRED`
+  reader transaction through `ReaderWorkerPool` so every section reads one
+  consistent WAL snapshot. Acquires zero writer locks, emits zero writes, makes
+  zero CUDA calls, and succeeds identically on `Engine::open_readonly` handles.
+- **Hard `CatalogBudget` bounds & truthful flags:**
+  - `section_item_cap = 200` (`LIMIT 201` probe queries; row `201` sets that
+    section's `*_complete = false` and `exact = false`).
+  - `row_scan_cap = 100_000` cumulative rows across `canonical_nodes`,
+    `canonical_edges`, `operational_state`, and `operational_mutations` via
+    bounded row-by-row scans (never unbounded SQL `GROUP BY`).
+  - `response_byte_cap = 2_097_152` (`2 MiB`, `reserved_envelope_bytes = 65_536`).
+  - `name_preview_bytes = 4_096` UTF-8-boundary-safe prefix truncation (sets
+    `name_complete = false`, section `*_complete = false`, `exact = false`).
+  - `work_deadline_ms = 25_000` (`25 s`, checked per row; sets
+    `time_capped = true`, interrupted section `*_complete = false`,
+    `exact = false`).
+- **`CatalogV1` payload & `D01` `ScopePolicy` nondisclosure:** Returns `CatalogV1`
+  (`schema_version = 1`, `db_schema_version = 41`, `exact`, `time_capped`,
+  `collections_complete`, `projections_complete`, `kinds_complete`,
+  `edge_kinds_complete`, `property_keys_complete`,
+  `operational_groups_complete`, `bounds: CatalogBoundsV1`,
+  `kinds: Vec<CatalogKindCountV1>`, `edge_kinds: Vec<CatalogKindCountV1>`,
+  `property_keys: Vec<CatalogPropertyKeyV1>`,
+  `operational_collections: Vec<CatalogCollectionEntryV1>`,
+  `projections: Vec<CatalogProjectionEntryV1>`,
+  `embedder: CatalogEmbedderSummaryV1`,
+  `namespace_counts: CatalogNamespaceCountsV1`).
+  - `canonical_nodes` and `canonical_edges` scans enforce caller `ScopePredicate`,
+    `ReadView::default()`, and dependency eligibility; unauthorized, inactive,
+    superseded, out-of-window, or dependency-blocked rows contribute zero kinds
+    and zero counts.
+  - `operational_state` and `operational_mutations` scans enforce caller
+    `ScopePredicate` and exclude `erasure_pending_redaction`,
+    `excise_source_audit`, and `excise_record_audit` (those entries report
+    `payload_available = false`, `scoped_entry_count = None`, `count_exact = true`
+    and consume zero `bounds.examined` or namespace counts). No cross-scope
+    summary map is exposed.
+  - `property_keys`, `projections` (with store-level `dense_readiness` matching
+    `read.projection_status()`), and `operational_collections` expose store-level
+    declared metadata only; `embedder` exposes runtime availability and `'default'`
+    profile metadata (`profile_name`, `profile_revision`, `dimension`,
+    `quant_mode`) without filesystem paths, secrets, `model_blob`, or `mean_vec`.

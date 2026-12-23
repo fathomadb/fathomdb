@@ -11,7 +11,7 @@ status: locked
 
 Authoritative contract for the Python `fathomdb` package (`src/python/fathomdb`
 and the PyO3 native extension `fathomdb._fathomdb` from `src/rust/crates/fathomdb-py`)
-covering all **`65` live governed operations**
+covering all **`66` live governed operations**
 ([`docs/generated/sdk-operation-map.md`](../../docs/generated/sdk-operation-map.md)).
 
 Shared operation semantics, defaults, validation rules, and error categories are
@@ -264,3 +264,30 @@ classes unchanged:
 - **SDK polish:** Ships 0-byte PEP 561 `fathomdb/py.typed` inside built wheels
   and installed packages, plus `Engine.__enter__` / `__exit__` matching
   `ErasureMaintenance` with Python 3.10 forward-reference typing (`"Engine"`).
+
+## Governed `read.catalog()` & `F3` `PropertyPredicate` delta (0.8.39)
+
+[`ADR-0.8.39 #112`](../adr/ADR-0.8.39-governed-read-catalog.md) and
+[`ADR-0.8.39 #111`](../adr/ADR-0.8.39-f3-property-predicate-in-and-bounded-or.md)
+(`seq-456`) advance the shared live governed operation census (`65 -> 66`) while
+keeping the `50` shared error classes unchanged:
+
+- **Single-spelling `read.catalog(engine: Engine) -> CatalogV1`:** Synchronous,
+  GIL-releasing governed store-introspection read executing on one `DEFERRED`
+  reader transaction (`open_readonly`-compatible;
+  [`contracts/search-filter.md`](contracts/search-filter.md#10-governed-readcatalog-store-introspection-0839)).
+  Exports frozen dataclasses `CatalogV1`, `CatalogBoundsV1`,
+  `CatalogKindCountV1`, `CatalogPropertyKeyV1`, `CatalogCollectionEntryV1`,
+  `CatalogProjectionEntryV1`, `CatalogEmbedderSummaryV1`, and
+  `CatalogNamespaceCountsV1` from `fathomdb` and `fathomdb.types` (`.pyi` stub
+  additions tracked via `slice40_s40_catalog_and_f3_deltas` in
+  `src/python/tests/python_surface_additions.json`).
+- **`F3` `PropertyPredicate` dataclasses (`0` new verbs):** Retains existing
+  `PropertyPredicate(key, op, value)` for scalar comparisons and adds frozen
+  dataclasses `PropertyInPredicate(key, values, op="in")`,
+  `PropertyAndGroup(predicates, op="and")`, `PropertyOrGroup(predicates, op="or")`,
+  plus union alias `PropertyPredicateExpr` re-exported from `fathomdb` and
+  `fathomdb.types`. Accepted across `SearchFilter`, `fathomdb.filter.Property`,
+  `read.list`, `read.canonical_page`, and `graph.expand`; homogeneity validation
+  explicitly guards `isinstance(v, bool)` so `bool` cannot masquerade as `int`
+  inside `in` lists ([`contracts/search-filter.md`](contracts/search-filter.md#9-f3-expanded-propertypredicate-in--bounded-andor-0839)).

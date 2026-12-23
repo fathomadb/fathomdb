@@ -65,6 +65,7 @@
     {"id":"read.visibility_state","state":"live","signed_members":["read.visibility_state","read.visibilityState"],"python":{"locator":"read","spelling":"visibility_state"},"typescript":{"locator":"read","spelling":"visibilityState"},"rust":{"locator":"read","spelling":"visibility_state"}},
     {"id":"engine.backup","state":"live","signed_members":["backup"],"python":{"locator":"engine_instance","spelling":"backup"},"typescript":{"locator":"engine_instance","spelling":"backup"},"rust":{"locator":"engine_instance","spelling":"backup"}},
     {"id":"engine.compact","state":"live","signed_members":["compact"],"python":{"locator":"engine_instance","spelling":"compact"},"typescript":{"locator":"engine_instance","spelling":"compact"},"rust":{"locator":"engine_instance","spelling":"compact"}},
-    {"id":"engine.metrics_snapshot","state":"live","signed_members":["metrics_snapshot","metricsSnapshot"],"python":{"locator":"engine_instance","spelling":"metrics_snapshot"},"typescript":{"locator":"engine_instance","spelling":"metricsSnapshot"},"rust":{"locator":"engine_instance","spelling":"metrics_snapshot"}}
+    {"id":"engine.metrics_snapshot","state":"live","signed_members":["metrics_snapshot","metricsSnapshot"],"python":{"locator":"engine_instance","spelling":"metrics_snapshot"},"typescript":{"locator":"engine_instance","spelling":"metricsSnapshot"},"rust":{"locator":"engine_instance","spelling":"metrics_snapshot"}},
+    {"id":"read.catalog","state":"live","signed_members":["read.catalog"],"python":{"locator":"read","spelling":"catalog"},"typescript":{"locator":"read","spelling":"catalog"},"rust":{"locator":"read","spelling":"catalog"}}
   ]
 }

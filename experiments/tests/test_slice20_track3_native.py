@@ -83,6 +83,10 @@ def test_s20_native_fathomdb_track3_scope_observation_and_rankings_recompute(
     assert summary["scope_observation"]["mode"] == "native_scope_constrained"
     assert summary["scope_observation"]["scope_observation_complete"] is True
     assert summary["scope_observation"]["raw_scope_violations_total"] == 0
+    assert (
+        summary["scope_observation"]["raw_candidate_count"]
+        >= summary["scope_observation"]["final_candidate_count"]
+    )
     assert summary["fathomdb_version"] == getattr(fathomdb, "__version__", "0.0.0")
     assert summary["cutoff_k"] == 10
     assert "inputs_sha256" in summary and "corpus" in summary["inputs_sha256"]
@@ -92,6 +96,15 @@ def test_s20_native_fathomdb_track3_scope_observation_and_rankings_recompute(
     assert r_path.is_file()
     assert r_meta["sha256"] == _sha_bytes(r_path.read_bytes())
     assert r_meta["rows"] == 2
+    ranking_rows = {
+        row["query_id"]: row
+        for row in (json.loads(line) for line in r_path.read_text(encoding="utf-8").splitlines() if line.strip())
+    }
+    assert "b1" not in ranking_rows["q1"]["retrieved_ids"]
+    assert (
+        ranking_rows["q1"]["scope_observation"]["raw_candidate_count"]
+        >= ranking_rows["q1"]["scope_observation"]["final_candidate_count"]
+    )
 
     recomp = _common.recompute_track3_metrics_from_rankings(r_path)
     for key in ("recall_at_5", "recall_at_10", "ndcg_at_10", "mrr", "complete_support_at_10"):

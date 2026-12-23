@@ -2537,6 +2537,997 @@ def test_s20_run_campaign_wrapper_enforces_25_usd_hard_cap_and_feasibility_and_z
     assert ledger_hippo["cumulative_spent_usd"] == pytest.approx(0.0)
 
 
+# =============================================================================
+# Slice 20 Wave 20B FIX-1 Regression Tests (4 P1 + 13 P2 + Clean Nits)
+# =============================================================================
+
+
+def test_s20_fix1_p1_1_subprocess_executor_and_runner_campaign_clamps(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """P1-1: Real non-mocked subprocess execution through competitive_runner and competitive_product enforces campaign cap & dry_run."""
+    from experiments import competitive_product, competitive_runner, run_s20_campaign
+
+    # Create a real temporary adapter script that echoes the received budget context and optionally reports spend
+    adapter_file = tmp_path / "echo_adapter.py"
+    adapter_file.write_text(
+        """
+import hashlib, json, os
+from pathlib import Path
+from experiments import _lib
+
+def run(definition, inputs, artifact_root, context=None):
+    ctx = context if context is not None else json.loads(os.environ.get("FATHOMDB_ADAPTER_CONTEXT", "{}"))
+    budget = ctx.get("budget", {})
+    out_dir = Path(artifact_root)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    report_cost = float(definition.get("settings", {}).get("report_cost_usd", 0.0))
+    summary = {
+        "received_budget": budget,
+        "cost_usd": report_cost,
+        "totals": {"cost_usd": report_cost, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+    }
+    summary_path = out_dir / "summary.json"
+    summary_path.write_text(json.dumps(summary, indent=2) + "\\n", encoding="utf-8")
+    return {
+        "schema_version": "competitive.result.v1",
+        "case_id": definition["case_id"],
+        "config_sha256": _lib.config_sha256(definition),
+        "status": "complete",
+        "reason": None,
+        "comparability": "candidate_match",
+        "observed": {
+            "product_version": definition["product"]["version"],
+            "cpu": "local",
+            "cores": 1,
+            "ram_gib": 1.0,
+            "storage": "ssd",
+            "gpu": "none",
+            "settings": definition["settings"],
+            "workload": definition["workload"],
+            "measurement": definition["measurement"],
+            "queries_completed": 1,
+            "errors": 0,
+        },
+        "metrics": {"accuracy": 1.0, "cost_usd": report_cost},
+        "source": {
+            "url": None,
+            "locator": str(summary_path),
+            "sha256": hashlib.sha256(summary_path.read_bytes()).hexdigest(),
+        },
+    }
+""".lstrip(),
+        encoding="utf-8",
+    )
+    corpus_file = tmp_path / "corpus.json"
+    queries_file = tmp_path / "queries.json"
+    gold_file = tmp_path / "gold.json"
+    corpus_file.write_text('[{"id":"d1"}]\n', encoding="utf-8")
+    queries_file.write_text('[{"id":"q1","text":"hi"}]\n', encoding="utf-8")
+    gold_file.write_text('{"q1":"ok"}\n', encoding="utf-8")
+
+    def _make_plan(
+        path: Path,
+        *,
+        report_cost_usd: float = 0.0,
+        schema_version: str = competitive_runner.EXPERIMENT_V3_SCHEMA,
+    ) -> Path:
+        is_v1 = schema_version == competitive_runner.PLAN_SCHEMA
+        plan: dict[str, Any] = {
+            "schema_version": schema_version,
+            "program_track": None,
+            "adapter": {
+                "protocol": "competitive.adapter.v1",
+                "id": "echo-adapter",
+                "path": str(adapter_file),
+                "sha256": _sha_bytes(adapter_file.read_bytes()),
+                "timeout_s": 30,
+            },
+            "inputs": {
+                "corpus": {"path": str(corpus_file), "sha256": _sha_bytes(corpus_file.read_bytes())},
+                "queries": {"path": str(queries_file), "sha256": _sha_bytes(queries_file.read_bytes())},
+                "gold": {"path": str(gold_file), "sha256": _sha_bytes(gold_file.read_bytes())},
+            },
+            "run": {
+                "schema_version": "competitive.run.v1",
+                "case_id": f"fix1-p1-1-{path.stem}",
+                "scoreboard": "answer",
+                "product": {"name": "FathomDB", "version": "0.8.39", "deployment": "embedded"},
+                "evidence": {"kind": "local", "reference_url": None},
+                "settings": {"report_cost_usd": report_cost_usd},
+                "workload": {
+                    "name": "mini",
+                    "corpus_sha256": _sha_bytes(corpus_file.read_bytes()),
+                    "queries_sha256": _sha_bytes(queries_file.read_bytes()),
+                    "items": 1,
+                    "queries": 1,
+                    "search_mode": "fts",
+                    "top_k": 5,
+                    "filter": "none",
+                },
+                "measurement": {
+                    "boundary": "e2e",
+                    "cache_state": "steady",
+                    "concurrency": 1,
+                    "repetitions": 1,
+                    "seed": 1,
+                },
+                "target_hardware": {
+                    "cpu": "local",
+                    "cores": 1,
+                    "ram_gib": 1.0,
+                    "storage": "ssd",
+                    "gpu": "none",
+                },
+            },
+            "output": {
+                "schema_version": "competitive.result.v1" if is_v1 else "competitive.result.v2",
+                "metrics": ["accuracy", "cost_usd"],
+            },
+        }
+        if schema_version == competitive_runner.EXPERIMENT_V3_SCHEMA:
+            plan["budget"] = {
+                "cap_usd": 50.0,
+                "reader_judge_model": "gemini-hydrogen",
+                "dry_run": False,
+            }
+        path.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+        return path
+
+    # 1. Free-phase non-mocked subprocess via _default_subprocess_executor clamps plan's cap_usd=50.0, dry_run=False -> 0.0, True!
+    plan_free = _make_plan(tmp_path / "plan_free.json", report_cost_usd=0.0)
+    receipts_free = tmp_path / "receipts_free"
+    cell_dir_free = tmp_path / "campaign_free" / "cell_free"
+    out_free = run_s20_campaign._default_subprocess_executor(
+        {
+            "cell_id": "cell_free",
+            "phase": "free",
+            "plan_path": str(plan_free),
+            "dry_run": True,
+            "receipts_root": str(receipts_free),
+            "timeout_s": 30,
+        },
+        0.0,
+        cell_dir_free,
+        fathomdb_python=Path(sys.executable),
+        kuzu_python=Path(sys.executable),
+        track23_python=Path(sys.executable),
+        hipporag_python=Path(sys.executable),
+    )
+    assert out_free["status"] == "complete", f"subprocess failed: {out_free}"
+    summary_free = json.loads((cell_dir_free / "run" / "summary.json").read_text(encoding="utf-8"))
+    assert summary_free["received_budget"]["cap_usd"] == pytest.approx(0.0)
+    assert summary_free["received_budget"]["dry_run"] is True
+
+    # 2. Paid-phase non-mocked subprocess clamps plan's cap_usd=50.0 -> 1.0 AND rejects metered_cost_usd=1.50!
+    plan_paid_over = _make_plan(tmp_path / "plan_paid_over.json", report_cost_usd=1.50)
+    receipts_paid = tmp_path / "receipts_paid"
+    cell_dir_paid = tmp_path / "campaign_paid" / "cell_paid"
+    out_paid = run_s20_campaign._default_subprocess_executor(
+        {
+            "cell_id": "cell_paid",
+            "phase": "paid-track12",
+            "plan_path": str(plan_paid_over),
+            "dry_run": False,
+            "receipts_root": str(receipts_paid),
+            "timeout_s": 30,
+        },
+        1.0,
+        cell_dir_paid,
+        fathomdb_python=Path(sys.executable),
+        kuzu_python=Path(sys.executable),
+        track23_python=Path(sys.executable),
+        hipporag_python=Path(sys.executable),
+    )
+    assert out_paid["status"] == "blocked"
+    summary_paid = json.loads((cell_dir_paid / "run" / "summary.json").read_text(encoding="utf-8"))
+    assert summary_paid["received_budget"]["cap_usd"] == pytest.approx(1.0)
+    assert summary_paid["received_budget"]["dry_run"] is False
+    result_paid = json.loads((cell_dir_paid / "run" / "result.json").read_text(encoding="utf-8"))
+    assert result_paid["status"] == "blocked"
+    assert result_paid["reason"] == "budget_exceeded"
+
+    # 3. Direct competitive_runner.run_experiment (v1 plan without budget) ALSO enforces FATHOMDB_CAMPAIGN_CAP_USD & FATHOMDB_FORCE_DRY_RUN!
+    plan_v1 = _make_plan(
+        tmp_path / "plan_v1.json",
+        report_cost_usd=0.25,
+        schema_version=competitive_runner.PLAN_SCHEMA,
+    )
+    with monkeypatch.context() as mp:
+        mp.setenv("FATHOMDB_CAMPAIGN_CAP_USD", "1.0")
+        mp.setenv("FATHOMDB_FORCE_DRY_RUN", "1")
+        out_v1 = tmp_path / "out_v1"
+        rec_v1 = tmp_path / "rec_v1"
+        competitive_runner.run_experiment(plan_v1, out_v1, rec_v1)
+    res_v1 = json.loads((out_v1 / "result.json").read_text(encoding="utf-8"))
+    assert res_v1["status"] == "blocked"
+    assert res_v1["reason"] == "dry_run_budget_violation"
+    sum_v1 = json.loads((out_v1 / "summary.json").read_text(encoding="utf-8"))
+    assert sum_v1["received_budget"]["dry_run"] is True
+    assert sum_v1["received_budget"]["cap_usd"] == pytest.approx(0.0)
+
+    # 4. Direct competitive_product.run_experiment (v3 plan) ALSO enforces FATHOMDB_CAMPAIGN_CAP_USD & FATHOMDB_FORCE_DRY_RUN!
+    plan_v3 = _make_plan(
+        tmp_path / "plan_v3.json",
+        report_cost_usd=0.25,
+        schema_version=competitive_runner.EXPERIMENT_V3_SCHEMA,
+    )
+    with monkeypatch.context() as mp:
+        mp.setenv("FATHOMDB_CAMPAIGN_CAP_USD", "1.0")
+        mp.setenv("FATHOMDB_FORCE_DRY_RUN", "1")
+        out_v3 = tmp_path / "out_v3"
+        rec_v3 = tmp_path / "rec_v3"
+        competitive_product.run_experiment(plan_v3, out_v3, rec_v3)
+    res_v3 = json.loads((out_v3 / "result.json").read_text(encoding="utf-8"))
+    assert res_v3["status"] == "blocked"
+    assert res_v3["reason"] == "dry_run_budget_violation"
+    sum_v3 = json.loads((out_v3 / "summary.json").read_text(encoding="utf-8"))
+    assert sum_v3["received_budget"]["dry_run"] is True
+    assert sum_v3["received_budget"]["cap_usd"] == pytest.approx(0.0)
+
+
+def test_s20_fix1_p1_2_and_p2_20b_4_graphiti_and_mem0_config_clamping_and_dynamic_depth(
+    tmp_path: Path,
+) -> None:
+    """P1-2 + P2-20B-4: Clamp Pydantic/dict max_output_tokens, reject candidate_count>1 / opaque config / embedder=None, and protect unwrapped siblings without double-charging."""
+    import asyncio
+    from experiments.adapters import graphiti_track2, mem0_track2
+
+    class _FakePydanticConfig:
+        def __init__(self, max_output_tokens: int | None = None, candidate_count: int | None = None) -> None:
+            self.max_output_tokens = max_output_tokens
+            self.candidate_count = candidate_count
+
+        def model_copy(self, *, update: dict[str, Any]) -> _FakePydanticConfig:
+            return _FakePydanticConfig(
+                max_output_tokens=update.get("max_output_tokens", self.max_output_tokens),
+                candidate_count=update.get("candidate_count", self.candidate_count),
+            )
+
+    seen_configs: list[Any] = []
+
+    class _SyncModels:
+        def generate_content(self, *, model: str = "gemini-4-hydrogen", contents: str = "hi", config: Any = None) -> Any:
+            seen_configs.append(config)
+            return SimpleNamespace(
+                usage_metadata=SimpleNamespace(prompt_token_count=100, candidates_token_count=50)
+            )
+
+        def generate_content_stream(self, *, contents: str = "hi") -> Any:
+            return SimpleNamespace(
+                usage_metadata=SimpleNamespace(prompt_token_count=200, candidates_token_count=80)
+            )
+
+    class _FakeGraphitiLLM:
+        def __init__(self) -> None:
+            self.client = SimpleNamespace(models=_SyncModels())
+
+        def generate_response(self, prompt: str, *, use_sibling: bool = False, config: Any = None) -> Any:
+            if use_sibling:
+                return self.client.models.generate_content_stream(contents=prompt)
+            return self.client.models.generate_content(contents=prompt, config=config)
+
+    store = _common.CheckpointStore(tmp_path / "ckpt_g")
+    auth = _common.SharedBudgetAuthority(cap_usd=5.0, model="gemini-hydrogen", dry_run=False, checkpoint_store=store)
+    llm = _FakeGraphitiLLM()
+    graphiti_track2._wrap_graphiti_llm_authority(
+        llm, auth, stage="graphiti_llm", model="gemini-4-hydrogen", max_output_tokens=256, item_id_ref=["q1"]
+    )
+
+    # 1. Pydantic config with larger max_output_tokens=4096 MUST be clamped to 256 (original unmutated)
+    orig_pyd = _FakePydanticConfig(max_output_tokens=4096)
+    llm.generate_response("hello", config=orig_pyd)
+    assert orig_pyd.max_output_tokens == 4096
+    assert isinstance(seen_configs[-1], _FakePydanticConfig)
+    assert seen_configs[-1].max_output_tokens == 256
+    # Dynamic delegation: ONLY 1 reconciled call in ledger (zero double-charge!)
+    assert store.spend_totals()["calls"] == 1
+    assert store.spend_totals()["cost_usd"] == pytest.approx(_common._compute_cost_usd(100, 50))
+
+    # 2. Dict config with larger max_output_tokens=8192 MUST be clamped to 256 (never left at 8192 via setdefault)
+    llm.client.models.generate_content(contents="hello", config={"max_output_tokens": 8192})
+    assert seen_configs[-1]["max_output_tokens"] == 256
+
+    # 3. candidate_count=2 rejected on both Pydantic and dict configs
+    with pytest.raises(_common.UnboundedSpendingError):
+        llm.client.models.generate_content(contents="hi", config=_FakePydanticConfig(max_output_tokens=100, candidate_count=2))
+    with pytest.raises(_common.UnboundedSpendingError):
+        llm.client.models.generate_content(contents="hi", config={"max_output_tokens": 100, "candidate_count": 2})
+
+    # 4. Opaque uninspectable config fails closed with UnboundedSpendingError
+    with pytest.raises(_common.UnboundedSpendingError):
+        llm.client.models.generate_content(contents="hi", config=object())
+
+    # 5. Unwrapped sibling method called from generate_response is STILL metered by outer wrapper (P2-20B-4)!
+    calls_before = store.spend_totals()["calls"]
+    cost_before = store.spend_totals()["cost_usd"]
+    llm.generate_response("sibling prompt", use_sibling=True)
+    assert store.spend_totals()["calls"] == calls_before + 1
+    assert store.spend_totals()["cost_usd"] == pytest.approx(cost_before + _common._compute_cost_usd(200, 80))
+
+    # 6. embedder=None in graphiti_track2 fails closed with UnboundedSpendingError (P2-20B-4)
+    with pytest.raises(_common.UnboundedSpendingError):
+        graphiti_track2._wrap_graphiti_embedder_authority(
+            None, auth, embed_model="gemini-embedding-001", item_id_ref=["q1"]
+        )
+
+    # 7. Mem0 OpenAI chat.completions.create + Gemini generate_content clamp max_output_tokens & reject n=2 / candidate_count=2 + dynamic depth
+    mem_seen: list[dict[str, Any]] = []
+
+    class _Mem0ChatComp:
+        def create(self, **kwargs: Any) -> Any:
+            mem_seen.append(kwargs)
+            return SimpleNamespace(usage=SimpleNamespace(prompt_tokens=60, completion_tokens=30))
+
+    class _Mem0Models:
+        def generate_content(self, **kwargs: Any) -> Any:
+            mem_seen.append(kwargs)
+            return SimpleNamespace(usage_metadata=SimpleNamespace(prompt_token_count=70, candidates_token_count=40))
+
+    class _Mem0LLM:
+        def __init__(self) -> None:
+            self.client = SimpleNamespace(models=_Mem0Models(), chat=SimpleNamespace(completions=_Mem0ChatComp()))
+
+        def generate_response(self, prompt: str, *, route: str = "genai") -> Any:
+            if route == "sibling":
+                return SimpleNamespace(usage=SimpleNamespace(prompt_tokens=90, completion_tokens=20))
+            return self.client.models.generate_content(contents=prompt, config=_FakePydanticConfig(max_output_tokens=2048))
+
+    store_m = _common.CheckpointStore(tmp_path / "ckpt_m")
+    auth_m = _common.SharedBudgetAuthority(cap_usd=5.0, model="gemini-hydrogen", dry_run=False, checkpoint_store=store_m)
+    mem_obj = SimpleNamespace(llm=_Mem0LLM(), embedder=None)
+    mem0_track2._wrap_mem0_authority(
+        mem_obj,
+        auth_m,
+        llm_model="gemini-4-hydrogen",
+        embed_provider="huggingface",
+        embed_model="local",
+        max_output_tokens=128,
+        item_id_ref=["q1"],
+    )
+    mem_obj.llm.generate_response("test", route="genai")
+    assert mem_seen[-1]["config"].max_output_tokens == 128
+    assert store_m.spend_totals()["calls"] == 1
+    mem_obj.llm.generate_response("test sibling", route="sibling")
+    assert store_m.spend_totals()["calls"] == 2
+    with pytest.raises(_common.UnboundedSpendingError):
+        mem_obj.llm.client.chat.completions.create(messages=[{"role": "user", "content": "hi"}], n=2)
+    mem_obj.llm.client.chat.completions.create(messages=[{"role": "user", "content": "hi"}], max_completion_tokens=9999)
+    assert mem_seen[-1]["max_completion_tokens"] == 128
+    assert asyncio is not None
+
+
+def test_s20_fix1_p1_3_campaign_multi_ledger_cell_scoped_op_id_finally_and_validation(
+    tmp_path: Path,
+) -> None:
+    """P1-3: Multi-ledger summation per cell, (cell_id, op_id) scoping, legacy line dedup, try/finally ledger write, NaN/step_cap/free-in-all checks."""
+    from experiments import run_s20_campaign
+
+    # 1. Multi-ledger summation + cross-cell same op_id + repeated identical legacy lines
+    root = tmp_path / "camp_multi"
+    c1_a = root / "cell_a" / "run1"
+    c1_b = root / "cell_a" / "run2"
+    c2 = root / "cell_b" / "run1"
+    for d in (c1_a, c1_b, c2):
+        d.mkdir(parents=True, exist_ok=True)
+    # cell_a has TWO spend files: run1 ($1.50, op-shared) and run2 ($2.50, two identical legacy lines of $1.25 each!)
+    (c1_a / "checkpoints.spend.ndjson").write_text(
+        json.dumps({"op_id": "op-shared", "state": "reconciled", "stage": "answer", "cost_usd": 1.50, "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}) + "\n",
+        encoding="utf-8",
+    )
+    legacy_line = json.dumps({"state": "reconciled", "stage": "answer", "cost_usd": 1.25, "prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10})
+    (c1_b / "checkpoints.spend.ndjson").write_text(legacy_line + "\n" + legacy_line + "\n", encoding="utf-8")
+    # cell_b uses the EXACT SAME op_id="op-shared" ($3.00) -> MUST NOT collide with cell_a!
+    (c2 / "checkpoints.spend.ndjson").write_text(
+        json.dumps({"op_id": "op-shared", "state": "reconciled", "stage": "answer", "cost_usd": 3.00, "prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30}) + "\n",
+        encoding="utf-8",
+    )
+    camp_store = _common.CheckpointStore(root, filename="campaign.jsonl")
+    per_cell = run_s20_campaign.reconcile_cell_ledgers(root, camp_store)
+    assert per_cell["cell_a"]["cost_usd"] == pytest.approx(4.00)
+    assert per_cell["cell_b"]["cost_usd"] == pytest.approx(3.00)
+    assert camp_store.spend_totals()["cost_usd"] == pytest.approx(7.00)
+    # Idempotent second reconciliation
+    run_s20_campaign.reconcile_cell_ledgers(root, camp_store)
+    assert camp_store.spend_totals()["cost_usd"] == pytest.approx(7.00)
+
+    # 2. step_cap_usd > 25.0 rejected
+    with pytest.raises(ValueError, match="25"):
+        run_s20_campaign.run_campaign(
+            phase="paid-track12",
+            campaign_root=tmp_path / "camp_stepcap",
+            max_total_usd=25.0,
+            cells=[{"cell_id": "c1", "phase": "paid-track12", "step_cap_usd": 30.0, "dry_run": False}],
+        )
+
+    # 3. NaN estimated_worst_case_usd rejected
+    with pytest.raises(ValueError, match="estimated_worst_case_usd"):
+        run_s20_campaign.run_campaign(
+            phase="paid-hipporag2",
+            campaign_root=tmp_path / "camp_nan",
+            max_total_usd=10.0,
+            cells=[{"cell_id": "c1", "phase": "paid-hipporag2", "step_cap_usd": 5.0, "dry_run": False, "estimated_worst_case_usd": float("nan")}],
+        )
+
+    # 4. Free-phase cell inside --phase all MUST enforce dry_run=True and step_cap_usd=0.0
+    with pytest.raises(ValueError, match="dry_run_budget_violation"):
+        run_s20_campaign.run_campaign(
+            phase="all",
+            campaign_root=tmp_path / "camp_free_all",
+            max_total_usd=10.0,
+            cells=[{"cell_id": "free1", "phase": "free", "step_cap_usd": 1.0, "dry_run": False}],
+        )
+
+    # 5. Non-zero spend in free phase raises dry_run_budget_violation AND still writes reconciled campaign-ledger.json
+    root_free_viol = tmp_path / "camp_free_viol"
+
+    def _spend_in_free(cell: dict[str, Any], cap: float, cell_dir: Path) -> dict[str, Any]:
+        st = _common.CheckpointStore(cell_dir / "checkpoints")
+        st.record_spend(op_id="oops", stage="answer", item_id="q1", cost_usd=0.05, prompt_tokens=10, completion_tokens=10, model="gemini-hydrogen")
+        return {"status": "complete"}
+
+    with pytest.raises(ValueError, match="dry_run_budget_violation"):
+        run_s20_campaign.run_campaign(
+            phase="free",
+            campaign_root=root_free_viol,
+            max_total_usd=10.0,
+            cells=[{"cell_id": "free_bad", "phase": "free", "step_cap_usd": 0.0, "dry_run": True}],
+            cell_executor=_spend_in_free,
+        )
+    persisted_viol = json.loads((root_free_viol / "campaign-ledger.json").read_text(encoding="utf-8"))
+    assert persisted_viol["cumulative_spent_usd"] == pytest.approx(0.05)
+
+    # 6. Overspending hard_cap raises BudgetExceededError AND still writes reconciled campaign-ledger.json
+    root_over = tmp_path / "camp_over"
+
+    def _overspend(cell: dict[str, Any], cap: float, cell_dir: Path) -> dict[str, Any]:
+        st = _common.CheckpointStore(cell_dir / "checkpoints")
+        st.record_spend(op_id="over1", stage="answer", item_id="q1", cost_usd=12.0, prompt_tokens=10, completion_tokens=10, model="gemini-hydrogen")
+        return {"status": "complete"}
+
+    with pytest.raises(_common.BudgetExceededError):
+        run_s20_campaign.run_campaign(
+            phase="paid-track12",
+            campaign_root=root_over,
+            max_total_usd=5.0,
+            cells=[{"cell_id": "over_cell", "phase": "paid-track12", "step_cap_usd": 5.0, "dry_run": False}],
+            cell_executor=_overspend,
+        )
+    persisted_over = json.loads((root_over / "campaign-ledger.json").read_text(encoding="utf-8"))
+    assert persisted_over["cumulative_spent_usd"] == pytest.approx(12.0)
+
+
+def test_s20_fix1_p1_4_hipporag2_bridge_token_clamps_n_and_spent_baseline(tmp_path: Path) -> None:
+    """P1-4: HippoRAG2 bridge rejects max_tokens<=0, clamps max_completion_tokens, rejects n!=1, and preserves spent_usd floor."""
+    import os
+    import subprocess
+
+    from experiments.adapters import hipporag2_track3
+
+    fake_pkg_dir = tmp_path / "fake_hippo_pkg"
+    fake_pkg_dir.mkdir()
+    (fake_pkg_dir / "hipporag.py").write_text(
+        """
+import os, types
+
+class _FakeCompletions:
+    def create(self, *args, **kwargs):
+        return types.SimpleNamespace(
+            usage=types.SimpleNamespace(prompt_tokens=100, completion_tokens=50)
+        )
+
+class HippoRAG:
+    def __init__(self, save_dir, llm_model_name, llm_base_url, embedding_model_name):
+        self.llm_model = types.SimpleNamespace(
+            llm_config=types.SimpleNamespace(generate_params={}),
+            openai_client=types.SimpleNamespace(chat=types.SimpleNamespace(completions=_FakeCompletions())),
+        )
+
+    def index(self, docs):
+        mode = os.environ.get("TEST_HIPPO_MODE", "")
+        if mode == "zero_max_tokens":
+            self.llm_model.openai_client.chat.completions.create(messages=[{"role": "user", "content": "hi"}], max_tokens=0)
+        elif mode == "multi_n":
+            self.llm_model.openai_client.chat.completions.create(messages=[{"role": "user", "content": "hi"}], n=2)
+        elif mode == "max_comp":
+            self.llm_model.openai_client.chat.completions.create(messages=[{"role": "user", "content": "hi"}], max_completion_tokens=99999)
+        elif mode == "normal":
+            self.llm_model.openai_client.chat.completions.create(messages=[{"role": "user", "content": "hi"}])
+
+    def retrieve(self, queries, num_to_retrieve=10):
+        return [types.SimpleNamespace(docs=[])]
+""".lstrip(),
+        encoding="utf-8",
+    )
+
+    def _run_bridge(mode: str, *, cap_usd: float = 1.0, spent_usd: float = 0.0, max_out: int = 128) -> dict[str, Any]:
+        ledger = tmp_path / f"ledger_{mode}.spend.ndjson"
+        ledger.write_text("", encoding="utf-8")
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str(fake_pkg_dir) + os.pathsep + env.get("PYTHONPATH", "")
+        env["TEST_HIPPO_MODE"] = mode
+        payload = {
+            "nodes": [{"id": "n1", "body": "doc1", "scope": "s1"}],
+            "edges": [],
+            "queries": [{"id": "q1", "text": "doc1", "scope": "s1"}],
+            "dry_run": False,
+            "client_dry_run": False,
+            "save_dir": str(tmp_path / f"save_{mode}"),
+            "llm_model": "gemini-4-hydrogen",
+            "embed_model": "facebook/contriever",
+            "cap_usd": cap_usd,
+            "spent_usd": spent_usd,
+            "max_output_tokens": max_out,
+            "spend_ledger_path": str(ledger),
+        }
+        proc = subprocess.run(
+            [sys.executable, "-c", hipporag2_track3._BRIDGE_SCRIPT],
+            input=json.dumps(payload),
+            text=True,
+            capture_output=True,
+            env=env,
+            check=True,
+        )
+        return json.loads(proc.stdout)
+
+    # 1. max_tokens=0 -> blocked unbounded_provider_spend
+    out_zero = _run_bridge("zero_max_tokens")
+    assert out_zero["blocked"] is True
+    assert out_zero["blocked_reason"] == "unbounded_provider_spend"
+
+    # 2. n=2 -> blocked unbounded_provider_spend
+    out_n = _run_bridge("multi_n")
+    assert out_n["blocked"] is True
+    assert out_n["blocked_reason"] == "unbounded_provider_spend"
+
+    # 3. max_completion_tokens=99999 clamped to max_output_tokens=128 -> succeeds under $0.005 cap (99999 would cost $1.00!)
+    out_mc = _run_bridge("max_comp", cap_usd=0.005, max_out=128)
+    assert out_mc["blocked"] is False
+
+    # 4. spent_usd=0.999 floor preserved even when ledger file is empty (ledger_cost == 0.0) -> blocks under cap_usd=1.0!
+    out_floor = _run_bridge("normal", cap_usd=1.0, spent_usd=0.9995, max_out=128)
+    assert out_floor["blocked"] is True
+    assert out_floor["blocked_reason"] == "budget_exceeded"
+
+
+def test_s20_fix1_p2_20b_1_2_3_6_ledger_hardening_and_prompt_serialization(tmp_path: Path) -> None:
+    """P2-20B-1,2,3,6: Atomic initial_spent_usd floor, monotonic op_id state, torn JSON fail-closed, negative token clamp, generator/opaque prompt fail-closed."""
+    # P2-20B-1: initial_spent_usd checked atomically inside reserve_spend under lock
+    st1 = _common.CheckpointStore(tmp_path / "ckpt_floor")
+    with pytest.raises(_common.BudgetExceededError):
+        st1.reserve_spend(
+            op_id="op1",
+            stage="answer",
+            item_id="q1",
+            reserved_usd=0.03,
+            max_prompt_tokens=100,
+            max_output_tokens=100,
+            model="gemini-hydrogen",
+            cap_usd=0.10,
+            initial_spent_usd=0.08,
+        )
+
+    # P2-20B-2: reconciled op_id can NEVER be downgraded by aborted_not_sent or reserved; total_tokens fallback includes thoughts_tokens
+    st2 = _common.CheckpointStore(tmp_path / "ckpt_mono")
+    st2.reserve_spend(
+        op_id="op-term",
+        stage="answer",
+        item_id="q1",
+        reserved_usd=0.02,
+        max_prompt_tokens=100,
+        max_output_tokens=100,
+        model="gemini-hydrogen",
+        cap_usd=1.0,
+    )
+    st2.reconcile_spend(
+        op_id="op-term",
+        stage="answer",
+        item_id="q1",
+        cost_usd=0.015,
+        prompt_tokens=100,
+        completion_tokens=50,
+        thoughts_tokens=20,
+        model="gemini-hydrogen",
+    )
+    # Malicious or late abort/reserve replay MUST NOT downgrade reconciled
+    st2.abort_spend(op_id="op-term", stage="answer", item_id="q1", model="gemini-hydrogen")
+    assert st2.spend_totals()["cost_usd"] == pytest.approx(0.015)
+    assert st2.spend_totals()["calls"] == 1
+    # total_tokens fallback when total_tokens is absent includes t_tok
+    reduced = st2._reduce_spend_entries(
+        [{"op_id": "op-t", "state": "reconciled", "cost_usd": 0.01, "prompt_tokens": 100, "completion_tokens": 50, "thoughts_tokens": 30}]
+    )
+    assert reduced["total_tokens"] == 180
+
+    # P2-20B-3: Torn JSON line in spend ledger fails closed with UnboundedSpendingError; negative usage clamps to 0
+    torn_dir = tmp_path / "ckpt_torn"
+    torn_dir.mkdir()
+    (torn_dir / "checkpoints.spend.ndjson").write_text('{"op_id": "x", "state": "reserved", "cost_usd": 0.5\n', encoding="utf-8")
+    with pytest.raises(_common.UnboundedSpendingError, match="corrupt_spend_ledger"):
+        _common.CheckpointStore(torn_dir)
+
+    p_tok, c_tok, t_tok = _common.extract_response_usage(
+        SimpleNamespace(usage_metadata=SimpleNamespace(prompt_token_count=-50, candidates_token_count=-10, thoughts_token_count=-5))
+    )
+    assert (p_tok, c_tok, t_tok) == (0, 0, 0)
+
+    # P2-20B-6: Generator & opaque custom object prompts fail closed with UnboundedSpendingError; Pydantic model_dump works
+    with pytest.raises(_common.UnboundedSpendingError):
+        _common.estimate_prompt_tokens_upper_bound(x for x in ["a" * 1000])
+
+    class _Opaque:
+        pass
+
+    with pytest.raises(_common.UnboundedSpendingError):
+        _common.estimate_prompt_tokens_upper_bound(_Opaque())
+
+    class _ModelLike:
+        def model_dump(self) -> dict[str, Any]:
+            return {"text": "x" * 500}
+
+    assert _common.estimate_prompt_tokens_upper_bound(_ModelLike()) >= 500 + 256
+
+
+def test_s20_fix1_p2_20b_5_sqlite_fts5_answer_summary_has_cost_and_totals(tmp_path: Path) -> None:
+    """P2-20B-5: sqlite_fts5 answer scoreboard includes cost_usd and totals in summary.json."""
+    from experiments.adapters import sqlite_fts5
+
+    corpus = tmp_path / "corpus.json"
+    queries = tmp_path / "queries.json"
+    gold = tmp_path / "gold.json"
+    corpus.write_text(json.dumps([{"id": "d1", "body": "cobalt batteries power rover"}]), encoding="utf-8")
+    queries.write_text(json.dumps([{"id": "q1", "text": "cobalt batteries"}]), encoding="utf-8")
+    gold.write_text(json.dumps({"q1": {"answer": "cobalt batteries", "evidence_ids": ["d1"]}}), encoding="utf-8")
+
+    art = tmp_path / "art_fts5"
+    art.mkdir()
+    res = sqlite_fts5.run(
+        {
+            "case_id": "fts5-answer-summary",
+            "scoreboard": "answer",
+            "product": {"name": "SQLite-FTS5", "version": "3.45.0"},
+            "evidence": {"kind": "local", "reference_url": None},
+            "settings": {"tokenizer": "unicode61"},
+            "workload": {"name": "mini", "search_mode": "fts", "items": 1, "queries": 1, "top_k": 5},
+            "measurement": {"repetitions": 1, "warmup_queries": 0, "seed": 1},
+            "target_hardware": {"cpu": "local", "cores": 1, "ram_gib": 1.0, "storage": "ssd", "gpu": "none"},
+        },
+        {"corpus": corpus, "queries": queries, "gold": gold},
+        art,
+        context={"budget": {"dry_run": True, "cap_usd": 0.0, "reader_judge_model": "gemini-hydrogen"}},
+    )
+    assert res["status"] == "complete"
+    summary = json.loads((art / "summary.json").read_text(encoding="utf-8"))
+    assert "cost_usd" in summary
+    assert "totals" in summary
+    assert summary["cost_usd"] == pytest.approx(0.0)
+
+
+def test_s20_fix1_p2_1_and_p2_2_sdk_benchmark_sampling_validation_and_scopes(tmp_path: Path) -> None:
+    """P2-1 + P2-2: Reject warm+warmup on default-embedder engine.open, preserve first_pass_after_populated_reopen, emit no_warmup for shared_process cold, reject process_cold_open on non-open."""
+    from experiments import sdk_benchmark
+
+    fixture_path = tmp_path / "fixture.json"
+    fixture_path.write_text(json.dumps({"schema_version": sdk_benchmark.FIXTURE_SCHEMA_V2}), encoding="utf-8")
+    arm_path = tmp_path / "arm.json"
+    arm_path.write_text("{}", encoding="utf-8")
+
+    def _base_plan(cache_state: str, warmup: int, case: dict[str, Any]) -> Path:
+        p = tmp_path / f"plan_{cache_state}_{warmup}_{case['id']}.json"
+        plan = {
+            "schema_version": sdk_benchmark.PLAN_SCHEMA_V2,
+            "program_track": None,
+            "suite_id": f"fix1-{cache_state.replace('_', '-')}-{case['id'].replace('_', '-')}",
+            "fixtures": {"manifest": {"path": str(fixture_path), "sha256": _sha_bytes(fixture_path.read_bytes())}},
+            "arms": [{"sdk": "python", "artifact": {"path": str(arm_path), "sha256": _sha_bytes(arm_path.read_bytes())}}],
+            "cases": [case],
+            "sampling": {
+                "repetitions": 1,
+                "warmup_per_query": warmup,
+                "cache_state": cache_state,
+                "seed": 1,
+                "concurrency": 1,
+                "order": "balanced",
+            },
+            "output": {
+                "result_schema": sdk_benchmark.RESULT_SCHEMA,
+                "metrics": ["p50_ms"],
+            },
+        }
+        p.write_text(json.dumps(plan), encoding="utf-8")
+        return p
+
+    open_embed_case = {
+        "id": "open-emb",
+        "family": "latency_capacity",
+        "operation_id": "engine.open",
+        "operation_version": 1,
+        "required": True,
+        "setup": "canonical-v2",
+        "boundary": "sdk_call_to_materialized_result",
+        "arguments": {"use_default_embedder": True, "view": {"valid_as_of": 0}},
+    }
+    search_case = {
+        "id": "srch",
+        "family": "latency_capacity",
+        "operation_id": "engine.search_text_only",
+        "operation_version": 1,
+        "required": True,
+        "setup": "canonical-v2",
+        "boundary": "sdk_call_to_materialized_result",
+        "arguments": {"query_set": "all", "limit": 5, "view": {"valid_as_of": 0}},
+    }
+
+    # P2-1: Reject BOTH steady_after_declared_warmup AND warm with warmup_per_query > 0 on engine.open + use_default_embedder=True
+    with pytest.raises(ValueError, match="use_default_embedder"):
+        sdk_benchmark.load_plan(_base_plan("warm", 2, open_embed_case))
+    with pytest.raises(ValueError, match="use_default_embedder"):
+        sdk_benchmark.load_plan(_base_plan("steady_after_declared_warmup", 2, open_embed_case))
+
+    # P2-2a: engine.open + first_pass_after_populated_reopen preserves cache_state & cache_scope="reopened_populated_db"
+    eff_reopen = sdk_benchmark._derive_effective_sampling_for_case(
+        {"repetitions": 1, "warmup_per_query": 0, "cache_state": "first_pass_after_populated_reopen", "seed": 1},
+        {"id": "open_pop", "family": "lifecycle", "operation_id": "engine.open", "arguments": {"use_default_embedder": False}},
+    )
+    assert eff_reopen["cache_state"] == "first_pass_after_populated_reopen"
+    assert eff_reopen["cache_scope"] == "reopened_populated_db"
+    assert eff_reopen["isolation_mode"] == "fresh_subprocess_per_query"
+    assert eff_reopen["os_page_cache_dropped"] is False
+
+    # P2-2b: non-engine.open with cold emits shared_process + cache_scope="no_warmup" (never process_init_only)
+    eff_shared_cold = sdk_benchmark._derive_effective_sampling_for_case(
+        {"repetitions": 1, "warmup_per_query": 0, "cache_state": "cold", "seed": 1},
+        search_case,
+    )
+    assert eff_shared_cold["isolation_mode"] == "shared_process"
+    assert eff_shared_cold["cache_scope"] == "no_warmup"
+
+    # P2-2c: process_cold_open rejected on non-engine.open in load_plan
+    with pytest.raises(ValueError, match="process_cold_open"):
+        sdk_benchmark.load_plan(_base_plan("process_cold_open", 0, search_case))
+
+
+def test_s20_fix1_p2_3_and_p2_4_scope_observation_strict_counters_and_kuzu_defaulted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """P2-3 + P2-4: Missing/None secondary counters force mode='unavailable'; HippoRAG2 parent-level block; Kuzu tracks missing_scope_defaulted_count; SurrealDB main.rs sentinel."""
+    from experiments.adapters import hipporag2_track3, kuzu_track3, surrealdb_track3
+
+    # 1. summarize_scope_observation never coerces None secondary counters to 0
+    obs_none = _common.summarize_scope_observation(
+        mode="driver_post_filtered",
+        raw_candidate_ids=["n1"],
+        final_candidate_ids=["n1"],
+        node_by_id={"n1": {"id": "n1", "scope": "s1"}},
+        allowed_scope="s1",
+        missing_scope_defaulted_count=None,
+    )
+    assert obs_none["mode"] == "unavailable"
+    assert obs_none["scope_observation_complete"] is False
+
+    nodes = [{"id": "n1", "body": "doc1"}, {"id": "n2", "body": "doc2", "scope": "s2"}]
+    edges = [{"from": "n1", "to": "n2", "kind": "relates"}]
+    queries = [{"id": "q1", "text": "doc1", "seed_ids": ["n1"], "hops": 1, "scope": "default"}]
+    gold = {"q1": {"evidence_ids": ["n1"], "path": ["n1"]}}
+    corpus_p = tmp_path / "c.json"
+    edges_p = tmp_path / "e.json"
+    queries_p = tmp_path / "q.json"
+    gold_p = tmp_path / "g.json"
+    corpus_p.write_text(json.dumps(nodes), encoding="utf-8")
+    edges_p.write_text(json.dumps(edges), encoding="utf-8")
+    queries_p.write_text(json.dumps(queries), encoding="utf-8")
+    gold_p.write_text(json.dumps(gold), encoding="utf-8")
+    inputs = {"corpus": corpus_p, "edges": edges_p, "queries": queries_p, "gold": gold_p}
+    hw = {"cpu": "local", "cores": 1, "ram_gib": 1.0, "storage": "ssd", "gpu": "none"}
+
+    # 2. SurrealDB blocks when secondary counter is missing/None
+    fake_driver = tmp_path / "fake-surreal-driver-p23"
+    fake_driver.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(surrealdb_track3, "resolve_driver_binary", lambda: fake_driver)
+
+    class _FakeProc:
+        def __init__(self) -> None:
+            self.stdin = SimpleNamespace(write=lambda s: None, flush=lambda: None, close=lambda: None)
+            self.stdout = SimpleNamespace(readline=lambda: "")
+            self.stderr = SimpleNamespace(read=lambda: "")
+
+        def wait(self, timeout: int = 10) -> int:
+            return 0
+
+    with monkeypatch.context() as mp:
+        mp.setattr(surrealdb_track3.subprocess, "Popen", lambda *a, **k: _FakeProc())
+        replies = [
+            {"ok": True, "result": "3.3.0"},
+            {"ok": True, "ns": 1_000_000},
+            {"ok": True, "ns": 1_000_000, "result": {"nodes": [{"logical_id": "n1"}], "raw_candidate_ids": ["n1"], "post_filter_dropped_foreign_count": 0, "missing_scope_defaulted_count": None, "peak_rss_mib": 1.0}},
+            {"ok": True, "result": {"peak_rss_mib": 1.0}},
+        ]
+        mp.setattr(surrealdb_track3, "_send_driver", lambda proc, req: replies.pop(0))
+        art_sur = tmp_path / "art_sur_p23"
+        art_sur.mkdir()
+        res_sur = surrealdb_track3.run(
+            {"case_id": "sur-p23", "scoreboard": "retrieval", "settings": {"kv_backend": "rocksdb"}, "workload": {"top_k": 5}, "measurement": {"seed": 1}, "target_hardware": hw},
+            inputs,
+            art_sur,
+        )
+    assert res_sur["status"] == "blocked"
+    assert res_sur["reason"] == "scope_observation_unavailable"
+
+    # 3. HippoRAG2 parent-level run() blocks with scope_observation_unavailable when worker omits/nulls secondary counter
+    with monkeypatch.context() as mp:
+        mp.setenv("FATHOMDB_HIPPORAG_PYTHON", sys.executable)
+        fake_worker_out = {
+            "version": "2.0.0",
+            "ingest_s": 0.01,
+            "blocked": False,
+            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "thoughts_tokens": 0},
+            "query_latencies_ms": {"q1": 1.0},
+            "results": [
+                {
+                    "id": "q1",
+                    "retrieved_ids": ["n1"],
+                    "raw_candidate_ids": ["n1"],
+                    "post_filter_dropped_foreign_count": 0,
+                    "unmappable_passage_count": None,
+                    "ambiguous_body_matches": 0,
+                }
+            ],
+        }
+        mp.setattr(
+            hipporag2_track3.subprocess,
+            "run",
+            lambda *a, **k: SimpleNamespace(returncode=0, stdout=json.dumps(fake_worker_out), stderr=""),
+        )
+        art_hip = tmp_path / "art_hip_p23"
+        art_hip.mkdir()
+        res_hip = hipporag2_track3.run(
+            {"case_id": "hip-p23", "scoreboard": "retrieval", "settings": {"hipporag_dry_run": True}, "workload": {"top_k": 5}, "measurement": {"seed": 1}, "target_hardware": hw},
+            inputs,
+            art_hip,
+        )
+    assert res_hip["status"] == "blocked"
+    assert res_hip["reason"] == "scope_observation_unavailable"
+
+    # 4. Kuzu tracks missing_scope_defaulted_count when seed or neighbor scope is None and defaults to "default" (P2-4)
+    class _KuzuRes:
+        def __init__(self, rows: list[list[Any]]) -> None:
+            self._rows = list(rows)
+
+        def has_next(self) -> bool:
+            return bool(self._rows)
+
+        def get_next(self) -> list[Any]:
+            return self._rows.pop(0)
+
+    class _KuzuConn:
+        def __init__(self, db: Any) -> None:
+            pass
+
+        def execute(self, cypher: str, params: dict[str, Any] | None = None) -> _KuzuRes:
+            if "RETURN b.id" in cypher:
+                return _KuzuRes([["n2", None, "{}", "relates", "{}"]])
+            return _KuzuRes([])
+
+        def close(self) -> None:
+            pass
+
+    class _KuzuDB:
+        def __init__(self, path: str) -> None:
+            Path(path).write_bytes(b"k")
+
+        def close(self) -> None:
+            pass
+
+    fake_kuzu = types.ModuleType("kuzu")
+    fake_kuzu.__version__ = "0.11.3"  # type: ignore[attr-defined]
+    fake_kuzu.Database = _KuzuDB  # type: ignore[attr-defined]
+    fake_kuzu.Connection = _KuzuConn  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "kuzu", fake_kuzu)
+    art_kuzu = tmp_path / "art_kuzu_p24"
+    art_kuzu.mkdir()
+    res_kuzu = kuzu_track3.run(
+        {"case_id": "kuzu-p24", "scoreboard": "retrieval", "settings": {}, "workload": {"top_k": 5}, "measurement": {"seed": 1}, "target_hardware": hw},
+        inputs,
+        art_kuzu,
+    )
+    assert res_kuzu["status"] == "complete"
+    kuzu_sum = json.loads((art_kuzu / "summary.json").read_text(encoding="utf-8"))
+    # n1 (seed) had missing scope + n2 (neighbor) had None scope -> missing_scope_defaulted_count == 2
+    assert kuzu_sum["scope_observation"]["missing_scope_defaulted_count"] == 2
+
+    # 5. SurrealDB Rust driver pushes "__missing_node_id__" sentinel when extract_node_id returns None (P2-4)
+    sur_rs = (Path(__file__).resolve().parents[2] / "experiments/comp_drivers/surrealdb/src/main.rs").read_text(encoding="utf-8")
+    assert '"__missing_node_id__"' in sur_rs
+
+
+def test_s20_fix1_p2_5_p2_6_and_nits_judge_summary_citations_empty_macro_and_ranking_validation(
+    tmp_path: Path,
+) -> None:
+    """P2-5 + P2-6 + Clean Nits: Fail-closed judge summary, unconditional exact_citation_accuracy, empty macro -> None, ranking row & duplicate validation."""
+    # P2-5: empty items -> none, False, False; missing judge_methodology -> legacy_unknown_or_unrecorded & False
+    empty_jm = _common.summarize_judge_methodology([], dry_run=False)
+    assert empty_jm["judge_methodology"] == "none"
+    assert empty_jm["judge_methodologies_seen"] == []
+    assert empty_jm["evidence_supplied"] is False
+    assert empty_jm["cited_ids_supplied"] is False
+
+    missing_jm = _common.summarize_judge_methodology([{"correct": True}], dry_run=False)
+    assert missing_jm["judge_methodology"] == "legacy_unknown_or_unrecorded"
+    assert missing_jm["judge_methodologies_seen"] == ["legacy_unknown_or_unrecorded"]
+    assert missing_jm["evidence_supplied"] is False
+    assert missing_jm["cited_ids_supplied"] is False
+
+    # P2-6: Hallucinated citation on empty expected_ids scores 0.0 (NOT 1.0); empty cited on empty expected scores 1.0
+    scope_obs = _common.summarize_scope_observation(
+        mode="native_scope_constrained",
+        raw_candidate_ids=[],
+        final_candidate_ids=[],
+        node_by_id={},
+        allowed_scope=None,
+    )
+    row_halluc = _common.build_track3_ranking_row(
+        query_id="q_abs_bad",
+        scope=None,
+        gold_abstain=True,
+        expected_ids=[],
+        gold_path=[],
+        raw_candidate_ids=[],
+        retrieved_ids=[],
+        cited_ids=["hallucinated"],
+        scope_observation=scope_obs,
+        latency_ms=1.0,
+    )
+    assert row_halluc["metrics"]["exact_citation"] == pytest.approx(0.0)
+    row_ok = _common.build_track3_ranking_row(
+        query_id="q_abs_ok",
+        scope=None,
+        gold_abstain=True,
+        expected_ids=[],
+        gold_path=[],
+        raw_candidate_ids=[],
+        retrieved_ids=[],
+        cited_ids=[],
+        scope_observation=scope_obs,
+        latency_ms=1.0,
+    )
+    assert row_ok["metrics"]["exact_citation"] == pytest.approx(1.0)
+
+    # P2-6: _macro_average_ranking_rows([]) returns None for metric values (not 0.0)
+    empty_macro = _common._macro_average_ranking_rows([])
+    assert empty_macro["queries"] == 0
+    for k in (
+        "recall_at_5",
+        "recall_at_10",
+        "ndcg_at_10",
+        "mrr",
+        "complete_support_at_10",
+        "complete_evidence_recall",
+        "exact_citation_accuracy",
+        "historical_path_exact_match",
+    ):
+        assert empty_macro[k] is None
+
+    # Clean Nits: _validate_track3_ranking_row enforces candidate counts, finite non-bool latency_ms, and duplicate query_id check
+    bad_raw = dict(row_ok, candidate_count_raw=99)
+    with pytest.raises(ValueError, match="candidate_count_raw"):
+        _common._validate_track3_ranking_row(bad_raw)
+    bad_final = dict(row_ok, candidate_count_final=99)
+    with pytest.raises(ValueError, match="candidate_count_final"):
+        _common._validate_track3_ranking_row(bad_final)
+    bad_lat = dict(row_ok, latency_ms=True)
+    with pytest.raises(ValueError, match="latency_ms"):
+        _common._validate_track3_ranking_row(bad_lat)
+    bad_lat_neg = dict(row_ok, latency_ms=-1.0)
+    with pytest.raises(ValueError, match="latency_ms"):
+        _common._validate_track3_ranking_row(bad_lat_neg)
+
+    dup_path = tmp_path / "dup_rankings.jsonl"
+    dup_path.write_text(json.dumps(row_ok) + "\n" + json.dumps(row_ok) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate query_id"):
+        _common.recompute_track3_metrics_from_rankings(dup_path)
+
+
+
 
 
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import copy
+import dataclasses
 import hashlib
 import json
 import math
@@ -10,6 +12,7 @@ import os
 import re
 import resource
 import sys
+import types
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
@@ -140,6 +143,215 @@ def _normalize_identity(identity: Mapping[str, Any]) -> dict[str, Any]:
     return canonical
 
 
+_SPEND_STATE_PRECEDENCE: dict[str, int] = {
+    "reserved": 1,
+    "aborted_not_sent": 2,
+    "reconciled": 3,
+}
+
+
+def _validate_spend_entry_numbers(entry: Mapping[str, Any], source: str) -> None:
+    """Validate finite non-negative spend fields on read so corrupt ledgers fail closed."""
+    for field in ("cost_usd", "reserved_usd"):
+        if field in entry and entry[field] is not None:
+            raw = entry[field]
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise UnboundedSpendingError(
+                    f"corrupt_spend_ledger: non-numeric {field}={raw!r} in {source}"
+                )
+            val = float(raw)
+            if not math.isfinite(val) or val < 0.0:
+                raise UnboundedSpendingError(
+                    f"corrupt_spend_ledger: invalid {field}={raw!r} in {source}"
+                )
+
+
+def _should_replace_spend_entry(
+    existing: Mapping[str, Any], candidate: Mapping[str, Any]
+) -> bool:
+    """Enforce monotonic op_id state precedence; ``reconciled`` is strictly terminal."""
+    cur_state = str(existing.get("state") or "reconciled")
+    new_state = str(candidate.get("state") or "reconciled")
+    if cur_state == "reconciled" and new_state != "reconciled":
+        return False
+    cur_rank = _SPEND_STATE_PRECEDENCE.get(cur_state, 3)
+    new_rank = _SPEND_STATE_PRECEDENCE.get(new_state, 3)
+    return new_rank >= cur_rank
+
+
+def _reduce_spend_entries_list(
+    entries: Sequence[Mapping[str, Any]],
+    *,
+    stages: set[str] | None = None,
+) -> dict[str, float | int]:
+    """Reduce spend entries keyed by ``(cell_id, op_id)`` with monotonic state precedence."""
+    by_op: dict[tuple[str | None, str], Mapping[str, Any]] = {}
+    legacy: list[Mapping[str, Any]] = []
+    for entry in entries:
+        op_id = entry.get("op_id")
+        if isinstance(op_id, str) and op_id:
+            raw_cell = entry.get("cell_id")
+            cell_key = str(raw_cell) if isinstance(raw_cell, str) and raw_cell else None
+            op_key = (cell_key, op_id)
+            prev = by_op.get(op_key)
+            if prev is None or _should_replace_spend_entry(prev, entry):
+                by_op[op_key] = entry
+        else:
+            legacy.append(entry)
+    effective: list[Mapping[str, Any]] = list(legacy) + list(by_op.values())
+    if stages is not None:
+        effective = [e for e in effective if str(e.get("stage", "")) in stages]
+    calls = 0
+    cost_usd = 0.0
+    prompt_tokens = 0
+    completion_tokens = 0
+    thoughts_tokens = 0
+    total_tokens = 0
+    dangling_reservations = 0
+    reserved_usd = 0.0
+    for e in effective:
+        state = str(e.get("state") or "reconciled")
+        if state == "aborted_not_sent":
+            continue
+        calls += 1
+        raw_cost = e.get("cost_usd")
+        if raw_cost is None:
+            raw_cost = e.get("reserved_usd", 0.0)
+        entry_cost = float(raw_cost or 0.0)
+        cost_usd += entry_cost
+        p_tok = max(0, int(e.get("prompt_tokens", e.get("max_prompt_tokens", 0)) or 0))
+        c_tok = max(0, int(e.get("completion_tokens", e.get("max_output_tokens", 0)) or 0))
+        t_tok = max(0, int(e.get("thoughts_tokens", 0) or 0))
+        tot_raw = e.get("total_tokens")
+        tot_tok = max(0, int(tot_raw)) if tot_raw is not None else (p_tok + c_tok + t_tok)
+        prompt_tokens += p_tok
+        completion_tokens += c_tok
+        thoughts_tokens += t_tok
+        total_tokens += tot_tok
+        if state == "reserved":
+            dangling_reservations += 1
+            reserved_usd += entry_cost
+    return {
+        "calls": calls,
+        "cost_usd": cost_usd,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "thoughts_tokens": thoughts_tokens,
+        "total_tokens": total_tokens,
+        "dangling_reservations": dangling_reservations,
+        "reserved_usd": reserved_usd,
+    }
+
+
+def _validate_positive_bound(val: Any, name: str) -> int:
+    if isinstance(val, bool) or not isinstance(val, int) or val < 1:
+        raise UnboundedSpendingError(
+            f"unbounded_provider_spend: invalid {name}={val!r} (must be positive int)"
+        )
+    return val
+
+
+def _validate_single_candidate(val: Any, name: str) -> None:
+    if val is None:
+        return
+    if isinstance(val, bool) or not isinstance(val, int) or val != 1:
+        raise UnboundedSpendingError(
+            f"unbounded_provider_spend: {name}={val!r} is forbidden (must be 1)"
+        )
+
+
+def clamp_genai_generate_config(
+    kwargs: Mapping[str, Any],
+    max_output_tokens: int,
+) -> tuple[dict[str, Any], int]:
+    """Clamp Gemini ``generate_content`` output tokens across dict or Pydantic config objects.
+
+    Fails closed with ``UnboundedSpendingError`` on opaque/unmodifiable configs, invalid token
+    bounds, or multi-candidate requests (``candidate_count != 1`` / ``n != 1``).
+    """
+    cap_out = _validate_positive_bound(max_output_tokens, "max_output_tokens")
+    updated = dict(kwargs)
+    _validate_single_candidate(updated.get("n"), "n")
+    _validate_single_candidate(updated.get("candidate_count"), "candidate_count")
+    cfg = updated.get("config")
+    if cfg is None:
+        updated["config"] = {"max_output_tokens": cap_out}
+        return updated, cap_out
+    if isinstance(cfg, Mapping):
+        cfg_copy = dict(cfg)
+        _validate_single_candidate(cfg_copy.get("candidate_count"), "candidate_count")
+        _validate_single_candidate(cfg_copy.get("n"), "n")
+        existing = cfg_copy.get("max_output_tokens")
+        eff_out = min(_validate_positive_bound(existing, "max_output_tokens"), cap_out) if existing is not None else cap_out
+        cfg_copy["max_output_tokens"] = eff_out
+        updated["config"] = cfg_copy
+        return updated, eff_out
+
+    # Attribute / Pydantic config object (e.g. google.genai.types.GenerateContentConfig)
+    has_model_copy = callable(getattr(cfg, "model_copy", None))
+    is_inspectable = (
+        has_model_copy
+        or hasattr(cfg, "max_output_tokens")
+        or dataclasses.is_dataclass(cfg)
+    )
+    if not is_inspectable:
+        raise UnboundedSpendingError(
+            f"unbounded_provider_spend: cannot inspect or clamp generate_content config "
+            f"of type {type(cfg).__name__}"
+        )
+    _validate_single_candidate(getattr(cfg, "candidate_count", None), "candidate_count")
+    _validate_single_candidate(getattr(cfg, "n", None), "n")
+    existing = getattr(cfg, "max_output_tokens", None)
+    eff_out = (
+        min(_validate_positive_bound(existing, "max_output_tokens"), cap_out)
+        if existing is not None
+        else cap_out
+    )
+    try:
+        if has_model_copy:
+            new_cfg = cfg.model_copy(update={"max_output_tokens": eff_out})
+        else:
+            new_cfg = copy.copy(cfg)
+            setattr(new_cfg, "max_output_tokens", eff_out)
+    except Exception as exc:
+        raise UnboundedSpendingError(
+            f"unbounded_provider_spend: cannot clamp max_output_tokens on {type(cfg).__name__}: {exc}"
+        ) from exc
+    if getattr(new_cfg, "max_output_tokens", None) != eff_out:
+        raise UnboundedSpendingError(
+            f"unbounded_provider_spend: clamped max_output_tokens did not stick on {type(cfg).__name__}"
+        )
+    updated["config"] = new_cfg
+    return updated, eff_out
+
+
+def clamp_openai_chat_kwargs(
+    kwargs: Mapping[str, Any],
+    max_output_tokens: int,
+) -> tuple[dict[str, Any], int]:
+    """Clamp OpenAI-compatible ``chat.completions.create`` output tokens and forbid ``n != 1``."""
+    cap_out = _validate_positive_bound(max_output_tokens, "max_output_tokens")
+    updated = dict(kwargs)
+    _validate_single_candidate(updated.get("n"), "n")
+    has_mt = "max_tokens" in updated and updated["max_tokens"] is not None
+    has_mct = "max_completion_tokens" in updated and updated["max_completion_tokens"] is not None
+    eff_out = cap_out
+    if has_mt:
+        eff_out = min(eff_out, _validate_positive_bound(updated["max_tokens"], "max_tokens"))
+    if has_mct:
+        eff_out = min(
+            eff_out,
+            _validate_positive_bound(updated["max_completion_tokens"], "max_completion_tokens"),
+        )
+    if has_mt:
+        updated["max_tokens"] = eff_out
+    if has_mct:
+        updated["max_completion_tokens"] = eff_out
+    if not has_mt and not has_mct:
+        updated["max_tokens"] = eff_out
+    return updated, eff_out
+
+
 class CheckpointStore:
     """Fsynced JSONL per-item progress store with run-identity binding and durable spend ledger."""
 
@@ -169,16 +381,29 @@ class CheckpointStore:
     def _read_spend_entries_unlocked(self) -> list[dict[str, Any]]:
         entries: list[dict[str, Any]] = []
         if self.spend_ledger_path.is_file():
-            for raw_line in self.spend_ledger_path.read_text(encoding="utf-8").splitlines():
+            for line_no, raw_line in enumerate(
+                self.spend_ledger_path.read_text(encoding="utf-8").splitlines(),
+                start=1,
+            ):
                 line = raw_line.strip()
                 if not line:
                     continue
                 try:
                     entry = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(entry, dict):
-                    entries.append(entry)
+                except json.JSONDecodeError as exc:
+                    raise UnboundedSpendingError(
+                        f"corrupt_spend_ledger: torn or invalid JSON on line {line_no} "
+                        f"of {self.spend_ledger_path}"
+                    ) from exc
+                if not isinstance(entry, dict):
+                    raise UnboundedSpendingError(
+                        f"corrupt_spend_ledger: non-object JSON entry on line {line_no} "
+                        f"of {self.spend_ledger_path}"
+                    )
+                _validate_spend_entry_numbers(
+                    entry, f"{self.spend_ledger_path}:{line_no}"
+                )
+                entries.append(entry)
         return entries
 
     def _load(self) -> None:
@@ -282,54 +507,7 @@ class CheckpointStore:
         *,
         stages: set[str] | None = None,
     ) -> dict[str, float | int]:
-        by_op: dict[str, Mapping[str, Any]] = {}
-        legacy: list[Mapping[str, Any]] = []
-        for entry in entries:
-            op_id = entry.get("op_id")
-            if isinstance(op_id, str) and op_id:
-                by_op[op_id] = entry
-            else:
-                legacy.append(entry)
-        effective: list[Mapping[str, Any]] = list(legacy) + list(by_op.values())
-        if stages is not None:
-            effective = [e for e in effective if str(e.get("stage", "")) in stages]
-        calls = 0
-        cost_usd = 0.0
-        prompt_tokens = 0
-        completion_tokens = 0
-        thoughts_tokens = 0
-        total_tokens = 0
-        dangling_reservations = 0
-        reserved_usd = 0.0
-        for e in effective:
-            state = str(e.get("state") or "reconciled")
-            if state == "aborted_not_sent":
-                continue
-            calls += 1
-            entry_cost = float(e.get("cost_usd", e.get("reserved_usd", 0.0)) or 0.0)
-            cost_usd += entry_cost
-            p_tok = int(e.get("prompt_tokens", e.get("max_prompt_tokens", 0)) or 0)
-            c_tok = int(e.get("completion_tokens", e.get("max_output_tokens", 0)) or 0)
-            t_tok = int(e.get("thoughts_tokens", 0) or 0)
-            tot_raw = e.get("total_tokens")
-            tot_tok = int(tot_raw) if tot_raw is not None else (p_tok + c_tok)
-            prompt_tokens += p_tok
-            completion_tokens += c_tok
-            thoughts_tokens += t_tok
-            total_tokens += tot_tok
-            if state == "reserved":
-                dangling_reservations += 1
-                reserved_usd += entry_cost
-        return {
-            "calls": calls,
-            "cost_usd": cost_usd,
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "thoughts_tokens": thoughts_tokens,
-            "total_tokens": total_tokens,
-            "dangling_reservations": dangling_reservations,
-            "reserved_usd": reserved_usd,
-        }
+        return _reduce_spend_entries_list(entries, stages=stages)
 
     def reserve_spend(
         self,
@@ -343,17 +521,21 @@ class CheckpointStore:
         model: str,
         cap_usd: float,
         dry_run: bool = False,
+        initial_spent_usd: float = 0.0,
     ) -> dict[str, Any]:
         """Atomically verify remaining budget and fsync a Phase-1 pre-dispatch reservation."""
         res_cost = float(reserved_usd)
         if not math.isfinite(res_cost) or res_cost < 0.0:
             raise ValueError(f"invalid reserved_usd: {reserved_usd!r}")
+        floor_usd = float(initial_spent_usd)
+        if not math.isfinite(floor_usd) or floor_usd < 0.0:
+            raise ValueError(f"invalid initial_spent_usd: {initial_spent_usd!r}")
         if dry_run and res_cost > 0.0:
             raise ValueError("dry_run_budget_violation: non-zero spend in dry_run mode")
         with _acquire_ledger_lock(self.spend_lock_path):
             self._spend_entries = self._read_spend_entries_unlocked()
             current = self._reduce_spend_entries(self._spend_entries)
-            active_cost = float(current["cost_usd"])
+            active_cost = max(float(current["cost_usd"]), floor_usd)
             if active_cost + res_cost > float(cap_usd):
                 raise BudgetExceededError(
                     f"LLM spend {active_cost + res_cost:.6f} exceeds cap {float(cap_usd):.2f}"
@@ -598,15 +780,50 @@ def get_model_pricing(model: str, *, kind: str = "llm") -> tuple[float, float]:
     return rates
 
 
+def _normalize_prompt_obj(part: Any, *, _depth: int = 0) -> Any:
+    if _depth > 32:
+        raise UnboundedSpendingError(
+            "unbounded_provider_spend: prompt nesting depth exceeds conservative serialization bound"
+        )
+    if part is None or isinstance(part, (bool, int, float, str)):
+        return part
+    if isinstance(part, (bytes, bytearray, memoryview)):
+        return bytes(part).decode("utf-8", errors="replace")
+    if isinstance(part, Iterator):
+        raise UnboundedSpendingError(
+            f"unbounded_provider_spend: cannot conservatively bound iterator/generator prompt ({type(part).__name__})"
+        )
+    if isinstance(part, Mapping):
+        return {
+            str(k): _normalize_prompt_obj(v, _depth=_depth + 1)
+            for k, v in part.items()
+        }
+    if isinstance(part, (list, tuple, set, frozenset)):
+        return [_normalize_prompt_obj(item, _depth=_depth + 1) for item in part]
+    if dataclasses.is_dataclass(part) and not isinstance(part, type):
+        return _normalize_prompt_obj(dataclasses.asdict(part), _depth=_depth + 1)
+    model_dump = getattr(part, "model_dump", None)
+    if callable(model_dump):
+        return _normalize_prompt_obj(model_dump(), _depth=_depth + 1)
+    to_dict = getattr(part, "to_dict", None)
+    if callable(to_dict):
+        return _normalize_prompt_obj(to_dict(), _depth=_depth + 1)
+    if isinstance(part, types.SimpleNamespace):
+        return _normalize_prompt_obj(vars(part), _depth=_depth + 1)
+    raise UnboundedSpendingError(
+        f"unbounded_provider_spend: cannot conservatively serialize prompt part of type {type(part).__name__}"
+    )
+
+
 def _serialize_prompt_part(part: Any) -> str:
     if isinstance(part, str):
         return part
-    if isinstance(part, bytes):
-        return part.decode("utf-8", errors="replace")
-    try:
-        return json.dumps(part, sort_keys=True, default=str, ensure_ascii=False)
-    except Exception:
-        return str(part)
+    if isinstance(part, (bytes, bytearray, memoryview)):
+        return bytes(part).decode("utf-8", errors="replace")
+    normalized = _normalize_prompt_obj(part)
+    if isinstance(normalized, str):
+        return normalized
+    return json.dumps(normalized, sort_keys=True, ensure_ascii=False, allow_nan=False)
 
 
 def estimate_prompt_tokens_upper_bound(
@@ -696,8 +913,8 @@ def extract_response_usage(response: Any) -> tuple[int | None, int | None, int]:
         details = _get(meta, "completion_tokens_details", "output_tokens_details")
         raw_t = _get(details, "reasoning_tokens", "thoughts_token_count")
 
-    p_tok = int(raw_p) if raw_p is not None else None
-    c_tok = int(raw_c) if raw_c is not None else None
+    p_tok = max(0, int(raw_p)) if raw_p is not None else None
+    c_tok = max(0, int(raw_c)) if raw_c is not None else None
     t_tok = max(0, int(raw_t)) if raw_t is not None else 0
     return p_tok, c_tok, t_tok
 
@@ -775,52 +992,16 @@ class SharedBudgetAuthority:
                 }
             return st
         # In-memory reduction identical to CheckpointStore._reduce_spend_entries
-        by_op: dict[str, Mapping[str, Any]] = {}
-        legacy: list[Mapping[str, Any]] = []
-        for entry in self._mem_entries:
-            op_id = entry.get("op_id")
-            if isinstance(op_id, str) and op_id:
-                by_op[op_id] = entry
-            else:
-                legacy.append(entry)
-        effective = list(legacy) + list(by_op.values())
-        if stages is not None:
-            effective = [e for e in effective if str(e.get("stage", "")) in stages]
-        calls = 0
-        cost = 0.0 if stages is not None else self._initial_spent_usd
-        p_tok = 0 if stages is not None else self._initial_prompt_tokens
-        c_tok = 0 if stages is not None else self._initial_completion_tokens
-        t_tok = 0
-        tot_tok = 0 if stages is not None else self._initial_total_tokens
-        dangling = 0
-        reserved = 0.0
-        for e in effective:
-            state = str(e.get("state") or "reconciled")
-            if state == "aborted_not_sent":
-                continue
-            calls += 1
-            ec = float(e.get("cost_usd", e.get("reserved_usd", 0.0)) or 0.0)
-            cost += ec
-            ep = int(e.get("prompt_tokens", e.get("max_prompt_tokens", 0)) or 0)
-            ec_tok = int(e.get("completion_tokens", e.get("max_output_tokens", 0)) or 0)
-            et_tok = int(e.get("thoughts_tokens", 0) or 0)
-            p_tok += ep
-            c_tok += ec_tok
-            t_tok += et_tok
-            tot_tok += int(e.get("total_tokens", ep + ec_tok) or 0)
-            if state == "reserved":
-                dangling += 1
-                reserved += ec
-        return {
-            "calls": calls,
-            "cost_usd": cost,
-            "prompt_tokens": p_tok,
-            "completion_tokens": c_tok,
-            "thoughts_tokens": t_tok,
-            "total_tokens": tot_tok,
-            "dangling_reservations": dangling,
-            "reserved_usd": reserved,
-        }
+        reduced = _reduce_spend_entries_list(self._mem_entries, stages=stages)
+        if stages is None:
+            return {
+                **reduced,
+                "cost_usd": float(reduced["cost_usd"]) + self._initial_spent_usd,
+                "prompt_tokens": int(reduced["prompt_tokens"]) + self._initial_prompt_tokens,
+                "completion_tokens": int(reduced["completion_tokens"]) + self._initial_completion_tokens,
+                "total_tokens": int(reduced["total_tokens"]) + self._initial_total_tokens,
+            }
+        return reduced
 
     def current_spent_usd(self) -> float:
         """Return authoritative current cumulative spend (including dangling reservations)."""
@@ -869,10 +1050,6 @@ class SharedBudgetAuthority:
         )
         op = str(op_id or uuid.uuid4().hex)
         if self._checkpoint_store is not None:
-            effective_cap = max(0.0, self.cap_usd - max(0.0, self._initial_spent_usd - float(self._checkpoint_store.spend_totals()["cost_usd"])))
-            # When initial_spent_usd == 0 (standard path), effective_cap == self.cap_usd
-            if self._initial_spent_usd <= 0.0:
-                effective_cap = self.cap_usd
             self._checkpoint_store.reserve_spend(
                 op_id=op,
                 stage=stage,
@@ -881,8 +1058,9 @@ class SharedBudgetAuthority:
                 max_prompt_tokens=max_prompt_tokens,
                 max_output_tokens=max_out,
                 model=target_model,
-                cap_usd=effective_cap,
+                cap_usd=self.cap_usd,
                 dry_run=self.dry_run,
+                initial_spent_usd=self._initial_spent_usd,
             )
         else:
             self.check_budget(reserved_usd)
@@ -1502,31 +1680,28 @@ def summarize_judge_methodology(
     dry_run: bool,
 ) -> dict[str, Any]:
     """Summarize judge methodology and evidence-supply metadata across evaluated items."""
-    default_tag = (
-        "evidence_and_citations_v2_dry_run" if dry_run else "evidence_and_citations_v2_live"
-    )
+    if not items:
+        return {
+            "judge_methodology": "none",
+            "judge_methodologies_seen": [],
+            "evidence_supplied": False,
+            "cited_ids_supplied": False,
+            "dry_run_heuristic": bool(dry_run),
+        }
     tags = sorted(
         {
             str(it["judge_methodology"])
-            for it in items
             if isinstance(it.get("judge_methodology"), str) and it["judge_methodology"]
+            else "legacy_unknown_or_unrecorded"
+            for it in items
         }
     )
-    if not tags:
-        resolved = default_tag
-    elif len(tags) == 1:
-        resolved = tags[0]
-    else:
-        resolved = "mixed"
+    resolved = tags[0] if len(tags) == 1 else "mixed"
     return {
         "judge_methodology": resolved,
-        "judge_methodologies_seen": tags or [default_tag],
-        "evidence_supplied": all(bool(it.get("evidence_supplied", True)) for it in items)
-        if items
-        else True,
-        "cited_ids_supplied": all(bool(it.get("cited_ids_supplied", True)) for it in items)
-        if items
-        else True,
+        "judge_methodologies_seen": tags,
+        "evidence_supplied": all(bool(it.get("evidence_supplied", False)) for it in items),
+        "cited_ids_supplied": all(bool(it.get("cited_ids_supplied", False)) for it in items),
         "dry_run_heuristic": bool(dry_run),
     }
 
@@ -1693,7 +1868,7 @@ def build_track3_ranking_row(
         "mrr": float(reciprocal_rank(ret, exp, k=k)),
         "complete_support_at_10": float(complete_support_at_k(ret, exp, k=k)),
         "complete_recall": float(complete_evidence_recall(ret, exp)),
-        "exact_citation": float(exact_citation_accuracy(cited, exp)) if exp else 1.0,
+        "exact_citation": float(exact_citation_accuracy(cited, exp)),
         "path_exact": float(historical_path_exact_match(ret, gpath)) if gpath else 1.0,
     }
     return {
@@ -1736,6 +1911,26 @@ def _validate_track3_ranking_row(row: Mapping[str, Any]) -> dict[str, Any]:
             raise ValueError(f"ranking row {list_key} must be a list of strings")
     if isinstance(row["cutoff_k"], bool) or not isinstance(row["cutoff_k"], int) or row["cutoff_k"] < 1:
         raise ValueError("ranking row cutoff_k must be a positive integer")
+    if (
+        isinstance(row["candidate_count_raw"], bool)
+        or not isinstance(row["candidate_count_raw"], int)
+        or row["candidate_count_raw"] != len(row["raw_candidate_ids"])
+    ):
+        raise ValueError("ranking row candidate_count_raw must equal len(raw_candidate_ids)")
+    if (
+        isinstance(row["candidate_count_final"], bool)
+        or not isinstance(row["candidate_count_final"], int)
+        or row["candidate_count_final"] != len(row["retrieved_ids"])
+    ):
+        raise ValueError("ranking row candidate_count_final must equal len(retrieved_ids)")
+    lat = row["latency_ms"]
+    if (
+        isinstance(lat, bool)
+        or not isinstance(lat, (int, float))
+        or not math.isfinite(float(lat))
+        or float(lat) < 0.0
+    ):
+        raise ValueError("ranking row latency_ms must be a finite non-negative number")
     if not isinstance(row["scope_observation"], Mapping):
         raise ValueError("ranking row scope_observation must be a mapping")
     metrics = row["metrics"]
@@ -1753,6 +1948,12 @@ def write_track3_rankings_jsonl(
 ) -> dict[str, Any]:
     """Validate, sort by ``query_id``, fsync ``rankings.jsonl``, and return path/SHA-256 metadata."""
     validated = [_validate_track3_ranking_row(r) for r in rows]
+    seen_qids: set[str] = set()
+    for r in validated:
+        qid = str(r["query_id"])
+        if qid in seen_qids:
+            raise ValueError(f"duplicate query_id in rankings.jsonl: {qid!r}")
+        seen_qids.add(qid)
     validated.sort(key=lambda r: str(r["query_id"]))
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -1768,19 +1969,21 @@ def write_track3_rankings_jsonl(
     }
 
 
-def _macro_average_ranking_rows(rows: Sequence[Mapping[str, Any]]) -> dict[str, float | int]:
+def _macro_average_ranking_rows(
+    rows: Sequence[Mapping[str, Any]],
+) -> dict[str, float | int | None]:
     n = len(rows)
     if n == 0:
         return {
             "queries": 0,
-            "recall_at_5": 0.0,
-            "recall_at_10": 0.0,
-            "ndcg_at_10": 0.0,
-            "mrr": 0.0,
-            "complete_support_at_10": 0.0,
-            "complete_evidence_recall": 0.0,
-            "exact_citation_accuracy": 0.0,
-            "historical_path_exact_match": 0.0,
+            "recall_at_5": None,
+            "recall_at_10": None,
+            "ndcg_at_10": None,
+            "mrr": None,
+            "complete_support_at_10": None,
+            "complete_evidence_recall": None,
+            "exact_citation_accuracy": None,
+            "historical_path_exact_match": None,
         }
     return {
         "queries": n,
@@ -1797,7 +2000,7 @@ def _macro_average_ranking_rows(rows: Sequence[Mapping[str, Any]]) -> dict[str, 
 
 def compute_track3_macro_metrics(
     ranking_rows: Sequence[Mapping[str, Any]],
-) -> dict[str, dict[str, float | int]]:
+) -> dict[str, dict[str, float | int | None]]:
     """Compute ``all_queries`` and ``answerable_only`` macro IR averages from ranking rows."""
     answerable = [
         r
@@ -1815,12 +2018,17 @@ def recompute_track3_metrics_from_rankings(rankings_path: str | Path) -> dict[st
     path = Path(rankings_path)
     raw_bytes = path.read_bytes()
     rows: list[dict[str, Any]] = []
+    seen_qids: set[str] = set()
     for line_no, raw_line in enumerate(raw_bytes.decode("utf-8").splitlines(), start=1):
         line = raw_line.strip()
         if not line:
             continue
         parsed = json.loads(line)
         row = _validate_track3_ranking_row(parsed)
+        qid = str(row["query_id"])
+        if qid in seen_qids:
+            raise ValueError(f"duplicate query_id in rankings.jsonl on line {line_no}: {qid!r}")
+        seen_qids.add(qid)
         recomputed = build_track3_ranking_row(
             query_id=row["query_id"],
             scope=row["scope"],
@@ -1974,6 +2182,10 @@ def count_raw_scope_violations(
     return violations
 
 
+def _is_valid_nonneg_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool) and val >= 0
+
+
 def summarize_scope_observation(
     *,
     mode: str,
@@ -1990,7 +2202,13 @@ def summarize_scope_observation(
     if mode not in SCOPE_OBSERVATION_MODES:
         raise ValueError(f"unsupported scope observation mode: {mode!r}")
     final_count = len(final_candidate_ids)
-    if mode == "unavailable" or raw_candidate_ids is None:
+    counters_invalid = (
+        (post_filter_dropped_foreign_count is not None and not _is_valid_nonneg_int(post_filter_dropped_foreign_count))
+        or not _is_valid_nonneg_int(unmappable_passage_count)
+        or not _is_valid_nonneg_int(ambiguous_body_matches)
+        or not _is_valid_nonneg_int(missing_scope_defaulted_count)
+    )
+    if mode == "unavailable" or raw_candidate_ids is None or counters_invalid:
         return {
             "mode": "unavailable",
             "raw_candidate_count": None,
@@ -2043,9 +2261,9 @@ def summarize_scope_observation(
         "raw_scope_violations": raw_violations,
         "post_filter_dropped_foreign_count": dropped_foreign,
         "unknown_candidate_count": unknown_count,
-        "unmappable_passage_count": int(unmappable_passage_count or 0),
-        "ambiguous_body_matches": int(ambiguous_body_matches or 0),
-        "missing_scope_defaulted_count": int(missing_scope_defaulted_count or 0),
+        "unmappable_passage_count": int(unmappable_passage_count),
+        "ambiguous_body_matches": int(ambiguous_body_matches),
+        "missing_scope_defaulted_count": int(missing_scope_defaulted_count),
         "scope_observation_complete": True,
     }
 

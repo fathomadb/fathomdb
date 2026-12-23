@@ -381,13 +381,23 @@ def run(
         visited: list[str] = []
         raw_candidate_ids: list[str] = []
         dropped_foreign_count = 0
+        missing_scope_defaulted_count = 0
         seen: set[str] = set()
         queue: deque[tuple[str, int]] = deque()
         for sid in seeds:
             raw_candidate_ids.append(str(sid))
             if sid in node_by_id:
                 node_meta = node_by_id[sid]
-                if q_scope is not None and str(node_meta.get("scope", "default")) != str(q_scope):
+                raw_seed_scope = node_meta.get("scope")
+                if raw_seed_scope is None or (
+                    isinstance(raw_seed_scope, str) and not raw_seed_scope.strip()
+                ):
+                    seed_scope = "default"
+                    if q_scope is not None:
+                        missing_scope_defaulted_count += 1
+                else:
+                    seed_scope = str(raw_seed_scope)
+                if q_scope is not None and seed_scope != str(q_scope):
                     dropped_foreign_count += 1
                     continue
                 if as_of_int is not None:
@@ -425,7 +435,15 @@ def run(
             while res.has_next():
                 row = res.get_next()
                 nid = str(row[0])
-                b_scope = str(row[1] or "default")
+                raw_b_scope = row[1]
+                if raw_b_scope is None or (
+                    isinstance(raw_b_scope, str) and not raw_b_scope.strip()
+                ):
+                    b_scope = "default"
+                    if q_scope is not None:
+                        missing_scope_defaulted_count += 1
+                else:
+                    b_scope = str(raw_b_scope)
                 b_props = json.loads(row[2]) if row[2] else {}
                 r_kind = str(row[3] or "relates")
                 r_props = json.loads(row[4]) if row[4] else {}
@@ -454,6 +472,7 @@ def run(
             node_by_id=node_by_id,
             allowed_scope=q_scope,
             post_filter_dropped_foreign_count=dropped_foreign_count,
+            missing_scope_defaulted_count=missing_scope_defaulted_count,
         )
         raw_scope_violations = scope_obs["raw_scope_violations"]
 
@@ -588,9 +607,7 @@ def run(
             "mrr": reciprocal_rank(visited, expected_ids, k=10),
             "complete_support_at_10": complete_support_at_k(visited, expected_ids, k=10),
             "complete_recall": complete_evidence_recall(visited, expected_ids),
-            "exact_citation": exact_citation_accuracy(cited_ids, expected_ids)
-            if expected_ids
-            else 1.0,
+            "exact_citation": exact_citation_accuracy(cited_ids, expected_ids),
             "path_exact": historical_path_exact_match(visited, gold_path)
             if gold_path
             else 1.0,

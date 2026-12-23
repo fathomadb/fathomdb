@@ -544,7 +544,7 @@ def load_plan(path: str | Path) -> tuple[dict[str, Any], str]:
     ):
         raise ValueError("cold or first-pass cache state cannot have query warmup")
     if (
-        sampling["cache_state"] == "steady_after_declared_warmup"
+        sampling["cache_state"] in {"steady_after_declared_warmup", "warm"}
         and sampling["warmup_per_query"] > 0
         and any(
             case["operation_id"] == "engine.open"
@@ -553,7 +553,13 @@ def load_plan(path: str | Path) -> tuple[dict[str, Any], str]:
         )
     ):
         raise ValueError(
-            "engine.open with use_default_embedder=true forces fresh cold subprocesses and cannot honor steady_after_declared_warmup with warmup_per_query > 0"
+            "engine.open with use_default_embedder=true forces fresh cold subprocesses and cannot honor steady_after_declared_warmup/warm with warmup_per_query > 0"
+        )
+    if sampling["cache_state"] == "process_cold_open" and any(
+        case["operation_id"] != "engine.open" for case in cases
+    ):
+        raise ValueError(
+            "process_cold_open is only valid for engine.open cases (non-engine.open cases run in a shared process)"
         )
     output = _exact(plan["output"], "output", {"result_schema", "metrics"})
     if output["result_schema"] != RESULT_SCHEMA:
@@ -1945,8 +1951,12 @@ def _derive_effective_sampling(
     requested = str(plan_sampling["cache_state"])
     eff_warmup = int(effective_warmup_per_query)
     if is_cold_open:
-        eff_cache_state = "process_cold_open"
-        cache_scope = "process_init_only"
+        if requested == "first_pass_after_populated_reopen":
+            eff_cache_state = "first_pass_after_populated_reopen"
+            cache_scope = "reopened_populated_db"
+        else:
+            eff_cache_state = "process_cold_open"
+            cache_scope = "process_init_only"
         isolation_mode = "fresh_subprocess_per_query"
     else:
         isolation_mode = "per_query_open_shared_process" if per_query_open else "shared_process"
@@ -1955,10 +1965,10 @@ def _derive_effective_sampling(
             cache_scope = "reopened_populated_db"
         elif requested == "cold":
             eff_cache_state = "cold"
-            cache_scope = "process_init_only"
+            cache_scope = "no_warmup"
         elif requested == "process_cold_open":
             eff_cache_state = "process_cold_open"
-            cache_scope = "process_init_only"
+            cache_scope = "no_warmup"
         elif requested == "steady_after_declared_warmup" and eff_warmup == 0:
             eff_cache_state = (
                 "zero_warmup_per_query_open" if per_query_open else "zero_warmup_shared_process"

@@ -80,6 +80,8 @@ Executed with `gemini-4-hydrogen` as reader/judge (`HITL-02`).
 | `longmemeval-s-pilot` | `3` | `fathomdb` | `0.6667` | `0.2826` | `0.6667`\* | `0.6667`\* | `0.6667` | `$0.0348` | `19513.6` | `a1544324f0e2` |
 | `longmemeval-s-pilot` | `3` | `naive-rag` | `0.6667` | `0.2836` | `0.6667`\* | `0.6667`\* | `1.0000` | `$0.0193` | `13127.5` | `1703e1826810` |
 
+*\*Historical `0.8.35` Track 2 `Grounded` and `Attribution` receipts shown for provenance traceability only; produced by pre-`0.8.38` evidence-blind judging (`legacy_no_evidence_v1`) and withdrawn pending replacement runs under `evidence_and_citations_v2_live`.*
+
 - **Per-class highlights:**
   - `locomo` (`120q`): FathomDB `adversarial = 0.90` (`30q`), `temporal = 0.7667` (`30q`), `single-hop = 0.6667` (`30q`), `multi-hop = 0.2333` (`30q`) vs `naive-rag` `0.90` / `0.6333` / `0.5333` / `0.1667`.
   - `longmemeval-oracle` (`50q`): FathomDB `single-session-assistant = 1.00` (`8q`), `knowledge-update = 0.8889` (`9q`), `temporal-reasoning = 0.8750` (`8q`), `single-session-user = 0.8750` (`8q`), `single-session-preference = 0.6250` (`8q`), `multi-session = 0.4444` (`9q`) vs `naive-rag` `0.8750` / `0.7778` / `0.5000` / `0.6250` / `0.5000` / `0.0000`.
@@ -97,7 +99,7 @@ Executed with `gemini-4-hydrogen` as reader/judge (`HITL-02`).
 | `smoke-live-mem0-v3` | `4` | `mem0` | `0.7500` | `0.7500` | `0.7500`\* | `0.0000` | `$0.0307` | `$0.0234` | `92ca4bc1587d` |
 | `smoke-live-graphiti-v3` | `4` | `graphiti` | `0.7500` | `0.7500` | `0.7500`\* | `0.0000` | `$0.0580` | `$0.0501` | `b09b88420ad7` |
 
-*\*Historical `0.8.35` Track 2 `Grounded` and `Attribution` receipts shown for provenance traceability only; produced by pre-`0.8.38` evidence-blind judging (`legacy_no_evidence_v1`) and withdrawn pending replacement runs under `evidence_and_citations_v2_live`.*
+*\*Historical `0.8.35` Track 2 `Grounded` receipts shown for provenance traceability only; produced by pre-`0.8.38` evidence-blind judging (`legacy_no_evidence_v1`) and withdrawn pending replacement runs under `evidence_and_citations_v2_live`.*
 
 **What Track 2 proves and what it does not establish:**
 

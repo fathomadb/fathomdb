@@ -494,9 +494,12 @@ def run_experiment(
     stderr = output / "stderr.log"
     environment = os.environ.copy()
     environment["PYTHONPATH"] = os.pathsep.join(sys.path)
+    effective_budget = competitive_runner.apply_campaign_budget_clamps(
+        resolved.get("budget"), env=environment
+    )
     adapter_context: dict[str, Any] = {}
-    if "budget" in resolved:
-        adapter_context["budget"] = resolved["budget"]
+    if effective_budget is not None:
+        adapter_context["budget"] = effective_budget
     if (
         "output" in resolved
         and isinstance(resolved["output"], dict)
@@ -570,14 +573,17 @@ def run_experiment(
                         {"source": {"locator": str(output / "summary.json")}}
                     )
                 metered_cost_usd = spent
-                if "budget" in resolved:
-                    if resolved["budget"].get("dry_run") and spent > 0.0:
+                if effective_budget is not None:
+                    eff_cap = float(effective_budget["cap_usd"])
+                    if effective_budget.get("dry_run") and spent > 0.0:
                         reason = "dry_run_budget_violation"
+                    elif spent > eff_cap:
+                        reason = "budget_exceeded"
                     elif legacy_result["status"] == "complete":
                         competitive_runner.validate_llm_budget(
                             spent,
-                            cap_usd=float(resolved["budget"]["cap_usd"]),
-                            model=str(resolved["budget"]["reader_judge_model"]),
+                            cap_usd=eff_cap,
+                            model=str(effective_budget["reader_judge_model"]),
                         )
             except ValueError:
                 reason = "budget_exceeded"

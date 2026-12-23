@@ -335,7 +335,13 @@ def run(
             expected_ids = list(gold_entry.get("evidence_ids") or [])
             gold_path = list(gold_entry.get("path") or expected_ids)
             raw_candidate_ids_raw = trav_result.get("raw_candidate_ids")
-            if isinstance(raw_candidate_ids_raw, list):
+            dropped_raw = trav_result.get("post_filter_dropped_foreign_count")
+            defaulted_raw = trav_result.get("missing_scope_defaulted_count")
+            if (
+                isinstance(raw_candidate_ids_raw, list)
+                and _common._is_valid_nonneg_int(dropped_raw)
+                and _common._is_valid_nonneg_int(defaulted_raw)
+            ):
                 raw_candidate_ids: list[str] | None = [str(x) for x in raw_candidate_ids_raw]
                 scope_obs = _common.summarize_scope_observation(
                     mode=str(trav_result.get("scope_observation_mode") or "driver_post_filtered"),
@@ -343,12 +349,8 @@ def run(
                     final_candidate_ids=retrieved_ids,
                     node_by_id=node_by_id,
                     allowed_scope=q.get("scope"),
-                    post_filter_dropped_foreign_count=int(
-                        trav_result.get("post_filter_dropped_foreign_count", 0) or 0
-                    ),
-                    missing_scope_defaulted_count=int(
-                        trav_result.get("missing_scope_defaulted_count", 0) or 0
-                    ),
+                    post_filter_dropped_foreign_count=dropped_raw,
+                    missing_scope_defaulted_count=defaulted_raw,
                 )
             else:
                 raw_candidate_ids = None
@@ -488,9 +490,7 @@ def run(
                 "mrr": reciprocal_rank(retrieved_ids, expected_ids, k=10),
                 "complete_support_at_10": complete_support_at_k(retrieved_ids, expected_ids, k=10),
                 "complete_recall": complete_evidence_recall(retrieved_ids, expected_ids),
-                "exact_citation": exact_citation_accuracy(cited_ids, expected_ids)
-                if expected_ids
-                else 1.0,
+                "exact_citation": exact_citation_accuracy(cited_ids, expected_ids),
                 "path_exact": historical_path_exact_match(retrieved_ids, gold_path)
                 if gold_path
                 else 1.0,

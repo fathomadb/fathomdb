@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import hashlib
 import inspect
@@ -118,18 +119,6 @@ def _extract_prompt_arg(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     return kwargs
 
 
-def _inject_max_output_tokens(kwargs: dict[str, Any], max_output_tokens: int) -> dict[str, Any]:
-    updated = dict(kwargs)
-    cfg = updated.get("config")
-    if isinstance(cfg, dict):
-        cfg_copy = dict(cfg)
-        cfg_copy.setdefault("max_output_tokens", max_output_tokens)
-        updated["config"] = cfg_copy
-    elif cfg is None and ("contents" in updated or "model" in updated):
-        updated["config"] = {"max_output_tokens": max_output_tokens}
-    return updated
-
-
 def _wrap_graphiti_llm_authority(
     target: Any,
     authority: _common.SharedBudgetAuthority,
@@ -142,7 +131,9 @@ def _wrap_graphiti_llm_authority(
     if target is None:
         return
     wrapped_inner = False
-    depth = [0]
+    outer_slot_var: contextvars.ContextVar[list[dict[str, Any] | None] | None] = (
+        contextvars.ContextVar(f"graphiti_llm_outer_slot_{id(target)}", default=None)
+    )
     client = getattr(target, "client", None)
     if client is not None:
         aio_models = getattr(getattr(client, "aio", None), "models", None)
@@ -152,20 +143,23 @@ def _wrap_graphiti_llm_authority(
             @functools.wraps(orig_aio_gen)
             async def _wrapped_aio_gen(*args: Any, **kwargs: Any) -> Any:
                 prompt_val = _extract_prompt_arg(args, kwargs)
-                call_kwargs = _inject_max_output_tokens(kwargs, max_output_tokens)
+                call_kwargs, eff_out = _common.clamp_genai_generate_config(
+                    kwargs, max_output_tokens
+                )
                 call_model = str(call_kwargs.get("model") or model)
+                slot = outer_slot_var.get()
+                if slot is not None and slot[0] is not None:
+                    outer_res = slot[0]
+                    slot[0] = None
+                    authority.abort(outer_res, reason="delegated_to_inner")
                 reservation = authority.reserve(
                     stage=stage,
                     prompt=prompt_val,
-                    max_output_tokens=max_output_tokens,
+                    max_output_tokens=eff_out,
                     model=call_model,
                     item_id=item_id_ref[0],
                 )
-                depth[0] += 1
-                try:
-                    resp = await orig_aio_gen(*args, **call_kwargs)
-                finally:
-                    depth[0] -= 1
+                resp = await orig_aio_gen(*args, **call_kwargs)
                 authority.reconcile(reservation, response=resp)
                 return resp
 
@@ -180,20 +174,23 @@ def _wrap_graphiti_llm_authority(
             @functools.wraps(orig_sync_gen)
             def _wrapped_sync_gen(*args: Any, **kwargs: Any) -> Any:
                 prompt_val = _extract_prompt_arg(args, kwargs)
-                call_kwargs = _inject_max_output_tokens(kwargs, max_output_tokens)
+                call_kwargs, eff_out = _common.clamp_genai_generate_config(
+                    kwargs, max_output_tokens
+                )
                 call_model = str(call_kwargs.get("model") or model)
+                slot = outer_slot_var.get()
+                if slot is not None and slot[0] is not None:
+                    outer_res = slot[0]
+                    slot[0] = None
+                    authority.abort(outer_res, reason="delegated_to_inner")
                 reservation = authority.reserve(
                     stage=stage,
                     prompt=prompt_val,
-                    max_output_tokens=max_output_tokens,
+                    max_output_tokens=eff_out,
                     model=call_model,
                     item_id=item_id_ref[0],
                 )
-                depth[0] += 1
-                try:
-                    resp = orig_sync_gen(*args, **call_kwargs)
-                finally:
-                    depth[0] -= 1
+                resp = orig_sync_gen(*args, **call_kwargs)
                 authority.reconcile(reservation, response=resp)
                 return resp
 
@@ -208,8 +205,7 @@ def _wrap_graphiti_llm_authority(
 
             @functools.wraps(orig_gen_resp)
             async def _wrapped_async_gen_resp(*args: Any, **kwargs: Any) -> Any:
-                if wrapped_inner:
-                    # Inner client.aio/sync.models.generate_content owns pre-dispatch reservation
+                if outer_slot_var.get() is not None:
                     return await orig_gen_resp(*args, **kwargs)
                 prompt_val = _extract_prompt_arg(args, kwargs)
                 reservation = authority.reserve(
@@ -219,8 +215,14 @@ def _wrap_graphiti_llm_authority(
                     model=model,
                     item_id=item_id_ref[0],
                 )
-                resp = await orig_gen_resp(*args, **kwargs)
-                authority.reconcile(reservation, response=resp)
+                slot: list[dict[str, Any] | None] = [reservation]
+                tok = outer_slot_var.set(slot)
+                try:
+                    resp = await orig_gen_resp(*args, **kwargs)
+                finally:
+                    outer_slot_var.reset(tok)
+                if slot[0] is not None:
+                    authority.reconcile(slot[0], response=resp)
                 return resp
 
             _wrapped_async_gen_resp._fathomdb_wrapped = True  # type: ignore[attr-defined]
@@ -230,7 +232,7 @@ def _wrap_graphiti_llm_authority(
 
             @functools.wraps(orig_gen_resp)
             def _wrapped_sync_gen_resp(*args: Any, **kwargs: Any) -> Any:
-                if wrapped_inner:
+                if outer_slot_var.get() is not None:
                     return orig_gen_resp(*args, **kwargs)
                 prompt_val = _extract_prompt_arg(args, kwargs)
                 reservation = authority.reserve(
@@ -240,8 +242,14 @@ def _wrap_graphiti_llm_authority(
                     model=model,
                     item_id=item_id_ref[0],
                 )
-                resp = orig_gen_resp(*args, **kwargs)
-                authority.reconcile(reservation, response=resp)
+                slot: list[dict[str, Any] | None] = [reservation]
+                tok = outer_slot_var.set(slot)
+                try:
+                    resp = orig_gen_resp(*args, **kwargs)
+                finally:
+                    outer_slot_var.reset(tok)
+                if slot[0] is not None:
+                    authority.reconcile(slot[0], response=resp)
                 return resp
 
             _wrapped_sync_gen_resp._fathomdb_wrapped = True  # type: ignore[attr-defined]
@@ -261,11 +269,18 @@ def _wrap_graphiti_embedder_authority(
     embed_model: str,
     item_id_ref: list[str | None],
 ) -> None:
-    if embedder is None or isinstance(embedder, tuple):
+    if embedder is None:
+        raise _common.UnboundedSpendingError(
+            "unbounded_provider_spend: Graphiti embedder is None and cannot be metered"
+        )
+    if isinstance(embedder, tuple):
         return
     # Validate embedding model pricing upfront so unknown remote embedders fail closed
     _common.get_model_pricing(embed_model, kind="embed")
     wrapped_inner = False
+    emb_slot_var: contextvars.ContextVar[list[dict[str, Any] | None] | None] = (
+        contextvars.ContextVar(f"graphiti_emb_outer_slot_{id(embedder)}", default=None)
+    )
     client = getattr(embedder, "client", None)
     if client is not None:
         aio_models = getattr(getattr(client, "aio", None), "models", None)
@@ -276,6 +291,11 @@ def _wrap_graphiti_embedder_authority(
             async def _wrapped_aio_emb(*args: Any, **kwargs: Any) -> Any:
                 prompt_val = _extract_prompt_arg(args, kwargs)
                 call_model = str(kwargs.get("model") or embed_model)
+                slot = emb_slot_var.get()
+                if slot is not None and slot[0] is not None:
+                    outer_res = slot[0]
+                    slot[0] = None
+                    authority.abort(outer_res, reason="delegated_to_inner")
                 reservation = authority.reserve(
                     stage="graphiti_embed",
                     prompt=prompt_val,
@@ -300,6 +320,11 @@ def _wrap_graphiti_embedder_authority(
             def _wrapped_sync_emb(*args: Any, **kwargs: Any) -> Any:
                 prompt_val = _extract_prompt_arg(args, kwargs)
                 call_model = str(kwargs.get("model") or embed_model)
+                slot = emb_slot_var.get()
+                if slot is not None and slot[0] is not None:
+                    outer_res = slot[0]
+                    slot[0] = None
+                    authority.abort(outer_res, reason="delegated_to_inner")
                 reservation = authority.reserve(
                     stage="graphiti_embed",
                     prompt=prompt_val,
@@ -317,54 +342,69 @@ def _wrap_graphiti_embedder_authority(
             wrapped_inner = True
 
     wrapped_outer = False
-    if not wrapped_inner:
-        for method_name in ("create", "create_batch", "embed"):
-            orig_fn = getattr(embedder, method_name, None)
-            if callable(orig_fn) and not getattr(orig_fn, "_fathomdb_wrapped", False):
-                if inspect.iscoroutinefunction(orig_fn):
+    for method_name in ("create", "create_batch", "embed"):
+        orig_fn = getattr(embedder, method_name, None)
+        if callable(orig_fn) and not getattr(orig_fn, "_fathomdb_wrapped", False):
+            if inspect.iscoroutinefunction(orig_fn):
 
-                    @functools.wraps(orig_fn)
-                    async def _wrapped_async_embed(
-                        *args: Any, _orig: Any = orig_fn, **kwargs: Any
-                    ) -> Any:
-                        prompt_val = _extract_prompt_arg(args, kwargs)
-                        reservation = authority.reserve(
-                            stage="graphiti_embed",
-                            prompt=prompt_val,
-                            max_output_tokens=0,
-                            model=embed_model,
-                            item_id=item_id_ref[0],
-                            kind="embed",
-                        )
+                @functools.wraps(orig_fn)
+                async def _wrapped_async_embed(
+                    *args: Any, _orig: Any = orig_fn, **kwargs: Any
+                ) -> Any:
+                    if emb_slot_var.get() is not None:
+                        return await _orig(*args, **kwargs)
+                    prompt_val = _extract_prompt_arg(args, kwargs)
+                    reservation = authority.reserve(
+                        stage="graphiti_embed",
+                        prompt=prompt_val,
+                        max_output_tokens=0,
+                        model=embed_model,
+                        item_id=item_id_ref[0],
+                        kind="embed",
+                    )
+                    slot: list[dict[str, Any] | None] = [reservation]
+                    tok = emb_slot_var.set(slot)
+                    try:
                         resp = await _orig(*args, **kwargs)
-                        authority.reconcile(reservation, response=resp)
-                        return resp
+                    finally:
+                        emb_slot_var.reset(tok)
+                    if slot[0] is not None:
+                        authority.reconcile(slot[0], response=resp)
+                    return resp
 
-                    _wrapped_async_embed._fathomdb_wrapped = True  # type: ignore[attr-defined]
-                    setattr(embedder, method_name, _wrapped_async_embed)
-                    wrapped_outer = True
-                else:
+                _wrapped_async_embed._fathomdb_wrapped = True  # type: ignore[attr-defined]
+                setattr(embedder, method_name, _wrapped_async_embed)
+                wrapped_outer = True
+            else:
 
-                    @functools.wraps(orig_fn)
-                    def _wrapped_sync_embed(
-                        *args: Any, _orig: Any = orig_fn, **kwargs: Any
-                    ) -> Any:
-                        prompt_val = _extract_prompt_arg(args, kwargs)
-                        reservation = authority.reserve(
-                            stage="graphiti_embed",
-                            prompt=prompt_val,
-                            max_output_tokens=0,
-                            model=embed_model,
-                            item_id=item_id_ref[0],
-                            kind="embed",
-                        )
+                @functools.wraps(orig_fn)
+                def _wrapped_sync_embed(
+                    *args: Any, _orig: Any = orig_fn, **kwargs: Any
+                ) -> Any:
+                    if emb_slot_var.get() is not None:
+                        return _orig(*args, **kwargs)
+                    prompt_val = _extract_prompt_arg(args, kwargs)
+                    reservation = authority.reserve(
+                        stage="graphiti_embed",
+                        prompt=prompt_val,
+                        max_output_tokens=0,
+                        model=embed_model,
+                        item_id=item_id_ref[0],
+                        kind="embed",
+                    )
+                    slot: list[dict[str, Any] | None] = [reservation]
+                    tok = emb_slot_var.set(slot)
+                    try:
                         resp = _orig(*args, **kwargs)
-                        authority.reconcile(reservation, response=resp)
-                        return resp
+                    finally:
+                        emb_slot_var.reset(tok)
+                    if slot[0] is not None:
+                        authority.reconcile(slot[0], response=resp)
+                    return resp
 
-                    _wrapped_sync_embed._fathomdb_wrapped = True  # type: ignore[attr-defined]
-                    setattr(embedder, method_name, _wrapped_sync_embed)
-                    wrapped_outer = True
+                _wrapped_sync_embed._fathomdb_wrapped = True  # type: ignore[attr-defined]
+                setattr(embedder, method_name, _wrapped_sync_embed)
+                wrapped_outer = True
 
     if not (wrapped_inner or wrapped_outer):
         raise _common.UnboundedSpendingError(

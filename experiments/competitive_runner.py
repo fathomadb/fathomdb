@@ -332,6 +332,63 @@ def _verify_source(result: dict[str, Any], output: Path) -> None:
         raise ValueError("adapter source artifact is invalid")
 
 
+def apply_campaign_budget_clamps(
+    plan_budget: dict[str, Any] | None,
+    *,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
+    """Mechanically clamp plan budget using ``FATHOMDB_CAMPAIGN_CAP_USD`` and ``FATHOMDB_FORCE_DRY_RUN``.
+
+    Plan JSON can never raise a campaign cap or disable a forced dry-run clamp.
+    """
+    source_env = os.environ if env is None else env
+    raw_cap = source_env.get("FATHOMDB_CAMPAIGN_CAP_USD")
+    campaign_cap: float | None = None
+    if raw_cap is not None and raw_cap.strip() != "":
+        try:
+            parsed_cap = float(raw_cap.strip())
+        except ValueError as exc:
+            raise ValueError(f"invalid FATHOMDB_CAMPAIGN_CAP_USD: {raw_cap!r}") from exc
+        if not math.isfinite(parsed_cap) or parsed_cap < 0.0:
+            raise ValueError(f"invalid FATHOMDB_CAMPAIGN_CAP_USD: {raw_cap!r}")
+        campaign_cap = parsed_cap
+
+    raw_force_dry = source_env.get("FATHOMDB_FORCE_DRY_RUN")
+    force_dry_run = False
+    if raw_force_dry is not None and raw_force_dry.strip() != "":
+        norm_dry = raw_force_dry.strip().lower()
+        if norm_dry in {"1", "true", "yes", "on"}:
+            force_dry_run = True
+        elif norm_dry in {"0", "false", "no", "off"}:
+            force_dry_run = False
+        else:
+            raise ValueError(f"invalid FATHOMDB_FORCE_DRY_RUN: {raw_force_dry!r}")
+
+    if plan_budget is None and campaign_cap is None and not force_dry_run:
+        return None
+
+    if isinstance(plan_budget, dict):
+        effective = dict(plan_budget)
+    else:
+        effective = {
+            "cap_usd": campaign_cap if campaign_cap is not None else 0.0,
+            "reader_judge_model": PINNED_READER_JUDGE_MODEL,
+            "dry_run": bool(force_dry_run),
+        }
+    effective.setdefault("reader_judge_model", PINNED_READER_JUDGE_MODEL)
+    plan_cap = float(effective.get("cap_usd", campaign_cap if campaign_cap is not None else 0.0))
+    if not math.isfinite(plan_cap) or plan_cap < 0.0:
+        raise ValueError(f"invalid plan budget cap_usd: {plan_cap!r}")
+    if campaign_cap is not None:
+        effective["cap_usd"] = min(plan_cap, campaign_cap)
+    else:
+        effective["cap_usd"] = plan_cap
+    effective["dry_run"] = bool(effective.get("dry_run", False) or force_dry_run)
+    if force_dry_run:
+        effective["cap_usd"] = min(float(effective["cap_usd"]), 0.0)
+    return effective
+
+
 def run_experiment(
     plan_path: str | Path,
     output_root: str | Path,
@@ -362,9 +419,12 @@ def run_experiment(
     started = time.monotonic()
     environment = os.environ.copy()
     environment["PYTHONPATH"] = os.pathsep.join(sys.path)
+    effective_budget = apply_campaign_budget_clamps(
+        resolved.get("budget"), env=environment
+    )
     adapter_context: dict[str, Any] = {}
-    if "budget" in resolved:
-        adapter_context["budget"] = resolved["budget"]
+    if effective_budget is not None:
+        adapter_context["budget"] = effective_budget
     if (
         "output" in resolved
         and isinstance(resolved["output"], dict)
@@ -430,14 +490,17 @@ def run_experiment(
                             {"source": {"locator": str(output / "summary.json")}}
                         )
                     metered_cost_usd = spent
-                    if "budget" in resolved:
-                        if resolved["budget"].get("dry_run") and spent > 0.0:
+                    if effective_budget is not None:
+                        eff_cap = float(effective_budget["cap_usd"])
+                        if effective_budget.get("dry_run") and spent > 0.0:
                             reason = "dry_run_budget_violation"
+                        elif spent > eff_cap:
+                            reason = "budget_exceeded"
                         elif result["status"] == "complete":
                             validate_llm_budget(
                                 spent,
-                                cap_usd=float(resolved["budget"]["cap_usd"]),
-                                model=str(resolved["budget"]["reader_judge_model"]),
+                                cap_usd=eff_cap,
+                                model=str(effective_budget["reader_judge_model"]),
                             )
                 except ValueError:
                     reason = "budget_exceeded"

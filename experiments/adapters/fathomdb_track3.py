@@ -608,9 +608,7 @@ def run(
                 "mrr": reciprocal_rank(retrieved_ids, expected_ids, k=10),
                 "complete_support_at_10": complete_support_at_k(retrieved_ids, expected_ids, k=10),
                 "complete_recall": complete_evidence_recall(retrieved_ids, expected_ids),
-                "exact_citation": exact_citation_accuracy(cited_ids, expected_ids)
-                if expected_ids
-                else 1.0,
+                "exact_citation": exact_citation_accuracy(cited_ids, expected_ids),
                 "path_exact": historical_path_exact_match(retrieved_ids, gold_path)
                 if gold_path
                 else 1.0,

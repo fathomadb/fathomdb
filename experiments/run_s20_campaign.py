@@ -61,69 +61,120 @@ def estimate_hipporag2_worst_case_usd(
     return float(index_usd + query_usd)
 
 
-def _read_ndjson(path: Path) -> list[dict[str, Any]]:
+def _read_ndjson(path: Path) -> list[tuple[int, dict[str, Any]]]:
     if not path.is_file():
         return []
-    out: list[dict[str, Any]] = []
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
+    out: list[tuple[int, dict[str, Any]]] = []
+    for line_no, raw_line in enumerate(
+        path.read_text(encoding="utf-8").splitlines(), start=1
+    ):
         line = raw_line.strip()
         if not line:
             continue
         try:
             obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(obj, dict):
-            out.append(obj)
+        except json.JSONDecodeError as exc:
+            raise _common.UnboundedSpendingError(
+                f"corrupt_spend_ledger: torn or invalid JSON on line {line_no} of {path}"
+            ) from exc
+        if not isinstance(obj, dict):
+            raise _common.UnboundedSpendingError(
+                f"corrupt_spend_ledger: non-object JSON entry on line {line_no} of {path}"
+            )
+        _common._validate_spend_entry_numbers(obj, f"{path}:{line_no}")
+        out.append((line_no, obj))
     return out
+
+
+def _accumulate_totals(
+    target: dict[str, float | int] | None,
+    addition: Mapping[str, float | int],
+) -> dict[str, float | int]:
+    if target is None:
+        return {
+            "calls": int(addition["calls"]),
+            "cost_usd": float(addition["cost_usd"]),
+            "prompt_tokens": int(addition["prompt_tokens"]),
+            "completion_tokens": int(addition["completion_tokens"]),
+            "thoughts_tokens": int(addition["thoughts_tokens"]),
+            "total_tokens": int(addition["total_tokens"]),
+            "dangling_reservations": int(addition["dangling_reservations"]),
+            "reserved_usd": float(addition["reserved_usd"]),
+        }
+    return {
+        "calls": int(target["calls"]) + int(addition["calls"]),
+        "cost_usd": float(target["cost_usd"]) + float(addition["cost_usd"]),
+        "prompt_tokens": int(target["prompt_tokens"]) + int(addition["prompt_tokens"]),
+        "completion_tokens": int(target["completion_tokens"]) + int(addition["completion_tokens"]),
+        "thoughts_tokens": int(target["thoughts_tokens"]) + int(addition["thoughts_tokens"]),
+        "total_tokens": int(target["total_tokens"]) + int(addition["total_tokens"]),
+        "dangling_reservations": int(target["dangling_reservations"])
+        + int(addition["dangling_reservations"]),
+        "reserved_usd": float(target["reserved_usd"]) + float(addition["reserved_usd"]),
+    }
 
 
 def reconcile_cell_ledgers(
     campaign_root: Path,
     campaign_store: _common.CheckpointStore,
 ) -> dict[str, dict[str, float | int]]:
-    """Reconcile every cell ``*.spend.ndjson`` under ``campaign_root`` into ``campaign_store`` by ``op_id``.
+    """Reconcile every cell ``*.spend.ndjson`` under ``campaign_root`` into ``campaign_store``.
 
-    Idempotent across repeated invocations: entries already recorded in ``campaign.spend.ndjson``
-    with the same ``(op_id, state)`` (or legacy content fingerprint) are never duplicated.
+    Sums across all spend ledgers belonging to each ``cell_id``, scopes ``op_id`` deduplication
+    by ``(cell_id, op_id, state)``, and preserves legitimate repeated legacy entries (without
+    ``op_id``) keyed by ``(spend_file_relpath, line_index)``.
     """
     campaign_root = Path(campaign_root)
     per_cell_totals: dict[str, dict[str, float | int]] = {}
     with _common._acquire_ledger_lock(campaign_store.spend_lock_path):
         existing = campaign_store._read_spend_entries_unlocked()
-        seen_op_states: set[tuple[str, str]] = set()
-        seen_legacy: set[str] = set()
-        for entry in existing:
+        seen_op_states: set[tuple[str | None, str, str]] = set()
+        seen_legacy: set[tuple[str, int]] = set()
+        for idx, entry in enumerate(existing, start=1):
             oid = entry.get("op_id")
             if isinstance(oid, str) and oid:
-                seen_op_states.add((oid, str(entry.get("state") or "reconciled")))
+                raw_cell = entry.get("cell_id")
+                ckey = str(raw_cell) if isinstance(raw_cell, str) and raw_cell else None
+                seen_op_states.add((ckey, oid, str(entry.get("state") or "reconciled")))
             else:
-                seen_legacy.add(json.dumps(entry, sort_keys=True, allow_nan=False))
+                src_file = entry.get("_source_file")
+                src_line = entry.get("_source_line")
+                if isinstance(src_file, str) and isinstance(src_line, int) and not isinstance(src_line, bool):
+                    seen_legacy.add((src_file, src_line))
+                else:
+                    seen_legacy.add(("__campaign__", idx))
 
         for spend_file in sorted(campaign_root.rglob("*.spend.ndjson")):
             if spend_file.resolve() == campaign_store.spend_ledger_path.resolve():
                 continue
             rel = spend_file.relative_to(campaign_root)
+            rel_str = rel.as_posix()
             cell_id = rel.parts[0] if len(rel.parts) >= 2 else spend_file.stem
-            cell_entries = _read_ndjson(spend_file)
-            cell_totals = campaign_store._reduce_spend_entries(cell_entries)
-            per_cell_totals[cell_id] = cell_totals
-            for entry in cell_entries:
+            indexed_entries = _read_ndjson(spend_file)
+            file_totals = campaign_store._reduce_spend_entries(
+                [e for _, e in indexed_entries]
+            )
+            per_cell_totals[cell_id] = _accumulate_totals(
+                per_cell_totals.get(cell_id), file_totals
+            )
+            for line_no, entry in indexed_entries:
                 tagged = dict(entry)
-                tagged.setdefault("cell_id", cell_id)
+                tagged["cell_id"] = cell_id
                 oid = tagged.get("op_id")
                 state = str(tagged.get("state") or "reconciled")
                 if isinstance(oid, str) and oid:
-                    key = (oid, state)
+                    key = (cell_id, oid, state)
                     if key in seen_op_states:
                         continue
                     seen_op_states.add(key)
                     campaign_store._append_spend_unlocked(tagged)
                 else:
-                    fp = json.dumps(tagged, sort_keys=True, allow_nan=False)
-                    if fp in seen_legacy:
+                    legacy_key = (rel_str, line_no)
+                    if legacy_key in seen_legacy:
                         continue
-                    seen_legacy.add(fp)
+                    seen_legacy.add(legacy_key)
+                    tagged["_source_file"] = rel_str
+                    tagged["_source_line"] = line_no
                     campaign_store._append_spend_unlocked(tagged)
 
         campaign_store._spend_entries = campaign_store._read_spend_entries_unlocked()
@@ -176,28 +227,51 @@ def _default_subprocess_executor(
     cell_dir.mkdir(parents=True, exist_ok=True)
     out_dir = cell_dir / "run"
     ckpt_dir = cell_dir / "checkpoints"
+    is_dry_run = bool(cell.get("dry_run", True)) or str(cell.get("phase") or "") == "free"
     env = os.environ.copy()
+    repo_root = Path(__file__).resolve().parents[1]
+    existing_py_path = env.get("PYTHONPATH", "")
+    if str(repo_root) not in existing_py_path.split(os.pathsep):
+        env["PYTHONPATH"] = (
+            f"{repo_root}{os.pathsep}{existing_py_path}" if existing_py_path else str(repo_root)
+        )
     env["FATHOMDB_HIPPORAG_PYTHON"] = str(hipporag_python)
-    adapter_ctx = {
-        "checkpoint_root": str(ckpt_dir),
-        "budget": {
-            "cap_usd": float(effective_cap_usd),
-            "reader_judge_model": "gemini-hydrogen",
-            "dry_run": bool(cell.get("dry_run", True)),
-        },
-    }
-    env["FATHOMDB_ADAPTER_CONTEXT"] = json.dumps(adapter_ctx, allow_nan=False)
+    env["FATHOMDB_CAMPAIGN_CAP_USD"] = f"{float(effective_cap_usd):.12g}"
+    if is_dry_run:
+        env["FATHOMDB_FORCE_DRY_RUN"] = "1"
+    else:
+        env.pop("FATHOMDB_FORCE_DRY_RUN", None)
     cmd = [
         str(py_bin),
         "-m",
         "experiments.competitive_runner",
         "run",
         str(plan_path),
+        "--output-root",
         str(out_dir),
         "--checkpoint-root",
         str(ckpt_dir),
     ]
-    proc = subprocess.run(cmd, env=env, text=True, capture_output=True, check=False)
+    if cell.get("receipts_root"):
+        cmd.extend(["--receipts-root", str(cell["receipts_root"])])
+    timeout_s = float(cell.get("timeout_s", 1800.0))
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=repo_root,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "status": "blocked",
+            "returncode": 124,
+            "reason": "adapter_timed_out",
+            "stderr_tail": "",
+        }
     return {
         "status": "complete" if proc.returncode == 0 else "blocked",
         "returncode": proc.returncode,
@@ -259,112 +333,143 @@ def run_campaign(
     for cell in selected:
         step_cap = float(cell.get("step_cap_usd", 0.0))
         validate_campaign_cap(step_cap)
-        if phase == "free" and (step_cap > 0.0 or not bool(cell.get("dry_run", True))):
+        cell_is_free = phase == "free" or str(cell.get("phase") or "") == "free"
+        if cell_is_free and (step_cap > 0.0 or not bool(cell.get("dry_run", True))):
             raise ValueError(
                 f"dry_run_budget_violation: free-phase cell {cell.get('cell_id')!r} "
                 "must have dry_run=True and step_cap_usd=0.0"
             )
+        est_bound = cell.get("estimated_worst_case_usd")
+        if est_bound is not None:
+            if isinstance(est_bound, bool) or not isinstance(est_bound, (int, float)):
+                raise ValueError(
+                    f"invalid estimated_worst_case_usd for {cell.get('cell_id')!r}: {est_bound!r}"
+                )
+            est_val_check = float(est_bound)
+            if not math.isfinite(est_val_check) or est_val_check < 0.0:
+                raise ValueError(
+                    f"invalid estimated_worst_case_usd for {cell.get('cell_id')!r}: {est_bound!r}"
+                )
 
     cell_reports: list[dict[str, Any]] = []
     per_cell_totals = reconcile_cell_ledgers(root, campaign_store)
     authority.sync_from_store()
 
-    for cell in selected:
-        cell_id = str(cell["cell_id"])
-        step_cap = float(cell.get("step_cap_usd", 0.0))
-        is_dry_run = bool(cell.get("dry_run", phase == "free"))
+    try:
+        for cell in selected:
+            cell_id = str(cell["cell_id"])
+            cell_is_free = phase == "free" or str(cell.get("phase") or "") == "free"
+            step_cap = 0.0 if cell_is_free else float(cell.get("step_cap_usd", 0.0))
+            is_dry_run = True if cell_is_free else bool(cell.get("dry_run", False))
+            per_cell_totals = reconcile_cell_ledgers(root, campaign_store)
+            authority.sync_from_store()
+            spent_now = float(campaign_store.spend_totals()["cost_usd"])
+            if spent_now > hard_cap:
+                raise _common.BudgetExceededError(
+                    f"campaign spend {spent_now:.6f} already exceeds hard cap {hard_cap:.2f}"
+                )
+            remaining = max(0.0, hard_cap - spent_now)
+
+            if is_dry_run:
+                effective_cap = 0.0
+            else:
+                effective_cap = min(step_cap, remaining)
+                if effective_cap <= 0.0:
+                    cell_reports.append(
+                        {
+                            "cell_id": cell_id,
+                            "status": "blocked",
+                            "reason": "budget_exhausted",
+                            "disposition": "PENDING_AUTHORIZED_BENCHMARK_EXECUTION",
+                            "effective_cap_usd": 0.0,
+                            "spent_before_usd": spent_now,
+                            "remaining_before_usd": remaining,
+                        }
+                    )
+                    continue
+
+            # Pre-step worst-case feasibility check (mandatory for cold HippoRAG2 Step 6)
+            est_bound = cell.get("estimated_worst_case_usd")
+            if est_bound is not None and not is_dry_run:
+                est_val = float(est_bound)
+                if est_val > effective_cap:
+                    cell_reports.append(
+                        {
+                            "cell_id": cell_id,
+                            "status": "blocked",
+                            "reason": "worst_case_bound_exceeds_remaining_cap",
+                            "disposition": "PENDING_AUTHORIZED_BENCHMARK_EXECUTION",
+                            "estimated_worst_case_usd": est_val,
+                            "effective_cap_usd": effective_cap,
+                            "spent_before_usd": spent_now,
+                            "remaining_before_usd": remaining,
+                        }
+                    )
+                    continue
+
+            cell_dir = root / cell_id
+            dispatch_cell = dict(cell)
+            dispatch_cell["dry_run"] = is_dry_run
+            if cell_executor is not None:
+                outcome = cell_executor(dispatch_cell, effective_cap, cell_dir)
+            else:
+                outcome = _default_subprocess_executor(
+                    dispatch_cell,
+                    effective_cap,
+                    cell_dir,
+                    fathomdb_python=py_fathom,
+                    kuzu_python=py_kuzu,
+                    track23_python=py_track23,
+                    hipporag_python=py_hippo,
+                )
+
+            per_cell_totals = reconcile_cell_ledgers(root, campaign_store)
+            authority.sync_from_store()
+            cell_spend = float(per_cell_totals.get(cell_id, {}).get("cost_usd", 0.0))
+            if is_dry_run and cell_spend > 0.0:
+                raise ValueError(
+                    f"dry_run_budget_violation: free-phase cell {cell_id!r} incurred ${cell_spend:.6f}"
+                )
+            spent_after = float(campaign_store.spend_totals()["cost_usd"])
+            cell_reports.append(
+                {
+                    "cell_id": cell_id,
+                    "status": str(outcome.get("status", "complete")),
+                    "reason": outcome.get("reason"),
+                    "disposition": outcome.get("disposition"),
+                    "effective_cap_usd": effective_cap,
+                    "cell_spent_usd": cell_spend,
+                    "cumulative_spent_usd": spent_after,
+                }
+            )
+            if spent_after > hard_cap:
+                raise _common.BudgetExceededError(
+                    f"campaign spend {spent_after:.6f} exceeds hard cap {hard_cap:.2f} after cell {cell_id!r}"
+                )
+    finally:
         per_cell_totals = reconcile_cell_ledgers(root, campaign_store)
         authority.sync_from_store()
-        spent_now = float(campaign_store.spend_totals()["cost_usd"])
-        remaining = max(0.0, hard_cap - spent_now)
+        final_totals = campaign_store.spend_totals()
+        cumulative_spent = float(final_totals["cost_usd"])
+        ledger_payload: dict[str, Any] = {
+            "schema_version": "s20.campaign-ledger.v1",
+            "timestamp_utc": datetime.now(UTC).isoformat(),
+            "phase": phase,
+            "campaign_hard_cap_usd": CAMPAIGN_HARD_CAP_USD,
+            "max_total_usd": hard_cap,
+            "cumulative_spent_usd": cumulative_spent,
+            "remaining_usd": max(0.0, hard_cap - cumulative_spent),
+            "dangling_reservations": int(final_totals.get("dangling_reservations", 0)),
+            "spend_ledger_path": str(campaign_store.spend_ledger_path),
+            "per_cell_totals": per_cell_totals,
+            "cells": cell_reports,
+        }
+        _write_campaign_ledger(root, ledger_payload)
 
-        if is_dry_run:
-            effective_cap = 0.0
-        else:
-            effective_cap = min(step_cap, remaining)
-            if effective_cap <= 0.0:
-                cell_reports.append(
-                    {
-                        "cell_id": cell_id,
-                        "status": "blocked",
-                        "reason": "budget_exhausted",
-                        "disposition": "PENDING_AUTHORIZED_BENCHMARK_EXECUTION",
-                        "effective_cap_usd": 0.0,
-                        "spent_before_usd": spent_now,
-                        "remaining_before_usd": remaining,
-                    }
-                )
-                continue
-
-        # Pre-step worst-case feasibility check (mandatory for cold HippoRAG2 Step 6)
-        est_bound = cell.get("estimated_worst_case_usd")
-        if est_bound is not None and not is_dry_run:
-            est_val = float(est_bound)
-            if est_val > effective_cap:
-                cell_reports.append(
-                    {
-                        "cell_id": cell_id,
-                        "status": "blocked",
-                        "reason": "worst_case_bound_exceeds_remaining_cap",
-                        "disposition": "PENDING_AUTHORIZED_BENCHMARK_EXECUTION",
-                        "estimated_worst_case_usd": est_val,
-                        "effective_cap_usd": effective_cap,
-                        "spent_before_usd": spent_now,
-                        "remaining_before_usd": remaining,
-                    }
-                )
-                continue
-
-        cell_dir = root / cell_id
-        if cell_executor is not None:
-            outcome = cell_executor(cell, effective_cap, cell_dir)
-        else:
-            outcome = _default_subprocess_executor(
-                cell,
-                effective_cap,
-                cell_dir,
-                fathomdb_python=py_fathom,
-                kuzu_python=py_kuzu,
-                track23_python=py_track23,
-                hipporag_python=py_hippo,
-            )
-
-        per_cell_totals = reconcile_cell_ledgers(root, campaign_store)
-        authority.sync_from_store()
-        cell_spend = float(per_cell_totals.get(cell_id, {}).get("cost_usd", 0.0))
-        if is_dry_run and cell_spend > 0.0:
-            raise ValueError(
-                f"dry_run_budget_violation: free-phase cell {cell_id!r} incurred ${cell_spend:.6f}"
-            )
-        spent_after = float(campaign_store.spend_totals()["cost_usd"])
-        cell_reports.append(
-            {
-                "cell_id": cell_id,
-                "status": str(outcome.get("status", "complete")),
-                "reason": outcome.get("reason"),
-                "disposition": outcome.get("disposition"),
-                "effective_cap_usd": effective_cap,
-                "cell_spent_usd": cell_spend,
-                "cumulative_spent_usd": spent_after,
-            }
+    if cumulative_spent > hard_cap:
+        raise _common.BudgetExceededError(
+            f"campaign spend {cumulative_spent:.6f} exceeds hard cap {hard_cap:.2f}"
         )
-
-    final_totals = campaign_store.spend_totals()
-    cumulative_spent = float(final_totals["cost_usd"])
-    ledger_payload: dict[str, Any] = {
-        "schema_version": "s20.campaign-ledger.v1",
-        "timestamp_utc": datetime.now(UTC).isoformat(),
-        "phase": phase,
-        "campaign_hard_cap_usd": CAMPAIGN_HARD_CAP_USD,
-        "max_total_usd": hard_cap,
-        "cumulative_spent_usd": cumulative_spent,
-        "remaining_usd": max(0.0, hard_cap - cumulative_spent),
-        "dangling_reservations": int(final_totals.get("dangling_reservations", 0)),
-        "spend_ledger_path": str(campaign_store.spend_ledger_path),
-        "per_cell_totals": per_cell_totals,
-        "cells": cell_reports,
-    }
-    _write_campaign_ledger(root, ledger_payload)
     return ledger_payload
 
 

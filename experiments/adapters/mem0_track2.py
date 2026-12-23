@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import functools
 import hashlib
 import inspect
@@ -169,6 +170,9 @@ def _wrap_mem0_authority(
             "unbounded_provider_spend: Mem0 memory has no wrappable llm client"
         )
     wrapped_inner = False
+    llm_slot_var: contextvars.ContextVar[list[dict[str, Any] | None] | None] = (
+        contextvars.ContextVar(f"mem0_llm_outer_slot_{id(llm)}", default=None)
+    )
     client = getattr(llm, "client", None)
     if client is not None:
         sync_models = getattr(client, "models", None)
@@ -178,19 +182,19 @@ def _wrap_mem0_authority(
             @functools.wraps(orig_gen)
             def _wrapped_gen(*args: Any, **kwargs: Any) -> Any:
                 prompt_val = _extract_prompt_arg(args, kwargs)
-                call_kwargs = dict(kwargs)
-                cfg = call_kwargs.get("config")
-                if isinstance(cfg, dict):
-                    cfg_copy = dict(cfg)
-                    cfg_copy.setdefault("max_output_tokens", max_output_tokens)
-                    call_kwargs["config"] = cfg_copy
-                elif cfg is None:
-                    call_kwargs["config"] = {"max_output_tokens": max_output_tokens}
+                call_kwargs, eff_out = _common.clamp_genai_generate_config(
+                    kwargs, max_output_tokens
+                )
                 call_model = str(call_kwargs.get("model") or llm_model)
+                slot = llm_slot_var.get()
+                if slot is not None and slot[0] is not None:
+                    outer_res = slot[0]
+                    slot[0] = None
+                    authority.abort(outer_res, reason="delegated_to_inner")
                 reservation = authority.reserve(
                     stage="mem0_llm",
                     prompt=prompt_val,
-                    max_output_tokens=max_output_tokens,
+                    max_output_tokens=eff_out,
                     model=call_model,
                     item_id=item_id_ref[0],
                 )
@@ -210,13 +214,19 @@ def _wrap_mem0_authority(
             @functools.wraps(orig_create)
             def _wrapped_create(*args: Any, **kwargs: Any) -> Any:
                 prompt_val = _extract_prompt_arg(args, kwargs)
-                call_kwargs = dict(kwargs)
-                call_kwargs.setdefault("max_tokens", max_output_tokens)
+                call_kwargs, eff_out = _common.clamp_openai_chat_kwargs(
+                    kwargs, max_output_tokens
+                )
                 call_model = str(call_kwargs.get("model") or llm_model)
+                slot = llm_slot_var.get()
+                if slot is not None and slot[0] is not None:
+                    outer_res = slot[0]
+                    slot[0] = None
+                    authority.abort(outer_res, reason="delegated_to_inner")
                 reservation = authority.reserve(
                     stage="mem0_llm",
                     prompt=prompt_val,
-                    max_output_tokens=int(call_kwargs["max_tokens"]),
+                    max_output_tokens=eff_out,
                     model=call_model,
                     item_id=item_id_ref[0],
                 )
@@ -236,7 +246,7 @@ def _wrap_mem0_authority(
 
             @functools.wraps(orig_gen_resp)
             async def _wrapped_async_gen_resp(*args: Any, **kwargs: Any) -> Any:
-                if wrapped_inner:
+                if llm_slot_var.get() is not None:
                     return await orig_gen_resp(*args, **kwargs)
                 prompt_val = _extract_prompt_arg(args, kwargs)
                 reservation = authority.reserve(
@@ -246,8 +256,14 @@ def _wrap_mem0_authority(
                     model=llm_model,
                     item_id=item_id_ref[0],
                 )
-                resp = await orig_gen_resp(*args, **kwargs)
-                authority.reconcile(reservation, response=resp)
+                slot: list[dict[str, Any] | None] = [reservation]
+                tok = llm_slot_var.set(slot)
+                try:
+                    resp = await orig_gen_resp(*args, **kwargs)
+                finally:
+                    llm_slot_var.reset(tok)
+                if slot[0] is not None:
+                    authority.reconcile(slot[0], response=resp)
                 return resp
 
             _wrapped_async_gen_resp._fathomdb_wrapped = True  # type: ignore[attr-defined]
@@ -257,7 +273,7 @@ def _wrap_mem0_authority(
 
             @functools.wraps(orig_gen_resp)
             def _wrapped_sync_gen_resp(*args: Any, **kwargs: Any) -> Any:
-                if wrapped_inner:
+                if llm_slot_var.get() is not None:
                     return orig_gen_resp(*args, **kwargs)
                 prompt_val = _extract_prompt_arg(args, kwargs)
                 reservation = authority.reserve(
@@ -267,8 +283,14 @@ def _wrap_mem0_authority(
                     model=llm_model,
                     item_id=item_id_ref[0],
                 )
-                resp = orig_gen_resp(*args, **kwargs)
-                authority.reconcile(reservation, response=resp)
+                slot: list[dict[str, Any] | None] = [reservation]
+                tok = llm_slot_var.set(slot)
+                try:
+                    resp = orig_gen_resp(*args, **kwargs)
+                finally:
+                    llm_slot_var.reset(tok)
+                if slot[0] is not None:
+                    authority.reconcile(slot[0], response=resp)
                 return resp
 
             _wrapped_sync_gen_resp._fathomdb_wrapped = True  # type: ignore[attr-defined]
@@ -289,6 +311,9 @@ def _wrap_mem0_authority(
                 f"unbounded_provider_spend: remote Mem0 embedder ({embed_provider}) cannot be wrapped"
             )
         emb_wrapped_inner = False
+        emb_slot_var: contextvars.ContextVar[list[dict[str, Any] | None] | None] = (
+            contextvars.ContextVar(f"mem0_emb_outer_slot_{id(embedder)}", default=None)
+        )
         emb_client = getattr(embedder, "client", None)
         if emb_client is not None:
             emb_models = getattr(emb_client, "models", None)
@@ -299,6 +324,11 @@ def _wrap_mem0_authority(
                 def _wrapped_emb_content(*args: Any, **kwargs: Any) -> Any:
                     prompt_val = _extract_prompt_arg(args, kwargs)
                     call_model = str(kwargs.get("model") or embed_model)
+                    slot = emb_slot_var.get()
+                    if slot is not None and slot[0] is not None:
+                        outer_res = slot[0]
+                        slot[0] = None
+                        authority.abort(outer_res, reason="delegated_to_inner")
                     reservation = authority.reserve(
                         stage="mem0_embed",
                         prompt=prompt_val,
@@ -323,6 +353,11 @@ def _wrap_mem0_authority(
                 def _wrapped_emb_create(*args: Any, **kwargs: Any) -> Any:
                     prompt_val = _extract_prompt_arg(args, kwargs)
                     call_model = str(kwargs.get("model") or embed_model)
+                    slot = emb_slot_var.get()
+                    if slot is not None and slot[0] is not None:
+                        outer_res = slot[0]
+                        slot[0] = None
+                        authority.abort(outer_res, reason="delegated_to_inner")
                     reservation = authority.reserve(
                         stage="mem0_embed",
                         prompt=prompt_val,
@@ -340,31 +375,38 @@ def _wrap_mem0_authority(
                 emb_wrapped_inner = True
 
         emb_wrapped_outer = False
-        if not emb_wrapped_inner:
-            for method_name in ("embed", "create", "embed_query", "embed_documents"):
-                orig_fn = getattr(embedder, method_name, None)
-                if callable(orig_fn) and not getattr(orig_fn, "_fathomdb_wrapped", False):
+        for method_name in ("embed", "create", "embed_query", "embed_documents"):
+            orig_fn = getattr(embedder, method_name, None)
+            if callable(orig_fn) and not getattr(orig_fn, "_fathomdb_wrapped", False):
 
-                    @functools.wraps(orig_fn)
-                    def _wrapped_emb_method(
-                        *args: Any, _orig: Any = orig_fn, **kwargs: Any
-                    ) -> Any:
-                        prompt_val = _extract_prompt_arg(args, kwargs)
-                        reservation = authority.reserve(
-                            stage="mem0_embed",
-                            prompt=prompt_val,
-                            max_output_tokens=0,
-                            model=embed_model,
-                            item_id=item_id_ref[0],
-                            kind="embed",
-                        )
+                @functools.wraps(orig_fn)
+                def _wrapped_emb_method(
+                    *args: Any, _orig: Any = orig_fn, **kwargs: Any
+                ) -> Any:
+                    if emb_slot_var.get() is not None:
+                        return _orig(*args, **kwargs)
+                    prompt_val = _extract_prompt_arg(args, kwargs)
+                    reservation = authority.reserve(
+                        stage="mem0_embed",
+                        prompt=prompt_val,
+                        max_output_tokens=0,
+                        model=embed_model,
+                        item_id=item_id_ref[0],
+                        kind="embed",
+                    )
+                    slot: list[dict[str, Any] | None] = [reservation]
+                    tok = emb_slot_var.set(slot)
+                    try:
                         resp = _orig(*args, **kwargs)
-                        authority.reconcile(reservation, response=resp)
-                        return resp
+                    finally:
+                        emb_slot_var.reset(tok)
+                    if slot[0] is not None:
+                        authority.reconcile(slot[0], response=resp)
+                    return resp
 
-                    _wrapped_emb_method._fathomdb_wrapped = True  # type: ignore[attr-defined]
-                    setattr(embedder, method_name, _wrapped_emb_method)
-                    emb_wrapped_outer = True
+                _wrapped_emb_method._fathomdb_wrapped = True  # type: ignore[attr-defined]
+                setattr(embedder, method_name, _wrapped_emb_method)
+                emb_wrapped_outer = True
 
         if not (emb_wrapped_inner or emb_wrapped_outer):
             raise _common.UnboundedSpendingError(

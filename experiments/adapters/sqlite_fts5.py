@@ -789,6 +789,8 @@ def evaluate_track1_run(
     if class_counts:
         summary_payload["query_classes"] = class_counts
     if scoreboard == "answer" and client is not None:
+        summary_payload["cost_usd"] = float(usage["cost_usd"])
+        summary_payload["totals"] = usage
         summary_payload.update(
             _common.summarize_judge_methodology(judged_records, dry_run=client.dry_run)
         )

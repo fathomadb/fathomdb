@@ -42,6 +42,7 @@ _BRIDGE_SCRIPT = r"""
 import contextlib
 import importlib.metadata
 import json
+import math
 import os
 import sys
 import time
@@ -153,30 +154,56 @@ def _estimate_prompt_upper_bound(args, kwargs) -> int:
     return max(1, len(raw_s.encode("utf-8")) + 256)
 
 
+_STATE_PREC = {"reserved": 1, "aborted_not_sent": 2, "reconciled": 3}
+
+
 def _reduce_ledger_cost(ledger_path):
     if ledger_path is None or not ledger_path.is_file():
         return None
     by_op = {}
     legacy = []
-    for raw_line in ledger_path.read_text(encoding="utf-8").splitlines():
+    for line_no, raw_line in enumerate(ledger_path.read_text(encoding="utf-8").splitlines(), start=1):
         line = raw_line.strip()
         if not line:
             continue
         try:
             entry = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(entry, dict):
-            oid = entry.get("op_id")
-            if isinstance(oid, str) and oid:
-                by_op[oid] = entry
+        except json.JSONDecodeError as exc:
+            raise _UnboundedSpend(f"corrupt_spend_ledger: torn JSON on line {line_no}") from exc
+        if not isinstance(entry, dict):
+            raise _UnboundedSpend(f"corrupt_spend_ledger: non-object JSON on line {line_no}")
+        for f_name in ("cost_usd", "reserved_usd"):
+            if f_name in entry and entry[f_name] is not None:
+                raw_v = entry[f_name]
+                if isinstance(raw_v, bool) or not isinstance(raw_v, (int, float)):
+                    raise _UnboundedSpend(f"corrupt_spend_ledger: non-numeric {f_name}")
+                fv = float(raw_v)
+                if not math.isfinite(fv) or fv < 0.0:
+                    raise _UnboundedSpend(f"corrupt_spend_ledger: invalid {f_name}")
+        oid = entry.get("op_id")
+        if isinstance(oid, str) and oid:
+            raw_cell = entry.get("cell_id")
+            ckey = str(raw_cell) if isinstance(raw_cell, str) and raw_cell else None
+            key = (ckey, oid)
+            prev = by_op.get(key)
+            if prev is None:
+                by_op[key] = entry
             else:
-                legacy.append(entry)
+                cur_s = str(prev.get("state") or "reconciled")
+                new_s = str(entry.get("state") or "reconciled")
+                if not (cur_s == "reconciled" and new_s != "reconciled"):
+                    if _STATE_PREC.get(new_s, 3) >= _STATE_PREC.get(cur_s, 3):
+                        by_op[key] = entry
+        else:
+            legacy.append(entry)
     total = 0.0
     for e in list(legacy) + list(by_op.values()):
         if str(e.get("state") or "reconciled") == "aborted_not_sent":
             continue
-        total += float(e.get("cost_usd", e.get("reserved_usd", 0.0)) or 0.0)
+        raw_c = e.get("cost_usd")
+        if raw_c is None:
+            raw_c = e.get("reserved_usd", 0.0)
+        total += float(raw_c or 0.0)
     return total
 
 
@@ -217,7 +244,7 @@ def _extract_openai_usage(resp):
     if t is None:
         det = _g(u, "completion_tokens_details", "output_tokens_details")
         t = _g(det, "reasoning_tokens", "thoughts_token_count")
-    return (int(p) if p is not None else None), (int(c) if c is not None else None), (max(0, int(t)) if t is not None else 0)
+    return (max(0, int(p)) if p is not None else None), (max(0, int(c)) if c is not None else None), (max(0, int(t)) if t is not None else 0)
 
 
 class _BudgetExceeded(RuntimeError):
@@ -271,15 +298,35 @@ if not dry_run:
         else:
             def _wrapped_create(*args, **kwargs):
                 kwargs.pop("seed", None)
-                call_max_out = int(kwargs.get("max_tokens") or max_output_tokens)
-                kwargs["max_tokens"] = call_max_out
+                n_val = kwargs.get("n")
+                if n_val is not None and (isinstance(n_val, bool) or not isinstance(n_val, int) or n_val != 1):
+                    raise _UnboundedSpend("unbounded_provider_spend")
+                has_mt = "max_tokens" in kwargs and kwargs["max_tokens"] is not None
+                has_mct = "max_completion_tokens" in kwargs and kwargs["max_completion_tokens"] is not None
+                call_max_out = max_output_tokens
+                if has_mt:
+                    raw_mt = kwargs["max_tokens"]
+                    if isinstance(raw_mt, bool) or not isinstance(raw_mt, int) or raw_mt < 1:
+                        raise _UnboundedSpend("unbounded_provider_spend")
+                    call_max_out = min(call_max_out, raw_mt)
+                if has_mct:
+                    raw_mct = kwargs["max_completion_tokens"]
+                    if isinstance(raw_mct, bool) or not isinstance(raw_mct, int) or raw_mct < 1:
+                        raise _UnboundedSpend("unbounded_provider_spend")
+                    call_max_out = min(call_max_out, raw_mct)
+                if has_mt:
+                    kwargs["max_tokens"] = call_max_out
+                if has_mct:
+                    kwargs["max_completion_tokens"] = call_max_out
+                if not has_mt and not has_mct:
+                    kwargs["max_tokens"] = call_max_out
                 call_model = str(kwargs.get("model") or llm_model)
                 max_prompt_tok = _estimate_prompt_upper_bound(args, kwargs)
                 reserved_usd = _compute_cost_usd(max_prompt_tok, call_max_out, call_model)
                 op_id = uuid.uuid4().hex
                 with _lock_ledger(spend_lock_path):
                     ledger_cost = _reduce_ledger_cost(spend_ledger_path)
-                    active_cost = ledger_cost if ledger_cost is not None else _cost_state["in_mem_cost"]
+                    active_cost = max(ledger_cost, spent_usd) if ledger_cost is not None else _cost_state["in_mem_cost"]
                     if cap_usd is not None and active_cost + reserved_usd > cap_usd:
                         raise _BudgetExceeded("budget_exceeded")
                     _append_ledger_entry({
@@ -321,7 +368,7 @@ if not dry_run:
                     })
                     _cost_state["in_mem_cost"] += actual_usd
                     ledger_cost_after = _reduce_ledger_cost(spend_ledger_path)
-                    active_after = ledger_cost_after if ledger_cost_after is not None else _cost_state["in_mem_cost"]
+                    active_after = max(ledger_cost_after, spent_usd) if ledger_cost_after is not None else _cost_state["in_mem_cost"]
                     if cap_usd is not None and active_after > cap_usd:
                         raise _BudgetExceeded("budget_exceeded")
                 return resp
@@ -342,7 +389,7 @@ if not dry_run:
                 for q in queries:
                     with _lock_ledger(spend_lock_path):
                         ledger_cost = _reduce_ledger_cost(spend_ledger_path)
-                        active_cost = ledger_cost if ledger_cost is not None else _cost_state["in_mem_cost"]
+                        active_cost = max(ledger_cost, spent_usd) if ledger_cost is not None else _cost_state["in_mem_cost"]
                     if cap_usd is not None and active_cost > cap_usd:
                         raise _BudgetExceeded("budget_exceeded")
                     t_q = time.perf_counter()
@@ -820,7 +867,15 @@ def run(
         expected_ids = list(gold_entry.get("evidence_ids") or [])
         gold_path = list(gold_entry.get("path") or expected_ids)
         raw_cands_raw = w_item.get("raw_candidate_ids")
-        if isinstance(raw_cands_raw, list):
+        dropped_raw = w_item.get("post_filter_dropped_foreign_count")
+        unmappable_raw = w_item.get("unmappable_passage_count")
+        ambiguous_raw = w_item.get("ambiguous_body_matches")
+        if (
+            isinstance(raw_cands_raw, list)
+            and _common._is_valid_nonneg_int(dropped_raw)
+            and _common._is_valid_nonneg_int(unmappable_raw)
+            and _common._is_valid_nonneg_int(ambiguous_raw)
+        ):
             raw_candidate_ids: list[str] | None = [str(x) for x in raw_cands_raw]
             scope_obs = _common.summarize_scope_observation(
                 mode=str(w_item.get("scope_observation_mode") or "adapter_post_filtered"),
@@ -828,11 +883,9 @@ def run(
                 final_candidate_ids=retrieved_ids,
                 node_by_id=node_by_id,
                 allowed_scope=q.get("scope"),
-                post_filter_dropped_foreign_count=int(
-                    w_item.get("post_filter_dropped_foreign_count", 0) or 0
-                ),
-                unmappable_passage_count=int(w_item.get("unmappable_passage_count", 0) or 0),
-                ambiguous_body_matches=int(w_item.get("ambiguous_body_matches", 0) or 0),
+                post_filter_dropped_foreign_count=dropped_raw,
+                unmappable_passage_count=unmappable_raw,
+                ambiguous_body_matches=ambiguous_raw,
             )
         else:
             raw_candidate_ids = None
@@ -939,9 +992,7 @@ def run(
             "mrr": reciprocal_rank(retrieved_ids, expected_ids, k=10),
             "complete_support_at_10": complete_support_at_k(retrieved_ids, expected_ids, k=10),
             "complete_recall": complete_evidence_recall(retrieved_ids, expected_ids),
-            "exact_citation": exact_citation_accuracy(cited_ids, expected_ids)
-            if expected_ids
-            else 1.0,
+            "exact_citation": exact_citation_accuracy(cited_ids, expected_ids),
             "path_exact": historical_path_exact_match(retrieved_ids, gold_path)
             if gold_path
             else 1.0,

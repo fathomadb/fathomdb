@@ -441,9 +441,9 @@ async fn graph_traverse(db: &Surreal<Any>, req: &Json) -> Result<(u128, Json)> {
         let res = run_query_with_vars(db, &sql, Some(&Json::Object(vars))).await?;
         if let Some(arr) = res.as_array().and_then(|a| a.first()).and_then(|v| v.as_array()) {
             for rec in arr {
-                if let Some(nid) = extract_node_id(rec) {
-                    raw_candidate_ids.push(nid);
-                }
+                raw_candidate_ids.push(
+                    extract_node_id(rec).unwrap_or_else(|| "__missing_node_id__".to_string()),
+                );
                 let sc = evaluate_scope(rec, scope);
                 if sc.missing_scope_defaulted {
                     missing_scope_defaulted_count += 1;
@@ -527,9 +527,9 @@ async fn graph_traverse(db: &Surreal<Any>, req: &Json) -> Result<(u128, Json)> {
                 continue;
             }
             for rec in narr {
-                if let Some(nid) = extract_node_id(rec) {
-                    raw_candidate_ids.push(nid);
-                }
+                raw_candidate_ids.push(
+                    extract_node_id(rec).unwrap_or_else(|| "__missing_node_id__".to_string()),
+                );
                 let sc = evaluate_scope(rec, scope);
                 if sc.missing_scope_defaulted {
                     missing_scope_defaulted_count += 1;

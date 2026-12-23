@@ -114,6 +114,7 @@ pub(crate) fn snippets_for_hits(
             {
                 return Ok(approximate);
             }
+            drop(approximate);
             term_pool -= terms.len();
             let spans_bytes = spans
                 .capacity()

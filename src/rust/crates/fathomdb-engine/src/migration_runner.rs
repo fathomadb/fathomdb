@@ -4979,6 +4979,7 @@ mod tests {
         let cap2 = 4096;
         let mut pool2 = MigrationPartitionBufferPool::new(32, cap2);
         let mut evicted_keys: Vec<String> = Vec::new();
+        let mut all_flushed: Vec<(String, i64)> = Vec::new();
         let make_row = |rowid: i64, dims: usize| OwnedMigratedRow {
             rowid,
             vector: vec![0.5f32; dims],
@@ -4993,6 +4994,7 @@ mod tests {
         pool2
             .push(("p-b".into(), "d".into(), "a".into()), make_row(1, 300), |s, _, _, buf| {
                 evicted_keys.push(s.to_string());
+                all_flushed.extend(buf.iter().map(|x| (s.to_string(), x.rowid)));
                 buf.clear();
                 Ok(())
             })
@@ -5000,6 +5002,7 @@ mod tests {
         pool2
             .push(("p-a".into(), "d".into(), "a".into()), make_row(2, 300), |s, _, _, buf| {
                 evicted_keys.push(s.to_string());
+                all_flushed.extend(buf.iter().map(|x| (s.to_string(), x.rowid)));
                 buf.clear();
                 Ok(())
             })
@@ -5009,22 +5012,22 @@ mod tests {
         pool2
             .push(("p-c".into(), "d".into(), "a".into()), make_row(3, 300), |s, _, _, buf| {
                 evicted_keys.push(s.to_string());
+                all_flushed.extend(buf.iter().map(|x| (s.to_string(), x.rowid)));
                 buf.clear();
                 Ok(())
             })
             .unwrap();
         assert_eq!(
-            evicted_keys.first().map(String::as_str),
-            Some("p-a"),
+            evicted_keys,
+            vec!["p-a".to_string()],
             "equal-byte eviction tie-break must pick lexicographically smallest key (key ASC)"
         );
 
         // Grow "p-c" repeatedly to force Vec capacity doubling and target-flush fallback.
-        let mut all_rows: Vec<i64> = Vec::new();
         for r in 4..=20i64 {
             pool2
-                .push(("p-c".into(), "d".into(), "a".into()), make_row(r, 128), |_, _, _, buf| {
-                    all_rows.extend(buf.iter().map(|x| x.rowid));
+                .push(("p-c".into(), "d".into(), "a".into()), make_row(r, 128), |s, _, _, buf| {
+                    all_flushed.extend(buf.iter().map(|x| (s.to_string(), x.rowid)));
                     buf.clear();
                     Ok(())
                 })
@@ -5037,16 +5040,23 @@ mod tests {
             assert!(pool2.peak_bytes <= cap2);
         }
         pool2
-            .flush_all(|_, _, _, buf| {
-                all_rows.extend(buf.iter().map(|x| x.rowid));
+            .flush_all(|s, _, _, buf| {
+                all_flushed.extend(buf.iter().map(|x| (s.to_string(), x.rowid)));
                 buf.clear();
                 Ok(())
             })
             .unwrap();
-        // Rows 4..=20 plus row 3 (and maybe row 1 from p-b) must all be flushed.
-        for r in 3..=20i64 {
-            assert!(all_rows.contains(&r), "missing flushed rowid={r}");
-        }
+        assert!(
+            all_flushed.iter().any(|(k, r)| k == "p-b" && *r == 1),
+            "partition \"p-b\" (rowid=1) must be flushed cleanly"
+        );
+        let mut flushed_rowids: Vec<i64> = all_flushed.iter().map(|(_, r)| *r).collect();
+        flushed_rowids.sort_unstable();
+        assert_eq!(
+            flushed_rowids,
+            (1..=20i64).collect::<Vec<_>>(),
+            "exact flushed row set (1..=20) with no drops or duplicates must be preserved"
+        );
     }
 
     #[test]

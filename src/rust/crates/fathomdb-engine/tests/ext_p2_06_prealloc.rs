@@ -228,7 +228,7 @@ fn ext_p2_06_grouped_highlight_refuses_before_owned_string_allocation() {
     assert!(baseline_res.is_ok());
 
     // Measured allocation for grouped search WITH highlight snippets:
-    // - In RED (post-allocation row.get::<_, String>(0)), Rust allocates >= 10 MiB extra
+    // - In RED (post-allocation row.get::<_, String>(0)), Rust allocates ~4.6 MiB extra
     //   for the marked String before returning InvalidArgument.
     // - In GREEN (borrowed row.get_ref(0) pre-check), refusal occurs BEFORE any owned
     //   String copy, so extra allocation above baseline is tiny (< 64 KiB).

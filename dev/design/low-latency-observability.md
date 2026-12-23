@@ -1,15 +1,15 @@
 ---
 title: Low-Latency Observability Design Note
-status: PROPOSED
-date: 2026-11-29
-target_release: TBD (dedicated D8/D9 focus release; needs discussion before planning)
+status: ACTIVE
+date: 2026-12-23
+target_release: 0.8.39
 owner: dev/design/low-latency-observability.md
-desc: Architecture, zero-overhead hot-path guardrails, Rust/SQLite instrumentation primitives, and FathomDB-specific high-signal metrics for a dedicated low-latency observability, error ergonomics, and SDK polish release.
+desc: Architecture, zero-overhead hot-path guardrails, Rust/SQLite instrumentation primitives, and FathomDB-specific high-signal metrics for the 0.8.39 low-latency observability, error ergonomics, and SDK polish release (ADR #110, seq-456).
 ---
 
 # Low-Latency Observability Design Note
 
-**Status:** `PROPOSED` — durable design note placed on the roadmap under **Needs discussion before planning** for a dedicated focused release covering Observability, Error Ergonomics, and SDK Polish (Domains 8 and 9 of the production readiness rubric).
+**Status:** `ACTIVE` — promoted for FathomDB `0.8.39` Slice `30` under HITL Gate 1 ruling `seq-456` and [`ADR-0.8.39-low-latency-observability-and-error-ergonomics.md`](../adr/ADR-0.8.39-low-latency-observability-and-error-ergonomics.md) (`#110`), covering Observability, Error Ergonomics, and SDK Polish (Domains 8 and 9 of the production readiness rubric).
 
 **Relationship to Existing Authority:** Extends the `0.6.0` observability boundaries in `dev/design/lifecycle.md` (response-cycle phases, structured host-routed diagnostics, and pull/opt-in telemetry) without altering locked `REQ-001..REQ-007` or `AC-001..AC-009` contracts. Incorporates the Python non-blocking logger delivery model from `dev/adr/ADR-0.8.27-python-subscriber-delivery.md` and the deferred `QueryTrace` stage timings (`Q3`) noted in `fathomdb-engine/src/search_types.rs`.
 
@@ -30,8 +30,8 @@ There is no SQLite "observability plugin" suited for an embedded Rust retrieval 
 | Layer | Recommended Primitive | Hot-Path Cost When Off | Role in FathomDB |
 | :--- | :--- | :--- | :--- |
 | **Always-on counters** | `std::sync::atomic::AtomicU64` (`Ordering::Relaxed`) | ~1 ns (cache-line local) | Core counts (`queries`, `writes`, `errors_by_code`, degradations, fallbacks, rejections, checkpoint busy counts). |
-| **Bounded latency histograms** | Lock-free fixed power-of-2 microsecond bucket array (or opt-in `hdrhistogram`) | 0 ns when disabled; ~5–15 ns when sampled/enabled | Compact p50/p95/p99 distributions for write commits, embedder queue wait, and reader pool wait without unbounded memory. |
-| **Structured spans & logs** | Rust `tracing` crate (already used in `fathomdb-mcp`) with static callsite interest caching | ~1–2 ns branch when no subscriber attached | Optional structured spans inside `fathomdb-engine` / `fathomdb-sdk` / `fathomdb-cli`; host apps bridge to `tracing-opentelemetry` or `tracing-subscriber` out-of-band. |
+| **Bounded latency histograms** | Lock-free fixed 24-bucket `[AtomicU64; 24]` power-of-2 microsecond array (`ADR #110`) | 0 ns when disabled; ~5–15 ns when sampled/enabled | Compact p50/p95/p99 distributions for write commits, embedder queue wait, and reader pool wait without unbounded memory or extra crates. |
+| **Structured spans & logs** | Rust `tracing = "0.1"` (already in `fathomdb-engine/Cargo.toml:27`) with static callsite interest caching | ~1–2 ns branch when no subscriber attached | Optional structured spans inside `fathomdb-engine` / `fathomdb-sdk` / `fathomdb-cli`; host apps bridge to `tracing-opentelemetry` or `tracing-subscriber` out-of-band. |
 | **Metrics export bridge** | Optional Cargo feature bridging pull snapshots to `metrics` facade / Prometheus / OTel | 0 bytes / 0 cycles unless feature enabled | Keeps core `fathomdb-engine` free of network/exporter dependencies (`AC-037` zero-egress invariant preserved). |
 | **SQLite statement profiling** | `sqlite3_trace_v2` / `Subscriber::on_profile` & `on_slow_statement` (already wired) | 0 ns (callback unregistered until `set_profiling(true)`) | Deep per-statement SQL diagnostics on demand only; never registered by default. |
 | **Push event delivery** | Bounded non-blocking `mpsc::sync_channel` (`try_send` drop-on-full + `dropped_events` counter) | 0 ns when no subscriber attached | Extends the 4,096-slot non-blocking adapter proven in `fathomdb-py/src/logging_subscriber.rs` across Rust, Python, and TypeScript so slow sinks can never back-pressure readers or the single writer. |
@@ -44,7 +44,7 @@ Every observability change in the dedicated release MUST satisfy all six enginee
 
 1. **No unconditional clock reads on ordinary queries:** Never invoke `Instant::now()` on the search/read hot path unless `explain = true`, `profiling_enabled.load(Relaxed)` is `true`, or deterministic sampling (`query_seq % sample_rate == 0`) triggers.
 2. **Zero hot-path heap allocations or string formatting:** Never construct `String`, `format!(...)`, `Vec`, or `HashMap` entries on normal execution paths. Index counters by fixed enum discriminants (`ErrorKind`, `ArmKind`, `DegradationCode`) backed by fixed-size `[AtomicU64; N]` arrays; materialize maps/names only when a caller pulls a snapshot.
-3. **Pull-first snapshot architecture:** `Engine::metrics_snapshot()` (and existing `Engine::counters()`) reads `Relaxed` atomics plus cheap on-demand SQLite PRAGMAs (`page_count`, `freelist_count`, WAL file stat) strictly when the operator polls — costing **0 ns** during application queries and guaranteeing identical structure across Rust, Python, and TypeScript.
+3. **Pull-first snapshot architecture:** Keep `Engine::status()` strictly SQLite-lock-free (`status.rs:54-55`, `lstat("-wal")` only), and compose its fields into governed `Engine::metrics_snapshot()` (plus existing `Engine::counters()`), reading `Relaxed` atomics, 24-bucket histograms, and cheap on-demand SQLite PRAGMAs (`page_count`, `freelist_count`) strictly when the operator polls — costing **0 ns** during application queries and guaranteeing identical structure across Rust, Python, and TypeScript.
 4. **Drop-on-full push channels (never block engine threads):** Slow-statement alerts, stress-failure callbacks, and subscriber events MUST use bounded non-blocking queues (`try_send`) with an explicit `dropped_events` counter and re-entry refusal (preventing subscriber callbacks from deadlocking by re-entering the `Engine`).
 5. **Compile-time / opt-in exporter isolation:** Zero OTel/Prometheus/HTTP SDK dependencies in default builds; any exporter integration lives behind an opt-in Cargo feature or host-side adapter so FathomDB's no-listen (`AC-036`) and no-egress (`AC-037`) security invariants remain intact.
 6. **Matched latency regression gate:** Qualification requires paired before/after benchmarks on `AC-072`, `AC-076`, and `SCALE-02`:
@@ -110,9 +110,11 @@ Populate the deferred `timings_ms` leaf in `QueryTrace` (`fathomdb-engine/src/se
 
 ---
 
-## 5. Open Questions to Resolve Before Planning the Dedicated Release
+## 5. Resolved Design Decisions (`ADR #110`, `seq-456`)
 
-1. **Release placement:** Target a dedicated post-benchmark micro release (e.g., `0.8.39`) or bundle as the final pre-`1.0` polish release (`0.9.0`) alongside `QW-01..QW-05` SDK ergonomics (`py.typed`, Python `Engine` context manager, TypeScript `Symbol.asyncDispose`)?
-2. **Histogram representation:** Ship a zero-dependency fixed power-of-2 microsecond bucket array (e.g., 24 buckets covering `< 50 us` to `> 60 s`) in `fathomdb-engine`, or depend on `hdrhistogram`? *(Recommendation: fixed 24-bucket `[AtomicU64; 24]` array — zero extra dependencies, lock-free, ~192 bytes per metric, trivially serializable across Rust/Python/TypeScript.)*
-3. **Public `tracing` feature flag:** Enable `tracing` instrumentation in `fathomdb-engine` by default (relying on `tracing`'s static no-subscriber fast path) or gate behind an opt-in Cargo feature (`tracing-spans`)? *(Recommendation: measure both under `AC-072`/`SCALE-02`; default-on only if proven `0%` regression when unsubscribed.)*
-4. **`WriteValidationError` wire compatibility:** Confirm whether adding optional `field: Option<&'static str>` / `reason: &'static str` (static strings only, zero user-data echo) satisfies both sanitization (`dev/design/errors.md`) and cross-SDK error contract rules.
+All four pre-planning open questions are resolved by [`ADR-0.8.39-low-latency-observability-and-error-ergonomics.md`](../adr/ADR-0.8.39-low-latency-observability-and-error-ergonomics.md) (`#110`, HITL Gate 1 `seq-456`, 2026-12-23):
+
+1. **Release placement — Resolved (`0.8.39` Slice `30`):** Ship in FathomDB `0.8.39` Slice `30` (`LOW-LATENCY-OBSERVABILITY-SDK-POLISH`) together with `py.typed`, Python `Engine.__enter__/__exit__`, TypeScript `Symbol.asyncDispose`, and optional TypeScript `drain(timeoutMs?)`, keeping `SCHEMA_VERSION = 41` unchanged. Replace `Mutex<BTreeMap<String, u64>>` (`lifecycle.rs:265`) with lock-free `[AtomicU64; N]` arrays, keep `Engine::status()` strictly SQLite-lock-free (`status.rs:54-55`), and compose `EngineStatus` into governed `metrics_snapshot()` (`+1` op / `+2` allowlist members: `64 -> 65` ops, `107 -> 109` members).
+2. **Histogram representation — Resolved (fixed 24-bucket `[AtomicU64; 24]`):** Ship a zero-dependency fixed 24-bucket power-of-2 microsecond `[AtomicU64; 24]` array (`Ordering::Relaxed`) in `fathomdb-engine` (`~192 B` per metric, lock-free, trivially serializable across Rust, Python, and TypeScript). Do not add `hdrhistogram`.
+3. **Public `tracing` feature flag — Resolved (zero new crates; benchmark-gated):** Reuse `tracing = "0.1"` already declared in `fathomdb-engine/Cargo.toml:27` (zero new crates; `AC-036`/`AC-037` preserved). Default-on instrumentation vs. an opt-in `tracing-spans` Cargo feature is decided strictly by paired interleaved `--release` `AC-072`/`AC-076`/`SCALE-02` runs (`0%` regression when off; `< 2%` p99 ceiling when on).
+4. **`WriteValidationError` wire compatibility — Resolved (static-only zero-echo payload):** Add static-only `field: Option<&'static str>` and `reason: &'static str` fields (zero user-data echo, satisfying `dev/design/errors.md` sanitization and cross-SDK error contracts; amends `ADR #18`).

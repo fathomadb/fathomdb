@@ -129,11 +129,11 @@
     },
     {
       "path": "dev/design/low-latency-observability.md",
-      "class": "proposal",
+      "class": "maintained",
       "topic": "low-latency-observability",
       "role": "design",
       "owner": "dev/design/low-latency-observability.md",
-      "release": "cross-release",
+      "release": "current:0.8.39",
       "successor": null
     },
     {

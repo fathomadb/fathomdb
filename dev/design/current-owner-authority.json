@@ -201,6 +201,28 @@
       "evidence_only": []
     },
     {
+      "path": "dev/design/low-latency-observability.md",
+      "profile": "current",
+      "semantic_authority": [
+        "dev/adr/ADR-0.8.27-python-subscriber-delivery.md",
+        "dev/adr/ADR-0.8.27-typescript-subscriber-delivery.md",
+        "dev/adr/ADR-0.8.38-wal-checkpoint-and-stage1-replication.md",
+        "dev/adr/ADR-0.8.39-low-latency-observability-and-error-ergonomics.md",
+        "dev/design/lifecycle.md"
+      ],
+      "implementation_witness": [
+        "src/rust/crates/fathomdb-engine/src/errors.rs",
+        "src/rust/crates/fathomdb-engine/src/lifecycle.rs",
+        "src/rust/crates/fathomdb-engine/src/search_types.rs",
+        "src/rust/crates/fathomdb-engine/src/status.rs",
+        "src/rust/crates/fathomdb-engine/src/telemetry.rs",
+        "src/rust/crates/fathomdb-napi/src/types.rs",
+        "src/rust/crates/fathomdb-py/src/engine.rs",
+        "src/rust/crates/fathomdb-py/src/logging_subscriber.rs"
+      ],
+      "evidence_only": []
+    },
+    {
       "path": "dev/design/mcp-adapter/design.md",
       "profile": "current",
       "semantic_authority": [

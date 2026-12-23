@@ -40,9 +40,11 @@ from fathomdb import (
 
 from experiments.adapters import fathomdb_track1, fathomdb_track3
 from experiments.adapters._common import (
+    aggregate_scope_observations,
     complete_evidence_recall,
     count_raw_scope_violations,
     peak_rss_mib,
+    summarize_scope_observation,
 )
 from experiments.fathomdb_test_setup import prepare_test_database
 
@@ -273,6 +275,7 @@ def run_60a_paired_evaluation(
             same_candidate_violations = 0
             scope_violations_control = 0
             scope_violations_treatment = 0
+            scope_observations: list[dict[str, Any]] = []
 
             all_qids: list[str] = []
             ans_qids: list[str] = []
@@ -360,6 +363,10 @@ def run_60a_paired_evaluation(
 
                 t0 = time.perf_counter_ns()
                 expanded = fathomdb.graph.expand(engine, req)
+                raw_candidate_ids = [
+                    str(item_obj.logical_id)
+                    for item_obj in (*expanded.seeds, *expanded.targets)
+                ]
                 ctrl_ids = fathomdb_track3.order_graph_candidates(
                     expanded.seeds, expanded.targets, mode="concat"
                 )
@@ -372,12 +379,18 @@ def run_60a_paired_evaluation(
                 seed_counts.append(len(expanded.seeds))
                 target_counts.append(len(expanded.targets))
 
+                q_scope_obs = summarize_scope_observation(
+                    mode="native_scope_constrained",
+                    raw_candidate_ids=raw_candidate_ids,
+                    final_candidate_ids=ctrl_ids,
+                    node_by_id=node_by_id,
+                    allowed_scope=str(q_scope) if q_scope is not None else None,
+                )
+                scope_observations.append(q_scope_obs)
                 if q_scope is not None:
-                    scope_violations_control += count_scope_violations_raw(
-                        ctrl_ids, node_by_id, str(q_scope)
-                    )
+                    scope_violations_control += int(q_scope_obs["raw_scope_violations"] or 0)
                     scope_violations_treatment += count_scope_violations_raw(
-                        trt_ids, node_by_id, str(q_scope)
+                        raw_candidate_ids, node_by_id, str(q_scope)
                     )
 
                 if set(ctrl_ids) != set(trt_ids) or len(ctrl_ids) != len(trt_ids):
@@ -446,6 +459,9 @@ def run_60a_paired_evaluation(
                 "control": scope_violations_control,
                 "treatment": scope_violations_treatment,
             },
+            "scope_observation": aggregate_scope_observations(
+                scope_observations, default_mode="native_scope_constrained"
+            ),
             "candidate_pool_stats": {
                 "mean_seeds": float(np.mean(seed_counts)) if seed_counts else 0.0,
                 "mean_targets": float(np.mean(target_counts)) if target_counts else 0.0,

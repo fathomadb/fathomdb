@@ -142,11 +142,28 @@ def _projection(execution: dict[str, Any], plan_sha: str) -> dict[str, Any]:
     case = execution["case"]
     sdk = arm["sdk"]
     arm_binding = next(item for item in plan["arms"] if item["sdk"] == sdk)
-    _require(
-        execution["sampling"] == {**plan["sampling"], "timeout_ms": 30000},
-        "sampling drift",
-    )
-    return {
+    has_requested_sampling = "requested_sampling" in execution
+    if has_requested_sampling:
+        _require(
+            execution["requested_sampling"] == plan["sampling"],
+            "sampling drift",
+        )
+        derived_sampling = sdk_benchmark._derive_effective_sampling_for_case(
+            plan["sampling"], case
+        )
+        _require(
+            execution["sampling"] == derived_sampling,
+            "sampling drift",
+        )
+    else:
+        legacy_sampling = {**plan["sampling"], "timeout_ms": 30000}
+        if execution["sampling"] != legacy_sampling:
+            _require("cache_state" in plan["sampling"], "sampling drift")
+            derived_sampling = sdk_benchmark._derive_effective_sampling_for_case(
+                plan["sampling"], case
+            )
+            _require(execution["sampling"] == derived_sampling, "sampling drift")
+    projected = {
         "schema_version": "sdk.receipt-config.v1",
         "program_track": plan["program_track"],
         "suite_id": plan["suite_id"],
@@ -159,6 +176,11 @@ def _projection(execution: dict[str, Any], plan_sha: str) -> dict[str, Any]:
         "sdk": sdk,
         "arguments": sdk_benchmark._safe_arguments(case),
         "sampling": execution["sampling"],
+        **(
+            {"requested_sampling": execution["requested_sampling"]}
+            if has_requested_sampling
+            else {}
+        ),
         "fixture_sha256": plan["fixtures"]["manifest"]["sha256"],
         "arm_manifest_sha256": arm_binding["artifact"]["sha256"],
         "engine_revision": arm["engine_revision"],
@@ -166,6 +188,7 @@ def _projection(execution: dict[str, Any], plan_sha: str) -> dict[str, Any]:
         "native_sha256": arm["native"]["sha256"],
         "driver_sha256": arm["driver"]["sha256"],
     }
+    return projected
 
 
 def _index_rows(path: Path) -> dict[str, list[dict[str, Any]]]:

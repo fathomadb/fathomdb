@@ -20,16 +20,18 @@ Executed on `windchill3` (CPU-only, commit `2144c419d`, `dirty: false`) comparin
 
 ### Design-Controls (`design-controls-5class`, `5` queries, `$0` extractive)
 
-| Adapter | Recall@5 | Recall@10 | nDCG@10 | MRR | Exact Citation | Accuracy | F1 | Grounded | Attribution | Temporal | p50 (ms) | Peak RSS (MiB) | `config_sha256` / `result_sha256` (ret & ans) |
+> **Qualification Notice (Pre-`0.8.38` Evidence-Blind Judge):** Historical `Grounded` and `Attribution` values in this Track 1 table (`design-controls-5class` `$0` dry-run) and in `track1-dc-live-smoke` below were produced under the pre-`0.8.38` judge prompt (`legacy_no_evidence_v1`), which did not receive retrieved evidence passages or cited document IDs. Those historical `Grounded` and `Attribution` figures are therefore **legacy-unqualified** and withdrawn as grounding/citation verification claims pending replacement runs under `evidence_and_citations_v2_live`. Retrieval IR (`Recall@5`, `Recall@10`, `nDCG@10`, `MRR`, `Exact Citation`), `Accuracy`, `F1`, latency, and RSS remain valid.
+
+| Adapter | Recall@5 | Recall@10 | nDCG@10 | MRR | Exact Citation | Accuracy | F1 | Grounded (legacy-unqualified) | Attribution (legacy-unqualified) | Temporal | p50 (ms) | Peak RSS (MiB) | `config_sha256` / `result_sha256` (ret & ans) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `fathomdb_track1` (hybrid) | `0.80` | `0.80` | `0.80` | `0.80` | `0.60` | `0.80` | `0.3257` | `1.00` | `1.00` | `0.80` | `67.18` (ret) / `69.69` (ans) | `301.3` | ret `289a146157a7` / `8aa7d1222bb5`; ans `2e00d82acdf8` / `4d0890c9e5f0` |
-| `lancedb_track1` (hybrid) | `0.80` | `0.80` | `0.7262` | `0.70` | `0.40` | `0.80` | `0.3326` | `1.00` | `1.00` | `0.80` | `2.43` (ret) / `2.42` (ans) | `187.6` | ret `c10484493321` / `3e1cbbe2767d`; ans `2461744e5ba4` / `d9e5558fa0a7` |
-| `sqlite_fts5` | `0.80` | `0.80` | `0.7262` | `0.70` | `0.40` | `0.80` | `0.4344` | `1.00` | `1.00` | `0.80` | `0.064` | `22.1` | ret `d76426017de6` / `e5494bd789a0`; ans `84e10ca6eb2d` / `4e0d3bce871b` |
-| `sqlite_vec_stack` (hybrid) | `0.80` | `0.80` | `0.7262` | `0.70` | `0.40` | `0.80` | `0.3326` | `1.00` | `1.00` | `0.80` | `0.228` (ans) | `35.4` | ret `3f952f9e5860` / `57a6bd2dd1f0`; ans `b8cf07bd8285` / `19dc3a8872dd` |
+| `fathomdb_track1` (hybrid) | `0.80` | `0.80` | `0.80` | `0.80` | `0.60` | `0.80` | `0.3257` | `1.00` (legacy-unqualified) | `1.00` (legacy-unqualified) | `0.80` | `67.18` (ret) / `69.69` (ans) | `301.3` | ret `289a146157a7` / `8aa7d1222bb5`; ans `2e00d82acdf8` / `4d0890c9e5f0` |
+| `lancedb_track1` (hybrid) | `0.80` | `0.80` | `0.7262` | `0.70` | `0.40` | `0.80` | `0.3326` | `1.00` (legacy-unqualified) | `1.00` (legacy-unqualified) | `0.80` | `2.43` (ret) / `2.42` (ans) | `187.6` | ret `c10484493321` / `3e1cbbe2767d`; ans `2461744e5ba4` / `d9e5558fa0a7` |
+| `sqlite_fts5` | `0.80` | `0.80` | `0.7262` | `0.70` | `0.40` | `0.80` | `0.4344` | `1.00` (legacy-unqualified) | `1.00` (legacy-unqualified) | `0.80` | `0.064` | `22.1` | ret `d76426017de6` / `e5494bd789a0`; ans `84e10ca6eb2d` / `4e0d3bce871b` |
+| `sqlite_vec_stack` (hybrid) | `0.80` | `0.80` | `0.7262` | `0.70` | `0.40` | `0.80` | `0.3326` | `1.00` (legacy-unqualified) | `1.00` (legacy-unqualified) | `0.80` | `0.228` (ans) | `35.4` | ret `3f952f9e5860` / `57a6bd2dd1f0`; ans `b8cf07bd8285` / `19dc3a8872dd` |
 
 All adapters recorded `0` scope-isolation violations.
 
-- **Live LLM Smoke (`track1-dc-live-smoke`, `gemini-4-hydrogen`, `5` queries):** `accuracy = 0.8`, `f1 = 0.5575`, `grounded_rate = 0.6`, `attribution_rate = 0.2`, `temporal_correctness = 0.8`, `cost_usd = $0.0124775` (`965.0` tokens/verified answer, `p50_ms = 65.86`, `p95_ms = 68.43`, `answer_ms = 2139.28`, `judge_ms = 5720.85`; `config_sha256 = 5d151458bfd1`, `result_sha256 = b736b814e675`).
+- **Live LLM Smoke (`track1-dc-live-smoke`, `gemini-4-hydrogen`, `5` queries):** `accuracy = 0.8`, `f1 = 0.5575`, `grounded_rate = 0.6` *(legacy-unqualified pre-`0.8.38` judge; withdrawn pending rerun)*, `attribution_rate = 0.2` *(legacy-unqualified pre-`0.8.38` judge; withdrawn pending rerun)*, `temporal_correctness = 0.8`, `cost_usd = $0.0124775` (`965.0` tokens/verified answer, `p50_ms = 65.86`, `p95_ms = 68.43`, `answer_ms = 2139.28`, `judge_ms = 5720.85`; `config_sha256 = 5d151458bfd1`, `result_sha256 = b736b814e675`).
 - **`HITL-03` Corpus Availability Disclosure:** `design-controls-5class` is a held-out 7-item, 5-query corpus (`corpus_sha256 = c1b78ece78ca...`, `queries_sha256 = cee9bec3f9c7...`) not committed verbatim with FathomDB for external reproduction.
 
 ### NFCorpus Latency (`3633` docs, `323` queries) & Scale Latency (`10k` / `50k` / `100k`, `100` queries)
@@ -63,18 +65,20 @@ All adapters recorded `0` scope-isolation violations.
 
 Executed with `gemini-4-hydrogen` as reader/judge (`HITL-02`).
 
+> **Qualification Notice (`0.8.35` Track 2 Grounded & Attribution Scores):** All historical `Grounded` and `Attribution` figures in the Track 2 Full Runs and 1:1 Subsets / Live Smokes tables below were scored by the pre-`0.8.38` evidence-blind judge (`legacy_no_evidence_v1`), which received only the query, candidate answer, and gold reference without retrieved evidence or cited IDs. Those historical `Grounded` and `Attribution` columns are **withdrawn / unqualified** as grounding or citation-support claims pending replacement runs under the evidence-aware judge (`evidence_and_citations_v2_live`). `Accuracy`, `F1`, `Temporal`, latency, and cost observations remain valid historical receipts.
+
 ### Full Runs (`fathomdb` vs `naive-rag`)
 
-| Dataset | Queries | Adapter | Accuracy | F1 | Grounded | Attribution | Temporal | Cost (USD) | p50 (ms) | `result_sha256` |
+| Dataset | Queries | Adapter | Accuracy | F1 | Grounded (unqualified\*) | Attribution (unqualified\*) | Temporal | Cost (USD) | p50 (ms) | `result_sha256` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `locomo` | `120` | `fathomdb` | `0.6417` | `0.2413` | `0.5917` | `0.3417` | `0.7667` | `$0.4288` | `8907.0` | `b4adefb152d5` |
-| `locomo` | `120` | `naive-rag` | `0.5583` | `0.2035` | `0.5667` | `0.3417` | `0.6333` | `$0.4144` | `7601.3` | `c196e777d9ab` |
-| `longmemeval-oracle` | `50` | `fathomdb` | `0.7800` | `0.2424` | `0.6400` | `0.4000` | `0.8750` | `$0.4777` | `13827.0` | `6d78ad5f59e3` |
-| `longmemeval-oracle` | `50` | `naive-rag` | `0.5400` | `0.1851` | `0.5400` | `0.3400` | `0.5000` | `$0.2700` | `11612.6` | `b56322f5b9b7` |
-| `longmemeval-s` | `12` | `fathomdb` | `0.7500` | `0.2729` | `0.5833` | `0.2500` | `0.5000` | `$0.1185` | `13788.1` | `24094eeaf2e9` |
-| `longmemeval-s` | `12` | `naive-rag` | `0.5833` | `0.1987` | `0.5833` | `0.4167` | `0.0000` | `$0.0693` | `8677.9` | `c983e67b3004` |
-| `longmemeval-s-pilot` | `3` | `fathomdb` | `0.6667` | `0.2826` | `0.6667` | `0.6667` | `0.6667` | `$0.0348` | `19513.6` | `a1544324f0e2` |
-| `longmemeval-s-pilot` | `3` | `naive-rag` | `0.6667` | `0.2836` | `0.6667` | `0.6667` | `1.0000` | `$0.0193` | `13127.5` | `1703e1826810` |
+| `locomo` | `120` | `fathomdb` | `0.6417` | `0.2413` | `0.5917`\* | `0.3417`\* | `0.7667` | `$0.4288` | `8907.0` | `b4adefb152d5` |
+| `locomo` | `120` | `naive-rag` | `0.5583` | `0.2035` | `0.5667`\* | `0.3417`\* | `0.6333` | `$0.4144` | `7601.3` | `c196e777d9ab` |
+| `longmemeval-oracle` | `50` | `fathomdb` | `0.7800` | `0.2424` | `0.6400`\* | `0.4000`\* | `0.8750` | `$0.4777` | `13827.0` | `6d78ad5f59e3` |
+| `longmemeval-oracle` | `50` | `naive-rag` | `0.5400` | `0.1851` | `0.5400`\* | `0.3400`\* | `0.5000` | `$0.2700` | `11612.6` | `b56322f5b9b7` |
+| `longmemeval-s` | `12` | `fathomdb` | `0.7500` | `0.2729` | `0.5833`\* | `0.2500`\* | `0.5000` | `$0.1185` | `13788.1` | `24094eeaf2e9` |
+| `longmemeval-s` | `12` | `naive-rag` | `0.5833` | `0.1987` | `0.5833`\* | `0.4167`\* | `0.0000` | `$0.0693` | `8677.9` | `c983e67b3004` |
+| `longmemeval-s-pilot` | `3` | `fathomdb` | `0.6667` | `0.2826` | `0.6667`\* | `0.6667`\* | `0.6667` | `$0.0348` | `19513.6` | `a1544324f0e2` |
+| `longmemeval-s-pilot` | `3` | `naive-rag` | `0.6667` | `0.2836` | `0.6667`\* | `0.6667`\* | `1.0000` | `$0.0193` | `13127.5` | `1703e1826810` |
 
 - **Per-class highlights:**
   - `locomo` (`120q`): FathomDB `adversarial = 0.90` (`30q`), `temporal = 0.7667` (`30q`), `single-hop = 0.6667` (`30q`), `multi-hop = 0.2333` (`30q`) vs `naive-rag` `0.90` / `0.6333` / `0.5333` / `0.1667`.
@@ -82,20 +86,22 @@ Executed with `gemini-4-hydrogen` as reader/judge (`HITL-02`).
 
 ### 1:1 Subsets (`fathomdb`, `naive-rag`, `mem0`) & Live Smokes (`mem0`, `graphiti`)
 
-| Run | Queries | Adapter | Accuracy | F1 | Grounded | Temporal | Cost (USD) | Internal Usage (USD) | `result_sha256` |
+| Run | Queries | Adapter | Accuracy | F1 | Grounded (unqualified\*) | Temporal | Cost (USD) | Internal Usage (USD) | `result_sha256` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `subset-locomo` | `20` | `fathomdb-v2` | `0.7000` | `0.2369` | `0.7000` | `0.8000` | `$0.0701` | — | `b427ab0ebf98` |
-| `subset-locomo` | `20` | `naive-rag-v2` | `0.6500` | `0.2619` | `0.7000` | `0.6000` | `$0.0668` | — | `b1279060ee92` |
-| `subset-locomo` | `20` | `mem0` | `0.5000` | `0.2076` | `0.5000` | `0.4000` | `$0.0441` | `$0.0` (unmetered) | `b40a53017e70` |
-| `subset-lme-oracle` | `12` | `fathomdb-v2` | `0.8333` | `0.2377` | `0.9167` | `1.0000` | `$0.1275` | — | `087dc7ab467c` |
-| `subset-lme-oracle` | `12` | `naive-rag-v2` | `0.6667` | `0.2022` | `0.5833` | `0.5000` | `$0.0675` | — | `9da51b1747b3` |
-| `subset-lme-oracle` | `12` | `mem0` | `0.4167` | `0.1134` | `0.5000` | `0.5000` | `$0.0392` | `$0.0` (unmetered) | `6b8a89430cba` |
-| `smoke-live-mem0-v3` | `4` | `mem0` | `0.7500` | `0.7500` | `0.7500` | `0.0000` | `$0.0307` | `$0.0234` | `92ca4bc1587d` |
-| `smoke-live-graphiti-v3` | `4` | `graphiti` | `0.7500` | `0.7500` | `0.7500` | `0.0000` | `$0.0580` | `$0.0501` | `b09b88420ad7` |
+| `subset-locomo` | `20` | `fathomdb-v2` | `0.7000` | `0.2369` | `0.7000`\* | `0.8000` | `$0.0701` | — | `b427ab0ebf98` |
+| `subset-locomo` | `20` | `naive-rag-v2` | `0.6500` | `0.2619` | `0.7000`\* | `0.6000` | `$0.0668` | — | `b1279060ee92` |
+| `subset-locomo` | `20` | `mem0` | `0.5000` | `0.2076` | `0.5000`\* | `0.4000` | `$0.0441` | `$0.0` (unmetered) | `b40a53017e70` |
+| `subset-lme-oracle` | `12` | `fathomdb-v2` | `0.8333` | `0.2377` | `0.9167`\* | `1.0000` | `$0.1275` | — | `087dc7ab467c` |
+| `subset-lme-oracle` | `12` | `naive-rag-v2` | `0.6667` | `0.2022` | `0.5833`\* | `0.5000` | `$0.0675` | — | `9da51b1747b3` |
+| `subset-lme-oracle` | `12` | `mem0` | `0.4167` | `0.1134` | `0.5000`\* | `0.5000` | `$0.0392` | `$0.0` (unmetered) | `6b8a89430cba` |
+| `smoke-live-mem0-v3` | `4` | `mem0` | `0.7500` | `0.7500` | `0.7500`\* | `0.0000` | `$0.0307` | `$0.0234` | `92ca4bc1587d` |
+| `smoke-live-graphiti-v3` | `4` | `graphiti` | `0.7500` | `0.7500` | `0.7500`\* | `0.0000` | `$0.0580` | `$0.0501` | `b09b88420ad7` |
+
+*\*Historical `0.8.35` Track 2 `Grounded` and `Attribution` receipts shown for provenance traceability only; produced by pre-`0.8.38` evidence-blind judging (`legacy_no_evidence_v1`) and withdrawn pending replacement runs under `evidence_and_citations_v2_live`.*
 
 **What Track 2 proves and what it does not establish:**
 
-- Proves FathomDB outperforms `naive-rag` on full LoCoMo (`120q`, `+8.3pp` accuracy, `+13.3pp` temporal) and LongMemEval-Oracle (`50q`, `+24.0pp` accuracy, `+37.5pp` temporal), and outperforms both `naive-rag` and `mem0` on 1:1 `subset-locomo` (`20q`) and `subset-lme-oracle` (`12q`).
+- Proves FathomDB outperforms `naive-rag` on answer accuracy and temporal correctness on full LoCoMo (`120q`, `+8.3pp` accuracy, `+13.3pp` temporal) and LongMemEval-Oracle (`50q`, `+24.0pp` accuracy, `+37.5pp` temporal), and outperforms both `naive-rag` and `mem0` on answer accuracy and temporal correctness in 1:1 `subset-locomo` (`20q`) and `subset-lme-oracle` (`12q`). Historical `Grounded` and `Attribution` sub-claims in those `0.8.35` runs are **unqualified** under pre-`0.8.38` evidence-blind judging and are excluded from this claim pending evidence-aware replacement runs.
 - Does **not** establish full-dataset parity against `mem0` or `graphiti`: `mem0` hit the `3600s` sequential-ingest timeout on `track2-longmemeval-s-pilot-mem0-live` (`blocked` / `adapter_timed_out`), and `graphiti` hit the `7200s` sequential-episode timeout on `subset-locomo-graphiti` (`blocked` / `adapter_timed_out`), restricting `graphiti` comparison to the `4q` `smoke-live-graphiti-v3` run.
 - Subject to standing tripwire `T1` (512-wordpiece cut) on long conversational turns.
 
@@ -135,7 +141,7 @@ Executed with `gemini-4-hydrogen` as reader/judge (`HITL-02`).
   - Python: `p50 = 0.221 ms`, `95% CI = [1.017, 1.556] ms`, `p95 = 3.079 ms`, `p99 = 3.269 ms`, `777.32 qps`, `48.5 MiB` RSS (`execution_config_sha256 = 452b830d8cf8`, `result_sha256 = 2aadd250b3b5`).
   - TypeScript: `p50 = 0.299 ms`, `95% CI = [1.197, 1.849] ms`, `p95 = 3.649 ms`, `p99 = 6.071 ms`, `653.61 qps`, `104.7 MiB` RSS (`execution_config_sha256 = f512a47aa584`, `result_sha256 = 073cecbec710`).
   - MCP: `p50 = 0.370 ms`, `95% CI = [1.292, 3.015] ms`, `p95 = 5.938 ms`, `p99 = 20.218 ms`, `477.95 qps`, `33.2 MiB` RSS (`execution_config_sha256 = fdce1b6ce59f`, `result_sha256 = 4d414ee9faf0`).
-- **`track4-retrieval-answer` (`suite_attempt_id = 64de00f0ffc94280b0f8aeabb4b01c4d`, `8/8 complete`):** All 4 drivers (`rust`, `python`, `typescript`, `mcp`) achieved `recall_at_10 = 1.0`, `mrr = 1.0`, `ndcg_at_10 = 1.0`, `answer_accuracy = 1.0`, `answer_f1 = 1.0`, `groundedness = 1.0` (`$0` extractive; `retrieval-search` `execution_config_sha256 / result_sha256`: Rust `f309b8b61a9f / d0f964648864`, Python `8576a8571aba / 9944780b85a7`, TS `56767a08c557 / 48a492c3f59a`, MCP `b544cf553a31 / b70a4a7b2839`).
+- **`track4-retrieval-answer` (`suite_attempt_id = 64de00f0ffc94280b0f8aeabb4b01c4d`, `8/8 complete`):** All 4 drivers (`rust`, `python`, `typescript`, `mcp`) achieved `recall_at_10 = 1.0`, `mrr = 1.0`, `ndcg_at_10 = 1.0`, `answer_accuracy = 1.0`, `answer_f1 = 1.0`, `groundedness = 1.0` (`$0` extractive check, not LLM judge; `experiments/sdk_answer.py` `first_sentence_v1` substring check; `retrieval-search` `execution_config_sha256 / result_sha256`: Rust `f309b8b61a9f / d0f964648864`, Python `8576a8571aba / 9944780b85a7`, TS `56767a08c557 / 48a492c3f59a`, MCP `b544cf553a31 / b70a4a7b2839`).
 - **`track4-ops-parity` (`suite_attempt_id = a44575db4e5c47789280980f9af6e302`, `18/20 complete`):** `18/20` complete + `2` expected MCP `unsupported_operation` (`frozen-search-expand-mcp`, `graph-search-expand-mcp`; `suite_config_sha256 = 5822f8a451e2`).
 - **`track4-ops-mutating` (`suite_attempt_id = e822b2dab9dc47e7b98d0cdf6c6534a4`, `31/36 complete`):** `31/36` complete + `5` expected MCP `unsupported_operation` (`frozen-context-create-mcp`, `mutating-erase-source-mcp`, `mutating-purge-mcp`, `mutating-write-mcp`, `mutating-write-options-mcp`) per `AC32-MCP-SAFETY-09` (`suite_config_sha256 = 879947ac7d07`).
 

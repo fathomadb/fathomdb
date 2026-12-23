@@ -340,13 +340,30 @@ fn matches_all_predicates(record: &Json, preds: &[PropPredicate]) -> bool {
     preds.iter().all(|p| matches_predicate(record, p))
 }
 
-fn matches_scope(record: &Json, scope: Option<&str>) -> bool {
+struct ScopeCheck {
+    matched: bool,
+    missing_scope_defaulted: bool,
+}
+
+fn evaluate_scope(record: &Json, scope: Option<&str>) -> ScopeCheck {
     let Some(expected) = scope else {
-        return true;
+        return ScopeCheck {
+            matched: true,
+            missing_scope_defaulted: false,
+        };
     };
     match lookup_prop(record, "scope").and_then(|v| v.as_str()) {
-        Some(actual) => actual == expected,
-        None => expected == "default",
+        Some(actual) => ScopeCheck {
+            matched: actual == expected,
+            missing_scope_defaulted: false,
+        },
+        None => {
+            let defaulted = expected == "default";
+            ScopeCheck {
+                matched: defaulted,
+                missing_scope_defaulted: defaulted,
+            }
+        }
     }
 }
 
@@ -404,6 +421,9 @@ async fn graph_traverse(db: &Surreal<Any>, req: &Json) -> Result<(u128, Json)> {
     let mut nodes_out: Vec<Json> = Vec::new();
     let mut edges_out: Vec<Json> = Vec::new();
     let mut paths_out: Vec<Vec<String>> = Vec::new();
+    let mut raw_candidate_ids: Vec<String> = Vec::new();
+    let mut post_filter_dropped_foreign_count: usize = 0;
+    let mut missing_scope_defaulted_count: usize = 0;
 
     let mut queue: VecDeque<(String, u64, Vec<String>)> = VecDeque::new();
     for seed in &seed_ids {
@@ -421,7 +441,15 @@ async fn graph_traverse(db: &Surreal<Any>, req: &Json) -> Result<(u128, Json)> {
         let res = run_query_with_vars(db, &sql, Some(&Json::Object(vars))).await?;
         if let Some(arr) = res.as_array().and_then(|a| a.first()).and_then(|v| v.as_array()) {
             for rec in arr {
-                if !matches_scope(rec, scope) {
+                if let Some(nid) = extract_node_id(rec) {
+                    raw_candidate_ids.push(nid);
+                }
+                let sc = evaluate_scope(rec, scope);
+                if sc.missing_scope_defaulted {
+                    missing_scope_defaulted_count += 1;
+                }
+                if !sc.matched {
+                    post_filter_dropped_foreign_count += 1;
                     continue;
                 }
                 if let Some(nid) = extract_node_id(rec)
@@ -499,7 +527,15 @@ async fn graph_traverse(db: &Surreal<Any>, req: &Json) -> Result<(u128, Json)> {
                 continue;
             }
             for rec in narr {
-                if !matches_scope(rec, scope) {
+                if let Some(nid) = extract_node_id(rec) {
+                    raw_candidate_ids.push(nid);
+                }
+                let sc = evaluate_scope(rec, scope);
+                if sc.missing_scope_defaulted {
+                    missing_scope_defaulted_count += 1;
+                }
+                if !sc.matched {
+                    post_filter_dropped_foreign_count += 1;
                     continue;
                 }
                 edges_out.push(edge.clone());
@@ -522,6 +558,10 @@ async fn graph_traverse(db: &Surreal<Any>, req: &Json) -> Result<(u128, Json)> {
             "nodes": nodes_out,
             "edges": edges_out,
             "paths": paths_out,
+            "raw_candidate_ids": raw_candidate_ids,
+            "post_filter_dropped_foreign_count": post_filter_dropped_foreign_count,
+            "missing_scope_defaulted_count": missing_scope_defaulted_count,
+            "scope_observation_mode": "driver_post_filtered",
             "peak_rss_mib": peak_rss_mib(),
         }),
     ))

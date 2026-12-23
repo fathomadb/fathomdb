@@ -522,6 +522,7 @@ def evaluate_track1_run(
     temporal_vals: list[float] = []
     answer_latencies_ms: list[float] = []
     judge_latencies_ms: list[float] = []
+    judged_records: list[dict[str, Any]] = []
 
     for q in queries:
         qid = q["id"]
@@ -590,20 +591,63 @@ def evaluate_track1_run(
                 ans_ms = float(payload.get("answer_ms", 0.0))
                 jdg_ms = float(payload.get("judge_ms", 0.0))
             else:
-                t_ans0 = time.perf_counter_ns()
-                ans = client.answer(q["text"], hits, item_id=qid)
-                ans_ms = (time.perf_counter_ns() - t_ans0) / 1_000_000.0
+                try:
+                    t_ans0 = time.perf_counter_ns()
+                    ans = client.answer(q["text"], hits, item_id=qid)
+                    ans_ms = (time.perf_counter_ns() - t_ans0) / 1_000_000.0
 
-                t_jdg0 = time.perf_counter_ns()
-                judged = client.judge(
-                    q["text"],
-                    ans["answer"],
-                    g,
-                    item_id=qid,
-                    evidence=hits,
-                    cited_ids=ans.get("cited_ids"),
-                )
-                jdg_ms = (time.perf_counter_ns() - t_jdg0) / 1_000_000.0
+                    t_jdg0 = time.perf_counter_ns()
+                    judged = client.judge(
+                        q["text"],
+                        ans["answer"],
+                        g,
+                        item_id=qid,
+                        evidence=hits,
+                        cited_ids=ans.get("cited_ids"),
+                    )
+                    jdg_ms = (time.perf_counter_ns() - t_jdg0) / 1_000_000.0
+                except (_common.BudgetExceededError, _common.UnboundedSpendingError) as exc:
+                    if ckpt_store is not None:
+                        ckpt_store.reload_spend_ledger()
+                        totals = ckpt_store.totals()
+                    else:
+                        totals = client.usage_summary()
+                    blocked_reason = _common.blocked_reason_for_spend_error(exc)
+                    summary_path = artifact_root / "summary.json"
+                    summary_path.parent.mkdir(parents=True, exist_ok=True)
+                    summary_path.write_text(
+                        json.dumps(
+                            {
+                                "schema_version": "competitive.track1-detail.v1",
+                                "scoreboard": scoreboard,
+                                "search_mode": workload["search_mode"],
+                                "blocked": True,
+                                "reason": blocked_reason,
+                                "detail": str(exc),
+                                "cost_usd": float(totals.get("cost_usd", 0.0)),
+                                "totals": totals,
+                            },
+                            indent=2,
+                            allow_nan=False,
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    return {
+                        "schema_version": "competitive.result.v1",
+                        "case_id": definition["case_id"],
+                        "config_sha256": _lib.config_sha256(definition),
+                        "status": "blocked",
+                        "reason": blocked_reason,
+                        "observed": None,
+                        "metrics": {},
+                        "source": {
+                            "url": definition["evidence"]["reference_url"],
+                            "locator": str(summary_path),
+                            "sha256": digest_file(summary_path),
+                        },
+                        "comparability": "context_only",
+                    }
 
                 if ckpt_store is not None:
                     ckpt_store.record(
@@ -625,6 +669,8 @@ def evaluate_track1_run(
 
             answer_latencies_ms.append(ans_ms)
             judge_latencies_ms.append(jdg_ms)
+            if isinstance(judged, dict):
+                judged_records.append(judged)
 
             raw_cited = ans.get("cited_ids", [])
             cited_pred = (
@@ -742,6 +788,10 @@ def evaluate_track1_run(
     }
     if class_counts:
         summary_payload["query_classes"] = class_counts
+    if scoreboard == "answer" and client is not None:
+        summary_payload.update(
+            _common.summarize_judge_methodology(judged_records, dry_run=client.dry_run)
+        )
     if extra_summary:
         resolved_extra = extra_summary() if callable(extra_summary) else extra_summary
         summary_payload.update(resolved_extra)

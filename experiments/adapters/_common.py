@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -9,11 +10,55 @@ import os
 import re
 import resource
 import sys
-from collections.abc import Mapping, Sequence
+import uuid
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from experiments import _lib, competitive_runner
+
+try:
+    import fcntl as _FCNTL
+except ImportError:  # pragma: no cover - non-POSIX
+    _FCNTL = None  # type: ignore[assignment]
+
+try:
+    import msvcrt as _MSVCRT  # type: ignore[import-not-found]
+except ImportError:
+    _MSVCRT = None
+
+
+@contextlib.contextmanager
+def _acquire_ledger_lock(lock_path: Path) -> Iterator[None]:
+    """Acquire an exclusive cross-OS advisory lock (POSIX ``flock`` or Windows ``msvcrt``).
+
+    Fails closed with ``RuntimeError`` on unsupported platforms rather than permitting
+    unlocked concurrent spend-ledger mutations.
+    """
+    lock_path = Path(lock_path)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as handle:
+        fd = handle.fileno()
+        if _FCNTL is not None:
+            _FCNTL.flock(fd, _FCNTL.LOCK_EX)
+            try:
+                yield
+            finally:
+                _FCNTL.flock(fd, _FCNTL.LOCK_UN)
+        elif _MSVCRT is not None:
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            _MSVCRT.locking(fd, _MSVCRT.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                _MSVCRT.locking(fd, _MSVCRT.LK_UNLCK, 1)
+        else:
+            raise RuntimeError("unsupported OS for spend ledger locking")
 
 
 def peak_rss_mib() -> float:
@@ -113,12 +158,28 @@ class CheckpointStore:
         stem = Path(filename).stem
         self.meta_path = self.root / f"{stem}.meta.json"
         self.spend_ledger_path = self.root / f"{stem}.spend.ndjson"
+        self.spend_lock_path = self.root / f"{stem}.spend.lock"
         self._items: dict[str, dict[str, Any]] = {}
         self._spend_entries: list[dict[str, Any]] = []
         self.identity: dict[str, Any] | None = None
         self._load()
         if identity is not None:
             self._bind_identity(identity)
+
+    def _read_spend_entries_unlocked(self) -> list[dict[str, Any]]:
+        entries: list[dict[str, Any]] = []
+        if self.spend_ledger_path.is_file():
+            for raw_line in self.spend_ledger_path.read_text(encoding="utf-8").splitlines():
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(entry, dict):
+                    entries.append(entry)
+        return entries
 
     def _load(self) -> None:
         if self.path.is_file():
@@ -132,17 +193,13 @@ class CheckpointStore:
                     continue
                 if isinstance(entry, dict) and isinstance(entry.get("item_id"), str):
                     self._items[entry["item_id"]] = entry
-        if self.spend_ledger_path.is_file():
-            for raw_line in self.spend_ledger_path.read_text(encoding="utf-8").splitlines():
-                line = raw_line.strip()
-                if not line:
-                    continue
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(entry, dict):
-                    self._spend_entries.append(entry)
+        self._spend_entries = self._read_spend_entries_unlocked()
+
+    def reload_spend_ledger(self) -> list[dict[str, Any]]:
+        """Reload ``checkpoints.spend.ndjson`` from disk under the cross-OS spend lock."""
+        with _acquire_ledger_lock(self.spend_lock_path):
+            self._spend_entries = self._read_spend_entries_unlocked()
+            return list(self._spend_entries)
 
     def _bind_identity(self, identity: Mapping[str, Any]) -> None:
         normalized = _normalize_identity(identity)
@@ -211,6 +268,174 @@ class CheckpointStore:
         """Return all checkpoint entries in insertion/resume order."""
         return list(self._items.values())
 
+    def _append_spend_unlocked(self, entry: dict[str, Any]) -> dict[str, Any]:
+        with self.spend_ledger_path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, allow_nan=False) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        self._spend_entries.append(entry)
+        return entry
+
+    def _reduce_spend_entries(
+        self,
+        entries: Sequence[Mapping[str, Any]],
+        *,
+        stages: set[str] | None = None,
+    ) -> dict[str, float | int]:
+        by_op: dict[str, Mapping[str, Any]] = {}
+        legacy: list[Mapping[str, Any]] = []
+        for entry in entries:
+            op_id = entry.get("op_id")
+            if isinstance(op_id, str) and op_id:
+                by_op[op_id] = entry
+            else:
+                legacy.append(entry)
+        effective: list[Mapping[str, Any]] = list(legacy) + list(by_op.values())
+        if stages is not None:
+            effective = [e for e in effective if str(e.get("stage", "")) in stages]
+        calls = 0
+        cost_usd = 0.0
+        prompt_tokens = 0
+        completion_tokens = 0
+        thoughts_tokens = 0
+        total_tokens = 0
+        dangling_reservations = 0
+        reserved_usd = 0.0
+        for e in effective:
+            state = str(e.get("state") or "reconciled")
+            if state == "aborted_not_sent":
+                continue
+            calls += 1
+            entry_cost = float(e.get("cost_usd", e.get("reserved_usd", 0.0)) or 0.0)
+            cost_usd += entry_cost
+            p_tok = int(e.get("prompt_tokens", e.get("max_prompt_tokens", 0)) or 0)
+            c_tok = int(e.get("completion_tokens", e.get("max_output_tokens", 0)) or 0)
+            t_tok = int(e.get("thoughts_tokens", 0) or 0)
+            tot_raw = e.get("total_tokens")
+            tot_tok = int(tot_raw) if tot_raw is not None else (p_tok + c_tok)
+            prompt_tokens += p_tok
+            completion_tokens += c_tok
+            thoughts_tokens += t_tok
+            total_tokens += tot_tok
+            if state == "reserved":
+                dangling_reservations += 1
+                reserved_usd += entry_cost
+        return {
+            "calls": calls,
+            "cost_usd": cost_usd,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "thoughts_tokens": thoughts_tokens,
+            "total_tokens": total_tokens,
+            "dangling_reservations": dangling_reservations,
+            "reserved_usd": reserved_usd,
+        }
+
+    def reserve_spend(
+        self,
+        *,
+        op_id: str,
+        stage: str,
+        item_id: str | None,
+        reserved_usd: float,
+        max_prompt_tokens: int,
+        max_output_tokens: int,
+        model: str,
+        cap_usd: float,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Atomically verify remaining budget and fsync a Phase-1 pre-dispatch reservation."""
+        res_cost = float(reserved_usd)
+        if not math.isfinite(res_cost) or res_cost < 0.0:
+            raise ValueError(f"invalid reserved_usd: {reserved_usd!r}")
+        if dry_run and res_cost > 0.0:
+            raise ValueError("dry_run_budget_violation: non-zero spend in dry_run mode")
+        with _acquire_ledger_lock(self.spend_lock_path):
+            self._spend_entries = self._read_spend_entries_unlocked()
+            current = self._reduce_spend_entries(self._spend_entries)
+            active_cost = float(current["cost_usd"])
+            if active_cost + res_cost > float(cap_usd):
+                raise BudgetExceededError(
+                    f"LLM spend {active_cost + res_cost:.6f} exceeds cap {float(cap_usd):.2f}"
+                )
+            entry: dict[str, Any] = {
+                "op_id": str(op_id),
+                "state": "reserved",
+                "stage": str(stage),
+                "item_id": str(item_id) if item_id is not None else None,
+                "reserved_usd": res_cost,
+                "cost_usd": res_cost,
+                "max_prompt_tokens": int(max_prompt_tokens),
+                "max_output_tokens": int(max_output_tokens),
+                "prompt_tokens": int(max_prompt_tokens),
+                "completion_tokens": int(max_output_tokens),
+                "thoughts_tokens": 0,
+                "total_tokens": int(max_prompt_tokens) + int(max_output_tokens),
+                "model": str(model),
+            }
+            return self._append_spend_unlocked(entry)
+
+    def reconcile_spend(
+        self,
+        *,
+        op_id: str,
+        stage: str,
+        item_id: str | None,
+        cost_usd: float,
+        prompt_tokens: int,
+        completion_tokens: int,
+        thoughts_tokens: int = 0,
+        total_tokens: int | None = None,
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        """Durably fsync a Phase-2 post-dispatch spend reconciliation for ``op_id``."""
+        p_tok = max(0, int(prompt_tokens))
+        c_tok = max(0, int(completion_tokens))
+        t_tok = max(0, int(thoughts_tokens))
+        computed_total = int(total_tokens) if total_tokens is not None else (p_tok + c_tok)
+        entry: dict[str, Any] = {
+            "op_id": str(op_id),
+            "state": "reconciled",
+            "stage": str(stage),
+            "item_id": str(item_id) if item_id is not None else None,
+            "cost_usd": float(cost_usd),
+            "prompt_tokens": p_tok,
+            "completion_tokens": c_tok,
+            "thoughts_tokens": t_tok,
+            "total_tokens": computed_total,
+            "model": str(model) if model is not None else None,
+        }
+        with _acquire_ledger_lock(self.spend_lock_path):
+            self._spend_entries = self._read_spend_entries_unlocked()
+            return self._append_spend_unlocked(entry)
+
+    def abort_spend(
+        self,
+        *,
+        op_id: str,
+        stage: str,
+        item_id: str | None,
+        model: str | None = None,
+        reason: str = "aborted_not_sent",
+    ) -> dict[str, Any]:
+        """Release a Phase-1 reservation after a definite pre-dispatch failure with zero provider contact."""
+        entry: dict[str, Any] = {
+            "op_id": str(op_id),
+            "state": "aborted_not_sent",
+            "stage": str(stage),
+            "item_id": str(item_id) if item_id is not None else None,
+            "cost_usd": 0.0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "thoughts_tokens": 0,
+            "total_tokens": 0,
+            "model": str(model) if model is not None else None,
+            "reason": str(reason),
+        }
+        with _acquire_ledger_lock(self.spend_lock_path):
+            self._spend_entries = self._read_spend_entries_unlocked()
+            return self._append_spend_unlocked(entry)
+
     def record_spend(
         self,
         *,
@@ -219,8 +444,11 @@ class CheckpointStore:
         cost_usd: float,
         prompt_tokens: int,
         completion_tokens: int,
+        thoughts_tokens: int = 0,
         total_tokens: int | None = None,
         model: str | None = None,
+        op_id: str | None = None,
+        state: str = "reconciled",
     ) -> dict[str, Any]:
         """Durably append and fsync one billed LLM call to the checkpoint spend ledger."""
         computed_total = (
@@ -229,32 +457,25 @@ class CheckpointStore:
             else int(prompt_tokens) + int(completion_tokens)
         )
         entry: dict[str, Any] = {
+            "state": str(state),
             "item_id": str(item_id) if item_id is not None else None,
             "stage": str(stage),
             "cost_usd": float(cost_usd),
             "prompt_tokens": int(prompt_tokens),
             "completion_tokens": int(completion_tokens),
+            "thoughts_tokens": int(thoughts_tokens),
             "total_tokens": computed_total,
             "model": str(model) if model is not None else None,
         }
-        with self.spend_ledger_path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry, allow_nan=False) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        self._spend_entries.append(entry)
-        return entry
+        if op_id is not None:
+            entry["op_id"] = str(op_id)
+        with _acquire_ledger_lock(self.spend_lock_path):
+            self._spend_entries = self._read_spend_entries_unlocked()
+            return self._append_spend_unlocked(entry)
 
-    def spend_totals(self) -> dict[str, float | int]:
-        """Return cumulative billed spend and tokens recorded directly in the spend ledger."""
-        return {
-            "calls": len(self._spend_entries),
-            "cost_usd": sum(float(e.get("cost_usd", 0.0)) for e in self._spend_entries),
-            "prompt_tokens": sum(int(e.get("prompt_tokens", 0)) for e in self._spend_entries),
-            "completion_tokens": sum(
-                int(e.get("completion_tokens", 0)) for e in self._spend_entries
-            ),
-            "total_tokens": sum(int(e.get("total_tokens", 0)) for e in self._spend_entries),
-        }
+    def spend_totals(self, *, stages: set[str] | None = None) -> dict[str, float | int]:
+        """Return cumulative billed spend and tokens reduced by ``op_id`` from the spend ledger."""
+        return self._reduce_spend_entries(self._spend_entries, stages=stages)
 
     def record(
         self,
@@ -291,29 +512,36 @@ class CheckpointStore:
         return entry
 
     def totals(self) -> dict[str, float | int]:
-        """Return cumulative cost, token, and tool-call totals including interrupted billed calls."""
-        ledger_item_ids = {
-            str(e["item_id"])
-            for e in self._spend_entries
-            if isinstance(e.get("item_id"), str) and e["item_id"]
-        }
-        ledger = self.spend_totals()
-        untracked_items = [
-            e for k, e in self._items.items() if k not in ledger_item_ids
-        ]
+        """Return cumulative cost, token, and tool-call totals without double-counting.
+
+        When the durable spend ledger is non-empty, it is the sole authority for cost
+        and token totals (including interrupted/dangling reservations) so item checkpoints
+        recorded under different item IDs or stage-level ops can never be double-counted.
+        """
+        tool_calls = sum(int(e.get("tool_calls", 0)) for e in self._items.values())
+        if self._spend_entries:
+            ledger = self.spend_totals()
+            return {
+                "completed": len(self._items),
+                "cost_usd": float(ledger["cost_usd"]),
+                "prompt_tokens": int(ledger["prompt_tokens"]),
+                "completion_tokens": int(ledger["completion_tokens"]),
+                "thoughts_tokens": int(ledger["thoughts_tokens"]),
+                "total_tokens": int(ledger["total_tokens"]),
+                "dangling_reservations": int(ledger["dangling_reservations"]),
+                "tool_calls": tool_calls,
+            }
         return {
             "completed": len(self._items),
-            "cost_usd": float(ledger["cost_usd"])
-            + sum(float(e.get("cost_usd", 0.0)) for e in untracked_items),
-            "prompt_tokens": int(ledger["prompt_tokens"])
-            + sum(int(e.get("prompt_tokens", 0)) for e in untracked_items),
-            "completion_tokens": int(ledger["completion_tokens"])
-            + sum(int(e.get("completion_tokens", 0)) for e in untracked_items),
-            "total_tokens": int(ledger["total_tokens"])
-            + sum(int(e.get("total_tokens", 0)) for e in untracked_items),
-            "tool_calls": sum(
-                int(e.get("tool_calls", 0)) for e in self._items.values()
+            "cost_usd": sum(float(e.get("cost_usd", 0.0)) for e in self._items.values()),
+            "prompt_tokens": sum(int(e.get("prompt_tokens", 0)) for e in self._items.values()),
+            "completion_tokens": sum(
+                int(e.get("completion_tokens", 0)) for e in self._items.values()
             ),
+            "thoughts_tokens": 0,
+            "total_tokens": sum(int(e.get("total_tokens", 0)) for e in self._items.values()),
+            "dangling_reservations": 0,
+            "tool_calls": tool_calls,
         }
 
 
@@ -321,21 +549,485 @@ class BudgetExceededError(RuntimeError):
     """Raised when cumulative LLM spend would exceed the configured budget cap."""
 
 
+class UnboundedSpendingError(RuntimeError):
+    """Raised when a live provider/model/embedder cannot be metered or bounded pre-dispatch."""
+
+
+def blocked_reason_for_spend_error(exc: Exception) -> str:
+    """Return canonical blocked reason token for budget/unbounded spending errors."""
+    if isinstance(exc, UnboundedSpendingError):
+        return "unbounded_provider_spend"
+    return "budget_exceeded"
+
+
 _INPUT_USD_PER_1M = 2.50
 _OUTPUT_USD_PER_1M = 10.00
 DEFAULT_ANSWER_MAX_OUTPUT_TOKENS = 1024
 DEFAULT_JUDGE_MAX_OUTPUT_TOKENS = 512
+DEFAULT_INTERNAL_MAX_OUTPUT_TOKENS = 1024
+
+LLM_PRICING_USD_PER_1M: dict[str, tuple[float, float]] = {
+    "gemini-hydrogen": (_INPUT_USD_PER_1M, _OUTPUT_USD_PER_1M),
+    "gemini-4-hydrogen": (_INPUT_USD_PER_1M, _OUTPUT_USD_PER_1M),
+    "models/gemini-4-hydrogen": (_INPUT_USD_PER_1M, _OUTPUT_USD_PER_1M),
+}
+
+EMBED_PRICING_USD_PER_1M: dict[str, float] = {
+    "gemini-embedding-001": 0.15,
+    "models/gemini-embedding-001": 0.15,
+    "text-embedding-004": 0.15,
+    "models/text-embedding-004": 0.15,
+}
+
+
+def get_model_pricing(model: str, *, kind: str = "llm") -> tuple[float, float]:
+    """Return ``(input_usd_per_1m, output_usd_per_1m)`` or fail closed with ``UnboundedSpendingError``."""
+    key = str(model or "").strip()
+    if kind == "embed":
+        rate = EMBED_PRICING_USD_PER_1M.get(key)
+        if rate is None:
+            raise UnboundedSpendingError(
+                f"unbounded_provider_spend: unknown remote embedding model {model!r}"
+            )
+        return (rate, 0.0)
+    rates = LLM_PRICING_USD_PER_1M.get(key)
+    if rates is None:
+        raise UnboundedSpendingError(
+            f"unbounded_provider_spend: unknown LLM model {model!r}"
+        )
+    return rates
+
+
+def _serialize_prompt_part(part: Any) -> str:
+    if isinstance(part, str):
+        return part
+    if isinstance(part, bytes):
+        return part.decode("utf-8", errors="replace")
+    try:
+        return json.dumps(part, sort_keys=True, default=str, ensure_ascii=False)
+    except Exception:
+        return str(part)
+
+
+def estimate_prompt_tokens_upper_bound(
+    prompt: Any,
+    *,
+    token_counter: Callable[[Any], int] | None = None,
+    base_framing_tokens: int = 256,
+    per_message_framing_tokens: int = 128,
+) -> int:
+    """Return a conservative prompt-token upper bound for pre-dispatch budget admission.
+
+    Uses ``math.ceil(exact * 1.05) + 64`` when a free exact ``token_counter`` is supplied;
+    otherwise uses deterministic UTF-8 byte length plus framing overhead (never ``len // 4``).
+    """
+    if token_counter is not None:
+        exact = max(0, int(token_counter(prompt)))
+        return max(1, math.ceil(exact * 1.05) + 64)
+    if isinstance(prompt, str):
+        return max(1, len(prompt.encode("utf-8")) + base_framing_tokens)
+    if isinstance(prompt, (list, tuple)):
+        total_bytes = sum(len(_serialize_prompt_part(item).encode("utf-8")) for item in prompt)
+        return max(
+            1,
+            total_bytes + base_framing_tokens + per_message_framing_tokens * len(prompt),
+        )
+    serialized = _serialize_prompt_part(prompt)
+    return max(1, len(serialized.encode("utf-8")) + base_framing_tokens)
 
 
 def _estimate_tokens(text: str) -> int:
-    return max(1, (len(text) + 3) // 4)
+    return estimate_prompt_tokens_upper_bound(text)
 
 
-def _compute_cost_usd(prompt_tokens: int, completion_tokens: int) -> float:
+def _compute_cost_usd(
+    prompt_tokens: int,
+    completion_tokens: int,
+    *,
+    model: str | None = None,
+    thoughts_tokens: int = 0,
+    kind: str = "llm",
+) -> float:
+    if model is not None:
+        in_rate, out_rate = get_model_pricing(model, kind=kind)
+    else:
+        in_rate, out_rate = (_INPUT_USD_PER_1M, _OUTPUT_USD_PER_1M)
+    billed_completion = max(0, int(completion_tokens)) + max(0, int(thoughts_tokens))
     return (
-        (max(0, prompt_tokens) / 1_000_000.0) * _INPUT_USD_PER_1M
-        + (max(0, completion_tokens) / 1_000_000.0) * _OUTPUT_USD_PER_1M
+        (max(0, int(prompt_tokens)) / 1_000_000.0) * in_rate
+        + (billed_completion / 1_000_000.0) * out_rate
     )
+
+
+def extract_response_usage(response: Any) -> tuple[int | None, int | None, int]:
+    """Extract ``(prompt_tokens, completion_tokens, thoughts_tokens)`` from a provider response.
+
+    Returns ``None`` for missing prompt or completion fields so callers reconcile conservatively
+    at the reserved upper bound rather than guessing with ``len // 4``.
+    """
+    if response is None:
+        return None, None, 0
+    meta = getattr(response, "usage_metadata", None)
+    if meta is None:
+        meta = getattr(response, "usage", None)
+    if meta is None and isinstance(response, Mapping):
+        meta = response.get("usage_metadata") or response.get("usage")
+    if meta is None:
+        return None, None, 0
+
+    def _get(obj: Any, *keys: str) -> Any:
+        if obj is None:
+            return None
+        if isinstance(obj, Mapping):
+            for k in keys:
+                if k in obj and obj[k] is not None:
+                    return obj[k]
+            return None
+        for k in keys:
+            val = getattr(obj, k, None)
+            if val is not None:
+                return val
+        return None
+
+    raw_p = _get(meta, "prompt_token_count", "prompt_tokens", "input_tokens")
+    raw_c = _get(meta, "candidates_token_count", "completion_tokens", "output_tokens")
+    raw_t = _get(meta, "thoughts_token_count", "reasoning_tokens")
+    if raw_t is None:
+        details = _get(meta, "completion_tokens_details", "output_tokens_details")
+        raw_t = _get(details, "reasoning_tokens", "thoughts_token_count")
+
+    p_tok = int(raw_p) if raw_p is not None else None
+    c_tok = int(raw_c) if raw_c is not None else None
+    t_tok = max(0, int(raw_t)) if raw_t is not None else 0
+    return p_tok, c_tok, t_tok
+
+
+class SharedBudgetAuthority:
+    """Single crash-safe, cross-OS, pre-dispatch cumulative spending authority."""
+
+    def __init__(
+        self,
+        *,
+        cap_usd: float = competitive_runner.DEFAULT_LLM_BUDGET_CAP_USD,
+        model: str = competitive_runner.PINNED_READER_JUDGE_MODEL,
+        dry_run: bool = True,
+        checkpoint_store: CheckpointStore | None = None,
+        initial_spent_usd: float = 0.0,
+        initial_prompt_tokens: int = 0,
+        initial_completion_tokens: int = 0,
+        initial_total_tokens: int = 0,
+        token_counter: Callable[[Any], int] | None = None,
+        internal_max_output_tokens: int = DEFAULT_INTERNAL_MAX_OUTPUT_TOKENS,
+        allow_unpinned_model: bool = False,
+    ) -> None:
+        self.cap_usd = float(cap_usd)
+        self.model = str(model)
+        self.dry_run = bool(dry_run)
+        self.token_counter = token_counter
+        self.internal_max_output_tokens = _positive_token_bound(
+            internal_max_output_tokens,
+            DEFAULT_INTERNAL_MAX_OUTPUT_TOKENS,
+            "internal_max_output_tokens",
+        )
+        self._allow_unpinned_model = bool(allow_unpinned_model)
+        self._initial_spent_usd = float(initial_spent_usd)
+        self._initial_prompt_tokens = int(initial_prompt_tokens)
+        self._initial_completion_tokens = int(initial_completion_tokens)
+        self._initial_total_tokens = int(initial_total_tokens)
+        if not self._allow_unpinned_model:
+            competitive_runner.validate_llm_budget(
+                self._initial_spent_usd, cap_usd=self.cap_usd, model=self.model
+            )
+        self._mem_entries: list[dict[str, Any]] = []
+        self._checkpoint_store: CheckpointStore | None = None
+        if checkpoint_store is not None:
+            self.attach_checkpoint_store(checkpoint_store)
+
+    def attach_checkpoint_store(self, store: CheckpointStore) -> None:
+        """Bind a durable ``CheckpointStore`` spend ledger and reload persisted spend."""
+        self._checkpoint_store = store
+        store.reload_spend_ledger()
+        if not self.dry_run:
+            self.check_budget(0.0)
+
+    def sync_from_store(self) -> dict[str, float | int]:
+        """Reload the backing spend ledger from disk and return current totals."""
+        if self._checkpoint_store is not None:
+            self._checkpoint_store.reload_spend_ledger()
+        return self.totals()
+
+    def totals(self, *, stages: set[str] | None = None) -> dict[str, float | int]:
+        """Return cumulative spend totals from the backing store or in-memory ledger."""
+        if self._checkpoint_store is not None:
+            if stages is not None:
+                return self._checkpoint_store.spend_totals(stages=stages)
+            st = self._checkpoint_store.totals()
+            # Preserve any explicit initial_spent_usd floor passed via budget config
+            if float(st["cost_usd"]) < self._initial_spent_usd:
+                return {
+                    **st,
+                    "cost_usd": self._initial_spent_usd,
+                    "prompt_tokens": max(int(st["prompt_tokens"]), self._initial_prompt_tokens),
+                    "completion_tokens": max(
+                        int(st["completion_tokens"]), self._initial_completion_tokens
+                    ),
+                    "total_tokens": max(int(st["total_tokens"]), self._initial_total_tokens),
+                }
+            return st
+        # In-memory reduction identical to CheckpointStore._reduce_spend_entries
+        by_op: dict[str, Mapping[str, Any]] = {}
+        legacy: list[Mapping[str, Any]] = []
+        for entry in self._mem_entries:
+            op_id = entry.get("op_id")
+            if isinstance(op_id, str) and op_id:
+                by_op[op_id] = entry
+            else:
+                legacy.append(entry)
+        effective = list(legacy) + list(by_op.values())
+        if stages is not None:
+            effective = [e for e in effective if str(e.get("stage", "")) in stages]
+        calls = 0
+        cost = 0.0 if stages is not None else self._initial_spent_usd
+        p_tok = 0 if stages is not None else self._initial_prompt_tokens
+        c_tok = 0 if stages is not None else self._initial_completion_tokens
+        t_tok = 0
+        tot_tok = 0 if stages is not None else self._initial_total_tokens
+        dangling = 0
+        reserved = 0.0
+        for e in effective:
+            state = str(e.get("state") or "reconciled")
+            if state == "aborted_not_sent":
+                continue
+            calls += 1
+            ec = float(e.get("cost_usd", e.get("reserved_usd", 0.0)) or 0.0)
+            cost += ec
+            ep = int(e.get("prompt_tokens", e.get("max_prompt_tokens", 0)) or 0)
+            ec_tok = int(e.get("completion_tokens", e.get("max_output_tokens", 0)) or 0)
+            et_tok = int(e.get("thoughts_tokens", 0) or 0)
+            p_tok += ep
+            c_tok += ec_tok
+            t_tok += et_tok
+            tot_tok += int(e.get("total_tokens", ep + ec_tok) or 0)
+            if state == "reserved":
+                dangling += 1
+                reserved += ec
+        return {
+            "calls": calls,
+            "cost_usd": cost,
+            "prompt_tokens": p_tok,
+            "completion_tokens": c_tok,
+            "thoughts_tokens": t_tok,
+            "total_tokens": tot_tok,
+            "dangling_reservations": dangling,
+            "reserved_usd": reserved,
+        }
+
+    def current_spent_usd(self) -> float:
+        """Return authoritative current cumulative spend (including dangling reservations)."""
+        return float(self.sync_from_store()["cost_usd"])
+
+    def remaining_usd(self) -> float:
+        """Return remaining unreserved budget ceiling in USD."""
+        return max(0.0, self.cap_usd - self.current_spent_usd())
+
+    def check_budget(self, additional_usd: float = 0.0) -> None:
+        """Verify that current spend plus ``additional_usd`` stays within ``cap_usd``."""
+        add = float(additional_usd)
+        if self.dry_run and add > 0.0:
+            raise ValueError("dry_run_budget_violation: non-zero spend in dry_run mode")
+        current = self.current_spent_usd()
+        if current + add > self.cap_usd:
+            raise BudgetExceededError(
+                f"LLM spend {current + add:.6f} exceeds cap {self.cap_usd:.2f}"
+            )
+        if not self._allow_unpinned_model:
+            competitive_runner.validate_llm_budget(
+                current + add, cap_usd=self.cap_usd, model=self.model
+            )
+
+    def reserve(
+        self,
+        *,
+        stage: str,
+        prompt: Any,
+        max_output_tokens: int,
+        model: str | None = None,
+        item_id: str | None = None,
+        kind: str = "llm",
+        op_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Reserve conservative worst-case prompt + completion cost before provider dispatch."""
+        target_model = str(model or self.model)
+        # Validate pricing first so unknown models/embedders fail closed with UnboundedSpendingError
+        get_model_pricing(target_model, kind=kind)
+        max_prompt_tokens = estimate_prompt_tokens_upper_bound(
+            prompt, token_counter=self.token_counter
+        )
+        max_out = 0 if kind == "embed" else max(1, int(max_output_tokens))
+        reserved_usd = _compute_cost_usd(
+            max_prompt_tokens, max_out, model=target_model, kind=kind
+        )
+        op = str(op_id or uuid.uuid4().hex)
+        if self._checkpoint_store is not None:
+            effective_cap = max(0.0, self.cap_usd - max(0.0, self._initial_spent_usd - float(self._checkpoint_store.spend_totals()["cost_usd"])))
+            # When initial_spent_usd == 0 (standard path), effective_cap == self.cap_usd
+            if self._initial_spent_usd <= 0.0:
+                effective_cap = self.cap_usd
+            self._checkpoint_store.reserve_spend(
+                op_id=op,
+                stage=stage,
+                item_id=item_id,
+                reserved_usd=reserved_usd,
+                max_prompt_tokens=max_prompt_tokens,
+                max_output_tokens=max_out,
+                model=target_model,
+                cap_usd=effective_cap,
+                dry_run=self.dry_run,
+            )
+        else:
+            self.check_budget(reserved_usd)
+            self._mem_entries.append(
+                {
+                    "op_id": op,
+                    "state": "reserved",
+                    "stage": str(stage),
+                    "item_id": str(item_id) if item_id is not None else None,
+                    "reserved_usd": reserved_usd,
+                    "cost_usd": reserved_usd,
+                    "max_prompt_tokens": max_prompt_tokens,
+                    "max_output_tokens": max_out,
+                    "prompt_tokens": max_prompt_tokens,
+                    "completion_tokens": max_out,
+                    "thoughts_tokens": 0,
+                    "total_tokens": max_prompt_tokens + max_out,
+                    "model": target_model,
+                }
+            )
+        return {
+            "op_id": op,
+            "stage": str(stage),
+            "item_id": str(item_id) if item_id is not None else None,
+            "model": target_model,
+            "kind": str(kind),
+            "max_prompt_tokens": max_prompt_tokens,
+            "max_output_tokens": max_out,
+            "reserved_usd": reserved_usd,
+        }
+
+    def reconcile(
+        self,
+        reservation: Mapping[str, Any],
+        *,
+        response: Any = None,
+        prompt_tokens: int | None = None,
+        completion_tokens: int | None = None,
+        thoughts_tokens: int | None = None,
+    ) -> dict[str, Any]:
+        """Reconcile a reserved call with provider usage or fall back to conservative reserved bounds."""
+        resp_p, resp_c, resp_t = extract_response_usage(response) if response is not None else (None, None, 0)
+        p_val = prompt_tokens if prompt_tokens is not None else resp_p
+        c_val = completion_tokens if completion_tokens is not None else resp_c
+        t_val = thoughts_tokens if thoughts_tokens is not None else resp_t
+
+        kind = str(reservation.get("kind", "llm"))
+        final_p = int(p_val) if p_val is not None else int(reservation["max_prompt_tokens"])
+        if kind == "embed":
+            final_c_raw = 0
+            final_t = 0
+        else:
+            final_c_raw = int(c_val) if c_val is not None else int(reservation["max_output_tokens"])
+            final_t = max(0, int(t_val or 0))
+        # Conservatively add thoughts/reasoning tokens to completion_tokens (billed at output rate)
+        billed_completion = final_c_raw + final_t
+        model = str(reservation["model"])
+        actual_usd = _compute_cost_usd(
+            final_p, billed_completion, model=model, kind=kind
+        )
+        total_tok = final_p + billed_completion
+        op_id = str(reservation["op_id"])
+        stage = str(reservation["stage"])
+        item_id = reservation.get("item_id")
+
+        if self._checkpoint_store is not None:
+            self._checkpoint_store.reconcile_spend(
+                op_id=op_id,
+                stage=stage,
+                item_id=str(item_id) if item_id is not None else None,
+                cost_usd=actual_usd,
+                prompt_tokens=final_p,
+                completion_tokens=billed_completion,
+                thoughts_tokens=final_t,
+                total_tokens=total_tok,
+                model=model,
+            )
+        else:
+            self._mem_entries.append(
+                {
+                    "op_id": op_id,
+                    "state": "reconciled",
+                    "stage": stage,
+                    "item_id": str(item_id) if item_id is not None else None,
+                    "cost_usd": actual_usd,
+                    "prompt_tokens": final_p,
+                    "completion_tokens": billed_completion,
+                    "thoughts_tokens": final_t,
+                    "total_tokens": total_tok,
+                    "model": model,
+                }
+            )
+        current = self.current_spent_usd()
+        if current > self.cap_usd:
+            raise BudgetExceededError(
+                f"LLM spend {current:.6f} exceeds cap {self.cap_usd:.2f}"
+            )
+        if not self._allow_unpinned_model:
+            competitive_runner.validate_llm_budget(
+                current, cap_usd=self.cap_usd, model=self.model
+            )
+        return {
+            "op_id": op_id,
+            "prompt_tokens": final_p,
+            "completion_tokens": billed_completion,
+            "thoughts_tokens": final_t,
+            "total_tokens": total_tok,
+            "cost_usd": actual_usd,
+        }
+
+    def abort(
+        self,
+        reservation: Mapping[str, Any],
+        *,
+        reason: str = "aborted_not_sent",
+    ) -> None:
+        """Cancel a Phase-1 reservation after a definite pre-dispatch failure."""
+        op_id = str(reservation["op_id"])
+        stage = str(reservation["stage"])
+        item_id = reservation.get("item_id")
+        model = str(reservation.get("model") or self.model)
+        if self._checkpoint_store is not None:
+            self._checkpoint_store.abort_spend(
+                op_id=op_id,
+                stage=stage,
+                item_id=str(item_id) if item_id is not None else None,
+                model=model,
+                reason=reason,
+            )
+        else:
+            self._mem_entries.append(
+                {
+                    "op_id": op_id,
+                    "state": "aborted_not_sent",
+                    "stage": stage,
+                    "item_id": str(item_id) if item_id is not None else None,
+                    "cost_usd": 0.0,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "thoughts_tokens": 0,
+                    "total_tokens": 0,
+                    "model": model,
+                    "reason": reason,
+                }
+            )
 
 
 def _parse_json_object(raw_text: str) -> dict[str, Any] | None:
@@ -450,6 +1142,7 @@ class ReaderJudgeClient:
         budget: dict[str, Any] | None = None,
         *,
         checkpoint_store: CheckpointStore | None = None,
+        authority: SharedBudgetAuthority | None = None,
     ) -> None:
         cfg = budget or {}
         self.cap_usd = float(
@@ -470,45 +1163,49 @@ class ReaderJudgeClient:
             DEFAULT_JUDGE_MAX_OUTPUT_TOKENS,
             "judge_max_output_tokens",
         )
-        initial_spent = float(cfg.get("spent_usd", 0.0))
-        competitive_runner.validate_llm_budget(
-            initial_spent, cap_usd=self.cap_usd, model=self.model
+        self.internal_max_output_tokens = _positive_token_bound(
+            cfg.get("internal_max_output_tokens", shared_max_out),
+            DEFAULT_INTERNAL_MAX_OUTPUT_TOKENS,
+            "internal_max_output_tokens",
         )
-        self.spent_usd = initial_spent
-        self.prompt_tokens = int(cfg.get("prompt_tokens", 0))
-        self.completion_tokens = int(cfg.get("completion_tokens", 0))
-        self.total_tokens = int(cfg.get("total_tokens", 0))
+        initial_spent = float(cfg.get("spent_usd", 0.0))
+        if authority is not None:
+            self.authority = authority
+        else:
+            self.authority = SharedBudgetAuthority(
+                cap_usd=self.cap_usd,
+                model=self.model,
+                dry_run=self.dry_run,
+                checkpoint_store=checkpoint_store,
+                initial_spent_usd=initial_spent,
+                initial_prompt_tokens=int(cfg.get("prompt_tokens", 0)),
+                initial_completion_tokens=int(cfg.get("completion_tokens", 0)),
+                initial_total_tokens=int(cfg.get("total_tokens", 0)),
+                token_counter=cfg.get("token_counter"),
+                internal_max_output_tokens=self.internal_max_output_tokens,
+            )
         self.calls = 0
         self._genai_client: Any = None
-        self._checkpoint_store: CheckpointStore | None = None
-        if checkpoint_store is not None:
-            self.attach_checkpoint_store(checkpoint_store)
+        self._checkpoint_store: CheckpointStore | None = self.authority._checkpoint_store
+        self._sync_counters()
+
+    def _sync_counters(self) -> None:
+        totals = self.authority.totals()
+        self.spent_usd = float(totals.get("cost_usd", 0.0))
+        self.prompt_tokens = int(totals.get("prompt_tokens", 0))
+        self.completion_tokens = int(totals.get("completion_tokens", 0))
+        self.thoughts_tokens = int(totals.get("thoughts_tokens", 0))
+        self.total_tokens = int(totals.get("total_tokens", 0))
 
     def attach_checkpoint_store(self, store: CheckpointStore) -> None:
         """Bind a ``CheckpointStore`` for durable spend persistence and resume restoration."""
         self._checkpoint_store = store
-        if not self.dry_run:
-            prior = store.totals()
-            prior_cost = float(prior.get("cost_usd", 0.0))
-            if prior_cost > self.spent_usd:
-                self.spent_usd = prior_cost
-                self.prompt_tokens = max(self.prompt_tokens, int(prior.get("prompt_tokens", 0)))
-                self.completion_tokens = max(
-                    self.completion_tokens, int(prior.get("completion_tokens", 0))
-                )
-                self.total_tokens = max(self.total_tokens, int(prior.get("total_tokens", 0)))
-            self._check_budget(0.0)
+        self.authority.attach_checkpoint_store(store)
+        self._sync_counters()
 
     def _check_budget(self, additional_usd: float = 0.0) -> None:
-        if self.dry_run and additional_usd > 0.0:
-            raise ValueError("dry_run_budget_violation: non-zero spend in dry_run mode")
-        if self.spent_usd + additional_usd > self.cap_usd:
-            raise BudgetExceededError(
-                f"LLM spend {self.spent_usd + additional_usd:.6f} exceeds cap {self.cap_usd:.2f}"
-            )
-        competitive_runner.validate_llm_budget(
-            self.spent_usd + additional_usd, cap_usd=self.cap_usd, model=self.model
-        )
+        self.authority.check_budget(additional_usd)
+        self._sync_counters()
 
     def _api_model_name(self) -> str:
         return "gemini-4-hydrogen" if self.model == "gemini-hydrogen" else self.model
@@ -529,46 +1226,6 @@ class ReaderJudgeClient:
             ) from exc
         self._genai_client = genai.Client(api_key=api_key)
         return self._genai_client
-
-    def _record_live_usage(
-        self,
-        response: Any,
-        prompt_text: str,
-        raw_output: str,
-        *,
-        item_id: str | None = None,
-        stage: str = "call",
-    ) -> tuple[int, int, float]:
-        usage = getattr(response, "usage_metadata", None)
-        p_tok = getattr(usage, "prompt_token_count", None)
-        c_tok = getattr(usage, "candidates_token_count", None)
-        prompt_tokens = int(p_tok) if p_tok is not None else _estimate_tokens(prompt_text)
-        completion_tokens = (
-            int(c_tok) if c_tok is not None else _estimate_tokens(raw_output)
-        )
-        call_cost = _compute_cost_usd(prompt_tokens, completion_tokens)
-        self.spent_usd += call_cost
-        self.prompt_tokens += prompt_tokens
-        self.completion_tokens += completion_tokens
-        self.total_tokens += prompt_tokens + completion_tokens
-        if self._checkpoint_store is not None:
-            self._checkpoint_store.record_spend(
-                item_id=item_id,
-                stage=stage,
-                cost_usd=call_cost,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
-                total_tokens=prompt_tokens + completion_tokens,
-                model=self.model,
-            )
-        if self.spent_usd > self.cap_usd:
-            raise BudgetExceededError(
-                f"LLM spend {self.spent_usd:.6f} exceeds cap {self.cap_usd:.2f}"
-            )
-        competitive_runner.validate_llm_budget(
-            self.spent_usd, cap_usd=self.cap_usd, model=self.model
-        )
-        return prompt_tokens, completion_tokens, call_cost
 
     def answer(
         self,
@@ -605,12 +1262,12 @@ class ReaderJudgeClient:
                 "cost_usd": 0.0,
                 "prompt_tokens": 0,
                 "completion_tokens": 0,
+                "thoughts_tokens": 0,
                 "total_tokens": 0,
                 "model": self.model,
                 "dry_run": True,
             }
 
-        client = self._ensure_genai_client()
         evidence_blocks: list[str] = []
         for doc_id, text, rev in _extract_evidence_items(evidence):
             header = f"[{doc_id}]" + (f" (rev={rev})" if rev else "")
@@ -623,8 +1280,19 @@ class ReaderJudgeClient:
             "Evidence:\n" + ("\n".join(evidence_blocks) if evidence_blocks else "(none)")
         )
         max_out = self.answer_max_output_tokens
-        est_worst_case_cost = _compute_cost_usd(_estimate_tokens(prompt), max_out)
-        self._check_budget(est_worst_case_cost)
+        reservation = self.authority.reserve(
+            stage="answer",
+            prompt=prompt,
+            max_output_tokens=max_out,
+            model=self.model,
+            item_id=item_id,
+        )
+        try:
+            client = self._ensure_genai_client()
+        except Exception:
+            self.authority.abort(reservation, reason="client_init_failed")
+            self._sync_counters()
+            raise
         self.calls += 1
         response = client.models.generate_content(
             model=self._api_model_name(),
@@ -636,9 +1304,8 @@ class ReaderJudgeClient:
             },
         )
         raw_text = str(getattr(response, "text", "") or "")
-        prompt_tokens, completion_tokens, call_cost = self._record_live_usage(
-            response, prompt, raw_text, item_id=item_id, stage="answer"
-        )
+        reconciled = self.authority.reconcile(reservation, response=response)
+        self._sync_counters()
         parsed = _parse_json_object(raw_text)
         if parsed is not None:
             answer_text = str(parsed.get("answer") or "")
@@ -660,10 +1327,11 @@ class ReaderJudgeClient:
             "answer": answer_text,
             "cited_ids": cited_ids,
             "abstained": abstained,
-            "cost_usd": call_cost,
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "total_tokens": prompt_tokens + completion_tokens,
+            "cost_usd": float(reconciled["cost_usd"]),
+            "prompt_tokens": int(reconciled["prompt_tokens"]),
+            "completion_tokens": int(reconciled["completion_tokens"]),
+            "thoughts_tokens": int(reconciled["thoughts_tokens"]),
+            "total_tokens": int(reconciled["total_tokens"]),
             "model": self.model,
             "dry_run": False,
         }
@@ -680,6 +1348,24 @@ class ReaderJudgeClient:
     ) -> dict[str, Any]:
         """Judge an answer against gold reference, evidence, and citations under the enforced budget."""
         self._check_budget(0.0)
+        ev_items = _extract_evidence_items(evidence) if evidence is not None else []
+        evidence_supplied = evidence is not None
+        cited_ids_supplied = cited_ids is not None
+        if evidence_supplied and cited_ids_supplied:
+            judge_methodology = (
+                "evidence_and_citations_v2_dry_run"
+                if self.dry_run
+                else "evidence_and_citations_v2_live"
+            )
+        else:
+            judge_methodology = "legacy_no_evidence_v1"
+        judge_meta: dict[str, Any] = {
+            "judge_methodology": judge_methodology,
+            "evidence_supplied": evidence_supplied,
+            "cited_ids_supplied": cited_ids_supplied,
+            "dry_run_heuristic": self.dry_run,
+            "evidence_item_count": len(ev_items),
+        }
         if self.dry_run:
             self.calls += 1
             abstained = answer.strip() == "INSUFFICIENT_EVIDENCE"
@@ -693,7 +1379,6 @@ class ReaderJudgeClient:
                 grounded = not gold_abstain
                 attributed = not gold_abstain
             else:
-                ev_items = _extract_evidence_items(evidence) if evidence is not None else []
                 ev_by_id = {doc_id: text for doc_id, text, _ in ev_items}
                 if evidence is not None:
                     grounded = bool(ev_items) and _is_answer_supported_by_texts(
@@ -724,16 +1409,17 @@ class ReaderJudgeClient:
                 "cost_usd": 0.0,
                 "prompt_tokens": 0,
                 "completion_tokens": 0,
+                "thoughts_tokens": 0,
                 "total_tokens": 0,
                 "model": self.model,
                 "dry_run": True,
+                **judge_meta,
             }
 
-        client = self._ensure_genai_client()
         gold_payload = json.dumps(gold, sort_keys=True) if isinstance(gold, dict) else str(gold)
         evidence_blocks: list[str] = []
         if evidence is not None:
-            for doc_id, text, rev in _extract_evidence_items(evidence):
+            for doc_id, text, rev in ev_items:
                 header = f"[{doc_id}]" + (f" (rev={rev})" if rev else "")
                 evidence_blocks.append(f"{header} {text}")
         evidence_payload = "\n".join(evidence_blocks) if evidence_blocks else "(none)"
@@ -754,8 +1440,19 @@ class ReaderJudgeClient:
             f"Gold reference: {gold_payload}\n"
         )
         max_out = self.judge_max_output_tokens
-        est_worst_case_cost = _compute_cost_usd(_estimate_tokens(prompt), max_out)
-        self._check_budget(est_worst_case_cost)
+        reservation = self.authority.reserve(
+            stage="judge",
+            prompt=prompt,
+            max_output_tokens=max_out,
+            model=self.model,
+            item_id=item_id,
+        )
+        try:
+            client = self._ensure_genai_client()
+        except Exception:
+            self.authority.abort(reservation, reason="client_init_failed")
+            self._sync_counters()
+            raise
         self.calls += 1
         response = client.models.generate_content(
             model=self._api_model_name(),
@@ -767,9 +1464,8 @@ class ReaderJudgeClient:
             },
         )
         raw_text = str(getattr(response, "text", "") or "")
-        prompt_tokens, completion_tokens, call_cost = self._record_live_usage(
-            response, prompt, raw_text, item_id=item_id, stage="judge"
-        )
+        reconciled = self.authority.reconcile(reservation, response=response)
+        self._sync_counters()
         parsed = _parse_json_object(raw_text) or {}
         correct = bool(parsed.get("correct", False))
         return {
@@ -777,23 +1473,62 @@ class ReaderJudgeClient:
             "grounded": bool(parsed.get("grounded", False)),
             "attributed": bool(parsed.get("attributed", False)),
             "temporal_correct": bool(parsed.get("temporal_correct", correct)),
-            "cost_usd": call_cost,
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "total_tokens": prompt_tokens + completion_tokens,
+            "cost_usd": float(reconciled["cost_usd"]),
+            "prompt_tokens": int(reconciled["prompt_tokens"]),
+            "completion_tokens": int(reconciled["completion_tokens"]),
+            "thoughts_tokens": int(reconciled["thoughts_tokens"]),
+            "total_tokens": int(reconciled["total_tokens"]),
             "model": self.model,
             "dry_run": False,
+            **judge_meta,
         }
 
     def usage_summary(self) -> dict[str, float | int]:
         """Return cumulative spend and token usage for this client."""
+        self._sync_counters()
         return {
             "cost_usd": self.spent_usd,
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
+            "thoughts_tokens": self.thoughts_tokens,
             "total_tokens": self.total_tokens,
             "calls": self.calls,
         }
+
+
+def summarize_judge_methodology(
+    items: Sequence[Mapping[str, Any]],
+    *,
+    dry_run: bool,
+) -> dict[str, Any]:
+    """Summarize judge methodology and evidence-supply metadata across evaluated items."""
+    default_tag = (
+        "evidence_and_citations_v2_dry_run" if dry_run else "evidence_and_citations_v2_live"
+    )
+    tags = sorted(
+        {
+            str(it["judge_methodology"])
+            for it in items
+            if isinstance(it.get("judge_methodology"), str) and it["judge_methodology"]
+        }
+    )
+    if not tags:
+        resolved = default_tag
+    elif len(tags) == 1:
+        resolved = tags[0]
+    else:
+        resolved = "mixed"
+    return {
+        "judge_methodology": resolved,
+        "judge_methodologies_seen": tags or [default_tag],
+        "evidence_supplied": all(bool(it.get("evidence_supplied", True)) for it in items)
+        if items
+        else True,
+        "cited_ids_supplied": all(bool(it.get("cited_ids_supplied", True)) for it in items)
+        if items
+        else True,
+        "dry_run_heuristic": bool(dry_run),
+    }
 
 
 def recall_at_k(
@@ -801,7 +1536,11 @@ def recall_at_k(
     relevant_ids: Sequence[str] | set[str],
     k: int = 10,
 ) -> float:
-    """Return fractional Recall@k: ``|relevant ∩ retrieved[:k]| / |relevant|``."""
+    """Return fractional Recall@k: ``|relevant ∩ retrieved[:k]| / |relevant|``.
+
+    Empty-relevance / unanswerable semantics: when ``relevant_ids`` is empty, returns
+    ``1.0`` iff ``retrieved_ids[:k]`` is also empty (correct abstention), else ``0.0``.
+    """
     relevant = {str(x) for x in relevant_ids}
     cutoff = max(0, int(k))
     if not relevant:
@@ -817,7 +1556,12 @@ def ndcg_at_k(
     relevant_ids: Sequence[str] | set[str],
     k: int = 10,
 ) -> float:
-    """Return standard binary nDCG@k with ``log2(i + 2)`` rank discount."""
+    """Return standard binary nDCG@k with ``log2(i + 2)`` rank discount.
+
+    Duplicate retrieved IDs are credited at most once (at their highest rank).
+    Empty-relevance / unanswerable semantics: when ``relevant_ids`` is empty, returns
+    ``1.0`` iff ``retrieved_ids[:k]`` is also empty, else ``0.0``.
+    """
     relevant = {str(x) for x in relevant_ids}
     cutoff = max(0, int(k))
     if not relevant:
@@ -841,7 +1585,12 @@ def reciprocal_rank(
     relevant_ids: Sequence[str] | set[str],
     k: int | None = None,
 ) -> float:
-    """Return ``1 / rank`` (1-indexed) of the first relevant result within cutoff, else ``0.0``."""
+    """Return ``1 / rank`` (1-indexed) of the first relevant result within cutoff, else ``0.0``.
+
+    Empty-relevance / unanswerable semantics: always returns ``0.0`` when ``relevant_ids``
+    is empty (there is no relevant document to rank). Use ``answerable_only`` macro splits
+    to separate abstention asymmetry from answerable ranking quality.
+    """
     relevant = {str(x) for x in relevant_ids}
     if not relevant:
         return 0.0
@@ -857,7 +1606,11 @@ def complete_support_at_k(
     required_ids: Sequence[str] | set[str],
     k: int = 10,
 ) -> float:
-    """Return 1.0 iff all required evidence IDs appear in ``retrieved_ids[:k]``."""
+    """Return 1.0 iff all required evidence IDs appear in ``retrieved_ids[:k]``.
+
+    Empty-relevance / unanswerable semantics: when ``required_ids`` is empty, returns
+    ``1.0`` iff ``retrieved_ids[:k]`` is also empty, else ``0.0``.
+    """
     required = {str(x) for x in required_ids}
     cutoff = max(0, int(k))
     if not required:
@@ -866,6 +1619,242 @@ def complete_support_at_k(
         return 0.0
     top_k = {str(x) for x in retrieved_ids[:cutoff]}
     return 1.0 if required.issubset(top_k) else 0.0
+
+
+TRACK3_RANKING_SCHEMA = "competitive.track3-ranking.v1"
+_TRACK3_RANKING_KEYS = frozenset(
+    {
+        "schema_version",
+        "query_id",
+        "scope",
+        "gold_abstain",
+        "expected_ids",
+        "gold_path",
+        "raw_candidate_ids",
+        "retrieved_ids",
+        "cited_ids",
+        "cutoff_k",
+        "candidate_count_raw",
+        "candidate_count_final",
+        "scope_observation",
+        "latency_ms",
+        "metrics",
+    }
+)
+_TRACK3_RANKING_METRIC_KEYS = frozenset(
+    {
+        "recall_at_5",
+        "recall_at_10",
+        "ndcg_at_10",
+        "mrr",
+        "complete_support_at_10",
+        "complete_recall",
+        "exact_citation",
+        "path_exact",
+    }
+)
+
+
+def hash_input_files(inputs: Mapping[str, Path]) -> dict[str, str]:
+    """Return sorted ``{input_name: sha256}`` map for every existing file in ``inputs``."""
+    out: dict[str, str] = {}
+    for key in sorted(inputs):
+        path = Path(inputs[key])
+        if path.is_file():
+            out[str(key)] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return out
+
+
+def build_track3_ranking_row(
+    *,
+    query_id: str,
+    scope: str | None,
+    gold_abstain: bool,
+    expected_ids: Sequence[str],
+    gold_path: Sequence[str],
+    raw_candidate_ids: Sequence[str],
+    retrieved_ids: Sequence[str],
+    cited_ids: Sequence[str],
+    scope_observation: Mapping[str, Any],
+    latency_ms: float,
+    cutoff_k: int = 10,
+) -> dict[str, Any]:
+    """Construct a closed-schema ``competitive.track3-ranking.v1`` per-query row."""
+    exp = [str(x) for x in expected_ids]
+    gpath = [str(x) for x in gold_path]
+    raw = [str(x) for x in raw_candidate_ids]
+    ret = [str(x) for x in retrieved_ids]
+    cited = [str(x) for x in cited_ids]
+    k = max(1, int(cutoff_k))
+    metrics = {
+        "recall_at_5": float(recall_at_k(ret, exp, k=min(5, k))),
+        "recall_at_10": float(recall_at_k(ret, exp, k=k)),
+        "ndcg_at_10": float(ndcg_at_k(ret, exp, k=k)),
+        "mrr": float(reciprocal_rank(ret, exp, k=k)),
+        "complete_support_at_10": float(complete_support_at_k(ret, exp, k=k)),
+        "complete_recall": float(complete_evidence_recall(ret, exp)),
+        "exact_citation": float(exact_citation_accuracy(cited, exp)) if exp else 1.0,
+        "path_exact": float(historical_path_exact_match(ret, gpath)) if gpath else 1.0,
+    }
+    return {
+        "schema_version": TRACK3_RANKING_SCHEMA,
+        "query_id": str(query_id),
+        "scope": str(scope) if scope is not None else None,
+        "gold_abstain": bool(gold_abstain),
+        "expected_ids": exp,
+        "gold_path": gpath,
+        "raw_candidate_ids": raw,
+        "retrieved_ids": ret,
+        "cited_ids": cited,
+        "cutoff_k": k,
+        "candidate_count_raw": len(raw),
+        "candidate_count_final": len(ret),
+        "scope_observation": dict(scope_observation),
+        "latency_ms": float(latency_ms),
+        "metrics": metrics,
+    }
+
+
+def _validate_track3_ranking_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    if not isinstance(row, Mapping) or set(row) != _TRACK3_RANKING_KEYS:
+        actual = set(row) if isinstance(row, Mapping) else set()
+        raise ValueError(
+            f"track3 ranking row schema mismatch: missing={sorted(_TRACK3_RANKING_KEYS - actual)}, "
+            f"unknown={sorted(actual - _TRACK3_RANKING_KEYS)}"
+        )
+    if row["schema_version"] != TRACK3_RANKING_SCHEMA:
+        raise ValueError(f"unsupported ranking schema_version: {row['schema_version']!r}")
+    if not isinstance(row["query_id"], str) or not row["query_id"]:
+        raise ValueError("ranking row query_id must be a non-empty string")
+    if row["scope"] is not None and not isinstance(row["scope"], str):
+        raise ValueError("ranking row scope must be string or null")
+    if not isinstance(row["gold_abstain"], bool):
+        raise ValueError("ranking row gold_abstain must be boolean")
+    for list_key in ("expected_ids", "gold_path", "raw_candidate_ids", "retrieved_ids", "cited_ids"):
+        val = row[list_key]
+        if not isinstance(val, list) or any(not isinstance(x, str) for x in val):
+            raise ValueError(f"ranking row {list_key} must be a list of strings")
+    if isinstance(row["cutoff_k"], bool) or not isinstance(row["cutoff_k"], int) or row["cutoff_k"] < 1:
+        raise ValueError("ranking row cutoff_k must be a positive integer")
+    if not isinstance(row["scope_observation"], Mapping):
+        raise ValueError("ranking row scope_observation must be a mapping")
+    metrics = row["metrics"]
+    if not isinstance(metrics, Mapping) or set(metrics) != _TRACK3_RANKING_METRIC_KEYS:
+        raise ValueError("ranking row metrics keys mismatch")
+    for mk, mv in metrics.items():
+        if isinstance(mv, bool) or not isinstance(mv, (int, float)) or not math.isfinite(float(mv)):
+            raise ValueError(f"ranking row metrics.{mk} must be finite numeric")
+    return dict(row)
+
+
+def write_track3_rankings_jsonl(
+    path: str | Path,
+    rows: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Validate, sort by ``query_id``, fsync ``rankings.jsonl``, and return path/SHA-256 metadata."""
+    validated = [_validate_track3_ranking_row(r) for r in rows]
+    validated.sort(key=lambda r: str(r["query_id"]))
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("w", encoding="utf-8", newline="\n") as handle:
+        for row in validated:
+            handle.write(json.dumps(row, sort_keys=True, allow_nan=False) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    return {
+        "path": str(target),
+        "sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+        "rows": len(validated),
+    }
+
+
+def _macro_average_ranking_rows(rows: Sequence[Mapping[str, Any]]) -> dict[str, float | int]:
+    n = len(rows)
+    if n == 0:
+        return {
+            "queries": 0,
+            "recall_at_5": 0.0,
+            "recall_at_10": 0.0,
+            "ndcg_at_10": 0.0,
+            "mrr": 0.0,
+            "complete_support_at_10": 0.0,
+            "complete_evidence_recall": 0.0,
+            "exact_citation_accuracy": 0.0,
+            "historical_path_exact_match": 0.0,
+        }
+    return {
+        "queries": n,
+        "recall_at_5": sum(float(r["metrics"]["recall_at_5"]) for r in rows) / n,
+        "recall_at_10": sum(float(r["metrics"]["recall_at_10"]) for r in rows) / n,
+        "ndcg_at_10": sum(float(r["metrics"]["ndcg_at_10"]) for r in rows) / n,
+        "mrr": sum(float(r["metrics"]["mrr"]) for r in rows) / n,
+        "complete_support_at_10": sum(float(r["metrics"]["complete_support_at_10"]) for r in rows) / n,
+        "complete_evidence_recall": sum(float(r["metrics"]["complete_recall"]) for r in rows) / n,
+        "exact_citation_accuracy": sum(float(r["metrics"]["exact_citation"]) for r in rows) / n,
+        "historical_path_exact_match": sum(float(r["metrics"]["path_exact"]) for r in rows) / n,
+    }
+
+
+def compute_track3_macro_metrics(
+    ranking_rows: Sequence[Mapping[str, Any]],
+) -> dict[str, dict[str, float | int]]:
+    """Compute ``all_queries`` and ``answerable_only`` macro IR averages from ranking rows."""
+    answerable = [
+        r
+        for r in ranking_rows
+        if not bool(r.get("gold_abstain", False)) and bool(r.get("expected_ids"))
+    ]
+    return {
+        "all_queries": _macro_average_ranking_rows(ranking_rows),
+        "answerable_only": _macro_average_ranking_rows(answerable),
+    }
+
+
+def recompute_track3_metrics_from_rankings(rankings_path: str | Path) -> dict[str, Any]:
+    """Validate ``rankings.jsonl`` closed schema and independently recompute every Track 3 IR metric."""
+    path = Path(rankings_path)
+    raw_bytes = path.read_bytes()
+    rows: list[dict[str, Any]] = []
+    for line_no, raw_line in enumerate(raw_bytes.decode("utf-8").splitlines(), start=1):
+        line = raw_line.strip()
+        if not line:
+            continue
+        parsed = json.loads(line)
+        row = _validate_track3_ranking_row(parsed)
+        recomputed = build_track3_ranking_row(
+            query_id=row["query_id"],
+            scope=row["scope"],
+            gold_abstain=row["gold_abstain"],
+            expected_ids=row["expected_ids"],
+            gold_path=row["gold_path"],
+            raw_candidate_ids=row["raw_candidate_ids"],
+            retrieved_ids=row["retrieved_ids"],
+            cited_ids=row["cited_ids"],
+            scope_observation=row["scope_observation"],
+            latency_ms=row["latency_ms"],
+            cutoff_k=row["cutoff_k"],
+        )
+        for mk in _TRACK3_RANKING_METRIC_KEYS:
+            if abs(float(row["metrics"][mk]) - float(recomputed["metrics"][mk])) > 1e-12:
+                raise ValueError(
+                    f"rankings.jsonl line {line_no} ({row['query_id']}) metric drift on {mk}: "
+                    f"stored={row['metrics'][mk]} recomputed={recomputed['metrics'][mk]}"
+                )
+        rows.append(recomputed)
+
+    macro = compute_track3_macro_metrics(rows)
+    scope_agg = aggregate_scope_observations(
+        [r["scope_observation"] for r in rows],
+        default_mode="unavailable",
+    )
+    return {
+        "rows": len(rows),
+        "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+        "max_returned_candidates": max((len(r["retrieved_ids"]) for r in rows), default=0),
+        "all_queries": macro["all_queries"],
+        "answerable_only": macro["answerable_only"],
+        "scope_observation": scope_agg,
+    }
 
 
 def complete_evidence_recall(
@@ -943,6 +1932,23 @@ def scope_isolation_violations(
 
 
 _UNKNOWN_SCOPE_SENTINEL = "__unknown_scope__"
+SCOPE_OBSERVATION_MODES = frozenset(
+    {
+        "native_scope_constrained",
+        "adapter_post_filtered",
+        "driver_post_filtered",
+        "unavailable",
+    }
+)
+
+
+def _node_scope_value(node: Mapping[str, Any]) -> str | None:
+    raw_scope = node.get("scope")
+    if raw_scope is None:
+        props = node.get("properties")
+        if isinstance(props, Mapping):
+            raw_scope = props.get("scope")
+    return str(raw_scope) if raw_scope is not None else None
 
 
 def count_raw_scope_violations(
@@ -961,15 +1967,156 @@ def count_raw_scope_violations(
         if node is None:
             violations += 1
             continue
-        raw_scope = node.get("scope")
-        if raw_scope is None:
-            props = node.get("properties")
-            if isinstance(props, Mapping):
-                raw_scope = props.get("scope")
-        actual_scope = str(raw_scope) if raw_scope is not None else _UNKNOWN_SCOPE_SENTINEL
+        raw_scope = _node_scope_value(node)
+        actual_scope = raw_scope if raw_scope is not None else _UNKNOWN_SCOPE_SENTINEL
         if actual_scope != expected:
             violations += 1
     return violations
+
+
+def summarize_scope_observation(
+    *,
+    mode: str,
+    raw_candidate_ids: Sequence[str] | None,
+    final_candidate_ids: Sequence[str],
+    node_by_id: Mapping[str, Mapping[str, Any]],
+    allowed_scope: str | None,
+    post_filter_dropped_foreign_count: int | None = None,
+    unmappable_passage_count: int | None = 0,
+    ambiguous_body_matches: int | None = 0,
+    missing_scope_defaulted_count: int | None = 0,
+) -> dict[str, Any]:
+    """Build a structured per-query ``ScopeObservation`` distinguishing native, post-filtered, and unavailable paths."""
+    if mode not in SCOPE_OBSERVATION_MODES:
+        raise ValueError(f"unsupported scope observation mode: {mode!r}")
+    final_count = len(final_candidate_ids)
+    if mode == "unavailable" or raw_candidate_ids is None:
+        return {
+            "mode": "unavailable",
+            "raw_candidate_count": None,
+            "final_candidate_count": final_count,
+            "raw_scope_violations": None,
+            "post_filter_dropped_foreign_count": None,
+            "unknown_candidate_count": None,
+            "unmappable_passage_count": None,
+            "ambiguous_body_matches": None,
+            "missing_scope_defaulted_count": None,
+            "scope_observation_complete": False,
+        }
+
+    expected = str(allowed_scope) if allowed_scope is not None else None
+    raw_foreign = 0
+    unknown_count = 0
+    for lid in raw_candidate_ids:
+        sid = str(lid)
+        node = node_by_id.get(sid)
+        if node is None:
+            unknown_count += 1
+            continue
+        if expected is not None:
+            actual_scope = _node_scope_value(node)
+            if actual_scope is None:
+                unknown_count += 1
+            elif actual_scope != expected:
+                raw_foreign += 1
+
+    raw_violations = (raw_foreign + unknown_count) if expected is not None else 0
+    if post_filter_dropped_foreign_count is None:
+        if expected is not None:
+            final_foreign = 0
+            for lid in final_candidate_ids:
+                node = node_by_id.get(str(lid))
+                if node is not None:
+                    actual_scope = _node_scope_value(node)
+                    if actual_scope is not None and actual_scope != expected:
+                        final_foreign += 1
+            dropped_foreign = max(0, raw_foreign - final_foreign)
+        else:
+            dropped_foreign = 0
+    else:
+        dropped_foreign = int(post_filter_dropped_foreign_count)
+
+    return {
+        "mode": mode,
+        "raw_candidate_count": len(raw_candidate_ids),
+        "final_candidate_count": final_count,
+        "raw_scope_violations": raw_violations,
+        "post_filter_dropped_foreign_count": dropped_foreign,
+        "unknown_candidate_count": unknown_count,
+        "unmappable_passage_count": int(unmappable_passage_count or 0),
+        "ambiguous_body_matches": int(ambiguous_body_matches or 0),
+        "missing_scope_defaulted_count": int(missing_scope_defaulted_count or 0),
+        "scope_observation_complete": True,
+    }
+
+
+def aggregate_scope_observations(
+    observations: Sequence[Mapping[str, Any]],
+    *,
+    default_mode: str,
+) -> dict[str, Any]:
+    """Aggregate per-query ``ScopeObservation`` records without ever coercing unavailable observations to zero."""
+    if not observations:
+        return {
+            "mode": default_mode,
+            "queries_observed": 0,
+            "raw_candidate_count": 0,
+            "final_candidate_count": 0,
+            "raw_scope_violations_total": 0,
+            "post_filter_dropped_foreign_count": 0,
+            "unknown_candidate_count": 0,
+            "unmappable_passage_count": 0,
+            "ambiguous_body_matches": 0,
+            "missing_scope_defaulted_count": 0,
+            "scope_observation_complete": True,
+        }
+    complete = all(
+        bool(obs.get("scope_observation_complete"))
+        and obs.get("raw_scope_violations") is not None
+        for obs in observations
+    )
+    modes = {str(obs.get("mode", "unavailable")) for obs in observations}
+    resolved_mode = next(iter(modes)) if len(modes) == 1 else default_mode
+    final_total = sum(int(obs.get("final_candidate_count", 0) or 0) for obs in observations)
+    if not complete:
+        return {
+            "mode": "unavailable" if modes == {"unavailable"} else resolved_mode,
+            "queries_observed": len(observations),
+            "raw_candidate_count": None,
+            "final_candidate_count": final_total,
+            "raw_scope_violations_total": None,
+            "post_filter_dropped_foreign_count": None,
+            "unknown_candidate_count": None,
+            "unmappable_passage_count": None,
+            "ambiguous_body_matches": None,
+            "missing_scope_defaulted_count": None,
+            "scope_observation_complete": False,
+        }
+    return {
+        "mode": resolved_mode,
+        "queries_observed": len(observations),
+        "raw_candidate_count": sum(int(obs.get("raw_candidate_count", 0) or 0) for obs in observations),
+        "final_candidate_count": final_total,
+        "raw_scope_violations_total": sum(
+            int(obs.get("raw_scope_violations", 0) or 0) for obs in observations
+        ),
+        "post_filter_dropped_foreign_count": sum(
+            int(obs.get("post_filter_dropped_foreign_count", 0) or 0) for obs in observations
+        ),
+        "unknown_candidate_count": sum(
+            int(obs.get("unknown_candidate_count", 0) or 0) for obs in observations
+        ),
+        "unmappable_passage_count": sum(
+            int(obs.get("unmappable_passage_count", 0) or 0) for obs in observations
+        ),
+        "ambiguous_body_matches": sum(
+            int(obs.get("ambiguous_body_matches", 0) or 0) for obs in observations
+        ),
+        "missing_scope_defaulted_count": sum(
+            int(obs.get("missing_scope_defaulted_count", 0) or 0) for obs in observations
+        ),
+        "scope_observation_complete": True,
+    }
 
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")

@@ -526,13 +526,35 @@ def load_plan(path: str | Path) -> tuple[dict[str, Any], str]:
         "first_pass_after_populated_reopen",
         "cold",
         "warm",
+        "process_cold_open",
+        "zero_warmup_shared_process",
+        "zero_warmup_per_query_open",
     }:
         raise ValueError("unsupported cache_state")
     if (
-        sampling["cache_state"] in {"first_pass_after_populated_reopen", "cold"}
+        sampling["cache_state"]
+        in {
+            "first_pass_after_populated_reopen",
+            "cold",
+            "process_cold_open",
+            "zero_warmup_shared_process",
+            "zero_warmup_per_query_open",
+        }
         and sampling["warmup_per_query"]
     ):
         raise ValueError("cold or first-pass cache state cannot have query warmup")
+    if (
+        sampling["cache_state"] == "steady_after_declared_warmup"
+        and sampling["warmup_per_query"] > 0
+        and any(
+            case["operation_id"] == "engine.open"
+            and bool(case.get("arguments", {}).get("use_default_embedder", False))
+            for case in cases
+        )
+    ):
+        raise ValueError(
+            "engine.open with use_default_embedder=true forces fresh cold subprocesses and cannot honor steady_after_declared_warmup with warmup_per_query > 0"
+        )
     output = _exact(plan["output"], "output", {"result_schema", "metrics"})
     if output["result_schema"] != RESULT_SCHEMA:
         raise ValueError("sdk result schema mismatch")
@@ -1303,7 +1325,17 @@ def _materialize_isolated_databases(
     warmup_per_query: int,
     cache_state: str | None = None,
 ) -> tuple[dict[str, str], dict[str, list[str]]]:
-    if cache_state in {"cold", "first_pass_after_populated_reopen"} and warmup_per_query > 0:
+    if (
+        cache_state
+        in {
+            "cold",
+            "first_pass_after_populated_reopen",
+            "process_cold_open",
+            "zero_warmup_shared_process",
+            "zero_warmup_per_query_open",
+        }
+        and warmup_per_query > 0
+    ):
         raise ValueError("cold or first-pass cache state cannot have query warmup")
     isolated_root.mkdir(parents=True, mode=0o700, exist_ok=True)
     query_database_paths: dict[str, str] = {}
@@ -1883,6 +1915,96 @@ def _validate_driver_response(
     return identity, resources, effective, samples
 
 
+def _compute_execution_sampling_flags(
+    plan_sampling: dict[str, Any], case: dict[str, Any]
+) -> tuple[bool, bool, int]:
+    """Return ``(is_cold_open, per_query_open, effective_warmup_per_query)`` for a cell."""
+    use_default_embedder = bool((case.get("arguments") or {}).get("use_default_embedder", False))
+    requested_cache_state = str(plan_sampling["cache_state"])
+    is_cold_open = case.get("operation_id") == "engine.open" and (
+        requested_cache_state
+        in {"cold", "first_pass_after_populated_reopen", "process_cold_open"}
+        or use_default_embedder
+    )
+    per_query_open = case.get("operation_id") == "engine.open"
+    effective_warmup_per_query = (
+        0 if is_cold_open else int(plan_sampling["warmup_per_query"])
+    )
+    return is_cold_open, per_query_open, effective_warmup_per_query
+
+
+def _derive_effective_sampling(
+    plan_sampling: dict[str, Any],
+    case: dict[str, Any],
+    *,
+    is_cold_open: bool,
+    per_query_open: bool,
+    effective_warmup_per_query: int,
+) -> dict[str, Any]:
+    """Derive effective sampling metadata directly from the actual execution path."""
+    requested = str(plan_sampling["cache_state"])
+    eff_warmup = int(effective_warmup_per_query)
+    if is_cold_open:
+        eff_cache_state = "process_cold_open"
+        cache_scope = "process_init_only"
+        isolation_mode = "fresh_subprocess_per_query"
+    else:
+        isolation_mode = "per_query_open_shared_process" if per_query_open else "shared_process"
+        if requested == "first_pass_after_populated_reopen":
+            eff_cache_state = "first_pass_after_populated_reopen"
+            cache_scope = "reopened_populated_db"
+        elif requested == "cold":
+            eff_cache_state = "cold"
+            cache_scope = "process_init_only"
+        elif requested == "process_cold_open":
+            eff_cache_state = "process_cold_open"
+            cache_scope = "process_init_only"
+        elif requested == "steady_after_declared_warmup" and eff_warmup == 0:
+            eff_cache_state = (
+                "zero_warmup_per_query_open" if per_query_open else "zero_warmup_shared_process"
+            )
+            cache_scope = "no_warmup"
+        elif requested in {"zero_warmup_shared_process", "zero_warmup_per_query_open"}:
+            eff_cache_state = (
+                "zero_warmup_per_query_open" if per_query_open else "zero_warmup_shared_process"
+            )
+            cache_scope = "no_warmup"
+        elif requested == "steady_after_declared_warmup":
+            eff_cache_state = "steady_after_declared_warmup"
+            cache_scope = "declared_warmup"
+        elif requested == "warm":
+            eff_cache_state = "warm"
+            cache_scope = "declared_warmup" if eff_warmup > 0 else "no_warmup"
+        else:
+            raise ValueError(f"unsupported cache_state: {requested!r}")
+    return {
+        **plan_sampling,
+        "cache_state": eff_cache_state,
+        "warmup_per_query": eff_warmup,
+        "per_query_open": bool(per_query_open),
+        "isolation_mode": isolation_mode,
+        "cache_scope": cache_scope,
+        "os_page_cache_dropped": False,
+        "timeout_ms": 30000,
+    }
+
+
+def _derive_effective_sampling_for_case(
+    plan_sampling: dict[str, Any], case: dict[str, Any]
+) -> dict[str, Any]:
+    """Compute effective sampling for ``(plan_sampling, case)`` without mutating inputs."""
+    is_cold_open, per_query_open, effective_warmup_per_query = (
+        _compute_execution_sampling_flags(plan_sampling, case)
+    )
+    return _derive_effective_sampling(
+        plan_sampling,
+        case,
+        is_cold_open=is_cold_open,
+        per_query_open=per_query_open,
+        effective_warmup_per_query=effective_warmup_per_query,
+    )
+
+
 def _run_cell_repetition(state: dict[str, Any], repetition: int) -> None:
     if state["status"] != "complete":
         return
@@ -1894,14 +2016,18 @@ def _run_cell_repetition(state: dict[str, Any], repetition: int) -> None:
     try:
         _verify_pinned(plan, state["arm_binding"], arm)
         use_default_embedder = bool(case["arguments"].get("use_default_embedder", False))
-        is_cold_open = case["operation_id"] == "engine.open" and (
-            plan["sampling"]["cache_state"] in {"cold", "first_pass_after_populated_reopen"}
-            or use_default_embedder
+        is_cold_open, per_query_open, effective_warmup_per_query = (
+            _compute_execution_sampling_flags(plan["sampling"], case)
         )
-        effective_warmup_per_query = (
-            0 if is_cold_open else plan["sampling"]["warmup_per_query"]
+        effective_sampling = _derive_effective_sampling(
+            plan["sampling"],
+            case,
+            is_cold_open=is_cold_open,
+            per_query_open=per_query_open,
+            effective_warmup_per_query=effective_warmup_per_query,
         )
         state["effective_warmup_per_query"] = effective_warmup_per_query
+        state["effective_sampling"] = effective_sampling
         if case["setup"] in PARITY_SETUPS:
             database_path, setup_witness = _prepare_repetition(
                 cell_root, arm, fixture, repetition, setup=case["setup"]
@@ -1918,7 +2044,7 @@ def _run_cell_repetition(state: dict[str, Any], repetition: int) -> None:
                 repetition,
                 operation_id=case["operation_id"],
                 warmup_per_query=effective_warmup_per_query,
-                cache_state=plan["sampling"]["cache_state"],
+                cache_state=effective_sampling["cache_state"],
                 use_default_embedder=use_default_embedder,
             )
         query_database_paths = setup_witness.pop("query_database_paths", None)
@@ -1929,7 +2055,7 @@ def _run_cell_repetition(state: dict[str, Any], repetition: int) -> None:
                 database_path,
                 fixture["queries"],
                 effective_warmup_per_query,
-                cache_state=plan["sampling"]["cache_state"],
+                cache_state=effective_sampling["cache_state"],
             )
         state["setup_witnesses"].append(setup_witness)
         request: dict[str, Any] = {
@@ -2144,6 +2270,9 @@ def _finish_cell(state: dict[str, Any]) -> dict[str, Any]:
             state["status"], state["reason"] = "blocked", "invalid_samples"
             (cell_root / "aggregate-error.log").write_text(str(exc), encoding="utf-8")
             metrics, ordered_ids = {}, {}
+    effective_sampling = state.get("effective_sampling") or _derive_effective_sampling_for_case(
+        plan["sampling"], case
+    )
     result = {
         "schema_version": RESULT_SCHEMA,
         "suite_id": plan["suite_id"],
@@ -2162,13 +2291,15 @@ def _finish_cell(state: dict[str, Any]) -> dict[str, Any]:
         "ordered_ids": ordered_ids,
         "oracle_status": oracle_status,
         "source_provenance": "unverified",
+        "sampling": effective_sampling,
+        "requested_sampling": dict(plan["sampling"]),
         "samples": state["all_samples"] if state["status"] == "complete" else [],
         "work_counts": {
             "timed_queries": len(state["all_samples"]),
             "warmup_queries": state.get(
                 "executed_warmup_queries",
                 len(fixture["queries"])
-                * state.get("effective_warmup_per_query", plan["sampling"]["warmup_per_query"])
+                * effective_sampling["warmup_per_query"]
                 * len(state["repetitions"]),
             ),
         },
@@ -2188,9 +2319,8 @@ def _finish_cell(state: dict[str, Any]) -> dict[str, Any]:
         suite_attempt_id=state["suite_attempt_id"],
         ts=state["ts"],
         result=result,
-        effective_warmup_per_query=state.get(
-            "effective_warmup_per_query", plan["sampling"]["warmup_per_query"]
-        ),
+        effective_warmup_per_query=effective_sampling["warmup_per_query"],
+        effective_sampling=effective_sampling,
     )
 
 
@@ -2238,22 +2368,55 @@ def _persist_cell(
     ts: datetime,
     result: dict[str, Any],
     effective_warmup_per_query: int | None = None,
+    effective_sampling: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     sdk = arm["sdk"]
     cell_id = f"{case['id']}-{sdk}"
     cell_root = output / cell_id
     status = result["status"]
     metrics = result["metrics"]
-    result_sha = _write_json(cell_root / "result.json", result)
-    resolved_sampling = {
-        **plan["sampling"],
-        "warmup_per_query": (
+    if effective_sampling is not None:
+        resolved_sampling = dict(effective_sampling)
+    else:
+        is_cold_open, per_query_open, derived_warmup = _compute_execution_sampling_flags(
+            plan["sampling"], case
+        )
+        eff_warmup = (
             effective_warmup_per_query
             if effective_warmup_per_query is not None
-            else plan["sampling"]["warmup_per_query"]
-        ),
-        "timeout_ms": 30000,
-    }
+            else derived_warmup
+        )
+        resolved_sampling = _derive_effective_sampling(
+            plan["sampling"],
+            case,
+            is_cold_open=is_cold_open,
+            per_query_open=per_query_open,
+            effective_warmup_per_query=eff_warmup,
+        )
+    requested_sampling = dict(plan["sampling"])
+    # Assert internal consistency between effective sampling and executed work_counts
+    if status == "complete" and isinstance(result.get("work_counts"), dict):
+        executed_warmups = int(result["work_counts"].get("warmup_queries", 0))
+        if resolved_sampling["warmup_per_query"] == 0:
+            if executed_warmups != 0:
+                raise ValueError(
+                    "inconsistent receipt: effective warmup_per_query=0 with non-zero warmup_queries"
+                )
+            if resolved_sampling["cache_state"] == "steady_after_declared_warmup":
+                raise ValueError(
+                    "inconsistent receipt: steady_after_declared_warmup cannot have warmup_per_query=0"
+                )
+        elif resolved_sampling["cache_state"] in {
+            "cold",
+            "first_pass_after_populated_reopen",
+            "process_cold_open",
+            "zero_warmup_shared_process",
+            "zero_warmup_per_query_open",
+        }:
+            raise ValueError(
+                f"inconsistent receipt: {resolved_sampling['cache_state']!r} cannot have warmup_per_query > 0"
+            )
+    result_sha = _write_json(cell_root / "result.json", result)
     safe_config = {
         "schema_version": "sdk.receipt-config.v1",
         "program_track": plan["program_track"],
@@ -2267,6 +2430,7 @@ def _persist_cell(
         "sdk": sdk,
         "arguments": _safe_arguments(case),
         "sampling": resolved_sampling,
+        "requested_sampling": requested_sampling,
         "fixture_sha256": plan["fixtures"]["manifest"]["sha256"],
         "arm_manifest_sha256": arm_binding["artifact"]["sha256"],
         "engine_revision": arm["engine_revision"],
@@ -2280,6 +2444,7 @@ def _persist_cell(
         "arm": arm,
         "case": case,
         "sampling": resolved_sampling,
+        "requested_sampling": requested_sampling,
     }
     execution_config_sha = _write_json(
         cell_root / "execution-config.json", execution_config

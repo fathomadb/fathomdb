@@ -30,16 +30,18 @@ from fathomdb import (
 )
 
 from experiments import _lib
+from experiments.adapters import _common
 from experiments.adapters._common import (
+    BudgetExceededError,
     CheckpointStore,
     ReaderJudgeClient,
+    UnboundedSpendingError,
     abstention_f1,
     abstention_precision,
     abstention_recall,
     build_checkpoint_identity,
     complete_evidence_recall,
     complete_support_at_k,
-    count_raw_scope_violations,
     exact_citation_accuracy,
     filter_output_metrics,
     historical_path_exact_match,
@@ -447,6 +449,10 @@ def run(
             candidate_ordering = str(settings.get("candidate_ordering", "concat"))
             if hasattr(engine, "_native"):
                 expanded = fathomdb.graph.expand(engine, req)
+                raw_candidate_ids = [
+                    str(item_obj.logical_id)
+                    for item_obj in (*expanded.seeds, *expanded.targets)
+                ]
                 retrieved_ids = order_graph_candidates(
                     expanded.seeds,
                     expanded.targets,
@@ -457,10 +463,16 @@ def run(
                 expanded = engine.search_expand_frozen(
                     q["text"], frozen, depth=hops, limit=top_k
                 )
-                retrieved_ids = list(expanded.all_logical_ids)
-            raw_scope_violations = count_raw_scope_violations(
-                retrieved_ids, node_by_id, q_scope
+                raw_candidate_ids = list(expanded.all_logical_ids)
+                retrieved_ids = list(raw_candidate_ids)
+            scope_obs = _common.summarize_scope_observation(
+                mode="native_scope_constrained",
+                raw_candidate_ids=raw_candidate_ids,
+                final_candidate_ids=retrieved_ids,
+                node_by_id=node_by_id,
+                allowed_scope=q_scope,
             )
+            raw_scope_violations = scope_obs["raw_scope_violations"]
             retrieval_ms = (time.perf_counter_ns() - t0) / 1_000_000.0
 
             gold_entry = gold.get(qid, {})
@@ -475,20 +487,61 @@ def run(
                     {"id": lid, "body": str(node_by_id.get(lid, {}).get("body", lid))}
                     for lid in retrieved_ids
                 ]
-                a_t0 = time.perf_counter_ns()
-                ans = client.answer(q["text"], evidence, item_id=qid)
-                answer_ms = (time.perf_counter_ns() - a_t0) / 1_000_000.0
+                try:
+                    a_t0 = time.perf_counter_ns()
+                    ans = client.answer(q["text"], evidence, item_id=qid)
+                    answer_ms = (time.perf_counter_ns() - a_t0) / 1_000_000.0
 
-                j_t0 = time.perf_counter_ns()
-                judged = client.judge(
-                    q["text"],
-                    ans["answer"],
-                    gold_entry,
-                    item_id=qid,
-                    evidence=evidence,
-                    cited_ids=ans["cited_ids"],
-                )
-                judge_ms = (time.perf_counter_ns() - j_t0) / 1_000_000.0
+                    j_t0 = time.perf_counter_ns()
+                    judged = client.judge(
+                        q["text"],
+                        ans["answer"],
+                        gold_entry,
+                        item_id=qid,
+                        evidence=evidence,
+                        cited_ids=ans["cited_ids"],
+                    )
+                    judge_ms = (time.perf_counter_ns() - j_t0) / 1_000_000.0
+                except (BudgetExceededError, UnboundedSpendingError) as exc:
+                    store.reload_spend_ledger()
+                    totals = store.totals()
+                    blocked_reason = _common.blocked_reason_for_spend_error(exc)
+                    summary_path = artifact_root / "summary.json"
+                    summary_path.parent.mkdir(parents=True, exist_ok=True)
+                    summary_path.write_text(
+                        json.dumps(
+                            {
+                                "schema_version": "competitive.track3-detail.v1",
+                                "product": "FathomDB",
+                                "fathomdb_version": getattr(fathomdb, "__version__", "0.0.0"),
+                                "blocked": True,
+                                "reason": blocked_reason,
+                                "detail": str(exc),
+                                "ingest_s": ingest_s,
+                                "cost_usd": float(totals.get("cost_usd", 0.0)),
+                                "totals": totals,
+                            },
+                            indent=2,
+                            allow_nan=False,
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    return {
+                        "schema_version": "competitive.result.v1",
+                        "case_id": definition["case_id"],
+                        "config_sha256": _lib.config_sha256(definition),
+                        "status": "blocked",
+                        "observed": None,
+                        "metrics": {},
+                        "source": {
+                            "url": None,
+                            "locator": str(summary_path),
+                            "sha256": _sha(summary_path),
+                        },
+                        "comparability": "context_only",
+                        "reason": blocked_reason,
+                    }
 
                 gold_text = str(gold_entry.get("answer", ""))
                 f1 = (
@@ -508,6 +561,13 @@ def run(
                 grounded = bool(judged["grounded"])
                 attributed = bool(judged["attributed"])
                 temporal_correct = bool(judged["temporal_correct"])
+                judge_meta: dict[str, Any] = {
+                    "judge_methodology": judged.get("judge_methodology"),
+                    "evidence_supplied": judged.get("evidence_supplied"),
+                    "cited_ids_supplied": judged.get("cited_ids_supplied"),
+                    "dry_run_heuristic": judged.get("dry_run_heuristic"),
+                    "evidence_item_count": judged.get("evidence_item_count"),
+                }
                 cost_usd = float(ans["cost_usd"]) + float(judged["cost_usd"])
                 prompt_tokens = int(ans["prompt_tokens"]) + int(judged["prompt_tokens"])
                 completion_tokens = int(ans["completion_tokens"]) + int(judged["completion_tokens"])
@@ -522,6 +582,7 @@ def run(
                 grounded = False
                 attributed = False
                 temporal_correct = False
+                judge_meta = {}
                 cost_usd = 0.0
                 prompt_tokens = 0
                 completion_tokens = 0
@@ -529,10 +590,16 @@ def run(
 
             timings_ms.append(total_ms)
             payload = {
+                "query_id": qid,
+                "scope": str(q_scope) if q_scope is not None else None,
+                "expected_ids": [str(x) for x in expected_ids],
+                "gold_path": [str(x) for x in gold_path],
                 "latency_ms": total_ms,
                 "answer_ms": answer_ms,
                 "judge_ms": judge_ms,
+                "raw_candidate_ids": raw_candidate_ids,
                 "retrieved_ids": retrieved_ids,
+                "cited_ids": cited_ids,
                 "abstained": abstained,
                 "gold_abstain": bool(gold_entry.get("abstain", False)),
                 "recall_at_5": recall_at_k(retrieved_ids, expected_ids, k=5),
@@ -547,12 +614,14 @@ def run(
                 "path_exact": historical_path_exact_match(retrieved_ids, gold_path)
                 if gold_path
                 else 1.0,
-                "scope_violations": raw_scope_violations,
+                "scope_violations": int(raw_scope_violations) if raw_scope_violations is not None else None,
+                "scope_observation": scope_obs,
                 "correct": correct,
                 "f1": f1,
                 "grounded": grounded,
                 "attributed": attributed,
                 "temporal_correct": temporal_correct,
+                **judge_meta,
             }
             store.record(
                 qid,
@@ -569,6 +638,55 @@ def run(
     storage_mib = sum(
         p.stat().st_size for p in prepared.database_path.parent.glob("fathomdb.sqlite*")
     ) / (1024.0 * 1024.0)
+    scope_obs_summary = _common.aggregate_scope_observations(
+        [
+            item.get("scope_observation")
+            or _common.summarize_scope_observation(
+                mode="unavailable",
+                raw_candidate_ids=None,
+                final_candidate_ids=item.get("retrieved_ids") or [],
+                node_by_id=node_by_id,
+                allowed_scope=None,
+            )
+            for item in per_item
+        ],
+        default_mode="native_scope_constrained",
+    )
+    summary_path = artifact_root / "summary.json"
+    if not scope_obs_summary["scope_observation_complete"]:
+        summary_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": "competitive.track3-detail.v1",
+                    "product": "FathomDB",
+                    "fathomdb_version": getattr(fathomdb, "__version__", "0.0.0"),
+                    "blocked": True,
+                    "reason": "scope_observation_unavailable",
+                    "queries_completed": len(per_item),
+                    "ingest_s": ingest_s,
+                    "storage_mib": storage_mib,
+                    "scope_observation": scope_obs_summary,
+                    "cost_usd": float(store.totals().get("cost_usd", 0.0)),
+                    "totals": store.totals(),
+                },
+                indent=2,
+                allow_nan=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        return {
+            "schema_version": "competitive.result.v1",
+            "case_id": definition["case_id"],
+            "config_sha256": _lib.config_sha256(definition),
+            "status": "blocked",
+            "observed": None,
+            "metrics": {},
+            "source": {"url": None, "locator": str(summary_path), "sha256": _sha(summary_path)},
+            "comparability": "context_only",
+            "reason": "scope_observation_unavailable",
+        }
+
     metrics = _build_metrics(
         definition["scoreboard"],
         per_item=per_item,
@@ -580,18 +698,69 @@ def run(
         context=ctx,
     )
 
-    summary_path = artifact_root / "summary.json"
+    ranking_rows = [
+        _common.build_track3_ranking_row(
+            query_id=str(item.get("query_id") or f"q{idx}"),
+            scope=item.get("scope"),
+            gold_abstain=bool(item.get("gold_abstain", False)),
+            expected_ids=item.get("expected_ids") or [],
+            gold_path=item.get("gold_path") or [],
+            raw_candidate_ids=item.get("raw_candidate_ids") or [],
+            retrieved_ids=item.get("retrieved_ids") or [],
+            cited_ids=item.get("cited_ids") or [],
+            scope_observation=item["scope_observation"],
+            latency_ms=float(item.get("latency_ms", 0.0)),
+            cutoff_k=10,
+        )
+        for idx, item in enumerate(per_item)
+    ]
+    per_query_rankings = _common.write_track3_rankings_jsonl(
+        artifact_root / "rankings.jsonl", ranking_rows
+    )
+    macro_metrics = _common.compute_track3_macro_metrics(ranking_rows)
+    resolved_version = str(
+        definition["product"]["version"]
+        if isinstance(definition.get("product"), dict)
+        and definition["product"].get("version")
+        else getattr(fathomdb, "__version__", "0.0.0")
+    )
+
     summary_path.write_text(
         json.dumps(
             {
                 "schema_version": "competitive.track3-detail.v1",
                 "product": "FathomDB",
+                "product_version": resolved_version,
+                "fathomdb_version": getattr(fathomdb, "__version__", "0.0.0"),
+                "config_sha256": _lib.config_sha256(definition),
+                "inputs_sha256": _common.hash_input_files(inputs),
                 "doctor_path": str(prepared.doctor_path),
                 "doctor_sha256": _sha(prepared.doctor_path),
                 "queries_completed": len(per_item),
+                "cutoff_k": 10,
+                "max_returned_candidates": max(
+                    (len(item.get("retrieved_ids") or []) for item in per_item), default=0
+                ),
+                "per_query_rankings": per_query_rankings,
+                "macro_metrics": macro_metrics,
+                "adapter_capabilities": {
+                    "candidate_generation": "native_graph_expand",
+                    "seed_selection": "explicit_or_native_query_seed",
+                    "seed_scope_prefilter": True,
+                    "traversal_cap": int(definition["workload"].get("top_k", 10)),
+                    "ranking_cutoff": 10,
+                    "scope_observation_mode": "native_scope_constrained",
+                    "missing_scope_behavior": "excluded_when_scope_predicate_set",
+                },
                 "ingest_s": ingest_s,
                 "latency_ms": _percentile(sorted(timings_ms), 0.50),
                 "storage_mib": storage_mib,
+                "scope_observation": scope_obs_summary,
+                **(
+                    _common.summarize_judge_methodology(per_item, dry_run=client.dry_run)
+                    if definition["scoreboard"] == "answer"
+                    else {}
+                ),
                 "cost_usd": float(store.totals().get("cost_usd", 0.0)),
                 "totals": store.totals(),
             },

@@ -209,8 +209,10 @@ def run(
                         cited_ids=ans["cited_ids"],
                     )
                     judge_ms = (time.perf_counter_ns() - t_judge_start) / 1_000_000.0
-                except _common.BudgetExceededError as exc:
+                except (_common.BudgetExceededError, _common.UnboundedSpendingError) as exc:
+                    store.reload_spend_ledger()
                     totals = store.totals()
+                    blocked_reason = _common.blocked_reason_for_spend_error(exc)
                     summary_path = Path(artifact_root) / "summary.json"
                     summary_path.parent.mkdir(parents=True, exist_ok=True)
                     summary_path.write_text(
@@ -221,7 +223,8 @@ def run(
                                 "fathomdb_version": fathomdb.__version__,
                                 "dry_run": client.dry_run,
                                 "blocked": True,
-                                "reason": str(exc),
+                                "reason": blocked_reason,
+                                "detail": str(exc),
                                 "cost_usd": float(totals.get("cost_usd", 0.0)),
                                 "totals": totals,
                             },
@@ -244,7 +247,7 @@ def run(
                             "sha256": _digest(summary_path),
                         },
                         "comparability": "context_only",
-                        "reason": "budget_exceeded",
+                        "reason": blocked_reason,
                     }
                 total_ms = (time.perf_counter_ns() - t0) / 1_000_000.0
 
@@ -279,6 +282,11 @@ def run(
                     "grounded": bool(judged["grounded"]),
                     "attributed": bool(judged["attributed"]),
                     "temporal_correct": bool(judged["temporal_correct"]),
+                    "judge_methodology": judged.get("judge_methodology"),
+                    "evidence_supplied": judged.get("evidence_supplied"),
+                    "cited_ids_supplied": judged.get("cited_ids_supplied"),
+                    "dry_run_heuristic": judged.get("dry_run_heuristic"),
+                    "evidence_item_count": judged.get("evidence_item_count"),
                     "cost_usd": item_cost,
                     "answer_ms": answer_ms,
                     "judge_ms": judge_ms,
@@ -309,6 +317,7 @@ def run(
                 "doctor_sha256": _digest(prepared.doctor_path),
                 "config_sha256_setup": _digest(prepared.config_path),
                 "dry_run": client.dry_run,
+                **_common.summarize_judge_methodology(item_results, dry_run=client.dry_run),
                 "resumed_items": resumed_count,
                 "executed_items": executed_count,
                 "peak_rss_mib": _common.peak_rss_mib(),

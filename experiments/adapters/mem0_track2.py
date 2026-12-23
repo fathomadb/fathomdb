@@ -144,10 +144,31 @@ def _extract_usage_counts(response: Any) -> tuple[int, int]:
     return p, c
 
 
-def _wrap_mem0_llm(memory: Any, internal_tokens: dict[str, int]) -> None:
+def _extract_prompt_arg(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    for key in ("contents", "messages", "prompt", "input", "text"):
+        if key in kwargs and kwargs[key] is not None:
+            return kwargs[key]
+    if args:
+        return args[0] if len(args) == 1 else list(args)
+    return kwargs
+
+
+def _wrap_mem0_authority(
+    memory: Any,
+    authority: _common.SharedBudgetAuthority,
+    *,
+    llm_model: str,
+    embed_provider: str,
+    embed_model: str,
+    max_output_tokens: int,
+    item_id_ref: list[str | None],
+) -> None:
     llm = getattr(memory, "llm", None)
     if llm is None:
-        return
+        raise _common.UnboundedSpendingError(
+            "unbounded_provider_spend: Mem0 memory has no wrappable llm client"
+        )
+    wrapped_inner = False
     client = getattr(llm, "client", None)
     if client is not None:
         sync_models = getattr(client, "models", None)
@@ -156,15 +177,31 @@ def _wrap_mem0_llm(memory: Any, internal_tokens: dict[str, int]) -> None:
 
             @functools.wraps(orig_gen)
             def _wrapped_gen(*args: Any, **kwargs: Any) -> Any:
-                resp = orig_gen(*args, **kwargs)
-                p, c = _extract_usage_counts(resp)
-                internal_tokens["prompt_tokens"] += p
-                internal_tokens["completion_tokens"] += c
+                prompt_val = _extract_prompt_arg(args, kwargs)
+                call_kwargs = dict(kwargs)
+                cfg = call_kwargs.get("config")
+                if isinstance(cfg, dict):
+                    cfg_copy = dict(cfg)
+                    cfg_copy.setdefault("max_output_tokens", max_output_tokens)
+                    call_kwargs["config"] = cfg_copy
+                elif cfg is None:
+                    call_kwargs["config"] = {"max_output_tokens": max_output_tokens}
+                call_model = str(call_kwargs.get("model") or llm_model)
+                reservation = authority.reserve(
+                    stage="mem0_llm",
+                    prompt=prompt_val,
+                    max_output_tokens=max_output_tokens,
+                    model=call_model,
+                    item_id=item_id_ref[0],
+                )
+                resp = orig_gen(*args, **call_kwargs)
+                authority.reconcile(reservation, response=resp)
                 return resp
 
             _wrapped_gen._fathomdb_wrapped = True  # type: ignore[attr-defined]
             if sync_models is not None:
                 sync_models.generate_content = _wrapped_gen
+                wrapped_inner = True
 
         chat_comp = getattr(getattr(client, "chat", None), "completions", None)
         orig_create = getattr(chat_comp, "create", None)
@@ -172,56 +209,170 @@ def _wrap_mem0_llm(memory: Any, internal_tokens: dict[str, int]) -> None:
 
             @functools.wraps(orig_create)
             def _wrapped_create(*args: Any, **kwargs: Any) -> Any:
-                resp = orig_create(*args, **kwargs)
-                p, c = _extract_usage_counts(resp)
-                internal_tokens["prompt_tokens"] += p
-                internal_tokens["completion_tokens"] += c
+                prompt_val = _extract_prompt_arg(args, kwargs)
+                call_kwargs = dict(kwargs)
+                call_kwargs.setdefault("max_tokens", max_output_tokens)
+                call_model = str(call_kwargs.get("model") or llm_model)
+                reservation = authority.reserve(
+                    stage="mem0_llm",
+                    prompt=prompt_val,
+                    max_output_tokens=int(call_kwargs["max_tokens"]),
+                    model=call_model,
+                    item_id=item_id_ref[0],
+                )
+                resp = orig_create(*args, **call_kwargs)
+                authority.reconcile(reservation, response=resp)
                 return resp
 
             _wrapped_create._fathomdb_wrapped = True  # type: ignore[attr-defined]
             if chat_comp is not None:
                 chat_comp.create = _wrapped_create
+                wrapped_inner = True
 
+    wrapped_outer = False
     orig_gen_resp = getattr(llm, "generate_response", None)
     if callable(orig_gen_resp) and not getattr(orig_gen_resp, "_fathomdb_wrapped", False):
         if inspect.iscoroutinefunction(orig_gen_resp):
 
             @functools.wraps(orig_gen_resp)
             async def _wrapped_async_gen_resp(*args: Any, **kwargs: Any) -> Any:
-                before = (internal_tokens["prompt_tokens"], internal_tokens["completion_tokens"])
+                if wrapped_inner:
+                    return await orig_gen_resp(*args, **kwargs)
+                prompt_val = _extract_prompt_arg(args, kwargs)
+                reservation = authority.reserve(
+                    stage="mem0_llm",
+                    prompt=prompt_val,
+                    max_output_tokens=max_output_tokens,
+                    model=llm_model,
+                    item_id=item_id_ref[0],
+                )
                 resp = await orig_gen_resp(*args, **kwargs)
-                if (internal_tokens["prompt_tokens"], internal_tokens["completion_tokens"]) == before:
-                    p, c = _extract_usage_counts(resp)
-                    internal_tokens["prompt_tokens"] += p
-                    internal_tokens["completion_tokens"] += c
+                authority.reconcile(reservation, response=resp)
                 return resp
 
             _wrapped_async_gen_resp._fathomdb_wrapped = True  # type: ignore[attr-defined]
             llm.generate_response = _wrapped_async_gen_resp
+            wrapped_outer = True
         else:
 
             @functools.wraps(orig_gen_resp)
             def _wrapped_sync_gen_resp(*args: Any, **kwargs: Any) -> Any:
-                before = (internal_tokens["prompt_tokens"], internal_tokens["completion_tokens"])
+                if wrapped_inner:
+                    return orig_gen_resp(*args, **kwargs)
+                prompt_val = _extract_prompt_arg(args, kwargs)
+                reservation = authority.reserve(
+                    stage="mem0_llm",
+                    prompt=prompt_val,
+                    max_output_tokens=max_output_tokens,
+                    model=llm_model,
+                    item_id=item_id_ref[0],
+                )
                 resp = orig_gen_resp(*args, **kwargs)
-                if (internal_tokens["prompt_tokens"], internal_tokens["completion_tokens"]) == before:
-                    p, c = _extract_usage_counts(resp)
-                    internal_tokens["prompt_tokens"] += p
-                    internal_tokens["completion_tokens"] += c
+                authority.reconcile(reservation, response=resp)
                 return resp
 
             _wrapped_sync_gen_resp._fathomdb_wrapped = True  # type: ignore[attr-defined]
             llm.generate_response = _wrapped_sync_gen_resp
+            wrapped_outer = True
+
+    if not (wrapped_inner or wrapped_outer):
+        raise _common.UnboundedSpendingError(
+            "unbounded_provider_spend: cannot wrap Mem0 llm client"
+        )
+
+    # Meter any non-local (non-huggingface) remote embedder through SharedBudgetAuthority
+    if embed_provider != "huggingface":
+        _common.get_model_pricing(embed_model, kind="embed")
+        embedder = getattr(memory, "embedder", None)
+        if embedder is None:
+            raise _common.UnboundedSpendingError(
+                f"unbounded_provider_spend: remote Mem0 embedder ({embed_provider}) cannot be wrapped"
+            )
+        emb_wrapped_inner = False
+        emb_client = getattr(embedder, "client", None)
+        if emb_client is not None:
+            emb_models = getattr(emb_client, "models", None)
+            orig_emb_content = getattr(emb_models, "embed_content", None)
+            if callable(orig_emb_content) and not getattr(orig_emb_content, "_fathomdb_wrapped", False):
+
+                @functools.wraps(orig_emb_content)
+                def _wrapped_emb_content(*args: Any, **kwargs: Any) -> Any:
+                    prompt_val = _extract_prompt_arg(args, kwargs)
+                    call_model = str(kwargs.get("model") or embed_model)
+                    reservation = authority.reserve(
+                        stage="mem0_embed",
+                        prompt=prompt_val,
+                        max_output_tokens=0,
+                        model=call_model,
+                        item_id=item_id_ref[0],
+                        kind="embed",
+                    )
+                    resp = orig_emb_content(*args, **kwargs)
+                    authority.reconcile(reservation, response=resp)
+                    return resp
+
+                _wrapped_emb_content._fathomdb_wrapped = True  # type: ignore[attr-defined]
+                emb_models.embed_content = _wrapped_emb_content
+                emb_wrapped_inner = True
+
+            emb_api = getattr(emb_client, "embeddings", None)
+            orig_emb_create = getattr(emb_api, "create", None)
+            if callable(orig_emb_create) and not getattr(orig_emb_create, "_fathomdb_wrapped", False):
+
+                @functools.wraps(orig_emb_create)
+                def _wrapped_emb_create(*args: Any, **kwargs: Any) -> Any:
+                    prompt_val = _extract_prompt_arg(args, kwargs)
+                    call_model = str(kwargs.get("model") or embed_model)
+                    reservation = authority.reserve(
+                        stage="mem0_embed",
+                        prompt=prompt_val,
+                        max_output_tokens=0,
+                        model=call_model,
+                        item_id=item_id_ref[0],
+                        kind="embed",
+                    )
+                    resp = orig_emb_create(*args, **kwargs)
+                    authority.reconcile(reservation, response=resp)
+                    return resp
+
+                _wrapped_emb_create._fathomdb_wrapped = True  # type: ignore[attr-defined]
+                emb_api.create = _wrapped_emb_create
+                emb_wrapped_inner = True
+
+        emb_wrapped_outer = False
+        if not emb_wrapped_inner:
+            for method_name in ("embed", "create", "embed_query", "embed_documents"):
+                orig_fn = getattr(embedder, method_name, None)
+                if callable(orig_fn) and not getattr(orig_fn, "_fathomdb_wrapped", False):
+
+                    @functools.wraps(orig_fn)
+                    def _wrapped_emb_method(
+                        *args: Any, _orig: Any = orig_fn, **kwargs: Any
+                    ) -> Any:
+                        prompt_val = _extract_prompt_arg(args, kwargs)
+                        reservation = authority.reserve(
+                            stage="mem0_embed",
+                            prompt=prompt_val,
+                            max_output_tokens=0,
+                            model=embed_model,
+                            item_id=item_id_ref[0],
+                            kind="embed",
+                        )
+                        resp = _orig(*args, **kwargs)
+                        authority.reconcile(reservation, response=resp)
+                        return resp
+
+                    _wrapped_emb_method._fathomdb_wrapped = True  # type: ignore[attr-defined]
+                    setattr(embedder, method_name, _wrapped_emb_method)
+                    emb_wrapped_outer = True
+
+        if not (emb_wrapped_inner or emb_wrapped_outer):
+            raise _common.UnboundedSpendingError(
+                f"unbounded_provider_spend: cannot wrap remote Mem0 embedder ({embed_provider})"
+            )
 
 
-def _extract_mem0_llm_usage(
-    memory: Any, internal_tokens: dict[str, int] | None = None
-) -> tuple[int, int, float]:
-    llm = getattr(memory, "llm", None)
-    tok = internal_tokens or {}
-    p_tok = int(tok.get("prompt_tokens", 0) or 0) + int(getattr(llm, "prompt_tokens", 0) or 0)
-    c_tok = int(tok.get("completion_tokens", 0) or 0) + int(getattr(llm, "completion_tokens", 0) or 0)
-    return p_tok, c_tok, _common._compute_cost_usd(p_tok, c_tok)
+_MEM0_INTERNAL_STAGES = {"mem0_llm", "mem0_embed"}
 
 
 def run(
@@ -269,43 +420,19 @@ def run(
     summary_path = Path(artifact_root) / "summary.json"
     summary_path.parent.mkdir(parents=True, exist_ok=True)
     ingest_marker = storage_root / "mem0_ingest.done.json"
-    internal_tokens: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0}
-    internal_usage: dict[str, Any] = {"prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0}
+    item_id_ref: list[str | None] = [None]
 
-    def _sync_internal_usage() -> tuple[int, int, float]:
-        if memory is None:
-            return (
-                int(internal_usage["prompt_tokens"]),
-                int(internal_usage["completion_tokens"]),
-                float(internal_usage["cost_usd"]),
-            )
-        p_tok, c_tok, icost = _extract_mem0_llm_usage(memory, internal_tokens)
-        internal_usage["prompt_tokens"] = p_tok
-        internal_usage["completion_tokens"] = c_tok
-        internal_usage["cost_usd"] = icost
-        return p_tok, c_tok, icost
+    def _current_internal_usage() -> dict[str, float | int]:
+        store.reload_spend_ledger()
+        return store.spend_totals(stages=_MEM0_INTERNAL_STAGES)
 
     def _write_blocked_summary(
         reason: str,
-        totals: dict[str, float | int],
-        *,
-        merge_internal: bool = True,
+        detail: str | None = None,
     ) -> dict[str, Any]:
-        merged = dict(totals)
-        if merge_internal:
-            _sync_internal_usage()
-            merged["cost_usd"] = float(merged.get("cost_usd", 0.0)) + float(
-                internal_usage.get("cost_usd", 0.0)
-            )
-            merged["prompt_tokens"] = int(merged.get("prompt_tokens", 0)) + int(
-                internal_usage.get("prompt_tokens", 0)
-            )
-            merged["completion_tokens"] = int(merged.get("completion_tokens", 0)) + int(
-                internal_usage.get("completion_tokens", 0)
-            )
-            merged["total_tokens"] = int(merged["prompt_tokens"]) + int(
-                merged["completion_tokens"]
-            )
+        store.reload_spend_ledger()
+        totals = store.totals()
+        internal_usage = _current_internal_usage()
         summary_path.write_text(
             json.dumps(
                 {
@@ -315,9 +442,10 @@ def run(
                     "dry_run": client.dry_run,
                     "blocked": True,
                     "reason": reason,
-                    "cost_usd": float(merged.get("cost_usd", 0.0)),
+                    "detail": detail or reason,
+                    "cost_usd": float(totals.get("cost_usd", 0.0)),
                     "internal_usage": internal_usage,
-                    "totals": merged,
+                    "totals": totals,
                 },
                 indent=2,
                 allow_nan=False,
@@ -325,7 +453,7 @@ def run(
             + "\n",
             encoding="utf-8",
         )
-        return _blocked_result(definition, summary_path)
+        return _blocked_result(definition, summary_path, reason=reason)
 
     reps = int(measurement["repetitions"])
     if client.dry_run:
@@ -345,24 +473,44 @@ def run(
                 client._api_model_name(),
                 override=ctx.get("mem0_config"),
             )
-            memory = mem0_mod.Memory.from_config(mem0_cfg)
-            _wrap_mem0_llm(memory, internal_tokens)
-            if not ingest_marker.is_file():
-                for doc in docs:
-                    _, _, icost = _sync_internal_usage()
-                    if float(store.totals().get("cost_usd", 0.0)) + icost > client.cap_usd:
-                        return _write_blocked_summary("budget_exceeded", store.totals())
-                    uid = str(doc.get("user_id") or default_user_id)
-                    meta = {
-                        "doc_id": doc["id"],
-                        "session_id": doc.get("session_id"),
-                        "timestamp": doc.get("timestamp"),
-                    }
-                    memory.add(doc["body"], user_id=uid, metadata=meta)
-                ingest_marker.write_text(
-                    json.dumps({"docs": len(docs)}, indent=2) + "\n", encoding="utf-8"
+            embed_cfg = mem0_cfg.get("embedder") if isinstance(mem0_cfg, dict) else {}
+            embed_provider = str(
+                (embed_cfg.get("provider") if isinstance(embed_cfg, dict) else None)
+                or settings.get("mem0_embed_provider", "huggingface")
+            )
+            embed_model = str(
+                ((embed_cfg.get("config") or {}).get("model") if isinstance(embed_cfg, dict) else None)
+                or settings.get("embed_model", "models/text-embedding-004")
+            )
+            try:
+                memory = mem0_mod.Memory.from_config(mem0_cfg)
+                _wrap_mem0_authority(
+                    memory,
+                    client.authority,
+                    llm_model=client._api_model_name(),
+                    embed_provider=embed_provider,
+                    embed_model=embed_model,
+                    max_output_tokens=client.authority.internal_max_output_tokens,
+                    item_id_ref=item_id_ref,
                 )
-            _sync_internal_usage()
+                if not ingest_marker.is_file():
+                    item_id_ref[0] = None
+                    for doc in docs:
+                        client.authority.check_budget(0.0)
+                        uid = str(doc.get("user_id") or default_user_id)
+                        meta = {
+                            "doc_id": doc["id"],
+                            "session_id": doc.get("session_id"),
+                            "timestamp": doc.get("timestamp"),
+                        }
+                        memory.add(doc["body"], user_id=uid, metadata=meta)
+                    ingest_marker.write_text(
+                        json.dumps({"docs": len(docs)}, indent=2) + "\n", encoding="utf-8"
+                    )
+            except (_common.BudgetExceededError, _common.UnboundedSpendingError) as exc:
+                return _write_blocked_summary(
+                    _common.blocked_reason_for_spend_error(exc), str(exc)
+                )
 
     item_results: list[dict[str, Any]] = []
     resumed_count = 0
@@ -378,45 +526,44 @@ def run(
                 resumed_count += 1
                 continue
 
-            if memory is not None:
-                _sync_internal_usage()
-            if float(store.totals().get("cost_usd", 0.0)) + float(internal_usage["cost_usd"]) > client.cap_usd:
-                return _write_blocked_summary("budget_exceeded", store.totals())
-
             t0 = time.perf_counter_ns()
             uid = str(q.get("user_id") or default_user_id)
-            if client.dry_run:
-                q_vec = _deterministic_embed(q["text"])
-                scoped = [
-                    (doc, vec)
-                    for doc, vec in dry_index
-                    if doc.get("user_id") in {None, uid}
-                ]
-                scored = sorted(
-                    ((_cosine(q_vec, vec), doc) for doc, vec in scoped),
-                    key=lambda pair: pair[0],
-                    reverse=True,
-                )
-                evidence = [doc for score, doc in scored[:top_k] if score >= min_score]
-            else:
-                if memory is None:
-                    raise RuntimeError("Mem0 memory client is not initialized")
-                raw_hits = memory.search(q["text"], user_id=uid, limit=top_k)
-                hit_list = raw_hits.get("results", raw_hits) if isinstance(raw_hits, dict) else raw_hits
-                evidence = [
-                    {
-                        "id": str(
-                            (hit.get("metadata") or {}).get("doc_id")
-                            or hit.get("id")
-                            or f"mem0-{idx}"
-                        ),
-                        "body": str(hit.get("memory") or hit.get("text") or ""),
-                    }
-                    for idx, hit in enumerate(hit_list or [])
-                    if isinstance(hit, dict)
-                ]
-
             try:
+                client.authority.sync_from_store()
+                client.authority.check_budget(0.0)
+                if client.dry_run:
+                    q_vec = _deterministic_embed(q["text"])
+                    scoped = [
+                        (doc, vec)
+                        for doc, vec in dry_index
+                        if doc.get("user_id") in {None, uid}
+                    ]
+                    scored = sorted(
+                        ((_cosine(q_vec, vec), doc) for doc, vec in scoped),
+                        key=lambda pair: pair[0],
+                        reverse=True,
+                    )
+                    evidence = [doc for score, doc in scored[:top_k] if score >= min_score]
+                else:
+                    if memory is None:
+                        raise RuntimeError("Mem0 memory client is not initialized")
+                    item_id_ref[0] = item_id
+                    raw_hits = memory.search(q["text"], user_id=uid, limit=top_k)
+                    hit_list = raw_hits.get("results", raw_hits) if isinstance(raw_hits, dict) else raw_hits
+                    evidence = [
+                        {
+                            "id": str(
+                                (hit.get("metadata") or {}).get("doc_id")
+                                or hit.get("id")
+                                or f"mem0-{idx}"
+                            ),
+                            "body": str(hit.get("memory") or hit.get("text") or ""),
+                        }
+                        for idx, hit in enumerate(hit_list or [])
+                        if isinstance(hit, dict)
+                    ]
+                    client.authority.sync_from_store()
+
                 t_ans_start = time.perf_counter_ns()
                 ans = client.answer(q["text"], evidence, item_id=item_id)
                 answer_ms = (time.perf_counter_ns() - t_ans_start) / 1_000_000.0
@@ -433,8 +580,10 @@ def run(
                     cited_ids=ans["cited_ids"],
                 )
                 judge_ms = (time.perf_counter_ns() - t_judge_start) / 1_000_000.0
-            except _common.BudgetExceededError as exc:
-                return _write_blocked_summary(str(exc), store.totals())
+            except (_common.BudgetExceededError, _common.UnboundedSpendingError) as exc:
+                return _write_blocked_summary(
+                    _common.blocked_reason_for_spend_error(exc), str(exc)
+                )
             total_ms = (time.perf_counter_ns() - t0) / 1_000_000.0
 
             f1 = (
@@ -468,6 +617,11 @@ def run(
                 "grounded": bool(judged["grounded"]),
                 "attributed": bool(judged["attributed"]),
                 "temporal_correct": bool(judged["temporal_correct"]),
+                "judge_methodology": judged.get("judge_methodology"),
+                "evidence_supplied": judged.get("evidence_supplied"),
+                "cited_ids_supplied": judged.get("cited_ids_supplied"),
+                "dry_run_heuristic": judged.get("dry_run_heuristic"),
+                "evidence_item_count": judged.get("evidence_item_count"),
                 "cost_usd": item_cost,
                 "answer_ms": answer_ms,
                 "judge_ms": judge_ms,
@@ -484,13 +638,11 @@ def run(
             item_results.append(payload)
             executed_count += 1
 
+    store.reload_spend_ledger()
     totals = store.totals()
-    totals["cost_usd"] = float(totals["cost_usd"]) + float(internal_usage["cost_usd"])
-    totals["prompt_tokens"] = int(totals["prompt_tokens"]) + int(internal_usage["prompt_tokens"])
-    totals["completion_tokens"] = int(totals["completion_tokens"]) + int(internal_usage["completion_tokens"])
-    totals["total_tokens"] = int(totals["prompt_tokens"]) + int(totals["completion_tokens"])
+    internal_usage = _current_internal_usage()
     if float(totals["cost_usd"]) > client.cap_usd:
-        return _write_blocked_summary("budget_exceeded", totals, merge_internal=False)
+        return _write_blocked_summary("budget_exceeded")
 
     metrics = _common.filter_output_metrics(_aggregate_answer_metrics(item_results, totals), ctx)
     summary_path.write_text(
@@ -500,6 +652,7 @@ def run(
                 "adapter": "mem0_track2",
                 "mem0_version": getattr(mem0_mod, "__version__", "unknown"),
                 "dry_run": client.dry_run,
+                **_common.summarize_judge_methodology(item_results, dry_run=client.dry_run),
                 "resumed_items": resumed_count,
                 "executed_items": executed_count,
                 "peak_rss_mib": _common.peak_rss_mib(),

@@ -83,6 +83,6 @@ Executed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.39:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 40** (`READ-CATALOG-AND-F3-PREDICATES`) — Implement governed read.catalog() (ADR #112, MCP orient adoption) and F3 PropertyPredicate in + bounded OR (ADR #111, additive FrozenReadContextV1 0x50 0x02 framing, Path A pushdown/preselection, SQL parity across read/search/graph.expand, Rust/Py/TS parity, fuzz extensions)
+**IMMEDIATE NEXT: Slice 50** (`GRAPH-PAGINATION-1F`) — Implement 1F 50-neighbor graph truncation truthfulness and bounded cursor pagination across graph.expand (including cte_cap=2500 and codec complete=false) and graph.neighbors (in-place pre-1.0 replacement) with MCP expand parity
 
-**Remaining ladder:** 40 → 50 → 52 → 53 → 60 → 64 → 68 → 72 → 75 → 80.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->
+**Remaining ladder:** 50 → 52 → 53 → 60 → 64 → 68 → 72 → 75 → 80.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->

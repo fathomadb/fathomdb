@@ -107,7 +107,7 @@ def test_read_catalog_rw_ro_scope_and_truncation(tmp_path: Path) -> None:
             {"kind": "note", "body": "a", "logical_id": "n1", "source_id": _SRC, "properties": {"tag": "x"}},
             {"kind": "note", "body": "b", "logical_id": "n2", "source_id": _SRC, "properties": {"tag": "y"}},
             {"kind": "person", "body": "p", "logical_id": "p1", "source_id": _SRC},
-            {"kind": "mentions", "from": "n1", "to": "p1", "logical_id": "e1", "source_id": _SRC},
+            {"edge": {"kind": "mentions", "from": "n1", "to": "p1", "logical_id": "e1", "source_id": _SRC}},
         ])
         rw_cat: CatalogV1 = read.catalog(eng)
         assert rw_cat.schema_version == 1
@@ -190,12 +190,14 @@ def test_f3_predicates_sentinel_collision_bool_guard_and_frozen_roundtrip(tmp_pa
         ])
         eng.write([
             {
-                "kind": "links",
-                "from": "r_empty_str",
-                "to": "r_str_one",
-                "logical_id": "e_link",
-                "source_id": _SRC,
-                "properties": {"p": "edge_yes"},
+                "edge": {
+                    "kind": "links",
+                    "from": "r_empty_str",
+                    "to": "r_str_one",
+                    "logical_id": "e_link",
+                    "source_id": _SRC,
+                    "properties": {"p": "edge_yes"},
+                }
             }
         ])
 
@@ -259,13 +261,28 @@ def test_f3_predicates_sentinel_collision_bool_guard_and_frozen_roundtrip(tmp_pa
                     ]
                 ),
             )
-        with pytest.raises(FrozenReadError):
-            eng.freeze_read_context(
-                ReadContextV1(
-                    view=ReadView(valid_as_of=1_700_000_000),
-                    eligibility=SearchFilter(property_predicates=[PropertyInPredicate(key="p", values=(True, 1))]),
+        invalid_f3_cases: list[list[PropertyPredicateExpr]] = [
+            [PropertyInPredicate(key="p", values=(True, 1))],
+            [PropertyInPredicate(key="p", values=())],
+            [
+                PropertyOrGroup((
+                    PropertyAndGroup((
+                        PropertyOrGroup((PropertyPredicate(key="p", op="eq", value="1"),)),
+                    )),
+                ))
+            ],
+            [PropertyOrGroup(tuple(PropertyPredicate(key="p", op="eq", value=str(i)) for i in range(9)))],
+        ]
+        for invalid_f3 in invalid_f3_cases:
+            with pytest.raises(FrozenReadError) as exc_info:
+                eng.freeze_read_context(
+                    ReadContextV1(
+                        view=ReadView(valid_as_of=1_700_000_000),
+                        eligibility=SearchFilter(property_predicates=invalid_f3),
+                    )
                 )
-            )
+            assert exc_info.value.reason == "context_invalid"
+            assert exc_info.value.field_path == "/eligibility/propertyPredicates"
 
         # graph.expand with F3 edge_predicates + target_predicates (current + frozen)
         g_ctx = eng.freeze_read_context(

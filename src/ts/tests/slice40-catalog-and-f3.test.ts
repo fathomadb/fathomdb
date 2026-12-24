@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 
 import {
   Engine,
+  FrozenReadError,
   GraphExpansionError,
   InvalidArgumentError,
   InvalidFilterError,
@@ -483,6 +484,28 @@ test("Slice 40: F3 PropertyPredicate IN/AND/OR, Schema 41 sentinel-collision see
         }),
       InvalidFilterError,
     );
+    // freezeReadContext maps invalid F3 predicates to FrozenReadError (context_invalid at /eligibility/propertyPredicates).
+    for (const invalidPreds of [
+      [{ key: "fval", op: "in", values: [-0, 0] }] as PropertyPredicateExpr[],
+      [{ key: "v", op: "in", values: [] }] as PropertyPredicateExpr[],
+      [tooDeep],
+      [tooManyBranches],
+    ]) {
+      await assert.rejects(
+        () =>
+          engine.freezeReadContext({
+            schemaVersion: 1,
+            view: {},
+            eligibility: { propertyPredicates: invalidPreds },
+          }),
+        (err: unknown) => {
+          assert.ok(err instanceof FrozenReadError);
+          assert.equal(err.reason, "context_invalid");
+          assert.equal(err.fieldPath, "/eligibility/propertyPredicates");
+          return true;
+        },
+      );
+    }
   } finally {
     await engine.close();
   }

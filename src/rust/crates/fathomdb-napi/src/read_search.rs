@@ -829,7 +829,17 @@ pub(crate) fn read_context_to_rust(input: ReadContextV1) -> Result<RustReadConte
         ));
     }
     let view = read_view_or_default(Some(input.view));
-    let eligibility = search_filter_from_required_input(input.eligibility)?;
+    let eligibility = search_filter_from_required_input(input.eligibility).map_err(|err| {
+        if err.reason.contains(CODE_INVALID_FILTER) {
+            typed_error(
+                CODE_FROZEN_READ,
+                "context_invalid at /eligibility/propertyPredicates",
+                json!({ "reason": "context_invalid", "fieldPath": "/eligibility/propertyPredicates" }),
+            )
+        } else {
+            err
+        }
+    })?;
     RustReadContextV1::new(view, eligibility).map_err(engine_error_to_napi)
 }
 
@@ -877,7 +887,21 @@ pub(crate) fn frozen_context_to_rust(
         })
         .collect();
     let property_predicates =
-        property_predicates_input_to_rust(eligibility.property_predicates.unwrap_or_default())?;
+        property_predicates_input_to_rust(eligibility.property_predicates.unwrap_or_default())
+            .map_err(|err| {
+                if err.reason.contains(CODE_INVALID_FILTER) {
+                    typed_error(
+                        CODE_FROZEN_READ,
+                        "context_invalid at /context/eligibility/propertyPredicates",
+                        json!({
+                            "reason": "context_invalid",
+                            "fieldPath": "/context/eligibility/propertyPredicates"
+                        }),
+                    )
+                } else {
+                    err
+                }
+            })?;
     let mut rust_eligibility = RustSearchFilter::default();
     rust_eligibility.source_type = eligibility.source_type;
     rust_eligibility.kind = eligibility.kind;

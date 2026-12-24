@@ -818,6 +818,7 @@ impl PyReadContextV1 {
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
+        py: Python<'_>,
         view: Option<&PyReadView>,
         source_type: Option<String>,
         kind: Option<String>,
@@ -827,19 +828,29 @@ impl PyReadContextV1 {
         schema_version: u32,
         property_predicates: Option<&Bound<'_, PyList>>,
     ) -> PyResult<Self> {
-        let mut eligibility = RustSearchFilter::default();
-        eligibility.source_type = source_type;
-        eligibility.kind = kind;
-        eligibility.created_after = created_after;
-        eligibility.status = status;
-        eligibility.attributes = attributes.unwrap_or_default();
-        eligibility.property_predicates = py_property_predicates_to_rust(property_predicates)?;
         if schema_version != 1 {
             return Err(frozen_read_error_to_py(&fathomdb_engine::FrozenReadError {
                 reason: fathomdb_engine::FrozenReadErrorReason::UnsupportedSchemaVersion,
                 field_path: "/schemaVersion".into(),
             }));
         }
+        let mut eligibility = RustSearchFilter::default();
+        eligibility.source_type = source_type;
+        eligibility.kind = kind;
+        eligibility.created_after = created_after;
+        eligibility.status = status;
+        eligibility.attributes = attributes.unwrap_or_default();
+        eligibility.property_predicates = py_property_predicates_to_rust(property_predicates)
+            .map_err(|err| {
+                if err.is_instance_of::<InvalidFilterError>(py) {
+                    frozen_read_error_to_py(&fathomdb_engine::FrozenReadError {
+                        reason: fathomdb_engine::FrozenReadErrorReason::ContextInvalid,
+                        field_path: "/eligibility/propertyPredicates".into(),
+                    })
+                } else {
+                    err
+                }
+            })?;
         let inner = RustReadContextV1::new(read_view_or_default(view), eligibility)
             .map_err(engine_error_to_py)?;
         Ok(Self { inner })

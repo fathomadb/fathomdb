@@ -44,7 +44,7 @@
     "includeExplanation": true
   },
   "response": {
-    "schemaVersion": 1,
+    "schemaVersion": 2,
     "seeds": [
       {
         "schemaVersion": 1,
@@ -73,6 +73,8 @@
       }
     ],
     "complete": true,
+    "truncationReason": null,
+    "nextCursor": null,
     "workUnits": "2",
     "degradationCodes": [],
     "explanation": {

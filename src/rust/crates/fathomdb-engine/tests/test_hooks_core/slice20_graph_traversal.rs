@@ -99,8 +99,9 @@ fn graph_neighbors_depth1_returns_adjacent() {
 
     let neighbors = opened
         .engine
-        .graph_neighbors("A", 1, TraversalDirection::Outgoing, &ReadView::default())
-        .expect("graph_neighbors");
+        .graph_neighbors("A", 1, TraversalDirection::Outgoing, &ReadView::default(), None, None)
+        .expect("graph_neighbors")
+        .nodes;
 
     let mut ids: Vec<_> = neighbors.iter().map(|n| n.logical_id.as_str()).collect();
     ids.sort_unstable();
@@ -132,8 +133,9 @@ fn graph_neighbors_depth2_returns_two_hops() {
 
     let neighbors = opened
         .engine
-        .graph_neighbors("A", 2, TraversalDirection::Outgoing, &ReadView::default())
-        .expect("graph_neighbors");
+        .graph_neighbors("A", 2, TraversalDirection::Outgoing, &ReadView::default(), None, None)
+        .expect("graph_neighbors")
+        .nodes;
 
     let mut ids: Vec<_> = neighbors.iter().map(|n| n.logical_id.as_str()).collect();
     ids.sort_unstable();
@@ -162,8 +164,9 @@ fn graph_neighbors_depth3_limit() {
 
     let neighbors = opened
         .engine
-        .graph_neighbors("A", 3, TraversalDirection::Outgoing, &ReadView::default())
-        .expect("graph_neighbors");
+        .graph_neighbors("A", 3, TraversalDirection::Outgoing, &ReadView::default(), None, None)
+        .expect("graph_neighbors")
+        .nodes;
 
     let mut ids: Vec<_> = neighbors.iter().map(|n| n.logical_id.as_str()).collect();
     ids.sort_unstable();
@@ -179,8 +182,14 @@ fn graph_neighbors_depth_gt3_rejected() {
     let opened = Engine::open(db_path(&dir, "depth_gt3")).expect("open");
     opened.engine.write(&[node("doc", "Root A", "A")]).expect("write");
 
-    let result =
-        opened.engine.graph_neighbors("A", 4, TraversalDirection::Outgoing, &ReadView::default());
+    let result = opened.engine.graph_neighbors(
+        "A",
+        4,
+        TraversalDirection::Outgoing,
+        &ReadView::default(),
+        None,
+        None,
+    );
     match result {
         Err(EngineError::InvalidArgument { .. }) => {
             // Correct: typed error for depth > 3
@@ -209,8 +218,9 @@ fn graph_neighbors_cycle_guard() {
     // depth=3 with a cycle — must terminate and NOT visit A or B more than once.
     let neighbors = opened
         .engine
-        .graph_neighbors("A", 3, TraversalDirection::Both, &ReadView::default())
-        .expect("graph_neighbors must not loop on cycles");
+        .graph_neighbors("A", 3, TraversalDirection::Both, &ReadView::default(), None, None)
+        .expect("graph_neighbors must not loop on cycles")
+        .nodes;
 
     // B should be reachable; A itself should not appear in the neighbor set.
     let has_b = neighbors.iter().any(|n| n.logical_id == "B");
@@ -236,12 +246,15 @@ fn graph_neighbors_cap50_enforced() {
     }
     opened.engine.write(&batch).expect("write");
 
-    let neighbors = opened
+    let page = opened
         .engine
-        .graph_neighbors("ROOT", 1, TraversalDirection::Outgoing, &ReadView::default())
+        .graph_neighbors("ROOT", 1, TraversalDirection::Outgoing, &ReadView::default(), None, None)
         .expect("graph_neighbors");
+    let neighbors = page.nodes;
 
     assert!(neighbors.len() <= 50, "hard cap 50 must be enforced; got {} results", neighbors.len());
+    assert!(!page.complete, "60 neighbors with default limit 50 must report complete=false");
+    assert!(page.next_cursor.is_some(), "truncated page must emit next_cursor");
 
     opened.engine.close().unwrap();
 }
@@ -270,8 +283,9 @@ fn graph_neighbors_valid_time_filter_drops_invalidated() {
 
     let neighbors = opened
         .engine
-        .graph_neighbors("A", 1, TraversalDirection::Outgoing, &ReadView::default())
-        .expect("graph_neighbors");
+        .graph_neighbors("A", 1, TraversalDirection::Outgoing, &ReadView::default(), None, None)
+        .expect("graph_neighbors")
+        .nodes;
 
     let ids: Vec<_> = neighbors.iter().map(|n| n.logical_id.as_str()).collect();
     assert!(
@@ -453,8 +467,9 @@ fn expired_edge_is_excluded_from_traversal() {
 
     let result = opened
         .engine
-        .graph_neighbors(a_id, 1, TraversalDirection::Outgoing, &ReadView::default())
-        .expect("graph_neighbors");
+        .graph_neighbors(a_id, 1, TraversalDirection::Outgoing, &ReadView::default(), None, None)
+        .expect("graph_neighbors")
+        .nodes;
     assert!(result.is_empty(), "expired edge must be excluded from traversal; got {result:?}");
 
     opened.engine.close().unwrap();
@@ -500,8 +515,14 @@ fn graph_neighbors_depth0_rejected() {
     let opened = Engine::open(db_path(&dir, "depth0rej")).expect("open");
     opened.engine.write(&[node("doc", "{}", "A")]).expect("write");
 
-    let result =
-        opened.engine.graph_neighbors("A", 0, TraversalDirection::Outgoing, &ReadView::default());
+    let result = opened.engine.graph_neighbors(
+        "A",
+        0,
+        TraversalDirection::Outgoing,
+        &ReadView::default(),
+        None,
+        None,
+    );
     assert!(
         matches!(result, Err(EngineError::InvalidArgument { .. })),
         "graph_neighbors depth=0 must return InvalidArgument; got {result:?}"
@@ -584,8 +605,11 @@ fn graph_neighbors_inactive_intermediate_not_traversed() {
             2,
             fathomdb_engine::TraversalDirection::Outgoing,
             &ReadView::default(),
+            None,
+            None,
         )
-        .expect("graph_neighbors");
+        .expect("graph_neighbors")
+        .nodes;
 
     let ids: Vec<&str> = results.iter().map(|n| n.logical_id.as_str()).collect();
     assert!(

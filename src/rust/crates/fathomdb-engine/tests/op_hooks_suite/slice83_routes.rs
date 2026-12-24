@@ -153,11 +153,27 @@ fn owed_debt_routes_match_independent_survivor_only_stores_before_caps_and_stati
                     );
                     assert_eq!(
                         candidate
-                            .graph_neighbors("left", 2, TraversalDirection::Outgoing, &view)
-                            .unwrap(),
-                        control
-                            .graph_neighbors("left", 2, TraversalDirection::Outgoing, &view)
+                            .graph_neighbors(
+                                "left",
+                                2,
+                                TraversalDirection::Outgoing,
+                                &view,
+                                None,
+                                None,
+                            )
                             .unwrap()
+                            .nodes,
+                        control
+                            .graph_neighbors(
+                                "left",
+                                2,
+                                TraversalDirection::Outgoing,
+                                &view,
+                                None,
+                                None,
+                            )
+                            .unwrap()
+                            .nodes
                     );
                     if view.include_superseded || view.include_inactive {
                         assert!(matches!(

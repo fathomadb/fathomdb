@@ -88,7 +88,8 @@ fn sdk_write_with_options_enforces_strict_default_bulk_opt_in_guards_and_scope()
     assert_eq!(r3.dangling_edge_endpoints, 0);
 
     let neighbors = graph::neighbors(&engine, "n:a", 1, NeighborsOptions::default())
-        .expect("neighbors resolve");
+        .expect("neighbors resolve")
+        .nodes;
     let mut ids: Vec<&str> = neighbors.iter().map(|n| n.logical_id.as_str()).collect();
     ids.sort_unstable();
     assert_eq!(ids, vec!["n:b", "n:c"]);

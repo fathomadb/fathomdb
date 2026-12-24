@@ -11,6 +11,7 @@ use crate::errors::EngineError;
 use crate::filter::{validate_filter_attributes_on_snapshot, SearchFilter};
 use crate::frozen_read;
 use crate::identity::IdSpaceKind;
+use crate::pagination::{PageError, PageErrorReason};
 use crate::projection_generation::{
     self, ProjectionGenerationOriginV1, ProjectionReadinessV1, ProjectionRuntimeStateV1,
 };
@@ -28,12 +29,18 @@ use crate::wal_attribution::WalAttributionCollector;
 use fathomdb_query::{compile_text_query_with, StopWordSet};
 use rusqlite::{Connection, OptionalExtension};
 
+use super::cursor::{
+    direction_tag, expand_request_digest, mint_cursor, scope_index_for, verify_cursor,
+    ExpectedSnapshotBinding, GraphCursorKeyset, GraphCursorOp, GraphExpandKeyset,
+    GraphSnapshotBinding, GRAPH_CURSOR_MAX_BYTES,
+};
 use super::types::{
     graph_expansion_degradation_codes, GraphExpandRequestV1, GraphExpandResultV1,
     GraphExpansionErrorReasonV1, GraphExpansionErrorV1, GraphExpansionExplanationV1, GraphOriginV1,
     GraphProjectionOriginV1, GraphProjectionReadinessV1, GraphReadContextV1, GraphReadModeV1,
-    GraphSeedSourceV1, GraphSeedV1, GraphTargetExplanationV1, GraphTargetV1, ResolvedGraphSeedV1,
-    TraversalDirection, SCHEMA_VERSION,
+    GraphSeedSourceV1, GraphSeedV1, GraphTargetExplanationV1, GraphTargetV1,
+    GraphTruncationReasonV1, ResolvedGraphSeedV1, TraversalDirection, RESULT_SCHEMA_VERSION,
+    SCHEMA_VERSION,
 };
 
 #[cfg(feature = "test-hooks")]
@@ -461,6 +468,14 @@ pub(crate) fn validate_semantics(request: &GraphExpandRequestV1) -> Result<(), E
     if request.as_of_write_cursor.is_some() && request.as_of_epoch_ms.is_some() {
         return Err(graph_error(GraphExpansionErrorReasonV1::GraphContextInvalid, "/asOfEpochMs"));
     }
+    if let Some(cursor) = request.cursor.as_deref() {
+        if cursor.len() > GRAPH_CURSOR_MAX_BYTES {
+            return Err(PageError::new(PageErrorReason::CursorTooLarge, "/cursor").into());
+        }
+        if cursor.is_empty() {
+            return Err(PageError::new(PageErrorReason::CursorMalformed, "/cursor").into());
+        }
+    }
     Ok(())
 }
 
@@ -535,6 +550,7 @@ struct EdgeRow {
 struct GraphCandidate {
     target: GraphTargetV1,
     terminal_edge_cursor: u64,
+    scope_idx: u32,
 }
 
 struct LoadedNodeRow {
@@ -942,14 +958,17 @@ fn direction_rank(value: TraversalDirection) -> u8 {
     }
 }
 
-fn origin_key_lt(
+#[allow(clippy::too_many_arguments)]
+fn origin_key_with_scope_lt(
     hop_count: u32,
     seed_ordinal: u32,
     predecessor_logical_id: &str,
     terminal_direction: TraversalDirection,
     terminal_edge_kind: &str,
     target_logical_id: &str,
+    scope_idx: u32,
     other: &GraphOriginV1,
+    other_scope_idx: u32,
 ) -> bool {
     (
         hop_count,
@@ -958,6 +977,7 @@ fn origin_key_lt(
         direction_rank(terminal_direction),
         terminal_edge_kind.as_bytes(),
         target_logical_id.as_bytes(),
+        scope_idx,
     ) < (
         other.hop_count,
         other.seed_ordinal,
@@ -965,26 +985,53 @@ fn origin_key_lt(
         direction_rank(other.terminal_direction),
         other.terminal_edge_kind.as_bytes(),
         other.target_logical_id.as_bytes(),
+        other_scope_idx,
     )
 }
 
-fn origin_cmp(left: &GraphOriginV1, right: &GraphOriginV1) -> Ordering {
+fn origin_with_scope_cmp(left: &GraphCandidate, right: &GraphCandidate) -> Ordering {
     (
-        left.hop_count,
-        left.seed_ordinal,
-        left.predecessor_logical_id.as_bytes(),
-        direction_rank(left.terminal_direction),
-        left.terminal_edge_kind.as_bytes(),
-        left.target_logical_id.as_bytes(),
+        left.target.origin.hop_count,
+        left.target.origin.seed_ordinal,
+        left.target.origin.predecessor_logical_id.as_bytes(),
+        direction_rank(left.target.origin.terminal_direction),
+        left.target.origin.terminal_edge_kind.as_bytes(),
+        left.target.origin.target_logical_id.as_bytes(),
+        left.scope_idx,
     )
         .cmp(&(
-            right.hop_count,
-            right.seed_ordinal,
-            right.predecessor_logical_id.as_bytes(),
-            direction_rank(right.terminal_direction),
-            right.terminal_edge_kind.as_bytes(),
-            right.target_logical_id.as_bytes(),
+            right.target.origin.hop_count,
+            right.target.origin.seed_ordinal,
+            right.target.origin.predecessor_logical_id.as_bytes(),
+            direction_rank(right.target.origin.terminal_direction),
+            right.target.origin.terminal_edge_kind.as_bytes(),
+            right.target.origin.target_logical_id.as_bytes(),
+            right.scope_idx,
         ))
+}
+
+fn origin_with_scope_gt_keyset(
+    origin: &GraphOriginV1,
+    scope_idx: u32,
+    keyset: &GraphExpandKeyset,
+) -> bool {
+    (
+        origin.hop_count,
+        origin.seed_ordinal,
+        origin.predecessor_logical_id.as_bytes(),
+        direction_rank(origin.terminal_direction),
+        origin.terminal_edge_kind.as_bytes(),
+        origin.target_logical_id.as_bytes(),
+        scope_idx,
+    ) > (
+        keyset.hop_count,
+        keyset.seed_ordinal,
+        keyset.predecessor_logical_id.as_bytes(),
+        keyset.terminal_direction,
+        keyset.terminal_edge_kind.as_bytes(),
+        keyset.target_logical_id.as_bytes(),
+        keyset.target_scope_index,
+    )
 }
 
 fn map_projection_origin(origin: ProjectionGenerationOriginV1) -> GraphProjectionOriginV1 {
@@ -1259,7 +1306,43 @@ pub(crate) fn read_graph_expand_with_stop_words_in_tx(
             crate::filter::SnapshotFilterError::Sqlite(_) => EngineError::Storage,
         },
     )?;
-    let view = context.view.freeze();
+    let include_query_seed_state = matches!(request.seed, GraphSeedV1::Query { .. });
+    let request_core_bytes = encode_graph_evidence_request_without_cursor(request);
+    let request_digest = expand_request_digest(request, &request_core_bytes);
+    let (after_keyset, pinned_effective_valid_at) =
+        if let Some(raw_cursor) = request.cursor.as_deref() {
+            let expected_snapshot = match &request.context {
+                GraphReadContextV1::Frozen { context: frozen, .. } => {
+                    ExpectedSnapshotBinding::Frozen(frozen_read::page_context_digest(frozen)?)
+                }
+                GraphReadContextV1::Current { .. } => {
+                    ExpectedSnapshotBinding::Current { include_query_seed_state }
+                }
+            };
+            let verified = verify_cursor(
+                &tx,
+                raw_cursor,
+                GraphCursorOp::GraphExpand,
+                request_digest,
+                scope,
+                request.result_limit,
+                expected_snapshot,
+            )?;
+            let GraphCursorKeyset::Expand(keyset) = verified.keyset else {
+                return Err(PageError::new(PageErrorReason::CursorMismatch, "/cursor").into());
+            };
+            (Some(keyset), Some(verified.effective_valid_at))
+        } else {
+            (None, None)
+        };
+    let view = match (read_mode, pinned_effective_valid_at) {
+        (GraphReadModeV1::Current, Some(pinned)) => {
+            let mut effective = context.view;
+            effective.valid_as_of = Some(pinned);
+            effective.freeze()
+        }
+        _ => context.view.freeze(),
+    };
     let history_cursor = resolve_history_cursor(&tx, request)?;
     let seed_entries =
         resolve_seeds(&tx, request, view, &context.eligibility, scope, stop_words, history_cursor)?;
@@ -1381,8 +1464,10 @@ pub(crate) fn read_graph_expand_with_stop_words_in_tx(
                 .map(|seed_scope| (seed_scope.clone(), entry.public.logical_id.clone()))
         })
         .collect::<HashSet<_>>();
+    let retain_cap = (request.result_limit as usize).saturating_add(1);
     let mut work_units = 0_u64;
     let mut candidates: HashMap<(String, String), GraphCandidate> = HashMap::new();
+    let mut already_emitted: HashSet<(String, String)> = HashSet::new();
     let mut worst_candidate_id: Option<(String, String)> = None;
     let mut visited_by_seed = seed_entries
         .iter()
@@ -1510,6 +1595,7 @@ pub(crate) fn read_graph_expand_with_stop_words_in_tx(
                 }
                 let (terminal_direction, next) = direction_and_next(&edge);
                 let next_key = (hop_scope.clone(), next.to_string());
+                let hop_scope_idx = scope_index_for(scope, &hop_scope).unwrap_or(0);
                 if depth + 1 < request.max_depth
                     && !visited_by_seed[seed_index].insert(next_key.clone())
                 {
@@ -1517,19 +1603,21 @@ pub(crate) fn read_graph_expand_with_stop_words_in_tx(
                 }
                 let is_terminal_depth = depth + 1 == request.max_depth;
                 if is_terminal_depth {
-                    if all_seed_ids.contains(&next_key) {
+                    if all_seed_ids.contains(&next_key) || already_emitted.contains(&next_key) {
                         continue;
                     }
-                    if candidates.len() >= request.result_limit as usize {
+                    if candidates.len() >= retain_cap {
                         if let Some(existing) = candidates.get(&next_key) {
-                            if !origin_key_lt(
+                            if !origin_key_with_scope_lt(
                                 depth + 1,
                                 seed.seed_ordinal,
                                 &current,
                                 terminal_direction,
                                 &edge.kind,
                                 next,
+                                hop_scope_idx,
                                 &existing.target.origin,
+                                existing.scope_idx,
                             ) {
                                 continue;
                             }
@@ -1538,19 +1626,22 @@ pub(crate) fn read_graph_expand_with_stop_words_in_tx(
                                 candidates
                                     .iter()
                                     .max_by(|(_, left), (_, right)| {
-                                        origin_cmp(&left.target.origin, &right.target.origin)
+                                        origin_with_scope_cmp(left, right)
                                     })
                                     .map(|(key, _)| key.clone())
                                     .expect("result limit is validated nonzero")
                             });
-                            if !origin_key_lt(
+                            let worst_cand = &candidates[worst_id];
+                            if !origin_key_with_scope_lt(
                                 depth + 1,
                                 seed.seed_ordinal,
                                 &current,
                                 terminal_direction,
                                 &edge.kind,
                                 next,
-                                &candidates[worst_id].target.origin,
+                                hop_scope_idx,
+                                &worst_cand.target.origin,
+                                worst_cand.scope_idx,
                             ) {
                                 continue;
                             }
@@ -1606,6 +1697,18 @@ pub(crate) fn read_graph_expand_with_stop_words_in_tx(
                     terminal_direction,
                     terminal_edge_properties: edge.properties.map(|props| *props),
                 };
+                if let Some(after) = after_keyset.as_ref() {
+                    if !origin_with_scope_gt_keyset(&origin, hop_scope_idx, after) {
+                        already_emitted.insert(next_key.clone());
+                        if candidates.remove(&next_key).is_some() {
+                            worst_candidate_id = None;
+                        }
+                        continue;
+                    }
+                    if already_emitted.contains(&next_key) {
+                        continue;
+                    }
+                }
                 let target = GraphTargetV1 {
                     schema_version: 1,
                     logical_id: next_owned,
@@ -1615,34 +1718,31 @@ pub(crate) fn read_graph_expand_with_stop_words_in_tx(
                     properties: node_properties,
                     origin,
                 };
+                let candidate = GraphCandidate {
+                    target,
+                    terminal_edge_cursor: edge.write_cursor,
+                    scope_idx: hop_scope_idx,
+                };
                 if let Some(existing) = candidates.get_mut(&next_key) {
-                    if origin_cmp(&target.origin, &existing.target.origin).is_lt() {
-                        *existing =
-                            GraphCandidate { target, terminal_edge_cursor: edge.write_cursor };
+                    if origin_with_scope_cmp(&candidate, existing).is_lt() {
+                        *existing = candidate;
                         worst_candidate_id = None;
                     }
-                } else if candidates.len() < request.result_limit as usize {
-                    candidates.insert(
-                        next_key,
-                        GraphCandidate { target, terminal_edge_cursor: edge.write_cursor },
-                    );
+                } else if candidates.len() < retain_cap {
+                    candidates.insert(next_key, candidate);
                     worst_candidate_id = None;
                 } else {
                     let worst = worst_candidate_id.take().unwrap_or_else(|| {
                         candidates
                             .iter()
-                            .max_by(|(_, left), (_, right)| {
-                                origin_cmp(&left.target.origin, &right.target.origin)
-                            })
+                            .max_by(|(_, left), (_, right)| origin_with_scope_cmp(left, right))
                             .map(|(key, _)| key.clone())
                             .expect("result limit is validated nonzero")
                     });
-                    if origin_cmp(&target.origin, &candidates[&worst].target.origin).is_lt() {
+                    if origin_with_scope_cmp(&candidate, &candidates[&worst]).is_lt() {
                         candidates.remove(&worst);
-                        candidates.insert(
-                            next_key,
-                            GraphCandidate { target, terminal_edge_cursor: edge.write_cursor },
-                        );
+                        candidates.insert(next_key, candidate);
+                        worst_candidate_id = None;
                     } else {
                         worst_candidate_id = Some(worst);
                     }
@@ -1670,8 +1770,45 @@ pub(crate) fn read_graph_expand_with_stop_words_in_tx(
         );
     }
     let mut selected = candidates.into_values().collect::<Vec<_>>();
-    selected.sort_by(|left, right| origin_cmp(&left.target.origin, &right.target.origin));
+    selected.sort_by(origin_with_scope_cmp);
+    let has_more = selected.len() > request.result_limit as usize;
     selected.truncate(request.result_limit as usize);
+    let (complete, truncation_reason, next_cursor) = if has_more {
+        let last = selected.last().expect("result limit is validated nonzero");
+        let snapshot_binding = match &request.context {
+            GraphReadContextV1::Frozen { context: frozen, .. } => {
+                GraphSnapshotBinding::FrozenTokenDigest(frozen_read::page_context_digest(frozen)?)
+            }
+            GraphReadContextV1::Current { .. } => GraphSnapshotBinding::CurrentWatermarks(
+                frozen_read::capture_graph_snapshot_watermarks(
+                    &tx,
+                    scope,
+                    include_query_seed_state,
+                )?,
+            ),
+        };
+        let cursor = mint_cursor(
+            &tx,
+            GraphCursorOp::GraphExpand,
+            request_digest,
+            view.edge_now(),
+            snapshot_binding,
+            scope,
+            request.result_limit,
+            GraphCursorKeyset::Expand(GraphExpandKeyset {
+                hop_count: last.target.origin.hop_count,
+                seed_ordinal: last.target.origin.seed_ordinal,
+                predecessor_logical_id: last.target.origin.predecessor_logical_id.clone(),
+                terminal_direction: direction_tag(last.target.origin.terminal_direction),
+                terminal_edge_kind: last.target.origin.terminal_edge_kind.clone(),
+                target_logical_id: last.target.origin.target_logical_id.clone(),
+                target_scope_index: last.scope_idx,
+            }),
+        )?;
+        (false, Some(GraphTruncationReasonV1::ResultLimit), Some(cursor))
+    } else {
+        (true, None, None)
+    };
     let evidence = if request.include_evidence {
         let frozen = match &request.context {
             GraphReadContextV1::Frozen { context, .. } => context,
@@ -1823,10 +1960,12 @@ pub(crate) fn read_graph_expand_with_stop_words_in_tx(
     });
     tx.commit().map_err(|_| EngineError::Storage)?;
     Ok(GraphExpandResultV1 {
-        schema_version: 1,
+        schema_version: RESULT_SCHEMA_VERSION,
         seeds,
         targets,
-        complete: true,
+        complete,
+        truncation_reason,
+        next_cursor,
         work_units,
         degradation_codes,
         explanation,
@@ -1879,7 +2018,7 @@ fn encode_sorted_predicates(bytes: &mut Vec<u8>, predicates: &[PropertyPredicate
     }
 }
 
-pub(super) fn encode_graph_evidence_request(value: &GraphExpandRequestV1) -> Vec<u8> {
+fn encode_graph_evidence_request_without_cursor(value: &GraphExpandRequestV1) -> Vec<u8> {
     let mut bytes = Vec::new();
     frozen_read::encode_u32(&mut bytes, value.schema_version);
     match &value.seed {
@@ -1941,6 +2080,15 @@ pub(super) fn encode_graph_evidence_request(value: &GraphExpandRequestV1) -> Vec
     } else if let Some(epoch_ms) = value.as_of_epoch_ms {
         bytes.push(3);
         frozen_read::encode_i64(&mut bytes, epoch_ms);
+    }
+    bytes
+}
+
+pub(super) fn encode_graph_evidence_request(value: &GraphExpandRequestV1) -> Vec<u8> {
+    let mut bytes = encode_graph_evidence_request_without_cursor(value);
+    if let Some(cursor) = value.cursor.as_deref() {
+        bytes.push(5);
+        frozen_read::encode_string(&mut bytes, cursor);
     }
     bytes
 }

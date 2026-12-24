@@ -308,12 +308,18 @@ fn response_coherence_failures_report_the_first_exact_path() {
 }
 
 #[test]
-fn response_rejects_schema_nonfinite_scores_noncanonical_u64_and_incomplete() {
+fn response_rejects_schema_nonfinite_scores_noncanonical_u64_and_incoherent_incomplete() {
     let base = fixture()["response"].clone();
     for (path, invalid, reason, expected_path) in [
         (
             "/schemaVersion",
-            json!(2),
+            json!(1),
+            GraphExpansionErrorReasonV1::UnsupportedSchemaVersion,
+            "/schemaVersion",
+        ),
+        (
+            "/schemaVersion",
+            json!(3),
             GraphExpansionErrorReasonV1::UnsupportedSchemaVersion,
             "/schemaVersion",
         ),
@@ -324,7 +330,7 @@ fn response_rejects_schema_nonfinite_scores_noncanonical_u64_and_incomplete() {
             "/targets/0/writeCursor",
         ),
         ("/workUnits", json!(2), GraphExpansionErrorReasonV1::GraphCorrupt, "/workUnits"),
-        ("/complete", json!(false), GraphExpansionErrorReasonV1::GraphCorrupt, "/complete"),
+        ("/complete", json!(false), GraphExpansionErrorReasonV1::GraphCorrupt, "/truncationReason"),
         (
             "/seeds/0/seedOrdinal",
             json!(1),
@@ -338,6 +344,20 @@ fn response_rejects_schema_nonfinite_scores_noncanonical_u64_and_incomplete() {
         assert_eq!(error.reason, reason);
         assert_eq!(error.field_path, expected_path);
     }
+
+    // Valid incomplete responses with coherent truncationReason + nextCursor must decode.
+    let mut valid_incomplete = base.clone();
+    valid_incomplete["complete"] = json!(false);
+    valid_incomplete["truncationReason"] = json!("result_limit");
+    valid_incomplete["nextCursor"] = json!("fdbgc1.aa.bb.cc");
+    let decoded =
+        decode_graph_expand_result_v1(&serde_json::to_vec(&valid_incomplete).unwrap()).unwrap();
+    assert!(!decoded.complete);
+    assert_eq!(
+        decoded.truncation_reason,
+        Some(fathomdb_engine::GraphTruncationReasonV1::ResultLimit)
+    );
+    assert_eq!(decoded.next_cursor.as_deref(), Some("fdbgc1.aa.bb.cc"));
 
     let mut nonfinite: Value = base;
     nonfinite["seeds"][0]["queryScore"] = json!("NaN");

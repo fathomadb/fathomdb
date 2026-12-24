@@ -147,7 +147,7 @@ fn ordinary_graph_response_bytes_remain_literal_with_parallel_edges() {
 
     let bytes =
         encode_graph_expand_result_v1(&opened.engine.graph_expand(&request).unwrap()).unwrap();
-    assert_eq!(bytes, br#"{"schemaVersion":1,"seeds":[{"schemaVersion":1,"logicalId":"root","seedOrdinal":0,"queryScore":null}],"targets":[{"schemaVersion":1,"logicalId":"target","kind":"claim","body":"target","writeCursor":"2","origin":{"schemaVersion":1,"seedLogicalId":"root","seedOrdinal":0,"predecessorLogicalId":"root","targetLogicalId":"target","hopCount":1,"terminalEdgeKind":"supports","terminalDirection":"outgoing"}}],"complete":true,"workUnits":"2","degradationCodes":[],"explanation":null}"#);
+    assert_eq!(bytes, br#"{"schemaVersion":2,"seeds":[{"schemaVersion":1,"logicalId":"root","seedOrdinal":0,"queryScore":null}],"targets":[{"schemaVersion":1,"logicalId":"target","kind":"claim","body":"target","writeCursor":"2","origin":{"schemaVersion":1,"seedLogicalId":"root","seedOrdinal":0,"predecessorLogicalId":"root","targetLogicalId":"target","hopCount":1,"terminalEdgeKind":"supports","terminalDirection":"outgoing"}}],"complete":true,"truncationReason":null,"nextCursor":null,"workUnits":"2","degradationCodes":[],"explanation":null}"#);
 }
 
 #[test]
@@ -342,7 +342,12 @@ fn result_limit_selects_top_n_only_after_the_walk_is_complete() {
     let result = opened.engine.graph_expand(&request).unwrap();
     assert_eq!(target_ids(&result), ["z-hop1"], "hop count outranks lexical target ID");
     assert_eq!(result.work_units, 3, "traversal did not stop when one result was found");
-    assert!(result.complete);
+    assert!(!result.complete, "result_limit=1 with 2 eligible targets must be complete=false");
+    assert_eq!(
+        result.truncation_reason,
+        Some(fathomdb_engine::GraphTruncationReasonV1::ResultLimit)
+    );
+    assert!(result.next_cursor.is_some());
 }
 
 #[test]

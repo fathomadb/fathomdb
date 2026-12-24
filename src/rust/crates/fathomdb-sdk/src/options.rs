@@ -376,16 +376,18 @@ impl Default for ListOptions {
     }
 }
 
-/// `graph::neighbors` options; `direction` defaults to `Both`.
+/// `graph::neighbors` options; `direction` defaults to `Both`, `limit` defaults to `None` (50), `cursor` defaults to `None`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NeighborsOptions {
     pub direction: TraversalDirection,
     pub view: Option<ReadView>,
+    pub limit: Option<usize>,
+    pub cursor: Option<String>,
 }
 
 impl Default for NeighborsOptions {
     fn default() -> Self {
-        Self { direction: TraversalDirection::Both, view: None }
+        Self { direction: TraversalDirection::Both, view: None, limit: None, cursor: None }
     }
 }
 

@@ -215,8 +215,9 @@ fn r_ex_2_graph_traversal_excludes_pending_neighbor() {
     .unwrap();
     e1.write(&[pending_node("doc", "neighbor node", "nbr", "quarantine")]).unwrap();
     let neighbors: Vec<String> = e1
-        .graph_neighbors("root", 1, TraversalDirection::Outgoing, &ReadView::default())
+        .graph_neighbors("root", 1, TraversalDirection::Outgoing, &ReadView::default(), None, None)
         .unwrap()
+        .nodes
         .into_iter()
         .map(|n| n.logical_id)
         .collect();
@@ -246,8 +247,9 @@ fn r_ex_2_graph_traversal_excludes_pending_neighbor() {
     }])
     .unwrap();
     let neighbors2: Vec<String> = e2
-        .graph_neighbors("root", 1, TraversalDirection::Outgoing, &ReadView::default())
+        .graph_neighbors("root", 1, TraversalDirection::Outgoing, &ReadView::default(), None, None)
         .unwrap()
+        .nodes
         .into_iter()
         .map(|n| n.logical_id)
         .collect();

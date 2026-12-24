@@ -1150,8 +1150,9 @@ fn barrier_hides_derived_nodes_from_expansion_and_property_search() {
         .all(|node| node.logical_id != "derived"));
     assert!(opened
         .engine
-        .graph_neighbors("root", 1, TraversalDirection::Both, &relaxed)
+        .graph_neighbors("root", 1, TraversalDirection::Both, &relaxed, None, None)
         .unwrap()
+        .nodes
         .iter()
         .all(|node| node.logical_id != "derived"));
     let expanded = opened.engine.search_expand("root needle", None, 1, None).unwrap();

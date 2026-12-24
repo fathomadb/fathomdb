@@ -230,7 +230,7 @@ fn parse_property_predicates(
         };
         let v = obj.get("value").ok_or_else(|| format!("{field}[{i}].value missing"))?;
         let prop_val = parse_property_value(v, &format!("{field}[{i}].value"))?;
-        out.push(PropertyPredicate { key, op, value: prop_val });
+        out.push(PropertyPredicate::Compare { key, op, value: prop_val });
     }
     Ok(out)
 }
@@ -1481,7 +1481,11 @@ fn execute_shared_op_on_engine(
         "graph.neighbors" => {
             let depth = parse_neutral_u64(&args["depth"], "arguments.depth")
                 .map_err(|m| DriverError::protocol(&m))? as u32;
-            let opts = NeighborsOptions { direction: TraversalDirection::Both, view: Some(view) };
+            let opts = NeighborsOptions {
+                direction: TraversalDirection::Both,
+                view: Some(view),
+                ..NeighborsOptions::default()
+            };
             for _ in 0..warmup_count {
                 graph::neighbors(engine, &query.text, depth, opts.clone())
                     .map_err(|e| DriverError::sdk(&e))?;
@@ -1490,7 +1494,8 @@ fn execute_shared_op_on_engine(
             let res = graph::neighbors(engine, &query.text, depth, opts)
                 .map_err(|e| DriverError::sdk(&e))?;
             let elapsed_ns = start.elapsed().as_nanos();
-            let ids: Vec<String> = res.into_iter().map(|n| format!("l:{}", n.logical_id)).collect();
+            let ids: Vec<String> =
+                res.nodes.into_iter().map(|n| format!("l:{}", n.logical_id)).collect();
             Ok(json!({"query_id": query.id, "elapsed_ns": elapsed_ns, "ids": ids}))
         }
         "engine.freeze_read_context" => {

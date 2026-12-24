@@ -6,6 +6,46 @@ use crate::properties::{PropertyMap, PropertyPredicate};
 use crate::search_types::{StructuralDependencyStateV1, StructuralLifecycleStateV1};
 
 pub(crate) const SCHEMA_VERSION: u32 = 1;
+pub(crate) const RESULT_SCHEMA_VERSION: u32 = 2;
+
+/// Closed machine-readable truncation reason for bounded graph traversal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GraphTruncationReasonV1 {
+    /// Page `limit` / `result_limit` stopped output; `next_cursor` is present when supported.
+    ResultLimit,
+    /// Work-unit ceiling prevented completion; `next_cursor` is `None`.
+    WorkLimit,
+    /// Inner recursive CTE ceiling (`cte_cap = 2500`) saturated; `next_cursor` is `None`.
+    CteCap,
+}
+
+impl GraphTruncationReasonV1 {
+    /// Stable lower-snake-case wire spelling.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ResultLimit => "result_limit",
+            Self::WorkLimit => "work_limit",
+            Self::CteCap => "cte_cap",
+        }
+    }
+}
+
+/// Bounded paginated result from [`crate::Engine::graph_neighbors`].
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct GraphNeighborsPageV1 {
+    /// Wire schema version. Always `1`.
+    pub schema_version: u32,
+    /// Reachable nodes ordered strictly by `(min_depth ASC, logical_id ASC, scope ASC)`.
+    pub nodes: Vec<crate::read::NodeRecord>,
+    /// `true` iff no result limit or inner CTE bound truncated traversal.
+    pub complete: bool,
+    /// Closed truncation reason; `None` iff `complete == true`.
+    pub truncation_reason: Option<GraphTruncationReasonV1>,
+    /// Opaque authenticated `fdbgc1.` cursor; `Some` iff `truncation_reason == Some(ResultLimit)`.
+    pub next_cursor: Option<String>,
+}
 
 /// The source from which graph-expansion seeds were resolved.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -115,6 +155,8 @@ pub struct GraphExpandRequestV1 {
     pub as_of_write_cursor: Option<u64>,
     /// Optional knowledge-time upper bound by commit timestamp in epoch milliseconds (mutually exclusive with `as_of_write_cursor`).
     pub as_of_epoch_ms: Option<i64>,
+    /// Optional opaque `fdbgc1.` keyset pagination cursor from a preceding truncated page.
+    pub cursor: Option<String>,
 }
 
 impl GraphExpandRequestV1 {
@@ -145,6 +187,7 @@ impl GraphExpandRequestV1 {
             include_evidence: false,
             as_of_write_cursor: None,
             as_of_epoch_ms: None,
+            cursor: None,
         }
     }
 
@@ -201,6 +244,13 @@ impl GraphExpandRequestV1 {
     #[must_use]
     pub fn with_as_of_epoch_ms(mut self, epoch_ms: i64) -> Self {
         self.as_of_epoch_ms = Some(epoch_ms);
+        self
+    }
+
+    /// Resume a bounded graph expansion strictly after the given opaque `fdbgc1.` cursor.
+    #[must_use]
+    pub fn with_cursor(mut self, cursor: String) -> Self {
+        self.cursor = Some(cursor);
         self
     }
 }
@@ -271,7 +321,7 @@ pub struct GraphExpansionExplanationV1 {
     pub per_target: Vec<GraphTargetExplanationV1>,
 }
 
-/// Complete, deterministic one-page graph-expansion result.
+/// Bounded, deterministic graph-expansion result (root wire `schemaVersion = 2`).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct GraphExpandResultV1 {
@@ -279,6 +329,8 @@ pub struct GraphExpandResultV1 {
     pub seeds: Vec<ResolvedGraphSeedV1>,
     pub targets: Vec<GraphTargetV1>,
     pub complete: bool,
+    pub truncation_reason: Option<GraphTruncationReasonV1>,
+    pub next_cursor: Option<String>,
     pub work_units: u64,
     pub degradation_codes: Vec<GraphExpansionDegradationCodeV1>,
     pub explanation: Option<GraphExpansionExplanationV1>,

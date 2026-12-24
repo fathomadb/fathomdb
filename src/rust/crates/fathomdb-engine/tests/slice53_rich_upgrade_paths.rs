@@ -2394,8 +2394,9 @@ fn verify_upgraded_rich_store(db: &Path, exp: &EnrichedExpectations, use_custom_
 
     // 4. Multi-hop graph traversal (`hop:a -> hop:b -> hop:c`) in default scope.
     let hops = engine
-        .graph_neighbors("hop:a", 2, TraversalDirection::Outgoing, &ReadView::default())
-        .unwrap();
+        .graph_neighbors("hop:a", 2, TraversalDirection::Outgoing, &ReadView::default(), None, None)
+        .unwrap()
+        .nodes;
     let hop_ids: BTreeSet<String> = hops.into_iter().map(|n| n.logical_id).collect();
     assert!(hop_ids.contains("hop:b"), "expected hop:b in 2-hop outgoing traversal: {hop_ids:?}");
     assert!(hop_ids.contains("hop:c"), "expected hop:c in 2-hop outgoing traversal: {hop_ids:?}");
@@ -2484,8 +2485,16 @@ fn verify_upgraded_rich_store(db: &Path, exp: &EnrichedExpectations, use_custom_
         assert!(beta.read_get("chain:doc-1", &ReadView::default()).unwrap().is_none());
 
         let beta_hops = beta
-            .graph_neighbors("beta:a", 2, TraversalDirection::Outgoing, &ReadView::default())
-            .unwrap();
+            .graph_neighbors(
+                "beta:a",
+                2,
+                TraversalDirection::Outgoing,
+                &ReadView::default(),
+                None,
+                None,
+            )
+            .unwrap()
+            .nodes;
         let beta_hop_ids: BTreeSet<String> = beta_hops.into_iter().map(|n| n.logical_id).collect();
         assert_eq!(beta_hop_ids, BTreeSet::from(["beta:b".to_string()]));
 

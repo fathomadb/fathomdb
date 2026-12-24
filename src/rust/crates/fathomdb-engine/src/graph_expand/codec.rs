@@ -10,12 +10,13 @@ use crate::search_types::{StructuralDependencyStateV1, StructuralLifecycleStateV
 use crate::temporal::ReadView;
 use serde::Serialize;
 
+use super::cursor::GRAPH_CURSOR_MAX_BYTES;
 use super::types::{
     GraphExpandRequestV1, GraphExpandResultV1, GraphExpansionDegradationCodeV1,
     GraphExpansionErrorReasonV1, GraphExpansionErrorV1, GraphExpansionExplanationV1, GraphOriginV1,
     GraphProjectionOriginV1, GraphProjectionReadinessV1, GraphReadContextV1, GraphReadModeV1,
-    GraphSeedSourceV1, GraphSeedV1, GraphTargetExplanationV1, GraphTargetV1, ResolvedGraphSeedV1,
-    TraversalDirection,
+    GraphSeedSourceV1, GraphSeedV1, GraphTargetExplanationV1, GraphTargetV1,
+    GraphTruncationReasonV1, ResolvedGraphSeedV1, TraversalDirection, RESULT_SCHEMA_VERSION,
 };
 
 fn is_false(value: &bool) -> bool {
@@ -145,6 +146,8 @@ struct RequestWire<'a> {
     as_of_write_cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     as_of_epoch_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor: Option<&'a str>,
 }
 
 fn encode_property_predicate_node<'a>(
@@ -420,6 +423,7 @@ pub fn encode_graph_expand_request_v1(
         include_evidence: value.include_evidence,
         as_of_write_cursor: value.as_of_write_cursor.map(|cursor| cursor.to_string()),
         as_of_epoch_ms: value.as_of_epoch_ms,
+        cursor: value.cursor.as_deref(),
     })
     .map_err(|_| GraphExpansionErrorV1::new(GraphExpansionErrorReasonV1::GraphCorrupt, ""))
 }
@@ -695,6 +699,7 @@ pub fn decode_graph_expand_request_v1(
             "includeEvidence",
             "asOfWriteCursor",
             "asOfEpochMs",
+            "cursor",
         ],
         "",
     )?;
@@ -1009,6 +1014,14 @@ pub fn decode_graph_expand_request_v1(
             "/asOfEpochMs",
         ));
     }
+    let cursor = root
+        .get("cursor")
+        .map(|value| {
+            value.as_str().map(str::to_string).ok_or_else(|| {
+                request_error(GraphExpansionErrorReasonV1::GraphContextInvalid, "/cursor")
+            })
+        })
+        .transpose()?;
     let mut request = GraphExpandRequestV1::new(
         seed,
         direction,
@@ -1025,6 +1038,7 @@ pub fn decode_graph_expand_request_v1(
     .with_evidence(include_evidence);
     request.as_of_write_cursor = as_of_write_cursor;
     request.as_of_epoch_ms = as_of_epoch_ms;
+    request.cursor = cursor;
     Ok(request)
 }
 
@@ -1165,6 +1179,8 @@ struct ResultWire<'a> {
     seeds: Vec<ResolvedSeedWire<'a>>,
     targets: Vec<TargetWire<'a>>,
     complete: bool,
+    truncation_reason: Option<&'static str>,
+    next_cursor: Option<&'a str>,
     work_units: String,
     degradation_codes: Vec<&'static str>,
     explanation: Option<ExplanationWire<'a>>,
@@ -1279,6 +1295,8 @@ pub fn encode_graph_expand_result_v1(
             .collect(),
         targets,
         complete: value.complete,
+        truncation_reason: value.truncation_reason.map(GraphTruncationReasonV1::as_str),
+        next_cursor: value.next_cursor.as_deref(),
         work_units: value.work_units.to_string(),
         degradation_codes: value.degradation_codes.iter().copied().map(degradation_str).collect(),
         explanation,
@@ -1336,6 +1354,18 @@ fn response_closed(
             GraphExpansionErrorReasonV1::GraphCorrupt,
             format!("{base}/{escaped}"),
         ));
+    }
+    Ok(())
+}
+
+fn result_schema(
+    object: &serde_json::Map<String, serde_json::Value>,
+    path: &str,
+) -> Result<(), GraphExpansionErrorV1> {
+    if object.get("schemaVersion").and_then(serde_json::Value::as_u64)
+        != Some(u64::from(RESULT_SCHEMA_VERSION))
+    {
+        return Err(response_error(GraphExpansionErrorReasonV1::UnsupportedSchemaVersion, path));
     }
     Ok(())
 }
@@ -1528,14 +1558,48 @@ fn parse_dependency(
 }
 
 fn validate_response_coherence(value: &GraphExpandResultV1) -> Result<(), GraphExpansionErrorV1> {
-    if value.schema_version != 1 {
+    if value.schema_version != RESULT_SCHEMA_VERSION {
         return Err(response_error(
             GraphExpansionErrorReasonV1::UnsupportedSchemaVersion,
             "/schemaVersion",
         ));
     }
-    if !value.complete {
-        return Err(response_error(GraphExpansionErrorReasonV1::GraphCorrupt, "/complete"));
+    if value.complete {
+        if value.truncation_reason.is_some() {
+            return Err(response_error(
+                GraphExpansionErrorReasonV1::GraphCorrupt,
+                "/truncationReason",
+            ));
+        }
+        if value.next_cursor.is_some() {
+            return Err(response_error(GraphExpansionErrorReasonV1::GraphCorrupt, "/nextCursor"));
+        }
+    } else {
+        match value.truncation_reason {
+            None => {
+                return Err(response_error(
+                    GraphExpansionErrorReasonV1::GraphCorrupt,
+                    "/truncationReason",
+                ));
+            }
+            Some(GraphTruncationReasonV1::ResultLimit) => match value.next_cursor.as_deref() {
+                Some(cursor) if !cursor.is_empty() && cursor.len() <= GRAPH_CURSOR_MAX_BYTES => {}
+                _ => {
+                    return Err(response_error(
+                        GraphExpansionErrorReasonV1::GraphCorrupt,
+                        "/nextCursor",
+                    ));
+                }
+            },
+            Some(GraphTruncationReasonV1::WorkLimit | GraphTruncationReasonV1::CteCap) => {
+                if value.next_cursor.is_some() {
+                    return Err(response_error(
+                        GraphExpansionErrorReasonV1::GraphCorrupt,
+                        "/nextCursor",
+                    ));
+                }
+            }
+        }
     }
     for (index, seed) in value.seeds.iter().enumerate() {
         if seed.schema_version != 1 {
@@ -1629,7 +1693,7 @@ pub fn decode_graph_expand_result_v1(
     let value: serde_json::Value = serde_json::from_slice(bytes)
         .map_err(|_| response_error(GraphExpansionErrorReasonV1::GraphCorrupt, ""))?;
     let root = response_object(&value, "")?;
-    response_schema(root, "/schemaVersion")?;
+    result_schema(root, "/schemaVersion")?;
     let seed_values = response_required(root, "seeds", "/seeds")?
         .as_array()
         .ok_or_else(|| response_error(GraphExpansionErrorReasonV1::GraphCorrupt, "/seeds"))?;
@@ -1702,6 +1766,34 @@ pub fn decode_graph_expand_result_v1(
     let complete = response_required(root, "complete", "/complete")?
         .as_bool()
         .ok_or_else(|| response_error(GraphExpansionErrorReasonV1::GraphCorrupt, "/complete"))?;
+    let truncation_reason_value = response_required(root, "truncationReason", "/truncationReason")?;
+    let truncation_reason = if truncation_reason_value.is_null() {
+        None
+    } else {
+        match truncation_reason_value.as_str() {
+            Some("result_limit") => Some(GraphTruncationReasonV1::ResultLimit),
+            Some("work_limit") => Some(GraphTruncationReasonV1::WorkLimit),
+            Some("cte_cap") => Some(GraphTruncationReasonV1::CteCap),
+            _ => {
+                return Err(response_error(
+                    GraphExpansionErrorReasonV1::GraphCorrupt,
+                    "/truncationReason",
+                ));
+            }
+        }
+    };
+    let next_cursor_value = response_required(root, "nextCursor", "/nextCursor")?;
+    let next_cursor = if next_cursor_value.is_null() {
+        None
+    } else {
+        let cursor = next_cursor_value.as_str().ok_or_else(|| {
+            response_error(GraphExpansionErrorReasonV1::GraphCorrupt, "/nextCursor")
+        })?;
+        if cursor.is_empty() || cursor.len() > GRAPH_CURSOR_MAX_BYTES {
+            return Err(response_error(GraphExpansionErrorReasonV1::GraphCorrupt, "/nextCursor"));
+        }
+        Some(cursor.to_string())
+    };
     let work_units =
         response_u64(response_required(root, "workUnits", "/workUnits")?, "/workUnits")?;
     let degradation_codes = parse_degradations(
@@ -1870,10 +1962,12 @@ pub fn decode_graph_expand_result_v1(
         }
     };
     let result = GraphExpandResultV1 {
-        schema_version: 1,
+        schema_version: RESULT_SCHEMA_VERSION,
         seeds,
         targets,
         complete,
+        truncation_reason,
+        next_cursor,
         work_units,
         degradation_codes,
         explanation,

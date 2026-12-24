@@ -62,7 +62,7 @@ fn isolated_process_rss_captures_live_peak_for_small_exact_work_and_unrelated_co
         assert!(sample.retained_edge_batch_rows <= sample.work_units);
         assert!(sample.frontier_states <= sample.work_units.saturating_add(1));
         assert!(sample.visited_states <= sample.work_units.saturating_add(1));
-        assert!(sample.candidate_targets <= 1);
+        assert!(sample.candidate_targets <= 2);
     }
     assert_eq!(
         (

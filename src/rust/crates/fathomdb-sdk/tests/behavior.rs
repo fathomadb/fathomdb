@@ -267,15 +267,16 @@ fn graph_namespace_traverses_edges() {
     seed(&engine);
 
     let both = graph::neighbors(&engine, "note:1", 1, NeighborsOptions::default()).expect("both");
-    assert!(both.iter().any(|n| n.logical_id == "note:2"));
+    assert!(both.complete);
+    assert!(both.nodes.iter().any(|n| n.logical_id == "note:2"));
     let incoming = graph::neighbors(
         &engine,
         "note:1",
         1,
-        NeighborsOptions { direction: TraversalDirection::Incoming, view: None },
+        NeighborsOptions { direction: TraversalDirection::Incoming, ..NeighborsOptions::default() },
     )
     .expect("incoming");
-    assert!(incoming.iter().all(|n| n.logical_id != "note:2"));
+    assert!(incoming.nodes.iter().all(|n| n.logical_id != "note:2"));
 
     let expanded = graph::search_expand(&engine, "alpha", 1, None, SearchExpandOptions::default())
         .expect("expand");

@@ -195,8 +195,10 @@ fn r_20_rv_default_view_is_unchanged_on_all_five_verbs() {
     assert_eq!(bodies(&filtered), expected_visible, "default read_list_filter must match too");
 
     // graph_neighbors — A→C, both current+active.
-    let neighbors =
-        engine.graph_neighbors("A", 1, TraversalDirection::Outgoing, &strict()).unwrap();
+    let neighbors = engine
+        .graph_neighbors("A", 1, TraversalDirection::Outgoing, &strict(), None, None)
+        .unwrap()
+        .nodes;
     assert_eq!(
         bodies(&neighbors),
         vec!["gamma".to_string()],
@@ -343,11 +345,19 @@ fn r_20_rv_graph_neighbors_view_applies_at_the_anchor_in_every_direction() {
         [TraversalDirection::Outgoing, TraversalDirection::Incoming, TraversalDirection::Both]
     {
         assert!(
-            engine.graph_neighbors("R", 2, direction, &strict()).unwrap().is_empty(),
+            engine
+                .graph_neighbors("R", 2, direction, &strict(), None, None)
+                .unwrap()
+                .nodes
+                .is_empty(),
             "{direction:?}: a non-active root must not resolve in the strict view"
         );
         assert!(
-            !engine.graph_neighbors("R", 2, direction, &with_inactive()).unwrap().is_empty(),
+            !engine
+                .graph_neighbors("R", 2, direction, &with_inactive(), None, None)
+                .unwrap()
+                .nodes
+                .is_empty(),
             "{direction:?}: include_inactive must reach the BFS ANCHOR — if this passes for \
              Outgoing but not here, the relax flag is not uniform across directions"
         );
@@ -376,8 +386,9 @@ fn r_20_rv_graph_neighbors_view_applies_at_the_recursive_join() {
     engine.drain(5_000).expect("drain");
 
     let strict_hops = engine
-        .graph_neighbors("R", 3, TraversalDirection::Outgoing, &strict())
-        .expect("strict traversal");
+        .graph_neighbors("R", 3, TraversalDirection::Outgoing, &strict(), None, None)
+        .expect("strict traversal")
+        .nodes;
     assert!(
         strict_hops.is_empty(),
         "strict view: a non-active intermediate blocks the frontier, so neither D nor E is \
@@ -386,8 +397,9 @@ fn r_20_rv_graph_neighbors_view_applies_at_the_recursive_join() {
     );
 
     let relaxed_hops = engine
-        .graph_neighbors("R", 3, TraversalDirection::Outgoing, &with_inactive())
-        .expect("relaxed traversal");
+        .graph_neighbors("R", 3, TraversalDirection::Outgoing, &with_inactive(), None, None)
+        .expect("relaxed traversal")
+        .nodes;
     assert_eq!(
         bodies(&relaxed_hops),
         vec!["far".to_string(), "middle".to_string()],
@@ -416,15 +428,21 @@ fn r_20_rv_graph_neighbors_view_applies_at_the_final_projection() {
     engine.drain(5_000).expect("drain");
 
     assert_eq!(
-        bodies(&engine.graph_neighbors("R", 3, TraversalDirection::Outgoing, &strict()).unwrap()),
+        bodies(
+            &engine
+                .graph_neighbors("R", 3, TraversalDirection::Outgoing, &strict(), None, None)
+                .unwrap()
+                .nodes
+        ),
         vec!["middle".to_string()],
         "strict view: the non-active far node must be excluded by the final projection"
     );
     assert_eq!(
         bodies(
             &engine
-                .graph_neighbors("R", 3, TraversalDirection::Outgoing, &with_inactive())
+                .graph_neighbors("R", 3, TraversalDirection::Outgoing, &with_inactive(), None, None)
                 .unwrap()
+                .nodes
         ),
         vec!["far".to_string(), "middle".to_string()],
         "include_inactive must apply at the FINAL PROJECTION"
@@ -464,7 +482,7 @@ fn r_20_rv_graph_neighbors_matrix_over_all_directions_and_views() {
     ];
 
     for (direction, view, expected) in cases {
-        let got = ids(&engine.graph_neighbors("R", 1, direction, &view).unwrap());
+        let got = ids(&engine.graph_neighbors("R", 1, direction, &view, None, None).unwrap().nodes);
         let mut want: Vec<String> = expected.iter().map(|s| s.to_string()).collect();
         want.sort();
         assert_eq!(got, want, "graph_neighbors matrix cell ({direction:?}, {view:?})");

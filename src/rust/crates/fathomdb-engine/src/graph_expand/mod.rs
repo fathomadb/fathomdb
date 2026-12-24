@@ -1,4 +1,5 @@
 mod codec;
+mod cursor;
 pub(crate) mod execution;
 mod traversal;
 mod types;
@@ -7,6 +8,7 @@ pub use codec::{
     decode_graph_expand_request_v1, decode_graph_expand_result_v1, encode_graph_expand_request_v1,
     encode_graph_expand_result_v1,
 };
+pub(crate) use cursor::GRAPH_CURSOR_MAX_BYTES;
 #[cfg(test)]
 pub(super) use execution::read_graph_expand_in_tx;
 pub(super) use execution::read_graph_expand_with_stop_words_in_tx;
@@ -18,21 +20,21 @@ pub use execution::{
 };
 #[cfg(any(test, feature = "test-hooks"))]
 pub(super) use traversal::explain_graph_neighbors_in_tx;
-pub(crate) use traversal::SearchExpandHandlerError;
 pub use traversal::SearchExpandResult;
 pub(super) use traversal::{
     crossed_boundary_since_in_tx, graph_neighbors_in_tx, search_expand_in_tx,
     search_expand_on_snapshot,
 };
+pub(crate) use traversal::{SearchExpandHandlerError, MAX_NEIGHBORS_LIMIT};
 #[cfg(feature = "test-hooks")]
 pub use types::graph_expansion_degradation_codes_for_test;
 pub(crate) use types::SCHEMA_VERSION;
 pub use types::{
     GraphExpandRequestV1, GraphExpandResultV1, GraphExpansionDegradationCodeV1,
-    GraphExpansionErrorReasonV1, GraphExpansionErrorV1, GraphExpansionExplanationV1, GraphOriginV1,
-    GraphProjectionOriginV1, GraphProjectionReadinessV1, GraphReadContextV1, GraphReadModeV1,
-    GraphSeedSourceV1, GraphSeedV1, GraphTargetExplanationV1, GraphTargetV1, ResolvedGraphSeedV1,
-    TraversalDirection,
+    GraphExpansionErrorReasonV1, GraphExpansionErrorV1, GraphExpansionExplanationV1,
+    GraphNeighborsPageV1, GraphOriginV1, GraphProjectionOriginV1, GraphProjectionReadinessV1,
+    GraphReadContextV1, GraphReadModeV1, GraphSeedSourceV1, GraphSeedV1, GraphTargetExplanationV1,
+    GraphTargetV1, GraphTruncationReasonV1, ResolvedGraphSeedV1, TraversalDirection,
 };
 
 #[cfg(test)]
@@ -191,6 +193,53 @@ mod graph_evidence_request_tests {
         // All distinct combinations produce distinct byte sequences (no collision across tags or values).
         let all =
             [base_bytes, b_pred, b_cursor, b_cursor_zero, b_epoch, b_pred_cursor, b_pred_epoch];
+        for i in 0..all.len() {
+            for j in (i + 1)..all.len() {
+                assert_ne!(all[i], all[j], "collision between encoding {i} and {j}");
+            }
+        }
+    }
+
+    #[test]
+    fn graph_request_commitment_input_binds_cursor_with_tag_5_prefix_free() {
+        let base = request("tok");
+        let base_bytes = encode_graph_evidence_request(&base);
+
+        let with_page_cursor = base.clone().with_cursor("fdbgc1.aa.bb.cc".into());
+        let with_other_page_cursor = base.clone().with_cursor("fdbgc1.dd.ee.ff".into());
+        let with_as_of_and_page_cursor =
+            base.clone().with_as_of_write_cursor(42).with_cursor("fdbgc1.aa.bb.cc".into());
+        let with_f3_and_page_cursor = base
+            .clone()
+            .with_edge_predicates(vec![PropertyPredicate::In {
+                key: "w".into(),
+                values: vec![PropertyValue::Int(1)],
+            }])
+            .with_cursor("fdbgc1.aa.bb.cc".into());
+
+        let b_page = encode_graph_evidence_request(&with_page_cursor);
+        let b_page_other = encode_graph_evidence_request(&with_other_page_cursor);
+        let b_as_of_page = encode_graph_evidence_request(&with_as_of_and_page_cursor);
+        let b_f3_page = encode_graph_evidence_request(&with_f3_and_page_cursor);
+
+        // Tag 5 follows base bytes when cursor is set; omitted when cursor is None.
+        assert!(b_page.starts_with(&base_bytes));
+        assert_eq!(b_page[base_bytes.len()], 5);
+        assert_ne!(b_page, b_page_other);
+
+        // Tag 5 composes cleanly after tag 2 (as_of_write_cursor) and tag 4 (F3 predicates).
+        let b_as_of_only = encode_graph_evidence_request(&base.clone().with_as_of_write_cursor(42));
+        assert!(b_as_of_page.starts_with(&b_as_of_only));
+        assert_eq!(b_as_of_page[b_as_of_only.len()], 5);
+
+        let b_f3_only = encode_graph_evidence_request(&base.clone().with_edge_predicates(vec![
+            PropertyPredicate::In { key: "w".into(), values: vec![PropertyValue::Int(1)] },
+        ]));
+        assert!(b_f3_page.starts_with(&b_f3_only));
+        assert_eq!(b_f3_page[b_f3_only.len()], 5);
+
+        let all =
+            [base_bytes, b_page, b_page_other, b_as_of_only, b_as_of_page, b_f3_only, b_f3_page];
         for i in 0..all.len() {
             for j in (i + 1)..all.len() {
                 assert_ne!(all[i], all[j], "collision between encoding {i} and {j}");

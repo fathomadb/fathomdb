@@ -25,6 +25,7 @@ mod tests;
 mod witness;
 
 pub use codec::encode_resolved_graph_evidence_v1;
+pub(crate) use codec::random_nonce;
 pub(crate) use graph::{
     graph_evidence_authority, graph_request_commitment, mint_graph_evidence_reference,
     preflight_graph_evidence, resolve_graph_evidence, GraphEvidenceAuthority,

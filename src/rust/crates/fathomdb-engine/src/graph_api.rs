@@ -28,13 +28,14 @@ use crate::graph_expand::execution::{
     GRAPH_EXPAND_RSS_SAMPLE_SEQUENCE, GRAPH_EXPAND_SQL_STATEMENTS,
 };
 use crate::graph_expand::{
-    GraphExpandRequestV1, GraphExpandResultV1, GraphExpansionErrorReasonV1, GraphReadContextV1,
-    TraversalDirection, SCHEMA_VERSION,
+    GraphExpandRequestV1, GraphExpandResultV1, GraphExpansionErrorReasonV1, GraphNeighborsPageV1,
+    GraphReadContextV1, TraversalDirection, GRAPH_CURSOR_MAX_BYTES, MAX_NEIGHBORS_LIMIT,
+    SCHEMA_VERSION,
 };
+use crate::pagination::{PageError, PageErrorReason};
 use crate::projection_generation::ProjectionRuntimeStateV1;
 #[cfg(feature = "test-hooks")]
 use crate::projection_generation::{ProjectionGenerationOriginV1, ProjectionReadinessV1};
-use crate::read::NodeRecord;
 use crate::reader_pool::ReaderRequest;
 use crate::temporal::{BoundaryCrossing, ReadView};
 use crate::Engine;
@@ -698,28 +699,47 @@ impl Engine {
 }
 
 impl Engine {
-    /// Slice 20 (G5) — `read.neighbors`: bounded BFS from `root_logical_id`
-    /// over `canonical_edges`. Returns nodes reachable within `depth` hops
-    /// (`1..=3`) in the given `direction`, excluding the root itself.
+    /// Slice 20 (G5) / Slice 50 (1F) — `graph.neighbors`: bounded paginated traversal
+    /// from `root_logical_id` over `canonical_edges`. Returns nodes reachable within
+    /// `depth` hops (`1..=3`) in the given `direction`, excluding the root itself,
+    /// ordered deterministically by `(min_depth ASC, logical_id ASC, scope ASC)`.
     ///
-    /// Hard cap: 50 results (engine-enforced `LIMIT 50`).
-    /// Traversal filter: `superseded_at IS NULL AND (t_invalid IS NULL OR t_invalid > now)`.
-    ///
-    /// Returns `Err(EngineError::InvalidArgument)` for `depth > 3`.
-    /// Returns `Ok(vec![])` for an unknown/superseded root.
-    /// Reads ride the `ReaderWorkerPool` DEFERRED-tx path.
+    /// - `limit`: optional page size in `1..=250` (defaults to `50`).
+    /// - `cursor`: optional opaque `fdbgc1.` cursor returned by a preceding page.
+    /// - `depth = 1` uses an indexed direct keyset query (no `cte_cap = 2500` ceiling).
+    /// - `depth = 2..=3` uses a recursive BFS CTE with `cte_cap = 2500` saturation detection.
+    /// - Reads ride the `ReaderWorkerPool` DEFERRED-tx path (`open_readonly`-compatible).
     pub fn graph_neighbors(
         &self,
         root_logical_id: &str,
         depth: u32,
         direction: TraversalDirection,
         view: &ReadView,
-    ) -> Result<Vec<NodeRecord>, EngineError> {
+        limit: Option<usize>,
+        cursor: Option<&str>,
+    ) -> Result<GraphNeighborsPageV1, EngineError> {
         let _operation = self.ensure_open()?;
         if depth == 0 || depth > 3 {
             return Err(EngineError::InvalidArgument {
                 msg: format!("traversal depth {depth} is out of range; must be 1, 2, or 3"),
             });
+        }
+        if let Some(lim) = limit {
+            if lim == 0 || lim > MAX_NEIGHBORS_LIMIT {
+                return Err(EngineError::InvalidArgument {
+                    msg: format!(
+                        "neighbors limit {lim} is out of range; must be between 1 and {MAX_NEIGHBORS_LIMIT}"
+                    ),
+                });
+            }
+        }
+        if let Some(raw_cursor) = cursor {
+            if raw_cursor.len() > GRAPH_CURSOR_MAX_BYTES {
+                return Err(PageError::new(PageErrorReason::CursorTooLarge, "/cursor").into());
+            }
+            if raw_cursor.is_empty() {
+                return Err(PageError::new(PageErrorReason::CursorMalformed, "/cursor").into());
+            }
         }
         let (response_tx, response_rx) = mpsc::sync_channel(1);
         let request = ReaderRequest::graph_neighbors(
@@ -727,18 +747,14 @@ impl Engine {
             depth,
             direction,
             *view,
+            limit,
+            cursor.map(str::to_string),
             response_tx,
         );
         if self.reader_pool.dispatch(request).is_err() {
             return Err(EngineError::Closing);
         }
-        match response_rx.recv().map_err(|_| EngineError::Storage)? {
-            Ok(nodes) => Ok(nodes),
-            Err(err) => {
-                self.emit_sqlite_internal_error(&err);
-                Err(EngineError::Storage)
-            }
-        }
+        response_rx.recv().map_err(|_| EngineError::Storage)?
     }
 
     /// 0.8.20 Slice 10b (R-20-NV) — the **validity-boundary hook**: which nodes

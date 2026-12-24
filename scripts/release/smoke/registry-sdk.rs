@@ -3,8 +3,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fathomdb_sdk::{
-    read, Engine, EngineError, ErrorCategory, ErrorKind, InitialState, OpenOptions, PreparedWrite,
-    PropertyComparisonOp, PropertyPredicate, PropertyValue, SourceId, WalReplicationMode,
+    graph, read, Engine, EngineError, ErrorCategory, ErrorKind, GraphExpandRequestV1,
+    GraphReadContextV1, GraphSeedV1, GraphTruncationReasonV1, IdSpace, InitialState,
+    NeighborsOptions, OpenOptions, PreparedWrite, PropertyComparisonOp, PropertyPredicate,
+    PropertyValue, ReadContextV1, ReadView, SearchFilter, SourceId, TraversalDirection,
+    WalReplicationMode,
 };
 
 const RECORD_ID: &str = "registry-smoke:record";
@@ -50,6 +53,110 @@ fn verify_day2_ops(engine: &Engine, store_path: &Path) -> fathomdb_sdk::Result<(
     let compact = engine.compact(64)?;
     assert_eq!(compact.auto_vacuum_mode, "incremental");
     assert!(compact.page_count_after <= compact.page_count_before);
+    Ok(())
+}
+
+fn verify_graph_pagination(engine: &Engine, seed_graph: bool) -> fathomdb_sdk::Result<()> {
+    const ROOT: &str = "registry-smoke:graph-root";
+    const COUNT: usize = 55;
+    if seed_graph {
+        let src = SourceId::new("smoke:graph-pagination")?;
+        let mut writes = Vec::with_capacity(COUNT * 2 + 1);
+        writes.push(PreparedWrite::Node {
+            kind: "doc".to_owned(),
+            body: "graph pagination smoke root".to_owned(),
+            source_id: src.clone(),
+            logical_id: Some(ROOT.to_owned()),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+        });
+        for i in 0..COUNT {
+            let id = format!("registry-smoke:nbr-{i:03}");
+            writes.push(PreparedWrite::Node {
+                kind: "doc".to_owned(),
+                body: format!("graph pagination neighbor {i}"),
+                source_id: src.clone(),
+                logical_id: Some(id.clone()),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: None,
+            });
+            writes.push(PreparedWrite::Edge {
+                kind: "rel".to_owned(),
+                from: ROOT.to_owned(),
+                to: id,
+                body: None,
+                source_id: src.clone(),
+                logical_id: Some(format!("registry-smoke:e-{i:03}")),
+                t_valid: None,
+                t_invalid: None,
+                confidence: None,
+                extractor_model_id: None,
+                temporal_fallback: None,
+                properties: None,
+            });
+        }
+        engine.write(&writes)?;
+    }
+
+    // 1. Paginate graph::neighbors across > 50 nodes
+    let mut nbr_ids = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut nbr_pages = 0usize;
+    loop {
+        let page = graph::neighbors(
+            engine,
+            ROOT,
+            1,
+            NeighborsOptions {
+                direction: TraversalDirection::Outgoing,
+                view: None,
+                limit: Some(50),
+                cursor: cursor.clone(),
+            },
+        )?;
+        nbr_pages += 1;
+        nbr_ids.extend(page.nodes.into_iter().map(|n| n.logical_id));
+        if page.complete {
+            assert_eq!(page.truncation_reason, None);
+            assert_eq!(page.next_cursor, None);
+            break;
+        }
+        assert_eq!(page.truncation_reason, Some(GraphTruncationReasonV1::ResultLimit));
+        cursor = Some(page.next_cursor.expect("graph::neighbors next_cursor"));
+    }
+    assert_eq!(nbr_pages, 2, "55 neighbors at limit=50 must take 2 pages");
+    assert_eq!(nbr_ids.len(), COUNT);
+
+    // 2. Paginate graph::expand asserting Option A schema_version == 2 & truthful truncation
+    let mut req = GraphExpandRequestV1::new(
+        GraphSeedV1::Explicit { schema_version: 1, logical_ids: vec![IdSpace::logical(ROOT)] },
+        TraversalDirection::Outgoing,
+        GraphReadContextV1::Current {
+            schema_version: 1,
+            context: ReadContextV1::new(ReadView::default(), SearchFilter::default())?,
+        },
+        1,
+        50,
+        1_000,
+    );
+    let page1 = graph::expand(engine, &req)?;
+    assert_eq!(page1.schema_version, 2, "Option A root schema_version == 2");
+    assert!(!page1.complete);
+    assert_eq!(page1.truncation_reason, Some(GraphTruncationReasonV1::ResultLimit));
+    let next = page1.next_cursor.expect("graph::expand page1 next_cursor");
+    req = req.with_cursor(next);
+    let page2 = graph::expand(engine, &req)?;
+    assert_eq!(page2.schema_version, 2);
+    assert!(page2.complete);
+    assert_eq!(page2.truncation_reason, None);
+    assert_eq!(page2.next_cursor, None);
+    assert_eq!(page1.targets.len() + page2.targets.len(), COUNT);
     Ok(())
 }
 
@@ -163,6 +270,7 @@ fn main() -> fathomdb_sdk::Result<()> {
         PropertyPredicate::in_list("tag", vec![PropertyValue::String("a".to_owned())]),
         PropertyPredicate::compare("n", PropertyComparisonOp::Eq, PropertyValue::Int(1)),
     ]);
+    verify_graph_pagination(&engine, phase == "write")?;
     if phase == "reopen" {
         let ro = Engine::open_readonly(store_path, OpenOptions::default())?;
         assert!(ro.is_readonly(), "open_readonly handle must report is_readonly() == true");

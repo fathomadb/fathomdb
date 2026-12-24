@@ -142,7 +142,7 @@ pub(super) fn protect_generation(key: &[u8], nonce: &[u8; 16], value: &[u8]) -> 
     value.iter().zip(first.iter().chain(second.iter())).map(|(value, mask)| value ^ mask).collect()
 }
 
-pub(super) fn random_nonce() -> Result<[u8; 16], EngineError> {
+pub(crate) fn random_nonce() -> Result<[u8; 16], EngineError> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| EngineError::Storage)?;
     Ok(bytes)

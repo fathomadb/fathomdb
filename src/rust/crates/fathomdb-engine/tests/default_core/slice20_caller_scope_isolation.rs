@@ -850,8 +850,16 @@ fn multi_read_scope_graph_arm_and_graph_expand_never_jump_across_scopes_on_share
     let ab = open_scoped(&path, ScopePolicy::read_only(["agent-a", "agent-b"]));
 
     let neighbors = ab
-        .graph_neighbors("root-a", 3, TraversalDirection::Outgoing, &ReadView::default())
-        .unwrap();
+        .graph_neighbors(
+            "root-a",
+            3,
+            TraversalDirection::Outgoing,
+            &ReadView::default(),
+            None,
+            None,
+        )
+        .unwrap()
+        .nodes;
     let neighbor_bodies: Vec<&str> = neighbors.iter().map(|n| n.body.as_str()).collect();
     assert!(neighbor_bodies.contains(&"ALPHA_MID"));
     assert!(neighbor_bodies.contains(&"ALPHA_LEAF"));

@@ -303,17 +303,18 @@ pub(crate) enum ReaderRequest {
     ReadOperationalStatePage(Box<OperationalStatePageReaderRequest>),
     #[cfg(feature = "test-hooks")]
     ReadCanonicalPageBaseline(Box<CanonicalPageBaselineReaderRequest>),
-    /// Slice 20 (G5) — bounded BFS from a single root node over
-    /// `canonical_edges`. Returns the set of reachable nodes (excluding the
-    /// root) within `depth` hops, limited to the hard cap 50.
+    /// Slice 20 (G5) / Slice 50 (1F) — bounded paginated traversal from a single
+    /// root node over `canonical_edges`.
     GraphNeighbors {
         root_logical_id: String,
         depth: u32,
         direction: TraversalDirection,
-        /// R-20-RV — the read view applied at EVERY node position of the BFS
-        /// CTE (anchor, recursive join, final projection), for every direction.
+        /// R-20-RV — the read view applied at EVERY node position of the traversal
+        /// (anchor, recursive join, final projection), for every direction.
         view: ReadView,
-        respond: SyncSender<rusqlite::Result<Vec<NodeRecord>>>,
+        limit: Option<usize>,
+        cursor: Option<String>,
+        respond: SyncSender<Result<crate::graph_expand::GraphNeighborsPageV1, EngineError>>,
     },
     GraphExpand(Box<GraphExpandReaderRequest>),
     /// 0.8.20 Slice 10b (R-20-NV) — nodes that crossed a validity boundary in
@@ -594,9 +595,11 @@ impl ReaderRequest {
         depth: u32,
         direction: TraversalDirection,
         view: ReadView,
-        respond: SyncSender<rusqlite::Result<Vec<NodeRecord>>>,
+        limit: Option<usize>,
+        cursor: Option<String>,
+        respond: SyncSender<Result<crate::graph_expand::GraphNeighborsPageV1, EngineError>>,
     ) -> Self {
-        Self::GraphNeighbors { root_logical_id, depth, direction, view, respond }
+        Self::GraphNeighbors { root_logical_id, depth, direction, view, limit, cursor, respond }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1112,13 +1115,23 @@ fn reader_worker_loop(
                 );
                 let _ = request.respond.send(result);
             }
-            ReaderRequest::GraphNeighbors { root_logical_id, depth, direction, view, respond } => {
+            ReaderRequest::GraphNeighbors {
+                root_logical_id,
+                depth,
+                direction,
+                view,
+                limit,
+                cursor,
+                respond,
+            } => {
                 let result = graph_neighbors_in_tx(
                     &mut connection,
                     &root_logical_id,
                     depth,
                     direction,
                     &view,
+                    limit,
+                    cursor.as_deref(),
                     &scope,
                     &wal_attribution,
                     worker_idx,

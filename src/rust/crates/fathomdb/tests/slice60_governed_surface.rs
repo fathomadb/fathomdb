@@ -3,9 +3,10 @@
 use fathomdb::{
     Engine, EngineError, EvidenceSearchRequestV1, FrozenReadContextV1, GraphArmOptions,
     GraphArmSeedSource, GraphExpandRequestV1, GraphExpandResultV1, GraphExpansionDegradationCodeV1,
-    GraphExpansionErrorReasonV1, GraphExpansionErrorV1, GraphExpansionExplanationV1, GraphOriginV1,
-    GraphProjectionOriginV1, GraphProjectionReadinessV1, GraphReadContextV1, GraphReadModeV1,
-    GraphSeedMode, GraphSeedSourceV1, GraphSeedV1, GraphTargetExplanationV1, GraphTargetV1,
+    GraphExpansionErrorReasonV1, GraphExpansionErrorV1, GraphExpansionExplanationV1,
+    GraphNeighborsPageV1, GraphOriginV1, GraphProjectionOriginV1, GraphProjectionReadinessV1,
+    GraphReadContextV1, GraphReadModeV1, GraphSeedMode, GraphSeedSourceV1, GraphSeedV1,
+    GraphTargetExplanationV1, GraphTargetV1, GraphTruncationReasonV1, ReadView,
     ResolvedGraphSeedV1, TraversalDirection,
 };
 
@@ -80,6 +81,24 @@ fn complete_graph_expand_contract_is_reexported_by_default_facade() {
     let _arm_sources =
         [GraphArmSeedSource::FusedTopK, GraphArmSeedSource::EdgeFts, GraphArmSeedSource::EntityFts];
     let _arm_opts = GraphArmOptions::default();
+    let _neighbors_page: Option<GraphNeighborsPageV1> = None;
+    let _truncation_reasons = [
+        GraphTruncationReasonV1::ResultLimit,
+        GraphTruncationReasonV1::WorkLimit,
+        GraphTruncationReasonV1::CteCap,
+    ];
+    let _with_cursor: fn(GraphExpandRequestV1, String) -> GraphExpandRequestV1 =
+        GraphExpandRequestV1::with_cursor;
+    type GraphNeighborsFn = fn(
+        &Engine,
+        &str,
+        u32,
+        TraversalDirection,
+        &ReadView,
+        Option<usize>,
+        Option<&str>,
+    ) -> Result<GraphNeighborsPageV1, EngineError>;
+    let _neighbors_method: GraphNeighborsFn = Engine::graph_neighbors;
 }
 
 #[test]
@@ -91,6 +110,8 @@ fn graph_expand_is_governed_not_operator_gated() {
         .expect("facade has an operator boundary");
     assert!(before_operator_boundary.contains("GraphExpandRequestV1"));
     assert!(before_operator_boundary.contains("GraphExpandResultV1"));
+    assert!(before_operator_boundary.contains("GraphNeighborsPageV1"));
+    assert!(before_operator_boundary.contains("GraphTruncationReasonV1"));
     assert!(before_operator_boundary.contains("GraphSeedMode"));
     assert!(before_operator_boundary.contains("GraphArmSeedSource"));
     assert!(before_operator_boundary.contains("GraphArmOptions"));

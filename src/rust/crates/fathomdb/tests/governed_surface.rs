@@ -157,6 +157,9 @@ const GOVERNED_SURFACE_ALLOWLIST: &[&str] = &[
     "CatalogProjectionEntryV1",
     "CatalogPropertyKeyV1",
     "CatalogV1",
+    // 0.8.39 Slice 50 (ADR-0.8.39 #113 / seq-456) — paginated graph.neighbors page & closed truncation reason.
+    "GraphNeighborsPageV1",
+    "GraphTruncationReasonV1",
 ];
 
 /// The permanent five-name recovery denylist. Identical to the single shared
@@ -271,11 +274,14 @@ fn t_074_rust_governed_surface_resolves() {
     let _ = type_name::<fathomdb::CatalogProjectionEntryV1>();
     let _ = type_name::<fathomdb::CatalogPropertyKeyV1>();
     let _ = type_name::<fathomdb::CatalogV1>();
+    // 0.8.39 Slice 50 (ADR-0.8.39 #113 / seq-456)
+    let _ = type_name::<fathomdb::GraphNeighborsPageV1>();
+    let _ = type_name::<fathomdb::GraphTruncationReasonV1>();
 
     assert_eq!(
         GOVERNED_SURFACE_ALLOWLIST.len(),
-        76,
-        "GOVERNED_SURFACE_ALLOWLIST must list exactly the 76 resolved governed types"
+        78,
+        "GOVERNED_SURFACE_ALLOWLIST must list exactly the 78 resolved governed types"
     );
 
     // 0.8.38 Slice 30 (seq-447 / ADR-0.8.38 #108) — governed read-only open constructors,

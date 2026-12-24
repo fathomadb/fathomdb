@@ -42,3 +42,4 @@ mod slice35_frozen_read;
 mod slice35_frozen_read_races;
 mod slice35_remaining_arm_matrix;
 mod slice35_virtual_mutation_manifest;
+mod slice50_graph_pagination;

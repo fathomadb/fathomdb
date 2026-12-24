@@ -333,10 +333,10 @@ pub use graph_expand::{
     decode_graph_expand_request_v1, decode_graph_expand_result_v1, encode_graph_expand_request_v1,
     encode_graph_expand_result_v1, GraphExpandRequestV1, GraphExpandResultV1,
     GraphExpansionDegradationCodeV1, GraphExpansionErrorReasonV1, GraphExpansionErrorV1,
-    GraphExpansionExplanationV1, GraphOriginV1, GraphProjectionOriginV1,
+    GraphExpansionExplanationV1, GraphNeighborsPageV1, GraphOriginV1, GraphProjectionOriginV1,
     GraphProjectionReadinessV1, GraphReadContextV1, GraphReadModeV1, GraphSeedSourceV1,
-    GraphSeedV1, GraphTargetExplanationV1, GraphTargetV1, ResolvedGraphSeedV1, SearchExpandResult,
-    TraversalDirection,
+    GraphSeedV1, GraphTargetExplanationV1, GraphTargetV1, GraphTruncationReasonV1,
+    ResolvedGraphSeedV1, SearchExpandResult, TraversalDirection,
 };
 #[cfg(feature = "test-hooks")]
 pub use graph_expand::{
@@ -2532,8 +2532,11 @@ mod tests {
                     1,
                     super::TraversalDirection::Outgoing,
                     &Default::default(),
+                    None,
+                    None,
                 )
                 .expect("neighbors")
+                .nodes
                 .len(),
             1
         );
@@ -2702,8 +2705,11 @@ mod tests {
                     1,
                     super::TraversalDirection::Outgoing,
                     &Default::default(),
+                    None,
+                    None,
                 )
                 .expect("fresh recovery neighbors")
+                .nodes
                 .len(),
             1
         );
@@ -2809,8 +2815,11 @@ mod tests {
                     1,
                     super::TraversalDirection::Outgoing,
                     &Default::default(),
+                    None,
+                    None,
                 )
                 .expect("fresh recovery neighbors")
+                .nodes
                 .len(),
             1
         );

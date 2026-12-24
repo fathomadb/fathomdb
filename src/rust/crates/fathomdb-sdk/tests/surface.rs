@@ -26,24 +26,25 @@ use fathomdb_sdk::{
     EvidenceSearchRequestV1, EvidenceSearchResultV1, ExtractDocument, Filter, FilterTerm,
     FrozenReadContextV1, FrozenSearchOptions, GpuAllocationMeasurement, GpuAllocationWitness,
     GraphArmOptions, GraphArmSeedSource, GraphEvidenceResolveRequestV1, GraphExpandRequestV1,
-    GraphExpandResultV1, GraphFrontierStats, GraphReadContextV1, GraphSeedMode, GraphSeedV1, Hint,
-    HintAction, HintArm, HintCause, HintMode, HintReason, HistogramSnapshot, IdSpace, IdSpaceKind,
-    IngestWithExtractorReceipt, LatestStateActuationV1, LifecycleState, ListOptions,
-    MetricsSnapshot, MigrationStepReport, ModelDeviceState, ModuleLoadInit,
-    MutationProjectionStatusRequestV1, MutationProjectionStatusV1, NeighborsOptions, NodeRecord,
-    OpStoreRow, OpenOptions, OpenReport, OperationalCollectionInfo, OperationalStateRecordV1,
-    PageRequestV1, PageV1, Predicate, PreparedWrite, ProjectedTextSearchOptions, ProjectionDelta,
-    ProjectionGenerationStatusV1, ProjectionRuntimeStatus, ProjectionSpec, ProjectionTarget,
-    PropertyComparisonOp, PropertyEntityClass, PropertyMap, PropertyPredicate, PropertyValue,
-    QueryTimings, QueryVectorInput, QueryVectorRepresentation, ReadContextV1, ReadView,
-    ReleaseThreshold, RerankOptions, RerankPassage, RerankResult, RerankerDeviceResolution,
-    ResolvedEvidenceV1, ResolvedGraphEvidenceV1, Result, RuntimeConfiguration,
-    RuntimeConfigurationError, RuntimeSqliteMode, ScopePolicy, ScopePolicyError,
-    SearchExpandOptions, SearchExpandResult, SearchFilter, SearchFilterArg, SearchHit,
-    SearchOptions, SearchResult, SourceDependencyRegistrationV1, SourceDependencyV1, SourceId,
-    Subscriber, SubscriberEvent, TextSearchOptions, TraversalDirection, VisibilityStateV1,
-    WalReplicationMode, WriteOptions, WriteReceipt, DEFAULT_WAL_WARNING_THRESHOLD_BYTES,
-    EVIDENCE_RESOLVE_MANY_MAX, MAX_READ_SCOPES, MAX_SCOPE_TOKEN_BYTES,
+    GraphExpandResultV1, GraphFrontierStats, GraphNeighborsPageV1, GraphReadContextV1,
+    GraphSeedMode, GraphSeedV1, GraphTruncationReasonV1, Hint, HintAction, HintArm, HintCause,
+    HintMode, HintReason, HistogramSnapshot, IdSpace, IdSpaceKind, IngestWithExtractorReceipt,
+    LatestStateActuationV1, LifecycleState, ListOptions, MetricsSnapshot, MigrationStepReport,
+    ModelDeviceState, ModuleLoadInit, MutationProjectionStatusRequestV1,
+    MutationProjectionStatusV1, NeighborsOptions, NodeRecord, OpStoreRow, OpenOptions, OpenReport,
+    OperationalCollectionInfo, OperationalStateRecordV1, PageRequestV1, PageV1, Predicate,
+    PreparedWrite, ProjectedTextSearchOptions, ProjectionDelta, ProjectionGenerationStatusV1,
+    ProjectionRuntimeStatus, ProjectionSpec, ProjectionTarget, PropertyComparisonOp,
+    PropertyEntityClass, PropertyMap, PropertyPredicate, PropertyValue, QueryTimings,
+    QueryVectorInput, QueryVectorRepresentation, ReadContextV1, ReadView, ReleaseThreshold,
+    RerankOptions, RerankPassage, RerankResult, RerankerDeviceResolution, ResolvedEvidenceV1,
+    ResolvedGraphEvidenceV1, Result, RuntimeConfiguration, RuntimeConfigurationError,
+    RuntimeSqliteMode, ScopePolicy, ScopePolicyError, SearchExpandOptions, SearchExpandResult,
+    SearchFilter, SearchFilterArg, SearchHit, SearchOptions, SearchResult,
+    SourceDependencyRegistrationV1, SourceDependencyV1, SourceId, Subscriber, SubscriberEvent,
+    TextSearchOptions, TraversalDirection, VisibilityStateV1, WalReplicationMode, WriteOptions,
+    WriteReceipt, DEFAULT_WAL_WARNING_THRESHOLD_BYTES, EVIDENCE_RESOLVE_MANY_MAX, MAX_READ_SCOPES,
+    MAX_SCOPE_TOKEN_BYTES,
 };
 
 #[test]
@@ -192,7 +193,15 @@ fn read_namespace_signatures() {
 #[test]
 fn graph_admin_and_standalone_signatures() {
     let _: fn(&Engine, &GraphExpandRequestV1) -> Result<GraphExpandResultV1> = graph::expand;
-    let _: fn(&Engine, &str, u32, NeighborsOptions) -> Result<Vec<NodeRecord>> = graph::neighbors;
+    let _: fn(GraphExpandRequestV1, String) -> GraphExpandRequestV1 =
+        GraphExpandRequestV1::with_cursor;
+    let _: fn(&Engine, &str, u32, NeighborsOptions) -> Result<GraphNeighborsPageV1> =
+        graph::neighbors;
+    let _reasons = [
+        GraphTruncationReasonV1::ResultLimit,
+        GraphTruncationReasonV1::WorkLimit,
+        GraphTruncationReasonV1::CteCap,
+    ];
     let _: fn(
         &Engine,
         &str,
@@ -257,6 +266,8 @@ fn option_defaults_match_python_and_typescript() {
     let neighbors = NeighborsOptions::default();
     assert_eq!(neighbors.direction, TraversalDirection::Both);
     assert_eq!(neighbors.view, None);
+    assert_eq!(neighbors.limit, None);
+    assert_eq!(neighbors.cursor, None);
 
     let rerank = RerankOptions::default();
     assert_eq!((rerank.alpha, rerank.pool_n), (None, None));

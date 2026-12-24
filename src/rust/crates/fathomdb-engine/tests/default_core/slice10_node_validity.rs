@@ -209,7 +209,10 @@ fn r_20_nv_validity_applies_to_every_read_verb() {
         vec!["R", "X"]
     );
     assert_eq!(
-        ids(&engine.graph_neighbors("R", 1, TraversalDirection::Outgoing, &at(1500)).unwrap()),
+        ids(&engine
+            .graph_neighbors("R", 1, TraversalDirection::Outgoing, &at(1500), None, None)
+            .unwrap()
+            .nodes),
         vec!["X"],
         "graph_neighbors inside window"
     );
@@ -228,7 +231,11 @@ fn r_20_nv_validity_applies_to_every_read_verb() {
         vec!["R"]
     );
     assert!(
-        engine.graph_neighbors("R", 1, TraversalDirection::Outgoing, &at(5000)).unwrap().is_empty(),
+        engine
+            .graph_neighbors("R", 1, TraversalDirection::Outgoing, &at(5000), None, None)
+            .unwrap()
+            .nodes
+            .is_empty(),
         "graph_neighbors outside window"
     );
 }
@@ -261,12 +268,19 @@ fn r_20_nv_validity_applies_at_every_bfs_position_and_direction() {
     let engine = &opened.engine;
 
     assert_eq!(
-        ids(&engine.graph_neighbors("R", 3, TraversalDirection::Outgoing, &at(1500)).unwrap()),
+        ids(&engine
+            .graph_neighbors("R", 3, TraversalDirection::Outgoing, &at(1500), None, None)
+            .unwrap()
+            .nodes),
         vec!["F", "M"],
         "inside the window the frontier expands through M to F"
     );
     assert!(
-        engine.graph_neighbors("R", 3, TraversalDirection::Outgoing, &at(5000)).unwrap().is_empty(),
+        engine
+            .graph_neighbors("R", 3, TraversalDirection::Outgoing, &at(5000), None, None)
+            .unwrap()
+            .nodes
+            .is_empty(),
         "outside the window M is invalid, so the RECURSIVE JOIN must block the frontier and \
          F must be unreachable too"
     );
@@ -278,7 +292,11 @@ fn r_20_nv_validity_applies_at_every_bfs_position_and_direction() {
         [TraversalDirection::Outgoing, TraversalDirection::Incoming, TraversalDirection::Both]
     {
         assert!(
-            engine.graph_neighbors("R", 2, direction, &at(5000)).unwrap().is_empty(),
+            engine
+                .graph_neighbors("R", 2, direction, &at(5000), None, None)
+                .unwrap()
+                .nodes
+                .is_empty(),
             "{direction:?}: a root outside its validity window must not resolve at the ANCHOR"
         );
     }
@@ -657,8 +675,9 @@ fn r_20_nv_edge_temporal_filter_is_unchanged() {
 
     assert_eq!(
         ids(&engine
-            .graph_neighbors("R", 1, TraversalDirection::Outgoing, &ReadView::default())
-            .unwrap()),
+            .graph_neighbors("R", 1, TraversalDirection::Outgoing, &ReadView::default(), None, None)
+            .unwrap()
+            .nodes),
         vec!["L"],
         "an edge whose ISO-8601 t_invalid is in the past must still not be traversed — the \
          node-validity work must not have disturbed the edge temporal filter"

@@ -31,6 +31,7 @@ const SERVING_DOMAIN_V2: &[u8] = b"fathomdb.projection-serving-binding.v2\0";
 const SERVING_DOMAIN_V3: &[u8] = b"fathomdb.projection-serving-binding.v3\0";
 const SERVING_DOMAIN_V4: &[u8] = b"fathomdb.projection-serving-binding.v4\0";
 const WATERMARK_TAG_DOMAIN_V1: &[u8] = b"fathomdb.visibility-watermark-tag.v1\0";
+const GRAPH_CURSOR_WATERMARK_DOMAIN: &[u8] = b"fathomdb.graph-cursor-wm.v1\0";
 const SURFACE_TAGS_MAGIC: [u8; 2] = [0x53, 0x39];
 const DATABASE_ID_KEY: &str = "_fathomdb_database_id";
 const READ_CONTEXT_KEY: &str = "_fathomdb_read_context_key";
@@ -108,7 +109,7 @@ pub struct FrozenReadError {
 }
 
 impl FrozenReadError {
-    fn new(reason: FrozenReadErrorReason, field_path: impl Into<String>) -> Self {
+    pub(crate) fn new(reason: FrozenReadErrorReason, field_path: impl Into<String>) -> Self {
         Self { reason, field_path: field_path.into() }
     }
 }
@@ -1024,6 +1025,73 @@ fn serving_digest_v4(
     Ok(Sha256::digest(serving_encoding_v4(connection, read_scopes, schema_version)?).into())
 }
 
+/// D01 scope-partitioned snapshot watermarks for authenticated `fdbgc1.` graph cursors.
+///
+/// Captures strictly per-scope counters (never global visibility counters) so unrelated-scope
+/// writes never invalidate an active graph cursor, while uncoalesced raw SQL (`coalescing = 1`)
+/// and same-scope node/edge/dependency/destructive mutations fail closed with `StateDrifted`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct GraphSnapshotWatermarks {
+    pub(crate) canonical_write_boundary: u64,
+    pub(crate) read_visibility_generation: u64,
+    pub(crate) dependency_generation: u64,
+    pub(crate) scope_watermark_tag: [u8; 32],
+}
+
+pub(crate) fn capture_graph_snapshot_watermarks(
+    connection: &Connection,
+    scope: &crate::scope::ScopePredicate,
+    include_query_seed_state: bool,
+) -> Result<GraphSnapshotWatermarks, EngineError> {
+    require_clean_visibility(connection).map_err(|_| {
+        EngineError::FrozenRead(FrozenReadError::new(
+            FrozenReadErrorReason::StateDrifted,
+            "/cursor",
+        ))
+    })?;
+    let read_scopes = sorted_read_scopes(scope);
+    let node_rows = load_partition_rows(connection, &read_scopes, "node_all")?;
+    let canonical_write_boundary = node_rows.iter().map(|r| r.max_cursor).max().unwrap_or(0);
+    let read_visibility_generation = fold_owned_partition_rows("node", &node_rows);
+    let node_all_tag = fold_owned_partition_rows("node_all", &node_rows);
+
+    let edge_any_rows = load_partition_rows(connection, &read_scopes, "edge_any")?;
+    let edge_any_tag = fold_owned_partition_rows("edge_any", &edge_any_rows);
+    let dependency_generation =
+        compute_partition_tag(connection, &read_scopes, "scope_dependency", "scope_dependency")?;
+    let scope_destructive_tag =
+        compute_partition_tag(connection, &read_scopes, "scope_destructive", "scope_destructive")?;
+
+    let mut tag_input = Vec::from(GRAPH_CURSOR_WATERMARK_DOMAIN);
+    tag_input.push(u8::from(include_query_seed_state));
+    encode_u64(&mut tag_input, node_all_tag);
+    encode_u64(&mut tag_input, edge_any_tag);
+    encode_u64(&mut tag_input, dependency_generation);
+    encode_u64(&mut tag_input, scope_destructive_tag);
+    if include_query_seed_state {
+        let schema_version: u32 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|_| EngineError::Storage)?;
+        let vector_ready_all_tag = compute_partition_tag(
+            connection,
+            &read_scopes,
+            "vector_ready_all",
+            "vector_ready_all",
+        )?;
+        encode_u64(&mut tag_input, vector_ready_all_tag);
+        tag_input.extend_from_slice(&serving_digest_v4(connection, &read_scopes, schema_version)?);
+        tag_input.extend_from_slice(&projection_registry_digest(connection)?);
+    }
+    let scope_watermark_tag: [u8; 32] = Sha256::digest(tag_input).into();
+
+    Ok(GraphSnapshotWatermarks {
+        canonical_write_boundary,
+        read_visibility_generation,
+        dependency_generation,
+        scope_watermark_tag,
+    })
+}
+
 fn binding_for_snapshot(
     connection: &Connection,
     context: &ReadContextV1,
@@ -1269,7 +1337,7 @@ fn projection_serving_encoding(connection: &Connection) -> Result<Vec<u8>, Engin
     Ok(bytes)
 }
 
-fn encode_context(context: &ReadContextV1) -> Vec<u8> {
+pub(crate) fn encode_context(context: &ReadContextV1) -> Vec<u8> {
     let mut bytes = Vec::new();
     encode_u32(&mut bytes, context.schema_version);
     bytes.push(u8::from(context.view.include_superseded));

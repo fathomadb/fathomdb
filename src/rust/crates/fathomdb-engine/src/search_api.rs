@@ -2330,6 +2330,8 @@ impl Engine {
                 expanded: Vec::new(),
                 all_logical_ids: Vec::new(),
                 degradations,
+                complete: true,
+                truncation_reason: None,
             });
         }
         // Step 2: dispatch to the reader pool to resolve logical_ids and run BFS.

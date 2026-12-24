@@ -199,7 +199,8 @@ fn public_call(
         }
         CallOptions::Read(view) => read::get(engine, text, Some(view)).map(NativeResult::Read),
         CallOptions::Graph { depth, options } => {
-            graph::neighbors(engine, text, *depth, options.clone()).map(NativeResult::Graph)
+            graph::neighbors(engine, text, *depth, options.clone())
+                .map(|page| NativeResult::Graph(page.nodes))
         }
     }
 }
@@ -249,6 +250,7 @@ impl Arguments {
                         valid_as_of: Some(args.view.valid_as_of),
                         ..ReadView::default()
                     }),
+                    ..NeighborsOptions::default()
                 },
             },
         }

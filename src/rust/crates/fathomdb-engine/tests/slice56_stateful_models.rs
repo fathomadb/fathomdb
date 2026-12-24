@@ -1035,8 +1035,11 @@ fn run_consumer_contract_model(
             1,
             TraversalDirection::Outgoing,
             &ReadView::default(),
+            None,
+            None,
         )
-        .expect("neighbors before t_invalid");
+        .expect("neighbors before t_invalid")
+        .nodes;
     assert_eq!(before_inv.len(), 1);
     engine
         .write(&[PreparedWrite::Edge {
@@ -1060,8 +1063,11 @@ fn run_consumer_contract_model(
             1,
             TraversalDirection::Outgoing,
             &ReadView { valid_as_of: Some(t0 + 5), ..ReadView::default() },
+            None,
+            None,
         )
-        .expect("neighbors after t_invalid");
+        .expect("neighbors after t_invalid")
+        .nodes;
     assert!(after_inv.is_empty(), "invalidated edge must not appear at valid_as_of > t_invalid");
 
     // MTP-L1: Real `invalidate` actuation batch prepending `PutDerivedEdge(..., t_invalid: Some(...))`
@@ -1186,8 +1192,11 @@ fn run_consumer_contract_model(
                     1,
                     TraversalDirection::Outgoing,
                     &ReadView { valid_as_of: Some(t0 + 5), ..ReadView::default() },
+                    None,
+                    None,
                 )
                 .expect("inv neighbors before")
+                .nodes
                 .len(),
             1
         );
@@ -1246,8 +1255,11 @@ fn run_consumer_contract_model(
                 1,
                 TraversalDirection::Outgoing,
                 &ReadView { valid_as_of: Some(t0 + 5), ..ReadView::default() },
+                None,
+                None,
             )
             .expect("inv neighbors after")
+            .nodes
             .is_empty());
         let inv_expand = engine
             .graph_expand(&GraphExpandRequestV1::new(
@@ -1754,8 +1766,16 @@ fn run_consumer_contract_model(
 
     // MTP-E2: Orphan entity GC + actuate -> transition(deleted) + purge -> re-actuate same deterministic IDs (fathomdb#268).
     assert!(engine
-        .graph_neighbors(&ent_lid, 1, TraversalDirection::Incoming, &ReadView::default())
+        .graph_neighbors(
+            &ent_lid,
+            1,
+            TraversalDirection::Incoming,
+            &ReadView::default(),
+            None,
+            None
+        )
         .expect("entity incoming")
+        .nodes
         .is_empty());
     engine
         .transition(&ent_lid, LifecycleState::Deleted, Some("orphan".to_string()))

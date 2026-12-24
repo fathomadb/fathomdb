@@ -2,7 +2,8 @@
 //! search-then-expand. Each function takes the [`Engine`] first.
 
 use fathomdb_engine::{
-    GraphExpandRequestV1, GraphExpandResultV1, NodeRecord, SearchExpandResult, SearchFilter,
+    GraphExpandRequestV1, GraphExpandResultV1, GraphNeighborsPageV1, SearchExpandResult,
+    SearchFilter,
 };
 
 use crate::error::{Error, Result};
@@ -15,16 +16,23 @@ pub fn expand(engine: &Engine, request: &GraphExpandRequestV1) -> Result<GraphEx
     Ok(engine.core().graph_expand(request)?)
 }
 
-/// Records reachable from `logical_id` within `depth` hops.
+/// Paginated records reachable from `logical_id` within `depth` hops.
 pub fn neighbors(
     engine: &Engine,
     logical_id: &str,
     depth: u32,
     options: NeighborsOptions,
-) -> Result<Vec<NodeRecord>> {
+) -> Result<GraphNeighborsPageV1> {
     guard::text(logical_id)?;
     let view = options.view.unwrap_or_default();
-    Ok(engine.core().graph_neighbors(logical_id, depth, options.direction, &view)?)
+    Ok(engine.core().graph_neighbors(
+        logical_id,
+        depth,
+        options.direction,
+        &view,
+        options.limit,
+        options.cursor.as_deref(),
+    )?)
 }
 
 /// Search, then expand each hit's neighbourhood by `depth` hops.

@@ -648,6 +648,11 @@ mod tests {
         for (fixture, expected_json, expected_exit) in cases {
             let report = classify_platform(&fixture);
             assert_eq!(platform_diagnostic_output(&report, true), expected_json);
+            let text_out = platform_diagnostic_output(&report, false);
+            assert!(
+                text_out.contains(&format!("default_embedder_compiled={embedder}\n")),
+                "text output missing default_embedder_compiled={embedder}: {text_out}",
+            );
             assert_eq!(report.exit_code(), expected_exit);
         }
     }

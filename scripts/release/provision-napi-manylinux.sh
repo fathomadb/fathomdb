@@ -18,9 +18,10 @@ require_command() {
 
 validate_image() {
   docker run --rm --network none --platform "$NAPI_MANYLINUX_PLATFORM" \
-    -e NAPI_RUST_VERSION -e NAPI_NODE_VERSION \
+    -e NAPI_RUST_VERSION -e NAPI_NODE_VERSION -e NAPI_NPM_VERSION \
     "$NAPI_MANYLINUX_IMAGE" sh -ceu '
     node --version | grep -F "v$NAPI_NODE_VERSION"
+    npm --version | grep -Fx "$NAPI_NPM_VERSION"
     rustc --version | grep -F "rustc $NAPI_RUST_VERSION"
     cargo --version
   '
@@ -39,6 +40,7 @@ docker build --platform "$NAPI_MANYLINUX_PLATFORM" \
   --build-arg "RUST_VERSION=$NAPI_RUST_VERSION" \
   --build-arg "NODE_VERSION=$NAPI_NODE_VERSION" \
   --build-arg "NODE_SHA256=$NAPI_NODE_LINUX_ARM64_SHA256" \
+  --build-arg "NPM_VERSION=$NAPI_NPM_VERSION" \
   --build-arg "RUSTUP_INIT_URL=$NAPI_RUSTUP_INIT_URL" \
   --build-arg "RUSTUP_INIT_SHA256=$NAPI_RUSTUP_INIT_SHA256" \
   --file "$REPO_ROOT/$NAPI_MANYLINUX_DOCKERFILE" \

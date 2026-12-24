@@ -19,6 +19,7 @@ export NAPI_RUST_VERSION='1.95.0'
 export NAPI_RUSTUP_TOOLCHAIN='1.95.0-aarch64-unknown-linux-gnu'
 export NAPI_NODE_VERSION='26.13.1'
 export NAPI_NODE_LINUX_ARM64_SHA256='89e1853138db51e8b82d3e98ba9c0d3f2956a28e5e55ea1b7e12d25aae92d5dd'
+export NAPI_NPM_VERSION='11.21.0'
 # rustup-init is a pinned bootstrap binary; rustup subsequently resolves the
 # explicitly-versioned Rust toolchain above from static.rust-lang.org.
 export NAPI_RUSTUP_INIT_URL='https://static.rust-lang.org/rustup/archive/1.29.0/aarch64-unknown-linux-gnu/rustup-init'

@@ -13,10 +13,14 @@ trap 'rm -rf "$TMPROOT"' EXIT
 
 make_fixture() {
   local root="$1"
-  mkdir -p "$root/.github/workflows" "$root/dev" "$root/src/ts/npm"
+  mkdir -p "$root/.github/workflows" "$root/dev" "$root/src/ts/npm" "$root/scripts/release"
   cp "$REPO_ROOT/Cargo.toml" "$root/Cargo.toml"
+  cp "$REPO_ROOT/rust-toolchain.toml" "$root/rust-toolchain.toml"
   cp "$REPO_ROOT/dev/platform-capabilities.json" "$root/dev/"
   cp "$REPO_ROOT/.github/workflows/release.yml" "$root/.github/workflows/"
+  cp "$REPO_ROOT/.github/workflows/promote-npm-release.yml" "$root/.github/workflows/"
+  cp "$REPO_ROOT/scripts/release/Dockerfile.cli-manylinux-x86_64" "$root/scripts/release/"
+  cp "$REPO_ROOT/scripts/release/provision-cli-manylinux-x86_64.sh" "$root/scripts/release/"
   cp -R "$REPO_ROOT/src/ts/npm/." "$root/src/ts/npm/"
 }
 
@@ -531,6 +535,82 @@ if needle not in block:
 path.write_text(text[:start] + block.replace(needle, "true") + text[end:])
 PY
 expect_fail "$FIXTURE" 'rejects npm publish job omitting npm@11.21.0 pin'
+
+make_fixture "$FIXTURE"
+python3 - "$FIXTURE/.github/workflows/release.yml" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+start = text.index("  publish-npm-platform-win32-x64-msvc:\n")
+end = text.index("\n  publish-npm:\n", start)
+block = text[start:end]
+needle = 'npm prefix -g | tr -d \'\\r\' >> "$GITHUB_PATH"'
+if needle not in block:
+    raise SystemExit("test fixture win32 publish job lacks GITHUB_PATH export")
+path.write_text(text[:start] + block.replace(needle, "true") + text[end:])
+PY
+expect_fail "$FIXTURE" 'rejects Windows npm publish job omitting GITHUB_PATH prefix export'
+
+make_fixture "$FIXTURE"
+python3 - "$FIXTURE/.github/workflows/promote-npm-release.yml" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+needle = " && inputs.release_version != '0.8.38'"
+if needle not in text:
+    raise SystemExit("test fixture promote-npm-release.yml lacks 0.8.38 historical exclusion")
+path.write_text(text.replace(needle, "", 1))
+PY
+expect_fail "$FIXTURE" 'rejects promote-npm-release.yml dropping historical cli-release-* exclusion'
+
+make_fixture "$FIXTURE"
+python3 - "$FIXTURE/scripts/release/Dockerfile.cli-manylinux-x86_64" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+needle = "ARG RUST_VERSION=1.95.0\n"
+if needle not in text:
+    raise SystemExit("test fixture Dockerfile.cli-manylinux-x86_64 lacks RUST_VERSION")
+path.write_text(text.replace(needle, "ARG RUST_VERSION=1.94.0\n", 1))
+PY
+expect_fail "$FIXTURE" 'rejects Dockerfile.cli-manylinux-x86_64 Rust version drift'
+
+make_fixture "$FIXTURE"
+python3 - "$FIXTURE/scripts/release/provision-cli-manylinux-x86_64.sh" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+needle = "CLI_GCC_RPM='gcc-toolset-13-gcc-13.3.1-2.2.el8_10.x86_64'\n"
+if needle not in text:
+    raise SystemExit("test fixture provision-cli-manylinux-x86_64.sh lacks CLI_GCC_RPM")
+path.write_text(text.replace(needle, "CLI_GCC_RPM='gcc-toolset-13-gcc-13.3.0-1.el8.x86_64'\n", 1))
+PY
+expect_fail "$FIXTURE" 'rejects provision-cli-manylinux-x86_64.sh GCC RPM drift'
+
+make_fixture "$FIXTURE"
+python3 - "$FIXTURE/.github/workflows/release.yml" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+start = text.index("  build-cli-release:\n")
+end = text.index("\n  build-napi:\n", start)
+block = text[start:end]
+needle = "RUSTUP_TOOLCHAIN=1.95.0-x86_64-unknown-linux-gnu"
+if needle not in block:
+    raise SystemExit("test fixture build-cli-release lacks x86_64 RUSTUP_TOOLCHAIN")
+path.write_text(text[:start] + block.replace(needle, "RUSTUP_TOOLCHAIN=1.94.0-x86_64-unknown-linux-gnu") + text[end:])
+PY
+expect_fail "$FIXTURE" 'rejects build-cli-release RUSTUP_TOOLCHAIN drift'
 
 make_fixture "$FIXTURE"
 sed -i '/target: aarch64-apple-darwin/d' "$FIXTURE/.github/workflows/release.yml"

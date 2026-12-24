@@ -622,6 +622,108 @@ def main() -> None:
     if github_release_block is None or "pattern: cli-release-*" not in github_release_block:
         fail("github-release must download cli-release-* artifacts")
 
+    # Verify promote-npm-release.yml downloads cli-release-* with explicit
+    # exclusions for all 9 historical tags (0.8.30..0.8.38).
+    promote_wf_path = repo / ".github/workflows/promote-npm-release.yml"
+    if not promote_wf_path.is_file():
+        fail("missing .github/workflows/promote-npm-release.yml")
+    promote_jobs = workflow_jobs(promote_wf_path)
+    promote_gh = promote_jobs.get("github-release")
+    if promote_gh is None:
+        fail("promote-npm-release.yml lacks github-release job")
+    cli_dl_match = re.search(
+        r"uses: actions/download-artifact@[^\n]+\n(.*?pattern: cli-release-\*)",
+        promote_gh,
+        re.DOTALL,
+    )
+    if cli_dl_match is None:
+        fail("promote-npm-release.yml github-release must download cli-release-* artifacts")
+    cli_dl_step = cli_dl_match.group(1)
+    for hist_tag in (
+        "0.8.30",
+        "0.8.31",
+        "0.8.32",
+        "0.8.33",
+        "0.8.34",
+        "0.8.35",
+        "0.8.36",
+        "0.8.37",
+        "0.8.38",
+    ):
+        if f"inputs.release_version != '{hist_tag}'" not in cli_dl_step:
+            fail(
+                "promote-npm-release.yml cli-release-* download must exclude historical "
+                f"release {hist_tag!r}"
+            )
+
+    # Verify pin parity across rust-toolchain.toml, Dockerfile.cli-manylinux-x86_64,
+    # provision-cli-manylinux-x86_64.sh, and release.yml build-cli-release.
+    toolchain_path = repo / "rust-toolchain.toml"
+    cli_dockerfile_path = repo / "scripts/release/Dockerfile.cli-manylinux-x86_64"
+    cli_provision_path = repo / "scripts/release/provision-cli-manylinux-x86_64.sh"
+    for req_path in (toolchain_path, cli_dockerfile_path, cli_provision_path):
+        if not req_path.is_file():
+            fail(f"missing CLI manylinux contract file: {req_path.relative_to(repo)}")
+    toolchain_text = toolchain_path.read_text(encoding="utf-8")
+    rust_match = re.search(r'^channel\s*=\s*"([^"]+)"', toolchain_text, re.MULTILINE)
+    if rust_match is None:
+        fail("rust-toolchain.toml must declare channel = \"<version>\"")
+    pinned_rust = rust_match.group(1)
+    cli_dockerfile = cli_dockerfile_path.read_text(encoding="utf-8")
+    cli_provision = cli_provision_path.read_text(encoding="utf-8")
+    if not re.search(
+        r"^FROM quay\.io/pypa/manylinux_2_28_x86_64@sha256:[0-9a-f]{64}$",
+        cli_dockerfile,
+        re.MULTILINE,
+    ):
+        fail("Dockerfile.cli-manylinux-x86_64 must digest-pin manylinux_2_28_x86_64")
+
+    def extract_arg(text: str, key: str, source: str) -> str:
+        m = re.search(rf"^ARG {re.escape(key)}=([^\s]+)$", text, re.MULTILINE)
+        if m is None:
+            fail(f"{source} missing ARG {key}")
+        return m.group(1)
+
+    def extract_sh_var(text: str, key: str, source: str) -> str:
+        m = re.search(rf"^{re.escape(key)}='([^']+)'$", text, re.MULTILINE)
+        if m is None:
+            fail(f"{source} missing {key}='...'")
+        return m.group(1)
+
+    docker_rust = extract_arg(cli_dockerfile, "RUST_VERSION", "Dockerfile.cli-manylinux-x86_64")
+    prov_rust = extract_sh_var(
+        cli_provision, "CLI_RUST_VERSION", "provision-cli-manylinux-x86_64.sh"
+    )
+    if docker_rust != pinned_rust or prov_rust != pinned_rust:
+        fail(
+            f"CLI manylinux Rust pin drift: rust-toolchain.toml={pinned_rust!r}, "
+            f"Dockerfile={docker_rust!r}, provisioner={prov_rust!r}"
+        )
+    for df_key, sh_key in (
+        ("CLI_GCC_VERSION", "CLI_GCC_VERSION"),
+        ("CLI_GCC_RPM", "CLI_GCC_RPM"),
+        ("CLI_GXX_RPM", "CLI_GXX_RPM"),
+        ("RUSTUP_INIT_URL", "CLI_RUSTUP_INIT_URL"),
+        ("RUSTUP_INIT_SHA256", "CLI_RUSTUP_INIT_SHA256"),
+    ):
+        df_val = extract_arg(cli_dockerfile, df_key, "Dockerfile.cli-manylinux-x86_64")
+        sh_val = extract_sh_var(cli_provision, sh_key, "provision-cli-manylinux-x86_64.sh")
+        if df_val != sh_val:
+            fail(
+                f"CLI manylinux pin mismatch for {df_key}/{sh_key}: "
+                f"Dockerfile={df_val!r} != provisioner={sh_val!r}"
+            )
+    cli_image = extract_sh_var(
+        cli_provision, "CLI_MANYLINUX_IMAGE", "provision-cli-manylinux-x86_64.sh"
+    )
+    if cli_image != "fathomdb-cli-manylinux:2_28-x86_64" or cli_image not in cli_release_block:
+        fail(f"build-cli-release must use provisioned image {cli_image!r}")
+    expected_x64_toolchain = f"RUSTUP_TOOLCHAIN={pinned_rust}-x86_64-unknown-linux-gnu"
+    if expected_x64_toolchain not in cli_release_block:
+        fail(f"build-cli-release missing {expected_x64_toolchain!r}")
+    if f'rustc {pinned_rust}' not in cli_release_block:
+        fail(f"build-cli-release must verify rustc {pinned_rust!r}")
+
     inspector_block = jobs.get("build-inspector")
     if inspector_block is None:
         fail("release workflow lacks build-inspector")
@@ -692,6 +794,10 @@ def main() -> None:
             fail(f"{publish_job} does not name its published npm package")
         if "npm install --global npm@11.21.0" not in publish_block:
             fail(f"{publish_job} must pin npm@11.21.0 before publishing")
+        if "npm --version | tr -d '\\r' | grep -Fx '11.21.0'" not in publish_block:
+            fail(f"{publish_job} must verify npm 11.21.0 is active before publishing")
+        if triple == "win32-x64-msvc" and 'npm prefix -g | tr -d \'\\r\' >> "$GITHUB_PATH"' not in publish_block:
+            fail(f"{publish_job} must prepend npm global prefix to GITHUB_PATH on Windows")
         publish_jobs.append(publish_job)
 
         smoke_job = entry["smoke_job"]
@@ -710,6 +816,8 @@ def main() -> None:
         fail("release workflow lacks publish-npm")
     if "npm install --global npm@11.21.0" not in publish_main:
         fail("publish-npm must pin npm@11.21.0 before publishing")
+    if "npm --version | tr -d '\\r' | grep -Fx '11.21.0'" not in publish_main:
+        fail("publish-npm must verify npm 11.21.0 is active before publishing")
     if not set(publish_jobs) <= set(needs("publish-npm", publish_main)):
         fail("publish-npm must depend on every release-ready platform publish job")
 

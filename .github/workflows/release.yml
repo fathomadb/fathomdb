@@ -776,7 +776,6 @@ jobs:
           ref: ${{ env.RELEASE_CHECKOUT_REF }}
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
-        if: ${{ matrix.target == 'x86_64-pc-windows-msvc' }}
         with:
           python-version: "3.11"
       - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # stable
@@ -869,8 +868,8 @@ jobs:
             --archive "$archive_path" \
             --sha256 "${archive_path}.sha256" \
             --version "$version"
-          bin_bytes="$(wc -c < "$bin_path" | tr -d ' ')"
-          archive_bytes="$(wc -c < "$archive_path" | tr -d ' ')"
+          bin_bytes="$(wc -c < "$bin_path" | tr -d '[:space:]')"
+          archive_bytes="$(wc -c < "$archive_path" | tr -d '[:space:]')"
           {
             printf '### CLI Release Artifact (%s)\n' "$TARGET_TRIPLE"
             printf -- '- Binary bytes: %s\n' "$bin_bytes"
@@ -1782,7 +1781,9 @@ jobs:
           node-version: "26.13.1"
           registry-url: "https://registry.npmjs.org"
       - name: Pin npm CLI for OIDC publishing
-        run: npm install --global npm@11.21.0
+        run: |
+          npm install --global npm@11.21.0
+          npm --version | tr -d '\r' | grep -Fx '11.21.0'
       # Stage the compiled binary into the platform package directory; its
       # package.json (os/cpu/libc + main) is committed, the .node is not.
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -1828,7 +1829,9 @@ jobs:
           node-version: "26.13.1"
           registry-url: "https://registry.npmjs.org"
       - name: Pin npm CLI for OIDC publishing
-        run: npm install --global npm@11.21.0
+        run: |
+          npm install --global npm@11.21.0
+          npm --version | tr -d '\r' | grep -Fx '11.21.0'
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: napi-linux-arm64-gnu
@@ -1868,7 +1871,9 @@ jobs:
           node-version: "26.13.1"
           registry-url: "https://registry.npmjs.org"
       - name: Pin npm CLI for OIDC publishing
-        run: npm install --global npm@11.21.0
+        run: |
+          npm install --global npm@11.21.0
+          npm --version | tr -d '\r' | grep -Fx '11.21.0'
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: napi-darwin-x64
@@ -1900,7 +1905,9 @@ jobs:
           node-version: "26.13.1"
           registry-url: "https://registry.npmjs.org"
       - name: Pin npm CLI for OIDC publishing
-        run: npm install --global npm@11.21.0
+        run: |
+          npm install --global npm@11.21.0
+          npm --version | tr -d '\r' | grep -Fx '11.21.0'
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: napi-darwin-arm64
@@ -1934,8 +1941,12 @@ jobs:
       - name: Pin npm CLI for OIDC publishing
         shell: bash
         run: |
+          set -euo pipefail
           npm install --global npm@11.21.0
-          npm --version | tr -d '\r' | grep -Fx '11.21.0'
+          npm prefix -g | tr -d '\r' >> "$GITHUB_PATH"
+      - name: Verify pinned npm CLI version
+        shell: bash
+        run: npm --version | tr -d '\r' | grep -Fx '11.21.0'
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: napi-win32-x64-msvc
@@ -1981,7 +1992,9 @@ jobs:
           node-version: "26.13.1"
           registry-url: "https://registry.npmjs.org"
       - name: Pin npm CLI for OIDC publishing
-        run: npm install --global npm@11.21.0
+        run: |
+          npm install --global npm@11.21.0
+          npm --version | tr -d '\r' | grep -Fx '11.21.0'
       - name: Install + build TypeScript
         run: |
           npm ci

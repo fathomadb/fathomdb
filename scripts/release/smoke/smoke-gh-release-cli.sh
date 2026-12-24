@@ -103,19 +103,51 @@ sha_file = Path(sys.argv[2]).resolve()
 extract_dir = Path(sys.argv[3]).resolve()
 version = sys.argv[4]
 
-# 1. Verify single-line `<64-hex>  <basename>` and exact SHA-256 before extraction.
-raw_sha = sha_file.read_text(encoding="utf-8")
-lines = raw_sha.splitlines()
-if len(lines) != 1:
-    raise SystemExit(f"expected 1 line in {sha_file}, got {len(lines)}")
-match = re.fullmatch(r"([0-9a-f]{64})  (.+)", lines[0])
+# 1. Verify exact single-line LF `<64-lowercase-hex>  <basename>\n` and SHA-256.
+raw_sha = sha_file.read_bytes().decode("utf-8")
+if not raw_sha.endswith("\n") or "\r" in raw_sha or raw_sha.count("\n") != 1:
+    raise SystemExit(f"sha256 sidecar must be a single LF-terminated line without CR: {raw_sha!r}")
+line = raw_sha[:-1]
+match = re.fullmatch(r"([0-9a-f]{64})  (.+)", line)
 if match is None or match.group(2) != archive.name:
-    raise SystemExit(f"unexpected sha256 line format: {lines[0]!r}")
+    raise SystemExit(f"unexpected sha256 line format: {line!r}")
 actual = hashlib.sha256(archive.read_bytes()).hexdigest()
 if actual != match.group(1):
     raise SystemExit(f"sha256 mismatch: expected {match.group(1)}, got {actual}")
 
-def validate_rel_path(member_name: str) -> Path:
+UNIX_TARGETS = frozenset({
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+})
+WINDOWS_TARGETS = frozenset({
+    "x86_64-pc-windows-msvc",
+})
+
+expected_prefix = f"fathomdb-{version}-"
+if archive.name.endswith(".tar.gz"):
+    expected_root = archive.name[:-len(".tar.gz")]
+    expected_bin = "fathomdb"
+    allowed_targets = UNIX_TARGETS
+elif archive.name.endswith(".zip"):
+    expected_root = archive.name[:-len(".zip")]
+    expected_bin = "fathomdb.exe"
+    allowed_targets = WINDOWS_TARGETS
+else:
+    raise SystemExit(f"unsupported archive format: {archive.name}")
+
+if not expected_root.startswith(expected_prefix):
+    raise SystemExit(
+        f"archive root {expected_root!r} does not match expected prefix {expected_prefix!r}"
+    )
+target_triple = expected_root[len(expected_prefix):]
+if target_triple not in allowed_targets:
+    raise SystemExit(
+        f"unsupported archive target triple {target_triple!r} for {archive.name}"
+    )
+
+def validate_rel_path(member_name: str) -> tuple[str, Path]:
     if not member_name or member_name.startswith("/") or member_name.startswith("\\"):
         raise SystemExit(f"unsafe archive member (absolute path): {member_name!r}")
     if "\\" in member_name:
@@ -130,15 +162,18 @@ def validate_rel_path(member_name: str) -> Path:
         dest.relative_to(extract_dir)
     except ValueError:
         raise SystemExit(f"unsafe archive member (escapes extract dir): {member_name!r}")
-    return dest
+    return posix.as_posix(), dest
 
-# 2. Safe extraction (reject symlinks, hardlinks, devices, absolute or traversal paths).
+# 2. Safe extraction (reject symlinks, hardlinks, devices, sockets, fifos,
+#    absolute/traversal paths, and duplicate member names).
+seen_members: set[str] = set()
 if archive.name.endswith(".tar.gz"):
-    expected_root = archive.name[:-len(".tar.gz")]
-    expected_bin = "fathomdb"
     with tarfile.open(archive, "r:gz") as tf:
         for member in tf.getmembers():
-            dest = validate_rel_path(member.name)
+            norm_name, dest = validate_rel_path(member.name)
+            if norm_name in seen_members:
+                raise SystemExit(f"duplicate archive member: {member.name!r}")
+            seen_members.add(norm_name)
             if member.issym() or member.islnk() or member.isdev() or member.isfifo():
                 raise SystemExit(f"unsafe archive member (non-regular link/device): {member.name!r}")
             if member.isdir():
@@ -153,15 +188,19 @@ if archive.name.endswith(".tar.gz"):
                     dest.chmod(0o755)
             else:
                 raise SystemExit(f"unsafe archive member (unsupported type): {member.name!r}")
-elif archive.name.endswith(".zip"):
-    expected_root = archive.name[:-len(".zip")]
-    expected_bin = "fathomdb.exe"
+else:
     with zipfile.ZipFile(archive, "r") as zf:
         for info in zf.infolist():
-            dest = validate_rel_path(info.filename)
+            norm_name, dest = validate_rel_path(info.filename)
+            if norm_name in seen_members:
+                raise SystemExit(f"duplicate archive member: {info.filename!r}")
+            seen_members.add(norm_name)
             unix_mode = info.external_attr >> 16
-            if stat.S_ISLNK(unix_mode) or stat.S_ISBLK(unix_mode) or stat.S_ISCHR(unix_mode) or stat.S_ISFIFO(unix_mode):
-                raise SystemExit(f"unsafe archive member (symlink/device): {info.filename!r}")
+            file_type = stat.S_IFMT(unix_mode)
+            if file_type not in (0, stat.S_IFREG, stat.S_IFDIR):
+                raise SystemExit(
+                    f"unsafe archive member (disallowed unix mode {oct(unix_mode)}): {info.filename!r}"
+                )
             if info.is_dir():
                 dest.mkdir(parents=True, exist_ok=True)
             else:
@@ -169,24 +208,24 @@ elif archive.name.endswith(".zip"):
                 dest.write_bytes(zf.read(info))
                 if unix_mode & 0o111:
                     dest.chmod(0o755)
-else:
-    raise SystemExit(f"unsupported archive format: {archive.name}")
 
-# 3. Validate expected single top-level directory `fathomdb-<version>-<target>/`.
-expected_prefix = f"fathomdb-{version}-"
-if not expected_root.startswith(expected_prefix):
-    raise SystemExit(
-        f"archive root {expected_root!r} does not match expected prefix {expected_prefix!r}"
-    )
+# 3. Validate expected single top-level directory `fathomdb-<version>-<target>/`
+#    with exact 3-file layout (binary + LICENSE + README.md).
 top_entries = sorted(p.name for p in extract_dir.iterdir())
 if top_entries != [expected_root]:
     raise SystemExit(f"expected single top-level dir [{expected_root!r}], got {top_entries!r}")
 
 root_path = extract_dir / expected_root
-for required in (expected_bin, "LICENSE", "README.md"):
+expected_files = sorted((expected_bin, "LICENSE", "README.md"))
+actual_files = sorted(p.name for p in root_path.iterdir())
+if actual_files != expected_files:
+    raise SystemExit(
+        f"unexpected archive root layout: expected {expected_files!r}, got {actual_files!r}"
+    )
+for required in expected_files:
     candidate = root_path / required
     if not candidate.is_file() or candidate.is_symlink():
-        raise SystemExit(f"missing required archive member: {expected_root}/{required}")
+        raise SystemExit(f"missing required regular archive member: {expected_root}/{required}")
 
 print(str(root_path / expected_bin))
 PY
@@ -233,7 +272,9 @@ CHECK_OUT="$("$CLI_BIN" doctor check-integrity --json "$DB")"
 import json
 import sys
 
-json.loads(sys.argv[1])
+data = json.loads(sys.argv[1])
+if data.get("verb") != "check-integrity":
+    raise SystemExit(f"unexpected check-integrity verb: {data!r}")
 PY
 
 snapshot_product_files() {
@@ -243,7 +284,7 @@ from pathlib import Path
 import sys
 
 base = sys.argv[1]
-for suffix in ("", ".lock", "-wal", "-shm", "-journal"):
+for suffix in ("", ".lock", ".rlock", "-wal", "-shm", "-journal"):
     candidate = Path(f"{base}{suffix}")
     if candidate.is_file():
         digest = hashlib.sha256(candidate.read_bytes()).hexdigest()

@@ -944,7 +944,7 @@ async function run(request) {
   try {
     validate(request);
     const nodeMajor = Number(process.versions.node.split('.')[0]);
-    if (nodeMajor < 25 || nodeMajor >= 27) {
+    if (nodeMajor !== 24 && nodeMajor !== 26) {
       throw new DriverFailure('unsupported_runtime');
     }
     const { packageJson, packageEntry } = packageUrls(request);

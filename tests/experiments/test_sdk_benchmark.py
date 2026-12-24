@@ -636,15 +636,15 @@ def test_real_three_sdk_fts_suite_has_equal_ordered_ids(tmp_path: Path):
     )
     node_text = os.environ.get("FATHOMDB_BENCH_NODE") or shutil.which("node")
     if not node_text:
-        pytest.skip("Node 25 runtime is unavailable")
+        pytest.skip("Node 24/26 runtime is unavailable")
     node = Path(node_text).resolve()
     version = subprocess.run(
         [str(node), "--version"], capture_output=True, text=True, check=True
     ).stdout
-    if not version.startswith(("v25.", "v26.")) or any(
+    if not version.startswith(("v24.", "v26.")) or any(
         not path.is_file() for path in (cli, ts_native, rust_binary)
     ):
-        pytest.skip("three locally built SDK artifacts and Node 25/26 are required")
+        pytest.skip("three locally built SDK artifacts and Node 24/26 are required")
 
     driver_by_sdk = {
         "python": root / "experiments/sdk_drivers/python_driver.py",

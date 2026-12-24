@@ -101,7 +101,13 @@ export const read = {{ async get(engine, logicalId, view) {{
 
 export const graph = {{
   async neighbors(engine, logicalId, depth, direction, view) {{
-    return [{{ logicalId: logicalId + '-nbr' }}];
+    return {{
+      schemaVersion: 1,
+      nodes: [{{ logicalId: logicalId + '-nbr' }}],
+      complete: true,
+      truncationReason: null,
+      nextCursor: null,
+    }};
   }},
   async expand(engine, req) {{
     logCall({{ fn: 'graph.expand', req }});

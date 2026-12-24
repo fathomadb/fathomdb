@@ -70,7 +70,13 @@ export const graph = { async neighbors(engine, logicalId, depth, direction, view
   if (!(engine instanceof Engine) || depth !== 1 || direction !== 'both' ||
       view.validAsOf !== 1700000000) throw Error('wrong graph options');
   await new Promise((resolve) => setTimeout(resolve, 25));
-  return [{ logicalId: logicalId + '-child' }];
+  return {
+    schemaVersion: 1,
+    nodes: [{ logicalId: logicalId + '-child' }],
+    complete: true,
+    truncationReason: null,
+    nextCursor: null,
+  };
 }};
 export class Engine {
   static async open(path, options) {

@@ -100,7 +100,7 @@ def test_bulk_non_strict_counts_dangling_and_resolves_later(db_path: str) -> Non
 
         # Previously admitted edges resolve without rewriting them.
         neighbors = graph.neighbors(engine, "n:a", depth=1)
-        assert sorted(n.logical_id for n in neighbors) == ["n:b", "n:c"]
+        assert sorted(n.logical_id for n in neighbors.nodes) == ["n:b", "n:c"]
     finally:
         engine.close()
 

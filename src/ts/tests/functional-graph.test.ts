@@ -55,10 +55,13 @@ test("graph.neighbors depth=1 outgoing returns B and D (direct children of A)", 
   await seedSmallGraph(engine);
 
   const results = await graph.neighbors(engine, "A", 1, "outgoing");
-  const ids = results.map((n) => n.logicalId).sort();
+  assert.equal(results.complete, true);
+  assert.equal(results.truncationReason, null);
+  assert.equal(results.nextCursor, null);
+  const ids = results.nodes.map((n) => n.logicalId).sort();
   assert.deepStrictEqual(ids, ["B", "D"], `expected [B, D], got ${JSON.stringify(ids)}`);
   // Root A must NOT appear.
-  assert.ok(!results.some((n) => n.logicalId === "A"), "root A must not appear in neighbor set");
+  assert.ok(!results.nodes.some((n) => n.logicalId === "A"), "root A must not appear in neighbor set");
 
   await engine.close();
 });
@@ -68,7 +71,7 @@ test("graph.neighbors depth=2 outgoing from A returns B, C, D", async () => {
   await seedSmallGraph(engine);
 
   const results = await graph.neighbors(engine, "A", 2, "outgoing");
-  const ids = results.map((n) => n.logicalId).sort();
+  const ids = results.nodes.map((n) => n.logicalId).sort();
   assert.ok(ids.includes("B"), `expected B in results; got ${JSON.stringify(ids)}`);
   assert.ok(ids.includes("C"), `expected C in results; got ${JSON.stringify(ids)}`);
   assert.ok(ids.includes("D"), `expected D in results; got ${JSON.stringify(ids)}`);
@@ -82,8 +85,8 @@ test("graph.neighbors returns NodeRecord objects with all required fields", asyn
   await seedSmallGraph(engine);
 
   const results = await graph.neighbors(engine, "A", 1, "outgoing");
-  assert.ok(results.length > 0, "expected at least one neighbor");
-  for (const node of results as NodeRecord[]) {
+  assert.ok(results.nodes.length > 0, "expected at least one neighbor");
+  for (const node of results.nodes as NodeRecord[]) {
     assert.ok(typeof node.logicalId === "string", "logicalId must be string");
     assert.ok(typeof node.kind === "string", "kind must be string");
     assert.ok(typeof node.body === "string", "body must be string");
@@ -111,7 +114,10 @@ test("graph.neighbors returns empty array for isolated node", async () => {
   await engine.write([nodeItem("SOLO", "isolated node")]);
 
   const results = await graph.neighbors(engine, "SOLO", 1, "outgoing");
-  assert.deepStrictEqual(results, [], `expected [], got ${JSON.stringify(results)}`);
+  assert.deepStrictEqual(results.nodes, [], `expected [], got ${JSON.stringify(results)}`);
+  assert.equal(results.complete, true);
+  assert.equal(results.truncationReason, null);
+  assert.equal(results.nextCursor, null);
 
   await engine.close();
 });

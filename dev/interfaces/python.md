@@ -291,3 +291,26 @@ keeping the `50` shared error classes unchanged:
   `read.list`, `read.canonical_page`, and `graph.expand`; homogeneity validation
   explicitly guards `isinstance(v, bool)` so `bool` cannot masquerade as `int`
   inside `in` lists ([`contracts/search-filter.md`](contracts/search-filter.md#9-f3-expanded-propertypredicate-in--bounded-andor-0839)).
+
+## Graph neighbor pagination & truncation truthfulness delta (0.8.39)
+
+[`ADR-0.8.39 #113`](../adr/ADR-0.8.39-graph-neighbor-pagination-and-truthfulness.md)
+(`seq-456`) updates `graph.neighbors`, `graph.expand`, and `SearchExpandResult`
+in place (`+0` governed operations; `66` shared ops unchanged) and exports
+`GraphNeighborsPageV1` and `GraphTruncationReasonV1` from `fathomdb` and
+`fathomdb.types` (tracked via `slice50_graph_pagination_deltas` in
+`src/python/tests/test_slice130_package_boundary.py` and
+`src/python/tests/python_surface_additions.json`):
+
+- **`graph.neighbors(engine, logical_id, depth, direction="both", *, view=None, limit=None, cursor=None) -> GraphNeighborsPageV1`:**
+  Returns frozen dataclass `GraphNeighborsPageV1(nodes: tuple[NodeRecord, ...], complete: bool, truncation_reason: GraphTruncationReasonV1 | None = None, next_cursor: str | None = None, schema_version: int = 1)`
+  while releasing the GIL in `fathomdb-py`. Rejects `bool`/non-int/`< 1`/`> 250`
+  `limit` with `InvalidArgumentError`, empty/non-str `cursor` with
+  `PageError(cursor_malformed)`, and `len(cursor.encode("utf-8")) > 2_048` with
+  `PageError(cursor_too_large)` ([`contracts/graph-evidence.md`](contracts/graph-evidence.md)).
+- **`graph.expand` & `SearchExpandResult`:** `GraphExpandRequestV1` adds
+  optional `cursor: str | None = None`; `GraphExpandResultV1` validates root
+  `schemaVersion == 2` (nested sub-objects remain `1`) and surfaces truthful
+  `complete`, `truncation_reason`, and `next_cursor`; `SearchExpandResult` adds
+  `complete: bool = True` and `truncation_reason: GraphTruncationReasonV1 | None = None`
+  across both `graph.search_expand` and `Engine.search_expand_frozen`.

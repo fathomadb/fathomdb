@@ -289,7 +289,12 @@ async fn expand_follows_edges_within_its_bounds() {
     let targets = default["targets"].as_array().unwrap();
     assert_eq!(targets.len(), 20, "default limit 20");
     assert_eq!(default["bound"], "result_limit", "MR-053.2: names the cap that was reached");
-    assert_eq!(default["complete"], true);
+    assert_eq!(default["complete"], false, "truncated hub expansion must report complete=false");
+    assert_eq!(default["truncation_reason"], "result_limit");
+    assert!(
+        default["next_cursor"].as_str().is_some_and(|c| c.starts_with('g')),
+        "truncated hub expansion must mint opaque g-handle: {default}"
+    );
     for target in targets {
         assert_eq!(target["hop_count"], 1);
         assert_eq!(target["terminal_edge_kind"], "link");

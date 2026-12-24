@@ -73,10 +73,13 @@ def test_graph_neighbors_depth1_outgoing(db_path: str) -> None:
     _seed_small_graph(engine)
 
     results = fathomdb.graph.neighbors(engine, "A", depth=1, direction="outgoing")
-    logical_ids = sorted(n.logical_id for n in results)
+    assert results.complete is True
+    assert results.truncation_reason is None
+    assert results.next_cursor is None
+    logical_ids = sorted(n.logical_id for n in results.nodes)
     assert logical_ids == ["B", "D"], f"expected [B, D], got {logical_ids}"
     # Root A must NOT appear.
-    assert all(n.logical_id != "A" for n in results)
+    assert all(n.logical_id != "A" for n in results.nodes)
 
     engine.close()
 
@@ -87,7 +90,7 @@ def test_graph_neighbors_depth2_outgoing(db_path: str) -> None:
     _seed_small_graph(engine)
 
     results = fathomdb.graph.neighbors(engine, "A", depth=2, direction="outgoing")
-    logical_ids = sorted(n.logical_id for n in results)
+    logical_ids = sorted(n.logical_id for n in results.nodes)
     assert "B" in logical_ids
     assert "C" in logical_ids
     assert "D" in logical_ids
@@ -102,8 +105,8 @@ def test_graph_neighbors_returns_node_records(db_path: str) -> None:
     _seed_small_graph(engine)
 
     results = fathomdb.graph.neighbors(engine, "A", depth=1, direction="outgoing")
-    assert len(results) > 0, "expected at least one neighbor"
-    for node in results:
+    assert len(results.nodes) > 0, "expected at least one neighbor"
+    for node in results.nodes:
         assert isinstance(node, NodeRecord)
         assert isinstance(node.logical_id, str)
         assert isinstance(node.kind, str)
@@ -132,7 +135,10 @@ def test_graph_neighbors_empty_result_for_isolated_node(db_path: str) -> None:
     engine.write([_node("SOLO", "isolated node")])
 
     results = fathomdb.graph.neighbors(engine, "SOLO", depth=1, direction="outgoing")
-    assert results == [], f"expected [], got {results}"
+    assert results.nodes == (), f"expected (), got {results}"
+    assert results.complete is True
+    assert results.truncation_reason is None
+    assert results.next_cursor is None
 
     engine.close()
 

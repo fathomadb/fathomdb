@@ -31,11 +31,12 @@ High-fanout retrieval graphs routinely exceed 50 reachable neighbors. Auditing `
 ### 2. Wire & Codec Contract Amendment (Pre-1.0 In-Place)
 
 1. **Amend `validate_response_coherence` (`codec.rs:1443-1445`):** Permit `value.complete == false` when accompanied by a valid closed truncation reason (and require `next_cursor` strictly when continuation is supported by that bound and `complete == false` under `ResultLimit`). Reject incoherent combinations (for example `complete == true` with a non-null `next_cursor` or non-empty truncation reason) as `GraphCorrupt`.
-2. **Bump `graph_expand` wire contract in place (`ADR #9`, `ADR #53`):** Update `GraphExpandResultV1` (`src/rust/crates/fathomdb-engine/src/graph_expand/types.rs:277-286`), `ResultWire` (`codec.rs:1069-1079`), and `SCHEMA_VERSION` (`types.rs:8`) in place (no parallel V1/V2 API pairs pre-`1.0`) to carry `complete`, closed `truncation_reason`, and optional `next_cursor`.
+2. **Bump `graph_expand` wire contract in place (`ADR #9`, `ADR #53`):** Update `GraphExpandResultV1` (`src/rust/crates/fathomdb-engine/src/graph_expand/types.rs`) and `ResultWire` (`codec.rs`) in place (no parallel V1/V2 API pairs pre-`1.0`) to carry `complete`, closed `truncation_reason`, and optional `next_cursor`.
+   - **Option A implementation clarification (`0.8.39` Slice `50`):** `RESULT_SCHEMA_VERSION = 2` is scoped strictly to the root `GraphExpandResultV1` / `ResultWire` envelope (`"schemaVersion": 2`), while `GraphExpandRequestV1` and all nested result sub-objects (`seeds[]`, `targets[]`, `origin`, `explanation`, `perTarget[]`, `evidence`, `entries[]`) remain at `SCHEMA_VERSION = 1`. This preserves wire-compatibility on request inputs and nested sub-objects while preventing pre-Slice-`50` decoders from misinterpreting paginated `complete: false` responses.
 
 ### 3. Bounded Authenticated Keyset Cursor Pagination
 
-1. **Opaque HMAC keyset cursor (`GRAPH_CURSOR_DOMAIN`):** Follow the `PAGE_CURSOR_DOMAIN` pattern (`src/rust/crates/fathomdb-engine/src/frozen_read.rs:27`) with a dedicated domain separator `b"fathomdb.graph-cursor.v1\0"`. Bind every cursor via HMAC-SHA256 to:
+1. **Opaque HMAC-CTR keyset cursor (`fdbgc1.`):** Encrypt and authenticate keyset payloads using the `fdbgev1.` HMAC-SHA256-CTR + Encrypt-then-MAC construction (`fathomdb.graph-cursor.stream.v1\0` / `fathomdb.graph-cursor.mac.v1\0`, prefix `fdbgc1.`) so scope indices, logical IDs, and watermarks are never plaintext-recoverable on the wire while maintaining `<= 2,048 B` bounds. Bind every cursor to:
    - `database_id`,
    - operation (`graph.expand` vs. `graph.neighbors`),
    - canonical request digest (roots/seeds, `depth`, `direction`, filters, `ReadView` / `as_of`),

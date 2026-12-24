@@ -959,6 +959,15 @@ class ExpandedNode:
     node: NodeRecord
     hop_count: int
 
+class GraphNeighborsPageV1:
+    """One paginated page returned by ``graph_neighbors``."""
+
+    schema_version: int
+    nodes: list[NodeRecord]
+    complete: bool
+    truncation_reason: str | None
+    next_cursor: str | None
+
 class SearchExpandResult:
     """G6 result: original search hits + graph-expanded neighbors.
 
@@ -971,6 +980,8 @@ class SearchExpandResult:
     all_logical_ids: list[str]
     # None when no bounded search degradation cause is reported.
     degradations: list[ArmDegradation] | None
+    complete: bool
+    truncation_reason: str | None
 
 class RuntimeConfiguration:
     @property
@@ -1154,7 +1165,9 @@ def graph_neighbors(
     depth: int,
     direction: str,
     view: ReadView | None = ...,
-) -> list[NodeRecord]:
+    limit: int | None = ...,
+    cursor: str | None = ...,
+) -> GraphNeighborsPageV1:
     """G5 — bounded BFS from ``logical_id`` over ``canonical_edges``.
 
     ``depth`` must be 1–3; raises ``InvalidArgumentError`` for depth > 3.

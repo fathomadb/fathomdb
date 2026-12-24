@@ -30,7 +30,7 @@ test("typescript search result omits degradations when none are reported", () =>
 test("typescript search expand results report embedder_overloaded", async () => {
   const { mapNativeGraphSearchExpandResult } = await import("../src/graph.js");
   const { mapNativeSearchExpandFrozenResult } = await import("../src/search.js");
-  const base = { searchHits: [], expanded: [], allLogicalIds: [] };
+  const base = { searchHits: [], expanded: [], allLogicalIds: [], complete: true, truncationReason: null };
   const reported = { ...base, degradations: [{ arm: "vector", reason: "embedder_overloaded" }] };
   for (const map of [mapNativeGraphSearchExpandResult, mapNativeSearchExpandFrozenResult]) {
     assert.deepEqual(map(reported).degradations, [{ arm: "vector", reason: "embedder_overloaded" }]);

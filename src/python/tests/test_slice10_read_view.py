@@ -169,7 +169,7 @@ def test_default_view_is_unchanged_on_all_five_verbs(db_path: str) -> None:
         got_many = read.get_many(engine, ["A", "B", "C"])
         got_list = _bodies(read.list(engine, "doc"))
         got_list_filter = _bodies(read.list(engine, "doc", filter=Filter()))
-        got_neighbors = _bodies(graph.neighbors(engine, "A", 1, "outgoing"))
+        got_neighbors = _bodies(graph.neighbors(engine, "A", 1, "outgoing").nodes)
 
         # Passing `view=None` EXPLICITLY must be identical to omitting it — the
         # `.pyi` declares `view: ReadView | None = None`, so both call shapes
@@ -417,7 +417,7 @@ def test_graph_neighbors_honours_the_view_in_every_direction(db_path: str) -> No
             ("both", ReadView(include_inactive=True), ["IA", "II", "OA", "OI"]),
         ]
         for direction, view, expected in cases:
-            got = _ids(graph.neighbors(engine, "R", 1, direction, view=view))
+            got = _ids(graph.neighbors(engine, "R", 1, direction, view=view).nodes)
             assert got == sorted(expected), (
                 f"graph.neighbors matrix cell ({direction}, {view}) must yield the "
                 f"predicted set; got {got}"
@@ -448,11 +448,11 @@ def test_graph_neighbors_view_reaches_the_recursive_join(db_path: str) -> None:
         engine.transition("D", "deleted", "t")
         engine.drain(timeout_s=30)
 
-        assert graph.neighbors(engine, "R", 3, "outgoing") == [], (
+        assert graph.neighbors(engine, "R", 3, "outgoing").nodes == (), (
             "strict view: a non-active intermediate blocks the frontier"
         )
         relaxed = _bodies(
-            graph.neighbors(engine, "R", 3, "outgoing", view=ReadView(include_inactive=True))
+            graph.neighbors(engine, "R", 3, "outgoing", view=ReadView(include_inactive=True)).nodes
         )
         assert relaxed == ["far", "middle"], (
             "include_inactive must apply at the RECURSIVE JOIN: reaching `far` is only "
@@ -495,7 +495,7 @@ def test_valid_as_of_window_visibility_on_every_read_verb(db_path: str) -> None:
         )
         assert _ids(read.list(engine, "doc", view=inside)) == ["R", "X"]
         assert _ids(read.list(engine, "doc", filter=Filter(), view=inside)) == ["R", "X"]
-        assert _ids(graph.neighbors(engine, "R", 1, "outgoing", view=inside)) == ["X"], (
+        assert _ids(graph.neighbors(engine, "R", 1, "outgoing", view=inside).nodes) == ["X"], (
             "graph.neighbors inside window"
         )
 
@@ -506,7 +506,7 @@ def test_valid_as_of_window_visibility_on_every_read_verb(db_path: str) -> None:
         )
         assert _ids(read.list(engine, "doc", view=outside)) == ["R"]
         assert _ids(read.list(engine, "doc", filter=Filter(), view=outside)) == ["R"]
-        assert graph.neighbors(engine, "R", 1, "outgoing", view=outside) == [], (
+        assert graph.neighbors(engine, "R", 1, "outgoing", view=outside).nodes == (), (
             "graph.neighbors outside window"
         )
 

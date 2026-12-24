@@ -8856,6 +8856,222 @@
         "kind": "python-value",
         "signature": "PropertyPredicateExpr = Union[PropertyPredicate, PropertyInPredicate, PropertyAndGroup, PropertyOrGroup]"
       }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.GraphExpandRequestV1.cursor",
+        "kind": "python-attribute",
+        "signature": "cursor: str | None = None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.GraphExpandResultV1.next_cursor",
+        "kind": "python-attribute",
+        "signature": "next_cursor: str | None = None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.GraphExpandResultV1.truncation_reason",
+        "kind": "python-attribute",
+        "signature": "truncation_reason: GraphTruncationReasonV1 | None = None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.GraphNeighborsPageV1",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class GraphNeighborsPageV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.GraphNeighborsPageV1.complete",
+        "kind": "python-attribute",
+        "signature": "complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.GraphNeighborsPageV1.next_cursor",
+        "kind": "python-attribute",
+        "signature": "next_cursor: str | None = None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.GraphNeighborsPageV1.nodes",
+        "kind": "python-attribute",
+        "signature": "nodes: tuple[NodeRecord, ...]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.GraphNeighborsPageV1.schema_version",
+        "kind": "python-attribute",
+        "signature": "schema_version: int = 1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.GraphNeighborsPageV1.truncation_reason",
+        "kind": "python-attribute",
+        "signature": "truncation_reason: GraphTruncationReasonV1 | None = None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.GraphTruncationReasonV1",
+        "kind": "python-value",
+        "signature": "GraphTruncationReasonV1 = Literal['result_limit', 'work_limit', 'cte_cap']"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.SearchExpandResult.complete",
+        "kind": "python-attribute",
+        "signature": "complete: bool = True"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.SearchExpandResult.truncation_reason",
+        "kind": "python-attribute",
+        "signature": "truncation_reason: GraphTruncationReasonV1 | None = None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.GraphExpandRequestV1.cursor",
+        "kind": "python-attribute",
+        "signature": "cursor: str | None = None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.GraphExpandResultV1.next_cursor",
+        "kind": "python-attribute",
+        "signature": "next_cursor: str | None = None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.GraphExpandResultV1.truncation_reason",
+        "kind": "python-attribute",
+        "signature": "truncation_reason: GraphTruncationReasonV1 | None = None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.GraphNeighborsPageV1",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class GraphNeighborsPageV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.GraphNeighborsPageV1.complete",
+        "kind": "python-attribute",
+        "signature": "complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.GraphNeighborsPageV1.next_cursor",
+        "kind": "python-attribute",
+        "signature": "next_cursor: str | None = None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.GraphNeighborsPageV1.nodes",
+        "kind": "python-attribute",
+        "signature": "nodes: tuple[NodeRecord, ...]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.GraphNeighborsPageV1.schema_version",
+        "kind": "python-attribute",
+        "signature": "schema_version: int = 1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.GraphNeighborsPageV1.truncation_reason",
+        "kind": "python-attribute",
+        "signature": "truncation_reason: GraphTruncationReasonV1 | None = None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.GraphTruncationReasonV1",
+        "kind": "python-value",
+        "signature": "GraphTruncationReasonV1 = Literal['result_limit', 'work_limit', 'cte_cap']"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.SearchExpandResult.complete",
+        "kind": "python-attribute",
+        "signature": "complete: bool = True"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-50",
+      "adr": "ADR-0.8.39 #113 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.SearchExpandResult.truncation_reason",
+        "kind": "python-attribute",
+        "signature": "truncation_reason: GraphTruncationReasonV1 | None = None"
+      }
     }
   ],
   "native_stub_sha256": "4f3939dbb5bff1f0616cdc3520d1d7d9bcf7f946d9c2d1421d1e7b7f8a2f7dac",

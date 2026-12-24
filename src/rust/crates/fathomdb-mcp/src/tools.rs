@@ -12,9 +12,10 @@ use fathomdb_sdk::{
     EvidenceSearchRequestV1, EvidenceSidecarEntryV1, Explanation, FrozenReadContextV1,
     GraphEvidenceArtifactV1, GraphEvidenceRefV1, GraphEvidenceResolveRequestV1,
     GraphExpandRequestV1, GraphExpansionDegradationCodeV1, GraphReadContextV1, GraphSeedV1,
-    GroupingDiagnostics, IdSpace, IdSpaceKind, PerHitExplain, ReadContextV1, ReadView,
-    SearchFilter, SearchFilterArg, SearchHit, SearchOptions, SearchResult, SnippetOptions,
-    SnippetV1, SoftFallbackBranch, TextSearchOptions, TraversalDirection, VisibilityStateV1,
+    GraphTruncationReasonV1, GroupingDiagnostics, IdSpace, IdSpaceKind, PerHitExplain,
+    ReadContextV1, ReadView, SearchFilter, SearchFilterArg, SearchHit, SearchOptions, SearchResult,
+    SnippetOptions, SnippetV1, SoftFallbackBranch, TextSearchOptions, TraversalDirection,
+    VisibilityStateV1,
 };
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -38,15 +39,15 @@ use crate::ledger::{
 use crate::output::{
     Budget, CatalogCountsOut, CatalogKindCountOut, CatalogKindsOut, CatalogStatusWord, CoverageOut,
     Degradation, EmbeddingReadinessOut, Envelope, ExpandOutput, ExplanationOut, FeedbackOutput,
-    FeedbackStatus, FetchItem, FetchOutput, GroupingOut, Hit, ListStoresOutput, ModeWord,
-    NotRecordedReason, OrientOutput, PerHitOut, ProjectionDenseRow, ProjectionRow,
-    ProjectionStatusOut, Readiness, RecordOut, SearchOutput, StoreRow, StoreStateOut, Target,
-    TraceOut, UnavailableWord, UseStoreOutput,
+    FeedbackStatus, FetchItem, FetchOutput, GraphTruncationReasonOut, GroupingOut, Hit,
+    ListStoresOutput, ModeWord, NotRecordedReason, OrientOutput, PerHitOut, ProjectionDenseRow,
+    ProjectionRow, ProjectionStatusOut, Readiness, RecordOut, SearchOutput, StoreRow,
+    StoreStateOut, Target, TraceOut, UnavailableWord, UseStoreOutput,
 };
 use crate::registry::{Admission, Cancel, ProgressFn, Registry, StoreGuard, StorePolicy};
 use crate::session::{
-    fold_response_refs, Continuation, FrozenEntry, GroupedState, GroupedStateLease,
-    ResponseContext, ResponseLookup, Session,
+    fold_response_refs, Continuation, FrozenEntry, GraphCursorEntry, GroupedState,
+    GroupedStateLease, ResponseContext, ResponseLookup, Session,
 };
 use crate::shape::{self, CanonicalCollapse, CanonicalQueryVector, CanonicalSearch};
 
@@ -335,6 +336,8 @@ pub struct ExpandArgs {
     pub as_of: Option<i64>,
     /// Reuse a previously minted `frozen_context` handle for frozen graph expansion.
     pub frozen_context: Option<String>,
+    /// Resume a previous truncated `expand` using its returned `next_cursor` handle (`g<epoch>-<16hex>`).
+    pub cursor: Option<String>,
     /// Attach exact `graph_evidence_ref` and `terminal_edge_evidence_ref` handles per target.
     pub include_evidence_refs: Option<bool>,
     /// Response budget in estimated tokens (bytes / 4), at least 256.
@@ -2937,6 +2940,14 @@ fn degradation_code(code: GraphExpansionDegradationCodeV1) -> &'static str {
     }
 }
 
+fn truncation_reason_out(reason: GraphTruncationReasonV1) -> GraphTruncationReasonOut {
+    match reason {
+        GraphTruncationReasonV1::ResultLimit => GraphTruncationReasonOut::ResultLimit,
+        GraphTruncationReasonV1::WorkLimit => GraphTruncationReasonOut::WorkLimit,
+        GraphTruncationReasonV1::CteCap => GraphTruncationReasonOut::CteCap,
+    }
+}
+
 fn render_expand(output: &ExpandOutput) -> String {
     let mut text = format!(
         "expand store={} epoch={} validity_instant={} targets={} complete={}",
@@ -2948,6 +2959,12 @@ fn render_expand(output: &ExpandOutput) -> String {
     );
     if let Some(bound) = &output.bound {
         text.push_str(&format!(" bound={bound}"));
+    }
+    if let Some(reason) = output.truncation_reason {
+        text.push_str(&format!(" truncation_reason={}", reason.as_str()));
+    }
+    if let Some(next_cursor) = &output.next_cursor {
+        text.push_str(&format!(" next_cursor={next_cursor}"));
     }
     if let Some(frozen) = &output.frozen_context {
         text.push_str(&format!(" frozen_context={frozen}"));
@@ -3025,6 +3042,24 @@ pub(crate) async fn expand(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
     };
     let include_evidence = args.include_evidence_refs.unwrap_or(false);
     let policy = ctx.shared.registry.store_policy(&store)?;
+    let reused_cursor = match &args.cursor {
+        Some(handle) => {
+            if args.as_of.is_some() {
+                return Err(ToolError::bad_argument("as_of cannot accompany cursor on expand"));
+            }
+            let entry = ctx
+                .session
+                .graph_cursor(&store, &policy.scope_key, handle)
+                .ok_or_else(ToolError::not_found)?;
+            if args.frozen_context != entry.frozen_handle {
+                return Err(ToolError::bad_argument(
+                    "frozen_context must match the frozen_context bound to cursor on expand",
+                ));
+            }
+            Some(entry)
+        }
+        None => None,
+    };
     let reused_frozen = match &args.frozen_context {
         Some(handle) => {
             if args.as_of.is_some() {
@@ -3040,13 +3075,15 @@ pub(crate) async fn expand(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
         }
         None => None,
     };
-    let validity_instant = reused_frozen
+    let validity_instant = reused_cursor
         .as_ref()
-        .map(|(_, entry)| entry.context.effective_valid_at)
+        .map(|entry| entry.validity_instant)
+        .or_else(|| reused_frozen.as_ref().map(|(_, entry)| entry.context.effective_valid_at))
         .unwrap_or_else(|| args.as_of.unwrap_or_else(now_secs));
     let view = ReadView { valid_as_of: Some(validity_instant), ..ReadView::default() };
     let edge_kinds = args.edge_kinds.unwrap_or_default();
     let target_kinds = args.target_kinds.unwrap_or_default();
+    let raw_cursor = reused_cursor.map(|entry| entry.raw_cursor);
 
     let guard = ctx.acquire(&store, ctx.deadline()).await?;
     let existing_frozen = reused_frozen.as_ref().map(|(_, entry)| entry.clone());
@@ -3084,7 +3121,7 @@ pub(crate) async fn expand(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
                     None,
                 ),
             };
-            let request = GraphExpandRequestV1::new(
+            let mut request = GraphExpandRequestV1::new(
                 GraphSeedV1::Explicit { schema_version: 1, logical_ids: ids },
                 direction,
                 read_context,
@@ -3096,6 +3133,9 @@ pub(crate) async fn expand(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
             .with_target_kinds(target_kinds)
             .with_explanation(true)
             .with_evidence(include_evidence);
+            if let Some(cursor) = raw_cursor {
+                request = request.with_cursor(cursor);
+            }
             let result = match graph::expand(engine, &request) {
                 Ok(result) => result,
                 Err(err) if is_state_drifted(&err) => {
@@ -3164,13 +3204,18 @@ pub(crate) async fn expand(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
             })
             .collect(),
     );
-    let bound = if result.targets.len() as u64 >= limit {
-        Some("result_limit".to_string())
-    } else if !result.complete {
-        Some("unspecified".to_string())
-    } else {
-        None
-    };
+    let engine_truncation_reason = result.truncation_reason.map(truncation_reason_out);
+    let candidate_next_cursor =
+        if result.truncation_reason == Some(GraphTruncationReasonV1::ResultLimit) {
+            result.next_cursor.as_ref().map(|raw| {
+                (
+                    shape::handle('g', answered.epoch, &[&store, &answered.policy.scope_key, raw]),
+                    raw.clone(),
+                )
+            })
+        } else {
+            None
+        };
     let mut bodies: Vec<(String, bool)> =
         result.targets.iter().map(|target| (target.body.clone(), false)).collect();
     let mut kept = result.targets.len();
@@ -3194,6 +3239,24 @@ pub(crate) async fn expand(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
                 .collect()
         } else {
             Vec::new()
+        };
+        let (complete, bound, truncation_reason, next_cursor) = if kept < result.targets.len() {
+            // Dropping targets to fit the token budget is incomplete and must
+            // never advance a continuation past dropped targets.
+            (false, Some("budget".to_string()), engine_truncation_reason, None)
+        } else if let Some(reason) = engine_truncation_reason {
+            (
+                false,
+                Some(reason.as_str().to_string()),
+                Some(reason),
+                if reason == GraphTruncationReasonOut::ResultLimit {
+                    candidate_next_cursor.as_ref().map(|(handle, _)| handle.clone())
+                } else {
+                    None
+                },
+            )
+        } else {
+            (true, None, None, None)
         };
         ExpandOutput {
             envelope: envelope(
@@ -3228,13 +3291,10 @@ pub(crate) async fn expand(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
                     }
                 })
                 .collect(),
-            complete: result.complete,
-            // Dropping targets to fit the budget is the cap the agent hit.
-            bound: if kept < result.targets.len() {
-                Some("budget".to_string())
-            } else {
-                bound.clone()
-            },
+            complete,
+            bound,
+            truncation_reason,
+            next_cursor,
             frozen_context: frozen_handle.clone(),
             hints,
         }
@@ -3269,6 +3329,20 @@ pub(crate) async fn expand(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
         let cut = kept < result.targets.len() || bodies.iter().any(|(_, cut)| *cut);
         let (rendered, whole) = finish(&output, render_expand(&output), max_tokens, cut);
         if whole_for_format(&rendered, whole, format) <= u64::from(max_tokens) || kept == 0 {
+            if output.next_cursor.is_some() {
+                if let Some((handle, raw_cursor)) = candidate_next_cursor {
+                    ctx.session.put_graph_cursor(
+                        &store,
+                        &answered.policy.scope_key,
+                        handle,
+                        GraphCursorEntry {
+                            raw_cursor,
+                            validity_instant,
+                            frozen_handle: frozen_handle.clone(),
+                        },
+                    );
+                }
+            }
             return Ok(rendered);
         }
         kept -= 1;
@@ -3843,7 +3917,7 @@ mod compact_render_tests {
                 terminal_edge_artifact_revision_id:None,terminal_edge_evidence_ref:None,
             }).collect::<Vec<_>>();
             let output = ExpandOutput {envelope:envelope("s",1,0,None,Vec::new(),100000),targets,
-                complete:true,bound:None,frozen_context:None,hints:Vec::new()};
+                complete:true,bound:None,truncation_reason:None,next_cursor:None,frozen_context:None,hints:Vec::new()};
             let text = render_expand(&output);
             proptest::prop_assert!(text.starts_with("expand store=\"s\" epoch=1 validity_instant=0 targets="),"{text}");
             let rows = text.lines().skip(1).collect::<Vec<_>>();

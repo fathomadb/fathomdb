@@ -91,9 +91,12 @@ test("graph.expand depth zero preserves seed order and canonical u64 strings", a
         ["a", 1],
       ],
     );
+    assert.equal(result.schemaVersion, 2);
     assert.deepEqual(result.targets, []);
     assert.equal(result.workUnits, "0");
     assert.equal(result.complete, true);
+    assert.equal(result.truncationReason, null);
+    assert.equal(result.nextCursor, null);
     assert.equal(result.explanation, null);
   } finally {
     await engine.close();
@@ -254,7 +257,12 @@ test("native graph response is open but closed variants and noncanonical values 
   for (const [mutate, fieldPath] of [
     [(value: Record<string, any>) => { value.workUnits = "02"; }, "/workUnits"],
     [(value: Record<string, any>) => { value.workUnits = 2; }, "/workUnits"],
-    [(value: Record<string, any>) => { value.complete = false; }, "/complete"],
+    [(value: Record<string, any>) => { value.complete = 1; }, "/complete"],
+    [(value: Record<string, any>) => { value.complete = false; }, "/truncationReason"],
+    [(value: Record<string, any>) => { value.complete = true; value.truncationReason = "result_limit"; }, "/truncationReason"],
+    [(value: Record<string, any>) => { value.complete = true; value.nextCursor = "fdbgc1.abc"; }, "/nextCursor"],
+    [(value: Record<string, any>) => { value.complete = false; value.truncationReason = "result_limit"; }, "/nextCursor"],
+    [(value: Record<string, any>) => { value.complete = false; value.truncationReason = "cte_cap"; value.nextCursor = "fdbgc1.abc"; }, "/nextCursor"],
     [(value: Record<string, any>) => { value.explanation.projectionOrigin = "unknown"; }, "/explanation/projectionOrigin"],
   ] as const) {
     const value = response();
@@ -265,6 +273,16 @@ test("native graph response is open but closed variants and noncanonical values 
         error instanceof GraphExpansionError && error.fieldPath === fieldPath,
     );
   }
+
+  const truncated = response();
+  truncated.complete = false;
+  truncated.truncationReason = "result_limit";
+  truncated.nextCursor = "fdbgc1.opaque";
+  const mappedTruncated = validateGraphExpandResult(truncated);
+  assert.equal(mappedTruncated.schemaVersion, 2);
+  assert.equal(mappedTruncated.complete, false);
+  assert.equal(mappedTruncated.truncationReason, "result_limit");
+  assert.equal(mappedTruncated.nextCursor, "fdbgc1.opaque");
 });
 
 test("frozen authentication outranks invalid seed and graph bounds", async () => {
@@ -292,7 +310,7 @@ test("legacy graph verbs remain source compatible", async () => {
   const engine = await Engine.open(freshDbPath(), { useDefaultEmbedder: false });
   try {
     await engine.write([node("root", "seed"), node("target"), edge("e", "root", "target")]);
-    assert.equal((await graph.neighbors(engine, "root", 1, "outgoing"))[0]?.logicalId, "target");
+    assert.equal((await graph.neighbors(engine, "root", 1, "outgoing")).nodes[0]?.logicalId, "target");
     assert.ok(Array.isArray((await graph.searchExpand(engine, "root", 0)).searchHits));
     const direction: TraversalDirection = "both";
     assert.equal(direction, "both");

@@ -34,7 +34,14 @@ def test_python_search_result_without_degradations_is_none() -> None:
 
 
 def _native_expand(**fields: object) -> SimpleNamespace:
-    return SimpleNamespace(search_hits=[], expanded=[], all_logical_ids=[], **fields)
+    return SimpleNamespace(
+        search_hits=[],
+        expanded=[],
+        all_logical_ids=[],
+        complete=True,
+        truncation_reason=None,
+        **fields,
+    )
 
 
 def test_python_search_expand_results_report_embedder_overloaded() -> None:

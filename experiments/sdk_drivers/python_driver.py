@@ -709,7 +709,7 @@ def _graph_neighbors(
     sdk: Any, engine: Any, query: dict[str, Any], view: Any, options: dict[str, Any], _setup: dict[str, Any]
 ) -> tuple[Any, ...]:
     return tuple(
-        sdk.graph.neighbors(engine, query["text"], options["depth"], view=view)
+        sdk.graph.neighbors(engine, query["text"], options["depth"], view=view).nodes
     )
 
 

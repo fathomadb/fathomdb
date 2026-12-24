@@ -35,6 +35,7 @@ from fathomdb.types import (
     GraphOriginV1,
     GraphTargetExplanationV1,
     GraphTargetV1,
+    GraphTruncationReasonV1,
     ResolvedGraphEvidenceV1,
     ResolvedGraphSeedV1,
     SearchExpandResult,
@@ -62,6 +63,12 @@ def _graph_field(value: Any, name: str, path: str) -> Any:
 def _graph_schema(value: Any, path: str) -> None:
     schema = _graph_field(value, "schema_version", path)
     if type(schema) is not int or schema != 1:
+        _graph_refuse("unsupported_schema_version", path)
+
+
+def _graph_result_schema(value: Any, path: str) -> None:
+    schema = _graph_field(value, "schema_version", path)
+    if type(schema) is not int or schema != 2:
         _graph_refuse("unsupported_schema_version", path)
 
 
@@ -448,7 +455,7 @@ def _map_graph_origin(value: Any, path: str) -> GraphOriginV1:
 def _map_native_graph_expand_result(result: Any) -> GraphExpandResultV1:
     """Validate and map an additive native graph-expansion response."""
 
-    _graph_schema(result, "/schemaVersion")
+    _graph_result_schema(result, "/schemaVersion")
     seed_values = _graph_list(_graph_field(result, "seeds", "/seeds"), "/seeds")
     seeds: list[ResolvedGraphSeedV1] = []
     for index, seed in enumerate(seed_values):
@@ -508,8 +515,37 @@ def _map_native_graph_expand_result(result: Any) -> GraphExpandResultV1:
         )
 
     complete = _graph_field(result, "complete", "/complete")
-    if complete is not True:
+    if type(complete) is not bool:
         _graph_refuse("graph_corrupt", "/complete")
+    raw_reason = _graph_field(result, "truncation_reason", "/truncationReason")
+    truncation_reason: GraphTruncationReasonV1 | None = (
+        None
+        if raw_reason is None
+        else cast(
+            GraphTruncationReasonV1,
+            _graph_enum(raw_reason, {"result_limit", "work_limit", "cte_cap"}, "/truncationReason"),
+        )
+    )
+    raw_next_cursor = _graph_field(result, "next_cursor", "/nextCursor")
+    if raw_next_cursor is None:
+        next_cursor: str | None = None
+    else:
+        next_cursor = _graph_string(raw_next_cursor, "/nextCursor")
+        if len(next_cursor) == 0 or len(next_cursor.encode("utf-8")) > 2_048:
+            _graph_refuse("graph_corrupt", "/nextCursor")
+    if complete:
+        if truncation_reason is not None:
+            _graph_refuse("graph_corrupt", "/truncationReason")
+        if next_cursor is not None:
+            _graph_refuse("graph_corrupt", "/nextCursor")
+    else:
+        if truncation_reason is None:
+            _graph_refuse("graph_corrupt", "/truncationReason")
+        if truncation_reason == "result_limit":
+            if next_cursor is None:
+                _graph_refuse("graph_corrupt", "/nextCursor")
+        elif next_cursor is not None:
+            _graph_refuse("graph_corrupt", "/nextCursor")
     work_units = _graph_u64(_graph_field(result, "work_units", "/workUnits"), "/workUnits")
     degradation_values = _graph_list(
         _graph_field(result, "degradation_codes", "/degradationCodes"),
@@ -727,14 +763,16 @@ def _map_native_graph_expand_result(result: Any) -> GraphExpandResultV1:
         evidence = GraphEvidenceSidecarV1(entries=tuple(entries))
 
     return GraphExpandResultV1(
-        schema_version=1,
+        schema_version=2,
         seeds=tuple(seeds),
         targets=tuple(targets),
-        complete=True,
+        complete=complete,
         work_units=work_units,
         degradation_codes=degradation_codes,
         explanation=explanation,
         evidence=evidence,
+        truncation_reason=truncation_reason,
+        next_cursor=next_cursor,
     )
 
 
@@ -801,4 +839,6 @@ def _map_native_search_expand_result(native: Any) -> SearchExpandResult:
         ],
         all_logical_ids=list(native.all_logical_ids),
         degradations=_map_native_degradations(native),
+        complete=bool(native.complete),
+        truncation_reason=cast(GraphTruncationReasonV1 | None, native.truncation_reason),
     )

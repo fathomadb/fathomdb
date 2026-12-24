@@ -1013,12 +1013,24 @@ export interface NativeExpandedNode {
   hopCount: number;
 }
 
+export interface NativeGraphNeighborsPageV1 {
+  schemaVersion: number;
+  nodes: NativeNodeRecord[];
+  complete: boolean;
+  truncationReason?: string | null;
+  nextCursor?: string | null;
+}
+
 export interface NativeSearchExpandResult {
   searchHits: NativeSearchHit[];
   expanded: NativeExpandedNode[];
   allLogicalIds: string[];
   /** Requested search arms that did not run; absent or null when every arm ran. */
   degradations?: NativeArmDegradation[] | null;
+  /** `true` iff graph expansion completed without hitting a BFS traversal bound. */
+  complete: boolean;
+  /** Bounded truncation reason when `complete` is `false`; absent or null otherwise. */
+  truncationReason?: string | null;
 }
 
 // G11 (Slice 15) — BYO-LLM ingest receipt.
@@ -1388,14 +1400,16 @@ export interface NativeModule {
     context: NativeFrozenReadContextV1,
     page: NativePageRequestV1,
   ): Promise<NativeOperationalStatePageV1>;
-  // Slice 20 — G5/G6 graph traversal fns.
+  // Slice 20/50 — G5/G6 graph traversal fns.
   graphNeighbors(
     engine: NativeEngine,
     logicalId: string,
     depth: number,
     direction: string,
     view?: NativeReadView,
-  ): Promise<NativeNodeRecord[]>;
+    limit?: number,
+    cursor?: string,
+  ): Promise<NativeGraphNeighborsPageV1>;
   searchExpand(
     engine: NativeEngine,
     query: string,

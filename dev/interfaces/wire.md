@@ -98,7 +98,9 @@ rogue-table guards):
 
 ## 3. V1 JSON wire conventions & envelopes
 
-Across cross-SDK V1 JSON objects (`schemaVersion: 1`):
+Across cross-SDK V1 JSON objects (`schemaVersion: 1`, except root
+`GraphExpandResultV1` which carries `schemaVersion: 2` under `ADR-0.8.39 #113`
+Option A while requests and all nested sub-objects remain `schemaVersion: 1`):
 
 - Field names are `camelCase`, enum values are `lower_snake_case`, and new `u64`
   values (`maxWorkUnits`, `workUnits`, `writeCursor`, `asOfWriteCursor`,
@@ -122,7 +124,8 @@ Across cross-SDK V1 JSON objects (`schemaVersion: 1`):
 | `FrozenReadContextV1` | `<= 1,024 B` (`492 B` unscoped / `556 B` scoped on Schema `39+`, including Schema `41`; `468 B` headroom preserved); opaque DB-local HMAC token with trailing 34 B `[0x53, 0x39]` `SurfaceTags` (`op_state_tag`, `node_all_tag`, `projection_readiness_tag`, `edge_kind_tag`) | DB ID, SHA-256 of canonicalized `ScopePolicy` (`fathomdb-scope-policy-v1\x00`), `effectiveValidAt`, `ReadContextV1.eligibility` (`0x50 0x01` simple `Compare` or `0x50 0x02` `F3` `In`/`And`/`Or` digest input), `SERVING_DOMAIN_V4` universal digest (`global_struct`, `current_generation`, `scope_destructive`, plus Schema `>= 41` raw `_fathomdb_embedder_profiles` `'default'` state hash), partitioned node/dependency watermarks |
 | `PageV1.nextCursor` | `<= 2,048 B` opaque cursor (`FDB_PAGE`) | DB ID, operation, selector, frozen-context digest, limit, ordering version, last `writeCursor` |
 | Ranked evidence (`fdbev1.`) | `<= 2,048 B` content-free HMAC token (`FDB_EVIDENCE`); optional `+65 B` raw (`+130` hex chars, worst-case `1,006 B <= 2,048 B`) trailing `0x51 \|\| request_commitment[32] \|\| profile_mean_commitment[32]` when `query_vector` is `Some` (`0` extra bytes when `None`) | DB ID, frozen `context_digest`, artifact revision, provenance, projection origin, retrieval contribution, plus optional `query_vector` request & profile/mean commitments |
-| Graph evidence (`fdbgev1.`) | Exact `704` chars: `fdbgev1.` + `696` lower hex (`nonce[16] \|\| ciphertext[300] \|\| mac[32]`); `payload[7]` = `0` (current) or `1` (`as_of`) | DB ID, frozen context, target + terminal-edge revisions, canonical `edgePredicates`/`targetPredicates` (tag `1` for `Compare`-only, tag `4` for `F3` `In`/`And`/`Or`), prefix-free `as_of` tags (`2u8 + u64` / `3u8 + i64`) |
+| Graph evidence (`fdbgev1.`) | Exact `704` chars: `fdbgev1.` + `696` lower hex (`nonce[16] \|\| ciphertext[300] \|\| mac[32]`); `payload[7]` = `0` (current) or `1` (`as_of`) | DB ID, frozen context, target + terminal-edge revisions, canonical `edgePredicates`/`targetPredicates` (tag `1` for `Compare`-only, tag `4` for `F3` `In`/`And`/`Or`), prefix-free `as_of` tags (`2u8 + u64` / `3u8 + i64`), optional prefix-free `cursor` tag (`5u8 + encode_string(cursor)` emitted iff `request.cursor.is_some()`) |
+| Graph pagination cursor (`fdbgc1.`) | `<= 2,048 B` (`fdbgc1.` + lower hex `nonce[16] \|\| ciphertext \|\| mac[32]`, HMAC-SHA256-CTR stream `fathomdb.graph-cursor.stream.v1\0` + Encrypt-then-MAC `fathomdb.graph-cursor.mac.v1\0`; `FDB_PAGE` / `FDB_FROZEN_READ`) | DB ID, operation (`graph.neighbors` vs. `graph.expand`), `ScopePolicy` SHA-256 digest, ordering version (`1`), `page_limit`, canonical request digest (with `cursor = None`), `effective_valid_at`, snapshot binding (`Frozen` token digest or scope-partitioned `Current` watermarks), and deterministic keyset position (using `scope_idx` without leaking scope strings) |
 
 - **Partitioned additive stability (`ADR-0.8.32 #103`):** Disjoint-`kind`
   additive writes, `AppendOnlyLog`/`LatestState` writes (against canonical/search/

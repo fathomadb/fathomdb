@@ -20,6 +20,8 @@ const FROZEN_DOMAIN: &[u8] = b"fathomdb.frozen-read.v1\0";
 const EVIDENCE_DOMAIN: &[u8] = b"fathomdb.evidence-ref.v1\0";
 const GRAPH_STREAM_DOMAIN: &[u8] = b"fathomdb.graph-evidence.stream.v1\0";
 const GRAPH_MAC_DOMAIN: &[u8] = b"fathomdb.graph-evidence.mac.v1\0";
+const GRAPH_CURSOR_STREAM_DOMAIN: &[u8] = b"fathomdb.graph-cursor.stream.v1\0";
+const GRAPH_CURSOR_MAC_DOMAIN: &[u8] = b"fathomdb.graph-cursor.mac.v1\0";
 const PAGE_CURSOR_DOMAIN: &[u8] = b"fathomdb.page-cursor.v1\0";
 
 struct AuthFixture {
@@ -94,6 +96,27 @@ fn frame_graph_token(key: &[u8], nonce: &[u8; 16], payload: &[u8]) -> String {
     framed.extend_from_slice(&ciphertext);
     framed.extend_from_slice(&mac);
     format!("fdbgev1.{}", hex_encode(&framed))
+}
+
+fn frame_graph_cursor_token(key: &[u8], nonce: &[u8; 16], payload: &[u8]) -> String {
+    let mut ciphertext = Vec::with_capacity(payload.len());
+    for (block_idx, chunk) in payload.chunks(32).enumerate() {
+        let mut input = Vec::with_capacity(20);
+        input.extend_from_slice(nonce);
+        input.extend_from_slice(&(block_idx as u32).to_be_bytes());
+        let mask = hmac_sha256(key, GRAPH_CURSOR_STREAM_DOMAIN, &input);
+        ciphertext.extend(chunk.iter().zip(mask).map(|(b, m)| b ^ m));
+    }
+    let mut authenticated = Vec::with_capacity(7 + nonce.len() + ciphertext.len());
+    authenticated.extend_from_slice(b"fdbgc1.");
+    authenticated.extend_from_slice(nonce);
+    authenticated.extend_from_slice(&ciphertext);
+    let mac = hmac_sha256(key, GRAPH_CURSOR_MAC_DOMAIN, &authenticated);
+    let mut framed = Vec::with_capacity(nonce.len() + ciphertext.len() + mac.len());
+    framed.extend_from_slice(nonce);
+    framed.extend_from_slice(&ciphertext);
+    framed.extend_from_slice(&mac);
+    format!("fdbgc1.{}", hex_encode(&framed))
 }
 
 fn fixture() -> &'static Mutex<AuthFixture> {
@@ -197,7 +220,7 @@ fuzz_target!(|data: &[u8]| {
     let _ = decode_dependency_trace_result_v1(data);
 
     let mut u = Unstructured::new(data);
-    let mode = u.int_in_range(0..=5).unwrap_or(0);
+    let mode = u.int_in_range(0..=6).unwrap_or(0);
     let guard = fixture().lock().unwrap_or_else(|p| p.into_inner());
 
     match mode {
@@ -347,6 +370,54 @@ fuzz_target!(|data: &[u8]| {
             };
             let _ = guard.engine.read_canonical_page("note", &guard.valid_frozen, &page);
             let _ = guard.engine.read_operational_state_page("ops", &guard.valid_frozen, &page);
+        }
+        5 => {
+            // Slice 50: fdbgc1. graph pagination cursor HMAC-CTR mode.
+            // Feeds both raw untrusted strings and MAC-valid fuzzed binary payloads
+            // directly into graph_neighbors and graph_expand cursor decoders.
+            let cursor_str = if u.arbitrary().unwrap_or(true) {
+                let mut nonce = [0_u8; 16];
+                for b in &mut nonce {
+                    *b = u.arbitrary().unwrap_or(0);
+                }
+                let raw: Vec<u8> = u.arbitrary().unwrap_or_default();
+                let payload = &raw[..raw.len().min(900)];
+                frame_graph_cursor_token(&guard.hmac_key, &nonce, payload)
+            } else {
+                u.arbitrary().unwrap_or_default()
+            };
+            let view = ReadView::default();
+            let _ = guard.engine.graph_neighbors(
+                "n1",
+                1,
+                TraversalDirection::Both,
+                &view,
+                Some(10),
+                Some(&cursor_str),
+            );
+            let _ = guard.scoped_engine.graph_neighbors(
+                "n1",
+                1,
+                TraversalDirection::Both,
+                &view,
+                Some(10),
+                Some(&cursor_str),
+            );
+            let seed =
+                GraphSeedV1::Query { schema_version: 1, text: "auth".to_string(), ranked_limit: 5 };
+            let req = GraphExpandRequestV1::new(
+                seed,
+                TraversalDirection::Both,
+                GraphReadContextV1::Frozen {
+                    schema_version: 1,
+                    context: guard.valid_frozen.clone(),
+                },
+                1,
+                10,
+                1_000,
+            )
+            .with_cursor(cursor_str);
+            let _ = guard.engine.graph_expand(&req);
         }
         _ => {
             // F3 FrozenReadContextV1 (0x50 0x01 vs 0x50 0x02) + GraphExpandRequestV1 with fuzzed

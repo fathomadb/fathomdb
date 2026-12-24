@@ -85,7 +85,7 @@ test("bulk_non_strict counts dangling endpoints truthfully and resolves later", 
 
     const neighbors = await graph.neighbors(engine, "n:a", 1);
     assert.deepEqual(
-      neighbors.map((n) => n.logicalId).sort(),
+      neighbors.nodes.map((n) => n.logicalId).sort(),
       ["n:b", "n:c"],
     );
   } finally {

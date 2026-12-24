@@ -743,3 +743,298 @@ async fn ac32_frozen_stab_03_mcp_disjoint_kind_op_log_cross_scope_reopen_and_gra
 
     harness.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slice50_expand_pagination_handles_pinning_budget_drift_and_isolation() {
+    let fixture = Fixture::new();
+    let db = fixture.path("s50_mcp_expand.sqlite");
+    {
+        let eng = Engine::open(
+            &db,
+            OpenOptions::default().with_scope_policy(ScopePolicy::single("alpha")),
+        )
+        .unwrap();
+        let hub_body = "central hub";
+        let hub_hash = CanonicalHash::sha256(sha256_hex(hub_body.as_bytes())).unwrap();
+        let hub_rcpt = eng
+            .actuate(
+                ActuationBatchV1::new(
+                    "seed-s50-alpha-hub",
+                    vec![ActuationOperationV1::PutCanonicalNode(ProvenancedNodeV1 {
+                        kind: "hub".into(),
+                        body: hub_body.into(),
+                        source_id: SourceId::new("src:hub").unwrap(),
+                        logical_id: Some("hub".into()),
+                        state: InitialState::Active,
+                        reason: None,
+                        valid_from: None,
+                        valid_until: None,
+                        properties: None,
+                        provenance: WriteProvenanceV1::canonical(
+                            ArtifactRevisionId::new("rev-hub").unwrap(),
+                            SourceVersionId::new("sv-hub-1").unwrap(),
+                        ),
+                    })],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(hub_rcpt.outcome, fathomdb_sdk::ActuationOutcomeV1::Committed);
+        for chunk_start in (0..55_u32).step_by(20) {
+            let chunk_end = (chunk_start + 20).min(55);
+            let mut ops = Vec::new();
+            for i in chunk_start..chunk_end {
+                ops.push(ActuationOperationV1::PutCanonicalNode(ProvenancedNodeV1 {
+                    kind: "leaf".into(),
+                    body: format!("leaf payload {i:02} {}", "x".repeat(80)),
+                    source_id: SourceId::new("src:hub").unwrap(),
+                    logical_id: Some(format!("leaf:{i:02}")),
+                    state: InitialState::Active,
+                    reason: None,
+                    valid_from: None,
+                    valid_until: None,
+                    properties: None,
+                    provenance: WriteProvenanceV1::canonical(
+                        ArtifactRevisionId::new(format!("rev-leaf-{i:02}")).unwrap(),
+                        SourceVersionId::new(format!("sv-leaf-{i:02}")).unwrap(),
+                    ),
+                }));
+                ops.push(ActuationOperationV1::PutDerivedEdge(ProvenancedEdgeV1 {
+                    kind: "link".into(),
+                    from: "hub".into(),
+                    to: format!("leaf:{i:02}"),
+                    source_id: SourceId::new("src:hub").unwrap(),
+                    logical_id: Some(format!("edge:{i:02}")),
+                    body: Some(format!("edge body {i:02}")),
+                    t_valid: None,
+                    t_invalid: None,
+                    confidence: Some(0.95),
+                    extractor_model_id: None,
+                    temporal_fallback: None,
+                    properties: None,
+                    provenance: WriteProvenanceV1::derived(
+                        ArtifactRevisionId::new(format!("rev-edge-{i:02}")).unwrap(),
+                        SourceVersionId::new("sv-hub-1").unwrap(),
+                        SourceRevisionId::new("rev-hub").unwrap(),
+                        SourceLocator::whole_body(),
+                        hub_hash.clone(),
+                    ),
+                }));
+            }
+            let rcpt = eng
+                .actuate(
+                    ActuationBatchV1::new(format!("seed-s50-alpha-{chunk_start}"), ops).unwrap(),
+                )
+                .unwrap();
+            assert_eq!(rcpt.outcome, fathomdb_sdk::ActuationOutcomeV1::Committed);
+        }
+        eng.close().unwrap();
+    }
+    let db_beta = fixture.path("s50_mcp_expand_beta.sqlite");
+    {
+        let eng_beta = Engine::open(
+            &db_beta,
+            OpenOptions::default().with_scope_policy(ScopePolicy::single("beta")),
+        )
+        .unwrap();
+        eng_beta
+            .actuate(
+                ActuationBatchV1::new(
+                    "seed-s50-beta",
+                    vec![ActuationOperationV1::PutCanonicalNode(ProvenancedNodeV1 {
+                        kind: "hub".into(),
+                        body: "beta hub".into(),
+                        source_id: SourceId::new("src:beta").unwrap(),
+                        logical_id: Some("hub".into()),
+                        state: InitialState::Active,
+                        reason: None,
+                        valid_from: None,
+                        valid_until: None,
+                        properties: None,
+                        provenance: WriteProvenanceV1::canonical(
+                            ArtifactRevisionId::new("rev-beta-hub").unwrap(),
+                            SourceVersionId::new("sv-beta-1").unwrap(),
+                        ),
+                    })],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        eng_beta.close().unwrap();
+    }
+
+    let harness = Harness::start(fixture.config(json!({
+        "stores": {
+            "alpha": {"path": "s50_mcp_expand.sqlite", "allow_writes": true, "scope": "alpha"},
+            "beta": {"path": "s50_mcp_expand_beta.sqlite", "allow_writes": false, "scope": "beta"}
+        }
+    })))
+    .await;
+
+    // 1. Multi-page pagination over 55 targets with limit = 20 (20 + 20 + 15).
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let p1 = harness.ok("expand", json!({"store": "alpha", "refs": ["l:hub"], "limit": 20})).await;
+    assert_eq!(p1["complete"], false);
+    assert_eq!(p1["bound"], "result_limit");
+    assert_eq!(p1["truncation_reason"], "result_limit");
+    let c1 = p1["next_cursor"].as_str().expect("page 1 next_cursor").to_string();
+    assert!(c1.starts_with('g') && !c1.contains("fdbgc1."), "opaque g-handle required: {c1}");
+    let pinned_vi = p1["validity_instant"].as_i64().unwrap();
+    for t in p1["targets"].as_array().unwrap() {
+        assert!(seen.insert(t["ref"].as_str().unwrap().to_string()));
+    }
+    assert_eq!(seen.len(), 20);
+
+    // Combining cursor + as_of fails closed with bad_argument.
+    let err_as_of = harness
+        .err(
+            "expand",
+            json!({"store": "alpha", "refs": ["l:hub"], "limit": 20, "cursor": &c1, "as_of": pinned_vi}),
+        )
+        .await;
+    assert_eq!(err_as_of["class"], "invalid_request");
+    assert_eq!(err_as_of["code"], "bad_argument");
+
+    // Cross-scope/store handle lookup fails closed with not_found.
+    let err_cross_scope = harness
+        .err("expand", json!({"store": "beta", "refs": ["l:hub"], "limit": 20, "cursor": &c1}))
+        .await;
+    assert_eq!(err_cross_scope["class"], "not_found");
+    assert_eq!(err_cross_scope["code"], "not_found");
+
+    // Tampered handle fails closed with not_found.
+    let err_tampered = harness
+        .err(
+            "expand",
+            json!({"store": "alpha", "refs": ["l:hub"], "limit": 20, "cursor": "g1-0000000000000000"}),
+        )
+        .await;
+    assert_eq!(err_tampered["class"], "not_found");
+    assert_eq!(err_tampered["code"], "not_found");
+
+    // Page 2 and Page 3 complete the full disjoint set of 55 targets with pinned validity_instant.
+    let p2 = harness
+        .ok("expand", json!({"store": "alpha", "refs": ["l:hub"], "limit": 20, "cursor": &c1}))
+        .await;
+    assert_eq!(p2["complete"], false);
+    assert_eq!(p2["bound"], "result_limit");
+    assert_eq!(p2["truncation_reason"], "result_limit");
+    assert_eq!(p2["validity_instant"].as_i64().unwrap(), pinned_vi);
+    let c2 = p2["next_cursor"].as_str().expect("page 2 next_cursor").to_string();
+    assert!(c2.starts_with('g') && !c2.contains("fdbgc1."));
+    for t in p2["targets"].as_array().unwrap() {
+        assert!(seen.insert(t["ref"].as_str().unwrap().to_string()));
+    }
+    assert_eq!(seen.len(), 40);
+
+    let p3 = harness
+        .ok("expand", json!({"store": "alpha", "refs": ["l:hub"], "limit": 20, "cursor": &c2}))
+        .await;
+    assert_eq!(p3["complete"], true);
+    assert_eq!(p3["bound"], serde_json::Value::Null);
+    assert!(p3.get("truncation_reason").is_none());
+    assert!(p3.get("next_cursor").is_none());
+    assert_eq!(p3["validity_instant"].as_i64().unwrap(), pinned_vi);
+    for t in p3["targets"].as_array().unwrap() {
+        assert!(seen.insert(t["ref"].as_str().unwrap().to_string()));
+    }
+    assert_eq!(seen.len(), 55);
+
+    // 2. Frozen evidence pagination enforces frozen_context binding across pages.
+    let ev_p1 = harness
+        .ok(
+            "expand",
+            json!({
+                "store": "alpha",
+                "refs": ["l:hub"],
+                "limit": 5,
+                "max_tokens": 16000,
+                "include_evidence_refs": true
+            }),
+        )
+        .await;
+    let ev_frozen = ev_p1["frozen_context"].as_str().expect("auto-minted frozen_context");
+    let ev_c1 = ev_p1["next_cursor"].as_str().expect("ev page 1 next_cursor");
+    // Omitting frozen_context when cursor was bound to one fails closed.
+    let err_missing_frozen = harness
+        .err(
+            "expand",
+            json!({
+                "store": "alpha",
+                "refs": ["l:hub"],
+                "limit": 5,
+                "max_tokens": 16000,
+                "cursor": ev_c1,
+                "include_evidence_refs": true
+            }),
+        )
+        .await;
+    assert_eq!(err_missing_frozen["class"], "invalid_request");
+    assert_eq!(err_missing_frozen["code"], "bad_argument");
+
+    // Supplying matching frozen_context succeeds on Page 2.
+    let ev_p2 = harness
+        .ok(
+            "expand",
+            json!({
+                "store": "alpha",
+                "refs": ["l:hub"],
+                "limit": 5,
+                "max_tokens": 16000,
+                "frozen_context": ev_frozen,
+                "cursor": ev_c1,
+                "include_evidence_refs": true
+            }),
+        )
+        .await;
+    assert_eq!(ev_p2["targets"].as_array().unwrap().len(), 5);
+    assert_eq!(ev_p2["frozen_context"], ev_frozen);
+
+    // 3. Token budget dropping targets suppresses next_cursor and reports complete=false, bound=budget.
+    let budget_cut = harness
+        .ok(
+            "expand",
+            json!({
+                "store": "alpha",
+                "refs": ["l:hub"],
+                "limit": 20,
+                "max_tokens": 256
+            }),
+        )
+        .await;
+    assert!(budget_cut["targets"].as_array().unwrap().len() < 20);
+    assert_eq!(budget_cut["complete"], false);
+    assert_eq!(budget_cut["bound"], "budget");
+    assert_eq!(budget_cut["truncation_reason"], "result_limit");
+    assert!(
+        budget_cut.get("next_cursor").is_none(),
+        "budget-dropped response must never emit next_cursor: {budget_cut}"
+    );
+
+    // 4. Mid-pagination same-scope write triggers conflict/state_drift on old cursor.
+    harness
+        .ok(
+            "actuate",
+            json!({
+                "store": "alpha",
+                "operation_id": "op-s50-drift",
+                "operations": [{
+                    "op": "put_canonical_node",
+                    "kind": "leaf",
+                    "body": "new leaf after page 1",
+                    "source_id": "src:hub",
+                    "logical_id": "leaf:99",
+                    "artifact_revision_id": "rev-leaf-99",
+                    "source_version_id": "sv-hub-2"
+                }]
+            }),
+        )
+        .await;
+    let drift_err = harness
+        .err("expand", json!({"store": "alpha", "refs": ["l:hub"], "limit": 20, "cursor": &c1}))
+        .await;
+    assert_eq!(drift_err["class"], "conflict");
+    assert_eq!(drift_err["code"], "state_drift");
+
+    harness.shutdown().await;
+}

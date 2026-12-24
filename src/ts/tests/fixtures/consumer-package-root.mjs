@@ -23,7 +23,8 @@ try {
     !receipt.rowCursors.length ||
     row?.logicalId !== "logical-120" ||
     !Array.isArray(result.results) ||
-    !Array.isArray(neighbors) ||
+    !Array.isArray(neighbors.nodes) ||
+    neighbors.complete !== true ||
     !evidenceRefused
   )
     throw new Error("installed consumer smoke shape mismatch");

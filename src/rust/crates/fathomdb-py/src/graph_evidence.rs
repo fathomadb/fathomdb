@@ -12,6 +12,39 @@ pub(super) struct PyExpandedNode {
     hop_count: u32,
 }
 
+/// Slice 50 (0.8.39) — one paginated page returned by `graph_neighbors`.
+#[pyclass(
+    module = "fathomdb._fathomdb",
+    name = "GraphNeighborsPageV1",
+    frozen,
+    skip_from_py_object
+)]
+#[derive(Clone)]
+pub(super) struct PyGraphNeighborsPageV1 {
+    #[pyo3(get)]
+    schema_version: u32,
+    #[pyo3(get)]
+    nodes: Vec<PyNodeRecord>,
+    #[pyo3(get)]
+    complete: bool,
+    #[pyo3(get)]
+    truncation_reason: Option<String>,
+    #[pyo3(get)]
+    next_cursor: Option<String>,
+}
+
+impl PyGraphNeighborsPageV1 {
+    pub(super) fn from_rust(page: RustGraphNeighborsPageV1) -> Self {
+        Self {
+            schema_version: page.schema_version,
+            nodes: page.nodes.iter().map(PyNodeRecord::from_rust).collect(),
+            complete: page.complete,
+            truncation_reason: page.truncation_reason.map(|r| r.as_str().to_string()),
+            next_cursor: page.next_cursor,
+        }
+    }
+}
+
 /// Slice 20 (G6) — result of `search_expand`. `search_hits` carries the
 /// original RRF-scored hits; `expanded` is the list of nodes reachable by
 /// graph traversal that are NOT in `search_hits`. `all_logical_ids` is the
@@ -28,6 +61,12 @@ pub(super) struct PySearchExpandResult {
     /// Requested search arms that did not run; `None` when no bounded cause is reported.
     #[pyo3(get)]
     pub(super) degradations: Option<Vec<PyArmDegradation>>,
+    /// `true` iff graph expansion completed without hitting a BFS traversal bound.
+    #[pyo3(get)]
+    pub(super) complete: bool,
+    /// Bounded truncation reason when `complete` is `false`; `None` otherwise.
+    #[pyo3(get)]
+    pub(super) truncation_reason: Option<String>,
 }
 
 impl PySearchExpandResult {
@@ -44,6 +83,8 @@ impl PySearchExpandResult {
                 .collect(),
             all_logical_ids: r.all_logical_ids,
             degradations: degradations_from_rust(&r.degradations),
+            complete: r.complete,
+            truncation_reason: r.truncation_reason.map(|reason| reason.as_str().to_string()),
         }
     }
 }
@@ -62,14 +103,15 @@ pub(super) fn parse_direction(s: &str) -> PyResult<RustTraversalDirection> {
     }
 }
 
-/// Slice 20 (G5) — bounded BFS from `logical_id` over `canonical_edges`.
+/// Slice 20/50 (G5) — bounded BFS from `logical_id` over `canonical_edges`
+/// with truthful completion metadata and opaque `fdbgc1.` pagination.
 ///
-/// `depth` must be 1..=3; raises `InvalidArgumentError` for depth > 3.
+/// `depth` must be 1..=3; raises `InvalidArgumentError` for depth 0 or > 3.
 /// `direction` accepts `"outgoing"`, `"incoming"`, or `"both"`.
-/// Returns the set of reachable nodes (excluding the root) within `depth` hops,
-/// hard-capped at 50.
+/// `limit` defaults to 50 and accepts 1..=250.
 #[pyfunction]
-#[pyo3(signature = (engine, logical_id, depth, direction, view=None))]
+#[pyo3(signature = (engine, logical_id, depth, direction, view=None, limit=None, cursor=None))]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn graph_neighbors(
     py: Python<'_>,
     engine: &PyEngine,
@@ -77,13 +119,18 @@ pub(super) fn graph_neighbors(
     depth: u32,
     direction: &str,
     view: Option<&PyReadView>,
-) -> PyResult<Vec<PyNodeRecord>> {
+    limit: Option<usize>,
+    cursor: Option<Bound<'_, PyAny>>,
+) -> PyResult<PyGraphNeighborsPageV1> {
     let logical_id = extract_validated_str(logical_id)?;
     let dir = parse_direction(direction)?;
     let view = read_view_or_default(view);
+    let cursor = extract_opt_validated_str(cursor.as_ref())?;
     let inner = Arc::clone(&engine.inner);
-    let nodes = call_engine(py, move || inner.graph_neighbors(&logical_id, depth, dir, &view))?;
-    Ok(nodes.iter().map(PyNodeRecord::from_rust).collect())
+    let page = call_engine(py, move || {
+        inner.graph_neighbors(&logical_id, depth, dir, &view, limit, cursor.as_deref())
+    })?;
+    Ok(PyGraphNeighborsPageV1::from_rust(page))
 }
 
 /// 0.8.20 Slice 10b (R-20-NV) — nodes that crossed a validity boundary in

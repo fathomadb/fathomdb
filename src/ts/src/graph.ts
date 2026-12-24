@@ -1,6 +1,6 @@
 // Private graph owner for the TypeScript SDK package root.
 import { native, type NativeSearchExpandResult } from "./binding.js";
-import { GraphExpansionError, InvalidArgumentError } from "./errors.js";
+import { GraphExpansionError, InvalidArgumentError, PageError } from "./errors.js";
 import { validateCollapse } from "./grouping.js";
 import {
   decodeNativeProperties,
@@ -59,12 +59,36 @@ export interface ExpandedNode {
  *                that are NOT in `searchHits`.
  * `allLogicalIds` — deduplicated union of both sets.
  */
+/** Closed reason a graph traversal or expansion did not complete. */
+export type GraphTruncationReasonV1 = "result_limit" | "work_limit" | "cte_cap";
+
+/** One paginated page returned by `graph.neighbors`. */
+export interface GraphNeighborsPageV1 {
+  schemaVersion: 1;
+  nodes: NodeRecord[];
+  complete: boolean;
+  truncationReason: GraphTruncationReasonV1 | null;
+  nextCursor: string | null;
+}
+
+/** Optional pagination controls for `graph.neighbors`. */
+export interface NeighborsOptions {
+  /** Maximum nodes per page (`1..=250`; defaults to `50`). */
+  limit?: number;
+  /** Opaque `fdbgc1.` continuation cursor from a prior page's `nextCursor`. */
+  cursor?: string;
+}
+
 export interface SearchExpandResult {
   searchHits: SearchHit[];
   expanded: ExpandedNode[];
   allLogicalIds: string[];
   /** Requested search arms that did not run; absent when no bounded cause is reported. */
   degradations?: ArmDegradation[];
+  /** `true` iff graph expansion completed without hitting a BFS traversal bound. */
+  complete: boolean;
+  /** Bounded truncation reason when `complete` is `false`; `null` otherwise. */
+  truncationReason: GraphTruncationReasonV1 | null;
 }
 
 /** Direction to follow when traversing `canonical_edges`. */
@@ -115,6 +139,7 @@ export interface GraphExpandRequestV1 {
   includeEvidence?: boolean;
   asOfWriteCursor?: string;
   asOfEpochMs?: number;
+  cursor?: string;
 }
 
 export interface GraphEvidenceSidecarEntryV1 {
@@ -195,10 +220,12 @@ export interface GraphExpansionExplanationV1 {
 }
 
 export interface GraphExpandResultV1 {
-  schemaVersion: 1;
+  schemaVersion: 2;
   seeds: ResolvedGraphSeedV1[];
   targets: GraphTargetV1[];
-  complete: true;
+  complete: boolean;
+  truncationReason: GraphTruncationReasonV1 | null;
+  nextCursor: string | null;
   workUnits: string;
   degradationCodes: GraphExpansionDegradationCodeV1[];
   explanation: GraphExpansionExplanationV1 | null;
@@ -277,6 +304,20 @@ export function graphSchema(value: GraphObject, path: string): void {
     graphRefuse("unsupported_schema_version", path);
   }
 }
+
+export function graphResultSchema(value: GraphObject, path: string): void {
+  if (graphField(value, "schemaVersion", path) !== 2) {
+    graphRefuse("unsupported_schema_version", path);
+  }
+}
+
+const utf8Encoder = new TextEncoder();
+
+function utf8ByteLength(value: string): number {
+  return utf8Encoder.encode(value).byteLength;
+}
+
+const graphTruncationReasons = ["result_limit", "work_limit", "cte_cap"] as const;
 
 export function graphString(value: unknown, path: string): string {
   if (typeof value !== "string") graphRefuse("graph_corrupt", path);
@@ -367,7 +408,7 @@ export const graphDegradationCodes = [
 /** Validate an additive native graph-expansion response and its coherence. */
 export function validateGraphExpandResult(value: unknown): GraphExpandResultV1 {
   const root = graphObject(value, "");
-  graphSchema(root, "/schemaVersion");
+  graphResultSchema(root, "/schemaVersion");
   const seeds = graphArray(graphField(root, "seeds", "/seeds"), "/seeds").map((seed, index) => {
     const base = `/seeds/${index}`;
     const object = graphObject(seed, base);
@@ -419,7 +460,32 @@ export function validateGraphExpandResult(value: unknown): GraphExpandResultV1 {
       };
     },
   );
-  if (graphField(root, "complete", "/complete") !== true) graphRefuse("graph_corrupt", "/complete");
+  const complete = graphField(root, "complete", "/complete");
+  if (typeof complete !== "boolean") graphRefuse("graph_corrupt", "/complete");
+  const rawTruncationReason = graphField(root, "truncationReason", "/truncationReason");
+  const truncationReason: GraphTruncationReasonV1 | null =
+    rawTruncationReason === null
+      ? null
+      : graphEnum(rawTruncationReason, graphTruncationReasons, "/truncationReason");
+  const rawNextCursor = graphField(root, "nextCursor", "/nextCursor");
+  let nextCursor: string | null = null;
+  if (rawNextCursor !== null) {
+    nextCursor = graphString(rawNextCursor, "/nextCursor");
+    if (nextCursor.length === 0 || utf8ByteLength(nextCursor) > 2048) {
+      graphRefuse("graph_corrupt", "/nextCursor");
+    }
+  }
+  if (complete) {
+    if (truncationReason !== null) graphRefuse("graph_corrupt", "/truncationReason");
+    if (nextCursor !== null) graphRefuse("graph_corrupt", "/nextCursor");
+  } else {
+    if (truncationReason === null) graphRefuse("graph_corrupt", "/truncationReason");
+    if (truncationReason === "result_limit") {
+      if (nextCursor === null) graphRefuse("graph_corrupt", "/nextCursor");
+    } else if (nextCursor !== null) {
+      graphRefuse("graph_corrupt", "/nextCursor");
+    }
+  }
   const workUnits = graphU64(graphField(root, "workUnits", "/workUnits"), "/workUnits");
   const degradationCodes = graphArray(
     graphField(root, "degradationCodes", "/degradationCodes"),
@@ -563,10 +629,12 @@ export function validateGraphExpandResult(value: unknown): GraphExpandResultV1 {
     evidence = { schemaVersion: 1, entries };
   }
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     seeds,
     targets,
-    complete: true,
+    complete,
+    truncationReason,
+    nextCursor,
     workUnits,
     degradationCodes,
     explanation,
@@ -761,6 +829,7 @@ export function validateGraphExpandRequest(value: unknown): asserts value is Gra
     "includeEvidence",
     "asOfWriteCursor",
     "asOfEpochMs",
+    "cursor",
   ]);
   const unknown = Object.keys(root)
     .filter((key) => !allowed.has(key))
@@ -1071,6 +1140,15 @@ export function validateGraphExpandRequest(value: unknown): asserts value is Gra
   if (root.asOfWriteCursor !== undefined && root.asOfEpochMs !== undefined) {
     graphRefuse("graph_context_invalid", "/asOfEpochMs");
   }
+  if (root.cursor !== undefined) {
+    graphRequestString(root.cursor, "graph_context_invalid", "/cursor");
+    if (root.cursor.length === 0) {
+      throw new PageError("cursor_malformed at /cursor", "cursor_malformed", "/cursor");
+    }
+    if (utf8ByteLength(root.cursor) > 2048) {
+      throw new PageError("cursor_too_large at /cursor", "cursor_too_large", "/cursor");
+    }
+  }
   // The canonical Rust decoder remains the semantic authority for bounds,
   // duplicate seeds, eligibility values, and frozen authentication precedence.
 }
@@ -1176,6 +1254,7 @@ export function canonicalGraphRequest(request: GraphExpandRequestV1): GraphObjec
     ...(request.asOfEpochMs !== undefined
       ? { asOfEpochMs: Object.is(request.asOfEpochMs, -0) ? 0 : request.asOfEpochMs }
       : {}),
+    ...(request.cursor !== undefined ? { cursor: request.cursor } : {}),
   };
 }
 
@@ -1195,12 +1274,12 @@ export const graph = {
     return validateGraphExpandResult(decoded);
   },
   /**
-   * G5 — bounded BFS from `logicalId` over `canonical_edges`.
+   * G5 — bounded BFS from `logicalId` over `canonical_edges` with truthful
+   * completion metadata and opaque `fdbgc1.` keyset pagination.
    *
-   * `depth` must be 1–3; rejects depth > 3 with `InvalidArgumentError`.
+   * `depth` must be 1–3; rejects depth 0 or > 3 with `InvalidArgumentError`.
    * `direction` is `"outgoing"`, `"incoming"`, or `"both"`.
-   * Returns up to 50 `NodeRecord`s reachable within `depth` hops (root excluded).
-   * Edges with `t_invalid` in the past are not traversed (valid-time filter).
+   * `options.limit` defaults to 50 and accepts integers in `1..=250`.
    */
   async neighbors(
     engine: Engine,
@@ -1208,17 +1287,56 @@ export const graph = {
     depth: number,
     direction: TraversalDirection = "both",
     view?: ReadView,
-  ): Promise<NodeRecord[]> {
+    options?: NeighborsOptions,
+  ): Promise<GraphNeighborsPageV1> {
     validateFfiString(logicalId);
     if (!Number.isInteger(depth) || depth < 1 || depth > 3) {
       throw new InvalidArgumentError(
         `graph.neighbors depth must be an integer between 1 and 3; got ${depth}`,
       );
     }
-    const rows = await intercept(() =>
-      native.graphNeighbors(engine._native, logicalId, depth, direction, view),
+    const limit = options?.limit;
+    if (limit !== undefined) {
+      if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 250) {
+        throw new InvalidArgumentError(
+          `graph.neighbors limit must be an integer between 1 and 250; got ${limit}`,
+        );
+      }
+    }
+    const cursor = options?.cursor;
+    if (cursor !== undefined) {
+      if (typeof cursor !== "string" || cursor.includes("\0") || cursor.length === 0) {
+        throw new PageError("cursor_malformed at /cursor", "cursor_malformed", "/cursor");
+      }
+      for (let index = 0; index < cursor.length; index += 1) {
+        const code = cursor.charCodeAt(index);
+        if (code >= 0xd800 && code <= 0xdbff) {
+          if (index + 1 >= cursor.length) {
+            throw new PageError("cursor_malformed at /cursor", "cursor_malformed", "/cursor");
+          }
+          const next = cursor.charCodeAt(index + 1);
+          if (next < 0xdc00 || next > 0xdfff) {
+            throw new PageError("cursor_malformed at /cursor", "cursor_malformed", "/cursor");
+          }
+          index += 1;
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+          throw new PageError("cursor_malformed at /cursor", "cursor_malformed", "/cursor");
+        }
+      }
+      if (utf8ByteLength(cursor) > 2048) {
+        throw new PageError("cursor_too_large at /cursor", "cursor_too_large", "/cursor");
+      }
+    }
+    const page = await intercept(() =>
+      native.graphNeighbors(engine._native, logicalId, depth, direction, view, limit, cursor),
     );
-    return rows.map(toNodeRecord);
+    return {
+      schemaVersion: 1,
+      nodes: page.nodes.map(toNodeRecord),
+      complete: page.complete,
+      truncationReason: (page.truncationReason ?? null) as GraphTruncationReasonV1 | null,
+      nextCursor: page.nextCursor ?? null,
+    };
   },
 
   /**
@@ -1288,6 +1406,8 @@ export function mapNativeGraphSearchExpandResult(r: NativeSearchExpandResult): S
       hopCount: e.hopCount,
     })),
     allLogicalIds: r.allLogicalIds,
+    complete: r.complete,
+    truncationReason: (r.truncationReason ?? null) as GraphTruncationReasonV1 | null,
     ...mapNativeDegradations(r.degradations),
   };
 }

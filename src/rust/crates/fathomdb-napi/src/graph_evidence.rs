@@ -14,6 +14,28 @@ pub struct ExpandedNode {
     pub hop_count: u32,
 }
 
+/// Slice 50 (0.8.39) — one paginated page returned by `graphNeighbors`.
+#[napi(object)]
+pub struct GraphNeighborsPageV1 {
+    pub schema_version: u32,
+    pub nodes: Vec<NodeRecord>,
+    pub complete: bool,
+    pub truncation_reason: Option<String>,
+    pub next_cursor: Option<String>,
+}
+
+impl GraphNeighborsPageV1 {
+    pub(crate) fn from_rust(page: RustGraphNeighborsPageV1) -> Self {
+        Self {
+            schema_version: page.schema_version,
+            nodes: page.nodes.iter().map(NodeRecord::from_rust).collect(),
+            complete: page.complete,
+            truncation_reason: page.truncation_reason.map(|r| r.as_str().to_string()),
+            next_cursor: page.next_cursor,
+        }
+    }
+}
+
 /// Slice 20 (G6) — result of `searchExpand`.
 ///
 /// `searchHits` — original RRF-scored results from the search step.
@@ -27,6 +49,10 @@ pub struct SearchExpandResult {
     pub all_logical_ids: Vec<String>,
     /// Requested search arms that did not run; absent when no bounded cause is reported.
     pub degradations: Option<Vec<ArmDegradation>>,
+    /// `true` iff graph expansion completed without hitting a BFS traversal bound.
+    pub complete: bool,
+    /// Bounded truncation reason when `complete` is `false`; absent otherwise.
+    pub truncation_reason: Option<String>,
 }
 
 impl SearchExpandResult {
@@ -43,6 +69,8 @@ impl SearchExpandResult {
                 .collect(),
             all_logical_ids: r.all_logical_ids,
             degradations: degradations_from_rust(&r.degradations),
+            complete: r.complete,
+            truncation_reason: r.truncation_reason.map(|reason| reason.as_str().to_string()),
         }
     }
 }
@@ -60,13 +88,14 @@ pub(crate) fn parse_direction_napi(direction: &str) -> Result<RustTraversalDirec
     }
 }
 
-/// Slice 20 (G5) — bounded BFS from `logicalId` over `canonical_edges`.
+/// Slice 20/50 (G5) — bounded BFS from `logicalId` over `canonical_edges`
+/// with truthful completion metadata and opaque `fdbgc1.` pagination.
 ///
-/// `depth` must be 1–3; rejects depth > 3 with `InvalidArgumentError`.
+/// `depth` must be 1–3; rejects depth 0 or > 3 with `InvalidArgumentError`.
 /// `direction` is `"outgoing"`, `"incoming"`, or `"both"`.
-/// Returns up to 50 `NodeRecord`s reachable within `depth` hops.
-/// Edges with `t_invalid` in the past are not traversed.
-#[napi(js_name = "graphNeighbors", ts_return_type = "Promise<Array<NodeRecord>>")]
+/// `limit` defaults to 50 and accepts 1–250.
+#[napi(js_name = "graphNeighbors", ts_return_type = "Promise<GraphNeighborsPageV1>")]
+#[allow(clippy::too_many_arguments)]
 pub fn graph_neighbors(
     env: Env,
     engine: &Engine,
@@ -74,16 +103,24 @@ pub fn graph_neighbors(
     depth: u32,
     direction: String,
     view: Option<ReadViewInput>,
+    limit: Option<u32>,
+    cursor: Option<String>,
 ) -> Result<JsObject> {
     subscriber::reject_reentry()?;
     validate_ffi_string_napi(&logical_id)?;
+    if let Some(ref c) = cursor {
+        validate_ffi_string_napi(c)?;
+    }
     let dir = parse_direction_napi(&direction)?;
     let view = read_view_or_default(view);
+    let limit = limit.map(|l| l as usize);
     let inner = Arc::clone(&engine.inner);
     spawn_napi_future(env, async move {
-        let nodes =
-            call_engine(move || inner.graph_neighbors(&logical_id, depth, dir, &view)).await?;
-        Ok(nodes.iter().map(NodeRecord::from_rust).collect::<Vec<_>>())
+        let page = call_engine(move || {
+            inner.graph_neighbors(&logical_id, depth, dir, &view, limit, cursor.as_deref())
+        })
+        .await?;
+        Ok(GraphNeighborsPageV1::from_rust(page))
     })
 }
 

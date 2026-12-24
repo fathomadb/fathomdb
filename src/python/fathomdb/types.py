@@ -974,6 +974,9 @@ class FrozenGraphReadContextV1:
 GraphReadContextV1 = Union[CurrentGraphReadContextV1, FrozenGraphReadContextV1]
 
 
+GraphTruncationReasonV1 = Literal["result_limit", "work_limit", "cte_cap"]
+
+
 @dataclass(frozen=True)
 class GraphExpandRequestV1:
     """Complete, closed graph-expansion request."""
@@ -993,6 +996,7 @@ class GraphExpandRequestV1:
     target_predicates: tuple[PropertyPredicateExpr, ...] = ()
     as_of_write_cursor: str | None = None
     as_of_epoch_ms: int | None = None
+    cursor: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1081,7 +1085,7 @@ class GraphEvidenceSidecarV1:
 
 @dataclass(frozen=True)
 class GraphExpandResultV1:
-    """Complete all-or-nothing graph-expansion result."""
+    """Bounded graph-expansion result with truthful completion metadata."""
 
     schema_version: int
     seeds: tuple[ResolvedGraphSeedV1, ...]
@@ -1091,6 +1095,19 @@ class GraphExpandResultV1:
     degradation_codes: tuple[GraphExpansionDegradationCodeV1, ...]
     explanation: GraphExpansionExplanationV1 | None
     evidence: GraphEvidenceSidecarV1 | None = None
+    truncation_reason: GraphTruncationReasonV1 | None = None
+    next_cursor: str | None = None
+
+
+@dataclass(frozen=True)
+class GraphNeighborsPageV1:
+    """One paginated page returned by ``graph.neighbors``."""
+
+    nodes: tuple[NodeRecord, ...]
+    complete: bool
+    truncation_reason: GraphTruncationReasonV1 | None = None
+    next_cursor: str | None = None
+    schema_version: int = 1
 
 
 @dataclass(frozen=True)
@@ -2224,6 +2241,10 @@ class SearchExpandResult:
     all_logical_ids: list[str]
     #: Requested search arms that did not run; ``None`` when no bounded cause is reported.
     degradations: list[ArmDegradation] | None = None
+    #: ``True`` iff graph expansion completed without hitting a BFS traversal bound.
+    complete: bool = True
+    #: Bounded truncation reason when ``complete`` is ``False``; ``None`` otherwise.
+    truncation_reason: GraphTruncationReasonV1 | None = None
 
 
 @dataclass(frozen=True)
@@ -2328,6 +2349,8 @@ __all__ = [
     "FrozenGraphReadContextV1",
     "GraphExpandRequestV1",
     "GraphExpandResultV1",
+    "GraphNeighborsPageV1",
+    "GraphTruncationReasonV1",
     "GraphEvidenceArtifactV1",
     "GraphEvidenceResolveRequestV1",
     "GraphEvidenceSidecarEntryV1",

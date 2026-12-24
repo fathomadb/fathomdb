@@ -877,6 +877,26 @@ pub struct Target {
     pub terminal_edge_evidence_ref: Option<String>,
 }
 
+/// Engine-level reason a graph expansion result is incomplete (`ADR-0.8.39 #113`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphTruncationReasonOut {
+    ResultLimit,
+    WorkLimit,
+    CteCap,
+}
+
+impl GraphTruncationReasonOut {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ResultLimit => "result_limit",
+            Self::WorkLimit => "work_limit",
+            Self::CteCap => "cte_cap",
+        }
+    }
+}
+
 /// `expand` result. `bound` names the cap that was reached, or is null.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct ExpandOutput {
@@ -885,6 +905,10 @@ pub struct ExpandOutput {
     pub targets: Vec<Target>,
     pub complete: bool,
     pub bound: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncation_reason: Option<GraphTruncationReasonOut>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frozen_context: Option<String>,
     /// Suggested next calls; absent when there are none or hints are off.

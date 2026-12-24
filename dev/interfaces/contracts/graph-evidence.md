@@ -1,8 +1,8 @@
 ---
 title: Graph Traversal, Frozen Reads & Evidence Contract
-date: 2026-12-14
-target_release: 0.8.37
-desc: Cross-language contract for graph.{expand,neighbors,search_expand}, historical as_of graphs, freeze_read_context, partitioned additive stability, and ranked/graph evidence resolution
+date: 2026-12-24
+target_release: 0.8.39
+desc: Cross-language contract for paginated graph.{expand,neighbors}, truthful search_expand, historical as_of graphs, freeze_read_context, partitioned additive stability, and ranked/graph evidence resolution
 blast_radius: fathomdb-engine; fathomdb-sdk; fathomdb-py; fathomdb-napi; fathomdb-mcp
 status: locked
 ---
@@ -16,26 +16,60 @@ Cross-language contract for `graph.{expand,neighbors,search_expand}`,
 `engine.resolve_graph_evidence`, and `engine.trace_dependency`. Design & ADR
 authority: [`retrieval.md`](../../design/retrieval.md),
 [`ADR-0.8.26-exact-graph-artifact-evidence.md`](../../adr/ADR-0.8.26-exact-graph-artifact-evidence.md),
-and [`ADR-0.8.32 #103`](../../adr/ADR-0.8.32-frozen-read-additive-stability-and-evidence-eligibility.md).
+[`ADR-0.8.32 #103`](../../adr/ADR-0.8.32-frozen-read-additive-stability-and-evidence-eligibility.md),
+and [`ADR-0.8.39 #113`](../../adr/ADR-0.8.39-graph-neighbor-pagination-and-truthfulness.md).
 
-## 1. Bounded graph traversal (`graph.*`)
+## 1. Bounded graph traversal & pagination (`graph.*`, `ADR-0.8.39 #113`)
 
-- **`graph.neighbors(logical_id, depth, direction?, view?)`:** Bounded neighbor
-  traversal (`depth` `1..=3`, default `direction = "both"`, engine-enforced hard
-  cap of **`50`** results) respecting `ReadView` and `ScopePolicy`. Callers
-  needing larger bounded fan-out should use `graph.expand` (`result_limit` with
-  `max_work_units <= 10,000`) or indexed property reads via `read.canonical_page`
-  / `read.list`.
-- **`graph.search_expand(query, options)`:** Ranked search (`search_limit`
-  default `10`, valid `1..=100`) followed by bounded neighbor expansion (per-root
-  graph-neighbor hard cap `50`).
-- **`graph.expand(GraphExpandRequestV1)`:** Deterministic single-page traversal
-  accepting closed query or explicit `l:` seeds, `direction` (`out | in | both`),
-  `edge_kinds`, `target_kinds`, `max_depth` (`0..=3`), `result_limit`,
-  `max_work_units` (`<= 10,000`), current or frozen context, and optional:
-  - **Traversal predicates (0.8.31 Slice 30):** `edge_predicates` and
-    `target_predicates` (each `<= 32` scalar inline-property predicates; invalid
-    entries fail with `FDB_GRAPH_EXPANSION`).
+- **Closed `GraphTruncationReasonV1` (`result_limit | work_limit | cte_cap`):**
+  Shared across `GraphNeighborsPageV1`, `GraphExpandResultV1`, and
+  `SearchExpandResult`. `complete == true` iff no result limit, work-unit
+  bound, or inner `cte_cap = 2500` ceiling pruned candidates or frontier rows;
+  `truncation_reason` is `None`/`null` iff `complete == true`, and `next_cursor`
+  is `Some(fdbgc1...)` iff `complete == false` and
+  `truncation_reason == result_limit`.
+- **`graph.neighbors(logical_id, depth, direction?, view?, limit?, cursor?) -> GraphNeighborsPageV1`:**
+  In-place pre-`1.0` replacement (`+0` governed ops) accepting `depth` `1..=3`,
+  `direction` (`outgoing | incoming | both`, default `both`), `ReadView`,
+  optional `limit` (`1..=250`, default `50`), and optional opaque `fdbgc1.`
+  `cursor` (`<= 2,048 B`), executing on one `DEFERRED` reader snapshot
+  (`open_readonly`-compatible).
+  - **`depth = 1` direct keyset SQL:** Bypasses `cte_cap = 2500` via indexed
+    `canonical_edges` lookup and `LIMIT (limit + 1)` over deterministic
+    `(logical_id ASC, scope ASC)` order, paginating completely past `50` and
+    `2500+` direct neighbors with zero duplicates and zero misses.
+  - **`depth = 2..=3` recursive CTE with `cte_cap = 2500` probe:** Uses a
+    `LIMIT 2501` probe and `LEFT JOIN` sentinel so reaching `cte_cap = 2500`
+    sets `complete = false`, `truncation_reason = cte_cap`, and
+    `next_cursor = None` even when `< limit` (or `0`) unique non-root nodes
+    survive deduplication.
+- **`graph.search_expand(query, options) -> SearchExpandResult`:** Ranked search
+  (`search_limit` default `10`, valid `1..=100`) followed by single-page bounded
+  BFS expansion (per-root cap `50`, `cte_cap = 2500`). Surfaces truthful
+  `complete: bool` and `truncation_reason: GraphTruncationReasonV1 | null` for
+  the BFS expansion bound only (never conflating `search_limit`).
+- **`graph.expand(GraphExpandRequestV1) -> GraphExpandResultV1`:** Deterministic
+  bounded traversal with keyset pagination (`request.cursor`, `<= 2,048 B`)
+  accepting closed query or explicit `l:` seeds, `direction` (`outgoing | incoming | both`),
+  `edge_kinds`, `target_kinds`, `max_depth` (`0..=3`), `result_limit` (`1..=50`),
+  `max_work_units` (`<= 10,000`; overflow remains `GraphExpansionBoundExceeded`),
+  current or frozen context, and optional:
+  - **Root `schemaVersion: 2` (`Option A`):** `GraphExpandResultV1` carries root
+    `schemaVersion: 2`, truthful `complete`, `truncationReason`, and `nextCursor`,
+    while `GraphExpandRequestV1` and all nested result sub-objects stay at
+    `schemaVersion: 1`. `validate_response_coherence` accepts coherent
+    `complete: false` responses and rejects every incoherent tuple as
+    `GraphCorrupt`.
+  - **Pagination & stability (`fdbgc1.`):** Uses `retain_cap = result_limit + 1`
+    under deterministic `(origin, scope_idx)` order without disclosing scope
+    strings. `Current` cursors bind scope-partitioned watermarks (disjoint-scope
+    writes succeed; same-scope writes or raw `coalescing = 1` SQL fail with
+    `FrozenRead(StateDrifted)`) and pin `effective_valid_at` when
+    `valid_as_of` was `None`. `Frozen` cursors bind `FrozenReadContextV1` token
+    digests.
+  - **Traversal predicates (0.8.31 Slice 30 / 0.8.39 Slice 40):**
+    `edge_predicates` and `target_predicates` (each `<= 64` F3 predicate terms;
+    invalid entries fail with `FDB_GRAPH_EXPANSION`).
   - **Opt-in fused seeding:** Query-seeded expansion and search `GraphArm` track
     seed provenance (`fused_top_k | edge_fts | entity_fts`) and `graph_hop_depth`.
   - **Historical bitemporal reconstruction (0.8.31 Slice 40):** Mutually
@@ -46,7 +80,8 @@ and [`ADR-0.8.32 #103`](../../adr/ADR-0.8.32-frozen-read-additive-stability-and-
     `graph.expand`.
   - **Exact graph artifact evidence:** `include_evidence: true` requires a
     frozen context (and refuses `include_out_of_window: true`), emitting opaque
-    `fdbgev1.` references (`704` chars) resolved via `resolve_graph_evidence`.
+    `fdbgev1.` references (`704` chars, binding optional `request.cursor` under
+    prefix-free tag `5`) resolved via `resolve_graph_evidence`.
 
 ## 2. Frozen read contexts & partitioned additive stability (`ADR-0.8.32 #103`)
 

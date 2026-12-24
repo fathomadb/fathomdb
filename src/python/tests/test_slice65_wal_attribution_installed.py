@@ -185,7 +185,7 @@ def run_serial_incident(
                 assert test_hooks._wal_attribution_snapshot_for_test()["no_owned_snapshot"] is True
                 print("slice65_wal serial_idle_after_read_get=passed", flush=True)
             neighbors = graph.neighbors(fresh, "slice65-root", depth=1, direction="outgoing")
-            assert [node.logical_id for node in neighbors] == ["slice65-nested"]
+            assert [node.logical_id for node in neighbors.nodes] == ["slice65-nested"]
             if require_attribution:
                 assert test_hooks._wal_attribution_snapshot_for_test()["no_owned_snapshot"] is True
                 print("slice65_wal serial_idle_after_neighbors=passed", flush=True)

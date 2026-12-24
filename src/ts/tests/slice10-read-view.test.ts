@@ -167,7 +167,7 @@ test("R-20-RV: the default view is unchanged on all five read verbs", async () =
     gotMany = await read.getMany(engine, ["A", "B", "C"]);
     gotList = bodies(await read.list(engine, "doc"));
     gotListFilter = bodies(await read.list(engine, "doc", undefined, 100, { terms: [] }));
-    gotNeighbors = bodies(await graph.neighbors(engine, "A", 1, "outgoing"));
+    gotNeighbors = bodies((await graph.neighbors(engine, "A", 1, "outgoing")).nodes);
 
     // Passing `view` EXPLICITLY as `undefined` or as an all-default object must
     // be identical to omitting it — `index.ts` declares `view?: ReadView` with
@@ -418,7 +418,7 @@ test("R-20-RV: graph.neighbors honours the view in every direction", async () =>
       ["both", { includeInactive: true }, ["IA", "II", "OA", "OI"]],
     ];
     for (const [direction, view, expected] of cases) {
-      const got = ids(await graph.neighbors(engine, "R", 1, direction, view));
+      const got = ids((await graph.neighbors(engine, "R", 1, direction, view)).nodes);
       assert.deepStrictEqual(
         got,
         [...expected].sort(),
@@ -445,12 +445,12 @@ test("R-20-RV: the graph.neighbors view reaches the BFS recursive join", async (
     await engine.drain(30_000);
 
     assert.deepStrictEqual(
-      await graph.neighbors(engine, "R", 3, "outgoing"),
+      (await graph.neighbors(engine, "R", 3, "outgoing")).nodes,
       [],
       "strict view: a non-active intermediate blocks the frontier",
     );
     const relaxed = bodies(
-      await graph.neighbors(engine, "R", 3, "outgoing", { includeInactive: true }),
+      (await graph.neighbors(engine, "R", 3, "outgoing", { includeInactive: true })).nodes,
     );
     assert.deepStrictEqual(
       relaxed,
@@ -509,7 +509,7 @@ test("R-20-NV: validAsOf window visibility on every read verb", async () => {
       ["R", "X"],
     );
     assert.deepStrictEqual(
-      ids(await graph.neighbors(engine, "R", 1, "outgoing", inside)),
+      ids((await graph.neighbors(engine, "R", 1, "outgoing", inside)).nodes),
       ["X"],
       "graph.neighbors inside window",
     );
@@ -530,7 +530,7 @@ test("R-20-NV: validAsOf window visibility on every read verb", async () => {
       ["R"],
     );
     assert.deepStrictEqual(
-      await graph.neighbors(engine, "R", 1, "outgoing", outside),
+      (await graph.neighbors(engine, "R", 1, "outgoing", outside)).nodes,
       [],
       "graph.neighbors outside window",
     );

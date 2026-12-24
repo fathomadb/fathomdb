@@ -45,7 +45,7 @@ exact UTF-8 bytes.
 | grouping | `grouping: j` once after hit/explanation lines when `collapse` was requested (omitted when ungrouped; never carries private witness fields). |
 | `fetch` | Header (`store/epoch/validity/items/[state=j]/tokens`), then `record q kind=q bytes=N[ cut][ rev=q]` + LF + exact `N` UTF-8 bytes + framing LF. |
 | `fetch` item error | `error q <class>/<code> message=q remedy=q [candidates=j] [detail=q] [busy=j]`. |
-| `expand` | Header + ordered `q kind=q hop=N edge=q[ cut] \| <body>` + degradation + hints. |
+| `expand` | Header (`store/epoch/validity_instant/targets/complete/[bound]/[truncation_reason]/[next_cursor]/[frozen_context]/[state]/tokens`) + ordered `q kind=q hop=N edge=q[ cut] \| <body>` + degradation + hints. |
 | `feedback` | Header (`store/epoch/validity/status/[reason]/tokens`) + degradation. |
 | `actuate` / `put_latest_state` | `actuate store=q epoch=N validity_instant=N operation_id=q outcome=<word> [resulting_write_boundary=N] [state=j] tokens=U/M[ cut]`. |
 | top-level error | `error <class>/<code> message=q remedy=q [candidates=j] [detail=q] [busy=j] [argument=q accepted=j] [refs_not_in_response=j] [refs_omitted=N]`. |
@@ -81,7 +81,7 @@ path below in structured mode (`ref` = serde name of reference fields):
 | `explanation` | `explanation.trace.{query_chars,k,rerank_depth,pool_n,alpha,use_graph_arm,recency,embedder_id,ce_active,vector_hits,text_hits,graph_hits,dropped_edge_hits}`; `explanation.per_hit[].{ref,arm,vector_rank,text_rank,graph_rank,fused_score,ce_score,blended}`; `explanation.{status,reason}` | Compact JSON lines |
 | `grouping` | `grouping.{schema_version,policy_id,max_per_group,returned_rows,returned_groups,selection_pruned,source_domains_complete}`; `grouping.sources[].{source,eligible_observations,retained_candidates,resident_groups,domain_complete,stop_reason}`; `grouping.stages[].{stage,considered,retained,resident_groups,pruned}` | Compact `grouping: j` line (present only when `collapse` active; no private witness fields) |
 | `fetch` | `items[].{ref,record.{kind,body,body_cut,artifact_revision_id?,source_id?,source_version_id?,source_revision_id?,evidence_text?,canonical_source_hash?,artifact_class?,source_lifecycle_state?}}` or `items[].{ref,error}` | Framed UTF-8 body / error row |
-| `expand` / `feedback` | `complete`, `bound`, `frozen_context`, `targets[].{ref,kind,hop_count,terminal_edge_kind,body,body_cut,artifact_revision_id,graph_evidence_ref,terminal_edge_artifact_revision_id,terminal_edge_evidence_ref}`; `status`, `reason` | Header + target rows / status |
+| `expand` / `feedback` | `complete`, `bound`, `truncation_reason`, `next_cursor`, `frozen_context`, `targets[].{ref,kind,hop_count,terminal_edge_kind,body,body_cut,artifact_revision_id,graph_evidence_ref,terminal_edge_artifact_revision_id,terminal_edge_evidence_ref}`; `status`, `reason` | Header + target rows / status |
 | `actuate` / `put_latest_state` | `operation_id`, `request_sha256`, `outcome`, `affected_revision_ids[]`, `resulting_write_boundary`, `resulting_dependency_generation`, `pending_projection_write_cursors[]` | Compact actuation receipt |
 | `Hint` / `Error` | `hints[].{action,reason,refs[],refs_omitted,mode,arm,cause,continuation,max_tokens,store}`; `error.{class,code,message,remedy,candidates[],detail,argument,accepted[],refs_not_in_response[],refs_omitted,observed_write_boundary,busy.{reason,in_flight,queued,abandoned,stuck}}` | Fixed-template hint/error lines |
 
@@ -162,12 +162,23 @@ Closed enums: `action` (`fetch | search | none`), `mode` (`text | hybrid`),
    via `resolve_evidence_many` / `resolve_graph_evidence` returning exact UTF-8
    bytes, `artifact_revision_id`, provenance, and typed `state_drift` / `erased`
    / `truncated` / `unavailable` outcomes.
-6. **`expand(refs, direction?, max_depth?, limit?, edge_kinds?, target_kinds?, as_of?, max_tokens?, frozen_context?, include_evidence_refs?)`:**
+6. **`expand(refs, direction?, max_depth?, limit?, edge_kinds?, target_kinds?, as_of?, max_tokens?, frozen_context?, cursor?, include_evidence_refs?, hints?)`:**
    `1..=10` `l:` seeds, `direction` (`out | in | both`), `max_depth` (`0..=3`,
    default `1`), `limit` (`1..=50`, default `20`), `max_work_units = 10,000`.
    Returns `targets[]` (`ref`, `kind`, `hop_count`, `terminal_edge_kind`,
-   `body`, `body_cut`, optional `graph_evidence_ref`), `complete`, `bound`
-   (`result_limit | budget | unspecified | null`), `degradation`, and `hints`.
+   `body`, `body_cut`, optional `graph_evidence_ref`), truthful `complete`,
+   `bound` (`result_limit | work_limit | cte_cap | budget | null`; retires
+   `"unspecified"`), optional `truncation_reason`
+   (`result_limit | work_limit | cte_cap`), optional opaque `next_cursor`
+   (`g<epoch>-<16hex>`, LRU-bounded at `256` per `(store, scope_key)`, never
+   exposing raw `fdbgc1.` cursor bytes), optional `frozen_context`,
+   `degradation`, and `hints`. If `max_tokens` drops targets
+   (`kept < result.targets.len()`), `complete` is `false`, `bound` is
+   `"budget"`, and `next_cursor` is omitted (never advancing past dropped
+   targets). Supplying `cursor` pins `validity_instant`, requires matching
+   `frozen_context`, forbids `as_of`, and fails closed with
+   `conflict/state_drift` on mid-pagination snapshot drift or
+   `not_found/not_found` on unknown, evicted, or cross-scope handles.
 7. **`feedback(response_id, used, unused?)`:** Records agent relevance labels
    for cached hybrid responses (`recorded` or `not_recorded` with reason
    `response_expired | store_reopened | telemetry_disabled | text_mode`).

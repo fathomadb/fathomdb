@@ -397,8 +397,10 @@ function normalizeResult(operationId, result) {
   if (searchOperations.includes(operationId)) return normalizeIds(result);
   if (operationId === 'read.get') return result === null ? [] : [normalizeNode(result)];
   if (operationId === 'graph.neighbors') {
-    if (!Array.isArray(result)) throw new DriverFailure('invalid_sdk_result');
-    return result.map(normalizeNode);
+    if (!object(result) || !Array.isArray(result.nodes)) {
+      throw new DriverFailure('invalid_sdk_result');
+    }
+    return result.nodes.map(normalizeNode);
   }
   if (operationId === 'graph.search_expand' || operationId === 'engine.search_expand_frozen') {
     if (!object(result) || !Array.isArray(result.allLogicalIds)) {

@@ -59,12 +59,21 @@ def test_search_expand_maps_idspace_and_search_metadata(monkeypatch) -> None:  #
         source_id="source-graph-contract",
         ce_score=0.73,
     )
-    native_result = SimpleNamespace(search_hits=[native_hit], expanded=[], all_logical_ids=["graph-hit"])
+    native_result = SimpleNamespace(
+        search_hits=[native_hit],
+        expanded=[],
+        all_logical_ids=["graph-hit"],
+        complete=True,
+        truncation_reason=None,
+    )
     monkeypatch.setattr(graph, "_native_search_expand", lambda *args: native_result)
 
     result = graph.search_expand(
         cast(Any, SimpleNamespace(_native=object())), "graph contract", depth=1
     )
+
+    assert result.complete is True
+    assert result.truncation_reason is None
 
     hit = result.search_hits[0]
     assert isinstance(hit.id, IdSpace)

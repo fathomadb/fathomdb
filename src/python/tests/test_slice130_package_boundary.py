@@ -558,6 +558,22 @@ def test_python_declarations_match_pre_move_baseline_with_approved_deltas() -> N
             **old,
             "signature": old["signature"].replace("PropertyPredicate", "PropertyPredicateExpr"),
         }
+    # 0.8.39 Slice 50 (GRAPH-PAGINATION-1F / ADR-0.8.39 #113) —
+    # graph.neighbors pagination options and GraphNeighborsPageV1 return type.
+    neighbors_row = expected["fathomdb.graph.neighbors"]
+    assert neighbors_row["signature"] == (
+        "def neighbors(engine: 'Engine', logical_id: str, depth: int, "
+        "direction: TraversalDirection='both', *, view: ReadView | None=None) "
+        "-> list[NodeRecord]"
+    )
+    expected["fathomdb.graph.neighbors"] = {
+        **neighbors_row,
+        "signature": (
+            "def neighbors(engine: 'Engine', logical_id: str, depth: int, "
+            "direction: TraversalDirection='both', *, view: ReadView | None=None, "
+            "limit: int | None=None, cursor: str | None=None) -> GraphNeighborsPageV1"
+        ),
+    }
     observed = {row["path"]: row for row in declarations}
     assert len(declarations) == len(observed) == len(expected) == (
         1132 + len(declared) - 8 + 1 - 12 + 2 * len(EP03_EP17_TYPE_DECLARATIONS) + 1
@@ -565,6 +581,51 @@ def test_python_declarations_match_pre_move_baseline_with_approved_deltas() -> N
     assert observed == expected
 
     stub = (package / "_fathomdb.pyi").read_text()
+    # 0.8.39 Slice 50 (GRAPH-PAGINATION-1F / ADR-0.8.39 #113) —
+    # reverse newest stub edits first before Slice 40 reverses theirs.
+    slice50_graph_pagination_deltas = (
+        (
+            "class GraphNeighborsPageV1:\n"
+            '    """One paginated page returned by ``graph_neighbors``."""\n'
+            "\n"
+            "    schema_version: int\n"
+            "    nodes: list[NodeRecord]\n"
+            "    complete: bool\n"
+            "    truncation_reason: str | None\n"
+            "    next_cursor: str | None\n"
+            "\n",
+            "",
+        ),
+        (
+            "    # None when no bounded search degradation cause is reported.\n"
+            "    degradations: list[ArmDegradation] | None\n"
+            "    complete: bool\n"
+            "    truncation_reason: str | None\n",
+            "    # None when no bounded search degradation cause is reported.\n"
+            "    degradations: list[ArmDegradation] | None\n",
+        ),
+        (
+            "def graph_neighbors(\n"
+            "    engine: Engine,\n"
+            "    logical_id: str,\n"
+            "    depth: int,\n"
+            "    direction: str,\n"
+            "    view: ReadView | None = ...,\n"
+            "    limit: int | None = ...,\n"
+            "    cursor: str | None = ...,\n"
+            ") -> GraphNeighborsPageV1:\n",
+            "def graph_neighbors(\n"
+            "    engine: Engine,\n"
+            "    logical_id: str,\n"
+            "    depth: int,\n"
+            "    direction: str,\n"
+            "    view: ReadView | None = ...,\n"
+            ") -> list[NodeRecord]:\n",
+        ),
+    )
+    for approved_stub, old_stub in slice50_graph_pagination_deltas:
+        assert stub.count(approved_stub) == 1
+        stub = stub.replace(approved_stub, old_stub, 1)
     # 0.8.39 Slice 40 (READ-CATALOG-AND-F3-PREDICATES / ADR-0.8.39 #111 + #112) —
     # reverse newest stub edits first before earlier slices reverse theirs.
     slice40_s40_catalog_and_f3_deltas = (

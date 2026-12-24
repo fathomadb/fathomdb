@@ -234,10 +234,10 @@ def _native_build(
                 {"edge": {"kind": "relation", "from": "root", "to": "new", "logical_id": "edge", "source_id": "canary-v2"}},
             ]
         )
-        current = fathomdb.graph.neighbors(engine, "root", 1, "outgoing")
+        current = fathomdb.graph.neighbors(engine, "root", 1, "outgoing").nodes
         lifecycle["supersession_stale_hits"] = sum(row.logical_id == "old" for row in current)
         engine.erase_source("canary-v2")
-        after_erase = fathomdb.graph.neighbors(engine, "root", 1, "outgoing")
+        after_erase = fathomdb.graph.neighbors(engine, "root", 1, "outgoing").nodes
         lifecycle["erasure_stale_hits"] = len(after_erase)
     finally:
         engine.close()

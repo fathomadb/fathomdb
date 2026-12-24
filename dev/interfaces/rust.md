@@ -32,7 +32,7 @@ Python/TypeScript verb set. Three load-bearing properties hold (enforced by
 byte-frozen `tests/no_recovery_surface.rs`):
 
 1. **Positive allowlist (`GOVERNED_SURFACE_ALLOWLIST`, `76` types):** The facade
-   re-exports the 76 compile-time-pinned governed types (`Engine`,
+   re-exports the 78 compile-time-pinned governed types (`Engine`,
    `OpenedEngine`, `OpenReport`, `BackupReport`, `CompactReport`,
    `EngineStatus`, `WalReplicationMode`, `MetricsSnapshot`, `HistogramSnapshot`,
    `QueryTimings`, `GraphFrontierStats`, `ModelDeviceState`, `CatalogV1`,
@@ -44,6 +44,7 @@ byte-frozen `tests/no_recovery_surface.rs`):
    `CorruptionLocator`, `OpenStage`, `RecoveryHint`, `SoftFallback`,
    `SoftFallbackBranch`, `CounterSnapshot`, `Subscription`, `ReadView`,
    `BoundaryCrossing`, `TraversalDirection`, `NodeRecord`, `SearchExpandResult`,
+   `GraphNeighborsPageV1`, `GraphTruncationReasonV1`,
    `SearchFilter`, `Predicate`, `ScalarValue`, `ComparisonOp`,
    `ExtractDocument`, `IngestWithExtractorReceipt`, `Explanation`, `QueryTrace`,
    `PerHitExplain`, `SourceId`, `ExciseReport`, `ProjectionRuntimeStatus`,
@@ -254,3 +255,29 @@ and `SCHEMA_VERSION = 41` unchanged:
   and constructors `PropertyPredicate::{compare, in_list, and, or}` (adding `0`
   governed verbs; [`contracts/search-filter.md`](contracts/search-filter.md#9-f3-expanded-propertypredicate-in--bounded-andor-0839),
   [`wire.md`](wire.md)).
+
+## Graph neighbor pagination & truncation truthfulness delta (0.8.39)
+
+[`ADR-0.8.39 #113`](../adr/ADR-0.8.39-graph-neighbor-pagination-and-truthfulness.md)
+(`seq-456`) advances the curated facade allowlist (`76 -> 78` types with
+`GraphNeighborsPageV1` and `GraphTruncationReasonV1`) with `+0` extra governed
+operations (`66` ops / `110` allowlist members unchanged) and `SCHEMA_VERSION = 41`
+unchanged:
+
+- **In-place `Engine::graph_neighbors(&self, root_logical_id, depth, direction, view, limit: Option<usize>, cursor: Option<&str>) -> Result<GraphNeighborsPageV1, EngineError>`:**
+  Accepts `limit` (`1..=250`, default `50`) and opaque `fdbgc1.` `cursor`
+  (`<= 2,048 B`), returning `GraphNeighborsPageV1 { schema_version: 1, nodes, complete, truncation_reason, next_cursor }`.
+  `depth = 1` bypasses `cte_cap = 2500` via indexed direct keyset SQL;
+  `depth = 2..=3` runs a `LIMIT 2501` probe + `LEFT JOIN` sentinel so `cte_cap`
+  saturation surfaces `complete = false`, `truncation_reason = Some(CteCap)`,
+  and `next_cursor = None`. Reader-pool channel carries `Result<GraphNeighborsPageV1, EngineError>`
+  so `Page`, `FrozenRead(StateDrifted)`, and `GraphExpansion` errors propagate unaltered.
+- **Paginated `graph_expand` (`Option A` root `RESULT_SCHEMA_VERSION = 2`):**
+  `GraphExpandRequestV1` adds optional `cursor` (`with_cursor`); `GraphExpandResultV1`
+  emits root `schema_version = 2` (nested sub-objects remain `1`), truthful
+  `complete`, `truncation_reason`, and `next_cursor`; `fdbgev1.` binds
+  `request.cursor` under tag `5` when present ([`contracts/graph-evidence.md`](contracts/graph-evidence.md),
+  [`wire.md`](wire.md)).
+- **Truthful `SearchExpandResult`:** Adds `complete: bool` and
+  `truncation_reason: Option<GraphTruncationReasonV1>` reflecting BFS expansion
+  bounds only (never conflating `search_limit`).

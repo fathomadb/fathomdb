@@ -25,7 +25,7 @@ import {
   type PropertyPredicateExpr,
 } from "./properties.js";
 import { validateFfiString, validateFfiTree } from "./validation.js";
-import type { SearchExpandResult } from "./graph.js";
+import type { GraphTruncationReasonV1, SearchExpandResult } from "./graph.js";
 import { toNodeRecord, type Predicate, type ReadView } from "./read.js";
 
 export type SoftFallbackBranch = "vector" | "text" | "text_edge" | "graph_arm";
@@ -1729,6 +1729,8 @@ export function mapNativeSearchExpandFrozenResult(result: NativeSearchExpandResu
       hopCount: e.hopCount,
     })),
     allLogicalIds: result.allLogicalIds,
+    complete: result.complete,
+    truncationReason: (result.truncationReason ?? null) as GraphTruncationReasonV1 | null,
     ...mapNativeDegradations(result.degradations),
   };
 }

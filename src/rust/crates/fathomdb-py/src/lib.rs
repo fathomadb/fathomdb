@@ -91,8 +91,9 @@ use fathomdb_engine::{
     FilterTerm as RustFilterTerm, FrozenReadContextV1 as RustFrozenReadContextV1,
     GraphArmOptions as RustGraphArmOptions, GraphEvidenceRefV1 as RustGraphEvidenceRefV1,
     GraphEvidenceResolveRequestV1 as RustGraphEvidenceResolveRequestV1,
-    GraphFrontierStats as RustGraphFrontierStats, GraphSeedMode as RustGraphSeedMode,
-    Hint as RustHint, HistogramSnapshot as RustHistogramSnapshot, IdSpace as RustIdSpace,
+    GraphFrontierStats as RustGraphFrontierStats, GraphNeighborsPageV1 as RustGraphNeighborsPageV1,
+    GraphSeedMode as RustGraphSeedMode, Hint as RustHint,
+    HistogramSnapshot as RustHistogramSnapshot, IdSpace as RustIdSpace,
     IngestWithExtractorReceipt as RustIngestWithExtractorReceipt, InitialState,
     LatestStateActuationV1, LifecycleActuationV1, LifecycleState as RustLifecycleState,
     MetricsSnapshot as RustMetricsSnapshot,
@@ -302,6 +303,7 @@ fn _fathomdb(py: Python<'_>, m: Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyClosureStatusV1>()?;
     // Slice 20 — graph traversal result types.
     m.add_class::<PyExpandedNode>()?;
+    m.add_class::<PyGraphNeighborsPageV1>()?;
     m.add_class::<PySearchExpandResult>()?;
     m.add_class::<PyRuntimeConfiguration>()?;
     m.add("DEFAULT_STOP_WORDS_SHA256", fathomdb_engine::DEFAULT_STOP_WORDS_SHA256)?;

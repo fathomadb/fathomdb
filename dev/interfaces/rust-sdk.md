@@ -255,3 +255,21 @@ keeping the `50` shared error classes unchanged:
   `Filter` (`Predicate::Property`), `read::list`, `read::canonical_page`,
   `graph::expand`, and `collapse` (subject to `grouped_v1` working-byte
   ceilings; [`contracts/search-filter.md`](contracts/search-filter.md#9-f3-expanded-propertypredicate-in--bounded-andor-0839)).
+
+## Graph neighbor pagination & truncation truthfulness delta (0.8.39)
+
+[`ADR-0.8.39 #113`](../adr/ADR-0.8.39-graph-neighbor-pagination-and-truthfulness.md)
+(`seq-456`) updates `graph::neighbors`, `graph::expand`, and `SearchExpandResult`
+in place (`+0` governed operations; `66` shared ops unchanged) and re-exports
+`GraphNeighborsPageV1` and `GraphTruncationReasonV1`:
+
+- **`NeighborsOptions` & `graph::neighbors`:** `NeighborsOptions` adds
+  `limit: Option<usize>` (`1..=250`, default `50`) and `cursor: Option<String>`
+  (both defaulting to `None`); `graph::neighbors(engine, logical_id, depth, options)`
+  returns `Result<GraphNeighborsPageV1>` with truthful `complete`,
+  `truncation_reason`, and optional `fdbgc1.` `next_cursor`
+  ([`contracts/graph-evidence.md`](contracts/graph-evidence.md)).
+- **`graph::expand` & `SearchExpandResult`:** `GraphExpandRequestV1::with_cursor`
+  passes opaque `fdbgc1.` continuations; `GraphExpandResultV1` surfaces root
+  `schema_version = 2`, truthful `complete`, `truncation_reason`, and
+  `next_cursor`; `SearchExpandResult` surfaces `complete` and `truncation_reason`.

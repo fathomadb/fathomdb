@@ -139,10 +139,13 @@ def test_expand_depth_zero_preserves_seed_order_and_canonical_u64(db_path: str) 
     engine = fathomdb.Engine.open(db_path, use_default_embedder=False)
     engine.write([_node("b", "seed"), _node("a", "seed"), _edge("ab", "a", "b")])
     result = fathomdb.graph.expand(engine, _explicit("b", "a", depth=0, work="1"))
+    assert result.schema_version == 2
     assert [(seed.logical_id, seed.seed_ordinal) for seed in result.seeds] == [("b", 0), ("a", 1)]
     assert result.targets == ()
     assert result.work_units == "0"
     assert result.complete is True
+    assert result.truncation_reason is None
+    assert result.next_cursor is None
     assert result.explanation is None
     engine.close()
 
@@ -278,24 +281,54 @@ def test_malformed_native_response_coherence_is_typed(mutate: Any, path: str) ->
 
 
 @pytest.mark.parametrize(
-    ("value", "path"),
+    ("mutate", "path"),
     [
-        ("01", "/workUnits"),
-        ("18446744073709551616", "/workUnits"),
-        (1, "/workUnits"),
-        (False, "/complete"),
+        (lambda n: setattr(n, "work_units", "01"), "/workUnits"),
+        (lambda n: setattr(n, "work_units", "18446744073709551616"), "/workUnits"),
+        (lambda n: setattr(n, "work_units", 1), "/workUnits"),
+        (lambda n: setattr(n, "complete", 1), "/complete"),
+        (lambda n: setattr(n, "complete", False), "/truncationReason"),
+        (
+            lambda n: (setattr(n, "complete", True), setattr(n, "truncation_reason", "result_limit")),
+            "/truncationReason",
+        ),
+        (
+            lambda n: (setattr(n, "complete", True), setattr(n, "next_cursor", "fdbgc1.abc")),
+            "/nextCursor",
+        ),
+        (
+            lambda n: (setattr(n, "complete", False), setattr(n, "truncation_reason", "result_limit")),
+            "/nextCursor",
+        ),
+        (
+            lambda n: (
+                setattr(n, "complete", False),
+                setattr(n, "truncation_reason", "cte_cap"),
+                setattr(n, "next_cursor", "fdbgc1.abc"),
+            ),
+            "/nextCursor",
+        ),
     ],
 )
-def test_malformed_native_u64_and_completeness_fail_closed(value: Any, path: str) -> None:
+def test_malformed_native_u64_and_completeness_fail_closed(mutate: Any, path: str) -> None:
     native = _native_response()
-    if path == "/complete":
-        native.complete = value
-    else:
-        native.work_units = value
+    mutate(native)
     with pytest.raises(fathomdb.GraphExpansionError) as raised:
         _map_native_graph_expand_result(native)
     assert raised.value.reason == "graph_corrupt"
     assert raised.value.field_path == path
+
+
+def test_truncated_native_response_maps_cleanly_when_coherent() -> None:
+    native = _native_response()
+    native.complete = False
+    native.truncation_reason = "result_limit"
+    native.next_cursor = "fdbgc1.opaque"
+    mapped = _map_native_graph_expand_result(native)
+    assert mapped.schema_version == 2
+    assert mapped.complete is False
+    assert mapped.truncation_reason == "result_limit"
+    assert mapped.next_cursor == "fdbgc1.opaque"
 
 
 def test_additive_native_response_members_are_ignored() -> None:
@@ -309,7 +342,7 @@ def test_additive_native_response_members_are_ignored() -> None:
 def test_legacy_graph_methods_remain_callable_and_no_constraint_is_ignored(db_path: str) -> None:
     engine = fathomdb.Engine.open(db_path, use_default_embedder=False)
     engine.write([_node("root", "seed"), _node("target"), _edge("e", "root", "target")])
-    assert fathomdb.graph.neighbors(engine, "root", 1, "outgoing")[0].logical_id == "target"
+    assert fathomdb.graph.neighbors(engine, "root", 1, "outgoing").nodes[0].logical_id == "target"
     assert hasattr(fathomdb.graph.search_expand(engine, "root", 0), "search_hits")
     with pytest.raises(fathomdb.GraphExpansionError):
         fathomdb.graph.expand(engine, _explicit("root", depth=4))

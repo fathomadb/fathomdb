@@ -39,7 +39,9 @@ from fathomdb.types import (
     GraphExpandRequestV1,
     GraphExpandResultV1,
     GraphExplicitSeedV1,
+    GraphNeighborsPageV1,
     GraphQuerySeedV1,
+    GraphTruncationReasonV1,
     IdSpace,
     NodeRecord,
     ReadContextV1,
@@ -85,39 +87,75 @@ def neighbors(
     direction: TraversalDirection = "both",
     *,
     view: ReadView | None = None,
-) -> list[NodeRecord]:
+    limit: int | None = None,
+    cursor: str | None = None,
+) -> GraphNeighborsPageV1:
     """G5 — bounded BFS from ``logical_id`` over ``canonical_edges``.
 
     Args:
         engine:     An open FathomDB engine.
         logical_id: The root node's stable identity string.
-        depth:      Hop limit — **must be 1, 2, or 3**. Depth > 3 raises
+        depth:      Hop limit — **must be 1, 2, or 3**. Depth 0 or > 3 raises
                     ``InvalidArgumentError``.
         direction:  Edge direction to follow: ``"outgoing"`` (from→to),
                     ``"incoming"`` (to→from), or ``"both"``.
+        view:       Optional read view controlling validity and supersession.
+        limit:      Optional page size in ``1..=250`` (defaults to ``50``).
+        cursor:     Optional opaque ``fdbgc1.`` continuation cursor from a
+                    previous page's ``next_cursor``.
 
     Returns:
-        List of reachable ``NodeRecord``s (root excluded), hard-capped at 50.
-        Edges with ``t_invalid`` in the past are silently skipped (valid-time
-        filter). Returns an empty list when the root has no reachable neighbors
-        within the given depth.
+        ``GraphNeighborsPageV1`` carrying ordered reachable ``nodes`` (root
+        excluded), truthful ``complete`` status, optional ``truncation_reason``,
+        and optional ``next_cursor`` when ``truncation_reason == "result_limit"``.
 
     Raises:
-        ``InvalidArgumentError``: depth > 3 or an unrecognised direction string.
+        ``InvalidArgumentError``: depth 0 or > 3, invalid limit, or unrecognised direction.
+        ``PageError``: malformed, oversize, tampered, or mismatched cursor.
+        ``FrozenReadError``: mid-pagination state drift under the cursor watermark.
         ``EngineError`` subclasses: storage or engine-level failures.
     """
     if not logical_id:
         raise ValueError("graph.neighbors requires a non-empty logical_id")
-    from fathomdb.errors import InvalidArgumentError
+    from fathomdb.errors import InvalidArgumentError, PageError
 
     if not isinstance(depth, int) or isinstance(depth, bool) or depth < 0:
         raise InvalidArgumentError(
             f"graph.neighbors depth must be a non-negative integer; got {depth!r}"
         )
-    native_nodes = _native_graph_neighbors(
-        engine._native, logical_id, depth, direction, _to_native_view(view)
+    if limit is not None:
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 250:
+            raise InvalidArgumentError(
+                f"graph.neighbors limit must be an integer in 1..=250; got {limit!r}"
+            )
+    if cursor is not None:
+        if (
+            not isinstance(cursor, str)
+            or "\x00" in cursor
+            or any(0xD800 <= ord(char) <= 0xDFFF for char in cursor)
+            or len(cursor) == 0
+        ):
+            raise PageError(
+                "cursor_malformed at /cursor",
+                reason="cursor_malformed",
+                field_path="/cursor",
+            )
+        if len(cursor.encode("utf-8")) > 2_048:
+            raise PageError(
+                "cursor_too_large at /cursor",
+                reason="cursor_too_large",
+                field_path="/cursor",
+            )
+    native_page = _native_graph_neighbors(
+        engine._native, logical_id, depth, direction, _to_native_view(view), limit, cursor
     )
-    return [_to_node_record(n) for n in native_nodes]
+    return GraphNeighborsPageV1(
+        nodes=tuple(_to_node_record(n) for n in native_page.nodes),
+        complete=bool(native_page.complete),
+        truncation_reason=cast(GraphTruncationReasonV1 | None, native_page.truncation_reason),
+        next_cursor=native_page.next_cursor,
+        schema_version=int(native_page.schema_version),
+    )
 
 
 def search_expand(
@@ -210,6 +248,8 @@ def _to_search_expand_result(native_result: Any) -> SearchExpandResult:
         expanded=expanded,
         all_logical_ids=list(native_result.all_logical_ids),
         degradations=_map_native_degradations(native_result),
+        complete=bool(native_result.complete),
+        truncation_reason=cast(GraphTruncationReasonV1 | None, native_result.truncation_reason),
     )
 
 
@@ -349,6 +389,8 @@ def _request_wire(request: GraphExpandRequestV1) -> dict[str, object]:
         wire["asOfWriteCursor"] = request.as_of_write_cursor
     if request.as_of_epoch_ms is not None:
         wire["asOfEpochMs"] = request.as_of_epoch_ms
+    if request.cursor is not None:
+        wire["cursor"] = request.cursor
     return wire
 
 
@@ -583,6 +625,22 @@ def _validate_graph_expand_request(request: GraphExpandRequestV1) -> None:
             refuse("graph_context_invalid", "/asOfEpochMs")
     if request.as_of_write_cursor is not None and request.as_of_epoch_ms is not None:
         refuse("graph_context_invalid", "/asOfEpochMs")
+    if request.cursor is not None:
+        string(request.cursor, "graph_context_invalid", "/cursor")
+        from fathomdb.errors import PageError
+
+        if len(request.cursor) == 0:
+            raise PageError(
+                "cursor_malformed at /cursor",
+                reason="cursor_malformed",
+                field_path="/cursor",
+            )
+        if len(request.cursor.encode("utf-8")) > 2_048:
+            raise PageError(
+                "cursor_too_large at /cursor",
+                reason="cursor_too_large",
+                field_path="/cursor",
+            )
 
 
 def expand(engine: "Engine", request: GraphExpandRequestV1) -> GraphExpandResultV1:

@@ -119,6 +119,17 @@ pub(crate) struct FrozenEntry {
     pub(crate) context: FrozenReadContextV1,
 }
 
+/// One graph expansion pagination cursor minted in this session (`ADR-0.8.39 #113`).
+///
+/// Raw `fdbgc1.` engine tokens never leave the MCP server; callers receive an
+/// opaque `g<epoch>-<16hex>` handle scoped to `(store, scope_key)`.
+#[derive(Clone, Debug)]
+pub(crate) struct GraphCursorEntry {
+    pub(crate) raw_cursor: String,
+    pub(crate) validity_instant: i64,
+    pub(crate) frozen_handle: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ResponseCursor {
     Unique(u64),
@@ -217,6 +228,7 @@ struct Tables {
     continuations: VecDeque<ContinuationSlot>,
     responses: Lru<ResponseContext>,
     frozen_contexts: Lru<FrozenEntry>,
+    graph_cursors: Lru<GraphCursorEntry>,
     last_state: Option<VisibilityStateV1>,
 }
 
@@ -226,6 +238,7 @@ impl Tables {
             continuations: VecDeque::new(),
             responses: Lru::new(),
             frozen_contexts: Lru::new(),
+            graph_cursors: Lru::new(),
             last_state: None,
         }
     }
@@ -507,6 +520,34 @@ impl Session {
             .buckets
             .get_mut(&(store.to_string(), scope_key.to_string()))?
             .frozen_contexts
+            .get(handle)
+    }
+
+    pub(crate) fn put_graph_cursor(
+        &self,
+        store: &str,
+        scope_key: &str,
+        handle: String,
+        entry: GraphCursorEntry,
+    ) {
+        self.tables()
+            .buckets
+            .entry((store.to_string(), scope_key.to_string()))
+            .or_insert_with(Tables::new)
+            .graph_cursors
+            .insert(handle, entry);
+    }
+
+    pub(crate) fn graph_cursor(
+        &self,
+        store: &str,
+        scope_key: &str,
+        handle: &str,
+    ) -> Option<GraphCursorEntry> {
+        self.tables()
+            .buckets
+            .get_mut(&(store.to_string(), scope_key.to_string()))?
+            .graph_cursors
             .get(handle)
     }
 
@@ -925,6 +966,35 @@ mod tests {
         assert_eq!(
             stored.args.query_vector.as_ref().map(|v| v.vector_digest),
             lease.state.query_vector_sha256
+        );
+    }
+
+    #[test]
+    fn graph_cursor_lru_evicts_oldest_beyond_handles_per_store_and_isolates_scopes() {
+        let session = Session::new(None);
+        for i in 0..=HANDLES_PER_STORE {
+            session.put_graph_cursor(
+                "s1",
+                "alpha",
+                format!("g1-{i:016x}"),
+                GraphCursorEntry {
+                    raw_cursor: format!("fdbgc1.raw-{i}"),
+                    validity_instant: 1_000 + i as i64,
+                    frozen_handle: None,
+                },
+            );
+        }
+        assert!(
+            session.graph_cursor("s1", "alpha", &format!("g1-{:016x}", 0)).is_none(),
+            "oldest graph cursor handle must be evicted past HANDLES_PER_STORE={HANDLES_PER_STORE}"
+        );
+        let newest = session
+            .graph_cursor("s1", "alpha", &format!("g1-{:016x}", HANDLES_PER_STORE))
+            .expect("newest graph cursor must be retained");
+        assert_eq!(newest.raw_cursor, format!("fdbgc1.raw-{HANDLES_PER_STORE}"));
+        assert!(
+            session.graph_cursor("s1", "beta", &format!("g1-{:016x}", HANDLES_PER_STORE)).is_none(),
+            "graph cursor lookup must be isolated per (store, scope_key)"
         );
     }
 }

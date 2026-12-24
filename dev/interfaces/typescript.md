@@ -301,3 +301,28 @@ keeping the `50` shared error classes unchanged:
     `bigint`; callers targeting `Float` do not mix bare integer literals with
     `-0` or fractional floats (once validated as `Float`, `-0.0` normalizes to
     `+0.0`).
+
+## Graph neighbor pagination & truncation truthfulness delta (0.8.39)
+
+[`ADR-0.8.39 #113`](../adr/ADR-0.8.39-graph-neighbor-pagination-and-truthfulness.md)
+(`seq-456`) updates `graph.neighbors`, `graph.expand`, and `SearchExpandResult`
+in place (`+0` governed operations; `66` shared ops unchanged) and exports
+`GraphTruncationReasonV1`, `GraphNeighborsPageV1`, and `NeighborsOptions` from
+the package root:
+
+- **`graph.neighbors(engine, logicalId, depth, direction = "both", view?, options?: NeighborsOptions): Promise<GraphNeighborsPageV1>`:**
+  Preserves `view?: ReadView` in positional slot `5` and appends
+  `options?: { limit?: number; cursor?: string }` in slot `6`. Rejects
+  non-integer/`< 1`/`> 250` `limit` with `InvalidArgumentError`, empty/malformed
+  `cursor` with `PageError("cursor_malformed")`, and UTF-8 byte length
+  `> 2,048` (measured via `TextEncoder`, not UTF-16 `.length`) with
+  `PageError("cursor_too_large")`. Native N-API `graphNeighbors` preserves the
+  zero-`pub async fn` `spawn_napi_future` + `reject_reentry` contract
+  ([`contracts/graph-evidence.md`](contracts/graph-evidence.md)).
+- **`graph.expand` & `SearchExpandResult`:** `GraphExpandRequestV1` adds
+  optional `cursor?: string`; `GraphExpandResultV1` validates root
+  `schemaVersion === 2` (nested sub-objects remain `1`) and surfaces truthful
+  `complete: boolean`, `truncationReason: GraphTruncationReasonV1 | null`, and
+  `nextCursor: string | null`; `SearchExpandResult` adds `complete: boolean`
+  and `truncationReason: GraphTruncationReasonV1 | null` across both
+  `graph.searchExpand` and `Engine.searchExpandFrozen`.

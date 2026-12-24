@@ -80,7 +80,13 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(redecoded, req);
         }
     }
-    let _ = decode_graph_expand_result_v1(data);
+    if let Ok(res) = decode_graph_expand_result_v1(data) {
+        if let Ok(reencoded) = fathomdb_engine::encode_graph_expand_result_v1(&res) {
+            let redecoded = decode_graph_expand_result_v1(&reencoded)
+                .expect("encoded GraphExpandResultV1 must round-trip cleanly");
+            assert_eq!(redecoded, res);
+        }
+    }
     let _ = decode_dependency_trace_result_v1(data);
 
     if let Ok(text) = std::str::from_utf8(data) {
@@ -445,31 +451,58 @@ fuzz_target!(|data: &[u8]| {
             if u.arbitrary().unwrap_or(false) {
                 pred_obj.insert("extra_unknown_key".into(), serde_json::Value::Bool(true));
             }
-            let wire_req = serde_json::json!({
+            let mut wire_req = serde_json::json!({
                 "schemaVersion": 1,
-                "seed": {"kind": "explicit", "schemaVersion": 1, "logicalIds": ["l:n1"]},
+                "seed": {"type": "explicit", "schemaVersion": 1, "logicalIds": [{"space": "logical", "value": "n1"}]},
                 "direction": "outgoing",
                 "edgeKinds": [],
                 "targetKinds": [],
                 "edgePredicates": [serde_json::Value::Object(pred_obj)],
                 "targetPredicates": [],
                 "context": {
-                    "mode": "current",
+                    "type": "current",
                     "schemaVersion": 1,
-                    "context": {"schemaVersion": 1, "view": {}, "eligibility": {}}
+                    "context": {"schemaVersion": 1, "view": {"includeSuperseded": false, "includeInactive": false, "includeOutOfWindow": false, "validAsOf": null}, "eligibility": {"sourceType": null, "kind": null, "createdAfter": null, "status": null, "attributes": []}}
                 },
                 "maxDepth": 1,
                 "resultLimit": 10,
-                "maxWorkUnits": 100,
+                "maxWorkUnits": "100",
                 "includeExplanation": false,
                 "includeEvidence": false
             });
+            if u.arbitrary().unwrap_or(false) {
+                wire_req["cursor"] = serde_json::Value::String(arb_str(&mut u, 96));
+            }
             if let Ok(req) = decode_graph_expand_request_v1(wire_req.to_string().as_bytes()) {
                 let reencoded = fathomdb_engine::encode_graph_expand_request_v1(&req)
                     .expect("valid decoded F3 request must encode");
                 let redecoded = decode_graph_expand_request_v1(&reencoded)
                     .expect("encoded F3 request must round-trip");
                 assert_eq!(redecoded, req);
+            }
+            let wire_res = serde_json::json!({
+                "schemaVersion": match u.int_in_range(0..=2).unwrap_or(1) { 0 => 1, 1 => 2, _ => 3 },
+                "seeds": [],
+                "targets": [],
+                "complete": u.arbitrary().unwrap_or(true),
+                "truncationReason": match u.int_in_range(0..=4).unwrap_or(0) {
+                    0 => serde_json::Value::Null,
+                    1 => serde_json::Value::String("result_limit".into()),
+                    2 => serde_json::Value::String("work_limit".into()),
+                    3 => serde_json::Value::String("cte_cap".into()),
+                    _ => serde_json::Value::String(arb_str(&mut u, 24)),
+                },
+                "nextCursor": arb_opt_str(&mut u, 64),
+                "workUnits": "0",
+                "degradationCodes": [],
+                "explanation": null
+            });
+            if let Ok(res) = decode_graph_expand_result_v1(wire_res.to_string().as_bytes()) {
+                let reencoded = fathomdb_engine::encode_graph_expand_result_v1(&res)
+                    .expect("valid decoded GraphExpandResultV1 must encode");
+                let redecoded = decode_graph_expand_result_v1(&reencoded)
+                    .expect("encoded GraphExpandResultV1 must round-trip");
+                assert_eq!(redecoded, res);
             }
 
             let n = u.int_in_range(0..=5).unwrap_or(0);

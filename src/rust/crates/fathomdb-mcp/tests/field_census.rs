@@ -165,7 +165,7 @@ fn expected(tool: &str) -> BTreeSet<String> {
                  artifact_revision_id graph_evidence_ref \
                  terminal_edge_artifact_revision_id terminal_edge_evidence_ref",
             );
-            add(&mut out, "", "complete bound frozen_context");
+            add(&mut out, "", "complete bound truncation_reason next_cursor frozen_context");
             hints(&mut out);
         }
         "feedback" => add(&mut out, "", "status reason"),

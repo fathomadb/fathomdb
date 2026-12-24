@@ -464,6 +464,8 @@ pub(crate) fn read_catalog_in_tx(
                 "mode": &mode,
                 "engine_owned": engine_owned,
                 "payload_available": payload_available,
+                "scoped_entry_count": Option::<u64>::None,
+                "count_exact": sensitive,
             });
             if !budget.try_charge(&probe)? {
                 collections_complete = false;
@@ -521,7 +523,7 @@ pub(crate) fn read_catalog_in_tx(
             let octet_len =
                 usize::try_from(row.get::<_, i64>(2).map_err(|_| EngineError::Storage)?)
                     .unwrap_or(usize::MAX);
-            let roles_json: String = row.get(3).map_err(|_| EngineError::Storage)?;
+            let roles_csv: String = row.get(3).map_err(|_| EngineError::Storage)?;
             let fts_tok: Option<String> = row.get(4).map_err(|_| EngineError::Storage)?;
             let vector_declared: i64 = row.get(5).map_err(|_| EngineError::Storage)?;
             let (name, name_complete) = preview_utf8(&raw_name, octet_len, preview_cap);
@@ -529,7 +531,7 @@ pub(crate) fn read_catalog_in_tx(
                 projections_complete = false;
                 property_keys_complete = false;
             }
-            let roles = parse_projection_roles(&roles_json);
+            let roles = parse_projection_roles(&roles_csv);
             let fts = fts_tok.is_some();
             let vector = vector_declared != 0;
             raw_entries.push((entity_class, name, name_complete, roles, fts, vector));
@@ -561,10 +563,12 @@ pub(crate) fn read_catalog_in_tx(
             let declared_searchable = roles.contains(&ProjectionRole::Searchable);
 
             if !proj_budget_full {
+                let role_names: Vec<&str> = roles.iter().map(|r| r.as_str()).collect();
                 let proj_probe = serde_json::json!({
                     "entity_class": entity_class.as_str(),
                     "name": &name,
                     "name_complete": name_complete,
+                    "roles": role_names,
                     "fts": fts,
                     "vector": vector,
                     "dense_readiness": dense_readiness.as_str(),
@@ -620,6 +624,7 @@ pub(crate) fn read_catalog_in_tx(
     let mut nodes_count: u64 = 0;
     let mut nodes_exact = !time_capped;
     let mut node_kinds_map: BTreeMap<String, (bool, u64)> = BTreeMap::new();
+    let mut kinds_budget_full = false;
     if !time_capped {
         let remaining = row_scan_cap.saturating_sub(examined);
         let limit_plus_one = remaining.saturating_add(1).min(i64::MAX as u64) as i64;
@@ -666,12 +671,13 @@ pub(crate) fn read_catalog_in_tx(
             if let Some((existing_complete, count)) = node_kinds_map.get_mut(&kind) {
                 *existing_complete &= name_complete;
                 *count += 1;
-            } else if node_kinds_map.len() < max_items {
+            } else if !kinds_budget_full && node_kinds_map.len() < max_items {
                 let probe =
                     CatalogKindCountV1 { kind: kind.clone(), name_complete, count: 1, exact: true };
                 if budget.try_charge(&probe)? {
                     node_kinds_map.insert(kind, (name_complete, 1));
                 } else {
+                    kinds_budget_full = true;
                     kinds_complete = false;
                 }
             } else {
@@ -686,6 +692,7 @@ pub(crate) fn read_catalog_in_tx(
     let mut edges_count: u64 = 0;
     let mut edges_exact = !time_capped;
     let mut edge_kinds_map: BTreeMap<String, (bool, u64)> = BTreeMap::new();
+    let mut edge_kinds_budget_full = false;
     if !time_capped {
         let remaining = row_scan_cap.saturating_sub(examined);
         let limit_plus_one = remaining.saturating_add(1).min(i64::MAX as u64) as i64;
@@ -733,12 +740,13 @@ pub(crate) fn read_catalog_in_tx(
             if let Some((existing_complete, count)) = edge_kinds_map.get_mut(&kind) {
                 *existing_complete &= name_complete;
                 *count += 1;
-            } else if edge_kinds_map.len() < max_items {
+            } else if !edge_kinds_budget_full && edge_kinds_map.len() < max_items {
                 let probe =
                     CatalogKindCountV1 { kind: kind.clone(), name_complete, count: 1, exact: true };
                 if budget.try_charge(&probe)? {
                     edge_kinds_map.insert(kind, (name_complete, 1));
                 } else {
+                    edge_kinds_budget_full = true;
                     edge_kinds_complete = false;
                 }
             } else {

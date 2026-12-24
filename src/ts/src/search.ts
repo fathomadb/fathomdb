@@ -7,6 +7,7 @@ import {
   type NativeArmDegradation,
   type NativeGraphArmOptionsInput,
   type NativeHint,
+  type NativePropertyPredicateInput,
   type NativeSearchExpandResult,
   type NativeSearchFilter,
   type NativePerHitExplain,
@@ -783,27 +784,47 @@ export function toNativeSearchFilter(
   };
 }
 
-export function nativeFrozenContext(context: FrozenReadContextV1): NativeFrozenReadContextV1 {
-  let eligibility: NativeSearchFilter;
-  try {
-    eligibility = toNativeSearchFilter(context.context.eligibility) ?? {};
-  } catch (err) {
-    if (err instanceof InvalidFilterError) {
-      throw new FrozenReadError(
-        "context_invalid at /context/eligibility/propertyPredicates",
-        "context_invalid",
-        "/context/eligibility/propertyPredicates",
-      );
+function toNativeFrozenEligibility(
+  filter: SearchFilter | undefined,
+  propertyPredicatesFieldPath: string,
+): NativeSearchFilter {
+  if (filter === undefined) return {};
+  let propertyPredicates: NativePropertyPredicateInput[] | undefined;
+  if (filter.propertyPredicates !== undefined) {
+    try {
+      propertyPredicates = encodePropertyPredicates(filter.propertyPredicates);
+    } catch (err) {
+      if (err instanceof InvalidFilterError) {
+        throw new FrozenReadError(
+          `context_invalid at ${propertyPredicatesFieldPath}`,
+          "context_invalid",
+          propertyPredicatesFieldPath,
+        );
+      }
+      throw err;
     }
-    throw err;
   }
+  return {
+    sourceType: filter.sourceType,
+    kind: filter.kind,
+    createdAfter: filter.createdAfter,
+    status: filter.status,
+    attributes: filter.attributes,
+    propertyPredicates,
+  };
+}
+
+export function nativeFrozenContext(context: FrozenReadContextV1): NativeFrozenReadContextV1 {
   return {
     schemaVersion: context.schemaVersion,
     effectiveValidAt: context.effectiveValidAt,
     context: {
       schemaVersion: context.context.schemaVersion,
       view: context.context.view,
-      eligibility,
+      eligibility: toNativeFrozenEligibility(
+        context.context.eligibility,
+        "/context/eligibility/propertyPredicates",
+      ),
     },
     token: context.token,
   };
@@ -1354,23 +1375,13 @@ export interface SearchResult {
 
 export async function freezeReadContext(nativeEngine: NativeEngine, context: ReadContextV1): Promise<FrozenReadContextV1> {
     validateReadContext(context);
-    let eligibility: NativeSearchFilter;
-    try {
-      eligibility = toNativeSearchFilter(context.eligibility) ?? {};
-    } catch (err) {
-      if (err instanceof InvalidFilterError) {
-        throw new FrozenReadError(
-          "context_invalid at /eligibility/propertyPredicates",
-          "context_invalid",
-          "/eligibility/propertyPredicates",
-        );
-      }
-      throw err;
-    }
     const nativeContext = {
       schemaVersion: context.schemaVersion,
       view: context.view,
-      eligibility,
+      eligibility: toNativeFrozenEligibility(
+        context.eligibility,
+        "/eligibility/propertyPredicates",
+      ),
     };
     const frozen = await intercept(() => nativeEngine.freezeReadContext(nativeContext));
     if (frozen.schemaVersion !== 1 || frozen.context.schemaVersion !== 1) {

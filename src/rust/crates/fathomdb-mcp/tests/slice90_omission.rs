@@ -77,8 +77,19 @@ async fn s40_orient_reports_partial_status_when_kinds_exceed_200_and_isolates_sc
         nodes.push(node(&format!("n{i:04}"), &format!("kind_{i:04}"), "body"));
     }
     fixture.store("many.sqlite", nodes);
+    // Also seed a scoped store with two tenants and assert orient under tenant_a never leaks tenant_b.
+    fixture.scoped_store("scoped.sqlite", "tenant_a", vec![node("a1", "alpha_kind", "alpha body")]);
+    fixture.scoped_store(
+        "scoped.sqlite",
+        "tenant_b",
+        vec![node("b1", "secret_beta_kind", "beta body")],
+    );
     let harness = Harness::start(fixture.config(json!({
-        "stores": {"many": {"path": "many.sqlite"}}, "default_store": "many"
+        "stores": {
+            "many": {"path": "many.sqlite"},
+            "scoped": {"path": "scoped.sqlite", "scope": "tenant_a"}
+        },
+        "default_store": "many"
     })))
     .await;
     let orient = harness.ok("orient", json!({})).await;
@@ -88,5 +99,14 @@ async fn s40_orient_reports_partial_status_when_kinds_exceed_200_and_isolates_sc
     assert_eq!(orient["counts"]["status"], "available");
     assert_eq!(orient["counts"]["exact"], true);
     assert_eq!(orient["counts"]["nodes"], 205);
+
+    let scoped_orient = harness.ok("orient", json!({"store": "scoped"})).await;
+    assert_eq!(scoped_orient["kinds"]["status"], "available");
+    assert_eq!(scoped_orient["kinds"]["exact"], true);
+    let scoped_items = scoped_orient["kinds"]["items"].as_array().unwrap();
+    assert_eq!(scoped_items.len(), 1);
+    assert_eq!(scoped_items[0]["kind"], "alpha_kind");
+    assert!(!scoped_orient.to_string().contains("secret_beta_kind"));
+    assert_eq!(scoped_orient["counts"]["nodes"], 1);
     harness.shutdown().await;
 }

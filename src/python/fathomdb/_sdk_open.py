@@ -260,16 +260,26 @@ def _validate_frozen_trace_context(value: Any) -> FrozenReadContextV1:
         if isinstance(val, float):
             return 3 if math.isfinite(val) else None
         if isinstance(val, str):
+            if "\0" in val or "\x1e" in val:
+                return None
             return 1
         return None
 
     total_terms = 0
     total_binds = 0
 
+    def _check_closed_dict(pred: Any, allowed: set[str], path: str) -> None:
+        if isinstance(pred, dict):
+            extras = sorted((k for k in pred if not isinstance(k, str) or k not in allowed), key=str)
+            if extras:
+                escaped = str(extras[0]).replace("~", "~0").replace("/", "~1")
+                _frozen_trace_error("context_invalid", f"{path}/{escaped}")
+
     def _validate_pred(pred: Any, depth: int, path: str) -> None:
         nonlocal total_terms, total_binds
         op = pred.get("op") if isinstance(pred, dict) else getattr(pred, "op", None)
         if op in ("and", "or"):
+            _check_closed_dict(pred, {"op", "predicates"}, path)
             next_depth = depth + 1
             if next_depth > 2:
                 _frozen_trace_error("context_invalid", path)
@@ -282,12 +292,13 @@ def _validate_frozen_trace_context(value: Any) -> FrozenReadContextV1:
                 _validate_pred(child, next_depth, f"{path}/predicates/{idx}")
             return
         if op == "in":
+            _check_closed_dict(pred, {"key", "op", "values"}, path)
             total_terms += 1
             if total_terms > 64:
                 _frozen_trace_error("context_invalid", "/context/context/eligibility/propertyPredicates")
             key = pred.get("key") if isinstance(pred, dict) else getattr(pred, "key", None)
             vals = pred.get("values") if isinstance(pred, dict) else getattr(pred, "values", None)
-            if not isinstance(key, str) or not key or "\x1e" in key:
+            if not isinstance(key, str) or not key or "\0" in key or "\x1e" in key:
                 _frozen_trace_error("context_invalid", f"{path}/key")
             if not isinstance(vals, (list, tuple)) or not 1 <= len(vals) <= 64:
                 _frozen_trace_error("context_invalid", f"{path}/values")
@@ -302,13 +313,14 @@ def _validate_frozen_trace_context(value: Any) -> FrozenReadContextV1:
                     _frozen_trace_error("context_invalid", f"{path}/values/{idx}")
             return
         if op in ("eq", "ne", "lt", "lte", "gt", "gte"):
+            _check_closed_dict(pred, {"key", "op", "value"}, path)
             total_terms += 1
             total_binds += 1
             if total_terms > 64 or total_binds > 512:
                 _frozen_trace_error("context_invalid", "/context/context/eligibility/propertyPredicates")
             key = pred.get("key") if isinstance(pred, dict) else getattr(pred, "key", None)
             val = pred.get("value") if isinstance(pred, dict) else getattr(pred, "value", None)
-            if not isinstance(key, str) or not key or "\x1e" in key:
+            if not isinstance(key, str) or not key or "\0" in key or "\x1e" in key:
                 _frozen_trace_error("context_invalid", f"{path}/key")
             if _scalar_tag(val) is None:
                 _frozen_trace_error("context_invalid", f"{path}/value")

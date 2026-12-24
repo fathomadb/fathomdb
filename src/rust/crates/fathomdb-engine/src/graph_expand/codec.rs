@@ -229,6 +229,11 @@ fn parse_property_predicate_node(
             let raw_values = required(obj, "values", reason, &format!("{item_base}/values"))?
                 .as_array()
                 .ok_or_else(|| request_error(reason, format!("{item_base}/values")))?;
+            if raw_values.is_empty()
+                || raw_values.len() > crate::properties::MAX_IN_LIST_CARDINALITY
+            {
+                return Err(request_error(reason, format!("{item_base}/values")));
+            }
             let mut values = Vec::with_capacity(raw_values.len());
             for (vidx, raw_val) in raw_values.iter().enumerate() {
                 let val = json_to_property_value(raw_val)
@@ -246,6 +251,10 @@ fn parse_property_predicate_node(
                 required(obj, "predicates", reason, &format!("{item_base}/predicates"))?
                     .as_array()
                     .ok_or_else(|| request_error(reason, format!("{item_base}/predicates")))?;
+            if raw_children.is_empty() || raw_children.len() > crate::properties::MAX_GROUP_BRANCHES
+            {
+                return Err(request_error(reason, format!("{item_base}/predicates")));
+            }
             let mut children = Vec::with_capacity(raw_children.len());
             for (cidx, child) in raw_children.iter().enumerate() {
                 children.push(parse_property_predicate_node(

@@ -464,6 +464,33 @@ impl Engine {
         Ok(cursors)
     }
 
+    /// Test-only `EXPLAIN QUERY PLAN` output for `read::canonical_page_query` with a caller filter.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn explain_canonical_page_query_for_test(
+        &self,
+        kind: &str,
+        filter: &SearchFilter,
+    ) -> Result<Vec<String>, EngineError> {
+        let _operation = self.ensure_open()?;
+        let scope = self.scope_predicate();
+        let connection = open_managed_connection(
+            &self.path,
+            ManagedConnectionCategory::RuntimeProbe,
+            &self.managed_connections,
+        )
+        .map_err(|_| EngineError::Storage)?;
+        let (sql, binds) = canonical_page_query(kind, &ReadView::default(), filter, 0, 10, &scope)
+            .map_err(|_| EngineError::Storage)?;
+        let mut statement = connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .map_err(|_| EngineError::Storage)?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(binds.iter()), |row| row.get::<_, String>(3))
+            .map_err(|_| EngineError::Storage)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|_| EngineError::Storage)
+    }
+
     /// Test-only `EXPLAIN QUERY PLAN` output for the three Slice 45 read shapes.
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]

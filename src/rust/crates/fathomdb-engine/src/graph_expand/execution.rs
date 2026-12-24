@@ -1947,6 +1947,74 @@ pub(super) fn encode_graph_evidence_request(value: &GraphExpandRequestV1) -> Vec
 
 #[cfg(test)]
 #[test]
+fn encode_graph_evidence_request_preserves_tag_1_for_compare_and_uses_tag_4_for_f3() {
+    use crate::identity::IdSpace;
+
+    let mut base_req = GraphExpandRequestV1::new(
+        GraphSeedV1::Explicit { schema_version: 1, logical_ids: vec![IdSpace::logical("n1")] },
+        TraversalDirection::Outgoing,
+        GraphReadContextV1::Current {
+            schema_version: 1,
+            context: crate::ReadContextV1::new(crate::ReadView::default(), SearchFilter::default())
+                .unwrap(),
+        },
+        1,
+        10,
+        100,
+    );
+    base_req.edge_kinds = vec!["rel".into()];
+    base_req.target_kinds = vec!["doc".into()];
+    let base_bytes = encode_graph_evidence_request(&base_req);
+
+    // Compare-only predicates emit tag 1 verbatim.
+    let legacy_req = base_req
+        .clone()
+        .with_edge_predicates(vec![PropertyPredicate::Compare {
+            key: "w".into(),
+            op: PropertyComparisonOp::Eq,
+            value: PropertyValue::Int(1),
+        }])
+        .with_target_predicates(vec![PropertyPredicate::Compare {
+            key: "t".into(),
+            op: PropertyComparisonOp::Eq,
+            value: PropertyValue::String("ok".into()),
+        }]);
+    let legacy_bytes = encode_graph_evidence_request(&legacy_req);
+    assert!(legacy_bytes.starts_with(&base_bytes));
+    assert_eq!(legacy_bytes[base_bytes.len()], 1u8);
+
+    // Any F3 predicate (In / And / Or) switches to tag 4.
+    let f3_req = base_req
+        .clone()
+        .with_edge_predicates(vec![PropertyPredicate::In {
+            key: "w".into(),
+            values: vec![PropertyValue::Int(1), PropertyValue::Int(2)],
+        }])
+        .with_target_predicates(vec![PropertyPredicate::Or(vec![PropertyPredicate::Compare {
+            key: "t".into(),
+            op: PropertyComparisonOp::Eq,
+            value: PropertyValue::String("ok".into()),
+        }])]);
+    let f3_bytes = encode_graph_evidence_request(&f3_req);
+    assert!(f3_bytes.starts_with(&base_bytes));
+    assert_eq!(f3_bytes[base_bytes.len()], 4u8);
+
+    // Reordered IN values produce byte-identical tag-4 encoding.
+    let f3_reordered = base_req
+        .with_edge_predicates(vec![PropertyPredicate::In {
+            key: "w".into(),
+            values: vec![PropertyValue::Int(2), PropertyValue::Int(1), PropertyValue::Int(2)],
+        }])
+        .with_target_predicates(vec![PropertyPredicate::Or(vec![PropertyPredicate::Compare {
+            key: "t".into(),
+            op: PropertyComparisonOp::Eq,
+            value: PropertyValue::String("ok".into()),
+        }])]);
+    assert_eq!(encode_graph_evidence_request(&f3_reordered), f3_bytes);
+}
+
+#[cfg(test)]
+#[test]
 fn fvp_graph_expand_cpv_exists_prefilter_uses_primary_key_never_secondary_index() {
     let conn = Connection::open_in_memory().expect("open in-memory");
     fathomdb_schema::migrate(&conn).expect("migrate");

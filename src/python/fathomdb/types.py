@@ -126,21 +126,52 @@ PropertyPredicateExpr = Union[
 ]
 
 
-def _encode_native_property_predicate(pred: object) -> Any:
+def _encode_native_property_predicate(pred: object, _depth: int = 0) -> Any:
     """Lower a public F3 ``PropertyPredicateExpr`` (or raw dict/tuple) for PyO3."""
+    from .errors import InvalidFilterError
+
+    if _depth > 2:
+        raise InvalidFilterError("property predicate boolean group nesting exceeds maximum depth of 2")
     if isinstance(pred, PropertyPredicate):
         return (pred.key, pred.op, pred.value)
     if isinstance(pred, PropertyInPredicate):
-        return {"key": pred.key, "op": pred.op, "values": list(pred.values)}
-    if isinstance(pred, PropertyAndGroup):
+        vals = pred.values
+        if isinstance(vals, (str, bytes, bytearray, dict)):
+            raise InvalidFilterError("property `in` predicate values must be a sequence of scalars")
+        if isinstance(vals, (list, tuple)):
+            raw_vals = list(vals)
+        else:
+            import itertools
+
+            try:
+                it = iter(vals)
+            except TypeError as exc:
+                raise InvalidFilterError(
+                    "property `in` predicate values must be a sequence of scalars"
+                ) from exc
+            raw_vals = list(itertools.islice(it, 65))
+        return {"key": pred.key, "op": pred.op, "values": raw_vals}
+    if isinstance(pred, (PropertyAndGroup, PropertyOrGroup)):
+        children = pred.predicates
+        if isinstance(children, (str, bytes, bytearray, dict)):
+            raise InvalidFilterError("property predicate group 'predicates' must be a sequence")
+        if isinstance(children, (list, tuple)):
+            raw_children = list(children)
+        else:
+            import itertools
+
+            try:
+                it = iter(children)
+            except TypeError as exc:
+                raise InvalidFilterError(
+                    "property predicate group 'predicates' must be a sequence"
+                ) from exc
+            raw_children = list(itertools.islice(it, 9))
         return {
             "op": pred.op,
-            "predicates": [_encode_native_property_predicate(p) for p in pred.predicates],
-        }
-    if isinstance(pred, PropertyOrGroup):
-        return {
-            "op": pred.op,
-            "predicates": [_encode_native_property_predicate(p) for p in pred.predicates],
+            "predicates": [
+                _encode_native_property_predicate(p, _depth + 1) for p in raw_children
+            ],
         }
     if isinstance(pred, dict):
         return pred

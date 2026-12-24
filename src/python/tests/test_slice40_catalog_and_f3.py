@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+import itertools
 
 import pytest
 from hypothesis import given, settings
@@ -114,11 +115,27 @@ def test_read_catalog_rw_ro_scope_and_truncation(tmp_path: Path) -> None:
         assert rw_cat.db_schema_version == 41
         assert rw_cat.exact is True
         assert rw_cat.time_capped is False
+        assert rw_cat.bounds.section_item_cap == 200
+        assert rw_cat.bounds.row_scan_cap == 100_000
+        assert rw_cat.bounds.response_byte_cap == 2_097_152
+        assert rw_cat.bounds.name_preview_bytes == 4096
+        assert rw_cat.bounds.work_deadline_ms == 25_000
+        assert rw_cat.bounds.examined >= 4
         assert rw_cat.namespace_counts.nodes == 3
         assert rw_cat.namespace_counts.edges == 1
         assert [(k.kind, k.count) for k in rw_cat.kinds] == [("note", 2), ("person", 1)]
         assert [(k.kind, k.count) for k in rw_cat.edge_kinds] == [("mentions", 1)]
         assert any(pk.key == "tag" and pk.declared_filterable for pk in rw_cat.property_keys)
+        assert any(
+            p.name == "tag" and p.entity_class == "node" and "filterable" in p.roles
+            for p in rw_cat.projections
+        )
+        assert isinstance(rw_cat.operational_collections, tuple)
+        assert rw_cat.embedder.runtime_available is False
+        assert rw_cat.embedder.runtime_unavailability_reason == "no_runtime"
+        assert rw_cat.embedder.profile_configured is True
+        assert rw_cat.embedder.dimension == 384
+        assert rw_cat.embedder.quant_mode == "bin1_f32"
 
         with Engine.open_readonly(str(db)) as ro:
             ro_cat = read.catalog(ro)
@@ -313,7 +330,7 @@ def test_f3_predicates_sentinel_collision_bool_guard_and_frozen_roundtrip(tmp_pa
         )
         assert [t.logical_id for t in g_res.targets] == ["r_str_one"]
 
-        with pytest.raises(GraphExpansionError):
+        with pytest.raises(GraphExpansionError) as g_exc:
             graph.expand(
                 eng,
                 GraphExpandRequestV1(
@@ -338,6 +355,103 @@ def test_f3_predicates_sentinel_collision_bool_guard_and_frozen_roundtrip(tmp_pa
                     edge_predicates=(PropertyInPredicate(key="p", values=(True, 1)),),
                 ),
             )
+        assert g_exc.value.reason == "graph_edge_predicates_invalid"
+        assert g_exc.value.field_path == "/edgePredicates/0/values/1"
+
+        # B-P2-1: str / bytes / deeply nested groups fail closed with InvalidFilterError (never split / RecursionError).
+        for bad_vals in ("abc", b"ab", bytearray(b"ab"), {"a": 1}):
+            with pytest.raises(InvalidFilterError):
+                eng.search_text_only(
+                    "sentinel",
+                    filter=SearchFilter(
+                        property_predicates=[PropertyInPredicate(key="p", values=bad_vals)]  # type: ignore[arg-type]
+                    ),
+                )
+        deep: Any = PropertyPredicate(key="p", op="eq", value="1")
+        for _ in range(50):
+            deep = PropertyOrGroup((deep,))
+        with pytest.raises(InvalidFilterError):
+            eng.search_text_only("sentinel", filter=SearchFilter(property_predicates=[deep]))
+
+        # A-P2-3 / B-P2-3: infinite iterables fail closed immediately without draining (both SDK and direct PyO3).
+        with pytest.raises(InvalidFilterError):
+            eng.search_text_only(
+                "sentinel",
+                filter=SearchFilter(
+                    property_predicates=[
+                        PropertyInPredicate(key="p", values=itertools.repeat("a"))  # type: ignore[arg-type]
+                    ]
+                ),
+            )
+        from fathomdb import _fathomdb  # type: ignore[attr-defined]
+
+        with pytest.raises(InvalidFilterError):
+            _fathomdb.read_list_filter(
+                eng._native,
+                "doc",
+                [{"term": "property", "predicate": {"key": "p", "op": "in", "values": itertools.repeat("a")}}],
+                10,
+                None,
+            )
+
+        # B-P2-4: closed outer & inner dict keys on read_list_filter {"term": "property", "predicate": ...}.
+        with pytest.raises(InvalidFilterError):
+            _fathomdb.read_list_filter(
+                eng._native,
+                "doc",
+                [
+                    {
+                        "term": "property",
+                        "predicate": {"key": "p", "op": "in", "values": ["1"]},
+                        "extra": 1,
+                    }
+                ],
+                10,
+                None,
+            )
+        with pytest.raises(InvalidFilterError):
+            _fathomdb.read_list_filter(
+                eng._native,
+                "doc",
+                [
+                    {
+                        "term": "property",
+                        "predicate": {
+                            "key": "p",
+                            "op": "in",
+                            "values": ["1"],
+                            "term": "property",
+                        },
+                    }
+                ],
+                10,
+                None,
+            )
+
+        # B-P2-5: _validate_frozen_trace_context rejects NUL/RS and extra dict keys.
+        from fathomdb._sdk_open import _validate_frozen_trace_context
+
+        base_frozen = eng.freeze_read_context(
+            ReadContextV1(view=ReadView(valid_as_of=1_700_000_000), eligibility=SearchFilter())
+        )
+        for bad_pred in (
+            {"key": "p\0k", "op": "eq", "value": "1"},
+            {"key": "p", "op": "eq", "value": "v\x1e"},
+            {"key": "p", "op": "in", "values": ["ok", "bad\0"]},
+            {"key": "p", "op": "in", "values": ["ok"], "extra": True},
+        ):
+            tampered = type(base_frozen)(
+                schema_version=1,
+                effective_valid_at=base_frozen.effective_valid_at,
+                context=ReadContextV1(
+                    view=base_frozen.context.view,
+                    eligibility=SearchFilter(property_predicates=[bad_pred]),  # type: ignore[list-item]
+                ),
+                token=base_frozen.token,
+            )
+            with pytest.raises(FrozenReadError) as trace_exc:
+                _validate_frozen_trace_context(tampered)
+            assert trace_exc.value.reason == "context_invalid"
 
 
 _KEYS = st.sampled_from(["p", "q"])
@@ -402,8 +516,17 @@ def test_hypothesis_f3_python_oracle(tmp_path_factory: pytest.TempPathFactory, p
         sf = SearchFilter(kind="doc", property_predicates=preds)
         text_ids = {h.id.value for h in eng.search_text_only("hyp", filter=sf, limit=50).results}
         assert text_ids == expected
+        hybrid_ids = {h.id.value for h in eng.search("hyp", filter=sf, limit=50).results}
+        assert hybrid_ids == expected
         list_ids = {
             r.logical_id
             for r in read.list(eng, "doc", filter=Filter(tuple(Property(p) for p in preds)), limit=50)
         }
         assert list_ids == expected
+        frozen = eng.freeze_read_context(
+            ReadContextV1(view=ReadView(valid_as_of=1_700_000_000), eligibility=sf)
+        )
+        page_ids = {
+            r.logical_id for r in read.canonical_page(eng, "doc", frozen, PageRequestV1(limit=50)).items
+        }
+        assert page_ids == expected

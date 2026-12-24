@@ -160,7 +160,10 @@ pub(super) fn py_filter_term_to_rust(term: &Bound<'_, PyAny>) -> PyResult<RustFi
         "property" => {
             if let Ok(dict) = term.cast::<PyDict>() {
                 if let Some(inner_pred) = dict.get_item("predicate")? {
-                    return Ok(RustFilterTerm::Property(py_property_predicate_to_rust(&inner_pred)?));
+                    check_closed_filter_dict_keys(dict, &["term", "predicate"])?;
+                    return Ok(RustFilterTerm::Property(py_property_predicate_strict_to_rust(
+                        &inner_pred,
+                    )?));
                 }
             }
             Ok(RustFilterTerm::Property(py_property_predicate_to_rust(term)?))

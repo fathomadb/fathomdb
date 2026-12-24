@@ -186,21 +186,29 @@ test("Slice 40: read.catalog() truncates cleanly above 200 kinds and refuses sub
     assert.equal(cat.exact, false);
     assert.equal(cat.namespaceCounts.nodes, 205);
 
-    // Subscriber re-entry guard (spawn_napi_future, zero `pub async fn`).
+    // Subscriber re-entry guard (spawn_napi_future, zero `pub async fn`) — non-vacuous check.
+    let subscriberFired = false;
     let reentrantErr: unknown;
     engine.attachSubscriber(() => {
-      if (reentrantErr === undefined) {
-        read.catalog(engine).catch((err: unknown) => {
+      if (!subscriberFired) {
+        subscriberFired = true;
+        try {
+          read.catalog(engine).catch((err: unknown) => {
+            reentrantErr = err;
+          });
+        } catch (err: unknown) {
           reentrantErr = err;
-        });
+        }
       }
     });
     engine.setProfiling(true);
     await engine.searchTextOnly("body");
-    await new Promise((r) => setTimeout(r, 50));
-    if (reentrantErr !== undefined) {
-      assert.ok(reentrantErr instanceof InvalidArgumentError);
-    }
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(subscriberFired, true, "expected profiling subscriber callback to fire");
+    assert.ok(
+      reentrantErr instanceof InvalidArgumentError,
+      `expected InvalidArgumentError on re-entrant read.catalog, got ${String(reentrantErr)}`,
+    );
   } finally {
     await engine.close();
   }

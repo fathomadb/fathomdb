@@ -2072,4 +2072,77 @@ mod tests {
         conn.execute_batch("DROP TRIGGER _fathomdb_read_visibility_cn_ai").unwrap();
         assert!(super::validate_on_open(&conn, 39).is_err());
     }
+
+    #[test]
+    fn encode_context_preserves_0x50_0x01_bytes_for_legacy_compare_and_uses_0x50_0x02_for_f3() {
+        use crate::properties::{PropertyComparisonOp, PropertyPredicate, PropertyValue};
+
+        let base_ctx = ReadContextV1::new(ReadView::default(), SearchFilter::default()).unwrap();
+        let base_bytes = super::encode_context(&base_ctx);
+
+        // Legacy Compare-only list emits exact 0x50 0x01 trailer (sorted by key/op/val).
+        let legacy_filter = SearchFilter {
+            property_predicates: vec![
+                PropertyPredicate::Compare {
+                    key: "b".into(),
+                    op: PropertyComparisonOp::Eq,
+                    value: PropertyValue::Int(7),
+                },
+                PropertyPredicate::Compare {
+                    key: "a".into(),
+                    op: PropertyComparisonOp::Ne,
+                    value: PropertyValue::String("x".into()),
+                },
+            ],
+            ..SearchFilter::default()
+        };
+        let legacy_ctx = ReadContextV1::new(ReadView::default(), legacy_filter).unwrap();
+        let legacy_bytes = super::encode_context(&legacy_ctx);
+        assert!(legacy_bytes.starts_with(&base_bytes));
+        let legacy_trailer = &legacy_bytes[base_bytes.len()..];
+        let mut expected_v1 = vec![0x50u8, 0x01u8];
+        expected_v1.extend_from_slice(&2u32.to_be_bytes());
+        // Sorted: ("a", ne=2, str=1, "x") then ("b", eq=1, int=2, 7i64)
+        expected_v1.extend_from_slice(&1u32.to_be_bytes());
+        expected_v1.extend_from_slice(b"a");
+        expected_v1.push(2);
+        expected_v1.push(1);
+        expected_v1.extend_from_slice(&1u32.to_be_bytes());
+        expected_v1.extend_from_slice(b"x");
+        expected_v1.extend_from_slice(&1u32.to_be_bytes());
+        expected_v1.extend_from_slice(b"b");
+        expected_v1.push(1);
+        expected_v1.push(2);
+        expected_v1.extend_from_slice(&7i64.to_le_bytes());
+        assert_eq!(legacy_trailer, expected_v1.as_slice());
+
+        // F3 In/Or predicate switches to 0x50 0x02 trailer, distinct from 0x50 0x01.
+        let f3_filter = SearchFilter {
+            property_predicates: vec![PropertyPredicate::In {
+                key: "a".into(),
+                values: vec![PropertyValue::String("x".into()), PropertyValue::String("y".into())],
+            }],
+            ..SearchFilter::default()
+        };
+        let f3_ctx = ReadContextV1::new(ReadView::default(), f3_filter).unwrap();
+        let f3_bytes = super::encode_context(&f3_ctx);
+        assert!(f3_bytes.starts_with(&base_bytes));
+        let f3_trailer = &f3_bytes[base_bytes.len()..];
+        assert_eq!(&f3_trailer[..2], &[0x50u8, 0x02u8]);
+
+        // Order-insensitive / deduplicated F3 sibling canonicalization produces identical bytes.
+        let f3_reordered = SearchFilter {
+            property_predicates: vec![PropertyPredicate::In {
+                key: "a".into(),
+                values: vec![
+                    PropertyValue::String("y".into()),
+                    PropertyValue::String("x".into()),
+                    PropertyValue::String("y".into()),
+                ],
+            }],
+            ..SearchFilter::default()
+        };
+        let f3_reordered_ctx = ReadContextV1::new(ReadView::default(), f3_reordered).unwrap();
+        assert_eq!(super::encode_context(&f3_reordered_ctx), f3_bytes);
+    }
 }

@@ -13,6 +13,7 @@ from fathomdb._fathomdb import snippet_for as _native_snippet_for
 from fathomdb.errors import (
     FrozenReadError,
     InvalidArgumentError,
+    InvalidFilterError,
     ProjectionGenerationError,
 )
 from fathomdb.filter import Filter
@@ -265,6 +266,14 @@ def _map_native_degradations(result: Any) -> list[ArmDegradation] | None:
 
 def _to_native_read_context(context: ReadContextV1) -> Any:
     eligibility = context.eligibility
+    try:
+        encoded_preds = _encode_native_property_predicates(eligibility.property_predicates)
+    except InvalidFilterError as exc:
+        raise FrozenReadError(
+            "context_invalid at /eligibility/propertyPredicates",
+            reason="context_invalid",
+            field_path="/eligibility/propertyPredicates",
+        ) from exc
     return _NativeReadContextV1(
         view=_to_native_view(context.view),
         source_type=eligibility.source_type,
@@ -273,9 +282,7 @@ def _to_native_read_context(context: ReadContextV1) -> Any:
         status=eligibility.status,
         attributes=list(eligibility.attributes),
         schema_version=context.schema_version,
-        property_predicates=_encode_native_property_predicates(
-            eligibility.property_predicates
-        ),
+        property_predicates=encoded_preds,
     )
 
 

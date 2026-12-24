@@ -456,7 +456,9 @@ def _validate_graph_expand_request(request: GraphExpandRequestV1) -> None:
                     refuse(reason, pred_base)
                 if isinstance(pred, dict):
                     allowed = {"op", "predicates"}
-                    extras = sorted(k for k in pred if not isinstance(k, str) or k not in allowed)
+                    extras = sorted(
+                        (k for k in pred if not isinstance(k, str) or k not in allowed), key=str
+                    )
                     if extras:
                         refuse("unknown_field", f"{pred_base}/{escape_pointer(str(extras[0]))}")
                     if "predicates" not in pred:
@@ -478,7 +480,9 @@ def _validate_graph_expand_request(request: GraphExpandRequestV1) -> None:
                     refuse(reason, base)
                 if isinstance(pred, dict):
                     allowed = {"key", "op", "values"}
-                    extras = sorted(k for k in pred if not isinstance(k, str) or k not in allowed)
+                    extras = sorted(
+                        (k for k in pred if not isinstance(k, str) or k not in allowed), key=str
+                    )
                     if extras:
                         refuse("unknown_field", f"{pred_base}/{escape_pointer(str(extras[0]))}")
                     for req_field in ("key", "values"):
@@ -514,7 +518,9 @@ def _validate_graph_expand_request(request: GraphExpandRequestV1) -> None:
                 refuse(reason, base)
             if isinstance(pred, dict):
                 allowed = {"key", "op", "value"}
-                extras = sorted(k for k in pred if not isinstance(k, str) or k not in allowed)
+                extras = sorted(
+                    (k for k in pred if not isinstance(k, str) or k not in allowed), key=str
+                )
                 if extras:
                     extra_key = extras[0]
                     refuse("unknown_field", f"{pred_base}/{escape_pointer(str(extra_key))}")

@@ -820,7 +820,14 @@ pub(crate) fn search_filter_from_required_input(
     Ok(search_filter_input_to_rust(Some(input))?.unwrap_or_default())
 }
 
-pub(crate) fn read_context_to_rust(input: ReadContextV1) -> Result<RustReadContextV1> {
+fn is_napi_invalid_filter_error(err: &napi::Error) -> bool {
+    serde_json::from_str::<serde_json::Value>(&err.reason)
+        .ok()
+        .and_then(|v| v.get("code").and_then(|c| c.as_str()).map(|s| s == CODE_INVALID_FILTER))
+        .unwrap_or(false)
+}
+
+pub(crate) fn read_context_to_rust(mut input: ReadContextV1) -> Result<RustReadContextV1> {
     if input.schema_version != 1 {
         return Err(typed_error(
             CODE_FROZEN_READ,
@@ -829,17 +836,25 @@ pub(crate) fn read_context_to_rust(input: ReadContextV1) -> Result<RustReadConte
         ));
     }
     let view = read_view_or_default(Some(input.view));
-    let eligibility = search_filter_from_required_input(input.eligibility).map_err(|err| {
-        if err.reason.contains(CODE_INVALID_FILTER) {
-            typed_error(
-                CODE_FROZEN_READ,
-                "context_invalid at /eligibility/propertyPredicates",
-                json!({ "reason": "context_invalid", "fieldPath": "/eligibility/propertyPredicates" }),
-            )
-        } else {
-            err
-        }
-    })?;
+    let raw_preds = input.eligibility.property_predicates.take();
+    let mut eligibility = search_filter_from_required_input(input.eligibility)?;
+    if let Some(preds) = raw_preds {
+        eligibility.property_predicates =
+            property_predicates_input_to_rust(preds).map_err(|err| {
+                if is_napi_invalid_filter_error(&err) {
+                    typed_error(
+                        CODE_FROZEN_READ,
+                        "context_invalid at /eligibility/propertyPredicates",
+                        json!({
+                            "reason": "context_invalid",
+                            "fieldPath": "/eligibility/propertyPredicates"
+                        }),
+                    )
+                } else {
+                    err
+                }
+            })?;
+    }
     RustReadContextV1::new(view, eligibility).map_err(engine_error_to_napi)
 }
 
@@ -889,7 +904,7 @@ pub(crate) fn frozen_context_to_rust(
     let property_predicates =
         property_predicates_input_to_rust(eligibility.property_predicates.unwrap_or_default())
             .map_err(|err| {
-                if err.reason.contains(CODE_INVALID_FILTER) {
+                if is_napi_invalid_filter_error(&err) {
                     typed_error(
                         CODE_FROZEN_READ,
                         "context_invalid at /context/eligibility/propertyPredicates",

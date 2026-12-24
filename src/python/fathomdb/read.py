@@ -71,6 +71,7 @@ from fathomdb.errors import (
     EngineError,
     EvidenceError,
     FrozenReadError,
+    InvalidFilterError,
     PageError,
     ProjectionGenerationError,
 )
@@ -321,6 +322,10 @@ def _to_native_frozen_context(
             _refuse("context_invalid", "/context/eligibility/createdAfter")
 
     try:
+        encoded_preds = _encode_native_property_predicates(eligibility.property_predicates)
+    except InvalidFilterError:
+        _refuse("context_invalid", "/context/eligibility/propertyPredicates")
+    try:
         native_context = _NativeReadContextV1(
             view=_to_native_view(view),
             source_type=eligibility.source_type,
@@ -329,9 +334,7 @@ def _to_native_frozen_context(
             status=eligibility.status,
             attributes=builtins.list(eligibility.attributes),
             schema_version=inner.schema_version,
-            property_predicates=_encode_native_property_predicates(
-                eligibility.property_predicates
-            ),
+            property_predicates=encoded_preds,
         )
         return _NativeFrozenReadContextV1(
             context.effective_valid_at,

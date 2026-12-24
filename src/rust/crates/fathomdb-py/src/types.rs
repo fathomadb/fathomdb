@@ -196,6 +196,8 @@ fn py_property_predicate_node_to_rust(
             };
             if preds_obj.is_instance_of::<pyo3::types::PyString>()
                 || preds_obj.is_instance_of::<pyo3::types::PyBytes>()
+                || preds_obj.is_instance_of::<pyo3::types::PyByteArray>()
+                || preds_obj.is_instance_of::<PyDict>()
             {
                 return Err(InvalidFilterError::new_err(
                     "property predicate group 'predicates' must be a sequence",
@@ -208,6 +210,11 @@ fn py_property_predicate_node_to_rust(
             })?;
             let mut children = Vec::new();
             for child in iter {
+                if children.len() >= fathomdb_engine::MAX_GROUP_BRANCHES {
+                    return Err(InvalidFilterError::new_err(
+                        "property predicate boolean group exceeds maximum of 8 branches",
+                    ));
+                }
                 let child = child?;
                 children.push(py_property_predicate_node_to_rust(
                     &child,
@@ -220,11 +227,6 @@ fn py_property_predicate_node_to_rust(
             if children.is_empty() {
                 return Err(InvalidFilterError::new_err(
                     "property predicate boolean group must be non-empty",
-                ));
-            }
-            if children.len() > fathomdb_engine::MAX_GROUP_BRANCHES {
-                return Err(InvalidFilterError::new_err(
-                    "property predicate boolean group exceeds maximum of 8 branches",
                 ));
             }
             if op_str == "and" {
@@ -273,6 +275,8 @@ fn py_property_predicate_node_to_rust(
             }
             if values_obj.is_instance_of::<pyo3::types::PyString>()
                 || values_obj.is_instance_of::<pyo3::types::PyBytes>()
+                || values_obj.is_instance_of::<pyo3::types::PyByteArray>()
+                || values_obj.is_instance_of::<PyDict>()
             {
                 return Err(InvalidFilterError::new_err(
                     "property `in` predicate values must be a sequence of scalars",
@@ -285,17 +289,17 @@ fn py_property_predicate_node_to_rust(
             })?;
             let mut values = Vec::new();
             for val in iter {
+                if values.len() >= fathomdb_engine::MAX_IN_LIST_CARDINALITY {
+                    return Err(InvalidFilterError::new_err(
+                        "property `in` predicate exceeds maximum cardinality of 64 items",
+                    ));
+                }
                 let val = val?;
                 values.push(py_property_value_to_rust(&val, true)?);
             }
             if values.is_empty() {
                 return Err(InvalidFilterError::new_err(
                     "property `in` predicate values must be non-empty",
-                ));
-            }
-            if values.len() > fathomdb_engine::MAX_IN_LIST_CARDINALITY {
-                return Err(InvalidFilterError::new_err(
-                    "property `in` predicate exceeds maximum cardinality of 64 items",
                 ));
             }
             *total_binds += values.len();
@@ -392,6 +396,21 @@ pub(super) fn py_property_predicate_to_rust(
     let mut terms = 0usize;
     let mut binds = 0usize;
     py_property_predicate_node_to_rust(item, 0, &mut terms, &mut binds, true)
+}
+
+pub(super) fn py_property_predicate_strict_to_rust(
+    item: &Bound<'_, PyAny>,
+) -> PyResult<RustPropertyPredicate> {
+    let mut terms = 0usize;
+    let mut binds = 0usize;
+    py_property_predicate_node_to_rust(item, 0, &mut terms, &mut binds, false)
+}
+
+pub(super) fn check_closed_filter_dict_keys(
+    dict: &Bound<'_, PyDict>,
+    allowed: &[&str],
+) -> PyResult<()> {
+    check_closed_dict_keys(dict, allowed)
 }
 
 pub(super) fn py_property_predicates_to_rust(

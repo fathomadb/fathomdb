@@ -449,7 +449,8 @@ export function parseLosslessJson(text: string): unknown {
 
 /**
  * Serialize JSON-compatible values including `bigint` (exact JSON integer
- * digits) and normalizing `-0` to `0`.
+ * digits) and emitting `-0` as `"0.0"` so float scalar tags are preserved
+ * across JSON wire boundaries (matching `encodePropertyScalar(-0)`).
  */
 export function stringifyLosslessJson(value: unknown): string {
   if (value === null) return "null";

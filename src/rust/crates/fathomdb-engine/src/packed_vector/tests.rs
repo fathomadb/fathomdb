@@ -2719,3 +2719,127 @@ fn s20_ext_p2_03_sibling_mutators_fail_closed_on_inconsistent_live_count() {
         assert_eq!(s20_snapshot_packed_tables(&db), before);
     }
 }
+
+#[test]
+fn s40_packed_attr_inset_matching_contradictions_and_schema41_sentinels() {
+    // 1. Direct compiler contradiction & intersection matrix.
+    let empty_vals: &[&str] = &[];
+    assert!(compile_attr_predicates(&[PackedAttrPredicate::in_set("v", empty_vals)]).is_none());
+
+    // InSet x InSet disjoint => None; overlapping => narrowed to intersection.
+    let left: &[&str] = &["s:", "s:1"];
+    let right_disjoint: &[&str] = &["s:2"];
+    assert!(compile_attr_predicates(&[
+        PackedAttrPredicate::in_set("v", left),
+        PackedAttrPredicate::in_set("v", right_disjoint),
+    ])
+    .is_none());
+    let right_overlap: &[&str] = &["s:1", "s:2"];
+    let overlap_preds =
+        [PackedAttrPredicate::in_set("v", left), PackedAttrPredicate::in_set("v", right_overlap)];
+    let compiled = compile_attr_predicates(&overlap_preds).expect("overlapping InSet must compile");
+    assert_eq!(compiled.len(), 1);
+    assert!(compiled[0].1.matches(b"s:1"));
+    assert!(!compiled[0].1.matches(b"s:"));
+    assert!(!compiled[0].1.matches(b"s:2"));
+
+    // InSet x Eq: member => Exact; non-member => None.
+    assert!(compile_attr_predicates(&[
+        PackedAttrPredicate::in_set("v", left),
+        PackedAttrPredicate::eq("v", "s:2"),
+    ])
+    .is_none());
+    let eq_in_preds = [PackedAttrPredicate::in_set("v", left), PackedAttrPredicate::eq("v", "s:")];
+    let eq_in = compile_attr_predicates(&eq_in_preds).expect("Eq inside InSet must compile");
+    assert!(eq_in[0].1.matches(b"s:"));
+    assert!(!eq_in[0].1.matches(b""));
+    assert!(!eq_in[0].1.matches(b"s:1"));
+
+    // InSet x NeWithPrefix: excludes matching values and cross-domain prefixes.
+    let in_ne_preds = [
+        PackedAttrPredicate::in_set("v", left),
+        PackedAttrPredicate::ne_with_prefix("v", "s:", "s:1"),
+    ];
+    let in_ne =
+        compile_attr_predicates(&in_ne_preds).expect("InSet minus one element leaves singleton");
+    assert!(in_ne[0].1.matches(b"s:"));
+    assert!(!in_ne[0].1.matches(b"s:1"));
+    assert!(!in_ne[0].1.matches(b""));
+
+    // InSet x NeWithPrefix eliminating all candidates => None.
+    assert!(compile_attr_predicates(&[
+        PackedAttrPredicate::in_set("v", left),
+        PackedAttrPredicate::ne_with_prefix("v", "s:", "s:"),
+        PackedAttrPredicate::ne_with_prefix("v", "s:", "s:1"),
+    ])
+    .is_none());
+
+    // String vs Bool cross-domain contradiction => None.
+    let bool_vals: &[&str] = &["b:1", "b:0"];
+    assert!(compile_attr_predicates(&[
+        PackedAttrPredicate::in_set("v", left),
+        PackedAttrPredicate::in_set("v", bool_vals),
+    ])
+    .is_none());
+    assert!(compile_attr_predicates(&[
+        PackedAttrPredicate::in_set("v", left),
+        PackedAttrPredicate::ne_with_prefix("v", "b:", "b:1"),
+    ])
+    .is_none());
+    assert!(compile_attr_predicates(&[
+        PackedAttrPredicate::ne_with_prefix("v", "s:", "s:x"),
+        PackedAttrPredicate::ne_with_prefix("v", "b:", "b:1"),
+    ])
+    .is_none());
+
+    // 2. End-to-end PackedVectorStore scan with Schema 41 sentinel rows:
+    // Int, Float, and missing properties all serialize as "" in `_fathomdb_vector_chunk_attrs`.
+    let db = Connection::open_in_memory().unwrap();
+    PackedVectorStore::init_test_schema(&db, 4, 64, QuantMode::Bin1F32).unwrap();
+    let v = [1.0f32, 0.0, 0.0, 0.0];
+    let items = vec![
+        s20_packed_item_with_attr(1, &v, &[("v", "s:")]), // String("")
+        s20_packed_item_with_attr(2, &v, &[("v", "s:1")]), // String("1")
+        s20_packed_item_with_attr(3, &v, &[("v", "")]),   // Int(1) / Float(1.5) / missing sentinel
+        s20_packed_item_with_attr(4, &v, &[("v", "b:1")]), // Bool(true)
+        s20_packed_item_with_attr(5, &v, &[("v", "b:0")]), // Bool(false)
+        s20_packed_item_with_attr(6, &v, &[]),            // missing key
+    ];
+    PackedVectorStore::upsert_batch_with_source_type_on_conn(&db, "", "doc", "doc", &items)
+        .expect("seed packed chunk");
+
+    let run_scan = |preds: &[PackedAttrPredicate<'_>]| -> Vec<i64> {
+        let mut hits: Vec<i64> = PackedVectorStore::search_filtered_with_explain(
+            &db,
+            &PackedSearchFilter {
+                kind: Some("doc"),
+                attr_predicates: preds,
+                include_out_of_window: true,
+                ..PackedSearchFilter::default()
+            },
+            &v,
+            10,
+            10,
+            false,
+        )
+        .expect("packed scan")
+        .into_iter()
+        .map(|h| h.rowid)
+        .collect();
+        hits.sort_unstable();
+        hits
+    };
+
+    // String IN ["", "1"] matches ONLY rowids 1 and 2 (MUST exclude "" sentinel rowid 3 and missing rowid 6!).
+    assert_eq!(run_scan(&[PackedAttrPredicate::in_set("v", left)]), vec![1, 2]);
+    // String NE "x" matches ONLY String rows (rowids 1 and 2, NOT "" sentinel rowid 3 or Bool 4/5!).
+    assert_eq!(run_scan(&[PackedAttrPredicate::ne_with_prefix("v", "s:", "s:x")]), vec![1, 2]);
+    // Bool IN [true, false] matches ONLY Bool rows (rowids 4 and 5!).
+    assert_eq!(run_scan(&[PackedAttrPredicate::in_set("v", bool_vals)]), vec![4, 5]);
+    // Contradiction returns empty vec without error.
+    assert!(run_scan(&[
+        PackedAttrPredicate::in_set("v", left),
+        PackedAttrPredicate::in_set("v", bool_vals),
+    ])
+    .is_empty());
+}

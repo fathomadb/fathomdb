@@ -83,6 +83,6 @@ Executed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.39:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 50** (`GRAPH-PAGINATION-1F`) — Implement 1F 50-neighbor graph truncation truthfulness and bounded cursor pagination across graph.expand (including cte_cap=2500 and codec complete=false) and graph.neighbors (in-place pre-1.0 replacement) with MCP expand parity
+**IMMEDIATE NEXT: Slice 52** (`NODE-LTS-AND-PREBUILT-CLI`) — Implement PR-10 / Spike 3b (ADR #114): switch to Node 24 LTS + 26 LTS window across src/ts/package.json and CI/release/Tegra workflows, reconcile npm pin skew, and attach 5-target prebuilt fathomdb CLI binaries + SHA-256 checksums to GitHub Releases
 
-**Remaining ladder:** 50 → 52 → 53 → 60 → 64 → 68 → 72 → 75 → 80.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->
+**Remaining ladder:** 52 → 53 → 60 → 64 → 68 → 72 → 75 → 80.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->

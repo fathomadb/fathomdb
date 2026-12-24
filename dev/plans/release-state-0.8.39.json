@@ -118,10 +118,12 @@
       "depends_on": [
         40
       ],
-      "status": "NOT_STARTED",
+      "status": "LANDED",
+      "sha": "8cdfd90b7",
       "design_refs": [
         "dev/plans/0.8.39/plan.md",
         "dev/plans/0.8.39/slice-50/plan.md",
+        "dev/plans/0.8.39/slice-50/status.md",
         "dev/notes/parked-decisions-2026-12-17.md"
       ]
     },
@@ -258,10 +260,10 @@
     10,
     20,
     30,
-    40
+    40,
+    50
   ],
   "remaining_ladder": [
-    50,
     52,
     53,
     60,
@@ -271,7 +273,7 @@
     75,
     80
   ],
-  "next_slice": 50,
+  "next_slice": 52,
   "decisions": {
     "ruled": [
       {

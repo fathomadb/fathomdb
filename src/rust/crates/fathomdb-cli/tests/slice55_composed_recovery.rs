@@ -437,7 +437,15 @@ fn platform_native_non_aarch64_is_exact_database_free_success() {
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         value,
-        serde_json::json!({"schema_version":"fathomdb.doctor.platform.v1","platform_class":"non_aarch64","tegra_family":false,"sbsa_capable":false,"l4t_release":null,"reason":null})
+        serde_json::json!({
+            "schema_version": "fathomdb.doctor.platform.v1",
+            "platform_class": "non_aarch64",
+            "tegra_family": false,
+            "sbsa_capable": false,
+            "l4t_release": null,
+            "reason": null,
+            "default_embedder_compiled": cfg!(feature = "default-embedder"),
+        })
     );
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }

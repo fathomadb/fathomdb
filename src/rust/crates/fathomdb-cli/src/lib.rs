@@ -586,45 +586,62 @@ mod tests {
 
     #[test]
     fn platform_classifier_covers_all_two_tier_outcomes_and_json_contract() {
+        let embedder = cfg!(feature = "default-embedder");
         let cases = [
             (
                 PlatformFixture::non_aarch64(),
-                "{\"schema_version\":\"fathomdb.doctor.platform.v1\",\"platform_class\":\"non_aarch64\",\"tegra_family\":false,\"sbsa_capable\":false,\"l4t_release\":null,\"reason\":null}\n",
+                format!(
+                    "{{\"schema_version\":\"fathomdb.doctor.platform.v1\",\"platform_class\":\"non_aarch64\",\"tegra_family\":false,\"sbsa_capable\":false,\"l4t_release\":null,\"reason\":null,\"default_embedder_compiled\":{embedder}}}\n"
+                ),
                 0,
             ),
             (
                 PlatformFixture::arm64_sbsa(),
-                "{\"schema_version\":\"fathomdb.doctor.platform.v1\",\"platform_class\":\"arm64_sbsa\",\"tegra_family\":false,\"sbsa_capable\":true,\"l4t_release\":null,\"reason\":null}\n",
+                format!(
+                    "{{\"schema_version\":\"fathomdb.doctor.platform.v1\",\"platform_class\":\"arm64_sbsa\",\"tegra_family\":false,\"sbsa_capable\":true,\"l4t_release\":null,\"reason\":null,\"default_embedder_compiled\":{embedder}}}\n"
+                ),
                 0,
             ),
             (
                 PlatformFixture::generic_aarch64(),
-                "{\"schema_version\":\"fathomdb.doctor.platform.v1\",\"platform_class\":\"generic_aarch64\",\"tegra_family\":false,\"sbsa_capable\":false,\"l4t_release\":null,\"reason\":null}\n",
+                format!(
+                    "{{\"schema_version\":\"fathomdb.doctor.platform.v1\",\"platform_class\":\"generic_aarch64\",\"tegra_family\":false,\"sbsa_capable\":false,\"l4t_release\":null,\"reason\":null,\"default_embedder_compiled\":{embedder}}}\n"
+                ),
                 0,
             ),
             (
                 PlatformFixture::classic_tegra(),
-                "{\"schema_version\":\"fathomdb.doctor.platform.v1\",\"platform_class\":\"tegra\",\"tegra_family\":true,\"sbsa_capable\":false,\"l4t_release\":\"R36.5.2\",\"reason\":null}\n",
+                format!(
+                    "{{\"schema_version\":\"fathomdb.doctor.platform.v1\",\"platform_class\":\"tegra\",\"tegra_family\":true,\"sbsa_capable\":false,\"l4t_release\":\"R36.5.2\",\"reason\":null,\"default_embedder_compiled\":{embedder}}}\n"
+                ),
                 0,
             ),
             (
                 PlatformFixture::thor(),
-                "{\"schema_version\":\"fathomdb.doctor.platform.v1\",\"platform_class\":\"arm64_sbsa\",\"tegra_family\":true,\"sbsa_capable\":true,\"l4t_release\":\"R36.5.2\",\"reason\":null}\n",
+                format!(
+                    "{{\"schema_version\":\"fathomdb.doctor.platform.v1\",\"platform_class\":\"arm64_sbsa\",\"tegra_family\":true,\"sbsa_capable\":true,\"l4t_release\":\"R36.5.2\",\"reason\":null,\"default_embedder_compiled\":{embedder}}}\n"
+                ),
                 0,
             ),
             (
                 PlatformFixture::missing_smi(),
-                "{\"schema_version\":\"fathomdb.doctor.platform.v1\",\"platform_class\":\"unknown\",\"tegra_family\":true,\"sbsa_capable\":null,\"l4t_release\":\"R36.5.2\",\"reason\":\"nvidia_smi_missing\"}\n",
+                format!(
+                    "{{\"schema_version\":\"fathomdb.doctor.platform.v1\",\"platform_class\":\"unknown\",\"tegra_family\":true,\"sbsa_capable\":null,\"l4t_release\":\"R36.5.2\",\"reason\":\"nvidia_smi_missing\",\"default_embedder_compiled\":{embedder}}}\n"
+                ),
                 exit_code::UNRECOVERABLE,
             ),
             (
                 PlatformFixture::timeout_smi(),
-                "{\"schema_version\":\"fathomdb.doctor.platform.v1\",\"platform_class\":\"unknown\",\"tegra_family\":true,\"sbsa_capable\":null,\"l4t_release\":\"R36.5.2\",\"reason\":\"nvidia_smi_timeout\"}\n",
+                format!(
+                    "{{\"schema_version\":\"fathomdb.doctor.platform.v1\",\"platform_class\":\"unknown\",\"tegra_family\":true,\"sbsa_capable\":null,\"l4t_release\":\"R36.5.2\",\"reason\":\"nvidia_smi_timeout\",\"default_embedder_compiled\":{embedder}}}\n"
+                ),
                 exit_code::UNRECOVERABLE,
             ),
             (
                 PlatformFixture::nonzero_smi(),
-                "{\"schema_version\":\"fathomdb.doctor.platform.v1\",\"platform_class\":\"unknown\",\"tegra_family\":true,\"sbsa_capable\":null,\"l4t_release\":\"R36.5.2\",\"reason\":\"nvidia_smi_nonzero\"}\n",
+                format!(
+                    "{{\"schema_version\":\"fathomdb.doctor.platform.v1\",\"platform_class\":\"unknown\",\"tegra_family\":true,\"sbsa_capable\":null,\"l4t_release\":\"R36.5.2\",\"reason\":\"nvidia_smi_nonzero\",\"default_embedder_compiled\":{embedder}}}\n"
+                ),
                 exit_code::UNRECOVERABLE,
             ),
         ];

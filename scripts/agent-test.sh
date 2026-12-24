@@ -215,6 +215,7 @@ run_tier_suite fast test-release-publish-and-smoke bash scripts/lib/run-script-b
   scripts/tests/test_verify_embedder_api_no_drift.sh \
   scripts/tests/test_smoke_scripts.sh \
   scripts/tests/test_release_workflow_scope.sh \
+  scripts/tests/test_package_cli_binary.sh \
   scripts/tests/test_npm_promotion.py \
   scripts/tests/test_public_smoke_recovery.py \
   scripts/tests/test_pypi_smoke_shell.sh \

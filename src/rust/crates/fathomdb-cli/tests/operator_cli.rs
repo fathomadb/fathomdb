@@ -118,6 +118,10 @@ fn doctor_platform_is_database_free_and_emits_the_v1_record() {
         payload.get("schema_version").and_then(Value::as_str),
         Some("fathomdb.doctor.platform.v1"),
     );
+    assert_eq!(
+        payload.get("default_embedder_compiled").and_then(Value::as_bool),
+        Some(cfg!(feature = "default-embedder")),
+    );
     assert!(matches!(output.status.code(), Some(0) | Some(exit_code::UNRECOVERABLE)));
     assert!(std::fs::read_dir(root.path()).expect("read canary").next().is_none());
 }

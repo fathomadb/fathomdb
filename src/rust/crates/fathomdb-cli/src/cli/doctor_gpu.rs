@@ -260,6 +260,7 @@ pub(crate) struct DoctorPlatformJson<'a> {
     sbsa_capable: Option<bool>,
     l4t_release: Option<&'a str>,
     reason: Option<&'static str>,
+    default_embedder_compiled: bool,
 }
 
 pub(crate) fn platform_json(report: &PlatformReport) -> DoctorPlatformJson<'_> {
@@ -270,6 +271,7 @@ pub(crate) fn platform_json(report: &PlatformReport) -> DoctorPlatformJson<'_> {
         sbsa_capable: report.sbsa_capable,
         l4t_release: report.l4t_release.as_deref(),
         reason: report.reason.map(NvidiaSmiProbeReason::as_str),
+        default_embedder_compiled: cfg!(feature = "default-embedder"),
     }
 }
 
@@ -281,13 +283,14 @@ pub(crate) fn platform_diagnostic_output(report: &PlatformReport, json_mode: boo
         return output;
     }
     format!(
-        "doctor platform\nschema_version={}\nplatform_class={}\ntegra_family={}\nsbsa_capable={}\nl4t_release={}\nreason={}\n",
+        "doctor platform\nschema_version={}\nplatform_class={}\ntegra_family={}\nsbsa_capable={}\nl4t_release={}\nreason={}\ndefault_embedder_compiled={}\n",
         "fathomdb.doctor.platform.v1",
         report.platform_class.as_str(),
         report.tegra_family,
         report.sbsa_capable.map_or("null".to_owned(), |value| value.to_string()),
         report.l4t_release.as_deref().unwrap_or("null"),
         report.reason.map_or("null", NvidiaSmiProbeReason::as_str),
+        cfg!(feature = "default-embedder"),
     )
 }
 

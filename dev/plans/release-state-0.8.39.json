@@ -156,9 +156,9 @@
       ]
     },
     {
-      "slice": 55,
+      "slice": 75,
       "short": "ALMOST-ESCAPE-HUNT",
-      "title": "Pre-tag adversarial almost-escape-hunt hardening pass across new 0.8.39 surfaces, 2-core constrained concurrency, local Windows VM, RTX 3090, Jetson Orin, and bounded fuzz runs, fixing all verified defects via TDD",
+      "title": "Pre-tag adversarial almost-escape-hunt hardening pass across new 0.8.39 engine and non-engine surfaces, 2-core constrained concurrency, local Windows VM, RTX 3090, Jetson Orin, and bounded fuzz runs, fixing all verified defects via TDD",
       "depends_on": [
         20,
         30,
@@ -173,11 +173,11 @@
       ]
     },
     {
-      "slice": 60,
+      "slice": 80,
       "short": "QUALIFICATION-DOCS-AND-PREPUBLISH",
       "title": "Public docs sync, version-pin audit, full clean-tree qualification (local, AGENT_LONG, low-core, Windows VM, RTX 3090, Jetson, hosted 5-platform ci.yml, CodeQL, security-audit), Trusted Publisher preflight, and pre-publish hold awaiting owner authorization",
       "depends_on": [
-        55
+        75
       ],
       "status": "NOT_STARTED",
       "design_refs": [
@@ -195,8 +195,8 @@
     50,
     52,
     53,
-    55,
-    60
+    75,
+    80
   ],
   "next_slice": 40,
   "decisions": {
@@ -235,6 +235,13 @@
         "status": "RULED",
         "source": "dev/steward/steward-ledger.jsonl seq-456",
         "record": "dev/plans/0.8.39/prework/gate-1-rulings.md"
+      },
+      {
+        "id": "G1-AMEND-60-74",
+        "topic": "Renumber ALMOST-ESCAPE-HUNT (55 -> 75) and QUALIFICATION-DOCS-AND-PREPUBLISH (60 -> 80) to open Slices 60-74 for non-engine parity (Inspector, MCP, SDKs, CLI, wheels, smoke, other non-engine components); run read-only non-engine parity audit first to lock exact 60-74 split; amend ADR #111 s4.4 in MCP parity slice to expose bounded F3 property_predicates on MCP search & expand; approve read-only CLI inspection verbs (catalog / metrics --json) + structured error ergonomics",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-457",
+        "record": "dev/plans/0.8.39/plan.md"
       }
     ],
     "unruled": []

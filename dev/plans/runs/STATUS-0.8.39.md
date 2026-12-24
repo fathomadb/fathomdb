@@ -13,7 +13,7 @@ Baseline `origin/main` commit `f5edfd54879199138d5c419c513d983e0263022e`. Profil
 
 ## Next action
 
-<!-- BEGIN GENERATED release-state:0.8.39:status-next-action -->**Commission Slice 40 (READ-CATALOG-AND-F3-PREDICATES)** — Implement governed read.catalog() (ADR #112, MCP orient adoption) and F3 PropertyPredicate in + bounded OR (ADR #111, additive FrozenReadContextV1 0x50 0x02 framing, Path A pushdown/preselection, SQL parity across read/search/graph.expand, Rust/Py/TS parity, fuzz extensions). **Remaining ladder:** 40 → 50 → 52 → 53 → 55 → 60.<!-- END GENERATED release-state:0.8.39:status-next-action -->
+<!-- BEGIN GENERATED release-state:0.8.39:status-next-action -->**Commission Slice 40 (READ-CATALOG-AND-F3-PREDICATES)** — Implement governed read.catalog() (ADR #112, MCP orient adoption) and F3 PropertyPredicate in + bounded OR (ADR #111, additive FrozenReadContextV1 0x50 0x02 framing, Path A pushdown/preselection, SQL parity across read/search/graph.expand, Rust/Py/TS parity, fuzz extensions). **Remaining ladder:** 40 → 50 → 52 → 53 → 75 → 80.<!-- END GENERATED release-state:0.8.39:status-next-action -->
 
 ## Implementation ladder
 

@@ -156,6 +156,69 @@
       ]
     },
     {
+      "slice": 60,
+      "short": "CLI-INSPECTION-AND-ERROR-ERGONOMICS",
+      "title": "Single-source EngineError category/retryability in fathomdb-engine, fathomdb doctor catalog & doctor metrics (open_readonly), structured JSON error keys (category, is_retryable, static WriteValidation field/reason), ADR-0.6.0-cli-scope & cli.md updates, and CLI smoke coverage",
+      "depends_on": [
+        30,
+        40,
+        52,
+        53
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.39/plan.md",
+        "dev/plans/0.8.39/research/non-engine-parity-audit.md"
+      ]
+    },
+    {
+      "slice": 64,
+      "short": "MCP-F3-PREDICATES-AND-PARITY",
+      "title": "Amend ADR #111 s4.4 per seq-457 to expose bounded F3 predicates on MCP search & expand (validation, ledger byte accounting, continuation hash, fail-closed collapse ceiling), opt-in TraceOut timings_ms/graph_frontier, static WriteValidation ToolError diagnostics, field_census/mcp-tools updates, and mcp-stdio-smoke --with-fixture",
+      "depends_on": [
+        30,
+        40,
+        50,
+        53
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.39/plan.md",
+        "dev/plans/0.8.39/research/non-engine-parity-audit.md"
+      ]
+    },
+    {
+      "slice": 68,
+      "short": "INSPECTOR-0839-PARITY",
+      "title": "Bring fathomdb-inspector up to 0.8.39 engine parity: 1F graph cursor/truncation_reason/next_cursor UI & edge/target predicates, lexical/serving F3 property_predicates & timings_ms/graph_frontier, read-only metrics op & telemetry UI panel under deny_dense_writes/Landlock/CSP, and inspector-browser-smoke CI tests",
+      "depends_on": [
+        30,
+        40,
+        50,
+        53
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.39/plan.md",
+        "dev/plans/0.8.39/research/non-engine-parity-audit.md"
+      ]
+    },
+    {
+      "slice": 72,
+      "short": "SDK-MICRO-PARITY-SMOKE-AND-CHECKLIST",
+      "title": "Add pure-language HistogramSnapshot.percentile_upper_us(p) in Python & TS, bring registry-python.py / registry-node.mjs / installed-graph-evidence.mts to 0.8.39 smoke parity with registry-sdk.rs, clear Slice 30 test tightenings, and sync cross-cutting-change-checklist.md counts",
+      "depends_on": [
+        60,
+        64,
+        68
+      ],
+      "status": "NOT_STARTED",
+      "design_refs": [
+        "dev/plans/0.8.39/plan.md",
+        "dev/plans/0.8.39/research/non-engine-parity-audit.md"
+      ]
+    },
+    {
       "slice": 75,
       "short": "ALMOST-ESCAPE-HUNT",
       "title": "Pre-tag adversarial almost-escape-hunt hardening pass across new 0.8.39 engine and non-engine surfaces, 2-core constrained concurrency, local Windows VM, RTX 3090, Jetson Orin, and bounded fuzz runs, fixing all verified defects via TDD",
@@ -165,7 +228,11 @@
         40,
         50,
         52,
-        53
+        53,
+        60,
+        64,
+        68,
+        72
       ],
       "status": "NOT_STARTED",
       "design_refs": [
@@ -195,6 +262,10 @@
     50,
     52,
     53,
+    60,
+    64,
+    68,
+    72,
     75,
     80
   ],

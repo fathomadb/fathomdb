@@ -135,10 +135,12 @@
         10,
         50
       ],
-      "status": "NOT_STARTED",
+      "status": "LANDED",
+      "sha": "5ee58f9ed",
       "design_refs": [
         "dev/plans/0.8.39/plan.md",
         "dev/plans/0.8.39/slice-52/plan.md",
+        "dev/plans/0.8.39/slice-52/status.md",
         "dev/plans/0.8.39/research/spike-3b-jetson-node-lts.md"
       ]
     },
@@ -261,10 +263,10 @@
     20,
     30,
     40,
-    50
+    50,
+    52
   ],
   "remaining_ladder": [
-    52,
     53,
     60,
     64,
@@ -273,7 +275,7 @@
     75,
     80
   ],
-  "next_slice": 52,
+  "next_slice": 53,
   "decisions": {
     "ruled": [
       {

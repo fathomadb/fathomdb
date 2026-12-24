@@ -83,6 +83,6 @@ Executed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.39:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 52** (`NODE-LTS-AND-PREBUILT-CLI`) — Implement PR-10 / Spike 3b (ADR #114): switch to Node 24 LTS + 26 LTS window across src/ts/package.json and CI/release/Tegra workflows, reconcile npm pin skew, and attach 5-target prebuilt fathomdb CLI binaries + SHA-256 checksums to GitHub Releases
+**IMMEDIATE NEXT: Slice 53** (`CANDLE-CPU-BATCH-PACING-AND-CONSUMER-CHECK`) — Implement Spike 3a Candle CPU micro-batch + foreground-yield pacing (ADR #115, gated on exact-token-length L2=0.0, 4-core taskset 10k/300s, and anti-starvation proof before default promotion & 1H-3 ORT parking) and execute real CLI/MCP/Inspector downstream consumer verification
 
-**Remaining ladder:** 52 → 53 → 60 → 64 → 68 → 72 → 75 → 80.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->
+**Remaining ladder:** 53 → 60 → 64 → 68 → 72 → 75 → 80.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->

@@ -4,7 +4,7 @@ Baseline `origin/main` commit `f5edfd54879199138d5c419c513d983e0263022e`. Profil
 
 ## Current state
 
-<!-- BEGIN GENERATED release-state:0.8.39:status-current-state -->**Next is Slice 52 (NODE-LTS-AND-PREBUILT-CLI), NOT_STARTED.** Completed on local `dev/0.8.39` per release state: 10 (`5993806ba`) · 20 (`69c378556`) · 30 (`dfa54ea1c`) · 40 (`a50e955a4`) · 50 (`8cdfd90b7`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.39:status-current-state -->
+<!-- BEGIN GENERATED release-state:0.8.39:status-current-state -->**Next is Slice 53 (CANDLE-CPU-BATCH-PACING-AND-CONSUMER-CHECK), NOT_STARTED.** Completed on local `dev/0.8.39` per release state: 10 (`5993806ba`) · 20 (`69c378556`) · 30 (`dfa54ea1c`) · 40 (`a50e955a4`) · 50 (`8cdfd90b7`) · 52 (`5ee58f9ed`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.39:status-current-state -->
 
 - **Prework (`Slices 0–9`) & Gate 1 (`seq-456`):** Complete and independently reviewed (`APPROVE` after `FIX-1`, [`review-gate-1.md`](../0.8.39/prework/review-gate-1.md)). All five Gate 1 decisions are **RULED** in [`gate-1-rulings.md`](../0.8.39/prework/gate-1-rulings.md), backed by empirical Spikes `3a` & `3b` ([`spike-3a-candle-cpu-batching.md`](../0.8.39/research/spike-3a-candle-cpu-batching.md), [`spike-3b-jetson-node-lts.md`](../0.8.39/research/spike-3b-jetson-node-lts.md)) and the per-release CUDA version review ([`cuda-version-adoption.md`](../0.8.39/research/cuda-version-adoption.md)).
 - **Schema version:** `41` unchanged (owner-ratified `seq-456`; zero DDL/migrations).
@@ -13,7 +13,7 @@ Baseline `origin/main` commit `f5edfd54879199138d5c419c513d983e0263022e`. Profil
 
 ## Next action
 
-<!-- BEGIN GENERATED release-state:0.8.39:status-next-action -->**Commission Slice 52 (NODE-LTS-AND-PREBUILT-CLI)** — Implement PR-10 / Spike 3b (ADR #114): switch to Node 24 LTS + 26 LTS window across src/ts/package.json and CI/release/Tegra workflows, reconcile npm pin skew, and attach 5-target prebuilt fathomdb CLI binaries + SHA-256 checksums to GitHub Releases. **Remaining ladder:** 52 → 53 → 60 → 64 → 68 → 72 → 75 → 80.<!-- END GENERATED release-state:0.8.39:status-next-action -->
+<!-- BEGIN GENERATED release-state:0.8.39:status-next-action -->**Commission Slice 53 (CANDLE-CPU-BATCH-PACING-AND-CONSUMER-CHECK)** — Implement Spike 3a Candle CPU micro-batch + foreground-yield pacing (ADR #115, gated on exact-token-length L2=0.0, 4-core taskset 10k/300s, and anti-starvation proof before default promotion & 1H-3 ORT parking) and execute real CLI/MCP/Inspector downstream consumer verification. **Remaining ladder:** 53 → 60 → 64 → 68 → 72 → 75 → 80.<!-- END GENERATED release-state:0.8.39:status-next-action -->
 
 ## Implementation ladder
 

@@ -11,7 +11,7 @@ status: locked
 
 Decision: [`ADR-0.8.27-rust-sdk-parity.md`](../adr/ADR-0.8.27-rust-sdk-parity.md).
 `fathomdb-sdk` is the Rust peer of the Python ([`python.md`](python.md)) and
-TypeScript ([`typescript.md`](typescript.md)) SDKs across all **`65` live
+TypeScript ([`typescript.md`](typescript.md)) SDKs across all **`66` live
 governed operations** ([`docs/generated/sdk-operation-map.md`](../../docs/generated/sdk-operation-map.md),
 enforced by `scripts/check-sdk-surface-parity.py` and
 `src/rust/crates/fathomdb-sdk/tests/surface.rs`).
@@ -33,7 +33,10 @@ The lower-level `fathomdb` facade keeps its separate contract in
 - Exports `Engine`, `EngineConfig`, `OpenOptions`, `SyncMode`,
   `WalReplicationMode`, `EngineStatus`, `DEFAULT_WAL_WARNING_THRESHOLD_BYTES`,
   `MetricsSnapshot`, `HistogramSnapshot`, `QueryTimings`, `GraphFrontierStats`,
-  `ModelDeviceState`, `ScopePolicy`,
+  `ModelDeviceState`, `CatalogV1`, `CatalogBoundsV1`, `CatalogKindCountV1`,
+  `CatalogPropertyKeyV1`, `CatalogCollectionEntryV1`,
+  `CatalogProjectionEntryV1`, `CatalogEmbedderSummaryV1`,
+  `CatalogNamespaceCountsV1`, `ScopePolicy`,
   `ScopePolicyError`, `MAX_READ_SCOPES`, `MAX_SCOPE_TOKEN_BYTES`, option
   structs, `SearchFilterArg`, `Error`, `ErrorKind`, `ErrorCategory`, `Result`, standalone
   helpers (`rerank`, `embed_batch_cls`, `release_models`, `snippet_for`,
@@ -118,14 +121,14 @@ The lower-level `fathomdb` facade keeps its separate contract in
     `embedding_readiness`, `projection_generation_status`,
     `mutation_projection_status`, `canonical_page`, `operational_state`,
     `operational_state_page`, `operational_collections`,
-    `operational_collection`, `visibility_state`).
+    `operational_collection`, `visibility_state`, `catalog`).
   - `graph::*` (`expand`, `neighbors`, `search_expand`).
   - `admin::configure`.
-- **Shared non-command members (outside the 65-op map):** `open_report`,
+- **Shared non-command members (outside the 66-op map):** `open_report`,
   `config`, `is_readonly`, `status`, `drain(timeout_ms)`, `enable_telemetry`,
   `last_telemetry_query_id`, `record_feedback`, `counters`, `set_profiling`,
-  `set_slow_threshold_ms`, `attach_subscriber`. (`metrics_snapshot` is a
-  governed `Engine` operation in the 65-op map.)
+  `set_slow_threshold_ms`, `attach_subscriber`. (`metrics_snapshot` and
+  `read::catalog` are governed operations in the 66-op map.)
 
 ## 4. Cargo features
 
@@ -231,3 +234,24 @@ classes unchanged:
   gauges, and cached model/GPU/`tegra-pool` gauges.
 - **Opt-in explain timings & `GraphFrontierStats`:** `QueryTrace.timings_ms` and
   `QueryTrace.graph_frontier` populate strictly when explained/profiled/sampled.
+
+## Governed `read.catalog()` & `F3` `PropertyPredicate` delta (0.8.39)
+
+[`ADR-0.8.39 #112`](../adr/ADR-0.8.39-governed-read-catalog.md) and
+[`ADR-0.8.39 #111`](../adr/ADR-0.8.39-f3-property-predicate-in-and-bounded-or.md)
+(`seq-456`) advance the shared live governed operation census (`65 -> 66`) while
+keeping the `50` shared error classes unchanged:
+
+- **Single-spelling `read::catalog(engine: &Engine) -> Result<CatalogV1>`:**
+  Re-exports `CatalogV1` and its seven supporting `#[non_exhaustive]` DTOs
+  (`CatalogBoundsV1`, `CatalogKindCountV1`, `CatalogPropertyKeyV1`,
+  `CatalogCollectionEntryV1`, `CatalogProjectionEntryV1`,
+  `CatalogEmbedderSummaryV1`, `CatalogNamespaceCountsV1`), executing on one
+  `DEFERRED` reader transaction (`open_readonly`-compatible;
+  [`contracts/search-filter.md`](contracts/search-filter.md#10-governed-readcatalog-store-introspection-0839)).
+- **`F3` `PropertyPredicate` enum (`0` new verbs):** Re-exports the closed
+  four-variant `PropertyPredicate::{Compare, In, And, Or}` enum with
+  `PropertyPredicate::{compare, in_list, and, or}` across `SearchFilter`,
+  `Filter` (`Predicate::Property`), `read::list`, `read::canonical_page`,
+  `graph::expand`, and `collapse` (subject to `grouped_v1` working-byte
+  ceilings; [`contracts/search-filter.md`](contracts/search-filter.md#9-f3-expanded-propertypredicate-in--bounded-andor-0839)).

@@ -1029,7 +1029,7 @@ fn canonical_page_property_eq_drives_from_cpv_index_without_temp_btree() {
 
     for (pred, expected_idx) in [
         (
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "parent_id".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::String("doc-42".into()),
@@ -1037,7 +1037,7 @@ fn canonical_page_property_eq_drives_from_cpv_index_without_temp_btree() {
             "canonical_property_values_text_idx",
         ),
         (
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "score".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::Int(7),
@@ -1045,7 +1045,7 @@ fn canonical_page_property_eq_drives_from_cpv_index_without_temp_btree() {
             "canonical_property_values_num_idx",
         ),
         (
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "pinned".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::Bool(true),
@@ -1109,7 +1109,7 @@ fn canonical_page_property_range_and_ne_plans() {
 
     // Range drives from cpv index rather than scanning canonical_nodes.
     let mut range_filter = SearchFilter::default();
-    range_filter.property_predicates.push(PropertyPredicate {
+    range_filter.property_predicates.push(PropertyPredicate::Compare {
         key: "event_date".into(),
         op: PropertyComparisonOp::Gte,
         value: PropertyValue::String("2026-01-01".into()),
@@ -1136,17 +1136,17 @@ fn canonical_page_property_range_and_ne_plans() {
 
     // Multi-predicate [Ne, Bool Eq, String Eq] picks String Eq as driver (no temp B-tree).
     let mut multi_filter = SearchFilter::default();
-    multi_filter.property_predicates.push(PropertyPredicate {
+    multi_filter.property_predicates.push(PropertyPredicate::Compare {
         key: "status_tag".into(),
         op: PropertyComparisonOp::Ne,
         value: PropertyValue::String("deleted".into()),
     });
-    multi_filter.property_predicates.push(PropertyPredicate {
+    multi_filter.property_predicates.push(PropertyPredicate::Compare {
         key: "pinned".into(),
         op: PropertyComparisonOp::Eq,
         value: PropertyValue::Bool(true),
     });
-    multi_filter.property_predicates.push(PropertyPredicate {
+    multi_filter.property_predicates.push(PropertyPredicate::Compare {
         key: "event_date".into(),
         op: PropertyComparisonOp::Eq,
         value: PropertyValue::String("2026-05-01".into()),
@@ -1175,7 +1175,7 @@ fn canonical_page_property_range_and_ne_plans() {
     // and unary `+n.write_cursor` prevents SQLite transitive-inequality rewrite
     // from turning the correlated EXISTS lookup into a `write_cursor>?` range scan.
     let mut ne_filter = SearchFilter::default();
-    ne_filter.property_predicates.push(PropertyPredicate {
+    ne_filter.property_predicates.push(PropertyPredicate::Compare {
         key: "status_tag".into(),
         op: PropertyComparisonOp::Ne,
         value: PropertyValue::String("deleted".into()),
@@ -1201,7 +1201,7 @@ fn canonical_page_property_range_and_ne_plans() {
     );
 
     // read_list_query_on with Eq property predicate also drives from cpv covering index.
-    let list_preds = vec![PropertyPredicate {
+    let list_preds = vec![PropertyPredicate::Compare {
         key: "event_date".into(),
         op: PropertyComparisonOp::Eq,
         value: PropertyValue::String("2026-05-01".into()),
@@ -1230,7 +1230,7 @@ fn canonical_page_property_range_and_ne_plans() {
     );
 
     // read_list_query_on with range predicate also drives from cpv covering index (not PK scan).
-    let list_range_preds = vec![PropertyPredicate {
+    let list_range_preds = vec![PropertyPredicate::Compare {
         key: "event_date".into(),
         op: PropertyComparisonOp::Gte,
         value: PropertyValue::String("2026-01-01".into()),
@@ -1323,12 +1323,12 @@ fn canonical_page_and_read_list_property_predicates_end_to_end() {
 
     // 1. Paginate Eq + range conjunction (page size = 2) -> expects chunk-00, chunk-12, chunk-18, chunk-24.
     let mut eligibility = SearchFilter::default();
-    eligibility.property_predicates.push(PropertyPredicate {
+    eligibility.property_predicates.push(PropertyPredicate::Compare {
         key: "parent_id".into(),
         op: PropertyComparisonOp::Eq,
         value: PropertyValue::String("target-parent".into()),
     });
-    eligibility.property_predicates.push(PropertyPredicate {
+    eligibility.property_predicates.push(PropertyPredicate::Compare {
         key: "seq".into(),
         op: PropertyComparisonOp::Gte,
         value: PropertyValue::Int(0),
@@ -1361,7 +1361,7 @@ fn canonical_page_and_read_list_property_predicates_end_to_end() {
 
     // 2. Relaxed view (include_superseded=true) still sees superseded chunk-06 via inline JSON path.
     let mut relaxed_filter = SearchFilter::default();
-    relaxed_filter.property_predicates.push(PropertyPredicate {
+    relaxed_filter.property_predicates.push(PropertyPredicate::Compare {
         key: "parent_id".into(),
         op: PropertyComparisonOp::Eq,
         value: PropertyValue::String("target-parent".into()),
@@ -1389,12 +1389,12 @@ fn canonical_page_and_read_list_property_predicates_end_to_end() {
             "chunk",
             &Filter {
                 terms: vec![
-                    FilterTerm::Property(PropertyPredicate {
+                    FilterTerm::Property(PropertyPredicate::Compare {
                         key: "parent_id".into(),
                         op: PropertyComparisonOp::Eq,
                         value: PropertyValue::String("target-parent".into()),
                     }),
-                    FilterTerm::Property(PropertyPredicate {
+                    FilterTerm::Property(PropertyPredicate::Compare {
                         key: "seq".into(),
                         op: PropertyComparisonOp::Gt,
                         value: PropertyValue::Int(10),
@@ -1434,7 +1434,7 @@ fn canonical_page_and_read_list_property_predicates_end_to_end() {
     engine.write(&desc_writes).expect("seed descending seq");
 
     let range_only = Filter {
-        terms: vec![FilterTerm::Property(PropertyPredicate {
+        terms: vec![FilterTerm::Property(PropertyPredicate::Compare {
             key: "seq".into(),
             op: PropertyComparisonOp::Gte,
             value: PropertyValue::Int(100),

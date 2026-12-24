@@ -3,8 +3,8 @@ use crate::frozen_read::{FrozenReadContextV1, ReadContextV1};
 use crate::identity::IdSpace;
 use crate::properties::{
     decode_properties_value, json_to_property_value, properties_to_json_value,
-    property_value_to_json, validate_property_predicate_detailed, PropertyComparisonOp,
-    PropertyMap, PropertyPredicate, PropertyPredicateInvalidField,
+    property_value_to_json, validate_property_predicate_tree_detailed, PropertyComparisonOp,
+    PropertyMap, PropertyPredicate,
 };
 use crate::search_types::{StructuralDependencyStateV1, StructuralLifecycleStateV1};
 use crate::temporal::ReadView;
@@ -63,11 +63,11 @@ struct ViewWire {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PropertyPredicateWire<'a> {
-    key: &'a str,
-    op: &'static str,
-    value: serde_json::Value,
+#[serde(untagged)]
+enum PropertyPredicateWire<'a> {
+    Compare { key: &'a str, op: &'static str, value: serde_json::Value },
+    In { key: &'a str, op: &'static str, values: Vec<serde_json::Value> },
+    Group { op: &'static str, predicates: Vec<PropertyPredicateWire<'a>> },
 }
 
 #[derive(Serialize)]
@@ -147,11 +147,52 @@ struct RequestWire<'a> {
     as_of_epoch_ms: Option<i64>,
 }
 
-fn predicate_field_suffix(field: PropertyPredicateInvalidField) -> &'static str {
-    match field {
-        PropertyPredicateInvalidField::Key => "key",
-        PropertyPredicateInvalidField::Op => "op",
-        PropertyPredicateInvalidField::Value => "value",
+fn encode_property_predicate_node<'a>(
+    pred: &'a PropertyPredicate,
+    reason: GraphExpansionErrorReasonV1,
+    path: &str,
+) -> Result<PropertyPredicateWire<'a>, GraphExpansionErrorV1> {
+    match pred {
+        PropertyPredicate::Compare { key, op, value } => {
+            let json_val = property_value_to_json(value)
+                .ok_or_else(|| request_error(reason, format!("{path}/value")))?;
+            Ok(PropertyPredicateWire::Compare {
+                key: key.as_str(),
+                op: op.as_str(),
+                value: json_val,
+            })
+        }
+        PropertyPredicate::In { key, values } => {
+            let mut out_vals = Vec::with_capacity(values.len());
+            for (idx, val) in values.iter().enumerate() {
+                let json_val = property_value_to_json(val)
+                    .ok_or_else(|| request_error(reason, format!("{path}/values/{idx}")))?;
+                out_vals.push(json_val);
+            }
+            Ok(PropertyPredicateWire::In { key: key.as_str(), op: "in", values: out_vals })
+        }
+        PropertyPredicate::And(children) => {
+            let mut out_children = Vec::with_capacity(children.len());
+            for (idx, child) in children.iter().enumerate() {
+                out_children.push(encode_property_predicate_node(
+                    child,
+                    reason,
+                    &format!("{path}/predicates/{idx}"),
+                )?);
+            }
+            Ok(PropertyPredicateWire::Group { op: "and", predicates: out_children })
+        }
+        PropertyPredicate::Or(children) => {
+            let mut out_children = Vec::with_capacity(children.len());
+            for (idx, child) in children.iter().enumerate() {
+                out_children.push(encode_property_predicate_node(
+                    child,
+                    reason,
+                    &format!("{path}/predicates/{idx}"),
+                )?);
+            }
+            Ok(PropertyPredicateWire::Group { op: "or", predicates: out_children })
+        }
     }
 }
 
@@ -160,20 +201,88 @@ fn encode_property_predicates<'a>(
     reason: GraphExpansionErrorReasonV1,
     base: &str,
 ) -> Result<Vec<PropertyPredicateWire<'a>>, GraphExpansionErrorV1> {
+    validate_property_predicate_tree_detailed(predicates)
+        .map_err(|err| request_error(reason, format!("{base}{}", err.path_suffix)))?;
     let mut out = Vec::with_capacity(predicates.len());
     for (index, pred) in predicates.iter().enumerate() {
-        validate_property_predicate_detailed(pred).map_err(|(field, _)| {
-            request_error(reason, format!("{base}/{index}/{}", predicate_field_suffix(field)))
-        })?;
-        let json_val = property_value_to_json(&pred.value)
-            .ok_or_else(|| request_error(reason, format!("{base}/{index}/value")))?;
-        out.push(PropertyPredicateWire {
-            key: pred.key.as_str(),
-            op: pred.op.as_str(),
-            value: json_val,
-        });
+        out.push(encode_property_predicate_node(pred, reason, &format!("{base}/{index}"))?);
     }
     Ok(out)
+}
+
+fn parse_property_predicate_node(
+    item: &serde_json::Value,
+    depth: usize,
+    reason: GraphExpansionErrorReasonV1,
+    item_base: &str,
+) -> Result<PropertyPredicate, GraphExpansionErrorV1> {
+    let obj = object(item, reason, item_base)?;
+    let op_str = required(obj, "op", reason, &format!("{item_base}/op"))?
+        .as_str()
+        .ok_or_else(|| request_error(reason, format!("{item_base}/op")))?;
+    match op_str {
+        "in" => {
+            check_closed(obj, &["key", "op", "values"], item_base)?;
+            let key = required(obj, "key", reason, &format!("{item_base}/key"))?
+                .as_str()
+                .ok_or_else(|| request_error(reason, format!("{item_base}/key")))?;
+            let raw_values = required(obj, "values", reason, &format!("{item_base}/values"))?
+                .as_array()
+                .ok_or_else(|| request_error(reason, format!("{item_base}/values")))?;
+            if raw_values.is_empty()
+                || raw_values.len() > crate::properties::MAX_IN_LIST_CARDINALITY
+            {
+                return Err(request_error(reason, format!("{item_base}/values")));
+            }
+            let mut values = Vec::with_capacity(raw_values.len());
+            for (vidx, raw_val) in raw_values.iter().enumerate() {
+                let val = json_to_property_value(raw_val)
+                    .ok_or_else(|| request_error(reason, format!("{item_base}/values/{vidx}")))?;
+                values.push(val);
+            }
+            Ok(PropertyPredicate::In { key: key.to_string(), values })
+        }
+        "and" | "or" => {
+            check_closed(obj, &["op", "predicates"], item_base)?;
+            if depth >= crate::properties::MAX_PREDICATE_DEPTH {
+                return Err(request_error(reason, item_base));
+            }
+            let raw_children =
+                required(obj, "predicates", reason, &format!("{item_base}/predicates"))?
+                    .as_array()
+                    .ok_or_else(|| request_error(reason, format!("{item_base}/predicates")))?;
+            if raw_children.is_empty() || raw_children.len() > crate::properties::MAX_GROUP_BRANCHES
+            {
+                return Err(request_error(reason, format!("{item_base}/predicates")));
+            }
+            let mut children = Vec::with_capacity(raw_children.len());
+            for (cidx, child) in raw_children.iter().enumerate() {
+                children.push(parse_property_predicate_node(
+                    child,
+                    depth + 1,
+                    reason,
+                    &format!("{item_base}/predicates/{cidx}"),
+                )?);
+            }
+            if op_str == "and" {
+                Ok(PropertyPredicate::And(children))
+            } else {
+                Ok(PropertyPredicate::Or(children))
+            }
+        }
+        other => {
+            let op = PropertyComparisonOp::parse(other)
+                .ok_or_else(|| request_error(reason, format!("{item_base}/op")))?;
+            check_closed(obj, &["key", "op", "value"], item_base)?;
+            let key = required(obj, "key", reason, &format!("{item_base}/key"))?
+                .as_str()
+                .ok_or_else(|| request_error(reason, format!("{item_base}/key")))?;
+            let raw_val = required(obj, "value", reason, &format!("{item_base}/value"))?;
+            let value = json_to_property_value(raw_val)
+                .ok_or_else(|| request_error(reason, format!("{item_base}/value")))?;
+            Ok(PropertyPredicate::Compare { key: key.to_string(), op, value })
+        }
+    }
 }
 
 fn parse_property_predicates(
@@ -189,25 +298,10 @@ fn parse_property_predicates(
     let items = predicates_value.as_array().ok_or_else(|| request_error(reason, base))?;
     for (index, item) in items.iter().enumerate() {
         let item_base = format!("{base}/{index}");
-        let obj = object(item, reason, &item_base)?;
-        check_closed(obj, &["key", "op", "value"], &item_base)?;
-        let key = required(obj, "key", reason, &format!("{item_base}/key"))?
-            .as_str()
-            .ok_or_else(|| request_error(reason, format!("{item_base}/key")))?;
-        let op_str = required(obj, "op", reason, &format!("{item_base}/op"))?
-            .as_str()
-            .ok_or_else(|| request_error(reason, format!("{item_base}/op")))?;
-        let op = PropertyComparisonOp::parse(op_str)
-            .ok_or_else(|| request_error(reason, format!("{item_base}/op")))?;
-        let raw_val = required(obj, "value", reason, &format!("{item_base}/value"))?;
-        let value = json_to_property_value(raw_val)
-            .ok_or_else(|| request_error(reason, format!("{item_base}/value")))?;
-        let pred = PropertyPredicate { key: key.to_string(), op, value };
-        validate_property_predicate_detailed(&pred).map_err(|(invalid_field, _)| {
-            request_error(reason, format!("{item_base}/{}", predicate_field_suffix(invalid_field)))
-        })?;
-        predicates.push(pred);
+        predicates.push(parse_property_predicate_node(item, 0, reason, &item_base)?);
     }
+    validate_property_predicate_tree_detailed(&predicates)
+        .map_err(|err| request_error(reason, format!("{base}{}", err.path_suffix)))?;
     Ok(predicates)
 }
 

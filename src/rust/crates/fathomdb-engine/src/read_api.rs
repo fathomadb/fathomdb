@@ -220,6 +220,25 @@ impl Engine {
         Ok(state)
     }
 
+    /// Governed `read.catalog()` (`ADR-0.8.39 #112`) — return a bounded,
+    /// snapshot-consistent, `D01` `ScopePolicy`-nondisclosing store catalog on
+    /// one `DEFERRED` reader transaction without acquiring the writer lock.
+    ///
+    /// Evaluates canonical rows under [`ReadView::default()`], enforces
+    /// `CatalogBudget` bounds (`200` items/section, `100_000` row scans,
+    /// `2 MiB` byte budget, `4_096 B` name preview, `25 s` wall clock), and
+    /// succeeds identically on [`Engine::open_readonly`] handles.
+    pub fn read_catalog(&self) -> Result<crate::catalog::CatalogV1, EngineError> {
+        let _operation = self.ensure_open()?;
+        let runtime_embedder_available = self.usable_dense_runtime();
+        let (response_tx, response_rx) = mpsc::sync_channel(1);
+        let request = ReaderRequest::catalog(runtime_embedder_available, response_tx);
+        if self.reader_pool.dispatch(request).is_err() {
+            return Err(EngineError::Closing);
+        }
+        response_rx.recv().map_err(|_| EngineError::Storage)?
+    }
+
     fn read_collection_dispatch(
         &self,
         collection: &str,
@@ -443,6 +462,33 @@ impl Engine {
             .collect::<rusqlite::Result<Vec<u64>>>()
             .map_err(|_| EngineError::Storage)?;
         Ok(cursors)
+    }
+
+    /// Test-only `EXPLAIN QUERY PLAN` output for `read::canonical_page_query` with a caller filter.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn explain_canonical_page_query_for_test(
+        &self,
+        kind: &str,
+        filter: &SearchFilter,
+    ) -> Result<Vec<String>, EngineError> {
+        let _operation = self.ensure_open()?;
+        let scope = self.scope_predicate();
+        let connection = open_managed_connection(
+            &self.path,
+            ManagedConnectionCategory::RuntimeProbe,
+            &self.managed_connections,
+        )
+        .map_err(|_| EngineError::Storage)?;
+        let (sql, binds) = canonical_page_query(kind, &ReadView::default(), filter, 0, 10, &scope)
+            .map_err(|_| EngineError::Storage)?;
+        let mut statement = connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .map_err(|_| EngineError::Storage)?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(binds.iter()), |row| row.get::<_, String>(3))
+            .map_err(|_| EngineError::Storage)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|_| EngineError::Storage)
     }
 
     /// Test-only `EXPLAIN QUERY PLAN` output for the three Slice 45 read shapes.

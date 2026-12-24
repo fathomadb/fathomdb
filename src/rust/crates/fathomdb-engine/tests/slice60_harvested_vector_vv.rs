@@ -1734,7 +1734,7 @@ fn fvp_string_and_bool_ne_exact_presence_type_and_domain_conflict_semantics() {
     //    excludes "alpha", Bool, Int, Float, absent, edge_fact, superseded v1).
     assert_eq!(
         run(
-            vec![PropertyPredicate {
+            vec![PropertyPredicate::Compare {
                 key: "state".into(),
                 op: PropertyComparisonOp::Ne,
                 value: PropertyValue::String("alpha".into()),
@@ -1752,7 +1752,7 @@ fn fvp_string_and_bool_ne_exact_presence_type_and_domain_conflict_semantics() {
     // 2. String Ne(""): excludes empty string and all non-strings/absent; matches non-empty strings.
     assert_eq!(
         run(
-            vec![PropertyPredicate {
+            vec![PropertyPredicate::Compare {
                 key: "state".into(),
                 op: PropertyComparisonOp::Ne,
                 value: PropertyValue::String(String::new()),
@@ -1772,17 +1772,17 @@ fn fvp_string_and_bool_ne_exact_presence_type_and_domain_conflict_semantics() {
     assert_eq!(
         run(
             vec![
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "state".into(),
                     op: PropertyComparisonOp::Ne,
                     value: PropertyValue::String("alpha".into()),
                 },
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "state".into(),
                     op: PropertyComparisonOp::Ne,
                     value: PropertyValue::String("beta".into()),
                 },
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "state".into(),
                     op: PropertyComparisonOp::Ne,
                     value: PropertyValue::String(huge_val),
@@ -1796,7 +1796,7 @@ fn fvp_string_and_bool_ne_exact_presence_type_and_domain_conflict_semantics() {
     // 4. Bool Ne(true) -> ONLY Bool(false) (must NOT match String("\u{2}b:0"), Int, absent, edge_fact!).
     assert_eq!(
         run(
-            vec![PropertyPredicate {
+            vec![PropertyPredicate::Compare {
                 key: "state".into(),
                 op: PropertyComparisonOp::Ne,
                 value: PropertyValue::Bool(true),
@@ -1809,7 +1809,7 @@ fn fvp_string_and_bool_ne_exact_presence_type_and_domain_conflict_semantics() {
     // 5. Bool Ne(false) -> ONLY Bool(true).
     assert_eq!(
         run(
-            vec![PropertyPredicate {
+            vec![PropertyPredicate::Compare {
                 key: "state".into(),
                 op: PropertyComparisonOp::Ne,
                 value: PropertyValue::Bool(false),
@@ -1822,12 +1822,12 @@ fn fvp_string_and_bool_ne_exact_presence_type_and_domain_conflict_semantics() {
     // 6. Contradictions: Eq + Ne on same String, dual Bool Ne, and cross-domain String + Int on same key.
     assert!(run(
         vec![
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "state".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::String("alpha".into()),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "state".into(),
                 op: PropertyComparisonOp::Ne,
                 value: PropertyValue::String("alpha".into()),
@@ -1838,12 +1838,12 @@ fn fvp_string_and_bool_ne_exact_presence_type_and_domain_conflict_semantics() {
     .is_empty());
     assert!(run(
         vec![
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "state".into(),
                 op: PropertyComparisonOp::Ne,
                 value: PropertyValue::Bool(true),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "state".into(),
                 op: PropertyComparisonOp::Ne,
                 value: PropertyValue::Bool(false),
@@ -1854,12 +1854,12 @@ fn fvp_string_and_bool_ne_exact_presence_type_and_domain_conflict_semantics() {
     .is_empty());
     assert!(run(
         vec![
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "state".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::String("alpha".into()),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "state".into(),
                 op: PropertyComparisonOp::Gt,
                 value: PropertyValue::Int(0),
@@ -1874,17 +1874,17 @@ fn fvp_string_and_bool_ne_exact_presence_type_and_domain_conflict_semantics() {
     assert_eq!(
         run(
             vec![
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "state".into(),
                     op: PropertyComparisonOp::Ne,
                     value: PropertyValue::String("alpha".into()),
                 },
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "ts".into(),
                     op: PropertyComparisonOp::Gte,
                     value: PropertyValue::Int(20),
                 },
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "ts".into(),
                     op: PropertyComparisonOp::Lte,
                     value: PropertyValue::Float(40.5),
@@ -1898,7 +1898,7 @@ fn fvp_string_and_bool_ne_exact_presence_type_and_domain_conflict_semantics() {
     // 8. Relaxed ReadView (`include_superseded = true`) surfaces superseded v1 (`n-sup` with state="gamma").
     let sup_view = ReadView { include_superseded: true, ..ReadView::default() };
     let sup_hits = run(
-        vec![PropertyPredicate {
+        vec![PropertyPredicate::Compare {
             key: "state".into(),
             op: PropertyComparisonOp::Ne,
             value: PropertyValue::String("alpha".into()),

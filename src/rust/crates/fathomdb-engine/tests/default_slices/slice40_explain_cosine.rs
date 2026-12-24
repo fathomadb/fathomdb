@@ -317,7 +317,7 @@ fn arm_semantics_sql_branches_evidence_and_l2_order_invariance() {
 
     // 2. Preselection SQL path (filter.rs:1129): numeric Ne predicate -> non-pushable -> preselection!
     let mut preselect_filter = SearchFilter::default();
-    preselect_filter.property_predicates.push(PropertyPredicate {
+    preselect_filter.property_predicates.push(PropertyPredicate::Compare {
         key: "rank_num".into(),
         op: PropertyComparisonOp::Ne,
         value: PropertyValue::Int(10),

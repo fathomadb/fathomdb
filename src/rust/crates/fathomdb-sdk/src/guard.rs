@@ -106,41 +106,171 @@ pub(crate) fn property_map(map: Option<&PropertyMap>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn property_predicate(pred: &PropertyPredicate) -> Result<()> {
-    text(&pred.key)?;
-    if let PropertyValue::String(s) = &pred.value {
-        text(s)?;
+fn property_value_tag(value: &PropertyValue) -> u8 {
+    match value {
+        PropertyValue::String(_) => 1,
+        PropertyValue::Int(_) => 2,
+        PropertyValue::Float(_) => 3,
+        PropertyValue::Bool(_) => 4,
     }
-    if pred.key.is_empty() || pred.key.contains('\x1e') {
-        return Err(Error::sdk(
-            ErrorKind::InvalidFilter,
-            "property predicate key must be non-empty and contain no record separator bytes",
-        ));
-    }
-    match &pred.value {
-        PropertyValue::String(s) if s.contains('\x1e') => Err(Error::sdk(
-            ErrorKind::InvalidFilter,
-            "property predicate string value must not contain record separator bytes",
-        )),
-        PropertyValue::Float(f) if !f.is_finite() => {
-            Err(Error::sdk(ErrorKind::InvalidFilter, "property predicate float must be finite"))
+}
+
+fn validate_property_predicate_node(
+    pred: &PropertyPredicate,
+    depth: usize,
+    total_terms: &mut usize,
+    total_binds: &mut usize,
+) -> Result<()> {
+    match pred {
+        PropertyPredicate::Compare { key, op, value } => {
+            *total_terms += 1;
+            if *total_terms > 64 {
+                return Err(Error::sdk(
+                    ErrorKind::InvalidFilter,
+                    "property predicate expression exceeds maximum of 64 leaf terms",
+                ));
+            }
+            *total_binds += 1;
+            if *total_binds > 512 {
+                return Err(Error::sdk(
+                    ErrorKind::InvalidFilter,
+                    "property predicate expression exceeds maximum of 512 bind values",
+                ));
+            }
+            text(key)?;
+            if let PropertyValue::String(s) = value {
+                text(s)?;
+            }
+            if key.is_empty() || key.contains('\x1e') {
+                return Err(Error::sdk(
+                    ErrorKind::InvalidFilter,
+                    "property predicate key must be non-empty and contain no record separator bytes",
+                ));
+            }
+            match value {
+                PropertyValue::String(s) if s.contains('\x1e') => Err(Error::sdk(
+                    ErrorKind::InvalidFilter,
+                    "property predicate string value must not contain record separator bytes",
+                )),
+                PropertyValue::Float(f) if !f.is_finite() => Err(Error::sdk(
+                    ErrorKind::InvalidFilter,
+                    "property predicate float must be finite",
+                )),
+                PropertyValue::Bool(_)
+                    if matches!(
+                        op,
+                        PropertyComparisonOp::Lt
+                            | PropertyComparisonOp::Lte
+                            | PropertyComparisonOp::Gt
+                            | PropertyComparisonOp::Gte
+                    ) =>
+                {
+                    Err(Error::sdk(
+                        ErrorKind::InvalidFilter,
+                        "ordering operators are invalid for boolean properties",
+                    ))
+                }
+                _ => Ok(()),
+            }
         }
-        PropertyValue::Bool(_)
-            if matches!(
-                pred.op,
-                PropertyComparisonOp::Lt
-                    | PropertyComparisonOp::Lte
-                    | PropertyComparisonOp::Gt
-                    | PropertyComparisonOp::Gte
-            ) =>
-        {
-            Err(Error::sdk(
-                ErrorKind::InvalidFilter,
-                "ordering operators are invalid for boolean properties",
-            ))
+        PropertyPredicate::In { key, values } => {
+            *total_terms += 1;
+            if *total_terms > 64 {
+                return Err(Error::sdk(
+                    ErrorKind::InvalidFilter,
+                    "property predicate expression exceeds maximum of 64 leaf terms",
+                ));
+            }
+            text(key)?;
+            if key.is_empty() || key.contains('\x1e') {
+                return Err(Error::sdk(
+                    ErrorKind::InvalidFilter,
+                    "property predicate key must be non-empty and contain no record separator bytes",
+                ));
+            }
+            if values.is_empty() {
+                return Err(Error::sdk(
+                    ErrorKind::InvalidFilter,
+                    "property `in` predicate values must be non-empty",
+                ));
+            }
+            if values.len() > 64 {
+                return Err(Error::sdk(
+                    ErrorKind::InvalidFilter,
+                    "property `in` predicate exceeds maximum cardinality of 64 items",
+                ));
+            }
+            *total_binds += values.len();
+            if *total_binds > 512 {
+                return Err(Error::sdk(
+                    ErrorKind::InvalidFilter,
+                    "property predicate expression exceeds maximum of 512 bind values",
+                ));
+            }
+            let first_tag = property_value_tag(&values[0]);
+            for value in values {
+                if property_value_tag(value) != first_tag {
+                    return Err(Error::sdk(
+                        ErrorKind::InvalidFilter,
+                        "property `in` predicate values must be homogeneous scalar types",
+                    ));
+                }
+                match value {
+                    PropertyValue::String(s) => {
+                        text(s)?;
+                        if s.contains('\x1e') {
+                            return Err(Error::sdk(
+                                ErrorKind::InvalidFilter,
+                                "property predicate string value must not contain record separator bytes",
+                            ));
+                        }
+                    }
+                    PropertyValue::Float(f) if !f.is_finite() => {
+                        return Err(Error::sdk(
+                            ErrorKind::InvalidFilter,
+                            "property predicate float must be finite",
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
         }
-        _ => Ok(()),
+        PropertyPredicate::And(children) | PropertyPredicate::Or(children) => {
+            let next_depth = depth + 1;
+            if next_depth > 2 {
+                return Err(Error::sdk(
+                    ErrorKind::InvalidFilter,
+                    "property predicate group exceeds maximum nesting depth of 2",
+                ));
+            }
+            if children.is_empty() {
+                return Err(Error::sdk(
+                    ErrorKind::InvalidFilter,
+                    "property predicate boolean group must be non-empty",
+                ));
+            }
+            if children.len() > 8 {
+                return Err(Error::sdk(
+                    ErrorKind::InvalidFilter,
+                    "property predicate boolean group exceeds maximum of 8 branches",
+                ));
+            }
+            for child in children {
+                validate_property_predicate_node(child, next_depth, total_terms, total_binds)?;
+            }
+            Ok(())
+        }
     }
+}
+
+pub(crate) fn property_predicates(preds: &[PropertyPredicate]) -> Result<()> {
+    let mut terms = 0usize;
+    let mut binds = 0usize;
+    for pred in preds {
+        validate_property_predicate_node(pred, 0, &mut terms, &mut binds)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn search_filter(filter: &SearchFilter) -> Result<()> {
@@ -151,7 +281,7 @@ pub(crate) fn search_filter(filter: &SearchFilter) -> Result<()> {
         text(name)?;
         text(value)
     })?;
-    filter.property_predicates.iter().try_for_each(property_predicate)
+    property_predicates(&filter.property_predicates)
 }
 
 pub(crate) fn graph_arm_options(
@@ -178,18 +308,27 @@ pub(crate) fn graph_arm_options(
             ),
         ));
     }
-    graph_edge_predicates.iter().try_for_each(property_predicate)
+    property_predicates(graph_edge_predicates)
 }
 
 pub(crate) fn filter(filter: &Filter) -> Result<()> {
-    filter.terms.iter().try_for_each(|term| match term {
-        FilterTerm::SourceType(value) | FilterTerm::Kind(value) | FilterTerm::Status(value) => {
-            text(value)
+    let mut prop_terms: Vec<&PropertyPredicate> = Vec::new();
+    for term in &filter.terms {
+        match term {
+            FilterTerm::SourceType(value) | FilterTerm::Kind(value) | FilterTerm::Status(value) => {
+                text(value)?;
+            }
+            FilterTerm::Json(predicate) => self::predicate(predicate)?,
+            FilterTerm::Property(pred) => prop_terms.push(pred),
+            FilterTerm::CreatedAfter(_) => {}
         }
-        FilterTerm::Json(predicate) => self::predicate(predicate),
-        FilterTerm::Property(pred) => property_predicate(pred),
-        FilterTerm::CreatedAfter(_) => Ok(()),
-    })
+    }
+    let mut terms = 0usize;
+    let mut binds = 0usize;
+    for pred in prop_terms {
+        validate_property_predicate_node(pred, 0, &mut terms, &mut binds)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn predicate(predicate: &Predicate) -> Result<()> {
@@ -370,7 +509,7 @@ mod tests {
     #[test]
     fn guard_property_predicates_validate_keys_values_and_bool_ops() {
         let mut filter = SearchFilter::default();
-        filter.property_predicates.push(PropertyPredicate {
+        filter.property_predicates.push(PropertyPredicate::Compare {
             key: "flag".into(),
             op: PropertyComparisonOp::Lt,
             value: PropertyValue::Bool(true),
@@ -378,7 +517,7 @@ mod tests {
         assert_eq!(search_filter(&filter).unwrap_err().kind(), ErrorKind::InvalidFilter);
 
         let mut nul_filter = SearchFilter::default();
-        nul_filter.property_predicates.push(PropertyPredicate {
+        nul_filter.property_predicates.push(PropertyPredicate::Compare {
             key: "bad\0".into(),
             op: PropertyComparisonOp::Eq,
             value: PropertyValue::Int(1),

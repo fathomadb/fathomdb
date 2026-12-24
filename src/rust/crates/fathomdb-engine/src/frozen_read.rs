@@ -177,7 +177,9 @@ pub(crate) fn validate_context(context: &ReadContextV1) -> Result<Vec<u8>, Froze
             "/eligibility/attributes",
         ));
     }
-    if context.eligibility.property_predicates.len() > CONTEXT_MAX_ATTRIBUTES {
+    if crate::properties::validate_property_predicate_tree(&context.eligibility.property_predicates)
+        .is_err()
+    {
         return Err(FrozenReadError::new(
             FrozenReadErrorReason::ContextInvalid,
             "/eligibility/propertyPredicates",
@@ -1286,43 +1288,60 @@ fn encode_context(context: &ReadContextV1) -> Vec<u8> {
         encode_string(&mut bytes, &value);
     }
     if !context.eligibility.property_predicates.is_empty() {
-        bytes.push(0x50);
-        bytes.push(0x01);
-        let mut encoded_preds: Vec<(&str, u8, u8, Vec<u8>)> = context
-            .eligibility
-            .property_predicates
-            .iter()
-            .map(|pred| {
-                let op_byte = match pred.op {
-                    crate::properties::PropertyComparisonOp::Eq => 1,
-                    crate::properties::PropertyComparisonOp::Ne => 2,
-                    crate::properties::PropertyComparisonOp::Lt => 3,
-                    crate::properties::PropertyComparisonOp::Lte => 4,
-                    crate::properties::PropertyComparisonOp::Gt => 5,
-                    crate::properties::PropertyComparisonOp::Gte => 6,
-                };
-                let (val_tag, val_bytes) = match &pred.value {
-                    crate::properties::PropertyValue::String(s) => (1_u8, s.as_bytes().to_vec()),
-                    crate::properties::PropertyValue::Int(i) => (2_u8, i.to_le_bytes().to_vec()),
-                    crate::properties::PropertyValue::Float(f) => {
-                        let norm = if *f == 0.0 { 0.0_f64 } else { *f };
-                        (3_u8, norm.to_bits().to_le_bytes().to_vec())
-                    }
-                    crate::properties::PropertyValue::Bool(b) => (4_u8, vec![u8::from(*b)]),
-                };
-                (pred.key.as_str(), op_byte, val_tag, val_bytes)
-            })
-            .collect();
-        encoded_preds.sort();
-        encode_u32(&mut bytes, u32::try_from(encoded_preds.len()).unwrap_or(u32::MAX));
-        for (key, op_byte, val_tag, val_bytes) in encoded_preds {
-            encode_string(&mut bytes, key);
-            bytes.push(op_byte);
-            bytes.push(val_tag);
-            if val_tag == 1 {
-                encode_u32(&mut bytes, u32::try_from(val_bytes.len()).unwrap_or(u32::MAX));
+        if crate::properties::is_compare_only(&context.eligibility.property_predicates) {
+            bytes.push(0x50);
+            bytes.push(0x01);
+            let mut encoded_preds: Vec<(&str, u8, u8, Vec<u8>)> = context
+                .eligibility
+                .property_predicates
+                .iter()
+                .map(|pred| {
+                    let crate::properties::PropertyPredicate::Compare { key, op, value } = pred
+                    else {
+                        unreachable!("is_compare_only checked above")
+                    };
+                    let op_byte = match op {
+                        crate::properties::PropertyComparisonOp::Eq => 1,
+                        crate::properties::PropertyComparisonOp::Ne => 2,
+                        crate::properties::PropertyComparisonOp::Lt => 3,
+                        crate::properties::PropertyComparisonOp::Lte => 4,
+                        crate::properties::PropertyComparisonOp::Gt => 5,
+                        crate::properties::PropertyComparisonOp::Gte => 6,
+                    };
+                    let (val_tag, val_bytes) = match value {
+                        crate::properties::PropertyValue::String(s) => {
+                            (1_u8, s.as_bytes().to_vec())
+                        }
+                        crate::properties::PropertyValue::Int(i) => {
+                            (2_u8, i.to_le_bytes().to_vec())
+                        }
+                        crate::properties::PropertyValue::Float(f) => {
+                            let norm = if *f == 0.0 { 0.0_f64 } else { *f };
+                            (3_u8, norm.to_bits().to_le_bytes().to_vec())
+                        }
+                        crate::properties::PropertyValue::Bool(b) => (4_u8, vec![u8::from(*b)]),
+                    };
+                    (key.as_str(), op_byte, val_tag, val_bytes)
+                })
+                .collect();
+            encoded_preds.sort();
+            encode_u32(&mut bytes, u32::try_from(encoded_preds.len()).unwrap_or(u32::MAX));
+            for (key, op_byte, val_tag, val_bytes) in encoded_preds {
+                encode_string(&mut bytes, key);
+                bytes.push(op_byte);
+                bytes.push(val_tag);
+                if val_tag == 1 {
+                    encode_u32(&mut bytes, u32::try_from(val_bytes.len()).unwrap_or(u32::MAX));
+                }
+                bytes.extend_from_slice(&val_bytes);
             }
-            bytes.extend_from_slice(&val_bytes);
+        } else {
+            bytes.push(0x50);
+            bytes.push(0x02);
+            crate::properties::encode_predicate_list_v2(
+                &context.eligibility.property_predicates,
+                &mut bytes,
+            );
         }
     }
     bytes
@@ -2052,5 +2071,78 @@ mod tests {
         // Tampering a trigger must still be caught cleanly.
         conn.execute_batch("DROP TRIGGER _fathomdb_read_visibility_cn_ai").unwrap();
         assert!(super::validate_on_open(&conn, 39).is_err());
+    }
+
+    #[test]
+    fn encode_context_preserves_0x50_0x01_bytes_for_legacy_compare_and_uses_0x50_0x02_for_f3() {
+        use crate::properties::{PropertyComparisonOp, PropertyPredicate, PropertyValue};
+
+        let base_ctx = ReadContextV1::new(ReadView::default(), SearchFilter::default()).unwrap();
+        let base_bytes = super::encode_context(&base_ctx);
+
+        // Legacy Compare-only list emits exact 0x50 0x01 trailer (sorted by key/op/val).
+        let legacy_filter = SearchFilter {
+            property_predicates: vec![
+                PropertyPredicate::Compare {
+                    key: "b".into(),
+                    op: PropertyComparisonOp::Eq,
+                    value: PropertyValue::Int(7),
+                },
+                PropertyPredicate::Compare {
+                    key: "a".into(),
+                    op: PropertyComparisonOp::Ne,
+                    value: PropertyValue::String("x".into()),
+                },
+            ],
+            ..SearchFilter::default()
+        };
+        let legacy_ctx = ReadContextV1::new(ReadView::default(), legacy_filter).unwrap();
+        let legacy_bytes = super::encode_context(&legacy_ctx);
+        assert!(legacy_bytes.starts_with(&base_bytes));
+        let legacy_trailer = &legacy_bytes[base_bytes.len()..];
+        let mut expected_v1 = vec![0x50u8, 0x01u8];
+        expected_v1.extend_from_slice(&2u32.to_be_bytes());
+        // Sorted: ("a", ne=2, str=1, "x") then ("b", eq=1, int=2, 7i64)
+        expected_v1.extend_from_slice(&1u32.to_be_bytes());
+        expected_v1.extend_from_slice(b"a");
+        expected_v1.push(2);
+        expected_v1.push(1);
+        expected_v1.extend_from_slice(&1u32.to_be_bytes());
+        expected_v1.extend_from_slice(b"x");
+        expected_v1.extend_from_slice(&1u32.to_be_bytes());
+        expected_v1.extend_from_slice(b"b");
+        expected_v1.push(1);
+        expected_v1.push(2);
+        expected_v1.extend_from_slice(&7i64.to_le_bytes());
+        assert_eq!(legacy_trailer, expected_v1.as_slice());
+
+        // F3 In/Or predicate switches to 0x50 0x02 trailer, distinct from 0x50 0x01.
+        let f3_filter = SearchFilter {
+            property_predicates: vec![PropertyPredicate::In {
+                key: "a".into(),
+                values: vec![PropertyValue::String("x".into()), PropertyValue::String("y".into())],
+            }],
+            ..SearchFilter::default()
+        };
+        let f3_ctx = ReadContextV1::new(ReadView::default(), f3_filter).unwrap();
+        let f3_bytes = super::encode_context(&f3_ctx);
+        assert!(f3_bytes.starts_with(&base_bytes));
+        let f3_trailer = &f3_bytes[base_bytes.len()..];
+        assert_eq!(&f3_trailer[..2], &[0x50u8, 0x02u8]);
+
+        // Order-insensitive / deduplicated F3 sibling canonicalization produces identical bytes.
+        let f3_reordered = SearchFilter {
+            property_predicates: vec![PropertyPredicate::In {
+                key: "a".into(),
+                values: vec![
+                    PropertyValue::String("y".into()),
+                    PropertyValue::String("x".into()),
+                    PropertyValue::String("y".into()),
+                ],
+            }],
+            ..SearchFilter::default()
+        };
+        let f3_reordered_ctx = ReadContextV1::new(ReadView::default(), f3_reordered).unwrap();
+        assert_eq!(super::encode_context(&f3_reordered_ctx), f3_bytes);
     }
 }

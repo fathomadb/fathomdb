@@ -291,7 +291,7 @@ fn bug2_same_name_node_and_edge_projections_coexist_and_drop_independently() {
 
     // 4. SearchFilter (legacy attribute + typed predicate) and search_projected_text resolve (Node, "status").
     let mut filter_eq = SearchFilter::default();
-    filter_eq.property_predicates = vec![PropertyPredicate {
+    filter_eq.property_predicates = vec![PropertyPredicate::Compare {
         key: "status".to_string(),
         op: PropertyComparisonOp::Eq,
         value: PropertyValue::String("open".to_string()),

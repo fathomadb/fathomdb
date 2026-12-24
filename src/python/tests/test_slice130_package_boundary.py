@@ -198,7 +198,7 @@ def test_package_boundary_matches_pre_move_baseline() -> None:
         "limit: 'int' = 10, snippet: 'SnippetOptions | None' = None, "
         "graph_seed: 'GraphSeedMode' = 'graph_fts', graph_seed_k: 'int' = 10, "
         "graph_edge_kinds: 'Sequence[str] | None' = None, "
-        "graph_edge_predicates: 'Sequence[PropertyPredicate] | None' = None, "
+        "graph_edge_predicates: 'Sequence[PropertyPredicateExpr] | None' = None, "
         "hints: 'bool' = False, ce_observations: 'bool' = False, "
         "ce_windows: 'CeWindowOptions | None' = None, "
         "collapse: 'CollapseOptions | None' = None, "
@@ -535,6 +535,29 @@ def test_python_declarations_match_pre_move_baseline_with_approved_deltas() -> N
                     ", query_vector: QueryVectorInput | None=None) -> SearchResult",
                 ),
             }
+    # 0.8.39 Slice 40 (`ADR-0.8.39 #111`, seq-456) broadens predicate fields/kwargs
+    # from scalar-only `PropertyPredicate` to closed F3 union `PropertyPredicateExpr`.
+    for path_name in (
+        "fathomdb.Engine.search",
+        "fathomdb.Engine.search_frozen",
+        "fathomdb.engine.Engine.search",
+        "fathomdb.engine.Engine.search_frozen",
+        "fathomdb.EvidenceSearchRequestV1.graph_edge_predicates",
+        "fathomdb.types.EvidenceSearchRequestV1.graph_edge_predicates",
+        "fathomdb.GraphExpandRequestV1.edge_predicates",
+        "fathomdb.GraphExpandRequestV1.target_predicates",
+        "fathomdb.types.GraphExpandRequestV1.edge_predicates",
+        "fathomdb.types.GraphExpandRequestV1.target_predicates",
+        "fathomdb.SearchFilter.property_predicates",
+        "fathomdb.types.SearchFilter.property_predicates",
+        "fathomdb.filter.Property.predicate",
+    ):
+        old = expected[path_name]
+        assert "PropertyPredicate" in old["signature"]
+        expected[path_name] = {
+            **old,
+            "signature": old["signature"].replace("PropertyPredicate", "PropertyPredicateExpr"),
+        }
     observed = {row["path"]: row for row in declarations}
     assert len(declarations) == len(observed) == len(expected) == (
         1132 + len(declared) - 8 + 1 - 12 + 2 * len(EP03_EP17_TYPE_DECLARATIONS) + 1
@@ -542,6 +565,116 @@ def test_python_declarations_match_pre_move_baseline_with_approved_deltas() -> N
     assert observed == expected
 
     stub = (package / "_fathomdb.pyi").read_text()
+    # 0.8.39 Slice 40 (READ-CATALOG-AND-F3-PREDICATES / ADR-0.8.39 #111 + #112) —
+    # reverse newest stub edits first before earlier slices reverse theirs.
+    slice40_s40_catalog_and_f3_deltas = (
+        (
+            "class VisibilityStateV1:\n"
+            "    schema_version: int\n"
+            "    database_id: str\n"
+            "    generation: int\n"
+            "    nonce: str\n"
+            "    canonical_write_boundary: int\n"
+            "    projection_cursor: int\n\n"
+            "class CatalogBoundsV1:\n"
+            "    section_item_cap: int\n"
+            "    row_scan_cap: int\n"
+            "    response_byte_cap: int\n"
+            "    name_preview_bytes: int\n"
+            "    work_deadline_ms: int\n"
+            "    examined: int\n"
+            "    metadata_bytes: int\n"
+            "    reserved_envelope_bytes: int\n\n"
+            "class CatalogKindCountV1:\n"
+            "    kind: str\n"
+            "    name_complete: bool\n"
+            "    count: int\n"
+            "    exact: bool\n\n"
+            "class CatalogPropertyKeyV1:\n"
+            "    entity_class: str\n"
+            "    key: str\n"
+            "    name_complete: bool\n"
+            "    declared_filterable: bool\n"
+            "    declared_searchable: bool\n\n"
+            "class CatalogCollectionEntryV1:\n"
+            "    name: str\n"
+            "    name_complete: bool\n"
+            "    mode: str\n"
+            "    engine_owned: bool\n"
+            "    payload_available: bool\n"
+            "    scoped_entry_count: int | None\n"
+            "    count_exact: bool\n\n"
+            "class CatalogProjectionEntryV1:\n"
+            "    entity_class: str\n"
+            "    name: str\n"
+            "    name_complete: bool\n"
+            "    roles: list[str]\n"
+            "    fts: bool\n"
+            "    vector: bool\n"
+            "    dense_readiness: str\n\n"
+            "class CatalogEmbedderSummaryV1:\n"
+            "    runtime_available: bool\n"
+            "    runtime_unavailability_reason: str\n"
+            "    profile_configured: bool\n"
+            "    profile_name: str | None\n"
+            "    profile_revision: str | None\n"
+            "    dimension: int | None\n"
+            "    quant_mode: str | None\n\n"
+            "class CatalogNamespaceCountsV1:\n"
+            "    nodes: int\n"
+            "    edges: int\n"
+            "    operational_state_entries: int\n"
+            "    operational_mutation_entries: int\n"
+            "    nodes_exact: bool\n"
+            "    edges_exact: bool\n"
+            "    operational_state_exact: bool\n"
+            "    operational_mutations_exact: bool\n\n"
+            "class CatalogV1:\n"
+            "    schema_version: int\n"
+            "    db_schema_version: int\n"
+            "    exact: bool\n"
+            "    time_capped: bool\n"
+            "    collections_complete: bool\n"
+            "    projections_complete: bool\n"
+            "    kinds_complete: bool\n"
+            "    edge_kinds_complete: bool\n"
+            "    property_keys_complete: bool\n"
+            "    operational_groups_complete: bool\n"
+            "    bounds: CatalogBoundsV1\n"
+            "    kinds: list[CatalogKindCountV1]\n"
+            "    edge_kinds: list[CatalogKindCountV1]\n"
+            "    property_keys: list[CatalogPropertyKeyV1]\n"
+            "    operational_collections: list[CatalogCollectionEntryV1]\n"
+            "    projections: list[CatalogProjectionEntryV1]\n"
+            "    embedder: CatalogEmbedderSummaryV1\n"
+            "    namespace_counts: CatalogNamespaceCountsV1\n",
+            "class VisibilityStateV1:\n"
+            "    schema_version: int\n"
+            "    database_id: str\n"
+            "    generation: int\n"
+            "    nonce: str\n"
+            "    canonical_write_boundary: int\n"
+            "    projection_cursor: int\n",
+        ),
+        (
+            "def read_visibility_state(engine: Engine) -> VisibilityStateV1: ...\n"
+            "def read_catalog(engine: Engine) -> CatalogV1: ...\n",
+            "def read_visibility_state(engine: Engine) -> VisibilityStateV1: ...\n",
+        ),
+    )
+    for approved_stub, old_stub in slice40_s40_catalog_and_f3_deltas:
+        assert stub.count(approved_stub) == 1
+        stub = stub.replace(approved_stub, old_stub, 1)
+    assert stub.count("        property_predicates: list[Any] | None = ...,") == 4
+    stub = stub.replace(
+        "        property_predicates: list[Any] | None = ...,",
+        "        property_predicates: list[tuple[str, str, Any]] | None = ...,",
+    )
+    assert stub.count("        graph_edge_predicates: list[Any] | None = ...,") == 3
+    stub = stub.replace(
+        "        graph_edge_predicates: list[Any] | None = ...,",
+        "        graph_edge_predicates: list[tuple[str, str, Any]] | None = ...,",
+    )
     # Exact seq-429-approved private bridge delta; historical stub digest stays frozen.
     evidence_pack_stub = '\n\ndef _pack_evidence_json(request: str) -> str:\n    """Closed private transport of the stateless exact-source helper."""\n    ...\n\n\ndef _map_ce_winner_to_evidence_json(request: str) -> str:\n    """Closed private transport of the verified CE-source mapper."""\n    ...\n'
     assert stub.endswith(evidence_pack_stub)

@@ -13,7 +13,7 @@ import {
   decodeNativeProperties,
   parseLosslessJson,
   type PropertyMap,
-  type PropertyPredicate,
+  type PropertyPredicateExpr,
 } from "./properties.js";
 import { evidencePointerSegment, validateFfiString } from "./validation.js";
 import {
@@ -121,7 +121,7 @@ export interface EvidenceSearchRequestV1 {
   graphSeed?: GraphSeedMode;
   graphSeedK?: number;
   graphEdgeKinds?: readonly string[];
-  graphEdgePredicates?: readonly PropertyPredicate[];
+  graphEdgePredicates?: readonly PropertyPredicateExpr[];
   hints?: boolean;
   ceObservations?: boolean;
   ceWindows?: CeWindowOptions;
@@ -330,49 +330,120 @@ function isValidPredicateString(value: unknown, allowEmpty: boolean): value is s
   return true;
 }
 
+function classifyPredicateScalar(
+  predVal: unknown,
+  path: string,
+  failInvalid: (path: string) => never,
+): "bool" | "int" | "float" | "string" {
+  if (typeof predVal === "boolean") {
+    return "bool";
+  }
+  if (typeof predVal === "number") {
+    if (!Number.isFinite(predVal)) {
+      failInvalid(path);
+    }
+    if (Object.is(predVal, -0)) {
+      return "float";
+    }
+    return Number.isSafeInteger(predVal) ? "int" : "float";
+  }
+  if (typeof predVal === "bigint") {
+    if (predVal < I64_MIN_BIGINT || predVal > I64_MAX_BIGINT) {
+      failInvalid(path);
+    }
+    return "int";
+  }
+  if (typeof predVal === "string") {
+    if (!isValidPredicateString(predVal, true)) {
+      failInvalid(path);
+    }
+    return "string";
+  }
+  failInvalid(path);
+}
+
 function validateFrozenPropertyPredicates(
   value: unknown,
   basePath: string,
-  checkEntryKeys: (entry: Record<string, unknown>, path: string) => void,
+  checkEntryKeys: (entry: Record<string, unknown>, allowed: readonly string[], path: string) => void,
   failInvalid: (path: string) => never,
 ): void {
   if (value === undefined) return;
   if (!Array.isArray(value) || value.length > 64) {
     failInvalid(basePath);
   }
-  value.forEach((item, index) => {
-    const itemPath = `${basePath}/${index}`;
+  const budget = { terms: 0, binds: 0 };
+  const walk = (item: unknown, itemPath: string, depth: number): void => {
     if (typeof item !== "object" || item === null || Array.isArray(item)) {
       failInvalid(itemPath);
     }
     const entry = item as Record<string, unknown>;
-    checkEntryKeys(entry, itemPath);
+    if (typeof entry.op !== "string") {
+      failInvalid(`${itemPath}/op`);
+    }
+    if (entry.op === "in") {
+      checkEntryKeys(entry, ["key", "op", "values"], itemPath);
+      budget.terms += 1;
+      if (budget.terms > 64) {
+        failInvalid(itemPath);
+      }
+      if (!isValidPredicateString(entry.key, false)) {
+        failInvalid(`${itemPath}/key`);
+      }
+      if (!Array.isArray(entry.values) || entry.values.length === 0 || entry.values.length > 64) {
+        failInvalid(`${itemPath}/values`);
+      }
+      let firstTag: string | undefined;
+      entry.values.forEach((v, vIdx) => {
+        const tag = classifyPredicateScalar(v, `${itemPath}/values/${vIdx}`, failInvalid);
+        if (firstTag === undefined) {
+          firstTag = tag;
+        } else if (tag !== firstTag) {
+          failInvalid(`${itemPath}/values/${vIdx}`);
+        }
+      });
+      budget.binds += entry.values.length;
+      if (budget.binds > 512) {
+        failInvalid(`${itemPath}/values`);
+      }
+      return;
+    }
+    if (entry.op === "and" || entry.op === "or") {
+      checkEntryKeys(entry, ["op", "predicates"], itemPath);
+      if (depth >= 2) {
+        failInvalid(itemPath);
+      }
+      if (
+        !Array.isArray(entry.predicates) ||
+        entry.predicates.length === 0 ||
+        entry.predicates.length > 8
+      ) {
+        failInvalid(`${itemPath}/predicates`);
+      }
+      entry.predicates.forEach((child, cIdx) => {
+        walk(child, `${itemPath}/predicates/${cIdx}`, depth + 1);
+      });
+      return;
+    }
+    if (!VALID_PROPERTY_PREDICATE_OPS.has(entry.op)) {
+      failInvalid(`${itemPath}/op`);
+    }
+    checkEntryKeys(entry, ["key", "op", "value"], itemPath);
+    budget.terms += 1;
+    budget.binds += 1;
+    if (budget.terms > 64 || budget.binds > 512) {
+      failInvalid(itemPath);
+    }
     if (!isValidPredicateString(entry.key, false)) {
       failInvalid(`${itemPath}/key`);
     }
-    if (typeof entry.op !== "string" || !VALID_PROPERTY_PREDICATE_OPS.has(entry.op)) {
+    const tag = classifyPredicateScalar(entry.value, `${itemPath}/value`, failInvalid);
+    if (tag === "bool" && ORDER_PROPERTY_PREDICATE_OPS.has(entry.op)) {
       failInvalid(`${itemPath}/op`);
     }
-    const predVal = entry.value;
-    if (typeof predVal === "boolean") {
-      if (ORDER_PROPERTY_PREDICATE_OPS.has(entry.op)) {
-        failInvalid(`${itemPath}/op`);
-      }
-    } else if (typeof predVal === "number") {
-      if (!Number.isFinite(predVal)) {
-        failInvalid(`${itemPath}/value`);
-      }
-    } else if (typeof predVal === "bigint") {
-      if (predVal < I64_MIN_BIGINT || predVal > I64_MAX_BIGINT) {
-        failInvalid(`${itemPath}/value`);
-      }
-    } else if (typeof predVal === "string") {
-      if (!isValidPredicateString(predVal, true)) {
-        failInvalid(`${itemPath}/value`);
-      }
-    } else {
-      failInvalid(`${itemPath}/value`);
-    }
+  };
+  value.forEach((item, index) => {
+    walk(item, `${basePath}/${index}`, 0);
   });
 }
 
@@ -410,7 +481,7 @@ export function validateEvidenceFrozenContext(context: FrozenReadContextV1): voi
   validateFrozenPropertyPredicates(
     context.context.eligibility.propertyPredicates,
     "/context/context/eligibility/propertyPredicates",
-    (entry, path) => assertKnownEvidenceKeys(entry, ["key", "op", "value"], path),
+    (entry, allowed, path) => assertKnownEvidenceKeys(entry, allowed, path),
     () => evidenceRequestError("evidence_unavailable", "/evidenceRef"),
   );
 }
@@ -524,7 +595,7 @@ export function validateFrozenTraceContext(value: unknown): FrozenReadContextV1 
   validateFrozenPropertyPredicates(
     eligibility.propertyPredicates,
     "/context/context/eligibility/propertyPredicates",
-    (entry, path) => validateFrozenTraceKeys(entry, ["key", "op", "value"], path),
+    (entry, allowed, path) => validateFrozenTraceKeys(entry, allowed, path),
     (path) => frozenTraceRequestError("context_invalid", path),
   );
   return value as FrozenReadContextV1;

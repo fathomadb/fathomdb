@@ -1,7 +1,7 @@
 ---
 title: MCP Tools, Envelope & Field Census (fathomdb-mcp)
-date: 2026-12-19
-target_release: 0.8.38
+date: 2026-12-23
+target_release: 0.8.39
 desc: Common tool arguments, compact text grammar, serialized field census, hints vocabulary, and all 7 read + 2 opt-in write tool schemas for fathomdb-mcp
 blast_radius: src/rust/crates/fathomdb-mcp/**; dev/interfaces/mcp.md; docs/reference/mcp.md
 status: locked
@@ -38,7 +38,7 @@ exact UTF-8 bytes.
 | --- | --- |
 | `list_stores` | `stores: N default=<JSON string or null>`, then `q open=<bool> readiness=<word>[ default]` rows + hints. |
 | `use_store` | `default store: q`. |
-| `orient` | `orient store=q epoch=N validity_instant=N tokens=U/M[ cut]`, projection/readiness rows, `not_in_this_release=j`, `coverage: j`. |
+| `orient` | `orient store=q epoch=N validity_instant=N tokens=U/M[ cut]`, projection/readiness rows, `kinds: j`, `counts: j`, `not_in_this_release=j`, `coverage: j`. |
 | `search` | `search store=q epoch=N validity_instant=N mode=<word> hits=N completeness=<word> [kind=q] [continuation=c] [continuation_exact=false] response_id=r tokens=U/M[ cut]`. |
 | search hit | `q arm=<word> score=<x.xxx> [ce=<x.xxx>] [anchor=<word>] [cut] [kind=q] [src=q] [hl=a-b,…] [scored_bytes=N] \| <snippet>` (whole anchor omitted; empty highlights `hl=[]`). |
 | explanations | Indented (2 spaces) `explain: j` after hit (per-hit JSON); `explanation: j` once for trace or unavailable status. |
@@ -71,7 +71,8 @@ path below in structured mode (`ref` = serde name of reference fields):
 | Group | Exact fields | Compact classification |
 | --- | --- | --- |
 | Envelope | `store`, `epoch`, `validity_instant`; `state.{status,database_id,generation,nonce,canonical_write_boundary,projection_cursor,drift}`; `degradation[].{arm,reason}`; `budget.{max_tokens,used_tokens,cut}` | Header (`state=j`), degradation lines, tokens/cut |
-| Unavailable | optional `verdict`; `orient` `kinds.status`/`counts.status`; `not_in_this_release[]` | `verdict` omitted; orient lists `["verdict","kinds","counts"]` |
+| Unavailable | optional `verdict`; `not_in_this_release[]` | `verdict` omitted; orient lists `["verdict"]` |
+| `orient` catalog | `kinds.{status,exact,time_capped,items[].{kind,name_complete,count,exact}}`; `counts.{status,exact,nodes,edges,operational_state_entries,operational_mutation_entries,nodes_exact,edges_exact,operational_state_exact,operational_mutations_exact}` | Compact `kinds: j` and `counts: j` lines (`status` in `available \| partial`) |
 | `list_stores` / `use_store` | `default_store`, `stores[].{name,open,readiness,default}`; `store` | Quoted rows / selected store |
 | `orient` projections | `projections[].{entity_class,name,roles[],fts,vector}`; `projection_status.projections[].{entity_class,name,dense_readiness}` | Joined by `(entity_class, name)` |
 | `orient` readiness | `embedding_readiness.{state,usable_embedder,pending_count,affected_kinds[]}`; `projection_status.{runtime_embedder_available,runtime_unavailability_reason,vector_unsupported_kinds[]}` | Explicit lines; JSON arrays |
@@ -113,8 +114,12 @@ Closed enums: `action` (`fetch | search | none`), `mode` (`text | hybrid`),
 3. **`orient(store?)`:** Returns `projections` and `projection_status` keyed by
    `(entity_class, name)`, `embedding_readiness`, top-level `vector_coverage`
    (`stored_mapped_spans`, exact unreduced rational shares or `unavailable` with
-   `cache_cold | state_changed`), `not_in_this_release: ["verdict","kinds","counts"]`,
-   and placeholder `kinds`/`counts` (`status: "unavailable"`).
+   `cache_cold | state_changed`), live `read.catalog()`-backed `kinds`
+   (`status: "available" | "partial"`, `exact`, `time_capped`, bounded `items[]`
+   with `kind`, `name_complete`, `count`, `exact`) and `counts`
+   (`status: "available" | "partial"`, `exact`, `nodes`, `edges`,
+   `operational_state_entries`, `operational_mutation_entries`, plus per-table
+   `*_exact` booleans), and `not_in_this_release: ["verdict"]`.
 4. **`search(...)`:** Args: `query` (required non-empty), `mode`
    (`text | hybrid`; defaults to operator `search_mode`, or `hybrid` when
    `query_vector` is supplied even if `use_default_embedder: false`), `kind`,
@@ -220,3 +225,10 @@ may shorten both canonical body and evidence text to its envelope, so it cannot
 serve as exact helper input. SDK callers resolve evidence under the desired
 frozen authority and package locally. MCP refusal/continuation contracts remain
 unchanged.
+
+## `F3` `property_predicates` exclusion (0.8.39)
+
+Per [`ADR-0.8.39 #111`](../adr/ADR-0.8.39-f3-property-predicate-in-and-bounded-or.md)
+(`seq-456` §4.4), `fathomdb-mcp` `search` and `expand` intentionally do **not**
+expose `property_predicates` (including `in`, `and`, or `or`) in `0.8.39` and
+continue rejecting `property_predicates` with `invalid_request/unknown_argument`.

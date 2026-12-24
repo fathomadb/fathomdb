@@ -132,15 +132,68 @@ impl PropertyComparisonOp {
     }
 }
 
-/// Closed typed property predicate evaluated over inline or indexed properties.
+/// Maximum raw item count in one [`PropertyPredicate::In`] list (checked before dedup).
+pub const MAX_IN_LIST_CARDINALITY: usize = 64;
+/// Maximum boolean group nesting depth (top-level implicit AND = depth `0`).
+pub const MAX_PREDICATE_DEPTH: usize = 2;
+/// Maximum raw branch count per [`PropertyPredicate::Or`] group (checked before dedup).
+pub const MAX_OR_BRANCHES: usize = 8;
+/// Maximum raw branch count per [`PropertyPredicate::And`] or [`PropertyPredicate::Or`] group.
+pub const MAX_GROUP_BRANCHES: usize = 8;
+/// Maximum total leaf (`Compare` + `In`) predicate terms across one expression tree.
+pub const MAX_TOTAL_PREDICATE_TERMS: usize = 64;
+/// Maximum total raw scalar bind values summed across all leaf terms in one expression.
+pub const MAX_TOTAL_PREDICATE_BIND_VALUES: usize = 512;
+
+/// Closed typed property predicate evaluated over inline or indexed properties (`F3`, `ADR-0.8.39 #111`).
 #[derive(Clone, Debug, PartialEq)]
-pub struct PropertyPredicate {
-    /// Property key name to evaluate.
-    pub key: String,
-    /// Comparison operator to apply.
-    pub op: PropertyComparisonOp,
-    /// Scalar reference value to compare against.
-    pub value: PropertyValue,
+pub enum PropertyPredicate {
+    /// Scalar comparison leaf (`eq | ne | lt | lte | gt | gte`).
+    Compare {
+        /// Property key name to evaluate.
+        key: String,
+        /// Comparison operator to apply.
+        op: PropertyComparisonOp,
+        /// Scalar reference value to compare against.
+        value: PropertyValue,
+    },
+    /// Closed non-empty homogeneous scalar membership test (`in`).
+    In {
+        /// Property key name to evaluate.
+        key: String,
+        /// Homogeneous scalar membership list (`1..=64` raw items).
+        values: Vec<PropertyValue>,
+    },
+    /// Bounded conjunctive sub-group (`and`, `1..=8` branches).
+    And(Vec<PropertyPredicate>),
+    /// Bounded disjunctive group (`or`, `1..=8` branches).
+    Or(Vec<PropertyPredicate>),
+}
+
+impl PropertyPredicate {
+    /// Construct a scalar comparison leaf predicate.
+    #[must_use]
+    pub fn compare(key: impl Into<String>, op: PropertyComparisonOp, value: PropertyValue) -> Self {
+        Self::Compare { key: key.into(), op, value }
+    }
+
+    /// Construct a homogeneous scalar `in` membership predicate.
+    #[must_use]
+    pub fn in_list(key: impl Into<String>, values: Vec<PropertyValue>) -> Self {
+        Self::In { key: key.into(), values }
+    }
+
+    /// Construct a bounded conjunctive (`and`) predicate group.
+    #[must_use]
+    pub fn and(predicates: Vec<PropertyPredicate>) -> Self {
+        Self::And(predicates)
+    }
+
+    /// Construct a bounded disjunctive (`or`) predicate group.
+    #[must_use]
+    pub fn or(predicates: Vec<PropertyPredicate>) -> Self {
+        Self::Or(predicates)
+    }
 }
 
 /// Registered operational-collection schema and retention metadata.
@@ -321,63 +374,329 @@ pub(crate) fn decode_properties_row_col(
     })
 }
 
-/// Field within a [`PropertyPredicate`] that failed validation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PropertyPredicateInvalidField {
-    Key,
-    Op,
-    Value,
+/// Detailed validation error for a [`PropertyPredicate`] tree, carrying an
+/// RFC 6901 relative path suffix (e.g. `"/0/values/2"`, `"/0/predicates"`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PropertyPredicateValidationError {
+    pub(crate) path_suffix: String,
+    pub(crate) reason: &'static str,
 }
 
-/// Validate a [`PropertyPredicate`] and report which field failed validation.
-pub(crate) fn validate_property_predicate_detailed(
-    pred: &PropertyPredicate,
-) -> Result<(), (PropertyPredicateInvalidField, &'static str)> {
-    if !is_valid_property_key(&pred.key) {
-        return Err((
-            PropertyPredicateInvalidField::Key,
-            "property predicate key must be non-empty and must not contain NUL or \\x1e",
-        ));
+fn value_variant_tag(value: &PropertyValue) -> u8 {
+    match value {
+        PropertyValue::String(_) => 1,
+        PropertyValue::Int(_) => 2,
+        PropertyValue::Float(_) => 3,
+        PropertyValue::Bool(_) => 4,
     }
-    match &pred.value {
+}
+
+fn validate_scalar_value(value: &PropertyValue) -> Result<(), &'static str> {
+    match value {
         PropertyValue::String(s) if !is_valid_property_string(s) => {
-            return Err((
-                PropertyPredicateInvalidField::Value,
-                "property predicate string value must not contain NUL or \\x1e",
-            ));
+            Err("property predicate string value must not contain NUL or \\x1e")
         }
         PropertyValue::Float(f) if !f.is_finite() => {
-            return Err((
-                PropertyPredicateInvalidField::Value,
-                "property predicate float value must be finite",
-            ));
-        }
-        PropertyValue::Bool(_)
-            if matches!(
-                pred.op,
-                PropertyComparisonOp::Lt
-                    | PropertyComparisonOp::Lte
-                    | PropertyComparisonOp::Gt
-                    | PropertyComparisonOp::Gte
-            ) =>
-        {
-            return Err((
-                PropertyPredicateInvalidField::Op,
-                "ordering operators (lt, lte, gt, gte) are invalid for boolean properties",
-            ));
+            Err("property predicate float value must be finite")
         }
         PropertyValue::String(_)
         | PropertyValue::Int(_)
         | PropertyValue::Float(_)
-        | PropertyValue::Bool(_) => {}
+        | PropertyValue::Bool(_) => Ok(()),
+    }
+}
+
+fn validate_predicate_node_recursive(
+    pred: &PropertyPredicate,
+    depth: usize,
+    path: &str,
+    total_terms: &mut usize,
+    total_binds: &mut usize,
+) -> Result<(), PropertyPredicateValidationError> {
+    match pred {
+        PropertyPredicate::Compare { key, op, value } => {
+            *total_terms += 1;
+            if *total_terms > MAX_TOTAL_PREDICATE_TERMS {
+                return Err(PropertyPredicateValidationError {
+                    path_suffix: String::new(),
+                    reason: "property predicate expression exceeds maximum of 64 leaf terms",
+                });
+            }
+            *total_binds += 1;
+            if *total_binds > MAX_TOTAL_PREDICATE_BIND_VALUES {
+                return Err(PropertyPredicateValidationError {
+                    path_suffix: String::new(),
+                    reason: "property predicate expression exceeds maximum of 512 bind values",
+                });
+            }
+            if !is_valid_property_key(key) {
+                return Err(PropertyPredicateValidationError {
+                    path_suffix: format!("{path}/key"),
+                    reason:
+                        "property predicate key must be non-empty and must not contain NUL or \\x1e",
+                });
+            }
+            if let Err(reason) = validate_scalar_value(value) {
+                return Err(PropertyPredicateValidationError {
+                    path_suffix: format!("{path}/value"),
+                    reason,
+                });
+            }
+            if matches!(value, PropertyValue::Bool(_))
+                && matches!(
+                    op,
+                    PropertyComparisonOp::Lt
+                        | PropertyComparisonOp::Lte
+                        | PropertyComparisonOp::Gt
+                        | PropertyComparisonOp::Gte
+                )
+            {
+                return Err(PropertyPredicateValidationError {
+                    path_suffix: format!("{path}/op"),
+                    reason:
+                        "ordering operators (lt, lte, gt, gte) are invalid for boolean properties",
+                });
+            }
+            Ok(())
+        }
+        PropertyPredicate::In { key, values } => {
+            *total_terms += 1;
+            if *total_terms > MAX_TOTAL_PREDICATE_TERMS {
+                return Err(PropertyPredicateValidationError {
+                    path_suffix: String::new(),
+                    reason: "property predicate expression exceeds maximum of 64 leaf terms",
+                });
+            }
+            if !is_valid_property_key(key) {
+                return Err(PropertyPredicateValidationError {
+                    path_suffix: format!("{path}/key"),
+                    reason:
+                        "property predicate key must be non-empty and must not contain NUL or \\x1e",
+                });
+            }
+            if values.is_empty() {
+                return Err(PropertyPredicateValidationError {
+                    path_suffix: format!("{path}/values"),
+                    reason: "property `in` predicate values must be non-empty",
+                });
+            }
+            if values.len() > MAX_IN_LIST_CARDINALITY {
+                return Err(PropertyPredicateValidationError {
+                    path_suffix: format!("{path}/values"),
+                    reason: "property `in` predicate exceeds maximum cardinality of 64 items",
+                });
+            }
+            *total_binds += values.len();
+            if *total_binds > MAX_TOTAL_PREDICATE_BIND_VALUES {
+                return Err(PropertyPredicateValidationError {
+                    path_suffix: String::new(),
+                    reason: "property predicate expression exceeds maximum of 512 bind values",
+                });
+            }
+            let first_tag = value_variant_tag(&values[0]);
+            for (idx, val) in values.iter().enumerate() {
+                if value_variant_tag(val) != first_tag {
+                    return Err(PropertyPredicateValidationError {
+                        path_suffix: format!("{path}/values/{idx}"),
+                        reason: "property `in` predicate values must be homogeneous scalar types",
+                    });
+                }
+                if let Err(reason) = validate_scalar_value(val) {
+                    return Err(PropertyPredicateValidationError {
+                        path_suffix: format!("{path}/values/{idx}"),
+                        reason,
+                    });
+                }
+            }
+            Ok(())
+        }
+        PropertyPredicate::And(children) | PropertyPredicate::Or(children) => {
+            let next_depth = depth + 1;
+            if next_depth > MAX_PREDICATE_DEPTH {
+                return Err(PropertyPredicateValidationError {
+                    path_suffix: path.to_string(),
+                    reason: "property predicate group exceeds maximum nesting depth of 2",
+                });
+            }
+            if children.is_empty() {
+                return Err(PropertyPredicateValidationError {
+                    path_suffix: format!("{path}/predicates"),
+                    reason: "property predicate boolean group must be non-empty",
+                });
+            }
+            let max_branches = match pred {
+                PropertyPredicate::Or(_) => MAX_OR_BRANCHES,
+                _ => MAX_GROUP_BRANCHES,
+            };
+            if children.len() > max_branches {
+                return Err(PropertyPredicateValidationError {
+                    path_suffix: format!("{path}/predicates"),
+                    reason: "property predicate boolean group exceeds maximum of 8 branches",
+                });
+            }
+            for (idx, child) in children.iter().enumerate() {
+                let child_path = format!("{path}/predicates/{idx}");
+                validate_predicate_node_recursive(
+                    child,
+                    next_depth,
+                    &child_path,
+                    total_terms,
+                    total_binds,
+                )?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Validate a top-level slice of [`PropertyPredicate`] expressions (implicit AND at depth `0`),
+/// reporting an RFC 6901 path suffix relative to the list container.
+pub(crate) fn validate_property_predicate_tree_detailed(
+    predicates: &[PropertyPredicate],
+) -> Result<(), PropertyPredicateValidationError> {
+    let mut total_terms = 0_usize;
+    let mut total_binds = 0_usize;
+    for (idx, pred) in predicates.iter().enumerate() {
+        let path = format!("/{idx}");
+        validate_predicate_node_recursive(pred, 0, &path, &mut total_terms, &mut total_binds)?;
     }
     Ok(())
 }
 
-/// Validate a [`PropertyPredicate`] for query-time evaluation.
+/// Validate a top-level slice of [`PropertyPredicate`] expressions for query-time evaluation.
+pub(crate) fn validate_property_predicate_tree(
+    predicates: &[PropertyPredicate],
+) -> Result<(), EngineError> {
+    validate_property_predicate_tree_detailed(predicates)
+        .map_err(|err| EngineError::InvalidFilter { reason: err.reason.to_string() })
+}
+
+/// Validate a single [`PropertyPredicate`] for query-time evaluation.
+#[cfg(test)]
 pub(crate) fn validate_property_predicate(pred: &PropertyPredicate) -> Result<(), EngineError> {
-    validate_property_predicate_detailed(pred)
-        .map_err(|(_, reason)| EngineError::InvalidFilter { reason: reason.to_string() })
+    validate_property_predicate_tree(std::slice::from_ref(pred))
+}
+
+/// Collect every leaf property key referenced anywhere in `pred`.
+pub(crate) fn collect_property_predicate_keys<'a>(
+    pred: &'a PropertyPredicate,
+    out: &mut Vec<&'a str>,
+) {
+    match pred {
+        PropertyPredicate::Compare { key, .. } | PropertyPredicate::In { key, .. } => {
+            out.push(key.as_str());
+        }
+        PropertyPredicate::And(children) | PropertyPredicate::Or(children) => {
+            for child in children {
+                collect_property_predicate_keys(child, out);
+            }
+        }
+    }
+}
+
+/// Return `true` iff every predicate in `predicates` is a top-level `Compare` leaf.
+pub(crate) fn is_compare_only(predicates: &[PropertyPredicate]) -> bool {
+    predicates.iter().all(|pred| matches!(pred, PropertyPredicate::Compare { .. }))
+}
+
+/// Canonicalize a homogeneous `In` value list: normalize `-0.0 -> +0.0`, sort
+/// canonically, and deduplicate equal canonical values.
+pub(crate) fn canonicalize_in_values(values: &[PropertyValue]) -> Vec<PropertyValue> {
+    let mut out: Vec<PropertyValue> = values
+        .iter()
+        .map(|v| match v {
+            PropertyValue::Float(f) => {
+                PropertyValue::Float(normalize_finite_f64(*f).unwrap_or(0.0))
+            }
+            other => other.clone(),
+        })
+        .collect();
+    out.sort_by(|a, b| match (a, b) {
+        (PropertyValue::String(x), PropertyValue::String(y)) => x.as_bytes().cmp(y.as_bytes()),
+        (PropertyValue::Int(x), PropertyValue::Int(y)) => x.cmp(y),
+        (PropertyValue::Float(x), PropertyValue::Float(y)) => x.total_cmp(y),
+        (PropertyValue::Bool(x), PropertyValue::Bool(y)) => x.cmp(y),
+        _ => value_variant_tag(a).cmp(&value_variant_tag(b)),
+    });
+    out.dedup_by(|a, b| match (a, b) {
+        (PropertyValue::String(x), PropertyValue::String(y)) => x == y,
+        (PropertyValue::Int(x), PropertyValue::Int(y)) => x == y,
+        (PropertyValue::Float(x), PropertyValue::Float(y)) => x.to_bits() == y.to_bits(),
+        (PropertyValue::Bool(x), PropertyValue::Bool(y)) => x == y,
+        _ => false,
+    });
+    out
+}
+
+fn encode_scalar_payload_v2(value: &PropertyValue, out: &mut Vec<u8>) {
+    match value {
+        PropertyValue::String(s) => crate::frozen_read::encode_string(out, s),
+        PropertyValue::Int(i) => out.extend_from_slice(&i.to_le_bytes()),
+        PropertyValue::Float(f) => {
+            let norm = normalize_finite_f64(*f).unwrap_or(0.0);
+            out.extend_from_slice(&norm.to_bits().to_le_bytes());
+        }
+        PropertyValue::Bool(b) => out.push(u8::from(*b)),
+    }
+}
+
+/// Canonical prefix-free `v2` binary encoding for one [`PropertyPredicate`] node
+/// (`0x50 0x02` frozen-context framing and `fdbgev1.` tag `4`).
+pub(crate) fn encode_predicate_node_v2(node: &PropertyPredicate, out: &mut Vec<u8>) {
+    match node {
+        PropertyPredicate::Compare { key, op, value } => {
+            out.push(0x01);
+            crate::frozen_read::encode_string(out, key);
+            out.push(match op {
+                PropertyComparisonOp::Eq => 1,
+                PropertyComparisonOp::Ne => 2,
+                PropertyComparisonOp::Lt => 3,
+                PropertyComparisonOp::Lte => 4,
+                PropertyComparisonOp::Gt => 5,
+                PropertyComparisonOp::Gte => 6,
+            });
+            out.push(value_variant_tag(value));
+            encode_scalar_payload_v2(value, out);
+        }
+        PropertyPredicate::In { key, values } => {
+            out.push(0x02);
+            crate::frozen_read::encode_string(out, key);
+            let canon = canonicalize_in_values(values);
+            let tag = canon.first().map(value_variant_tag).unwrap_or(0);
+            out.push(tag);
+            crate::frozen_read::encode_u32(out, u32::try_from(canon.len()).unwrap_or(u32::MAX));
+            for val in &canon {
+                encode_scalar_payload_v2(val, out);
+            }
+        }
+        PropertyPredicate::And(children) => {
+            out.push(0x03);
+            encode_predicate_list_v2(children, out);
+        }
+        PropertyPredicate::Or(children) => {
+            out.push(0x04);
+            encode_predicate_list_v2(children, out);
+        }
+    }
+}
+
+/// Encode a slice of sibling [`PropertyPredicate`] nodes canonically: sort by
+/// encoded bytes and deduplicate identical siblings before emitting length + bytes.
+pub(crate) fn encode_predicate_list_v2(predicates: &[PropertyPredicate], out: &mut Vec<u8>) {
+    let mut encoded: Vec<Vec<u8>> = predicates
+        .iter()
+        .map(|node| {
+            let mut buf = Vec::new();
+            encode_predicate_node_v2(node, &mut buf);
+            buf
+        })
+        .collect();
+    encoded.sort();
+    encoded.dedup();
+    crate::frozen_read::encode_u32(out, u32::try_from(encoded.len()).unwrap_or(u32::MAX));
+    for item in encoded {
+        out.extend_from_slice(&item);
+    }
 }
 
 fn apply_ordering(ord: Ordering, op: PropertyComparisonOp) -> bool {
@@ -463,7 +782,23 @@ pub(crate) fn eval_property_predicate(
     props: Option<&PropertyMap>,
     pred: &PropertyPredicate,
 ) -> bool {
-    eval_property_value(props.and_then(|map| map.get(&pred.key)), pred.op, &pred.value)
+    match pred {
+        PropertyPredicate::Compare { key, op, value } => {
+            eval_property_value(props.and_then(|map| map.get(key)), *op, value)
+        }
+        PropertyPredicate::In { key, values } => {
+            let Some(lhs) = props.and_then(|map| map.get(key)) else {
+                return false;
+            };
+            values.iter().any(|rhs| eval_property_value(Some(lhs), PropertyComparisonOp::Eq, rhs))
+        }
+        PropertyPredicate::And(children) => {
+            !children.is_empty() && children.iter().all(|c| eval_property_predicate(props, c))
+        }
+        PropertyPredicate::Or(children) => {
+            children.iter().any(|c| eval_property_predicate(props, c))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -657,57 +992,57 @@ mod tests {
     #[test]
     fn validate_property_predicate_rules() {
         for bad in [
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::Int(1),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "k\0".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::Int(1),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "k\x1e".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::Int(1),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "k".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::String("v\0".into()),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "k".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::String("v\x1e".into()),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "k".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::Float(f64::NAN),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "k".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::Float(f64::INFINITY),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "k".into(),
                 op: PropertyComparisonOp::Lt,
                 value: PropertyValue::Bool(true),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "k".into(),
                 op: PropertyComparisonOp::Lte,
                 value: PropertyValue::Bool(false),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "k".into(),
                 op: PropertyComparisonOp::Gt,
                 value: PropertyValue::Bool(true),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "k".into(),
                 op: PropertyComparisonOp::Gte,
                 value: PropertyValue::Bool(false),
@@ -721,7 +1056,7 @@ mod tests {
 
         for op in [PropertyComparisonOp::Eq, PropertyComparisonOp::Ne] {
             assert_eq!(
-                validate_property_predicate(&PropertyPredicate {
+                validate_property_predicate(&PropertyPredicate::Compare {
                     key: "flag".into(),
                     op,
                     value: PropertyValue::Bool(true),
@@ -746,8 +1081,11 @@ mod tests {
         let mut props = PropertyMap::new();
         props.insert("present".into(), PropertyValue::Int(10));
         for op in all_ops {
-            let pred =
-                PropertyPredicate { key: "missing".into(), op, value: PropertyValue::Int(10) };
+            let pred = PropertyPredicate::Compare {
+                key: "missing".into(),
+                op,
+                value: PropertyValue::Int(10),
+            };
             assert!(!eval_property_predicate(None, &pred));
             assert!(!eval_property_predicate(Some(&props), &pred));
         }
@@ -766,7 +1104,7 @@ mod tests {
             ("b", PropertyValue::String("true".into())),
         ] {
             for op in all_ops {
-                let pred = PropertyPredicate { key: key.into(), op, value: val.clone() };
+                let pred = PropertyPredicate::Compare { key: key.into(), op, value: val.clone() };
                 assert!(
                     !eval_property_predicate(Some(&props), &pred),
                     "cross-family must be false: {pred:?}"
@@ -777,7 +1115,7 @@ mod tests {
         // Bool Eq / Ne only.
         assert!(eval_property_predicate(
             Some(&props),
-            &PropertyPredicate {
+            &PropertyPredicate::Compare {
                 key: "b".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::Bool(true),
@@ -785,7 +1123,7 @@ mod tests {
         ));
         assert!(eval_property_predicate(
             Some(&props),
-            &PropertyPredicate {
+            &PropertyPredicate::Compare {
                 key: "b".into(),
                 op: PropertyComparisonOp::Ne,
                 value: PropertyValue::Bool(false),
@@ -799,7 +1137,11 @@ mod tests {
         ] {
             assert!(!eval_property_predicate(
                 Some(&props),
-                &PropertyPredicate { key: "b".into(), op, value: PropertyValue::Bool(true) }
+                &PropertyPredicate::Compare {
+                    key: "b".into(),
+                    op,
+                    value: PropertyValue::Bool(true),
+                }
             ));
         }
 
@@ -814,7 +1156,7 @@ mod tests {
 
         assert!(eval_property_predicate(
             Some(&props),
-            &PropertyPredicate {
+            &PropertyPredicate::Compare {
                 key: "big".into(),
                 op: PropertyComparisonOp::Gt,
                 value: PropertyValue::Float(two_53 as f64),
@@ -822,7 +1164,7 @@ mod tests {
         ));
         assert!(eval_property_predicate(
             Some(&props),
-            &PropertyPredicate {
+            &PropertyPredicate::Compare {
                 key: "big".into(),
                 op: PropertyComparisonOp::Ne,
                 value: PropertyValue::Float(two_53 as f64),
@@ -830,7 +1172,7 @@ mod tests {
         ));
         assert!(eval_property_predicate(
             Some(&props),
-            &PropertyPredicate {
+            &PropertyPredicate::Compare {
                 key: "five".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::Float(5.0),
@@ -838,7 +1180,7 @@ mod tests {
         ));
         assert!(eval_property_predicate(
             Some(&props),
-            &PropertyPredicate {
+            &PropertyPredicate::Compare {
                 key: "five_f".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::Int(5),
@@ -846,7 +1188,7 @@ mod tests {
         ));
         assert!(eval_property_predicate(
             Some(&props),
-            &PropertyPredicate {
+            &PropertyPredicate::Compare {
                 key: "five".into(),
                 op: PropertyComparisonOp::Lt,
                 value: PropertyValue::Float(5.1),
@@ -854,7 +1196,7 @@ mod tests {
         ));
         assert!(eval_property_predicate(
             Some(&props),
-            &PropertyPredicate {
+            &PropertyPredicate::Compare {
                 key: "zero_f".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::Float(0.0),
@@ -862,7 +1204,7 @@ mod tests {
         ));
         assert!(eval_property_predicate(
             Some(&props),
-            &PropertyPredicate {
+            &PropertyPredicate::Compare {
                 key: "zero_f".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::Int(0),
@@ -871,7 +1213,7 @@ mod tests {
         // `i64::MAX as f64` rounds up to 2^63 > i64::MAX.
         assert!(eval_property_predicate(
             Some(&props),
-            &PropertyPredicate {
+            &PropertyPredicate::Compare {
                 key: "max_i".into(),
                 op: PropertyComparisonOp::Lt,
                 value: PropertyValue::Float(i64::MAX as f64),
@@ -880,7 +1222,7 @@ mod tests {
         // `i64::MIN` is exactly `-2^63`.
         assert!(eval_property_predicate(
             Some(&props),
-            &PropertyPredicate {
+            &PropertyPredicate::Compare {
                 key: "min_i".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::Float(i64::MIN as f64),
@@ -921,11 +1263,11 @@ mod tests {
 
             let eval_if = |op| eval_property_predicate(
                 Some(&props_i),
-                &PropertyPredicate { key: "k".into(), op, value: PropertyValue::Float(f) },
+                &PropertyPredicate::Compare { key: "k".into(), op, value: PropertyValue::Float(f) },
             );
             let eval_fi = |op| eval_property_predicate(
                 Some(&props_f),
-                &PropertyPredicate { key: "k".into(), op, value: PropertyValue::Int(i) },
+                &PropertyPredicate::Compare { key: "k".into(), op, value: PropertyValue::Int(i) },
             );
 
             let eq = eval_if(PropertyComparisonOp::Eq);
@@ -976,10 +1318,10 @@ mod tests {
             let mut map = PropertyMap::new();
             let pred = if in_key {
                 map.insert(bad.clone(), PropertyValue::Int(1));
-                PropertyPredicate { key: bad, op: PropertyComparisonOp::Eq, value: PropertyValue::Int(1) }
+                PropertyPredicate::Compare { key: bad, op: PropertyComparisonOp::Eq, value: PropertyValue::Int(1) }
             } else {
                 map.insert("valid".into(), PropertyValue::String(bad.clone()));
-                PropertyPredicate { key: "valid".into(), op: PropertyComparisonOp::Eq, value: PropertyValue::String(bad) }
+                PropertyPredicate::Compare { key: "valid".into(), op: PropertyComparisonOp::Eq, value: PropertyValue::String(bad) }
             };
             let is_write_validation = matches!(
                 validate_property_map(&map),

@@ -119,10 +119,10 @@ Across cross-SDK V1 JSON objects (`schemaVersion: 1`):
 
 | Token / Object | Bound & wire grammar | Authenticated binding |
 | --- | --- | --- |
-| `FrozenReadContextV1` | `<= 1,024 B` (`492 B` unscoped / `556 B` scoped on Schema `39+`, including Schema `41`); opaque DB-local HMAC token with trailing 34 B `[0x53, 0x39]` `SurfaceTags` (`op_state_tag`, `node_all_tag`, `projection_readiness_tag`, `edge_kind_tag`) | DB ID, SHA-256 of canonicalized `ScopePolicy` (`fathomdb-scope-policy-v1\x00`), `effectiveValidAt`, `ReadContextV1.eligibility`, `SERVING_DOMAIN_V4` universal digest (`global_struct`, `current_generation`, `scope_destructive`, plus Schema `>= 41` raw `_fathomdb_embedder_profiles` `'default'` state hash), partitioned node/dependency watermarks |
+| `FrozenReadContextV1` | `<= 1,024 B` (`492 B` unscoped / `556 B` scoped on Schema `39+`, including Schema `41`; `468 B` headroom preserved); opaque DB-local HMAC token with trailing 34 B `[0x53, 0x39]` `SurfaceTags` (`op_state_tag`, `node_all_tag`, `projection_readiness_tag`, `edge_kind_tag`) | DB ID, SHA-256 of canonicalized `ScopePolicy` (`fathomdb-scope-policy-v1\x00`), `effectiveValidAt`, `ReadContextV1.eligibility` (`0x50 0x01` simple `Compare` or `0x50 0x02` `F3` `In`/`And`/`Or` digest input), `SERVING_DOMAIN_V4` universal digest (`global_struct`, `current_generation`, `scope_destructive`, plus Schema `>= 41` raw `_fathomdb_embedder_profiles` `'default'` state hash), partitioned node/dependency watermarks |
 | `PageV1.nextCursor` | `<= 2,048 B` opaque cursor (`FDB_PAGE`) | DB ID, operation, selector, frozen-context digest, limit, ordering version, last `writeCursor` |
 | Ranked evidence (`fdbev1.`) | `<= 2,048 B` content-free HMAC token (`FDB_EVIDENCE`); optional `+65 B` raw (`+130` hex chars, worst-case `1,006 B <= 2,048 B`) trailing `0x51 \|\| request_commitment[32] \|\| profile_mean_commitment[32]` when `query_vector` is `Some` (`0` extra bytes when `None`) | DB ID, frozen `context_digest`, artifact revision, provenance, projection origin, retrieval contribution, plus optional `query_vector` request & profile/mean commitments |
-| Graph evidence (`fdbgev1.`) | Exact `704` chars: `fdbgev1.` + `696` lower hex (`nonce[16] \|\| ciphertext[300] \|\| mac[32]`); `payload[7]` = `0` (current) or `1` (`as_of`) | DB ID, frozen context, target + terminal-edge revisions, canonical `edgePredicates`/`targetPredicates`, prefix-free `as_of` tags (`2u8 + u64` / `3u8 + i64`) |
+| Graph evidence (`fdbgev1.`) | Exact `704` chars: `fdbgev1.` + `696` lower hex (`nonce[16] \|\| ciphertext[300] \|\| mac[32]`); `payload[7]` = `0` (current) or `1` (`as_of`) | DB ID, frozen context, target + terminal-edge revisions, canonical `edgePredicates`/`targetPredicates` (tag `1` for `Compare`-only, tag `4` for `F3` `In`/`And`/`Or`), prefix-free `as_of` tags (`2u8 + u64` / `3u8 + i64`) |
 
 - **Partitioned additive stability (`ADR-0.8.32 #103`):** Disjoint-`kind`
   additive writes, `AppendOnlyLog`/`LatestState` writes (against canonical/search/
@@ -222,3 +222,43 @@ frozen-read token, or evidence-reference grammar changes:
 - **Opt-in `QueryTrace` fields:** `QueryTrace` adds optional `timings_ms` /
   `timingsMs` and `graph_frontier` / `graphFrontier` strictly when explained,
   profiled, or sampled.
+
+## `F3` predicate framing (`0x50 0x02` & `fdbgev1.` tag `4`) and `read.catalog` (0.8.39)
+
+[`ADR-0.8.39 #111`](../adr/ADR-0.8.39-f3-property-predicate-in-and-bounded-or.md)
+and [`ADR-0.8.39 #112`](../adr/ADR-0.8.39-governed-read-catalog.md) (`seq-456`)
+make **zero** on-disk schema, `TABLE_MANIFEST` (`40` tables), `SCHEMA_VERSION = 41`,
+or token-size changes:
+
+- **Encode-only `FrozenReadContextV1` `0x50 0x02` context framing:**
+  - Empty `property_predicates` emits nothing; `Compare`-only lists emit the
+    existing **`[0x50, 0x01]`** bytes unchanged (historical context digests
+    remain byte-stable).
+  - Any `In`, `And`, or `Or` node emits **`[0x50, 0x02]`** followed by
+    `u32_le(dedup_sorted_nodes.len())` and lexicographically sorted,
+    deduplicated canonical node encodings (`encode_predicate_node_v2`) using
+    1-byte node tags `0x01..=0x04` first:
+    - `0x01` (`Compare`): `0x01 || encode_string(key) || op_byte(1..=6) || encode_scalar_v2(value)`
+    - `0x02` (`In`): `0x02 || encode_string(key) || val_tag(1..=4) || encode_u32(dedup_sorted.len()) || payloads...`
+    - `0x03` (`And`): `0x03 || encode_u32(dedup_sorted_children.len()) || children...`
+    - `0x04` (`Or`): `0x04 || encode_u32(dedup_sorted_children.len()) || children...`
+    - Scalar tags: `1` = String (`u32 len || utf8`), `2` = Int (`i64 LE`),
+      `3` = Float (normalized `f64` bits LE, `-0.0 -> 0.0`), `4` = Bool
+      (`0u8 | 1u8`).
+  - Raw encoded context stays bounded by `CONTEXT_MAX_BYTES = 64 KiB` and feeds
+    the fixed 32-byte `binding.context_digest`; serialized `FrozenReadContextV1`
+    stays `492 B` unscoped / `556 B` scoped (`468 B` headroom under `1,024 B`).
+    Zero decoder shim exists.
+- **`fdbgev1.` tag `4` canonical bytes:** `Compare`-only `edgePredicates` /
+  `targetPredicates` retain tag **`1`** unchanged; any `In`/`And`/`Or` emits tag
+  **`4`** (disjoint from `1`/`2`/`3`) with canonically sorted/deduplicated
+  `encode_predicate_node_v2` lists for both fields. Wire token length stays
+  exact **`704`** chars.
+- **Graph expand JSON predicate grammar:** Closed discriminator objects:
+  `Compare` (`{"key", "op": "eq"|"ne"|"lt"|"lte"|"gt"|"gte", "value"}`),
+  `In` (`{"key", "op": "in", "values": [scalar, ...]}`),
+  `And` (`{"op": "and", "predicates": [...]}`), and
+  `Or` (`{"op": "or", "predicates": [...]}`). Unknown/mixed keys and bound
+  violations fail closed with nested RFC 6901 `fieldPath`s.
+- **Governed `read.catalog`:** Pure read-only SQLite snapshot over existing
+  Schema `41` tables; adds no on-disk file, table, or wire token format.

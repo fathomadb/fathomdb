@@ -416,7 +416,7 @@ fn ac32_backup_rebuild_04_safe_export_recover_rebuild_and_full_parity() {
 
     let mut filter = SearchFilter::default();
     filter.attributes.push(("region".into(), "north".into()));
-    filter.property_predicates.push(PropertyPredicate {
+    filter.property_predicates.push(PropertyPredicate::Compare {
         key: "priority".into(),
         op: PropertyComparisonOp::Gte,
         value: PropertyValue::Int(10),
@@ -467,7 +467,7 @@ fn ac32_backup_rebuild_04_safe_export_recover_rebuild_and_full_parity() {
         16,
         1_000,
     );
-    g_req.edge_predicates.push(PropertyPredicate {
+    g_req.edge_predicates.push(PropertyPredicate::Compare {
         key: "strength".into(),
         op: PropertyComparisonOp::Gte,
         value: PropertyValue::Float(0.8),

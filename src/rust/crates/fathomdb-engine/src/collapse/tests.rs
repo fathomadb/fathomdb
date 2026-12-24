@@ -336,7 +336,7 @@ fn vector_group_alternatives_survive_hamming_sq8_and_exact_f32_recuts() {
         for preselected in [false, true] {
             let mut filter = crate::SearchFilter::default();
             if preselected {
-                filter.property_predicates.push(crate::PropertyPredicate {
+                filter.property_predicates.push(crate::PropertyPredicate::Compare {
                     key: "gate".into(),
                     op: crate::PropertyComparisonOp::Eq,
                     value: PropertyValue::Int(1),
@@ -582,7 +582,7 @@ fn node_only_property_filter_cannot_borrow_an_unreachable_edge_declaration() {
         }])
         .unwrap();
     let mut filter = crate::SearchFilter::default();
-    filter.property_predicates.push(crate::PropertyPredicate {
+    filter.property_predicates.push(crate::PropertyPredicate::Compare {
         key: "gate".into(),
         op: crate::PropertyComparisonOp::Eq,
         value: PropertyValue::Int(1),
@@ -1499,7 +1499,7 @@ fn grouped_scratch_envelope_is_quantified_and_bounded_under_64kib_across_collect
     // Oversized filter refuses BEFORE SQL construction.
     let mut oversized_filter = SearchFilter::default();
     for i in 0..6 {
-        oversized_filter.property_predicates.push(PropertyPredicate {
+        oversized_filter.property_predicates.push(PropertyPredicate::Compare {
             key: "tag".into(),
             op: PropertyComparisonOp::Eq,
             value: PropertyValue::String(format!("{i:02}-{}", "x".repeat(512))),
@@ -1522,12 +1522,12 @@ fn grouped_scratch_envelope_is_quantified_and_bounded_under_64kib_across_collect
         created_after: Some(1_700_000_000),
         attributes: vec![("tag".into(), "a".repeat(200)), ("parent".into(), "b".repeat(200))],
         property_predicates: vec![
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "tag".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::String("p".repeat(200)),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "parent".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::String("q".repeat(200)),

@@ -2285,17 +2285,17 @@ fn verify_upgraded_rich_store(db: &Path, exp: &EnrichedExpectations, use_custom_
     let big_val = big_attr_value();
     let mut filter_14th_and_big = SearchFilter::default();
     filter_14th_and_big.property_predicates = vec![
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "p11_label".to_string(),
             op: PropertyComparisonOp::Eq,
             value: PropertyValue::String("rich-fourteen-target".to_string()),
         },
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "p12_flag_hi".to_string(),
             op: PropertyComparisonOp::Eq,
             value: PropertyValue::Bool(true),
         },
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "p14_big_payload".to_string(),
             op: PropertyComparisonOp::Eq,
             value: PropertyValue::String(big_val.clone()),
@@ -2358,12 +2358,12 @@ fn verify_upgraded_rich_store(db: &Path, exp: &EnrichedExpectations, use_custom_
 
     let mut filter_nested_num = SearchFilter::default();
     filter_nested_num.property_predicates = vec![
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "p02_region".to_string(),
             op: PropertyComparisonOp::Eq,
             value: PropertyValue::String("us-west-2".to_string()),
         },
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "p03_score".to_string(),
             op: PropertyComparisonOp::Gt,
             value: PropertyValue::Int(50),
@@ -2377,12 +2377,12 @@ fn verify_upgraded_rich_store(db: &Path, exp: &EnrichedExpectations, use_custom_
     let mut filter_tel = SearchFilter::default();
     filter_tel.kind = Some("telemetry_log".to_string());
     filter_tel.property_predicates = vec![
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "p04_ratio".to_string(),
             op: PropertyComparisonOp::Gt,
             value: PropertyValue::Float(3.0),
         },
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "p05_active".to_string(),
             op: PropertyComparisonOp::Eq,
             value: PropertyValue::Bool(false),
@@ -2495,12 +2495,12 @@ fn verify_upgraded_rich_store(db: &Path, exp: &EnrichedExpectations, use_custom_
             beta.set_vector_stage_only_for_test(true);
             let mut beta_filter = SearchFilter::default();
             beta_filter.property_predicates = vec![
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "p11_label".to_string(),
                     op: PropertyComparisonOp::Eq,
                     value: PropertyValue::String("beta-secret".to_string()),
                 },
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "p14_big_payload".to_string(),
                     op: PropertyComparisonOp::Eq,
                     value: PropertyValue::String(big_val),
@@ -2980,12 +2980,12 @@ fn day2_lifecycle_parity_on_upgraded_37_to_41_and_39_to_41_stores() {
         // attributes AND the 72 KiB payload!
         let mut day2_filter = SearchFilter::default();
         day2_filter.property_predicates = vec![
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "p15_day2_tag".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::String("post-upgrade-v41".into()),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: DAY2_HUGE_ATTR.into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::String(huge_day2.clone()),
@@ -3225,12 +3225,12 @@ fn day2_lifecycle_parity_on_upgraded_37_to_41_and_39_to_41_stores() {
         // Verify filtered search on the 16th (>64 KiB) attribute works on the re-imported store!
         let mut imp_filter = SearchFilter::default();
         imp_filter.property_predicates = vec![
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "p15_day2_tag".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::String("post-upgrade-v41-rev2".into()),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: DAY2_HUGE_ATTR.into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::String(huge_day2),

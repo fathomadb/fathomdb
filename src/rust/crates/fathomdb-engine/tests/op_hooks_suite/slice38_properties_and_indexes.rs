@@ -658,7 +658,7 @@ fn slice38_declared_filterable_indexes_vec0_budget_and_lifecycle() {
 
     // Confirm properties overrides json body in search_filtered & canonical_property_values.
     let mut f_body = SearchFilter::default();
-    f_body.property_predicates = vec![PropertyPredicate {
+    f_body.property_predicates = vec![PropertyPredicate::Compare {
         key: "p01".into(),
         op: PropertyComparisonOp::Eq,
         value: PropertyValue::String("from-body-should-lose".into()),
@@ -670,7 +670,7 @@ fn slice38_declared_filterable_indexes_vec0_budget_and_lifecycle() {
     );
 
     let mut f_props = SearchFilter::default();
-    f_props.property_predicates = vec![PropertyPredicate {
+    f_props.property_predicates = vec![PropertyPredicate::Compare {
         key: "p01".into(),
         op: PropertyComparisonOp::Eq,
         value: PropertyValue::String("from-props-wins".into()),
@@ -890,22 +890,22 @@ fn slice38_declared_filterable_indexes_vec0_budget_and_lifecycle() {
 
     // 5. InvalidFilter rejections (undeclared key, edge-only key in node search, Bool ordering).
     let invalid_cases = vec![
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "undeclared_key".into(),
             op: PropertyComparisonOp::Eq,
             value: PropertyValue::Int(1),
         },
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "e_weight".into(),
             op: PropertyComparisonOp::Eq,
             value: PropertyValue::Int(20),
         },
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "p03".into(),
             op: PropertyComparisonOp::Lt,
             value: PropertyValue::Bool(true),
         },
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "p03".into(),
             op: PropertyComparisonOp::Gte,
             value: PropertyValue::Bool(false),
@@ -977,7 +977,7 @@ fn slice38_declared_filterable_indexes_vec0_budget_and_lifecycle() {
 
     // Non-collision on vec0: query p01 == Bool(true) must NOT match distractors with p01 == String("true")!
     let mut sf_bool_vs_str = SearchFilter::default();
-    sf_bool_vs_str.property_predicates = vec![PropertyPredicate {
+    sf_bool_vs_str.property_predicates = vec![PropertyPredicate::Compare {
         key: "p01".into(),
         op: PropertyComparisonOp::Eq,
         value: PropertyValue::Bool(true),
@@ -996,7 +996,7 @@ fn slice38_declared_filterable_indexes_vec0_budget_and_lifecycle() {
     let recall_predicates = vec![
         (
             "slot9",
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "p09".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::String("slot9-exact".into()),
@@ -1004,7 +1004,7 @@ fn slice38_declared_filterable_indexes_vec0_budget_and_lifecycle() {
         ),
         (
             "ne",
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "p02".into(),
                 op: PropertyComparisonOp::Ne,
                 value: PropertyValue::Int(100),
@@ -1012,7 +1012,7 @@ fn slice38_declared_filterable_indexes_vec0_budget_and_lifecycle() {
         ),
         (
             "num_eq_float",
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "p02".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::Float(5.0),
@@ -1020,7 +1020,7 @@ fn slice38_declared_filterable_indexes_vec0_budget_and_lifecycle() {
         ),
         (
             "i64_exact",
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "p10".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::Int((1_i64 << 53) + 1),
@@ -1028,7 +1028,7 @@ fn slice38_declared_filterable_indexes_vec0_budget_and_lifecycle() {
         ),
         (
             "range_lt",
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "p02".into(),
                 op: PropertyComparisonOp::Lt,
                 value: PropertyValue::Int(10),
@@ -1073,7 +1073,7 @@ fn slice38_declared_filterable_indexes_vec0_budget_and_lifecycle() {
     let relaxed_view =
         ReadView { include_superseded: true, include_inactive: true, ..ReadView::default() };
     let mut sf_superseded = SearchFilter::default();
-    sf_superseded.property_predicates = vec![PropertyPredicate {
+    sf_superseded.property_predicates = vec![PropertyPredicate::Compare {
         key: "p01".into(),
         op: PropertyComparisonOp::Eq,
         value: PropertyValue::String("from-props-wins".into()),
@@ -1119,7 +1119,7 @@ fn slice38_declared_filterable_indexes_vec0_budget_and_lifecycle() {
 
     // Inactive check as well
     let mut sf_deleted = SearchFilter::default();
-    sf_deleted.property_predicates = vec![PropertyPredicate {
+    sf_deleted.property_predicates = vec![PropertyPredicate::Compare {
         key: "p09".into(),
         op: PropertyComparisonOp::Eq,
         value: PropertyValue::String("deleted-relaxed".into()),
@@ -1136,7 +1136,7 @@ fn slice38_declared_filterable_indexes_vec0_budget_and_lifecycle() {
 
     // 8. FrozenReadContextV1 binding changes digest when property_predicates changes.
     let mut alt_filter = SearchFilter::default();
-    alt_filter.property_predicates = vec![PropertyPredicate {
+    alt_filter.property_predicates = vec![PropertyPredicate::Compare {
         key: "p09".into(),
         op: PropertyComparisonOp::Eq,
         value: PropertyValue::String("slot9-exact".into()),
@@ -1547,7 +1547,7 @@ fn slice38_frozen_read_rejects_excessive_property_predicates() {
 
     let mut eligibility = SearchFilter::default();
     eligibility.property_predicates = (0..65)
-        .map(|i| PropertyPredicate {
+        .map(|i| PropertyPredicate::Compare {
             key: format!("k{i}"),
             op: PropertyComparisonOp::Eq,
             value: PropertyValue::Int(i),

@@ -842,3 +842,90 @@ fn slice40_pin_c_sdk_ep07_ep01_and_put_latest_state() {
     assert_eq!(read::visibility_state(&reopened).expect("reopened state"), s1);
     reopened.close().expect("close reopened");
 }
+
+#[test]
+fn slice40_sdk_read_catalog_and_f3_predicates() {
+    use fathomdb_sdk::{
+        ProjectionRole, ProjectionSpec, PropertyComparisonOp, PropertyEntityClass, PropertyMap,
+        PropertyPredicate, PropertyValue,
+    };
+    use std::collections::BTreeSet;
+
+    let (_dir, engine) = open_engine();
+    engine
+        .configure_projections(
+            &[ProjectionSpec {
+                name: "tag".into(),
+                roles: BTreeSet::from([ProjectionRole::Filterable]),
+                fts: None,
+                vector: None,
+                source: None,
+                entity_class: PropertyEntityClass::Node,
+            }],
+            &[],
+        )
+        .expect("configure filterable projection");
+
+    let mut p_a = PropertyMap::new();
+    p_a.insert("tag".into(), PropertyValue::String("alpha".into()));
+    let mut p_b = PropertyMap::new();
+    p_b.insert("tag".into(), PropertyValue::String("beta".into()));
+
+    engine
+        .write(&[
+            PreparedWrite::Node {
+                kind: "note".into(),
+                body: "sdk catalog f3 alpha".into(),
+                source_id: SourceId::new("src-s40").unwrap(),
+                logical_id: Some("n-alpha".into()),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: Some(p_a),
+            },
+            PreparedWrite::Node {
+                kind: "note".into(),
+                body: "sdk catalog f3 beta".into(),
+                source_id: SourceId::new("src-s40").unwrap(),
+                logical_id: Some("n-beta".into()),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: Some(p_b),
+            },
+        ])
+        .expect("write nodes");
+
+    let catalog = read::catalog(&engine).expect("read::catalog");
+    assert_eq!(catalog.schema_version, 1);
+    assert!(catalog.exact);
+    assert_eq!(catalog.namespace_counts.nodes, 2);
+    assert_eq!(catalog.kinds.len(), 1);
+    assert_eq!(catalog.kinds[0].kind, "note");
+    assert_eq!(catalog.kinds[0].count, 2);
+
+    let mut filter = SearchFilter::default();
+    filter.property_predicates = vec![PropertyPredicate::or(vec![
+        PropertyPredicate::in_list("tag", vec![PropertyValue::String("alpha".into())]),
+        PropertyPredicate::compare(
+            "tag",
+            PropertyComparisonOp::Eq,
+            PropertyValue::String("beta".into()),
+        ),
+    ])];
+    let mut opts = TextSearchOptions::default();
+    opts.filter = Some(filter);
+    let hits = engine.search_text_only("catalog", opts).expect("F3 search_text_only");
+    assert_eq!(hits.results.len(), 2);
+
+    // Invalid empty `in` fails closed in guard before engine execution.
+    let mut bad_filter = SearchFilter::default();
+    bad_filter.property_predicates = vec![PropertyPredicate::in_list("tag", vec![])];
+    let mut bad_opts = TextSearchOptions::default();
+    bad_opts.filter = Some(bad_filter);
+    assert_eq!(kind_of(engine.search_text_only("catalog", bad_opts)), ErrorKind::InvalidFilter);
+
+    engine.close().expect("close");
+}

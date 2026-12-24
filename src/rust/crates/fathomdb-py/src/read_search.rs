@@ -157,7 +157,17 @@ pub(super) fn py_filter_term_to_rust(term: &Bound<'_, PyAny>) -> PyResult<RustFi
         }
         "status" => Ok(RustFilterTerm::Status(extract_validated_str(&term.get_item("value")?)?)),
         "json" => Ok(RustFilterTerm::Json(py_predicate_to_rust(&term.get_item("predicate")?)?)),
-        "property" => Ok(RustFilterTerm::Property(py_property_predicate_to_rust(term)?)),
+        "property" => {
+            if let Ok(dict) = term.cast::<PyDict>() {
+                if let Some(inner_pred) = dict.get_item("predicate")? {
+                    check_closed_filter_dict_keys(dict, &["term", "predicate"])?;
+                    return Ok(RustFilterTerm::Property(py_property_predicate_strict_to_rust(
+                        &inner_pred,
+                    )?));
+                }
+            }
+            Ok(RustFilterTerm::Property(py_property_predicate_to_rust(term)?))
+        }
         other => Err(pyo3::exceptions::PyValueError::new_err(format!(
             "unknown filter term '{other}'; expected source_type/kind/created_after/status/json/property"
         ))),
@@ -232,6 +242,14 @@ pub(super) fn read_visibility_state(
     let inner = Arc::clone(&engine.inner);
     let state = call_engine(py, move || inner.read_visibility_state())?;
     Ok(PyVisibilityStateV1::from_rust(&state))
+}
+
+#[pyfunction]
+#[pyo3(signature = (engine))]
+pub(super) fn read_catalog(py: Python<'_>, engine: &PyEngine) -> PyResult<PyCatalogV1> {
+    let inner = Arc::clone(&engine.inner);
+    let catalog = call_engine(py, move || inner.read_catalog())?;
+    Ok(PyCatalogV1::from_rust(&catalog))
 }
 
 #[pyfunction]

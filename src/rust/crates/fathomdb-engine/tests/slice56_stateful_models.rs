@@ -908,22 +908,22 @@ fn run_consumer_contract_model(
         search_filter(
             "adopted_memory",
             vec![
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "mms_state".to_string(),
                     op: PropertyComparisonOp::Ne,
                     value: PropertyValue::String("transient".to_string()),
                 },
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "mms_sender".to_string(),
                     op: PropertyComparisonOp::Eq,
                     value: PropertyValue::String(sentinel_sender.clone()),
                 },
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "mms_when".to_string(),
                     op: PropertyComparisonOp::Gte,
                     value: PropertyValue::Int(t0),
                 },
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "mms_when".to_string(),
                     op: PropertyComparisonOp::Lt,
                     value: PropertyValue::Int(t0 + span),
@@ -1896,7 +1896,7 @@ fn run_bitemporal_and_compartment_model(
             },
             search_filter(
                 "adopted_memory",
-                vec![PropertyPredicate {
+                vec![PropertyPredicate::Compare {
                     key: "mms_state".to_string(),
                     op: PropertyComparisonOp::Eq,
                     value: PropertyValue::String("adopted".to_string()),
@@ -1923,12 +1923,12 @@ fn run_bitemporal_and_compartment_model(
             search_filter(
                 "adopted_memory",
                 vec![
-                    PropertyPredicate {
+                    PropertyPredicate::Compare {
                         key: "mms_fact_group".to_string(),
                         op: PropertyComparisonOp::Eq,
                         value: PropertyValue::String(fg),
                     },
-                    PropertyPredicate {
+                    PropertyPredicate::Compare {
                         key: "mms_state".to_string(),
                         op: PropertyComparisonOp::Eq,
                         value: PropertyValue::String("adopted".to_string()),
@@ -2462,7 +2462,7 @@ fn run_bitemporal_and_compartment_model(
                 .expect("write compartment + edge to shared Alex");
             }
 
-            let eng_pred = PropertyPredicate {
+            let eng_pred = PropertyPredicate::Compare {
                 key: "compartment".to_string(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::String("engineering".to_string()),

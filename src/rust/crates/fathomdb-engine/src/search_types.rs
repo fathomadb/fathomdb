@@ -1,6 +1,6 @@
 use crate::errors::EngineError;
 use crate::identity::IdSpace;
-use crate::properties::{validate_property_predicate, PropertyMap, PropertyPredicate};
+use crate::properties::{validate_property_predicate_tree, PropertyMap, PropertyPredicate};
 use crate::snippet::SnippetV1;
 
 /// Default number of fused/reranked hits used to seed the graph arm under
@@ -169,9 +169,7 @@ impl GraphArmOptions {
                 ),
             });
         }
-        for pred in &self.graph_edge_predicates {
-            validate_property_predicate(pred)?;
-        }
+        validate_property_predicate_tree(&self.graph_edge_predicates)?;
         Ok(())
     }
 

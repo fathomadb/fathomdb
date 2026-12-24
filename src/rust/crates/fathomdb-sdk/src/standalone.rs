@@ -199,7 +199,7 @@ mod tests {
         let error =
             rerank_error(RerankPassagesError::WriteValidation { message: "non-finite".into() });
         assert_eq!(error.kind(), ErrorKind::WriteValidation);
-        assert!(error.to_string().contains("non-finite"));
+        assert!(error.to_string().contains("non_finite_score"));
     }
 
     #[test]

@@ -105,28 +105,66 @@ fn arb_cmp(u: &mut Unstructured<'_>) -> ComparisonOp {
     }
 }
 
-fn arb_prop_pred(u: &mut Unstructured<'_>) -> PropertyPredicate {
+fn arb_prop_pred_inner(u: &mut Unstructured<'_>, depth: usize) -> PropertyPredicate {
+    let variant = if depth >= 3 {
+        u.int_in_range(0..=1).unwrap_or(0)
+    } else {
+        u.int_in_range(0..=3).unwrap_or(0)
+    };
     let key = match u.int_in_range(0..=3).unwrap_or(0) {
         0 => "priority".to_string(),
         1 => "score".to_string(),
         2 => "missing".to_string(),
         _ => arb_short_str(u, 32),
     };
-    let op = match u.int_in_range(0..=5).unwrap_or(0) {
-        0 => PropertyComparisonOp::Eq,
-        1 => PropertyComparisonOp::Ne,
-        2 => PropertyComparisonOp::Lt,
-        3 => PropertyComparisonOp::Lte,
-        4 => PropertyComparisonOp::Gt,
-        _ => PropertyComparisonOp::Gte,
-    };
-    let value = match u.int_in_range(0..=3).unwrap_or(0) {
-        0 => PropertyValue::String(arb_short_str(u, 32)),
-        1 => PropertyValue::Int(u.arbitrary().unwrap_or(0)),
-        2 => PropertyValue::Float(u.arbitrary().unwrap_or(0.0)),
-        _ => PropertyValue::Bool(u.arbitrary().unwrap_or(false)),
-    };
-    PropertyPredicate { key, op, value }
+    match variant {
+        0 => {
+            let op = match u.int_in_range(0..=5).unwrap_or(0) {
+                0 => PropertyComparisonOp::Eq,
+                1 => PropertyComparisonOp::Ne,
+                2 => PropertyComparisonOp::Lt,
+                3 => PropertyComparisonOp::Lte,
+                4 => PropertyComparisonOp::Gt,
+                _ => PropertyComparisonOp::Gte,
+            };
+            let value = match u.int_in_range(0..=3).unwrap_or(0) {
+                0 => PropertyValue::String(arb_short_str(u, 32)),
+                1 => PropertyValue::Int(u.arbitrary().unwrap_or(0)),
+                2 => PropertyValue::Float(u.arbitrary().unwrap_or(0.0)),
+                _ => PropertyValue::Bool(u.arbitrary().unwrap_or(false)),
+            };
+            PropertyPredicate::Compare { key, op, value }
+        }
+        1 => {
+            let n = u.int_in_range(0..=6).unwrap_or(0);
+            let kind = u.int_in_range(0..=3).unwrap_or(0);
+            let mut values = Vec::with_capacity(n);
+            for _ in 0..n {
+                let v = match kind {
+                    0 => PropertyValue::String(arb_short_str(u, 32)),
+                    1 => PropertyValue::Int(u.arbitrary().unwrap_or(0)),
+                    2 => PropertyValue::Float(u.arbitrary().unwrap_or(0.0)),
+                    _ => PropertyValue::Bool(u.arbitrary().unwrap_or(false)),
+                };
+                values.push(v);
+            }
+            PropertyPredicate::In { key, values }
+        }
+        2 => {
+            let n = u.int_in_range(0..=4).unwrap_or(0);
+            let children = (0..n).map(|_| arb_prop_pred_inner(u, depth + 1)).collect();
+            PropertyPredicate::And(children)
+        }
+        _ => {
+            let n = u.int_in_range(0..=4).unwrap_or(0);
+            let children = (0..n).map(|_| arb_prop_pred_inner(u, depth + 1)).collect();
+            PropertyPredicate::Or(children)
+        }
+    }
+}
+
+fn arb_prop_pred(u: &mut Unstructured<'_>) -> PropertyPredicate {
+    arb_prop_pred_inner(u, 0)
 }
 
 fuzz_target!(|data: &[u8]| {

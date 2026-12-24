@@ -453,22 +453,22 @@ fn fuzz_regression_property_predicates_numeric_and_projection_edges() {
 
     // Non-finite and bool-ordering predicates must fail closed on read_list_filter.
     let invalid_preds = [
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "p_flt".into(),
             op: PropertyComparisonOp::Gt,
             value: PropertyValue::Float(f64::NAN),
         },
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "p_flt".into(),
             op: PropertyComparisonOp::Lt,
             value: PropertyValue::Float(f64::INFINITY),
         },
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "p_bool".into(),
             op: PropertyComparisonOp::Lt,
             value: PropertyValue::Bool(true),
         },
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "bad\x1ekey".into(),
             op: PropertyComparisonOp::Eq,
             value: PropertyValue::Int(1),
@@ -481,7 +481,7 @@ fn fuzz_regression_property_predicates_numeric_and_projection_edges() {
 
     // Precision boundary: i64::MAX == 2^63 - 1 is strictly < 2^63 (9223372036854775808.0).
     let filter_lt_2p63 = Filter {
-        terms: vec![FilterTerm::Property(PropertyPredicate {
+        terms: vec![FilterTerm::Property(PropertyPredicate::Compare {
             key: "p_int".into(),
             op: PropertyComparisonOp::Lt,
             value: PropertyValue::Float(9_223_372_036_854_775_808.0),

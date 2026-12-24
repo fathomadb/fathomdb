@@ -3,7 +3,8 @@ use crate::projection_registry::{
     extract_typed_node_property, load_projection_registry, ProjectionRole, StoredProjection,
 };
 use crate::properties::{
-    eval_property_value, normalize_finite_f64, validate_property_predicate, PropertyComparisonOp,
+    canonicalize_in_values, collect_property_predicate_keys, eval_property_value,
+    normalize_finite_f64, validate_property_predicate_tree, PropertyComparisonOp,
     PropertyEntityClass, PropertyPredicate, PropertyValue,
 };
 use crate::temporal::ReadView;
@@ -498,44 +499,30 @@ pub(crate) fn validate_property_predicates_on_snapshot(
     if predicates.is_empty() {
         return Ok(());
     }
-    for pred in predicates {
-        if let Err(EngineError::InvalidFilter { reason }) = validate_property_predicate(pred) {
-            return Err(SnapshotFilterError::InvalidFilter(reason));
-        }
-        if matches!(pred.value, PropertyValue::Bool(_))
-            && matches!(
-                pred.op,
-                PropertyComparisonOp::Lt
-                    | PropertyComparisonOp::Lte
-                    | PropertyComparisonOp::Gt
-                    | PropertyComparisonOp::Gte
-            )
-        {
-            return Err(SnapshotFilterError::InvalidFilter(format!(
-                "boolean property predicate {:?} does not support ordering comparison {:?}",
-                pred.key, pred.op
-            )));
-        }
+    if let Err(EngineError::InvalidFilter { reason }) = validate_property_predicate_tree(predicates)
+    {
+        return Err(SnapshotFilterError::InvalidFilter(reason));
     }
     let registry = load_projection_registry(conn)?;
+    let mut keys: Vec<&str> = Vec::new();
     for pred in predicates {
-        let Some(stored) = registry.get(&(PropertyEntityClass::Node, pred.key.clone())) else {
-            if registry.contains_key(&(PropertyEntityClass::Edge, pred.key.clone())) {
+        collect_property_predicate_keys(pred, &mut keys);
+    }
+    for key in keys {
+        let Some(stored) = registry.get(&(PropertyEntityClass::Node, key.to_string())) else {
+            if registry.contains_key(&(PropertyEntityClass::Edge, key.to_string())) {
                 return Err(SnapshotFilterError::InvalidFilter(format!(
-                    "property predicate key {:?} is edge-scoped and cannot filter node queries",
-                    pred.key
+                    "property predicate key {key:?} is edge-scoped and cannot filter node queries"
                 )));
             }
             return Err(SnapshotFilterError::InvalidFilter(format!(
-                "property predicate key {:?} is not a declared `filterable` projection; \
-                 declare it via configure_projections before filtering on it",
-                pred.key
+                "property predicate key {key:?} is not a declared `filterable` projection; \
+                 declare it via configure_projections before filtering on it"
             )));
         };
         if !stored.roles.contains(&ProjectionRole::Filterable) {
             return Err(SnapshotFilterError::InvalidFilter(format!(
-                "property predicate key {:?} is not declared `filterable`",
-                pred.key
+                "property predicate key {key:?} is not declared `filterable`"
             )));
         }
     }
@@ -591,8 +578,18 @@ fn property_comparison_sql_op(op: PropertyComparisonOp) -> &'static str {
 }
 
 fn is_packed_pushable_property_predicate(pred: &PropertyPredicate) -> bool {
-    matches!(pred.op, PropertyComparisonOp::Eq | PropertyComparisonOp::Ne)
-        && matches!(pred.value, PropertyValue::String(_) | PropertyValue::Bool(_))
+    match pred {
+        PropertyPredicate::Compare { op, value, .. } => {
+            matches!(op, PropertyComparisonOp::Eq | PropertyComparisonOp::Ne)
+                && matches!(value, PropertyValue::String(_) | PropertyValue::Bool(_))
+        }
+        PropertyPredicate::In { values, .. } => {
+            !values.is_empty()
+                && (values.iter().all(|v| matches!(v, PropertyValue::String(_)))
+                    || values.iter().all(|v| matches!(v, PropertyValue::Bool(_))))
+        }
+        PropertyPredicate::And(_) | PropertyPredicate::Or(_) => false,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -620,69 +617,125 @@ impl CpvDomain {
     }
 }
 
+enum CpvLeaf<'a> {
+    Compare { op: PropertyComparisonOp, value: &'a PropertyValue },
+    In { values: &'a [PropertyValue] },
+}
+
+impl<'a> CpvLeaf<'a> {
+    fn domain(&self) -> Option<CpvDomain> {
+        match self {
+            Self::Compare { value, .. } => Some(CpvDomain::of(value)),
+            Self::In { values } => values.first().map(CpvDomain::of),
+        }
+    }
+}
+
 struct CpvKeyGroup<'a> {
     key: &'a str,
-    preds: Vec<&'a PropertyPredicate>,
+    preds: Vec<CpvLeaf<'a>>,
     has_domain_conflict: bool,
 }
 
-fn group_cpv_predicates_by_key<'a>(predicates: &'a [PropertyPredicate]) -> Vec<CpvKeyGroup<'a>> {
+fn split_top_level_cpv_predicates<'a>(
+    predicates: &'a [PropertyPredicate],
+) -> (Vec<CpvKeyGroup<'a>>, Vec<&'a PropertyPredicate>) {
     let mut groups: Vec<CpvKeyGroup<'a>> = Vec::new();
+    let mut complex: Vec<&'a PropertyPredicate> = Vec::new();
     let mut index_by_key: std::collections::HashMap<&'a str, usize> =
         std::collections::HashMap::with_capacity(predicates.len());
     for pred in predicates {
-        let domain = CpvDomain::of(&pred.value);
-        if let Some(&idx) = index_by_key.get(pred.key.as_str()) {
+        let (key, leaf) = match pred {
+            PropertyPredicate::Compare { key, op, value } => {
+                (key.as_str(), CpvLeaf::Compare { op: *op, value })
+            }
+            PropertyPredicate::In { key, values } if !values.is_empty() => {
+                (key.as_str(), CpvLeaf::In { values: values.as_slice() })
+            }
+            other => {
+                complex.push(other);
+                continue;
+            }
+        };
+        let Some(domain) = leaf.domain() else {
+            complex.push(pred);
+            continue;
+        };
+        if let Some(&idx) = index_by_key.get(key) {
             let group = &mut groups[idx];
-            if CpvDomain::of(&group.preds[0].value) != domain {
+            if group.preds[0].domain() != Some(domain) {
                 group.has_domain_conflict = true;
             }
-            group.preds.push(pred);
+            group.preds.push(leaf);
         } else {
             let idx = groups.len();
-            index_by_key.insert(pred.key.as_str(), idx);
-            groups.push(CpvKeyGroup {
-                key: pred.key.as_str(),
-                preds: vec![pred],
-                has_domain_conflict: false,
-            });
+            index_by_key.insert(key, idx);
+            groups.push(CpvKeyGroup { key, preds: vec![leaf], has_domain_conflict: false });
         }
     }
-    groups
+    (groups, complex)
 }
 
 /// Rank a same-key CPV predicate group by estimated selectivity for vector
-/// preselection (`bounded range > scalar Eq > unbounded range > bool Eq > Ne`).
+/// preselection (`bounded range > scalar Eq > scalar In > unbounded range > bool Eq/In > Ne`).
 fn rank_cpv_group_for_preselection(group: &CpvKeyGroup<'_>) -> u8 {
     if group.has_domain_conflict {
         return 6;
     }
     let mut has_eq = false;
+    let mut has_in = false;
     let mut has_lower = false;
     let mut has_upper = false;
     let mut is_bool = false;
     for pred in &group.preds {
-        if matches!(pred.value, PropertyValue::Bool(_)) {
+        if pred.domain() == Some(CpvDomain::Bool) {
             is_bool = true;
         }
-        match pred.op {
-            PropertyComparisonOp::Eq => has_eq = true,
-            PropertyComparisonOp::Gt | PropertyComparisonOp::Gte => has_lower = true,
-            PropertyComparisonOp::Lt | PropertyComparisonOp::Lte => has_upper = true,
-            PropertyComparisonOp::Ne => {}
+        match pred {
+            CpvLeaf::Compare { op: PropertyComparisonOp::Eq, .. } => has_eq = true,
+            CpvLeaf::Compare {
+                op: PropertyComparisonOp::Gt | PropertyComparisonOp::Gte, ..
+            } => {
+                has_lower = true;
+            }
+            CpvLeaf::Compare {
+                op: PropertyComparisonOp::Lt | PropertyComparisonOp::Lte, ..
+            } => {
+                has_upper = true;
+            }
+            CpvLeaf::Compare { op: PropertyComparisonOp::Ne, .. } => {}
+            CpvLeaf::In { .. } => has_in = true,
         }
     }
     if has_lower && has_upper {
-        5
+        6
     } else if has_eq && !is_bool {
+        5
+    } else if has_in && !is_bool {
         4
     } else if has_lower || has_upper {
         3
-    } else if has_eq {
+    } else if has_eq || has_in {
         2
     } else {
         1
     }
+}
+
+fn bind_property_value(
+    value: &PropertyValue,
+    base_offset: usize,
+    params: &mut Vec<rusqlite::types::Value>,
+) -> usize {
+    use rusqlite::types::Value;
+    let sql_val = match value {
+        PropertyValue::String(s) => Value::Text(s.clone()),
+        PropertyValue::Int(i) => Value::Integer(*i),
+        PropertyValue::Float(f) => Value::Real(normalize_finite_f64(*f).unwrap_or(0.0)),
+        PropertyValue::Bool(b) => Value::Integer(i64::from(*b)),
+    };
+    params.push(sql_val);
+    base_offset + params.len()
 }
 
 fn append_cpv_group_value_conditions(
@@ -693,17 +746,15 @@ fn append_cpv_group_value_conditions(
     params: &mut Vec<rusqlite::types::Value>,
     out: &mut String,
 ) {
-    use rusqlite::types::Value;
-    let mut bind = |value: Value| {
-        params.push(value);
-        base_offset + params.len()
-    };
     let col_prefix = if disable_secondary_indexes { "+" } else { "" };
     let mut emitted_text_guard = false;
     let mut emitted_num_guard = false;
     let mut emitted_bool_guard = false;
     for pred in &group.preds {
-        let domain = CpvDomain::of(&pred.value);
+        let Some(domain) = pred.domain() else {
+            out.push_str(" AND 0");
+            continue;
+        };
         let col = domain.column();
         let needs_guard = match domain {
             CpvDomain::Text => {
@@ -725,14 +776,28 @@ fn append_cpv_group_value_conditions(
         if needs_guard {
             out.push_str(&format!(" AND {col_prefix}{cpv_alias}.{col} IS NOT NULL"));
         }
-        let sql_op = property_comparison_sql_op(pred.op);
-        let val_index = match &pred.value {
-            PropertyValue::String(s) => bind(Value::Text(s.clone())),
-            PropertyValue::Int(i) => bind(Value::Integer(*i)),
-            PropertyValue::Float(f) => bind(Value::Real(normalize_finite_f64(*f).unwrap_or(0.0))),
-            PropertyValue::Bool(b) => bind(Value::Integer(i64::from(*b))),
-        };
-        out.push_str(&format!(" AND {col_prefix}{cpv_alias}.{col} {sql_op} ?{val_index}"));
+        match pred {
+            CpvLeaf::Compare { op, value } => {
+                let sql_op = property_comparison_sql_op(*op);
+                let val_index = bind_property_value(value, base_offset, params);
+                out.push_str(&format!(" AND {col_prefix}{cpv_alias}.{col} {sql_op} ?{val_index}"));
+            }
+            CpvLeaf::In { values } => {
+                let canon = canonicalize_in_values(values);
+                if canon.is_empty() {
+                    out.push_str(" AND 0");
+                } else {
+                    let placeholders: Vec<String> = canon
+                        .iter()
+                        .map(|v| format!("?{}", bind_property_value(v, base_offset, params)))
+                        .collect();
+                    out.push_str(&format!(
+                        " AND {col_prefix}{cpv_alias}.{col} IN ({})",
+                        placeholders.join(", ")
+                    ));
+                }
+            }
+        }
     }
 }
 
@@ -794,32 +859,48 @@ fn append_core_node_filter_sql(
     }
 }
 
-/// Select the most selective `property_predicates` entry to drive an indexed
-/// `canonical_property_values` outer loop (`Eq` on string/number before `Eq`
-/// on bool before range `Lt`/`Lte`/`Gt`/`Gte`). Returns `(index, is_eq)`, or
-/// `None` when empty or `Ne`-only (so low-selectivity `!=` predicates keep
-/// `canonical_nodes` outer).
+/// Select the most selective top-level `property_predicates` entry to drive an
+/// indexed `canonical_property_values` outer loop (`Eq` on string/number before
+/// `In` on string/number before `Eq`/`In` on bool before range `Lt`/`Lte`/`Gt`/`Gte`).
+/// Returns `(index, is_eq)`, or `None` when empty or `Ne`/boolean-group-only.
+///
+/// For `In` drivers, `is_eq` is strictly `false` so `canonical_page` emits
+/// `+cpv_0.write_cursor > ?after_idx` and `ORDER BY n.write_cursor ASC`,
+/// steering SQLite onto `canonical_property_values_{text,num,bool}_idx`.
 pub(crate) fn select_cpv_driver_predicate(
     predicates: &[PropertyPredicate],
 ) -> Option<(usize, bool)> {
     let mut best: Option<(u8, usize, bool)> = None;
     for (idx, pred) in predicates.iter().enumerate() {
-        let (rank, is_eq) = match pred.op {
-            PropertyComparisonOp::Eq => match pred.value {
+        let (rank, is_eq) = match pred {
+            PropertyPredicate::Compare { op: PropertyComparisonOp::Eq, value, .. } => match value {
                 PropertyValue::Bool(_) => (2u8, true),
                 PropertyValue::String(_) | PropertyValue::Int(_) | PropertyValue::Float(_) => {
-                    (3u8, true)
+                    (4u8, true)
                 }
             },
-            PropertyComparisonOp::Lt
-            | PropertyComparisonOp::Lte
-            | PropertyComparisonOp::Gt
-            | PropertyComparisonOp::Gte => (1u8, false),
-            PropertyComparisonOp::Ne => continue,
+            PropertyPredicate::In { values, .. } if !values.is_empty() => match values[0] {
+                PropertyValue::Bool(_) => (2u8, false),
+                PropertyValue::String(_) | PropertyValue::Int(_) | PropertyValue::Float(_) => {
+                    (3u8, false)
+                }
+            },
+            PropertyPredicate::Compare {
+                op:
+                    PropertyComparisonOp::Lt
+                    | PropertyComparisonOp::Lte
+                    | PropertyComparisonOp::Gt
+                    | PropertyComparisonOp::Gte,
+                ..
+            } => (1u8, false),
+            PropertyPredicate::Compare { op: PropertyComparisonOp::Ne, .. }
+            | PropertyPredicate::In { .. }
+            | PropertyPredicate::And(_)
+            | PropertyPredicate::Or(_) => continue,
         };
         if best.is_none_or(|(best_rank, _, _)| rank > best_rank) {
             best = Some((rank, idx, is_eq));
-            if rank == 3 {
+            if rank == 4 {
                 break;
             }
         }
@@ -834,49 +915,148 @@ pub(crate) fn cpv_property_condition_sql(
     params: &mut Vec<rusqlite::types::Value>,
 ) -> String {
     use rusqlite::types::Value;
-    let mut bind = |value: Value| {
-        params.push(value);
-        base_offset + params.len()
-    };
-    let key_index = bind(Value::Text(pred.key.clone()));
-    let sql_op = property_comparison_sql_op(pred.op);
-    match &pred.value {
-        PropertyValue::String(s) => {
-            let val_index = bind(Value::Text(s.clone()));
+    match pred {
+        PropertyPredicate::Compare { key, op, value } => {
+            params.push(Value::Text(key.clone()));
+            let key_index = base_offset + params.len();
+            let sql_op = property_comparison_sql_op(*op);
+            let col = CpvDomain::of(value).column();
+            let val_index = bind_property_value(value, base_offset, params);
             format!(
                 "{cpv_alias}.entity_class = 'node' \
                  AND {cpv_alias}.attr_name = ?{key_index} \
-                 AND {cpv_alias}.text_val IS NOT NULL \
-                 AND {cpv_alias}.text_val {sql_op} ?{val_index}"
+                 AND {cpv_alias}.{col} IS NOT NULL \
+                 AND {cpv_alias}.{col} {sql_op} ?{val_index}"
             )
         }
-        PropertyValue::Int(i) => {
-            let val_index = bind(Value::Integer(*i));
+        PropertyPredicate::In { key, values } => {
+            let canon = canonicalize_in_values(values);
+            let Some(first) = canon.first() else {
+                return "0".to_string();
+            };
+            params.push(Value::Text(key.clone()));
+            let key_index = base_offset + params.len();
+            let col = CpvDomain::of(first).column();
+            let placeholders: Vec<String> = canon
+                .iter()
+                .map(|v| format!("?{}", bind_property_value(v, base_offset, params)))
+                .collect();
             format!(
                 "{cpv_alias}.entity_class = 'node' \
                  AND {cpv_alias}.attr_name = ?{key_index} \
-                 AND {cpv_alias}.num_val IS NOT NULL \
-                 AND {cpv_alias}.num_val {sql_op} ?{val_index}"
+                 AND {cpv_alias}.{col} IS NOT NULL \
+                 AND {cpv_alias}.{col} IN ({})",
+                placeholders.join(", ")
             )
         }
-        PropertyValue::Float(f) => {
-            let norm = normalize_finite_f64(*f).unwrap_or(0.0);
-            let val_index = bind(Value::Real(norm));
-            format!(
-                "{cpv_alias}.entity_class = 'node' \
+        PropertyPredicate::And(_) | PropertyPredicate::Or(_) => "0".to_string(),
+    }
+}
+
+/// Recursively compile a [`PropertyPredicate`] tree (`Compare`, `In`, `And`, `Or`)
+/// into a SQL boolean expression over `canonical_property_values`, using unary `+`
+/// ONLY on the outer `{cursor_expr}` and inner value columns so SQLite always uses
+/// the clustered `WITHOUT ROWID` `PRIMARY KEY (entity_class, write_cursor, attr_name)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn append_property_expr_cpv_sql(
+    entity_class: &str,
+    cursor_expr: &str,
+    pred: &PropertyPredicate,
+    base_offset: usize,
+    alias_prefix: &str,
+    alias_counter: &mut usize,
+    params: &mut Vec<rusqlite::types::Value>,
+    out: &mut String,
+) {
+    use rusqlite::types::Value;
+    match pred {
+        PropertyPredicate::Compare { key, op, value } => {
+            let cpv_alias = format!("{alias_prefix}{}", *alias_counter);
+            *alias_counter += 1;
+            params.push(Value::Text(key.clone()));
+            let key_index = base_offset + params.len();
+            let col = CpvDomain::of(value).column();
+            let sql_op = property_comparison_sql_op(*op);
+            let val_index = bind_property_value(value, base_offset, params);
+            out.push_str(&format!(
+                "EXISTS(SELECT 1 FROM canonical_property_values {cpv_alias} \
+                 WHERE {cpv_alias}.entity_class = '{entity_class}' \
+                 AND {cpv_alias}.write_cursor = +{cursor_expr} \
                  AND {cpv_alias}.attr_name = ?{key_index} \
-                 AND {cpv_alias}.num_val IS NOT NULL \
-                 AND {cpv_alias}.num_val {sql_op} ?{val_index}"
-            )
+                 AND +{cpv_alias}.{col} IS NOT NULL \
+                 AND +{cpv_alias}.{col} {sql_op} ?{val_index})"
+            ));
         }
-        PropertyValue::Bool(b) => {
-            let val_index = bind(Value::Integer(i64::from(*b)));
-            format!(
-                "{cpv_alias}.entity_class = 'node' \
+        PropertyPredicate::In { key, values } => {
+            let canon = canonicalize_in_values(values);
+            let Some(first) = canon.first() else {
+                out.push('0');
+                return;
+            };
+            let cpv_alias = format!("{alias_prefix}{}", *alias_counter);
+            *alias_counter += 1;
+            params.push(Value::Text(key.clone()));
+            let key_index = base_offset + params.len();
+            let col = CpvDomain::of(first).column();
+            let placeholders: Vec<String> = canon
+                .iter()
+                .map(|v| format!("?{}", bind_property_value(v, base_offset, params)))
+                .collect();
+            out.push_str(&format!(
+                "EXISTS(SELECT 1 FROM canonical_property_values {cpv_alias} \
+                 WHERE {cpv_alias}.entity_class = '{entity_class}' \
+                 AND {cpv_alias}.write_cursor = +{cursor_expr} \
                  AND {cpv_alias}.attr_name = ?{key_index} \
-                 AND {cpv_alias}.bool_val IS NOT NULL \
-                 AND {cpv_alias}.bool_val {sql_op} ?{val_index}"
-            )
+                 AND +{cpv_alias}.{col} IS NOT NULL \
+                 AND +{cpv_alias}.{col} IN ({}))",
+                placeholders.join(", ")
+            ));
+        }
+        PropertyPredicate::And(children) => {
+            if children.is_empty() {
+                out.push('0');
+                return;
+            }
+            out.push('(');
+            for (i, child) in children.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(" AND ");
+                }
+                append_property_expr_cpv_sql(
+                    entity_class,
+                    cursor_expr,
+                    child,
+                    base_offset,
+                    alias_prefix,
+                    alias_counter,
+                    params,
+                    out,
+                );
+            }
+            out.push(')');
+        }
+        PropertyPredicate::Or(children) => {
+            if children.is_empty() {
+                out.push('0');
+                return;
+            }
+            out.push('(');
+            for (i, child) in children.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(" OR ");
+                }
+                append_property_expr_cpv_sql(
+                    entity_class,
+                    cursor_expr,
+                    child,
+                    base_offset,
+                    alias_prefix,
+                    alias_counter,
+                    params,
+                    out,
+                );
+            }
+            out.push(')');
         }
     }
 }
@@ -910,84 +1090,153 @@ fn append_cpv_group_exists_predicate(
     }
 }
 
-fn append_inline_property_predicate(
+fn append_inline_property_expr(
     alias: &str,
     pred: &PropertyPredicate,
-    stored: &StoredProjection,
+    registry: &std::collections::BTreeMap<(PropertyEntityClass, String), StoredProjection>,
     base_offset: usize,
     params: &mut Vec<rusqlite::types::Value>,
     sql: &mut String,
-) {
+) -> rusqlite::Result<()> {
     use rusqlite::types::Value;
-    let mut bind = |value: Value| {
-        params.push(value);
-        base_offset + params.len()
-    };
-    let key_index = bind(Value::Text(pred.key.clone()));
-    let path_index =
-        bind(Value::Text(crate::projection_registry::projection_json_path(&pred.key, stored)));
-    let sql_op = property_comparison_sql_op(pred.op);
-    let safe_props =
-        format!("CASE WHEN json_valid({alias}.properties) THEN {alias}.properties END");
-    let safe_body_type = format!(
-        "CASE WHEN json_valid({alias}.body) THEN json_type({alias}.body, ?{path_index}) END"
-    );
-    let safe_body_val = format!(
-        "CASE WHEN json_valid({alias}.body) THEN json_extract({alias}.body, ?{path_index}) END"
-    );
-    let (prop_cond, body_cond, val_index) = match &pred.value {
-        PropertyValue::String(s) => {
-            let vi = bind(Value::Text(s.clone()));
-            (
-                format!("pe.type = 'text' AND pe.value {sql_op} ?{vi}"),
-                format!("{safe_body_type} = 'text' AND {safe_body_val} {sql_op} ?{vi}"),
-                vi,
-            )
-        }
-        PropertyValue::Int(i) => {
-            let vi = bind(Value::Integer(*i));
-            (
-                format!("pe.type IN ('integer', 'real') AND pe.value {sql_op} ?{vi}"),
-                format!(
-                    "{safe_body_type} IN ('integer', 'real') AND {safe_body_val} {sql_op} ?{vi}"
+    match pred {
+        PropertyPredicate::Compare { key, op, value } => {
+            let stored = registry
+                .get(&(PropertyEntityClass::Node, key.clone()))
+                .ok_or(rusqlite::Error::InvalidQuery)?;
+            params.push(Value::Text(key.clone()));
+            let key_index = base_offset + params.len();
+            params.push(Value::Text(crate::projection_registry::projection_json_path(key, stored)));
+            let path_index = base_offset + params.len();
+            let sql_op = property_comparison_sql_op(*op);
+            let safe_props =
+                format!("CASE WHEN json_valid({alias}.properties) THEN {alias}.properties END");
+            let safe_body_type = format!(
+                "CASE WHEN json_valid({alias}.body) THEN json_type({alias}.body, ?{path_index}) END"
+            );
+            let safe_body_val = format!(
+                "CASE WHEN json_valid({alias}.body) THEN json_extract({alias}.body, ?{path_index}) END"
+            );
+            let vi = bind_property_value(value, base_offset, params);
+            let (prop_cond, body_cond) = match value {
+                PropertyValue::String(_) => (
+                    format!("pe.type = 'text' AND pe.value {sql_op} ?{vi}"),
+                    format!("{safe_body_type} = 'text' AND {safe_body_val} {sql_op} ?{vi}"),
                 ),
-                vi,
-            )
-        }
-        PropertyValue::Float(f) => {
-            let norm = normalize_finite_f64(*f).unwrap_or(0.0);
-            let vi = bind(Value::Real(norm));
-            (
-                format!("pe.type IN ('integer', 'real') AND pe.value {sql_op} ?{vi}"),
-                format!(
-                    "{safe_body_type} IN ('integer', 'real') AND {safe_body_val} {sql_op} ?{vi}"
+                PropertyValue::Int(_) | PropertyValue::Float(_) => (
+                    format!("pe.type IN ('integer', 'real') AND pe.value {sql_op} ?{vi}"),
+                    format!(
+                        "{safe_body_type} IN ('integer', 'real') AND {safe_body_val} {sql_op} ?{vi}"
+                    ),
                 ),
-                vi,
-            )
-        }
-        PropertyValue::Bool(b) => {
-            let vi = bind(Value::Integer(i64::from(*b)));
-            (
-                format!(
-                    "pe.type IN ('true', 'false') \
-                     AND (CASE pe.type WHEN 'true' THEN 1 ELSE 0 END) {sql_op} ?{vi}"
+                PropertyValue::Bool(_) => (
+                    format!(
+                        "pe.type IN ('true', 'false') \
+                         AND (CASE pe.type WHEN 'true' THEN 1 ELSE 0 END) {sql_op} ?{vi}"
+                    ),
+                    format!(
+                        "{safe_body_type} IN ('true', 'false') \
+                         AND (CASE {safe_body_type} WHEN 'true' THEN 1 ELSE 0 END) {sql_op} ?{vi}"
+                    ),
                 ),
-                format!(
-                    "{safe_body_type} IN ('true', 'false') \
-                     AND (CASE {safe_body_type} WHEN 'true' THEN 1 ELSE 0 END) {sql_op} ?{vi}"
-                ),
-                vi,
-            )
+            };
+            sql.push_str(&format!(
+                "(EXISTS(SELECT 1 FROM json_each({safe_props}) pe \
+                  WHERE pe.key = ?{key_index} AND {prop_cond}) \
+                  OR (NOT EXISTS(SELECT 1 FROM json_each({safe_props}) pe \
+                  WHERE pe.key = ?{key_index}) \
+                  AND {body_cond}))"
+            ));
+            Ok(())
         }
-    };
-    let _ = val_index;
-    sql.push_str(&format!(
-        " AND (EXISTS(SELECT 1 FROM json_each({safe_props}) pe \
-         WHERE pe.key = ?{key_index} AND {prop_cond}) \
-         OR (NOT EXISTS(SELECT 1 FROM json_each({safe_props}) pe \
-         WHERE pe.key = ?{key_index}) \
-         AND {body_cond}))"
-    ));
+        PropertyPredicate::In { key, values } => {
+            let canon = canonicalize_in_values(values);
+            let Some(first) = canon.first() else {
+                sql.push('0');
+                return Ok(());
+            };
+            let stored = registry
+                .get(&(PropertyEntityClass::Node, key.clone()))
+                .ok_or(rusqlite::Error::InvalidQuery)?;
+            params.push(Value::Text(key.clone()));
+            let key_index = base_offset + params.len();
+            params.push(Value::Text(crate::projection_registry::projection_json_path(key, stored)));
+            let path_index = base_offset + params.len();
+            let safe_props =
+                format!("CASE WHEN json_valid({alias}.properties) THEN {alias}.properties END");
+            let safe_body_type = format!(
+                "CASE WHEN json_valid({alias}.body) THEN json_type({alias}.body, ?{path_index}) END"
+            );
+            let safe_body_val = format!(
+                "CASE WHEN json_valid({alias}.body) THEN json_extract({alias}.body, ?{path_index}) END"
+            );
+            let placeholders: Vec<String> = canon
+                .iter()
+                .map(|v| format!("?{}", bind_property_value(v, base_offset, params)))
+                .collect();
+            let in_list = placeholders.join(", ");
+            let (prop_cond, body_cond) = match first {
+                PropertyValue::String(_) => (
+                    format!("pe.type = 'text' AND pe.value IN ({in_list})"),
+                    format!("{safe_body_type} = 'text' AND {safe_body_val} IN ({in_list})"),
+                ),
+                PropertyValue::Int(_) | PropertyValue::Float(_) => (
+                    format!("pe.type IN ('integer', 'real') AND pe.value IN ({in_list})"),
+                    format!(
+                        "{safe_body_type} IN ('integer', 'real') AND {safe_body_val} IN ({in_list})"
+                    ),
+                ),
+                PropertyValue::Bool(_) => (
+                    format!(
+                        "pe.type IN ('true', 'false') \
+                         AND (CASE pe.type WHEN 'true' THEN 1 ELSE 0 END) IN ({in_list})"
+                    ),
+                    format!(
+                        "{safe_body_type} IN ('true', 'false') \
+                         AND (CASE {safe_body_type} WHEN 'true' THEN 1 ELSE 0 END) IN ({in_list})"
+                    ),
+                ),
+            };
+            sql.push_str(&format!(
+                "(EXISTS(SELECT 1 FROM json_each({safe_props}) pe \
+                  WHERE pe.key = ?{key_index} AND {prop_cond}) \
+                  OR (NOT EXISTS(SELECT 1 FROM json_each({safe_props}) pe \
+                  WHERE pe.key = ?{key_index}) \
+                  AND {body_cond}))"
+            ));
+            Ok(())
+        }
+        PropertyPredicate::And(children) => {
+            if children.is_empty() {
+                sql.push('0');
+                return Ok(());
+            }
+            sql.push('(');
+            for (i, child) in children.iter().enumerate() {
+                if i > 0 {
+                    sql.push_str(" AND ");
+                }
+                append_inline_property_expr(alias, child, registry, base_offset, params, sql)?;
+            }
+            sql.push(')');
+            Ok(())
+        }
+        PropertyPredicate::Or(children) => {
+            if children.is_empty() {
+                sql.push('0');
+                return Ok(());
+            }
+            sql.push('(');
+            for (i, child) in children.iter().enumerate() {
+                if i > 0 {
+                    sql.push_str(" OR ");
+                }
+                append_inline_property_expr(alias, child, registry, base_offset, params, sql)?;
+            }
+            sql.push(')');
+            Ok(())
+        }
+    }
 }
 
 fn append_inline_attr_predicate(
@@ -1083,7 +1332,8 @@ pub(crate) fn build_vector_preselection_sql(
 
     let relaxed = view.include_superseded || view.include_inactive;
     if !relaxed {
-        let mut cpv_groups = group_cpv_predicates_by_key(&filter.property_predicates);
+        let (mut cpv_groups, complex_preds) =
+            split_top_level_cpv_predicates(&filter.property_predicates);
         cpv_groups.sort_by(|a, b| {
             rank_cpv_group_for_preselection(b).cmp(&rank_cpv_group_for_preselection(a))
         });
@@ -1133,6 +1383,20 @@ pub(crate) fn build_vector_preselection_sql(
                 " CROSS JOIN canonical_nodes cn ON cn.write_cursor = {driver}.write_cursor"
             ));
         }
+        let mut expr_counter = 0usize;
+        for pred in complex_preds {
+            candidate_where.push_str(" AND ");
+            append_property_expr_cpv_sql(
+                "node",
+                "cn.write_cursor",
+                pred,
+                base_offset,
+                "cpv_vx",
+                &mut expr_counter,
+                &mut params_out,
+                &mut candidate_where,
+            );
+        }
         if has_conflict {
             candidate_where.push_str(" AND 0");
         }
@@ -1153,17 +1417,15 @@ pub(crate) fn build_vector_preselection_sql(
             );
         }
         for pred in &filter.property_predicates {
-            let stored = registry
-                .get(&(PropertyEntityClass::Node, pred.key.clone()))
-                .ok_or(rusqlite::Error::InvalidQuery)?;
-            append_inline_property_predicate(
+            candidate_where.push_str(" AND ");
+            append_inline_property_expr(
                 "cn",
                 pred,
-                stored,
+                &registry,
                 base_offset,
                 &mut params_out,
                 &mut candidate_where,
-            );
+            )?;
         }
     }
 
@@ -1277,13 +1539,28 @@ pub(crate) fn append_node_eligibility_sql(
              AND ca{ordinal}.attr_value = ?{value_index})"
         ));
     }
-    let cpv_groups = group_cpv_predicates_by_key(&filter.property_predicates);
+    let (cpv_groups, complex_preds) = split_top_level_cpv_predicates(&filter.property_predicates);
     for (ordinal, group) in cpv_groups.iter().enumerate() {
         append_cpv_group_exists_predicate(
             alias,
             &format!("cpv_p{ordinal}"),
             group,
             0,
+            params,
+            &mut sql,
+        );
+    }
+    let mut expr_counter = 0usize;
+    let cursor_expr = format!("{alias}.write_cursor");
+    for pred in complex_preds {
+        sql.push_str(" AND ");
+        append_property_expr_cpv_sql(
+            "node",
+            &cursor_expr,
+            pred,
+            0,
+            "cpv_x",
+            &mut expr_counter,
             params,
             &mut sql,
         );
@@ -1347,10 +1624,8 @@ fn append_node_eligibility_sql_with_inline(
         append_inline_attr_predicate(alias, name, value, stored, 0, params, &mut sql);
     }
     for pred in &filter.property_predicates {
-        let stored = registry
-            .get(&(PropertyEntityClass::Node, pred.key.clone()))
-            .ok_or(rusqlite::Error::InvalidQuery)?;
-        append_inline_property_predicate(alias, pred, stored, 0, params, &mut sql);
+        sql.push_str(" AND ");
+        append_inline_property_expr(alias, pred, &registry, 0, params, &mut sql)?;
     }
     Ok(sql)
 }
@@ -1583,15 +1858,57 @@ fn text_hit_passes_filter_with_inline(
         }
     }
     for pred in &filter.property_predicates {
-        let stored = registry
-            .get(&(PropertyEntityClass::Node, pred.key.clone()))
-            .ok_or(rusqlite::Error::InvalidQuery)?;
-        let val = extract_typed_node_property(tx, &body, props.as_ref(), &pred.key, stored)?;
-        if !eval_property_value(val.as_ref(), pred.op, &pred.value) {
+        if !eval_inline_node_property_predicate(tx, &body, props.as_ref(), &registry, pred)? {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+fn eval_inline_node_property_predicate(
+    tx: &Connection,
+    body: &str,
+    props: Option<&crate::properties::PropertyMap>,
+    registry: &std::collections::BTreeMap<(PropertyEntityClass, String), StoredProjection>,
+    pred: &PropertyPredicate,
+) -> rusqlite::Result<bool> {
+    match pred {
+        PropertyPredicate::Compare { key, op, value } => {
+            let stored = registry
+                .get(&(PropertyEntityClass::Node, key.clone()))
+                .ok_or(rusqlite::Error::InvalidQuery)?;
+            let val = extract_typed_node_property(tx, body, props, key, stored)?;
+            Ok(eval_property_value(val.as_ref(), *op, value))
+        }
+        PropertyPredicate::In { key, values } => {
+            let stored = registry
+                .get(&(PropertyEntityClass::Node, key.clone()))
+                .ok_or(rusqlite::Error::InvalidQuery)?;
+            let val = extract_typed_node_property(tx, body, props, key, stored)?;
+            Ok(values
+                .iter()
+                .any(|rhs| eval_property_value(val.as_ref(), PropertyComparisonOp::Eq, rhs)))
+        }
+        PropertyPredicate::And(children) => {
+            if children.is_empty() {
+                return Ok(false);
+            }
+            for child in children {
+                if !eval_inline_node_property_predicate(tx, body, props, registry, child)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        PropertyPredicate::Or(children) => {
+            for child in children {
+                if eval_inline_node_property_predicate(tx, body, props, registry, child)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+    }
 }
 
 /// G10 — does a text-branch hit satisfy the filter? The vector branch is
@@ -1666,31 +1983,34 @@ struct StoredCpvRow {
     bool_val: Option<i64>,
 }
 
-fn hit_property_predicates_pass_filter(
+fn load_cpv_property_value(
     tx: &Connection,
     id: u64,
-    filter: &SearchFilter,
-) -> rusqlite::Result<bool> {
-    for pred in &filter.property_predicates {
-        let stored: Option<StoredCpvRow> = tx
-            .query_row(
-                "SELECT value_type, text_val, num_val, bool_val FROM canonical_property_values \
-                 WHERE entity_class = 'node' AND write_cursor = ?1 AND attr_name = ?2 LIMIT 1",
-                params![id as i64, pred.key],
-                |row| {
-                    Ok(StoredCpvRow {
-                        value_type: row.get(0)?,
-                        text_val: row.get(1)?,
-                        num_val: row.get(2)?,
-                        bool_val: row.get(3)?,
-                    })
-                },
-            )
-            .optional()?;
-        let Some(StoredCpvRow { value_type, text_val, num_val, bool_val }) = stored else {
-            return Ok(false);
-        };
-        let decoded = match value_type.as_str() {
+    key: &str,
+    cache: &mut std::collections::HashMap<String, Option<PropertyValue>>,
+) -> rusqlite::Result<Option<PropertyValue>> {
+    if let Some(cached) = cache.get(key) {
+        return Ok(cached.clone());
+    }
+    let stored: Option<StoredCpvRow> = tx
+        .query_row(
+            "SELECT value_type, text_val, num_val, bool_val FROM canonical_property_values \
+             WHERE entity_class = 'node' AND write_cursor = ?1 AND attr_name = ?2 LIMIT 1",
+            params![id as i64, key],
+            |row| {
+                Ok(StoredCpvRow {
+                    value_type: row.get(0)?,
+                    text_val: row.get(1)?,
+                    num_val: row.get(2)?,
+                    bool_val: row.get(3)?,
+                })
+            },
+        )
+        .optional()?;
+    let decoded = match stored {
+        None => None,
+        Some(StoredCpvRow { value_type, text_val, num_val, bool_val }) => match value_type.as_str()
+        {
             "string" => text_val.map(PropertyValue::String),
             "integer" => match num_val {
                 Some(rusqlite::types::Value::Integer(i)) => Some(PropertyValue::Int(i)),
@@ -1707,8 +2027,62 @@ fn hit_property_predicates_pass_filter(
             },
             "boolean" => bool_val.map(|b| PropertyValue::Bool(b != 0)),
             _ => None,
-        };
-        if !eval_property_value(decoded.as_ref(), pred.op, &pred.value) {
+        },
+    };
+    cache.insert(key.to_string(), decoded.clone());
+    Ok(decoded)
+}
+
+fn eval_cpv_property_predicate(
+    tx: &Connection,
+    id: u64,
+    pred: &PropertyPredicate,
+    cache: &mut std::collections::HashMap<String, Option<PropertyValue>>,
+) -> rusqlite::Result<bool> {
+    match pred {
+        PropertyPredicate::Compare { key, op, value } => {
+            let decoded = load_cpv_property_value(tx, id, key, cache)?;
+            Ok(eval_property_value(decoded.as_ref(), *op, value))
+        }
+        PropertyPredicate::In { key, values } => {
+            let decoded = load_cpv_property_value(tx, id, key, cache)?;
+            Ok(values
+                .iter()
+                .any(|rhs| eval_property_value(decoded.as_ref(), PropertyComparisonOp::Eq, rhs)))
+        }
+        PropertyPredicate::And(children) => {
+            if children.is_empty() {
+                return Ok(false);
+            }
+            for child in children {
+                if !eval_cpv_property_predicate(tx, id, child, cache)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        PropertyPredicate::Or(children) => {
+            for child in children {
+                if eval_cpv_property_predicate(tx, id, child, cache)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+    }
+}
+
+fn hit_property_predicates_pass_filter(
+    tx: &Connection,
+    id: u64,
+    filter: &SearchFilter,
+) -> rusqlite::Result<bool> {
+    if filter.property_predicates.is_empty() {
+        return Ok(true);
+    }
+    let mut cache = std::collections::HashMap::new();
+    for pred in &filter.property_predicates {
+        if !eval_cpv_property_predicate(tx, id, pred, &mut cache)? {
             return Ok(false);
         }
     }
@@ -2072,7 +2446,7 @@ fn wp40d_vector_phase1_plan_path_a_fast_vs_preselection() {
 
     // 3. Preselection path (Ne predicate) uses `canonical_property_values` with zero `vector_default`.
     let preselect_filter = SearchFilter {
-        property_predicates: vec![crate::properties::PropertyPredicate {
+        property_predicates: vec![crate::properties::PropertyPredicate::Compare {
             key: "score".into(),
             op: crate::properties::PropertyComparisonOp::Ne,
             value: crate::properties::PropertyValue::Int(0),
@@ -2149,7 +2523,7 @@ fn fvp_path_a_pushes_string_and_bool_ne_natively_and_keeps_relaxed_preselected()
     let relaxed_inact = ReadView { include_inactive: true, ..ReadView::default() };
 
     let str_ne = SearchFilter {
-        property_predicates: vec![PropertyPredicate {
+        property_predicates: vec![PropertyPredicate::Compare {
             key: "state".into(),
             op: PropertyComparisonOp::Ne,
             value: PropertyValue::String("transient".into()),
@@ -2157,7 +2531,7 @@ fn fvp_path_a_pushes_string_and_bool_ne_natively_and_keeps_relaxed_preselected()
         ..SearchFilter::default()
     };
     let bool_ne = SearchFilter {
-        property_predicates: vec![PropertyPredicate {
+        property_predicates: vec![PropertyPredicate::Compare {
             key: "archived".into(),
             op: PropertyComparisonOp::Ne,
             value: PropertyValue::Bool(true),
@@ -2167,17 +2541,17 @@ fn fvp_path_a_pushes_string_and_bool_ne_natively_and_keeps_relaxed_preselected()
     let combo_pushable = SearchFilter {
         attributes: vec![("tag".into(), "work".into())],
         property_predicates: vec![
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "state".into(),
                 op: PropertyComparisonOp::Ne,
                 value: PropertyValue::String("transient".into()),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "state".into(),
                 op: PropertyComparisonOp::Ne,
                 value: PropertyValue::String("archived".into()),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "archived".into(),
                 op: PropertyComparisonOp::Ne,
                 value: PropertyValue::Bool(true),
@@ -2196,22 +2570,22 @@ fn fvp_path_a_pushes_string_and_bool_ne_natively_and_keeps_relaxed_preselected()
 
     // Numeric Eq/Ne/range and String range MUST still route through preselection.
     for pred in [
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "score".into(),
             op: PropertyComparisonOp::Eq,
             value: PropertyValue::Int(42),
         },
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "score".into(),
             op: PropertyComparisonOp::Ne,
             value: PropertyValue::Int(0),
         },
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "ts".into(),
             op: PropertyComparisonOp::Gte,
             value: PropertyValue::Int(100),
         },
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "iso".into(),
             op: PropertyComparisonOp::Gt,
             value: PropertyValue::String("2026-01-01".into()),
@@ -2236,17 +2610,17 @@ fn fvp_preselection_merges_same_key_range_pushes_metadata_and_merges_lexical_cpv
         created_after: Some(1_000),
         status: Some("ready".into()),
         property_predicates: vec![
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "state".into(),
                 op: PropertyComparisonOp::Ne,
                 value: PropertyValue::String("transient".into()),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "ts".into(),
                 op: PropertyComparisonOp::Gte,
                 value: PropertyValue::Int(100),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "ts".into(),
                 op: PropertyComparisonOp::Lte,
                 value: PropertyValue::Float(200.5),

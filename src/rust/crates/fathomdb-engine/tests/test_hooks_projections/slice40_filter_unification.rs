@@ -62,7 +62,7 @@ fn filterterm_enum_is_exactly_six_variants() {
             Predicate::json_path_eq("$.status", ScalarValue::Text("open".to_string()))
                 .expect("valid"),
         ),
-        FilterTerm::Property(fathomdb_engine::PropertyPredicate {
+        FilterTerm::Property(fathomdb_engine::PropertyPredicate::Compare {
             key: "score".to_string(),
             op: fathomdb_engine::PropertyComparisonOp::Eq,
             value: fathomdb_engine::PropertyValue::Int(1),

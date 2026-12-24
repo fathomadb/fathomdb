@@ -3,6 +3,14 @@ export * from "./errors.js";
 export { read } from "./read.js";
 export type {
   BoundaryCrossing,
+  CatalogBoundsV1,
+  CatalogCollectionEntryV1,
+  CatalogEmbedderSummaryV1,
+  CatalogKindCountV1,
+  CatalogNamespaceCountsV1,
+  CatalogProjectionEntryV1,
+  CatalogPropertyKeyV1,
+  CatalogV1,
   NodeRecord,
   OperationalCollectionInfo,
   OperationalStateRecordV1,
@@ -16,10 +24,14 @@ export type {
   VisibilityStateV1,
 } from "./read.js";
 export type {
+  PropertyAndGroup,
   PropertyComparisonOp,
   PropertyEntityClass,
+  PropertyInPredicate,
   PropertyMap,
+  PropertyOrGroup,
   PropertyPredicate,
+  PropertyPredicateExpr,
   PropertyValue,
 } from "./properties.js";
 

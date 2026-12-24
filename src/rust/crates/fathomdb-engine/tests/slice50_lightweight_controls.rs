@@ -531,6 +531,7 @@ fn extended_deferred_hydration_matches_full_sort_across_evidence_filter_recency_
     let strip_corr = |mut r: SearchResult| -> SearchResult {
         if let Some(exp) = r.explanation.as_mut() {
             exp.correlation_id.clear();
+            exp.trace.timings_ms = None;
         }
         r
     };
@@ -546,7 +547,7 @@ fn extended_deferred_hydration_matches_full_sort_across_evidence_filter_recency_
     // 1. Filtered hybrid (`kind` + property predicate)
     let mut filter = SearchFilter::default();
     filter.kind = Some("chunk".into());
-    filter.property_predicates.push(PropertyPredicate {
+    filter.property_predicates.push(PropertyPredicate::Compare {
         key: "p0".into(),
         op: PropertyComparisonOp::Eq,
         value: PropertyValue::String("bucket-a".into()),

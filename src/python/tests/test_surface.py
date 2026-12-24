@@ -106,6 +106,7 @@ _NOW_LIVE_READ_VERBS = frozenset(
         "read.mutations",
         "read.projection_status",
         "read.embedding_readiness",
+        "read.catalog",
     }
 )
 

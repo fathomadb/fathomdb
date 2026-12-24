@@ -97,22 +97,22 @@ mod graph_evidence_request_tests {
 
     #[test]
     fn graph_request_commitment_input_normalizes_predicate_order_and_detects_tampering() {
-        let p1 = PropertyPredicate {
+        let p1 = PropertyPredicate::Compare {
             key: "weight".into(),
             op: PropertyComparisonOp::Gte,
             value: PropertyValue::Float(-0.0),
         };
-        let p2 = PropertyPredicate {
+        let p2 = PropertyPredicate::Compare {
             key: "verified".into(),
             op: PropertyComparisonOp::Eq,
             value: PropertyValue::Bool(true),
         };
-        let q1 = PropertyPredicate {
+        let q1 = PropertyPredicate::Compare {
             key: "tier".into(),
             op: PropertyComparisonOp::Eq,
             value: PropertyValue::String("gold".into()),
         };
-        let q2 = PropertyPredicate {
+        let q2 = PropertyPredicate::Compare {
             key: "rank".into(),
             op: PropertyComparisonOp::Gt,
             value: PropertyValue::Int((1_i64 << 53) + 1),
@@ -125,7 +125,7 @@ mod graph_evidence_request_tests {
         let right = request("tok")
             .with_edge_predicates(vec![
                 p2.clone(),
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "weight".into(),
                     op: PropertyComparisonOp::Gte,
                     value: PropertyValue::Float(0.0),
@@ -147,7 +147,11 @@ mod graph_evidence_request_tests {
 
         // Changing a single predicate operator or value changes the commitment.
         let mut tampered = left.clone();
-        tampered.target_predicates[1].value = PropertyValue::Int((1_i64 << 53) + 2);
+        tampered.target_predicates[1] = PropertyPredicate::Compare {
+            key: "seq".into(),
+            op: PropertyComparisonOp::Gt,
+            value: PropertyValue::Int((1_i64 << 53) + 2),
+        };
         assert_ne!(encode_graph_evidence_request(&left), encode_graph_evidence_request(&tampered));
     }
 
@@ -156,7 +160,7 @@ mod graph_evidence_request_tests {
         let base = request("tok");
         let base_bytes = encode_graph_evidence_request(&base);
 
-        let pred = PropertyPredicate {
+        let pred = PropertyPredicate::Compare {
             key: "weight".into(),
             op: PropertyComparisonOp::Gte,
             value: PropertyValue::Int(1),

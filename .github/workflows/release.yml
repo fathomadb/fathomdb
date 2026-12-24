@@ -746,6 +746,142 @@ jobs:
           path: src/python-mcp/release-assets/*
           if-no-files-found: error
 
+  # Prebuilt 5-target standalone `fathomdb` CLI binaries + SHA-256 checksums
+  # attached to GitHub Releases (ADR-0.8.39 #114 §3). Compiled with
+  # `--features default-embedder` inside digest-pinned manylinux_2_28 containers
+  # on both Linux targets for glibc 2.28 parity; `build-python-cli` stays
+  # unchanged (without `default-embedder`, matching `cargo install fathomdb-cli`).
+  build-cli-release:
+    needs: [verify-release, verify-cuda-trusted-route]
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0, canonical release tag
+        with:
+          ref: ${{ env.RELEASE_CHECKOUT_REF }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        if: ${{ matrix.target == 'x86_64-pc-windows-msvc' }}
+        with:
+          python-version: "3.11"
+      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # stable
+        if: ${{ runner.os != 'Linux' }}
+        with:
+          toolchain: "1.95.0"
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+        if: ${{ runner.os != 'Linux' }}
+      - name: Build CLI release binary (host-native)
+        if: ${{ runner.os != 'Linux' }}
+        shell: bash
+        env:
+          TARGET_TRIPLE: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p fathomdb-cli --bin fathomdb --features default-embedder --target "$TARGET_TRIPLE"
+      - name: Provision CLI manylinux_2_28 x86_64 image
+        if: ${{ matrix.target == 'x86_64-unknown-linux-gnu' }}
+        run: bash scripts/release/provision-cli-manylinux-x86_64.sh
+      - name: Build CLI release binary (containerized manylinux_2_28 x86_64)
+        if: ${{ matrix.target == 'x86_64-unknown-linux-gnu' }}
+        run: |
+          set -euo pipefail
+          docker run --rm --platform linux/amd64 \
+            --user "$(id -u):$(id -g)" \
+            -v "$PWD:/workspace" -w /workspace \
+            -e HOME=/tmp \
+            -e CARGO_HOME=/tmp/fathomdb-cargo -e CARGO_TARGET_DIR=/tmp/fathomdb-cargo-target \
+            -e RUSTUP_TOOLCHAIN=1.95.0-x86_64-unknown-linux-gnu \
+            fathomdb-cli-manylinux:2_28-x86_64 \
+            sh -ceu '
+              rustc --version | grep -F "rustc 1.95.0"
+              test ! -w /opt/fathomdb/rustup
+              cargo build --locked --release -p fathomdb-cli --bin fathomdb --features default-embedder --target x86_64-unknown-linux-gnu
+              install -d -m 0755 /workspace/src/rust/crates/fathomdb-cli/release-staging
+              cp /tmp/fathomdb-cargo-target/x86_64-unknown-linux-gnu/release/fathomdb /workspace/src/rust/crates/fathomdb-cli/release-staging/fathomdb
+            '
+      - name: Provision CLI manylinux_2_28 aarch64 image
+        if: ${{ matrix.target == 'aarch64-unknown-linux-gnu' }}
+        run: bash scripts/release/provision-napi-manylinux.sh
+      - name: Build CLI release binary (containerized manylinux_2_28 aarch64)
+        if: ${{ matrix.target == 'aarch64-unknown-linux-gnu' }}
+        run: |
+          set -euo pipefail
+          . scripts/release/napi-artifact-contract.sh
+          docker run --rm --platform "$NAPI_MANYLINUX_PLATFORM" \
+            --user "$(id -u):$(id -g)" \
+            -v "$PWD:/workspace" -w /workspace \
+            -e HOME=/tmp \
+            -e CARGO_HOME=/tmp/fathomdb-cargo -e CARGO_TARGET_DIR=/tmp/fathomdb-cargo-target \
+            -e NAPI_RUST_VERSION -e NAPI_RUSTUP_TOOLCHAIN \
+            -e "RUSTUP_TOOLCHAIN=$NAPI_RUSTUP_TOOLCHAIN" \
+            "$NAPI_MANYLINUX_IMAGE" \
+            sh -ceu '
+              rustc --version | grep -F "rustc $NAPI_RUST_VERSION"
+              test "$RUSTUP_TOOLCHAIN" = "$NAPI_RUSTUP_TOOLCHAIN"
+              test ! -w /opt/fathomdb/rustup
+              cargo build --locked --release -p fathomdb-cli --bin fathomdb --features default-embedder --target aarch64-unknown-linux-gnu
+              install -d -m 0755 /workspace/src/rust/crates/fathomdb-cli/release-staging
+              cp /tmp/fathomdb-cargo-target/aarch64-unknown-linux-gnu/release/fathomdb /workspace/src/rust/crates/fathomdb-cli/release-staging/fathomdb
+            '
+      - name: Package and smoke GitHub Release CLI binary archive
+        shell: bash
+        env:
+          TARGET_TRIPLE: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"])')"
+          out_dir="src/rust/crates/fathomdb-cli/release-assets"
+          rm -rf "$out_dir"
+          mkdir -p "$out_dir"
+          if [ "$TARGET_TRIPLE" = "x86_64-unknown-linux-gnu" ] || [ "$TARGET_TRIPLE" = "aarch64-unknown-linux-gnu" ]; then
+            bin_path="src/rust/crates/fathomdb-cli/release-staging/fathomdb"
+            ext="tar.gz"
+          elif [ "$TARGET_TRIPLE" = "x86_64-pc-windows-msvc" ]; then
+            bin_path="target/${TARGET_TRIPLE}/release/fathomdb.exe"
+            ext="zip"
+          else
+            bin_path="target/${TARGET_TRIPLE}/release/fathomdb"
+            ext="tar.gz"
+          fi
+          bash scripts/release/package-cli-binary.sh \
+            --binary "$bin_path" \
+            --version "$version" \
+            --target "$TARGET_TRIPLE" \
+            --out-dir "$out_dir"
+          archive_path="${out_dir}/fathomdb-${version}-${TARGET_TRIPLE}.${ext}"
+          bash scripts/release/smoke/smoke-gh-release-cli.sh \
+            --archive "$archive_path" \
+            --sha256 "${archive_path}.sha256" \
+            --version "$version"
+          bin_bytes="$(wc -c < "$bin_path" | tr -d ' ')"
+          archive_bytes="$(wc -c < "$archive_path" | tr -d ' ')"
+          {
+            printf '### CLI Release Artifact (%s)\n' "$TARGET_TRIPLE"
+            printf -- '- Binary bytes: %s\n' "$bin_bytes"
+            printf -- '- Archive: %s (%s bytes)\n' "$(basename "$archive_path")" "$archive_bytes"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: ./.github/actions/upload-artifact-retry
+        with:
+          name: cli-release-${{ matrix.target }}
+          path: src/rust/crates/fathomdb-cli/release-assets/*
+          if-no-files-found: error
+
   # Native binding prebuilds for npm. The napi-rs CLI handles the rename to
   # fathomdb.<platform-label>.node per the `napi.triples` block in
   # src/ts/package.json — prefer this over a raw `cargo build` + manual cp
@@ -1246,12 +1382,13 @@ jobs:
     # recovery dispatch omits only N-API, whose npm artifact is intentionally
     # not being recovered; verify, Python, Python-CLI, Inspector, and Rust
     # remain hard gates.
-    if: ${{ always() && needs.verify-release.result == 'success' && needs.build-python.result == 'success' && needs.build-python-cli.result == 'success' && needs.build-python-mcp.result == 'success' && needs.build-inspector.result == 'success' && needs.build-rust.result == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.dry_run == true && needs.cuda-package-rehearsal.result == 'success') || ((github.event_name != 'workflow_dispatch' || inputs.dry_run != true) && needs.build-cuda-linux-x64-gnu.result == 'success')) && ((github.event_name == 'workflow_dispatch' && inputs.recovery_skip_npm == true && inputs.release_version == '0.8.20') || needs.build-napi.result == 'success') }}
+    if: ${{ always() && needs.verify-release.result == 'success' && needs.build-python.result == 'success' && needs.build-python-cli.result == 'success' && needs.build-python-mcp.result == 'success' && needs.build-cli-release.result == 'success' && needs.build-inspector.result == 'success' && needs.build-rust.result == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.dry_run == true && needs.cuda-package-rehearsal.result == 'success') || ((github.event_name != 'workflow_dispatch' || inputs.dry_run != true) && needs.build-cuda-linux-x64-gnu.result == 'success')) && ((github.event_name == 'workflow_dispatch' && inputs.recovery_skip_npm == true && inputs.release_version == '0.8.20') || needs.build-napi.result == 'success') }}
     needs:
       - verify-release
       - build-python
       - build-python-cli
       - build-python-mcp
+      - build-cli-release
       - build-napi
       - build-rust
       - build-inspector
@@ -2121,6 +2258,11 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: mcp-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: cli-release-*
           merge-multiple: true
           path: dist
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1

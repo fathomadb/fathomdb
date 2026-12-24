@@ -185,7 +185,10 @@ selected_uuid=<UUID|null>
 
 - **`doctor platform`:** Schema `fathomdb.doctor.platform.v1`
   (`platform_class`: `tegra | arm64_sbsa | generic_aarch64 | non_aarch64 | unknown`,
-  `tegra_family`, `sbsa_capable`, `l4t_release`, `reason`). Exits `0` on
+  `tegra_family`, `sbsa_capable`, `l4t_release`, `reason`,
+  `default_embedder_compiled`). `default_embedder_compiled` is a compile-time
+  boolean (`cfg!(feature = "default-embedder")`) providing a zero-network
+  witness for prebuilt CLI release binaries (`ADR-0.8.39 #114`). Exits `0` on
   classification, `70` on `unknown` (never `65`).
 - **`doctor reranker-gpu`:** Schema `fathomdb.doctor.reranker-gpu.v1`,
   `subsystem: "reranker"`, reads `FATHOMDB_RERANK_DEVICE`. Exits `0` / `65` /
@@ -374,5 +377,27 @@ implement the streaming `fathomdb.logical-export/v2` Tier-C escape hatch (`SM-RE
 
 Packaged in lockstep as standalone PyPI binary wheel `fathomdb-cli`
 (`src/python-cli/pyproject.toml`, Maturin `bindings = "bin"`, `fathomdb` binary
-only), exposed as optional extra `fathomdb[cli]` while keeping zero
-`[project.scripts]` on base `fathomdb` (`AC-041`).
+only, default features matching `cargo install fathomdb-cli`), exposed as
+optional extra `fathomdb[cli]` while keeping zero `[project.scripts]` on base
+`fathomdb` (`AC-041`).
+
+## Prebuilt GitHub Release CLI binaries (`ADR-0.8.39 #114`)
+
+Attached directly to each GitHub Release for all five Tier-1 targets (zero new
+registries), compiled with `--locked --release -p fathomdb-cli --bin fathomdb --features default-embedder`
+(inside digest-pinned `manylinux_2_28` containers on both Linux targets for
+glibc `2.28` parity):
+
+- **Archive naming (no `v` prefix):** `fathomdb-<version>-<target>.tar.gz`
+  (Linux `x86_64-unknown-linux-gnu`, Linux `aarch64-unknown-linux-gnu`, macOS
+  `x86_64-apple-darwin`, macOS `aarch64-apple-darwin`) and
+  `fathomdb-<version>-x86_64-pc-windows-msvc.zip` (Windows `x86_64`), each
+  paired with a single-line `<64-hex>  <archive-filename>` `.sha256` sidecar.
+- **Contents:** Single root directory `fathomdb-<version>-<target>/` containing
+  `fathomdb` (or `fathomdb.exe`), `LICENSE`, and `README.md`, sealed
+  deterministically via `scripts/release/package-cli-binary.sh`.
+- **Pre-upload smoke (`scripts/release/smoke/smoke-gh-release-cli.sh`):**
+  Verifies SHA-256, safe archive extraction, glibc `2.28` floor on Linux,
+  `--version`, `--help`, zero-network `doctor platform --json`
+  (`default_embedder_compiled == true`), `doctor check-integrity --json`, and
+  immutable `doctor data-plane-integrity --json`.

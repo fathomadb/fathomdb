@@ -284,8 +284,8 @@ import sys
 path = Path(sys.argv[1])
 text = path.read_text()
 needle = "    runs-on: ${{ matrix.runner }}\n"
-if text.count(needle) != 4:
-    raise SystemExit("test fixture no longer contains all four matrix runner bindings")
+if text.count(needle) != 5:
+    raise SystemExit("test fixture no longer contains all five matrix runner bindings")
 path.write_text(text.replace(needle, "    runs-on: ubuntu-latest\n", 1))
 PY
 expect_fail "$FIXTURE" 'rejects a build matrix that ignores matrix.runner'
@@ -418,6 +418,119 @@ if block.count(needle) != 1:
 path.write_text(text[:start] + block.replace(needle, "          name: inspector-missing\n", 1) + text[end:])
 PY
 expect_fail "$FIXTURE" 'rejects github-release omitting inspector-linux-x64-gnu download'
+
+make_fixture "$FIXTURE"
+python3 - "$FIXTURE/.github/workflows/release.yml" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+needle = "  build-cli-release:\n"
+if text.count(needle) != 1:
+    raise SystemExit("test fixture lacks build-cli-release")
+path.write_text(text.replace(needle, "  build-cli-release-removed:\n", 1))
+PY
+expect_fail "$FIXTURE" 'rejects removal of build-cli-release'
+
+make_fixture "$FIXTURE"
+python3 - "$FIXTURE/.github/workflows/release.yml" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+needle = " && needs.build-cli-release.result == 'success'"
+if text.count(needle) != 1:
+    raise SystemExit("test fixture lacks build-cli-release gate condition")
+path.write_text(text.replace(needle, "", 1))
+PY
+expect_fail "$FIXTURE" 'rejects all-builds-passed missing build-cli-release success guard'
+
+make_fixture "$FIXTURE"
+python3 - "$FIXTURE/.github/workflows/release.yml" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+start = text.index("  github-release:\n")
+end = text.index("  record-v0820-partial-registry-recovery:\n", start)
+block = text[start:end]
+needle = "          pattern: cli-release-*\n"
+if block.count(needle) != 1:
+    raise SystemExit("test fixture lacks github-release cli-release-* download")
+path.write_text(text[:start] + block.replace(needle, "          pattern: cli-missing-*\n", 1) + text[end:])
+PY
+expect_fail "$FIXTURE" 'rejects github-release omitting cli-release-* download'
+
+make_fixture "$FIXTURE"
+python3 - "$FIXTURE/.github/workflows/release.yml" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+start = text.index("  build-cli-release:\n")
+end = text.index("\n  build-napi:\n", start)
+block = text[start:end]
+needle = "--features default-embedder"
+if needle not in block:
+    raise SystemExit("test fixture build-cli-release lacks --features default-embedder")
+path.write_text(text[:start] + block.replace(needle, "") + text[end:])
+PY
+expect_fail "$FIXTURE" 'rejects build-cli-release omitting --features default-embedder'
+
+make_fixture "$FIXTURE"
+python3 - "$FIXTURE/.github/workflows/release.yml" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+start = text.index("  build-cli-release:\n")
+end = text.index("\n  build-napi:\n", start)
+block = text[start:end]
+needle = "if-no-files-found: error"
+if needle not in block:
+    raise SystemExit("test fixture build-cli-release lacks if-no-files-found: error")
+path.write_text(text[:start] + block.replace(needle, "if-no-files-found: warn") + text[end:])
+PY
+expect_fail "$FIXTURE" 'rejects build-cli-release without if-no-files-found: error'
+
+make_fixture "$FIXTURE"
+python3 - "$FIXTURE/.github/workflows/release.yml" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+start = text.index("  build-cli-release:\n")
+end = text.index("\n  build-napi:\n", start)
+block = text[start:end]
+needle = "uses: ./.github/actions/upload-artifact-retry"
+if needle not in block:
+    raise SystemExit("test fixture build-cli-release lacks upload-artifact-retry")
+path.write_text(text[:start] + block.replace(needle, "uses: actions/upload-artifact@v7") + text[end:])
+PY
+expect_fail "$FIXTURE" 'rejects build-cli-release without upload-artifact-retry'
+
+make_fixture "$FIXTURE"
+python3 - "$FIXTURE/.github/workflows/release.yml" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+start = text.index("  publish-npm:\n")
+end = text.index("\n  wait-for-package-registry-visibility:\n", start)
+block = text[start:end]
+needle = "npm install --global npm@11.21.0"
+if needle not in block:
+    raise SystemExit("test fixture publish-npm lacks npm@11.21.0 pin")
+path.write_text(text[:start] + block.replace(needle, "true") + text[end:])
+PY
+expect_fail "$FIXTURE" 'rejects npm publish job omitting npm@11.21.0 pin'
 
 make_fixture "$FIXTURE"
 sed -i '/target: aarch64-apple-darwin/d' "$FIXTURE/.github/workflows/release.yml"

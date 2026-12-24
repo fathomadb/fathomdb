@@ -305,7 +305,11 @@ The release jobs wait for exact registry versions before installing packages.
 After all required smokes and co-tagging pass, the normal publication workflow
 uses the same [promotion helper](../../scripts/release/promote-npm-latest.py)
 as the recovery workflow. The hosted jobs install npm 11.21.0 on Node 26.13.1
-and present their own workflow identities. Only the main exact
+and present their own workflow identities. Five-target prebuilt `fathomdb` CLI
+archives (`fathomdb-<version>-<target>.{tar.gz,zip}` + `.sha256`, compiled with
+`--features default-embedder` inside `manylinux_2_28` containers on Linux) are
+built and offline-smoked by `build-cli-release`, gated by `all-builds-passed`,
+and attached by `github-release` (`ADR-0.8.39`). Only the main exact
 `fathomdb@VERSION` moves to `latest`. The optional platform packages stay
 on `next` and resolve by version. A monotonic 60-second readback budget allows
 up to six observations and reports the expected and actual value before the

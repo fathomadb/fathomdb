@@ -369,7 +369,7 @@ Binding-shipping protocol — the canonical build entry point per binding. (CI s
 | ---------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
 | Python     | `scripts/setup-python-owned.sh --provision` (PyO3 cdylib package `fathomdb` under `src/python/`)         | architecture.md § 1; `src/python/README.md` |
 | TypeScript | `npm install` against `src/ts/` (napi-rs cdylib package `fathomdb` under `src/ts/`)       | architecture.md § 1; ADR-0.6.0-typescript-api-shape        |
-| CLI        | `cargo build --release -p fathomdb-cli`; release artifact is a single binary per platform | ADR-0.6.0-cli-scope; ADR-0.6.0-tier1-ci-platforms          |
+| CLI        | `cargo build --release -p fathomdb-cli` (crates.io + PyPI `fathomdb-cli` wheel); 5-target GitHub Release archives built with `--features default-embedder` (`fathomdb-<ver>-<target>.{tar.gz,zip}` + `.sha256`) | ADR-0.6.0-cli-scope; ADR-0.6.0-tier1-ci-platforms; ADR-0.8.39 |
 
 CI build, per-binding smoke testing, and post-publish verification (memory `feedback_release_verification`; AC-056) are owned by `design/release.md`. Developer ergonomics (e.g. "do not manually `cargo build && cp`") are out of scope here and live in `src/python/README.md` / contributor docs.
 

@@ -582,6 +582,46 @@ def main() -> None:
     if github_release_block is None or "pattern: mcp-*" not in github_release_block:
         fail("github-release must download mcp-* artifacts")
 
+    cli_release_block = jobs.get("build-cli-release")
+    if cli_release_block is None:
+        fail("release workflow lacks build-cli-release")
+    require_matrix_runner("build-cli-release", cli_release_block)
+    cli_release_rows = matrix_rows("build-cli-release", cli_release_block, False)
+    actual_cli_release = {(runner, target) for runner, target, _ in cli_release_rows}
+    if len(cli_release_rows) != len(actual_cli_release):
+        fail("build-cli-release matrix repeats a runner/target row")
+    if actual_cli_release != expected_build:
+        fail(
+            f"build-cli-release runner/target coverage is {sorted(actual_cli_release)}, "
+            f"expected {sorted(expected_build)}"
+        )
+    cli_release_needs = set(needs("build-cli-release", cli_release_block))
+    if not {"verify-release", "verify-cuda-trusted-route"} <= cli_release_needs:
+        fail("build-cli-release must depend on verify-release and verify-cuda-trusted-route")
+    if UNSAFE_STATUS_BYPASS.search(cli_release_block):
+        fail("build-cli-release must not use an unsafe status bypass")
+    for fragment in (
+        "permissions:\n      contents: read",
+        "ref: ${{ env.RELEASE_CHECKOUT_REF }}",
+        "persist-credentials: false",
+        "--features default-embedder",
+        "scripts/release/provision-cli-manylinux-x86_64.sh",
+        "scripts/release/provision-napi-manylinux.sh",
+        "scripts/release/package-cli-binary.sh",
+        "scripts/release/smoke/smoke-gh-release-cli.sh",
+        "uses: ./.github/actions/upload-artifact-retry",
+        "name: cli-release-${{ matrix.target }}",
+        "if-no-files-found: error",
+    ):
+        if fragment not in cli_release_block:
+            fail(f"build-cli-release is missing required fragment {fragment!r}")
+    if "build-cli-release" not in needs("all-builds-passed", all_builds):
+        fail("all-builds-passed must depend on build-cli-release")
+    if "needs.build-cli-release.result == 'success'" not in all_builds:
+        fail("all-builds-passed must gate on build-cli-release success")
+    if github_release_block is None or "pattern: cli-release-*" not in github_release_block:
+        fail("github-release must download cli-release-* artifacts")
+
     inspector_block = jobs.get("build-inspector")
     if inspector_block is None:
         fail("release workflow lacks build-inspector")
@@ -650,6 +690,8 @@ def main() -> None:
             fail(f"{publish_job} does not publish {entry['package_dir']}")
         if f"name: Publish {entry['npm_package']}" not in publish_block:
             fail(f"{publish_job} does not name its published npm package")
+        if "npm install --global npm@11.21.0" not in publish_block:
+            fail(f"{publish_job} must pin npm@11.21.0 before publishing")
         publish_jobs.append(publish_job)
 
         smoke_job = entry["smoke_job"]
@@ -666,6 +708,8 @@ def main() -> None:
     publish_main = jobs.get("publish-npm")
     if publish_main is None:
         fail("release workflow lacks publish-npm")
+    if "npm install --global npm@11.21.0" not in publish_main:
+        fail("publish-npm must pin npm@11.21.0 before publishing")
     if not set(publish_jobs) <= set(needs("publish-npm", publish_main)):
         fail("publish-npm must depend on every release-ready platform publish job")
 

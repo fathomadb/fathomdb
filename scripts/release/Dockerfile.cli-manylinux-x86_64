@@ -1,0 +1,43 @@
+# syntax=docker/dockerfile:1
+# Digest-pinned manylinux_2_28 x86_64 builder image for prebuilt GitHub Release
+# `fathomdb` CLI binaries (`ADR-0.8.39 #114` §3). Carries gcc-toolset-13 and
+# Rust 1.95.0 with zero CUDA layer so the Linux x86_64 CLI release binary meets
+# the declared glibc 2.28 floor identically to the manylinux_2_28 wheel/aarch64
+# release lanes.
+FROM quay.io/pypa/manylinux_2_28_x86_64@sha256:aba9efd7dec389abd76506219e461014015b1c1cb95f2a36f27946128910dd07
+
+ARG RUST_VERSION=1.95.0
+ARG CLI_GCC_TOOLSET=gcc-toolset-13
+ARG CLI_GCC_VERSION=13.3.1
+ARG CLI_GCC_RPM=gcc-toolset-13-gcc-13.3.1-2.2.el8_10.x86_64
+ARG CLI_GXX_RPM=gcc-toolset-13-gcc-c++-13.3.1-2.2.el8_10.x86_64
+ARG RUSTUP_INIT_URL=https://static.rust-lang.org/rustup/archive/1.29.0/x86_64-unknown-linux-gnu/rustup-init
+ARG RUSTUP_INIT_SHA256=4acc9acc76d5079515b46346a485974457b5a79893cfb01112423c89aeb5aa10
+
+LABEL io.fathomdb.cli.manylinux-base=quay.io/pypa/manylinux_2_28_x86_64@sha256:aba9efd7dec389abd76506219e461014015b1c1cb95f2a36f27946128910dd07 \
+      io.fathomdb.cli.manylinux=2_28 \
+      io.fathomdb.cli.rust=$RUST_VERSION \
+      io.fathomdb.cli.compiler=$CLI_GCC_TOOLSET \
+      io.fathomdb.cli.compiler-version=$CLI_GCC_VERSION \
+      io.fathomdb.cli.compiler-rpm=$CLI_GCC_RPM \
+      io.fathomdb.cli.compiler-cxx-rpm=$CLI_GXX_RPM \
+      io.fathomdb.cli.rustup-init-sha256=$RUSTUP_INIT_SHA256
+
+ENV CC=/opt/rh/gcc-toolset-13/root/usr/bin/gcc \
+    CXX=/opt/rh/gcc-toolset-13/root/usr/bin/g++ \
+    CARGO_HOME=/opt/fathomdb/cargo \
+    RUSTUP_HOME=/opt/fathomdb/rustup \
+    PATH=/opt/rh/gcc-toolset-13/root/usr/bin:/opt/fathomdb/cargo/bin:$PATH
+
+RUN install -d -m 0755 "$CARGO_HOME" "$RUSTUP_HOME" \
+    && dnf install -y "$CLI_GCC_RPM" "$CLI_GXX_RPM" \
+    && dnf clean all \
+    && curl --proto '=https' --tlsv1.2 --fail --silent --show-error --output /tmp/rustup-init "$RUSTUP_INIT_URL" \
+    && printf '%s  /tmp/rustup-init\n' "$RUSTUP_INIT_SHA256" | sha256sum --check --status \
+    && chmod 0755 /tmp/rustup-init \
+    && /tmp/rustup-init -y --profile minimal --default-toolchain "$RUST_VERSION" \
+    && rm /tmp/rustup-init \
+    && chmod -R a+rX "$CARGO_HOME" "$RUSTUP_HOME" \
+    && rustc --version | grep -F "rustc $RUST_VERSION" \
+    && "$CC" --version | grep -F "$CLI_GCC_VERSION" \
+    && "$CXX" --version | grep -F "$CLI_GCC_VERSION"

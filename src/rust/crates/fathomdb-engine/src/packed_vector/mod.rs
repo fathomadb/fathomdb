@@ -149,6 +149,8 @@ pub(crate) enum PackedAttrOp<'a> {
     /// Slot must be present, start with `required_prefix` (e.g., `"\u{1}"` for `String`),
     /// and NOT be byte-equal to `excluded_value`.
     NeWithPrefix { required_prefix: &'a str, excluded_value: &'a str },
+    /// Slot must be present and byte-equal to one of the given encoded values.
+    InSet(&'a [&'a str]),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -168,6 +170,10 @@ impl<'a> PackedAttrPredicate<'a> {
         excluded_value: &'a str,
     ) -> Self {
         Self { key, op: PackedAttrOp::NeWithPrefix { required_prefix, excluded_value } }
+    }
+
+    pub(crate) const fn in_set(key: &'a str, values: &'a [&'a str]) -> Self {
+        Self { key, op: PackedAttrOp::InSet(values) }
     }
 }
 
@@ -580,6 +586,7 @@ fn validate_chunk_blobs(
 #[derive(Clone, Debug)]
 enum CompiledKeyAttrMatcher<'a> {
     Exact(&'a [u8]),
+    InSet(Vec<&'a [u8]>),
     PrefixExcluding { required_prefix: &'a [u8], excluded: Vec<&'a [u8]> },
 }
 
@@ -588,6 +595,7 @@ impl CompiledKeyAttrMatcher<'_> {
     fn matches(&self, value: &[u8]) -> bool {
         match self {
             Self::Exact(target) => value == *target,
+            Self::InSet(targets) => targets.contains(&value),
             Self::PrefixExcluding { required_prefix, excluded } => {
                 value.starts_with(required_prefix) && !excluded.contains(&value)
             }
@@ -597,14 +605,15 @@ impl CompiledKeyAttrMatcher<'_> {
 
 /// Group `attr_predicates` by key so each `(chunk_id, attr_key)` BLOB is fetched
 /// and parsed at most once per chunk. Returns `None` on compile-time contradiction
-/// (e.g., two conflicting `Eq` values, `Eq` matching an excluded `Ne` or failing its
-/// required prefix, or incompatible `Ne` prefixes on the same key).
+/// (e.g., two conflicting `Eq` values, empty `InSet` intersection, `Eq` matching an
+/// excluded `Ne` or failing its required prefix, or incompatible `Ne` prefixes).
 fn compile_attr_predicates<'a>(
     preds: &'a [PackedAttrPredicate<'a>],
 ) -> Option<Vec<(&'a str, CompiledKeyAttrMatcher<'a>)>> {
     struct KeyAcc<'a> {
         key: &'a str,
         eq: Option<&'a [u8]>,
+        in_set: Option<Vec<&'a [u8]>>,
         prefix: Option<&'a [u8]>,
         excluded: Vec<&'a [u8]>,
     }
@@ -617,7 +626,13 @@ fn compile_attr_predicates<'a>(
         } else {
             let idx = groups.len();
             by_key.insert(pred.key, idx);
-            groups.push(KeyAcc { key: pred.key, eq: None, prefix: None, excluded: Vec::new() });
+            groups.push(KeyAcc {
+                key: pred.key,
+                eq: None,
+                in_set: None,
+                prefix: None,
+                excluded: Vec::new(),
+            });
             idx
         };
         let acc = &mut groups[idx];
@@ -630,6 +645,22 @@ fn compile_attr_predicates<'a>(
                     }
                 } else {
                     acc.eq = Some(bytes);
+                }
+            }
+            PackedAttrOp::InSet(vals) => {
+                if vals.is_empty() {
+                    return None;
+                }
+                let mut incoming: Vec<&'a [u8]> = vals.iter().map(|v| v.as_bytes()).collect();
+                incoming.sort_unstable();
+                incoming.dedup();
+                if let Some(existing) = &mut acc.in_set {
+                    existing.retain(|v| incoming.contains(v));
+                    if existing.is_empty() {
+                        return None;
+                    }
+                } else {
+                    acc.in_set = Some(incoming);
                 }
             }
             PackedAttrOp::NeWithPrefix { required_prefix, excluded_value } => {
@@ -656,6 +687,11 @@ fn compile_attr_predicates<'a>(
     let mut out = Vec::with_capacity(groups.len());
     for acc in groups {
         if let Some(eq) = acc.eq {
+            if let Some(ref allowed) = acc.in_set {
+                if !allowed.contains(&eq) {
+                    return None;
+                }
+            }
             if let Some(p) = acc.prefix {
                 if !eq.starts_with(p) {
                     return None;
@@ -665,6 +701,21 @@ fn compile_attr_predicates<'a>(
                 return None;
             }
             out.push((acc.key, CompiledKeyAttrMatcher::Exact(eq)));
+        } else if let Some(mut allowed) = acc.in_set {
+            if let Some(p) = acc.prefix {
+                allowed.retain(|x| x.starts_with(p));
+            }
+            if !acc.excluded.is_empty() {
+                allowed.retain(|x| !acc.excluded.contains(x));
+            }
+            if allowed.is_empty() {
+                return None;
+            }
+            if allowed.len() == 1 {
+                out.push((acc.key, CompiledKeyAttrMatcher::Exact(allowed[0])));
+            } else {
+                out.push((acc.key, CompiledKeyAttrMatcher::InSet(allowed)));
+            }
         } else {
             out.push((
                 acc.key,

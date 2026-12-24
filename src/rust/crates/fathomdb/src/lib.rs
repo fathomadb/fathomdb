@@ -233,6 +233,12 @@ pub use fathomdb_engine::{
 };
 
 pub use fathomdb_engine::{BackupReport, CompactReport};
+pub use fathomdb_engine::{
+    CatalogBoundsV1, CatalogCollectionEntryV1, CatalogEmbedderSummaryV1, CatalogKindCountV1,
+    CatalogNamespaceCountsV1, CatalogProjectionEntryV1, CatalogPropertyKeyV1, CatalogV1,
+    CATALOG_NAME_PREVIEW_BYTES, CATALOG_RESPONSE_BYTE_CAP, CATALOG_ROW_SCAN_CAP,
+    CATALOG_SECTION_ITEM_CAP, CATALOG_WORK_DEADLINE_MS,
+};
 pub use fathomdb_engine::{EndpointValidationMode, WriteOptions};
 pub use fathomdb_engine::{EngineStatus, WalReplicationMode, DEFAULT_WAL_WARNING_THRESHOLD_BYTES};
 pub use fathomdb_engine::{

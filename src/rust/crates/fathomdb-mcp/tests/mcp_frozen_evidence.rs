@@ -407,7 +407,7 @@ async fn orient_exposes_live_ep01_state_and_per_class_projection_namespace() {
     assert_eq!(st1["drift"], "unchanged");
     assert!(st1["canonical_write_boundary"].is_u64());
     assert!(st1["projection_cursor"].is_u64());
-    assert_eq!(o1["not_in_this_release"], json!(["verdict", "kinds", "counts"]));
+    assert_eq!(o1["not_in_this_release"], json!(["verdict"]));
 
     // Same-name projections on node and edge coexist cleanly without colliding!
     let projs = o1["projections"].as_array().unwrap();

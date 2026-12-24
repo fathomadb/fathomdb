@@ -148,6 +148,15 @@ const GOVERNED_SURFACE_ALLOWLIST: &[&str] = &[
     "MetricsSnapshot",
     "ModelDeviceState",
     "QueryTimings",
+    // 0.8.39 Slice 40 (ADR-0.8.39 #112 / seq-456) — governed read.catalog() store-introspection DTOs.
+    "CatalogBoundsV1",
+    "CatalogCollectionEntryV1",
+    "CatalogEmbedderSummaryV1",
+    "CatalogKindCountV1",
+    "CatalogNamespaceCountsV1",
+    "CatalogProjectionEntryV1",
+    "CatalogPropertyKeyV1",
+    "CatalogV1",
 ];
 
 /// The permanent five-name recovery denylist. Identical to the single shared
@@ -253,11 +262,20 @@ fn t_074_rust_governed_surface_resolves() {
     let _ = type_name::<fathomdb::MetricsSnapshot>();
     let _ = type_name::<fathomdb::ModelDeviceState>();
     let _ = type_name::<fathomdb::QueryTimings>();
+    // 0.8.39 Slice 40 (ADR-0.8.39 #112 / seq-456)
+    let _ = type_name::<fathomdb::CatalogBoundsV1>();
+    let _ = type_name::<fathomdb::CatalogCollectionEntryV1>();
+    let _ = type_name::<fathomdb::CatalogEmbedderSummaryV1>();
+    let _ = type_name::<fathomdb::CatalogKindCountV1>();
+    let _ = type_name::<fathomdb::CatalogNamespaceCountsV1>();
+    let _ = type_name::<fathomdb::CatalogProjectionEntryV1>();
+    let _ = type_name::<fathomdb::CatalogPropertyKeyV1>();
+    let _ = type_name::<fathomdb::CatalogV1>();
 
     assert_eq!(
         GOVERNED_SURFACE_ALLOWLIST.len(),
-        68,
-        "GOVERNED_SURFACE_ALLOWLIST must list exactly the 68 resolved governed types"
+        76,
+        "GOVERNED_SURFACE_ALLOWLIST must list exactly the 76 resolved governed types"
     );
 
     // 0.8.38 Slice 30 (seq-447 / ADR-0.8.38 #108) — governed read-only open constructors,
@@ -275,6 +293,8 @@ fn t_074_rust_governed_surface_resolves() {
         fathomdb::Engine::status;
     let _: fn(&fathomdb::Engine) -> Result<fathomdb::MetricsSnapshot, fathomdb::EngineError> =
         fathomdb::Engine::metrics_snapshot;
+    let _: fn(&fathomdb::Engine) -> Result<fathomdb::CatalogV1, fathomdb::EngineError> =
+        fathomdb::Engine::read_catalog;
 }
 
 /// P3 — the governed surface contains no recovery verb (allowlist-scope; the

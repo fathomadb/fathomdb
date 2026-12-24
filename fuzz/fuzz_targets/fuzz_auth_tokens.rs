@@ -106,6 +106,19 @@ fn fixture() -> &'static Mutex<AuthFixture> {
         let engine = Engine::open_with_choice(&path, EmbedderChoice::None)
             .expect("open auth fixture engine")
             .engine;
+        let _ = engine.configure_projections(
+            &[fathomdb_engine::ProjectionSpec {
+                name: "tag".to_string(),
+                roles: std::collections::BTreeSet::from([
+                    fathomdb_engine::ProjectionRole::Filterable,
+                ]),
+                fts: None,
+                vector: None,
+                source: None,
+                entity_class: fathomdb_engine::PropertyEntityClass::Node,
+            }],
+            &[],
+        );
         let src = SourceId::new("auth-src").expect("valid source");
         let _ = engine.write(&[PreparedWrite::Node {
             kind: "note".to_string(),
@@ -336,7 +349,48 @@ fuzz_target!(|data: &[u8]| {
             let _ = guard.engine.read_operational_state_page("ops", &guard.valid_frozen, &page);
         }
         _ => {
-            // GraphExpandRequestV1 with fuzzed frozen context & seed.
+            // F3 FrozenReadContextV1 (0x50 0x01 vs 0x50 0x02) + GraphExpandRequestV1 with fuzzed
+            // frozen context, F3 predicates, and seed.
+            let pinned_view = ReadView { valid_as_of: Some(1_700_000_000), ..ReadView::default() };
+            let s1 = format!("v{}", u.int_in_range(0..=3).unwrap_or(0));
+            let s2 = format!("v{}", u.int_in_range(4..=7).unwrap_or(4));
+            let p_a = fathomdb_engine::PropertyPredicate::compare(
+                "tag",
+                fathomdb_engine::PropertyComparisonOp::Eq,
+                fathomdb_engine::PropertyValue::String(s1.clone()),
+            );
+            let p_b = fathomdb_engine::PropertyPredicate::compare(
+                "tag",
+                fathomdb_engine::PropertyComparisonOp::Eq,
+                fathomdb_engine::PropertyValue::String(s2.clone()),
+            );
+            let p_in = fathomdb_engine::PropertyPredicate::in_list(
+                "tag",
+                vec![
+                    fathomdb_engine::PropertyValue::String(s1),
+                    fathomdb_engine::PropertyValue::String(s2),
+                ],
+            );
+            let mut sf_or = SearchFilter::default();
+            sf_or.property_predicates =
+                vec![fathomdb_engine::PropertyPredicate::or(vec![p_a.clone(), p_b.clone()])];
+            let mut sf_and = SearchFilter::default();
+            sf_and.property_predicates =
+                vec![fathomdb_engine::PropertyPredicate::and(vec![p_a, p_b])];
+            if let (Ok(rc_or), Ok(rc_and)) = (
+                ReadContextV1::new(pinned_view.clone(), sf_or),
+                ReadContextV1::new(pinned_view, sf_and),
+            ) {
+                if let (Ok(f_or), Ok(f_and)) = (
+                    guard.engine.freeze_read_context(&rc_or),
+                    guard.engine.freeze_read_context(&rc_and),
+                ) {
+                    assert!(f_or.token.len() <= 1024);
+                    assert!(f_and.token.len() <= 1024);
+                    assert_ne!(f_or.token, f_and.token);
+                }
+            }
+
             let mut ctx = guard.valid_frozen.clone();
             if u.arbitrary().unwrap_or(false) {
                 ctx.token = u.arbitrary().unwrap_or_default();
@@ -350,7 +404,8 @@ fuzz_target!(|data: &[u8]| {
                 1,
                 10,
                 1_000,
-            );
+            )
+            .with_edge_predicates(vec![p_in]);
             let _ = guard.engine.graph_expand(&req);
         }
     }

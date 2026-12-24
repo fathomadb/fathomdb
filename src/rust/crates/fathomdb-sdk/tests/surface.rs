@@ -13,7 +13,9 @@ use std::sync::Arc;
 use fathomdb_sdk::{
     admin, context_item_from_hit, decode_round_body, embed_batch_cls, encode_round_body, graph,
     pack_context, read, rerank, ActuationBatchV1, ActuationReceiptV1, BackupReport,
-    BoundaryCrossing, ClosureLookupV1, ClosureStatusV1, CompactReport, ConsolidateAxis,
+    BoundaryCrossing, CatalogBoundsV1, CatalogCollectionEntryV1, CatalogEmbedderSummaryV1,
+    CatalogKindCountV1, CatalogNamespaceCountsV1, CatalogProjectionEntryV1, CatalogPropertyKeyV1,
+    CatalogV1, ClosureLookupV1, ClosureStatusV1, CompactReport, ConsolidateAxis,
     ConsolidateReceipt, ContextHitOptions, ContextItem, ContextPack, ContextPart, ContextPolicy,
     CounterSnapshot, CudaAllocatorPath, CudaAllocatorReason, CudaAllocatorReport, CudaDeviceInfo,
     DependencyDerivedLookupV1, DependencyListV1, DependencySourceLookupV1,
@@ -419,6 +421,14 @@ fn shared_types_are_nameable() {
     named::<HintMode>();
     named::<HintArm>();
     named::<HintCause>();
+    named::<CatalogV1>();
+    named::<CatalogBoundsV1>();
+    named::<CatalogKindCountV1>();
+    named::<CatalogPropertyKeyV1>();
+    named::<CatalogCollectionEntryV1>();
+    named::<CatalogProjectionEntryV1>();
+    named::<CatalogEmbedderSummaryV1>();
+    named::<CatalogNamespaceCountsV1>();
     assert_eq!(EVIDENCE_RESOLVE_MANY_MAX, 50);
     let _: fn(&OpenReport) -> (bool, bool, bool) =
         |r| (r.reranker_compiled, r.cuda_compiled, r.rerank_available);
@@ -462,22 +472,28 @@ fn slice30_graph_predicates_and_seeding_surface() {
     )
     .with_edge_kinds(vec!["rel".to_string()])
     .with_target_kinds(vec!["entity".to_string()])
-    .with_edge_predicates(vec![PropertyPredicate {
-        key: "weight".to_string(),
-        op: PropertyComparisonOp::Gte,
-        value: PropertyValue::Int(5),
-    }])
-    .with_target_predicates(vec![PropertyPredicate {
-        key: "active".to_string(),
-        op: PropertyComparisonOp::Eq,
-        value: PropertyValue::Bool(true),
-    }])
+    .with_edge_predicates(vec![PropertyPredicate::compare(
+        "weight",
+        PropertyComparisonOp::Gte,
+        PropertyValue::Int(5),
+    )])
+    .with_target_predicates(vec![PropertyPredicate::compare(
+        "active",
+        PropertyComparisonOp::Eq,
+        PropertyValue::Bool(true),
+    )])
     .with_explanation(true)
     .with_evidence(false);
     assert_eq!(req.edge_predicates.len(), 1);
     assert_eq!(req.target_predicates.len(), 1);
     assert_eq!(req.as_of_write_cursor, None);
     assert_eq!(req.as_of_epoch_ms, None);
+
+    // 0.8.39 Slice 40 (`READ-CATALOG-AND-F3-PREDICATES`, ADR #111 + ADR #112)
+    let _: fn(&Engine) -> Result<CatalogV1> = read::catalog;
+    let _in_pred = PropertyPredicate::in_list("tag", vec![PropertyValue::String("a".to_string())]);
+    let _or_pred = PropertyPredicate::or(vec![_in_pred.clone()]);
+    let _and_pred = PropertyPredicate::and(vec![_in_pred, _or_pred]);
 }
 
 /// 0.8.31 Slice 40 (`HISTORY-GRAPH`) — `GraphExpandRequestV1` bitemporal

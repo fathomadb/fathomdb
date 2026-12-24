@@ -256,7 +256,7 @@ fn ac32_evidence_prop_01_property_predicates_artifact_scoped_across_all_evidence
     let mut eligibility = SearchFilter::default();
     eligibility.kind = Some("Doc".into());
     eligibility.attributes.push(("acl".into(), "team-a".into()));
-    eligibility.property_predicates.push(PropertyPredicate {
+    eligibility.property_predicates.push(PropertyPredicate::Compare {
         key: "confidence".into(),
         op: PropertyComparisonOp::Gte,
         value: PropertyValue::Float(0.8),
@@ -425,7 +425,7 @@ fn ac32_evidence_prop_02_source_attributes_and_scope_policy_remain_fail_closed()
     let mut eligibility = SearchFilter::default();
     eligibility.kind = Some("Doc".into());
     eligibility.attributes.push(("acl".into(), "team-a".into()));
-    eligibility.property_predicates.push(PropertyPredicate {
+    eligibility.property_predicates.push(PropertyPredicate::Compare {
         key: "confidence".into(),
         op: PropertyComparisonOp::Gte,
         value: PropertyValue::Float(0.8),
@@ -504,7 +504,7 @@ fn ac32_evidence_prop_02_source_attributes_and_scope_policy_remain_fail_closed()
     let mut scoped_elig = SearchFilter::default();
     scoped_elig.kind = Some("Doc".into());
     scoped_elig.attributes.push(("acl".into(), "team-a".into()));
-    scoped_elig.property_predicates.push(PropertyPredicate {
+    scoped_elig.property_predicates.push(PropertyPredicate::Compare {
         key: "confidence".into(),
         op: PropertyComparisonOp::Gte,
         value: PropertyValue::Float(0.8),
@@ -634,7 +634,7 @@ fn ac32_evidence_prop_03_trace_dependency_preserves_symmetric_property_predicate
     // Kind is left None so symmetric endpoint visibility is tested strictly on property_predicates.
     let mut eligibility = SearchFilter::default();
     eligibility.attributes.push(("acl".into(), "team-a".into()));
-    eligibility.property_predicates.push(PropertyPredicate {
+    eligibility.property_predicates.push(PropertyPredicate::Compare {
         key: "confidence".into(),
         op: PropertyComparisonOp::Gte,
         value: PropertyValue::Float(0.8),
@@ -790,7 +790,7 @@ fn ac32_evidence_prop_03_graph_arm_search_hit_source_id_vs_resolved_evidence_sou
     let mut eligibility = SearchFilter::default();
     eligibility.kind = Some("Doc".into());
     eligibility.attributes.push(("acl".into(), "team-a".into()));
-    eligibility.property_predicates.push(PropertyPredicate {
+    eligibility.property_predicates.push(PropertyPredicate::Compare {
         key: "confidence".into(),
         op: PropertyComparisonOp::Gte,
         value: PropertyValue::Float(0.8),

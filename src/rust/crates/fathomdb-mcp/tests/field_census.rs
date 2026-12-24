@@ -102,7 +102,16 @@ fn expected(tool: &str) -> BTreeSet<String> {
                 "embedding_readiness.",
                 "state usable_embedder pending_count affected_kinds[]",
             );
-            add(&mut out, "", "kinds.status counts.status not_in_this_release[]");
+            add(
+                &mut out,
+                "",
+                "kinds.status kinds.exact kinds.time_capped \
+                 kinds.items[].kind kinds.items[].name_complete kinds.items[].count kinds.items[].exact \
+                 counts.status counts.exact counts.nodes counts.edges \
+                 counts.operational_state_entries counts.operational_mutation_entries \
+                 counts.nodes_exact counts.edges_exact counts.operational_state_exact counts.operational_mutations_exact \
+                 not_in_this_release[]",
+            );
             add(&mut out, "vector_coverage.", "status population reason profile.key profile.name profile.revision profile.dimension records known_records unknown_records truncated_known_records known_body_bytes unrepresented_known_bytes unattributed_heads truncated_known_share.numerator truncated_known_share.denominator unrepresented_known_byte_share.numerator unrepresented_known_byte_share.denominator");
         }
         "search" => {
@@ -192,15 +201,10 @@ async fn every_serialized_field_has_an_explicit_presentation_contract() {
         );
         let omitted = actual
             .iter()
-            .filter(|path| {
-                path.as_str() == "verdict"
-                    || tool.name == "orient"
-                        && matches!(path.as_str(), "kinds.status" | "counts.status")
-            })
+            .filter(|path| path.as_str() == "verdict")
             .map(String::as_str)
             .collect::<Vec<_>>();
         let wanted = match tool.name.as_ref() {
-            "orient" => vec!["counts.status", "kinds.status"],
             "search" => vec!["verdict"],
             _ => vec![],
         };

@@ -170,3 +170,10 @@ pub fn embedding_readiness(engine: &Engine) -> Result<EmbeddingReadiness> {
 pub fn visibility_state(engine: &Engine) -> Result<VisibilityStateV1> {
     Ok(engine.core().read_visibility_state()?)
 }
+
+/// Return a bounded, snapshot-consistent, `D01` `ScopePolicy`-nondisclosing
+/// store catalog (`read.catalog()`, `ADR-0.8.39 #112`) on one `DEFERRED` reader
+/// transaction (`open_readonly`-compatible).
+pub fn catalog(engine: &Engine) -> Result<crate::CatalogV1> {
+    Ok(engine.core().read_catalog()?)
+}

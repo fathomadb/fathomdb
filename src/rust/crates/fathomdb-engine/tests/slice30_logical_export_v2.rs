@@ -606,7 +606,7 @@ fn sm_ac_12_dir_and_tar_round_trip_with_vectors_audit_auto_vacuum_and_token_inva
         assert_eq!(search.results[0].id.value, "node-a1");
 
         let mut filter = SearchFilter::default();
-        filter.property_predicates.push(PropertyPredicate {
+        filter.property_predicates.push(PropertyPredicate::Compare {
             key: "priority".to_string(),
             op: PropertyComparisonOp::Eq,
             value: PropertyValue::String("high".to_string()),

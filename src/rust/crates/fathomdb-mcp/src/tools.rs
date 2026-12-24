@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use fathomdb_sdk::{
-    graph, read, snippet_for, ArmDegradation, CeObservations, CollapseOptions,
+    graph, read, snippet_for, ArmDegradation, CatalogV1, CeObservations, CollapseOptions,
     EvidenceErrorReasonV1, EvidenceRefV1, EvidenceResolveManyItemV1, EvidenceResolveManyRequestV1,
     EvidenceSearchRequestV1, EvidenceSidecarEntryV1, Explanation, FrozenReadContextV1,
     GraphEvidenceArtifactV1, GraphEvidenceRefV1, GraphEvidenceResolveRequestV1,
@@ -36,11 +36,12 @@ use crate::ledger::{
     GROUPED_OUTPUT_SCRATCH_BYTES, MAX_GROUPED_ENTRY_BYTES,
 };
 use crate::output::{
-    Budget, CoverageOut, Degradation, EmbeddingReadinessOut, Envelope, ExpandOutput,
-    ExplanationOut, FeedbackOutput, FeedbackStatus, FetchItem, FetchOutput, GroupingOut, Hit,
-    ListStoresOutput, ModeWord, NotRecordedReason, OrientOutput, PerHitOut, ProjectionDenseRow,
-    ProjectionRow, ProjectionStatusOut, Readiness, RecordOut, SearchOutput, StoreRow,
-    StoreStateOut, Target, TraceOut, Unavailable, UnavailableWord, UseStoreOutput,
+    Budget, CatalogCountsOut, CatalogKindCountOut, CatalogKindsOut, CatalogStatusWord, CoverageOut,
+    Degradation, EmbeddingReadinessOut, Envelope, ExpandOutput, ExplanationOut, FeedbackOutput,
+    FeedbackStatus, FetchItem, FetchOutput, GroupingOut, Hit, ListStoresOutput, ModeWord,
+    NotRecordedReason, OrientOutput, PerHitOut, ProjectionDenseRow, ProjectionRow,
+    ProjectionStatusOut, Readiness, RecordOut, SearchOutput, StoreRow, StoreStateOut, Target,
+    TraceOut, UnavailableWord, UseStoreOutput,
 };
 use crate::registry::{Admission, Cancel, ProgressFn, Registry, StoreGuard, StorePolicy};
 use crate::session::{
@@ -678,6 +679,7 @@ struct OrientRead {
     projections: Vec<ProjectionRow>,
     status: ProjectionStatusOut,
     readiness: EmbeddingReadinessOut,
+    catalog: CatalogV1,
 }
 
 fn render_orient(output: &OrientOutput) -> String {
@@ -749,6 +751,14 @@ fn render_orient(output: &OrientOutput) -> String {
         "\ncoverage: {}",
         serde_json::to_string(&output.vector_coverage).expect("coverage serializes")
     ));
+    text.push_str(&format!(
+        "\nkinds: {}",
+        serde_json::to_string(&output.kinds).expect("kinds serialize")
+    ));
+    text.push_str(&format!(
+        "\ncounts: {}",
+        serde_json::to_string(&output.counts).expect("counts serialize")
+    ));
     text
 }
 
@@ -786,6 +796,7 @@ pub(crate) async fn orient(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
                 (&left.entity_class, &left.name).cmp(&(&right.entity_class, &right.name))
             });
             let readiness = read::embedding_readiness(engine)?;
+            let catalog = read::catalog(engine)?;
             Ok(OrientRead {
                 visibility,
                 vector_coverage: CoverageOut::from(&status.vector_coverage),
@@ -805,11 +816,50 @@ pub(crate) async fn orient(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
                     pending_count: readiness.pending_count,
                     affected_kinds: readiness.affected_kinds,
                 },
+                catalog,
             })
         })
         .await?;
     let state = state_for(ctx, &answered, &read.visibility);
     let max_tokens = ctx.shared.config.default_max_tokens;
+    let kinds_exact = read.catalog.kinds_complete && !read.catalog.time_capped;
+    let counts_exact = read.catalog.namespace_counts.nodes_exact
+        && read.catalog.namespace_counts.edges_exact
+        && read.catalog.namespace_counts.operational_state_exact
+        && read.catalog.namespace_counts.operational_mutations_exact
+        && !read.catalog.time_capped;
+    let kinds = CatalogKindsOut {
+        status: if kinds_exact { CatalogStatusWord::Available } else { CatalogStatusWord::Partial },
+        exact: kinds_exact,
+        time_capped: read.catalog.time_capped,
+        items: read
+            .catalog
+            .kinds
+            .into_iter()
+            .map(|k| CatalogKindCountOut {
+                kind: k.kind,
+                name_complete: k.name_complete,
+                count: k.count,
+                exact: k.exact,
+            })
+            .collect(),
+    };
+    let counts = CatalogCountsOut {
+        status: if counts_exact {
+            CatalogStatusWord::Available
+        } else {
+            CatalogStatusWord::Partial
+        },
+        exact: counts_exact,
+        nodes: read.catalog.namespace_counts.nodes,
+        edges: read.catalog.namespace_counts.edges,
+        operational_state_entries: read.catalog.namespace_counts.operational_state_entries,
+        operational_mutation_entries: read.catalog.namespace_counts.operational_mutation_entries,
+        nodes_exact: read.catalog.namespace_counts.nodes_exact,
+        edges_exact: read.catalog.namespace_counts.edges_exact,
+        operational_state_exact: read.catalog.namespace_counts.operational_state_exact,
+        operational_mutations_exact: read.catalog.namespace_counts.operational_mutations_exact,
+    };
     let output = OrientOutput {
         vector_coverage: read.vector_coverage,
         envelope: envelope(
@@ -823,9 +873,9 @@ pub(crate) async fn orient(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
         projections: read.projections,
         projection_status: read.status,
         embedding_readiness: read.readiness,
-        kinds: Unavailable::new(),
-        counts: Unavailable::new(),
-        not_in_this_release: ["verdict", "kinds", "counts"],
+        kinds,
+        counts,
+        not_in_this_release: ["verdict"],
     };
     Ok(finish(&output, render_orient(&output), max_tokens, false)
         .0
@@ -3659,12 +3709,33 @@ mod compact_render_tests {
                 pending_count: 2,
                 affected_kinds: vec!["note".into()],
             },
-            kinds: Unavailable::new(),
-            counts: Unavailable::new(),
-            not_in_this_release: ["verdict", "kinds", "counts"],
+            kinds: CatalogKindsOut {
+                status: CatalogStatusWord::Available,
+                exact: true,
+                time_capped: false,
+                items: vec![CatalogKindCountOut {
+                    kind: "note".into(),
+                    name_complete: true,
+                    count: 2,
+                    exact: true,
+                }],
+            },
+            counts: CatalogCountsOut {
+                status: CatalogStatusWord::Available,
+                exact: true,
+                nodes: 2,
+                edges: 0,
+                operational_state_entries: 0,
+                operational_mutation_entries: 0,
+                nodes_exact: true,
+                edges_exact: true,
+                operational_state_exact: true,
+                operational_mutations_exact: true,
+            },
+            not_in_this_release: ["verdict"],
         };
         let text = render_orient(&output);
-        let disclosure = r#"not_in_this_release=["verdict","kinds","counts"]"#;
+        let disclosure = r#"not_in_this_release=["verdict"]"#;
         assert_eq!(text.lines().filter(|line| *line == disclosure).count(), 1);
         for expected in [
             "orient store=\"s\" epoch=1 validity_instant=0 tokens=0/4000",
@@ -3681,9 +3752,19 @@ mod compact_render_tests {
             serde_json::from_str::<Value>(coverage).unwrap(),
             serde_json::json!({"status":"unavailable","population":"stored_mapped_spans","profile":{"key":"default","name":"test","revision":"1","dimension":8},"reason":"cache_cold"})
         );
+        let kinds_line = text.lines().find_map(|line| line.strip_prefix("kinds: ")).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(kinds_line).unwrap(),
+            serde_json::json!({"status":"available","exact":true,"time_capped":false,"items":[{"kind":"note","name_complete":true,"count":2,"exact":true}]})
+        );
+        let counts_line = text.lines().find_map(|line| line.strip_prefix("counts: ")).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(counts_line).unwrap(),
+            serde_json::json!({"status":"available","exact":true,"nodes":2,"edges":0,"operational_state_entries":0,"operational_mutation_entries":0,"nodes_exact":true,"edges_exact":true,"operational_state_exact":true,"operational_mutations_exact":true})
+        );
         let outside_disclosure =
             text.lines().filter(|line| *line != disclosure).collect::<Vec<_>>().join("\n");
-        for omitted in ["state=unavailable", "kinds:", "counts:", "verdict"] {
+        for omitted in ["state=unavailable", "verdict"] {
             assert!(!outside_disclosure.contains(omitted), "{text}");
         }
     }

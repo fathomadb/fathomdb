@@ -177,7 +177,9 @@ pub(crate) fn validate_context(context: &ReadContextV1) -> Result<Vec<u8>, Froze
             "/eligibility/attributes",
         ));
     }
-    if context.eligibility.property_predicates.len() > CONTEXT_MAX_ATTRIBUTES {
+    if crate::properties::validate_property_predicate_tree(&context.eligibility.property_predicates)
+        .is_err()
+    {
         return Err(FrozenReadError::new(
             FrozenReadErrorReason::ContextInvalid,
             "/eligibility/propertyPredicates",
@@ -1286,43 +1288,60 @@ fn encode_context(context: &ReadContextV1) -> Vec<u8> {
         encode_string(&mut bytes, &value);
     }
     if !context.eligibility.property_predicates.is_empty() {
-        bytes.push(0x50);
-        bytes.push(0x01);
-        let mut encoded_preds: Vec<(&str, u8, u8, Vec<u8>)> = context
-            .eligibility
-            .property_predicates
-            .iter()
-            .map(|pred| {
-                let op_byte = match pred.op {
-                    crate::properties::PropertyComparisonOp::Eq => 1,
-                    crate::properties::PropertyComparisonOp::Ne => 2,
-                    crate::properties::PropertyComparisonOp::Lt => 3,
-                    crate::properties::PropertyComparisonOp::Lte => 4,
-                    crate::properties::PropertyComparisonOp::Gt => 5,
-                    crate::properties::PropertyComparisonOp::Gte => 6,
-                };
-                let (val_tag, val_bytes) = match &pred.value {
-                    crate::properties::PropertyValue::String(s) => (1_u8, s.as_bytes().to_vec()),
-                    crate::properties::PropertyValue::Int(i) => (2_u8, i.to_le_bytes().to_vec()),
-                    crate::properties::PropertyValue::Float(f) => {
-                        let norm = if *f == 0.0 { 0.0_f64 } else { *f };
-                        (3_u8, norm.to_bits().to_le_bytes().to_vec())
-                    }
-                    crate::properties::PropertyValue::Bool(b) => (4_u8, vec![u8::from(*b)]),
-                };
-                (pred.key.as_str(), op_byte, val_tag, val_bytes)
-            })
-            .collect();
-        encoded_preds.sort();
-        encode_u32(&mut bytes, u32::try_from(encoded_preds.len()).unwrap_or(u32::MAX));
-        for (key, op_byte, val_tag, val_bytes) in encoded_preds {
-            encode_string(&mut bytes, key);
-            bytes.push(op_byte);
-            bytes.push(val_tag);
-            if val_tag == 1 {
-                encode_u32(&mut bytes, u32::try_from(val_bytes.len()).unwrap_or(u32::MAX));
+        if crate::properties::is_compare_only(&context.eligibility.property_predicates) {
+            bytes.push(0x50);
+            bytes.push(0x01);
+            let mut encoded_preds: Vec<(&str, u8, u8, Vec<u8>)> = context
+                .eligibility
+                .property_predicates
+                .iter()
+                .map(|pred| {
+                    let crate::properties::PropertyPredicate::Compare { key, op, value } = pred
+                    else {
+                        unreachable!("is_compare_only checked above")
+                    };
+                    let op_byte = match op {
+                        crate::properties::PropertyComparisonOp::Eq => 1,
+                        crate::properties::PropertyComparisonOp::Ne => 2,
+                        crate::properties::PropertyComparisonOp::Lt => 3,
+                        crate::properties::PropertyComparisonOp::Lte => 4,
+                        crate::properties::PropertyComparisonOp::Gt => 5,
+                        crate::properties::PropertyComparisonOp::Gte => 6,
+                    };
+                    let (val_tag, val_bytes) = match value {
+                        crate::properties::PropertyValue::String(s) => {
+                            (1_u8, s.as_bytes().to_vec())
+                        }
+                        crate::properties::PropertyValue::Int(i) => {
+                            (2_u8, i.to_le_bytes().to_vec())
+                        }
+                        crate::properties::PropertyValue::Float(f) => {
+                            let norm = if *f == 0.0 { 0.0_f64 } else { *f };
+                            (3_u8, norm.to_bits().to_le_bytes().to_vec())
+                        }
+                        crate::properties::PropertyValue::Bool(b) => (4_u8, vec![u8::from(*b)]),
+                    };
+                    (key.as_str(), op_byte, val_tag, val_bytes)
+                })
+                .collect();
+            encoded_preds.sort();
+            encode_u32(&mut bytes, u32::try_from(encoded_preds.len()).unwrap_or(u32::MAX));
+            for (key, op_byte, val_tag, val_bytes) in encoded_preds {
+                encode_string(&mut bytes, key);
+                bytes.push(op_byte);
+                bytes.push(val_tag);
+                if val_tag == 1 {
+                    encode_u32(&mut bytes, u32::try_from(val_bytes.len()).unwrap_or(u32::MAX));
+                }
+                bytes.extend_from_slice(&val_bytes);
             }
-            bytes.extend_from_slice(&val_bytes);
+        } else {
+            bytes.push(0x50);
+            bytes.push(0x02);
+            crate::properties::encode_predicate_list_v2(
+                &context.eligibility.property_predicates,
+                &mut bytes,
+            );
         }
     }
     bytes

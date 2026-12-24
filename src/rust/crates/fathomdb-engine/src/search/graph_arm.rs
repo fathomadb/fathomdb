@@ -223,21 +223,28 @@ pub(super) fn bfs_graph_arm_candidates<C: SearchOriginCapture, H: FusionRecord>(
         } else {
             None
         };
-    let pushed_edge_predicates: Vec<&PropertyPredicate> = if let Some(registry) =
-        registry_owned.as_ref()
-    {
-        graph_options
-            .graph_edge_predicates
-            .iter()
-            .filter(|pred| {
-                registry.get(&(PropertyEntityClass::Edge, pred.key.clone())).is_some_and(|stored| {
-                    stored.roles.contains(&ProjectionRole::Filterable) && stored.source.is_none()
+    let pushed_edge_predicates: Vec<&PropertyPredicate> =
+        if let Some(registry) = registry_owned.as_ref() {
+            graph_options
+                .graph_edge_predicates
+                .iter()
+                .filter(|pred| {
+                    let mut keys = Vec::new();
+                    crate::properties::collect_property_predicate_keys(pred, &mut keys);
+                    !keys.is_empty()
+                        && keys.into_iter().all(|key| {
+                            registry.get(&(PropertyEntityClass::Edge, key.to_string())).is_some_and(
+                                |stored| {
+                                    stored.roles.contains(&ProjectionRole::Filterable)
+                                        && stored.source.is_none()
+                                },
+                            )
+                        })
                 })
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+                .collect()
+        } else {
+            Vec::new()
+        };
 
     let mut frontier: VecDeque<((String, String), u32, GraphArmSeedSource)> = VecDeque::new();
     let mut visited: HashSet<(String, String)> = HashSet::new();

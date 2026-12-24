@@ -73,7 +73,13 @@ fuzz_target!(|data: &[u8]| {
     }
     let _ = decode_manifest_v2(data);
     let _ = verify_ustar_archive_bytes(data);
-    let _ = decode_graph_expand_request_v1(data);
+    if let Ok(req) = decode_graph_expand_request_v1(data) {
+        if let Ok(reencoded) = fathomdb_engine::encode_graph_expand_request_v1(&req) {
+            let redecoded = decode_graph_expand_request_v1(&reencoded)
+                .expect("encoded GraphExpandRequestV1 must round-trip cleanly");
+            assert_eq!(redecoded, req);
+        }
+    }
     let _ = decode_graph_expand_result_v1(data);
     let _ = decode_dependency_trace_result_v1(data);
 
@@ -397,7 +403,75 @@ fuzz_target!(|data: &[u8]| {
             }
         }
         _ => {
-            // ContextPack round-body encode/decode round-trip.
+            // Structured F3 GraphExpandRequestV1 wire codec fuzzing (in/and/or, depth > 2, mixed keys)
+            // plus ContextPack round-body encode/decode round-trip.
+            let op_str = match u.int_in_range(0..=5).unwrap_or(0) {
+                0 => "in",
+                1 => "and",
+                2 => "or",
+                3 => "eq",
+                4 => "ne",
+                _ => "unknown_op",
+            };
+            let mut pred_obj = serde_json::Map::new();
+            pred_obj.insert("op".into(), serde_json::Value::String(op_str.into()));
+            if u.arbitrary().unwrap_or(true) {
+                pred_obj.insert("key".into(), serde_json::Value::String(arb_str(&mut u, 16)));
+            }
+            if u.arbitrary().unwrap_or(false) {
+                pred_obj.insert("value".into(), serde_json::Value::String(arb_str(&mut u, 16)));
+            }
+            if u.arbitrary().unwrap_or(true) {
+                pred_obj.insert(
+                    "values".into(),
+                    serde_json::json!([arb_str(&mut u, 12), arb_str(&mut u, 12)]),
+                );
+            }
+            if u.arbitrary().unwrap_or(false) {
+                pred_obj.insert(
+                    "predicates".into(),
+                    serde_json::json!([{
+                        "op": "or",
+                        "predicates": [{
+                            "op": "and",
+                            "predicates": [{
+                                "op": "or",
+                                "predicates": [{"key": "k", "op": "eq", "value": "v"}]
+                            }]
+                        }]
+                    }]),
+                );
+            }
+            if u.arbitrary().unwrap_or(false) {
+                pred_obj.insert("extra_unknown_key".into(), serde_json::Value::Bool(true));
+            }
+            let wire_req = serde_json::json!({
+                "schemaVersion": 1,
+                "seed": {"kind": "explicit", "schemaVersion": 1, "logicalIds": ["l:n1"]},
+                "direction": "outgoing",
+                "edgeKinds": [],
+                "targetKinds": [],
+                "edgePredicates": [serde_json::Value::Object(pred_obj)],
+                "targetPredicates": [],
+                "context": {
+                    "mode": "current",
+                    "schemaVersion": 1,
+                    "context": {"schemaVersion": 1, "view": {}, "eligibility": {}}
+                },
+                "maxDepth": 1,
+                "resultLimit": 10,
+                "maxWorkUnits": 100,
+                "includeExplanation": false,
+                "includeEvidence": false
+            });
+            if let Ok(req) = decode_graph_expand_request_v1(wire_req.to_string().as_bytes()) {
+                let reencoded = fathomdb_engine::encode_graph_expand_request_v1(&req)
+                    .expect("valid decoded F3 request must encode");
+                let redecoded = decode_graph_expand_request_v1(&reencoded)
+                    .expect("encoded F3 request must round-trip");
+                assert_eq!(redecoded, req);
+            }
+
             let n = u.int_in_range(0..=5).unwrap_or(0);
             let mut parts = Vec::with_capacity(n);
             for _ in 0..n {

@@ -274,6 +274,12 @@ pub(crate) enum ReaderRequest {
     VisibilityState {
         respond: SyncSender<Result<VisibilityStateV1, crate::errors::EngineError>>,
     },
+    /// 0.8.39 Slice 40 (`ADR #112`) — bounded, snapshot-consistent store catalog
+    /// read on a single `DEFERRED` reader transaction (`open_readonly`-compatible).
+    Catalog {
+        runtime_embedder_available: bool,
+        respond: SyncSender<Result<crate::catalog::CatalogV1, crate::errors::EngineError>>,
+    },
     /// 0.8.39 Slice 30 (`ADR #110`) — pull-only deferred RO transaction reading
     /// SQLite page/freelist stats, projection lag, and owed physical erasures
     /// without acquiring the writer lock (works on `Engine::open_readonly`).
@@ -497,6 +503,13 @@ impl ReaderRequest {
         respond: SyncSender<Result<VisibilityStateV1, crate::errors::EngineError>>,
     ) -> Self {
         Self::VisibilityState { respond }
+    }
+
+    pub(crate) fn catalog(
+        runtime_embedder_available: bool,
+        respond: SyncSender<Result<crate::catalog::CatalogV1, crate::errors::EngineError>>,
+    ) -> Self {
+        Self::Catalog { runtime_embedder_available, respond }
     }
 
     pub(crate) fn read_list(
@@ -927,6 +940,24 @@ fn reader_worker_loop(
             ReaderRequest::VisibilityState { respond } => {
                 let result =
                     read_visibility_state_in_tx(&mut connection, &wal_attribution, worker_idx);
+                finish_reader_request(
+                    &connection,
+                    &wal_attribution,
+                    worker_idx,
+                    physical_read.take(),
+                );
+                let _ = respond.send(result);
+            }
+            ReaderRequest::Catalog { runtime_embedder_available, respond } => {
+                let result = crate::connection_runtime::internal_debt_probe(|| {
+                    crate::catalog::read_catalog_in_tx(
+                        &mut connection,
+                        &scope,
+                        runtime_embedder_available,
+                        &wal_attribution,
+                        worker_idx,
+                    )
+                });
                 finish_reader_request(
                     &connection,
                     &wal_attribution,

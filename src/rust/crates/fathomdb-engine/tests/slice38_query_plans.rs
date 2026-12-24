@@ -126,7 +126,7 @@ fn slice38_query_plans_use_declared_indexes_and_skip_cpv_on_unpredicated_search(
         "unpredicated vector phase-1 SQL must not join canonical_property_values or canonical_edges: {unpred_vec_sql}"
     );
     let mut pred_filter = SearchFilter::default();
-    pred_filter.property_predicates = vec![PropertyPredicate {
+    pred_filter.property_predicates = vec![PropertyPredicate::Compare {
         key: "p_num".into(),
         op: PropertyComparisonOp::Gt,
         value: PropertyValue::Int(5),
@@ -398,7 +398,7 @@ fn slice38_vector_preselection_uses_cpv_indexes_and_never_scans_canonical_nodes(
     for (label, pred) in [
         (
             "slot9_string_eq",
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "z_text".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::String("alpha".into()),
@@ -406,7 +406,7 @@ fn slice38_vector_preselection_uses_cpv_indexes_and_never_scans_canonical_nodes(
         ),
         (
             "slot9_string_ne",
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "z_text".into(),
                 op: PropertyComparisonOp::Ne,
                 value: PropertyValue::String("alpha".into()),
@@ -414,7 +414,7 @@ fn slice38_vector_preselection_uses_cpv_indexes_and_never_scans_canonical_nodes(
         ),
         (
             "slot11_bool_eq",
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "z_bool".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::Bool(true),
@@ -422,7 +422,7 @@ fn slice38_vector_preselection_uses_cpv_indexes_and_never_scans_canonical_nodes(
         ),
         (
             "slot11_bool_ne",
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "z_bool".into(),
                 op: PropertyComparisonOp::Ne,
                 value: PropertyValue::Bool(true),
@@ -444,7 +444,7 @@ fn slice38_vector_preselection_uses_cpv_indexes_and_never_scans_canonical_nodes(
     let cases: &[(&str, Vec<PropertyPredicate>, &str)] = &[
         (
             "string_range",
-            vec![PropertyPredicate {
+            vec![PropertyPredicate::Compare {
                 key: "z_text".into(),
                 op: PropertyComparisonOp::Gt,
                 value: PropertyValue::String("alpha".into()),
@@ -453,7 +453,7 @@ fn slice38_vector_preselection_uses_cpv_indexes_and_never_scans_canonical_nodes(
         ),
         (
             "numeric_range",
-            vec![PropertyPredicate {
+            vec![PropertyPredicate::Compare {
                 key: "z_num".into(),
                 op: PropertyComparisonOp::Gt,
                 value: PropertyValue::Int(10),
@@ -462,7 +462,7 @@ fn slice38_vector_preselection_uses_cpv_indexes_and_never_scans_canonical_nodes(
         ),
         (
             "numeric_eq",
-            vec![PropertyPredicate {
+            vec![PropertyPredicate::Compare {
                 key: "z_num".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::Int(42),
@@ -472,12 +472,12 @@ fn slice38_vector_preselection_uses_cpv_indexes_and_never_scans_canonical_nodes(
         (
             "boolean_plus_num_ne",
             vec![
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "z_bool".into(),
                     op: PropertyComparisonOp::Eq,
                     value: PropertyValue::Bool(true),
                 },
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "z_num".into(),
                     op: PropertyComparisonOp::Ne,
                     value: PropertyValue::Int(99),
@@ -564,17 +564,17 @@ fn fvp_preselection_merges_same_key_range_and_drives_bounded_range_with_and_with
         let mut f = SearchFilter::default();
         f.kind = Some("note".into());
         f.property_predicates = vec![
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "state".into(),
                 op: PropertyComparisonOp::Ne,
                 value: PropertyValue::String("transient".into()),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "ts".into(),
                 op: PropertyComparisonOp::Gte,
                 value: PropertyValue::Int(100),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "ts".into(),
                 op: PropertyComparisonOp::Lte,
                 value: PropertyValue::Int(110),
@@ -587,17 +587,17 @@ fn fvp_preselection_merges_same_key_range_and_drives_bounded_range_with_and_with
         let mut f = SearchFilter::default();
         f.kind = Some("note".into());
         f.property_predicates = vec![
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "state".into(),
                 op: PropertyComparisonOp::Eq,
                 value: PropertyValue::String("delegated".into()),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "ts".into(),
                 op: PropertyComparisonOp::Gte,
                 value: PropertyValue::Int(100),
             },
-            PropertyPredicate {
+            PropertyPredicate::Compare {
                 key: "ts".into(),
                 op: PropertyComparisonOp::Lte,
                 value: PropertyValue::Int(110),
@@ -1077,7 +1077,7 @@ fn fvp_correlated_cpv_exists_always_uses_primary_key_never_secondary_index_scan(
     let cases: Vec<(&str, SearchFilter)> = vec![
         (
             "ts_gte",
-            mk_filter(vec![PropertyPredicate {
+            mk_filter(vec![PropertyPredicate::Compare {
                 key: "ts".into(),
                 op: PropertyComparisonOp::Gte,
                 value: PropertyValue::Int(1_700_000_001),
@@ -1085,7 +1085,7 @@ fn fvp_correlated_cpv_exists_always_uses_primary_key_never_secondary_index_scan(
         ),
         (
             "ts_lte",
-            mk_filter(vec![PropertyPredicate {
+            mk_filter(vec![PropertyPredicate::Compare {
                 key: "ts".into(),
                 op: PropertyComparisonOp::Lte,
                 value: PropertyValue::Int(1_700_001_000),
@@ -1094,12 +1094,12 @@ fn fvp_correlated_cpv_exists_always_uses_primary_key_never_secondary_index_scan(
         (
             "ts_bounded_range",
             mk_filter(vec![
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "ts".into(),
                     op: PropertyComparisonOp::Gte,
                     value: PropertyValue::Int(1_700_000_001),
                 },
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "ts".into(),
                     op: PropertyComparisonOp::Lte,
                     value: PropertyValue::Int(1_700_001_000),
@@ -1109,12 +1109,12 @@ fn fvp_correlated_cpv_exists_always_uses_primary_key_never_secondary_index_scan(
         (
             "state_ne_and_ts_gte",
             mk_filter(vec![
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "state".into(),
                     op: PropertyComparisonOp::Ne,
                     value: PropertyValue::String("transient".into()),
                 },
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "ts".into(),
                     op: PropertyComparisonOp::Gte,
                     value: PropertyValue::Int(1_700_000_001),
@@ -1124,12 +1124,12 @@ fn fvp_correlated_cpv_exists_always_uses_primary_key_never_secondary_index_scan(
         (
             "tag_eq_and_ts_gte",
             mk_filter(vec![
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "tag".into(),
                     op: PropertyComparisonOp::Eq,
                     value: PropertyValue::String("t1".into()),
                 },
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "ts".into(),
                     op: PropertyComparisonOp::Gte,
                     value: PropertyValue::Int(1_700_000_001),
@@ -1139,12 +1139,12 @@ fn fvp_correlated_cpv_exists_always_uses_primary_key_never_secondary_index_scan(
         (
             "flag_eq_and_ts_lte",
             mk_filter(vec![
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "flag".into(),
                     op: PropertyComparisonOp::Eq,
                     value: PropertyValue::Bool(true),
                 },
-                PropertyPredicate {
+                PropertyPredicate::Compare {
                     key: "ts".into(),
                     op: PropertyComparisonOp::Lte,
                     value: PropertyValue::Int(1_700_001_000),

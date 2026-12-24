@@ -411,7 +411,7 @@ fn declared_filterable_keys_evaluate_inline_on_superseded_historical_revisions()
     // target_predicates (score == 95) alongside undeclared predicates.
     let mut eligibility = SearchFilter::default();
     eligibility.attributes.push(("tier".into(), "gold".into()));
-    eligibility.property_predicates.push(PropertyPredicate {
+    eligibility.property_predicates.push(PropertyPredicate::Compare {
         key: "score".into(),
         op: PropertyComparisonOp::Gte,
         value: PropertyValue::Int(90),
@@ -426,24 +426,24 @@ fn declared_filterable_keys_evaluate_inline_on_superseded_historical_revisions()
         100,
     )
     .with_edge_predicates(vec![
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "edge_strength".into(),
             op: PropertyComparisonOp::Gte,
             value: PropertyValue::Int(80),
         },
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "undeclared_edge".into(),
             op: PropertyComparisonOp::Eq,
             value: PropertyValue::String("keep".into()),
         },
     ])
     .with_target_predicates(vec![
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "score".into(),
             op: PropertyComparisonOp::Eq,
             value: PropertyValue::Int(95),
         },
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "undeclared_node".into(),
             op: PropertyComparisonOp::Eq,
             value: PropertyValue::String("match".into()),
@@ -1617,12 +1617,12 @@ proptest! {
             };
 
             let mut req = explicit_req(&[seed_id], direction, Some(1_700_000_000), max_depth)
-                .with_edge_predicates(vec![PropertyPredicate {
+                .with_edge_predicates(vec![PropertyPredicate::Compare {
                     key: "weight".into(),
                     op: PropertyComparisonOp::Gte,
                     value: PropertyValue::Int(min_edge_weight),
                 }])
-                .with_target_predicates(vec![PropertyPredicate {
+                .with_target_predicates(vec![PropertyPredicate::Compare {
                     key: "tag".into(),
                     op: PropertyComparisonOp::Gte,
                     value: PropertyValue::Int(min_node_tag),
@@ -2453,7 +2453,7 @@ fn ac31_40_06_historical_frozen_evidence_enforces_inline_filterable_eligibility_
     let mut eligibility = SearchFilter::default();
     eligibility.kind = Some("claim".into());
     eligibility.attributes.push(("tenant".into(), "acme".into()));
-    eligibility.property_predicates.push(PropertyPredicate {
+    eligibility.property_predicates.push(PropertyPredicate::Compare {
         key: "score".into(),
         op: PropertyComparisonOp::Gte,
         value: PropertyValue::Int(40),

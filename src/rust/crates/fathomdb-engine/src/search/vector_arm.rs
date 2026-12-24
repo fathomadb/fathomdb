@@ -191,6 +191,7 @@ pub(super) fn execute_vector_arm(
             enum OwnedPackedAttr {
                 Eq { key: String, val: String },
                 NeString { key: String, excluded: String },
+                InSet { key: String, values: Vec<String> },
             }
             let mut attr_owned: Vec<OwnedPackedAttr> = Vec::new();
             if let Some(f) = filter {
@@ -201,27 +202,60 @@ pub(super) fn execute_vector_arm(
                     });
                 }
                 for pred in &f.property_predicates {
-                    match (&pred.op, &pred.value) {
-                        (
-                            PropertyComparisonOp::Eq,
-                            PropertyValue::String(_) | PropertyValue::Bool(_),
-                        ) => {
+                    match pred {
+                        crate::properties::PropertyPredicate::Compare {
+                            key,
+                            op: PropertyComparisonOp::Eq,
+                            value: value @ (PropertyValue::String(_) | PropertyValue::Bool(_)),
+                        } => {
                             attr_owned.push(OwnedPackedAttr::Eq {
-                                key: pred.key.clone(),
-                                val: encode_vector_property_attr(Some(&pred.value)),
+                                key: key.clone(),
+                                val: encode_vector_property_attr(Some(value)),
                             });
                         }
-                        (PropertyComparisonOp::Ne, PropertyValue::Bool(b)) => {
+                        crate::properties::PropertyPredicate::Compare {
+                            key,
+                            op: PropertyComparisonOp::Ne,
+                            value: PropertyValue::Bool(b),
+                        } => {
                             attr_owned.push(OwnedPackedAttr::Eq {
-                                key: pred.key.clone(),
+                                key: key.clone(),
                                 val: encode_vector_property_attr(Some(&PropertyValue::Bool(!*b))),
                             });
                         }
-                        (PropertyComparisonOp::Ne, PropertyValue::String(s)) => {
+                        crate::properties::PropertyPredicate::Compare {
+                            key,
+                            op: PropertyComparisonOp::Ne,
+                            value: PropertyValue::String(s),
+                        } => {
                             attr_owned.push(OwnedPackedAttr::NeString {
-                                key: pred.key.clone(),
+                                key: key.clone(),
                                 excluded: encode_vector_attr_present(s),
                             });
+                        }
+                        crate::properties::PropertyPredicate::In { key, values }
+                            if !values.is_empty()
+                                && matches!(
+                                    values[0],
+                                    PropertyValue::String(_) | PropertyValue::Bool(_)
+                                ) =>
+                        {
+                            let canon = crate::properties::canonicalize_in_values(values);
+                            if canon.len() == 1 {
+                                attr_owned.push(OwnedPackedAttr::Eq {
+                                    key: key.clone(),
+                                    val: encode_vector_property_attr(Some(&canon[0])),
+                                });
+                            } else {
+                                let encoded: Vec<String> = canon
+                                    .iter()
+                                    .map(|v| encode_vector_property_attr(Some(v)))
+                                    .collect();
+                                attr_owned.push(OwnedPackedAttr::InSet {
+                                    key: key.clone(),
+                                    values: encoded,
+                                });
+                            }
                         }
                         _ => unreachable!(
                             "non-pushable property predicate must route through preselection"
@@ -229,9 +263,19 @@ pub(super) fn execute_vector_arm(
                     }
                 }
             }
-            let attr_preds: Vec<PackedAttrPredicate<'_>> = attr_owned
+            let in_set_slices: Vec<Option<Vec<&str>>> = attr_owned
                 .iter()
                 .map(|item| match item {
+                    OwnedPackedAttr::InSet { values, .. } => {
+                        Some(values.iter().map(String::as_str).collect())
+                    }
+                    _ => None,
+                })
+                .collect();
+            let attr_preds: Vec<PackedAttrPredicate<'_>> = attr_owned
+                .iter()
+                .enumerate()
+                .map(|(idx, item)| match item {
                     OwnedPackedAttr::Eq { key, val } => {
                         PackedAttrPredicate::eq(key.as_str(), val.as_str())
                     }
@@ -242,6 +286,10 @@ pub(super) fn execute_vector_arm(
                             excluded.as_str(),
                         )
                     }
+                    OwnedPackedAttr::InSet { key, .. } => PackedAttrPredicate::in_set(
+                        key.as_str(),
+                        in_set_slices[idx].as_deref().unwrap_or(&[]),
+                    ),
                 })
                 .collect();
             let packed_filter = PackedSearchFilter {

@@ -143,6 +143,57 @@ fn arb_op(u: &mut Unstructured<'_>) -> PropertyComparisonOp {
     }
 }
 
+fn arb_f3_predicate(u: &mut Unstructured<'_>, depth: usize) -> PropertyPredicate {
+    let tag = if depth >= 4 {
+        u.int_in_range(0..=1).unwrap_or(0)
+    } else {
+        u.int_in_range(0..=3).unwrap_or(0)
+    };
+    match tag {
+        0 => PropertyPredicate::Compare {
+            key: arb_str(u, 32),
+            op: arb_op(u),
+            value: arb_prop_value(u),
+        },
+        1 => {
+            let len = u.int_in_range(0..=70).unwrap_or(0);
+            let homogeneous = u.arbitrary().unwrap_or(true);
+            let kind = u.int_in_range(0..=3).unwrap_or(0);
+            let mut values = Vec::with_capacity(len);
+            for _ in 0..len {
+                if homogeneous {
+                    let v = match kind {
+                        0 => PropertyValue::String(arb_str(u, 32)),
+                        1 => PropertyValue::Int(arb_i64_edge(u)),
+                        2 => PropertyValue::Float(arb_f64_edge(u)),
+                        _ => PropertyValue::Bool(u.arbitrary().unwrap_or(false)),
+                    };
+                    values.push(v);
+                } else {
+                    values.push(arb_prop_value(u));
+                }
+            }
+            PropertyPredicate::In { key: arb_str(u, 32), values }
+        }
+        2 => {
+            let branches = u.int_in_range(0..=10).unwrap_or(0);
+            let mut children = Vec::with_capacity(branches);
+            for _ in 0..branches {
+                children.push(arb_f3_predicate(u, depth + 1));
+            }
+            PropertyPredicate::And(children)
+        }
+        _ => {
+            let branches = u.int_in_range(0..=10).unwrap_or(0);
+            let mut children = Vec::with_capacity(branches);
+            for _ in 0..branches {
+                children.push(arb_f3_predicate(u, depth + 1));
+            }
+            PropertyPredicate::Or(children)
+        }
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     if data.is_empty() {
         return;
@@ -164,21 +215,17 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(DenseReadiness::from_str_opt(ready.as_str()), Some(ready));
     }
 
-    // 2. Build PropertyMap with edge values and test JSON encoding + ReadContextV1.
+    // 2. Build PropertyMap with edge values and F3 predicate trees (Compare/In/And/Or).
     let map_len = u.int_in_range(0..=8).unwrap_or(0);
     let mut props = PropertyMap::new();
     for _ in 0..map_len {
         props.insert(arb_str(&mut u, 32), arb_prop_value(&mut u));
     }
 
-    let pred_count = u.int_in_range(0..=8).unwrap_or(0);
+    let pred_count = u.int_in_range(0..=12).unwrap_or(0);
     let mut preds = Vec::with_capacity(pred_count);
     for _ in 0..pred_count {
-        preds.push(PropertyPredicate {
-            key: arb_str(&mut u, 32),
-            op: arb_op(&mut u),
-            value: arb_prop_value(&mut u),
-        });
+        preds.push(arb_f3_predicate(&mut u, 0));
     }
 
     let mut sf = SearchFilter::default();
@@ -246,7 +293,32 @@ fuzz_target!(|data: &[u8]| {
             let _ = guard.engine.read_list_filter("note", &filter, 16, &ReadView::default());
         }
         1 => {
-            let _ = guard.engine.search_filtered("ok", Some(sf));
+            let search_res = guard.engine.search_filtered("ok", Some(sf.clone()));
+            let text_res = guard.engine.search_text_only_filtered(
+                "ok",
+                Some(sf.clone()),
+                &ReadView::default(),
+                50,
+            );
+            if let (Ok(h), Ok(t)) = (search_res, text_res) {
+                let h_ids: BTreeSet<_> = h.results.iter().map(|r| r.id.value.as_str()).collect();
+                let t_ids: BTreeSet<_> = t.results.iter().map(|r| r.id.value.as_str()).collect();
+                assert_eq!(h_ids, t_ids, "hybrid and text-only search must agree on F3 predicates");
+            }
+            if let Ok(ctx) = ReadContextV1::new(ReadView::default(), sf) {
+                if let Ok(frozen) = guard.engine.freeze_read_context(&ctx) {
+                    assert!(frozen.token.len() <= 1024);
+                    let _ = guard.engine.read_canonical_page(
+                        "note",
+                        &frozen,
+                        &fathomdb_engine::PageRequestV1 {
+                            schema_version: 1,
+                            limit: 16,
+                            cursor: None,
+                        },
+                    );
+                }
+            }
         }
         _ => {
             // Fuzz ProjectionSpec validation (invalid combinations must fail closed).

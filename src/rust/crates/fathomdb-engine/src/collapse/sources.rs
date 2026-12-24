@@ -238,6 +238,51 @@ pub(crate) fn preflight(input: &LexicalInput<'_>) -> Result<(), SearchReaderErro
     working_bound(input).map(|_| ())
 }
 
+fn add_predicate_working_bound(
+    predicate: &crate::PropertyPredicate,
+    size: &mut usize,
+) -> Result<(), SearchReaderError> {
+    match predicate {
+        crate::PropertyPredicate::Compare { key, value, .. } => {
+            let scalar = match value {
+                crate::PropertyValue::String(s) => s.len(),
+                _ => 32,
+            };
+            *size = size
+                .checked_add(key.len().saturating_add(scalar).saturating_add(1024))
+                .ok_or_else(bound_error)
+                .map_err(SearchReaderError::Evidence)?;
+        }
+        crate::PropertyPredicate::In { key, values } => {
+            let mut scalar_sum = 0usize;
+            for value in values {
+                let s = match value {
+                    crate::PropertyValue::String(v) => v.len(),
+                    _ => 32,
+                };
+                scalar_sum = scalar_sum
+                    .checked_add(s)
+                    .ok_or_else(bound_error)
+                    .map_err(SearchReaderError::Evidence)?;
+            }
+            *size = size
+                .checked_add(key.len().saturating_add(scalar_sum).saturating_add(1024))
+                .ok_or_else(bound_error)
+                .map_err(SearchReaderError::Evidence)?;
+        }
+        crate::PropertyPredicate::And(children) | crate::PropertyPredicate::Or(children) => {
+            *size = size
+                .checked_add(256)
+                .ok_or_else(bound_error)
+                .map_err(SearchReaderError::Evidence)?;
+            for child in children {
+                add_predicate_working_bound(child, size)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn working_bound(input: &LexicalInput<'_>) -> Result<usize, SearchReaderError> {
     let mut size = input.scope.read_scopes().iter().map(|scope| scope.len() + 64).sum::<usize>();
     if let Some(filter) = input.filter {
@@ -254,14 +299,7 @@ pub(crate) fn working_bound(input: &LexicalInput<'_>) -> Result<usize, SearchRea
                 .map_err(SearchReaderError::Evidence)?;
         }
         for predicate in &filter.property_predicates {
-            let scalar = match &predicate.value {
-                crate::PropertyValue::String(value) => value.len(),
-                _ => 32,
-            };
-            size = size
-                .checked_add(predicate.key.len() + scalar + 1024)
-                .ok_or_else(bound_error)
-                .map_err(SearchReaderError::Evidence)?;
+            add_predicate_working_bound(predicate, &mut size)?;
         }
     }
     // Eight copies cover simultaneous SQL/parameter construction, including filter-group

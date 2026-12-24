@@ -100,7 +100,7 @@ fn explicit_req(
 }
 
 fn pred(key: &str, op: PropertyComparisonOp, value: PropertyValue) -> PropertyPredicate {
-    PropertyPredicate { key: key.into(), op, value }
+    PropertyPredicate::Compare { key: key.into(), op, value }
 }
 
 fn graph_err(
@@ -580,8 +580,8 @@ fn predicate_validation_and_closed_wire_codec_enforce_all_bounds_and_pointers() 
         );
     }
 
-    // > 32 predicates refused.
-    let too_many: Vec<PropertyPredicate> = (0..33)
+    // > 64 predicates refused (Slice 40 unified 64-term ceiling).
+    let too_many: Vec<PropertyPredicate> = (0..65)
         .map(|i| pred(&format!("k{i}"), PropertyComparisonOp::Eq, PropertyValue::Int(i)))
         .collect();
     let req = explicit_req(&["root"], TraversalDirection::Outgoing, 1, 10, 10)
@@ -1103,7 +1103,7 @@ fn predicate_strategy(
                 ]
                 .boxed(),
             };
-            op_strat.prop_map(move |op| PropertyPredicate {
+            op_strat.prop_map(move |op| PropertyPredicate::Compare {
                 key: key.to_string(),
                 op,
                 value: value.clone(),
@@ -2447,7 +2447,7 @@ fn wp30b_relaxed_view_declared_target_predicate_matches_inline_parity() {
             ])
             .unwrap();
 
-        let pred = PropertyPredicate {
+        let pred = PropertyPredicate::Compare {
             key: "tier".into(),
             op: PropertyComparisonOp::Eq,
             value: PropertyValue::String("gold".into()),

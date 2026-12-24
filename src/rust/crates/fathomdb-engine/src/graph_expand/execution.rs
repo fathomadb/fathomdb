@@ -16,9 +16,9 @@ use crate::projection_generation::{
 };
 use crate::projection_registry::{load_projection_registry, ProjectionRole};
 use crate::properties::{
-    eval_property_predicate, normalize_finite_f64, validate_property_predicate_detailed,
-    PropertyComparisonOp, PropertyEntityClass, PropertyPredicate, PropertyPredicateInvalidField,
-    PropertyValue,
+    collect_property_predicate_keys, encode_predicate_list_v2, eval_property_predicate,
+    is_compare_only, normalize_finite_f64, validate_property_predicate_tree_detailed,
+    PropertyComparisonOp, PropertyEntityClass, PropertyPredicate, PropertyValue,
 };
 use crate::reader_transaction::begin_attributed_reader_tx;
 use crate::search_types::StructuralLifecycleStateV1;
@@ -353,18 +353,8 @@ fn validate_predicate_list(
     reason: GraphExpansionErrorReasonV1,
     base: &str,
 ) -> Result<(), EngineError> {
-    if predicates.len() > 32 {
-        return Err(graph_error(reason, base));
-    }
-    for (index, pred) in predicates.iter().enumerate() {
-        if let Err((field, _)) = validate_property_predicate_detailed(pred) {
-            let suffix = match field {
-                PropertyPredicateInvalidField::Key => "key",
-                PropertyPredicateInvalidField::Op => "op",
-                PropertyPredicateInvalidField::Value => "value",
-            };
-            return Err(graph_error(reason, format!("{base}/{index}/{suffix}")));
-        }
+    if let Err(err) = validate_property_predicate_tree_detailed(predicates) {
+        return Err(graph_error(reason, format!("{base}{}", err.path_suffix)));
     }
     Ok(())
 }
@@ -560,17 +550,6 @@ struct ResolvedSeedInternal {
     scopes: Vec<String>,
 }
 
-fn property_sql_op(op: PropertyComparisonOp) -> &'static str {
-    match op {
-        PropertyComparisonOp::Eq => "=",
-        PropertyComparisonOp::Ne => "!=",
-        PropertyComparisonOp::Lt => "<",
-        PropertyComparisonOp::Lte => "<=",
-        PropertyComparisonOp::Gt => ">",
-        PropertyComparisonOp::Gte => ">=",
-    }
-}
-
 pub(crate) fn append_cpv_exists_prefilter(
     entity_class: &str,
     cursor_expr: &str,
@@ -579,70 +558,19 @@ pub(crate) fn append_cpv_exists_prefilter(
     params: &mut Vec<rusqlite::types::Value>,
     sql: &mut String,
 ) {
-    use rusqlite::types::Value;
-    params.push(Value::Text(pred.key.clone()));
-    let key_idx = params.len();
-    let sql_op = property_sql_op(pred.op);
-    // The table CHECK constraint on `canonical_property_values` guarantees
-    // `text_val IS NOT NULL` <=> `value_type='string'`, `num_val IS NOT NULL`
-    // <=> `value_type IN ('integer','float')`, and `bool_val IS NOT NULL` <=>
-    // `value_type='boolean'`. Inside this correlated EXISTS subquery all three
-    // clustered `WITHOUT ROWID` PRIMARY KEY columns `(entity_class, write_cursor,
-    // attr_name)` are equality-bound; unary `+` on `{cursor_expr}` prevents
-    // inverting EXISTS into an outer CPV scan, and unary `+` on value columns
-    // prevents SQLite from picking a partial secondary index range scan over the
-    // O(log N) PK probe.
-    match &pred.value {
-        PropertyValue::String(s) => {
-            params.push(Value::Text(s.clone()));
-            let val_idx = params.len();
-            sql.push_str(&format!(
-                " AND EXISTS(SELECT 1 FROM canonical_property_values {cpv_alias} \
-                 WHERE {cpv_alias}.entity_class='{entity_class}' \
-                 AND {cpv_alias}.write_cursor=+{cursor_expr} \
-                 AND {cpv_alias}.attr_name=?{key_idx} \
-                 AND +{cpv_alias}.text_val IS NOT NULL \
-                 AND +{cpv_alias}.text_val {sql_op} ?{val_idx})"
-            ));
-        }
-        PropertyValue::Int(i) => {
-            params.push(Value::Integer(*i));
-            let val_idx = params.len();
-            sql.push_str(&format!(
-                " AND EXISTS(SELECT 1 FROM canonical_property_values {cpv_alias} \
-                 WHERE {cpv_alias}.entity_class='{entity_class}' \
-                 AND {cpv_alias}.write_cursor=+{cursor_expr} \
-                 AND {cpv_alias}.attr_name=?{key_idx} \
-                 AND +{cpv_alias}.num_val IS NOT NULL \
-                 AND +{cpv_alias}.num_val {sql_op} ?{val_idx})"
-            ));
-        }
-        PropertyValue::Float(f) => {
-            let norm = normalize_finite_f64(*f).unwrap_or(0.0);
-            params.push(Value::Real(norm));
-            let val_idx = params.len();
-            sql.push_str(&format!(
-                " AND EXISTS(SELECT 1 FROM canonical_property_values {cpv_alias} \
-                 WHERE {cpv_alias}.entity_class='{entity_class}' \
-                 AND {cpv_alias}.write_cursor=+{cursor_expr} \
-                 AND {cpv_alias}.attr_name=?{key_idx} \
-                 AND +{cpv_alias}.num_val IS NOT NULL \
-                 AND +{cpv_alias}.num_val {sql_op} ?{val_idx})"
-            ));
-        }
-        PropertyValue::Bool(b) => {
-            params.push(Value::Integer(i64::from(*b)));
-            let val_idx = params.len();
-            sql.push_str(&format!(
-                " AND EXISTS(SELECT 1 FROM canonical_property_values {cpv_alias} \
-                 WHERE {cpv_alias}.entity_class='{entity_class}' \
-                 AND {cpv_alias}.write_cursor=+{cursor_expr} \
-                 AND {cpv_alias}.attr_name=?{key_idx} \
-                 AND +{cpv_alias}.bool_val IS NOT NULL \
-                 AND +{cpv_alias}.bool_val {sql_op} ?{val_idx})"
-            ));
-        }
-    }
+    let mut counter = 0usize;
+    let prefix = format!("{cpv_alias}_");
+    sql.push_str(" AND ");
+    crate::filter::append_property_expr_cpv_sql(
+        entity_class,
+        cursor_expr,
+        pred,
+        0,
+        &prefix,
+        &mut counter,
+        params,
+        sql,
+    );
 }
 
 pub(crate) fn build_historical_load_node_query(
@@ -1398,9 +1326,17 @@ pub(crate) fn read_graph_expand_with_stop_words_in_tx(
             .edge_predicates
             .iter()
             .filter(|pred| {
-                registry.get(&(PropertyEntityClass::Edge, pred.key.clone())).is_some_and(|stored| {
-                    stored.roles.contains(&ProjectionRole::Filterable) && stored.source.is_none()
-                })
+                let mut keys = Vec::new();
+                collect_property_predicate_keys(pred, &mut keys);
+                !keys.is_empty()
+                    && keys.into_iter().all(|key| {
+                        registry.get(&(PropertyEntityClass::Edge, key.to_string())).is_some_and(
+                            |stored| {
+                                stored.roles.contains(&ProjectionRole::Filterable)
+                                    && stored.source.is_none()
+                            },
+                        )
+                    })
             })
             .collect();
         let target_pushed = if view.view.include_superseded || view.view.include_inactive {
@@ -1410,12 +1346,17 @@ pub(crate) fn read_graph_expand_with_stop_words_in_tx(
                 .target_predicates
                 .iter()
                 .filter(|pred| {
-                    registry.get(&(PropertyEntityClass::Node, pred.key.clone())).is_some_and(
-                        |stored| {
-                            stored.roles.contains(&ProjectionRole::Filterable)
-                                && stored.source.is_none()
-                        },
-                    )
+                    let mut keys = Vec::new();
+                    collect_property_predicate_keys(pred, &mut keys);
+                    !keys.is_empty()
+                        && keys.into_iter().all(|key| {
+                            registry.get(&(PropertyEntityClass::Node, key.to_string())).is_some_and(
+                                |stored| {
+                                    stored.roles.contains(&ProjectionRole::Filterable)
+                                        && stored.source.is_none()
+                                },
+                            )
+                        })
                 })
                 .collect()
         };
@@ -1894,9 +1835,12 @@ pub(crate) fn read_graph_expand_with_stop_words_in_tx(
 }
 
 fn canonical_predicate_bytes(pred: &PropertyPredicate) -> Vec<u8> {
+    let PropertyPredicate::Compare { key, op, value } = pred else {
+        unreachable!("canonical_predicate_bytes is only used for Compare-only tag-1 encoding")
+    };
     let mut out = Vec::new();
-    frozen_read::encode_string(&mut out, &pred.key);
-    out.push(match pred.op {
+    frozen_read::encode_string(&mut out, key);
+    out.push(match op {
         PropertyComparisonOp::Eq => 0,
         PropertyComparisonOp::Ne => 1,
         PropertyComparisonOp::Lt => 2,
@@ -1904,7 +1848,7 @@ fn canonical_predicate_bytes(pred: &PropertyPredicate) -> Vec<u8> {
         PropertyComparisonOp::Gt => 4,
         PropertyComparisonOp::Gte => 5,
     });
-    match &pred.value {
+    match value {
         PropertyValue::String(s) => {
             out.push(0);
             frozen_read::encode_string(&mut out, s);
@@ -1981,9 +1925,15 @@ pub(super) fn encode_graph_evidence_request(value: &GraphExpandRequestV1) -> Vec
     bytes.push(u8::from(value.include_explanation));
     bytes.push(u8::from(value.include_evidence));
     if !value.edge_predicates.is_empty() || !value.target_predicates.is_empty() {
-        bytes.push(1);
-        encode_sorted_predicates(&mut bytes, &value.edge_predicates);
-        encode_sorted_predicates(&mut bytes, &value.target_predicates);
+        if is_compare_only(&value.edge_predicates) && is_compare_only(&value.target_predicates) {
+            bytes.push(1);
+            encode_sorted_predicates(&mut bytes, &value.edge_predicates);
+            encode_sorted_predicates(&mut bytes, &value.target_predicates);
+        } else {
+            bytes.push(4);
+            encode_predicate_list_v2(&value.edge_predicates, &mut bytes);
+            encode_predicate_list_v2(&value.target_predicates, &mut bytes);
+        }
     }
     if let Some(cursor) = value.as_of_write_cursor {
         bytes.push(2);
@@ -2022,17 +1972,17 @@ fn fvp_graph_expand_cpv_exists_prefilter_uses_primary_key_never_secondary_index(
     }
 
     let preds = [
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "ts".into(),
             op: PropertyComparisonOp::Gte,
             value: PropertyValue::Int(1_700_000_001),
         },
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "ts".into(),
             op: PropertyComparisonOp::Lte,
             value: PropertyValue::Int(1_700_000_200),
         },
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "state".into(),
             op: PropertyComparisonOp::Ne,
             value: PropertyValue::String("transient".into()),
@@ -2110,22 +2060,22 @@ fn fvp_graph_expand_incident_query_pushed_edge_predicates_drive_from_edges_and_u
     }
 
     let edge_preds = [
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "tag".into(),
             op: PropertyComparisonOp::Eq,
             value: PropertyValue::String("common".into()),
         },
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "tag".into(),
             op: PropertyComparisonOp::Ne,
             value: PropertyValue::String("rare".into()),
         },
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "weight".into(),
             op: PropertyComparisonOp::Gte,
             value: PropertyValue::Int(1),
         },
-        PropertyPredicate {
+        PropertyPredicate::Compare {
             key: "weight".into(),
             op: PropertyComparisonOp::Lte,
             value: PropertyValue::Int(200),

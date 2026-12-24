@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use fathomdb_sdk::{
     read, Engine, EngineError, ErrorCategory, ErrorKind, InitialState, OpenOptions, PreparedWrite,
-    SourceId, WalReplicationMode,
+    PropertyComparisonOp, PropertyPredicate, PropertyValue, SourceId, WalReplicationMode,
 };
 
 const RECORD_ID: &str = "registry-smoke:record";
@@ -155,11 +155,22 @@ fn main() -> fathomdb_sdk::Result<()> {
     let found = read::get(&engine, RECORD_ID, None)?.expect("persisted record is missing");
     assert_eq!(found.body, BODY);
     assert!(read::get(&engine, "registry-smoke:missing", None)?.is_none());
+    let cat = read::catalog(&engine)?;
+    assert_eq!(cat.schema_version, 1);
+    assert_eq!(cat.db_schema_version, 41);
+    assert!(cat.exact);
+    let _smoke_f3 = PropertyPredicate::or(vec![
+        PropertyPredicate::in_list("tag", vec![PropertyValue::String("a".to_owned())]),
+        PropertyPredicate::compare("n", PropertyComparisonOp::Eq, PropertyValue::Int(1)),
+    ]);
     if phase == "reopen" {
         let ro = Engine::open_readonly(store_path, OpenOptions::default())?;
         assert!(ro.is_readonly(), "open_readonly handle must report is_readonly() == true");
         let ro_found = read::get(&ro, RECORD_ID, None)?.expect("readonly record missing");
         assert_eq!(ro_found.body, BODY);
+        let ro_cat = read::catalog(&ro)?;
+        assert_eq!(ro_cat.db_schema_version, 41);
+        assert_eq!(ro_cat.namespace_counts.nodes, cat.namespace_counts.nodes);
         ro.close()?;
         verify_day2_ops(&engine, store_path)?;
     }

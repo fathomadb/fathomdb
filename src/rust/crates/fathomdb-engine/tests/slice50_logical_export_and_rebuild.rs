@@ -462,7 +462,7 @@ fn logical_export_round_trip_multi_scope_unpinned_mean_and_full_parity() {
 
     // 1. Typed property search + evidence span resolution parity.
     let mut filter = SearchFilter::default();
-    filter.property_predicates.push(PropertyPredicate {
+    filter.property_predicates.push(PropertyPredicate::Compare {
         key: "score".into(),
         op: PropertyComparisonOp::Gte,
         value: PropertyValue::Float(0.90),
@@ -518,7 +518,7 @@ fn logical_export_round_trip_multi_scope_unpinned_mean_and_full_parity() {
         16,
         1_000,
     );
-    g_req.edge_predicates.push(PropertyPredicate {
+    g_req.edge_predicates.push(PropertyPredicate::Compare {
         key: "weight".into(),
         op: PropertyComparisonOp::Gte,
         value: PropertyValue::Float(0.8),

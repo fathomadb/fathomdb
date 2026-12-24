@@ -42,7 +42,11 @@ mod guard;
 mod options;
 mod standalone;
 pub use fathomdb_engine::{
+    CatalogBoundsV1, CatalogCollectionEntryV1, CatalogEmbedderSummaryV1, CatalogKindCountV1,
+    CatalogNamespaceCountsV1, CatalogProjectionEntryV1, CatalogPropertyKeyV1, CatalogV1,
     CeEvidenceMapping, EvidencePack, EvidencePackEntry, EvidencePackInput, EvidencePackOptions,
+    CATALOG_NAME_PREVIEW_BYTES, CATALOG_RESPONSE_BYTE_CAP, CATALOG_ROW_SCAN_CAP,
+    CATALOG_SECTION_ITEM_CAP, CATALOG_WORK_DEADLINE_MS,
 };
 
 pub mod admin;

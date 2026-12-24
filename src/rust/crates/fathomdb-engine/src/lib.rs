@@ -50,6 +50,19 @@
 //! `#[non_exhaustive]` or documented as additive.
 
 mod actuation;
+mod catalog;
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub use catalog::{
+    set_catalog_response_byte_cap_for_test, set_catalog_row_scan_cap_for_test,
+    set_catalog_work_deadline_ms_for_test, CatalogTestOverrideGuard,
+};
+pub use catalog::{
+    CatalogBoundsV1, CatalogCollectionEntryV1, CatalogEmbedderSummaryV1, CatalogKindCountV1,
+    CatalogNamespaceCountsV1, CatalogProjectionEntryV1, CatalogPropertyKeyV1, CatalogV1,
+    CATALOG_NAME_PREVIEW_BYTES, CATALOG_RESPONSE_BYTE_CAP, CATALOG_ROW_SCAN_CAP,
+    CATALOG_SECTION_ITEM_CAP, CATALOG_WORK_DEADLINE_MS,
+};
 mod collapse;
 mod connection_runtime;
 mod consolidation;
@@ -446,7 +459,9 @@ pub use logical_export_v2::{
 };
 pub use properties::{
     OperationalCollectionInfo, ProjectionTarget, PropertyComparisonOp, PropertyEntityClass,
-    PropertyMap, PropertyPredicate, PropertyValue,
+    PropertyMap, PropertyPredicate, PropertyValue, MAX_GROUP_BRANCHES, MAX_IN_LIST_CARDINALITY,
+    MAX_OR_BRANCHES, MAX_PREDICATE_DEPTH, MAX_TOTAL_PREDICATE_BIND_VALUES,
+    MAX_TOTAL_PREDICATE_TERMS,
 };
 pub(crate) use provenance::ProvenanceRole;
 pub use provenance::{

@@ -15,16 +15,45 @@ pub enum UnavailableWord {
     Unavailable,
 }
 
-/// `{ "status": "unavailable" }`: a signal that needs an engine addition.
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-pub struct Unavailable {
-    pub status: UnavailableWord,
+/// Catalog completeness word returned by `orient` (`ADR #112`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogStatusWord {
+    Available,
+    Partial,
 }
 
-impl Unavailable {
-    pub(crate) fn new() -> Self {
-        Self { status: UnavailableWord::Unavailable }
-    }
+/// One kind frequency entry from `read.catalog()`.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct CatalogKindCountOut {
+    pub kind: String,
+    pub name_complete: bool,
+    pub count: u64,
+    pub exact: bool,
+}
+
+/// Governed kind enumeration summary returned by `orient`.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct CatalogKindsOut {
+    pub status: CatalogStatusWord,
+    pub exact: bool,
+    pub time_capped: bool,
+    pub items: Vec<CatalogKindCountOut>,
+}
+
+/// Governed per-namespace count summary returned by `orient`.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct CatalogCountsOut {
+    pub status: CatalogStatusWord,
+    pub exact: bool,
+    pub nodes: u64,
+    pub edges: u64,
+    pub operational_state_entries: u64,
+    pub operational_mutation_entries: u64,
+    pub nodes_exact: bool,
+    pub edges_exact: bool,
+    pub operational_state_exact: bool,
+    pub operational_mutations_exact: bool,
 }
 
 /// One arm that did not run, or ran degraded, and why (MR-032).
@@ -340,11 +369,12 @@ pub struct OrientOutput {
     pub projections: Vec<ProjectionRow>,
     pub projection_status: ProjectionStatusOut,
     pub embedding_readiness: EmbeddingReadinessOut,
-    /// Kind enumeration needs an engine addition (MR-022).
-    pub kinds: Unavailable,
-    pub counts: Unavailable,
+    /// Governed kind frequency table populated from `read.catalog()` (`ADR #112`).
+    pub kinds: CatalogKindsOut,
+    /// Governed namespace counts populated from `read.catalog()` (`ADR #112`).
+    pub counts: CatalogCountsOut,
     /// Capabilities omitted until they have meaningful supported values.
-    pub not_in_this_release: [&'static str; 3],
+    pub not_in_this_release: [&'static str; 1],
 }
 
 /// Search completeness (MR-030). `partial`: fewer results than the limit

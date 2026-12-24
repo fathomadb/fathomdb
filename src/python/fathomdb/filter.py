@@ -32,7 +32,15 @@ from dataclasses import dataclass, field
 from typing import Any, Union
 
 from fathomdb.errors import InvalidFilterError
-from fathomdb.types import PropertyPredicate, SearchFilter
+from fathomdb.types import (
+    PropertyAndGroup,
+    PropertyInPredicate,
+    PropertyOrGroup,
+    PropertyPredicate,
+    PropertyPredicateExpr,
+    SearchFilter,
+    _encode_native_property_predicate,
+)
 
 # ----- the six closed FilterTerm variants (mirror the Rust enum) ------------
 
@@ -79,13 +87,20 @@ class Json:
 
 @dataclass(frozen=True)
 class Property:
-    """Typed scalar predicate evaluated against a declared ``filterable`` node
-    property. Accepted on both ``search`` and ``read.list``."""
+    """Typed property predicate expression evaluated against declared ``filterable``
+    node properties. Accepted on both ``search`` and ``read.list``."""
 
-    predicate: PropertyPredicate
+    predicate: PropertyPredicateExpr
 
 
 FilterTerm = Union[SourceType, Kind, CreatedAfter, Status, Json, Property]
+
+_PREDICATE_EXPR_TYPES = (
+    PropertyPredicate,
+    PropertyInPredicate,
+    PropertyAndGroup,
+    PropertyOrGroup,
+)
 
 _SEARCH_JSON_REJECT = (
     "arbitrary json-path predicate not supported on search_filtered; it would "
@@ -109,7 +124,7 @@ class Filter:
         kind: str | None = None
         created_after: int | None = None
         status: str | None = None
-        property_predicates: builtins.list[PropertyPredicate] = []
+        property_predicates: builtins.list[PropertyPredicateExpr] = []
         for term in self.terms:
             if isinstance(term, SourceType):
                 source_type = term.value
@@ -120,9 +135,10 @@ class Filter:
             elif isinstance(term, Status):
                 status = term.value
             elif isinstance(term, Property):
-                if not isinstance(term.predicate, PropertyPredicate):
+                if not isinstance(term.predicate, _PREDICATE_EXPR_TYPES):
                     raise InvalidFilterError(
-                        f"Property term requires PropertyPredicate, got {type(term.predicate).__name__}"
+                        "Property term requires a PropertyPredicateExpr, "
+                        f"got {type(term.predicate).__name__}"
                     )
                 property_predicates.append(term.predicate)
             elif isinstance(term, Json):
@@ -154,18 +170,27 @@ class Filter:
             elif isinstance(term, Json):
                 out.append({"term": "json", "predicate": term.predicate})
             elif isinstance(term, Property):
-                if not isinstance(term.predicate, PropertyPredicate):
+                if not isinstance(term.predicate, _PREDICATE_EXPR_TYPES):
                     raise InvalidFilterError(
-                        f"Property term requires PropertyPredicate, got {type(term.predicate).__name__}"
+                        "Property term requires a PropertyPredicateExpr, "
+                        f"got {type(term.predicate).__name__}"
                     )
-                out.append(
-                    {
-                        "term": "property",
-                        "key": term.predicate.key,
-                        "op": term.predicate.op,
-                        "value": term.predicate.value,
-                    }
-                )
+                if isinstance(term.predicate, PropertyPredicate):
+                    out.append(
+                        {
+                            "term": "property",
+                            "key": term.predicate.key,
+                            "op": term.predicate.op,
+                            "value": term.predicate.value,
+                        }
+                    )
+                else:
+                    out.append(
+                        {
+                            "term": "property",
+                            "predicate": _encode_native_property_predicate(term.predicate),
+                        }
+                    )
             else:  # pragma: no cover - defense in depth
                 raise InvalidFilterError(f"unknown filter term: {term!r}")
         return out

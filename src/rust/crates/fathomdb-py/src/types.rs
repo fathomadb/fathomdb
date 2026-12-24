@@ -125,69 +125,273 @@ pub(super) fn rust_property_map_to_py<'py>(
     Ok(Some(dict))
 }
 
-pub(super) fn py_property_predicate_to_rust(
+fn rust_property_value_tag(val: &RustPropertyValue) -> u8 {
+    match val {
+        RustPropertyValue::String(_) => 1,
+        RustPropertyValue::Int(_) => 2,
+        RustPropertyValue::Float(_) => 3,
+        RustPropertyValue::Bool(_) => 4,
+    }
+}
+
+fn check_closed_dict_keys(dict: &Bound<'_, PyDict>, allowed: &[&str]) -> PyResult<()> {
+    for (k, _) in dict.iter() {
+        let key_str = k
+            .extract::<String>()
+            .map_err(|_| InvalidFilterError::new_err("property predicate keys must be str"))?;
+        if !allowed.contains(&key_str.as_str()) {
+            return Err(InvalidFilterError::new_err(format!(
+                "unexpected key {key_str:?} in property predicate"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn py_property_predicate_node_to_rust(
     item: &Bound<'_, PyAny>,
+    depth: usize,
+    total_terms: &mut usize,
+    total_binds: &mut usize,
+    allow_term_key: bool,
 ) -> PyResult<RustPropertyPredicate> {
-    let (key_obj, op_obj, val_obj) = if let Ok(dict) = item.cast::<PyDict>() {
-        let key = dict
-            .get_item("key")?
-            .ok_or_else(|| InvalidFilterError::new_err("property predicate missing 'key'"))?;
-        let op = dict
-            .get_item("op")?
-            .ok_or_else(|| InvalidFilterError::new_err("property predicate missing 'op'"))?;
-        let val = dict
-            .get_item("value")?
-            .ok_or_else(|| InvalidFilterError::new_err("property predicate missing 'value'"))?;
-        (key, op, val)
-    } else if let Ok((k, o, v)) =
+    let op_obj = if let Ok(dict) = item.cast::<PyDict>() {
+        dict.get_item("op")?
+            .ok_or_else(|| InvalidFilterError::new_err("property predicate missing 'op'"))?
+    } else if let Ok((_, o, _)) =
         item.extract::<(Bound<'_, PyAny>, Bound<'_, PyAny>, Bound<'_, PyAny>)>()
     {
-        (k, o, v)
+        o
     } else {
-        let key = item
-            .getattr("key")
-            .map_err(|_| InvalidFilterError::new_err("property predicate missing 'key'"))?;
-        let op = item
-            .getattr("op")
-            .map_err(|_| InvalidFilterError::new_err("property predicate missing 'op'"))?;
-        let val = item
-            .getattr("value")
-            .map_err(|_| InvalidFilterError::new_err("property predicate missing 'value'"))?;
-        (key, op, val)
+        item.getattr("op")
+            .map_err(|_| InvalidFilterError::new_err("property predicate missing 'op'"))?
     };
-    if !key_obj.is_instance_of::<pyo3::types::PyString>() {
-        return Err(InvalidFilterError::new_err("property predicate key must be a str"));
-    }
-    let key = extract_validated_str(&key_obj)?;
-    if key.is_empty() || key.contains('\x1e') {
-        return Err(InvalidFilterError::new_err(
-            "property predicate key must be non-empty and contain no record separator bytes",
-        ));
-    }
+
     if !op_obj.is_instance_of::<pyo3::types::PyString>() {
         return Err(InvalidFilterError::new_err("property predicate op must be a str"));
     }
     let op_str = extract_validated_str(&op_obj)?;
-    let op = RustPropertyComparisonOp::parse(&op_str).ok_or_else(|| {
-        InvalidFilterError::new_err(format!(
-            "unknown property predicate op {op_str:?}; expected eq/ne/lt/lte/gt/gte"
-        ))
-    })?;
-    let value = py_property_value_to_rust(&val_obj, true)?;
-    if matches!(value, RustPropertyValue::Bool(_))
-        && matches!(
-            op,
-            RustPropertyComparisonOp::Lt
-                | RustPropertyComparisonOp::Lte
-                | RustPropertyComparisonOp::Gt
-                | RustPropertyComparisonOp::Gte
-        )
-    {
-        return Err(InvalidFilterError::new_err(
-            "ordering operators are invalid for boolean properties",
-        ));
+
+    match op_str.as_str() {
+        "and" | "or" => {
+            let next_depth = depth + 1;
+            if next_depth > fathomdb_engine::MAX_PREDICATE_DEPTH {
+                return Err(InvalidFilterError::new_err(
+                    "property predicate group exceeds maximum nesting depth of 2",
+                ));
+            }
+            let preds_obj = if let Ok(dict) = item.cast::<PyDict>() {
+                if allow_term_key {
+                    check_closed_dict_keys(dict, &["term", "op", "predicates"])?;
+                } else {
+                    check_closed_dict_keys(dict, &["op", "predicates"])?;
+                }
+                dict.get_item("predicates")?.ok_or_else(|| {
+                    InvalidFilterError::new_err("property predicate group missing 'predicates'")
+                })?
+            } else {
+                item.getattr("predicates").map_err(|_| {
+                    InvalidFilterError::new_err("property predicate group missing 'predicates'")
+                })?
+            };
+            if preds_obj.is_instance_of::<pyo3::types::PyString>()
+                || preds_obj.is_instance_of::<pyo3::types::PyBytes>()
+            {
+                return Err(InvalidFilterError::new_err(
+                    "property predicate group 'predicates' must be a sequence",
+                ));
+            }
+            let iter = preds_obj.try_iter().map_err(|_| {
+                InvalidFilterError::new_err(
+                    "property predicate group 'predicates' must be a sequence",
+                )
+            })?;
+            let mut children = Vec::new();
+            for child in iter {
+                let child = child?;
+                children.push(py_property_predicate_node_to_rust(
+                    &child,
+                    next_depth,
+                    total_terms,
+                    total_binds,
+                    false,
+                )?);
+            }
+            if children.is_empty() {
+                return Err(InvalidFilterError::new_err(
+                    "property predicate boolean group must be non-empty",
+                ));
+            }
+            if children.len() > fathomdb_engine::MAX_GROUP_BRANCHES {
+                return Err(InvalidFilterError::new_err(
+                    "property predicate boolean group exceeds maximum of 8 branches",
+                ));
+            }
+            if op_str == "and" {
+                Ok(RustPropertyPredicate::And(children))
+            } else {
+                Ok(RustPropertyPredicate::Or(children))
+            }
+        }
+        "in" => {
+            *total_terms += 1;
+            if *total_terms > fathomdb_engine::MAX_TOTAL_PREDICATE_TERMS {
+                return Err(InvalidFilterError::new_err(
+                    "property predicate expression exceeds maximum of 64 leaf terms",
+                ));
+            }
+            let (key_obj, values_obj) = if let Ok(dict) = item.cast::<PyDict>() {
+                if allow_term_key {
+                    check_closed_dict_keys(dict, &["term", "key", "op", "values"])?;
+                } else {
+                    check_closed_dict_keys(dict, &["key", "op", "values"])?;
+                }
+                let key = dict
+                    .get_item("key")?
+                    .ok_or_else(|| InvalidFilterError::new_err("property `in` missing 'key'"))?;
+                let vals = dict
+                    .get_item("values")?
+                    .ok_or_else(|| InvalidFilterError::new_err("property `in` missing 'values'"))?;
+                (key, vals)
+            } else {
+                let key = item
+                    .getattr("key")
+                    .map_err(|_| InvalidFilterError::new_err("property `in` missing 'key'"))?;
+                let vals = item
+                    .getattr("values")
+                    .map_err(|_| InvalidFilterError::new_err("property `in` missing 'values'"))?;
+                (key, vals)
+            };
+            if !key_obj.is_instance_of::<pyo3::types::PyString>() {
+                return Err(InvalidFilterError::new_err("property predicate key must be a str"));
+            }
+            let key = extract_validated_str(&key_obj)?;
+            if key.is_empty() || key.contains('\x1e') {
+                return Err(InvalidFilterError::new_err(
+                    "property predicate key must be non-empty and contain no record separator bytes",
+                ));
+            }
+            if values_obj.is_instance_of::<pyo3::types::PyString>()
+                || values_obj.is_instance_of::<pyo3::types::PyBytes>()
+            {
+                return Err(InvalidFilterError::new_err(
+                    "property `in` predicate values must be a sequence of scalars",
+                ));
+            }
+            let iter = values_obj.try_iter().map_err(|_| {
+                InvalidFilterError::new_err(
+                    "property `in` predicate values must be a sequence of scalars",
+                )
+            })?;
+            let mut values = Vec::new();
+            for val in iter {
+                let val = val?;
+                values.push(py_property_value_to_rust(&val, true)?);
+            }
+            if values.is_empty() {
+                return Err(InvalidFilterError::new_err(
+                    "property `in` predicate values must be non-empty",
+                ));
+            }
+            if values.len() > fathomdb_engine::MAX_IN_LIST_CARDINALITY {
+                return Err(InvalidFilterError::new_err(
+                    "property `in` predicate exceeds maximum cardinality of 64 items",
+                ));
+            }
+            *total_binds += values.len();
+            if *total_binds > fathomdb_engine::MAX_TOTAL_PREDICATE_BIND_VALUES {
+                return Err(InvalidFilterError::new_err(
+                    "property predicate expression exceeds maximum of 512 bind values",
+                ));
+            }
+            let first_tag = rust_property_value_tag(&values[0]);
+            for v in &values[1..] {
+                if rust_property_value_tag(v) != first_tag {
+                    return Err(InvalidFilterError::new_err(
+                        "property `in` predicate values must be homogeneous scalar types",
+                    ));
+                }
+            }
+            Ok(RustPropertyPredicate::In { key, values })
+        }
+        other => {
+            *total_terms += 1;
+            if *total_terms > fathomdb_engine::MAX_TOTAL_PREDICATE_TERMS {
+                return Err(InvalidFilterError::new_err(
+                    "property predicate expression exceeds maximum of 64 leaf terms",
+                ));
+            }
+            *total_binds += 1;
+            if *total_binds > fathomdb_engine::MAX_TOTAL_PREDICATE_BIND_VALUES {
+                return Err(InvalidFilterError::new_err(
+                    "property predicate expression exceeds maximum of 512 bind values",
+                ));
+            }
+            let op = RustPropertyComparisonOp::parse(other).ok_or_else(|| {
+                InvalidFilterError::new_err(format!(
+                    "unknown property predicate op {other:?}; expected eq/ne/lt/lte/gt/gte/in/and/or"
+                ))
+            })?;
+            let (key_obj, val_obj) = if let Ok(dict) = item.cast::<PyDict>() {
+                if allow_term_key {
+                    check_closed_dict_keys(dict, &["term", "key", "op", "value"])?;
+                } else {
+                    check_closed_dict_keys(dict, &["key", "op", "value"])?;
+                }
+                let key = dict.get_item("key")?.ok_or_else(|| {
+                    InvalidFilterError::new_err("property predicate missing 'key'")
+                })?;
+                let val = dict.get_item("value")?.ok_or_else(|| {
+                    InvalidFilterError::new_err("property predicate missing 'value'")
+                })?;
+                (key, val)
+            } else if let Ok((k, _, v)) =
+                item.extract::<(Bound<'_, PyAny>, Bound<'_, PyAny>, Bound<'_, PyAny>)>()
+            {
+                (k, v)
+            } else {
+                let key = item
+                    .getattr("key")
+                    .map_err(|_| InvalidFilterError::new_err("property predicate missing 'key'"))?;
+                let val = item.getattr("value").map_err(|_| {
+                    InvalidFilterError::new_err("property predicate missing 'value'")
+                })?;
+                (key, val)
+            };
+            if !key_obj.is_instance_of::<pyo3::types::PyString>() {
+                return Err(InvalidFilterError::new_err("property predicate key must be a str"));
+            }
+            let key = extract_validated_str(&key_obj)?;
+            if key.is_empty() || key.contains('\x1e') {
+                return Err(InvalidFilterError::new_err(
+                    "property predicate key must be non-empty and contain no record separator bytes",
+                ));
+            }
+            let value = py_property_value_to_rust(&val_obj, true)?;
+            if matches!(value, RustPropertyValue::Bool(_))
+                && matches!(
+                    op,
+                    RustPropertyComparisonOp::Lt
+                        | RustPropertyComparisonOp::Lte
+                        | RustPropertyComparisonOp::Gt
+                        | RustPropertyComparisonOp::Gte
+                )
+            {
+                return Err(InvalidFilterError::new_err(
+                    "ordering operators are invalid for boolean properties",
+                ));
+            }
+            Ok(RustPropertyPredicate::Compare { key, op, value })
+        }
     }
-    Ok(RustPropertyPredicate { key, op, value })
+}
+
+pub(super) fn py_property_predicate_to_rust(
+    item: &Bound<'_, PyAny>,
+) -> PyResult<RustPropertyPredicate> {
+    let mut terms = 0usize;
+    let mut binds = 0usize;
+    py_property_predicate_node_to_rust(item, 0, &mut terms, &mut binds, true)
 }
 
 pub(super) fn py_property_predicates_to_rust(
@@ -197,10 +401,284 @@ pub(super) fn py_property_predicates_to_rust(
         return Ok(Vec::new());
     };
     let mut out = Vec::with_capacity(list.len());
+    let mut terms = 0usize;
+    let mut binds = 0usize;
     for item in list.iter() {
-        out.push(py_property_predicate_to_rust(&item)?);
+        out.push(py_property_predicate_node_to_rust(&item, 0, &mut terms, &mut binds, false)?);
     }
     Ok(out)
+}
+
+// ===== 0.8.39 Slice 40 (`ADR #112`) — CatalogV1 DTOs ==================
+
+#[pyclass(
+    module = "fathomdb._fathomdb",
+    name = "CatalogBoundsV1",
+    frozen,
+    get_all,
+    skip_from_py_object
+)]
+#[derive(Clone)]
+pub(super) struct PyCatalogBoundsV1 {
+    section_item_cap: u32,
+    row_scan_cap: u64,
+    response_byte_cap: u64,
+    name_preview_bytes: u32,
+    work_deadline_ms: u64,
+    examined: u64,
+    metadata_bytes: u64,
+    reserved_envelope_bytes: u64,
+}
+
+impl PyCatalogBoundsV1 {
+    pub(super) fn from_rust(b: &RustCatalogBoundsV1) -> Self {
+        Self {
+            section_item_cap: b.section_item_cap,
+            row_scan_cap: b.row_scan_cap,
+            response_byte_cap: b.response_byte_cap,
+            name_preview_bytes: b.name_preview_bytes,
+            work_deadline_ms: b.work_deadline_ms,
+            examined: b.examined,
+            metadata_bytes: b.metadata_bytes,
+            reserved_envelope_bytes: b.reserved_envelope_bytes,
+        }
+    }
+}
+
+#[pyclass(
+    module = "fathomdb._fathomdb",
+    name = "CatalogKindCountV1",
+    frozen,
+    get_all,
+    skip_from_py_object
+)]
+#[derive(Clone)]
+pub(super) struct PyCatalogKindCountV1 {
+    kind: String,
+    name_complete: bool,
+    count: u64,
+    exact: bool,
+}
+
+impl PyCatalogKindCountV1 {
+    pub(super) fn from_rust(k: &RustCatalogKindCountV1) -> Self {
+        Self {
+            kind: k.kind.clone(),
+            name_complete: k.name_complete,
+            count: k.count,
+            exact: k.exact,
+        }
+    }
+}
+
+#[pyclass(
+    module = "fathomdb._fathomdb",
+    name = "CatalogPropertyKeyV1",
+    frozen,
+    get_all,
+    skip_from_py_object
+)]
+#[derive(Clone)]
+pub(super) struct PyCatalogPropertyKeyV1 {
+    entity_class: String,
+    key: String,
+    name_complete: bool,
+    declared_filterable: bool,
+    declared_searchable: bool,
+}
+
+impl PyCatalogPropertyKeyV1 {
+    pub(super) fn from_rust(p: &RustCatalogPropertyKeyV1) -> Self {
+        Self {
+            entity_class: p.entity_class.as_str().to_string(),
+            key: p.key.clone(),
+            name_complete: p.name_complete,
+            declared_filterable: p.declared_filterable,
+            declared_searchable: p.declared_searchable,
+        }
+    }
+}
+
+#[pyclass(
+    module = "fathomdb._fathomdb",
+    name = "CatalogCollectionEntryV1",
+    frozen,
+    get_all,
+    skip_from_py_object
+)]
+#[derive(Clone)]
+pub(super) struct PyCatalogCollectionEntryV1 {
+    name: String,
+    name_complete: bool,
+    mode: String,
+    engine_owned: bool,
+    payload_available: bool,
+    scoped_entry_count: Option<u64>,
+    count_exact: bool,
+}
+
+impl PyCatalogCollectionEntryV1 {
+    pub(super) fn from_rust(c: &RustCatalogCollectionEntryV1) -> Self {
+        Self {
+            name: c.name.clone(),
+            name_complete: c.name_complete,
+            mode: c.mode.clone(),
+            engine_owned: c.engine_owned,
+            payload_available: c.payload_available,
+            scoped_entry_count: c.scoped_entry_count,
+            count_exact: c.count_exact,
+        }
+    }
+}
+
+#[pyclass(
+    module = "fathomdb._fathomdb",
+    name = "CatalogProjectionEntryV1",
+    frozen,
+    get_all,
+    skip_from_py_object
+)]
+#[derive(Clone)]
+pub(super) struct PyCatalogProjectionEntryV1 {
+    entity_class: String,
+    name: String,
+    name_complete: bool,
+    roles: Vec<String>,
+    fts: bool,
+    vector: bool,
+    dense_readiness: String,
+}
+
+impl PyCatalogProjectionEntryV1 {
+    pub(super) fn from_rust(p: &RustCatalogProjectionEntryV1) -> Self {
+        Self {
+            entity_class: p.entity_class.as_str().to_string(),
+            name: p.name.clone(),
+            name_complete: p.name_complete,
+            roles: p.roles.iter().map(|r| r.as_str().to_string()).collect(),
+            fts: p.fts,
+            vector: p.vector,
+            dense_readiness: p.dense_readiness.as_str().to_string(),
+        }
+    }
+}
+
+#[pyclass(
+    module = "fathomdb._fathomdb",
+    name = "CatalogEmbedderSummaryV1",
+    frozen,
+    get_all,
+    skip_from_py_object
+)]
+#[derive(Clone)]
+pub(super) struct PyCatalogEmbedderSummaryV1 {
+    runtime_available: bool,
+    runtime_unavailability_reason: String,
+    profile_configured: bool,
+    profile_name: Option<String>,
+    profile_revision: Option<String>,
+    dimension: Option<u32>,
+    quant_mode: Option<String>,
+}
+
+impl PyCatalogEmbedderSummaryV1 {
+    pub(super) fn from_rust(e: &RustCatalogEmbedderSummaryV1) -> Self {
+        Self {
+            runtime_available: e.runtime_available,
+            runtime_unavailability_reason: e.runtime_unavailability_reason.as_str().to_string(),
+            profile_configured: e.profile_configured,
+            profile_name: e.profile_name.clone(),
+            profile_revision: e.profile_revision.clone(),
+            dimension: e.dimension,
+            quant_mode: e.quant_mode.clone(),
+        }
+    }
+}
+
+#[pyclass(
+    module = "fathomdb._fathomdb",
+    name = "CatalogNamespaceCountsV1",
+    frozen,
+    get_all,
+    skip_from_py_object
+)]
+#[derive(Clone)]
+pub(super) struct PyCatalogNamespaceCountsV1 {
+    nodes: u64,
+    edges: u64,
+    operational_state_entries: u64,
+    operational_mutation_entries: u64,
+    nodes_exact: bool,
+    edges_exact: bool,
+    operational_state_exact: bool,
+    operational_mutations_exact: bool,
+}
+
+impl PyCatalogNamespaceCountsV1 {
+    pub(super) fn from_rust(n: &RustCatalogNamespaceCountsV1) -> Self {
+        Self {
+            nodes: n.nodes,
+            edges: n.edges,
+            operational_state_entries: n.operational_state_entries,
+            operational_mutation_entries: n.operational_mutation_entries,
+            nodes_exact: n.nodes_exact,
+            edges_exact: n.edges_exact,
+            operational_state_exact: n.operational_state_exact,
+            operational_mutations_exact: n.operational_mutations_exact,
+        }
+    }
+}
+
+#[pyclass(module = "fathomdb._fathomdb", name = "CatalogV1", frozen, get_all, skip_from_py_object)]
+#[derive(Clone)]
+pub(super) struct PyCatalogV1 {
+    schema_version: u32,
+    db_schema_version: u32,
+    exact: bool,
+    time_capped: bool,
+    collections_complete: bool,
+    projections_complete: bool,
+    kinds_complete: bool,
+    edge_kinds_complete: bool,
+    property_keys_complete: bool,
+    operational_groups_complete: bool,
+    bounds: PyCatalogBoundsV1,
+    kinds: Vec<PyCatalogKindCountV1>,
+    edge_kinds: Vec<PyCatalogKindCountV1>,
+    property_keys: Vec<PyCatalogPropertyKeyV1>,
+    operational_collections: Vec<PyCatalogCollectionEntryV1>,
+    projections: Vec<PyCatalogProjectionEntryV1>,
+    embedder: PyCatalogEmbedderSummaryV1,
+    namespace_counts: PyCatalogNamespaceCountsV1,
+}
+
+impl PyCatalogV1 {
+    pub(super) fn from_rust(c: &RustCatalogV1) -> Self {
+        Self {
+            schema_version: c.schema_version,
+            db_schema_version: c.db_schema_version,
+            exact: c.exact,
+            time_capped: c.time_capped,
+            collections_complete: c.collections_complete,
+            projections_complete: c.projections_complete,
+            kinds_complete: c.kinds_complete,
+            edge_kinds_complete: c.edge_kinds_complete,
+            property_keys_complete: c.property_keys_complete,
+            operational_groups_complete: c.operational_groups_complete,
+            bounds: PyCatalogBoundsV1::from_rust(&c.bounds),
+            kinds: c.kinds.iter().map(PyCatalogKindCountV1::from_rust).collect(),
+            edge_kinds: c.edge_kinds.iter().map(PyCatalogKindCountV1::from_rust).collect(),
+            property_keys: c.property_keys.iter().map(PyCatalogPropertyKeyV1::from_rust).collect(),
+            operational_collections: c
+                .operational_collections
+                .iter()
+                .map(PyCatalogCollectionEntryV1::from_rust)
+                .collect(),
+            projections: c.projections.iter().map(PyCatalogProjectionEntryV1::from_rust).collect(),
+            embedder: PyCatalogEmbedderSummaryV1::from_rust(&c.embedder),
+            namespace_counts: PyCatalogNamespaceCountsV1::from_rust(&c.namespace_counts),
+        }
+    }
 }
 
 pub(super) fn py_graph_arm_options_to_rust(

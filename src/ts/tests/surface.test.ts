@@ -106,6 +106,7 @@ const NOW_LIVE_READ_VERBS = [
   "read.mutations",
   "read.projection_status",
   "read.embedding_readiness",
+  "read.catalog",
 ] as const;
 
 // camelCase → snake_case so the introspected TS `read` verb identity maps to the

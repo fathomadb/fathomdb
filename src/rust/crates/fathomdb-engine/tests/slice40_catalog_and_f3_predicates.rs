@@ -178,8 +178,11 @@ fn cmp_i64_f64_ref(i: i64, f: f64) -> Option<std::cmp::Ordering> {
     }
 }
 
+static CATALOG_HOOK_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 #[test]
 fn read_catalog_rw_and_open_readonly_snapshot_parity() {
+    let _hook_read = CATALOG_HOOK_LOCK.read().unwrap();
     let dir = tempdir().unwrap();
     let db_path = dir.path().join("catalog_rw_ro.sqlite");
     let engine = Engine::open(&db_path).unwrap().engine;
@@ -228,6 +231,9 @@ fn read_catalog_rw_and_open_readonly_snapshot_parity() {
     assert_eq!(rw_cat.edge_kinds[0].kind, "mentions");
     assert_eq!(rw_cat.edge_kinds[0].count, 1);
     assert_eq!(rw_cat.property_keys.len(), 2);
+    assert!(rw_cat.property_keys.iter().all(|k| k.declared_filterable && !k.declared_searchable));
+    assert_eq!(rw_cat.projections.len(), 2);
+    assert!(rw_cat.projections.iter().all(|p| p.roles == vec![ProjectionRole::Filterable]));
 
     // Open read-only alongside the active writer and assert identical catalog.
     let ro = Engine::open_readonly(&db_path).expect("open_readonly").engine;
@@ -237,6 +243,7 @@ fn read_catalog_rw_and_open_readonly_snapshot_parity() {
 
 #[test]
 fn read_catalog_truncates_over_200_kinds_and_preview_bytes_truthfully() {
+    let _hook_read = CATALOG_HOOK_LOCK.read().unwrap();
     let dir = tempdir().unwrap();
     let engine = open_test_engine(&dir, "catalog_trunc.sqlite");
     let mut batch = Vec::with_capacity(205);
@@ -274,6 +281,7 @@ fn read_catalog_truncates_over_200_kinds_and_preview_bytes_truthfully() {
 
 #[test]
 fn read_catalog_d01_scope_nondisclosure_and_erasure_audit_exclusion() {
+    let _hook_read = CATALOG_HOOK_LOCK.read().unwrap();
     let dir = tempdir().unwrap();
     let db_path = dir.path().join("catalog_scope_erasure.sqlite");
 
@@ -398,6 +406,7 @@ fn read_catalog_d01_scope_nondisclosure_and_erasure_audit_exclusion() {
 #[cfg(feature = "test-hooks")]
 #[test]
 fn read_catalog_respects_wall_clock_row_cap_and_byte_budget_hooks() {
+    let _hook_write = CATALOG_HOOK_LOCK.write().unwrap();
     let dir = tempdir().unwrap();
     let engine = open_test_engine(&dir, "catalog_hooks.sqlite");
     engine
@@ -1065,6 +1074,7 @@ fn f3_real_db_sentinel_collision_differential_and_evidence_clearing() {
 
 #[test]
 fn read_catalog_non_blocking_under_concurrent_writer_and_zero_writes() {
+    let _hook_read = CATALOG_HOOK_LOCK.read().unwrap();
     let dir = tempdir().unwrap();
     let db_path = dir.path().join("catalog_concurrent_writer.sqlite");
     let engine = Engine::open(&db_path).unwrap().engine;

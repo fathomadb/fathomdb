@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast
 
 from fathomdb.config import EngineConfig, QueryStopWords, ScopePolicy
@@ -248,18 +249,76 @@ def _validate_frozen_trace_context(value: Any) -> FrozenReadContextV1:
                 f"/context/context/eligibility/attributes/{index}",
             )
     property_predicates = getattr(eligibility, "property_predicates", ())
-    if not isinstance(property_predicates, (list, tuple)) or len(property_predicates) > 64:
+    if not isinstance(property_predicates, (list, tuple)):
         _frozen_trace_error("context_invalid", "/context/context/eligibility/propertyPredicates")
-    for index, pred in enumerate(property_predicates):
-        if (
-            not isinstance(getattr(pred, "key", None), str)
-            or getattr(pred, "op", None) not in ("eq", "ne", "lt", "lte", "gt", "gte")
-            or not isinstance(getattr(pred, "value", None), (str, int, float, bool))
-        ):
-            _frozen_trace_error(
-                "context_invalid",
-                f"/context/context/eligibility/propertyPredicates/{index}",
+
+    def _scalar_tag(val: Any) -> int | None:
+        if isinstance(val, bool):
+            return 4
+        if isinstance(val, int):
+            return 2 if -(2**63) <= val < 2**63 else None
+        if isinstance(val, float):
+            return 3 if math.isfinite(val) else None
+        if isinstance(val, str):
+            return 1
+        return None
+
+    total_terms = 0
+    total_binds = 0
+
+    def _validate_pred(pred: Any, depth: int, path: str) -> None:
+        nonlocal total_terms, total_binds
+        op = pred.get("op") if isinstance(pred, dict) else getattr(pred, "op", None)
+        if op in ("and", "or"):
+            next_depth = depth + 1
+            if next_depth > 2:
+                _frozen_trace_error("context_invalid", path)
+            children = (
+                pred.get("predicates") if isinstance(pred, dict) else getattr(pred, "predicates", None)
             )
+            if not isinstance(children, (list, tuple)) or not 1 <= len(children) <= 8:
+                _frozen_trace_error("context_invalid", f"{path}/predicates")
+            for idx, child in enumerate(children):
+                _validate_pred(child, next_depth, f"{path}/predicates/{idx}")
+            return
+        if op == "in":
+            total_terms += 1
+            if total_terms > 64:
+                _frozen_trace_error("context_invalid", "/context/context/eligibility/propertyPredicates")
+            key = pred.get("key") if isinstance(pred, dict) else getattr(pred, "key", None)
+            vals = pred.get("values") if isinstance(pred, dict) else getattr(pred, "values", None)
+            if not isinstance(key, str) or not key or "\x1e" in key:
+                _frozen_trace_error("context_invalid", f"{path}/key")
+            if not isinstance(vals, (list, tuple)) or not 1 <= len(vals) <= 64:
+                _frozen_trace_error("context_invalid", f"{path}/values")
+            total_binds += len(vals)
+            if total_binds > 512:
+                _frozen_trace_error("context_invalid", "/context/context/eligibility/propertyPredicates")
+            first_tag = _scalar_tag(vals[0])
+            if first_tag is None:
+                _frozen_trace_error("context_invalid", f"{path}/values/0")
+            for idx, v in enumerate(vals):
+                if _scalar_tag(v) != first_tag:
+                    _frozen_trace_error("context_invalid", f"{path}/values/{idx}")
+            return
+        if op in ("eq", "ne", "lt", "lte", "gt", "gte"):
+            total_terms += 1
+            total_binds += 1
+            if total_terms > 64 or total_binds > 512:
+                _frozen_trace_error("context_invalid", "/context/context/eligibility/propertyPredicates")
+            key = pred.get("key") if isinstance(pred, dict) else getattr(pred, "key", None)
+            val = pred.get("value") if isinstance(pred, dict) else getattr(pred, "value", None)
+            if not isinstance(key, str) or not key or "\x1e" in key:
+                _frozen_trace_error("context_invalid", f"{path}/key")
+            if _scalar_tag(val) is None:
+                _frozen_trace_error("context_invalid", f"{path}/value")
+            if isinstance(val, bool) and op in ("lt", "lte", "gt", "gte"):
+                _frozen_trace_error("context_invalid", f"{path}/op")
+            return
+        _frozen_trace_error("context_invalid", path)
+
+    for index, pred in enumerate(property_predicates):
+        _validate_pred(pred, 0, f"/context/context/eligibility/propertyPredicates/{index}")
     return value
 
 

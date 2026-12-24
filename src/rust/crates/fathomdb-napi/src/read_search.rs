@@ -32,15 +32,30 @@ pub struct PropertyEntry {
 }
 
 #[napi(object)]
-pub struct PropertyPredicateInput {
-    pub key: String,
-    pub op: String,
+pub struct PropertyScalarInput {
     /// `"string"` | `"int"` | `"float"` | `"bool"`
     pub value_type: String,
+    pub string_val: Option<String>,
+    /// Exact decimal text for 64-bit signed integer (`i64`).
+    pub int_val: Option<String>,
+    pub float_val: Option<f64>,
+    pub bool_val: Option<bool>,
+}
+
+#[napi(object)]
+pub struct PropertyPredicateInput {
+    pub key: Option<String>,
+    pub op: String,
+    /// `"string"` | `"int"` | `"float"` | `"bool"` (for `Compare` leaves).
+    pub value_type: Option<String>,
     pub string_val: Option<String>,
     pub int_val: Option<String>,
     pub float_val: Option<f64>,
     pub bool_val: Option<bool>,
+    /// Homogeneous scalar list for `In` (`op == "in"`).
+    pub values: Option<Vec<PropertyScalarInput>>,
+    /// Recursive child predicates for `And`/`Or` (`op == "and" | "or"`).
+    pub predicates: Option<Vec<PropertyPredicateInput>>,
 }
 
 pub(crate) fn property_map_to_napi(props: Option<&RustPropertyMap>) -> Option<Vec<PropertyEntry>> {
@@ -88,79 +103,119 @@ pub(crate) fn property_map_to_napi(props: Option<&RustPropertyMap>) -> Option<Ve
     )
 }
 
+fn property_scalar_from_rust(v: &RustPropertyValue) -> PropertyScalarInput {
+    match v {
+        RustPropertyValue::String(s) => PropertyScalarInput {
+            value_type: "string".to_string(),
+            string_val: Some(s.clone()),
+            int_val: None,
+            float_val: None,
+            bool_val: None,
+        },
+        RustPropertyValue::Int(i) => PropertyScalarInput {
+            value_type: "int".to_string(),
+            string_val: None,
+            int_val: Some(i.to_string()),
+            float_val: None,
+            bool_val: None,
+        },
+        RustPropertyValue::Float(f) => PropertyScalarInput {
+            value_type: "float".to_string(),
+            string_val: None,
+            int_val: None,
+            float_val: Some(if *f == 0.0 { 0.0 } else { *f }),
+            bool_val: None,
+        },
+        RustPropertyValue::Bool(b) => PropertyScalarInput {
+            value_type: "bool".to_string(),
+            string_val: None,
+            int_val: None,
+            float_val: None,
+            bool_val: Some(*b),
+        },
+    }
+}
+
+fn property_predicate_from_rust(p: &RustPropertyPredicate) -> PropertyPredicateInput {
+    match p {
+        RustPropertyPredicate::Compare { key, op, value } => {
+            let scalar = property_scalar_from_rust(value);
+            PropertyPredicateInput {
+                key: Some(key.clone()),
+                op: op.as_str().to_string(),
+                value_type: Some(scalar.value_type),
+                string_val: scalar.string_val,
+                int_val: scalar.int_val,
+                float_val: scalar.float_val,
+                bool_val: scalar.bool_val,
+                values: None,
+                predicates: None,
+            }
+        }
+        RustPropertyPredicate::In { key, values } => PropertyPredicateInput {
+            key: Some(key.clone()),
+            op: "in".to_string(),
+            value_type: None,
+            string_val: None,
+            int_val: None,
+            float_val: None,
+            bool_val: None,
+            values: Some(values.iter().map(property_scalar_from_rust).collect()),
+            predicates: None,
+        },
+        RustPropertyPredicate::And(children) => PropertyPredicateInput {
+            key: None,
+            op: "and".to_string(),
+            value_type: None,
+            string_val: None,
+            int_val: None,
+            float_val: None,
+            bool_val: None,
+            values: None,
+            predicates: Some(children.iter().map(property_predicate_from_rust).collect()),
+        },
+        RustPropertyPredicate::Or(children) => PropertyPredicateInput {
+            key: None,
+            op: "or".to_string(),
+            value_type: None,
+            string_val: None,
+            int_val: None,
+            float_val: None,
+            bool_val: None,
+            values: None,
+            predicates: Some(children.iter().map(property_predicate_from_rust).collect()),
+        },
+    }
+}
+
 pub(crate) fn property_predicates_from_rust(
     preds: &[RustPropertyPredicate],
 ) -> Option<Vec<PropertyPredicateInput>> {
     if preds.is_empty() {
         return None;
     }
-    Some(
-        preds
-            .iter()
-            .map(|p| match &p.value {
-                RustPropertyValue::String(s) => PropertyPredicateInput {
-                    key: p.key.clone(),
-                    op: p.op.as_str().to_string(),
-                    value_type: "string".to_string(),
-                    string_val: Some(s.clone()),
-                    int_val: None,
-                    float_val: None,
-                    bool_val: None,
-                },
-                RustPropertyValue::Int(i) => PropertyPredicateInput {
-                    key: p.key.clone(),
-                    op: p.op.as_str().to_string(),
-                    value_type: "int".to_string(),
-                    string_val: None,
-                    int_val: Some(i.to_string()),
-                    float_val: None,
-                    bool_val: None,
-                },
-                RustPropertyValue::Float(f) => PropertyPredicateInput {
-                    key: p.key.clone(),
-                    op: p.op.as_str().to_string(),
-                    value_type: "float".to_string(),
-                    string_val: None,
-                    int_val: None,
-                    float_val: Some(if *f == 0.0 { 0.0 } else { *f }),
-                    bool_val: None,
-                },
-                RustPropertyValue::Bool(b) => PropertyPredicateInput {
-                    key: p.key.clone(),
-                    op: p.op.as_str().to_string(),
-                    value_type: "bool".to_string(),
-                    string_val: None,
-                    int_val: None,
-                    float_val: None,
-                    bool_val: Some(*b),
-                },
-            })
-            .collect(),
-    )
+    Some(preds.iter().map(property_predicate_from_rust).collect())
 }
 
-pub(crate) fn property_predicate_input_to_rust(
-    pred: PropertyPredicateInput,
-) -> Result<RustPropertyPredicate> {
-    validate_ffi_string_napi(&pred.key)?;
-    if pred.key.is_empty() || pred.key.contains('\x1e') {
-        return Err(typed_error(
-            CODE_INVALID_FILTER,
-            "property predicate key must be non-empty and contain no record separator bytes",
-            JsonValue::Null,
-        ));
+fn rust_property_value_tag_napi(val: &RustPropertyValue) -> u8 {
+    match val {
+        RustPropertyValue::String(_) => 1,
+        RustPropertyValue::Int(_) => 2,
+        RustPropertyValue::Float(_) => 3,
+        RustPropertyValue::Bool(_) => 4,
     }
-    validate_ffi_string_napi(&pred.op)?;
-    let op = RustPropertyComparisonOp::parse(&pred.op).ok_or_else(|| {
-        typed_error(
-            CODE_INVALID_FILTER,
-            format!("unknown property predicate op {:?}; expected eq/ne/lt/lte/gt/gte", pred.op),
-            JsonValue::Null,
-        )
-    })?;
-    let value = match pred.value_type.as_str() {
+}
+
+fn property_scalar_input_to_rust(
+    value_type: &str,
+    string_val: Option<String>,
+    int_val: Option<String>,
+    float_val: Option<f64>,
+    bool_val: Option<bool>,
+) -> Result<RustPropertyValue> {
+    match value_type {
         "string" => {
-            let s = pred.string_val.ok_or_else(|| {
+            let s = string_val.ok_or_else(|| {
                 typed_error(
                     CODE_INVALID_FILTER,
                     "string property predicate requires stringVal",
@@ -175,10 +230,10 @@ pub(crate) fn property_predicate_input_to_rust(
                     JsonValue::Null,
                 ));
             }
-            RustPropertyValue::String(s)
+            Ok(RustPropertyValue::String(s))
         }
         "int" => {
-            let text = pred.int_val.ok_or_else(|| {
+            let text = int_val.ok_or_else(|| {
                 typed_error(
                     CODE_INVALID_FILTER,
                     "int property predicate requires intVal",
@@ -192,10 +247,10 @@ pub(crate) fn property_predicate_input_to_rust(
                     JsonValue::Null,
                 )
             })?;
-            RustPropertyValue::Int(i)
+            Ok(RustPropertyValue::Int(i))
         }
         "float" => {
-            let f = pred.float_val.ok_or_else(|| {
+            let f = float_val.ok_or_else(|| {
                 typed_error(
                     CODE_INVALID_FILTER,
                     "float property predicate requires floatVal",
@@ -209,40 +264,243 @@ pub(crate) fn property_predicate_input_to_rust(
                     JsonValue::Null,
                 ));
             }
-            RustPropertyValue::Float(if f == 0.0 { 0.0 } else { f })
+            Ok(RustPropertyValue::Float(if f == 0.0 { 0.0 } else { f }))
         }
         "bool" => {
-            let b = pred.bool_val.ok_or_else(|| {
+            let b = bool_val.ok_or_else(|| {
                 typed_error(
                     CODE_INVALID_FILTER,
                     "bool property predicate requires boolVal",
                     JsonValue::Null,
                 )
             })?;
-            if matches!(
-                op,
-                RustPropertyComparisonOp::Lt
-                    | RustPropertyComparisonOp::Lte
-                    | RustPropertyComparisonOp::Gt
-                    | RustPropertyComparisonOp::Gte
-            ) {
+            Ok(RustPropertyValue::Bool(b))
+        }
+        other => Err(typed_error(
+            CODE_INVALID_FILTER,
+            format!("unknown property value type {other:?}"),
+            JsonValue::Null,
+        )),
+    }
+}
+
+fn property_predicate_node_input_to_rust(
+    pred: PropertyPredicateInput,
+    depth: usize,
+    total_terms: &mut usize,
+    total_binds: &mut usize,
+) -> Result<RustPropertyPredicate> {
+    validate_ffi_string_napi(&pred.op)?;
+    match pred.op.as_str() {
+        "and" | "or" => {
+            let next_depth = depth + 1;
+            if next_depth > fathomdb_engine::MAX_PREDICATE_DEPTH {
+                return Err(typed_error(
+                    CODE_INVALID_FILTER,
+                    "property predicate group exceeds maximum nesting depth of 2",
+                    JsonValue::Null,
+                ));
+            }
+            let children_in = pred.predicates.ok_or_else(|| {
+                typed_error(
+                    CODE_INVALID_FILTER,
+                    "property predicate boolean group requires predicates",
+                    JsonValue::Null,
+                )
+            })?;
+            if children_in.is_empty() {
+                return Err(typed_error(
+                    CODE_INVALID_FILTER,
+                    "property predicate boolean group must be non-empty",
+                    JsonValue::Null,
+                ));
+            }
+            if children_in.len() > fathomdb_engine::MAX_GROUP_BRANCHES {
+                return Err(typed_error(
+                    CODE_INVALID_FILTER,
+                    "property predicate boolean group exceeds maximum of 8 branches",
+                    JsonValue::Null,
+                ));
+            }
+            let mut children = Vec::with_capacity(children_in.len());
+            for child in children_in {
+                children.push(property_predicate_node_input_to_rust(
+                    child,
+                    next_depth,
+                    total_terms,
+                    total_binds,
+                )?);
+            }
+            if pred.op == "and" {
+                Ok(RustPropertyPredicate::And(children))
+            } else {
+                Ok(RustPropertyPredicate::Or(children))
+            }
+        }
+        "in" => {
+            *total_terms += 1;
+            if *total_terms > fathomdb_engine::MAX_TOTAL_PREDICATE_TERMS {
+                return Err(typed_error(
+                    CODE_INVALID_FILTER,
+                    "property predicate expression exceeds maximum of 64 leaf terms",
+                    JsonValue::Null,
+                ));
+            }
+            let key = pred.key.ok_or_else(|| {
+                typed_error(
+                    CODE_INVALID_FILTER,
+                    "property `in` predicate requires key",
+                    JsonValue::Null,
+                )
+            })?;
+            validate_ffi_string_napi(&key)?;
+            if key.is_empty() || key.contains('\x1e') {
+                return Err(typed_error(
+                    CODE_INVALID_FILTER,
+                    "property predicate key must be non-empty and contain no record separator bytes",
+                    JsonValue::Null,
+                ));
+            }
+            let raw_vals = pred.values.ok_or_else(|| {
+                typed_error(
+                    CODE_INVALID_FILTER,
+                    "property `in` predicate requires values",
+                    JsonValue::Null,
+                )
+            })?;
+            if raw_vals.is_empty() {
+                return Err(typed_error(
+                    CODE_INVALID_FILTER,
+                    "property `in` predicate values must be non-empty",
+                    JsonValue::Null,
+                ));
+            }
+            if raw_vals.len() > fathomdb_engine::MAX_IN_LIST_CARDINALITY {
+                return Err(typed_error(
+                    CODE_INVALID_FILTER,
+                    "property `in` predicate exceeds maximum cardinality of 64 items",
+                    JsonValue::Null,
+                ));
+            }
+            *total_binds += raw_vals.len();
+            if *total_binds > fathomdb_engine::MAX_TOTAL_PREDICATE_BIND_VALUES {
+                return Err(typed_error(
+                    CODE_INVALID_FILTER,
+                    "property predicate expression exceeds maximum of 512 bind values",
+                    JsonValue::Null,
+                ));
+            }
+            let mut values = Vec::with_capacity(raw_vals.len());
+            for sv in raw_vals {
+                values.push(property_scalar_input_to_rust(
+                    &sv.value_type,
+                    sv.string_val,
+                    sv.int_val,
+                    sv.float_val,
+                    sv.bool_val,
+                )?);
+            }
+            let first_tag = rust_property_value_tag_napi(&values[0]);
+            for v in &values[1..] {
+                if rust_property_value_tag_napi(v) != first_tag {
+                    return Err(typed_error(
+                        CODE_INVALID_FILTER,
+                        "property `in` predicate values must be homogeneous scalar types",
+                        JsonValue::Null,
+                    ));
+                }
+            }
+            Ok(RustPropertyPredicate::In { key, values })
+        }
+        other => {
+            *total_terms += 1;
+            if *total_terms > fathomdb_engine::MAX_TOTAL_PREDICATE_TERMS {
+                return Err(typed_error(
+                    CODE_INVALID_FILTER,
+                    "property predicate expression exceeds maximum of 64 leaf terms",
+                    JsonValue::Null,
+                ));
+            }
+            *total_binds += 1;
+            if *total_binds > fathomdb_engine::MAX_TOTAL_PREDICATE_BIND_VALUES {
+                return Err(typed_error(
+                    CODE_INVALID_FILTER,
+                    "property predicate expression exceeds maximum of 512 bind values",
+                    JsonValue::Null,
+                ));
+            }
+            let key = pred.key.ok_or_else(|| {
+                typed_error(CODE_INVALID_FILTER, "property predicate requires key", JsonValue::Null)
+            })?;
+            validate_ffi_string_napi(&key)?;
+            if key.is_empty() || key.contains('\x1e') {
+                return Err(typed_error(
+                    CODE_INVALID_FILTER,
+                    "property predicate key must be non-empty and contain no record separator bytes",
+                    JsonValue::Null,
+                ));
+            }
+            let op = RustPropertyComparisonOp::parse(other).ok_or_else(|| {
+                typed_error(
+                    CODE_INVALID_FILTER,
+                    format!(
+                        "unknown property predicate op {other:?}; expected eq/ne/lt/lte/gt/gte/in/and/or"
+                    ),
+                    JsonValue::Null,
+                )
+            })?;
+            let value_type = pred.value_type.ok_or_else(|| {
+                typed_error(
+                    CODE_INVALID_FILTER,
+                    "property predicate requires valueType",
+                    JsonValue::Null,
+                )
+            })?;
+            let value = property_scalar_input_to_rust(
+                &value_type,
+                pred.string_val,
+                pred.int_val,
+                pred.float_val,
+                pred.bool_val,
+            )?;
+            if matches!(value, RustPropertyValue::Bool(_))
+                && matches!(
+                    op,
+                    RustPropertyComparisonOp::Lt
+                        | RustPropertyComparisonOp::Lte
+                        | RustPropertyComparisonOp::Gt
+                        | RustPropertyComparisonOp::Gte
+                )
+            {
                 return Err(typed_error(
                     CODE_INVALID_FILTER,
                     "ordering operators are invalid for boolean properties",
                     JsonValue::Null,
                 ));
             }
-            RustPropertyValue::Bool(b)
+            Ok(RustPropertyPredicate::Compare { key, op, value })
         }
-        other => {
-            return Err(typed_error(
-                CODE_INVALID_FILTER,
-                format!("unknown property value type {other:?}"),
-                JsonValue::Null,
-            ));
-        }
-    };
-    Ok(RustPropertyPredicate { key: pred.key, op, value })
+    }
+}
+
+pub(crate) fn property_predicate_input_to_rust(
+    pred: PropertyPredicateInput,
+) -> Result<RustPropertyPredicate> {
+    let mut terms = 0usize;
+    let mut binds = 0usize;
+    property_predicate_node_input_to_rust(pred, 0, &mut terms, &mut binds)
+}
+
+pub(crate) fn property_predicates_input_to_rust(
+    preds: Vec<PropertyPredicateInput>,
+) -> Result<Vec<RustPropertyPredicate>> {
+    let mut out = Vec::with_capacity(preds.len());
+    let mut terms = 0usize;
+    let mut binds = 0usize;
+    for pred in preds {
+        out.push(property_predicate_node_input_to_rust(pred, 0, &mut terms, &mut binds)?);
+    }
+    Ok(out)
 }
 
 #[napi(object)]
@@ -265,6 +523,242 @@ impl OperationalCollectionInfo {
             format_version: c.format_version,
             created_at: c.created_at,
         }
+    }
+}
+
+fn u64_to_safe_js_i64(value: u64) -> Result<i64> {
+    const JS_MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+    if value > JS_MAX_SAFE_INTEGER {
+        return Err(typed_error(
+            CODE_STORAGE,
+            format!("catalog integer {value} exceeds JS Number.MAX_SAFE_INTEGER"),
+            JsonValue::Null,
+        ));
+    }
+    Ok(value as i64)
+}
+
+#[napi(object)]
+pub struct CatalogBoundsV1 {
+    pub section_item_cap: u32,
+    pub row_scan_cap: i64,
+    pub response_byte_cap: i64,
+    pub name_preview_bytes: u32,
+    pub work_deadline_ms: i64,
+    pub examined: i64,
+    pub metadata_bytes: i64,
+    pub reserved_envelope_bytes: i64,
+}
+
+impl CatalogBoundsV1 {
+    pub(crate) fn from_rust(b: &RustCatalogBoundsV1) -> Result<Self> {
+        Ok(Self {
+            section_item_cap: b.section_item_cap,
+            row_scan_cap: u64_to_safe_js_i64(b.row_scan_cap)?,
+            response_byte_cap: u64_to_safe_js_i64(b.response_byte_cap)?,
+            name_preview_bytes: b.name_preview_bytes,
+            work_deadline_ms: u64_to_safe_js_i64(b.work_deadline_ms)?,
+            examined: u64_to_safe_js_i64(b.examined)?,
+            metadata_bytes: u64_to_safe_js_i64(b.metadata_bytes)?,
+            reserved_envelope_bytes: u64_to_safe_js_i64(b.reserved_envelope_bytes)?,
+        })
+    }
+}
+
+#[napi(object)]
+pub struct CatalogKindCountV1 {
+    pub kind: String,
+    pub name_complete: bool,
+    pub count: i64,
+    pub exact: bool,
+}
+
+impl CatalogKindCountV1 {
+    pub(crate) fn from_rust(k: &RustCatalogKindCountV1) -> Result<Self> {
+        Ok(Self {
+            kind: k.kind.clone(),
+            name_complete: k.name_complete,
+            count: u64_to_safe_js_i64(k.count)?,
+            exact: k.exact,
+        })
+    }
+}
+
+#[napi(object)]
+pub struct CatalogPropertyKeyV1 {
+    pub entity_class: String,
+    pub key: String,
+    pub name_complete: bool,
+    pub declared_filterable: bool,
+    pub declared_searchable: bool,
+}
+
+impl CatalogPropertyKeyV1 {
+    pub(crate) fn from_rust(p: &RustCatalogPropertyKeyV1) -> Self {
+        Self {
+            entity_class: p.entity_class.as_str().to_string(),
+            key: p.key.clone(),
+            name_complete: p.name_complete,
+            declared_filterable: p.declared_filterable,
+            declared_searchable: p.declared_searchable,
+        }
+    }
+}
+
+#[napi(object)]
+pub struct CatalogCollectionEntryV1 {
+    pub name: String,
+    pub name_complete: bool,
+    pub mode: String,
+    pub engine_owned: bool,
+    pub payload_available: bool,
+    pub scoped_entry_count: Option<i64>,
+    pub count_exact: bool,
+}
+
+impl CatalogCollectionEntryV1 {
+    pub(crate) fn from_rust(c: &RustCatalogCollectionEntryV1) -> Result<Self> {
+        Ok(Self {
+            name: c.name.clone(),
+            name_complete: c.name_complete,
+            mode: c.mode.clone(),
+            engine_owned: c.engine_owned,
+            payload_available: c.payload_available,
+            scoped_entry_count: c.scoped_entry_count.map(u64_to_safe_js_i64).transpose()?,
+            count_exact: c.count_exact,
+        })
+    }
+}
+
+#[napi(object)]
+pub struct CatalogProjectionEntryV1 {
+    pub entity_class: String,
+    pub name: String,
+    pub name_complete: bool,
+    pub roles: Vec<String>,
+    pub fts: bool,
+    pub vector: bool,
+    pub dense_readiness: String,
+}
+
+impl CatalogProjectionEntryV1 {
+    pub(crate) fn from_rust(p: &RustCatalogProjectionEntryV1) -> Self {
+        Self {
+            entity_class: p.entity_class.as_str().to_string(),
+            name: p.name.clone(),
+            name_complete: p.name_complete,
+            roles: p.roles.iter().map(|r| r.as_str().to_string()).collect(),
+            fts: p.fts,
+            vector: p.vector,
+            dense_readiness: p.dense_readiness.as_str().to_string(),
+        }
+    }
+}
+
+#[napi(object)]
+pub struct CatalogEmbedderSummaryV1 {
+    pub runtime_available: bool,
+    pub runtime_unavailability_reason: String,
+    pub profile_configured: bool,
+    pub profile_name: Option<String>,
+    pub profile_revision: Option<String>,
+    pub dimension: Option<u32>,
+    pub quant_mode: Option<String>,
+}
+
+impl CatalogEmbedderSummaryV1 {
+    pub(crate) fn from_rust(e: &RustCatalogEmbedderSummaryV1) -> Self {
+        Self {
+            runtime_available: e.runtime_available,
+            runtime_unavailability_reason: e.runtime_unavailability_reason.as_str().to_string(),
+            profile_configured: e.profile_configured,
+            profile_name: e.profile_name.clone(),
+            profile_revision: e.profile_revision.clone(),
+            dimension: e.dimension,
+            quant_mode: e.quant_mode.clone(),
+        }
+    }
+}
+
+#[napi(object)]
+pub struct CatalogNamespaceCountsV1 {
+    pub nodes: i64,
+    pub edges: i64,
+    pub operational_state_entries: i64,
+    pub operational_mutation_entries: i64,
+    pub nodes_exact: bool,
+    pub edges_exact: bool,
+    pub operational_state_exact: bool,
+    pub operational_mutations_exact: bool,
+}
+
+impl CatalogNamespaceCountsV1 {
+    pub(crate) fn from_rust(n: &RustCatalogNamespaceCountsV1) -> Result<Self> {
+        Ok(Self {
+            nodes: u64_to_safe_js_i64(n.nodes)?,
+            edges: u64_to_safe_js_i64(n.edges)?,
+            operational_state_entries: u64_to_safe_js_i64(n.operational_state_entries)?,
+            operational_mutation_entries: u64_to_safe_js_i64(n.operational_mutation_entries)?,
+            nodes_exact: n.nodes_exact,
+            edges_exact: n.edges_exact,
+            operational_state_exact: n.operational_state_exact,
+            operational_mutations_exact: n.operational_mutations_exact,
+        })
+    }
+}
+
+#[napi(object)]
+pub struct CatalogV1 {
+    pub schema_version: u32,
+    pub db_schema_version: u32,
+    pub exact: bool,
+    pub time_capped: bool,
+    pub collections_complete: bool,
+    pub projections_complete: bool,
+    pub kinds_complete: bool,
+    pub edge_kinds_complete: bool,
+    pub property_keys_complete: bool,
+    pub operational_groups_complete: bool,
+    pub bounds: CatalogBoundsV1,
+    pub kinds: Vec<CatalogKindCountV1>,
+    pub edge_kinds: Vec<CatalogKindCountV1>,
+    pub property_keys: Vec<CatalogPropertyKeyV1>,
+    pub operational_collections: Vec<CatalogCollectionEntryV1>,
+    pub projections: Vec<CatalogProjectionEntryV1>,
+    pub embedder: CatalogEmbedderSummaryV1,
+    pub namespace_counts: CatalogNamespaceCountsV1,
+}
+
+impl CatalogV1 {
+    pub(crate) fn from_rust(c: &RustCatalogV1) -> Result<Self> {
+        Ok(Self {
+            schema_version: c.schema_version,
+            db_schema_version: c.db_schema_version,
+            exact: c.exact,
+            time_capped: c.time_capped,
+            collections_complete: c.collections_complete,
+            projections_complete: c.projections_complete,
+            kinds_complete: c.kinds_complete,
+            edge_kinds_complete: c.edge_kinds_complete,
+            property_keys_complete: c.property_keys_complete,
+            operational_groups_complete: c.operational_groups_complete,
+            bounds: CatalogBoundsV1::from_rust(&c.bounds)?,
+            kinds: c.kinds.iter().map(CatalogKindCountV1::from_rust).collect::<Result<Vec<_>>>()?,
+            edge_kinds: c
+                .edge_kinds
+                .iter()
+                .map(CatalogKindCountV1::from_rust)
+                .collect::<Result<Vec<_>>>()?,
+            property_keys: c.property_keys.iter().map(CatalogPropertyKeyV1::from_rust).collect(),
+            operational_collections: c
+                .operational_collections
+                .iter()
+                .map(CatalogCollectionEntryV1::from_rust)
+                .collect::<Result<Vec<_>>>()?,
+            projections: c.projections.iter().map(CatalogProjectionEntryV1::from_rust).collect(),
+            embedder: CatalogEmbedderSummaryV1::from_rust(&c.embedder),
+            namespace_counts: CatalogNamespaceCountsV1::from_rust(&c.namespace_counts)?,
+        })
     }
 }
 
@@ -382,10 +876,8 @@ pub(crate) fn frozen_context_to_rust(
             _ => ("\0invalid-frozen-attribute-pair".to_string(), format!("{pair:?}")),
         })
         .collect();
-    let mut property_predicates = Vec::new();
-    for pred in eligibility.property_predicates.unwrap_or_default() {
-        property_predicates.push(property_predicate_input_to_rust(pred)?);
-    }
+    let property_predicates =
+        property_predicates_input_to_rust(eligibility.property_predicates.unwrap_or_default())?;
     let mut rust_eligibility = RustSearchFilter::default();
     rust_eligibility.source_type = eligibility.source_type;
     rust_eligibility.kind = eligibility.kind;
@@ -733,6 +1225,15 @@ pub fn read_visibility_state(env: Env, engine: &Engine) -> Result<JsObject> {
     spawn_napi_future(env, async move {
         let state = call_engine(move || inner.read_visibility_state()).await?;
         Ok(VisibilityStateV1::from_rust(&state))
+    })
+}
+
+#[napi(js_name = "readCatalog", ts_return_type = "Promise<CatalogV1>")]
+pub fn read_catalog(env: Env, engine: &Engine) -> Result<JsObject> {
+    let inner = Arc::clone(&engine.inner);
+    spawn_napi_future(env, async move {
+        let catalog = call_engine(move || inner.read_catalog()).await?;
+        CatalogV1::from_rust(&catalog)
     })
 }
 
@@ -1089,10 +1590,8 @@ pub(crate) fn search_filter_input_to_rust(
         validate_ffi_string_napi(&pair[1])?;
         attributes.push((pair[0].clone(), pair[1].clone()));
     }
-    let mut property_predicates = Vec::new();
-    for pred in input.property_predicates.unwrap_or_default() {
-        property_predicates.push(property_predicate_input_to_rust(pred)?);
-    }
+    let property_predicates =
+        property_predicates_input_to_rust(input.property_predicates.unwrap_or_default())?;
     let mut rust = RustSearchFilter::default();
     rust.source_type = input.source_type;
     rust.kind = input.kind;
@@ -1154,11 +1653,7 @@ pub(crate) fn graph_arm_options_input_to_rust(
         options.graph_edge_kinds = kinds;
     }
     if let Some(preds) = input.graph_edge_predicates {
-        let mut out = Vec::with_capacity(preds.len());
-        for pred in preds {
-            out.push(property_predicate_input_to_rust(pred)?);
-        }
-        options.graph_edge_predicates = out;
+        options.graph_edge_predicates = property_predicates_input_to_rust(preds)?;
     }
     options.validate().map_err(engine_error_to_napi)?;
     Ok(options)

@@ -250,14 +250,112 @@ export interface NativePropertyEntry {
   boolVal?: boolean | null;
 }
 
-export interface NativePropertyPredicateInput {
-  key: string;
-  op: string;
+export interface NativePropertyScalarInput {
   valueType: string;
   stringVal?: string | null;
   intVal?: string | null;
   floatVal?: number | null;
   boolVal?: boolean | null;
+}
+
+export interface NativePropertyPredicateInput {
+  key?: string | null;
+  op: string;
+  valueType?: string | null;
+  stringVal?: string | null;
+  intVal?: string | null;
+  floatVal?: number | null;
+  boolVal?: boolean | null;
+  values?: NativePropertyScalarInput[] | null;
+  predicates?: NativePropertyPredicateInput[] | null;
+}
+
+export interface NativeCatalogBoundsV1 {
+  sectionItemCap: number;
+  rowScanCap: number;
+  responseByteCap: number;
+  namePreviewBytes: number;
+  workDeadlineMs: number;
+  examined: number;
+  metadataBytes: number;
+  reservedEnvelopeBytes: number;
+}
+
+export interface NativeCatalogKindCountV1 {
+  kind: string;
+  nameComplete: boolean;
+  count: number;
+  exact: boolean;
+}
+
+export interface NativeCatalogPropertyKeyV1 {
+  entityClass: string;
+  key: string;
+  nameComplete: boolean;
+  declaredFilterable: boolean;
+  declaredSearchable: boolean;
+}
+
+export interface NativeCatalogCollectionEntryV1 {
+  name: string;
+  nameComplete: boolean;
+  mode: string;
+  engineOwned: boolean;
+  payloadAvailable: boolean;
+  scopedEntryCount?: number | null;
+  countExact: boolean;
+}
+
+export interface NativeCatalogProjectionEntryV1 {
+  entityClass: string;
+  name: string;
+  nameComplete: boolean;
+  roles: string[];
+  fts: boolean;
+  vector: boolean;
+  denseReadiness: string;
+}
+
+export interface NativeCatalogEmbedderSummaryV1 {
+  runtimeAvailable: boolean;
+  runtimeUnavailabilityReason: string;
+  profileConfigured: boolean;
+  profileName?: string | null;
+  profileRevision?: string | null;
+  dimension?: number | null;
+  quantMode?: string | null;
+}
+
+export interface NativeCatalogNamespaceCountsV1 {
+  nodes: number;
+  edges: number;
+  operationalStateEntries: number;
+  operationalMutationEntries: number;
+  nodesExact: boolean;
+  edgesExact: boolean;
+  operationalStateExact: boolean;
+  operationalMutationsExact: boolean;
+}
+
+export interface NativeCatalogV1 {
+  schemaVersion: number;
+  dbSchemaVersion: number;
+  exact: boolean;
+  timeCapped: boolean;
+  collectionsComplete: boolean;
+  projectionsComplete: boolean;
+  kindsComplete: boolean;
+  edgeKindsComplete: boolean;
+  propertyKeysComplete: boolean;
+  operationalGroupsComplete: boolean;
+  bounds: NativeCatalogBoundsV1;
+  kinds: NativeCatalogKindCountV1[];
+  edgeKinds: NativeCatalogKindCountV1[];
+  propertyKeys: NativeCatalogPropertyKeyV1[];
+  operationalCollections: NativeCatalogCollectionEntryV1[];
+  projections: NativeCatalogProjectionEntryV1[];
+  embedder: NativeCatalogEmbedderSummaryV1;
+  namespaceCounts: NativeCatalogNamespaceCountsV1;
 }
 
 export interface NativeOperationalCollectionInfo {
@@ -1277,6 +1375,7 @@ export interface NativeModule {
     name: string,
   ): Promise<NativeOperationalCollectionInfo | null>;
   readVisibilityState(engine: NativeEngine): Promise<NativeVisibilityStateV1>;
+  readCatalog(engine: NativeEngine): Promise<NativeCatalogV1>;
   readOperationalState(
     engine: NativeEngine,
     collection: string,

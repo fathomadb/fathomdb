@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Generic, Literal, TypeVar, TypedDict, TypeGuard, Union
+from typing import Any, Generic, Literal, TypeVar, TypedDict, TypeGuard, Union
 
 T = TypeVar("T")
 
@@ -88,11 +88,183 @@ GraphArmSeedSource = Literal["fused_top_k", "edge_fts", "entity_fts"]
 
 @dataclass(frozen=True)
 class PropertyPredicate:
-    """Closed typed property predicate evaluated over declared properties."""
+    """Closed typed scalar comparison predicate evaluated over declared properties."""
 
     key: str
     op: PropertyComparisonOp
     value: PropertyValue
+
+
+@dataclass(frozen=True)
+class PropertyInPredicate:
+    """Closed non-empty homogeneous scalar membership predicate (``op='in'``, ``ADR #111``)."""
+
+    key: str
+    values: tuple[PropertyValue, ...]
+    op: Literal["in"] = "in"
+
+
+@dataclass(frozen=True)
+class PropertyAndGroup:
+    """Bounded conjunctive predicate group (``op='and'``, ``1..=8`` branches, ``ADR #111``)."""
+
+    predicates: tuple[PropertyPredicateExpr, ...]
+    op: Literal["and"] = "and"
+
+
+@dataclass(frozen=True)
+class PropertyOrGroup:
+    """Bounded disjunctive predicate group (``op='or'``, ``1..=8`` branches, ``ADR #111``)."""
+
+    predicates: tuple[PropertyPredicateExpr, ...]
+    op: Literal["or"] = "or"
+
+
+#: Closed typed F3 property predicate expression (``Compare | In | And | Or``).
+PropertyPredicateExpr = Union[
+    PropertyPredicate, PropertyInPredicate, PropertyAndGroup, PropertyOrGroup
+]
+
+
+def _encode_native_property_predicate(pred: object) -> Any:
+    """Lower a public F3 ``PropertyPredicateExpr`` (or raw dict/tuple) for PyO3."""
+    if isinstance(pred, PropertyPredicate):
+        return (pred.key, pred.op, pred.value)
+    if isinstance(pred, PropertyInPredicate):
+        return {"key": pred.key, "op": pred.op, "values": list(pred.values)}
+    if isinstance(pred, PropertyAndGroup):
+        return {
+            "op": pred.op,
+            "predicates": [_encode_native_property_predicate(p) for p in pred.predicates],
+        }
+    if isinstance(pred, PropertyOrGroup):
+        return {
+            "op": pred.op,
+            "predicates": [_encode_native_property_predicate(p) for p in pred.predicates],
+        }
+    if isinstance(pred, dict):
+        return pred
+    return pred
+
+
+def _encode_native_property_predicates(
+    preds: Sequence[Any] | None,
+) -> list[Any] | None:
+    if not preds:
+        return None
+    return [_encode_native_property_predicate(p) for p in preds]
+
+
+@dataclass(frozen=True)
+class CatalogBoundsV1:
+    """Hard execution bounds and observed budget usage for ``read.catalog()``."""
+
+    section_item_cap: int
+    row_scan_cap: int
+    response_byte_cap: int
+    name_preview_bytes: int
+    work_deadline_ms: int
+    examined: int
+    metadata_bytes: int
+    reserved_envelope_bytes: int
+
+
+@dataclass(frozen=True)
+class CatalogKindCountV1:
+    """Bounded per-kind count entry for active canonical nodes or edges."""
+
+    kind: str
+    name_complete: bool
+    count: int
+    exact: bool
+
+
+@dataclass(frozen=True)
+class CatalogPropertyKeyV1:
+    """Declared property key entry from ``_fathomdb_projection_registry``."""
+
+    entity_class: PropertyEntityClass
+    key: str
+    name_complete: bool
+    declared_filterable: bool
+    declared_searchable: bool
+
+
+@dataclass(frozen=True)
+class CatalogCollectionEntryV1:
+    """Registered operational collection entry from ``operational_collections``."""
+
+    name: str
+    name_complete: bool
+    mode: str
+    engine_owned: bool
+    payload_available: bool
+    scoped_entry_count: int | None
+    count_exact: bool
+
+
+@dataclass(frozen=True)
+class CatalogProjectionEntryV1:
+    """Declared projection entry with store-level dense readiness."""
+
+    entity_class: PropertyEntityClass
+    name: str
+    name_complete: bool
+    roles: tuple[str, ...]
+    fts: bool
+    vector: bool
+    dense_readiness: ProjectionStatusDenseReadiness
+
+
+@dataclass(frozen=True)
+class CatalogEmbedderSummaryV1:
+    """Content-free embedder runtime and ``'default'`` profile metadata summary."""
+
+    runtime_available: bool
+    runtime_unavailability_reason: ProjectionRuntimeUnavailabilityReason
+    profile_configured: bool
+    profile_name: str | None
+    profile_revision: str | None
+    dimension: int | None
+    quant_mode: str | None
+
+
+@dataclass(frozen=True)
+class CatalogNamespaceCountsV1:
+    """Caller-scoped row counts across canonical and non-sensitive operational tables."""
+
+    nodes: int
+    edges: int
+    operational_state_entries: int
+    operational_mutation_entries: int
+    nodes_exact: bool
+    edges_exact: bool
+    operational_state_exact: bool
+    operational_mutations_exact: bool
+
+
+@dataclass(frozen=True)
+class CatalogV1:
+    """Bounded, snapshot-consistent, scope-isolated store catalog (``ADR #112``)."""
+
+    schema_version: int
+    db_schema_version: int
+    exact: bool
+    time_capped: bool
+    collections_complete: bool
+    projections_complete: bool
+    kinds_complete: bool
+    edge_kinds_complete: bool
+    property_keys_complete: bool
+    operational_groups_complete: bool
+    bounds: CatalogBoundsV1
+    kinds: tuple[CatalogKindCountV1, ...]
+    edge_kinds: tuple[CatalogKindCountV1, ...]
+    property_keys: tuple[CatalogPropertyKeyV1, ...]
+    operational_collections: tuple[CatalogCollectionEntryV1, ...]
+    projections: tuple[CatalogProjectionEntryV1, ...]
+    embedder: CatalogEmbedderSummaryV1
+    namespace_counts: CatalogNamespaceCountsV1
 
 
 @dataclass(frozen=True)
@@ -786,8 +958,8 @@ class GraphExpandRequestV1:
     max_work_units: str
     include_explanation: bool
     include_evidence: bool = False
-    edge_predicates: tuple[PropertyPredicate, ...] = ()
-    target_predicates: tuple[PropertyPredicate, ...] = ()
+    edge_predicates: tuple[PropertyPredicateExpr, ...] = ()
+    target_predicates: tuple[PropertyPredicateExpr, ...] = ()
     as_of_write_cursor: str | None = None
     as_of_epoch_ms: int | None = None
 
@@ -1025,7 +1197,7 @@ class EvidenceSearchRequestV1:
     graph_seed: GraphSeedMode = "graph_fts"
     graph_seed_k: int = 10
     graph_edge_kinds: Sequence[str] | None = None
-    graph_edge_predicates: Sequence[PropertyPredicate] | None = None
+    graph_edge_predicates: Sequence[PropertyPredicateExpr] | None = None
     hints: bool = False
     ce_observations: bool = False
     ce_windows: CeWindowOptions | None = None
@@ -1360,7 +1532,7 @@ class SearchFilter:
     #: Ordered ``(projection_name, canonical_text)`` equality predicates.
     attributes: tuple[tuple[str, str], ...] = ()
     #: Typed property predicates over declared ``filterable`` node properties.
-    property_predicates: list[PropertyPredicate] = field(default_factory=list)
+    property_predicates: list[PropertyPredicateExpr] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -2205,10 +2377,22 @@ __all__ = [
     "OpenReport",
     "PerHitExplain",
     "ProjectionTarget",
+    "CatalogBoundsV1",
+    "CatalogCollectionEntryV1",
+    "CatalogEmbedderSummaryV1",
+    "CatalogKindCountV1",
+    "CatalogNamespaceCountsV1",
+    "CatalogProjectionEntryV1",
+    "CatalogPropertyKeyV1",
+    "CatalogV1",
+    "PropertyAndGroup",
     "PropertyComparisonOp",
     "PropertyEntityClass",
+    "PropertyInPredicate",
     "PropertyMap",
+    "PropertyOrGroup",
     "PropertyPredicate",
+    "PropertyPredicateExpr",
     "PropertyValue",
     "GraphFrontierStats",
     "HistogramSnapshot",

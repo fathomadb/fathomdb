@@ -46,6 +46,7 @@ from fathomdb._fathomdb import (
     read_operational_collection_info as _native_operational_collection,
 )
 from fathomdb._fathomdb import read_visibility_state as _native_visibility_state
+from fathomdb._fathomdb import read_catalog as _native_catalog
 from fathomdb._fathomdb import read_operational_state as _native_operational_state
 from fathomdb._fathomdb import (
     read_operational_state_page as _native_operational_state_page,
@@ -75,6 +76,14 @@ from fathomdb.errors import (
 )
 from fathomdb.types import (
     BoundaryCrossing,
+    CatalogBoundsV1,
+    CatalogCollectionEntryV1,
+    CatalogEmbedderSummaryV1,
+    CatalogKindCountV1,
+    CatalogNamespaceCountsV1,
+    CatalogProjectionEntryV1,
+    CatalogPropertyKeyV1,
+    CatalogV1,
     EmbeddingOperation,
     FrozenReadContextV1,
     NodeRecord,
@@ -84,6 +93,8 @@ from fathomdb.types import (
     PageRequestV1,
     PageV1,
     ProjectionRuntimeStatus,
+    ProjectionRuntimeUnavailabilityReason,
+    ProjectionStatusDenseReadiness,
     StoredHeadCoverageV1, StoredHeadCoverageAvailable, StoredHeadCoverageUnavailable,
     StoredHeadCoverageProfile, StoredHeadCoverageFraction,
     EmbeddingReadiness,
@@ -99,6 +110,7 @@ from fathomdb.types import (
     PropertyEntityClass,
     ReadView,
     VisibilityStateV1,
+    _encode_native_property_predicates,
 )
 
 _PROJECTION_ORIGINS = frozenset({"fresh", "legacy_unverified", "configuration", "rebuild"})
@@ -317,10 +329,9 @@ def _to_native_frozen_context(
             status=eligibility.status,
             attributes=builtins.list(eligibility.attributes),
             schema_version=inner.schema_version,
-            property_predicates=[
-                (p.key, p.op, p.value) for p in eligibility.property_predicates
-            ]
-            or None,
+            property_predicates=_encode_native_property_predicates(
+                eligibility.property_predicates
+            ),
         )
         return _NativeFrozenReadContextV1(
             context.effective_valid_at,
@@ -838,6 +849,107 @@ def visibility_state(engine: "Engine") -> VisibilityStateV1:
     )
 
 
+def catalog(engine: "Engine") -> CatalogV1:
+    """Return a bounded, snapshot-consistent, scope-isolated store catalog (`ADR #112`)."""
+    raw = _native_catalog(engine._native)
+    return CatalogV1(
+        schema_version=raw.schema_version,
+        db_schema_version=raw.db_schema_version,
+        exact=raw.exact,
+        time_capped=raw.time_capped,
+        collections_complete=raw.collections_complete,
+        projections_complete=raw.projections_complete,
+        kinds_complete=raw.kinds_complete,
+        edge_kinds_complete=raw.edge_kinds_complete,
+        property_keys_complete=raw.property_keys_complete,
+        operational_groups_complete=raw.operational_groups_complete,
+        bounds=CatalogBoundsV1(
+            section_item_cap=raw.bounds.section_item_cap,
+            row_scan_cap=raw.bounds.row_scan_cap,
+            response_byte_cap=raw.bounds.response_byte_cap,
+            name_preview_bytes=raw.bounds.name_preview_bytes,
+            work_deadline_ms=raw.bounds.work_deadline_ms,
+            examined=raw.bounds.examined,
+            metadata_bytes=raw.bounds.metadata_bytes,
+            reserved_envelope_bytes=raw.bounds.reserved_envelope_bytes,
+        ),
+        kinds=tuple(
+            CatalogKindCountV1(
+                kind=entry.kind,
+                name_complete=entry.name_complete,
+                count=entry.count,
+                exact=entry.exact,
+            )
+            for entry in raw.kinds
+        ),
+        edge_kinds=tuple(
+            CatalogKindCountV1(
+                kind=entry.kind,
+                name_complete=entry.name_complete,
+                count=entry.count,
+                exact=entry.exact,
+            )
+            for entry in raw.edge_kinds
+        ),
+        property_keys=tuple(
+            CatalogPropertyKeyV1(
+                entity_class=cast(PropertyEntityClass, entry.entity_class),
+                key=entry.key,
+                name_complete=entry.name_complete,
+                declared_filterable=entry.declared_filterable,
+                declared_searchable=entry.declared_searchable,
+            )
+            for entry in raw.property_keys
+        ),
+        operational_collections=tuple(
+            CatalogCollectionEntryV1(
+                name=entry.name,
+                name_complete=entry.name_complete,
+                mode=entry.mode,
+                engine_owned=entry.engine_owned,
+                payload_available=entry.payload_available,
+                scoped_entry_count=entry.scoped_entry_count,
+                count_exact=entry.count_exact,
+            )
+            for entry in raw.operational_collections
+        ),
+        projections=tuple(
+            CatalogProjectionEntryV1(
+                entity_class=cast(PropertyEntityClass, entry.entity_class),
+                name=entry.name,
+                name_complete=entry.name_complete,
+                roles=tuple(entry.roles),
+                fts=entry.fts,
+                vector=entry.vector,
+                dense_readiness=cast(ProjectionStatusDenseReadiness, entry.dense_readiness),
+            )
+            for entry in raw.projections
+        ),
+        embedder=CatalogEmbedderSummaryV1(
+            runtime_available=raw.embedder.runtime_available,
+            runtime_unavailability_reason=cast(
+                ProjectionRuntimeUnavailabilityReason,
+                raw.embedder.runtime_unavailability_reason,
+            ),
+            profile_configured=raw.embedder.profile_configured,
+            profile_name=raw.embedder.profile_name,
+            profile_revision=raw.embedder.profile_revision,
+            dimension=raw.embedder.dimension,
+            quant_mode=raw.embedder.quant_mode,
+        ),
+        namespace_counts=CatalogNamespaceCountsV1(
+            nodes=raw.namespace_counts.nodes,
+            edges=raw.namespace_counts.edges,
+            operational_state_entries=raw.namespace_counts.operational_state_entries,
+            operational_mutation_entries=raw.namespace_counts.operational_mutation_entries,
+            nodes_exact=raw.namespace_counts.nodes_exact,
+            edges_exact=raw.namespace_counts.edges_exact,
+            operational_state_exact=raw.namespace_counts.operational_state_exact,
+            operational_mutations_exact=raw.namespace_counts.operational_mutations_exact,
+        ),
+    )
+
+
 def _validate_limit(limit: int) -> None:
     if not isinstance(limit, int) or isinstance(limit, bool):
         raise ValueError("read.collection/read.mutations require an integer limit")
@@ -846,6 +958,7 @@ def _validate_limit(limit: int) -> None:
 
 
 __all__ = [
+    "catalog",
     "get",
     "get_many",
     "collection",

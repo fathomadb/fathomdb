@@ -364,7 +364,7 @@ def test_graph_expand_predicates_validation_refusals(db_path: str) -> None:
             )
 
         # > 32 predicates refused
-        too_many = tuple(PropertyPredicate(f"k{i}", "eq", i) for i in range(33))
+        too_many = tuple(PropertyPredicate(f"k{i}", "eq", i) for i in range(65))
         check_refusal(edge_preds=too_many, expected_reason="graph_edge_predicates_invalid")
         check_refusal(target_preds=too_many, expected_reason="graph_target_predicates_invalid")
 

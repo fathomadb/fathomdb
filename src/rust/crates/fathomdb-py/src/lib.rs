@@ -60,13 +60,20 @@ use fathomdb_engine::{
     ActuationError as RustActuationError, ActuationOperationV1, ActuationOutcomeV1,
     ActuationReceiptV1 as RustActuationReceiptV1, ArtifactRevisionId,
     BackupReport as RustBackupReport, BoundaryCrossing as RustBoundaryCrossing, CanonicalHash,
-    ClosureLookupV1, ClosureRootV1, ClosureStatusV1 as RustClosureStatusV1,
-    CompactReport as RustCompactReport, ComparisonOp as RustComparisonOp,
-    ConsolidateAxis as RustConsolidateAxis, ConsolidateReceipt as RustConsolidateReceipt,
-    CorruptionDetail, CorruptionKind, DenseReadiness as RustDenseReadiness,
-    DependencyClosureError as RustDependencyClosureError, DependencyDerivedLookupV1,
-    DependencyError as RustDependencyError, DependencyListV1 as RustDependencyListV1,
-    DependencySourceLookupV1, DependencyTraceDirectionV1 as RustDependencyTraceDirectionV1,
+    CatalogBoundsV1 as RustCatalogBoundsV1,
+    CatalogCollectionEntryV1 as RustCatalogCollectionEntryV1,
+    CatalogEmbedderSummaryV1 as RustCatalogEmbedderSummaryV1,
+    CatalogKindCountV1 as RustCatalogKindCountV1,
+    CatalogNamespaceCountsV1 as RustCatalogNamespaceCountsV1,
+    CatalogProjectionEntryV1 as RustCatalogProjectionEntryV1,
+    CatalogPropertyKeyV1 as RustCatalogPropertyKeyV1, CatalogV1 as RustCatalogV1, ClosureLookupV1,
+    ClosureRootV1, ClosureStatusV1 as RustClosureStatusV1, CompactReport as RustCompactReport,
+    ComparisonOp as RustComparisonOp, ConsolidateAxis as RustConsolidateAxis,
+    ConsolidateReceipt as RustConsolidateReceipt, CorruptionDetail, CorruptionKind,
+    DenseReadiness as RustDenseReadiness, DependencyClosureError as RustDependencyClosureError,
+    DependencyDerivedLookupV1, DependencyError as RustDependencyError,
+    DependencyListV1 as RustDependencyListV1, DependencySourceLookupV1,
+    DependencyTraceDirectionV1 as RustDependencyTraceDirectionV1,
     DependencyTraceRequestV1 as RustDependencyTraceRequestV1, EmbedderChoice,
     EmbeddingReadiness as RustEmbeddingReadiness, Engine as RustEngine,
     EngineConfig as RustEngineConfig, EngineError as RustEngineError, EngineOpenError,
@@ -332,6 +339,15 @@ fn _fathomdb(py: Python<'_>, m: Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(read_operational_collection_info, &m)?)?;
     m.add_function(wrap_pyfunction!(read_visibility_state, &m)?)?;
     m.add_class::<PyVisibilityStateV1>()?;
+    m.add_function(wrap_pyfunction!(read_catalog, &m)?)?;
+    m.add_class::<PyCatalogBoundsV1>()?;
+    m.add_class::<PyCatalogKindCountV1>()?;
+    m.add_class::<PyCatalogPropertyKeyV1>()?;
+    m.add_class::<PyCatalogCollectionEntryV1>()?;
+    m.add_class::<PyCatalogProjectionEntryV1>()?;
+    m.add_class::<PyCatalogEmbedderSummaryV1>()?;
+    m.add_class::<PyCatalogNamespaceCountsV1>()?;
+    m.add_class::<PyCatalogV1>()?;
     m.add_function(wrap_pyfunction!(read_operational_state, &m)?)?;
     m.add_function(wrap_pyfunction!(read_operational_state_page, &m)?)?;
     // Slice 20 — G5/G6 graph traversal fns.

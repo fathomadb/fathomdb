@@ -1,6 +1,10 @@
 // Private typed property & lossless 64-bit integer codec for the TypeScript SDK.
 
-import type { NativePropertyEntry, NativePropertyPredicateInput } from "./binding.js";
+import type {
+  NativePropertyEntry,
+  NativePropertyPredicateInput,
+  NativePropertyScalarInput,
+} from "./binding.js";
 import { InvalidFilterError, WriteValidationError } from "./errors.js";
 import { validateFfiString } from "./validation.js";
 
@@ -16,12 +20,38 @@ export type PropertyEntityClass = "node" | "edge";
 /** Closed scalar comparison operator for {@link PropertyPredicate}. */
 export type PropertyComparisonOp = "eq" | "ne" | "lt" | "lte" | "gt" | "gte";
 
-/** Closed typed property predicate evaluated over declared properties. */
+/** Closed typed scalar comparison predicate evaluated over declared properties. */
 export interface PropertyPredicate {
   key: string;
   op: PropertyComparisonOp;
   value: PropertyValue;
 }
+
+/** Closed non-empty homogeneous scalar membership predicate (`op: "in"`, `ADR #111`). */
+export interface PropertyInPredicate {
+  key: string;
+  op: "in";
+  values: readonly PropertyValue[];
+}
+
+/** Bounded conjunctive predicate group (`op: "and"`, `1..=8` branches, `ADR #111`). */
+export interface PropertyAndGroup {
+  op: "and";
+  predicates: readonly PropertyPredicateExpr[];
+}
+
+/** Bounded disjunctive predicate group (`op: "or"`, `1..=8` branches, `ADR #111`). */
+export interface PropertyOrGroup {
+  op: "or";
+  predicates: readonly PropertyPredicateExpr[];
+}
+
+/** Closed typed F3 property predicate expression (`Compare | In | And | Or`). */
+export type PropertyPredicateExpr =
+  | PropertyPredicate
+  | PropertyInPredicate
+  | PropertyAndGroup
+  | PropertyOrGroup;
 
 const I64_MIN = -(1n << 63n);
 const I64_MAX = (1n << 63n) - 1n;
@@ -193,70 +223,201 @@ export function decodeNativeProperties(
   return Object.keys(out).length === 0 ? null : out;
 }
 
-/** Validate and encode a public `PropertyPredicate` into N-API input shape. */
-export function encodePropertyPredicate(pred: PropertyPredicate): NativePropertyPredicateInput {
+function decodeNativeScalar(s: NativePropertyScalarInput): PropertyValue {
+  switch (s.valueType) {
+    case "string":
+      return s.stringVal ?? "";
+    case "bool":
+      return Boolean(s.boolVal);
+    case "float": {
+      const f = s.floatVal ?? 0;
+      return Object.is(f, -0) ? 0 : f;
+    }
+    case "int": {
+      const bi = BigInt(s.intVal ?? "0");
+      return bi >= MIN_SAFE_BIGINT && bi <= MAX_SAFE_BIGINT ? Number(bi) : bi;
+    }
+    default:
+      return s.stringVal ?? "";
+  }
+}
+
+function assertClosedKeys(obj: Record<string, unknown>, allowed: readonly string[]): void {
+  for (const k of Object.keys(obj)) {
+    if (!allowed.includes(k)) {
+      throw new InvalidFilterError(`unexpected key ${JSON.stringify(k)} in property predicate`);
+    }
+  }
+}
+
+function encodePropertyPredicateNode(
+  pred: PropertyPredicateExpr,
+  depth: number,
+  budget: { terms: number; binds: number },
+): NativePropertyPredicateInput {
   if (typeof pred !== "object" || pred === null || Array.isArray(pred)) {
     throw new InvalidFilterError("property predicate must be an object");
   }
-  if (typeof pred.key !== "string") {
+  const obj = pred as unknown as Record<string, unknown>;
+  const op = obj.op;
+  if (typeof op !== "string") {
+    throw new InvalidFilterError("property predicate op must be a string");
+  }
+  if (op === "and" || op === "or") {
+    assertClosedKeys(obj, ["op", "predicates"]);
+    const nextDepth = depth + 1;
+    if (nextDepth > 2) {
+      throw new InvalidFilterError("property predicate group exceeds maximum nesting depth of 2");
+    }
+    if (!Array.isArray(obj.predicates)) {
+      throw new InvalidFilterError("property predicate boolean group requires predicates array");
+    }
+    if (obj.predicates.length === 0) {
+      throw new InvalidFilterError("property predicate boolean group must be non-empty");
+    }
+    if (obj.predicates.length > 8) {
+      throw new InvalidFilterError("property predicate boolean group exceeds maximum of 8 branches");
+    }
+    return {
+      op,
+      predicates: obj.predicates.map((child) =>
+        encodePropertyPredicateNode(child as PropertyPredicateExpr, nextDepth, budget),
+      ),
+    };
+  }
+  if (op === "in") {
+    assertClosedKeys(obj, ["key", "op", "values"]);
+    budget.terms += 1;
+    if (budget.terms > 64) {
+      throw new InvalidFilterError("property predicate expression exceeds maximum of 64 leaf terms");
+    }
+    if (typeof obj.key !== "string") {
+      throw new InvalidFilterError("property predicate key must be a string");
+    }
+    validateFfiString(obj.key);
+    if (obj.key.length === 0 || obj.key.includes("\x1e")) {
+      throw new InvalidFilterError(
+        "property predicate key must be non-empty and contain no record separator bytes",
+      );
+    }
+    if (!Array.isArray(obj.values)) {
+      throw new InvalidFilterError("property `in` predicate requires values array");
+    }
+    if (obj.values.length === 0) {
+      throw new InvalidFilterError("property `in` predicate values must be non-empty");
+    }
+    if (obj.values.length > 64) {
+      throw new InvalidFilterError("property `in` predicate exceeds maximum cardinality of 64 items");
+    }
+    budget.binds += obj.values.length;
+    if (budget.binds > 512) {
+      throw new InvalidFilterError("property predicate expression exceeds maximum of 512 bind values");
+    }
+    const encodedValues: NativePropertyScalarInput[] = obj.values.map((v) =>
+      encodePropertyScalar(v, true),
+    );
+    const firstType = encodedValues[0]!.valueType;
+    for (let i = 1; i < encodedValues.length; i += 1) {
+      if (encodedValues[i]!.valueType !== firstType) {
+        throw new InvalidFilterError(
+          "property `in` predicate values must be homogeneous scalar types",
+        );
+      }
+    }
+    return {
+      key: obj.key,
+      op: "in",
+      values: encodedValues,
+    };
+  }
+  if (!VALID_OPS.has(op)) {
+    throw new InvalidFilterError(
+      `unknown property predicate op ${JSON.stringify(op)}; expected eq/ne/lt/lte/gt/gte/in/and/or`,
+    );
+  }
+  assertClosedKeys(obj, ["key", "op", "value"]);
+  budget.terms += 1;
+  budget.binds += 1;
+  if (budget.terms > 64) {
+    throw new InvalidFilterError("property predicate expression exceeds maximum of 64 leaf terms");
+  }
+  if (budget.binds > 512) {
+    throw new InvalidFilterError("property predicate expression exceeds maximum of 512 bind values");
+  }
+  if (typeof obj.key !== "string") {
     throw new InvalidFilterError("property predicate key must be a string");
   }
-  validateFfiString(pred.key);
-  if (pred.key.length === 0 || pred.key.includes("\x1e")) {
+  validateFfiString(obj.key);
+  if (obj.key.length === 0 || obj.key.includes("\x1e")) {
     throw new InvalidFilterError(
       "property predicate key must be non-empty and contain no record separator bytes",
     );
   }
-  if (typeof pred.op !== "string" || !VALID_OPS.has(pred.op)) {
-    throw new InvalidFilterError(
-      `unknown property predicate op ${JSON.stringify(pred.op)}; expected eq/ne/lt/lte/gt/gte`,
-    );
-  }
-  if (typeof pred.value === "boolean" && ORDER_OPS.has(pred.op)) {
+  if (typeof obj.value === "boolean" && ORDER_OPS.has(op)) {
     throw new InvalidFilterError("ordering operators are invalid for boolean properties");
   }
-  const scalar = encodePropertyScalar(pred.value, true);
+  const scalar = encodePropertyScalar(obj.value, true);
   return {
-    key: pred.key,
-    op: pred.op,
+    key: obj.key,
+    op,
     ...scalar,
   };
 }
 
-/** Decode native `PropertyPredicateInput[]` back into public `PropertyPredicate[]`. */
+/** Validate and encode a public `PropertyPredicateExpr` into N-API input shape. */
+export function encodePropertyPredicate(
+  pred: PropertyPredicateExpr,
+): NativePropertyPredicateInput {
+  return encodePropertyPredicateNode(pred, 0, { terms: 0, binds: 0 });
+}
+
+/** Validate and encode a top-level list of `PropertyPredicateExpr` with shared tree budgets. */
+export function encodePropertyPredicates(
+  preds: readonly PropertyPredicateExpr[],
+): NativePropertyPredicateInput[] {
+  const budget = { terms: 0, binds: 0 };
+  return preds.map((pred) => encodePropertyPredicateNode(pred, 0, budget));
+}
+
+function decodeNativePropertyPredicateNode(p: NativePropertyPredicateInput): PropertyPredicateExpr {
+  if (p.op === "and") {
+    return {
+      op: "and",
+      predicates: (p.predicates ?? []).map(decodeNativePropertyPredicateNode),
+    };
+  }
+  if (p.op === "or") {
+    return {
+      op: "or",
+      predicates: (p.predicates ?? []).map(decodeNativePropertyPredicateNode),
+    };
+  }
+  if (p.op === "in") {
+    return {
+      key: p.key ?? "",
+      op: "in",
+      values: (p.values ?? []).map(decodeNativeScalar),
+    };
+  }
+  return {
+    key: p.key ?? "",
+    op: p.op as PropertyComparisonOp,
+    value: decodeNativeScalar({
+      valueType: p.valueType ?? "string",
+      stringVal: p.stringVal,
+      intVal: p.intVal,
+      floatVal: p.floatVal,
+      boolVal: p.boolVal,
+    }),
+  };
+}
+
+/** Decode native `PropertyPredicateInput[]` back into public `PropertyPredicateExpr[]`. */
 export function decodeNativePropertyPredicates(
   preds: NativePropertyPredicateInput[] | null | undefined,
-): PropertyPredicate[] | undefined {
+): PropertyPredicateExpr[] | undefined {
   if (!preds || preds.length === 0) return undefined;
-  return preds.map((p) => {
-    let value: PropertyValue;
-    switch (p.valueType) {
-      case "string":
-        value = p.stringVal ?? "";
-        break;
-      case "bool":
-        value = Boolean(p.boolVal);
-        break;
-      case "float": {
-        const f = p.floatVal ?? 0;
-        value = Object.is(f, -0) ? 0 : f;
-        break;
-      }
-      case "int": {
-        const bi = BigInt(p.intVal ?? "0");
-        value = bi >= MIN_SAFE_BIGINT && bi <= MAX_SAFE_BIGINT ? Number(bi) : bi;
-        break;
-      }
-      default:
-        value = p.stringVal ?? "";
-        break;
-    }
-    return {
-      key: p.key,
-      op: p.op as PropertyComparisonOp,
-      value,
-    };
-  });
+  return preds.map(decodeNativePropertyPredicateNode);
 }
 
 /**
@@ -296,7 +457,7 @@ export function stringifyLosslessJson(value: unknown): string {
   if (typeof value === "bigint") return value.toString();
   if (typeof value === "number") {
     if (!Number.isFinite(value)) return "null";
-    return Object.is(value, -0) ? "0" : String(value);
+    return Object.is(value, -0) ? "0.0" : String(value);
   }
   if (typeof value === "string") return JSON.stringify(value);
   if (Array.isArray(value)) {

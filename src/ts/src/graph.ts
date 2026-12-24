@@ -8,7 +8,7 @@ import {
   stringifyLosslessJson,
   validateWireProperties,
   type PropertyMap,
-  type PropertyPredicate,
+  type PropertyPredicateExpr,
 } from "./properties.js";
 import { toNodeRecord, type NodeRecord, type ReadView } from "./read.js";
 
@@ -105,8 +105,8 @@ export interface GraphExpandRequestV1 {
   direction: TraversalDirection;
   edgeKinds: string[];
   targetKinds: string[];
-  edgePredicates?: readonly PropertyPredicate[];
-  targetPredicates?: readonly PropertyPredicate[];
+  edgePredicates?: readonly PropertyPredicateExpr[];
+  targetPredicates?: readonly PropertyPredicateExpr[];
   context: GraphReadContextV1;
   maxDepth: number;
   resultLimit: number;
@@ -890,6 +890,38 @@ export function validateGraphExpandRequest(value: unknown): asserts value is Gra
   const orderOps = new Set(["lt", "lte", "gt", "gte"]);
   const i64Min = -(1n << 63n);
   const i64Max = (1n << 63n) - 1n;
+  const classifyGraphScalar = (
+    predVal: unknown,
+    reason: string,
+    valPath: string,
+  ): "bool" | "int" | "float" | "string" => {
+    if (typeof predVal === "boolean") {
+      return "bool";
+    }
+    if (typeof predVal === "number") {
+      if (!Number.isFinite(predVal)) {
+        graphRefuse(reason, valPath);
+      }
+      if (Object.is(predVal, -0)) {
+        return "float";
+      }
+      return Number.isSafeInteger(predVal) ? "int" : "float";
+    }
+    if (typeof predVal === "bigint") {
+      if (predVal < i64Min || predVal > i64Max) {
+        graphRefuse(reason, valPath);
+      }
+      return "int";
+    }
+    if (typeof predVal === "string") {
+      graphRequestString(predVal, reason, valPath);
+      if (predVal.includes("\x1e")) {
+        graphRefuse(reason, valPath);
+      }
+      return "string";
+    }
+    graphRefuse(reason, valPath);
+  };
   const validatePredicateList = (
     list: unknown,
     reason: string,
@@ -899,38 +931,81 @@ export function validateGraphExpandRequest(value: unknown): asserts value is Gra
     if (!Array.isArray(list) || list.length > maxCount) {
       graphRefuse(reason, predsBase);
     }
-    list.forEach((item, index) => {
-      const predBase = `${predsBase}/${index}`;
+    const budget = { terms: 0, binds: 0 };
+    const walk = (item: unknown, predBase: string, depth: number): void => {
       const predObj = requestObject(item, reason, predBase);
+      if (typeof predObj.op !== "string") {
+        graphRefuse(reason, `${predBase}/op`);
+      }
+      if (predObj.op === "in") {
+        close(predObj, ["key", "op", "values"], predBase);
+        budget.terms += 1;
+        if (budget.terms > maxCount) {
+          graphRefuse(reason, predBase);
+        }
+        graphRequestString(predObj.key, reason, `${predBase}/key`);
+        if (predObj.key.length === 0 || predObj.key.includes("\x1e")) {
+          graphRefuse(reason, `${predBase}/key`);
+        }
+        if (
+          !Array.isArray(predObj.values) ||
+          predObj.values.length === 0 ||
+          predObj.values.length > 64
+        ) {
+          graphRefuse(reason, `${predBase}/values`);
+        }
+        let firstTag: string | undefined;
+        predObj.values.forEach((v, vIdx) => {
+          const tag = classifyGraphScalar(v, reason, `${predBase}/values/${vIdx}`);
+          if (firstTag === undefined) {
+            firstTag = tag;
+          } else if (tag !== firstTag) {
+            graphRefuse(reason, `${predBase}/values/${vIdx}`);
+          }
+        });
+        budget.binds += predObj.values.length;
+        if (budget.binds > 512) {
+          graphRefuse(reason, `${predBase}/values`);
+        }
+        return;
+      }
+      if (predObj.op === "and" || predObj.op === "or") {
+        close(predObj, ["op", "predicates"], predBase);
+        if (depth >= 2) {
+          graphRefuse(reason, predBase);
+        }
+        if (
+          !Array.isArray(predObj.predicates) ||
+          predObj.predicates.length === 0 ||
+          predObj.predicates.length > 8
+        ) {
+          graphRefuse(reason, `${predBase}/predicates`);
+        }
+        predObj.predicates.forEach((child, cIdx) => {
+          walk(child, `${predBase}/predicates/${cIdx}`, depth + 1);
+        });
+        return;
+      }
+      if (!validOps.has(predObj.op)) {
+        graphRefuse(reason, `${predBase}/op`);
+      }
       close(predObj, ["key", "op", "value"], predBase);
+      budget.terms += 1;
+      budget.binds += 1;
+      if (budget.terms > maxCount || budget.binds > 512) {
+        graphRefuse(reason, predBase);
+      }
       graphRequestString(predObj.key, reason, `${predBase}/key`);
       if (predObj.key.length === 0 || predObj.key.includes("\x1e")) {
         graphRefuse(reason, `${predBase}/key`);
       }
-      if (typeof predObj.op !== "string" || !validOps.has(predObj.op)) {
+      const tag = classifyGraphScalar(predObj.value, reason, `${predBase}/value`);
+      if (tag === "bool" && orderOps.has(predObj.op)) {
         graphRefuse(reason, `${predBase}/op`);
       }
-      const predVal = predObj.value;
-      if (typeof predVal === "boolean") {
-        if (orderOps.has(predObj.op)) {
-          graphRefuse(reason, `${predBase}/op`);
-        }
-      } else if (typeof predVal === "number") {
-        if (!Number.isFinite(predVal)) {
-          graphRefuse(reason, `${predBase}/value`);
-        }
-      } else if (typeof predVal === "bigint") {
-        if (predVal < i64Min || predVal > i64Max) {
-          graphRefuse(reason, `${predBase}/value`);
-        }
-      } else if (typeof predVal === "string") {
-        graphRequestString(predVal, reason, `${predBase}/value`);
-        if (predVal.includes("\x1e")) {
-          graphRefuse(reason, `${predBase}/value`);
-        }
-      } else {
-        graphRefuse(reason, `${predBase}/value`);
-      }
+    };
+    list.forEach((item, index) => {
+      walk(item, `${predsBase}/${index}`, 0);
     });
   };
   if (eligibility.propertyPredicates !== undefined) {
@@ -954,7 +1029,7 @@ export function validateGraphExpandRequest(value: unknown): asserts value is Gra
       root.edgePredicates,
       "graph_edge_predicates_invalid",
       "/edgePredicates",
-      32,
+      64,
     );
   }
   if (root.targetPredicates !== undefined) {
@@ -962,7 +1037,7 @@ export function validateGraphExpandRequest(value: unknown): asserts value is Gra
       root.targetPredicates,
       "graph_target_predicates_invalid",
       "/targetPredicates",
-      32,
+      64,
     );
   }
   if (!Number.isInteger(root.maxDepth) || typeof root.maxDepth !== "number")
@@ -1000,11 +1075,24 @@ export function validateGraphExpandRequest(value: unknown): asserts value is Gra
   // duplicate seeds, eligibility values, and frozen authentication precedence.
 }
 
-function canonicalPredicateWire(pred: PropertyPredicate): GraphObject {
+function canonicalPredicateWire(pred: PropertyPredicateExpr): GraphObject {
+  if (pred.op === "in") {
+    return {
+      key: pred.key,
+      op: "in",
+      values: [...pred.values],
+    };
+  }
+  if (pred.op === "and" || pred.op === "or") {
+    return {
+      op: pred.op,
+      predicates: pred.predicates.map(canonicalPredicateWire),
+    };
+  }
   return {
     key: pred.key,
     op: pred.op,
-    value: typeof pred.value === "number" && Object.is(pred.value, -0) ? 0 : pred.value,
+    value: pred.value,
   };
 }
 

@@ -29,6 +29,7 @@ import {
   type NativeOpStoreRow,
   type NativeOperationalCollectionInfo,
   type NativeVisibilityStateV1,
+  type NativeCatalogV1,
   type NativeNodePageV1,
   type NativeOperationalStatePageV1,
   type NativeOperationalStateRecordV1,
@@ -46,8 +47,10 @@ import {
 import {
   decodeNativeProperties,
   encodePropertyPredicate,
+  encodePropertyPredicates,
   type PropertyEntityClass,
   type PropertyMap,
+  type PropertyPredicateExpr,
 } from "./properties.js";
 import { validateFfiString } from "./validation.js";
 import { nativeFrozenContext } from "./search.js";
@@ -58,6 +61,8 @@ import type {
   FilterTerm,
   ProjectionRole,
   ProjectionRuntimeStatus,
+  ProjectionRuntimeUnavailabilityReason,
+  ProjectionStatusDenseReadiness,
   MutationProjectionStatusRequestV1,
   MutationProjectionStatusV1,
   ProjectionGenerationStatusV1,
@@ -141,6 +146,102 @@ export interface VisibilityStateV1 {
   nonce: string;
   canonicalWriteBoundary: number;
   projectionCursor: number;
+}
+
+/** Hard work/size caps and observed consumption for `read.catalog()` (`ADR #112`). */
+export interface CatalogBoundsV1 {
+  sectionItemCap: number;
+  rowScanCap: number;
+  responseByteCap: number;
+  namePreviewBytes: number;
+  workDeadlineMs: number;
+  examined: number;
+  metadataBytes: number;
+  reservedEnvelopeBytes: number;
+}
+
+/** One active canonical node or edge kind summary from `read.catalog()`. */
+export interface CatalogKindCountV1 {
+  kind: string;
+  nameComplete: boolean;
+  count: number;
+  exact: boolean;
+}
+
+/** One declared or observed property key summary from `read.catalog()`. */
+export interface CatalogPropertyKeyV1 {
+  entityClass: PropertyEntityClass;
+  key: string;
+  nameComplete: boolean;
+  declaredFilterable: boolean;
+  declaredSearchable: boolean;
+}
+
+/** One operational collection summary from `read.catalog()`. */
+export interface CatalogCollectionEntryV1 {
+  name: string;
+  nameComplete: boolean;
+  mode: string;
+  engineOwned: boolean;
+  payloadAvailable: boolean;
+  scopedEntryCount: number | null;
+  countExact: boolean;
+}
+
+/** One declared projection summary from `read.catalog()`. */
+export interface CatalogProjectionEntryV1 {
+  entityClass: PropertyEntityClass;
+  name: string;
+  nameComplete: boolean;
+  roles: ProjectionRole[];
+  fts: boolean;
+  vector: boolean;
+  denseReadiness: ProjectionStatusDenseReadiness;
+}
+
+/** Content-free embedder runtime and profile summary from `read.catalog()`. */
+export interface CatalogEmbedderSummaryV1 {
+  runtimeAvailable: boolean;
+  runtimeUnavailabilityReason: ProjectionRuntimeUnavailabilityReason;
+  profileConfigured: boolean;
+  profileName: string | null;
+  profileRevision: string | null;
+  dimension: number | null;
+  quantMode: string | null;
+}
+
+/** Top-level namespace entry counts from `read.catalog()`. */
+export interface CatalogNamespaceCountsV1 {
+  nodes: number;
+  edges: number;
+  operationalStateEntries: number;
+  operationalMutationEntries: number;
+  nodesExact: boolean;
+  edgesExact: boolean;
+  operationalStateExact: boolean;
+  operationalMutationsExact: boolean;
+}
+
+/** Bounded, snapshot-consistent, scope-isolated store catalog (`ADR #112`). */
+export interface CatalogV1 {
+  schemaVersion: number;
+  dbSchemaVersion: number;
+  exact: boolean;
+  timeCapped: boolean;
+  collectionsComplete: boolean;
+  projectionsComplete: boolean;
+  kindsComplete: boolean;
+  edgeKindsComplete: boolean;
+  propertyKeysComplete: boolean;
+  operationalGroupsComplete: boolean;
+  bounds: CatalogBoundsV1;
+  kinds: CatalogKindCountV1[];
+  edgeKinds: CatalogKindCountV1[];
+  propertyKeys: CatalogPropertyKeyV1[];
+  operationalCollections: CatalogCollectionEntryV1[];
+  projections: CatalogProjectionEntryV1[];
+  embedder: CatalogEmbedderSummaryV1;
+  namespaceCounts: CatalogNamespaceCountsV1;
 }
 
 /** Slice 30 (G3) — one `operational_mutations` row from `read.collection`/`read.mutations`. */
@@ -503,6 +604,15 @@ export const read = {
           "read.list: pass either `predicates` or `filter`, not both",
         );
       }
+      const propertyPredicates: PropertyPredicateExpr[] = [];
+      for (const term of filter.terms) {
+        if (term.term === "property") {
+          propertyPredicates.push(term.predicate);
+        }
+      }
+      if (propertyPredicates.length > 0) {
+        encodePropertyPredicates(propertyPredicates);
+      }
       const terms = filter.terms.map(toNativeFilterTerm);
       const rows = await intercept(() =>
         native.readListFilter(engine._native, kind, terms, limit, view),
@@ -564,6 +674,62 @@ export const read = {
       nonce: state.nonce,
       canonicalWriteBoundary: state.canonicalWriteBoundary,
       projectionCursor: state.projectionCursor,
+    };
+  },
+
+  /** Return a bounded, snapshot-consistent, scope-isolated store catalog (`ADR #112`). */
+  async catalog(engine: Engine): Promise<CatalogV1> {
+    const raw: NativeCatalogV1 = await intercept(() => native.readCatalog(engine._native));
+    return {
+      schemaVersion: raw.schemaVersion,
+      dbSchemaVersion: raw.dbSchemaVersion,
+      exact: raw.exact,
+      timeCapped: raw.timeCapped,
+      collectionsComplete: raw.collectionsComplete,
+      projectionsComplete: raw.projectionsComplete,
+      kindsComplete: raw.kindsComplete,
+      edgeKindsComplete: raw.edgeKindsComplete,
+      propertyKeysComplete: raw.propertyKeysComplete,
+      operationalGroupsComplete: raw.operationalGroupsComplete,
+      bounds: { ...raw.bounds },
+      kinds: raw.kinds.map((k) => ({ ...k })),
+      edgeKinds: raw.edgeKinds.map((k) => ({ ...k })),
+      propertyKeys: raw.propertyKeys.map((p) => ({
+        entityClass: p.entityClass as PropertyEntityClass,
+        key: p.key,
+        nameComplete: p.nameComplete,
+        declaredFilterable: p.declaredFilterable,
+        declaredSearchable: p.declaredSearchable,
+      })),
+      operationalCollections: raw.operationalCollections.map((c) => ({
+        name: c.name,
+        nameComplete: c.nameComplete,
+        mode: c.mode,
+        engineOwned: c.engineOwned,
+        payloadAvailable: c.payloadAvailable,
+        scopedEntryCount: c.scopedEntryCount ?? null,
+        countExact: c.countExact,
+      })),
+      projections: raw.projections.map((p) => ({
+        entityClass: p.entityClass as PropertyEntityClass,
+        name: p.name,
+        nameComplete: p.nameComplete,
+        roles: [...p.roles] as ProjectionRole[],
+        fts: p.fts,
+        vector: p.vector,
+        denseReadiness: p.denseReadiness as ProjectionStatusDenseReadiness,
+      })),
+      embedder: {
+        runtimeAvailable: raw.embedder.runtimeAvailable,
+        runtimeUnavailabilityReason: raw.embedder
+          .runtimeUnavailabilityReason as ProjectionRuntimeUnavailabilityReason,
+        profileConfigured: raw.embedder.profileConfigured,
+        profileName: raw.embedder.profileName ?? null,
+        profileRevision: raw.embedder.profileRevision ?? null,
+        dimension: raw.embedder.dimension ?? null,
+        quantMode: raw.embedder.quantMode ?? null,
+      },
+      namespaceCounts: { ...raw.namespaceCounts },
     };
   },
 

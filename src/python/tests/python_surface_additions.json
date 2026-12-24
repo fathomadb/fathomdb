@@ -7353,6 +7353,1509 @@
         "kind": "python-attribute",
         "signature": "timings_ms: QueryTimings | None = None"
       }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogBoundsV1",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CatalogBoundsV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogBoundsV1.examined",
+        "kind": "python-attribute",
+        "signature": "examined: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogBoundsV1.metadata_bytes",
+        "kind": "python-attribute",
+        "signature": "metadata_bytes: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogBoundsV1.name_preview_bytes",
+        "kind": "python-attribute",
+        "signature": "name_preview_bytes: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogBoundsV1.reserved_envelope_bytes",
+        "kind": "python-attribute",
+        "signature": "reserved_envelope_bytes: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogBoundsV1.response_byte_cap",
+        "kind": "python-attribute",
+        "signature": "response_byte_cap: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogBoundsV1.row_scan_cap",
+        "kind": "python-attribute",
+        "signature": "row_scan_cap: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogBoundsV1.section_item_cap",
+        "kind": "python-attribute",
+        "signature": "section_item_cap: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogBoundsV1.work_deadline_ms",
+        "kind": "python-attribute",
+        "signature": "work_deadline_ms: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogCollectionEntryV1",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CatalogCollectionEntryV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogCollectionEntryV1.count_exact",
+        "kind": "python-attribute",
+        "signature": "count_exact: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogCollectionEntryV1.engine_owned",
+        "kind": "python-attribute",
+        "signature": "engine_owned: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogCollectionEntryV1.mode",
+        "kind": "python-attribute",
+        "signature": "mode: str"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogCollectionEntryV1.name",
+        "kind": "python-attribute",
+        "signature": "name: str"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogCollectionEntryV1.name_complete",
+        "kind": "python-attribute",
+        "signature": "name_complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogCollectionEntryV1.payload_available",
+        "kind": "python-attribute",
+        "signature": "payload_available: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogCollectionEntryV1.scoped_entry_count",
+        "kind": "python-attribute",
+        "signature": "scoped_entry_count: int | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogEmbedderSummaryV1",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CatalogEmbedderSummaryV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogEmbedderSummaryV1.dimension",
+        "kind": "python-attribute",
+        "signature": "dimension: int | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogEmbedderSummaryV1.profile_configured",
+        "kind": "python-attribute",
+        "signature": "profile_configured: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogEmbedderSummaryV1.profile_name",
+        "kind": "python-attribute",
+        "signature": "profile_name: str | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogEmbedderSummaryV1.profile_revision",
+        "kind": "python-attribute",
+        "signature": "profile_revision: str | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogEmbedderSummaryV1.quant_mode",
+        "kind": "python-attribute",
+        "signature": "quant_mode: str | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogEmbedderSummaryV1.runtime_available",
+        "kind": "python-attribute",
+        "signature": "runtime_available: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogEmbedderSummaryV1.runtime_unavailability_reason",
+        "kind": "python-attribute",
+        "signature": "runtime_unavailability_reason: ProjectionRuntimeUnavailabilityReason"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogKindCountV1",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CatalogKindCountV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogKindCountV1.count",
+        "kind": "python-attribute",
+        "signature": "count: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogKindCountV1.exact",
+        "kind": "python-attribute",
+        "signature": "exact: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogKindCountV1.kind",
+        "kind": "python-attribute",
+        "signature": "kind: str"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogKindCountV1.name_complete",
+        "kind": "python-attribute",
+        "signature": "name_complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogNamespaceCountsV1",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CatalogNamespaceCountsV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogNamespaceCountsV1.edges",
+        "kind": "python-attribute",
+        "signature": "edges: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogNamespaceCountsV1.edges_exact",
+        "kind": "python-attribute",
+        "signature": "edges_exact: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogNamespaceCountsV1.nodes",
+        "kind": "python-attribute",
+        "signature": "nodes: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogNamespaceCountsV1.nodes_exact",
+        "kind": "python-attribute",
+        "signature": "nodes_exact: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogNamespaceCountsV1.operational_mutation_entries",
+        "kind": "python-attribute",
+        "signature": "operational_mutation_entries: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogNamespaceCountsV1.operational_mutations_exact",
+        "kind": "python-attribute",
+        "signature": "operational_mutations_exact: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogNamespaceCountsV1.operational_state_entries",
+        "kind": "python-attribute",
+        "signature": "operational_state_entries: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogNamespaceCountsV1.operational_state_exact",
+        "kind": "python-attribute",
+        "signature": "operational_state_exact: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogProjectionEntryV1",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CatalogProjectionEntryV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogProjectionEntryV1.dense_readiness",
+        "kind": "python-attribute",
+        "signature": "dense_readiness: ProjectionStatusDenseReadiness"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogProjectionEntryV1.entity_class",
+        "kind": "python-attribute",
+        "signature": "entity_class: PropertyEntityClass"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogProjectionEntryV1.fts",
+        "kind": "python-attribute",
+        "signature": "fts: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogProjectionEntryV1.name",
+        "kind": "python-attribute",
+        "signature": "name: str"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogProjectionEntryV1.name_complete",
+        "kind": "python-attribute",
+        "signature": "name_complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogProjectionEntryV1.roles",
+        "kind": "python-attribute",
+        "signature": "roles: tuple[str, ...]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogProjectionEntryV1.vector",
+        "kind": "python-attribute",
+        "signature": "vector: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogPropertyKeyV1",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CatalogPropertyKeyV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogPropertyKeyV1.declared_filterable",
+        "kind": "python-attribute",
+        "signature": "declared_filterable: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogPropertyKeyV1.declared_searchable",
+        "kind": "python-attribute",
+        "signature": "declared_searchable: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogPropertyKeyV1.entity_class",
+        "kind": "python-attribute",
+        "signature": "entity_class: PropertyEntityClass"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogPropertyKeyV1.key",
+        "kind": "python-attribute",
+        "signature": "key: str"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogPropertyKeyV1.name_complete",
+        "kind": "python-attribute",
+        "signature": "name_complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogV1",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CatalogV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogV1.bounds",
+        "kind": "python-attribute",
+        "signature": "bounds: CatalogBoundsV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogV1.collections_complete",
+        "kind": "python-attribute",
+        "signature": "collections_complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogV1.db_schema_version",
+        "kind": "python-attribute",
+        "signature": "db_schema_version: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogV1.edge_kinds",
+        "kind": "python-attribute",
+        "signature": "edge_kinds: tuple[CatalogKindCountV1, ...]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogV1.edge_kinds_complete",
+        "kind": "python-attribute",
+        "signature": "edge_kinds_complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogV1.embedder",
+        "kind": "python-attribute",
+        "signature": "embedder: CatalogEmbedderSummaryV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogV1.exact",
+        "kind": "python-attribute",
+        "signature": "exact: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogV1.kinds",
+        "kind": "python-attribute",
+        "signature": "kinds: tuple[CatalogKindCountV1, ...]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogV1.kinds_complete",
+        "kind": "python-attribute",
+        "signature": "kinds_complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogV1.namespace_counts",
+        "kind": "python-attribute",
+        "signature": "namespace_counts: CatalogNamespaceCountsV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogV1.operational_collections",
+        "kind": "python-attribute",
+        "signature": "operational_collections: tuple[CatalogCollectionEntryV1, ...]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogV1.operational_groups_complete",
+        "kind": "python-attribute",
+        "signature": "operational_groups_complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogV1.projections",
+        "kind": "python-attribute",
+        "signature": "projections: tuple[CatalogProjectionEntryV1, ...]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogV1.projections_complete",
+        "kind": "python-attribute",
+        "signature": "projections_complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogV1.property_keys",
+        "kind": "python-attribute",
+        "signature": "property_keys: tuple[CatalogPropertyKeyV1, ...]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogV1.property_keys_complete",
+        "kind": "python-attribute",
+        "signature": "property_keys_complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogV1.schema_version",
+        "kind": "python-attribute",
+        "signature": "schema_version: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.CatalogV1.time_capped",
+        "kind": "python-attribute",
+        "signature": "time_capped: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.PropertyAndGroup",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class PropertyAndGroup"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.PropertyAndGroup.op",
+        "kind": "python-attribute",
+        "signature": "op: Literal['and'] = 'and'"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.PropertyAndGroup.predicates",
+        "kind": "python-attribute",
+        "signature": "predicates: tuple[PropertyPredicateExpr, ...]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.PropertyInPredicate",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class PropertyInPredicate"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.PropertyInPredicate.key",
+        "kind": "python-attribute",
+        "signature": "key: str"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.PropertyInPredicate.op",
+        "kind": "python-attribute",
+        "signature": "op: Literal['in'] = 'in'"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.PropertyInPredicate.values",
+        "kind": "python-attribute",
+        "signature": "values: tuple[PropertyValue, ...]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.PropertyOrGroup",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class PropertyOrGroup"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.PropertyOrGroup.op",
+        "kind": "python-attribute",
+        "signature": "op: Literal['or'] = 'or'"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.PropertyOrGroup.predicates",
+        "kind": "python-attribute",
+        "signature": "predicates: tuple[PropertyPredicateExpr, ...]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.PropertyPredicateExpr",
+        "kind": "python-value",
+        "signature": "PropertyPredicateExpr = Union[PropertyPredicate, PropertyInPredicate, PropertyAndGroup, PropertyOrGroup]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.read.catalog",
+        "kind": "python-function",
+        "signature": "def catalog(engine: 'Engine') -> CatalogV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogBoundsV1",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CatalogBoundsV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogBoundsV1.examined",
+        "kind": "python-attribute",
+        "signature": "examined: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogBoundsV1.metadata_bytes",
+        "kind": "python-attribute",
+        "signature": "metadata_bytes: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogBoundsV1.name_preview_bytes",
+        "kind": "python-attribute",
+        "signature": "name_preview_bytes: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogBoundsV1.reserved_envelope_bytes",
+        "kind": "python-attribute",
+        "signature": "reserved_envelope_bytes: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogBoundsV1.response_byte_cap",
+        "kind": "python-attribute",
+        "signature": "response_byte_cap: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogBoundsV1.row_scan_cap",
+        "kind": "python-attribute",
+        "signature": "row_scan_cap: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogBoundsV1.section_item_cap",
+        "kind": "python-attribute",
+        "signature": "section_item_cap: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogBoundsV1.work_deadline_ms",
+        "kind": "python-attribute",
+        "signature": "work_deadline_ms: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogCollectionEntryV1",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CatalogCollectionEntryV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogCollectionEntryV1.count_exact",
+        "kind": "python-attribute",
+        "signature": "count_exact: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogCollectionEntryV1.engine_owned",
+        "kind": "python-attribute",
+        "signature": "engine_owned: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogCollectionEntryV1.mode",
+        "kind": "python-attribute",
+        "signature": "mode: str"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogCollectionEntryV1.name",
+        "kind": "python-attribute",
+        "signature": "name: str"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogCollectionEntryV1.name_complete",
+        "kind": "python-attribute",
+        "signature": "name_complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogCollectionEntryV1.payload_available",
+        "kind": "python-attribute",
+        "signature": "payload_available: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogCollectionEntryV1.scoped_entry_count",
+        "kind": "python-attribute",
+        "signature": "scoped_entry_count: int | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogEmbedderSummaryV1",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CatalogEmbedderSummaryV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogEmbedderSummaryV1.dimension",
+        "kind": "python-attribute",
+        "signature": "dimension: int | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogEmbedderSummaryV1.profile_configured",
+        "kind": "python-attribute",
+        "signature": "profile_configured: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogEmbedderSummaryV1.profile_name",
+        "kind": "python-attribute",
+        "signature": "profile_name: str | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogEmbedderSummaryV1.profile_revision",
+        "kind": "python-attribute",
+        "signature": "profile_revision: str | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogEmbedderSummaryV1.quant_mode",
+        "kind": "python-attribute",
+        "signature": "quant_mode: str | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogEmbedderSummaryV1.runtime_available",
+        "kind": "python-attribute",
+        "signature": "runtime_available: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogEmbedderSummaryV1.runtime_unavailability_reason",
+        "kind": "python-attribute",
+        "signature": "runtime_unavailability_reason: ProjectionRuntimeUnavailabilityReason"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogKindCountV1",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CatalogKindCountV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogKindCountV1.count",
+        "kind": "python-attribute",
+        "signature": "count: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogKindCountV1.exact",
+        "kind": "python-attribute",
+        "signature": "exact: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogKindCountV1.kind",
+        "kind": "python-attribute",
+        "signature": "kind: str"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogKindCountV1.name_complete",
+        "kind": "python-attribute",
+        "signature": "name_complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogNamespaceCountsV1",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CatalogNamespaceCountsV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogNamespaceCountsV1.edges",
+        "kind": "python-attribute",
+        "signature": "edges: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogNamespaceCountsV1.edges_exact",
+        "kind": "python-attribute",
+        "signature": "edges_exact: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogNamespaceCountsV1.nodes",
+        "kind": "python-attribute",
+        "signature": "nodes: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogNamespaceCountsV1.nodes_exact",
+        "kind": "python-attribute",
+        "signature": "nodes_exact: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogNamespaceCountsV1.operational_mutation_entries",
+        "kind": "python-attribute",
+        "signature": "operational_mutation_entries: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogNamespaceCountsV1.operational_mutations_exact",
+        "kind": "python-attribute",
+        "signature": "operational_mutations_exact: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogNamespaceCountsV1.operational_state_entries",
+        "kind": "python-attribute",
+        "signature": "operational_state_entries: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogNamespaceCountsV1.operational_state_exact",
+        "kind": "python-attribute",
+        "signature": "operational_state_exact: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogProjectionEntryV1",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CatalogProjectionEntryV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogProjectionEntryV1.dense_readiness",
+        "kind": "python-attribute",
+        "signature": "dense_readiness: ProjectionStatusDenseReadiness"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogProjectionEntryV1.entity_class",
+        "kind": "python-attribute",
+        "signature": "entity_class: PropertyEntityClass"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogProjectionEntryV1.fts",
+        "kind": "python-attribute",
+        "signature": "fts: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogProjectionEntryV1.name",
+        "kind": "python-attribute",
+        "signature": "name: str"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogProjectionEntryV1.name_complete",
+        "kind": "python-attribute",
+        "signature": "name_complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogProjectionEntryV1.roles",
+        "kind": "python-attribute",
+        "signature": "roles: tuple[str, ...]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogProjectionEntryV1.vector",
+        "kind": "python-attribute",
+        "signature": "vector: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogPropertyKeyV1",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CatalogPropertyKeyV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogPropertyKeyV1.declared_filterable",
+        "kind": "python-attribute",
+        "signature": "declared_filterable: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogPropertyKeyV1.declared_searchable",
+        "kind": "python-attribute",
+        "signature": "declared_searchable: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogPropertyKeyV1.entity_class",
+        "kind": "python-attribute",
+        "signature": "entity_class: PropertyEntityClass"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogPropertyKeyV1.key",
+        "kind": "python-attribute",
+        "signature": "key: str"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogPropertyKeyV1.name_complete",
+        "kind": "python-attribute",
+        "signature": "name_complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogV1",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class CatalogV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogV1.bounds",
+        "kind": "python-attribute",
+        "signature": "bounds: CatalogBoundsV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogV1.collections_complete",
+        "kind": "python-attribute",
+        "signature": "collections_complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogV1.db_schema_version",
+        "kind": "python-attribute",
+        "signature": "db_schema_version: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogV1.edge_kinds",
+        "kind": "python-attribute",
+        "signature": "edge_kinds: tuple[CatalogKindCountV1, ...]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogV1.edge_kinds_complete",
+        "kind": "python-attribute",
+        "signature": "edge_kinds_complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogV1.embedder",
+        "kind": "python-attribute",
+        "signature": "embedder: CatalogEmbedderSummaryV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogV1.exact",
+        "kind": "python-attribute",
+        "signature": "exact: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogV1.kinds",
+        "kind": "python-attribute",
+        "signature": "kinds: tuple[CatalogKindCountV1, ...]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogV1.kinds_complete",
+        "kind": "python-attribute",
+        "signature": "kinds_complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogV1.namespace_counts",
+        "kind": "python-attribute",
+        "signature": "namespace_counts: CatalogNamespaceCountsV1"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogV1.operational_collections",
+        "kind": "python-attribute",
+        "signature": "operational_collections: tuple[CatalogCollectionEntryV1, ...]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogV1.operational_groups_complete",
+        "kind": "python-attribute",
+        "signature": "operational_groups_complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogV1.projections",
+        "kind": "python-attribute",
+        "signature": "projections: tuple[CatalogProjectionEntryV1, ...]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogV1.projections_complete",
+        "kind": "python-attribute",
+        "signature": "projections_complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogV1.property_keys",
+        "kind": "python-attribute",
+        "signature": "property_keys: tuple[CatalogPropertyKeyV1, ...]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogV1.property_keys_complete",
+        "kind": "python-attribute",
+        "signature": "property_keys_complete: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogV1.schema_version",
+        "kind": "python-attribute",
+        "signature": "schema_version: int"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.CatalogV1.time_capped",
+        "kind": "python-attribute",
+        "signature": "time_capped: bool"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.PropertyAndGroup",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class PropertyAndGroup"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.PropertyAndGroup.op",
+        "kind": "python-attribute",
+        "signature": "op: Literal['and'] = 'and'"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.PropertyAndGroup.predicates",
+        "kind": "python-attribute",
+        "signature": "predicates: tuple[PropertyPredicateExpr, ...]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.PropertyInPredicate",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class PropertyInPredicate"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.PropertyInPredicate.key",
+        "kind": "python-attribute",
+        "signature": "key: str"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.PropertyInPredicate.op",
+        "kind": "python-attribute",
+        "signature": "op: Literal['in'] = 'in'"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.PropertyInPredicate.values",
+        "kind": "python-attribute",
+        "signature": "values: tuple[PropertyValue, ...]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.PropertyOrGroup",
+        "kind": "python-class",
+        "signature": "@dataclass(frozen=True) class PropertyOrGroup"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.PropertyOrGroup.op",
+        "kind": "python-attribute",
+        "signature": "op: Literal['or'] = 'or'"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.PropertyOrGroup.predicates",
+        "kind": "python-attribute",
+        "signature": "predicates: tuple[PropertyPredicateExpr, ...]"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-40",
+      "adr": "ADR-0.8.39 #111 + #112 (seq-456)",
+      "declaration": {
+        "path": "fathomdb.types.PropertyPredicateExpr",
+        "kind": "python-value",
+        "signature": "PropertyPredicateExpr = Union[PropertyPredicate, PropertyInPredicate, PropertyAndGroup, PropertyOrGroup]"
+      }
     }
   ],
   "native_stub_sha256": "4f3939dbb5bff1f0616cdc3520d1d7d9bcf7f946d9c2d1421d1e7b7f8a2f7dac",

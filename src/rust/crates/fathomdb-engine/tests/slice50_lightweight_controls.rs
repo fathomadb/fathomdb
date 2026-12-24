@@ -531,6 +531,7 @@ fn extended_deferred_hydration_matches_full_sort_across_evidence_filter_recency_
     let strip_corr = |mut r: SearchResult| -> SearchResult {
         if let Some(exp) = r.explanation.as_mut() {
             exp.correlation_id.clear();
+            exp.trace.timings_ms = None;
         }
         r
     };

@@ -215,15 +215,45 @@ def _to_search_expand_result(native_result: Any) -> SearchExpandResult:
 
 def _predicate_wire(pred: Any) -> dict[str, object]:
     if isinstance(pred, dict):
-        key = pred["key"]
         op = pred["op"]
+        if op in ("and", "or"):
+            return {
+                "op": op,
+                "predicates": [_predicate_wire(child) for child in pred["predicates"]],
+            }
+        if op == "in":
+            return {
+                "key": pred["key"],
+                "op": op,
+                "values": [
+                    0.0 if (isinstance(v, float) and v == 0.0) else v
+                    for v in pred["values"]
+                ],
+            }
         val = pred["value"]
-    else:
-        key = pred.key
-        op = pred.op
-        val = pred.value
+        return {
+            "key": pred["key"],
+            "op": op,
+            "value": 0.0 if (isinstance(val, float) and val == 0.0) else val,
+        }
+    op = pred.op
+    if op in ("and", "or"):
+        return {
+            "op": op,
+            "predicates": [_predicate_wire(child) for child in pred.predicates],
+        }
+    if op == "in":
+        return {
+            "key": pred.key,
+            "op": op,
+            "values": [
+                0.0 if (isinstance(v, float) and v == 0.0) else v
+                for v in pred.values
+            ],
+        }
+    val = pred.value
     return {
-        "key": key,
+        "key": pred.key,
         "op": op,
         "value": 0.0 if (isinstance(val, float) and val == 0.0) else val,
     }
@@ -380,13 +410,108 @@ def _validate_graph_expand_request(request: GraphExpandRequestV1) -> None:
     def escape_pointer(token: str) -> str:
         return token.replace("~", "~0").replace("/", "~1")
 
+    def validate_scalar(val: object, reason: str, path: str) -> int:
+        if isinstance(val, bool):
+            return 4
+        if isinstance(val, int):
+            if val < i64_min or val > i64_max:
+                refuse(reason, path)
+            return 2
+        if isinstance(val, float):
+            if not math.isfinite(val):
+                refuse(reason, path)
+            return 3
+        if isinstance(val, str):
+            string(val, reason, path)
+            if "\x1e" in val:
+                refuse(reason, path)
+            return 1
+        refuse(reason, path)
+
     def validate_predicates(
         preds: object, reason: str, base: str, max_count: int
     ) -> None:
-        if not isinstance(preds, (list, tuple)) or len(preds) > max_count:
+        if not isinstance(preds, (list, tuple)):
             refuse(reason, base)
-        for index, pred in enumerate(preds):
-            pred_base = f"{base}/{index}"
+        total_terms = 0
+        total_binds = 0
+
+        def walk(pred: object, depth: int, pred_base: str) -> None:
+            nonlocal total_terms, total_binds
+            if isinstance(pred, dict):
+                if "op" not in pred:
+                    refuse(reason, f"{pred_base}/op")
+                op = pred["op"]
+            elif hasattr(pred, "op"):
+                op = getattr(pred, "op")
+            else:
+                refuse(reason, pred_base)
+
+            if not isinstance(op, str):
+                refuse(reason, f"{pred_base}/op")
+
+            if op in ("and", "or"):
+                next_depth = depth + 1
+                if next_depth > 2:
+                    refuse(reason, pred_base)
+                if isinstance(pred, dict):
+                    allowed = {"op", "predicates"}
+                    extras = sorted(k for k in pred if not isinstance(k, str) or k not in allowed)
+                    if extras:
+                        refuse("unknown_field", f"{pred_base}/{escape_pointer(str(extras[0]))}")
+                    if "predicates" not in pred:
+                        refuse(reason, f"{pred_base}/predicates")
+                    children = pred["predicates"]
+                elif hasattr(pred, "predicates"):
+                    children = getattr(pred, "predicates")
+                else:
+                    refuse(reason, f"{pred_base}/predicates")
+                if not isinstance(children, (list, tuple)) or not 1 <= len(children) <= 8:
+                    refuse(reason, f"{pred_base}/predicates")
+                for idx, child in enumerate(children):
+                    walk(child, next_depth, f"{pred_base}/predicates/{idx}")
+                return
+
+            if op == "in":
+                total_terms += 1
+                if total_terms > max_count:
+                    refuse(reason, base)
+                if isinstance(pred, dict):
+                    allowed = {"key", "op", "values"}
+                    extras = sorted(k for k in pred if not isinstance(k, str) or k not in allowed)
+                    if extras:
+                        refuse("unknown_field", f"{pred_base}/{escape_pointer(str(extras[0]))}")
+                    for req_field in ("key", "values"):
+                        if req_field not in pred:
+                            refuse(reason, f"{pred_base}/{req_field}")
+                    key = pred["key"]
+                    vals = pred["values"]
+                elif hasattr(pred, "key") and hasattr(pred, "values"):
+                    key = getattr(pred, "key")
+                    vals = getattr(pred, "values")
+                else:
+                    refuse(reason, pred_base)
+                string(key, reason, f"{pred_base}/key")
+                if len(key) == 0 or "\x1e" in key:
+                    refuse(reason, f"{pred_base}/key")
+                if not isinstance(vals, (list, tuple)) or not 1 <= len(vals) <= 64:
+                    refuse(reason, f"{pred_base}/values")
+                total_binds += len(vals)
+                if total_binds > 512:
+                    refuse(reason, base)
+                first_tag = validate_scalar(vals[0], reason, f"{pred_base}/values/0")
+                for idx, v in enumerate(vals[1:], start=1):
+                    tag = validate_scalar(v, reason, f"{pred_base}/values/{idx}")
+                    if tag != first_tag:
+                        refuse(reason, f"{pred_base}/values/{idx}")
+                return
+
+            if op not in valid_ops:
+                refuse(reason, f"{pred_base}/op")
+            total_terms += 1
+            total_binds += 1
+            if total_terms > max_count or total_binds > 512:
+                refuse(reason, base)
             if isinstance(pred, dict):
                 allowed = {"key", "op", "value"}
                 extras = sorted(k for k in pred if not isinstance(k, str) or k not in allowed)
@@ -397,34 +522,21 @@ def _validate_graph_expand_request(request: GraphExpandRequestV1) -> None:
                     if required_field not in pred:
                         refuse(reason, f"{pred_base}/{required_field}")
                 key = pred["key"]
-                op = pred["op"]
                 val = pred["value"]
-            elif hasattr(pred, "key") and hasattr(pred, "op") and hasattr(pred, "value"):
-                key = pred.key
-                op = pred.op
-                val = pred.value
+            elif hasattr(pred, "key") and hasattr(pred, "value"):
+                key = getattr(pred, "key")
+                val = getattr(pred, "value")
             else:
                 refuse(reason, pred_base)
             string(key, reason, f"{pred_base}/key")
             if len(key) == 0 or "\x1e" in key:
                 refuse(reason, f"{pred_base}/key")
-            if not isinstance(op, str) or op not in valid_ops:
+            tag = validate_scalar(val, reason, f"{pred_base}/value")
+            if tag == 4 and op in order_ops:
                 refuse(reason, f"{pred_base}/op")
-            if isinstance(val, bool):
-                if op in order_ops:
-                    refuse(reason, f"{pred_base}/op")
-            elif isinstance(val, int):
-                if val < i64_min or val > i64_max:
-                    refuse(reason, f"{pred_base}/value")
-            elif isinstance(val, float):
-                if not math.isfinite(val):
-                    refuse(reason, f"{pred_base}/value")
-            elif isinstance(val, str):
-                string(val, reason, f"{pred_base}/value")
-                if "\x1e" in val:
-                    refuse(reason, f"{pred_base}/value")
-            else:
-                refuse(reason, f"{pred_base}/value")
+
+        for index, pred in enumerate(preds):
+            walk(pred, 0, f"{base}/{index}")
 
     validate_predicates(
         eligibility.property_predicates,
@@ -436,13 +548,13 @@ def _validate_graph_expand_request(request: GraphExpandRequestV1) -> None:
         request.edge_predicates,
         "graph_edge_predicates_invalid",
         "/edgePredicates",
-        32,
+        64,
     )
     validate_predicates(
         request.target_predicates,
         "graph_target_predicates_invalid",
         "/targetPredicates",
-        32,
+        64,
     )
     string(request.max_work_units, "graph_work_limit_invalid", "/maxWorkUnits")
     if type(request.include_evidence) is not bool:

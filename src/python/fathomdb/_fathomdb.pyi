@@ -392,7 +392,7 @@ class ReadContextV1:
         status: str | None = ...,
         attributes: list[tuple[str, str]] | None = ...,
         schema_version: int = ...,
-        property_predicates: list[tuple[str, str, Any]] | None = ...,
+        property_predicates: list[Any] | None = ...,
     ) -> None: ...
 
 class FrozenReadContextV1:
@@ -437,6 +437,86 @@ class VisibilityStateV1:
     nonce: str
     canonical_write_boundary: int
     projection_cursor: int
+
+class CatalogBoundsV1:
+    section_item_cap: int
+    row_scan_cap: int
+    response_byte_cap: int
+    name_preview_bytes: int
+    work_deadline_ms: int
+    examined: int
+    metadata_bytes: int
+    reserved_envelope_bytes: int
+
+class CatalogKindCountV1:
+    kind: str
+    name_complete: bool
+    count: int
+    exact: bool
+
+class CatalogPropertyKeyV1:
+    entity_class: str
+    key: str
+    name_complete: bool
+    declared_filterable: bool
+    declared_searchable: bool
+
+class CatalogCollectionEntryV1:
+    name: str
+    name_complete: bool
+    mode: str
+    engine_owned: bool
+    payload_available: bool
+    scoped_entry_count: int | None
+    count_exact: bool
+
+class CatalogProjectionEntryV1:
+    entity_class: str
+    name: str
+    name_complete: bool
+    roles: list[str]
+    fts: bool
+    vector: bool
+    dense_readiness: str
+
+class CatalogEmbedderSummaryV1:
+    runtime_available: bool
+    runtime_unavailability_reason: str
+    profile_configured: bool
+    profile_name: str | None
+    profile_revision: str | None
+    dimension: int | None
+    quant_mode: str | None
+
+class CatalogNamespaceCountsV1:
+    nodes: int
+    edges: int
+    operational_state_entries: int
+    operational_mutation_entries: int
+    nodes_exact: bool
+    edges_exact: bool
+    operational_state_exact: bool
+    operational_mutations_exact: bool
+
+class CatalogV1:
+    schema_version: int
+    db_schema_version: int
+    exact: bool
+    time_capped: bool
+    collections_complete: bool
+    projections_complete: bool
+    kinds_complete: bool
+    edge_kinds_complete: bool
+    property_keys_complete: bool
+    operational_groups_complete: bool
+    bounds: CatalogBoundsV1
+    kinds: list[CatalogKindCountV1]
+    edge_kinds: list[CatalogKindCountV1]
+    property_keys: list[CatalogPropertyKeyV1]
+    operational_collections: list[CatalogCollectionEntryV1]
+    projections: list[CatalogProjectionEntryV1]
+    embedder: CatalogEmbedderSummaryV1
+    namespace_counts: CatalogNamespaceCountsV1
 
 class OperationalStateRecordV1:
     schema_version: int
@@ -682,7 +762,7 @@ class Engine:
         graph_seed: str = ...,
         graph_seed_k: int = ...,
         graph_edge_kinds: list[str] | None = ...,
-        graph_edge_predicates: list[tuple[str, str, Any]] | None = ...,
+        graph_edge_predicates: list[Any] | None = ...,
         hints: bool = ...,
         ce_observations: bool = ...,
         ce_windows_json: str | None = ...,
@@ -702,7 +782,7 @@ class Engine:
         graph_seed: str = ...,
         graph_seed_k: int = ...,
         graph_edge_kinds: list[str] | None = ...,
-        graph_edge_predicates: list[tuple[str, str, Any]] | None = ...,
+        graph_edge_predicates: list[Any] | None = ...,
         hints: bool = ...,
         ce_observations: bool = ...,
         ce_windows_json: str | None = ...,
@@ -785,11 +865,11 @@ class Engine:
         limit: int = ...,
         # EP-17: a `fathomdb.SnippetOptions` (read by attribute).
         snippet: object | None = ...,
-        property_predicates: list[tuple[str, str, Any]] | None = ...,
+        property_predicates: list[Any] | None = ...,
         graph_seed: str = ...,
         graph_seed_k: int = ...,
         graph_edge_kinds: list[str] | None = ...,
-        graph_edge_predicates: list[tuple[str, str, Any]] | None = ...,
+        graph_edge_predicates: list[Any] | None = ...,
         hints: bool = ...,
         ce_observations: bool = ...,
         ce_windows_json: str | None = ...,
@@ -807,7 +887,7 @@ class Engine:
         attributes: list[tuple[str, str]] | None = ...,
         view: ReadView | None = ...,
         limit: int = ...,
-        property_predicates: list[tuple[str, str, Any]] | None = ...,
+        property_predicates: list[Any] | None = ...,
         collapse_json: str | None = ...,
     ) -> SearchResult: ...
     # 0.8.18 Slice 5 (R-VEQ-4) — text-only / FTS-only path; takes the same
@@ -819,7 +899,7 @@ class Engine:
         created_after: int | None = ..., status: str | None = ...,
         attributes: list[tuple[str, str]] | None = ...,
         snippet: object | None = ...,
-        property_predicates: list[tuple[str, str, Any]] | None = ...,
+        property_predicates: list[Any] | None = ...,
         collapse_json: str | None = ...,
     ) -> SearchResult: ...
     # 0.8.8 Slice 15 (OPP-9) — opt-in local telemetry capture.
@@ -1048,6 +1128,7 @@ def read_operational_collection_info(
     engine: Engine, name: str
 ) -> OperationalCollectionInfo | None: ...
 def read_visibility_state(engine: Engine) -> VisibilityStateV1: ...
+def read_catalog(engine: Engine) -> CatalogV1: ...
 def read_operational_state(
     engine: Engine,
     collection: str,

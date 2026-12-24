@@ -39,7 +39,11 @@ from fathomdb.types import (
     IdSpace,
     NodeRecord,
     PerHitExplain,
+    PropertyAndGroup,
+    PropertyInPredicate,
+    PropertyOrGroup,
     PropertyPredicate,
+    PropertyPredicateExpr,
     QueryTimings,
     QueryTrace,
     QueryVectorInput,
@@ -53,6 +57,8 @@ from fathomdb.types import (
     SoftFallback,
     SoftFallbackBranch,
     StructuralInclusionV1,
+    _encode_native_property_predicate,
+    _encode_native_property_predicates,
 )
 
 if TYPE_CHECKING:
@@ -267,10 +273,9 @@ def _to_native_read_context(context: ReadContextV1) -> Any:
         status=eligibility.status,
         attributes=list(eligibility.attributes),
         schema_version=context.schema_version,
-        property_predicates=[
-            (p.key, p.op, p.value) for p in eligibility.property_predicates
-        ]
-        or None,
+        property_predicates=_encode_native_property_predicates(
+            eligibility.property_predicates
+        ),
     )
 
 
@@ -293,7 +298,7 @@ def _validate_graph_arm_options(
     graph_seed_k: object,
     graph_edge_kinds: object,
     graph_edge_predicates: object,
-) -> tuple[str, int, list[str] | None, list[tuple[str, str, Any]] | None]:
+) -> tuple[str, int, list[str] | None, list[Any] | None]:
     if not isinstance(graph_seed, str):
         raise TypeError(f"graph_seed must be a str, got {type(graph_seed).__name__!r}")
     if graph_seed not in ("graph_fts", "fused_top_k", "both"):
@@ -324,7 +329,7 @@ def _validate_graph_arm_options(
                     f"graph_edge_kinds entries must be str, got {type(item).__name__!r}"
                 )
             native_kinds.append(item)
-    native_preds: list[tuple[str, str, Any]] | None
+    native_preds: list[Any] | None
     if graph_edge_predicates is None:
         native_preds = None
     else:
@@ -332,18 +337,25 @@ def _validate_graph_arm_options(
             graph_edge_predicates, Sequence
         ):
             raise TypeError(
-                "graph_edge_predicates must be a sequence of PropertyPredicate or None, "
+                "graph_edge_predicates must be a sequence of PropertyPredicateExpr or None, "
                 f"got {type(graph_edge_predicates).__name__!r}"
             )
         native_preds = []
         for item in graph_edge_predicates:
-            if isinstance(item, dict):
-                native_preds.append((item.get("key"), item.get("op"), item.get("value")))  # type: ignore[arg-type]
-            elif isinstance(item, PropertyPredicate):
-                native_preds.append((item.key, item.op, item.value))
+            if isinstance(
+                item,
+                (
+                    dict,
+                    PropertyPredicate,
+                    PropertyInPredicate,
+                    PropertyAndGroup,
+                    PropertyOrGroup,
+                ),
+            ):
+                native_preds.append(_encode_native_property_predicate(item))
             else:
                 raise TypeError(
-                    "graph_edge_predicates entries must be PropertyPredicate, "
+                    "graph_edge_predicates entries must be PropertyPredicateExpr, "
                     f"got {type(item).__name__!r}"
                 )
     return graph_seed, graph_seed_k, native_kinds or None, native_preds or None
@@ -712,7 +724,7 @@ def search(
     graph_seed: GraphSeedMode = "graph_fts",
     graph_seed_k: int = 10,
     graph_edge_kinds: Sequence[str] | None = None,
-    graph_edge_predicates: Sequence[PropertyPredicate] | None = None,
+    graph_edge_predicates: Sequence[PropertyPredicateExpr] | None = None,
     hints: bool = False,
     ce_observations: bool = False,
     ce_windows: CeWindowOptions | None = None,
@@ -793,10 +805,9 @@ def search(
             created_after=filter.created_after,
             status=filter.status,
             attributes=list(filter.attributes),
-            property_predicates=[
-                (p.key, p.op, p.value) for p in filter.property_predicates
-            ]
-            or None,
+            property_predicates=_encode_native_property_predicates(
+                filter.property_predicates
+            ),
             rerank_depth=rerank_depth,
             use_graph_arm=use_graph_arm,
             alpha=alpha,
@@ -861,7 +872,7 @@ def search_frozen(
     graph_seed: GraphSeedMode = "graph_fts",
     graph_seed_k: int = 10,
     graph_edge_kinds: Sequence[str] | None = None,
-    graph_edge_predicates: Sequence[PropertyPredicate] | None = None,
+    graph_edge_predicates: Sequence[PropertyPredicateExpr] | None = None,
     hints: bool = False,
     ce_observations: bool = False,
     ce_windows: CeWindowOptions | None = None,
@@ -943,10 +954,9 @@ def search_projected_text(
             created_after=filter.created_after,
             status=filter.status,
             attributes=list(filter.attributes),
-            property_predicates=[
-                (p.key, p.op, p.value) for p in filter.property_predicates
-            ]
-            or None,
+            property_predicates=_encode_native_property_predicates(
+                filter.property_predicates
+            ),
         )
     result = self._native.search_projected_text(query, name, **kwargs)
     return _map_native_search_result(result)
@@ -971,10 +981,9 @@ def search_text_only(
             created_after=filter.created_after,
             status=filter.status,
             attributes=list(filter.attributes),
-            property_predicates=[
-                (p.key, p.op, p.value) for p in filter.property_predicates
-            ]
-            or None,
+            property_predicates=_encode_native_property_predicates(
+                filter.property_predicates
+            ),
         )
     result = self._native.search_text_only(query, snippet=snippet, **kwargs)
     return _map_native_search_result(result)

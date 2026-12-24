@@ -19,9 +19,9 @@ import { intercept, interceptSync } from "./native-call.js";
 import {
   decodeNativeProperties,
   decodeNativePropertyPredicates,
-  encodePropertyPredicate,
+  encodePropertyPredicates,
   type PropertyMap,
-  type PropertyPredicate,
+  type PropertyPredicateExpr,
 } from "./properties.js";
 import { validateFfiString, validateFfiTree } from "./validation.js";
 import type { SearchExpandResult } from "./graph.js";
@@ -173,8 +173,8 @@ export interface SearchFilter {
   status?: string;
   /** Ordered AND equality predicates over declared `filterable` projections. */
   attributes?: [string, string][];
-  /** Typed property predicates over declared `filterable` node properties. */
-  propertyPredicates?: PropertyPredicate[];
+  /** Typed property predicates (`Compare`, `In`, `And`, `Or`) over declared `filterable` node properties. */
+  propertyPredicates?: PropertyPredicateExpr[];
 }
 
 /** Versioned validity and eligibility request for a frozen read. */
@@ -376,7 +376,7 @@ export interface FrozenSearchOptions {
   graphSeed?: GraphSeedMode;
   graphSeedK?: number;
   graphEdgeKinds?: readonly string[];
-  graphEdgePredicates?: readonly PropertyPredicate[];
+  graphEdgePredicates?: readonly PropertyPredicateExpr[];
   hints?: boolean;
   ceObservations?: boolean;
   ceWindows?: CeWindowOptions;
@@ -403,7 +403,7 @@ export type SearchOptions = BaseSearchOptions & {
   graphSeed?: GraphSeedMode;
   graphSeedK?: number;
   graphEdgeKinds?: readonly string[];
-  graphEdgePredicates?: readonly PropertyPredicate[];
+  graphEdgePredicates?: readonly PropertyPredicateExpr[];
   hints?: boolean;
   ceObservations?: boolean;
   ceWindows?: CeWindowOptions;
@@ -577,7 +577,7 @@ export function validateAndEncodeGraphArmOptions(input: {
   if (graphEdgePredicates !== undefined) {
     if (!Array.isArray(graphEdgePredicates)) {
       throw new TypeError(
-        `graphEdgePredicates must be an array of PropertyPredicate, got ${typeof graphEdgePredicates}`,
+        `graphEdgePredicates must be an array of PropertyPredicateExpr, got ${typeof graphEdgePredicates}`,
       );
     }
     if (graphEdgePredicates.length > 32) {
@@ -585,8 +585,8 @@ export function validateAndEncodeGraphArmOptions(input: {
         `graphEdgePredicates accepts at most 32 predicates; got ${graphEdgePredicates.length}`,
       );
     }
-    out.graphEdgePredicates = graphEdgePredicates.map((pred) =>
-      encodePropertyPredicate(pred as PropertyPredicate),
+    out.graphEdgePredicates = encodePropertyPredicates(
+      graphEdgePredicates as PropertyPredicateExpr[],
     );
   }
   return out;
@@ -776,7 +776,10 @@ export function toNativeSearchFilter(
     createdAfter: filter.createdAfter,
     status: filter.status,
     attributes: filter.attributes,
-    propertyPredicates: filter.propertyPredicates?.map(encodePropertyPredicate),
+    propertyPredicates:
+      filter.propertyPredicates === undefined
+        ? undefined
+        : encodePropertyPredicates(filter.propertyPredicates),
   };
 }
 
@@ -808,7 +811,7 @@ export type FilterTerm =
   | { term: "created_after"; value: number }
   | { term: "status"; value: string }
   | { term: "json"; predicate: Predicate }
-  | { term: "property"; predicate: PropertyPredicate };
+  | { term: "property"; predicate: PropertyPredicateExpr };
 
 /**
  * 0.8.11 Slice 40 (#17) — the unified, closed `Filter` contract. ONE typed
@@ -837,7 +840,7 @@ export function isUnifiedFilter(f: SearchFilter | Filter | undefined): f is Filt
  */
 export function filterToSearchFilter(filter: Filter): SearchFilter {
   const sf: SearchFilter = {};
-  const propertyPredicates: PropertyPredicate[] = [];
+  const propertyPredicates: PropertyPredicateExpr[] = [];
   for (const t of filter.terms) {
     switch (t.term) {
       case "source_type":
@@ -853,7 +856,6 @@ export function filterToSearchFilter(filter: Filter): SearchFilter {
         sf.status = t.value;
         break;
       case "property":
-        encodePropertyPredicate(t.predicate);
         propertyPredicates.push(t.predicate);
         break;
       case "json":
@@ -861,6 +863,7 @@ export function filterToSearchFilter(filter: Filter): SearchFilter {
     }
   }
   if (propertyPredicates.length > 0) {
+    encodePropertyPredicates(propertyPredicates);
     sf.propertyPredicates = propertyPredicates;
   }
   return sf;

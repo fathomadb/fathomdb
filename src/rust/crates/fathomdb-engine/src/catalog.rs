@@ -343,22 +343,11 @@ impl ByteBudget {
     }
 }
 
-fn parse_projection_roles(roles_json: &str) -> Vec<ProjectionRole> {
+fn parse_projection_roles(raw: &str) -> Vec<ProjectionRole> {
     let mut set = BTreeSet::new();
-    if let Ok(raw_roles) = serde_json::from_str::<Vec<String>>(roles_json) {
-        for token in raw_roles {
-            match token.as_str() {
-                "filterable" => {
-                    set.insert(ProjectionRole::Filterable);
-                }
-                "searchable" => {
-                    set.insert(ProjectionRole::Searchable);
-                }
-                "rankable" => {
-                    set.insert(ProjectionRole::Rankable);
-                }
-                _ => {}
-            }
+    for token in raw.split(',') {
+        if let Some(role) = ProjectionRole::from_str_opt(token.trim()) {
+            set.insert(role);
         }
     }
     set.into_iter().collect()

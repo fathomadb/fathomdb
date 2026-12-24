@@ -309,7 +309,7 @@ test("slice38 graph.expand predicate validation refusals", async () => {
       );
     }
 
-    const tooMany: PropertyPredicate[] = Array.from({ length: 33 }, (_, i) => ({
+    const tooMany: PropertyPredicate[] = Array.from({ length: 65 }, (_, i) => ({
       key: `k${i}`,
       op: "eq",
       value: i,

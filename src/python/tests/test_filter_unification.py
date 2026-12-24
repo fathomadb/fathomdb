@@ -247,6 +247,26 @@ def test_read_list_filter_property_predicate_parity(db_path: str) -> None:
         )
         assert [h.id.value for h in search_res.results] == ["c2"]
 
+        # Slice 40 F3: PropertyInPredicate, PropertyOrGroup, PropertyAndGroup via Filter.
+        from fathomdb import PropertyAndGroup, PropertyInPredicate, PropertyOrGroup
+
+        f3_filter = Filter((
+            Kind("chunk"),
+            Property(
+                PropertyOrGroup((
+                    PropertyInPredicate(key="parent_id", values=("doc-2",)),
+                    PropertyAndGroup((
+                        PropertyPredicate(key="parent_id", op="eq", value="doc-1"),
+                        PropertyPredicate(key="seq", op="gte", value=2),
+                    )),
+                ))
+            ),
+        ))
+        f3_list = read.list(engine, "chunk", filter=f3_filter)
+        assert sorted(r.logical_id for r in f3_list) == ["c2", "c3"]
+        f3_search = engine.search("chunk", filter=f3_filter)
+        assert sorted(h.id.value for h in f3_search.results) == ["c2", "c3"]
+
         # Undeclared property fails closed with InvalidFilterError.
         with pytest.raises(InvalidFilterError):
             read.list(

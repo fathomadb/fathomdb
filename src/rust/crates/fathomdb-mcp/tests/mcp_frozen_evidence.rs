@@ -878,7 +878,15 @@ async fn slice50_expand_pagination_handles_pinning_budget_drift_and_isolation() 
     assert_eq!(p1["bound"], "result_limit");
     assert_eq!(p1["truncation_reason"], "result_limit");
     let c1 = p1["next_cursor"].as_str().expect("page 1 next_cursor").to_string();
-    assert!(c1.starts_with('g') && !c1.contains("fdbgc1."), "opaque g-handle required: {c1}");
+    let p1_epoch = p1["epoch"].as_u64().expect("page 1 epoch");
+    let expected_prefix = format!("g{p1_epoch}-");
+    assert!(
+        c1.starts_with(&expected_prefix)
+            && c1.len() == expected_prefix.len() + 16
+            && c1[expected_prefix.len()..].bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && !c1.contains("fdbgc1."),
+        "opaque g<epoch>-<16hex> handle required: {c1}"
+    );
     let pinned_vi = p1["validity_instant"].as_i64().unwrap();
     for t in p1["targets"].as_array().unwrap() {
         assert!(seen.insert(t["ref"].as_str().unwrap().to_string()));
@@ -972,7 +980,39 @@ async fn slice50_expand_pagination_handles_pinning_budget_drift_and_isolation() 
     assert_eq!(err_missing_frozen["class"], "invalid_request");
     assert_eq!(err_missing_frozen["code"], "bad_argument");
 
-    // Supplying matching frozen_context succeeds on Page 2.
+    // Supplying a different frozen_context when cursor was bound to ev_frozen also fails closed.
+    let other_frozen_resp = harness
+        .ok(
+            "expand",
+            json!({
+                "store": "alpha",
+                "refs": ["l:hub"],
+                "limit": 1,
+                "as_of": 1_800_000_000_i64,
+                "include_evidence_refs": true
+            }),
+        )
+        .await;
+    let other_frozen = other_frozen_resp["frozen_context"].as_str().expect("other frozen_context");
+    assert_ne!(other_frozen, ev_frozen);
+    let err_mismatched_frozen = harness
+        .err(
+            "expand",
+            json!({
+                "store": "alpha",
+                "refs": ["l:hub"],
+                "limit": 5,
+                "max_tokens": 16000,
+                "frozen_context": other_frozen,
+                "cursor": ev_c1,
+                "include_evidence_refs": true
+            }),
+        )
+        .await;
+    assert_eq!(err_mismatched_frozen["class"], "invalid_request");
+    assert_eq!(err_mismatched_frozen["code"], "bad_argument");
+
+    // Supplying matching frozen_context succeeds on Page 2 with disjoint targets from Page 1.
     let ev_p2 = harness
         .ok(
             "expand",
@@ -989,6 +1029,14 @@ async fn slice50_expand_pagination_handles_pinning_budget_drift_and_isolation() 
         .await;
     assert_eq!(ev_p2["targets"].as_array().unwrap().len(), 5);
     assert_eq!(ev_p2["frozen_context"], ev_frozen);
+    let ev_p1_refs: std::collections::BTreeSet<&str> =
+        ev_p1["targets"].as_array().unwrap().iter().map(|t| t["ref"].as_str().unwrap()).collect();
+    let ev_p2_refs: std::collections::BTreeSet<&str> =
+        ev_p2["targets"].as_array().unwrap().iter().map(|t| t["ref"].as_str().unwrap()).collect();
+    assert!(
+        ev_p1_refs.is_disjoint(&ev_p2_refs),
+        "frozen evidence Page 2 targets must be disjoint from Page 1: p1={ev_p1_refs:?}, p2={ev_p2_refs:?}"
+    );
 
     // 3. Token budget dropping targets suppresses next_cursor and reports complete=false, bound=budget.
     let budget_cut = harness

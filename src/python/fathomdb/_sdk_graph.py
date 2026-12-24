@@ -531,7 +531,12 @@ def _map_native_graph_expand_result(result: Any) -> GraphExpandResultV1:
         next_cursor: str | None = None
     else:
         next_cursor = _graph_string(raw_next_cursor, "/nextCursor")
-        if len(next_cursor) == 0 or len(next_cursor.encode("utf-8")) > 2_048:
+        if (
+            len(next_cursor) == 0
+            or "\x00" in next_cursor
+            or any(0xD800 <= ord(ch) <= 0xDFFF for ch in next_cursor)
+            or len(next_cursor.encode("utf-8")) > 2_048
+        ):
             _graph_refuse("graph_corrupt", "/nextCursor")
     if complete:
         if truncation_reason is not None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -17,6 +18,7 @@ from fathomdb import (
     Engine,
     FrozenGraphReadContextV1,
     FrozenReadError,
+    GraphEvidenceResolveRequestV1,
     GraphExpansionError,
     GraphExpandRequestV1,
     GraphExplicitSeedV1,
@@ -182,11 +184,62 @@ def test_graph_expand_pagination_evidence_and_drift(tmp_path: Path) -> None:
     db = str(tmp_path / "expand_65.sqlite")
     engine = Engine.open(db, use_default_embedder=False)
     try:
-        writes: list[dict[str, Any]] = [_node("root", kind="hub")]
+        root_body = "body root canonical"
+        root_hash = hashlib.sha256(root_body.encode("utf-8")).hexdigest()
+        writes: list[dict[str, Any]] = [
+            {
+                "kind": "hub",
+                "body": root_body,
+                "source_id": "src:s50-py",
+                "logical_id": "root",
+                "provenance": {
+                    "schema_version": 1,
+                    "role": "canonical",
+                    "artifact_revision_id": "rev-root",
+                    "source_version_id": "sv-root-1",
+                },
+            }
+        ]
         for i in range(65):
             lid = f"t:{i:03d}"
-            writes.append(_node(lid, kind="leaf"))
-            writes.append(_edge(f"e:{i:03d}", "root", lid))
+            writes.append(
+                {
+                    "kind": "leaf",
+                    "body": f"body {lid}",
+                    "source_id": "src:s50-py",
+                    "logical_id": lid,
+                    "provenance": {
+                        "schema_version": 1,
+                        "role": "canonical",
+                        "artifact_revision_id": f"rev-t-{i:03d}",
+                        "source_version_id": f"sv-t-{i:03d}",
+                    },
+                }
+            )
+            writes.append(
+                {
+                    "edge": {
+                        "kind": "link",
+                        "from": "root",
+                        "to": lid,
+                        "source_id": "src:s50-py",
+                        "logical_id": f"e:{i:03d}",
+                        "confidence": 0.95,
+                        "provenance": {
+                            "schema_version": 1,
+                            "role": "derived",
+                            "artifact_revision_id": f"rev-e-{i:03d}",
+                            "source_version_id": "sv-root-1",
+                            "source_revision_id": "rev-root",
+                            "source_locator": {"kind": "whole_body"},
+                            "canonical_source_hash": {
+                                "algorithm": "sha256",
+                                "digest_hex": root_hash,
+                            },
+                        },
+                    }
+                }
+            )
         engine.write(writes)
 
         def make_req(cursor: str | None = None) -> GraphExpandRequestV1:
@@ -239,7 +292,7 @@ def test_graph_expand_pagination_evidence_and_drift(tmp_path: Path) -> None:
         assert pages == 4
         assert collected == [f"t:{i:03d}" for i in range(65)]
 
-        # Frozen pagination + UTF-8 oversize cursor validation
+        # Frozen pagination with include_evidence=True across pages + evidence resolution
         frozen = engine.freeze_read_context(ReadContextV1(view=ReadView()))
         f_req = GraphExpandRequestV1(
             schema_version=1,
@@ -256,15 +309,25 @@ def test_graph_expand_pagination_evidence_and_drift(tmp_path: Path) -> None:
             result_limit=20,
             max_work_units="1000",
             include_explanation=False,
+            include_evidence=True,
         )
         fp1 = graph.expand(engine, f_req)
         assert fp1.complete is False and fp1.next_cursor is not None
+        assert fp1.evidence is not None and len(fp1.evidence.entries) == 20
         fp2 = graph.expand(
             engine,
             GraphExpandRequestV1(**{**f_req.__dict__, "cursor": fp1.next_cursor}),
         )
         assert len(fp2.targets) == 20
+        assert fp2.evidence is not None and len(fp2.evidence.entries) == 20
         assert set(t.logical_id for t in fp1.targets).isdisjoint(t.logical_id for t in fp2.targets)
+        resolved_p2 = engine.resolve_graph_evidence(
+            GraphEvidenceResolveRequestV1(
+                evidence_ref=fp2.evidence.entries[0].target_evidence_ref,
+                context=frozen,
+            )
+        )
+        assert resolved_p2.artifact_revision_id == "rev-t-020"
 
         with pytest.raises(PageError) as big_err:
             graph.expand(engine, make_req("\u20ac" * 683))
@@ -277,6 +340,17 @@ def test_graph_expand_pagination_evidence_and_drift(tmp_path: Path) -> None:
             graph.expand(engine, make_req(first_cursor))
     finally:
         engine.close()
+
+
+def test_expand_result_next_cursor_lone_surrogate_fails_graph_corrupt() -> None:
+    native = _base_native_expand_result()
+    native.complete = False
+    native.truncation_reason = "result_limit"
+    native.next_cursor = "fdbgc1.\ud800"
+    with pytest.raises(GraphExpansionError) as exc:
+        _map_native_graph_expand_result(native)
+    assert exc.value.reason == "graph_corrupt"
+    assert exc.value.field_path == "/nextCursor"
 
 
 def test_search_expand_reports_truthful_completeness(tmp_path: Path) -> None:

@@ -36,7 +36,7 @@ High-fanout retrieval graphs routinely exceed 50 reachable neighbors. Auditing `
 
 ### 3. Bounded Authenticated Keyset Cursor Pagination
 
-1. **Opaque HMAC-CTR keyset cursor (`fdbgc1.`):** Encrypt and authenticate keyset payloads using the `fdbgev1.` HMAC-SHA256-CTR + Encrypt-then-MAC construction (`fathomdb.graph-cursor.stream.v1\0` / `fathomdb.graph-cursor.mac.v1\0`, prefix `fdbgc1.`) so scope indices, logical IDs, and watermarks are never plaintext-recoverable on the wire while maintaining `<= 2,048 B` bounds. Bind every cursor to:
+1. **Opaque HMAC-CTR keyset cursor (`fdbgc1.`):** Encrypt and authenticate keyset payloads using the `fdbgev1.` HMAC-SHA256-CTR + Encrypt-then-MAC construction (`fathomdb.graph-cursor.stream.v1\0` / `fathomdb.graph-cursor.v1\0`, 4 dot-separated segments `fdbgc1.<nonce_hex>.<ciphertext_hex>.<mac_hex>`) so scope indices, logical IDs, and watermarks are never plaintext-recoverable on the wire while maintaining `<= 2,048 B` bounds. Bind every cursor to:
    - `database_id`,
    - operation (`graph.expand` vs. `graph.neighbors`),
    - canonical request digest (roots/seeds, `depth`, `direction`, filters, `ReadView` / `as_of`),

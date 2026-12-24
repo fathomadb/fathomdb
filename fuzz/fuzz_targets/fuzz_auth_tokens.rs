@@ -21,7 +21,7 @@ const EVIDENCE_DOMAIN: &[u8] = b"fathomdb.evidence-ref.v1\0";
 const GRAPH_STREAM_DOMAIN: &[u8] = b"fathomdb.graph-evidence.stream.v1\0";
 const GRAPH_MAC_DOMAIN: &[u8] = b"fathomdb.graph-evidence.mac.v1\0";
 const GRAPH_CURSOR_STREAM_DOMAIN: &[u8] = b"fathomdb.graph-cursor.stream.v1\0";
-const GRAPH_CURSOR_MAC_DOMAIN: &[u8] = b"fathomdb.graph-cursor.mac.v1\0";
+const GRAPH_CURSOR_MAC_DOMAIN: &[u8] = b"fathomdb.graph-cursor.v1\0";
 const PAGE_CURSOR_DOMAIN: &[u8] = b"fathomdb.page-cursor.v1\0";
 
 struct AuthFixture {
@@ -112,11 +112,7 @@ fn frame_graph_cursor_token(key: &[u8], nonce: &[u8; 16], payload: &[u8]) -> Str
     authenticated.extend_from_slice(nonce);
     authenticated.extend_from_slice(&ciphertext);
     let mac = hmac_sha256(key, GRAPH_CURSOR_MAC_DOMAIN, &authenticated);
-    let mut framed = Vec::with_capacity(nonce.len() + ciphertext.len() + mac.len());
-    framed.extend_from_slice(nonce);
-    framed.extend_from_slice(&ciphertext);
-    framed.extend_from_slice(&mac);
-    format!("fdbgc1.{}", hex_encode(&framed))
+    format!("fdbgc1.{}.{}.{}", hex_encode(nonce), hex_encode(&ciphertext), hex_encode(&mac))
 }
 
 fn fixture() -> &'static Mutex<AuthFixture> {

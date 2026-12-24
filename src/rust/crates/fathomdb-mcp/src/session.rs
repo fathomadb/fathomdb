@@ -122,7 +122,11 @@ pub(crate) struct FrozenEntry {
 /// One graph expansion pagination cursor minted in this session (`ADR-0.8.39 #113`).
 ///
 /// Raw `fdbgc1.` engine tokens never leave the MCP server; callers receive an
-/// opaque `g<epoch>-<16hex>` handle scoped to `(store, scope_key)`.
+/// opaque `g<epoch>-<16hex>` handle scoped to `(store, scope_key)`. Like
+/// [`FrozenEntry`], `fdbgc1.` cursors carry DB-local HMAC authentication and
+/// watermark/frozen-token validation that survive idle store close/reopen, so
+/// this cache entry intentionally omits a global epoch pre-gate and delegates
+/// drift detection to the engine.
 #[derive(Clone, Debug)]
 pub(crate) struct GraphCursorEntry {
     pub(crate) raw_cursor: String,
@@ -972,7 +976,7 @@ mod tests {
     #[test]
     fn graph_cursor_lru_evicts_oldest_beyond_handles_per_store_and_isolates_scopes() {
         let session = Session::new(None);
-        for i in 0..=HANDLES_PER_STORE {
+        for i in 0..HANDLES_PER_STORE {
             session.put_graph_cursor(
                 "s1",
                 "alpha",
@@ -984,9 +988,30 @@ mod tests {
                 },
             );
         }
+        // Touch entry 0 to refresh its LRU recency before inserting entry HANDLES_PER_STORE;
+        // entry 1 (now least recently used) must be evicted while entry 0 stays resident.
+        let refreshed = session
+            .graph_cursor("s1", "alpha", &format!("g1-{:016x}", 0))
+            .expect("entry 0 must exist before overflow");
+        assert_eq!(refreshed.raw_cursor, "fdbgc1.raw-0");
+
+        session.put_graph_cursor(
+            "s1",
+            "alpha",
+            format!("g1-{HANDLES_PER_STORE:016x}"),
+            GraphCursorEntry {
+                raw_cursor: format!("fdbgc1.raw-{HANDLES_PER_STORE}"),
+                validity_instant: 1_000 + HANDLES_PER_STORE as i64,
+                frozen_handle: None,
+            },
+        );
         assert!(
-            session.graph_cursor("s1", "alpha", &format!("g1-{:016x}", 0)).is_none(),
-            "oldest graph cursor handle must be evicted past HANDLES_PER_STORE={HANDLES_PER_STORE}"
+            session.graph_cursor("s1", "alpha", &format!("g1-{:016x}", 0)).is_some(),
+            "refreshed entry 0 must stay resident after LRU overflow"
+        );
+        assert!(
+            session.graph_cursor("s1", "alpha", &format!("g1-{:016x}", 1)).is_none(),
+            "unreferenced entry 1 must be evicted past HANDLES_PER_STORE={HANDLES_PER_STORE}"
         );
         let newest = session
             .graph_cursor("s1", "alpha", &format!("g1-{:016x}", HANDLES_PER_STORE))

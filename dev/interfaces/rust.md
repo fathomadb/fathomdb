@@ -31,7 +31,7 @@ Python/TypeScript verb set. Three load-bearing properties hold (enforced by
 `src/rust/crates/fathomdb/tests/governed_surface.rs`, `tests/reexports.rs`, and
 byte-frozen `tests/no_recovery_surface.rs`):
 
-1. **Positive allowlist (`GOVERNED_SURFACE_ALLOWLIST`, `76` types):** The facade
+1. **Positive allowlist (`GOVERNED_SURFACE_ALLOWLIST`, `78` types):** The facade
    re-exports the 78 compile-time-pinned governed types (`Engine`,
    `OpenedEngine`, `OpenReport`, `BackupReport`, `CompactReport`,
    `EngineStatus`, `WalReplicationMode`, `MetricsSnapshot`, `HistogramSnapshot`,

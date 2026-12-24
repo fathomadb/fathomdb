@@ -1595,7 +1595,8 @@ pub(crate) fn read_graph_expand_with_stop_words_in_tx(
                 }
                 let (terminal_direction, next) = direction_and_next(&edge);
                 let next_key = (hop_scope.clone(), next.to_string());
-                let hop_scope_idx = scope_index_for(scope, &hop_scope).unwrap_or(0);
+                let hop_scope_idx =
+                    scope_index_for(scope, &hop_scope).ok_or(EngineError::Storage)?;
                 if depth + 1 < request.max_depth
                     && !visited_by_seed[seed_index].insert(next_key.clone())
                 {

@@ -1448,6 +1448,61 @@ fn graph_cursor_tamper_oversize_cross_db_cross_op_cross_scope_and_mismatch_fail_
         changed_preds,
         EngineError::Page(ref e) if e.reason == PageErrorReason::CursorMismatch
     ));
+    let changed_target_preds = eng_a
+        .graph_expand(
+            &exp_req
+                .clone()
+                .with_target_predicates(vec![PropertyPredicate::Compare {
+                    key: "k".into(),
+                    op: PropertyComparisonOp::Eq,
+                    value: PropertyValue::String("v".into()),
+                }])
+                .with_cursor(exp_cursor.clone()),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        changed_target_preds,
+        EngineError::Page(ref e) if e.reason == PageErrorReason::CursorMismatch
+    ));
+
+    // Changing explicit valid_as_of Some(1000) -> Some(2000) on Current graph.expand -> CursorMismatch
+    let exp_as_of_1000 = GraphExpandRequestV1::new(
+        GraphSeedV1::Explicit { schema_version: 1, logical_ids: vec![IdSpace::logical("ROOT")] },
+        TraversalDirection::Outgoing,
+        GraphReadContextV1::Current {
+            schema_version: 1,
+            context: ReadContextV1::new(
+                ReadView { valid_as_of: Some(1000), ..ReadView::default() },
+                SearchFilter::default(),
+            )
+            .unwrap(),
+        },
+        1,
+        3,
+        1_000,
+    );
+    let as_of_cursor = eng_a.graph_expand(&exp_as_of_1000).unwrap().next_cursor.unwrap();
+    let exp_as_of_2000 = GraphExpandRequestV1::new(
+        GraphSeedV1::Explicit { schema_version: 1, logical_ids: vec![IdSpace::logical("ROOT")] },
+        TraversalDirection::Outgoing,
+        GraphReadContextV1::Current {
+            schema_version: 1,
+            context: ReadContextV1::new(
+                ReadView { valid_as_of: Some(2000), ..ReadView::default() },
+                SearchFilter::default(),
+            )
+            .unwrap(),
+        },
+        1,
+        3,
+        1_000,
+    )
+    .with_cursor(as_of_cursor);
+    let changed_as_of = eng_a.graph_expand(&exp_as_of_2000).unwrap_err();
+    assert!(matches!(
+        changed_as_of,
+        EngineError::Page(ref e) if e.reason == PageErrorReason::CursorMismatch
+    ));
 
     // 9. Swapped FrozenReadContextV1 token -> CursorMismatch
     let ctx = ReadContextV1::new(ReadView::default(), SearchFilter::default()).unwrap();

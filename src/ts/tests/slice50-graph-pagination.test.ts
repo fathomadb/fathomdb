@@ -237,6 +237,37 @@ test("slice50: graph.expand paginates across 65 targets with schemaVersion 2, fr
         Array.from({ length: 65 }, (_, i) => `t:${String(i).padStart(3, "0")}`),
       );
 
+      // Frozen graph.expand pagination across pages 1 & 2 yields disjoint slices.
+      const frozen = await engine.freezeReadContext({ schemaVersion: 1, view: {}, eligibility: {} });
+      const makeFrozenReq = (c?: string): GraphExpandRequestV1 => ({
+        schemaVersion: 1,
+        seed: {
+          schemaVersion: 1,
+          type: "explicit",
+          logicalIds: [{ space: "logical", value: "root" }],
+        },
+        direction: "outgoing",
+        edgeKinds: [],
+        targetKinds: [],
+        context: { schemaVersion: 1, type: "frozen", context: frozen },
+        maxDepth: 1,
+        resultLimit: 20,
+        maxWorkUnits: "1000",
+        includeExplanation: false,
+        ...(c === undefined ? {} : { cursor: c }),
+      });
+      const fp1 = await graph.expand(engine, makeFrozenReq());
+      assert.equal(fp1.schemaVersion, 2);
+      assert.equal(fp1.complete, false);
+      assert.equal(fp1.truncationReason, "result_limit");
+      assert.ok(fp1.nextCursor !== null);
+      const fp2 = await graph.expand(engine, makeFrozenReq(fp1.nextCursor));
+      assert.equal(fp2.targets.length, 20);
+      const fp1Ids = new Set(fp1.targets.map((t) => t.logicalId));
+      for (const t of fp2.targets) {
+        assert.equal(fp1Ids.has(t.logicalId), false);
+      }
+
       // UTF-8 byte-length > 2,048 rejected with PageError(cursor_too_large).
       await assert.rejects(
         () => graph.expand(engine, makeReq("\u20ac".repeat(683))),
@@ -314,4 +345,46 @@ test("slice50: validateGraphExpandResult rejects root schemaVersion != 2 and pre
         err.fieldPath === "/schemaVersion",
     );
   }
+
+  // Nested objects MUST reject schemaVersion: 2 (Option A scopes v2 strictly to root).
+  assert.throws(
+    () =>
+      validateGraphExpandResult({
+        ...valid,
+        seeds: [{ schemaVersion: 2, logicalId: "s", seedOrdinal: 0, queryScore: null }],
+      }),
+    (err: unknown) =>
+      err instanceof GraphExpansionError &&
+      err.reason === "unsupported_schema_version" &&
+      err.fieldPath === "/seeds/0/schemaVersion",
+  );
+  assert.throws(
+    () =>
+      validateGraphExpandResult({
+        ...valid,
+        targets: [
+          {
+            schemaVersion: 2,
+            logicalId: "t",
+            kind: "leaf",
+            body: "b",
+            writeCursor: "1",
+            origin: {
+              schemaVersion: 1,
+              seedLogicalId: "s",
+              seedOrdinal: 0,
+              predecessorLogicalId: "s",
+              targetLogicalId: "t",
+              hopCount: 1,
+              terminalEdgeKind: "link",
+              terminalDirection: "outgoing",
+            },
+          },
+        ],
+      }),
+    (err: unknown) =>
+      err instanceof GraphExpansionError &&
+      err.reason === "unsupported_schema_version" &&
+      err.fieldPath === "/targets/0/schemaVersion",
+  );
 });

@@ -1043,12 +1043,16 @@ pub(crate) fn capture_graph_snapshot_watermarks(
     scope: &crate::scope::ScopePredicate,
     include_query_seed_state: bool,
 ) -> Result<GraphSnapshotWatermarks, EngineError> {
-    require_clean_visibility(connection).map_err(|_| {
-        EngineError::FrozenRead(FrozenReadError::new(
+    let coalescing = connection
+        .prepare_cached("SELECT coalescing FROM _fathomdb_read_visibility_state WHERE singleton=1")
+        .and_then(|mut statement| statement.query_row([], |row| row.get::<_, i64>(0)))
+        .map_err(|_| EngineError::Storage)?;
+    if coalescing != 0 {
+        return Err(EngineError::FrozenRead(FrozenReadError::new(
             FrozenReadErrorReason::StateDrifted,
             "/cursor",
-        ))
-    })?;
+        )));
+    }
     let read_scopes = sorted_read_scopes(scope);
     let node_rows = load_partition_rows(connection, &read_scopes, "node_all")?;
     let canonical_write_boundary = node_rows.iter().map(|r| r.max_cursor).max().unwrap_or(0);

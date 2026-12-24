@@ -532,7 +532,7 @@ mod tests {
                 page_limit,
                 keyset: GraphCursorKeyset::Neighbors(GraphNeighborsKeyset {
                     min_depth,
-                    last_logical_id,
+                    last_logical_id: last_logical_id.clone(),
                     last_scope_index,
                 }),
             };
@@ -557,6 +557,9 @@ mod tests {
             let token = seal_cursor(&key, &nonce, &payload).unwrap();
             prop_assert!(token.starts_with("fdbgc1."));
             prop_assert!(token.len() <= GRAPH_CURSOR_MAX_BYTES);
+            if last_logical_id.len() >= 8 {
+                prop_assert!(!token.contains(&last_logical_id));
+            }
             let FramedCursor { nonce: parsed_nonce, ciphertext: ct, mac } =
                 parse_framed_cursor(&token).unwrap();
             prop_assert_eq!(parsed_nonce, nonce);
@@ -595,22 +598,42 @@ mod tests {
                 keyset: GraphCursorKeyset::Expand(GraphExpandKeyset {
                     hop_count,
                     seed_ordinal,
-                    predecessor_logical_id: pred_id,
+                    predecessor_logical_id: pred_id.clone(),
                     terminal_direction: dir,
                     terminal_edge_kind: edge_kind,
-                    target_logical_id: target_id,
+                    target_logical_id: target_id.clone(),
                     target_scope_index,
                 }),
             };
             let token = seal_cursor(&key, &nonce, &payload).unwrap();
-            let FramedCursor { nonce: parsed_nonce, ciphertext: mut ct, mac } =
+            if target_id.len() >= 8 {
+                prop_assert!(!token.contains(&target_id));
+            }
+            if pred_id.len() >= 8 {
+                prop_assert!(!token.contains(&pred_id));
+            }
+            let FramedCursor { nonce: parsed_nonce, ciphertext: mut ct, mut mac } =
                 parse_framed_cursor(&token).unwrap();
             let expected_mac = compute_mac(&key, &parsed_nonce, &ct);
             prop_assert_eq!(mac, expected_mac);
+
+            // Flipping a bit in ciphertext breaks MAC verification
             let idx = flip_pos % ct.len();
             ct[idx] ^= 0x01;
-            let tampered_mac = compute_mac(&key, &parsed_nonce, &ct);
-            prop_assert!(!frozen_read::constant_time_eq(&mac, &tampered_mac));
+            let tampered_ct_mac = compute_mac(&key, &parsed_nonce, &ct);
+            prop_assert!(!frozen_read::constant_time_eq(&mac, &tampered_ct_mac));
+            ct[idx] ^= 0x01;
+
+            // Flipping a bit in nonce breaks MAC verification
+            let mut tampered_nonce = parsed_nonce;
+            tampered_nonce[flip_pos % tampered_nonce.len()] ^= 0x01;
+            let tampered_nonce_mac = compute_mac(&key, &tampered_nonce, &ct);
+            prop_assert!(!frozen_read::constant_time_eq(&mac, &tampered_nonce_mac));
+
+            // Flipping a bit in MAC itself fails constant-time comparison
+            let mac_idx = flip_pos % mac.len();
+            mac[mac_idx] ^= 0x01;
+            prop_assert!(!frozen_read::constant_time_eq(&mac, &expected_mac));
         }
     }
 }

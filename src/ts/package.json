@@ -1,9 +1,9 @@
 {
   "name": "fathomdb",
   "version": "0.8.38",
-  "packageManager": "npm@11.20.0",
+  "packageManager": "npm@11.21.0",
   "engines": {
-    "node": ">=25 <27"
+    "node": ">=24 <25 || >=26 <27"
   },
   "description": "TypeScript SDK for FathomDB \u2014 napi-rs binding to fathomdb-engine",
   "license": "MIT",

@@ -25,7 +25,7 @@ Public API changes need the matching interface or ADR update.
 
 ## Verify the change
 
-Use Node 26.13.1 from `.nvmrc`, npm 11.20.0 from the root and TypeScript
+Use Node 26.13.1 from `.nvmrc`, npm 11.21.0 from the root and TypeScript
 manifests, and Rust 1.95.0 from `rust-toolchain.toml`. Python package runtime
 support starts at 3.10; repository developer gates require Python 3.11 or later.
 Published TypeScript compatibility is documented in the

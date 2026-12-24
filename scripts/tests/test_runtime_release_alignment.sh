@@ -27,18 +27,20 @@ for workflow in ci.yml release.yml perf-canonical.yml; do
 done
 
 for manifest in "$REPO_ROOT/package.json" "$REPO_ROOT/src/ts/package.json"; do
-  if grep -q '"packageManager": "npm@11.20.0"' "$manifest"; then
-    pass "$(basename "$manifest") pins npm 11.20.0"
+  if grep -q '"packageManager": "npm@11.21.0"' "$manifest"; then
+    pass "$(basename "$manifest") pins npm 11.21.0"
   else
-    fail "$(basename "$manifest") must pin npm 11.20.0"
+    fail "$(basename "$manifest") must pin npm 11.21.0"
   fi
 done
 
 release="$REPO_ROOT/.github/workflows/release.yml"
-if [ "$(grep -c 'NPM_BIN: "npm"' "$release" || true)" -eq 6 ] && ! grep -q 'npx npm@latest' "$release"; then
-  pass "release publishing uses Node-bundled npm"
+if [ "$(grep -c 'NPM_BIN: "npm"' "$release" || true)" -eq 6 ] \
+  && [ "$(grep -c 'npm install --global npm@11.21.0' "$release" || true)" -eq 7 ] \
+  && ! grep -q 'npx npm@latest' "$release"; then
+  pass "release publishing uses pinned npm@11.21.0"
 else
-  fail "release publishing must use the pinned Node-bundled npm in every npm publish job"
+  fail "release publishing must use pinned npm@11.21.0 in every npm publish and promote job"
 fi
 
 if grep -q 'bash scripts/install-actionlint.sh' "$release" \

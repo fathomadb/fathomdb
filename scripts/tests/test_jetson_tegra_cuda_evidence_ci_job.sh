@@ -147,10 +147,20 @@ assert_job_absent() {
   fi
 }
 assert_job 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' "Jetson job provisions Node through the pinned setup action"
-assert_job 'node-version: "25.9.0"' "Jetson job provisions the contract Node version"
+assert_job 'node-version: "26.13.1"' "Jetson job provisions the contract Node version"
 assert_job 'package-manager-cache: false' "Jetson job does not restore a package-manager cache"
+assert_job 'npm install --global npm@11.21.0' "Jetson job pins npm@11.21.0 before contract checks"
 assert_job_absent 'registry-url' "Jetson job configures no npm registry authentication"
 assert_job 'CUDA_TEGRA_NAPI_NPM_VERSION' "Jetson job asserts the contract npm version"
+if awk '
+  /npm install --global npm@11\.21\.0/ && !npm_pin { npm_pin = NR }
+  /CUDA_TEGRA_NAPI_NPM_VERSION/ && !npm_check { npm_check = NR }
+  END { exit(!(npm_pin && npm_check && npm_pin < npm_check)) }
+' <<<"$evidence_job"; then
+  pass "Jetson job installs npm@11.21.0 before asserting the contract npm version"
+else
+  fail "Jetson job must install npm@11.21.0 before asserting CUDA_TEGRA_NAPI_NPM_VERSION"
+fi
 assert_job 'npm ci --ignore-scripts' "Jetson job installs src/ts dependencies without lifecycle scripts"
 assert_job 'working-directory: src/ts' "Jetson job installs the src/ts lockfile"
 assert_job 'build-napi-cuda-tegra.sh' "Jetson job uses the host-native Tegra N-API wrapper"
@@ -217,6 +227,22 @@ if grep -Fq 'needs: [tegra-cuda-evidence, tegra-node-driverless-arm64]' <<<"$pag
   pass "Pages publication waits for the driverless ARM64 import"
 else
   fail "Pages publication must need tegra-node-driverless-arm64"
+fi
+
+post_publish_job="$(job_block post-publish-smoke-jetson)"
+if grep -Fq 'node-version: "26.13.1"' <<<"$post_publish_job"; then
+  pass "post-publish Jetson smoke pins Node 26.13.1"
+else
+  fail "post-publish Jetson smoke must pin Node 26.13.1"
+fi
+if awk '
+  /npm install --global npm@11\.21\.0/ && !npm_pin { npm_pin = NR }
+  /smoke-tegra-node-package\.sh/ && !smoke_run { smoke_run = NR }
+  END { exit(!(npm_pin && smoke_run && npm_pin < smoke_run)) }
+' <<<"$post_publish_job"; then
+  pass "post-publish Jetson smoke installs npm@11.21.0 before smoke-tegra-node-package.sh"
+else
+  fail "post-publish Jetson smoke must install npm@11.21.0 before smoke-tegra-node-package.sh"
 fi
 
 if [ "${JETSON_TEGRA_CI_FIXTURE:-0}" != "1" ]; then

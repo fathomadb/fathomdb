@@ -866,7 +866,7 @@ def main() -> int:
         "verify-rust-doctests": 1,
         "build-linux-test-artifacts": 1,
         "verify-python": 1,
-        "verify-ts": 1,
+        "verify-ts": 2,
         "verify-heavy-slices": 1,
         "inspector-browser-smoke": 1,
         "rust-workspace-race-report": 1,

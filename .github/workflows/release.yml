@@ -398,7 +398,7 @@ jobs:
           python-version: "3.11"
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          node-version: "25.9.0"
+          node-version: "26.13.1"
           package-manager-cache: false
       - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # stable
         with:
@@ -791,7 +791,7 @@ jobs:
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         if: ${{ matrix.label != 'linux-arm64-gnu' }}
         with:
-          node-version: "25.9.0"
+          node-version: "26.13.1"
       - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # stable
         if: ${{ matrix.label != 'linux-arm64-gnu' }}
         with:
@@ -1200,7 +1200,7 @@ jobs:
           python-version: "3.11"
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          node-version: "25.9.0"
+          node-version: "26.13.1"
           package-manager-cache: false
       - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # stable
         with:
@@ -1642,8 +1642,10 @@ jobs:
           ref: ${{ env.RELEASE_CHECKOUT_REF }}
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          node-version: "25.9.0"
+          node-version: "26.13.1"
           registry-url: "https://registry.npmjs.org"
+      - name: Pin npm CLI for OIDC publishing
+        run: npm install --global npm@11.21.0
       # Stage the compiled binary into the platform package directory; its
       # package.json (os/cpu/libc + main) is committed, the .node is not.
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -1653,10 +1655,9 @@ jobs:
       - name: List staged platform package
         working-directory: src/ts/npm/linux-x64-gnu
         run: ls -la
-      # npm OIDC trusted publishing needs npm >= 11.5.1; the exact Node
-      # 25.9.0 toolchain supplies npm 11.12.1 for the publisher. --access
-      # --access public keeps the platform package public; --provenance attests
-      # the build. Idempotent no-op
+      # npm OIDC trusted publishing needs npm >= 11.5.1; each publish job pins
+      # npm@11.21.0 explicitly on Node 26.13.1. --access public keeps the
+      # platform package public; --provenance attests the build. Idempotent no-op
       # if this version is already on the registry.
       - name: Publish fathomdb-linux-x64-gnu
         working-directory: src/ts/npm/linux-x64-gnu
@@ -1687,8 +1688,10 @@ jobs:
           ref: ${{ env.RELEASE_CHECKOUT_REF }}
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          node-version: "25.9.0"
+          node-version: "26.13.1"
           registry-url: "https://registry.npmjs.org"
+      - name: Pin npm CLI for OIDC publishing
+        run: npm install --global npm@11.21.0
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: napi-linux-arm64-gnu
@@ -1725,8 +1728,10 @@ jobs:
           ref: ${{ env.RELEASE_CHECKOUT_REF }}
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          node-version: "25.9.0"
+          node-version: "26.13.1"
           registry-url: "https://registry.npmjs.org"
+      - name: Pin npm CLI for OIDC publishing
+        run: npm install --global npm@11.21.0
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: napi-darwin-x64
@@ -1755,8 +1760,10 @@ jobs:
           ref: ${{ env.RELEASE_CHECKOUT_REF }}
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          node-version: "25.9.0"
+          node-version: "26.13.1"
           registry-url: "https://registry.npmjs.org"
+      - name: Pin npm CLI for OIDC publishing
+        run: npm install --global npm@11.21.0
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: napi-darwin-arm64
@@ -1785,8 +1792,13 @@ jobs:
           ref: ${{ env.RELEASE_CHECKOUT_REF }}
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          node-version: "25.9.0"
+          node-version: "26.13.1"
           registry-url: "https://registry.npmjs.org"
+      - name: Pin npm CLI for OIDC publishing
+        shell: bash
+        run: |
+          npm install --global npm@11.21.0
+          npm --version | tr -d '\r' | grep -Fx '11.21.0'
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: napi-win32-x64-msvc
@@ -1829,8 +1841,10 @@ jobs:
           ref: ${{ env.RELEASE_CHECKOUT_REF }}
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          node-version: "25.9.0"
+          node-version: "26.13.1"
           registry-url: "https://registry.npmjs.org"
+      - name: Pin npm CLI for OIDC publishing
+        run: npm install --global npm@11.21.0
       - name: Install + build TypeScript
         run: |
           npm ci
@@ -1912,7 +1926,7 @@ jobs:
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         if: matrix.smoke == 'npm-package'
         with:
-          node-version: "25.9.0"
+          node-version: "26.13.1"
       - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # stable
         if: matrix.smoke == 'crates-cli' || matrix.smoke == 'crates-sdk' || matrix.smoke == 'crates-mcp'
         with:
@@ -1941,7 +1955,7 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          node-version: "25.9.0"
+          node-version: "26.13.1"
       - name: Resolve tag version
         id: ver
         run: |
@@ -1967,7 +1981,7 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          node-version: "25.9.0"
+          node-version: "26.13.1"
       - id: ver
         run: echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
       - run: bash scripts/release/smoke/smoke-pypi-wheel.sh "${{ steps.ver.outputs.version }}"
@@ -1987,7 +2001,7 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          node-version: "25.9.0"
+          node-version: "26.13.1"
       - id: ver
         run: echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
       - run: bash scripts/release/smoke/smoke-pypi-wheel.sh "${{ steps.ver.outputs.version }}"
@@ -2007,7 +2021,7 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          node-version: "25.9.0"
+          node-version: "26.13.1"
       - id: ver
         shell: pwsh
         run: '"version=$($env:RELEASE_TAG.Substring(1))" | Out-File -FilePath $env:GITHUB_OUTPUT -Append'
@@ -2065,7 +2079,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          node-version: "25.9.0"
+          node-version: "26.13.1"
           package-manager-cache: false
       - name: Install npm CLI with OIDC dist-tag support
         run: npm install --global npm@11.21.0

@@ -67,8 +67,8 @@ TEGRA_POOL_FEATURE = "tegra-pool"
 # References to either approved Tegra-only feature set.
 TEGRA_FEATURE_SET_REF = re.compile(r"CUDA_(?:\w*FEATURES_TEGRA|TEGRA_NAPI_FEATURES)\b")
 CUDA_RERANK_NAPI_FEATURES = "embed-cuda,rerank-cuda"
-CUDA_TEGRA_NAPI_NODE_VERSION = "25.9.0"
-CUDA_TEGRA_NAPI_NPM_VERSION = "11.12.1"
+CUDA_TEGRA_NAPI_NODE_VERSION = "26.13.1"
+CUDA_TEGRA_NAPI_NPM_VERSION = "11.21.0"
 TEGRA_NAPI_PACKAGE_NAME = "fathomdb-linux-arm64-gnu-tegra"
 TEGRA_NAPI_TRIPLE = "linux-arm64-gnu"
 RUNNER_LABELS = ("self-hosted", "Linux", "X64", "gpu", "cuda-12")
@@ -804,7 +804,7 @@ def main() -> None:
     contract = read_text(CUDA_CONTRACT)
     require_fragment(
         contract,
-        "export CUDA_DRIVERLESS_NODE_IMAGE='node:25-trixie-slim'",
+        "export CUDA_DRIVERLESS_NODE_IMAGE='node:26-trixie-slim'",
         "CUDA driverless N-API smoke glibc baseline",
     )
     require_fragment(

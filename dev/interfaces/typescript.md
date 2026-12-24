@@ -26,6 +26,13 @@ owned by [`dev/interfaces/contracts/`](README.md):
 
 ## 1. Packaging, default embedder & build-boundary posture
 
+- **Supported Node.js LTS window & npm pin:** `src/ts/package.json` declares
+  `engines.node = ">=24 <25 || >=26 <27"` (Node `24 LTS` and Node `26 LTS`,
+  retiring odd-numbered EOL Node `25` and excluding Node `22`) and
+  `packageManager = "npm@11.21.0"`. Platform-specific optional packages under
+  `src/ts/npm/*/` and `src/ts/npm-tegra/linux-arm64-gnu-tegra/` carry no
+  `engines.node` field; the thin root `fathomdb` package is the sole runtime
+  constraint authority.
 - **Built-in embedder compiled in:** Released Node.js platform packages
   (`fathomdb-<platform>`) are compiled with `default-embedder`; the ordinary CPU build does not enable
   `default-reranker`. CE requires a CE-enabled compiled profile (CUDA reranking

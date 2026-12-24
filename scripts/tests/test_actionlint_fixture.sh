@@ -261,40 +261,52 @@ if [ "$CRATES_OIDC_FAILED" -eq 0 ]; then
 fi
 
 # Development CI and release publication each keep their exact Node pin.
-# The publisher still chooses Node's bundled npm.
+# Release publish and promote jobs pin npm@11.21.0 explicitly.
 NODE_PIN_FAILED=0
 setup_node_total=0
-# 0.8.34 Slice 56 splits `verify` into parallel `verify-*` jobs and consolidates
-# Node 26.13.1 usage to 8 CI steps (`verify-fast`, `build-linux-test-artifacts`,
-# `verify-python`, `verify-ts`, `inspector-browser-smoke`,
-# `default-embedder-tests`, `native-artifact-runtime-validation`, `markdownlint`),
-# alongside 15 pinned setup-node steps in release.yml for a cross-workflow total
-# of 23. The wrong-order control below re-enters this same assertion, so these
-# constants deliberately govern both its primary and fixture paths.
+# 0.8.39 Slice 52: CI uses Node 26.13.1 across 7 single-node steps (`verify-fast`,
+# `build-linux-test-artifacts`, `verify-python`, `inspector-browser-smoke`,
+# `default-embedder-tests`, `native-artifact-runtime-validation`, `markdownlint`)
+# plus 1 `verify-ts` 2-row Node LTS matrix step (`["24.19.0", "26.13.1"]`), for
+# 8 CI setup-node steps alongside 15 Node 26.13.1 setup-node steps in release.yml
+# (cross-workflow total of 23). The wrong-order control below re-enters this same
+# assertion, so these constants deliberately govern both its primary and fixture paths.
 EXPECTED_CI_SETUP_NODE_COUNT=8
+EXPECTED_CI_LITERAL_NODE_COUNT=7
 EXPECTED_RELEASE_SETUP_NODE_COUNT=15
 EXPECTED_SETUP_NODE_TOTAL=23
 for workflow in "$CI_YML" "$RELEASE_YML"; do
   setup_node_count="$(grep -c 'uses: actions/setup-node@' "$workflow" || true)"
+  setup_node_total=$((setup_node_total + setup_node_count))
   case "$workflow" in
     "$CI_YML")
-      expected_setup_node_count=$EXPECTED_CI_SETUP_NODE_COUNT
-      expected_node_version=26.13.1
+      node_pin_count="$(grep -Fc 'node-version: "26.13.1"' "$workflow" || true)"
+      matrix_pin_count="$(grep -Fc 'node-version: "${{ matrix.node }}"' "$workflow" || true)"
+      if [ "$setup_node_count" -ne "$EXPECTED_CI_SETUP_NODE_COUNT" ] \
+        || [ "$node_pin_count" -ne "$EXPECTED_CI_LITERAL_NODE_COUNT" ] \
+        || [ "$matrix_pin_count" -ne 1 ]; then
+        printf 'FAIL  %s must have %s setup-node steps (%s literal Node 26.13.1 + 1 matrix step; got setup-node=%s, literal=%s, matrix=%s)\n' \
+          "$workflow" "$EXPECTED_CI_SETUP_NODE_COUNT" "$EXPECTED_CI_LITERAL_NODE_COUNT" \
+          "$setup_node_count" "$node_pin_count" "$matrix_pin_count" >&2
+        NODE_PIN_FAILED=$((NODE_PIN_FAILED + 1))
+      fi
+      if ! grep -Fq 'node: ["24.19.0", "26.13.1"]' "$workflow"; then
+        printf 'FAIL  %s verify-ts matrix must cover both Node 24.19.0 and 26.13.1\n' "$workflow" >&2
+        NODE_PIN_FAILED=$((NODE_PIN_FAILED + 1))
+      fi
       ;;
     "$RELEASE_YML")
-      expected_setup_node_count=$EXPECTED_RELEASE_SETUP_NODE_COUNT
-      expected_node_version=25.9.0
+      node_pin_count="$(grep -Fc 'node-version: "26.13.1"' "$workflow" || true)"
+      if [ "$setup_node_count" -ne "$EXPECTED_RELEASE_SETUP_NODE_COUNT" ] \
+        || [ "$setup_node_count" -ne "$node_pin_count" ]; then
+        printf 'FAIL  %s must have exactly %s setup-node steps, each pinned to Node 26.13.1 (setup-node=%s, pins=%s)\n' \
+          "$workflow" "$EXPECTED_RELEASE_SETUP_NODE_COUNT" "$setup_node_count" "$node_pin_count" >&2
+        NODE_PIN_FAILED=$((NODE_PIN_FAILED + 1))
+      fi
       ;;
   esac
-  node_pin_count="$(grep -Fc "node-version: \"$expected_node_version\"" "$workflow" || true)"
-  setup_node_total=$((setup_node_total + setup_node_count))
-  if [ "$setup_node_count" -ne "$expected_setup_node_count" ] || [ "$setup_node_count" -ne "$node_pin_count" ]; then
-    printf 'FAIL  %s must have exactly %s setup-node steps, each pinned to Node %s (setup-node=%s, pins=%s)\n' \
-      "$workflow" "$expected_setup_node_count" "$expected_node_version" "$setup_node_count" "$node_pin_count" >&2
-    NODE_PIN_FAILED=$((NODE_PIN_FAILED + 1))
-  fi
-  if grep -Fq 'node-version: "22"' "$workflow"; then
-    printf 'FAIL  %s still pins Node 22\n' "$workflow" >&2
+  if grep -Eq 'node-version: "(22|25)([^0-9]|$|\.)' "$workflow"; then
+    printf 'FAIL  %s still pins retired Node 22 or Node 25\n' "$workflow" >&2
     NODE_PIN_FAILED=$((NODE_PIN_FAILED + 1))
   fi
 done
@@ -304,7 +316,7 @@ if [ "$setup_node_total" -ne "$EXPECTED_SETUP_NODE_TOTAL" ]; then
   NODE_PIN_FAILED=$((NODE_PIN_FAILED + 1))
 fi
 if [ "$NODE_PIN_FAILED" -eq 0 ]; then
-  printf 'PASS  CI pins Node 26.13.1 and release pins Node 25.9.0 for every setup-node step\n'
+  printf 'PASS  CI pins Node 26.13.1 (plus verify-ts 24.19.0/26.13.1 matrix) and release pins Node 26.13.1 for every setup-node step\n'
 fi
 pinned_node_version=""
 if [ -f "$NODE_VERSION_FILE" ]; then
@@ -314,16 +326,25 @@ if [ "$pinned_node_version" != "26.13.1" ]; then
   printf 'FAIL  .nvmrc must pin local Node to 26.13.1\n' >&2
   NODE_PIN_FAILED=$((NODE_PIN_FAILED + 1))
 fi
-if ! grep -Eq 'Node(\.js)?[^[:cntrl:]]*25[^[:cntrl:]]*26' "$TS_README" || ! grep -Fq '25.9.0' "$TS_README" || grep -Fq '24.19.0' "$TS_README"; then
-  printf 'FAIL  TypeScript README must declare Node 25/26 and the held 25.9.0 producer\n' >&2
+TS_PACKAGE_JSON="$REPO_ROOT/src/ts/package.json"
+if ! grep -Fq '"node": ">=24 <25 || >=26 <27"' "$TS_PACKAGE_JSON" \
+  || ! grep -Fq '"packageManager": "npm@11.21.0"' "$TS_PACKAGE_JSON"; then
+  printf 'FAIL  src/ts/package.json must declare engines.node ">=24 <25 || >=26 <27" and packageManager "npm@11.21.0"\n' >&2
   NODE_PIN_FAILED=$((NODE_PIN_FAILED + 1))
 fi
-if ! grep -Eq 'Node(\.js)?[^[:cntrl:]]*25[^[:cntrl:]]*26' "$TS_INSTALL_DOC" || ! grep -Fq '25.9.0' "$TS_INSTALL_DOC" || grep -Fq '24.19.0' "$TS_INSTALL_DOC"; then
-  printf 'FAIL  TypeScript install doc must declare Node25/26 and the held 25.9.0 producer\n' >&2
+# Public docs (src/ts/README.md, docs/install/typescript.md) stay on the
+# 0.8.38 publication hold until Slice 60; verify they remain present and
+# reference the 26.13.1 consumer baseline without breaking check-public-doc-truth.
+if [ ! -f "$TS_README" ] || ! grep -Fq '26.13.1' "$TS_README"; then
+  printf 'FAIL  TypeScript README must exist and reference Node 26.13.1\n' >&2
+  NODE_PIN_FAILED=$((NODE_PIN_FAILED + 1))
+fi
+if [ ! -f "$TS_INSTALL_DOC" ] || ! grep -Fq '26.13.1' "$TS_INSTALL_DOC"; then
+  printf 'FAIL  TypeScript install doc must exist and reference Node 26.13.1\n' >&2
   NODE_PIN_FAILED=$((NODE_PIN_FAILED + 1))
 fi
 if [ "$NODE_PIN_FAILED" -eq 0 ]; then
-  printf 'PASS  local Node pin and documented release support match their respective runtimes\n'
+  printf 'PASS  local Node pin, src/ts manifest contract, and TypeScript docs align\n'
 fi
 
 # Prove the step-order assertion is non-vacuous. This deliberately moves T1's

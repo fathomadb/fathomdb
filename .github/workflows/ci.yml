@@ -973,6 +973,10 @@ jobs:
       )
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["24.19.0", "26.13.1"]
     env:
       RUSTC_WRAPPER: sccache
       CARGO_INCREMENTAL: "0"
@@ -991,7 +995,7 @@ jobs:
           echo "AGENT_LOG_DIR=$AGENT_LOG_DIR" >> "$GITHUB_ENV"
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          node-version: "26.13.1"
+          node-version: "${{ matrix.node }}"
           cache: npm
           cache-dependency-path: src/ts/package-lock.json
       - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # stable
@@ -1066,7 +1070,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: fathomdb-agent-spill-logs-ts-${{ github.run_id }}-${{ github.run_attempt }}
+          name: fathomdb-agent-spill-logs-ts-${{ matrix.node }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/fathomdb-agent-spill-logs-ts
           if-no-files-found: error
 

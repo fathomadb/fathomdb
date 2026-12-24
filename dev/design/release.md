@@ -304,7 +304,7 @@ runs the legacy and immutable integrity checks.
 The release jobs wait for exact registry versions before installing packages.
 After all required smokes and co-tagging pass, the normal publication workflow
 uses the same [promotion helper](../../scripts/release/promote-npm-latest.py)
-as the recovery workflow. The hosted jobs install npm 11.21.0 on Node 25.9.0
+as the recovery workflow. The hosted jobs install npm 11.21.0 on Node 26.13.1
 and present their own workflow identities. Only the main exact
 `fathomdb@VERSION` moves to `latest`. The optional platform packages stay
 on `next` and resolve by version. A monotonic 60-second readback budget allows

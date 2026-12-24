@@ -86,7 +86,7 @@ cp "$WRAPPER" "$REPO_ROOT/scripts/release/"{cuda-artifact-contract,glibc-floor-c
   "$tegra_fixture/scripts/release/"
 mkdir -p "$tegra_ts/npm-tegra"
 cp -R "$TEGRA_PACKAGE_DIR" "$tegra_ts/npm-tegra/"
-printf '{"version":"0.8.29","packageManager": "npm@11.20.0"}\n' >"$tegra_ts/package.json"
+printf '{"version":"0.8.29","packageManager": "npm@11.21.0"}\n' >"$tegra_ts/package.json"
 touch "$tegra_ts/node_modules/"{typescript,@napi-rs/cli}/package.json \
   "$tegra_cuda/libcudart.so" "$tegra_cuda/libcuda.so.1"
 cat >>"$tegra_fixture/scripts/release/cuda-artifact-contract.sh" <<'STUB_CONTRACT'
@@ -133,9 +133,9 @@ check_tegra_role() {
   fi
 }
 
-check_tegra_role v25.9.0 11.12.1 0 'assertions passed; --assert-only'
-check_tegra_role v26.13.1 11.12.1 1 'node does not match the release contract (v25.9.0): v26.13.1'
-check_tegra_role v25.9.0 11.20.0 1 'npm does not match the release contract (11.12.1): 11.20.0'
+check_tegra_role v26.13.1 11.21.0 0 'assertions passed; --assert-only'
+check_tegra_role v24.19.0 11.21.0 1 'node does not match the release contract (v26.13.1): v24.19.0'
+check_tegra_role v26.13.1 12.2.0 1 'npm does not match the release contract (11.21.0): 12.2.0'
 
 # --- No publication command, anywhere in the wrapper ------------------------
 if [ -f "$WRAPPER" ]; then

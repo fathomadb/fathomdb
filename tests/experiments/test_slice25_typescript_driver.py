@@ -23,13 +23,15 @@ def _node_supported() -> Path | None:
     return (
         node
         if version.returncode == 0
-        and (version.stdout.startswith("v25.") or version.stdout.startswith("v26."))
+        and (version.stdout.startswith("v24.") or version.stdout.startswith("v26."))
         else None
     )
 
 
 NODE = _node_supported()
-pytestmark = pytest.mark.skipif(NODE is None, reason="Node >=25 <27 is required")
+pytestmark = pytest.mark.skipif(
+    NODE is None, reason="Node >=24 <25 || >=26 <27 is required"
+)
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "experiments/sdk_drivers/typescript_driver.mjs"
 

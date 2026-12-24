@@ -133,7 +133,7 @@ import sys
 
 path = Path(sys.argv[1])
 package = json.loads(path.read_text())
-package["packageManager"] = "npm@11.20.0"
+package["packageManager"] = "npm@11.21.0"
 path.write_text(json.dumps(package))
 PY_ROLE
 expect_pass "$ROLE_FIXTURE" 'Tegra release pins are independent of the development npm manifest'
@@ -635,10 +635,10 @@ import sys
 
 path = Path(sys.argv[1])
 text = path.read_text()
-needle = "export CUDA_DRIVERLESS_NODE_IMAGE='node:25-trixie-slim'"
+needle = "export CUDA_DRIVERLESS_NODE_IMAGE='node:26-trixie-slim'"
 if needle not in text:
     raise SystemExit("CUDA driverless Node image does not provide the required glibc baseline")
-path.write_text(text.replace(needle, "export CUDA_DRIVERLESS_NODE_IMAGE='node:25-bookworm-slim'", 1))
+path.write_text(text.replace(needle, "export CUDA_DRIVERLESS_NODE_IMAGE='node:26-bookworm-slim'", 1))
 PY
 expect_fail "$FIXTURE" 'rejects a CUDA driverless N-API smoke image below the host artifact glibc baseline'
 
@@ -1357,10 +1357,10 @@ mutate_tegra_napi scripts/release/cuda-artifact-contract.sh \
   "export CUDA_TEGRA_NAPI_FEATURES='embed-cuda,rerank-cuda'" \
   'rejects a Tegra N-API tuple without tegra-pool'
 mutate_tegra_napi scripts/release/cuda-artifact-contract.sh \
-  "export CUDA_TEGRA_NAPI_NODE_VERSION='25.9.0'" "export CUDA_TEGRA_NAPI_NODE_VERSION='24.15.0'" \
+  "export CUDA_TEGRA_NAPI_NODE_VERSION='26.13.1'" "export CUDA_TEGRA_NAPI_NODE_VERSION='24.15.0'" \
   'rejects a contract that moves the Tegra N-API Node pin'
 mutate_tegra_napi scripts/release/cuda-artifact-contract.sh \
-  "export CUDA_TEGRA_NAPI_NPM_VERSION='11.12.1'" "export CUDA_TEGRA_NAPI_NPM_VERSION='12.2.0'" \
+  "export CUDA_TEGRA_NAPI_NPM_VERSION='11.21.0'" "export CUDA_TEGRA_NAPI_NPM_VERSION='12.2.0'" \
   'rejects a contract that moves the Tegra N-API npm pin'
 mutate_tegra_napi scripts/release/cuda-artifact-contract.sh \
   'export CUDA_TEGRA_NAPI_RUST_VERSION="$CUDA_RUST_VERSION"' "export CUDA_TEGRA_NAPI_RUST_VERSION='1.94.0'" \

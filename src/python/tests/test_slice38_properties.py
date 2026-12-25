@@ -38,6 +38,7 @@ from fathomdb import (
     ProjectionRole,
     ProjectionSpec,
     PropertyPredicate,
+    PropertyPredicateExpr,
     ReadContextV1,
     SearchFilter,
     graph,
@@ -504,7 +505,7 @@ def test_slice38_property_predicates_entity_class_and_vector_kinds(db_path: str)
         assert "custom:memory" not in reapply.vector_unsupported_kinds
 
         # Eq / Ne / Lt / Lte / Gt / Gte on declared node Filterable properties
-        def hit_ids(preds: list[PropertyPredicate]) -> set[str]:
+        def hit_ids(preds: list[PropertyPredicateExpr]) -> set[str]:
             sf = SearchFilter(property_predicates=preds)
             return {h.id.value for h in engine.search_text_only("shared search needle", filter=sf).results}
 

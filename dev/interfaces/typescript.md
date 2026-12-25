@@ -103,7 +103,7 @@ owned by [`dev/interfaces/contracts/`](README.md):
     helpers excluded from Rust SDK).
   - Package-level helpers: `rerank`, `packContext`, `encodeRoundBody`,
     `decodeRoundBody`, `contextItemFromHit`, `packEvidence`,
-    `mapCeWinnerToEvidence`, `releaseModels`.
+    `mapCeWinnerToEvidence`, `releaseModels`, `histogramPercentileUpperUs`.
 
 ## 3. TypeScript error hierarchy (`50` shared classes + panic)
 
@@ -248,8 +248,12 @@ error classes unchanged:
   Rust and Python. `Engine.status()` stays SQLite-lock-free (`lstat("-wal")`
   only); `Engine.metricsSnapshot()` composes `status()` with lock-free
   counters, 24-bucket `HistogramSnapshot` distributions (`buckets: number[]`,
-  length `24`), `D01`-redacted storage/projection/erasure gauges, and cached
-  model/GPU/`tegra-pool` gauges.
+  length `24`) with pure quantile helper
+  `histogramPercentileUpperUs(snapshot: HistogramSnapshot, p: number): number | null`
+  (`p` in `0.0..=1.0`, returning `null` on empty/malformed histograms or
+  out-of-range/non-finite `p`, and `Math.max(snapshot.maxUs, 134_217_728)` on
+  overflow bucket `23`), `D01`-redacted storage/projection/erasure gauges, and
+  cached model/GPU/`tegra-pool` gauges.
 - **Opt-in `QueryTrace.timingsMs` & `graphFrontier`:** `QueryTrace` exposes
   optional `timingsMs?: QueryTimings` and `graphFrontier?: GraphFrontierStats`
   strictly when explained/profiled/sampled.

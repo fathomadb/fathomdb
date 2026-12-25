@@ -287,6 +287,156 @@ async function verifyDay2Ops(engine, Engine, read, IncompatibleSchemaVersionErro
   }
 }
 
+async function verify0839WriteValidation(engine, WriteValidationError) {
+  await assert.rejects(
+    () => engine.write([]),
+    (error) =>
+      error instanceof WriteValidationError &&
+      error.field === "batch" &&
+      error.reason === "empty_batch" &&
+      error.category === "caller" &&
+      error.isRetryable() === false,
+  );
+}
+
+async function verify0839F3AndGraph(engine, graph, seed) {
+  const rootId = "registry-smoke:graph-root";
+  const neighborCount = 55;
+  if (seed) {
+    await engine.configureProjections([
+      { name: "tag", roles: ["filterable"], entityClass: "node", fts: false, vector: false },
+      { name: "n", roles: ["filterable"], entityClass: "node", fts: false, vector: false },
+    ]);
+    const writes = [
+      {
+        kind: "doc",
+        body: "f3-smoke-needle tag match",
+        sourceId: "smoke:npm-package",
+        logicalId: "registry-smoke:f3-tag",
+        properties: { tag: "a", n: 0 },
+      },
+      {
+        kind: "doc",
+        body: "f3-smoke-needle int match",
+        sourceId: "smoke:npm-package",
+        logicalId: "registry-smoke:f3-num",
+        properties: { tag: "b", n: 1 },
+      },
+      {
+        kind: "doc",
+        body: "f3-smoke-needle non-match",
+        sourceId: "smoke:npm-package",
+        logicalId: "registry-smoke:f3-miss",
+        properties: { tag: "c", n: 2 },
+      },
+      {
+        kind: "doc",
+        body: "graph pagination smoke root",
+        sourceId: "smoke:npm-package",
+        logicalId: rootId,
+      },
+    ];
+    for (let idx = 0; idx < neighborCount; idx += 1) {
+      const padded = String(idx).padStart(3, "0");
+      const nbrId = `registry-smoke:nbr-${padded}`;
+      writes.push({
+        kind: "doc",
+        body: `graph pagination neighbor ${idx}`,
+        sourceId: "smoke:npm-package",
+        logicalId: nbrId,
+      });
+      writes.push({
+        edge: {
+          kind: "rel",
+          from: rootId,
+          to: nbrId,
+          sourceId: "smoke:npm-package",
+          logicalId: `registry-smoke:e-${padded}`,
+        },
+      });
+    }
+    await engine.write(writes);
+  }
+
+  const f3Res = await engine.searchTextOnly("f3-smoke-needle", {
+    filter: {
+      propertyPredicates: [
+        {
+          op: "or",
+          predicates: [
+            { key: "tag", op: "in", values: ["a"] },
+            { key: "n", op: "eq", value: 1 },
+          ],
+        },
+      ],
+    },
+  });
+  const gotF3 = [...new Set(f3Res.results.map((hit) => hit.id.value))].sort();
+  assert.deepEqual(gotF3, ["registry-smoke:f3-num", "registry-smoke:f3-tag"]);
+
+  const nbrIds = [];
+  let cursor;
+  let nbrPages = 0;
+  while (true) {
+    const page = await graph.neighbors(
+      engine,
+      rootId,
+      1,
+      "outgoing",
+      undefined,
+      cursor === undefined ? { limit: 50 } : { limit: 50, cursor },
+    );
+    nbrPages += 1;
+    for (const node of page.nodes) {
+      nbrIds.push(node.logicalId);
+    }
+    if (page.complete) {
+      assert.equal(page.truncationReason, null);
+      assert.equal(page.nextCursor, null);
+      break;
+    }
+    assert.equal(page.truncationReason, "result_limit");
+    assert.ok(typeof page.nextCursor === "string" && page.nextCursor.startsWith("fdbgc1."));
+    cursor = page.nextCursor;
+  }
+  assert.equal(nbrPages, 2, "55 neighbors at limit=50 must take 2 pages");
+  assert.equal(nbrIds.length, neighborCount);
+
+  const makeExpandReq = (expandCursor) => ({
+    schemaVersion: 1,
+    seed: {
+      schemaVersion: 1,
+      type: "explicit",
+      logicalIds: [{ space: "logical", value: rootId }],
+    },
+    direction: "outgoing",
+    edgeKinds: [],
+    targetKinds: [],
+    context: {
+      schemaVersion: 1,
+      type: "current",
+      context: { schemaVersion: 1, view: {}, eligibility: {} },
+    },
+    maxDepth: 1,
+    resultLimit: 50,
+    maxWorkUnits: "1000",
+    includeExplanation: false,
+    ...(expandCursor === undefined ? {} : { cursor: expandCursor }),
+  });
+
+  const page1 = await graph.expand(engine, makeExpandReq(undefined));
+  assert.equal(page1.schemaVersion, 2);
+  assert.equal(page1.complete, false);
+  assert.equal(page1.truncationReason, "result_limit");
+  assert.ok(typeof page1.nextCursor === "string" && page1.nextCursor.startsWith("fdbgc1."));
+  const page2 = await graph.expand(engine, makeExpandReq(page1.nextCursor));
+  assert.equal(page2.schemaVersion, 2);
+  assert.equal(page2.complete, true);
+  assert.equal(page2.truncationReason, null);
+  assert.equal(page2.nextCursor, null);
+  assert.equal(page1.targets.length + page2.targets.length, neighborCount);
+}
+
 async function main() {
   if (!["inspect", "write", "reopen"].includes(phase) || !work
       || !versionFormat.test(expectedVersion ?? "")) {
@@ -303,18 +453,50 @@ async function main() {
     DependencyTraceError,
     Engine,
     IncompatibleSchemaVersionError,
+    WriteValidationError,
+    graph,
+    histogramPercentileUpperUs,
     read,
   } = await import(pathToFileURL(resolved).href);
   const engine = await Engine.open(store, { useDefaultEmbedder: false });
   try {
     assert.ok(mainRequire.cache[nativePath], `the expected native module was not loaded: ${nativePath}`);
+    if (phase === "reopen") {
+      const reopenMetrics = await engine.metricsSnapshot();
+      assert.equal(reopenMetrics.writeCommit.buckets.length, 24);
+      assert.equal(reopenMetrics.storageGaugesAvailable, true);
+      assert.equal(histogramPercentileUpperUs(reopenMetrics.writeCommit, 0.5), null);
+    }
+    await verify0839WriteValidation(engine, WriteValidationError);
     if (phase === "write") {
       await writeAndVerifyTrace(engine, DependencyTraceError);
     }
     const found = await read.get(engine, "source");
     assert.equal(found?.body, sourceBody, "persisted body is absent or wrong");
     assert.equal(await read.get(engine, "registry-smoke:missing"), null);
+    await verify0839F3AndGraph(engine, graph, phase === "write");
+    const cat = await read.catalog(engine);
+    assert.equal(cat.schemaVersion, 1);
+    assert.equal(cat.dbSchemaVersion, 41);
+    assert.equal(cat.exact, true);
+    if (phase === "write") {
+      const writeMetrics = await engine.metricsSnapshot();
+      assert.equal(writeMetrics.writeCommit.buckets.length, 24);
+      assert.equal(writeMetrics.storageGaugesAvailable, true);
+      assert.equal(typeof histogramPercentileUpperUs(writeMetrics.writeCommit, 0.5), "number");
+      assert.equal(histogramPercentileUpperUs(writeMetrics.writeCommit, Number.NaN), null);
+    }
     if (phase === "reopen") {
+      const ro = await Engine.openReadonly(store, { useDefaultEmbedder: false });
+      try {
+        assert.equal(ro.isReadonly, true);
+        assert.equal((await read.get(ro, "source"))?.body, sourceBody);
+        const roCat = await read.catalog(ro);
+        assert.equal(roCat.dbSchemaVersion, 41);
+        assert.equal(roCat.namespaceCounts.nodes, cat.namespaceCounts.nodes);
+      } finally {
+        await ro.close();
+      }
       await verifyDay2Ops(engine, Engine, read, IncompatibleSchemaVersionError);
     }
   } finally {

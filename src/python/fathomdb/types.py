@@ -5,6 +5,7 @@ Field names owned by `dev/interfaces/python.md` § Caller-visible data shapes.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Generic, Literal, TypeVar, TypedDict, TypeGuard, Union
@@ -2277,6 +2278,10 @@ class CounterSnapshot:
     errors_by_code: dict[str, int] = field(default_factory=dict)
 
 
+_LATENCY_HISTOGRAM_BUCKETS = 24
+_HISTOGRAM_OVERFLOW_FLOOR_US = 32 << (_LATENCY_HISTOGRAM_BUCKETS - 2)  # 134_217_728
+
+
 @dataclass(frozen=True)
 class HistogramSnapshot:
     """Fixed 24-bucket power-of-2 microsecond latency histogram (`ADR-0.8.39 #110`)."""
@@ -2285,6 +2290,38 @@ class HistogramSnapshot:
     sum_us: int = 0
     max_us: int = 0
     buckets: tuple[int, ...] = (0,) * 24
+
+    def percentile_upper_us(self, p: float) -> int | None:
+        """Return the exclusive upper bound in microseconds for quantile ``p`` in ``0.0..=1.0``.
+
+        Matches Rust ``fathomdb_engine::telemetry::HistogramSnapshot::percentile_upper_us``.
+        Returns ``None`` when ``count <= 0``, ``buckets`` is malformed (not 24 non-negative
+        counts), or ``p`` is a ``bool``, non-finite, or outside ``0.0..=1.0``.
+        For the overflow bucket (index ``23``), returns ``max(max_us, 134_217_728)``.
+        """
+        if (
+            self.count <= 0
+            or isinstance(p, bool)
+            or len(self.buckets) != _LATENCY_HISTOGRAM_BUCKETS
+        ):
+            return None
+        try:
+            pf = float(p)
+        except OverflowError:
+            return None
+        if not math.isfinite(pf) or pf < 0.0 or pf > 1.0:
+            return None
+        if any(b < 0 for b in self.buckets):
+            return None
+        target = 1 if pf <= 0.0 else min(max(math.ceil(pf * float(self.count)), 1), self.count)
+        cumulative = 0
+        for idx, bucket_count in enumerate(self.buckets):
+            cumulative += bucket_count
+            if cumulative >= target:
+                if idx == _LATENCY_HISTOGRAM_BUCKETS - 1:
+                    return max(self.max_us, _HISTOGRAM_OVERFLOW_FLOOR_US)
+                return 32 << idx
+        return self.max_us
 
 
 @dataclass(frozen=True)

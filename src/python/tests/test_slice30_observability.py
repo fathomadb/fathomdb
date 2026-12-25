@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import sys
 import threading
 from pathlib import Path
 from typing import Any
 
+from hypothesis import given, settings, strategies as st
 import pytest
 
 import fathomdb
@@ -348,6 +350,7 @@ def test_logging_subscriber_drop_on_full_tracks_dropped_events(tmp_path: Path) -
     db = str(tmp_path / "drop-full.sqlite")
     gate = threading.Event()
     entered = threading.Event()
+    done = threading.Event()
     delivered = 0
 
     class BlockingHandler(logging.Handler):
@@ -356,6 +359,7 @@ def test_logging_subscriber_drop_on_full_tracks_dropped_events(tmp_path: Path) -
             entered.set()
             gate.wait(timeout=5.0)
             delivered += 1
+            done.set()
 
     logger = logging.getLogger(f"fathomdb.s30.drop.{tmp_path.name}")
     logger.setLevel(logging.DEBUG)
@@ -375,4 +379,118 @@ def test_logging_subscriber_drop_on_full_tracks_dropped_events(tmp_path: Path) -
         finally:
             gate.set()
             logger.removeHandler(handler)
+    assert done.wait(timeout=5.0), "BlockingHandler must complete emit()"
     assert delivered > 0
+
+
+def test_histogram_snapshot_percentile_upper_us_parity_and_edges(tmp_path: Path) -> None:
+    # Empty histogram returns None for all quantiles in [0.0, 1.0].
+    empty = HistogramSnapshot()
+    for p in (0.0, 0.5, 1.0):
+        assert empty.percentile_upper_us(p) is None
+
+    # Rust telemetry.rs:644-657 parity ([10, 50, 1000] -> b[0]=1, b[1]=1, b[5]=1).
+    rust_buckets = [0] * 24
+    rust_buckets[0] = 1
+    rust_buckets[1] = 1
+    rust_buckets[5] = 1
+    rust_snap = HistogramSnapshot(count=3, sum_us=1060, max_us=1000, buckets=tuple(rust_buckets))
+    assert rust_snap.percentile_upper_us(0.0) == 32
+    assert rust_snap.percentile_upper_us(-0.0) == 32
+    assert rust_snap.percentile_upper_us(0.5) == 64
+    assert rust_snap.percentile_upper_us(1.0) == 1024
+
+    # Out-of-range, non-finite, bool, and huge int p values return None.
+    for bad_p in (-0.1, -0.0001, 1.0001, 1.1, 50.0, 100.0, float("nan"), float("inf"), float("-inf")):
+        assert rust_snap.percentile_upper_us(bad_p) is None
+    assert rust_snap.percentile_upper_us(True) is None
+    assert rust_snap.percentile_upper_us(False) is None
+    assert rust_snap.percentile_upper_us(10**400) is None
+
+    # Exact bucket boundaries 0..=22.
+    for idx in range(23):
+        b = [0] * 24
+        b[idx] = 1
+        start_us = 0 if idx == 0 else (32 << (idx - 1))
+        snap = HistogramSnapshot(count=1, sum_us=start_us, max_us=start_us, buckets=tuple(b))
+        expected = 32 << idx
+        assert snap.percentile_upper_us(0.5) == expected
+        assert snap.percentile_upper_us(1.0) == expected
+    assert (32 << 22) == 134_217_728
+
+    # Overflow bucket 23: floor dominates when max_us < 134_217_728.
+    b_over = (0,) * 23 + (1,)
+    over_floor = HistogramSnapshot(count=1, sum_us=10, max_us=10, buckets=b_over)
+    assert over_floor.percentile_upper_us(0.5) == 134_217_728
+    assert over_floor.percentile_upper_us(1.0) == 134_217_728
+
+    # Overflow bucket 23: max_us dominates when max_us > 134_217_728.
+    over_max = HistogramSnapshot(count=1, sum_us=500_000_000, max_us=500_000_000, buckets=b_over)
+    assert over_max.percentile_upper_us(0.5) == 500_000_000
+    assert over_max.percentile_upper_us(1.0) == 500_000_000
+
+    # Boundary between bucket 22 (134_217_727) and bucket 23 (134_217_728+).
+    b_22_23 = (0,) * 22 + (1, 1)
+    boundary = HistogramSnapshot(count=2, sum_us=334_217_727, max_us=200_000_000, buckets=b_22_23)
+    assert boundary.percentile_upper_us(0.5) == 134_217_728
+    assert boundary.percentile_upper_us(1.0) == 200_000_000
+
+    # Inconsistent synthetic snapshot (sum(buckets) < target) falls back to max_us.
+    inconsistent = HistogramSnapshot(count=5, sum_us=777, max_us=777, buckets=(1,) + (0,) * 23)
+    assert inconsistent.percentile_upper_us(1.0) == 777
+
+    # u64::MAX saturation parity.
+    u64_max = (1 << 64) - 1
+    max_snap = HistogramSnapshot(count=u64_max, sum_us=u64_max, max_us=u64_max, buckets=(0,) * 23 + (u64_max,))
+    assert max_snap.percentile_upper_us(1.0) == u64_max
+
+    # Malformed snapshots return None.
+    assert HistogramSnapshot(count=-1, sum_us=0, max_us=0, buckets=(1,) + (0,) * 23).percentile_upper_us(0.5) is None
+    assert HistogramSnapshot(count=1, sum_us=10, max_us=10, buckets=(1,) + (0,) * 22).percentile_upper_us(0.5) is None
+    assert HistogramSnapshot(count=1, sum_us=10, max_us=10, buckets=(1,) + (0,) * 24).percentile_upper_us(0.5) is None
+    assert HistogramSnapshot(count=1, sum_us=10, max_us=10, buckets=(-1, 2) + (0,) * 22).percentile_upper_us(0.5) is None
+
+    # Live real-DB snapshot monotonicity and bounds.
+    db = str(tmp_path / "hist-live.sqlite")
+    with Engine.open(db, use_default_embedder=False) as engine:
+        engine.write([{"kind": "note", "body": "hist", "source_id": "src:h", "logical_id": "l:h"}])
+        hist = engine.metrics_snapshot().write_commit
+        vals = [hist.percentile_upper_us(p) for p in (0.0, 0.5, 0.99, 1.0)]
+        assert all(isinstance(v, int) for v in vals)
+        int_vals = [v for v in vals if v is not None]
+        assert int_vals == sorted(int_vals)
+        assert int_vals[0] >= 32
+        assert int_vals[-1] <= max(hist.max_us, 134_217_728)
+
+
+@settings(max_examples=120, deadline=None)
+@given(
+    buckets=st.lists(st.integers(min_value=0, max_value=10_000), min_size=24, max_size=24).filter(
+        lambda bs: sum(bs) > 0
+    ),
+    max_us=st.integers(min_value=0, max_value=10**12),
+    p_a=st.floats(min_value=0.0, max_value=1.0, allow_nan=False, allow_infinity=False),
+    p_b=st.floats(min_value=0.0, max_value=1.0, allow_nan=False, allow_infinity=False),
+)
+def test_histogram_snapshot_percentile_upper_us_property(
+    buckets: list[int], max_us: int, p_a: float, p_b: float
+) -> None:
+    p1, p2 = (p_a, p_b) if p_a <= p_b else (p_b, p_a)
+    count = sum(buckets)
+    snap = HistogramSnapshot(count=count, sum_us=max_us, max_us=max_us, buckets=tuple(buckets))
+    q1 = snap.percentile_upper_us(p1)
+    q2 = snap.percentile_upper_us(p2)
+    assert q1 is not None and q2 is not None
+    assert q1 <= q2
+
+    # Reference formula verification.
+    for p, got in ((p1, q1), (p2, q2)):
+        target = 1 if p <= 0.0 else min(max(math.ceil(p * float(count)), 1), count)
+        cum = 0
+        expected = max_us
+        for idx, b in enumerate(buckets):
+            cum += b
+            if cum >= target:
+                expected = max(max_us, 134_217_728) if idx == 23 else (32 << idx)
+                break
+        assert got == expected

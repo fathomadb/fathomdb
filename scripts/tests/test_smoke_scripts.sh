@@ -138,6 +138,12 @@ assert_contains "smoke-pypi-wheel: write carries source_id" "$PY_CONSUMER" \
 assert_contains "smoke-pypi-wheel: exercises Engine.backup" "$PY_CONSUMER" 'engine.backup('
 assert_contains "smoke-pypi-wheel: exercises Engine.compact" "$PY_CONSUMER" 'engine.compact('
 assert_contains "smoke-pypi-wheel: exercises conditional migrate=True" "$PY_CONSUMER" 'migrate_backup_dir='
+assert_contains "smoke-pypi-wheel: exercises metrics_snapshot and percentile_upper_us" "$PY_CONSUMER" 'percentile_upper_us('
+assert_contains "smoke-pypi-wheel: exercises static WriteValidationError + ErrorCategory" "$PY_CONSUMER" 'ErrorCategory.CALLER'
+assert_contains "smoke-pypi-wheel: exercises read.catalog" "$PY_CONSUMER" 'read.catalog('
+assert_contains "smoke-pypi-wheel: exercises F3 PropertyOrGroup/PropertyInPredicate" "$PY_CONSUMER" 'PropertyInPredicate('
+assert_contains "smoke-pypi-wheel: exercises 1F graph.neighbors/graph.expand pagination" "$PY_CONSUMER" 'graph.neighbors('
+assert_contains "smoke-pypi-wheel: exercises Engine.open_readonly" "$PY_CONSUMER" 'Engine.open_readonly('
 
 check_common "$NPM" "smoke-npm-package"
 assert_contains "smoke-npm-package: fresh npm init" "$NPM" 'npm init -y'
@@ -156,6 +162,12 @@ assert_contains "smoke-npm-package: write carries sourceId" "$NODE_CONSUMER" \
 assert_contains "smoke-npm-package: exercises engine.backup" "$NODE_CONSUMER" 'await engine.backup('
 assert_contains "smoke-npm-package: exercises engine.compact" "$NODE_CONSUMER" 'await engine.compact('
 assert_contains "smoke-npm-package: exercises conditional migrateBackupDir" "$NODE_CONSUMER" 'migrateBackupDir'
+assert_contains "smoke-npm-package: exercises metricsSnapshot and histogramPercentileUpperUs" "$NODE_CONSUMER" 'histogramPercentileUpperUs('
+assert_contains "smoke-npm-package: exercises static WriteValidationError + category" "$NODE_CONSUMER" 'error instanceof WriteValidationError'
+assert_contains "smoke-npm-package: exercises read.catalog" "$NODE_CONSUMER" 'read.catalog('
+assert_contains "smoke-npm-package: exercises F3 propertyPredicates in + or" "$NODE_CONSUMER" 'op: "in"'
+assert_contains "smoke-npm-package: exercises 1F graph.neighbors/graph.expand pagination" "$NODE_CONSUMER" 'graph.neighbors('
+assert_contains "smoke-npm-package: exercises Engine.openReadonly" "$NODE_CONSUMER" 'Engine.openReadonly('
 
 # Windows uses PowerShell rather than assuming a Unix shell. Its scripts retain
 # the same registry-pinned open/write/search/close contract as the bash legs.

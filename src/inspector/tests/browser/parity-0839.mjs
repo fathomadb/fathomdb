@@ -256,18 +256,61 @@ test(
         "DOM must never contain raw fdbgc1. cursor tokens",
       );
 
-      // Walk page 1 -> page 2 -> page 3 until complete: true and "Load next page" disappears.
+      // Walk page 1 -> page 2 -> page 3 until complete: true and "Load next page" disappears,
+      // collecting all 6 targets with zero duplicates/misses and asserting zero fdbgc1. on every page.
+      const extractNativeTargets = async () => {
+        const payloads = await page
+          .locator("section.graph-native .graph-native-payload")
+          .allTextContents();
+        return payloads.map((text) => {
+          const parsed = JSON.parse(text);
+          return parsed.title;
+        });
+      };
+
+      const seenTargets = [];
+      const page1Targets = await extractNativeTargets();
+      assert.equal(page1Targets.length, 2, `page 1 expected 2 targets, got ${page1Targets}`);
+      seenTargets.push(...page1Targets);
+
       await nativeSection.getByRole("button", { name: "Load next page", exact: true }).click();
       await until(async () => {
         const text = await page.locator("section.graph-native .native-graph-context").textContent();
         return text && text.includes('"cursor": "g');
       });
-      assert.ok(!(await page.locator("body").textContent()).includes("fdbgc1."));
+      assert.ok(
+        !(await page.locator("body").textContent()).includes("fdbgc1."),
+        "DOM must never contain raw fdbgc1. cursor tokens on page 2",
+      );
+      const page2Targets = await extractNativeTargets();
+      assert.equal(page2Targets.length, 2, `page 2 expected 2 targets, got ${page2Targets}`);
+      seenTargets.push(...page2Targets);
+
       await page.locator("section.graph-native").getByRole("button", { name: "Load next page", exact: true }).click();
       await until(async () =>
         (await page.locator("section.graph-native .graph-pagination").textContent()).includes(
           "Complete: true",
         ),
+      );
+      assert.ok(
+        !(await page.locator("body").textContent()).includes("fdbgc1."),
+        "DOM must never contain raw fdbgc1. cursor tokens on page 3",
+      );
+      const page3Targets = await extractNativeTargets();
+      assert.equal(page3Targets.length, 2, `page 3 expected 2 targets, got ${page3Targets}`);
+      seenTargets.push(...page3Targets);
+      assert.equal(seenTargets.length, 6, "3 pages x 2 targets must total 6 items");
+      assert.deepEqual(
+        [...new Set(seenTargets)].sort(),
+        [
+          "parity-target-1",
+          "parity-target-2",
+          "parity-target-3",
+          "parity-target-4",
+          "parity-target-5",
+          "parity-target-6",
+        ],
+        "exact 6-target union across pages 1..3 with zero duplicates or misses",
       );
       assert.equal(
         await page.locator("section.graph-native").getByRole("button", { name: "Load next page", exact: true }).count(),
@@ -289,6 +332,20 @@ test(
         return txt.includes("parity-target-1") && txt.includes("parity-target-4") && !txt.includes("parity-target-3");
       });
 
+      // Invalid server-refused F3 predicate (ordering op on bool) must render inline feedback
+      // while keeping the existing native graph evidence mounted.
+      await page
+        .getByLabel("Edge predicates (JSON)", { exact: true })
+        .fill('[{"key":"active","op":"gt","value":false}]');
+      await page.getByRole("button", { name: "Run native graph traversal", exact: true }).click();
+      await until(async () =>
+        (await page.locator(".graph-feedback").textContent()).includes("Operation did not complete (invalid_range)"),
+      );
+      assert.ok(
+        (await page.locator("section.graph-native .graph-native-payload").count()) > 0,
+        "invalid predicate refusal must keep existing native graph evidence mounted",
+      );
+
       // D01 scope-switch cursor rejection via UI + API.
       await page.getByLabel("Edge predicates (JSON)", { exact: true }).fill("");
       await page.getByLabel("Target predicates (JSON)", { exact: true }).fill("");
@@ -302,12 +359,17 @@ test(
       assert.equal(betaMetrics.scope.engine_scope, "beta");
       assert.equal(betaMetrics.scope.storage_gauges_available, false);
 
-      // Clicking "Load next page" must show clear inline expiry feedback without destroying graph view.
+      // Clicking "Load next page" must show clear inline expiry feedback without destroying graph view
+      // or wiping the previously rendered native evidence payloads.
       await page.locator("section.graph-native").getByRole("button", { name: "Load next page", exact: true }).click();
       await until(async () =>
         (await page.locator(".graph-feedback").textContent()).includes("Graph cursor expired or invalidated"),
       );
       await page.getByRole("heading", { name: "Stored directed graph", exact: true }).waitFor();
+      assert.ok(
+        (await page.locator("section.graph-native .graph-native-payload").count()) > 0,
+        "cursor expiry must preserve existing native graph evidence payloads",
+      );
       assert.equal(
         await page.locator("section.graph-native").getByRole("button", { name: "Load next page", exact: true }).count(),
         0,

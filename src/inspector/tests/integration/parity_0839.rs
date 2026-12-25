@@ -291,6 +291,16 @@ fn graph_serving_cursor_rejected_after_scope_switch_and_parameter_mismatch() {
         );
     }
 
+    // Invalid scope ("*") must fail with invalid_range WITHOUT wiping active cursors.
+    assert_eq!(
+        dispatch(&mut reader, json!({"op": "metrics", "scope": "*"})).unwrap_err(),
+        "invalid_range"
+    );
+    assert!(
+        reader.graph_cursors.contains_key(&cursor),
+        "invalid scope typo must not evict valid active graph cursors"
+    );
+
     // Switching scope via `metrics` to "beta" clears cursor cache.
     let _ = dispatch(&mut reader, json!({"op": "metrics", "scope": "beta"})).expect("beta metrics");
     // Even after switching back to "alpha", old cursor remains rejected.
@@ -637,7 +647,8 @@ fn graph_serving_work_limit_and_mid_pagination_drift_return_no_cursor_or_expired
     );
     reader.session.close().unwrap();
 
-    // Part B: non-result_limit truncation (`work_limit` or `cte_cap`) returns `next_cursor: null`.
+    // Part B: exceeding `max_work_units` triggers Engine `GraphExpansionBoundExceeded` ->
+    // `native_query_refused`, refusing cleanly without minting any worker cursor.
     let wl_path = dir.path().join("work-limit.sqlite");
     let src_body = "work limit canonical source";
     let digest: String =
@@ -760,6 +771,10 @@ fn graph_serving_work_limit_and_mid_pagination_drift_return_no_cursor_or_expired
     )
     .expect_err("exceeding max_work_units must refuse cleanly without minting a cursor");
     assert_eq!(wl_err, "native_query_refused");
+    assert!(
+        wl_reader.graph_cursors.is_empty(),
+        "refused work-limit expansion must not mint any cursor entry"
+    );
     wl_reader.session.close().unwrap();
 }
 
@@ -905,7 +920,8 @@ fn lexical_property_predicates_filter_and_write_validation_zero_echo_detail() {
         Some((Some("query"), "empty_or_whitespace"))
     );
 
-    // Confirm dispatch_result preserves structured Failure on invalid requests.
+    // Confirm dispatch_result refuses malformed predicates via parse_predicates with
+    // zero-echo `invalid_range` (no caller sentinel or bad key echoed in the Failure frame).
     let err_fail = dispatch_result(
         &mut reader,
         json!({
@@ -918,7 +934,11 @@ fn lexical_property_predicates_filter_and_write_validation_zero_echo_detail() {
     )
     .unwrap_err();
     assert_eq!(err_fail.error, "invalid_range");
-    assert!(!err_fail.json().to_string().contains(SENTINEL));
+    assert_eq!(err_fail.status, "refused");
+    assert!(err_fail.validation.is_none());
+    let err_wire = err_fail.json().to_string();
+    assert!(!err_wire.contains(SENTINEL));
+    assert!(!err_wire.contains("bad\0key"));
 
     reader.session.close().unwrap();
 }
@@ -1149,6 +1169,54 @@ fn metrics_op_under_allowlist_d01_redaction_and_confinement() {
     // Unknown/write op still refused by closed allowlist.
     let rejected = call_api(Some(&att), json!({"op": "write_node"}));
     assert_eq!(rejected["error"], "unsupported_operation");
+
+    // Duplicate JSON object keys on HTTP POST /api must fail closed before serde_json::Value
+    // collapses keys (covers direct, nested, and escaped duplicate keys with zero echo).
+    const DUP_SENTINEL: &str = "DUP_KEY_SECRET_SENTINEL_44821";
+    let build_str = hs["build"].as_str().unwrap();
+    let launch_str = hs["launch"].as_str().unwrap();
+    let raw_dup_payloads = [
+        // Duplicate value key inside edge_predicates (`bad\u0000` shadowed by valid `1`).
+        format!(
+            r#"{{"build":"{build_str}","protocol":1,"launch":"{launch_str}","attachment":"{att}","request":{{"op":"graph_serving","handle":"seed","direction":"outgoing","kind":null,"depth":1,"edge_predicates":[{{"key":"priority","op":"eq","value":"{DUP_SENTINEL}\u0000","value":1}}]}}}}"#
+        ),
+        // Duplicate op key inside target_predicates group.
+        format!(
+            r#"{{"build":"{build_str}","protocol":1,"launch":"{launch_str}","attachment":"{att}","request":{{"op":"graph_serving","handle":"seed","direction":"outgoing","kind":null,"depth":1,"target_predicates":[{{"op":"or","predicates":[{{"key":"tier","op":"eq","value":"{DUP_SENTINEL}"}}],"op":"and"}}]}}}}"#
+        ),
+        // Escaped duplicate key (`\u006fp` == `op`) inside lexical property_predicates.
+        format!(
+            r#"{{"build":"{build_str}","protocol":1,"launch":"{launch_str}","attachment":"{att}","request":{{"op":"lexical","route":"body","query":"orchid","limit":5,"filter":{{"property_predicates":[{{"key":"tier","op":"eq","\u006fp":"ne","value":"{DUP_SENTINEL}"}}]}}}}}}"#
+        ),
+    ];
+    for (idx, payload) in raw_dup_payloads.iter().enumerate() {
+        let raw_resp = http_raw(
+            &server.address,
+            &format!(
+                "POST /api HTTP/1.1\r\nHost: {}\r\nOrigin: http://{}\r\nCookie: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                server.address,
+                server.address,
+                cookie,
+                payload.len(),
+                payload
+            ),
+        );
+        assert!(
+            raw_resp.starts_with("HTTP/1.1 400 "),
+            "duplicate-key payload #{idx} must return HTTP 400: {raw_resp}"
+        );
+        assert!(
+            !raw_resp.contains(DUP_SENTINEL),
+            "duplicate-key refusal #{idx} must never echo input: {raw_resp}"
+        );
+        let body = http_body_json(&raw_resp);
+        assert_eq!(body, json!({"status": "refused", "error": "invalid_request"}));
+        // Also verify IPC-layer validator rejects the exact same raw bytes.
+        assert_eq!(
+            crate::process::reject_duplicate_json_keys(payload.as_bytes()),
+            Err("invalid_frame")
+        );
+    }
 
     let _ = call_api(Some(&att), json!({"op": "close"}));
     drop(server);

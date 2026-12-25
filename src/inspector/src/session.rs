@@ -91,7 +91,7 @@ pub(crate) fn epoch_ms() -> u128 {
         .unwrap_or_default()
         .as_millis()
 }
-fn valid_engine_scope(scope: &str) -> bool {
+pub(crate) fn valid_engine_scope(scope: &str) -> bool {
     if scope.is_empty() {
         return true;
     }

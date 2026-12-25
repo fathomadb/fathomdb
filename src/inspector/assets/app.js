@@ -2212,7 +2212,8 @@ function renderVector(){
         ["bound_reached",String(gf.bound_reached)],
       ]);
     }else{
-      frontierBox.append(el("p","not requested (use_graph_arm: false)",{class:"muted"}));
+      const graphRequested=Boolean(data.request?.use_graph_arm||qc.graph_requested);
+      frontierBox.append(el("p",graphRequested?"unavailable (graph arm requested)":"not requested (use_graph_arm: false)",{class:"muted"}));
     }
     results.append(frontierBox);
     for(const item of data.items){const card=el("article",null,{class:"serving-hit"});card.append(el("h4",item.native_id?.value??`${item.class} cursor ${item.write_cursor}`),el("p",`Native rank ${item.rank} · ${data.scope.score_family} score ${item.score}`),el("pre",JSON.stringify(item.evidence,null,2),{class:"serving-evidence"}),el("pre",item.payload.text));card.append(button("Copy observed result payload",()=>copyLexical(current,item.payload.text)));vectorOrigins(card,item);results.append(card);}
@@ -2484,7 +2485,7 @@ function renderGraph() {
         },
         true,
         accept,
-        {localFailureCodes:["reference_expired","invalid_range","unsupported_constraint"]},
+        {localFailureCodes:["invalid_range","unsupported_constraint"]},
       );
     }catch(error){
       if(error.silent||!accept())return;
@@ -2610,7 +2611,7 @@ function renderGraph() {
           if(error.silent||!accept())return;
           if(error.message==="reference_expired"){
             current.graphFeedback="Graph cursor expired or invalidated (for example after scope switch or database change). Run native graph traversal again from page 1.";
-            qc.next_cursor=null;
+            current.native={...current.native,query_context:{...qc,next_cursor:null}};
             const oldWorkspace=current.workspace;
             current.workspace=null;
             scrubDOM(oldWorkspace);

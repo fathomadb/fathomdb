@@ -273,6 +273,9 @@ impl Reader {
         &mut self,
         target_scope: &str,
     ) -> Result<(), crate::failure::Failure> {
+        if !crate::session::valid_engine_scope(target_scope) {
+            return Err(crate::failure::Failure::read("invalid_range"));
+        }
         if self.session.engine_scope != target_scope {
             self.clear_graph_cursors();
         }

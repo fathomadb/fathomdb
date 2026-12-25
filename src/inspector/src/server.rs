@@ -309,6 +309,9 @@ fn handle(mut stream: TcpStream, state: &State) -> std::io::Result<()> {
     {
         return denied(stream);
     }
+    if crate::process::reject_duplicate_json_keys(&request.body).is_err() {
+        return json_response(stream, 400, &json!({"status":"refused","error":"invalid_request"}));
+    }
     let envelope: Envelope = match serde_json::from_slice(&request.body) {
         Ok(v) => v,
         Err(_) => {

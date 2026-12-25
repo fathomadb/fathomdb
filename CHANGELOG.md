@@ -126,7 +126,7 @@ release: `0.8.38`). Registry publication across
 
 ### Removed
 
-- **`fathomdb_mcp::output::Unavailable` (Slice 64):** Removed the placeholder
+- **`fathomdb_mcp::output::Unavailable` (Slice 40):** Removed the placeholder
   `orient` stub type, replaced by catalog-backed `CatalogKindsOut` and
   `CatalogCountsOut` (via governed `read.catalog()`).
 

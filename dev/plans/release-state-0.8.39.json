@@ -154,10 +154,13 @@
         50,
         52
       ],
-      "status": "NOT_STARTED",
+      "status": "LANDED",
+      "sha": "0f3d678e1",
       "design_refs": [
         "dev/plans/0.8.39/plan.md",
         "dev/plans/0.8.39/slice-53/plan.md",
+        "dev/plans/0.8.39/slice-53/results.md",
+        "dev/plans/0.8.39/slice-53/status.md",
         "dev/plans/0.8.39/research/spike-3a-candle-cpu-batching.md"
       ]
     },
@@ -174,6 +177,7 @@
       "status": "NOT_STARTED",
       "design_refs": [
         "dev/plans/0.8.39/plan.md",
+        "dev/plans/0.8.39/slice-60/plan.md",
         "dev/plans/0.8.39/research/non-engine-parity-audit.md"
       ]
     },
@@ -190,6 +194,7 @@
       "status": "NOT_STARTED",
       "design_refs": [
         "dev/plans/0.8.39/plan.md",
+        "dev/plans/0.8.39/slice-64/plan.md",
         "dev/plans/0.8.39/research/non-engine-parity-audit.md"
       ]
     },
@@ -206,6 +211,7 @@
       "status": "NOT_STARTED",
       "design_refs": [
         "dev/plans/0.8.39/plan.md",
+        "dev/plans/0.8.39/slice-68/plan.md",
         "dev/plans/0.8.39/research/non-engine-parity-audit.md"
       ]
     },
@@ -221,6 +227,7 @@
       "status": "NOT_STARTED",
       "design_refs": [
         "dev/plans/0.8.39/plan.md",
+        "dev/plans/0.8.39/slice-72/plan.md",
         "dev/plans/0.8.39/research/non-engine-parity-audit.md"
       ]
     },
@@ -264,10 +271,10 @@
     30,
     40,
     50,
-    52
+    52,
+    53
   ],
   "remaining_ladder": [
-    53,
     60,
     64,
     68,
@@ -275,7 +282,7 @@
     75,
     80
   ],
-  "next_slice": 53,
+  "next_slice": 60,
   "decisions": {
     "ruled": [
       {
@@ -326,7 +333,7 @@
   "publish_gate": {
     "status": "HELD",
     "publication_authorized": false,
-    "scope": "Pre-publish hold active until all 0.8.39 slices (10-60), local + hosted qualification gates, and owner single-envelope $release-publish-gate authorization complete."
+    "scope": "Pre-publish hold active until all 0.8.39 slices (10-80), local + hosted qualification gates, and owner single-envelope $release-publish-gate authorization complete."
   },
   "release_readiness": {
     "status": "PREWORK_COMPLETE_EXECUTION_READY",

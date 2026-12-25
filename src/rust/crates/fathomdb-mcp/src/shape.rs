@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::config::SearchMode;
 use crate::error::ToolError;
 use crate::output::{Completeness, Degradation};
+use crate::predicates::CanonicalPropertyPredicate;
 
 /// Cut `body` to at most `cap` characters on a character boundary. Returns
 /// the text and whether anything was cut.
@@ -351,6 +352,10 @@ pub struct CanonicalSearch {
     /// Optional compatible precomputed query vector; omitted from serialization when absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query_vector: Option<CanonicalQueryVector>,
+    /// Canonicalized closed F3 property predicates; omitted when empty to preserve
+    /// historical `hints_off_baseline.jsonl` handle hashes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub property_predicates: Vec<CanonicalPropertyPredicate>,
 }
 
 fn is_false(value: &bool) -> bool {

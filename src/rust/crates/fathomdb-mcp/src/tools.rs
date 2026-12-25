@@ -37,12 +37,17 @@ use crate::ledger::{
     GROUPED_OUTPUT_SCRATCH_BYTES, MAX_GROUPED_ENTRY_BYTES,
 };
 use crate::output::{
-    Budget, CatalogCountsOut, CatalogKindCountOut, CatalogKindsOut, CatalogStatusWord, CoverageOut,
-    Degradation, EmbeddingReadinessOut, Envelope, ExpandOutput, ExplanationOut, FeedbackOutput,
-    FeedbackStatus, FetchItem, FetchOutput, GraphTruncationReasonOut, GroupingOut, Hit,
-    ListStoresOutput, ModeWord, NotRecordedReason, OrientOutput, PerHitOut, ProjectionDenseRow,
-    ProjectionRow, ProjectionStatusOut, Readiness, RecordOut, SearchOutput, StoreRow,
+    Budget, CatalogCountsOut, CatalogKindCountOut, CatalogKindsOut, CatalogPropertyKeyOut,
+    CatalogPropertyKeysOut, CatalogStatusWord, CoverageOut, Degradation, EmbeddingReadinessOut,
+    Envelope, ExpandOutput, ExplanationOut, FeedbackOutput, FeedbackStatus, FetchItem, FetchOutput,
+    GraphFrontierStatsOut, GraphTruncationReasonOut, GroupingOut, Hit, ListStoresOutput, ModeWord,
+    NotRecordedReason, OrientOutput, OrientSchemaOut, PerHitOut, ProjectionDenseRow, ProjectionRow,
+    ProjectionStatusOut, QueryTimingsOut, Readiness, RecordOut, SearchOutput, StoreRow,
     StoreStateOut, Target, TraceOut, UnavailableWord, UseStoreOutput,
+};
+use crate::predicates::{
+    canonical_predicates_sha256, to_sdk_predicates, validate_property_predicate_list,
+    PropertyPredicateArg,
 };
 use crate::registry::{Admission, Cancel, ProgressFn, Registry, StoreGuard, StorePolicy};
 use crate::session::{
@@ -138,6 +143,12 @@ pub struct UseStoreArgs {
 pub struct OrientArgs {
     /// Store name; defaults to the session default store.
     pub store: Option<String>,
+    /// Include bounded `edge_kinds` (D01-scoped) and `property_keys` (store-level
+    /// declared projection keys) from `read.catalog()`. Defaults to false (0 bytes
+    /// added when omitted). Null is invalid.
+    #[serde(default, deserialize_with = "deserialize_search_view_flag")]
+    #[schemars(with = "bool", default = "bool::default")]
+    pub include_schema: Option<bool>,
     /// Include the `hints` sidecar of suggested next calls; defaults to the
     /// operator's `hints` setting.
     // Accepted so every tool takes the same argument; this tool emits no hints.
@@ -268,6 +279,17 @@ pub struct SearchArgs {
     #[serde(default, deserialize_with = "deserialize_query_vector_arg")]
     #[schemars(with = "QueryVectorArg")]
     pub query_vector: Option<QueryVectorArg>,
+    /// Closed bounded `F3` property predicates (`{key, op, value}`, `{key, op: "in", values}`,
+    /// or `{op: "and"|"or", predicates}`). Null is invalid.
+    #[serde(default, deserialize_with = "deserialize_property_predicates_arg")]
+    #[schemars(with = "Vec<PropertyPredicateArg>")]
+    pub property_predicates: Option<Vec<PropertyPredicateArg>>,
+    /// Include non-deterministic per-stage wall-clock `explanation.trace.timings_ms`
+    /// when `explain: true` and `mode: "hybrid"`. Defaults to false (preserves
+    /// MR-043 determinism). Null is invalid.
+    #[serde(default, deserialize_with = "deserialize_search_view_flag")]
+    #[schemars(with = "bool", default = "bool::default")]
+    pub include_timings: Option<bool>,
 }
 
 /// `fetch` arguments.
@@ -332,6 +354,14 @@ pub struct ExpandArgs {
     pub edge_kinds: Option<Vec<String>>,
     /// Only return targets of these kinds.
     pub target_kinds: Option<Vec<String>>,
+    /// Closed bounded `F3` property predicates evaluated on traversed edges. Null is invalid.
+    #[serde(default, deserialize_with = "deserialize_property_predicates_arg")]
+    #[schemars(with = "Vec<PropertyPredicateArg>")]
+    pub edge_predicates: Option<Vec<PropertyPredicateArg>>,
+    /// Closed bounded `F3` property predicates evaluated on returned target nodes. Null is invalid.
+    #[serde(default, deserialize_with = "deserialize_property_predicates_arg")]
+    #[schemars(with = "Vec<PropertyPredicateArg>")]
+    pub target_predicates: Option<Vec<PropertyPredicateArg>>,
     /// Validity instant, epoch seconds; defaults to now.
     pub as_of: Option<i64>,
     /// Reuse a previously minted `frozen_context` handle for frozen graph expansion.
@@ -386,6 +416,15 @@ where
     D: serde::Deserializer<'de>,
 {
     QueryVectorArg::deserialize(deserializer).map(Some)
+}
+
+fn deserialize_property_predicates_arg<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<PropertyPredicateArg>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::<PropertyPredicateArg>::deserialize(deserializer).map(Some)
 }
 
 fn parse<T: DeserializeOwned>(arguments: Map<String, Value>) -> Result<T, ToolError> {
@@ -762,6 +801,16 @@ fn render_orient(output: &OrientOutput) -> String {
         "\ncounts: {}",
         serde_json::to_string(&output.counts).expect("counts serialize")
     ));
+    if let Some(schema) = &output.schema {
+        text.push_str(&format!(
+            "\nedge_kinds: {}",
+            serde_json::to_string(&schema.edge_kinds).expect("edge_kinds serialize")
+        ));
+        text.push_str(&format!(
+            "\nproperty_keys: {}",
+            serde_json::to_string(&schema.property_keys).expect("property_keys serialize")
+        ));
+    }
     text
 }
 
@@ -863,6 +912,56 @@ pub(crate) async fn orient(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
         operational_state_exact: read.catalog.namespace_counts.operational_state_exact,
         operational_mutations_exact: read.catalog.namespace_counts.operational_mutations_exact,
     };
+    let include_schema = args.include_schema.unwrap_or(false);
+    let schema = if include_schema {
+        let edge_kinds_exact = read.catalog.edge_kinds_complete && !read.catalog.time_capped;
+        let property_keys_exact = read.catalog.property_keys_complete && !read.catalog.time_capped;
+        Some(OrientSchemaOut {
+            edge_kinds: CatalogKindsOut {
+                status: if edge_kinds_exact {
+                    CatalogStatusWord::Available
+                } else {
+                    CatalogStatusWord::Partial
+                },
+                exact: edge_kinds_exact,
+                time_capped: read.catalog.time_capped,
+                items: read
+                    .catalog
+                    .edge_kinds
+                    .into_iter()
+                    .map(|k| CatalogKindCountOut {
+                        kind: k.kind,
+                        name_complete: k.name_complete,
+                        count: k.count,
+                        exact: k.exact,
+                    })
+                    .collect(),
+            },
+            property_keys: CatalogPropertyKeysOut {
+                status: if property_keys_exact {
+                    CatalogStatusWord::Available
+                } else {
+                    CatalogStatusWord::Partial
+                },
+                exact: property_keys_exact,
+                time_capped: read.catalog.time_capped,
+                items: read
+                    .catalog
+                    .property_keys
+                    .into_iter()
+                    .map(|p| CatalogPropertyKeyOut {
+                        entity_class: p.entity_class.as_str().to_string(),
+                        key: p.key,
+                        name_complete: p.name_complete,
+                        declared_filterable: p.declared_filterable,
+                        declared_searchable: p.declared_searchable,
+                    })
+                    .collect(),
+            },
+        })
+    } else {
+        None
+    };
     let output = OrientOutput {
         vector_coverage: read.vector_coverage,
         envelope: envelope(
@@ -878,6 +977,7 @@ pub(crate) async fn orient(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
         embedding_readiness: read.readiness,
         kinds,
         counts,
+        schema,
         not_in_this_release: ["verdict"],
     };
     Ok(finish(&output, render_orient(&output), max_tokens, false)
@@ -946,7 +1046,8 @@ fn search_filter(canonical: &CanonicalSearch) -> Option<SearchFilter> {
         || canonical.source_type.is_some()
         || canonical.status.is_some()
         || canonical.created_after.is_some()
-        || !canonical.attributes.is_empty();
+        || !canonical.attributes.is_empty()
+        || !canonical.property_predicates.is_empty();
     if !any {
         return None;
     }
@@ -956,10 +1057,11 @@ fn search_filter(canonical: &CanonicalSearch) -> Option<SearchFilter> {
     filter.status = canonical.status.clone();
     filter.created_after = canonical.created_after;
     filter.attributes = canonical.attributes.clone();
+    filter.property_predicates = to_sdk_predicates(&canonical.property_predicates);
     Some(filter)
 }
 
-fn trace_out(explanation: &Explanation) -> TraceOut {
+fn trace_out(explanation: &Explanation, include_timings: bool) -> TraceOut {
     let trace = &explanation.trace;
     TraceOut {
         query_chars: trace.query_chars,
@@ -975,6 +1077,11 @@ fn trace_out(explanation: &Explanation) -> TraceOut {
         text_hits: trace.text_hits,
         graph_hits: trace.graph_hits,
         dropped_edge_hits: trace.dropped_edge_hits,
+        timings_ms: include_timings
+            .then_some(trace.timings_ms)
+            .flatten()
+            .map(QueryTimingsOut::from),
+        graph_frontier: trace.graph_frontier.map(GraphFrontierStatsOut::from),
     }
 }
 
@@ -1390,6 +1497,7 @@ async fn search_grouped(
     replay_lease: Option<Arc<GroupedStateLease>>,
     caller_highlights: bool,
     caller_hints: Option<bool>,
+    include_timings: bool,
 ) -> Outcome {
     // Fast-fail BEFORE acquiring store / cloning canonical / running engine if borrowed
     // request ID or live `canonical` + clone / `canonical_json` exceeds the shared 16 MiB envelope.
@@ -1650,7 +1758,7 @@ async fn search_grouped(
 
     let total_hits = run.hits.len();
     let grouping_out = GroupingOut::from(fresh_grouping);
-    let trace = run.explanation.as_ref().map(trace_out);
+    let trace = run.explanation.as_ref().map(|ex| trace_out(ex, include_timings));
     let query_id = match (&run.explanation, telemetry && mode == SearchMode::Hybrid) {
         (Some(explanation), true) if explanation.correlation_id.starts_with('q') => {
             Some(explanation.correlation_id.clone())
@@ -2016,6 +2124,7 @@ pub(crate) async fn search(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
         freeze_req,
         reused_frozen,
         replay_lease,
+        include_timings,
     ) = match &args.continuation {
         Some(handle) => {
             let only_paging = args.query.is_none()
@@ -2033,6 +2142,8 @@ pub(crate) async fn search(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
                 && args.ce_windows.is_none()
                 && args.collapse.is_none()
                 && args.query_vector.is_none()
+                && args.property_predicates.is_none()
+                && args.include_timings.is_none()
                 && args.explain.is_none()
                 && args.freeze.is_none()
                 && args.frozen_context.is_none();
@@ -2054,6 +2165,7 @@ pub(crate) async fn search(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
                 false,
                 None,
                 entry.grouped,
+                false,
             )
         }
         None => {
@@ -2117,12 +2229,22 @@ pub(crate) async fn search(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
                     )
                 })
                 .transpose()?;
+            let canonical_predicates = match &args.property_predicates {
+                Some(raw) => validate_property_predicate_list(raw)?,
+                None => Vec::new(),
+            };
             let mode = match args.mode {
                 Some(ModeArg::Text) => SearchMode::Text,
                 Some(ModeArg::Hybrid) => SearchMode::Hybrid,
                 None if canonical_qv.is_some() => SearchMode::Hybrid,
                 None => ctx.shared.config.search_mode,
             };
+            let include_timings = args.include_timings.unwrap_or(false);
+            if include_timings && (!args.explain.unwrap_or(false) || mode == SearchMode::Text) {
+                return Err(ToolError::bad_argument(
+                    "include_timings requires explain: true and mode \"hybrid\"",
+                ));
+            }
             let limit = args.limit.unwrap_or(10);
             if !(1..=MAX_RANKED as u64).contains(&limit) {
                 return Err(ToolError::bad_argument("limit must be in 1..=100"));
@@ -2145,12 +2267,13 @@ pub(crate) async fn search(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
                     max_per_group: c.max_per_group,
                 }),
                 query_vector: canonical_qv,
+                property_predicates: canonical_predicates,
             };
             let instant = reused_frozen
                 .as_ref()
                 .map(|(_, entry)| entry.context.effective_valid_at)
                 .unwrap_or_else(|| args.as_of.unwrap_or_else(now_secs));
-            (canonical, 0, instant, None, freeze_req, reused_frozen, None)
+            (canonical, 0, instant, None, freeze_req, reused_frozen, None, include_timings)
         }
     };
 
@@ -2178,6 +2301,7 @@ pub(crate) async fn search(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
             replay_lease,
             args.highlights.unwrap_or(false),
             args.hints,
+            include_timings,
         )
         .await;
     }
@@ -2359,7 +2483,7 @@ pub(crate) async fn search(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
         args.highlights.unwrap_or(false),
     )?;
     let canonical_json = serde_json::to_string(&canonical).expect("serializes");
-    let trace = run.explanation.as_ref().map(trace_out);
+    let trace = run.explanation.as_ref().map(|ex| trace_out(ex, include_timings));
     // § 3.3: a text search may suggest hybrid only when the store has a
     // usable embedder the configuration permits. Refused opens yield no Engine.
     let hybrid_available = answered.info.embedder_usable
@@ -3041,6 +3165,16 @@ pub(crate) async fn expand(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
         DirectionArg::Both => TraversalDirection::Both,
     };
     let include_evidence = args.include_evidence_refs.unwrap_or(false);
+    let edge_preds = match &args.edge_predicates {
+        Some(raw) => validate_property_predicate_list(raw)?,
+        None => Vec::new(),
+    };
+    let target_preds = match &args.target_predicates {
+        Some(raw) => validate_property_predicate_list(raw)?,
+        None => Vec::new(),
+    };
+    let edge_predicates_sha256 = canonical_predicates_sha256(&edge_preds);
+    let target_predicates_sha256 = canonical_predicates_sha256(&target_preds);
     let policy = ctx.shared.registry.store_policy(&store)?;
     let reused_cursor = match &args.cursor {
         Some(handle) => {
@@ -3054,6 +3188,13 @@ pub(crate) async fn expand(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
             if args.frozen_context != entry.frozen_handle {
                 return Err(ToolError::bad_argument(
                     "frozen_context must match the frozen_context bound to cursor on expand",
+                ));
+            }
+            if edge_predicates_sha256 != entry.edge_predicates_sha256
+                || target_predicates_sha256 != entry.target_predicates_sha256
+            {
+                return Err(ToolError::bad_argument(
+                    "edge_predicates and target_predicates must match the predicates bound to cursor on expand",
                 ));
             }
             Some(entry)
@@ -3083,6 +3224,8 @@ pub(crate) async fn expand(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
     let view = ReadView { valid_as_of: Some(validity_instant), ..ReadView::default() };
     let edge_kinds = args.edge_kinds.unwrap_or_default();
     let target_kinds = args.target_kinds.unwrap_or_default();
+    let sdk_edge_preds = to_sdk_predicates(&edge_preds);
+    let sdk_target_preds = to_sdk_predicates(&target_preds);
     let raw_cursor = reused_cursor.map(|entry| entry.raw_cursor);
 
     let guard = ctx.acquire(&store, ctx.deadline()).await?;
@@ -3131,6 +3274,8 @@ pub(crate) async fn expand(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
             )
             .with_edge_kinds(edge_kinds)
             .with_target_kinds(target_kinds)
+            .with_edge_predicates(sdk_edge_preds)
+            .with_target_predicates(sdk_target_preds)
             .with_explanation(true)
             .with_evidence(include_evidence);
             if let Some(cursor) = raw_cursor {
@@ -3339,6 +3484,8 @@ pub(crate) async fn expand(ctx: &Ctx<'_>, arguments: Map<String, Value>) -> Outc
                             raw_cursor,
                             validity_instant,
                             frozen_handle: frozen_handle.clone(),
+                            edge_predicates_sha256,
+                            target_predicates_sha256,
                         },
                     );
                 }
@@ -3691,6 +3838,8 @@ mod compact_render_tests {
                 text_hits: 1,
                 graph_hits: 0,
                 dropped_edge_hits: 2,
+                timings_ms: None,
+                graph_frontier: None,
             },
             per_hit: vec![PerHitOut {
                 reference: "l:a".into(),
@@ -3806,6 +3955,7 @@ mod compact_render_tests {
                 operational_state_exact: true,
                 operational_mutations_exact: true,
             },
+            schema: None,
             not_in_this_release: ["verdict"],
         };
         let text = render_orient(&output);
@@ -3838,9 +3988,50 @@ mod compact_render_tests {
         );
         let outside_disclosure =
             text.lines().filter(|line| *line != disclosure).collect::<Vec<_>>().join("\n");
-        for omitted in ["state=unavailable", "verdict"] {
+        for omitted in ["state=unavailable", "verdict", "edge_kinds:", "property_keys:"] {
             assert!(!outside_disclosure.contains(omitted), "{text}");
         }
+
+        // Opt-in schema adds compact `edge_kinds:` and `property_keys:` lines.
+        let mut with_schema = output;
+        with_schema.schema = Some(OrientSchemaOut {
+            edge_kinds: CatalogKindsOut {
+                status: CatalogStatusWord::Available,
+                exact: true,
+                time_capped: false,
+                items: vec![CatalogKindCountOut {
+                    kind: "cites".into(),
+                    name_complete: true,
+                    count: 3,
+                    exact: true,
+                }],
+            },
+            property_keys: CatalogPropertyKeysOut {
+                status: CatalogStatusWord::Available,
+                exact: true,
+                time_capped: false,
+                items: vec![CatalogPropertyKeyOut {
+                    entity_class: "node".into(),
+                    key: "tier".into(),
+                    name_complete: true,
+                    declared_filterable: true,
+                    declared_searchable: false,
+                }],
+            },
+        });
+        let schema_text = render_orient(&with_schema);
+        let ek_line =
+            schema_text.lines().find_map(|line| line.strip_prefix("edge_kinds: ")).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(ek_line).unwrap(),
+            serde_json::json!({"status":"available","exact":true,"time_capped":false,"items":[{"kind":"cites","name_complete":true,"count":3,"exact":true}]})
+        );
+        let pk_line =
+            schema_text.lines().find_map(|line| line.strip_prefix("property_keys: ")).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(pk_line).unwrap(),
+            serde_json::json!({"status":"available","exact":true,"time_capped":false,"items":[{"entity_class":"node","key":"tier","name_complete":true,"declared_filterable":true,"declared_searchable":false}]})
+        );
     }
 
     proptest::proptest! {
@@ -3865,7 +4056,7 @@ mod compact_render_tests {
 
     #[test]
     fn compact_error_keeps_empty_candidates_and_complete_busy_details() {
-        use crate::error::{Busy, BusyReason, ErrorClass};
+        use crate::error::{Busy, BusyReason, ErrorClass, SdkErrorMeta};
         let candidates = ToolError {
             class: ErrorClass::InvalidRequest,
             code: "unknown_store",
@@ -3873,7 +4064,7 @@ mod compact_render_tests {
             remedy: "choose a store",
             correction: None,
             candidates: Some(Vec::new()),
-            detail: None,
+            sdk_meta: None,
             busy: None,
         };
         let busy = ToolError {
@@ -3883,7 +4074,12 @@ mod compact_render_tests {
             remedy: "retry later",
             candidates: None,
             correction: None,
-            detail: Some("OverloadedError"),
+            sdk_meta: Some(Box::new(SdkErrorMeta {
+                detail: Some("OverloadedError"),
+                category: Some("capacity"),
+                is_retryable: Some(true),
+                validation: None,
+            })),
             busy: Some(Box::new(Busy {
                 reason: BusyReason::QueueFull,
                 in_flight: 1,

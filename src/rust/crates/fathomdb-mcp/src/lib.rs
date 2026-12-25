@@ -21,6 +21,7 @@ mod hooks;
 mod ledger;
 mod names;
 mod output;
+mod predicates;
 mod registry;
 #[cfg(feature = "test-seams")]
 pub mod seams;

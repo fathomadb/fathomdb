@@ -132,6 +132,8 @@ pub(crate) struct GraphCursorEntry {
     pub(crate) raw_cursor: String,
     pub(crate) validity_instant: i64,
     pub(crate) frozen_handle: Option<String>,
+    pub(crate) edge_predicates_sha256: [u8; 32],
+    pub(crate) target_predicates_sha256: [u8; 32],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -696,6 +698,7 @@ mod tests {
             explain: false,
             collapse: Some(CanonicalCollapse { collapse_by: "doc_id".into(), max_per_group: 1 }),
             query_vector: None,
+            property_predicates: Vec::new(),
         }
     }
 
@@ -985,6 +988,8 @@ mod tests {
                     raw_cursor: format!("fdbgc1.raw-{i}"),
                     validity_instant: 1_000 + i as i64,
                     frozen_handle: None,
+                    edge_predicates_sha256: [i as u8; 32],
+                    target_predicates_sha256: [(i as u8).wrapping_add(1); 32],
                 },
             );
         }
@@ -994,6 +999,8 @@ mod tests {
             .graph_cursor("s1", "alpha", &format!("g1-{:016x}", 0))
             .expect("entry 0 must exist before overflow");
         assert_eq!(refreshed.raw_cursor, "fdbgc1.raw-0");
+        assert_eq!(refreshed.edge_predicates_sha256, [0u8; 32]);
+        assert_eq!(refreshed.target_predicates_sha256, [1u8; 32]);
 
         session.put_graph_cursor(
             "s1",
@@ -1003,6 +1010,8 @@ mod tests {
                 raw_cursor: format!("fdbgc1.raw-{HANDLES_PER_STORE}"),
                 validity_instant: 1_000 + HANDLES_PER_STORE as i64,
                 frozen_handle: None,
+                edge_predicates_sha256: [0xaa; 32],
+                target_predicates_sha256: [0xbb; 32],
             },
         );
         assert!(
@@ -1017,9 +1026,73 @@ mod tests {
             .graph_cursor("s1", "alpha", &format!("g1-{:016x}", HANDLES_PER_STORE))
             .expect("newest graph cursor must be retained");
         assert_eq!(newest.raw_cursor, format!("fdbgc1.raw-{HANDLES_PER_STORE}"));
+        assert_eq!(newest.edge_predicates_sha256, [0xaa; 32]);
+        assert_eq!(newest.target_predicates_sha256, [0xbb; 32]);
         assert!(
             session.graph_cursor("s1", "beta", &format!("g1-{:016x}", HANDLES_PER_STORE)).is_none(),
             "graph cursor lookup must be isolated per (store, scope_key)"
+        );
+    }
+
+    #[test]
+    fn grouped_continuation_refuses_entry_above_1mib_from_nested_predicates_without_evicting() {
+        use crate::predicates::{validate_property_predicate_list, PropertyPredicateArg};
+
+        let (vis, grouping) = real_vis_and_grouping();
+        let session = Session::new(None);
+        // Seed one valid entry that must NOT be evicted when an oversized predicate entry fails.
+        session
+            .put_grouped_continuation(
+                "s1",
+                "alpha",
+                "c1-keep".into(),
+                1,
+                canonical_grouped("keep"),
+                1,
+                0,
+                None,
+                Some(make_state(&vis, &grouping, 1024)),
+            )
+            .expect("seed entry fits");
+        let before_bytes = session.grouped_bytes_live();
+
+        // Build nested predicates whose owned heap bytes exceed 1 MiB (`MAX_GROUPED_ENTRY_BYTES`).
+        let mut oversized = canonical_grouped("oversized");
+        let big_str = "p".repeat(600_000);
+        let raw: Vec<PropertyPredicateArg> = serde_json::from_value(serde_json::json!([
+            {
+                "op": "or",
+                "predicates": [
+                    {"key": "a", "op": "eq", "value": big_str},
+                    {"key": "b", "op": "eq", "value": "q".repeat(600_000)}
+                ]
+            }
+        ]))
+        .unwrap();
+        oversized.property_predicates = validate_property_predicate_list(&raw).unwrap();
+
+        let err = session
+            .put_grouped_continuation(
+                "s1",
+                "alpha",
+                "c1-too-big".into(),
+                1,
+                oversized,
+                1,
+                0,
+                None,
+                Some(make_state(&vis, &grouping, 0)),
+            )
+            .unwrap_err();
+        assert_eq!(err, GroupedBudgetError::EntryTooLarge);
+        assert_eq!(
+            session.grouped_bytes_live(),
+            before_bytes,
+            "oversized refusal must not alter live grouped byte accounting"
+        );
+        assert!(
+            session.continuation("s1", "alpha", "c1-keep").is_some(),
+            "existing resident continuation must not be evicted on per-entry cap refusal"
         );
     }
 }

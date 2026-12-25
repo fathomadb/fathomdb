@@ -41,6 +41,32 @@ pub struct CatalogKindsOut {
     pub items: Vec<CatalogKindCountOut>,
 }
 
+/// Declared property key entry from `read.catalog()` (store-level registry metadata).
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct CatalogPropertyKeyOut {
+    pub entity_class: String,
+    pub key: String,
+    pub name_complete: bool,
+    pub declared_filterable: bool,
+    pub declared_searchable: bool,
+}
+
+/// Declared property key summary returned by `orient(include_schema: true)`.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct CatalogPropertyKeysOut {
+    pub status: CatalogStatusWord,
+    pub exact: bool,
+    pub time_capped: bool,
+    pub items: Vec<CatalogPropertyKeyOut>,
+}
+
+/// Opt-in schema discovery payload returned by `orient` when `include_schema: true`.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct OrientSchemaOut {
+    pub edge_kinds: CatalogKindsOut,
+    pub property_keys: CatalogPropertyKeysOut,
+}
+
 /// Governed per-namespace count summary returned by `orient`.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct CatalogCountsOut {
@@ -373,6 +399,9 @@ pub struct OrientOutput {
     pub kinds: CatalogKindsOut,
     /// Governed namespace counts populated from `read.catalog()` (`ADR #112`).
     pub counts: CatalogCountsOut,
+    /// Opt-in schema discovery payload populated only when `include_schema: true`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<OrientSchemaOut>,
     /// Capabilities omitted until they have meaningful supported values.
     pub not_in_this_release: [&'static str; 1],
 }
@@ -437,6 +466,64 @@ pub struct Hit {
     pub artifact_revision_id: Option<String>,
 }
 
+/// Opt-in per-stage retrieval timings in milliseconds (`ADR-0.8.39 #110`),
+/// emitted on `TraceOut.timings_ms` strictly when `include_timings: true`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct QueryTimingsOut {
+    pub embed_wait_ms: f64,
+    pub embed_compute_ms: f64,
+    pub fts_node_ms: f64,
+    pub fts_edge_ms: f64,
+    pub vec_phase1_bit_ms: f64,
+    pub vec_phase2_f32_ms: f64,
+    pub graph_arm_ms: f64,
+    pub fusion_ms: f64,
+    pub rerank_ms: f64,
+    pub snapshot_wait_ms: f64,
+    pub total_tx_ms: f64,
+}
+
+impl From<fathomdb_sdk::QueryTimings> for QueryTimingsOut {
+    fn from(t: fathomdb_sdk::QueryTimings) -> Self {
+        Self {
+            embed_wait_ms: t.embed_wait_ms,
+            embed_compute_ms: t.embed_compute_ms,
+            fts_node_ms: t.fts_node_ms,
+            fts_edge_ms: t.fts_edge_ms,
+            vec_phase1_bit_ms: t.vec_phase1_bit_ms,
+            vec_phase2_f32_ms: t.vec_phase2_f32_ms,
+            graph_arm_ms: t.graph_arm_ms,
+            fusion_ms: t.fusion_ms,
+            rerank_ms: t.rerank_ms,
+            snapshot_wait_ms: t.snapshot_wait_ms,
+            total_tx_ms: t.total_tx_ms,
+        }
+    }
+}
+
+/// Deterministic graph-arm frontier counters (`ADR-0.8.39 #110`), emitted on
+/// `TraceOut.graph_frontier` when populated by the engine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, JsonSchema)]
+pub struct GraphFrontierStatsOut {
+    pub seeds_considered: u32,
+    pub seeds_resolved: u32,
+    pub frontier_nonempty: bool,
+    pub graph_candidates_emitted: u32,
+    pub bound_reached: bool,
+}
+
+impl From<fathomdb_sdk::GraphFrontierStats> for GraphFrontierStatsOut {
+    fn from(g: fathomdb_sdk::GraphFrontierStats) -> Self {
+        Self {
+            seeds_considered: g.seeds_considered,
+            seeds_resolved: g.seeds_resolved,
+            frontier_nonempty: g.frontier_nonempty,
+            graph_candidates_emitted: g.graph_candidates_emitted,
+            bound_reached: g.bound_reached,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct TraceOut {
     pub query_chars: u32,
@@ -452,6 +539,10 @@ pub struct TraceOut {
     pub text_hits: u32,
     pub graph_hits: u32,
     pub dropped_edge_hits: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timings_ms: Option<QueryTimingsOut>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graph_frontier: Option<GraphFrontierStatsOut>,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]

@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -20,8 +22,67 @@ EXPECTED_READONLY_TOOLS = [
     "use_store",
 ]
 
+EXPECTED_TIMING_KEYS = [
+    "embed_wait_ms",
+    "embed_compute_ms",
+    "fts_node_ms",
+    "fts_edge_ms",
+    "vec_phase1_bit_ms",
+    "vec_phase2_f32_ms",
+    "graph_arm_ms",
+    "fusion_ms",
+    "rerank_ms",
+    "snapshot_wait_ms",
+    "total_tx_ms",
+]
 
-def _run_check_config(binary: Path, config_path: Path, expected_exit: int, expected_valid: bool) -> None:
+
+EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
+
+
+def _sha256_or_none(path: Path) -> str | None:
+    if not path.exists():
+        return None
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _snapshot_db_digests(db_path: Path) -> dict[str, str | None]:
+    return {
+        "db": _sha256_or_none(db_path),
+        "wal": _sha256_or_none(Path(f"{db_path}-wal")),
+        "shm": _sha256_or_none(Path(f"{db_path}-shm")),
+    }
+
+
+def _assert_readonly_digests(
+    before: dict[str, str | None], after: dict[str, str | None]
+) -> None:
+    if before["db"] != after["db"]:
+        raise AssertionError(
+            f"read-only --with-fixture mutated DB file digest: before={before!r} after={after!r}"
+        )
+    if before["wal"] is None:
+        if after["wal"] not in (None, EMPTY_SHA256):
+            raise AssertionError(
+                f"read-only --with-fixture wrote non-empty WAL: before={before!r} after={after!r}"
+            )
+    elif before["wal"] != after["wal"]:
+        raise AssertionError(
+            f"read-only --with-fixture mutated WAL digest: before={before!r} after={after!r}"
+        )
+    if before["shm"] is not None and after["shm"] is None:
+        raise AssertionError(
+            f"read-only --with-fixture removed existing SHM: before={before!r} after={after!r}"
+        )
+
+
+def _run_check_config(
+    binary: Path, config_path: Path, expected_exit: int, expected_valid: bool
+) -> None:
     proc = subprocess.run(
         [str(binary), "--config", str(config_path), "--check-config"],
         capture_output=True,
@@ -120,7 +181,199 @@ def _run_stdio_session(binary: Path, config_path: Path) -> None:
         stderr = proc.stderr.read()
         rc = proc.wait(timeout=30)
         if rc != 0:
-            raise AssertionError(f"fathomdb-mcp exited {rc} after clean stdin close; stderr={stderr!r}")
+            raise AssertionError(
+                f"fathomdb-mcp exited {rc} after clean stdin close; stderr={stderr!r}"
+            )
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+
+
+def _run_fixture_stdio_session(
+    binary: Path, config_path: Path, store_name: str, query: str, seed_ref: str | None
+) -> None:
+    proc = subprocess.Popen(
+        [str(binary), "--config", str(config_path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+
+    req_id = 0
+
+    def rpc(method: str, params: dict) -> tuple[str, dict]:
+        nonlocal req_id
+        req_id += 1
+        this_id = req_id
+        proc.stdin.write(
+            json.dumps(
+                {"jsonrpc": "2.0", "id": this_id, "method": method, "params": params},
+                separators=(",", ":"),
+            )
+            + "\n"
+        )
+        proc.stdin.flush()
+        while True:
+            line = proc.stdout.readline()
+            if not line:
+                stderr_tail = proc.stderr.read()
+                raise AssertionError(
+                    f"unexpected EOF waiting for {method}; stderr={stderr_tail!r}"
+                )
+            if "fdbgc1." in line:
+                raise AssertionError(f"raw fdbgc1. cursor leaked on stdout: {line!r}")
+            msg = json.loads(line)
+            if msg.get("id") == this_id:
+                if "result" not in msg:
+                    raise AssertionError(f"JSON-RPC error for {method}: {msg!r}")
+                return line, msg["result"]
+
+    def call_tool(name: str, arguments: dict) -> tuple[str, dict]:
+        return rpc("tools/call", {"name": name, "arguments": arguments})
+
+    try:
+        _, init = rpc(
+            "initialize",
+            {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "fathomdb-mcp-smoke-fixture", "version": "1"},
+            },
+        )
+        if init.get("serverInfo", {}).get("name") != "fathomdb-mcp":
+            raise AssertionError(f"unexpected serverInfo: {init!r}")
+        proc.stdin.write(
+            json.dumps(
+                {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+                separators=(",", ":"),
+            )
+            + "\n"
+        )
+        proc.stdin.flush()
+
+        _, tools_res = rpc("tools/list", {})
+        tool_names = sorted(t["name"] for t in tools_res["tools"])
+        if tool_names != EXPECTED_READONLY_TOOLS:
+            raise AssertionError(
+                f"fixture read-only tools/list mismatch: expected {EXPECTED_READONLY_TOOLS}, got {tool_names}"
+            )
+
+        # 1. orient(include_schema=true)
+        _, orient_res = call_tool(
+            "orient", {"store": store_name, "include_schema": True}
+        )
+        if orient_res.get("isError") is True:
+            raise AssertionError(f"orient(include_schema=true) failed: {orient_res!r}")
+        orient_body = orient_res["structuredContent"]
+        if orient_body.get("not_in_this_release") != ["verdict"]:
+            raise AssertionError(f"unexpected not_in_this_release: {orient_body!r}")
+        schema = orient_body.get("schema")
+        if not isinstance(schema, dict) or "edge_kinds" not in schema or "property_keys" not in schema:
+            raise AssertionError(f"orient(include_schema=true) missing schema fields: {orient_body!r}")
+
+        filterable_keys = [
+            item["key"]
+            for item in schema["property_keys"].get("items", [])
+            if item.get("entity_class") == "node" and item.get("declared_filterable") is True
+        ]
+
+        # 2. F3 search: positive + invalid empty `in`
+        positive_preds = (
+            [
+                {
+                    "op": "or",
+                    "predicates": [
+                        {"key": filterable_keys[0], "op": "in", "values": ["__smoke_probe__", "gold"]},
+                        {"key": filterable_keys[0], "op": "ne", "value": "__smoke_absent__"},
+                    ],
+                }
+            ]
+            if filterable_keys
+            else []
+        )
+        _, f3_ok = call_tool(
+            "search",
+            {
+                "store": store_name,
+                "query": query,
+                "mode": "text",
+                "property_predicates": positive_preds,
+            },
+        )
+        if f3_ok.get("isError") is True:
+            raise AssertionError(f"F3 positive search failed: {f3_ok!r}")
+
+        _, f3_bad = call_tool(
+            "search",
+            {
+                "store": store_name,
+                "query": query,
+                "mode": "text",
+                "property_predicates": [{"key": "tag", "op": "in", "values": []}],
+            },
+        )
+        if f3_bad.get("isError") is not True:
+            raise AssertionError(f"F3 invalid empty in must fail: {f3_bad!r}")
+        bad_err = f3_bad["structuredContent"]["error"]
+        if bad_err.get("class") != "invalid_request" or bad_err.get("code") != "bad_argument":
+            raise AssertionError(f"unexpected F3 error envelope: {f3_bad!r}")
+
+        # 3. search(explain=true, include_timings=true, mode="hybrid")
+        _, timings_res = call_tool(
+            "search",
+            {
+                "store": store_name,
+                "query": query,
+                "mode": "hybrid",
+                "explain": True,
+                "include_timings": True,
+            },
+        )
+        if timings_res.get("isError") is True:
+            raise AssertionError(f"search(include_timings=true) failed: {timings_res!r}")
+        timings_body = timings_res["structuredContent"]
+        timings_ms = timings_body["explanation"]["trace"].get("timings_ms")
+        if not isinstance(timings_ms, dict):
+            raise AssertionError(f"missing timings_ms: {timings_body!r}")
+        for key in EXPECTED_TIMING_KEYS:
+            val = timings_ms.get(key)
+            if not isinstance(val, (int, float)) or not math.isfinite(val) or val < 0.0:
+                raise AssertionError(f"invalid timings_ms[{key!r}]={val!r}")
+
+        # 4. expand with F3 edge_predicates + target_predicates & zero fdbgc1. leaks
+        chosen_seed = seed_ref
+        if chosen_seed is None:
+            for hit in timings_body.get("results", []):
+                ref = hit.get("ref", "")
+                if isinstance(ref, str) and ref.startswith("l:"):
+                    chosen_seed = ref
+                    break
+        if chosen_seed is not None:
+            _, exp_res = call_tool(
+                "expand",
+                {
+                    "store": store_name,
+                    "refs": [chosen_seed],
+                    "max_depth": 1,
+                    "limit": 10,
+                    "edge_predicates": [{"key": "weight", "op": "gte", "value": 0}],
+                    "target_predicates": [{"key": "tier", "op": "in", "values": ["gold", "silver"]}],
+                },
+            )
+            if exp_res.get("isError") is True:
+                raise AssertionError(f"expand with F3 predicates failed: {exp_res!r}")
+
+        proc.stdin.close()
+        stderr = proc.stderr.read()
+        rc = proc.wait(timeout=30)
+        if rc != 0:
+            raise AssertionError(
+                f"fathomdb-mcp fixture session exited {rc}; stderr={stderr!r}"
+            )
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -130,6 +383,32 @@ def _run_stdio_session(binary: Path, config_path: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path)
+    parser.add_argument(
+        "--with-fixture",
+        type=Path,
+        default=None,
+        help="Optional real SQLite FathomDB fixture to verify orient(include_schema), F3 search/expand, timings_ms, and read-only SHA-256 invariance.",
+    )
+    parser.add_argument(
+        "--store-name",
+        default="fixture",
+        help="Store name bound in generated config when --with-fixture is used (default: fixture).",
+    )
+    parser.add_argument(
+        "--query",
+        default="river",
+        help="Search query used in --with-fixture mode (default: river).",
+    )
+    parser.add_argument(
+        "--seed-ref",
+        default=None,
+        help="Optional l:<logical_id> seed reference for expand in --with-fixture mode (defaults to first search hit).",
+    )
+    parser.add_argument(
+        "--scope",
+        default=None,
+        help="Optional read scope string for --with-fixture mode when the fixture is scoped.",
+    )
     args = parser.parse_args()
     binary = args.binary.resolve()
     if not binary.is_file():
@@ -152,7 +431,39 @@ def main() -> int:
             raise AssertionError("SC-01 --check-config created database or lock files")
         _run_stdio_session(binary, valid_cfg)
 
-    print(f"mcp-stdio-smoke: ok ({binary.name})")
+        if args.with_fixture is not None:
+            fixture_path = args.with_fixture.resolve()
+            if not fixture_path.is_file():
+                print(
+                    f"mcp-stdio-smoke: fixture not found: {fixture_path}",
+                    file=sys.stderr,
+                )
+                return 1
+            before = _snapshot_db_digests(fixture_path)
+            store_entry: dict[str, object] = {"path": str(fixture_path)}
+            if args.scope is not None:
+                store_entry["scope"] = args.scope
+            fixture_cfg = root / "fixture.json"
+            fixture_cfg.write_text(
+                json.dumps(
+                    {
+                        "stores": {args.store_name: store_entry},
+                        "default_store": args.store_name,
+                        "result_format": "structured",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            _run_check_config(binary, fixture_cfg, expected_exit=0, expected_valid=True)
+            _run_fixture_stdio_session(
+                binary, fixture_cfg, args.store_name, args.query, args.seed_ref
+            )
+            after = _snapshot_db_digests(fixture_path)
+            _assert_readonly_digests(before, after)
+
+    mode = "with-fixture" if args.with_fixture is not None else "zero-fixture"
+    print(f"mcp-stdio-smoke: ok ({binary.name}, {mode})")
     return 0
 
 

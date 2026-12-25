@@ -6,9 +6,11 @@
 //!    `not_in_this_release: ["verdict"]`).
 //! 2. `expand` consuming `1F` pagination (`complete: false`, `truncation_reason: "result_limit"`,
 //!    opaque `g<epoch>-<16hex>` cursor, disjoint union to `complete: true`, zero `fdbgc1.` bytes).
-//! 3. `search` rejecting `property_predicates` (`invalid_request` / `unknown_argument`).
+//! 3. `search` executing bounded `F3` `property_predicates` (Slice 64, `seq-457`)
+//!    with positive + adversarial validation, plus `orient(include_schema=true)`.
 //! 4. Write-enabled (`allow_writes: true`) `actuate` triggering real `WriteValidationError`
-//!    static zero-echo envelope with zero bytes of injected caller sentinel.
+//!    static zero-echo envelope (`validation.{field, reason}`, `category`, `is_retryable`)
+//!    with zero bytes of injected caller sentinel.
 //! 5. Read-only (`open_readonly`) + scoped D01 nondisclosure (`orient` + `expand`).
 //! 6. Live CPU-paced BGE hybrid `search` (under `default-embedder`) returning semantic hit
 //!    with empty `degradations`.
@@ -25,7 +27,8 @@ use std::time::Duration;
 
 use common::{assert_json_rpc_only, initialize_params, wait_with_timeout, Fixture};
 use fathomdb_sdk::{
-    Engine, InitialState, OpenOptions, PreparedWrite, PropertyValue, ScopePolicy, SourceId,
+    Engine, InitialState, OpenOptions, PreparedWrite, ProjectionRole, ProjectionSpec,
+    PropertyEntityClass, PropertyValue, ScopePolicy, SourceId,
 };
 use serde_json::{json, Value};
 
@@ -156,6 +159,29 @@ fn seed_hub_store(path: &Path, scope: &str, neighbor_count: usize) {
     let engine =
         Engine::open(path, OpenOptions::default().with_scope_policy(ScopePolicy::single(scope)))
             .expect("open hub store");
+    engine
+        .configure_projections(
+            &[
+                ProjectionSpec {
+                    name: "tier".to_string(),
+                    roles: [ProjectionRole::Filterable].into_iter().collect(),
+                    fts: None,
+                    vector: None,
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+                ProjectionSpec {
+                    name: "rank".to_string(),
+                    roles: [ProjectionRole::Filterable].into_iter().collect(),
+                    fts: None,
+                    vector: None,
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                },
+            ],
+            &[],
+        )
+        .expect("configure filterable projections");
     let src = SourceId::new("slice53:mcp").expect("source id");
     let mut writes = Vec::with_capacity(neighbor_count * 2 + 1);
     writes.push(PreparedWrite::Node {
@@ -206,6 +232,7 @@ fn seed_hub_store(path: &Path, scope: &str, neighbor_count: usize) {
 
 #[test]
 fn s53_mcp_stdio_orient_expand_search_actuate_and_scoped_readonly() {
+    let _env_lock = MCP_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let fixture = Fixture::new();
     let rw_path = fixture.path("rw.sqlite");
     seed_hub_store(&rw_path, "alpha", 55);
@@ -409,21 +436,97 @@ fn s53_mcp_stdio_orient_expand_search_actuate_and_scoped_readonly() {
     let expected_leaves: BTreeSet<String> = (0..55).map(|i| format!("l:leaf-{i:03}")).collect();
     assert_eq!(seen, expected_leaves, "union of expand pages must match exact seeded set");
 
-    // 3. search rejecting property_predicates (Slice 40 MCP exclusion)
-    let (_, pred_res) = proc.call_raw(
+    // 3. Slice 64 (`seq-457`): `orient(include_schema=true)` + bounded `F3` `property_predicates`
+    assert!(orient.get("schema").is_none(), "default orient omits schema");
+    let (_, orient_schema_res) =
+        proc.call_raw("orient", json!({"store": "rw", "include_schema": true}));
+    assert_ne!(
+        orient_schema_res["isError"], true,
+        "orient include_schema failed: {orient_schema_res}"
+    );
+    let edge_items =
+        orient_schema_res["structuredContent"]["schema"]["edge_kinds"]["items"].as_array().unwrap();
+    assert_eq!(edge_items.len(), 1);
+    assert_eq!(edge_items[0]["kind"], "references");
+    assert_eq!(edge_items[0]["count"], 55);
+
+    let (_, pred_ok_res) = proc.call_raw(
         "search",
         json!({
             "store": "rw",
             "query": "pagination",
-            "property_predicates": [{"key": "tier", "op": "in", "values": ["gold"]}]
+            "property_predicates": [
+                {
+                    "op": "or",
+                    "predicates": [
+                        {"key": "rank", "op": "in", "values": [2, 0]},
+                        {"key": "rank", "op": "eq", "value": 4}
+                    ]
+                }
+            ]
         }),
     );
-    assert_eq!(pred_res["isError"], true, "property_predicates must be rejected: {pred_res}");
-    assert_eq!(pred_res["structuredContent"]["error"]["class"], "invalid_request");
-    assert_eq!(pred_res["structuredContent"]["error"]["code"], "unknown_argument");
+    assert_ne!(pred_ok_res["isError"], true, "valid F3 search failed: {pred_ok_res}");
+    let pred_refs: BTreeSet<String> = pred_ok_res["structuredContent"]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["ref"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        pred_refs,
+        BTreeSet::from(["l:leaf-000".into(), "l:leaf-002".into(), "l:leaf-004".into()]),
+        "F3 OR + IN search must return exact matching leaves: {pred_ok_res}"
+    );
+
+    const PRED_SENTINEL: &str = "S53_PRED_SECRET_SENTINEL_77312";
+    let (raw_pred_bad, pred_bad_res) = proc.call_raw(
+        "search",
+        json!({
+            "store": "rw",
+            "query": "pagination",
+            "property_predicates": [{"key": PRED_SENTINEL, "op": "in", "values": []}]
+        }),
+    );
+    assert_eq!(pred_bad_res["isError"], true, "empty in list must fail: {pred_bad_res}");
+    assert_eq!(pred_bad_res["structuredContent"]["error"]["class"], "invalid_request");
+    assert_eq!(pred_bad_res["structuredContent"]["error"]["code"], "bad_argument");
+    assert!(!raw_pred_bad.contains(PRED_SENTINEL), "F3 validation must never echo sentinel");
 
     // 4. Write-enabled actuate triggering real WriteValidationError static zero-echo envelope
     const SENTINEL: &str = "S53_MCP_SECRET_SENTINEL_88421";
+    let (raw_wv, wv_res) = proc.call_raw(
+        "actuate",
+        json!({
+            "store": "rw",
+            "operation_id": "s53-wv-prop-zero-echo-op",
+            "operations": [{
+                "op": "put_canonical_node",
+                "kind": "doc",
+                "body": SENTINEL,
+                "source_id": "slice53:mcp",
+                "logical_id": format!("bad-prop-{SENTINEL}"),
+                "properties": { format!("bad\0{SENTINEL}"): "v" },
+                "artifact_revision_id": "rev-s53-wv-prop-1",
+                "source_version_id": "sv-s53-wv-prop-1"
+            }]
+        }),
+    );
+    assert_eq!(wv_res["isError"], true, "NUL property key must trigger WriteValidation: {wv_res}");
+    assert_eq!(wv_res["structuredContent"]["error"]["class"], "invalid_request");
+    assert_eq!(wv_res["structuredContent"]["error"]["code"], "bad_argument");
+    assert_eq!(wv_res["structuredContent"]["error"]["detail"], "WriteValidationError");
+    assert_eq!(wv_res["structuredContent"]["error"]["category"], "caller");
+    assert_eq!(wv_res["structuredContent"]["error"]["is_retryable"], false);
+    assert_eq!(
+        wv_res["structuredContent"]["error"]["validation"],
+        json!({"field": "properties", "reason": "invalid_property_key"})
+    );
+    assert!(
+        !raw_wv.contains(SENTINEL),
+        "WriteValidationError MCP response must never echo caller sentinel bytes: {raw_wv}"
+    );
+
     let (raw_act, act_res) = proc.call_raw(
         "actuate",
         json!({
@@ -451,17 +554,19 @@ fn s53_mcp_stdio_orient_expand_search_actuate_and_scoped_readonly() {
             .as_str()
             .unwrap_or("")
             .contains("the engine refused the actuation batch atomically"),
-        "expected engine-level atomic actuation refusal (static WriteValidation mapping): {act_res}"
+        "expected engine-level atomic actuation refusal: {act_res}"
     );
     assert!(
         !raw_act.contains(SENTINEL),
-        "WriteValidationError MCP response must never echo caller sentinel bytes: {raw_act}"
+        "actuate refusal MCP response must never echo caller sentinel bytes: {raw_act}"
     );
 
-    // 5. Read-only (open_readonly) + scoped D01 nondisclosure
-    let (raw_ro_orient, ro_orient_res) = proc.call_raw("orient", json!({"store": "ro"}));
+    // 5. Read-only (open_readonly) + scoped D01 nondisclosure (including include_schema=true)
+    let (raw_ro_orient, ro_orient_res) =
+        proc.call_raw("orient", json!({"store": "ro", "include_schema": true}));
     assert_ne!(ro_orient_res["isError"], true, "ro orient failed: {ro_orient_res}");
     assert!(!raw_ro_orient.contains("secret_beta_kind"));
+    assert!(!raw_ro_orient.contains("secret_beta_edge"));
     assert!(!raw_ro_orient.contains("SECRET_TENANT_B"));
     let ro_orient = &ro_orient_res["structuredContent"];
     assert_eq!(ro_orient["counts"]["nodes"], 2);
@@ -469,6 +574,9 @@ fn s53_mcp_stdio_orient_expand_search_actuate_and_scoped_readonly() {
     let ro_kinds = ro_orient["kinds"]["items"].as_array().unwrap();
     assert_eq!(ro_kinds.len(), 1);
     assert_eq!(ro_kinds[0]["kind"], "alpha_kind");
+    let ro_edge_kinds = ro_orient["schema"]["edge_kinds"]["items"].as_array().unwrap();
+    assert_eq!(ro_edge_kinds.len(), 1);
+    assert_eq!(ro_edge_kinds[0]["kind"], "alpha_rel");
 
     let (raw_ro_exp, ro_exp_res) =
         proc.call_raw("expand", json!({"store": "ro", "refs": ["l:alpha-hub"], "limit": 20}));
@@ -483,7 +591,6 @@ fn s53_mcp_stdio_orient_expand_search_actuate_and_scoped_readonly() {
     assert_json_rpc_only(&lines);
 }
 
-#[cfg(feature = "default-embedder")]
 static MCP_ENV_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(feature = "default-embedder")]
@@ -521,7 +628,7 @@ impl Drop for EnvRestoreGuard {
 #[cfg(feature = "default-embedder")]
 #[test]
 fn s53_mcp_stdio_live_bge_hybrid_search_under_cpu_pacing() {
-    use fathomdb_sdk::{ProjectionRole, ProjectionSpec, ProjectionVector, PropertyEntityClass};
+    use fathomdb_sdk::ProjectionVector;
 
     let _env_lock = MCP_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let _env_restore = EnvRestoreGuard::set(&[

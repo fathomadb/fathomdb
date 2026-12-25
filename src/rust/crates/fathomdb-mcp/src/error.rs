@@ -23,7 +23,35 @@ pub enum ErrorClass {
     Internal,
 }
 
-/// A typed tool error: `{class, code, message, remedy, candidates?, detail?}`.
+/// Static-only zero-echo payload for SDK `EngineError::WriteValidation`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, JsonSchema)]
+pub struct WriteValidationDetail {
+    /// Static schema/contract field name, when attributed (`Option<&'static str>`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<&'static str>,
+    /// Static machine-readable constraint identifier (`&'static str`).
+    pub reason: &'static str,
+}
+
+/// Boxed SDK-originated error metadata flattened onto [`ToolError`] to keep
+/// `size_of::<ToolError>()` compact (`<= 128 B`, zero `result_large_err`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, JsonSchema)]
+pub struct SdkErrorMeta {
+    /// The SDK error class name when the error came from the SDK.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<&'static str>,
+    /// SDK error category (`transient | caller | capacity | fatal`) when mapped from the SDK.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<&'static str>,
+    /// Whether retrying the SDK error may succeed (`category` is `transient` or `capacity`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_retryable: Option<bool>,
+    /// Static zero-echo field/reason details for `WriteValidationError` only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub validation: Option<WriteValidationDetail>,
+}
+
+/// A typed tool error: `{class, code, message, remedy, candidates?, detail?, category?, is_retryable?, validation?}`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 pub struct ToolError {
     pub class: ErrorClass,
@@ -36,9 +64,10 @@ pub struct ToolError {
     /// Nearest addressable store names; present only for `unknown_store`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub candidates: Option<Vec<String>>,
-    /// The SDK error class name when the error came from the SDK.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub detail: Option<&'static str>,
+    /// SDK-originated metadata (`detail`, `category`, `is_retryable`, `validation`),
+    /// absent on adapter-synthesized errors.
+    #[serde(flatten)]
+    pub sdk_meta: Option<Box<SdkErrorMeta>>,
     /// Why the call was refused and the store's load; present only for
     /// `busy/admission`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -116,14 +145,25 @@ impl ToolError {
             message,
             remedy,
             candidates: None,
-            detail: None,
+            sdk_meta: None,
             busy: None,
             correction: None,
         }
     }
 
-    fn with_detail(mut self, kind: ErrorKind) -> Self {
-        self.detail = Some(kind.name());
+    fn with_sdk_meta(mut self, error: &SdkError) -> Self {
+        let validation = match error {
+            SdkError::Engine(EngineError::WriteValidation { field, reason }) => {
+                Some(WriteValidationDetail { field: *field, reason })
+            }
+            _ => None,
+        };
+        self.sdk_meta = Some(Box::new(SdkErrorMeta {
+            detail: Some(error.kind().name()),
+            category: Some(error.category().as_str()),
+            is_retryable: Some(error.is_retryable()),
+            validation,
+        }));
         self
     }
 
@@ -471,7 +511,7 @@ impl ToolError {
     pub(crate) fn from_open(store: &str, error: &SdkError) -> Self {
         let kind = error.kind();
         if kind == ErrorKind::DatabaseNotFound {
-            return Self::missing_file(store).with_detail(kind);
+            return Self::missing_file(store).with_sdk_meta(error);
         }
         let (code, remedy) = match kind {
             ErrorKind::DatabaseLocked => (
@@ -493,7 +533,7 @@ impl ToolError {
             format!("store {store:?} could not be opened: {code}"),
             remedy,
         )
-        .with_detail(kind)
+        .with_sdk_meta(error)
     }
 
     /// Map an SDK failure from a read or governed actuation call.
@@ -540,7 +580,7 @@ impl ToolError {
             ErrorKind::ReadOnly => Self::writes_disabled(Some(store)),
             _ => Self::internal(),
         };
-        mapped.with_detail(kind)
+        mapped.with_sdk_meta(error)
     }
 
     fn render_fields(&self) -> String {
@@ -557,11 +597,28 @@ impl ToolError {
                 serde_json::to_string(candidates).expect("strings serialize")
             ));
         }
-        if let Some(detail) = self.detail {
-            text.push_str(&format!(
-                " detail={}",
-                serde_json::to_string(detail).expect("strings serialize")
-            ));
+        if let Some(meta) = &self.sdk_meta {
+            if let Some(detail) = meta.detail {
+                text.push_str(&format!(
+                    " detail={}",
+                    serde_json::to_string(detail).expect("strings serialize")
+                ));
+            }
+            if let Some(category) = meta.category {
+                text.push_str(&format!(
+                    " category={}",
+                    serde_json::to_string(category).expect("strings serialize")
+                ));
+            }
+            if let Some(is_retryable) = meta.is_retryable {
+                text.push_str(&format!(" is_retryable={is_retryable}"));
+            }
+            if let Some(validation) = &meta.validation {
+                text.push_str(&format!(
+                    " validation={}",
+                    serde_json::to_string(validation).expect("validation serializes")
+                ));
+            }
         }
         if let Some(busy) = &self.busy {
             text.push_str(&format!(
@@ -711,7 +768,7 @@ mod tests {
             let mapped = ToolError::from_sdk("notes", &SdkError::Engine(error));
             assert_eq!(mapped.class, ErrorClass::NotReady);
             assert_eq!(mapped.code, "embedder_not_ready");
-            assert_eq!(mapped.detail, Some(detail));
+            assert_eq!(mapped.sdk_meta.as_deref().and_then(|m| m.detail), Some(detail));
         }
     }
 
@@ -722,7 +779,7 @@ mod tests {
         let mapped = ToolError::from_sdk("notes", &SdkError::Engine(EngineError::Overloaded));
         assert_eq!(mapped.class, ErrorClass::Busy);
         assert_eq!(mapped.code, "admission");
-        assert_eq!(mapped.detail, Some("OverloadedError"));
+        assert_eq!(mapped.sdk_meta.as_deref().and_then(|m| m.detail), Some("OverloadedError"));
         let json = serde_json::to_value(&mapped).unwrap();
         assert_eq!(json["busy"]["reason"], "engine_overloaded", "{json}");
     }
@@ -737,7 +794,7 @@ mod tests {
         );
         assert_eq!(mapped.class, ErrorClass::InvalidRequest);
         assert_eq!(mapped.code, "scope_violation");
-        assert_eq!(mapped.detail, Some("ScopeViolationError"));
+        assert_eq!(mapped.sdk_meta.as_deref().and_then(|m| m.detail), Some("ScopeViolationError"));
         assert!(!mapped.message.contains("secret-id-should-not-leak"));
     }
 
@@ -747,6 +804,110 @@ mod tests {
         assert_eq!(mapped.class, ErrorClass::InvalidRequest);
         assert_ne!(mapped.class, ErrorClass::Internal);
         assert_eq!(mapped.code, "writes_disabled");
-        assert_eq!(mapped.detail, Some("ReadOnlyError"));
+        let meta = mapped.sdk_meta.as_deref().expect("sdk_meta");
+        assert_eq!(meta.detail, Some("ReadOnlyError"));
+        assert_eq!(meta.category, Some("caller"));
+        assert_eq!(meta.is_retryable, Some(false));
+        assert_eq!(meta.validation, None);
+    }
+
+    #[test]
+    fn write_validation_and_sdk_categories_are_static_zero_echo_and_absent_on_adapter_errors() {
+        use fathomdb_sdk::EngineOpenError;
+
+        let with_field = ToolError::from_sdk(
+            "notes",
+            &SdkError::Engine(EngineError::WriteValidation {
+                field: Some("properties"),
+                reason: "invalid_property_key",
+            }),
+        );
+        assert_eq!(with_field.class, ErrorClass::InvalidRequest);
+        assert_eq!(with_field.code, "bad_argument");
+        let meta = with_field.sdk_meta.as_deref().expect("sdk_meta");
+        assert_eq!(meta.detail, Some("WriteValidationError"));
+        assert_eq!(meta.category, Some("caller"));
+        assert_eq!(meta.is_retryable, Some(false));
+        assert_eq!(
+            meta.validation,
+            Some(WriteValidationDetail {
+                field: Some("properties"),
+                reason: "invalid_property_key",
+            })
+        );
+        let rendered = with_field.render();
+        assert!(rendered.contains(r#"category="caller""#), "{rendered}");
+        assert!(rendered.contains("is_retryable=false"), "{rendered}");
+        assert!(
+            rendered
+                .contains(r#"validation={"field":"properties","reason":"invalid_property_key"}"#),
+            "{rendered}"
+        );
+
+        let without_field = ToolError::from_sdk(
+            "notes",
+            &SdkError::Engine(EngineError::WriteValidation {
+                field: None,
+                reason: "invalid_batch",
+            }),
+        );
+        assert_eq!(
+            without_field.sdk_meta.as_deref().and_then(|m| m.validation),
+            Some(WriteValidationDetail { field: None, reason: "invalid_batch" })
+        );
+        let without_field_json = serde_json::to_value(&without_field).unwrap();
+        assert!(without_field_json["validation"].get("field").is_none());
+        assert_eq!(without_field_json["validation"]["reason"], "invalid_batch");
+
+        let overloaded = ToolError::from_sdk("notes", &SdkError::Engine(EngineError::Overloaded));
+        let ov_meta = overloaded.sdk_meta.as_deref().expect("sdk_meta");
+        assert_eq!(ov_meta.category, Some("capacity"));
+        assert_eq!(ov_meta.is_retryable, Some(true));
+        assert_eq!(ov_meta.validation, None);
+
+        let scope = ToolError::from_sdk(
+            "notes",
+            &SdkError::Engine(EngineError::ScopeViolation {
+                detail: "secret-tenant-leak".to_owned(),
+            }),
+        );
+        let sc_meta = scope.sdk_meta.as_deref().expect("sdk_meta");
+        assert_eq!(sc_meta.category, Some("caller"));
+        assert_eq!(sc_meta.is_retryable, Some(false));
+        assert!(!scope.render().contains("secret-tenant-leak"));
+
+        let locked = ToolError::from_open(
+            "notes",
+            &SdkError::Open(EngineOpenError::DatabaseLocked { holder_pid: Some(12345) }),
+        );
+        assert_eq!(locked.code, "database_locked");
+        let lk_meta = locked.sdk_meta.as_deref().expect("sdk_meta");
+        assert_eq!(lk_meta.category, Some("transient"));
+        assert_eq!(lk_meta.is_retryable, Some(true));
+        assert!(!locked.render().contains("12345"));
+
+        let missing = ToolError::from_open(
+            "notes",
+            &SdkError::Open(EngineOpenError::DatabaseNotFound {
+                path: std::path::PathBuf::from("/secret/path/nope.sqlite"),
+            }),
+        );
+        assert_eq!(missing.code, "missing_file");
+        let ms_meta = missing.sdk_meta.as_deref().expect("sdk_meta");
+        assert_eq!(ms_meta.detail, Some("DatabaseNotFoundError"));
+        assert_eq!(ms_meta.category, Some("caller"));
+        assert_eq!(ms_meta.is_retryable, Some(false));
+        assert!(!missing.render().contains("/secret/path"));
+
+        // Adapter-synthesized errors keep `category`, `is_retryable`, `validation` absent
+        // so `fixtures/hints_off_baseline.jsonl` line 8 stays byte-identical.
+        for adapter_err in [ToolError::not_found(), ToolError::unsupported_ref()] {
+            assert_eq!(adapter_err.sdk_meta, None);
+            let json = serde_json::to_value(&adapter_err).unwrap();
+            assert!(json.get("detail").is_none());
+            assert!(json.get("category").is_none());
+            assert!(json.get("is_retryable").is_none());
+            assert!(json.get("validation").is_none());
+        }
     }
 }

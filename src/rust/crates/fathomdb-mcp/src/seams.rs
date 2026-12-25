@@ -570,6 +570,7 @@ pub fn prepare_search_page(input: &SearchPageInput) -> PreparedSearchPage {
         explain: false,
         collapse: None,
         query_vector: None,
+        property_predicates: Vec::new(),
     };
     let canonical_json = serde_json::to_string(&canonical).expect("serializes");
     PreparedSearchPage {

@@ -8,13 +8,13 @@
 //!
 //! Three roots:
 //!
-//! - `fathomdb doctor <verb>` — 21 diagnostic, verification, or non-lossy
-//!   maintenance subcommands: `check-integrity`, `compact`, `cuda-allocator`,
-//!   `cuda-libraries`, `data-plane-integrity`, `dump-mutations`,
-//!   `dump-profile`, `dump-row-counts`, `dump-schema`, `gpu`,
-//!   `migration-history`, `orphan-provenance`, `platform`, `recompute-mean`,
-//!   `reranker-gpu`, `safe-export`, `status`, `trace`, `verify-embedder`,
-//!   `verify-export`, `warm-cache`.
+//! - `fathomdb doctor <verb>` — 23 diagnostic, verification, or non-lossy
+//!   maintenance subcommands: `catalog`, `check-integrity`, `compact`,
+//!   `cuda-allocator`, `cuda-libraries`, `data-plane-integrity`,
+//!   `dump-mutations`, `dump-profile`, `dump-row-counts`, `dump-schema`,
+//!   `gpu`, `metrics`, `migration-history`, `orphan-provenance`, `platform`,
+//!   `recompute-mean`, `reranker-gpu`, `safe-export`, `status`, `trace`,
+//!   `verify-embedder`, `verify-export`, `warm-cache`.
 //! - `fathomdb recover --accept-data-loss <flag>` — the only lossy,
 //!   non-bit-preserving root: `--truncate-wal`, `--rebuild-vectors`,
 //!   `--rebuild-projections`, `--excise-source`, and the
@@ -1608,5 +1608,220 @@ mod tests {
         let text = cuda_libraries_output(Some(&diagnostic), false);
         assert!(text.starts_with("doctor cuda-libraries\n"), "{text}");
         assert!(text.contains("refusal=cublas missing"), "{text}");
+    }
+
+    #[test]
+    fn structured_error_json_adds_category_retryable_and_write_validation_fields() {
+        use fathomdb::{
+            CorruptionDetail, CorruptionKind, CorruptionLocator, DataPlaneIntegrityErrorReasonV1,
+            DataPlaneIntegrityErrorV1, DependencyTraceErrorReasonV1, DependencyTraceErrorV1,
+            OpenStage, RecoveryHint, VectorVerificationFailure,
+        };
+
+        // WriteValidation with field = Some(...) and field = None (zero-echo)
+        let wv_some = EngineError::write_validation(Some("source_id"), "empty_or_whitespace");
+        let j_some = engine_error_json("excise-source", &wv_some);
+        assert_eq!(j_some["status"], "error");
+        assert_eq!(j_some["verb"], "excise-source");
+        assert_eq!(j_some["code"], "WriteValidationError");
+        assert_eq!(j_some["category"], "caller");
+        assert_eq!(j_some["is_retryable"], false);
+        assert_eq!(j_some["field"], "source_id");
+        assert_eq!(j_some["reason"], "empty_or_whitespace");
+
+        let wv_none = EngineError::write_validation(None, "malformed_batch");
+        let j_none = engine_error_json("write", &wv_none);
+        assert_eq!(j_none["code"], "WriteValidationError");
+        assert_eq!(j_none["category"], "caller");
+        assert_eq!(j_none["is_retryable"], false);
+        assert!(j_none["field"].is_null());
+        assert_eq!(j_none["reason"], "malformed_batch");
+
+        // Legacy FDB_* codes preserved verbatim + exact categories
+        let dep_trace = EngineError::DependencyTrace(DependencyTraceErrorV1 {
+            schema_version: 1,
+            reason: DependencyTraceErrorReasonV1::TraceRootInvalid,
+            field_path: "/root".into(),
+        });
+        let j_dt = engine_error_json("trace", &dep_trace);
+        assert_eq!(j_dt["code"], "FDB_DEPENDENCY_TRACE");
+        assert_eq!(j_dt["category"], "caller");
+        assert_eq!(j_dt["is_retryable"], false);
+        assert!(j_dt.get("field").is_none());
+
+        let dpi = EngineError::DataPlaneIntegrity(DataPlaneIntegrityErrorV1 {
+            schema_version: 1,
+            reason: DataPlaneIntegrityErrorReasonV1::InspectionNotQuiescent,
+            field_path: String::new(),
+        });
+        let j_dpi = engine_error_json("data-plane-integrity", &dpi);
+        assert_eq!(j_dpi["code"], "FDB_DATA_PLANE_INTEGRITY");
+        assert_eq!(j_dpi["category"], "fatal");
+        assert_eq!(j_dpi["is_retryable"], false);
+
+        // Closing stays "fatal" / false despite CLI exit 71 (ADR-0.8.39 #110)
+        let j_closing = engine_error_json("status", &EngineError::Closing);
+        assert_eq!(j_closing["code"], "ClosingError");
+        assert_eq!(j_closing["category"], "fatal");
+        assert_eq!(j_closing["is_retryable"], false);
+        assert_eq!(outcome_to_exit_code(engine_error_to_outcome(&EngineError::Closing)), 71);
+
+        // EngineOpenError JSON adds category + is_retryable while preserving existing fields
+        let not_found =
+            EngineOpenError::DatabaseNotFound { path: std::path::PathBuf::from("/missing.fdb") };
+        let j_nf = engine_open_error_json("catalog", &not_found);
+        assert_eq!(j_nf["code"], "DatabaseNotFoundError");
+        assert_eq!(j_nf["category"], "caller");
+        assert_eq!(j_nf["is_retryable"], false);
+
+        let locked = EngineOpenError::DatabaseLocked { holder_pid: Some(4242) };
+        let j_lk = engine_open_error_json("metrics", &locked);
+        assert_eq!(j_lk["code"], "DatabaseLockedError");
+        assert_eq!(j_lk["category"], "transient");
+        assert_eq!(j_lk["is_retryable"], true);
+
+        let corrupt = EngineOpenError::Corruption(CorruptionDetail {
+            kind: CorruptionKind::HeaderMalformed,
+            stage: OpenStage::HeaderProbe,
+            locator: CorruptionLocator::FileOffset { offset: 0 },
+            recovery_hint: RecoveryHint {
+                code: "E_CORRUPT_HEADER",
+                doc_anchor: "design/recovery.md#header-malformed",
+            },
+        });
+        let j_corrupt = engine_open_error_json("catalog", &corrupt);
+        assert_eq!(j_corrupt["code"], "E_CORRUPT_HEADER");
+        assert_eq!(j_corrupt["category"], "fatal");
+        assert_eq!(j_corrupt["is_retryable"], false);
+
+        let vv = EngineOpenError::VectorVerification {
+            probe_ordinal: 3,
+            cause: VectorVerificationFailure::StartedTimeout,
+        };
+        let j_vv = engine_open_error_json("inspect", &vv);
+        assert_eq!(j_vv["code"], "VectorVerificationError");
+        assert_eq!(j_vv["category"], "fatal");
+        assert_eq!(j_vv["is_retryable"], false);
+        assert_eq!(j_vv["probeOrdinal"], 3);
+        assert_eq!(j_vv["causeCode"], "started_timeout");
+        assert!(j_vv.get("causeMessage").is_some());
+        assert!(j_vv["providerKind"].is_null());
+        assert!(j_vv["providerError"].is_null());
+    }
+
+    #[test]
+    fn catalog_and_metrics_report_json_match_slice60_wire_contract() {
+        use fathomdb::{Engine, InitialState, ModelDeviceState, PreparedWrite, SourceId};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("s60-unit.sqlite");
+
+        {
+            let opened = Engine::open(db.clone()).expect("open rw");
+            opened
+                .engine
+                .write(&[
+                    PreparedWrite::Node {
+                        kind: "doc".into(),
+                        body: "first doc".into(),
+                        source_id: SourceId::new("src:s60:1").unwrap(),
+                        logical_id: Some("doc-1".into()),
+                        state: InitialState::Active,
+                        reason: None,
+                        valid_from: None,
+                        valid_until: None,
+                        properties: None,
+                    },
+                    PreparedWrite::Node {
+                        kind: "note".into(),
+                        body: "second note".into(),
+                        source_id: SourceId::new("src:s60:2").unwrap(),
+                        logical_id: Some("note-1".into()),
+                        state: InitialState::Active,
+                        reason: None,
+                        valid_from: None,
+                        valid_until: None,
+                        properties: None,
+                    },
+                ])
+                .expect("seed writes");
+            opened.engine.close().expect("close rw");
+        }
+
+        // Seed sensitive erasure_pending_redaction collection directly via rusqlite
+        {
+            let conn = rusqlite::Connection::open(&db).expect("open rusqlite");
+            conn.execute(
+                "INSERT OR IGNORE INTO operational_collections(name, kind, schema_json, retention_json, format_version, created_at)
+                 VALUES('erasure_pending_redaction', 'append_only_log', '{}', '{}', 1, 100)",
+                [],
+            )
+            .expect("insert sensitive collection");
+            conn.execute(
+                "INSERT INTO operational_mutations(collection_name, record_key, op_kind, payload_json, schema_id, write_cursor, scope)
+                 VALUES('erasure_pending_redaction', 'rk-secret', 'append', '{}', NULL, 9001, '')",
+                [],
+            )
+            .expect("insert sensitive mutation");
+        }
+
+        let ro = Engine::open_readonly(db).expect("open readonly").engine;
+        let cat = ro.read_catalog().expect("read_catalog");
+        let cat_json = catalog_report_json(&cat);
+        assert_eq!(cat_json["verb"], "catalog");
+        assert_eq!(cat_json["schema_version"], 1);
+        assert_eq!(cat_json["db_schema_version"], 41);
+        assert_eq!(cat_json["exact"], true);
+        assert_eq!(cat_json["embedder"]["runtime_available"], false);
+        assert_eq!(cat_json["embedder"]["runtime_unavailability_reason"], "no_runtime");
+        assert_eq!(cat_json["namespace_counts"]["nodes"], 2);
+        let colls = cat_json["operational_collections"].as_array().expect("collections array");
+        let redacted = colls
+            .iter()
+            .find(|c| c["name"] == "erasure_pending_redaction")
+            .expect("erasure_pending_redaction entry");
+        assert_eq!(redacted["payload_available"], false);
+        assert!(redacted["scoped_entry_count"].is_null());
+
+        // Truncated catalog (`exact: false`) via engine test-hook
+        {
+            let _cap_guard = fathomdb_engine::set_catalog_row_scan_cap_for_test(Some(1));
+            let trunc_cat = ro.read_catalog().expect("read_catalog truncated");
+            let trunc_json = catalog_report_json(&trunc_cat);
+            assert_eq!(trunc_json["verb"], "catalog");
+            assert_eq!(trunc_json["exact"], false);
+            assert_eq!(trunc_json["bounds"]["row_scan_cap"], 1);
+        }
+
+        // Metrics report JSON: counter_scope, omitted status.wal_replication_mode,
+        // 24-bucket histograms, and `.as_label()` formatting (`"cuda:2"`).
+        let mut snap = ro.metrics_snapshot().expect("metrics_snapshot");
+        snap.mean_device = ModelDeviceState::Cuda(2);
+        snap.cls_device = ModelDeviceState::Cpu;
+        snap.reranker_device = ModelDeviceState::Unloaded;
+        let metrics_json = metrics_report_json(&snap);
+        assert_eq!(metrics_json["verb"], "metrics");
+        assert_eq!(metrics_json["counter_scope"], "process_cold_open");
+        assert!(
+            metrics_json["status"].get("wal_replication_mode").is_none(),
+            "metrics status must omit non-persisted wal_replication_mode"
+        );
+        assert_eq!(metrics_json["status"]["is_readonly"], true);
+        assert_eq!(metrics_json["storage_gauges_available"], true);
+        assert!(metrics_json["db_bytes"].as_u64().unwrap_or(0) > 0);
+        assert_eq!(metrics_json["mean_device"], "cuda:2");
+        assert_eq!(metrics_json["cls_device"], "cpu");
+        assert_eq!(metrics_json["reranker_device"], "unloaded");
+        for hist_key in
+            ["write_commit", "writer_lock_wait", "embed_dispatch_wait", "reader_pool_wait"]
+        {
+            assert_eq!(
+                metrics_json[hist_key]["buckets"].as_array().map(Vec::len),
+                Some(24),
+                "{hist_key} must have 24 buckets"
+            );
+        }
+
+        ro.close().expect("close ro");
     }
 }

@@ -311,6 +311,58 @@ if [ "$BEFORE" != "$AFTER" ]; then
   fail "data-plane-integrity changed product files"
 fi
 
+# 9. Read-only operator inspection verbs (`doctor catalog`, `doctor metrics`)
+#    and missing-DB structured error probe (after data-plane-integrity's snapshot).
+CATALOG_OUT="$("$CLI_BIN" doctor catalog --json "$DB")"
+"$PYTHON_BIN" - "$CATALOG_OUT" <<'PY'
+import json
+import sys
+
+data = json.loads(sys.argv[1])
+if data.get("verb") != "catalog" or data.get("schema_version") != 1 or data.get("exact") is not True:
+    raise SystemExit(f"unexpected doctor catalog output: {data!r}")
+PY
+
+METRICS_OUT="$("$CLI_BIN" doctor metrics --json "$DB")"
+"$PYTHON_BIN" - "$METRICS_OUT" <<'PY'
+import json
+import sys
+
+data = json.loads(sys.argv[1])
+if data.get("verb") != "metrics" or data.get("counter_scope") != "process_cold_open":
+    raise SystemExit(f"unexpected doctor metrics header: {data!r}")
+if data.get("storage_gauges_available") is not True:
+    raise SystemExit(f"expected storage_gauges_available=true, got: {data!r}")
+status = data.get("status")
+if not isinstance(status, dict) or "wal_replication_mode" in status:
+    raise SystemExit(f"unexpected doctor metrics status object: {status!r}")
+PY
+
+MISSING_DB="$WORK/missing.fdb"
+missing_exit=0
+MISSING_OUT="$("$CLI_BIN" doctor catalog --json "$MISSING_DB")" || missing_exit=$?
+if [ "$missing_exit" -ne 70 ]; then
+  fail "missing-DB probe expected exit 70, got $missing_exit"
+fi
+"$PYTHON_BIN" - "$MISSING_OUT" "$MISSING_DB" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+data = json.loads(sys.argv[1])
+missing_base = sys.argv[2]
+if data.get("status") != "error" or data.get("verb") != "catalog" or data.get("code") != "DatabaseNotFoundError":
+    raise SystemExit(f"unexpected missing-DB error envelope: {data!r}")
+if data.get("category") != "caller":
+    raise SystemExit(f"expected missing-DB category='caller', got: {data!r}")
+if data.get("is_retryable") is not False:
+    raise SystemExit(f"expected missing-DB is_retryable=false, got: {data!r}")
+for suffix in ("", ".lock", ".rlock", "-wal", "-shm", "-journal"):
+    candidate = Path(f"{missing_base}{suffix}")
+    if candidate.exists() or candidate.is_symlink():
+        raise SystemExit(f"missing-DB probe created unexpected sidecar: {candidate}")
+PY
+
 smoke_complete=1
-printf 'smoke-gh-release-cli: ok — %s verified (default_embedder_compiled=true, integrity clean)\n' \
+printf 'smoke-gh-release-cli: ok — %s verified (default_embedder_compiled=true, integrity/catalog/metrics/errors clean)\n' \
   "$(basename "$ARCHIVE")"

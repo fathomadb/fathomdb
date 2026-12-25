@@ -4,13 +4,13 @@ use std::{
 };
 
 use fathomdb::{
-    open_exclusive, open_for_recovery, CompleteErasuresReport, CorruptionLocator,
+    open_exclusive, open_for_recovery, CatalogV1, CompleteErasuresReport, CorruptionLocator,
     DataPlaneIntegrityErrorReasonV1, DataPlaneIntegrityResultV1, DumpProfileReport,
     DumpRowCountsReport, DumpSchemaReport, Engine, EngineError, EngineOpenError,
-    ExciseRecordReport, ExciseReport, Finding, IntegrityReport, MeanRecomputeReport,
-    OrphanProvenanceReport, PendingErasure, RebuildKind, RebuildReport, SafeExportArtifact,
-    SchemaObject, Section, TraceReport, TruncateWalReport, TruncateWalStatus, VerifyEmbedderReport,
-    VerifyEmbedderStatus,
+    ExciseRecordReport, ExciseReport, Finding, HistogramSnapshot, IntegrityReport,
+    MeanRecomputeReport, MetricsSnapshot, OrphanProvenanceReport, PendingErasure, RebuildKind,
+    RebuildReport, SafeExportArtifact, SchemaObject, Section, TraceReport, TruncateWalReport,
+    TruncateWalStatus, VerifyEmbedderReport, VerifyEmbedderStatus,
 };
 use serde_json::{json, Value};
 
@@ -148,12 +148,19 @@ pub(crate) fn emit_engine_error(verb: &str, err: &EngineError) -> i32 {
 }
 
 pub(crate) fn engine_error_json(verb: &str, err: &EngineError) -> Value {
-    json!({
+    let mut payload = json!({
         "status": "error",
         "verb": verb,
         "code": engine_error_code(err),
+        "category": err.category_label(),
+        "is_retryable": err.is_retryable(),
         "detail": err.to_string(),
-    })
+    });
+    if let EngineError::WriteValidation { field, reason } = err {
+        payload["field"] = json!(field);
+        payload["reason"] = json!(reason);
+    }
+    payload
 }
 
 pub(crate) fn emit_engine_error_with_outcome(
@@ -214,8 +221,12 @@ pub(crate) fn emit_engine_open_error(verb: &str, err: &EngineOpenError) -> i32 {
 
 pub(crate) fn engine_open_error_json(verb: &str, err: &EngineOpenError) -> Value {
     let mut payload = json!({
-        "status": "error", "verb": verb,
-        "code": engine_open_error_code(err), "detail": err.to_string(),
+        "status": "error",
+        "verb": verb,
+        "code": engine_open_error_code(err),
+        "category": err.category_label(),
+        "is_retryable": err.is_retryable(),
+        "detail": err.to_string(),
     });
     match err {
         EngineOpenError::VectorEquivalenceMismatch { reason } => {
@@ -719,6 +730,157 @@ pub(crate) fn complete_erasures_report_json(r: &CompleteErasuresReport) -> Value
     })
 }
 
+pub(crate) fn catalog_report_json(c: &CatalogV1) -> Value {
+    json!({
+        "verb": "catalog",
+        "schema_version": c.schema_version,
+        "db_schema_version": c.db_schema_version,
+        "exact": c.exact,
+        "time_capped": c.time_capped,
+        "collections_complete": c.collections_complete,
+        "projections_complete": c.projections_complete,
+        "kinds_complete": c.kinds_complete,
+        "edge_kinds_complete": c.edge_kinds_complete,
+        "property_keys_complete": c.property_keys_complete,
+        "operational_groups_complete": c.operational_groups_complete,
+        "bounds": {
+            "section_item_cap": c.bounds.section_item_cap,
+            "row_scan_cap": c.bounds.row_scan_cap,
+            "response_byte_cap": c.bounds.response_byte_cap,
+            "name_preview_bytes": c.bounds.name_preview_bytes,
+            "work_deadline_ms": c.bounds.work_deadline_ms,
+            "examined": c.bounds.examined,
+            "metadata_bytes": c.bounds.metadata_bytes,
+            "reserved_envelope_bytes": c.bounds.reserved_envelope_bytes,
+        },
+        "kinds": c.kinds.iter().map(|k| json!({
+            "kind": k.kind,
+            "name_complete": k.name_complete,
+            "count": k.count,
+            "exact": k.exact,
+        })).collect::<Vec<_>>(),
+        "edge_kinds": c.edge_kinds.iter().map(|k| json!({
+            "kind": k.kind,
+            "name_complete": k.name_complete,
+            "count": k.count,
+            "exact": k.exact,
+        })).collect::<Vec<_>>(),
+        "property_keys": c.property_keys.iter().map(|p| json!({
+            "entity_class": p.entity_class.as_str(),
+            "key": p.key,
+            "name_complete": p.name_complete,
+            "declared_filterable": p.declared_filterable,
+            "declared_searchable": p.declared_searchable,
+        })).collect::<Vec<_>>(),
+        "operational_collections": c.operational_collections.iter().map(|coll| json!({
+            "name": coll.name,
+            "name_complete": coll.name_complete,
+            "mode": coll.mode,
+            "engine_owned": coll.engine_owned,
+            "payload_available": coll.payload_available,
+            "scoped_entry_count": coll.scoped_entry_count,
+            "count_exact": coll.count_exact,
+        })).collect::<Vec<_>>(),
+        "projections": c.projections.iter().map(|p| json!({
+            "entity_class": p.entity_class.as_str(),
+            "name": p.name,
+            "name_complete": p.name_complete,
+            "roles": p.roles.iter().map(|r| r.as_str()).collect::<Vec<_>>(),
+            "fts": p.fts,
+            "vector": p.vector,
+            "dense_readiness": p.dense_readiness.as_str(),
+        })).collect::<Vec<_>>(),
+        "embedder": {
+            "runtime_available": c.embedder.runtime_available,
+            "runtime_unavailability_reason": c.embedder.runtime_unavailability_reason.as_str(),
+            "profile_configured": c.embedder.profile_configured,
+            "profile_name": c.embedder.profile_name,
+            "profile_revision": c.embedder.profile_revision,
+            "dimension": c.embedder.dimension,
+            "quant_mode": c.embedder.quant_mode,
+        },
+        "namespace_counts": {
+            "nodes": c.namespace_counts.nodes,
+            "edges": c.namespace_counts.edges,
+            "operational_state_entries": c.namespace_counts.operational_state_entries,
+            "operational_mutation_entries": c.namespace_counts.operational_mutation_entries,
+            "nodes_exact": c.namespace_counts.nodes_exact,
+            "edges_exact": c.namespace_counts.edges_exact,
+            "operational_state_exact": c.namespace_counts.operational_state_exact,
+            "operational_mutations_exact": c.namespace_counts.operational_mutations_exact,
+        },
+    })
+}
+
+fn histogram_snapshot_json(h: &HistogramSnapshot) -> Value {
+    json!({
+        "count": h.count,
+        "sum_us": h.sum_us,
+        "max_us": h.max_us,
+        "buckets": h.buckets,
+    })
+}
+
+pub(crate) fn metrics_report_json(m: &MetricsSnapshot) -> Value {
+    json!({
+        "verb": "metrics",
+        "counter_scope": "process_cold_open",
+        "status": {
+            "wal_bytes": m.status.wal_bytes,
+            "wal_exists": m.status.wal_exists,
+            "wal_warning_threshold_bytes": m.status.wal_warning_threshold_bytes,
+            "wal_growth_warning": m.status.wal_growth_warning,
+            "is_readonly": m.status.is_readonly,
+        },
+        "counters": {
+            "queries": m.counters.queries,
+            "writes": m.counters.writes,
+            "write_rows": m.counters.write_rows,
+            "errors_by_code": m.counters.errors_by_code,
+            "admin_ops": m.counters.admin_ops,
+            "cache_hit": m.counters.cache_hit,
+            "cache_miss": m.counters.cache_miss,
+        },
+        "degradations_by_reason": m.degradations_by_reason,
+        "soft_fallback_count": m.soft_fallback_count,
+        "rerank_fallback_count": m.rerank_fallback_count,
+        "frozen_read_state_drifted_count": m.frozen_read_state_drifted_count,
+        "projection_lag_rows": m.projection_lag_rows,
+        "projection_queue_depth": m.projection_queue_depth,
+        "projection_commit_failures": m.projection_commit_failures,
+        "embed_dispatch_queue_depth": m.embed_dispatch_queue_depth,
+        "embed_dispatch_active": m.embed_dispatch_active,
+        "overloaded_rejections": m.overloaded_rejections,
+        "storage_gauges_available": m.storage_gauges_available,
+        "db_bytes": m.db_bytes,
+        "page_count": m.page_count,
+        "freelist_count": m.freelist_count,
+        "page_size": m.page_size,
+        "fragmentation_ratio": m.fragmentation_ratio,
+        "wal_checkpoint_busy_count": m.wal_checkpoint_busy_count,
+        "incremental_vacuum_pages_reclaimed": m.incremental_vacuum_pages_reclaimed,
+        "reader_pool_busy_count": m.reader_pool_busy_count,
+        "dropped_events": m.dropped_events,
+        "write_commit": histogram_snapshot_json(&m.write_commit),
+        "writer_lock_wait": histogram_snapshot_json(&m.writer_lock_wait),
+        "embed_dispatch_wait": histogram_snapshot_json(&m.embed_dispatch_wait),
+        "reader_pool_wait": histogram_snapshot_json(&m.reader_pool_wait),
+        "mean_device": m.mean_device.as_label(),
+        "cls_device": m.cls_device.as_label(),
+        "reranker_device": m.reranker_device.as_label(),
+        "models_loaded_bitmap": m.models_loaded_bitmap,
+        "release_models_calls": m.release_models_calls,
+        "release_models_busy_rejections": m.release_models_busy_rejections,
+        "tegra_pool_used_bytes": m.tegra_pool_used_bytes,
+        "tegra_pool_reserved_bytes": m.tegra_pool_reserved_bytes,
+        "cuda_pool_exhausted_count": m.cuda_pool_exhausted_count,
+        "cuda_context_lost_count": m.cuda_context_lost_count,
+        "owed_physical_erasures_count": m.owed_physical_erasures_count,
+        "erasure_incomplete_by_stage": m.erasure_incomplete_by_stage,
+        "actuation_idempotent_replay_count": m.actuation_idempotent_replay_count,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -740,6 +902,10 @@ mod tests {
         let empty_payload = engine_error_json("write", &empty_err);
         assert_eq!(empty_payload["status"], "error");
         assert_eq!(empty_payload["code"], "WriteValidationError");
+        assert_eq!(empty_payload["category"], "caller");
+        assert_eq!(empty_payload["is_retryable"], false);
+        assert_eq!(empty_payload["field"], "batch");
+        assert_eq!(empty_payload["reason"], "empty_batch");
         let empty_detail = empty_payload["detail"].as_str().expect("detail str");
         assert!(empty_detail.contains("batch"), "expected field in detail: {empty_detail}");
         assert!(empty_detail.contains("empty_batch"), "expected reason in detail: {empty_detail}");
@@ -767,6 +933,10 @@ mod tests {
         ));
         let inv_payload = engine_error_json("write", &inv_err);
         assert_eq!(inv_payload["code"], "WriteValidationError");
+        assert_eq!(inv_payload["category"], "caller");
+        assert_eq!(inv_payload["is_retryable"], false);
+        assert_eq!(inv_payload["field"], "valid_from");
+        assert_eq!(inv_payload["reason"], "inverted_validity_window");
         let serialized = inv_payload.to_string();
         assert!(
             serialized.contains("valid_from") && serialized.contains("inverted_validity_window"),

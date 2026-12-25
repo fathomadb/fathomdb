@@ -45,9 +45,10 @@ fathomdb import --in <dir-or-tar> [--reuse-vectors] [--auto-vacuum incremental|n
 ```
 
 `doctor` contains live read-only diagnostics and snapshots (`safe-export`,
-`status`, `verify-embedder`, `trace`, `dump-*`, `orphan-provenance`,
-`migration-history`), `verify-export`, and offline exclusive maintenance
-(`data-plane-integrity`, `compact`, `recompute-mean`). In `0.8.38` (`ADR #108`),
+`status`, `catalog`, `metrics`, `verify-embedder`, `trace`, `dump-*`,
+`orphan-provenance`, `migration-history`), `verify-export`, and offline
+exclusive maintenance (`data-plane-integrity`, `compact`, `recompute-mean`). In
+`0.8.38` (`ADR #108`),
 read-only `doctor` verbs — including live out-of-process `doctor safe-export` —
 open via mutation-free `Engine::open_readonly` (shared `<db>.rlock`) and
 coexist concurrently alongside an active writer process without bootstrapping a
@@ -88,8 +89,10 @@ snapshot path created by `Engine::backup` or `doctor safe-export`.
 
 | Verb | What it does |
 | --- | --- |
+| `catalog` | Live read-only bounded store catalog (kinds, declared properties, operational collections, projections, stored embedder profile, and counts) |
 | `check-integrity` | Structural integrity check; reports typed findings with locators |
 | `data-plane-integrity` | Bounded (`--resume <CURSOR>`), or full-store offline (`--unbounded`), dependency/projection/edge checks (including `edge_endpoint_integrity`) through an immutable, exact-schema operator boundary |
+| `metrics` | Live read-only operational metrics snapshot (live on-disk WAL/storage/projection-lag/erasure gauges plus cold-open process counters) |
 | `safe-export` | Materialise a live or offline SQLite snapshot (`VACUUM INTO`) + manifest via `Engine::open_readonly` (safe alongside an active writer) |
 | `verify-export` | Verify an `Engine::backup` / `safe-export` SQLite snapshot (`.sha256` sidecar + `immutable=1` `PRAGMA quick_check`) |
 | `compact` | Run offline `PRAGMA incremental_vacuum` compaction (`--max-pages N`, default `4096`) and passive WAL checkpoint (`CompactReport`) |

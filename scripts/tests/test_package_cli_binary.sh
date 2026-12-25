@@ -27,10 +27,12 @@ if [ "$FAILED" -gt 0 ]; then
 fi
 
 # Create a tiny executable stub binary supporting --version, --help,
-# doctor platform --json, doctor check-integrity --json, and immutable
-# doctor data-plane-integrity --json.
+# doctor platform --json, doctor check-integrity --json, immutable
+# doctor data-plane-integrity --json, doctor catalog --json (incl. missing-DB
+# structured error), and doctor metrics --json.
 make_stub_binary() {
   local path="$1" version_line="$2" embedder_expr="$3" mutate_db="${4:-0}" dpi_status="${5:-clean}" ci_verb="${6:-check-integrity}"
+  local cat_verb="${7:-catalog}" metrics_gauges="${8:-true}" missing_exit="${9:-70}" missing_cat="${10:-caller}" missing_retry="${11:-false}"
   cat >"$path" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
@@ -57,6 +59,17 @@ case "\${1:-}" in
           printf 'mutated\\n' >>"\$db"
         fi
         printf '{"schemaVersion":"fathomdb.doctor.data-plane-integrity.v1","status":"${dpi_status}"}\\n'
+        ;;
+      catalog)
+        db="\${4:-}"
+        if [ ! -f "\$db" ]; then
+          printf '{"status":"error","verb":"catalog","code":"DatabaseNotFoundError","category":"${missing_cat}","is_retryable":${missing_retry},"detail":"database not found"}\\n'
+          exit ${missing_exit}
+        fi
+        printf '{"verb":"${cat_verb}","schema_version":1,"db_schema_version":41,"exact":true}\\n'
+        ;;
+      metrics)
+        printf '{"verb":"metrics","counter_scope":"process_cold_open","status":{"wal_bytes":0,"wal_exists":false,"is_readonly":true},"storage_gauges_available":${metrics_gauges}}\\n'
         ;;
       *)
         exit 2
@@ -89,6 +102,16 @@ STUB_DPI_FINDINGS="$WORK/fathomdb-stub-dpi-findings"
 make_stub_binary "$STUB_DPI_FINDINGS" 'fathomdb 0.8.39\n' 'true' '0' 'findings'
 STUB_BAD_CI_VERB="$WORK/fathomdb-stub-bad-ci-verb"
 make_stub_binary "$STUB_BAD_CI_VERB" 'fathomdb 0.8.39\n' 'true' '0' 'clean' 'not-check-integrity'
+STUB_BAD_CAT_VERB="$WORK/fathomdb-stub-bad-cat-verb"
+make_stub_binary "$STUB_BAD_CAT_VERB" 'fathomdb 0.8.39\n' 'true' '0' 'clean' 'check-integrity' 'not-catalog'
+STUB_BAD_METRICS_GAUGES="$WORK/fathomdb-stub-bad-metrics-gauges"
+make_stub_binary "$STUB_BAD_METRICS_GAUGES" 'fathomdb 0.8.39\n' 'true' '0' 'clean' 'check-integrity' 'catalog' 'false'
+STUB_BAD_MISSING_EXIT="$WORK/fathomdb-stub-bad-missing-exit"
+make_stub_binary "$STUB_BAD_MISSING_EXIT" 'fathomdb 0.8.39\n' 'true' '0' 'clean' 'check-integrity' 'catalog' 'true' '71'
+STUB_BAD_MISSING_CAT="$WORK/fathomdb-stub-bad-missing-cat"
+make_stub_binary "$STUB_BAD_MISSING_CAT" 'fathomdb 0.8.39\n' 'true' '0' 'clean' 'check-integrity' 'catalog' 'true' '70' 'fatal'
+STUB_BAD_MISSING_RETRY="$WORK/fathomdb-stub-bad-missing-retry"
+make_stub_binary "$STUB_BAD_MISSING_RETRY" 'fathomdb 0.8.39\n' 'true' '0' 'clean' 'check-integrity' 'catalog' 'true' '70' 'caller' 'true'
 
 # 1. All 5 Tier-1 target filenames, extensions, archive metadata & .sha256 format.
 TARGETS=(
@@ -452,6 +475,11 @@ smoke_stub_case int-embedder "$STUB_INT_EMBEDDER" "smoke rejects integer 1 for d
 smoke_stub_case bad-ci-verb "$STUB_BAD_CI_VERB" "smoke rejects wrong check-integrity verb" "unexpected check-integrity verb"
 smoke_stub_case dpi-findings "$STUB_DPI_FINDINGS" "smoke rejects non-clean data-plane-integrity status" "status='clean'"
 smoke_stub_case mutates "$STUB_MUTATES_DB" "smoke rejects data-plane-integrity DB mutation" "changed product files"
+smoke_stub_case bad-cat-verb "$STUB_BAD_CAT_VERB" "smoke rejects wrong catalog verb" "unexpected doctor catalog"
+smoke_stub_case bad-metrics-gauges "$STUB_BAD_METRICS_GAUGES" "smoke rejects storage_gauges_available!=true" "storage_gauges_available"
+smoke_stub_case bad-missing-exit "$STUB_BAD_MISSING_EXIT" "smoke rejects wrong missing-DB exit code" "expected exit 70"
+smoke_stub_case bad-missing-cat "$STUB_BAD_MISSING_CAT" "smoke rejects wrong missing-DB category" "category"
+smoke_stub_case bad-missing-retry "$STUB_BAD_MISSING_RETRY" "smoke rejects wrong missing-DB is_retryable" "is_retryable"
 
 if [ "$FAILED" -gt 0 ]; then
   printf '\n%d package-cli-binary test(s) failed\n' "$FAILED" >&2

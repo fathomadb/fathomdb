@@ -59,17 +59,31 @@ Vector open refusals emit `code: "VectorEquivalenceMismatchError"` (with
 `reason`) or `code: "VectorVerificationError"` (with `probeOrdinal`,
 `causeCode`, `causeMessage`, `providerKind`, `providerError`) under exit `70`
 ([`contracts/open-config.md`](contracts/open-config.md)).
+Every `EngineError`, `EngineOpenError`, and `doctor compact` error JSON envelope
+includes additive `"category"` (`"transient" | "caller" | "capacity" | "fatal"`)
+and `"is_retryable"` (`bool`) sourced from `fathomdb-engine`'s single-source
+classifier (`ADR-0.8.39 #110`), while preserving all legacy `"code"` values
+verbatim (including `"FDB_DEPENDENCY_TRACE"` and `"FDB_DATA_PLANE_INTEGRITY"`).
+`EngineError::WriteValidation` additionally emits static zero-echo `"field"`
+(`string | null`) and `"reason"` (`string`) without ever echoing caller payload
+bytes. **Exit-code vs. category distinction:** `EngineError::Closing` exits `71`
+(`LOCK_HELD`) while reporting `category: "fatal"` and `is_retryable: false` per
+`ADR-0.8.39 #110`; `doctor data-plane-integrity` preserves its dedicated
+`fathomdb.doctor.data-plane-integrity.v1` `MTP-O1` error envelope unchanged
+(`exit 71` on `inspection_not_quiescent`).
 The JSON-emitting `doctor` verbs (`compact`, `data-plane-integrity`,
 `migration-history`, `verify-export`) always emit one canonical JSON object on
 stdout; `--json` is accepted as an explicit compatibility flag.
 
-## Doctor verbs (`21` subcommands)
+## Doctor verbs (`23` subcommands)
 
 | Verb | Synopsis | Exit class |
 | --- | --- | --- |
+| `catalog` | `fathomdb doctor catalog [--json] <db_path>` | `0 / 70 / 71` |
 | `check-integrity` | `fathomdb doctor check-integrity [--full] [--pretty]` | `doctor-check-*` = 0 / 65 / 70 / 71 |
 | `compact` | `fathomdb doctor compact [--max-pages <n>] [--json] <db_path>` | `0 / 65 / 70 / 71` |
 | `data-plane-integrity` | `fathomdb doctor data-plane-integrity [--check <kind>]... [--max-work <n>] [--max-findings <n>] [--resume <cursor>] [--unbounded] [--json] <db_path>` | `0 / 65 / 70 / 71` |
+| `metrics` | `fathomdb doctor metrics [--json] <db_path>` | `0 / 70 / 71` |
 | `safe-export` | `fathomdb doctor safe-export <out> [--manifest <path>]` | `0 / 66 / 70 / 71` |
 | `verify-export` | `fathomdb doctor verify-export <path> [--json]` | `0 / 65 / 70` |
 | `verify-embedder` | `fathomdb doctor verify-embedder --identity <s> --dimension <n>` | `0 / 70 / 71` |
@@ -103,10 +117,10 @@ not an issue).
 ### Lock coexistence vs. exclusive offline posture (`0.8.38`, `ADR-0.8.38 #108`)
 
 - **Live read-only coexistence (`Engine::open_readonly`, shared `<db>.rlock`):**
-  The nine read-only database `doctor` verbs — `safe-export`, `trace`,
+  The eleven read-only database `doctor` verbs — `safe-export`, `trace`,
   `verify-embedder`, `dump-schema`, `dump-row-counts`, `dump-profile`,
-  `orphan-provenance`, `dump-mutations`, and `status` — open via
-  `Engine::open_readonly`
+  `orphan-provenance`, `dump-mutations`, `status`, `catalog`, and `metrics` —
+  open via `Engine::open_readonly`
   and succeed (`exit 0` / `65` on findings) concurrently alongside an active
   read-write `Engine::open` process. Absent database paths fail closed with
   `DatabaseNotFound` (`exit 70`) leaving zero sidecar files; active exclusive
@@ -254,6 +268,49 @@ selected_uuid=<UUID|null>
   `wal_replication_mode`). Exits `0` on ok/warning, `70` on absent/corrupt DB
   (leaving zero sidecars) or non-regular `-wal`, `71` when an exclusive lock is
   held.
+- **`doctor catalog [--json] <db_path>` (`0.8.39`, `ADR-0.8.39 #112`):**
+  Live read-only bounded store catalog routed via `Engine::open_readonly` ->
+  `Engine::read_catalog()` (one `DEFERRED` reader transaction; coexists
+  concurrently with an active writer). JSON payload: `verb: "catalog"`,
+  `schema_version` (`1`), `db_schema_version` (`41`), `exact`, `time_capped`,
+  `collections_complete`, `projections_complete`, `kinds_complete`,
+  `edge_kinds_complete`, `property_keys_complete`,
+  `operational_groups_complete`, `bounds` (`section_item_cap`, `row_scan_cap`,
+  `response_byte_cap`, `name_preview_bytes`, `work_deadline_ms`, `examined`,
+  `metadata_bytes`, `reserved_envelope_bytes`), `kinds`, `edge_kinds`,
+  `property_keys`, `operational_collections`, `projections`, `embedder`, and
+  `namespace_counts`. **Cold-open & `D01` semantics:** `Engine::open_readonly`
+  uses `EmbedderChoice::None`, so `embedder.runtime_available` is always `false`
+  (`runtime_unavailability_reason: "no_runtime"`) and vector-declared projections
+  report `dense_readiness: "unavailable"` even while a live writer has an
+  embedder loaded, whereas stored `_fathomdb_embedder_profiles` metadata is live
+  from SQLite. Sensitive audit collections (`erasure_pending_redaction`,
+  `excise_source_audit`, `excise_record_audit`) stay redacted
+  (`payload_available: false`, `scoped_entry_count: null`). Exits `0` on
+  success (including empty store or `exact: false`), `70` on absent/corrupt DB
+  (zero sidecars), `71` when an exclusive `.rlock` is held.
+- **`doctor metrics [--json] <db_path>` (`0.8.39`, `ADR-0.8.39 #110`):**
+  Live read-only operational metrics snapshot routed via `Engine::open_readonly`
+  -> `Engine::metrics_snapshot()` (composes SQLite-lock-free `Engine::status()`
+  with a `DEFERRED` reader transaction for storage/projection/erasure gauges;
+  `doctor status` remains strictly SQLite-lock-free). JSON payload:
+  `verb: "metrics"`, `counter_scope: "process_cold_open"`, `status`
+  (`wal_bytes`, `wal_exists`, `wal_warning_threshold_bytes`,
+  `wal_growth_warning`, `is_readonly`; intentionally omits non-persisted
+  `wal_replication_mode`), `counters`, `degradations_by_reason`, fallback/drift
+  counts, `projection_lag_rows`, queue/dispatch counters,
+  `storage_gauges_available`, `db_bytes`, `page_count`, `freelist_count`,
+  `page_size`, `fragmentation_ratio`, maintenance/pool counters, four 24-bucket
+  histograms (`write_commit`, `writer_lock_wait`, `embed_dispatch_wait`,
+  `reader_pool_wait`), device labels (`mean_device`, `cls_device`,
+  `reranker_device` as `"unloaded" | "cpu" | "cuda:N"`), GPU/pool/erasure/replay
+  gauges (`owed_physical_erasures_count`, `erasure_incomplete_by_stage`,
+  `actuation_idempotent_replay_count`). **Cold-open semantics:** on-disk WAL,
+  storage, projection-lag, and owed-erasure gauges are live from disk;
+  per-process counters, histograms, queues, and device states reflect the
+  single-shot CLI process (`0` / `"unloaded"` / `null`). Exits `0` on success,
+  `70` on absent/corrupt DB (zero sidecars) or non-regular `-wal`, `71` when an
+  exclusive `.rlock` is held.
 
 ## Recover root
 
@@ -399,5 +456,8 @@ glibc `2.28` parity):
 - **Pre-upload smoke (`scripts/release/smoke/smoke-gh-release-cli.sh`):**
   Verifies SHA-256, safe archive extraction, glibc `2.28` floor on Linux,
   `--version`, `--help`, zero-network `doctor platform --json`
-  (`default_embedder_compiled == true`), `doctor check-integrity --json`, and
-  immutable `doctor data-plane-integrity --json`.
+  (`default_embedder_compiled == true`), `doctor check-integrity --json`,
+  immutable `doctor data-plane-integrity --json` (with zero-mutation snapshot),
+  `doctor catalog --json`, `doctor metrics --json`, and a missing-DB structured
+  error probe (`exit 70`, zero sidecars, `category == "caller"`,
+  `is_retryable == false`).

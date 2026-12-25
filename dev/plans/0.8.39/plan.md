@@ -83,6 +83,6 @@ Executed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.39:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 72** (`SDK-MICRO-PARITY-SMOKE-AND-CHECKLIST`) — Add pure-language HistogramSnapshot.percentile_upper_us(p) in Python & TS, bring registry-python.py / registry-node.mjs / installed-graph-evidence.mts to 0.8.39 smoke parity with registry-sdk.rs, clear Slice 30 test tightenings, and sync cross-cutting-change-checklist.md counts
+**IMMEDIATE NEXT: Slice 75** (`ALMOST-ESCAPE-HUNT`) — Pre-tag adversarial almost-escape-hunt hardening pass across new 0.8.39 engine and non-engine surfaces, 2-core constrained concurrency, local Windows VM, RTX 3090, Jetson Orin, and bounded fuzz runs, fixing all verified defects via TDD
 
-**Remaining ladder:** 72 → 75 → 80.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->
+**Remaining ladder:** 75 → 80.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->

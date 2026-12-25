@@ -827,6 +827,28 @@ pub fn parse_tool_arguments_for_fuzz(tool_name: &str, raw_json: &str) -> Result<
     Ok(())
 }
 
+/// Fuzzing seam that directly exercises MCP's streaming `DeserializeSeed`
+/// `PropertyPredicateArg` parser (without collapsing duplicate JSON keys through
+/// `serde_json::Value`), followed by full semantic validation, canonicalization,
+/// SHA-256 digesting, owned-byte accounting, and SDK lowering.
+///
+/// # Errors
+/// Returns a diagnostic string when `raw_json` is invalid JSON, contains
+/// duplicate/escaped duplicate keys, exceeds recursion/cardinality bounds, or
+/// violates any `F3` predicate invariant.
+pub fn parse_property_predicates_for_fuzz(raw_json: &[u8]) -> Result<(), String> {
+    let parsed: Vec<crate::predicates::PropertyPredicateArg> =
+        serde_json::from_slice(raw_json).map_err(|err| format!("deserialize error: {err}"))?;
+    let canonical =
+        crate::predicates::validate_property_predicate_list(&parsed).map_err(|err| err.message)?;
+    let _ = crate::predicates::canonical_predicates_sha256(&canonical);
+    for pred in &canonical {
+        let _ = crate::predicates::property_predicate_owned_bytes(pred);
+    }
+    let _ = crate::predicates::to_sdk_predicates(&canonical);
+    Ok(())
+}
+
 #[cfg(test)]
 mod pre_enqueue_tests {
     use super::*;

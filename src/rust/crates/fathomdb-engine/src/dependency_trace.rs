@@ -1634,11 +1634,17 @@ impl Engine {
         &self,
         request: DependencyTraceRequestV1,
     ) -> Result<DependencyTraceResultV1, EngineError> {
-        let _operation = self.ensure_open()?;
-        let scope = self.scope_predicate();
-        let mut connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
-        let connection = connection.as_mut().ok_or(EngineError::Closing)?;
-        crate::dependency_trace::execute(connection, request, &scope)
+        let result: Result<DependencyTraceResultV1, EngineError> = (|| {
+            let _operation = self.ensure_open()?;
+            let scope = self.scope_predicate();
+            let mut connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
+            let connection = connection.as_mut().ok_or(EngineError::Closing)?;
+            crate::dependency_trace::execute(connection, request, &scope)
+        })();
+        if let Err(ref error) = result {
+            self.counters.record_engine_error(error);
+        }
+        result
     }
 }
 

@@ -569,7 +569,13 @@ impl Engine {
             ))
             .map_err(|_| EngineError::Closing)?;
         let received = receive.recv().map_err(|_| EngineError::Storage)?;
-        let mut result = received?;
+        let mut result = match received {
+            Ok(result) => result,
+            Err(error) => {
+                self.counters.record_engine_error(&error);
+                return Err(error);
+            }
+        };
         #[cfg(feature = "test-hooks")]
         {
             let baseline = self.graph_expand_rss_baseline_bytes.load(AtomicOrdering::Relaxed);
@@ -754,7 +760,13 @@ impl Engine {
         if self.reader_pool.dispatch(request).is_err() {
             return Err(EngineError::Closing);
         }
-        response_rx.recv().map_err(|_| EngineError::Storage)?
+        match response_rx.recv().map_err(|_| EngineError::Storage)? {
+            Ok(page) => Ok(page),
+            Err(error) => {
+                self.counters.record_engine_error(&error);
+                Err(error)
+            }
+        }
     }
 
     /// 0.8.20 Slice 10b (R-20-NV) — the **validity-boundary hook**: which nodes

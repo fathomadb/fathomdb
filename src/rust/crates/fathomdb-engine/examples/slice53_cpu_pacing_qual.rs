@@ -732,7 +732,9 @@ fn decode_f32_le(blob: &[u8]) -> Vec<f32> {
     blob.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
 }
 
-fn load_vectors_and_mean(db_path: &Path) -> (Vec<(i64, Vec<f32>)>, Option<Vec<u8>>) {
+type VectorRowsAndMean = (Vec<(i64, Vec<f32>)>, Option<Vec<u8>>);
+
+fn load_vectors_and_mean(db_path: &Path) -> VectorRowsAndMean {
     let conn =
         rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .unwrap_or_else(|e| panic!("open {} readonly: {e}", db_path.display()));

@@ -501,16 +501,39 @@ def test_hypothesis_f3_python_oracle(tmp_path_factory: pytest.TempPathFactory, p
         eng.configure_projections([
             ProjectionSpec(name="p", roles=frozenset({"filterable"}), entity_class="node"),
             ProjectionSpec(name="q", roles=frozenset({"filterable"}), entity_class="node"),
+            ProjectionSpec(name="p", roles=frozenset({"filterable"}), entity_class="edge"),
+            ProjectionSpec(name="q", roles=frozenset({"filterable"}), entity_class="edge"),
         ])
         eng.write([
             {
-                "kind": "doc",
-                "body": f"hyp token {lid}",
-                "logical_id": lid,
+                "kind": "hub",
+                "body": "hyp root hub",
+                "logical_id": "hub0",
                 "source_id": _SRC,
-                **({"properties": props} if props is not None else {}),
-            }
-            for lid, props in rows
+            },
+            *[
+                {
+                    "kind": "doc",
+                    "body": f"hyp token {lid}",
+                    "logical_id": lid,
+                    "source_id": _SRC,
+                    **({"properties": props} if props is not None else {}),
+                }
+                for lid, props in rows
+            ],
+            *[
+                {
+                    "edge": {
+                        "kind": "links",
+                        "from": "hub0",
+                        "to": lid,
+                        "logical_id": f"e_{lid}",
+                        "source_id": _SRC,
+                        **({"properties": props} if props is not None else {}),
+                    }
+                }
+                for lid, props in rows
+            ],
         ])
         expected = {lid for lid, props in rows if all(_eval_oracle(props, p) for p in preds)}
         sf = SearchFilter(kind="doc", property_predicates=preds)
@@ -530,3 +553,99 @@ def test_hypothesis_f3_python_oracle(tmp_path_factory: pytest.TempPathFactory, p
             r.logical_id for r in read.canonical_page(eng, "doc", frozen, PageRequestV1(limit=50)).items
         }
         assert page_ids == expected
+        base_ctx = CurrentGraphReadContextV1(
+            schema_version=1,
+            type="current",
+            context=ReadContextV1(view=ReadView(), eligibility=SearchFilter()),
+        )
+        seed = GraphExplicitSeedV1(
+            schema_version=1,
+            type="explicit",
+            logical_ids=(IdSpace(space="logical", value="hub0"),),
+        )
+        expand_target_ids = {
+            t.logical_id
+            for t in graph.expand(
+                eng,
+                GraphExpandRequestV1(
+                    schema_version=1,
+                    seed=seed,
+                    direction="outgoing",
+                    edge_kinds=("links",),
+                    target_kinds=("doc",),
+                    context=base_ctx,
+                    max_depth=1,
+                    result_limit=50,
+                    max_work_units="200",
+                    include_explanation=False,
+                    target_predicates=tuple(preds),
+                ),
+            ).targets
+        }
+        assert expand_target_ids == expected
+        expand_edge_ids = {
+            t.logical_id
+            for t in graph.expand(
+                eng,
+                GraphExpandRequestV1(
+                    schema_version=1,
+                    seed=seed,
+                    direction="outgoing",
+                    edge_kinds=("links",),
+                    target_kinds=("doc",),
+                    context=base_ctx,
+                    max_depth=1,
+                    result_limit=50,
+                    max_work_units="200",
+                    include_explanation=False,
+                    edge_predicates=tuple(preds),
+                ),
+            ).targets
+        }
+        assert expand_edge_ids == expected
+
+
+def test_car4_freeze_read_context_double_fault_schema_version_precedence(tmp_path: Path) -> None:
+    """CAR-4: schema_version != 1 takes precedence over invalid property predicates on double-fault."""
+    db = tmp_path / "car4_precedence.sqlite"
+    deep: Any = PropertyPredicate(key="p", op="eq", value="1")
+    for _ in range(4):
+        deep = PropertyOrGroup((deep,))
+    with Engine.open(str(db), use_default_embedder=False) as eng:
+        for bad_ver, bad_pred in (
+            (2, PropertyInPredicate(key="p", values="abc")),  # type: ignore[arg-type]
+            (0, deep),
+        ):
+            with pytest.raises(FrozenReadError) as exc_info:
+                eng.freeze_read_context(
+                    ReadContextV1(
+                        schema_version=bad_ver,
+                        view=ReadView(valid_as_of=1_700_000_000),
+                        eligibility=SearchFilter(property_predicates=[bad_pred]),
+                    )
+                )
+            assert exc_info.value.reason == "unsupported_schema_version"
+            assert exc_info.value.field_path == "/schemaVersion"
+
+
+def test_car4_materialized_list_slice_before_copy_guard(tmp_path: Path) -> None:
+    """CAR-4: materialized list/tuple inputs are sliced to cap+1 before copying and still fail closed."""
+    from fathomdb.types import _encode_native_property_predicate
+
+    big_in = PropertyInPredicate(key="p", values=tuple(f"v{i}" for i in range(5000)))
+    encoded_in = _encode_native_property_predicate(big_in)
+    assert len(encoded_in["values"]) == 65
+
+    big_group = PropertyOrGroup(predicates=tuple(PropertyPredicate("p", "eq", "1") for _ in range(500)))
+    encoded_group = _encode_native_property_predicate(big_group)
+    assert len(encoded_group["predicates"]) == 9
+
+    db = tmp_path / "car4_slice_cap.sqlite"
+    with Engine.open(str(db), use_default_embedder=False) as eng:
+        eng.configure_projections([
+            ProjectionSpec(name="p", roles=frozenset({"filterable"}), entity_class="node"),
+        ])
+        with pytest.raises(InvalidFilterError):
+            eng.search_text_only("x", filter=SearchFilter(property_predicates=[big_in]))
+        with pytest.raises(InvalidFilterError):
+            eng.search_text_only("x", filter=SearchFilter(property_predicates=[big_group]))

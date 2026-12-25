@@ -806,3 +806,141 @@ fn s58_ext_p2_05_sq8_prunes_f32_lookups_and_preserves_fusion_pool_prefix() {
     );
     assert_eq!(&hits_5[..5], &[1, 2, 3, 4, 5], "EXT-P2-05: top-5 exactness must hold");
 }
+
+#[cfg(test)]
+#[test]
+fn slice75_whitebox_path_a_inset_pushdown_fires_without_cpv_fallback() {
+    use crate::packed_vector::PackedVecItem;
+    use crate::properties::{PropertyPredicate, PropertyValue};
+    use crate::scope::ScopePredicate;
+    use crate::temporal::ReadView;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let _ = crate::runtime_configuration::configure_runtime(
+        crate::runtime_configuration::RuntimeSqliteMode::Performance,
+    );
+    let mut conn = Connection::open_in_memory().unwrap();
+    fathomdb_schema::migrate(&conn).unwrap();
+    conn.execute(
+        "INSERT INTO _fathomdb_embedder_profiles(profile, name, revision, dimension, mean_vec, chunk_rows, quant_mode, model_blob)
+         VALUES('default', 'test-embed', 'rev1', 4, NULL, 256, 'bin1_f32', NULL)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO _fathomdb_vector_kinds(kind, profile, created_at) VALUES('note', 'default', 1000)",
+        [],
+    )
+    .unwrap();
+
+    // Seed 6 rows covering Schema 41 typed-attr sentinels:
+    // 1: String(""), 2: String("alpha"), 3: String("beta"), 4: Int(0), 5: Bool(false), 6: missing.
+    let attr_values: [Option<PropertyValue>; 6] = [
+        Some(PropertyValue::String(String::new())),
+        Some(PropertyValue::String("alpha".into())),
+        Some(PropertyValue::String("beta".into())),
+        Some(PropertyValue::Int(0)),
+        Some(PropertyValue::Bool(false)),
+        None,
+    ];
+    let encoded_attrs: Vec<Option<String>> = attr_values
+        .iter()
+        .map(|opt| opt.as_ref().map(|v| encode_vector_property_attr(Some(v))))
+        .collect();
+    let vecs: Vec<[f32; 4]> = (0..6).map(|i| [1.0, (i as f32) * 0.01, 0.0, 0.0]).collect();
+    for i in 0..6usize {
+        let cursor = (i + 1) as i64;
+        conn.execute(
+            "INSERT INTO canonical_nodes(write_cursor, scope, kind, row_kind, logical_id, body, state)
+             VALUES(?1, '', 'note', 'leaf', ?2, ?3, 'active')",
+            rusqlite::params![cursor, format!("n-{cursor}"), format!("body {cursor}")],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO _fathomdb_vector_rows(rowid, kind, write_cursor) VALUES(?1, 'note', ?1)",
+            [cursor],
+        )
+        .unwrap();
+    }
+    let attr_slices: Vec<Vec<(&str, &str)>> = encoded_attrs
+        .iter()
+        .map(|enc| enc.as_deref().map(|s| vec![("tag", s)]).unwrap_or_default())
+        .collect();
+    let items: Vec<PackedVecItem<'_>> = (0..6usize)
+        .map(|i| PackedVecItem {
+            rowid: (i + 1) as i64,
+            vector: &vecs[i],
+            lifecycle: 0,
+            valid_from: i64::MIN,
+            valid_until: i64::MAX,
+            created_at: 1000,
+            status: "",
+            attrs: attr_slices[i].as_slice(),
+        })
+        .collect();
+    PackedVectorStore::upsert_batch_with_source_type_on_conn(&conn, "", "note", "article", &items)
+        .unwrap();
+
+    let packed_attr_queries = Arc::new(AtomicUsize::new(0));
+    let cpv_queries = Arc::new(AtomicUsize::new(0));
+    let pa_cb = Arc::clone(&packed_attr_queries);
+    let cpv_cb = Arc::clone(&cpv_queries);
+    conn.trace_v2(
+        rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
+        Some(move |event: rusqlite::trace::TraceEvent<'_>| {
+            if let rusqlite::trace::TraceEvent::Stmt(_, sql) = event {
+                if sql.contains("_fathomdb_vector_chunk_attrs") {
+                    pa_cb.fetch_add(1, Ordering::Relaxed);
+                }
+                if sql.contains("canonical_property_values") {
+                    cpv_cb.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }),
+    )
+    .unwrap();
+
+    let filter = SearchFilter {
+        kind: Some("note".into()),
+        property_predicates: vec![PropertyPredicate::in_list(
+            "tag",
+            vec![PropertyValue::String(String::new()), PropertyValue::String("alpha".into())],
+        )],
+        ..SearchFilter::default()
+    };
+    let tx = conn.transaction().unwrap();
+    let out = execute_vector_arm(
+        &tx,
+        Some(&[1.0, 0.0, 0.0, 0.0]),
+        false,
+        10,
+        TOP_K_BIT_CANDIDATES,
+        Some(&filter),
+        FrozenView { view: ReadView::default(), now: Some(1000), edge_now: 1000 },
+        Some(1000),
+        &ScopePredicate::unscoped(),
+        true,
+        &|_, _| String::new(),
+        false,
+        crate::search_types::StageClock::new(false),
+    )
+    .unwrap_or_else(|_| panic!("execute_vector_arm failed"));
+
+    let mut matched: Vec<u64> = out.hits.into_iter().map(|h| h.write_cursor).collect();
+    matched.sort_unstable();
+    assert_eq!(
+        matched,
+        vec![1, 2],
+        "Path A PackedAttrOp::InSet must match exact String('') and String('alpha') rows and reject Int(0)/Bool(false)/missing"
+    );
+    assert!(
+        packed_attr_queries.load(Ordering::Relaxed) > 0,
+        "white-box proof: Path A _fathomdb_vector_chunk_attrs pushdown must have fired"
+    );
+    assert_eq!(
+        cpv_queries.load(Ordering::Relaxed),
+        0,
+        "white-box proof: Path A pushdown must NOT fall back to canonical_property_values SQL"
+    );
+}

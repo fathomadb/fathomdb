@@ -126,7 +126,7 @@ for entry in "${TARGETS[@]}"; do
   IFS=':' read -r target ext bin_name <<<"$entry"
   out_dir="$WORK/out-$target"
   mkdir -p "$out_dir"
-  if bash "$PACKAGER" --binary "$STUB_GOOD" --version 0.8.39 --target "$target" --out-dir "$out_dir"; then
+  if (umask 077 && bash "$PACKAGER" --binary "$STUB_GOOD" --version 0.8.39 --target "$target" --out-dir "$out_dir"); then
     archive="$out_dir/fathomdb-0.8.39-${target}.${ext}"
     sha_file="${archive}.sha256"
     if [ -f "$archive" ] && [ -f "$sha_file" ]; then
@@ -138,6 +138,12 @@ archive = Path(sys.argv[1])
 sha_file = Path(sys.argv[2])
 root_dir = sys.argv[3]
 bin_name = sys.argv[4]
+
+# CAR-2: emitted archive and .sha256 sidecar must have world-readable 0644 mode
+# (never NamedTemporaryFile's default 0600), even under restrictive umask.
+for artifact in (archive, sha_file):
+    mode = stat.S_IMODE(artifact.stat().st_mode)
+    assert mode == 0o644, f"expected mode 0o644 for {artifact.name}, got {oct(mode)}"
 
 raw_bytes = sha_file.read_bytes()
 assert b"\r" not in raw_bytes, f"sha256 sidecar must use LF only: {raw_bytes!r}"
@@ -416,6 +422,43 @@ with zipfile.ZipFile(zip_dup, "w") as zf:
     zf.writestr("fathomdb-0.8.39-x86_64-pc-windows-msvc/LICENSE", "MIT")
     zf.writestr("fathomdb-0.8.39-x86_64-pc-windows-msvc/LICENSE", "MIT2")
 write_sha(zip_dup)
+
+# P75-4 negative fixtures: hardlink tar member, FIFO tar member,
+# mismatched target extensions (.zip for Linux / .tar.gz for Windows),
+# and v-prefixed tag filename.
+tar_hardlink = mk("tar-hardlink", "fathomdb-0.8.39-x86_64-unknown-linux-gnu.tar.gz")
+with tarfile.open(tar_hardlink, "w:gz") as tf:
+    info = tarfile.TarInfo("fathomdb-0.8.39-x86_64-unknown-linux-gnu/hardlink")
+    info.type = tarfile.LNKTYPE
+    info.linkname = "fathomdb-0.8.39-x86_64-unknown-linux-gnu/fathomdb"
+    tf.addfile(info)
+write_sha(tar_hardlink)
+
+tar_fifo = mk("tar-fifo", "fathomdb-0.8.39-x86_64-unknown-linux-gnu.tar.gz")
+with tarfile.open(tar_fifo, "w:gz") as tf:
+    info = tarfile.TarInfo("fathomdb-0.8.39-x86_64-unknown-linux-gnu/pipe")
+    info.type = tarfile.FIFOTYPE
+    tf.addfile(info)
+write_sha(tar_fifo)
+
+linux_zip = mk("linux-zip", "fathomdb-0.8.39-x86_64-unknown-linux-gnu.zip")
+with zipfile.ZipFile(linux_zip, "w") as zf:
+    zf.writestr("fathomdb-0.8.39-x86_64-unknown-linux-gnu/fathomdb", stub_bytes)
+write_sha(linux_zip)
+
+win_targz = mk("win-targz", "fathomdb-0.8.39-x86_64-pc-windows-msvc.tar.gz")
+with tarfile.open(win_targz, "w:gz") as tf:
+    info = tarfile.TarInfo("fathomdb-0.8.39-x86_64-pc-windows-msvc/fathomdb.exe")
+    info.size = len(stub_bytes)
+    tf.addfile(info, io.BytesIO(stub_bytes))
+write_sha(win_targz)
+
+v_prefix = mk("v-prefix", "fathomdb-v0.8.39-x86_64-unknown-linux-gnu.tar.gz")
+with tarfile.open(v_prefix, "w:gz") as tf:
+    info = tarfile.TarInfo("fathomdb-v0.8.39-x86_64-unknown-linux-gnu/fathomdb")
+    info.size = len(stub_bytes)
+    tf.addfile(info, io.BytesIO(stub_bytes))
+write_sha(v_prefix)
 PY
 
 expect_smoke_fail "smoke rejects unsupported target triple in archive filename" "unsupported archive target triple" \
@@ -453,6 +496,26 @@ expect_smoke_fail "smoke rejects zip socket unix mode" "unsafe archive member" \
 expect_smoke_fail "smoke rejects zip duplicate member" "duplicate archive member" \
   --archive "$WORK/zip-dup/fathomdb-0.8.39-x86_64-pc-windows-msvc.zip" \
   --sha256 "$WORK/zip-dup/fathomdb-0.8.39-x86_64-pc-windows-msvc.zip.sha256" \
+  --version 0.8.39
+expect_smoke_fail "smoke rejects tar.gz hardlink member" "unsafe archive member" \
+  --archive "$WORK/tar-hardlink/fathomdb-0.8.39-x86_64-unknown-linux-gnu.tar.gz" \
+  --sha256 "$WORK/tar-hardlink/fathomdb-0.8.39-x86_64-unknown-linux-gnu.tar.gz.sha256" \
+  --version 0.8.39
+expect_smoke_fail "smoke rejects tar.gz FIFO member" "unsafe archive member" \
+  --archive "$WORK/tar-fifo/fathomdb-0.8.39-x86_64-unknown-linux-gnu.tar.gz" \
+  --sha256 "$WORK/tar-fifo/fathomdb-0.8.39-x86_64-unknown-linux-gnu.tar.gz.sha256" \
+  --version 0.8.39
+expect_smoke_fail "smoke rejects mismatched .zip extension for Linux target" "unsupported archive target triple" \
+  --archive "$WORK/linux-zip/fathomdb-0.8.39-x86_64-unknown-linux-gnu.zip" \
+  --sha256 "$WORK/linux-zip/fathomdb-0.8.39-x86_64-unknown-linux-gnu.zip.sha256" \
+  --version 0.8.39
+expect_smoke_fail "smoke rejects mismatched .tar.gz extension for Windows target" "unsupported archive target triple" \
+  --archive "$WORK/win-targz/fathomdb-0.8.39-x86_64-pc-windows-msvc.tar.gz" \
+  --sha256 "$WORK/win-targz/fathomdb-0.8.39-x86_64-pc-windows-msvc.tar.gz.sha256" \
+  --version 0.8.39
+expect_smoke_fail "smoke rejects v-prefixed archive filename" "does not match expected prefix" \
+  --archive "$WORK/v-prefix/fathomdb-v0.8.39-x86_64-unknown-linux-gnu.tar.gz" \
+  --sha256 "$WORK/v-prefix/fathomdb-v0.8.39-x86_64-unknown-linux-gnu.tar.gz.sha256" \
   --version 0.8.39
 
 # 5c. Runtime witness negative controls (--version mismatch, default_embedder_compiled

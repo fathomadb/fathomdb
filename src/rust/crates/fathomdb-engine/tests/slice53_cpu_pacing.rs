@@ -138,8 +138,7 @@ fn paced_cpu_ingest_matches_kill_switch_bit_for_bit_and_tears_down_cleanly() {
     let base_db = dir.path().join("base.sqlite");
     std::env::set_var("FATHOMDB_CPU_PACING", "0");
     {
-        let mut cfg = EngineConfig::default();
-        cfg.scheduler_runtime_threads = Some(1);
+        let cfg = EngineConfig { scheduler_runtime_threads: Some(1), ..EngineConfig::default() };
         let opened = Engine::open_with_choice_and_config(&base_db, EmbedderChoice::Default, cfg)
             .expect("open base engine");
         opened.engine.configure_projections(&[dense_spec("doc")], &[]).expect("configure");
@@ -161,8 +160,7 @@ fn paced_cpu_ingest_matches_kill_switch_bit_for_bit_and_tears_down_cleanly() {
     std::env::set_var("FATHOMDB_PROJECTION_MAX_CONSECUTIVE_FG", "4");
     std::env::set_var("FATHOMDB_PROJECTION_YIELD_MAX_MS", "50");
     {
-        let mut cfg = EngineConfig::default();
-        cfg.scheduler_runtime_threads = Some(1);
+        let cfg = EngineConfig { scheduler_runtime_threads: Some(1), ..EngineConfig::default() };
         let opened = Engine::open_with_choice_and_config(&paced_db, EmbedderChoice::Default, cfg)
             .expect("open paced engine");
         opened.engine.configure_projections(&[dense_spec("doc")], &[]).expect("configure");
@@ -217,9 +215,11 @@ fn concurrent_sync_full_writes_succeed_during_active_paced_projection() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("concurrent-full-sync.sqlite");
-    let mut cfg = EngineConfig::default();
-    cfg.sync_mode = Some(SyncMode::Full);
-    cfg.scheduler_runtime_threads = Some(2);
+    let cfg = EngineConfig {
+        sync_mode: Some(SyncMode::Full),
+        scheduler_runtime_threads: Some(2),
+        ..EngineConfig::default()
+    };
     let opened = Engine::open_with_choice_and_config(&db_path, EmbedderChoice::Default, cfg)
         .expect("open SyncMode::Full engine");
     opened.engine.configure_projections(&[dense_spec("bg")], &[]).expect("configure");
@@ -287,8 +287,7 @@ fn engine_close_tears_down_cpu_pool_while_handle_retained() {
         };
 
         let db_path = dir.path().join(format!("close_retained_{label}.sqlite"));
-        let mut cfg = EngineConfig::default();
-        cfg.scheduler_runtime_threads = Some(1);
+        let cfg = EngineConfig { scheduler_runtime_threads: Some(1), ..EngineConfig::default() };
         let opened = Engine::open_with_choice_and_config(&db_path, EmbedderChoice::Default, cfg)
             .unwrap_or_else(|e| panic!("open {label} engine: {e:?}"));
         opened.engine.configure_projections(&[dense_spec("doc")], &[]).expect("configure");

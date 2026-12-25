@@ -1976,16 +1976,14 @@ impl Engine {
         create_if_missing: bool,
     ) -> Result<OpenedEngine, EngineOpenError> {
         use std::time::Instant as DownloadInstant;
+        type LoadedDefaultEmbedder = (
+            EmbedderIdentity,
+            Arc<dyn Embedder>,
+            Option<crate::projection_runtime::TokenLengthFn>,
+            LoaderInfo,
+        );
         let path = path.into();
-        let loaded: Result<
-            (
-                EmbedderIdentity,
-                Arc<dyn Embedder>,
-                Option<crate::projection_runtime::TokenLengthFn>,
-                LoaderInfo,
-            ),
-            EngineOpenError,
-        > = (|| {
+        let loaded: Result<LoadedDefaultEmbedder, EngineOpenError> = (|| {
             let device_resolution = fathomdb_embedder::resolve_default_embedder_device_from_env()
                 .map_err(embed_device_policy_open_error)?;
             // 0.8.23 Slice 80.6 (D-80.6-6) — the witness runs BEFORE this open's

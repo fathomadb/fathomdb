@@ -1148,3 +1148,211 @@ fn worker_loop(shared: Arc<Shared>) {
     state.live_workers -= 1;
     shared.changed.notify_all();
 }
+
+#[cfg(test)]
+#[test]
+fn slice75_whitebox_active_lane_counts_anti_starvation_and_cancel_drop_invariants() {
+    use fathomdb_embedder_api::EmbedderIdentity;
+    use std::sync::atomic::AtomicUsize;
+
+    // Part A: Deterministic barrier-gated preemption proof for `max_consecutive_fg = 2`.
+    // Hold the single worker inside `"blocker"` while populating both `waiting_fg` (4 items)
+    // and `waiting_proj` (2 items), then release the gate and assert `"proj:0"` is dispatched
+    // strictly before `waiting_fg` empties (exact sequence: blocker, fg:0, fg:1, proj:0, fg:2, fg:3, proj:1).
+    {
+        struct GatedEmbedder {
+            blocker_entered: Arc<(Mutex<bool>, Condvar)>,
+            blocker_release: Arc<(Mutex<bool>, Condvar)>,
+            dispatch_order: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl Embedder for GatedEmbedder {
+            fn identity(&self) -> EmbedderIdentity {
+                EmbedderIdentity {
+                    name: "slice75-gated".into(),
+                    revision: "1".into(),
+                    dimension: 2,
+                }
+            }
+
+            fn embed(&self, text: &str) -> Result<Vector, EmbedderError> {
+                self.dispatch_order.lock().unwrap().push(text.to_string());
+                if text == "blocker" {
+                    let (lock, cvar) = &*self.blocker_entered;
+                    *lock.lock().unwrap() = true;
+                    cvar.notify_all();
+                    let (rlock, rcvar) = &*self.blocker_release;
+                    let mut released = rlock.lock().unwrap();
+                    while !*released {
+                        released = rcvar.wait(released).unwrap();
+                    }
+                }
+                Ok(vec![1.0, 0.0])
+            }
+        }
+
+        let blocker_entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let blocker_release = Arc::new((Mutex::new(false), Condvar::new()));
+        let dispatch_order = Arc::new(Mutex::new(Vec::<String>::new()));
+        let embedder: Arc<dyn Embedder> = Arc::new(GatedEmbedder {
+            blocker_entered: Arc::clone(&blocker_entered),
+            blocker_release: Arc::clone(&blocker_release),
+            dispatch_order: Arc::clone(&dispatch_order),
+        });
+        let pacing = CpuDispatchPacing {
+            priority_fg: true,
+            yield_proj_to_fg: true,
+            max_active_proj: 1,
+            max_consecutive_fg: 2,
+            proj_queue_capacity: 4,
+        };
+        let dispatcher =
+            EmbedDispatcher::new_with_pacing(Some(embedder), 1, Duration::from_secs(5), pacing)
+                .expect("construct single-worker gated dispatcher");
+
+        let blocker_h = dispatcher.submit_text("blocker".to_string()).expect("admit blocker");
+        {
+            let (lock, cvar) = &*blocker_entered;
+            let mut entered = lock.lock().unwrap();
+            while !*entered {
+                entered = cvar.wait(entered).unwrap();
+            }
+        }
+
+        let mut fg_hs = Vec::new();
+        for i in 0..4 {
+            fg_hs.push(dispatcher.submit_text(format!("fg:{i}")).expect("admit fg"));
+        }
+        let mut proj_hs = Vec::new();
+        for i in 0..2 {
+            proj_hs.push(dispatcher.submit_projection(format!("proj:{i}")).expect("admit proj"));
+        }
+        {
+            let state = dispatcher.shared.as_ref().unwrap().state.lock().unwrap();
+            assert_eq!(state.waiting_fg.len(), 4, "all 4 fg jobs must be queued behind blocker");
+            assert_eq!(state.waiting_proj.len(), 2, "both proj jobs must be queued behind blocker");
+        }
+
+        // Release blocker so the single worker drains with both queues populated.
+        {
+            let (rlock, rcvar) = &*blocker_release;
+            *rlock.lock().unwrap() = true;
+            rcvar.notify_all();
+        }
+        assert!(blocker_h.wait().is_ok());
+        for h in fg_hs {
+            assert!(h.wait().is_ok());
+        }
+        for h in proj_hs {
+            assert!(matches!(h.wait(), Ok(EmbedOutput::Projection(_))));
+        }
+
+        let order = dispatch_order.lock().unwrap().clone();
+        assert_eq!(
+            order,
+            vec!["blocker", "fg:0", "fg:1", "proj:0", "fg:2", "fg:3", "proj:1"],
+            "max_consecutive_fg=2 must dispatch proj:0 strictly before waiting_fg empties"
+        );
+        dispatcher.close();
+        assert!(dispatcher.join_until(Instant::now() + Duration::from_secs(2)));
+    }
+
+    // Part B: Concurrent 2-worker flood with mid-flight handle cancellation/drop verifying
+    // `active_fg + active_proj == active.len()`, `active_proj <= 1`, and `(0, 0, 0)` on quiescence.
+    struct DelayEmbedder {
+        sleep: Duration,
+        proj_calls: Arc<AtomicUsize>,
+        fg_calls: Arc<AtomicUsize>,
+    }
+
+    impl Embedder for DelayEmbedder {
+        fn identity(&self) -> EmbedderIdentity {
+            EmbedderIdentity { name: "slice75-whitebox".into(), revision: "1".into(), dimension: 2 }
+        }
+
+        fn embed(&self, text: &str) -> Result<Vector, EmbedderError> {
+            thread::sleep(self.sleep);
+            if text.starts_with("proj:") {
+                self.proj_calls.fetch_add(1, Ordering::Relaxed);
+            } else {
+                self.fg_calls.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(vec![1.0, 0.0])
+        }
+
+        fn embed_batch(&self, texts: &[&str]) -> Result<Vec<Vector>, EmbedderError> {
+            thread::sleep(self.sleep);
+            self.proj_calls.fetch_add(texts.len(), Ordering::Relaxed);
+            Ok(vec![vec![1.0, 0.0]; texts.len()])
+        }
+    }
+
+    let proj_calls = Arc::new(AtomicUsize::new(0));
+    let fg_calls = Arc::new(AtomicUsize::new(0));
+    let embedder: Arc<dyn Embedder> = Arc::new(DelayEmbedder {
+        sleep: Duration::from_millis(2),
+        proj_calls: Arc::clone(&proj_calls),
+        fg_calls: Arc::clone(&fg_calls),
+    });
+    let pacing = CpuDispatchPacing {
+        priority_fg: true,
+        yield_proj_to_fg: true,
+        max_active_proj: 1,
+        max_consecutive_fg: 2,
+        proj_queue_capacity: 4,
+    };
+    let dispatcher =
+        EmbedDispatcher::new_with_pacing(Some(embedder), 2, Duration::from_secs(5), pacing)
+            .expect("construct paced dispatcher");
+
+    let mut proj_handles = Vec::new();
+    for i in 0..4 {
+        proj_handles.push(dispatcher.submit_projection(format!("proj:{i}")).expect("admit proj"));
+    }
+    let mut fg_handles = Vec::new();
+    for i in 0..16 {
+        let h = dispatcher.submit_text(format!("fg:{i}"));
+        let (afg, aproj, total) = dispatcher.active_lane_counts_for_test();
+        assert_eq!(
+            afg + aproj,
+            total,
+            "active_fg ({afg}) + active_proj ({aproj}) must equal active.len() ({total})"
+        );
+        assert!(aproj <= 1, "max_active_proj=1 violated: active_proj={aproj}");
+        if let Ok(handle) = h {
+            if i % 3 == 0 {
+                // Explicit cancel/drop mid-flight.
+                drop(handle);
+            } else {
+                fg_handles.push(handle);
+            }
+        }
+    }
+
+    let mut bg_completed = 0usize;
+    for h in proj_handles {
+        if matches!(h.wait(), Ok(EmbedOutput::Projection(_))) {
+            bg_completed += 1;
+        }
+    }
+    for h in fg_handles {
+        let _ = h.wait();
+    }
+    assert!(bg_completed > 0);
+    assert!(proj_calls.load(Ordering::Relaxed) > 0);
+    assert!(fg_calls.load(Ordering::Relaxed) > 0);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while dispatcher.active_lane_counts_for_test() != (0, 0, 0) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        dispatcher.active_lane_counts_for_test(),
+        (0, 0, 0),
+        "active_fg/active_proj/active.len() must return to (0, 0, 0) after quiescence"
+    );
+    assert_eq!(dispatcher.snapshot().active, 0);
+
+    dispatcher.close();
+    assert!(dispatcher.join_until(Instant::now() + Duration::from_secs(2)));
+}

@@ -121,7 +121,13 @@ fuzz_target!(|data: &[u8]| {
                 } else {
                     arb_str(&mut u, 32)
                 },
-                "schema_version": if u.arbitrary().unwrap_or(true) { 39_u32 } else { u.arbitrary().unwrap_or(0) },
+                "schema_version": if u.arbitrary().unwrap_or(true) {
+                    41_u32
+                } else if u.arbitrary().unwrap_or(true) {
+                    39_u32
+                } else {
+                    u.arbitrary().unwrap_or(0)
+                },
                 "include_audit": include_audit,
                 "include_vectors": include_vectors,
                 "physical_erasure_policy": policy,
@@ -409,62 +415,97 @@ fuzz_target!(|data: &[u8]| {
             }
         }
         _ => {
-            // Structured F3 GraphExpandRequestV1 wire codec fuzzing (in/and/or, depth > 2, mixed keys)
-            // plus ContextPack round-body encode/decode round-trip.
-            let op_str = match u.int_in_range(0..=5).unwrap_or(0) {
-                0 => "in",
-                1 => "and",
-                2 => "or",
-                3 => "eq",
-                4 => "ne",
-                _ => "unknown_op",
-            };
-            let mut pred_obj = serde_json::Map::new();
-            pred_obj.insert("op".into(), serde_json::Value::String(op_str.into()));
-            if u.arbitrary().unwrap_or(true) {
-                pred_obj.insert("key".into(), serde_json::Value::String(arb_str(&mut u, 16)));
+            // Structured F3 GraphExpandRequestV1 wire codec fuzzing (valid recursive in/and/or
+            // trees branching cleanly by op, depth 0..=4, maxDepth > 2, plus optional adversarial
+            // mutations) and GraphExpandResultV1 + ContextPack round-body round-trips.
+            fn build_f3_scalar(u: &mut Unstructured<'_>) -> serde_json::Value {
+                match u.int_in_range(0..=5).unwrap_or(0) {
+                    0 => serde_json::Value::String(arb_str(u, 12)),
+                    1 => serde_json::json!(u.arbitrary::<i64>().unwrap_or(0)),
+                    2 => serde_json::json!(u.int_in_range(-100..=100).unwrap_or(0) as f64 / 4.0),
+                    3 => serde_json::Value::Bool(u.arbitrary().unwrap_or(true)),
+                    4 => serde_json::Value::String(String::new()),
+                    _ => serde_json::Value::Null,
+                }
             }
-            if u.arbitrary().unwrap_or(false) {
-                pred_obj.insert("value".into(), serde_json::Value::String(arb_str(&mut u, 16)));
+
+            fn build_f3_predicate(u: &mut Unstructured<'_>, depth: usize) -> serde_json::Value {
+                let mut obj = serde_json::Map::new();
+                let branch = if depth >= 3 {
+                    u.int_in_range(0..=3).unwrap_or(0)
+                } else {
+                    u.int_in_range(0..=5).unwrap_or(0)
+                };
+                match branch {
+                    0..=1 => {
+                        let op_str = match u.int_in_range(0..=6).unwrap_or(0) {
+                            0 => "eq",
+                            1 => "ne",
+                            2 => "lt",
+                            3 => "lte",
+                            4 => "gt",
+                            5 => "gte",
+                            _ => "unknown_op",
+                        };
+                        obj.insert("key".into(), serde_json::Value::String(arb_str(u, 16)));
+                        obj.insert("op".into(), serde_json::Value::String(op_str.into()));
+                        obj.insert("value".into(), build_f3_scalar(u));
+                    }
+                    2..=3 => {
+                        obj.insert("key".into(), serde_json::Value::String(arb_str(u, 16)));
+                        obj.insert("op".into(), serde_json::Value::String("in".into()));
+                        let kind = u.int_in_range(0..=3).unwrap_or(0);
+                        let count = u.int_in_range(0..=6).unwrap_or(2);
+                        let vals: Vec<serde_json::Value> = (0..count)
+                            .map(|_| match kind {
+                                0 => serde_json::Value::String(arb_str(u, 10)),
+                                1 => serde_json::json!(u.int_in_range(-10..=10).unwrap_or(0)),
+                                2 => serde_json::Value::Bool(u.arbitrary().unwrap_or(false)),
+                                _ => build_f3_scalar(u),
+                            })
+                            .collect();
+                        obj.insert("values".into(), serde_json::Value::Array(vals));
+                    }
+                    _ => {
+                        let group_op = if branch == 4 { "and" } else { "or" };
+                        obj.insert("op".into(), serde_json::Value::String(group_op.into()));
+                        let count = u.int_in_range(0..=4).unwrap_or(2);
+                        let children: Vec<serde_json::Value> =
+                            (0..count).map(|_| build_f3_predicate(u, depth + 1)).collect();
+                        obj.insert("predicates".into(), serde_json::Value::Array(children));
+                    }
+                }
+                if u.int_in_range(0..=9).unwrap_or(0) == 0 {
+                    obj.insert("extra_unknown_key".into(), serde_json::Value::Bool(true));
+                }
+                serde_json::Value::Object(obj)
             }
-            if u.arbitrary().unwrap_or(true) {
-                pred_obj.insert(
-                    "values".into(),
-                    serde_json::json!([arb_str(&mut u, 12), arb_str(&mut u, 12)]),
-                );
-            }
-            if u.arbitrary().unwrap_or(false) {
-                pred_obj.insert(
-                    "predicates".into(),
-                    serde_json::json!([{
-                        "op": "or",
-                        "predicates": [{
-                            "op": "and",
-                            "predicates": [{
-                                "op": "or",
-                                "predicates": [{"key": "k", "op": "eq", "value": "v"}]
-                            }]
-                        }]
-                    }]),
-                );
-            }
-            if u.arbitrary().unwrap_or(false) {
-                pred_obj.insert("extra_unknown_key".into(), serde_json::Value::Bool(true));
-            }
+
+            let edge_pred_count = u.int_in_range(0..=3).unwrap_or(1);
+            let edge_preds: Vec<serde_json::Value> =
+                (0..edge_pred_count).map(|_| build_f3_predicate(&mut u, 0)).collect();
+            let target_pred_count = u.int_in_range(0..=3).unwrap_or(1);
+            let target_preds: Vec<serde_json::Value> =
+                (0..target_pred_count).map(|_| build_f3_predicate(&mut u, 0)).collect();
+            let max_depth = u.int_in_range(0..=5_u32).unwrap_or(3);
             let mut wire_req = serde_json::json!({
                 "schemaVersion": 1,
                 "seed": {"type": "explicit", "schemaVersion": 1, "logicalIds": [{"space": "logical", "value": "n1"}]},
-                "direction": "outgoing",
+                "direction": match u.int_in_range(0..=2).unwrap_or(0) {
+                    0 => "outgoing",
+                    1 => "incoming",
+                    _ => "both",
+                },
                 "edgeKinds": [],
                 "targetKinds": [],
-                "edgePredicates": [serde_json::Value::Object(pred_obj)],
-                "targetPredicates": [],
+                "edgePredicates": edge_preds,
+                "targetPredicates": target_preds,
                 "context": {
                     "type": "current",
                     "schemaVersion": 1,
                     "context": {"schemaVersion": 1, "view": {"includeSuperseded": false, "includeInactive": false, "includeOutOfWindow": false, "validAsOf": null}, "eligibility": {"sourceType": null, "kind": null, "createdAfter": null, "status": null, "attributes": []}}
                 },
-                "maxDepth": 1,
+                "maxDepth": max_depth,
                 "resultLimit": 10,
                 "maxWorkUnits": "100",
                 "includeExplanation": false,

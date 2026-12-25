@@ -265,6 +265,16 @@ def _map_native_degradations(result: Any) -> list[ArmDegradation] | None:
 
 
 def _to_native_read_context(context: ReadContextV1) -> Any:
+    if (
+        isinstance(context.schema_version, bool)
+        or not isinstance(context.schema_version, int)
+        or context.schema_version != 1
+    ):
+        raise FrozenReadError(
+            "unsupported_schema_version at /schemaVersion",
+            reason="unsupported_schema_version",
+            field_path="/schemaVersion",
+        )
     eligibility = context.eligibility
     try:
         encoded_preds = _encode_native_property_predicates(eligibility.property_predicates)

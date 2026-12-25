@@ -451,3 +451,11 @@ required-features = ["operator", "test-hooks"]
 [[test]]
 name = "slice58_remediation"
 required-features = ["operator", "test-hooks"]
+
+[[test]]
+name = "slice75_almost_escape_hunt"
+required-features = ["operator", "test-hooks"]
+
+[[test]]
+name = "slice75_feature_gates"
+required-features = ["operator", "test-hooks", "default-embedder", "tracing-spans"]

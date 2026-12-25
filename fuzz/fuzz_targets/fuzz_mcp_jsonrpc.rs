@@ -4,7 +4,7 @@ use std::path::Path;
 
 use arbitrary::Unstructured;
 use fathomdb_mcp::config::Config;
-use fathomdb_mcp::seams::parse_tool_arguments_for_fuzz;
+use fathomdb_mcp::seams::{parse_property_predicates_for_fuzz, parse_tool_arguments_for_fuzz};
 use libfuzzer_sys::fuzz_target;
 
 const DECLARED_TOOLS: &[&str] = &[
@@ -55,13 +55,14 @@ fuzz_target!(|data: &[u8]| {
 
     let base_dir = Path::new("/tmp/fathomdb-mcp-fuzz-base");
 
-    // 1. Always fuzz Config::from_json_str directly on raw UTF-8 text.
+    // 1. Always fuzz Config::from_json_str and streaming PropertyPredicateArg DeserializeSeed directly on raw bytes.
     if let Ok(raw_text) = std::str::from_utf8(data) {
         let _ = Config::from_json_str(raw_text, base_dir);
     }
+    let _ = parse_property_predicates_for_fuzz(data);
 
     let mut u = Unstructured::new(data);
-    let mode = u.int_in_range(0..=3).unwrap_or(0);
+    let mode = u.int_in_range(0..=4).unwrap_or(0);
 
     match mode {
         0 => {
@@ -300,7 +301,7 @@ fuzz_target!(|data: &[u8]| {
                 );
             }
         }
-        _ => {
+        3 => {
             // Structured 0.8.37+ SearchArgs wire fields: collapse, attributes, query_vector,
             // frozen_context, freeze, continuation, ce_observations, ce_windows.
             let mut obj = serde_json::Map::new();
@@ -381,6 +382,98 @@ fuzz_target!(|data: &[u8]| {
 
             let payload = serde_json::Value::Object(obj).to_string();
             let _ = parse_tool_arguments_for_fuzz("search", &payload);
+        }
+        _ => {
+            // Mode 4 (Slice 75): Structured raw-JSON fuzzing of MCP's streaming DeserializeSeed
+            // `PropertyPredicateArg` parser: duplicate keys (including \uXXXX escapes), recursive
+            // `and`/`or` depth up to 4+, `in` cardinality caps, mixed scalar domains, and unknown keys.
+            fn build_raw_scalar(u: &mut Unstructured<'_>) -> String {
+                match u.int_in_range(0..=6).unwrap_or(0) {
+                    0 => serde_json::to_string(&arb_str(u, 16)).unwrap_or_else(|_| "\"\"".into()),
+                    1 => u.arbitrary::<i64>().unwrap_or(0).to_string(),
+                    2 => format!("{:.3}", u.int_in_range(-1000..=1000).unwrap_or(0) as f64 / 10.0),
+                    3 => if u.arbitrary().unwrap_or(true) { "true" } else { "false" }.to_string(),
+                    4 => "null".to_string(),
+                    5 => "9223372036854775808".to_string(), // i64::MAX + 1 -> visit_u64 fail-closed
+                    _ => "[]".to_string(),
+                }
+            }
+
+            fn build_raw_pred(
+                u: &mut Unstructured<'_>,
+                depth: usize,
+                dup_injected: &mut bool,
+            ) -> String {
+                if depth >= 4 || u.int_in_range(0..=2).unwrap_or(0) == 0 {
+                    let is_in = u.arbitrary().unwrap_or(false);
+                    let key_json =
+                        serde_json::to_string(&arb_str(u, 12)).unwrap_or_else(|_| "\"k\"".into());
+                    let inject_dup = u.arbitrary().unwrap_or(false);
+                    if is_in {
+                        let count = u.int_in_range(0..=8).unwrap_or(2);
+                        let vals: Vec<String> = (0..count).map(|_| build_raw_scalar(u)).collect();
+                        if inject_dup {
+                            *dup_injected = true;
+                            format!(
+                                "{{\"key\":{key_json},\"op\":\"in\",\"values\":[{}],\"k\\u0065y\":\"dup\"}}",
+                                vals.join(",")
+                            )
+                        } else {
+                            format!(
+                                "{{\"key\":{key_json},\"op\":\"in\",\"values\":[{}]}}",
+                                vals.join(",")
+                            )
+                        }
+                    } else {
+                        let op = match u.int_in_range(0..=6).unwrap_or(0) {
+                            0 => "eq",
+                            1 => "ne",
+                            2 => "lt",
+                            3 => "lte",
+                            4 => "gt",
+                            5 => "gte",
+                            _ => "bad_op",
+                        };
+                        let val = build_raw_scalar(u);
+                        if inject_dup {
+                            *dup_injected = true;
+                            format!(
+                                "{{\"key\":{key_json},\"op\":\"{op}\",\"\\u006fp\":\"eq\",\"value\":{val}}}"
+                            )
+                        } else {
+                            format!("{{\"key\":{key_json},\"op\":\"{op}\",\"value\":{val}}}")
+                        }
+                    }
+                } else {
+                    let group_op = if u.arbitrary().unwrap_or(true) { "and" } else { "or" };
+                    let count = u.int_in_range(0..=4).unwrap_or(2);
+                    let children: Vec<String> =
+                        (0..count).map(|_| build_raw_pred(u, depth + 1, dup_injected)).collect();
+                    let inject_dup = u.arbitrary().unwrap_or(false);
+                    if inject_dup {
+                        *dup_injected = true;
+                        format!(
+                            "{{\"op\":\"{group_op}\",\"predicates\":[{}],\"\\u006fp\":\"or\"}}",
+                            children.join(",")
+                        )
+                    } else {
+                        format!("{{\"op\":\"{group_op}\",\"predicates\":[{}]}}", children.join(","))
+                    }
+                }
+            }
+
+            let mut dup_injected = false;
+            let count = u.int_in_range(0..=4).unwrap_or(1);
+            let items: Vec<String> =
+                (0..count).map(|_| build_raw_pred(&mut u, 0, &mut dup_injected)).collect();
+            let raw_array = format!("[{}]", items.join(","));
+            let res = parse_property_predicates_for_fuzz(raw_array.as_bytes());
+            if dup_injected {
+                assert!(
+                    res.is_err(),
+                    "escaped/duplicate JSON key in PropertyPredicateArg must fail closed: {raw_array}"
+                );
+            }
         }
     }
 });

@@ -783,4 +783,58 @@ path.write_text(json.dumps(manifest, indent=2) + "\n")
 PY
 expect_fail "$FIXTURE" 'rejects musl becoming release-ready'
 
+# CAR-1 negative fixture: sibling step carries 0.8.38 exclusion while cli-release-* step omits it.
+make_fixture "$FIXTURE"
+python3 - "$FIXTURE/.github/workflows/promote-npm-release.yml" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+mcp_if = "        if: ${{ inputs.release_version != '0.8.30' && inputs.release_version != '0.8.31' }}\n        with:\n          run-id: ${{ inputs.release_run_id }}\n          github-token: ${{ github.token }}\n          pattern: mcp-*"
+if text.count(mcp_if) != 1:
+    raise SystemExit("test fixture lacks expected mcp-* step in promote-npm-release.yml")
+text = text.replace(
+    mcp_if,
+    mcp_if.replace(
+        "inputs.release_version != '0.8.31'",
+        "inputs.release_version != '0.8.31' && inputs.release_version != '0.8.38'",
+        1,
+    ),
+    1,
+)
+cli_excl = " && inputs.release_version != '0.8.38' }}\n        with:\n          run-id: ${{ inputs.release_run_id }}\n          github-token: ${{ github.token }}\n          pattern: cli-release-*"
+if text.count(cli_excl) != 1:
+    raise SystemExit("test fixture lacks expected cli-release-* exclusion in promote-npm-release.yml")
+text = text.replace(
+    cli_excl,
+    cli_excl.replace(" && inputs.release_version != '0.8.38'", "", 1),
+    1,
+)
+path.write_text(text)
+PY
+expect_fail "$FIXTURE" 'rejects promote-npm-release.yml when sibling step holds 0.8.38 exclusion instead of cli-release-* step'
+
+# CAR-1 positive fixture: valid YAML placing if: before uses: inside the cli-release-* step.
+make_fixture "$FIXTURE"
+python3 - "$FIXTURE/.github/workflows/promote-npm-release.yml" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+old_step = (
+    "      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1\n"
+    "        if: ${{ inputs.release_version != '0.8.30' && inputs.release_version != '0.8.31' && inputs.release_version != '0.8.32' && inputs.release_version != '0.8.33' && inputs.release_version != '0.8.34' && inputs.release_version != '0.8.35' && inputs.release_version != '0.8.36' && inputs.release_version != '0.8.37' && inputs.release_version != '0.8.38' }}\n"
+)
+new_step = (
+    "      - if: ${{ inputs.release_version != '0.8.30' && inputs.release_version != '0.8.31' && inputs.release_version != '0.8.32' && inputs.release_version != '0.8.33' && inputs.release_version != '0.8.34' && inputs.release_version != '0.8.35' && inputs.release_version != '0.8.36' && inputs.release_version != '0.8.37' && inputs.release_version != '0.8.38' }}\n"
+    "        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1\n"
+)
+if text.count(old_step) != 1:
+    raise SystemExit("test fixture lacks expected cli-release-* step header in promote-npm-release.yml")
+path.write_text(text.replace(old_step, new_step, 1))
+PY
+expect_pass "$FIXTURE" 'accepts promote-npm-release.yml cli-release-* step with if: placed before uses:'
+
 printf '\nAll release-contract-truth tests passed\n'

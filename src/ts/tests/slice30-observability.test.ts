@@ -59,7 +59,9 @@ import {
   VectorError,
   VectorVerificationError,
   WriteValidationError,
+  histogramPercentileUpperUs,
   type ErrorCategory,
+  type HistogramSnapshot,
 } from "../src/index.js";
 import { freshDbPath } from "./helpers.js";
 
@@ -369,19 +371,181 @@ test("subscriber bounded queue drops cleanly and increments droppedEvents when s
   await using engine = await Engine.open(freshDbPath());
   await engine.write([{ kind: "note", body: "seed", sourceId: "src:drop", logicalId: "l:drop" }]);
   let delivered = 0;
-  engine.attachSubscriber(() => {
-    delivered += 1;
+  let resolveFirstDelivered: (() => void) | null = null;
+  const firstDelivered = new Promise<void>((resolve) => {
+    resolveFirstDelivered = resolve;
   });
-  // Flood concurrent searches from Tokio without yielding the JS event loop so > 4096 events enqueue before drain.
+  const pauseBuf = new Int32Array(new SharedArrayBuffer(4));
+  const stallDeadlineMs = Date.now() + 2_000;
+  engine.attachSubscriber((record) => {
+    delivered += 1;
+    resolveFirstDelivered?.();
+    resolveFirstDelivered = null;
+    if (Number(record.droppedRecordsTotal) === 0 && Date.now() < stallDeadlineMs) {
+      Atomics.wait(pauseBuf, 0, 0, 50);
+    }
+  });
+  // Flood >= 3,500 concurrent searches (>= 7,000 events > 1.7x 4096 capacity) while bounded
+  // 50ms stalls (capped at 2s) hold the JS thread until droppedRecordsTotal > 0 is observed.
   const batch: Promise<unknown>[] = [];
-  for (let i = 0; i < 2_500; i++) {
+  for (let i = 0; i < 3_500; i += 1) {
     batch.push(engine.search("seed"));
   }
   await Promise.all(batch);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      firstDelivered,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("timed out waiting for first subscriber delivery")),
+          5_000,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
   const snap = await engine.metricsSnapshot();
-  assert.ok(
-    delivered > 0 || snap.droppedEvents > 0,
-    `expected delivered (${delivered}) or droppedEvents (${snap.droppedEvents}) > 0`,
+  assert.ok(delivered > 0, `expected delivered > 0, got ${delivered}`);
+  assert.ok(snap.droppedEvents > 0, `expected droppedEvents > 0, got ${snap.droppedEvents}`);
+});
+
+test("histogramPercentileUpperUs matches Rust telemetry.rs across edges, live DB, and seeded sweep", async () => {
+  // Empty histogram returns null.
+  const empty: HistogramSnapshot = {
+    count: 0,
+    sumUs: 0,
+    maxUs: 0,
+    buckets: new Array<number>(24).fill(0),
+  };
+  for (const p of [0, 0.5, 1]) {
+    assert.equal(histogramPercentileUpperUs(empty, p), null);
+  }
+
+  // Rust telemetry.rs:644-657 parity ([10, 50, 1000] -> b[0]=1, b[1]=1, b[5]=1).
+  const rustBuckets = new Array<number>(24).fill(0);
+  rustBuckets[0] = 1;
+  rustBuckets[1] = 1;
+  rustBuckets[5] = 1;
+  const rustSnap: HistogramSnapshot = { count: 3, sumUs: 1060, maxUs: 1000, buckets: rustBuckets };
+  assert.equal(histogramPercentileUpperUs(rustSnap, 0), 32);
+  assert.equal(histogramPercentileUpperUs(rustSnap, -0), 32);
+  assert.equal(histogramPercentileUpperUs(rustSnap, Number.MIN_VALUE), 32);
+  assert.equal(histogramPercentileUpperUs(rustSnap, 0.5), 64);
+  assert.equal(histogramPercentileUpperUs(rustSnap, 1), 1024);
+
+  // Out-of-range and non-finite p values return null.
+  for (const badP of [-0.1, -0.0001, 1.0001, 1.1, 50, 100, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.equal(histogramPercentileUpperUs(rustSnap, badP), null);
+  }
+
+  // Exact bucket boundaries 0..=22.
+  for (let idx = 0; idx < 23; idx += 1) {
+    const buckets = new Array<number>(24).fill(0);
+    buckets[idx] = 1;
+    const startUs = idx === 0 ? 0 : 32 * 2 ** (idx - 1);
+    const snap: HistogramSnapshot = { count: 1, sumUs: startUs, maxUs: startUs, buckets };
+    const expected = 32 * 2 ** idx;
+    assert.equal(histogramPercentileUpperUs(snap, 0.5), expected);
+    assert.equal(histogramPercentileUpperUs(snap, 1), expected);
+  }
+  assert.equal(32 * 2 ** 22, 134_217_728);
+
+  // Overflow bucket 23: floor dominates vs maxUs dominates.
+  const overBuckets = [...new Array<number>(23).fill(0), 1];
+  const overFloor: HistogramSnapshot = { count: 1, sumUs: 10, maxUs: 10, buckets: overBuckets };
+  assert.equal(histogramPercentileUpperUs(overFloor, 0.5), 134_217_728);
+  assert.equal(histogramPercentileUpperUs(overFloor, 1), 134_217_728);
+
+  const overMax: HistogramSnapshot = { count: 1, sumUs: 500_000_000, maxUs: 500_000_000, buckets: overBuckets };
+  assert.equal(histogramPercentileUpperUs(overMax, 0.5), 500_000_000);
+  assert.equal(histogramPercentileUpperUs(overMax, 1), 500_000_000);
+
+  // Boundary between bucket 22 and bucket 23.
+  const b2223 = [...new Array<number>(22).fill(0), 1, 1];
+  const boundary: HistogramSnapshot = { count: 2, sumUs: 334_217_727, maxUs: 200_000_000, buckets: b2223 };
+  assert.equal(histogramPercentileUpperUs(boundary, 0.5), 134_217_728);
+  assert.equal(histogramPercentileUpperUs(boundary, 1), 200_000_000);
+
+  // Inconsistent synthetic snapshot (sum(buckets) < target) falls back to maxUs.
+  const inconsistent: HistogramSnapshot = {
+    count: 5,
+    sumUs: 777,
+    maxUs: 777,
+    buckets: [1, ...new Array<number>(23).fill(0)],
+  };
+  assert.equal(histogramPercentileUpperUs(inconsistent, 1), 777);
+
+  // Malformed snapshots return null (negative, non-integer, non-finite, bad length, non-array).
+  const validBuckets = [1, ...new Array<number>(23).fill(0)];
+  assert.equal(histogramPercentileUpperUs({ count: -1, sumUs: 0, maxUs: 0, buckets: validBuckets }, 0.5), null);
+  assert.equal(histogramPercentileUpperUs({ count: 1.5, sumUs: 0, maxUs: 0, buckets: validBuckets }, 0.5), null);
+  assert.equal(histogramPercentileUpperUs({ count: Number.NaN, sumUs: 0, maxUs: 0, buckets: validBuckets }, 0.5), null);
+  assert.equal(histogramPercentileUpperUs({ count: 1, sumUs: 10, maxUs: -1, buckets: validBuckets }, 0.5), null);
+  assert.equal(histogramPercentileUpperUs({ count: 1, sumUs: 10, maxUs: 1.5, buckets: validBuckets }, 0.5), null);
+  assert.equal(histogramPercentileUpperUs({ count: 1, sumUs: 10, maxUs: Number.NaN, buckets: validBuckets }, 0.5), null);
+  assert.equal(histogramPercentileUpperUs({ count: 1, sumUs: 10, maxUs: Number.POSITIVE_INFINITY, buckets: validBuckets }, 0.5), null);
+  assert.equal(histogramPercentileUpperUs({ count: 1, sumUs: 10, maxUs: 10, buckets: [1, ...new Array<number>(22).fill(0)] }, 0.5), null);
+  assert.equal(histogramPercentileUpperUs({ count: 1, sumUs: 10, maxUs: 10, buckets: [1, ...new Array<number>(24).fill(0)] }, 0.5), null);
+  assert.equal(histogramPercentileUpperUs({ count: 1, sumUs: 10, maxUs: 10, buckets: [-1, 2, ...new Array<number>(22).fill(0)] }, 0.5), null);
+  assert.equal(histogramPercentileUpperUs({ count: 1, sumUs: 10, maxUs: 10, buckets: [1.5, ...new Array<number>(23).fill(0)] }, 0.5), null);
+  assert.equal(histogramPercentileUpperUs({ count: 1, sumUs: 10, maxUs: 10, buckets: [Number.POSITIVE_INFINITY, ...new Array<number>(23).fill(0)] }, 0.5), null);
+  assert.equal(
+    histogramPercentileUpperUs({ count: 1, sumUs: 10, maxUs: 10, buckets: "0".repeat(24) as unknown as number[] }, 0.5),
+    null,
   );
-  assert.ok(snap.droppedEvents >= 0);
+
+  // Live real-DB snapshot monotonicity and bounds.
+  await using engine = await Engine.open(freshDbPath(), { useDefaultEmbedder: false });
+  await engine.write([{ kind: "note", body: "hist", sourceId: "src:h", logicalId: "l:h" }]);
+  const hist = (await engine.metricsSnapshot()).writeCommit;
+  const qs = [0, 0.5, 0.99, 1].map((p) => histogramPercentileUpperUs(hist, p));
+  for (const q of qs) {
+    assert.equal(typeof q, "number");
+  }
+  const nums = qs as number[];
+  for (let i = 1; i < nums.length; i += 1) {
+    assert.ok(nums[i - 1]! <= nums[i]!, `non-monotonic quantiles: ${nums.join(",")}`);
+  }
+  assert.ok(nums[0]! >= 32);
+  assert.ok(nums[nums.length - 1]! <= Math.max(hist.maxUs, 134_217_728));
+
+  // Deterministic seeded monotonicity + exact-reference sweep (200 trials).
+  let state = 0x5f3759df;
+  const nextRand = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 0x1_0000_0000;
+  };
+  for (let trial = 0; trial < 200; trial += 1) {
+    const buckets = Array.from({ length: 24 }, () => (nextRand() < 0.5 ? 0 : Math.floor(nextRand() * 1000)));
+    let count = buckets.reduce((a, b) => a + b, 0);
+    if (count === 0) {
+      buckets[trial % 24] = 1;
+      count = 1;
+    }
+    const maxUs = Math.floor(nextRand() * 500_000_000);
+    const snap: HistogramSnapshot = { count, sumUs: maxUs, maxUs, buckets };
+    const a = nextRand();
+    const b = nextRand();
+    const p1 = Math.min(a, b);
+    const p2 = Math.max(a, b);
+    const q1 = histogramPercentileUpperUs(snap, p1);
+    const q2 = histogramPercentileUpperUs(snap, p2);
+    assert.ok(q1 !== null && q2 !== null);
+    assert.ok(q1 <= q2, `monotonicity failed for p1=${p1} p2=${p2}: q1=${q1} q2=${q2}`);
+    for (const [p, got] of [[p1, q1], [p2, q2]] as const) {
+      const target = p <= 0 ? 1 : Math.min(Math.max(Math.ceil(p * count), 1), count);
+      let cum = 0;
+      let expected = maxUs;
+      for (let idx = 0; idx < 24; idx += 1) {
+        cum += buckets[idx] ?? 0;
+        if (cum >= target) {
+          expected = idx === 23 ? Math.max(maxUs, 134_217_728) : 32 * 2 ** idx;
+          break;
+        }
+      }
+      assert.equal(got, expected);
+    }
+  }
 });

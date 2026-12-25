@@ -65,7 +65,7 @@ or schema version:
    - `ReadSurface` and `validate_on_open` in
      `src/rust/crates/fathomdb-engine/src/frozen_read.rs`;
    - `projection_generation.rs::bootstrap_is_fresh`;
-   - `src/rust/crates/fathomdb-cli/src/cli/{migrate,doctor}.rs` (`migrate` and `doctor`);
+   - `src/rust/crates/fathomdb-cli/src/cli/{migrate,doctor}.rs` (`migrate` and `23` `doctor` verbs);
    - `src/inspector/src/admission.rs` and
      `src/inspector/tests/integration/{admission,scope}.rs`.
 4. Update `dev/interfaces/wire.md` and `docs/compatibility/index.md` if the
@@ -81,7 +81,7 @@ error type across Rust, Python, and TypeScript:
 1. **Core, facade & three SDK implementations in lockstep:**
    - Core & facade: `src/rust/crates/fathomdb-engine/`, `src/rust/crates/fathomdb/src/lib.rs`,
      and facade pins `src/rust/crates/fathomdb/tests/{governed_surface.rs,reexports.rs,no_recovery_surface.rs}`
-     (`GOVERNED_SURFACE_ALLOWLIST` `63` types).
+     (`GOVERNED_SURFACE_ALLOWLIST` `78` types).
    - Rust SDK: `src/rust/crates/fathomdb-sdk/` and compile-time surface pin
      `src/rust/crates/fathomdb-sdk/tests/surface.rs` (`SHARED_ERROR_CLASSES: [&str; 50]`).
    - Python SDK: `src/rust/crates/fathomdb-py/`, `src/python/fathomdb/`,
@@ -90,7 +90,7 @@ error type across Rust, Python, and TypeScript:
      `src/python/tests/{test_slice130_package_boundary.py,test_sdk_surface_parity_oracle.py,test_surface.py}`.
    - TypeScript SDK: `src/rust/crates/fathomdb-napi/`, `src/ts/src/`, and parity
      tests `src/ts/tests/sdk-surface-parity.test.ts` (`ENGINE_NON_COMMAND`,
-     `PACKAGE_NON_COMMAND`, `64/64` assertion) and `src/ts/tests/surface.test.ts`.
+     `PACKAGE_NON_COMMAND`, `66/66` assertion) and `src/ts/tests/surface.test.ts`.
    - Include `EngineConfig` knobs (`scope_policy`/`scopePolicy`,
      `sync_mode`/`syncMode`, `wal_replication_mode`/`walReplicationMode`, etc.)
      and `fathomdb-mcp` store config parity
@@ -99,17 +99,17 @@ error type across Rust, Python, and TypeScript:
    - Update `src/conformance/governed-operation-parity.json` and
      `src/conformance/governed-surface-allowlist.json`.
    - Only update `scripts/governed-surface-pin.json` after explicit HITL
-     pre-authorization for the exact surface delta (`63` live governed ops / `105`
-     allowlist members, `runtime_controls = 2`, `49` shared error classes = `1`
-     base + `48` leaf; `core = 5` and `recovery_denylist = 5` stay invariant).
+     pre-authorization for the exact surface delta (`66` live governed ops / `110`
+     allowlist members, `runtime_controls = 2`, `50` shared error classes = `1`
+     base + `49` leaf; `core = 5` and `recovery_denylist = 5` stay invariant).
    - Sync scripted parity exclusions and pin recurrence tests when surface sets
      change: `scripts/check-sdk-surface-parity.py` (`RUST_NON_COMMAND`,
      `RUST_QUALIFICATION_DIAGNOSTICS`, `RUST_ENGINE_TRAITS`,
      `RUST_NAMESPACE_FILES`), `scripts/tests/test_check_governed_surface_pin.sh`
-     (`105`/`5`/`5`/`2`), and `scripts/tests/test_check_sdk_surface_parity.py`
-     (`105`/`63`).
+     (`110`/`5`/`5`/`2`), and `scripts/tests/test_check_sdk_surface_parity.py`
+     (`110`/`66`).
 3. **Full 7-layer typed error taxonomy chain (whenever adding/changing an error):**
-   1. `dev/design/errors.md` (`49` classes = `1` base + `48` leaf)
+   1. `dev/design/errors.md` (`50` classes = `1` base + `49` leaf)
    2. `src/rust/crates/fathomdb-engine/src/errors.rs` + `src/rust/crates/fathomdb-engine/tests/default_core/error_taxonomy.rs`
    3. `src/rust/crates/fathomdb-sdk/src/error.rs` (`ErrorKind`) + `src/rust/crates/fathomdb-sdk/tests/surface.rs`
    4. `src/rust/crates/fathomdb-py/src/errors.rs` + `src/python/fathomdb/{errors.py,__init__.py}`
@@ -134,9 +134,9 @@ distribution posture:
 
 1. Update `src/rust/crates/fathomdb-mcp/src/config.rs`,
    `src/rust/crates/fathomdb-mcp/src/error.rs`, and the runtime tool handlers
-   with fail-fast startup conflict validation (`SC-01`–`SC-10`) before opening
+   with fail-fast startup conflict validation (`SC-01`–`SC-11`) before opening
    engines or serving `tools/list`.
-2. Keep `dev/interfaces/mcp.md` (launch, config, `SC-01`–`SC-10`, continuations,
+2. Keep `dev/interfaces/mcp.md` (launch, config, `SC-01`–`SC-11`, continuations,
    errors, embedded `Adapter` API) and `dev/interfaces/mcp-tools.md` (envelope,
    compact grammar, field census in `tests/field_census.rs`, hints, `7` read +
    `2` write tools) synchronized, with zero recovery-denylist or bulk escape

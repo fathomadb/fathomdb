@@ -9072,6 +9072,24 @@
         "kind": "python-attribute",
         "signature": "truncation_reason: GraphTruncationReasonV1 | None = None"
       }
+    },
+    {
+      "slice": "0.8.39-slice-72",
+      "adr": "ADR-0.8.39 #110 (seq-457)",
+      "declaration": {
+        "path": "fathomdb.HistogramSnapshot.percentile_upper_us",
+        "kind": "python-method",
+        "signature": "def percentile_upper_us(self, p: float) -> int | None"
+      }
+    },
+    {
+      "slice": "0.8.39-slice-72",
+      "adr": "ADR-0.8.39 #110 (seq-457)",
+      "declaration": {
+        "path": "fathomdb.types.HistogramSnapshot.percentile_upper_us",
+        "kind": "python-method",
+        "signature": "def percentile_upper_us(self, p: float) -> int | None"
+      }
     }
   ],
   "native_stub_sha256": "4f3939dbb5bff1f0616cdc3520d1d7d9bcf7f946d9c2d1421d1e7b7f8a2f7dac",

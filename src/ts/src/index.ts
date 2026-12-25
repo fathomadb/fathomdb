@@ -204,6 +204,7 @@ export {
   mapOpenReport,
   CounterSnapshot,
   HistogramSnapshot,
+  histogramPercentileUpperUs,
   MetricsSnapshot,
   SubscriberEvent,
   SubscriberCallback,

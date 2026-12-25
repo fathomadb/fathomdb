@@ -519,6 +519,54 @@ export interface HistogramSnapshot {
   readonly buckets: readonly number[];
 }
 
+const LATENCY_HISTOGRAM_BUCKETS = 24;
+const HISTOGRAM_OVERFLOW_FLOOR_US = 134_217_728; // 32 * 2^22
+
+/**
+ * Return the exclusive upper bound in microseconds for quantile `p` (`0.0..=1.0`),
+ * matching Rust `HistogramSnapshot::percentile_upper_us`. Returns `null` when
+ * `snapshot.count` is not a positive integer, `snapshot.maxUs` is not a
+ * non-negative integer, `snapshot.buckets` is not a 24-element array of
+ * non-negative integers, or `p` is non-finite or outside `0.0..=1.0`. For the
+ * overflow bucket (`23`), returns `Math.max(snapshot.maxUs, 134_217_728)`.
+ */
+export function histogramPercentileUpperUs(
+  snapshot: HistogramSnapshot,
+  p: number,
+): number | null {
+  if (
+    !Number.isInteger(snapshot.count) ||
+    snapshot.count <= 0 ||
+    !Number.isInteger(snapshot.maxUs) ||
+    snapshot.maxUs < 0 ||
+    !Array.isArray(snapshot.buckets) ||
+    snapshot.buckets.length !== LATENCY_HISTOGRAM_BUCKETS ||
+    !Number.isFinite(p) ||
+    p < 0 ||
+    p > 1
+  ) {
+    return null;
+  }
+  for (let idx = 0; idx < LATENCY_HISTOGRAM_BUCKETS; idx += 1) {
+    const b = snapshot.buckets[idx];
+    if (typeof b !== "number" || !Number.isInteger(b) || b < 0) {
+      return null;
+    }
+  }
+  const target =
+    p <= 0 ? 1 : Math.min(Math.max(Math.ceil(p * snapshot.count), 1), snapshot.count);
+  let cumulative = 0;
+  for (let idx = 0; idx < LATENCY_HISTOGRAM_BUCKETS; idx += 1) {
+    cumulative += snapshot.buckets[idx] ?? 0;
+    if (cumulative >= target) {
+      return idx === LATENCY_HISTOGRAM_BUCKETS - 1
+        ? Math.max(snapshot.maxUs, HISTOGRAM_OVERFLOW_FLOOR_US)
+        : 32 * 2 ** idx;
+    }
+  }
+  return snapshot.maxUs;
+}
+
 export interface MetricsSnapshot {
   readonly status: import("./binding.js").NativeEngineStatus;
   readonly counters: CounterSnapshot;

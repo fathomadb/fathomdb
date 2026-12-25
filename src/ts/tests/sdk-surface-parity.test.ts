@@ -27,6 +27,7 @@ const PACKAGE_NON_COMMAND = new Set([
   // Process model lifecycle: ADR-0.8.30-explicit-module-model-release.
   "releaseModels",
   "filterToSearchFilter",
+  "histogramPercentileUpperUs",
   "isKnownEmbedderEvent",
   "mapEmbedderEvent",
   "mapNativeSearchResult",

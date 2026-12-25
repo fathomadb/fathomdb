@@ -244,8 +244,12 @@ classes unchanged:
   only); `Engine.metrics_snapshot()` composes `status()` with lock-free
   counters, 24-bucket `HistogramSnapshot` distributions (`buckets: tuple[int, ...]`
   on the frozen `fathomdb.types.HistogramSnapshot` wrapper vs `list[int]` on the
-  raw `_fathomdb.HistogramSnapshot` native binding, length `24`), `D01`-redacted
-  storage/projection/erasure gauges, and cached model/GPU/`tegra-pool` gauges.
+  raw `_fathomdb.HistogramSnapshot` native binding, length `24`) with pure-Python
+  method `HistogramSnapshot.percentile_upper_us(p: float) -> int | None`
+  (`p` in `0.0..=1.0`, returning `None` on empty/malformed histograms or
+  `bool`/out-of-range/non-finite `p`, and `max(max_us, 134_217_728)` on overflow
+  bucket `23`), `D01`-redacted storage/projection/erasure gauges, and cached
+  model/GPU/`tegra-pool` gauges.
 - **Opt-in `QueryTrace.timings_ms` & `graph_frontier`:** `QueryTrace` exposes
   `timings_ms: QueryTimings | None` and `graph_frontier: GraphFrontierStats | None`
   strictly when explained/profiled/sampled (preserving wrapper compatibility

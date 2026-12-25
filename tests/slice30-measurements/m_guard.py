@@ -455,16 +455,18 @@ def _guard(
                 )
                 if phase == "M":
                     log.start()
-                os.close(reader)
-                reader = None
                 owner = accounting.read()
                 owner[guardian_key].update(
                     controller_pid=child.pid, controller_start=process_start(child.pid)
                 )
                 write_budget(accounting.path, owner)
+                # Keep `reader` open in the parent until `writer` is written and closed
+                # so a fast non-admission child exiting early cannot trigger EPIPE.
                 os.write(writer, json.dumps(owner[guardian_key]).encode())
                 os.close(writer)
                 writer = None
+                os.close(reader)
+                reader = None
                 receipt["controller_pid"] = child.pid
                 vm = dict(
                     line.split()

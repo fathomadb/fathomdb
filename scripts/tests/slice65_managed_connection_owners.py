@@ -24,7 +24,8 @@ EXPECTED_CALLS = Counter({
     ("projection_worker.rs", "open_runtime_connection", "RuntimeProbe"): 1,
     ("projection_commit.rs", "open_runtime_connection", "ProjectionWorker"): 1,
     ("wal_runtime.rs", "open_managed_connection", "RuntimeProbe"): 2,
-    ("read_api.rs", "open_managed_connection", "RuntimeProbe"): 1,
+    # explain_canonical_page_query_for_test (Slice 40) + slice45_page_query_plans_for_test (Slice 45)
+    ("read_api.rs", "open_managed_connection", "RuntimeProbe"): 2,
     ("connection_runtime.rs", "open_runtime_connection", "RuntimeProbe"): 2,
     ("connection_runtime.rs", "open_managed_connection", "category"): 1,
 })

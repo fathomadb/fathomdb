@@ -218,9 +218,13 @@ def _current_metadata(payload):
         ):
             raise ValueError("store flags disagree with session default")
     if "projection_status" in payload:
-        if payload.get("not_in_this_release") != ["verdict", "kinds", "counts"]:
+        if payload.get("not_in_this_release") != ["verdict"]:
             raise ValueError("invalid unsupported-capability disclosure")
         _coverage(payload.get("vector_coverage"))
+        if type(payload.get("kinds")) is not dict:
+            raise ValueError("invalid orient kinds catalog")
+        if type(payload.get("counts")) is not dict:
+            raise ValueError("invalid orient counts catalog")
     return payload
 
 
@@ -279,6 +283,24 @@ def _compact(text):
                 if "vector_coverage" in payload:
                     raise ValueError("duplicate coverage")
                 payload["vector_coverage"] = json.loads(line[len("coverage: ") :])
+            elif line.startswith("kinds: "):
+                if "kinds" in payload:
+                    raise ValueError("duplicate kinds")
+                payload["kinds"] = json.loads(line[len("kinds: ") :])
+            elif line.startswith("counts: "):
+                if "counts" in payload:
+                    raise ValueError("duplicate counts")
+                payload["counts"] = json.loads(line[len("counts: ") :])
+            elif line.startswith("edge_kinds: "):
+                schema = payload.setdefault("schema", {})
+                if "edge_kinds" in schema:
+                    raise ValueError("duplicate edge_kinds")
+                schema["edge_kinds"] = json.loads(line[len("edge_kinds: ") :])
+            elif line.startswith("property_keys: "):
+                schema = payload.setdefault("schema", {})
+                if "property_keys" in schema:
+                    raise ValueError("duplicate property_keys")
+                schema["property_keys"] = json.loads(line[len("property_keys: ") :])
             elif line.startswith("degraded: "):
                 arm, reason = line[len("degraded: ") :].split(" ", 1)
                 payload["degradation"].append({"arm": arm, "reason": reason})

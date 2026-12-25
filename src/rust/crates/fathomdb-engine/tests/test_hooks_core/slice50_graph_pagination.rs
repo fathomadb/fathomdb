@@ -139,7 +139,7 @@ fn edge_with_props(
 }
 
 fn write_batched(engine: &Engine, writes: &[PreparedWrite]) {
-    for chunk in writes.chunks(500) {
+    for chunk in writes.chunks(6000) {
         engine.write(chunk).expect("batched write");
     }
 }
@@ -261,44 +261,42 @@ fn graph_neighbors_direct_completeness_matrix_across_directions_and_limits() {
     }
 }
 
+fn assert_direct_2600_neighbors_bypasses_cte_cap(direction: TraversalDirection) {
+    let dir = TempDir::new().unwrap();
+    let engine = open_fast(&db_path(&dir, &format!("star-2600-{direction:?}")));
+    build_star(&engine, "ROOT", 2600, direction);
+
+    // limit = 50 -> 52 exact pages
+    let (nodes_50, pages_50) =
+        collect_all_neighbor_pages(&engine, "ROOT", 1, direction, &ReadView::default(), Some(50));
+    assert_eq!(pages_50, 52, "2600 / 50 = 52 pages ({direction:?})");
+    assert_eq!(nodes_50.len(), 2600);
+    let expected: Vec<String> = (0..2600).map(|i| format!("nbr-{i:04}")).collect();
+    assert_eq!(nodes_50.iter().map(|n| n.logical_id.clone()).collect::<Vec<_>>(), expected);
+
+    // limit = 250 -> 11 pages (10 * 250 + 100)
+    let (nodes_250, pages_250) =
+        collect_all_neighbor_pages(&engine, "ROOT", 1, direction, &ReadView::default(), Some(250));
+    assert_eq!(pages_250, 11, "2600 / 250 = 11 pages ({direction:?})");
+    assert_eq!(nodes_250.len(), 2600);
+    assert_eq!(nodes_250.iter().map(|n| n.logical_id.clone()).collect::<Vec<_>>(), expected);
+
+    engine.close().unwrap();
+}
+
 #[test]
-fn graph_neighbors_direct_2600_neighbors_bypasses_cte_cap_completely() {
-    for direction in
-        [TraversalDirection::Outgoing, TraversalDirection::Incoming, TraversalDirection::Both]
-    {
-        let dir = TempDir::new().unwrap();
-        let engine = open_fast(&db_path(&dir, &format!("star-2600-{direction:?}")));
-        build_star(&engine, "ROOT", 2600, direction);
+fn graph_neighbors_direct_2600_outgoing_bypasses_cte_cap() {
+    assert_direct_2600_neighbors_bypasses_cte_cap(TraversalDirection::Outgoing);
+}
 
-        // limit = 50 -> 52 exact pages
-        let (nodes_50, pages_50) = collect_all_neighbor_pages(
-            &engine,
-            "ROOT",
-            1,
-            direction,
-            &ReadView::default(),
-            Some(50),
-        );
-        assert_eq!(pages_50, 52, "2600 / 50 = 52 pages ({direction:?})");
-        assert_eq!(nodes_50.len(), 2600);
-        let expected: Vec<String> = (0..2600).map(|i| format!("nbr-{i:04}")).collect();
-        assert_eq!(nodes_50.iter().map(|n| n.logical_id.clone()).collect::<Vec<_>>(), expected);
+#[test]
+fn graph_neighbors_direct_2600_incoming_bypasses_cte_cap() {
+    assert_direct_2600_neighbors_bypasses_cte_cap(TraversalDirection::Incoming);
+}
 
-        // limit = 250 -> 11 pages (10 * 250 + 100)
-        let (nodes_250, pages_250) = collect_all_neighbor_pages(
-            &engine,
-            "ROOT",
-            1,
-            direction,
-            &ReadView::default(),
-            Some(250),
-        );
-        assert_eq!(pages_250, 11, "2600 / 250 = 11 pages ({direction:?})");
-        assert_eq!(nodes_250.len(), 2600);
-        assert_eq!(nodes_250.iter().map(|n| n.logical_id.clone()).collect::<Vec<_>>(), expected);
-
-        engine.close().unwrap();
-    }
+#[test]
+fn graph_neighbors_direct_2600_both_bypasses_cte_cap() {
+    assert_direct_2600_neighbors_bypasses_cte_cap(TraversalDirection::Both);
 }
 
 #[test]

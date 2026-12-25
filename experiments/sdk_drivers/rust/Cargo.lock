@@ -687,6 +687,7 @@ dependencies = [
  "dirs",
  "fathomdb-embedder-api",
  "fs2",
+ "rayon",
  "serde_json",
  "sha2 0.11.0",
  "thiserror 1.0.69",

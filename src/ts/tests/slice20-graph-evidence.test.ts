@@ -62,7 +62,7 @@ test("graph.expand returns the positional evidence sidecar", async () => {
       graphExpand: async (wire: string) => {
         requestWire = wire;
         return JSON.stringify({
-          schemaVersion: 1,
+          schemaVersion: 2,
           seeds: [{ schemaVersion: 1, logicalId: "root", seedOrdinal: 0, queryScore: null }],
           targets: [{
             schemaVersion: 1,
@@ -83,6 +83,8 @@ test("graph.expand returns the positional evidence sidecar", async () => {
           }],
           workUnits: "1",
           complete: true,
+          truncationReason: null,
+          nextCursor: null,
           degradationCodes: [],
           explanation: null,
           evidence,

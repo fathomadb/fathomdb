@@ -9,7 +9,21 @@ from hypothesis import given, settings, strategies as st
 from m_wire import decode_tool
 
 
-DISCLOSURE = ["verdict", "kinds", "counts"]
+DISCLOSURE = ["verdict"]
+KINDS = {
+    "status": "available",
+    "exact": True,
+    "time_capped": False,
+    "items": [{"kind": "note", "name_complete": True, "count": 1, "exact": True}],
+}
+COUNTS = {
+    "status": "available",
+    "exact": True,
+    "time_capped": False,
+    "nodes": 1,
+    "edges": 0,
+    "operational_collections": 0,
+}
 PROFILE = {"key": "default", "name": "fixture", "revision": "1", "dimension": 8}
 AVAILABLE = {
     "status": "available",
@@ -46,6 +60,8 @@ def orient(coverage):
             "runtime_embedder: available=false reason=no_runtime",
             'vector_unsupported_kinds=["edge"]',
             "coverage: " + json.dumps(coverage, separators=(",", ":")),
+            "kinds: " + json.dumps(KINDS, separators=(",", ":")),
+            "counts: " + json.dumps(COUNTS, separators=(",", ":")),
         ]
     )
     used = 0
@@ -145,12 +161,12 @@ class CurrentMetadataTests(unittest.TestCase):
             self.assertEqual(
                 decode_tool(message("unused", payload))["payload"], payload
             )
+            self.assertEqual(payload["kinds"], KINDS)
+            self.assertEqual(payload["counts"], COUNTS)
             self.assertNotIn("state", payload)
-            self.assertNotIn("kinds", payload)
-            self.assertNotIn("counts", payload)
         for changed in [
             orient(AVAILABLE) + "\nfuture: true",
-            orient(AVAILABLE).replace('"counts"]', '"counts","coverage"]'),
+            orient(AVAILABLE).replace('"verdict"]', '"verdict","coverage"]'),
             orient(AVAILABLE).replace("not_in_this_release=", "missing_disclosure="),
         ]:
             with self.subTest(text=changed), self.assertRaises(ValueError):

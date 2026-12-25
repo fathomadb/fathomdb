@@ -2,8 +2,8 @@
 
 use fathomdb_engine::{
     Engine, EngineError, GraphExpandRequestV1, GraphExpansionErrorReasonV1, GraphReadContextV1,
-    GraphSeedV1, IdSpace, InitialState, PreparedWrite, ReadContextV1, ReadView, SearchFilter,
-    SourceId, TraversalDirection,
+    GraphSeedV1, GraphTruncationReasonV1, IdSpace, InitialState, PreparedWrite, ReadContextV1,
+    ReadView, SearchFilter, SourceId, TraversalDirection,
 };
 use fathomdb_schema::SQLITE_SUFFIX;
 use rusqlite::Connection;
@@ -103,7 +103,14 @@ fn real_sqlite_exactly_w_and_w_plus_one_rows_have_typed_all_or_nothing_outcomes(
     let directory = TempDir::new().unwrap();
     let (_, success_engine) = open_populated(&directory, "w-success", 10_000);
     let success = success_engine.graph_expand(&request(10_000)).unwrap();
-    assert!(success.complete);
+    assert_eq!(success.targets.len(), 1);
+    assert!(!success.complete);
+    assert_eq!(success.truncation_reason, Some(GraphTruncationReasonV1::ResultLimit));
+    assert!(
+        success.next_cursor.as_deref().is_some_and(|cursor| cursor.starts_with("fdbgc1.")),
+        "expected fdbgc1. cursor on ResultLimit truncation, got {:?}",
+        success.next_cursor
+    );
     assert_eq!(success.work_units, 10_000);
 
     let (_, failure_engine) = open_populated(&directory, "w-failure", 10_001);

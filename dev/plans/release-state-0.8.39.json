@@ -255,7 +255,8 @@
       ],
       "status": "NOT_STARTED",
       "design_refs": [
-        "dev/plans/0.8.39/plan.md"
+        "dev/plans/0.8.39/plan.md",
+        "dev/plans/0.8.39/slice-75/plan.md"
       ]
     },
     {

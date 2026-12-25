@@ -48,18 +48,55 @@ impl Engine {
         frozen: &FrozenReadContextV1,
         graph_or_edge: bool,
     ) -> Result<(), EngineError> {
-        let _operation = self.ensure_open()?;
-        let scope = self.scope_predicate();
-        let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
-        let connection = connection.as_ref().ok_or(EngineError::Closing)?;
-        let binding = frozen_read::authenticate(connection, frozen, &scope)?;
-        let surface = if graph_or_edge {
-            frozen_read::ReadSurface::GraphOrEdge
-        } else {
-            frozen_read::ReadSurface::Preflight
-        };
-        frozen_read::validate_snapshot(connection, &frozen.context, &binding, &scope, surface)?;
-        Ok(())
+        let result: Result<(), EngineError> = (|| {
+            let _operation = self.ensure_open()?;
+            let scope = self.scope_predicate();
+            let connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
+            let connection = connection.as_ref().ok_or(EngineError::Closing)?;
+            let binding = frozen_read::authenticate(connection, frozen, &scope)?;
+            let surface = if graph_or_edge {
+                frozen_read::ReadSurface::GraphOrEdge
+            } else {
+                frozen_read::ReadSurface::Preflight
+            };
+            frozen_read::validate_snapshot(connection, &frozen.context, &binding, &scope, surface)?;
+            Ok(())
+        })();
+        if let Err(ref error) = result {
+            self.counters.record_engine_error(error);
+        }
+        result
+    }
+
+    fn authenticate_evidence_surface(
+        &self,
+        tx: &rusqlite::Connection,
+        context: &FrozenReadContextV1,
+        scope: &crate::scope::ScopePredicate,
+        surface: frozen_read::ReadSurface<'_>,
+    ) -> Result<frozen_read::FrozenReadBinding, EngineError> {
+        let binding = frozen_read::authenticate(tx, context, scope)
+            .map_err(|_| EngineError::Evidence(EvidenceErrorV1::unavailable()))?;
+        self.checkpoint_evidence_surface(tx, context, &binding, scope, surface)?;
+        Ok(binding)
+    }
+
+    fn checkpoint_evidence_surface(
+        &self,
+        tx: &rusqlite::Connection,
+        context: &FrozenReadContextV1,
+        binding: &frozen_read::FrozenReadBinding,
+        scope: &crate::scope::ScopePredicate,
+        surface: frozen_read::ReadSurface<'_>,
+    ) -> Result<(), EngineError> {
+        frozen_read::validate_snapshot(tx, &context.context, binding, scope, surface)
+            .map(|_| ())
+            .map_err(|error| {
+                if error.reason == crate::frozen_read::FrozenReadErrorReason::StateDrifted {
+                    self.counters.record_frozen_read_state_drifted();
+                }
+                EngineError::Evidence(EvidenceErrorV1::unavailable())
+            })
     }
 
     /// Search using an authenticated frozen context.
@@ -583,7 +620,7 @@ impl Engine {
         let mut connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
         let connection = connection.as_mut().ok_or(EngineError::Closing)?;
         let tx = connection.transaction().map_err(|_| EngineError::Storage)?;
-        let binding = evidence::authority::authenticate_surface(
+        let binding = self.authenticate_evidence_surface(
             &tx,
             &request.context,
             &scope,
@@ -600,7 +637,7 @@ impl Engine {
             } else {
                 frozen_read::ReadSurface::EvidenceNode
             };
-        evidence::authority::checkpoint(&tx, &request.context, &binding, &scope, post_surface)?;
+        self.checkpoint_evidence_surface(&tx, &request.context, &binding, &scope, post_surface)?;
         tx.commit().map_err(|_| EngineError::Storage)?;
         Ok(result)
     }
@@ -669,7 +706,7 @@ impl Engine {
         let mut connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
         let connection = connection.as_mut().ok_or(EngineError::Closing)?;
         let tx = connection.transaction().map_err(|_| EngineError::Storage)?;
-        let binding = evidence::authority::authenticate_surface(
+        let binding = self.authenticate_evidence_surface(
             &tx,
             context,
             &scope,
@@ -691,7 +728,7 @@ impl Engine {
         } else {
             frozen_read::ReadSurface::EvidenceNode
         };
-        evidence::authority::checkpoint(&tx, context, &binding, &scope, post_surface)?;
+        self.checkpoint_evidence_surface(&tx, context, &binding, &scope, post_surface)?;
         tx.commit().map_err(|_| EngineError::Storage)?;
         Ok(items)
     }
@@ -716,16 +753,12 @@ impl Engine {
         let mut connection = self.connection.lock().map_err(|_| EngineError::Storage)?;
         let connection = connection.as_mut().ok_or(EngineError::Closing)?;
         let tx = connection.transaction().map_err(|_| EngineError::Storage)?;
-        let binding = frozen_read::authenticate(&tx, &request.context, &scope)
-            .map_err(|_| EngineError::Evidence(EvidenceErrorV1::unavailable()))?;
-        frozen_read::validate_snapshot(
+        let binding = self.authenticate_evidence_surface(
             &tx,
-            &request.context.context,
-            &binding,
+            &request.context,
             &scope,
             frozen_read::ReadSurface::EvidenceGraph,
-        )
-        .map_err(|_| EngineError::Evidence(EvidenceErrorV1::unavailable()))?;
+        )?;
         let resolved =
             evidence::resolve_graph_evidence(&tx, &request.evidence_ref, &request.context, &scope)?;
         #[cfg(feature = "test-hooks")]
@@ -737,14 +770,13 @@ impl Engine {
         {
             hook();
         }
-        frozen_read::validate_snapshot(
+        self.checkpoint_evidence_surface(
             &tx,
-            &request.context.context,
+            &request.context,
             &binding,
             &scope,
             frozen_read::ReadSurface::EvidenceGraph,
-        )
-        .map_err(|_| EngineError::Evidence(EvidenceErrorV1::unavailable()))?;
+        )?;
         let artifact = match resolved.artifact_class {
             EvidenceArtifactClassV1::Node => GraphEvidenceArtifactV1::Node {
                 logical_id: resolved.logical_id.ok_or_else(EvidenceErrorV1::unavailable)?,

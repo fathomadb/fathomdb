@@ -16,66 +16,43 @@ use std::time::Duration;
 use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 use fathomdb_engine::{
     inspect_data_plane_integrity, ArtifactRevisionId, CanonicalHash, CollapseOptions,
-    DataPlaneIntegrityRequestV1, EmbedderChoice, Engine, EngineConfig, EngineError,
-    EvidenceSearchRequestV1, Filter, FrozenReadErrorReason, GraphArmOptions, GraphExpandRequestV1,
-    GraphReadContextV1, GraphSeedMode, GraphSeedV1, GraphTruncationReasonV1, HistogramSnapshot,
-    IdSpace, InitialState, PageRequestV1, PreparedWrite, ProjectionFts, ProjectionRole,
-    ProjectionSpec, ProjectionVector, PropertyComparisonOp, PropertyEntityClass, PropertyMap,
-    PropertyPredicate, PropertyValue, ProvenancedEdgeV1, ProvenancedNodeV1, ReadContextV1,
-    ReadView, ScopePolicy, SearchFilter, SnippetOptions, SourceId, SourceLocator, SourceRevisionId,
-    SourceVersionId, SyncMode, TestEmbedderChoice, TraversalDirection, WriteProvenanceV1,
+    DataPlaneIntegrityRequestV1, DependencyTraceDirectionV1, DependencyTraceRequestV1,
+    EmbedderChoice, Engine, EngineConfig, EngineError, EvidenceErrorReasonV1, EvidenceRefV1,
+    EvidenceResolveManyRequestV1, EvidenceResolveRequestV1, EvidenceSearchRequestV1, Filter,
+    FrozenReadErrorReason, GraphArmOptions, GraphEvidenceRefV1, GraphEvidenceResolveRequestV1,
+    GraphExpandRequestV1, GraphReadContextV1, GraphSeedMode, GraphSeedV1, GraphTruncationReasonV1,
+    HistogramSnapshot, IdSpace, InitialState, PageErrorReason, PageRequestV1, PreparedWrite,
+    ProjectionFts, ProjectionRole, ProjectionSpec, ProjectionVector, PropertyComparisonOp,
+    PropertyEntityClass, PropertyMap, PropertyPredicate, PropertyValue, ProvenancedEdgeV1,
+    ProvenancedNodeV1, ReadContextV1, ReadView, ScopePolicy, SearchFilter, SnippetOptions,
+    SourceId, SourceLocator, SourceRevisionId, SourceVersionId, SyncMode, TestEmbedderChoice,
+    TraversalDirection, WriteProvenanceV1,
 };
 use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 
-/// Minimal RFC 4648 base64url (no padding) encoder/decoder for token tamper tests.
-fn b64url_encode(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(triple & 0x3f) as usize] as char);
-        }
+/// Lowercase hex encoder matching `frozen_read::hex_encode` and `graph_expand::cursor`.
+fn hex_encode(input: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(input.len() * 2);
+    for &b in input {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
     }
     out
 }
 
-fn b64url_decode(input: &str) -> Vec<u8> {
-    fn val(b: u8) -> u32 {
+/// Lowercase hex decoder matching `frozen_read::hex_decode` and `graph_expand::cursor`.
+fn hex_decode(input: &str) -> Vec<u8> {
+    assert_eq!(input.len() % 2, 0, "hex segment must have even length: {input}");
+    fn nibble(b: u8) -> u8 {
         match b {
-            b'A'..=b'Z' => (b - b'A') as u32,
-            b'a'..=b'z' => (b - b'a' + 26) as u32,
-            b'0'..=b'9' => (b - b'0' + 52) as u32,
-            b'-' => 62,
-            b'_' => 63,
-            other => panic!("unexpected base64url byte: {other}"),
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            other => panic!("unexpected non-lowercase-hex byte: {other}"),
         }
     }
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity((bytes.len() * 3) / 4);
-    for chunk in bytes.chunks(4) {
-        let v0 = val(chunk[0]);
-        let v1 = val(chunk[1]);
-        out.push(((v0 << 2) | (v1 >> 4)) as u8);
-        if chunk.len() > 2 {
-            let v2 = val(chunk[2]);
-            out.push((((v1 & 0x0f) << 4) | (v2 >> 2)) as u8);
-            if chunk.len() > 3 {
-                let v3 = val(chunk[3]);
-                out.push((((v2 & 0x03) << 6) | v3) as u8);
-            }
-        }
-    }
-    out
+    input.as_bytes().chunks_exact(2).map(|pair| (nibble(pair[0]) << 4) | nibble(pair[1])).collect()
 }
 
 fn make_filter(kind: Option<&str>, preds: Vec<PropertyPredicate>) -> SearchFilter {
@@ -703,10 +680,80 @@ fn s75_p1_telemetry_hammer_wal_busy_erasure_and_zero_echo_canaries() {
         let d2 = engine.metrics_snapshot().unwrap().frozen_read_state_drifted_count;
         assert_eq!(d2 - d1, 1, "DEF-S75-01: graph_expand frozen drift must increment frozen_read_state_drifted_count by 1");
 
-        let ev_req = EvidenceSearchRequestV1::new("telemetry".into(), g_frozen);
+        let ev_req = EvidenceSearchRequestV1::new("telemetry".into(), g_frozen.clone());
         assert!(engine.search_with_evidence(&ev_req).is_err());
         let d3 = engine.metrics_snapshot().unwrap().frozen_read_state_drifted_count;
         assert_eq!(d3 - d2, 1, "DEF-S75-01: search_with_evidence preflight drift must increment frozen_read_state_drifted_count by 1");
+
+        // Remaining DEF-S75-01 surfaces: binding preflight, resolve_evidence*, resolve_graph_evidence, trace_dependency.
+        let err_preflight = engine
+            .validate_frozen_read_context_for_binding_surface(&g_frozen, false)
+            .expect_err("binding preflight must drift");
+        assert!(matches!(
+            err_preflight,
+            EngineError::FrozenRead(ref f) if f.reason == FrozenReadErrorReason::StateDrifted
+        ));
+        let d4 = engine.metrics_snapshot().unwrap().frozen_read_state_drifted_count;
+        assert_eq!(d4 - d3, 1, "DEF-S75-01: validate_frozen_read_context_for_binding_surface must increment frozen_read_state_drifted_count by 1");
+
+        let dummy_ev_ref = EvidenceRefV1::new("fdbev1.00").expect("valid ref wrapper");
+        let err_rev = engine
+            .resolve_evidence(&EvidenceResolveRequestV1 {
+                schema_version: 1,
+                evidence_ref: dummy_ev_ref.clone(),
+                context: g_frozen.clone(),
+            })
+            .expect_err("resolve_evidence must fail on drifted context");
+        assert!(matches!(
+            err_rev,
+            EngineError::Evidence(ref e) if e.reason == EvidenceErrorReasonV1::EvidenceUnavailable
+        ));
+        let d5 = engine.metrics_snapshot().unwrap().frozen_read_state_drifted_count;
+        assert_eq!(d5 - d4, 1, "DEF-S75-01: resolve_evidence drift must increment frozen_read_state_drifted_count by 1");
+
+        let err_revm = engine
+            .resolve_evidence_many(&EvidenceResolveManyRequestV1 {
+                schema_version: 1,
+                evidence_refs: vec![dummy_ev_ref],
+                context: g_frozen.clone(),
+            })
+            .expect_err("resolve_evidence_many must fail on drifted context");
+        assert!(matches!(
+            err_revm,
+            EngineError::Evidence(ref e) if e.reason == EvidenceErrorReasonV1::EvidenceUnavailable
+        ));
+        let d6 = engine.metrics_snapshot().unwrap().frozen_read_state_drifted_count;
+        assert_eq!(d6 - d5, 1, "DEF-S75-01: resolve_evidence_many drift must increment frozen_read_state_drifted_count by 1");
+
+        let dummy_gev_ref = GraphEvidenceRefV1::new("fdbgev1.00").expect("valid graph ref wrapper");
+        let err_rgev = engine
+            .resolve_graph_evidence(&GraphEvidenceResolveRequestV1 {
+                schema_version: 1,
+                evidence_ref: dummy_gev_ref,
+                context: g_frozen.clone(),
+            })
+            .expect_err("resolve_graph_evidence must fail on drifted context");
+        assert!(matches!(
+            err_rgev,
+            EngineError::Evidence(ref e) if e.reason == EvidenceErrorReasonV1::EvidenceUnavailable
+        ));
+        let d7 = engine.metrics_snapshot().unwrap().frozen_read_state_drifted_count;
+        assert_eq!(d7 - d6, 1, "DEF-S75-01: resolve_graph_evidence drift must increment frozen_read_state_drifted_count by 1");
+
+        let trace_req = DependencyTraceRequestV1::new(
+            "rev-drift-check",
+            DependencyTraceDirectionV1::ToSource,
+            g_frozen,
+        )
+        .expect("trace req");
+        let err_trace =
+            engine.trace_dependency(trace_req).expect_err("trace_dependency must drift");
+        assert!(matches!(
+            err_trace,
+            EngineError::FrozenRead(ref f) if f.reason == FrozenReadErrorReason::StateDrifted
+        ));
+        let d8 = engine.metrics_snapshot().unwrap().frozen_read_state_drifted_count;
+        assert_eq!(d8 - d7, 1, "DEF-S75-01: trace_dependency drift must increment frozen_read_state_drifted_count by 1");
     }
 
     // Deliberate wal_checkpoint_busy + erasure_incomplete_by_stage via pinned external RO reader.
@@ -1727,30 +1774,71 @@ fn s75_p2_frozen_context_0x50_0x02_corruption_and_sigkill_reopen() {
 
     for (label, base) in [("0x50_0x01", &frozen_v1), ("0x50_0x02", &frozen_v2)] {
         let segs: Vec<&str> = base.token.split('.').collect();
-        assert!(segs.len() >= 2, "{label}: unexpected token framing {}", base.token);
+        assert_eq!(
+            segs.len(),
+            3,
+            "{label}: expected fdbfr1.<payload_hex>.<mac_hex>: {}",
+            base.token
+        );
+        assert_eq!(segs[0], "fdbfr1");
 
-        // Bit-flip every byte offset in every base64url segment (payload + MAC) and verify fail-closed.
-        for (seg_idx, seg) in segs.iter().enumerate().skip(1) {
-            let raw = b64url_decode(seg);
-            for offset in 0..raw.len() {
-                let mut mutated = raw.clone();
-                mutated[offset] ^= 0x01;
-                let mut new_segs = segs.clone();
-                let enc = b64url_encode(&mutated);
-                new_segs[seg_idx] = &enc;
-                let mut bad = base.clone();
-                bad.token = new_segs.join(".");
-                let err = engine
-                    .read_canonical_page("doc", &bad, &page_req)
-                    .expect_err("bit-flipped token must fail closed");
-                assert!(
-                    matches!(err, EngineError::FrozenRead(_)),
-                    "{label} seg {seg_idx} offset {offset}: expected FrozenRead, got {err:?}"
-                );
-            }
+        // 1. Flip every decoded byte of the 32-byte MAC segment and re-encode as valid lowercase hex;
+        //    must always reach HMAC verification and return exact TokenAuthenticationFailed.
+        let mac_raw = hex_decode(segs[2]);
+        assert_eq!(mac_raw.len(), 32, "{label}: expected 32-byte HMAC");
+        for offset in 0..mac_raw.len() {
+            let mut mutated = mac_raw.clone();
+            mutated[offset] ^= 0x01;
+            let mut bad = base.clone();
+            bad.token = format!("{}.{}.{}", segs[0], segs[1], hex_encode(&mutated));
+            let err = engine
+                .read_canonical_page("doc", &bad, &page_req)
+                .expect_err("bit-flipped MAC must fail closed");
+            assert!(
+                matches!(
+                    err,
+                    EngineError::FrozenRead(ref f)
+                        if f.reason == FrozenReadErrorReason::TokenAuthenticationFailed
+                ),
+                "{label} mac offset {offset}: expected TokenAuthenticationFailed, got {err:?}"
+            );
         }
 
-        // Every prefix truncation 0..base.token.len() must fail closed.
+        // 2. Flip every decoded byte of the payload segment (re-encoded as valid lowercase hex):
+        //    fixed-width digest/surface-tag bytes must pass decode_binding and hit exact
+        //    TokenAuthenticationFailed; structural header/length/magic bytes fail closed cleanly.
+        let payload_raw = hex_decode(segs[1]);
+        let mut saw_payload_auth_fail = 0usize;
+        for offset in 0..payload_raw.len() {
+            let mut mutated = payload_raw.clone();
+            mutated[offset] ^= 0x01;
+            let mut bad = base.clone();
+            bad.token = format!("{}.{}.{}", segs[0], hex_encode(&mutated), segs[2]);
+            let err = engine
+                .read_canonical_page("doc", &bad, &page_req)
+                .expect_err("bit-flipped payload must fail closed");
+            match err {
+                EngineError::FrozenRead(ref f)
+                    if f.reason == FrozenReadErrorReason::TokenAuthenticationFailed =>
+                {
+                    saw_payload_auth_fail += 1;
+                }
+                EngineError::FrozenRead(ref f)
+                    if matches!(
+                        f.reason,
+                        FrozenReadErrorReason::TokenMalformed
+                            | FrozenReadErrorReason::UnsupportedSchemaVersion
+                    ) => {}
+                other => panic!("{label} payload offset {offset}: unexpected error {other:?}"),
+            }
+        }
+        assert!(
+            saw_payload_auth_fail >= 120,
+            "{label}: expected >=120 payload offsets to reach TokenAuthenticationFailed, got {saw_payload_auth_fail}"
+        );
+
+        // 3. Every prefix truncation 0..base.token.len() must fail closed with TokenMalformed
+        //    (except if a truncated MAC happened to be valid-length hex, which cannot happen since len < 64).
         for cut in 0..base.token.len() {
             let mut bad = base.clone();
             bad.token = base.token[..cut].to_string();
@@ -1758,27 +1846,268 @@ fn s75_p2_frozen_context_0x50_0x02_corruption_and_sigkill_reopen() {
                 .read_canonical_page("doc", &bad, &page_req)
                 .expect_err("truncated token must fail closed");
             assert!(
-                matches!(err, EngineError::FrozenRead(_)),
-                "{label} cut {cut}: expected FrozenRead, got {err:?}"
+                matches!(
+                    err,
+                    EngineError::FrozenRead(ref f)
+                        if f.reason == FrozenReadErrorReason::TokenMalformed
+                            || f.reason == FrozenReadErrorReason::TokenAuthenticationFailed
+                ),
+                "{label} cut {cut}: expected TokenMalformed/TokenAuthenticationFailed, got {err:?}"
             );
         }
 
-        // Trailing junk must fail closed.
+        // 4. Non-hex junk must fail closed with exact TokenMalformed.
         let mut bad_junk = base.clone();
-        bad_junk.token = format!("{}A", base.token);
+        bad_junk.token = format!("{}Z", base.token);
+        let err_junk = engine
+            .read_canonical_page("doc", &bad_junk, &page_req)
+            .expect_err("non-hex junk must fail closed");
+        assert!(
+            matches!(
+                err_junk,
+                EngineError::FrozenRead(ref f) if f.reason == FrozenReadErrorReason::TokenMalformed
+            ),
+            "{label} junk: expected TokenMalformed, got {err_junk:?}"
+        );
+    }
+
+    // Real 0x50 0x01 <-> 0x50 0x02 swaps:
+    // (a) Context swap (valid 0x50 0x02 token paired with 0x50 0x01 context and vice-versa) -> ContextInvalid.
+    let mut swapped_ctx_12 = frozen_v1.clone();
+    swapped_ctx_12.token = frozen_v2.token.clone();
+    assert!(matches!(
+        engine.read_canonical_page("doc", &swapped_ctx_12, &page_req),
+        Err(EngineError::FrozenRead(ref f)) if f.reason == FrozenReadErrorReason::ContextInvalid
+    ));
+    let mut swapped_ctx_21 = frozen_v2.clone();
+    swapped_ctx_21.token = frozen_v1.token.clone();
+    assert!(matches!(
+        engine.read_canonical_page("doc", &swapped_ctx_21, &page_req),
+        Err(EngineError::FrozenRead(ref f)) if f.reason == FrozenReadErrorReason::ContextInvalid
+    ));
+    // (b) Raw hex payload swap between 0x50 0x01 and 0x50 0x02 keeping original MAC -> TokenAuthenticationFailed.
+    {
+        let s1: Vec<&str> = frozen_v1.token.split('.').collect();
+        let s2: Vec<&str> = frozen_v2.token.split('.').collect();
+        let mut payload_swapped = frozen_v1.clone();
+        payload_swapped.token = format!("{}.{}.{}", s1[0], s2[1], s1[2]);
         assert!(matches!(
-            engine.read_canonical_page("doc", &bad_junk, &page_req),
-            Err(EngineError::FrozenRead(_))
+            engine.read_canonical_page("doc", &payload_swapped, &page_req),
+            Err(EngineError::FrozenRead(ref f))
+                if f.reason == FrozenReadErrorReason::TokenAuthenticationFailed
         ));
     }
 
-    // Swapping token string between 0x50 0x01 and 0x50 0x02 contexts must fail closed.
-    let mut swapped = frozen_v1.clone();
-    swapped.token = frozen_v2.token.clone();
-    assert!(matches!(
-        engine.read_canonical_page("doc", &swapped, &page_req),
-        Err(EngineError::FrozenRead(_))
-    ));
+    // Real `fdbgev1.` tag 1 (Compare-only) <-> tag 4 (F3) swap & hex byte-flip assertions.
+    {
+        let src_body = "provenanced graph source body";
+        let src_hash = CanonicalHash::sha256(sha256_hex(src_body.as_bytes())).unwrap();
+        let src_id = SourceId::new("src:gev").unwrap();
+        let src_ver = SourceVersionId::new("sv-gev-1").unwrap();
+        let mut props_b = PropertyMap::new();
+        props_b.insert("p".into(), PropertyValue::String("even".into()));
+        engine
+            .write(&[PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                logical_id: Some("gev-root".into()),
+                kind: "doc".into(),
+                body: src_body.into(),
+                source_id: src_id.clone(),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                provenance: WriteProvenanceV1::canonical(
+                    ArtifactRevisionId::new("rev-gev-root").unwrap(),
+                    src_ver.clone(),
+                ),
+                properties: Some(props_b.clone()),
+            })])
+            .expect("write provenanced root for fdbgev1");
+        engine
+            .write(&[
+                PreparedWrite::ProvenancedNode(ProvenancedNodeV1 {
+                    logical_id: Some("gev-tgt".into()),
+                    kind: "doc".into(),
+                    body: "provenanced graph target".into(),
+                    source_id: src_id.clone(),
+                    state: InitialState::Active,
+                    reason: None,
+                    valid_from: None,
+                    valid_until: None,
+                    provenance: WriteProvenanceV1::derived(
+                        ArtifactRevisionId::new("rev-gev-tgt").unwrap(),
+                        src_ver.clone(),
+                        SourceRevisionId::new("rev-gev-root").unwrap(),
+                        SourceLocator::whole_body(),
+                        src_hash.clone(),
+                    ),
+                    properties: Some(props_b),
+                }),
+                PreparedWrite::ProvenancedEdge(ProvenancedEdgeV1 {
+                    logical_id: Some("gev-edge".into()),
+                    kind: "links".into(),
+                    from: "gev-root".into(),
+                    to: "gev-tgt".into(),
+                    body: Some("links".into()),
+                    source_id: src_id,
+                    confidence: Some(0.9),
+                    t_valid: None,
+                    t_invalid: None,
+                    extractor_model_id: None,
+                    temporal_fallback: Some(false),
+                    provenance: WriteProvenanceV1::derived(
+                        ArtifactRevisionId::new("rev-gev-edge").unwrap(),
+                        src_ver,
+                        SourceRevisionId::new("rev-gev-root").unwrap(),
+                        SourceLocator::whole_body(),
+                        src_hash,
+                    ),
+                    properties: None,
+                }),
+            ])
+            .expect("write provenanced graph for fdbgev1");
+
+        let g_frozen_tag1 = engine
+            .freeze_read_context(&ReadContextV1 {
+                schema_version: 1,
+                view: ReadView::default(),
+                eligibility: make_filter(
+                    Some("doc"),
+                    vec![PropertyPredicate::compare(
+                        "p",
+                        PropertyComparisonOp::Eq,
+                        PropertyValue::String("even".into()),
+                    )],
+                ),
+            })
+            .expect("freeze tag1 graph ctx");
+        let g_frozen_tag4 = engine
+            .freeze_read_context(&ReadContextV1 {
+                schema_version: 1,
+                view: ReadView::default(),
+                eligibility: make_filter(
+                    Some("doc"),
+                    vec![PropertyPredicate::in_list(
+                        "p",
+                        vec![
+                            PropertyValue::String("even".into()),
+                            PropertyValue::String("odd".into()),
+                        ],
+                    )],
+                ),
+            })
+            .expect("freeze tag4 graph ctx");
+
+        let exp_tag1 = engine
+            .graph_expand(
+                &GraphExpandRequestV1::new(
+                    GraphSeedV1::Explicit {
+                        schema_version: 1,
+                        logical_ids: vec![IdSpace::logical("gev-root")],
+                    },
+                    TraversalDirection::Outgoing,
+                    GraphReadContextV1::Frozen {
+                        schema_version: 1,
+                        context: g_frozen_tag1.clone(),
+                    },
+                    1,
+                    10,
+                    100,
+                )
+                .with_target_predicates(vec![PropertyPredicate::compare(
+                    "p",
+                    PropertyComparisonOp::Eq,
+                    PropertyValue::String("even".into()),
+                )])
+                .with_evidence(true),
+            )
+            .expect("expand tag1 with evidence");
+        let exp_tag4 = engine
+            .graph_expand(
+                &GraphExpandRequestV1::new(
+                    GraphSeedV1::Explicit {
+                        schema_version: 1,
+                        logical_ids: vec![IdSpace::logical("gev-root")],
+                    },
+                    TraversalDirection::Outgoing,
+                    GraphReadContextV1::Frozen {
+                        schema_version: 1,
+                        context: g_frozen_tag4.clone(),
+                    },
+                    1,
+                    10,
+                    100,
+                )
+                .with_target_predicates(vec![PropertyPredicate::in_list(
+                    "p",
+                    vec![PropertyValue::String("even".into()), PropertyValue::String("odd".into())],
+                )])
+                .with_evidence(true),
+            )
+            .expect("expand tag4 with evidence");
+
+        let ref_tag1 = exp_tag1.evidence.unwrap().entries[0].target_evidence_ref.clone();
+        let ref_tag4 = exp_tag4.evidence.unwrap().entries[0].target_evidence_ref.clone();
+        assert!(ref_tag1.as_str().starts_with("fdbgev1."));
+        assert!(ref_tag4.as_str().starts_with("fdbgev1."));
+
+        // Positive controls: each resolves under its own frozen context.
+        engine
+            .resolve_graph_evidence(&GraphEvidenceResolveRequestV1 {
+                schema_version: 1,
+                evidence_ref: ref_tag1.clone(),
+                context: g_frozen_tag1.clone(),
+            })
+            .expect("resolve tag1 under tag1 context");
+        engine
+            .resolve_graph_evidence(&GraphEvidenceResolveRequestV1 {
+                schema_version: 1,
+                evidence_ref: ref_tag4.clone(),
+                context: g_frozen_tag4.clone(),
+            })
+            .expect("resolve tag4 under tag4 context");
+
+        // Tag 1 <-> Tag 4 cross-context swaps must fail closed with EvidenceUnavailable.
+        assert!(matches!(
+            engine.resolve_graph_evidence(&GraphEvidenceResolveRequestV1 {
+                schema_version: 1,
+                evidence_ref: ref_tag1.clone(),
+                context: g_frozen_tag4.clone(),
+            }),
+            Err(EngineError::Evidence(ref e))
+                if e.reason == EvidenceErrorReasonV1::EvidenceUnavailable
+        ));
+        assert!(matches!(
+            engine.resolve_graph_evidence(&GraphEvidenceResolveRequestV1 {
+                schema_version: 1,
+                evidence_ref: ref_tag4.clone(),
+                context: g_frozen_tag1.clone(),
+            }),
+            Err(EngineError::Evidence(ref e))
+                if e.reason == EvidenceErrorReasonV1::EvidenceUnavailable
+        ));
+
+        // Decoded-byte tamper across nonce, ciphertext, and MAC of `fdbgev1.` (valid lowercase hex).
+        let raw_gev = hex_decode(ref_tag4.as_str().strip_prefix("fdbgev1.").unwrap());
+        for flip_pos in [0usize, 16, raw_gev.len() / 2, raw_gev.len() - 1] {
+            let mut mutated = raw_gev.clone();
+            mutated[flip_pos] ^= 0x01;
+            let bad_ref = GraphEvidenceRefV1::new(format!("fdbgev1.{}", hex_encode(&mutated)))
+                .expect("valid hex graph evidence ref");
+            assert!(
+                matches!(
+                    engine.resolve_graph_evidence(&GraphEvidenceResolveRequestV1 {
+                        schema_version: 1,
+                        evidence_ref: bad_ref,
+                        context: g_frozen_tag4.clone(),
+                    }),
+                    Err(EngineError::Evidence(ref e))
+                        if e.reason == EvidenceErrorReasonV1::EvidenceUnavailable
+                ),
+                "tampered fdbgev1 byte {flip_pos} must return EvidenceUnavailable"
+            );
+        }
+    }
     engine.close().expect("close token db");
 
     // Part B: Cross-process Child::kill() (SIGKILL) mid-write + RO/RW reopen + token checks.
@@ -1907,26 +2236,34 @@ fn s75_p2_frozen_context_0x50_0x02_corruption_and_sigkill_reopen() {
 fn s75_p3_graph_pagination_2600_hub_cte_cap_mutation_and_cursor_tamper() {
     let dir = tempdir().expect("tempdir");
 
-    // 1. 2,600-neighbor depth=1 hub across Outgoing, Incoming, Both.
+    // 1. 2,600-neighbor depth=1 hub across Outgoing, Incoming (dedicated hub_in), and Both.
     let db_hub = dir.path().join("p3_hub_2600.sqlite");
     let eng_hub = Engine::open_with_choice(&db_hub, EmbedderChoice::None).expect("open hub").engine;
-    let mut batch = Vec::with_capacity(5_201);
+    let mut batch = Vec::with_capacity(10_402);
     batch.push(make_node("hub", "central hub", "hub", "src:hub", None));
+    batch.push(make_node("hub", "incoming hub", "hub_in", "src:hub", None));
     for i in 0..2_600usize {
         let lid = format!("n-{i:04}");
         batch.push(make_node("leaf", &format!("leaf {i}"), &lid, "src:hub", None));
         batch.push(make_edge("rel", "hub", &lid, &format!("e-{i:04}"), "src:hub", None));
+        let in_lid = format!("in-{i:04}");
+        batch.push(make_node("leaf", &format!("in leaf {i}"), &in_lid, "src:hub", None));
+        batch.push(make_edge("rel", &in_lid, "hub_in", &format!("ein-{i:04}"), "src:hub", None));
     }
     eng_hub.write(&batch).expect("write 2600 hub");
 
-    for dir_mode in [TraversalDirection::Outgoing, TraversalDirection::Both] {
+    for (root_id, dir_mode) in [
+        ("hub", TraversalDirection::Outgoing),
+        ("hub_in", TraversalDirection::Incoming),
+        ("hub", TraversalDirection::Both),
+    ] {
         let mut visited = BTreeSet::new();
         let mut cursor: Option<String> = None;
         let mut pages = 0usize;
         loop {
             let page = eng_hub
                 .graph_neighbors(
-                    "hub",
+                    root_id,
                     1,
                     dir_mode,
                     &ReadView::default(),
@@ -1952,28 +2289,31 @@ fn s75_p3_graph_pagination_2600_hub_cte_cap_mutation_and_cursor_tamper() {
                 break;
             }
         }
-        assert_eq!(visited.len(), 2_600, "must visit exact 2,600 unique neighbors ({dir_mode:?})");
+        assert_eq!(
+            visited.len(),
+            2_600,
+            "must visit exact 2,600 unique neighbors ({root_id} {dir_mode:?})"
+        );
         assert!(pages >= 11);
     }
 
     // Verify GraphExpandResultV1 root schema_version == 2 while nested sub-objects stay 1.
-    let g_res = eng_hub
-        .graph_expand(&GraphExpandRequestV1::new(
-            GraphSeedV1::Explicit { schema_version: 1, logical_ids: vec![IdSpace::logical("hub")] },
-            TraversalDirection::Outgoing,
-            GraphReadContextV1::Current {
+    let base_expand_req = GraphExpandRequestV1::new(
+        GraphSeedV1::Explicit { schema_version: 1, logical_ids: vec![IdSpace::logical("hub")] },
+        TraversalDirection::Outgoing,
+        GraphReadContextV1::Current {
+            schema_version: 1,
+            context: ReadContextV1 {
                 schema_version: 1,
-                context: ReadContextV1 {
-                    schema_version: 1,
-                    view: ReadView::default(),
-                    eligibility: SearchFilter::default(),
-                },
+                view: ReadView::default(),
+                eligibility: SearchFilter::default(),
             },
-            1,
-            50,
-            10_000,
-        ))
-        .expect("graph_expand page 1");
+        },
+        1,
+        50,
+        10_000,
+    );
+    let g_res = eng_hub.graph_expand(&base_expand_req).expect("graph_expand page 1");
     assert_eq!(g_res.schema_version, 2, "root GraphExpandResultV1 must be schema_version 2");
     assert!(!g_res.complete);
     assert_eq!(g_res.truncation_reason, Some(GraphTruncationReasonV1::ResultLimit));
@@ -1981,48 +2321,58 @@ fn s75_p3_graph_pagination_2600_hub_cte_cap_mutation_and_cursor_tamper() {
     assert!(cur1.starts_with("fdbgc1."));
     assert!(cur1.len() <= 2048);
 
-    // Tamper & boundary matrix on `fdbgc1.` cursor (handles multi-segment dot framing).
-    let segs: Vec<&str> = cur1.split('.').collect();
-    assert!(segs.len() >= 2, "unexpected fdbgc1 framing: {cur1}");
-    for (seg_idx, seg) in segs.iter().enumerate().skip(1) {
-        let raw = b64url_decode(seg);
-        for idx in [0usize, raw.len() / 2, raw.len() - 1] {
-            let mut mut_bytes = raw.clone();
-            mut_bytes[idx] ^= 0x80;
-            let mut new_segs = segs.clone();
-            let enc = b64url_encode(&mut_bytes);
-            new_segs[seg_idx] = &enc;
-            let bad_cur = new_segs.join(".");
-            assert!(
-                eng_hub
-                    .graph_neighbors(
-                        "hub",
-                        1,
-                        TraversalDirection::Outgoing,
-                        &ReadView::default(),
-                        Some(50),
-                        Some(&bad_cur),
-                    )
-                    .is_err(),
-                "tampered cursor at seg {seg_idx} byte {idx} must fail closed"
-            );
-        }
-    }
-    // 2,049-byte cursor (> GRAPH_CURSOR_MAX_BYTES = 2048) must fail closed.
-    let oversize = format!("fdbgc1.{}", "A".repeat(2042)); // total len = 2049
-    assert_eq!(oversize.len(), 2049);
-    assert!(eng_hub
+    // Positive control on unmodified `cur1` in `graph_expand`.
+    let g_res2 = eng_hub
+        .graph_expand(&base_expand_req.clone().with_cursor(cur1.clone()))
+        .expect("unmodified graph_expand cur1 must succeed");
+    assert_eq!(g_res2.targets.len(), 50);
+
+    // Cross-operation replay: `cur1` (minted for graph_expand) passed to `graph_neighbors` -> CursorMismatch.
+    let cross_op_err = eng_hub
         .graph_neighbors(
             "hub",
             1,
             TraversalDirection::Outgoing,
             &ReadView::default(),
             Some(50),
-            Some(&oversize)
+            Some(&cur1),
         )
-        .is_err());
+        .expect_err("graph_expand cursor replayed into graph_neighbors must fail");
+    assert!(
+        matches!(
+            cross_op_err,
+            EngineError::Page(ref p) if p.reason == PageErrorReason::CursorMismatch
+        ),
+        "expected CursorMismatch for cross-op cursor replay, got {cross_op_err:?}"
+    );
 
-    // Parameter mismatch replay (direction / depth / limit) and as_of + cursor combo.
+    // Hex-decoded tamper matrix on `cur1` against `graph_expand` -> exact CursorAuthenticationFailed.
+    let cur1_segs: Vec<&str> = cur1.split('.').collect();
+    assert_eq!(cur1_segs.len(), 4, "expected fdbgc1.<nonce>.<ct>.<mac>: {cur1}");
+    for (seg_idx, seg) in cur1_segs.iter().enumerate().skip(1) {
+        let raw = hex_decode(seg);
+        for idx in [0usize, raw.len() / 2, raw.len() - 1] {
+            let mut mut_bytes = raw.clone();
+            mut_bytes[idx] ^= 0x80;
+            let mut new_segs = cur1_segs.clone();
+            let enc = hex_encode(&mut_bytes);
+            new_segs[seg_idx] = &enc;
+            let bad_cur = new_segs.join(".");
+            let err = eng_hub
+                .graph_expand(&base_expand_req.clone().with_cursor(bad_cur))
+                .expect_err("tampered graph_expand cursor must fail");
+            assert!(
+                matches!(
+                    err,
+                    EngineError::Page(ref p)
+                        if p.reason == PageErrorReason::CursorAuthenticationFailed
+                ),
+                "graph_expand tamper seg {seg_idx} byte {idx}: expected CursorAuthenticationFailed, got {err:?}"
+            );
+        }
+    }
+
+    // Mint `ncur` from `graph_neighbors`, assert positive control, then hex-tamper -> CursorAuthenticationFailed.
     let page1_n = eng_hub
         .graph_neighbors(
             "hub",
@@ -2034,26 +2384,91 @@ fn s75_p3_graph_pagination_2600_hub_cte_cap_mutation_and_cursor_tamper() {
         )
         .expect("neighbors page 1");
     let ncur = page1_n.next_cursor.expect("neighbors cursor");
-    assert!(eng_hub
+    let page2_n = eng_hub
         .graph_neighbors(
+            "hub",
+            1,
+            TraversalDirection::Outgoing,
+            &ReadView::default(),
+            Some(50),
+            Some(&ncur),
+        )
+        .expect("positive control on unmodified graph_neighbors cursor");
+    assert_eq!(page2_n.nodes.len(), 50);
+
+    let ncur_segs: Vec<&str> = ncur.split('.').collect();
+    assert_eq!(ncur_segs.len(), 4, "expected fdbgc1.<nonce>.<ct>.<mac>: {ncur}");
+    for (seg_idx, seg) in ncur_segs.iter().enumerate().skip(1) {
+        let raw = hex_decode(seg);
+        for idx in [0usize, raw.len() / 2, raw.len() - 1] {
+            let mut mut_bytes = raw.clone();
+            mut_bytes[idx] ^= 0x80;
+            let mut new_segs = ncur_segs.clone();
+            let enc = hex_encode(&mut_bytes);
+            new_segs[seg_idx] = &enc;
+            let bad_cur = new_segs.join(".");
+            let err = eng_hub
+                .graph_neighbors(
+                    "hub",
+                    1,
+                    TraversalDirection::Outgoing,
+                    &ReadView::default(),
+                    Some(50),
+                    Some(&bad_cur),
+                )
+                .expect_err("tampered graph_neighbors cursor must fail closed");
+            assert!(
+                matches!(
+                    err,
+                    EngineError::Page(ref p)
+                        if p.reason == PageErrorReason::CursorAuthenticationFailed
+                ),
+                "graph_neighbors tamper seg {seg_idx} byte {idx}: expected CursorAuthenticationFailed, got {err:?}"
+            );
+        }
+    }
+
+    // 2,049-byte cursor (> GRAPH_CURSOR_MAX_BYTES = 2048) must fail closed with exact CursorTooLarge.
+    let oversize = format!("fdbgc1.{}", "a".repeat(2042)); // total len = 2049
+    assert_eq!(oversize.len(), 2049);
+    let err_over = eng_hub
+        .graph_neighbors(
+            "hub",
+            1,
+            TraversalDirection::Outgoing,
+            &ReadView::default(),
+            Some(50),
+            Some(&oversize),
+        )
+        .expect_err("oversize cursor must fail");
+    assert!(matches!(
+        err_over,
+        EngineError::Page(ref p) if p.reason == PageErrorReason::CursorTooLarge
+    ));
+
+    // Parameter mismatch replay (direction / depth / limit) and as_of + cursor combo.
+    assert!(matches!(
+        eng_hub.graph_neighbors(
             "hub",
             1,
             TraversalDirection::Incoming,
             &ReadView::default(),
             Some(50),
             Some(&ncur)
-        )
-        .is_err());
-    assert!(eng_hub
-        .graph_neighbors(
+        ),
+        Err(EngineError::Page(ref p)) if p.reason == PageErrorReason::CursorMismatch
+    ));
+    assert!(matches!(
+        eng_hub.graph_neighbors(
             "hub",
             2,
             TraversalDirection::Outgoing,
             &ReadView::default(),
             Some(50),
             Some(&ncur)
-        )
-        .is_err());
+        ),
+        Err(EngineError::Page(ref p)) if p.reason == PageErrorReason::CursorMismatch
+    ));
     assert!(eng_hub
         .graph_neighbors(
             "hub",
@@ -2070,27 +2485,29 @@ fn s75_p3_graph_pagination_2600_hub_cte_cap_mutation_and_cursor_tamper() {
         .write(&[make_node("leaf", "mutated leaf", "n-0000", "src:hub", None)])
         .expect("mutate between pages");
     assert!(
-        eng_hub
-            .graph_neighbors(
+        matches!(
+            eng_hub.graph_neighbors(
                 "hub",
                 1,
                 TraversalDirection::Outgoing,
                 &ReadView::default(),
                 Some(50),
                 Some(&ncur)
-            )
-            .is_err(),
-        "mutating store between paginated graph_neighbors pages must fail closed"
+            ),
+            Err(EngineError::FrozenRead(ref f)) if f.reason == FrozenReadErrorReason::StateDrifted
+        ),
+        "mutating store between paginated graph_neighbors pages must fail closed with StateDrifted"
     );
     eng_hub.close().expect("close hub");
 
-    // 2. Depth 2 fanout crossing GRAPH_BFS_CTE_CAP = 2500 with < 50 unique surviving nodes!
-    // 60 intermediate nodes x 45 edges each = 2,700 depth-2 paths collapsing onto only 20 unique targets!
+    // 2. Depth 2 fanout crossing GRAPH_BFS_CTE_CAP = 2500 with STRICTLY < 50 unique reachable nodes!
+    // 25 intermediate nodes + 20 target nodes = 45 (< 50) unique reachable nodes, with
+    // 25 x 105 = 2,625 depth-2 edges (+ 25 depth-1 = 2,650 > 2,500 CTE rows).
     let db_cte = dir.path().join("p3_cte_cap.sqlite");
     let eng_cte = Engine::open_with_choice(&db_cte, EmbedderChoice::None).expect("open cte").engine;
     let mut cte_writes = Vec::new();
     cte_writes.push(make_node("root", "cte root", "r0", "src:cte", None));
-    for m in 0..60usize {
+    for m in 0..25usize {
         cte_writes.push(make_node("mid", "m", &format!("m-{m}"), "src:cte", None));
         cte_writes.push(make_edge(
             "step",
@@ -2104,8 +2521,8 @@ fn s75_p3_graph_pagination_2600_hub_cte_cap_mutation_and_cursor_tamper() {
     for t in 0..20usize {
         cte_writes.push(make_node("tgt", "t", &format!("t-{t}"), "src:cte", None));
     }
-    for m in 0..60usize {
-        for j in 0..45usize {
+    for m in 0..25usize {
+        for j in 0..105usize {
             let t = j % 20;
             cte_writes.push(make_edge(
                 "step",
@@ -2129,6 +2546,11 @@ fn s75_p3_graph_pagination_2600_hub_cte_cap_mutation_and_cursor_tamper() {
             None,
         )
         .expect("depth 2 cte_cap query");
+    assert!(
+        cte_page.nodes.len() < 50,
+        "CTE saturation graph must have strictly < 50 unique reachable targets, got {}",
+        cte_page.nodes.len()
+    );
     assert!(
         !cte_page.complete,
         "depth=2 crossing GRAPH_BFS_CTE_CAP=2500 MUST report complete=false even with <50 unique targets"

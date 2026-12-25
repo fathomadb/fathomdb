@@ -8,6 +8,7 @@
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 use fathomdb_engine::{
@@ -16,7 +17,9 @@ use fathomdb_engine::{
     SearchFilter, SourceId,
 };
 
-static ENV_LOCK: Mutex<()> = Mutex::new(());
+/// Serializes all tests in this binary so thread-count assertions and process env overrides
+/// cannot race across parallel `cargo test` worker threads.
+static FG_THREAD_LOCK: Mutex<()> = Mutex::new(());
 
 struct EnvRestoreGuard {
     saved: Vec<(&'static str, Option<String>)>,
@@ -90,10 +93,8 @@ fn assert_histogram_invariants(name: &str, h: &HistogramSnapshot) {
 
 #[cfg(target_os = "linux")]
 fn fathomdb_cpu_thread_count() -> usize {
-    let Ok(entries) = std::fs::read_dir("/proc/self/task") else {
-        return 0;
-    };
-    entries
+    std::fs::read_dir("/proc/self/task")
+        .expect("read /proc/self/task")
         .flatten()
         .filter(|entry| {
             std::fs::read_to_string(entry.path().join("comm"))
@@ -105,10 +106,8 @@ fn fathomdb_cpu_thread_count() -> usize {
 
 #[cfg(target_os = "linux")]
 fn non_candle_bp_thread_count() -> usize {
-    let Ok(entries) = std::fs::read_dir("/proc/self/task") else {
-        return 0;
-    };
-    entries
+    std::fs::read_dir("/proc/self/task")
+        .expect("read /proc/self/task")
         .flatten()
         .filter(|entry| {
             std::fs::read_to_string(entry.path().join("comm"))
@@ -175,6 +174,7 @@ fn load_stored_vectors(db_path: &std::path::Path) -> Vec<(u64, Vec<u8>)> {
 
 #[test]
 fn s75_fg_tracing_spans_telemetry_and_metrics_hammer() {
+    let _serial = FG_THREAD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let dir = tempfile::tempdir().expect("tempdir");
     let db = dir.path().join("s75_tracing_spans.sqlite");
     let spans_created = Arc::new(AtomicUsize::new(0));
@@ -249,7 +249,7 @@ fn s75_fg_tracing_spans_telemetry_and_metrics_hammer() {
 
 #[test]
 fn s75_fg_real_candle_bge_post_close_teardown_retained_handle() {
-    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _serial = FG_THREAD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let dir = tempfile::tempdir().expect("tempdir");
 
     let bodies: Vec<String> = vec![

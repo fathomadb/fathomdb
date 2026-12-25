@@ -1155,6 +1155,110 @@ fn slice75_whitebox_active_lane_counts_anti_starvation_and_cancel_drop_invariant
     use fathomdb_embedder_api::EmbedderIdentity;
     use std::sync::atomic::AtomicUsize;
 
+    // Part A: Deterministic barrier-gated preemption proof for `max_consecutive_fg = 2`.
+    // Hold the single worker inside `"blocker"` while populating both `waiting_fg` (4 items)
+    // and `waiting_proj` (2 items), then release the gate and assert `"proj:0"` is dispatched
+    // strictly before `waiting_fg` empties (exact sequence: blocker, fg:0, fg:1, proj:0, fg:2, fg:3, proj:1).
+    {
+        struct GatedEmbedder {
+            blocker_entered: Arc<(Mutex<bool>, Condvar)>,
+            blocker_release: Arc<(Mutex<bool>, Condvar)>,
+            dispatch_order: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl Embedder for GatedEmbedder {
+            fn identity(&self) -> EmbedderIdentity {
+                EmbedderIdentity {
+                    name: "slice75-gated".into(),
+                    revision: "1".into(),
+                    dimension: 2,
+                }
+            }
+
+            fn embed(&self, text: &str) -> Result<Vector, EmbedderError> {
+                self.dispatch_order.lock().unwrap().push(text.to_string());
+                if text == "blocker" {
+                    let (lock, cvar) = &*self.blocker_entered;
+                    *lock.lock().unwrap() = true;
+                    cvar.notify_all();
+                    let (rlock, rcvar) = &*self.blocker_release;
+                    let mut released = rlock.lock().unwrap();
+                    while !*released {
+                        released = rcvar.wait(released).unwrap();
+                    }
+                }
+                Ok(vec![1.0, 0.0])
+            }
+        }
+
+        let blocker_entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let blocker_release = Arc::new((Mutex::new(false), Condvar::new()));
+        let dispatch_order = Arc::new(Mutex::new(Vec::<String>::new()));
+        let embedder: Arc<dyn Embedder> = Arc::new(GatedEmbedder {
+            blocker_entered: Arc::clone(&blocker_entered),
+            blocker_release: Arc::clone(&blocker_release),
+            dispatch_order: Arc::clone(&dispatch_order),
+        });
+        let pacing = CpuDispatchPacing {
+            priority_fg: true,
+            yield_proj_to_fg: true,
+            max_active_proj: 1,
+            max_consecutive_fg: 2,
+            proj_queue_capacity: 4,
+        };
+        let dispatcher =
+            EmbedDispatcher::new_with_pacing(Some(embedder), 1, Duration::from_secs(5), pacing)
+                .expect("construct single-worker gated dispatcher");
+
+        let blocker_h = dispatcher.submit_text("blocker".to_string()).expect("admit blocker");
+        {
+            let (lock, cvar) = &*blocker_entered;
+            let mut entered = lock.lock().unwrap();
+            while !*entered {
+                entered = cvar.wait(entered).unwrap();
+            }
+        }
+
+        let mut fg_hs = Vec::new();
+        for i in 0..4 {
+            fg_hs.push(dispatcher.submit_text(format!("fg:{i}")).expect("admit fg"));
+        }
+        let mut proj_hs = Vec::new();
+        for i in 0..2 {
+            proj_hs.push(dispatcher.submit_projection(format!("proj:{i}")).expect("admit proj"));
+        }
+        {
+            let state = dispatcher.shared.as_ref().unwrap().state.lock().unwrap();
+            assert_eq!(state.waiting_fg.len(), 4, "all 4 fg jobs must be queued behind blocker");
+            assert_eq!(state.waiting_proj.len(), 2, "both proj jobs must be queued behind blocker");
+        }
+
+        // Release blocker so the single worker drains with both queues populated.
+        {
+            let (rlock, rcvar) = &*blocker_release;
+            *rlock.lock().unwrap() = true;
+            rcvar.notify_all();
+        }
+        assert!(blocker_h.wait().is_ok());
+        for h in fg_hs {
+            assert!(h.wait().is_ok());
+        }
+        for h in proj_hs {
+            assert!(matches!(h.wait(), Ok(EmbedOutput::Projection(_))));
+        }
+
+        let order = dispatch_order.lock().unwrap().clone();
+        assert_eq!(
+            order,
+            vec!["blocker", "fg:0", "fg:1", "proj:0", "fg:2", "fg:3", "proj:1"],
+            "max_consecutive_fg=2 must dispatch proj:0 strictly before waiting_fg empties"
+        );
+        dispatcher.close();
+        assert!(dispatcher.join_until(Instant::now() + Duration::from_secs(2)));
+    }
+
+    // Part B: Concurrent 2-worker flood with mid-flight handle cancellation/drop verifying
+    // `active_fg + active_proj == active.len()`, `active_proj <= 1`, and `(0, 0, 0)` on quiescence.
     struct DelayEmbedder {
         sleep: Duration,
         proj_calls: Arc<AtomicUsize>,
@@ -1201,8 +1305,6 @@ fn slice75_whitebox_active_lane_counts_anti_starvation_and_cancel_drop_invariant
         EmbedDispatcher::new_with_pacing(Some(embedder), 2, Duration::from_secs(5), pacing)
             .expect("construct paced dispatcher");
 
-    // Saturate with continuous foreground flood while queuing projection jobs and dropping
-    // half of the queued handles mid-flight to stress active_fg/active_proj slot accounting.
     let mut proj_handles = Vec::new();
     for i in 0..4 {
         proj_handles.push(dispatcher.submit_projection(format!("proj:{i}")).expect("admit proj"));
@@ -1236,14 +1338,10 @@ fn slice75_whitebox_active_lane_counts_anti_starvation_and_cancel_drop_invariant
     for h in fg_handles {
         let _ = h.wait();
     }
-    assert!(
-        bg_completed > 0,
-        "max_consecutive_fg=2 must prevent projection starvation under foreground flood"
-    );
+    assert!(bg_completed > 0);
     assert!(proj_calls.load(Ordering::Relaxed) > 0);
     assert!(fg_calls.load(Ordering::Relaxed) > 0);
 
-    // Wait briefly for any cancelled in-flight job to wind down, then assert zero leaked slots.
     let deadline = Instant::now() + Duration::from_secs(2);
     while dispatcher.active_lane_counts_for_test() != (0, 0, 0) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(5));

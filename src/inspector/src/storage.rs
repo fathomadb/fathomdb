@@ -216,12 +216,24 @@ struct AttributeLocator {
     visibility: (String, String),
     generation: String,
 }
+pub(crate) const MAX_GRAPH_CURSORS: usize = 64;
+
+pub(crate) struct GraphCursorEntry {
+    pub(crate) raw_cursor: String,
+    pub(crate) frozen: fathomdb_engine::FrozenReadContextV1,
+    pub(crate) engine_scope: String,
+    pub(crate) policy: crate::policy::Policy,
+    pub(crate) request_fingerprint: [u8; 32],
+}
+
 pub(crate) struct Reader {
     pub(crate) session: Session,
     pub(crate) attachment: String,
     handles: HashMap<String, Locator>,
     attributes: HashMap<String, AttributeLocator>,
     handle_order: VecDeque<String>,
+    pub(crate) graph_cursors: HashMap<String, GraphCursorEntry>,
+    graph_cursor_order: VecDeque<String>,
     sequence: u64,
 }
 pub(crate) fn nonce() -> String {
@@ -237,8 +249,37 @@ impl Reader {
             handles: HashMap::new(),
             attributes: HashMap::new(),
             handle_order: VecDeque::new(),
+            graph_cursors: HashMap::new(),
+            graph_cursor_order: VecDeque::new(),
             sequence: 0,
         }
+    }
+    pub(crate) fn clear_graph_cursors(&mut self) {
+        self.graph_cursors.clear();
+        self.graph_cursor_order.clear();
+    }
+    pub(crate) fn insert_graph_cursor(&mut self, entry: GraphCursorEntry) -> String {
+        let handle = format!("g{}", &nonce()[..32]);
+        self.graph_cursors.insert(handle.clone(), entry);
+        self.graph_cursor_order.push_back(handle.clone());
+        while self.graph_cursors.len() > MAX_GRAPH_CURSORS {
+            if let Some(old) = self.graph_cursor_order.pop_front() {
+                self.graph_cursors.remove(&old);
+            }
+        }
+        handle
+    }
+    pub(crate) fn switch_engine_scope(
+        &mut self,
+        target_scope: &str,
+    ) -> Result<(), crate::failure::Failure> {
+        if !crate::session::valid_engine_scope(target_scope) {
+            return Err(crate::failure::Failure::read("invalid_range"));
+        }
+        if self.session.engine_scope != target_scope {
+            self.clear_graph_cursors();
+        }
+        self.session.ensure_engine_scope(target_scope)
     }
     fn mint(&mut self, locator: Locator) -> String {
         let handle = nonce();
@@ -976,6 +1017,10 @@ impl Reader {
     pub(crate) fn catalog(&mut self) -> Result<Value, &'static str> {
         self.catalog_scoped(None)
     }
+    /// Multi-scope inventory inspection for Inspector UI/API.
+    /// Deliberately distinct from SDK `read.catalog()` (supports multi-scope `scopes` discovery,
+    /// launch disclosure flags, and `engine.status()` WAL posture); see
+    /// `src/inspector/docs/catalog-vs-sdk.md`.
     pub(crate) fn catalog_scoped(
         &mut self,
         scope_filter: Option<&str>,
@@ -2105,6 +2150,7 @@ impl Reader {
             return Err("queued_erasure_pending");
         }
         drop(c);
+        self.clear_graph_cursors();
         self.session.release_engine()?;
         Ok(json!({
             "status": "complete",
@@ -2120,6 +2166,113 @@ impl Reader {
     pub(crate) fn resume_engine(&mut self) -> Result<Value, &'static str> {
         self.session.resume_engine()?;
         Ok(json!({"status": "complete"}))
+    }
+    pub(crate) fn metrics(&mut self, scope: Option<&str>) -> Result<Value, &'static str> {
+        fn capped_map(
+            map: &std::collections::BTreeMap<String, u64>,
+        ) -> serde_json::Map<String, Value> {
+            let mut out = serde_json::Map::new();
+            for (k, &v) in map.iter().take(256) {
+                if k.len() <= 256 {
+                    out.insert(k.clone(), json!(v));
+                }
+            }
+            out
+        }
+        fn histogram_json(h: &fathomdb_engine::HistogramSnapshot) -> Value {
+            json!({
+                "count": h.count,
+                "sum_us": h.sum_us,
+                "max_us": h.max_us,
+                "p50_us": h.percentile_upper_us(0.50),
+                "p95_us": h.percentile_upper_us(0.95),
+                "p99_us": h.percentile_upper_us(0.99),
+                "buckets": h.buckets,
+            })
+        }
+
+        let target_scope = scope.unwrap_or("");
+        self.switch_engine_scope(target_scope).map_err(|f| f.error)?;
+        let started = crate::session::epoch_ms();
+        let snap = self.session.engine()?.metrics_snapshot().map_err(|_| "storage")?;
+        let ended = crate::session::epoch_ms();
+        let fragmentation_ratio = snap.fragmentation_ratio.filter(|v| v.is_finite());
+        let value = json!({
+            "status": "complete",
+            "scope": {
+                "engine_scope": self.session.engine_scope,
+                "storage_gauges_available": snap.storage_gauges_available,
+                "counter_semantics": "per_engine_handle_in_process; reset_on_attach_or_scope_switch",
+                "policy": self.session.policy,
+            },
+            "timing": {
+                "read_started_epoch_ms": started.to_string(),
+                "read_ended_epoch_ms": ended.to_string(),
+            },
+            "engine_status": {
+                "wal_bytes": snap.status.wal_bytes,
+                "wal_exists": snap.status.wal_exists,
+                "wal_warning_threshold_bytes": snap.status.wal_warning_threshold_bytes,
+                "wal_growth_warning": snap.status.wal_growth_warning,
+                "is_readonly": snap.status.is_readonly,
+                "immutable": self.session.immutable,
+            },
+            "storage_gauges": {
+                "db_bytes": snap.db_bytes,
+                "page_count": snap.page_count,
+                "freelist_count": snap.freelist_count,
+                "page_size": snap.page_size,
+                "fragmentation_ratio": fragmentation_ratio,
+                "projection_lag_rows": snap.projection_lag_rows,
+                "owed_physical_erasures_count": snap.owed_physical_erasures_count,
+                "erasure_incomplete_by_stage": capped_map(&snap.erasure_incomplete_by_stage),
+            },
+            "queues_and_devices": {
+                "projection_queue_depth": snap.projection_queue_depth,
+                "projection_commit_failures": snap.projection_commit_failures,
+                "embed_dispatch_queue_depth": snap.embed_dispatch_queue_depth,
+                "embed_dispatch_active": snap.embed_dispatch_active,
+                "overloaded_rejections": snap.overloaded_rejections,
+                "wal_checkpoint_busy_count": snap.wal_checkpoint_busy_count,
+                "incremental_vacuum_pages_reclaimed": snap.incremental_vacuum_pages_reclaimed,
+                "reader_pool_busy_count": snap.reader_pool_busy_count,
+                "dropped_events": snap.dropped_events,
+                "mean_device": snap.mean_device.as_label(),
+                "cls_device": snap.cls_device.as_label(),
+                "reranker_device": snap.reranker_device.as_label(),
+                "models_loaded_bitmap": snap.models_loaded_bitmap,
+                "release_models_calls": snap.release_models_calls,
+                "release_models_busy_rejections": snap.release_models_busy_rejections,
+                "tegra_pool_used_bytes": snap.tegra_pool_used_bytes,
+                "tegra_pool_reserved_bytes": snap.tegra_pool_reserved_bytes,
+                "cuda_pool_exhausted_count": snap.cuda_pool_exhausted_count,
+                "cuda_context_lost_count": snap.cuda_context_lost_count,
+            },
+            "counters": {
+                "queries": snap.counters.queries,
+                "writes": snap.counters.writes,
+                "write_rows": snap.counters.write_rows,
+                "admin_ops": snap.counters.admin_ops,
+                "cache_hit": snap.counters.cache_hit,
+                "cache_miss": snap.counters.cache_miss,
+                "errors_by_code": capped_map(&snap.counters.errors_by_code),
+                "degradations_by_reason": capped_map(&snap.degradations_by_reason),
+                "soft_fallback_count": snap.soft_fallback_count,
+                "rerank_fallback_count": snap.rerank_fallback_count,
+                "frozen_read_state_drifted_count": snap.frozen_read_state_drifted_count,
+                "actuation_idempotent_replay_count": snap.actuation_idempotent_replay_count,
+            },
+            "histograms": {
+                "write_commit": histogram_json(&snap.write_commit),
+                "writer_lock_wait": histogram_json(&snap.writer_lock_wait),
+                "embed_dispatch_wait": histogram_json(&snap.embed_dispatch_wait),
+                "reader_pool_wait": histogram_json(&snap.reader_pool_wait),
+            },
+        });
+        if serde_json::to_vec(&value).map_err(|_| "storage")?.len() > RESPONSE {
+            return Err("budget_exhausted");
+        }
+        Ok(value)
     }
     fn detail_facts(&self, representation: &str, total: Option<usize>) -> Value {
         json!({
@@ -2193,6 +2346,9 @@ fn utf8_prefix(bytes: &[u8], limit: usize) -> Result<(String, usize), &'static s
 #[cfg(test)]
 #[path = "../tests/integration/eligibility.rs"]
 mod eligibility_tests;
+
+#[path = "predicates.rs"]
+pub(crate) mod predicates;
 
 #[path = "lexical.rs"]
 pub(crate) mod lexical;

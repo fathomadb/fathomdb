@@ -91,48 +91,104 @@ impl Reader {
     }
 }
 
+fn map_serving_error(
+    error: fathomdb_engine::EngineError,
+    fallback: &'static str,
+) -> crate::failure::Failure {
+    match error {
+        fathomdb_engine::EngineError::InvalidFilter { .. } => {
+            crate::failure::Failure::read("unsupported_constraint")
+        }
+        fathomdb_engine::EngineError::WriteValidation { field, reason } => {
+            crate::failure::Failure::write_validation(field, reason)
+        }
+        fathomdb_engine::EngineError::InvalidArgument { .. } => {
+            crate::failure::Failure::read("invalid_range")
+        }
+        _ => crate::failure::Failure::read(fallback),
+    }
+}
+
 impl Reader {
+    #[allow(dead_code)]
     pub(crate) fn serving(
         &mut self,
         query: &str,
         limit: usize,
         scope: Option<&str>,
     ) -> Result<Value, &'static str> {
+        self.serving_result(query, limit, scope, &[], false).map_err(|f| f.error)
+    }
+    pub(crate) fn serving_result(
+        &mut self,
+        query: &str,
+        limit: usize,
+        scope: Option<&str>,
+        property_predicates: &[super::predicates::PredicateWire],
+        use_graph_arm: bool,
+    ) -> Result<Value, crate::failure::Failure> {
         if query.trim().is_empty() || query.len() > 4096 || !(1..=100).contains(&limit) {
-            return Err("invalid_range");
+            return Err(crate::failure::Failure::read("invalid_range"));
         }
+        let parsed_preds = super::predicates::parse_predicates(property_predicates)
+            .map_err(crate::failure::Failure::read)?;
+        let pred_wire = super::predicates::to_wire(&parsed_preds);
         if !self.session.cached_cpu {
-            return Err("model_unavailable");
+            return Err(crate::failure::Failure::read("model_unavailable"));
         }
         let target_scope = scope.unwrap_or("");
-        let admission = self.lexical_admission(&super::lexical::Query {
-            route: super::lexical::Route::Body,
-            query: query.into(),
-            property: None,
-            filter: Default::default(),
-            view: Default::default(),
-            scope: scope.map(str::to_string),
-            limit,
-        })?;
-        self.session.ensure_engine_scope(target_scope).map_err(|f| f.error)?;
+        let mut adm_filter = super::lexical::LexicalFilter::default();
+        adm_filter.property_predicates = pred_wire.clone();
+        let admission = self
+            .lexical_admission(&super::lexical::Query {
+                route: super::lexical::Route::Body,
+                query: query.into(),
+                property: None,
+                filter: adm_filter,
+                view: Default::default(),
+                scope: scope.map(str::to_string),
+                limit,
+            })
+            .map_err(crate::failure::Failure::read)?;
+        self.switch_engine_scope(target_scope)?;
+        let mut search_filter = fathomdb_engine::SearchFilter::default();
+        search_filter.property_predicates = parsed_preds;
         let request = fathomdb_engine::ReadContextV1::new(
             fathomdb_engine::ReadView::default(),
-            fathomdb_engine::SearchFilter::default(),
+            search_filter,
         )
-        .map_err(|_| "storage")?;
-        let frozen = self.session.engine()?.freeze_read_context(&request).map_err(|_| "storage")?;
+        .map_err(|e| map_serving_error(e, "storage"))?;
+        let frozen = self
+            .session
+            .engine()
+            .map_err(crate::failure::Failure::read)?
+            .freeze_read_context(&request)
+            .map_err(|e| map_serving_error(e, "storage"))?;
         let started = crate::session::epoch_ms();
         let result = self
             .session
-            .engine()?
-            .search_frozen(query, &frozen, 0, false, 0.3, 0, true, limit)
-            .map_err(|_| "native_query_refused")?;
+            .engine()
+            .map_err(crate::failure::Failure::read)?
+            .search_frozen(query, &frozen, 0, use_graph_arm, 0.3, 0, true, limit)
+            .map_err(|e| map_serving_error(e, "native_query_refused"))?;
         let ended = crate::session::epoch_ms();
-        let explanation = result.explanation.as_ref().ok_or("native_evidence_unavailable")?;
+        let explanation = result
+            .explanation
+            .as_ref()
+            .ok_or_else(|| crate::failure::Failure::read("native_evidence_unavailable"))?;
         let trace = &explanation.trace;
-        let query_context = json!({"route":"engine_frozen_hybrid","engine_scope":self.session.engine_scope,"read_started_epoch_ms":started.to_string(),"read_ended_epoch_ms":ended.to_string(),"snapshot":"native_frozen_search","projection_cursor":result.projection_cursor.to_string(),"frozen_token":frozen.token,"effective_valid_at":frozen.effective_valid_at.to_string(),"correlation_id":explanation.correlation_id,"vector_hits":trace.vector_hits,"text_hits":trace.text_hits,"graph_hits":trace.graph_hits,"embedder_id":trace.embedder_id,"ce_active":trace.ce_active,"alpha":trace.alpha,"pool_n":trace.pool_n,"rerank_depth":trace.rerank_depth,"graph_requested":trace.use_graph_arm,"stop_words_sha256":trace.stop_words_sha256,"runtime":"production_default_sealed_cache_cpu","degradations":result.degradations.iter().map(|v|json!({"arm":format!("{:?}",v.arm),"reason":v.reason.as_str()})).collect::<Vec<_>>()});
-        let c = self.session.connection()?;
-        let context = self.context(&c)?;
+        let graph_frontier = trace.graph_frontier.map(|g| {
+            json!({
+                "seeds_considered": g.seeds_considered,
+                "seeds_resolved": g.seeds_resolved,
+                "frontier_nonempty": g.frontier_nonempty,
+                "graph_candidates_emitted": g.graph_candidates_emitted,
+                "bound_reached": g.bound_reached,
+            })
+        });
+        let query_context = json!({"route":"engine_frozen_hybrid","engine_scope":self.session.engine_scope,"read_started_epoch_ms":started.to_string(),"read_ended_epoch_ms":ended.to_string(),"snapshot":"native_frozen_search","projection_cursor":result.projection_cursor.to_string(),"frozen_token":frozen.token,"effective_valid_at":frozen.effective_valid_at.to_string(),"correlation_id":explanation.correlation_id,"vector_hits":trace.vector_hits,"text_hits":trace.text_hits,"graph_hits":trace.graph_hits,"embedder_id":trace.embedder_id,"ce_active":trace.ce_active,"alpha":trace.alpha,"pool_n":trace.pool_n,"rerank_depth":trace.rerank_depth,"graph_requested":trace.use_graph_arm,"stop_words_sha256":trace.stop_words_sha256,"timings_ms":trace.timings_ms,"graph_frontier":graph_frontier,"runtime":"production_default_sealed_cache_cpu","degradations":result.degradations.iter().map(|v|json!({"arm":format!("{:?}",v.arm),"reason":v.reason.as_str()})).collect::<Vec<_>>()});
+        let c = self.session.connection().map_err(crate::failure::Failure::read)?;
+        let context = self.context(&c).map_err(crate::failure::Failure::read)?;
         let quant_mode: Option<String> = c
             .query_row(
                 "SELECT quant_mode FROM _fathomdb_embedder_profiles WHERE profile='default'",
@@ -140,7 +196,7 @@ impl Reader {
                 |r| r.get(0),
             )
             .optional()
-            .map_err(|_| "storage")?;
+            .map_err(|_| crate::failure::Failure::read("storage"))?;
         let binary_shortlist = match quant_mode.as_deref() {
             Some("bin1_f32") => "mean_centered_sign_when_pinned; not_stored_L2",
             Some("bin1_sq8_f32") => "mean_centered_sign_when_pinned_then_sq8_rerank; not_stored_L2",
@@ -154,8 +210,8 @@ impl Reader {
                 fathomdb_engine::SoftFallbackBranch::TextEdge => Class::Edge,
                 _ => Class::Node,
             };
-            let cursor =
-                i64::try_from(hit.write_cursor).map_err(|_| "unsupported_value_encoding")?;
+            let cursor = i64::try_from(hit.write_cursor)
+                .map_err(|_| crate::failure::Failure::read("unsupported_value_encoding"))?;
             let origins =
                 match self.lexical_origins(&c, class, cursor, Some(target_scope), &mut remaining) {
                     Ok(v) if !v.is_empty() => v,
@@ -163,20 +219,27 @@ impl Reader {
                         withheld += 1;
                         continue;
                     }
-                    Err(e) => return Err(e),
+                    Err(e) => return Err(crate::failure::Failure::read(e)),
                 };
             if !hit.score.is_finite()
                 || !evidence.fused_score.is_finite()
                 || !evidence.blended.is_finite()
             {
-                return Err("unsupported_value_encoding");
+                return Err(crate::failure::Failure::read("unsupported_value_encoding"));
             }
-            let (text, n) = utf8_prefix(hit.body.as_bytes(), 4096)?;
+            let (text, n) =
+                utf8_prefix(hit.body.as_bytes(), 4096).map_err(crate::failure::Failure::read)?;
             items.push(json!({"rank":(rank+1).to_string(),"score":hit.score.to_string(),"class":class,"native_id":{"space":hit.id.space.as_str(),"value":if hit.id.value.len()<=4096{Some(&hit.id.value)}else{None}},"write_cursor":hit.write_cursor.to_string(),"representative_branch":format!("{:?}",hit.branch),"payload":{"text":text,"total_bytes":hit.body.len().to_string(),"complete":n==hit.body.len(),"scope":"native_frozen_search"},"evidence":{"vector_rank":evidence.vector_rank,"text_rank":evidence.text_rank,"graph_rank":evidence.graph_rank,"rank_base":0,"fused_score":evidence.fused_score.to_string(),"blended_score":evidence.blended.to_string(),"ce_score":evidence.ce_score,"structural":{"inclusion_state":format!("{:?}",evidence.structural.inclusion_state),"projection_origin":format!("{:?}",evidence.structural.projection_origin),"dependency_state":format!("{:?}",evidence.structural.dependency_state),"lifecycle_state":format!("{:?}",evidence.structural.lifecycle_state),"degradation_codes":evidence.structural.degradation_codes.iter().map(|v|format!("{v:?}")).collect::<Vec<_>>() }},"origin":{"state":if origins.len()==1{"exact"}else{"choices"},"targets":origins,"scope":"separate_later_policy_exact_cursor_read"}}));
         }
+        let filter_echo = if pred_wire.is_empty() {
+            Value::Null
+        } else {
+            json!({"property_predicates": pred_wire})
+        };
         Self::lexical_bounded(
-            json!({"status":"complete","items":items,"request":{"query":query,"limit":limit,"scope":scope,"view":"engine_default_eligible","filter":null},"admission":admission,"query_context":query_context,"context":Self::finished(context),"scope":{"score_family":"engine_rrf","score_direction":"higher_better","dense_stage_distances":"not_exposed","quant_mode":quant_mode,"binary_shortlist":binary_shortlist,"native_returned":result.results.len(),"returned":items.len(),"withheld":withheld,"rank_gaps":"original_native_ranks_preserved","policy":self.session.policy,"response_byte_cap":RESPONSE}}),
+            json!({"status":"complete","items":items,"request":{"query":query,"limit":limit,"scope":scope,"view":"engine_default_eligible","filter":filter_echo,"use_graph_arm":use_graph_arm},"admission":admission,"query_context":query_context,"context":Self::finished(context),"scope":{"score_family":"engine_rrf","score_direction":"higher_better","dense_stage_distances":"not_exposed","quant_mode":quant_mode,"binary_shortlist":binary_shortlist,"native_returned":result.results.len(),"returned":items.len(),"withheld":withheld,"rank_gaps":"original_native_ranks_preserved","policy":self.session.policy,"response_byte_cap":RESPONSE}}),
         )
+        .map_err(crate::failure::Failure::read)
     }
 }
 

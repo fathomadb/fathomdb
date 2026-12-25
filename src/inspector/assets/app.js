@@ -1,4 +1,13 @@
-import { propertyChoices, epochUTC, formatPosture, formatWalHealth } from "/presentation.mjs";
+import {
+  propertyChoices,
+  epochUTC,
+  formatBytes,
+  formatPosture,
+  formatWalHealth,
+  formatMetricsCounter,
+  formatHistogramSummary,
+  parsePredicateDraft,
+} from "/presentation.mjs";
 import { entries, comparisonPage, canonicalCorrespondence } from "/comparison.mjs";
 const BUILD = "__INSPECTOR_BUILD__";
 const root = document.getElementById("app"),
@@ -214,7 +223,7 @@ function forget() {
   maintenanceState = freshMaintenanceState();
   attachmentStatus();
 }
-async function api(request, retain = true, accept = () => true) {
+async function api(request, retain = true, accept = () => true, options = {}) {
   const at = epoch,
     version = cacheVersion;
   root.setAttribute("aria-busy", "true");
@@ -237,6 +246,10 @@ async function api(request, retain = true, accept = () => true) {
   if ("attachment" in data) { pair.attachment = data.attachment; attachmentStatus(); }
   if (request.op === "attach" && data.status === "complete") say("");
   if (!response.ok || !["complete", "partial"].includes(data.status)) {
+    const localFailure =
+      options?.preserveViewOnFailure === true ||
+      (Array.isArray(options?.localFailureCodes) &&
+        options.localFailureCodes.includes(data.error));
     if (
       data.status === "cancelled" ||
       ("attachment" in data && data.attachment === null && request.op !== "detach")
@@ -244,6 +257,7 @@ async function api(request, retain = true, accept = () => true) {
       forget();
       selector();
     } else if (
+      !localFailure &&
       pair.attachment &&
       (data.status === "expired" || (retain && ["refused", "unavailable"].includes(data.status)))
     ) {
@@ -357,7 +371,19 @@ async function refreshView() {
       ...(current.sample ? {} : { limit: 50 }),
     }, true, accept);
     render();
+  } else if (current.kind === "metrics") {
+    const scope = current.metricsScope ?? null;
+    current.data = await api(scope !== null ? { op: "metrics", scope } : { op: "metrics" }, false, accept);
+    render();
   } else await inventory(current.activeScope ?? activeScope);
+}
+function formatValidationSuffix(error) {
+  const v = error?.details?.validation;
+  if (!v || typeof v !== "object") return "";
+  const isToken = (s) => typeof s === "string" && /^[a-z0-9_]{1,64}$/.test(s);
+  if (!isToken(v.reason)) return "";
+  const field = isToken(v.field) ? `${v.field}: ` : "";
+  return ` · ${field}${v.reason}`;
 }
 async function run(action) {
   const feedback = ++feedbackSerial;
@@ -393,7 +419,7 @@ async function run(action) {
       error.message === "unsupported_schema"
         ? `Attachment refused: observed schema ${error.details?.observed_schema ?? "unknown"}; supported schema ${error.details?.supported_schema ?? "unknown"}. No migration was attempted.`
         : (messages[error.message] ??
-            `Operation did not complete (${/^[a-z_]+$/.test(error.message) ? error.message : "error"}).`),
+            `Operation did not complete (${/^[a-z_]+$/.test(error.message) ? error.message : "error"}${formatValidationSuffix(error)}).`),
     );
   }
 }
@@ -512,6 +538,144 @@ async function inventory(scopeOverride = undefined) {
   updateDiscoveredScopes(data);
   view = { kind: "inventory", data, activeScope };
   render();
+}
+async function openMetrics(scopeOverride = undefined, pushHistory = true) {
+  const current = view, focus = document.activeElement, token = ++navigation;
+  const targetScope = scopeOverride !== undefined ? scopeOverride : activeScope;
+  const request = targetScope !== null ? { op: "metrics", scope: targetScope } : { op: "metrics" };
+  const data = await api(request, false, () => token === navigation);
+  if (pushHistory && current && current.kind !== "metrics") remember(current, focus);
+  view = { kind: "metrics", data, metricsScope: targetScope };
+  render();
+}
+function metricsList(parent, pairs) {
+  const dl = el("dl");
+  for (const [label, value] of pairs) {
+    dl.append(el("dt", label), el("dd", value));
+  }
+  parent.append(dl);
+}
+function renderMetrics() {
+  const current = view, { panel } = shell();
+  const data = current.data;
+  panel.append(el("h2", "Telemetry"));
+  const controls = el("div", null, { class: "actions" });
+  controls.append(button("Refresh telemetry", () => openMetrics(current.metricsScope, false)));
+  panel.append(controls);
+
+  if (isMultiScope() || current.metricsScope !== null) {
+    const scopeBox = el("div", null, { class: "scope-switcher" });
+    const scopeLabelEl = el("label", "Telemetry scope");
+    const select = buildScopeSelect("Telemetry scope", current.metricsScope, true);
+    select.addEventListener("change", () =>
+      run(() => openMetrics(decodeScopeOption(select.value), false)),
+    );
+    scopeLabelEl.append(select);
+    scopeBox.append(scopeLabelEl);
+    panel.append(scopeBox);
+  } else {
+    panel.append(el("p", `Active scope: ${scopeLabel(data.scope?.engine_scope ?? "")}`, { class: "muted" }));
+  }
+
+  panel.append(
+    el(
+      "p",
+      "Counters and histograms are per-engine-handle in-process values (reset on attach or scope switch). Storage, WAL, and erasure gauges are live on-disk gauges (redacted when scoped per D01). Read-only observation only.",
+      { class: "metrics-banner", role: "note" },
+    ),
+  );
+
+  const grid = el("div", null, { class: "metrics-grid" });
+  const es = data.engine_status ?? {};
+  const statusCard = el("section", null, { class: "metrics-card", "aria-label": "Engine status and WAL" });
+  statusCard.append(el("h3", "Engine status & WAL"));
+  const wal = formatWalHealth(es);
+  metricsList(statusCard, [
+    ["Posture", formatPosture(es)],
+    ["Read-only", String(Boolean(es.is_readonly))],
+    ["Immutable", String(Boolean(es.immutable))],
+    ["WAL sidecar", wal.summary],
+    ["WAL growth warning", String(Boolean(es.wal_growth_warning))],
+  ]);
+  if (wal.warning && wal.warningText) {
+    statusCard.append(el("p", wal.warningText, { class: "warning", role: "alert" }));
+  }
+  grid.append(statusCard);
+
+  const sg = data.storage_gauges ?? {};
+  const gaugesAvail = data.scope?.storage_gauges_available === true;
+  const gaugeVal = (v, isBytes = false) => {
+    if (!gaugesAvail || v === null) return "Redacted (scoped session — D01)";
+    if (v === undefined) return "unavailable";
+    return isBytes ? `${formatBytes(v)} (${v} B)` : String(v);
+  };
+  const storageCard = el("section", null, { class: "metrics-card", "aria-label": "Storage and projection gauges" });
+  storageCard.append(el("h3", "Storage & projection gauges"));
+  metricsList(storageCard, [
+    ["Storage gauges available", String(gaugesAvail)],
+    ["Database size", gaugeVal(sg.db_bytes, true)],
+    ["Page count", gaugeVal(sg.page_count)],
+    ["Freelist count", gaugeVal(sg.freelist_count)],
+    ["Page size", gaugeVal(sg.page_size, true)],
+    ["Fragmentation ratio", gaugeVal(sg.fragmentation_ratio)],
+    ["Projection lag rows", gaugeVal(sg.projection_lag_rows)],
+    ["Owed physical erasures", gaugeVal(sg.owed_physical_erasures_count)],
+    ["Erasure incomplete by stage", JSON.stringify(sg.erasure_incomplete_by_stage ?? {})],
+  ]);
+  grid.append(storageCard);
+
+  const qd = data.queues_and_devices ?? {};
+  const queueCard = el("section", null, { class: "metrics-card", "aria-label": "Queues and model devices" });
+  queueCard.append(el("h3", "Queues & model devices"));
+  metricsList(queueCard, [
+    ["Projection queue depth", formatMetricsCounter(qd.projection_queue_depth)],
+    ["Projection commit failures", formatMetricsCounter(qd.projection_commit_failures)],
+    ["Embed dispatch queue / active", `${formatMetricsCounter(qd.embed_dispatch_queue_depth)} / ${formatMetricsCounter(qd.embed_dispatch_active)}`],
+    ["Overloaded rejections", formatMetricsCounter(qd.overloaded_rejections)],
+    ["Reader pool busy count", formatMetricsCounter(qd.reader_pool_busy_count)],
+    ["WAL checkpoint busy count", formatMetricsCounter(qd.wal_checkpoint_busy_count)],
+    ["Incremental vacuum reclaimed", formatMetricsCounter(qd.incremental_vacuum_pages_reclaimed)],
+    ["Dropped events", formatMetricsCounter(qd.dropped_events)],
+    ["Mean / CLS / Reranker devices", `${qd.mean_device ?? "unloaded"} / ${qd.cls_device ?? "unloaded"} / ${qd.reranker_device ?? "unloaded"}`],
+    ["Models loaded bitmap", formatMetricsCounter(qd.models_loaded_bitmap)],
+    ["Tegra pool used / reserved", `${qd.tegra_pool_used_bytes == null ? "n/a" : formatBytes(qd.tegra_pool_used_bytes)} / ${qd.tegra_pool_reserved_bytes == null ? "n/a" : formatBytes(qd.tegra_pool_reserved_bytes)}`],
+    ["CUDA pool exhausted / lost", `${formatMetricsCounter(qd.cuda_pool_exhausted_count)} / ${formatMetricsCounter(qd.cuda_context_lost_count)}`],
+  ]);
+  grid.append(queueCard);
+
+  const ctr = data.counters ?? {};
+  const counterCard = el("section", null, { class: "metrics-card", "aria-label": "In-process counters" });
+  counterCard.append(el("h3", "In-process counters"));
+  metricsList(counterCard, [
+    ["Queries", formatMetricsCounter(ctr.queries)],
+    ["Writes / write rows", `${formatMetricsCounter(ctr.writes)} / ${formatMetricsCounter(ctr.write_rows)}`],
+    ["Admin ops", formatMetricsCounter(ctr.admin_ops)],
+    ["Cache hit / miss", `${formatMetricsCounter(ctr.cache_hit)} / ${formatMetricsCounter(ctr.cache_miss)}`],
+    ["Soft / rerank fallbacks", `${formatMetricsCounter(ctr.soft_fallback_count)} / ${formatMetricsCounter(ctr.rerank_fallback_count)}`],
+    ["Frozen read drift count", formatMetricsCounter(ctr.frozen_read_state_drifted_count)],
+    ["Actuation idempotent replays", formatMetricsCounter(ctr.actuation_idempotent_replay_count)],
+    ["Errors by code", JSON.stringify(ctr.errors_by_code ?? {})],
+    ["Degradations by reason", JSON.stringify(ctr.degradations_by_reason ?? {})],
+  ]);
+  grid.append(counterCard);
+  panel.append(grid);
+
+  const histSection = el("section", null, { class: "metrics-histograms", "aria-label": "Latency histograms" });
+  histSection.append(el("h3", "Latency histograms (in-process, microseconds)"));
+  const hs = data.histograms ?? {};
+  metricsList(histSection, [
+    ["write_commit", formatHistogramSummary(hs.write_commit)],
+    ["writer_lock_wait", formatHistogramSummary(hs.writer_lock_wait)],
+    ["embed_dispatch_wait", formatHistogramSummary(hs.embed_dispatch_wait)],
+    ["reader_pool_wait", formatHistogramSummary(hs.reader_pool_wait)],
+  ]);
+  panel.append(histSection);
+
+  exactEvidence(
+    panel,
+    "Raw telemetry JSON",
+    el("pre", JSON.stringify(data, null, 2), { class: "metrics-context raw-evidence" }),
+  );
 }
 function observationSummary(parent,data,submitted={}) {
   const request=data.request??observations.get(data.observation)?.request??submitted;
@@ -637,6 +801,7 @@ function render() {
   else if (view.kind === "graph") renderGraph();
   else if (view.kind === "graph_evidence") renderFrozenGraph();
   else if (view.kind === "investigation") renderInvestigation();
+  else if (view.kind === "metrics") renderMetrics();
   for(const control of root.querySelectorAll("[data-pin-side]"))control.textContent=`${pins[control.dataset.pinSide].id?"Replace":"Pin"} ${control.dataset.pinPrefix}${control.dataset.pinSide}`;
 }
 function shell() {
@@ -646,6 +811,7 @@ function shell() {
     scoped = () => (activeScope !== null ? { scope: activeScope } : {});
   nav.append(
     button("Database inventory", () => inventory()),
+    button("Telemetry", () => openMetrics()),
     button("Canonical nodes", () => page("node", scoped())),
     button("Canonical edges", () => page("edge", scoped())),
     button("Operational current values", () => page("current", scoped())),
@@ -1833,21 +1999,29 @@ function renderLexical() {
     filterInputs[key]=make(label,current.request.filter[key]);
   const attribute=make("Filter attribute name",current.request.filter.attributes?.[0]?.[0]);
   const attributeValue=make("Filter attribute value",current.request.filter.attributes?.[0]?.[1]);
+  const predLabel=el("label","Property predicates (JSON)");
+  const predInput=el("textarea",null,{class:"predicate-input","aria-label":"Property predicates (JSON)",placeholder:'[{"key":"tier","op":"eq","value":"gold"}]'});
+  predInput.value=current.propertyPredicatesDraft??(current.request.filter.property_predicates?.length?JSON.stringify(current.request.filter.property_predicates):"");
+  predLabel.append(predInput);
+  form.append(predLabel,el("p","Optional F3 property predicate array (JSON). Note: browser JSON.parse precision is ±(2^53 - 1); direct /api preserves full i64.",{class:"muted"}));
   const viewInputs={};
   for (const [key,label] of [["include_superseded","Include superseded in query"],["include_inactive","Include inactive in query"],["include_out_of_window","Include outside validity window in query"]]) {
     const node=el("label",label),input=el("input",null,{type:"checkbox"});input.checked=!!current.request.view[key];node.append(input);form.append(node);viewInputs[key]=input;
   }
   const validAt=make("Valid at epoch seconds",current.request.view.valid_as_of);
   const bm25f=route.value==="bm25f";
-  for (const input of [...Object.values(filterInputs),attribute,attributeValue,...Object.values(viewInputs),validAt]) input.disabled=bm25f;
+  for (const input of [...Object.values(filterInputs),attribute,attributeValue,predInput,...Object.values(viewInputs),validAt]) input.disabled=bm25f;
   form.append(el("p",bm25f
     ? "Native BM25F: active/current nodes and native dependency eligibility; own-node validity windows ignored. No native filters/view/limit. Limit truncates native output. Query tokens are OR terms."
     : "Native plain-text query compiler. Query view is independent of stored inspection policy. Body scores use RRF; property scores use negated SQLite BM25. No missing-result cause is inferred."));
   function save() {
+    current.propertyPredicatesDraft=predInput.value;
     const filter={},readView={};
     if (route.value!=="bm25f") {
       for (const [key,input] of Object.entries(filterInputs)) if(input.value!=="")filter[key]=input.value;
       if(attribute.value!=="" || attributeValue.value!=="")filter.attributes=[[attribute.value,attributeValue.value]];
+      const parsedPreds=parsePredicateDraft(predInput.value);
+      if(parsedPreds.ok&&parsedPreds.value.length)filter.property_predicates=parsedPreds.value;
       for (const [key,input] of Object.entries(viewInputs)) readView[key]=input.checked;
       if(validAt.value!=="")readView.valid_as_of=validAt.value;
     }
@@ -1863,13 +2037,22 @@ function renderLexical() {
       current.queryFeedback=`Choose a declared searchable property: ${choices.join(", ")||"none available; refresh declarations"}.`;
       queryFeedback.replaceChildren(el("p",current.queryFeedback));return;
     }
+    if(current.request.route!=="bm25f"){
+      const parsedPreds=parsePredicateDraft(predInput.value);
+      if(!parsedPreds.ok){
+        current.queryFeedback=parsedPreds.message;
+        queryFeedback.replaceChildren(el("p",current.queryFeedback));return;
+      }
+      if(parsedPreds.value.length)current.request.filter.property_predicates=parsedPreds.value;
+      else delete current.request.filter.property_predicates;
+    }
     if(!query.value.trim()){
       current.queryFeedback="Operation did not complete (invalid_range); enter query text. Previous results retain their original request.";
       queryFeedback.replaceChildren(el("p",current.queryFeedback));return;
     }
     const token=++navigation;
     let data;try{data=await api({op:"lexical",...current.request},true,()=>token===navigation&&view===current);}
-    catch(error){if(error.silent||token!==navigation||view!==current)return;current.queryFeedback=`Operation did not complete (${error.message}); check the selected property and request. Previous results retain their original request.`;if(queryFeedback.isConnected)queryFeedback.replaceChildren(el("p",current.queryFeedback));else render();return;}
+    catch(error){if(error.silent||token!==navigation||view!==current)return;current.queryFeedback=`Operation did not complete (${error.message}${formatValidationSuffix(error)}); check the selected property and request. Previous results retain their original request.`;if(queryFeedback.isConnected)queryFeedback.replaceChildren(el("p",current.queryFeedback));else render();return;}
     current.queryFeedback=null;
     scrubDOM(current.workspace);current.returnFocus=null;
     current.data=data;current.workspace=null;render();
@@ -1918,7 +2101,7 @@ async function openVectors(handle=null){
   const current=view,focus=document.activeElement,token=++navigation;
   const source=await api(handle?{op:"vectors",handle}:{op:"catalog"},true,()=>token===navigation);
   if(!handle)updateDiscoveredScopes(source);
-  remember(current,focus);view={kind:"vector",handle,source,data:source,nativeQuery:"",servingScope:activeScope};render();
+  remember(current,focus);view={kind:"vector",handle,source,data:source,nativeQuery:"",servingScope:activeScope,servingPredicatesDraft:"",servingUseGraphArm:false,servingFeedback:null};render();
 }
 function vectorOrigins(parent,item){
   const targets=item.origin?.targets??[];
@@ -1961,8 +2144,42 @@ function renderVector(){
     scopeField.append(servingScopeSelect);serving.append(scopeField);
   }
   const [label,input]=labelInput("Semantic query text");input.maxLength=4096;input.value=current.nativeQuery;input.addEventListener("input",()=>{current.nativeQuery=input.value;});
-  const servingRequest=()=>({op:"serving",query:input.value,limit:10,...(current.servingScope!==null?{scope:current.servingScope}:{})});
-  const runQuery=button("Run native hybrid search",()=>execute(servingRequest()),{type:"button"});runQuery.disabled=runtime.dense_query!=="available";input.disabled=runQuery.disabled;if(servingScopeSelect)servingScopeSelect.disabled=runQuery.disabled;serving.append(label,runQuery);serving.addEventListener("submit",event=>{event.preventDefault();if(!runQuery.disabled)run(()=>execute(servingRequest()));});panel.append(serving);
+  const servingPredLabel=el("label","Serving property predicates (JSON)");
+  const servingPredInput=el("textarea",null,{class:"predicate-input","aria-label":"Serving property predicates (JSON)",placeholder:'[{"key":"tier","op":"eq","value":"gold"}]'});
+  servingPredInput.value=current.servingPredicatesDraft??"";
+  servingPredInput.addEventListener("input",()=>{current.servingPredicatesDraft=servingPredInput.value;});
+  servingPredLabel.append(servingPredInput);
+  const graphArmRow=el("label",null,{class:"checkbox-row"});
+  const graphArmInput=el("input",null,{type:"checkbox","aria-label":"Use graph arm"});
+  graphArmInput.checked=!!current.servingUseGraphArm;
+  graphArmInput.addEventListener("change",()=>{current.servingUseGraphArm=graphArmInput.checked;});
+  graphArmRow.append(graphArmInput,el("span","Use graph arm (populates graph_frontier when enabled)"));
+  const servingFeedback=el("div",null,{role:"status","aria-label":"Serving query feedback"});
+  if(current.servingFeedback)servingFeedback.append(el("p",current.servingFeedback));
+  async function executeServing(){
+    const parsedPreds=parsePredicateDraft(servingPredInput.value);
+    if(!parsedPreds.ok){
+      current.servingFeedback=parsedPreds.message;
+      servingFeedback.replaceChildren(el("p",current.servingFeedback));return;
+    }
+    const req={op:"serving",query:input.value,limit:10,...(current.servingScope!==null?{scope:current.servingScope}:{}),...(parsedPreds.value.length?{property_predicates:parsedPreds.value}:{}),use_graph_arm:!!current.servingUseGraphArm};
+    const token=++navigation,accept=()=>view===current&&navigation===token;
+    let data;
+    try{data=await api(req,true,accept,{localFailureCodes:["invalid_range","unsupported_constraint"]});}
+    catch(error){if(error.silent||!accept())return;current.servingFeedback=`Operation did not complete (${error.message}${formatValidationSuffix(error)}). Previous results retain their original request.`;if(servingFeedback.isConnected)servingFeedback.replaceChildren(el("p",current.servingFeedback));else render();return;}
+    if(!accept())return;
+    current.servingFeedback=null;
+    scrubDOM(current.workspace);current.returnFocus=null;current.data=data;current.lastRequest=req;current.workspace=null;render();
+  }
+  const runQuery=button("Run native hybrid search",executeServing,{type:"button"});
+  runQuery.disabled=runtime.dense_query!=="available";
+  input.disabled=runQuery.disabled;
+  servingPredInput.disabled=runQuery.disabled;
+  graphArmInput.disabled=runQuery.disabled;
+  if(servingScopeSelect)servingScopeSelect.disabled=runQuery.disabled;
+  serving.append(label,servingPredLabel,graphArmRow,servingFeedback,runQuery);
+  serving.addEventListener("submit",event=>{event.preventDefault();if(!runQuery.disabled)run(executeServing);});
+  panel.append(serving);
   if(current.lastRequest)pinControls(panel,current,current.data);
   if(current.lastRequest?.op==="neighborhood"){
     const data=current.data,results=el("section",null,{class:"vector-results","aria-label":"Stored L2 neighborhood"});results.append(el("h3","Stored L2 neighborhood"),el("p","Stored uncentered f32 L2 distance · lower is nearer · nearest within the compared population"));
@@ -1974,6 +2191,31 @@ function renderVector(){
     results.append(el("pre",JSON.stringify({request:data.request,seed:data.seed,scope:data.scope,context:data.context},null,2),{class:"vector-context"}));panel.append(results);
   }else if(current.lastRequest?.op==="serving"){
     const data=current.data,results=el("section",null,{class:"serving-results","aria-label":"Native hybrid results"});results.append(el("h3","Native hybrid results"),el("p",`${data.scope.score_family} · native scores higher is better · dense stage distances ${data.scope.dense_stage_distances}`));
+    const qc=data.query_context??{};
+    const timingsBox=el("section",null,{class:"timings-summary","aria-label":"Stage timings"});
+    timingsBox.append(el("h4","Stage timings (ms)"));
+    if(qc.timings_ms&&typeof qc.timings_ms==="object"){
+      metricsList(timingsBox,Object.entries(qc.timings_ms).map(([k,v])=>[k,typeof v==="number"&&Number.isFinite(v)?v.toFixed(3):String(v)]));
+    }else{
+      timingsBox.append(el("p","unavailable",{class:"muted"}));
+    }
+    results.append(timingsBox);
+    const frontierBox=el("section",null,{class:"graph-frontier-summary","aria-label":"Graph frontier"});
+    frontierBox.append(el("h4","Graph frontier"));
+    if(qc.graph_frontier&&typeof qc.graph_frontier==="object"){
+      const gf=qc.graph_frontier;
+      metricsList(frontierBox,[
+        ["seeds_considered",String(gf.seeds_considered)],
+        ["seeds_resolved",String(gf.seeds_resolved)],
+        ["frontier_nonempty",String(gf.frontier_nonempty)],
+        ["graph_candidates_emitted",String(gf.graph_candidates_emitted)],
+        ["bound_reached",String(gf.bound_reached)],
+      ]);
+    }else{
+      const graphRequested=Boolean(data.request?.use_graph_arm||qc.graph_requested);
+      frontierBox.append(el("p",graphRequested?"unavailable (graph arm requested)":"not requested (use_graph_arm: false)",{class:"muted"}));
+    }
+    results.append(frontierBox);
     for(const item of data.items){const card=el("article",null,{class:"serving-hit"});card.append(el("h4",item.native_id?.value??`${item.class} cursor ${item.write_cursor}`),el("p",`Native rank ${item.rank} · ${data.scope.score_family} score ${item.score}`),el("pre",JSON.stringify(item.evidence,null,2),{class:"serving-evidence"}),el("pre",item.payload.text));card.append(button("Copy observed result payload",()=>copyLexical(current,item.payload.text)));vectorOrigins(card,item);results.append(card);}
     if(!data.items.length)results.append(el("p","No native result returned within this query's limits and disclosure policy."));
     results.append(el("pre",JSON.stringify({request:data.request,query_context:data.query_context,scope:data.scope,context:data.context},null,2),{class:"serving-context"}));panel.append(results);
@@ -2075,7 +2317,7 @@ async function openGraph(handle) {
   const request={op:"graph",handle,direction:"both",kind:null,depth:3,expanded};
   const data=await api(request,true,()=>token===navigation);
   remember(current,focus);
-  view={kind:"graph",handle,seedClass,seedExpanded:expanded.length>0,data,request,asOfDraft:{mode:"current",value:""},graphFeedback:null,selected:data.seed.key,native:null,expansions:new Map(expanded.map(h=>[data.seed.key,h]))};render();
+  view={kind:"graph",handle,seedClass,seedExpanded:expanded.length>0,data,request,asOfDraft:{mode:"current",value:""},edgePredicatesDraft:"",targetPredicatesDraft:"",resultLimitDraft:"50",graphFeedback:null,selected:data.seed.key,native:null,expansions:new Map(expanded.map(h=>[data.seed.key,h]))};render();
 }
 async function openInvestigation(handle) {
   const current=view, focus=document.activeElement, token=++navigation;
@@ -2133,20 +2375,40 @@ function renderGraph() {
   const [snapValLabel,snapshotInput]=labelInput("Snapshot value",initialAsOf.value??"");
   snapshotInput.setAttribute("aria-label","Snapshot value");
   snapshotInput.disabled=snapshotMode.value==="current";
+  const edgePredLabel=el("label","Edge predicates (JSON)");
+  const edgePredInput=el("textarea",null,{class:"predicate-input","aria-label":"Edge predicates (JSON)",placeholder:'[{"key":"priority","op":"gte","value":3}]'});
+  edgePredInput.value=current.edgePredicatesDraft??"";
+  edgePredLabel.append(edgePredInput);
+  const targetPredLabel=el("label","Target predicates (JSON)");
+  const targetPredInput=el("textarea",null,{class:"predicate-input","aria-label":"Target predicates (JSON)",placeholder:'[{"key":"tier","op":"in","values":["gold","silver"]}]'});
+  targetPredInput.value=current.targetPredicatesDraft??"";
+  targetPredLabel.append(targetPredInput);
+  const [limitLabel,limitInput]=labelInput("Native page size (1–50)",current.resultLimitDraft??"50");
+  limitInput.type="number";limitInput.min="1";limitInput.max="50";limitInput.setAttribute("aria-label","Native page size (1–50)");
   const graphFeedback=el("div",null,{role:"status","aria-label":"Graph query feedback",class:"graph-feedback"});
   if(current.graphFeedback)graphFeedback.append(el("p",current.graphFeedback));
   const syncDraft=()=>{
     snapshotInput.disabled=snapshotMode.value==="current";
     current.asOfDraft={mode:snapshotMode.value,value:snapshotInput.value};
+    current.edgePredicatesDraft=edgePredInput.value;
+    current.targetPredicatesDraft=targetPredInput.value;
+    current.resultLimitDraft=limitInput.value;
     if(snapshotMode.value==="current"){current.graphFeedback=null;graphFeedback.replaceChildren();}
   };
   snapshotMode.addEventListener("change",syncDraft);
   snapshotInput.addEventListener("input",syncDraft);
+  edgePredInput.addEventListener("input",()=>{current.edgePredicatesDraft=edgePredInput.value;});
+  targetPredInput.addEventListener("input",()=>{current.targetPredicatesDraft=targetPredInput.value;});
+  limitInput.addEventListener("input",()=>{current.resultLimitDraft=limitInput.value;});
   form.append(
     label,
     kindLabel,
     snapLabel,
     snapValLabel,
+    edgePredLabel,
+    targetPredLabel,
+    limitLabel,
+    el("p","Optional F3 graph predicates (JSON arrays). Browser JSON.parse supports exact integers within ±(2^53 - 1); direct /api preserves full i64.",{class:"muted"}),
     button("Apply graph filters",()=>{
       const checked=validateAsOfInput(snapshotMode.value,snapshotInput.value);
       if(!checked.ok){
@@ -2184,10 +2446,54 @@ function renderGraph() {
       graphFeedback.replaceChildren(el("p",checked.message));
       return;
     }
+    const edgeParsed=parsePredicateDraft(edgePredInput.value);
+    if(!edgeParsed.ok){
+      current.graphFeedback=`Edge predicates: ${edgeParsed.message}`;
+      graphFeedback.replaceChildren(el("p",current.graphFeedback));
+      return;
+    }
+    const targetParsed=parsePredicateDraft(targetPredInput.value);
+    if(!targetParsed.ok){
+      current.graphFeedback=`Target predicates: ${targetParsed.message}`;
+      graphFeedback.replaceChildren(el("p",current.graphFeedback));
+      return;
+    }
+    const rawLimit=String(limitInput.value??"").trim();
+    const parsedLimit=rawLimit===""?50:Number(rawLimit);
+    if(!Number.isInteger(parsedLimit)||parsedLimit<1||parsedLimit>50){
+      current.graphFeedback="Native page size must be an integer between 1 and 50.";
+      graphFeedback.replaceChildren(el("p",current.graphFeedback));
+      return;
+    }
     current.graphFeedback=null;
     graphFeedback.replaceChildren();
     const token=++navigation;
-    const data=await api({op:"graph_serving",handle:targetHandle,direction:current.request.direction,kind:current.request.kind,depth:current.request.depth,...checked.payload},true,()=>token===navigation&&view===current&&current.data===owner);
+    const accept=()=>token===navigation&&view===current&&current.data===owner;
+    let data;
+    try{
+      data=await api(
+        {
+          op:"graph_serving",
+          handle:targetHandle,
+          direction:current.request.direction,
+          kind:current.request.kind,
+          depth:current.request.depth,
+          ...checked.payload,
+          edge_predicates:edgeParsed.value,
+          target_predicates:targetParsed.value,
+          result_limit:parsedLimit,
+        },
+        true,
+        accept,
+        {localFailureCodes:["invalid_range","unsupported_constraint"]},
+      );
+    }catch(error){
+      if(error.silent||!accept())return;
+      current.graphFeedback=`Operation did not complete (${error.message}${formatValidationSuffix(error)}).`;
+      if(graphFeedback.isConnected)graphFeedback.replaceChildren(el("p",current.graphFeedback));
+      else render();
+      return;
+    }
     const old=current.native,oldWorkspace=current.workspace;current.native=data;current.workspace=null;current.returnFocus=null;scrubDOM(oldWorkspace);releaseObservation(old);render();
     [...current.workspace.querySelectorAll("button")].find(b=>b.textContent==="Run native graph traversal")?.focus();
   });
@@ -2270,7 +2576,60 @@ function renderGraph() {
     selection.textContent="No retained records in this snapshot.";
   }
   if(current.native&&!current.native.evicted){
-    const data=current.native,section=el("section",null,{class:"graph-native","aria-label":"Actual frozen graph evidence"});section.append(el("h3","Actual frozen graph evidence"),el("p","Actual selected target and terminal edge · no rank. Later origin hydration is a separate observation. Missing-result cause: undetermined."));
+    const data=current.native,qc=data.query_context??{},section=el("section",null,{class:"graph-native","aria-label":"Actual frozen graph evidence"});section.append(el("h3","Actual frozen graph evidence"),el("p","Actual selected target and terminal edge · no rank. Later origin hydration is a separate observation. Missing-result cause: undetermined."));
+    const paginationBar=el("div",null,{class:"graph-pagination"});
+    paginationBar.append(el("span",`Complete: ${qc.complete} · Truncation: ${qc.truncation_reason ?? "none"} · Work units: ${qc.work_units ?? 0}`));
+    if(qc.next_cursor){
+      paginationBar.append(button("Load next page",async()=>{
+        const origReq=data.request??{};
+        const seedHandle=origReq.seed_reference?.handle??current.handle;
+        const origAsOf=asOfFromRequest(origReq);
+        const asOfChecked=validateAsOfInput(origAsOf.mode,origAsOf.value);
+        if(!asOfChecked.ok){
+          current.graphFeedback=asOfChecked.message;
+          graphFeedback.replaceChildren(el("p",current.graphFeedback));
+          return;
+        }
+        const nextPayload={
+          op:"graph_serving",
+          handle:seedHandle,
+          direction:origReq.direction??current.request.direction,
+          kind:origReq.kind??null,
+          depth:origReq.depth??current.request.depth,
+          ...asOfChecked.payload,
+          edge_predicates:Array.isArray(origReq.edge_predicates)?origReq.edge_predicates:[],
+          target_predicates:Array.isArray(origReq.target_predicates)?origReq.target_predicates:[],
+          ...(origReq.result_limit!==undefined?{result_limit:origReq.result_limit}:{}),
+          cursor:qc.next_cursor,
+        };
+        const token=++navigation;
+        const accept=()=>token===navigation&&view===current&&current.data===owner;
+        let nextData;
+        try{
+          nextData=await api(nextPayload,true,accept,{localFailureCodes:["reference_expired","invalid_range","unsupported_constraint"]});
+        }catch(error){
+          if(error.silent||!accept())return;
+          if(error.message==="reference_expired"){
+            current.graphFeedback="Graph cursor expired or invalidated (for example after scope switch or database change). Run native graph traversal again from page 1.";
+            current.native={...current.native,query_context:{...qc,next_cursor:null}};
+            const oldWorkspace=current.workspace;
+            current.workspace=null;
+            scrubDOM(oldWorkspace);
+            render();
+            return;
+          }
+          current.graphFeedback=`Operation did not complete (${error.message}${formatValidationSuffix(error)}).`;
+          if(graphFeedback.isConnected)graphFeedback.replaceChildren(el("p",current.graphFeedback));
+          else render();
+          return;
+        }
+        current.graphFeedback=null;
+        const old=current.native,oldWorkspace=current.workspace;
+        current.native=nextData;current.workspace=null;current.returnFocus=null;
+        scrubDOM(oldWorkspace);releaseObservation(old);render();
+      }));
+    }
+    section.append(paginationBar);
     if(!data.items.length)section.append(el("p",data.query_context?.seed_absent_at_as_of?"No native graph results: seed absent at requested snapshot.":"No permitted native graph targets in this observation."));
     for(const item of data.items){
       section.append(el("h4","Original frozen target payload"),el("pre",item.payload.text,{class:"graph-native-payload"}),el("p",`${item.payload.scope} · ${item.payload.total_bytes} bytes · window complete ${item.payload.complete}`),button("Copy observed graph payload window",()=>copyLexical(current,item.payload.text)));
@@ -2422,8 +2781,16 @@ async function openPinned(side) {
   const descriptor=slot.descriptor,request=item.request,previous=view,focus=document.activeElement;
   navigation++;remember(previous,focus);
   const restoredRequest=structuredClone(item.data.request??request);
+  delete restoredRequest.cursor;
   view={...descriptor,data:item.data,source:observations.get(descriptor.source)?.data??{evicted:true},declarations:observations.get(descriptor.declarations)?.data??null,
-    request:restoredRequest,asOfDraft:descriptor.asOf?structuredClone(descriptor.asOf):asOfFromRequest(request),graphFeedback:null,
+    request:restoredRequest,asOfDraft:descriptor.asOf?structuredClone(descriptor.asOf):asOfFromRequest(request),
+    edgePredicatesDraft:Array.isArray(restoredRequest.edge_predicates)&&restoredRequest.edge_predicates.length?JSON.stringify(restoredRequest.edge_predicates):"",
+    targetPredicatesDraft:Array.isArray(restoredRequest.target_predicates)&&restoredRequest.target_predicates.length?JSON.stringify(restoredRequest.target_predicates):"",
+    resultLimitDraft:String(restoredRequest.result_limit??50),
+    propertyPredicatesDraft:Array.isArray(restoredRequest.filter?.property_predicates)&&restoredRequest.filter.property_predicates.length?JSON.stringify(restoredRequest.filter.property_predicates):"",
+    servingPredicatesDraft:Array.isArray(request.property_predicates)&&request.property_predicates.length?JSON.stringify(request.property_predicates):"",
+    servingUseGraphArm:!!request.use_graph_arm,servingFeedback:null,
+    graphFeedback:null,
     className:request.class,filter:request.filter,after:request.after,sample:request.op==="sample",
     lastRequest:request.op==="serving"||request.op==="neighborhood"?request:null,
     nativeQuery:request.query??"",expansions:new Map(descriptor.expanded??[]),native:null};

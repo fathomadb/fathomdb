@@ -34,6 +34,63 @@ pub(crate) const MAX_FRAME: usize = 2 * 1024 * 1024;
 pub(crate) const DEFAULT_IPC_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const MAINTENANCE_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
+pub(crate) fn reject_duplicate_json_keys(bytes: &[u8]) -> Result<(), &'static str> {
+    use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
+    use std::collections::HashSet;
+
+    struct NoDupKeys;
+    impl<'de> DeserializeSeed<'de> for NoDupKeys {
+        type Value = ();
+        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+            deserializer.deserialize_any(NoDupKeysVisitor)
+        }
+    }
+
+    struct NoDupKeysVisitor;
+    impl<'de> Visitor<'de> for NoDupKeysVisitor {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("JSON value without duplicate object keys")
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_str<E>(self, _: &str) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_unit<E>(self) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+            while seq.next_element_seed(NoDupKeys)?.is_some() {}
+            Ok(())
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            let mut seen = HashSet::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if !seen.insert(key) {
+                    return Err(serde::de::Error::custom("duplicate_key"));
+                }
+                map.next_value_seed(NoDupKeys)?;
+            }
+            Ok(())
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    NoDupKeys.deserialize(&mut de).map_err(|_| "invalid_frame")?;
+    de.end().map_err(|_| "invalid_frame")
+}
+
 pub(crate) fn receive(stream: &mut UnixStream) -> Result<Value, &'static str> {
     let mut size = [0_u8; 4];
     stream.read_exact(&mut size).map_err(|_| "worker_disconnected")?;
@@ -43,6 +100,7 @@ pub(crate) fn receive(stream: &mut UnixStream) -> Result<Value, &'static str> {
     }
     let mut body = vec![0; n];
     stream.read_exact(&mut body).map_err(|_| "worker_disconnected")?;
+    reject_duplicate_json_keys(&body)?;
     serde_json::from_slice(&body).map_err(|_| "invalid_frame")
 }
 pub(crate) fn send(stream: &mut UnixStream, value: &Value) -> Result<(), &'static str> {

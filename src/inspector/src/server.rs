@@ -309,6 +309,9 @@ fn handle(mut stream: TcpStream, state: &State) -> std::io::Result<()> {
     {
         return denied(stream);
     }
+    if crate::process::reject_duplicate_json_keys(&request.body).is_err() {
+        return json_response(stream, 400, &json!({"status":"refused","error":"invalid_request"}));
+    }
     let envelope: Envelope = match serde_json::from_slice(&request.body) {
         Ok(v) => v,
         Err(_) => {
@@ -466,7 +469,7 @@ fn execute(queue: mpsc::Receiver<Job>, state: &State, executable: &Path, scratch
             }
             "catalog" | "check" | "sample" | "page" | "detail" | "chunk" | "tree" | "graph"
             | "investigate" | "graph_serving" | "associations" | "indexed" | "lexical"
-            | "vectors" | "serving" | "neighborhood" | "export" | "database_backup"
+            | "vectors" | "serving" | "neighborhood" | "metrics" | "export" | "database_backup"
             | "database_export" => match worker.as_mut() {
                 Some(w) => w.call_with_cancel(request, || {
                     job.epoch != state.epoch.load(Ordering::SeqCst)

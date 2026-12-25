@@ -68,6 +68,14 @@ enum Request {
         as_of_write_cursor: Option<String>,
         #[serde(default)]
         as_of_epoch_ms: Option<String>,
+        #[serde(default)]
+        edge_predicates: Vec<crate::storage::predicates::PredicateWire>,
+        #[serde(default)]
+        target_predicates: Vec<crate::storage::predicates::PredicateWire>,
+        #[serde(default)]
+        cursor: Option<String>,
+        #[serde(default)]
+        result_limit: Option<usize>,
     },
     Investigate {
         handle: String,
@@ -107,6 +115,14 @@ enum Request {
     Serving {
         query: String,
         limit: usize,
+        #[serde(default)]
+        scope: Option<String>,
+        #[serde(default)]
+        property_predicates: Vec<crate::storage::predicates::PredicateWire>,
+        #[serde(default)]
+        use_graph_arm: bool,
+    },
+    Metrics {
         #[serde(default)]
         scope: Option<String>,
     },
@@ -204,31 +220,61 @@ fn fixture(
     }
     Ok(json!({"status":"complete","effects":"fixture_coexisting_writer_transition"}))
 }
+#[cfg(test)]
 pub(crate) fn dispatch(reader: &mut Reader, value: Value) -> Result<Value, &'static str> {
-    match serde_json::from_value(value).map_err(|_| "unsupported_operation")? {
-        Request::Catalog { scope } => reader.catalog_scoped(scope.as_deref()),
-        Request::Check { handle, handles, metadata_handles } => {
-            reader.check_many(handle.as_deref(), &handles, &metadata_handles)
+    dispatch_result(reader, value).map_err(|f| f.error)
+}
+pub(crate) fn dispatch_result(
+    reader: &mut Reader,
+    value: Value,
+) -> Result<Value, crate::failure::Failure> {
+    let request: Request = serde_json::from_value(value)
+        .map_err(|_| crate::failure::Failure::read("unsupported_operation"))?;
+    match request {
+        Request::Catalog { scope } => {
+            reader.catalog_scoped(scope.as_deref()).map_err(crate::failure::Failure::read)
         }
-        Request::Page { class, after, limit, filter } => {
-            reader.page(class, after.parse().map_err(|_| "invalid_range")?, limit, filter)
-        }
-        Request::Sample { class, after, filter } => {
-            reader.sample(class, after.parse().map_err(|_| "invalid_range")?, filter)
-        }
+        Request::Check { handle, handles, metadata_handles } => reader
+            .check_many(handle.as_deref(), &handles, &metadata_handles)
+            .map_err(crate::failure::Failure::read),
+        Request::Page { class, after, limit, filter } => reader
+            .page(
+                class,
+                after.parse().map_err(|_| crate::failure::Failure::read("invalid_range"))?,
+                limit,
+                filter,
+            )
+            .map_err(crate::failure::Failure::read),
+        Request::Sample { class, after, filter } => reader
+            .sample(
+                class,
+                after.parse().map_err(|_| crate::failure::Failure::read("invalid_range"))?,
+                filter,
+            )
+            .map_err(crate::failure::Failure::read),
         Request::Detail { handle, field } => match field {
             Some(field) => reader.detail_field(&handle, &field),
             None => reader.detail(&handle),
-        },
-        Request::Chunk { handle, field, offset, limit } => {
-            reader.chunk(&handle, &field, offset.parse().map_err(|_| "invalid_range")?, limit)
         }
-        Request::Tree { handle, field, start, after } => reader.tree_field(
-            &handle,
-            field.as_deref(),
-            start.parse().map_err(|_| "invalid_range")?,
-            after.map(|v| v.parse().map_err(|_| "invalid_range")).transpose()?,
-        ),
+        .map_err(crate::failure::Failure::read),
+        Request::Chunk { handle, field, offset, limit } => reader
+            .chunk(
+                &handle,
+                &field,
+                offset.parse().map_err(|_| crate::failure::Failure::read("invalid_range"))?,
+                limit,
+            )
+            .map_err(crate::failure::Failure::read),
+        Request::Tree { handle, field, start, after } => reader
+            .tree_field(
+                &handle,
+                field.as_deref(),
+                start.parse().map_err(|_| crate::failure::Failure::read("invalid_range"))?,
+                after
+                    .map(|v| v.parse().map_err(|_| crate::failure::Failure::read("invalid_range")))
+                    .transpose()?,
+            )
+            .map_err(crate::failure::Failure::read),
         Request::GraphServing {
             handle,
             direction,
@@ -236,14 +282,33 @@ pub(crate) fn dispatch(reader: &mut Reader, value: Value) -> Result<Value, &'sta
             depth,
             as_of_write_cursor,
             as_of_epoch_ms,
+            edge_predicates,
+            target_predicates,
+            cursor,
+            result_limit,
         } => {
             let as_of = crate::storage::graph::AsOf::parse(
                 as_of_write_cursor.as_deref(),
                 as_of_epoch_ms.as_deref(),
-            )?;
-            reader.graph_serving_as_of(&handle, direction, kind, depth, as_of)
+            )
+            .map_err(crate::failure::Failure::read)?;
+            reader
+                .graph_serving_with_options(
+                    &handle,
+                    direction,
+                    kind,
+                    depth,
+                    as_of,
+                    &edge_predicates,
+                    &target_predicates,
+                    cursor.as_deref(),
+                    result_limit,
+                )
+                .map_err(crate::failure::Failure::read)
         }
-        Request::Investigate { handle } => reader.investigate(&handle),
+        Request::Investigate { handle } => {
+            reader.investigate(&handle).map_err(crate::failure::Failure::read)
+        }
         Request::Graph {
             handle,
             direction,
@@ -256,12 +321,17 @@ pub(crate) fn dispatch(reader: &mut Reader, value: Value) -> Result<Value, &'sta
             let as_of = crate::storage::graph::AsOf::parse(
                 as_of_write_cursor.as_deref(),
                 as_of_epoch_ms.as_deref(),
-            )?;
-            reader.graph_as_of(&handle, direction, kind, depth, expanded, as_of)
+            )
+            .map_err(crate::failure::Failure::read)?;
+            reader
+                .graph_as_of(&handle, direction, kind, depth, expanded, as_of)
+                .map_err(crate::failure::Failure::read)
         }
-        Request::Associations { handle } => reader.associations(&handle),
-        Request::Lexical { route, query, property, filter, view, scope, limit } => {
-            reader.lexical(crate::storage::lexical::Query {
+        Request::Associations { handle } => {
+            reader.associations(&handle).map_err(crate::failure::Failure::read)
+        }
+        Request::Lexical { route, query, property, filter, view, scope, limit } => reader
+            .lexical_result(crate::storage::lexical::Query {
                 route,
                 query,
                 property,
@@ -269,26 +339,35 @@ pub(crate) fn dispatch(reader: &mut Reader, value: Value) -> Result<Value, &'sta
                 view,
                 scope,
                 limit,
-            })
+            }),
+        Request::Neighborhood { handle, vector_rowid, after, limit } => reader
+            .neighborhood(
+                &handle,
+                vector_rowid.parse().map_err(|_| crate::failure::Failure::read("invalid_range"))?,
+                after.parse().map_err(|_| crate::failure::Failure::read("invalid_range"))?,
+                limit,
+            )
+            .map_err(crate::failure::Failure::read),
+        Request::Serving { query, limit, scope, property_predicates, use_graph_arm } => reader
+            .serving_result(&query, limit, scope.as_deref(), &property_predicates, use_graph_arm),
+        Request::Metrics { scope } => {
+            reader.metrics(scope.as_deref()).map_err(crate::failure::Failure::read)
         }
-        Request::Neighborhood { handle, vector_rowid, after, limit } => reader.neighborhood(
-            &handle,
-            vector_rowid.parse().map_err(|_| "invalid_range")?,
-            after.parse().map_err(|_| "invalid_range")?,
-            limit,
-        ),
-        Request::Serving { query, limit, scope } => reader.serving(&query, limit, scope.as_deref()),
-        Request::Vectors { handle } => reader.vectors(&handle),
-        Request::Indexed { handle, key, offset, limit } => reader.indexed(
-            &handle,
-            key.as_deref(),
-            offset.parse().map_err(|_| "invalid_range")?,
-            limit,
-        ),
-        Request::Export { handle, destination } => {
-            reader.export_to(&handle, Path::new(&destination))
+        Request::Vectors { handle } => {
+            reader.vectors(&handle).map_err(crate::failure::Failure::read)
         }
-        Request::Close {} => Err("close_required"),
+        Request::Indexed { handle, key, offset, limit } => reader
+            .indexed(
+                &handle,
+                key.as_deref(),
+                offset.parse().map_err(|_| crate::failure::Failure::read("invalid_range"))?,
+                limit,
+            )
+            .map_err(crate::failure::Failure::read),
+        Request::Export { handle, destination } => reader
+            .export_to(&handle, Path::new(&destination))
+            .map_err(crate::failure::Failure::read),
+        Request::Close {} => Err(crate::failure::Failure::read("close_required")),
     }
 }
 pub(crate) fn run() -> Result<(), &'static str> {
@@ -480,9 +559,9 @@ pub(crate) fn run() -> Result<(), &'static str> {
                     )?;
                     break;
                 }
-                let response = match dispatch(&mut reader, request) {
+                let response = match dispatch_result(&mut reader, request) {
                     Ok(value) => value,
-                    Err(code) => crate::failure::Failure::read(code).json(),
+                    Err(failure) => failure.json(),
                 };
                 send(&mut stream, &response)?;
             }

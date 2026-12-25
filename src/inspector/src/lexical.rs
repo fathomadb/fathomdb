@@ -158,6 +158,8 @@ pub(crate) struct LexicalFilter {
     created_after: Option<String>,
     #[serde(default)]
     attributes: Vec<(String, String)>,
+    #[serde(default)]
+    pub(crate) property_predicates: Vec<super::predicates::PredicateWire>,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -184,6 +186,7 @@ pub(crate) struct Query {
     pub(crate) scope: Option<String>,
     pub(crate) limit: usize,
 }
+#[allow(dead_code)]
 pub(crate) fn engine_error(error: EngineError) -> &'static str {
     match error {
         EngineError::InvalidFilter { .. } => "unsupported_constraint",
@@ -191,6 +194,18 @@ pub(crate) fn engine_error(error: EngineError) -> &'static str {
             "invalid_range"
         }
         _ => "storage",
+    }
+}
+pub(crate) fn engine_failure(error: EngineError) -> crate::failure::Failure {
+    match error {
+        EngineError::InvalidFilter { .. } => {
+            crate::failure::Failure::read("unsupported_constraint")
+        }
+        EngineError::WriteValidation { field, reason } => {
+            crate::failure::Failure::write_validation(field, reason)
+        }
+        EngineError::InvalidArgument { .. } => crate::failure::Failure::read("invalid_range"),
+        _ => crate::failure::Failure::read("storage"),
     }
 }
 // Matches `CONTEXT_MAX_ATTRIBUTES` in `fathomdb-engine/src/frozen_read.rs` under Path A.
@@ -222,17 +237,21 @@ impl Query {
         let integer = |v: &Option<String>| {
             v.as_ref().map(|v| v.parse::<i64>().map_err(|_| "invalid_range")).transpose()
         };
+        let property_predicates =
+            super::predicates::parse_predicates(&self.filter.property_predicates)?;
         let mut filter = SearchFilter::default();
         filter.kind = self.filter.kind.clone();
         filter.source_type = self.filter.source_type.clone();
         filter.status = self.filter.status.clone();
         filter.created_after = integer(&self.filter.created_after)?;
         filter.attributes = self.filter.attributes.clone();
+        filter.property_predicates = property_predicates;
         let unfiltered = filter.kind.is_none()
             && filter.source_type.is_none()
             && filter.status.is_none()
             && filter.created_after.is_none()
-            && filter.attributes.is_empty();
+            && filter.attributes.is_empty()
+            && filter.property_predicates.is_empty();
         let view = ReadView {
             include_superseded: self.view.include_superseded,
             include_inactive: self.view.include_inactive,
@@ -289,43 +308,64 @@ impl Reader {
         }
         Ok(origins)
     }
+    #[allow(dead_code)]
     pub(crate) fn lexical(&mut self, query: Query) -> Result<Value, &'static str> {
-        let (filter, view) = query.inputs()?;
+        self.lexical_result(query).map_err(|f| f.error)
+    }
+    pub(crate) fn lexical_result(
+        &mut self,
+        mut query: Query,
+    ) -> Result<Value, crate::failure::Failure> {
+        let (filter, view) = query.inputs().map_err(crate::failure::Failure::read)?;
+        if let Some(ref f) = filter {
+            query.filter.property_predicates = super::predicates::to_wire(&f.property_predicates);
+        }
         if query.route == Route::Bm25f {
             return self.lexical_bm25f(&query, filter, view);
         }
         let target_scope = query.scope.as_deref().unwrap_or("");
-        let admission = self.lexical_admission(&query)?;
-        self.session.ensure_engine_scope(target_scope).map_err(|f| f.error)?;
+        let admission = self.lexical_admission(&query).map_err(crate::failure::Failure::read)?;
+        self.switch_engine_scope(target_scope)?;
         let started = crate::session::epoch_ms();
         let mut options = SnippetOptions::default();
         options.max_bytes = 512;
         options.highlights = true;
         let result = match query.route {
-            Route::Body => self.session.engine()?.search_text_only_filtered_with_snippets(
-                &query.query,
-                filter,
-                &view,
-                query.limit,
-                Some(&options),
-                None,
-            ),
-            Route::Property => self.session.engine()?.search_projected_text_with_limit(
-                &query.query,
-                query.property.as_deref().ok_or("unsupported_constraint")?,
-                filter,
-                &view,
-                query.limit,
-                None,
-            ),
+            Route::Body => self
+                .session
+                .engine()
+                .map_err(crate::failure::Failure::read)?
+                .search_text_only_filtered_with_snippets(
+                    &query.query,
+                    filter,
+                    &view,
+                    query.limit,
+                    Some(&options),
+                    None,
+                ),
+            Route::Property => {
+                self.session
+                    .engine()
+                    .map_err(crate::failure::Failure::read)?
+                    .search_projected_text_with_limit(
+                        &query.query,
+                        query.property.as_deref().ok_or_else(|| {
+                            crate::failure::Failure::read("unsupported_constraint")
+                        })?,
+                        filter,
+                        &view,
+                        query.limit,
+                        None,
+                    )
+            }
             Route::Bm25f => unreachable!(),
         }
-        .map_err(engine_error)?;
+        .map_err(engine_failure)?;
         let ended = crate::session::epoch_ms();
         let native_count = result.results.len();
-        let c = self.session.connection()?;
-        let context = self.context(&c)?;
-        let metadata = Self::lexical_metadata(&c, &query)?;
+        let c = self.session.connection().map_err(crate::failure::Failure::read)?;
+        let context = self.context(&c).map_err(crate::failure::Failure::read)?;
+        let metadata = Self::lexical_metadata(&c, &query).map_err(crate::failure::Failure::read)?;
         let query_context = json!({"route":query.route,"engine_scope":self.session.engine_scope,"read_started_epoch_ms":started.to_string(),"read_ended_epoch_ms":ended.to_string(),"projection_cursor":result.projection_cursor.to_string(),"snapshot":"engine_query_reader_only; no authenticated snapshot token","later_checks":"context is a separate policy/origin read"});
         let mut items = vec![];
         let mut withheld = 0;
@@ -336,10 +376,10 @@ impl Reader {
             let (class, branch) = match hit.branch {
                 SoftFallbackBranch::Text => (Class::Node, "text"),
                 SoftFallbackBranch::TextEdge => (Class::Edge, "text_edge"),
-                _ => return Err("unsupported_value_encoding"),
+                _ => return Err(crate::failure::Failure::read("unsupported_value_encoding")),
             };
-            let cursor =
-                i64::try_from(hit.write_cursor).map_err(|_| "unsupported_value_encoding")?;
+            let cursor = i64::try_from(hit.write_cursor)
+                .map_err(|_| crate::failure::Failure::read("unsupported_value_encoding"))?;
             let origins =
                 match self.lexical_origins(&c, class, cursor, Some(target_scope), &mut remaining) {
                     Ok(origins) => origins,
@@ -347,20 +387,24 @@ impl Reader {
                         withheld += 1;
                         continue;
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => return Err(crate::failure::Failure::read(error)),
                 };
             if origins.is_empty() {
                 withheld += 1;
                 continue;
             }
             if !hit.score.is_finite() {
-                return Err("unsupported_value_encoding");
+                return Err(crate::failure::Failure::read("unsupported_value_encoding"));
             }
-            let (text, n) = utf8_prefix(hit.body.as_bytes(), 4096)?;
+            let (text, n) =
+                utf8_prefix(hit.body.as_bytes(), 4096).map_err(crate::failure::Failure::read)?;
             let snippet=result.snippets.as_ref().and_then(|v|v.get(rank)).map(|v|json!({"state":"available","text":v.text,"anchor":v.anchor.as_str(),"windows":v.windows,"spans":v.spans,"highlights":v.highlights,"cut":v.cut,"scope":"engine_query_reader","byte_ranges":"half_open_utf8","point_query_budget":20})).unwrap_or_else(||json!({"state":"unavailable","reason":"native_route_has_no_snippet_output"}));
             let identity_complete = hit.id.value.len() <= 4096;
             let item = json!({"rank":(rank+1).to_string(),"score":hit.score.to_string(),"class":class,"native_id":{"space":hit.id.space.as_str(),"value":if identity_complete{Some(hit.id.value)}else{None},"complete":identity_complete},"write_cursor":hit.write_cursor.to_string(),"representative_branch":branch,"kind":if hit.kind.len()<=4096{Some(hit.kind)}else{None},"source_id":hit.source_id.filter(|v|v.len()<=4096),"payload":{"text":text,"total_bytes":hit.body.len().to_string(),"complete":n==hit.body.len(),"scope":"engine_query_reader"},"snippet":snippet,"origin":{"state":if origins.len()==1{"exact"}else{"choices"},"targets":origins,"scope":"later_policy_and_exact_cursor_read","all_equal_body_contributors":"record_keyed_not_merged"}});
-            let size = serde_json::to_vec(&item).map_err(|_| "storage")?.len() + 1;
+            let size = serde_json::to_vec(&item)
+                .map_err(|_| crate::failure::Failure::read("storage"))?
+                .len()
+                + 1;
             if bytes + size > RESPONSE {
                 partial = true;
                 break;
@@ -371,6 +415,7 @@ impl Reader {
         Self::lexical_bounded(
             json!({"status":if partial{"partial"}else{"complete"},"items":items,"request":query,"admission":admission,"metadata":metadata,"query_context":query_context,"context":Self::finished(context),"scope":{"score_family":if query.route==Route::Body{"rrf"}else{"negated_sqlite_bm25"},"score_direction":"higher_better","native_returned":native_count,"returned":items.len(),"withheld":withheld,"rank_gaps":"original_native_ranks_preserved","absence":"not_proven_by_bounded_or_policy_filtered_results","limit":query.limit,"native_limit":query.limit,"policy":self.session.policy,"response_byte_cap":RESPONSE,"partial":partial}}),
         )
+        .map_err(crate::failure::Failure::read)
     }
 }
 
@@ -380,24 +425,25 @@ impl Reader {
         query: &Query,
         filter: Option<SearchFilter>,
         view: ReadView,
-    ) -> Result<Value, &'static str> {
+    ) -> Result<Value, crate::failure::Failure> {
         if filter.is_some() || view != ReadView::default() {
-            return Err("unsupported_constraint");
+            return Err(crate::failure::Failure::read("unsupported_constraint"));
         }
         let target_scope = query.scope.as_deref().unwrap_or("");
-        let admission = self.lexical_admission(query)?;
-        self.session.ensure_engine_scope(target_scope).map_err(|f| f.error)?;
+        let admission = self.lexical_admission(query).map_err(crate::failure::Failure::read)?;
+        self.switch_engine_scope(target_scope)?;
         let started = crate::session::epoch_ms();
         let ranked = self
             .session
-            .engine()?
+            .engine()
+            .map_err(crate::failure::Failure::read)?
             .bm25f_search(&query.query, &fathomdb_engine::Bm25fQueryPlan::default())
-            .map_err(engine_error)?;
+            .map_err(engine_failure)?;
         let ended = crate::session::epoch_ms();
         let native_count = ranked.len();
-        let c = self.session.connection()?;
-        let context = self.context(&c)?;
-        let metadata = Self::lexical_metadata(&c, query)?;
+        let c = self.session.connection().map_err(crate::failure::Failure::read)?;
+        let context = self.context(&c).map_err(crate::failure::Failure::read)?;
+        let metadata = Self::lexical_metadata(&c, query).map_err(crate::failure::Failure::read)?;
         let mut items = vec![];
         let mut bytes = 16384;
         let mut withheld = 0;
@@ -405,9 +451,10 @@ impl Reader {
         let mut remaining = 100000;
         for (rank, (cursor, score)) in ranked.into_iter().take(query.limit).enumerate() {
             if !score.is_finite() {
-                return Err("unsupported_value_encoding");
+                return Err(crate::failure::Failure::read("unsupported_value_encoding"));
             }
-            let cursor = i64::try_from(cursor).map_err(|_| "unsupported_value_encoding")?;
+            let cursor = i64::try_from(cursor)
+                .map_err(|_| crate::failure::Failure::read("unsupported_value_encoding"))?;
             let origins = match self.lexical_origins(
                 &c,
                 Class::Node,
@@ -420,7 +467,7 @@ impl Reader {
                     withheld += 1;
                     continue;
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(crate::failure::Failure::read(error)),
             };
             if origins.is_empty() {
                 withheld += 1;
@@ -432,12 +479,17 @@ impl Reader {
                     params![target_scope, cursor],
                     |r| r.get(0),
                 )
-                .map_err(|_| "unavailable")?;
-            let value = crate::window::Column::open(&c, "canonical_nodes", "body", rowid)?;
-            let body = value.read(0, 4096)?;
-            let (text, n) = utf8_prefix(body.as_deref().unwrap_or_default(), 4096)?;
+                .map_err(|_| crate::failure::Failure::read("unavailable"))?;
+            let value = crate::window::Column::open(&c, "canonical_nodes", "body", rowid)
+                .map_err(crate::failure::Failure::read)?;
+            let body = value.read(0, 4096).map_err(crate::failure::Failure::read)?;
+            let (text, n) = utf8_prefix(body.as_deref().unwrap_or_default(), 4096)
+                .map_err(crate::failure::Failure::read)?;
             let item = json!({"rank":(rank+1).to_string(),"score":score.to_string(),"class":"node","write_cursor":cursor.to_string(),"native_id":null,"representative_branch":"native_bm25f_substrate","payload":{"text":text,"total_bytes":value.len().map(|n|n.to_string()),"complete":Some(n)==value.len(),"scope":"later_exact_cursor_hydration"},"snippet":{"state":"unavailable","reason":"native_route_has_no_snippet_output"},"origin":{"state":if origins.len()==1{"exact"}else{"choices"},"targets":origins,"scope":"later_policy_and_exact_cursor_read","all_equal_body_contributors":"not_inferred"}});
-            let size = serde_json::to_vec(&item).map_err(|_| "storage")?.len() + 1;
+            let size = serde_json::to_vec(&item)
+                .map_err(|_| crate::failure::Failure::read("storage"))?
+                .len()
+                + 1;
             if bytes + size > RESPONSE {
                 partial = true;
                 break;
@@ -448,6 +500,7 @@ impl Reader {
         Self::lexical_bounded(
             json!({"status":if partial{"partial"}else{"complete"},"items":items,"request":query,"admission":admission,"metadata":metadata,"query_context":{"route":"bm25f","engine_scope":self.session.engine_scope,"read_started_epoch_ms":started.to_string(),"read_ended_epoch_ms":ended.to_string(),"snapshot":"native_bm25f_no_snapshot_carrier","original_payload":"not_supplied","projection_cursor":null},"context":Self::finished(context),"scope":{"score_family":"native_bm25f","score_direction":"higher_better","native_returned":native_count,"returned":items.len(),"withheld":withheld,"rank_gaps":"original_native_ranks_preserved","limit":query.limit,"native_limit":null,"output_limit":"inspector_truncation_after_native_ranking","own_node_validity":"not_filtered_by_native_bm25f","eligibility":"native_active_current_and_dependency_source_eligibility","query_interpretation":"native_tokenizer_OR_terms","weights":{"kind":1,"body":1,"status":1},"b":"0.75","k1":"1.2","policy":self.session.policy,"response_byte_cap":RESPONSE,"partial":partial,"absence":"not_proven_by_bounded_or_policy_filtered_results"}}),
         )
+        .map_err(crate::failure::Failure::read)
     }
 }
 

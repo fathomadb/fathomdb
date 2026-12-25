@@ -64,3 +64,33 @@ test('read-only posture and WAL health formatters handle absent, empty, active, 
  assert.equal(warn.warning,true);
  assert.match(warn.warningText,/WAL|checkpoint|Litestream/i);
 });
+
+test('telemetry and predicate draft helpers format counters, histograms, and validate JSON drafts',()=>{
+ assert.equal(typeof presentation.formatMetricsCounter,'function','formatMetricsCounter must be exported');
+ assert.equal(typeof presentation.formatHistogramSummary,'function','formatHistogramSummary must be exported');
+ assert.equal(typeof presentation.parsePredicateDraft,'function','parsePredicateDraft must be exported');
+
+ assert.equal(presentation.formatMetricsCounter(0),'0');
+ assert.equal(presentation.formatMetricsCounter(42),'42');
+ assert.equal(presentation.formatMetricsCounter(null),'Redacted (scoped session — D01)');
+ assert.equal(presentation.formatMetricsCounter(undefined),'unavailable');
+
+ assert.equal(
+  presentation.formatHistogramSummary({count:0,sum_us:0,max_us:0,p50_us:null,p95_us:null,p99_us:null}),
+  'count 0 · no samples',
+ );
+ assert.equal(
+  presentation.formatHistogramSummary({count:5,sum_us:200,max_us:120,p50_us:64,p95_us:128,p99_us:128}),
+  'count 5 · max 120 us · p50 <= 64 us · p95 <= 128 us · p99 <= 128 us',
+ );
+
+ assert.deepEqual(presentation.parsePredicateDraft(''),{ok:true,value:[]});
+ assert.deepEqual(presentation.parsePredicateDraft('   '),{ok:true,value:[]});
+ assert.deepEqual(
+  presentation.parsePredicateDraft('[{"key":"tier","op":"eq","value":"gold"}]'),
+  {ok:true,value:[{key:'tier',op:'eq',value:'gold'}]},
+ );
+ assert.equal(presentation.parsePredicateDraft('{not-json').ok,false);
+ assert.equal(presentation.parsePredicateDraft('{"key":"tier","op":"eq","value":"gold"}').ok,false);
+ assert.equal(presentation.parsePredicateDraft('["not-an-object"]').ok,false);
+});

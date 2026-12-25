@@ -371,22 +371,41 @@ test("subscriber bounded queue drops cleanly and increments droppedEvents when s
   await using engine = await Engine.open(freshDbPath());
   await engine.write([{ kind: "note", body: "seed", sourceId: "src:drop", logicalId: "l:drop" }]);
   let delivered = 0;
-  let blocked = false;
-  const pauseBuf = new Int32Array(new SharedArrayBuffer(4));
-  engine.attachSubscriber(() => {
-    if (!blocked) {
-      blocked = true;
-      Atomics.wait(pauseBuf, 0, 0, 500);
-    }
-    delivered += 1;
+  let resolveFirstDelivered: (() => void) | null = null;
+  const firstDelivered = new Promise<void>((resolve) => {
+    resolveFirstDelivered = resolve;
   });
-  // Flood >= 3,500 concurrent searches (>= 7,000 events > 1.7x 4096 capacity) while the first
-  // callback synchronously blocks JS delivery on the event loop without deadlocking Tokio.
+  const pauseBuf = new Int32Array(new SharedArrayBuffer(4));
+  const stallDeadlineMs = Date.now() + 2_000;
+  engine.attachSubscriber((record) => {
+    delivered += 1;
+    resolveFirstDelivered?.();
+    resolveFirstDelivered = null;
+    if (Number(record.droppedRecordsTotal) === 0 && Date.now() < stallDeadlineMs) {
+      Atomics.wait(pauseBuf, 0, 0, 50);
+    }
+  });
+  // Flood >= 3,500 concurrent searches (>= 7,000 events > 1.7x 4096 capacity) while bounded
+  // 50ms stalls (capped at 2s) hold the JS thread until droppedRecordsTotal > 0 is observed.
   const batch: Promise<unknown>[] = [];
   for (let i = 0; i < 3_500; i += 1) {
     batch.push(engine.search("seed"));
   }
   await Promise.all(batch);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      firstDelivered,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("timed out waiting for first subscriber delivery")),
+          5_000,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
   const snap = await engine.metricsSnapshot();
   assert.ok(delivered > 0, `expected delivered > 0, got ${delivered}`);
   assert.ok(snap.droppedEvents > 0, `expected droppedEvents > 0, got ${snap.droppedEvents}`);
@@ -412,6 +431,7 @@ test("histogramPercentileUpperUs matches Rust telemetry.rs across edges, live DB
   const rustSnap: HistogramSnapshot = { count: 3, sumUs: 1060, maxUs: 1000, buckets: rustBuckets };
   assert.equal(histogramPercentileUpperUs(rustSnap, 0), 32);
   assert.equal(histogramPercentileUpperUs(rustSnap, -0), 32);
+  assert.equal(histogramPercentileUpperUs(rustSnap, Number.MIN_VALUE), 32);
   assert.equal(histogramPercentileUpperUs(rustSnap, 0.5), 64);
   assert.equal(histogramPercentileUpperUs(rustSnap, 1), 1024);
 
@@ -457,13 +477,24 @@ test("histogramPercentileUpperUs matches Rust telemetry.rs across edges, live DB
   };
   assert.equal(histogramPercentileUpperUs(inconsistent, 1), 777);
 
-  // Malformed snapshots return null.
-  assert.equal(histogramPercentileUpperUs({ count: -1, sumUs: 0, maxUs: 0, buckets: [1, ...new Array<number>(23).fill(0)] }, 0.5), null);
-  assert.equal(histogramPercentileUpperUs({ count: Number.NaN, sumUs: 0, maxUs: 0, buckets: [1, ...new Array<number>(23).fill(0)] }, 0.5), null);
+  // Malformed snapshots return null (negative, non-integer, non-finite, bad length, non-array).
+  const validBuckets = [1, ...new Array<number>(23).fill(0)];
+  assert.equal(histogramPercentileUpperUs({ count: -1, sumUs: 0, maxUs: 0, buckets: validBuckets }, 0.5), null);
+  assert.equal(histogramPercentileUpperUs({ count: 1.5, sumUs: 0, maxUs: 0, buckets: validBuckets }, 0.5), null);
+  assert.equal(histogramPercentileUpperUs({ count: Number.NaN, sumUs: 0, maxUs: 0, buckets: validBuckets }, 0.5), null);
+  assert.equal(histogramPercentileUpperUs({ count: 1, sumUs: 10, maxUs: -1, buckets: validBuckets }, 0.5), null);
+  assert.equal(histogramPercentileUpperUs({ count: 1, sumUs: 10, maxUs: 1.5, buckets: validBuckets }, 0.5), null);
+  assert.equal(histogramPercentileUpperUs({ count: 1, sumUs: 10, maxUs: Number.NaN, buckets: validBuckets }, 0.5), null);
+  assert.equal(histogramPercentileUpperUs({ count: 1, sumUs: 10, maxUs: Number.POSITIVE_INFINITY, buckets: validBuckets }, 0.5), null);
   assert.equal(histogramPercentileUpperUs({ count: 1, sumUs: 10, maxUs: 10, buckets: [1, ...new Array<number>(22).fill(0)] }, 0.5), null);
   assert.equal(histogramPercentileUpperUs({ count: 1, sumUs: 10, maxUs: 10, buckets: [1, ...new Array<number>(24).fill(0)] }, 0.5), null);
   assert.equal(histogramPercentileUpperUs({ count: 1, sumUs: 10, maxUs: 10, buckets: [-1, 2, ...new Array<number>(22).fill(0)] }, 0.5), null);
+  assert.equal(histogramPercentileUpperUs({ count: 1, sumUs: 10, maxUs: 10, buckets: [1.5, ...new Array<number>(23).fill(0)] }, 0.5), null);
   assert.equal(histogramPercentileUpperUs({ count: 1, sumUs: 10, maxUs: 10, buckets: [Number.POSITIVE_INFINITY, ...new Array<number>(23).fill(0)] }, 0.5), null);
+  assert.equal(
+    histogramPercentileUpperUs({ count: 1, sumUs: 10, maxUs: 10, buckets: "0".repeat(24) as unknown as number[] }, 0.5),
+    null,
+  );
 
   // Live real-DB snapshot monotonicity and bounds.
   await using engine = await Engine.open(freshDbPath(), { useDefaultEmbedder: false });

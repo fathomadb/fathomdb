@@ -2295,27 +2295,40 @@ class HistogramSnapshot:
         """Return the exclusive upper bound in microseconds for quantile ``p`` in ``0.0..=1.0``.
 
         Matches Rust ``fathomdb_engine::telemetry::HistogramSnapshot::percentile_upper_us``.
-        Returns ``None`` when ``count <= 0``, ``buckets`` is malformed (not 24 non-negative
-        counts), or ``p`` is a ``bool``, non-finite, or outside ``0.0..=1.0``.
-        For the overflow bucket (index ``23``), returns ``max(max_us, 134_217_728)``.
+        Returns ``None`` when ``count <= 0``, the snapshot fields are malformed (non-``int``
+        or negative ``count`` / ``max_us`` / bucket counts, ``bool`` values, or ``buckets``
+        length != 24), or ``p`` is not a finite ``int``/``float`` (excluding ``bool``) in
+        ``0.0..=1.0``. For the overflow bucket (index ``23``), returns
+        ``max(max_us, 134_217_728)``.
         """
         if (
-            self.count <= 0
+            isinstance(self.count, bool)
+            or not isinstance(self.count, int)
+            or self.count <= 0
+            or isinstance(self.max_us, bool)
+            or not isinstance(self.max_us, int)
+            or self.max_us < 0
+            or isinstance(self.buckets, (bytes, bytearray))
             or isinstance(p, bool)
-            or len(self.buckets) != _LATENCY_HISTOGRAM_BUCKETS
+            or not isinstance(p, (int, float))
         ):
             return None
         try:
+            buckets = self.buckets
+            if len(buckets) != _LATENCY_HISTOGRAM_BUCKETS:
+                return None
             pf = float(p)
-        except OverflowError:
+            count_f = float(self.count)
+        except (OverflowError, TypeError):
             return None
-        if not math.isfinite(pf) or pf < 0.0 or pf > 1.0:
+        if not math.isfinite(pf) or pf < 0.0 or pf > 1.0 or not math.isfinite(count_f):
             return None
-        if any(b < 0 for b in self.buckets):
-            return None
-        target = 1 if pf <= 0.0 else min(max(math.ceil(pf * float(self.count)), 1), self.count)
+        for b in buckets:
+            if isinstance(b, bool) or not isinstance(b, int) or b < 0:
+                return None
+        target = 1 if pf <= 0.0 else min(max(math.ceil(pf * count_f), 1), self.count)
         cumulative = 0
-        for idx, bucket_count in enumerate(self.buckets):
+        for idx, bucket_count in enumerate(buckets):
             cumulative += bucket_count
             if cumulative >= target:
                 if idx == _LATENCY_HISTOGRAM_BUCKETS - 1:

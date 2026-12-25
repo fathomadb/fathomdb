@@ -297,6 +297,23 @@ async function verify0839WriteValidation(engine, WriteValidationError) {
       error.category === "caller" &&
       error.isRetryable() === false,
   );
+  const sentinel = "SMOKE_ZERO_ECHO_SENTINEL_72";
+  await assert.rejects(
+    () =>
+      engine.write([
+        {
+          kind: "doc",
+          body: sentinel,
+          sourceId: "smoke:npm-package",
+          logicalId: `${sentinel}\x1ebad`,
+        },
+      ]),
+    (error) =>
+      error instanceof WriteValidationError &&
+      error.field === "logical_id" &&
+      error.reason === "contains_record_separator" &&
+      !error.message.includes(sentinel),
+  );
 }
 
 async function verify0839F3AndGraph(engine, graph, seed) {
@@ -378,6 +395,7 @@ async function verify0839F3AndGraph(engine, graph, seed) {
   let cursor;
   let nbrPages = 0;
   while (true) {
+    assert.ok(nbrPages < 10, "graph.neighbors pagination exceeded safety bound (10 pages)");
     const page = await graph.neighbors(
       engine,
       rootId,
@@ -401,6 +419,7 @@ async function verify0839F3AndGraph(engine, graph, seed) {
   }
   assert.equal(nbrPages, 2, "55 neighbors at limit=50 must take 2 pages");
   assert.equal(nbrIds.length, neighborCount);
+  assert.equal(new Set(nbrIds).size, neighborCount);
 
   const makeExpandReq = (expandCursor) => ({
     schemaVersion: 1,
@@ -434,7 +453,9 @@ async function verify0839F3AndGraph(engine, graph, seed) {
   assert.equal(page2.complete, true);
   assert.equal(page2.truncationReason, null);
   assert.equal(page2.nextCursor, null);
-  assert.equal(page1.targets.length + page2.targets.length, neighborCount);
+  const expandIds = [...page1.targets, ...page2.targets].map((target) => target.logicalId);
+  assert.equal(expandIds.length, neighborCount);
+  assert.equal(new Set(expandIds).size, neighborCount);
 }
 
 async function main() {
@@ -483,7 +504,8 @@ async function main() {
       const writeMetrics = await engine.metricsSnapshot();
       assert.equal(writeMetrics.writeCommit.buckets.length, 24);
       assert.equal(writeMetrics.storageGaugesAvailable, true);
-      assert.equal(typeof histogramPercentileUpperUs(writeMetrics.writeCommit, 0.5), "number");
+      const p50 = histogramPercentileUpperUs(writeMetrics.writeCommit, 0.5);
+      assert.ok(typeof p50 === "number" && Number.isFinite(p50) && p50 >= 32, `expected finite p50 >= 32, got ${p50}`);
       assert.equal(histogramPercentileUpperUs(writeMetrics.writeCommit, Number.NaN), null);
     }
     if (phase === "reopen") {
@@ -493,6 +515,7 @@ async function main() {
         assert.equal((await read.get(ro, "source"))?.body, sourceBody);
         const roCat = await read.catalog(ro);
         assert.equal(roCat.dbSchemaVersion, 41);
+        assert.equal(roCat.exact, true);
         assert.equal(roCat.namespaceCounts.nodes, cat.namespaceCounts.nodes);
       } finally {
         await ro.close();

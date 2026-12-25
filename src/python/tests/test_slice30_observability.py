@@ -400,12 +400,18 @@ def test_histogram_snapshot_percentile_upper_us_parity_and_edges(tmp_path: Path)
     assert rust_snap.percentile_upper_us(0.5) == 64
     assert rust_snap.percentile_upper_us(1.0) == 1024
 
-    # Out-of-range, non-finite, bool, and huge int p values return None.
+    # Tiny positive subnormal p=5e-324 clamps to target=1 (matches Rust).
+    assert rust_snap.percentile_upper_us(5e-324) == 32
+
+    # Out-of-range, non-finite, bool, string/bytes, and huge int p values return None.
     for bad_p in (-0.1, -0.0001, 1.0001, 1.1, 50.0, 100.0, float("nan"), float("inf"), float("-inf")):
         assert rust_snap.percentile_upper_us(bad_p) is None
     assert rust_snap.percentile_upper_us(True) is None
     assert rust_snap.percentile_upper_us(False) is None
     assert rust_snap.percentile_upper_us(10**400) is None
+    bad_p_any: Any
+    for bad_p_any in ("0.5", b"0.5", bytearray(b"0.5"), None):
+        assert rust_snap.percentile_upper_us(bad_p_any) is None
 
     # Exact bucket boundaries 0..=22.
     for idx in range(23):
@@ -444,11 +450,25 @@ def test_histogram_snapshot_percentile_upper_us_parity_and_edges(tmp_path: Path)
     max_snap = HistogramSnapshot(count=u64_max, sum_us=u64_max, max_us=u64_max, buckets=(0,) * 23 + (u64_max,))
     assert max_snap.percentile_upper_us(1.0) == u64_max
 
-    # Malformed snapshots return None.
-    assert HistogramSnapshot(count=-1, sum_us=0, max_us=0, buckets=(1,) + (0,) * 23).percentile_upper_us(0.5) is None
+    # Malformed snapshots return None (negative, overflow, float/nan/inf, bool, bytes, bad length).
+    valid_b = (1,) + (0,) * 23
+    assert HistogramSnapshot(count=-1, sum_us=0, max_us=0, buckets=valid_b).percentile_upper_us(0.5) is None
+    assert HistogramSnapshot(count=10**400, sum_us=10, max_us=10, buckets=valid_b).percentile_upper_us(0.5) is None
     assert HistogramSnapshot(count=1, sum_us=10, max_us=10, buckets=(1,) + (0,) * 22).percentile_upper_us(0.5) is None
     assert HistogramSnapshot(count=1, sum_us=10, max_us=10, buckets=(1,) + (0,) * 24).percentile_upper_us(0.5) is None
     assert HistogramSnapshot(count=1, sum_us=10, max_us=10, buckets=(-1, 2) + (0,) * 22).percentile_upper_us(0.5) is None
+    assert HistogramSnapshot(count=1, sum_us=10, max_us=-1, buckets=valid_b).percentile_upper_us(0.5) is None
+    bad_any: Any
+    for bad_any in (float("nan"), float("inf"), float("-inf"), True, 1.5):
+        assert HistogramSnapshot(count=bad_any, sum_us=10, max_us=10, buckets=valid_b).percentile_upper_us(0.5) is None
+        assert HistogramSnapshot(count=1, sum_us=10, max_us=bad_any, buckets=valid_b).percentile_upper_us(0.5) is None
+        assert (
+            HistogramSnapshot(count=1, sum_us=10, max_us=10, buckets=(bad_any,) + (0,) * 23).percentile_upper_us(0.5)
+            is None
+        )
+    for bad_buckets in (bytes(24), bytearray(24)):
+        bad_b_any: Any = bad_buckets
+        assert HistogramSnapshot(count=1, sum_us=10, max_us=10, buckets=bad_b_any).percentile_upper_us(0.5) is None
 
     # Live real-DB snapshot monotonicity and bounds.
     db = str(tmp_path / "hist-live.sqlite")

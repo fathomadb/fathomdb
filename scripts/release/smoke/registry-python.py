@@ -127,7 +127,29 @@ def _verify_0839_write_validation(engine) -> None:
                 f"unexpected WriteValidationError category={exc.category!r} retryable={exc.is_retryable()!r}"
             ) from exc
     else:
-        raise AssertionError("empty write batch must fail with static zero-echo WriteValidationError")
+        raise AssertionError("empty write batch must fail with static WriteValidationError")
+
+    sentinel = "SMOKE_ZERO_ECHO_SENTINEL_72"
+    try:
+        engine.write(
+            [
+                {
+                    "kind": "doc",
+                    "body": sentinel,
+                    "source_id": "smoke:pypi-wheel",
+                    "logical_id": f"{sentinel}\x1ebad",
+                }
+            ]
+        )
+    except WriteValidationError as exc:
+        if exc.field != "logical_id" or exc.reason != "contains_record_separator":
+            raise AssertionError(
+                f"unexpected sentinel WriteValidationError metadata: field={exc.field!r} reason={exc.reason!r}"
+            ) from exc
+        if sentinel in str(exc):
+            raise AssertionError("WriteValidationError echoed caller sentinel value") from exc
+    else:
+        raise AssertionError("record-separator logical_id must fail with zero-echo WriteValidationError")
 
 
 def _verify_0839_f3_and_graph(engine, seed: bool) -> None:
@@ -229,6 +251,8 @@ def _verify_0839_f3_and_graph(engine, seed: bool) -> None:
     cursor: str | None = None
     nbr_pages = 0
     while True:
+        if nbr_pages >= 10:
+            raise AssertionError("graph.neighbors pagination exceeded safety bound (10 pages)")
         page = graph.neighbors(engine, root_id, 1, "outgoing", limit=50, cursor=cursor)
         nbr_pages += 1
         nbr_ids.extend(n.logical_id for n in page.nodes)
@@ -241,8 +265,10 @@ def _verify_0839_f3_and_graph(engine, seed: bool) -> None:
         if not isinstance(page.next_cursor, str) or not page.next_cursor.startswith("fdbgc1."):
             raise AssertionError(f"expected fdbgc1. next_cursor, got {page.next_cursor!r}")
         cursor = page.next_cursor
-    if nbr_pages != 2 or len(nbr_ids) != neighbor_count:
-        raise AssertionError(f"expected 2 neighbor pages / {neighbor_count} ids, got {nbr_pages} / {len(nbr_ids)}")
+    if nbr_pages != 2 or len(nbr_ids) != neighbor_count or len(set(nbr_ids)) != neighbor_count:
+        raise AssertionError(
+            f"expected 2 neighbor pages / {neighbor_count} distinct ids, got {nbr_pages} / {len(nbr_ids)} ({len(set(nbr_ids))} distinct)"
+        )
 
     def _expand_req(expand_cursor: str | None = None):
         return GraphExpandRequestV1(
@@ -275,9 +301,10 @@ def _verify_0839_f3_and_graph(engine, seed: bool) -> None:
     page2 = graph.expand(engine, _expand_req(page1.next_cursor))
     if page2.schema_version != 2 or page2.complete is not True or page2.truncation_reason is not None or page2.next_cursor is not None:
         raise AssertionError(f"unexpected graph.expand page2: {page2}")
-    if len(page1.targets) + len(page2.targets) != neighbor_count:
+    expand_ids = [t.logical_id for t in page1.targets] + [t.logical_id for t in page2.targets]
+    if len(expand_ids) != neighbor_count or len(set(expand_ids)) != neighbor_count:
         raise AssertionError(
-            f"expected {neighbor_count} expanded targets, got {len(page1.targets) + len(page2.targets)}"
+            f"expected {neighbor_count} distinct expanded targets, got {len(expand_ids)} ({len(set(expand_ids))} distinct)"
         )
 
 
@@ -331,8 +358,11 @@ def main() -> None:
             write_metrics = engine.metrics_snapshot()
             if len(write_metrics.write_commit.buckets) != 24 or write_metrics.storage_gauges_available is not True:
                 raise AssertionError(f"unexpected write metrics_snapshot: {write_metrics}")
-            if not isinstance(write_metrics.write_commit.percentile_upper_us(0.5), int):
-                raise AssertionError("expected int write_commit.percentile_upper_us(0.5) after writes")
+            p50 = write_metrics.write_commit.percentile_upper_us(0.5)
+            if type(p50) is not int or p50 < 32:
+                raise AssertionError(
+                    f"expected int write_commit.percentile_upper_us(0.5) >= 32 after writes, got {p50!r}"
+                )
             if write_metrics.write_commit.percentile_upper_us(float("nan")) is not None:
                 raise AssertionError("expected None for percentile_upper_us(nan)")
         if phase == "reopen":
@@ -344,7 +374,11 @@ def main() -> None:
                 if ro_found is None or ro_found.body != body:
                     raise AssertionError("open_readonly handle missing persisted record")
                 ro_cat = read.catalog(ro)
-                if ro_cat.db_schema_version != 41 or ro_cat.namespace_counts.nodes != cat.namespace_counts.nodes:
+                if (
+                    ro_cat.db_schema_version != 41
+                    or ro_cat.exact is not True
+                    or ro_cat.namespace_counts.nodes != cat.namespace_counts.nodes
+                ):
                     raise AssertionError(f"open_readonly catalog mismatch: ro={ro_cat} rw={cat}")
             finally:
                 ro.close()

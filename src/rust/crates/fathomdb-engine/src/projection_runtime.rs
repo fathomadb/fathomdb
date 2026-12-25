@@ -340,7 +340,7 @@ pub(crate) struct ProjectionRuntimeShared {
     pub(crate) retry_delays_ms: Mutex<Vec<u64>>,
     pub(crate) embed_dispatch: Arc<EmbedDispatcher>,
     pub(crate) cpu_pacing: CpuBatchPacingConfig,
-    pub(crate) token_lengths_fn: Option<TokenLengthFn>,
+    pub(crate) token_lengths_fn: Mutex<Option<TokenLengthFn>>,
     /// EU-5b — streaming mean accumulator for the per-workspace mean
     /// pinning lifecycle (`dev/design/embedder.md` §0.3). `Some(_)` iff
     /// the identity is MC-required AND no mean has been pinned yet on
@@ -544,7 +544,7 @@ impl ProjectionRuntime {
             has_embedder,
             embed_dispatch,
             cpu_pacing: CpuBatchPacingConfig::disabled(),
-            token_lengths_fn: None,
+            token_lengths_fn: Mutex::new(None),
             embedder_identity,
             subscribers,
             counters,
@@ -711,7 +711,7 @@ impl ProjectionRuntime {
             has_embedder: embedder.is_some(),
             embed_dispatch,
             cpu_pacing,
-            token_lengths_fn,
+            token_lengths_fn: Mutex::new(token_lengths_fn),
             embedder_identity,
             subscribers,
             counters,
@@ -1226,6 +1226,25 @@ impl ProjectionRuntime {
                 let _ = handle.join();
             }
         }
+        // Release any retained tokenizer closure outside the lock after all workers join
+        // so `Engine::close(&self)` retains zero references to the embedder handle.
+        let dropped_tok_fn = self
+            .shared
+            .token_lengths_fn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        drop(dropped_tok_fn);
+    }
+}
+
+impl ProjectionRuntimeShared {
+    pub(crate) fn token_lengths_fn(&self) -> Option<TokenLengthFn> {
+        self.token_lengths_fn.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    pub(crate) fn has_token_lengths_fn(&self) -> bool {
+        self.token_lengths_fn.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_some()
     }
 }
 

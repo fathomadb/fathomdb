@@ -315,6 +315,7 @@ fn env_snapshot() -> Value {
         "FATHOMDB_PROJECTION_MAX_ACTIVE",
         "FATHOMDB_PROJECTION_MAX_CONSECUTIVE_FG",
         "RAYON_NUM_THREADS",
+        "CANDLE_NUM_THREADS",
         "S53_SCHED_THREADS",
         "S53_POOL_SIZE",
     ];
@@ -809,6 +810,7 @@ fn cmd_exact_10k_equiv(base_db: PathBuf, cand_db: PathBuf, require_mean_vec_byte
 
     let mut rows_l2_gt_0 = 0u64;
     let mut rows_to_bits_mismatch = 0u64;
+    let mut non_finite_count = 0u64;
     let mut max_l2 = 0.0_f64;
     let mut max_abs = 0.0_f32;
     let mut uncentered_flips = 0u64;
@@ -821,6 +823,11 @@ fn cmd_exact_10k_equiv(base_db: PathBuf, cand_db: PathBuf, require_mean_vec_byte
         let mut sq_sum = 0.0_f64;
         let mut row_bits_diff = false;
         for (dim, (&x, &y)) in bv.iter().zip(cv.iter()).enumerate() {
+            if !x.is_finite() || !y.is_finite() {
+                non_finite_count += 1;
+                row_bits_diff = true;
+                continue;
+            }
             if x.to_bits() != y.to_bits() {
                 row_bits_diff = true;
             }
@@ -860,7 +867,9 @@ fn cmd_exact_10k_equiv(base_db: PathBuf, cand_db: PathBuf, require_mean_vec_byte
 
     let dim = base_vecs[0].1.len();
     let total_elements = (base_vecs.len() * dim) as u64;
-    let passed = rows_l2_gt_0 == 0
+    let passed = shared_ref_mean.is_some()
+        && non_finite_count == 0
+        && rows_l2_gt_0 == 0
         && rows_to_bits_mismatch == 0
         && max_l2 == 0.0
         && uncentered_flips == 0
@@ -877,6 +886,7 @@ fn cmd_exact_10k_equiv(base_db: PathBuf, cand_db: PathBuf, require_mean_vec_byte
             "n_rows": base_vecs.len(),
             "dimension": dim,
             "total_elements": total_elements,
+            "non_finite_count": non_finite_count,
             "rows_l2_gt_0": rows_l2_gt_0,
             "rows_to_bits_mismatch": rows_to_bits_mismatch,
             "max_l2": max_l2,

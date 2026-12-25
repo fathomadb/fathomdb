@@ -15,6 +15,50 @@ use fathomdb_engine::{
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
+struct EnvRestoreGuard {
+    saved: Vec<(&'static str, Option<String>)>,
+}
+
+impl EnvRestoreGuard {
+    fn set(pairs: &[(&'static str, Option<&str>)]) -> Self {
+        let mut saved = Vec::with_capacity(pairs.len());
+        for &(k, v) in pairs {
+            saved.push((k, std::env::var(k).ok()));
+            match v {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
+        Self { saved }
+    }
+}
+
+impl Drop for EnvRestoreGuard {
+    fn drop(&mut self) {
+        for (k, prev) in self.saved.iter().rev() {
+            match prev {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn fathomdb_cpu_thread_count() -> usize {
+    let Ok(entries) = std::fs::read_dir("/proc/self/task") else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            std::fs::read_to_string(entry.path().join("comm"))
+                .map(|name| name.trim().starts_with("fathomdb-cpu-"))
+                .unwrap_or(false)
+        })
+        .count()
+}
+
 fn dense_spec(kind: &str) -> ProjectionSpec {
     ProjectionSpec {
         name: "dense".to_string(),
@@ -218,4 +262,80 @@ fn concurrent_sync_full_writes_succeed_during_active_paced_projection() {
     let engine = Arc::try_unwrap(engine).expect("sole engine owner");
     engine.close().expect("close engine");
     std::env::remove_var("FATHOMDB_CPU_PACING");
+}
+
+#[test]
+fn engine_close_tears_down_cpu_pool_while_handle_retained() {
+    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    for (label, pacing_env) in [("default_off", None), ("paced_on", Some("1"))] {
+        let _restore = EnvRestoreGuard::set(&[
+            ("FATHOMDB_EMBED_DEVICE", Some("cpu")),
+            ("CUDA_VISIBLE_DEVICES", Some("")),
+            ("FATHOMDB_CPU_PACING", pacing_env),
+        ]);
+
+        #[cfg(target_os = "linux")]
+        let (threads_before, cpu_threads_before) = {
+            // Wait briefly for any prior test's OS threads to exit cleanly.
+            let settle = Instant::now() + Duration::from_secs(2);
+            while fathomdb_cpu_thread_count() > 0 && Instant::now() < settle {
+                thread::sleep(Duration::from_millis(20));
+            }
+            (current_thread_count(), fathomdb_cpu_thread_count())
+        };
+
+        let db_path = dir.path().join(format!("close_retained_{label}.sqlite"));
+        let mut cfg = EngineConfig::default();
+        cfg.scheduler_runtime_threads = Some(1);
+        let opened = Engine::open_with_choice_and_config(&db_path, EmbedderChoice::Default, cfg)
+            .unwrap_or_else(|e| panic!("open {label} engine: {e:?}"));
+        opened.engine.configure_projections(&[dense_spec("doc")], &[]).expect("configure");
+        opened
+            .engine
+            .write(&make_writes(
+                "doc",
+                &[
+                    "retained handle close regression alpha".to_string(),
+                    "retained handle close regression bravo".to_string(),
+                ],
+            ))
+            .expect("write");
+        opened.engine.drain(120_000).expect("drain");
+
+        #[cfg(target_os = "linux")]
+        assert!(
+            fathomdb_cpu_thread_count() >= 1,
+            "{label}: expected private fathomdb-cpu-* threads while engine open"
+        );
+
+        // Close the engine while keeping `opened` ALIVE on the stack!
+        opened.engine.close().expect("close engine");
+
+        #[cfg(target_os = "linux")]
+        {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let mut observed_threads = current_thread_count();
+            let mut observed_cpu_threads = fathomdb_cpu_thread_count();
+            while (observed_cpu_threads > 0 || observed_threads > threads_before)
+                && Instant::now() < deadline
+            {
+                thread::sleep(Duration::from_millis(20));
+                observed_threads = current_thread_count();
+                observed_cpu_threads = fathomdb_cpu_thread_count();
+            }
+            assert_eq!(
+                observed_cpu_threads, 0,
+                "{label}: Engine::close(&self) must drop CandleBgeEmbedder & fathomdb-cpu-* threads BEFORE drop(opened) (before={cpu_threads_before}, after={observed_cpu_threads})"
+            );
+            assert!(
+                observed_threads <= threads_before,
+                "{label}: total Threads: must return to baseline after Engine::close(&self) before drop(opened) (before={threads_before}, after={observed_threads})"
+            );
+        }
+
+        // Drop `opened` only AFTER asserting close-time thread teardown above.
+        drop(opened);
+    }
 }

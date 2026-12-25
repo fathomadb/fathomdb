@@ -326,6 +326,22 @@ fn s53_mcp_stdio_orient_expand_search_actuate_and_scoped_readonly() {
     assert_eq!(orient["not_in_this_release"], json!(["verdict"]));
     assert_eq!(orient["kinds"]["status"], "available");
     assert_eq!(orient["kinds"]["exact"], true);
+    let kind_counts: BTreeMap<String, u64> = orient["kinds"]["items"]
+        .as_array()
+        .expect("rw kinds.items array")
+        .iter()
+        .map(|row| {
+            (
+                row["kind"].as_str().expect("kind name").to_string(),
+                row["count"].as_u64().expect("kind count"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        kind_counts,
+        BTreeMap::from([("doc".to_string(), 55), ("hub".to_string(), 1)]),
+        "rw orient kinds.items must match exact seeded counts: {orient}"
+    );
     assert_eq!(orient["counts"]["status"], "available");
     assert_eq!(orient["counts"]["exact"], true);
     assert_eq!(orient["counts"]["nodes"], 56);
@@ -365,7 +381,13 @@ fn s53_mcp_stdio_orient_expand_search_actuate_and_scoped_readonly() {
     assert_eq!(p2["complete"], false);
     assert_eq!(p2["truncation_reason"], "result_limit");
     let c2 = p2["next_cursor"].as_str().expect("p2 next_cursor").to_string();
-    assert!(c2.starts_with(&prefix) && !c2.contains("fdbgc1."));
+    assert!(
+        c2.starts_with(&prefix)
+            && c2.len() == prefix.len() + 16
+            && c2[prefix.len()..].bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && !c2.contains("fdbgc1."),
+        "opaque g<epoch>-<16hex> handle required for page 2: {c2}"
+    );
     for t in p2["targets"].as_array().unwrap() {
         assert!(seen.insert(t["ref"].as_str().unwrap().to_string()), "duplicate in p2");
     }
@@ -462,15 +484,54 @@ fn s53_mcp_stdio_orient_expand_search_actuate_and_scoped_readonly() {
 }
 
 #[cfg(feature = "default-embedder")]
+static MCP_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(feature = "default-embedder")]
+struct EnvRestoreGuard {
+    saved: Vec<(&'static str, Option<String>)>,
+}
+
+#[cfg(feature = "default-embedder")]
+impl EnvRestoreGuard {
+    fn set(pairs: &[(&'static str, Option<&str>)]) -> Self {
+        let mut saved = Vec::with_capacity(pairs.len());
+        for &(k, v) in pairs {
+            saved.push((k, std::env::var(k).ok()));
+            match v {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
+        Self { saved }
+    }
+}
+
+#[cfg(feature = "default-embedder")]
+impl Drop for EnvRestoreGuard {
+    fn drop(&mut self) {
+        for (k, prev) in self.saved.iter().rev() {
+            match prev {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
+    }
+}
+
+#[cfg(feature = "default-embedder")]
 #[test]
 fn s53_mcp_stdio_live_bge_hybrid_search_under_cpu_pacing() {
     use fathomdb_sdk::{ProjectionRole, ProjectionSpec, ProjectionVector, PropertyEntityClass};
 
+    let _env_lock = MCP_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _env_restore = EnvRestoreGuard::set(&[
+        ("FATHOMDB_EMBED_DEVICE", Some("cpu")),
+        ("CUDA_VISIBLE_DEVICES", Some("")),
+        ("FATHOMDB_CPU_PACING", Some("1")),
+    ]);
+
     let fixture = Fixture::new();
     let db_path = fixture.path("bge_hybrid.sqlite");
-    std::env::set_var("FATHOMDB_EMBED_DEVICE", "cpu");
-    std::env::set_var("CUDA_VISIBLE_DEVICES", "");
-    std::env::set_var("FATHOMDB_CPU_PACING", "1");
 
     let engine = Engine::open(&db_path, OpenOptions::default().with_default_embedder(true))
         .expect("open default-embedder SDK store");

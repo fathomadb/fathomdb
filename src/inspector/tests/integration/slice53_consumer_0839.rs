@@ -192,11 +192,55 @@ fn s53_inspector_0839_hub_truncation_write_validation_and_zero_mutation() {
         "read-only Inspector attach/graph_serving must not mutate DB bytes"
     );
     // SQLite WAL-mode readonly opens may materialize a 0-byte -wal / -shm sidecar;
-    // verify zero WAL bytes were written.
+    // verify zero WAL bytes were written, and a second read-only open leaves DB/-wal/-shm
+    // SHA-256 identical.
     let mut wal_os = db_path.as_os_str().to_os_string();
     wal_os.push("-wal");
     if let Ok(meta) = fs::metadata(PathBuf::from(wal_os)) {
         assert_eq!(meta.len(), 0, "read-only Inspector attach must write zero WAL bytes");
+    }
+    let reader2 =
+        Reader::new(Session::attach(&db_path, Policy::default()).expect("re-attach inspector"));
+    reader2.session.close().expect("close second inspector session");
+    let after_second = snapshot_db(&db_path);
+    assert_eq!(
+        after, after_second,
+        "repeated read-only Inspector attach must leave DB/-wal/-shm SHA-256 identical"
+    );
+}
+
+#[cfg(feature = "cached-cpu")]
+static INSPECTOR_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(feature = "cached-cpu")]
+struct EnvRestoreGuard {
+    saved: Vec<(&'static str, Option<String>)>,
+}
+
+#[cfg(feature = "cached-cpu")]
+impl EnvRestoreGuard {
+    fn set(pairs: &[(&'static str, Option<&str>)]) -> Self {
+        let mut saved = Vec::with_capacity(pairs.len());
+        for &(k, v) in pairs {
+            saved.push((k, std::env::var(k).ok()));
+            match v {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
+        Self { saved }
+    }
+}
+
+#[cfg(feature = "cached-cpu")]
+impl Drop for EnvRestoreGuard {
+    fn drop(&mut self) {
+        for (k, prev) in self.saved.iter().rev() {
+            match prev {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
     }
 }
 
@@ -207,15 +251,18 @@ fn s53_inspector_cached_cpu_inspects_paced_bge_vectors_without_mutation() {
         EngineConfig, ProjectionRole, ProjectionSpec, ProjectionVector, PropertyEntityClass,
     };
 
+    let _env_lock = INSPECTOR_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _env_restore = EnvRestoreGuard::set(&[
+        ("FATHOMDB_EMBED_DEVICE", Some("cpu")),
+        ("CUDA_VISIBLE_DEVICES", Some("")),
+        ("FATHOMDB_CPU_PACING", Some("1")),
+        ("FATHOMDB_PROJECTION_MAX_BATCH", Some("8")),
+        ("FATHOMDB_PROJECTION_TOKEN_BUDGET", Some("256")),
+    ]);
+
     let _ = fathomdb_engine::configure_runtime(fathomdb_engine::RuntimeSqliteMode::Diagnostics);
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("s53_inspector_bge.sqlite");
-
-    std::env::set_var("FATHOMDB_EMBED_DEVICE", "cpu");
-    std::env::set_var("CUDA_VISIBLE_DEVICES", "");
-    std::env::set_var("FATHOMDB_CPU_PACING", "1");
-    std::env::set_var("FATHOMDB_PROJECTION_MAX_BATCH", "8");
-    std::env::set_var("FATHOMDB_PROJECTION_TOKEN_BUDGET", "256");
 
     let opened = Engine::open_with_choice_and_config(
         &db_path,
@@ -290,4 +337,12 @@ fn s53_inspector_cached_cpu_inspects_paced_bge_vectors_without_mutation() {
     if let Ok(meta) = fs::metadata(PathBuf::from(wal_os)) {
         assert_eq!(meta.len(), 0, "read-only Inspector vector inspect must write zero WAL bytes");
     }
+    let reader2 =
+        Reader::new(Session::attach(&db_path, Policy::default()).expect("re-attach inspector"));
+    reader2.session.close().expect("close second inspector session");
+    let after_second = snapshot_db(&db_path);
+    assert_eq!(
+        after, after_second,
+        "repeated read-only Inspector vector inspect must leave DB/-wal/-shm SHA-256 identical"
+    );
 }

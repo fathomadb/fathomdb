@@ -2013,8 +2013,17 @@ impl Engine {
                 device_resolution.effective_device,
                 fathomdb_embedder::EffectiveEmbedDevice::Cpu
             ) {
-                let tok_embedder = Arc::clone(&candle);
-                Some(Arc::new(move |inputs: &[&str]| tok_embedder.token_lengths_batch(inputs)))
+                // Capture a `Weak` reference so `token_lengths_fn` can never extend
+                // `CandleBgeEmbedder` (or its private CPU Rayon pool) past `Engine::close()`.
+                let tok_embedder = Arc::downgrade(&candle);
+                Some(Arc::new(move |inputs: &[&str]| {
+                    let Some(emb) = tok_embedder.upgrade() else {
+                        return Err(fathomdb_embedder_api::EmbedderError::Failed {
+                            message: "embedder closed before token_lengths_batch".to_string(),
+                        });
+                    };
+                    emb.token_lengths_batch(inputs)
+                }))
             } else {
                 None
             };
@@ -2391,6 +2400,7 @@ impl Engine {
             resolved_config.embedder_pool_size,
             token_lengths_fn.is_some(),
         );
+        let token_lengths_fn = if cpu_pacing.enabled { token_lengths_fn } else { None };
         let embed_dispatch = match EmbedDispatcher::new_with_pacing(
             runtime_embedder.clone(),
             resolved_config.embedder_pool_size,

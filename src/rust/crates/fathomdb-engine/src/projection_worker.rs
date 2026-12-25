@@ -701,8 +701,7 @@ fn run_projection_jobs_paced(
     let pacing = shared.cpu_pacing;
     let body_refs: Vec<&str> = jobs.iter().map(|job| job.body.as_str()).collect();
     let lengths = shared
-        .token_lengths_fn
-        .as_ref()
+        .token_lengths_fn()
         .and_then(|f| f(&body_refs).ok())
         .filter(|lens| lens.len() == jobs.len());
     let Some(token_lengths) = lengths else {
@@ -735,7 +734,12 @@ fn run_projection_jobs_paced(
 
         if group.len() == 1 {
             let idx = group[0];
-            pending_commit.push((idx, run_projection_job(shared, &jobs[idx])));
+            let outcome = run_projection_job(shared, &jobs[idx]);
+            let deferred = matches!(outcome, ProjectionOutcome::Deferred);
+            pending_commit.push((idx, outcome));
+            if deferred {
+                break 'groups;
+            }
         } else {
             let bodies: Vec<String> = group.iter().map(|&idx| jobs[idx].body.clone()).collect();
             let vectors = loop {
@@ -777,7 +781,12 @@ fn run_projection_jobs_paced(
                     Err(DispatchError::Panic(payload)) => std::panic::resume_unwind(payload),
                     _ => {
                         for &idx in &group {
-                            pending_commit.push((idx, run_projection_job(shared, &jobs[idx])));
+                            let outcome = run_projection_job(shared, &jobs[idx]);
+                            let deferred = matches!(outcome, ProjectionOutcome::Deferred);
+                            pending_commit.push((idx, outcome));
+                            if deferred {
+                                break 'groups;
+                            }
                         }
                         break None;
                     }
@@ -786,7 +795,12 @@ fn run_projection_jobs_paced(
             if let Some(vectors) = vectors {
                 if vectors.len() != group.len() {
                     for &idx in &group {
-                        pending_commit.push((idx, run_projection_job(shared, &jobs[idx])));
+                        let outcome = run_projection_job(shared, &jobs[idx]);
+                        let deferred = matches!(outcome, ProjectionOutcome::Deferred);
+                        pending_commit.push((idx, outcome));
+                        if deferred {
+                            break 'groups;
+                        }
                     }
                 } else {
                     for (&idx, projected) in group.iter().zip(vectors) {
@@ -837,7 +851,7 @@ fn run_projection_jobs(
     worker_idx: usize,
     uncommitted_indices: &mut Vec<usize>,
 ) -> rusqlite::Result<()> {
-    if shared.has_embedder && shared.cpu_pacing.enabled && shared.token_lengths_fn.is_some() {
+    if shared.has_embedder && shared.cpu_pacing.enabled && shared.has_token_lengths_fn() {
         return run_projection_jobs_paced(
             shared,
             connection,
@@ -1869,7 +1883,7 @@ mod s53_pacing_tests {
             retry_delays_ms: Mutex::new(vec![10]),
             embed_dispatch: dispatch,
             cpu_pacing: pacing,
-            token_lengths_fn,
+            token_lengths_fn: Mutex::new(token_lengths_fn),
             mean_accumulator: Mutex::new(None),
             pending_events: Mutex::new(Vec::new()),
             commit_gate: Mutex::new(()),
@@ -2204,6 +2218,6 @@ mod s53_pacing_tests {
         )
         .unwrap();
         assert!(!ro.engine.projection_runtime.shared.cpu_pacing.enabled);
-        assert!(ro.engine.projection_runtime.shared.token_lengths_fn.is_none());
+        assert!(!ro.engine.projection_runtime.shared.has_token_lengths_fn());
     }
 }

@@ -83,6 +83,6 @@ Executed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.39:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 68** (`INSPECTOR-0839-PARITY`) — Bring fathomdb-inspector up to 0.8.39 engine parity: 1F graph cursor/truncation_reason/next_cursor UI & edge/target predicates, lexical/serving F3 property_predicates & timings_ms/graph_frontier, read-only metrics op & telemetry UI panel under deny_dense_writes/Landlock/CSP, and inspector-browser-smoke CI tests
+**IMMEDIATE NEXT: Slice 72** (`SDK-MICRO-PARITY-SMOKE-AND-CHECKLIST`) — Add pure-language HistogramSnapshot.percentile_upper_us(p) in Python & TS, bring registry-python.py / registry-node.mjs / installed-graph-evidence.mts to 0.8.39 smoke parity with registry-sdk.rs, clear Slice 30 test tightenings, and sync cross-cutting-change-checklist.md counts
 
-**Remaining ladder:** 68 → 72 → 75 → 80.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->
+**Remaining ladder:** 72 → 75 → 80.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->

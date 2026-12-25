@@ -184,7 +184,7 @@ pub(crate) struct Query {
     pub(crate) scope: Option<String>,
     pub(crate) limit: usize,
 }
-fn engine_error(error: EngineError) -> &'static str {
+pub(crate) fn engine_error(error: EngineError) -> &'static str {
     match error {
         EngineError::InvalidFilter { .. } => "unsupported_constraint",
         EngineError::InvalidArgument { .. } | EngineError::WriteValidation { .. } => {

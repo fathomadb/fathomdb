@@ -150,6 +150,121 @@ pub(crate) const PROJECTION_TEMPORAL_WAKE_POLL: Duration = Duration::from_secs(1
 pub(crate) const PROJECTION_CURSOR_KEY: &str = "projection_cursor";
 pub(crate) const PROJECTION_COMMIT_BATCH: usize = 64;
 
+/// Internal closure computing exact post-truncation token lengths for a batch
+/// of texts using the active CPU `CandleBgeEmbedder`'s tokenizer without
+/// widening the `Axis E` (`fathomdb-embedder-api`) trait.
+pub(crate) type TokenLengthFn =
+    Arc<dyn Fn(&[&str]) -> Result<Vec<usize>, fathomdb_embedder_api::EmbedderError> + Send + Sync>;
+
+/// Phase-1 qualification default (fail-closed until all 5 ADR #115 gates pass
+/// with ratified `scale-10k.json` provenance).
+pub(crate) const CPU_PACING_DEFAULT_ENABLED: bool = false;
+
+/// Internal Candle CPU micro-batch + foreground-yield pacing configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CpuBatchPacingConfig {
+    pub(crate) enabled: bool,
+    pub(crate) priority_fg: bool,
+    pub(crate) yield_proj_to_fg: bool,
+    pub(crate) max_active_proj: usize,
+    pub(crate) max_consecutive_fg: usize,
+    pub(crate) proj_queue_capacity: usize,
+    pub(crate) max_batch: usize,
+    pub(crate) token_budget: usize,
+    pub(crate) yield_max_wait_ms: u64,
+}
+
+impl CpuBatchPacingConfig {
+    pub(crate) const fn disabled() -> Self {
+        Self {
+            enabled: false,
+            priority_fg: false,
+            yield_proj_to_fg: false,
+            max_active_proj: usize::MAX,
+            max_consecutive_fg: usize::MAX,
+            proj_queue_capacity: 0,
+            max_batch: 1,
+            token_budget: 256,
+            yield_max_wait_ms: 50,
+        }
+    }
+
+    pub(crate) fn resolve_for_cpu(pool_size: usize, has_token_lengths: bool) -> Self {
+        Self::resolve_for_cpu_with_env(pool_size, has_token_lengths, |name| {
+            std::env::var(name).ok()
+        })
+    }
+
+    pub(crate) fn resolve_for_cpu_with_env(
+        pool_size: usize,
+        has_token_lengths: bool,
+        env_var: impl Fn(&str) -> Option<String>,
+    ) -> Self {
+        if !has_token_lengths {
+            return Self::disabled();
+        }
+        let parse_bool = |name: &str, default: bool| -> bool {
+            match env_var(name).as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+                Some("0" | "false" | "off") => false,
+                Some("1" | "true" | "on") => true,
+                _ => default,
+            }
+        };
+        let enabled = parse_bool("FATHOMDB_CPU_PACING", CPU_PACING_DEFAULT_ENABLED);
+        if !enabled {
+            return Self::disabled();
+        }
+        let parse_usize_clamped = |name: &str, default: usize, min: usize, max: usize| -> usize {
+            env_var(name)
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .filter(|&v| v >= min)
+                .map(|v| v.clamp(min, max))
+                .unwrap_or(default.clamp(min, max))
+        };
+        let parse_u64_clamped = |name: &str, default: u64, min: u64, max: u64| -> u64 {
+            env_var(name)
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .map(|v| v.clamp(min, max))
+                .unwrap_or(default.clamp(min, max))
+        };
+        let pool_cap = pool_size.max(1);
+        let priority_fg = parse_bool("FATHOMDB_EMBED_PRIORITY", true);
+        let yield_proj_to_fg = parse_bool("FATHOMDB_PROJECTION_YIELD", true);
+        let max_active_proj = parse_usize_clamped("FATHOMDB_PROJECTION_MAX_ACTIVE", 1, 1, pool_cap);
+        let max_consecutive_fg =
+            parse_usize_clamped("FATHOMDB_PROJECTION_MAX_CONSECUTIVE_FG", 4, 1, 64);
+        let max_batch =
+            parse_usize_clamped("FATHOMDB_PROJECTION_MAX_BATCH", 8, 1, PROJECTION_COMMIT_BATCH);
+        let token_budget = parse_usize_clamped("FATHOMDB_PROJECTION_TOKEN_BUDGET", 256, 1, 8192);
+        let yield_max_wait_ms = parse_u64_clamped("FATHOMDB_PROJECTION_YIELD_MAX_MS", 50, 0, 1000);
+        Self {
+            enabled: true,
+            priority_fg,
+            yield_proj_to_fg,
+            max_active_proj,
+            max_consecutive_fg,
+            proj_queue_capacity: pool_cap.saturating_mul(2).max(1),
+            max_batch,
+            token_budget,
+            yield_max_wait_ms,
+        }
+    }
+
+    pub(crate) const fn dispatch_pacing(&self) -> crate::embed_dispatch::CpuDispatchPacing {
+        if !self.enabled {
+            crate::embed_dispatch::CpuDispatchPacing::disabled()
+        } else {
+            crate::embed_dispatch::CpuDispatchPacing {
+                priority_fg: self.priority_fg,
+                yield_proj_to_fg: self.yield_proj_to_fg,
+                max_active_proj: self.max_active_proj,
+                max_consecutive_fg: self.max_consecutive_fg,
+                proj_queue_capacity: self.proj_queue_capacity,
+            }
+        }
+    }
+}
+
 /// One private numeric runtime instant; row counts are not active thread counts.
 #[cfg(all(feature = "slice30-observer", feature = "test-hooks"))]
 #[derive(Clone, Debug, serde::Serialize)]
@@ -224,6 +339,8 @@ pub(crate) struct ProjectionRuntimeShared {
     pub(crate) queue_cvar: Condvar,
     pub(crate) retry_delays_ms: Mutex<Vec<u64>>,
     pub(crate) embed_dispatch: Arc<EmbedDispatcher>,
+    pub(crate) cpu_pacing: CpuBatchPacingConfig,
+    pub(crate) token_lengths_fn: Mutex<Option<TokenLengthFn>>,
     /// EU-5b — streaming mean accumulator for the per-workspace mean
     /// pinning lifecycle (`dev/design/embedder.md` §0.3). `Some(_)` iff
     /// the identity is MC-required AND no mean has been pinned yet on
@@ -309,7 +426,7 @@ pub(crate) struct ProjectionRuntimeShared {
     /// TC-91 test-only acknowledgement after `stopping` is set and before a
     /// close joins workers, used with `projection_commit_failure_pause`.
     #[cfg(any(test, feature = "test-hooks"))]
-    projection_stop_ack: Mutex<Option<Arc<Barrier>>>,
+    pub(crate) projection_stop_ack: Mutex<Option<Arc<Barrier>>>,
 }
 
 impl std::fmt::Debug for ProjectionRuntimeShared {
@@ -426,6 +543,8 @@ impl ProjectionRuntime {
             admission_capacity: config.projection_admission_capacity,
             has_embedder,
             embed_dispatch,
+            cpu_pacing: CpuBatchPacingConfig::disabled(),
+            token_lengths_fn: Mutex::new(None),
             embedder_identity,
             subscribers,
             counters,
@@ -486,6 +605,8 @@ impl ProjectionRuntime {
         counters: Arc<lifecycle::Counters>,
         wal_attribution: Arc<WalAttributionCollector>,
         config: ResolvedRuntimeConfiguration,
+        cpu_pacing: CpuBatchPacingConfig,
+        token_lengths_fn: Option<TokenLengthFn>,
         #[cfg(any(test, feature = "test-hooks"))] managed_connections: Arc<
             ManagedConnectionRegistry,
         >,
@@ -500,6 +621,8 @@ impl ProjectionRuntime {
             counters,
             wal_attribution,
             config,
+            cpu_pacing,
+            token_lengths_fn,
             #[cfg(any(test, feature = "test-hooks"))]
             managed_connections,
             PROJECTION_RUNTIME_STARTUP_TIMEOUT,
@@ -540,6 +663,8 @@ impl ProjectionRuntime {
             Arc::new(lifecycle::Counters::new()),
             wal_attribution,
             config,
+            CpuBatchPacingConfig::disabled(),
+            None,
             managed_connections,
             startup_timeout,
             startup_fault,
@@ -557,6 +682,8 @@ impl ProjectionRuntime {
         counters: Arc<lifecycle::Counters>,
         wal_attribution: Arc<WalAttributionCollector>,
         config: ResolvedRuntimeConfiguration,
+        cpu_pacing: CpuBatchPacingConfig,
+        token_lengths_fn: Option<TokenLengthFn>,
         #[cfg(any(test, feature = "test-hooks"))] managed_connections: Arc<
             ManagedConnectionRegistry,
         >,
@@ -583,6 +710,8 @@ impl ProjectionRuntime {
             admission_capacity: config.projection_admission_capacity,
             has_embedder: embedder.is_some(),
             embed_dispatch,
+            cpu_pacing,
+            token_lengths_fn: Mutex::new(token_lengths_fn),
             embedder_identity,
             subscribers,
             counters,
@@ -1097,6 +1226,25 @@ impl ProjectionRuntime {
                 let _ = handle.join();
             }
         }
+        // Release any retained tokenizer closure outside the lock after all workers join
+        // so `Engine::close(&self)` retains zero references to the embedder handle.
+        let dropped_tok_fn = self
+            .shared
+            .token_lengths_fn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        drop(dropped_tok_fn);
+    }
+}
+
+impl ProjectionRuntimeShared {
+    pub(crate) fn token_lengths_fn(&self) -> Option<TokenLengthFn> {
+        self.token_lengths_fn.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    pub(crate) fn has_token_lengths_fn(&self) -> bool {
+        self.token_lengths_fn.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_some()
     }
 }
 

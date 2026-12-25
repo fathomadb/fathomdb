@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use embed_dispatch::{DispatchError, EmbedDispatcher, EmbedOutput};
+use embed_dispatch::{CpuDispatchPacing, DispatchError, EmbedDispatcher, EmbedOutput};
 use fathomdb_embedder_api::{Embedder, EmbedderError, EmbedderIdentity, Vector};
 
 const DIMENSION: u32 = 2;
@@ -537,4 +537,289 @@ fn projection_explicit_queued_cancellation_does_not_invoke_provider_or_renew_dea
     dispatcher.close();
     join(&dispatcher);
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+}
+
+struct LabeledInvocation {
+    label: String,
+    release: mpsc::Sender<()>,
+}
+
+impl LabeledInvocation {
+    fn release(self) {
+        self.release.send(()).expect("release labeled provider call");
+    }
+}
+
+struct LabeledRendezvousEmbedder {
+    started: mpsc::Sender<LabeledInvocation>,
+}
+
+impl LabeledRendezvousEmbedder {
+    fn new() -> (Arc<Self>, mpsc::Receiver<LabeledInvocation>) {
+        let (started, receiver) = mpsc::channel();
+        (Arc::new(Self { started }), receiver)
+    }
+
+    fn invoke(&self, text: &str) -> Result<Vector, EmbedderError> {
+        let (release, wait) = mpsc::channel();
+        self.started
+            .send(LabeledInvocation { label: text.to_owned(), release })
+            .expect("report labeled provider entry");
+        wait.recv().expect("release labeled provider call");
+        Ok(vec![1.0, 0.0])
+    }
+}
+
+impl Embedder for LabeledRendezvousEmbedder {
+    fn identity(&self) -> EmbedderIdentity {
+        EmbedderIdentity::new("labeled-rendezvous", "rev-a", DIMENSION)
+    }
+
+    fn embed(&self, text: &str) -> Result<Vector, EmbedderError> {
+        self.invoke(text)
+    }
+
+    fn embed_batch(&self, texts: &[&str]) -> Result<Vec<Vector>, EmbedderError> {
+        let first = texts.first().copied().expect("nonempty batch");
+        let v = self.invoke(first)?;
+        Ok(vec![v; texts.len()])
+    }
+}
+
+fn recv_labeled(rx: &mpsc::Receiver<LabeledInvocation>) -> LabeledInvocation {
+    rx.recv_timeout(Duration::from_secs(2)).expect("labeled provider call must start")
+}
+
+#[test]
+fn priority_fg_drains_foreground_ahead_of_projection_and_caps_active_proj() {
+    let (provider, started) = LabeledRendezvousEmbedder::new();
+    let pacing = CpuDispatchPacing {
+        priority_fg: true,
+        yield_proj_to_fg: true,
+        max_active_proj: 1,
+        max_consecutive_fg: 4,
+        proj_queue_capacity: 4,
+    };
+    let dispatcher =
+        EmbedDispatcher::new_with_pacing(Some(provider), 2, Duration::from_secs(5), pacing)
+            .expect("construct paced dispatcher");
+
+    // Occupy 1 projection slot; a second projection must wait because max_active_proj == 1.
+    let p1 = dispatcher.submit_projection("proj-1".to_owned()).unwrap();
+    let c_p1 = recv_labeled(&started);
+    assert_eq!(c_p1.label, "proj-1");
+    assert_eq!(dispatcher.active_lane_counts_for_test(), (0, 1, 1));
+
+    let p2 = dispatcher.submit_projection("proj-2".to_owned()).unwrap();
+    // Second projection must NOT start while proj-1 is active (max_active_proj == 1).
+    assert!(
+        started.recv_timeout(Duration::from_millis(80)).is_err(),
+        "max_active_proj=1 must keep proj-2 queued while proj-1 is active"
+    );
+    assert_eq!(dispatcher.snapshot().queued, 1);
+
+    // Foreground request immediately takes the second worker slot!
+    let fg1 = dispatcher.submit_text("fg-1".to_owned()).unwrap();
+    let c_fg1 = recv_labeled(&started);
+    assert_eq!(c_fg1.label, "fg-1");
+    assert_eq!(dispatcher.active_lane_counts_for_test(), (1, 1, 2));
+    assert!(dispatcher.has_foreground_pending());
+
+    // Queue another foreground request while both workers are busy; releasing proj-1
+    // must dispatch fg-2 ahead of queued proj-2.
+    let fg2 = dispatcher.submit_text("fg-2".to_owned()).unwrap();
+    assert_eq!(dispatcher.snapshot().queued, 2);
+    c_p1.release();
+    let c_fg2 = recv_labeled(&started);
+    assert_eq!(c_fg2.label, "fg-2", "waiting_fg must dispatch ahead of waiting_proj");
+    assert_eq!(dispatcher.active_lane_counts_for_test(), (2, 0, 2));
+
+    c_fg1.release();
+    c_fg2.release();
+    let c_p2 = recv_labeled(&started);
+    assert_eq!(c_p2.label, "proj-2");
+    c_p2.release();
+
+    assert!(matches!(p1.wait(), Ok(EmbedOutput::Projection(_))));
+    assert!(matches!(fg1.wait(), Ok(EmbedOutput::One(_))));
+    assert!(matches!(fg2.wait(), Ok(EmbedOutput::One(_))));
+    assert!(matches!(p2.wait(), Ok(EmbedOutput::Projection(_))));
+    assert_eq!(dispatcher.active_lane_counts_for_test(), (0, 0, 0));
+    assert!(!dispatcher.has_foreground_pending());
+
+    dispatcher.close();
+    join(&dispatcher);
+}
+
+#[test]
+fn priority_fg_reserves_proj_queue_capacity_under_foreground_saturation() {
+    let (provider, started) = LabeledRendezvousEmbedder::new();
+    let pacing = CpuDispatchPacing {
+        priority_fg: true,
+        yield_proj_to_fg: true,
+        max_active_proj: 1,
+        max_consecutive_fg: 2,
+        proj_queue_capacity: 2,
+    };
+    let dispatcher =
+        EmbedDispatcher::new_with_pacing(Some(provider), 1, Duration::from_secs(5), pacing)
+            .expect("construct paced dispatcher");
+
+    // Occupy the sole worker with fg-active.
+    let fg_active = dispatcher.submit_text("fg-active".to_owned()).unwrap();
+    let c_active = recv_labeled(&started);
+    assert_eq!(c_active.label, "fg-active");
+
+    // Completely saturate waiting_fg (queue_capacity = 4 * 1 = 4).
+    let mut fg_queued = Vec::new();
+    for i in 0..4 {
+        fg_queued.push(dispatcher.submit_text(format!("fg-q-{i}")).unwrap());
+    }
+    assert!(matches!(
+        dispatcher.submit_text("fg-overflow".to_owned()),
+        Err(DispatchError::Saturated)
+    ));
+
+    // Even at 100% foreground queue saturation, projection admission succeeds via reserved proj_queue_capacity!
+    let proj1 = dispatcher.submit_projection("proj-reserved-1".to_owned()).unwrap();
+    let proj2 = dispatcher.submit_projection("proj-reserved-2".to_owned()).unwrap();
+    assert!(matches!(
+        dispatcher.submit_projection("proj-overflow".to_owned()),
+        Err(DispatchError::Saturated)
+    ));
+    assert_eq!(dispatcher.snapshot().queued, 6, "DispatchSnapshot.queued sums fg + proj queues");
+
+    // Drain: after <= max_consecutive_fg (2) foreground dispatches, proj-reserved-1 MUST start!
+    c_active.release();
+    let mut order = Vec::new();
+    for _ in 0..6 {
+        let inv = recv_labeled(&started);
+        order.push(inv.label.clone());
+        inv.release();
+    }
+    let proj1_pos = order.iter().position(|l| l == "proj-reserved-1").expect("proj-1 ran");
+    assert!(
+        proj1_pos <= 2,
+        "reserved projection must start within <= max_consecutive_fg (2) fg dispatches, order={order:?}"
+    );
+
+    assert!(matches!(fg_active.wait(), Ok(EmbedOutput::One(_))));
+    for r in fg_queued {
+        assert!(matches!(r.wait(), Ok(EmbedOutput::One(_))));
+    }
+    assert!(matches!(proj1.wait(), Ok(EmbedOutput::Projection(_))));
+    assert!(matches!(proj2.wait(), Ok(EmbedOutput::Projection(_))));
+
+    dispatcher.close();
+    join(&dispatcher);
+}
+
+#[test]
+fn priority_fg_anti_starvation_caps_consecutive_fg_at_three() {
+    let (provider, started) = LabeledRendezvousEmbedder::new();
+    let pacing = CpuDispatchPacing {
+        priority_fg: true,
+        yield_proj_to_fg: true,
+        max_active_proj: 1,
+        max_consecutive_fg: 3,
+        proj_queue_capacity: 4,
+    };
+    let dispatcher =
+        EmbedDispatcher::new_with_pacing(Some(provider), 1, Duration::from_secs(5), pacing)
+            .expect("construct paced dispatcher");
+
+    // Hold worker busy with initial fg.
+    let fg0 = dispatcher.submit_text("fg-0".to_owned()).unwrap();
+    let c0 = recv_labeled(&started);
+
+    // Enqueue 4 foreground + 1 projection while worker is busy.
+    let fg1 = dispatcher.submit_text("fg-1".to_owned()).unwrap();
+    let fg2 = dispatcher.submit_text("fg-2".to_owned()).unwrap();
+    let fg3 = dispatcher.submit_text("fg-3".to_owned()).unwrap();
+    let fg4 = dispatcher.submit_text("fg-4".to_owned()).unwrap();
+    let proj = dispatcher.submit_projection("proj-starved".to_owned()).unwrap();
+
+    c0.release();
+    let mut order = Vec::new();
+    for _ in 0..5 {
+        let inv = recv_labeled(&started);
+        order.push(inv.label.clone());
+        inv.release();
+    }
+    // Exactly 3 consecutive fg (fg-1, fg-2, fg-3), then proj-starved, then fg-4!
+    assert_eq!(order, vec!["fg-1", "fg-2", "fg-3", "proj-starved", "fg-4"]);
+
+    for r in [fg0, fg1, fg2, fg3, fg4] {
+        assert!(matches!(r.wait(), Ok(EmbedOutput::One(_))));
+    }
+    assert!(matches!(proj.wait(), Ok(EmbedOutput::Projection(_))));
+    assert_eq!(dispatcher.active_lane_counts_for_test(), (0, 0, 0));
+
+    dispatcher.close();
+    join(&dispatcher);
+}
+
+#[test]
+fn priority_fg_expired_requests_and_stop_and_wait_for_foreground_idle() {
+    let (provider, started) = LabeledRendezvousEmbedder::new();
+    let pacing = CpuDispatchPacing {
+        priority_fg: true,
+        yield_proj_to_fg: true,
+        max_active_proj: 1,
+        max_consecutive_fg: 2,
+        proj_queue_capacity: 4,
+    };
+    let dispatcher = Arc::new(
+        EmbedDispatcher::new_with_pacing(Some(provider), 1, Duration::from_millis(120), pacing)
+            .expect("construct paced dispatcher"),
+    );
+
+    let fg0 = dispatcher.submit_text("fg-0".to_owned()).unwrap();
+    let c0 = recv_labeled(&started);
+
+    // wait_for_foreground_idle wakes early when should_stop() turns true.
+    let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_clone = Arc::clone(&stop_flag);
+    let disp_clone = Arc::clone(&dispatcher);
+    let t_wait = Instant::now();
+    let waiter = std::thread::spawn(move || {
+        disp_clone
+            .wait_for_foreground_idle(Duration::from_secs(2), || stop_clone.load(Ordering::SeqCst))
+    });
+    std::thread::sleep(Duration::from_millis(20));
+    stop_flag.store(true, Ordering::SeqCst);
+    assert!(!waiter.join().unwrap(), "wait_for_foreground_idle must return false on should_stop");
+    assert!(t_wait.elapsed() < Duration::from_millis(500));
+
+    // Queue an expired fg and an expired proj; after timeout, both must expire cleanly without leaking active counts.
+    let exp_fg = dispatcher.submit_text("fg-exp".to_owned()).unwrap();
+    let exp_proj = dispatcher.submit_projection("proj-exp".to_owned()).unwrap();
+    std::thread::sleep(Duration::from_millis(160));
+    assert!(matches!(exp_fg.wait(), Err(DispatchError::QueuedExpired)));
+    assert!(matches!(exp_proj.wait(), Err(DispatchError::QueuedExpired)));
+    c0.release();
+    assert!(matches!(fg0.wait(), Err(DispatchError::StartedTimeout)));
+
+    // Wait for worker to drain expired items and return to idle.
+    let settle = Instant::now();
+    while dispatcher.snapshot().active != 0 || dispatcher.snapshot().queued != 0 {
+        assert!(settle.elapsed() < Duration::from_secs(2));
+        std::thread::yield_now();
+    }
+    assert_eq!(dispatcher.active_lane_counts_for_test(), (0, 0, 0));
+
+    // Stop drains waiting_fg and waiting_proj cleanly with Closing.
+    dispatcher.set_timeout_ms_for_test(5_000);
+    let live = dispatcher.submit_text("fg-live".to_owned()).unwrap();
+    let c_live = recv_labeled(&started);
+    let q_fg = dispatcher.submit_text("fg-q".to_owned()).unwrap();
+    let q_proj = dispatcher.submit_projection("proj-q".to_owned()).unwrap();
+    assert_eq!(dispatcher.snapshot().queued, 2);
+    dispatcher.close();
+    assert!(matches!(live.wait(), Err(DispatchError::Closing)));
+    assert!(matches!(q_fg.wait(), Err(DispatchError::Closing)));
+    assert!(matches!(q_proj.wait(), Err(DispatchError::Closing)));
+    c_live.release();
+    join(&dispatcher);
+    assert_eq!(dispatcher.active_lane_counts_for_test(), (0, 0, 0));
 }

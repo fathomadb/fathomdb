@@ -359,6 +359,14 @@ name = "slice40_status_cache"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "slice53_cpu_pacing"
+required-features = ["default-embedder"]
+
+[[example]]
+name = "slice53_cpu_pacing_qual"
+required-features = ["default-embedder"]
+
+[[test]]
 name = "slice41_query_scale"
 required-features = ["test-hooks"]
 

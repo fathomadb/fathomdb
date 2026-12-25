@@ -1881,6 +1881,7 @@ impl Engine {
                 default_embedder_identity(),
                 None,
                 None,
+                None,
                 &mut |_| {},
                 None,
             ),
@@ -1976,39 +1977,63 @@ impl Engine {
     ) -> Result<OpenedEngine, EngineOpenError> {
         use std::time::Instant as DownloadInstant;
         let path = path.into();
-        let loaded: Result<(EmbedderIdentity, Arc<dyn Embedder>, LoaderInfo), EngineOpenError> =
-            (|| {
-                let device_resolution =
-                    fathomdb_embedder::resolve_default_embedder_device_from_env()
-                        .map_err(embed_device_policy_open_error)?;
-                // 0.8.23 Slice 80.6 (D-80.6-6) — the witness runs BEFORE this open's
-                // own model reaches the device, so its `free_before`/`free_after`
-                // bracket surrounds nothing but the load it is measuring. Opted in
-                // only; see `ENV_GPU_ALLOCATION_WITNESS`.
-                let gpu_allocation_witness =
-                    witness_gpu_allocation_if_requested(&device_resolution)?;
-                let download_start = DownloadInstant::now();
-                let weights = fathomdb_embedder::loader::load_pinned_default_embedder()
-                    .map_err(|err| default_embedder_load_error("loader", err))?;
-                let events = weights.events.clone();
-                let download_ms = if weights.bytes_downloaded > 0 {
-                    Some(u64::try_from(download_start.elapsed().as_millis()).unwrap_or(u64::MAX))
-                } else {
-                    None
-                };
-                let embedder =
-                    fathomdb_embedder::CandleBgeEmbedder::new_from_weights_with_device_resolution(
-                        weights,
-                        &device_resolution,
-                    )
-                    .map_err(|err| default_embedder_load_error("construct", err))?;
-                let embedder: Arc<dyn Embedder> = Arc::new(embedder);
-                let identity = embedder.identity();
-                let loader_info =
-                    LoaderInfo { download_ms, events, device_resolution, gpu_allocation_witness };
-                Ok((identity, embedder, loader_info))
-            })();
-        let (identity, embedder, loader_info) = match loaded {
+        let loaded: Result<
+            (
+                EmbedderIdentity,
+                Arc<dyn Embedder>,
+                Option<crate::projection_runtime::TokenLengthFn>,
+                LoaderInfo,
+            ),
+            EngineOpenError,
+        > = (|| {
+            let device_resolution = fathomdb_embedder::resolve_default_embedder_device_from_env()
+                .map_err(embed_device_policy_open_error)?;
+            // 0.8.23 Slice 80.6 (D-80.6-6) — the witness runs BEFORE this open's
+            // own model reaches the device, so its `free_before`/`free_after`
+            // bracket surrounds nothing but the load it is measuring. Opted in
+            // only; see `ENV_GPU_ALLOCATION_WITNESS`.
+            let gpu_allocation_witness = witness_gpu_allocation_if_requested(&device_resolution)?;
+            let download_start = DownloadInstant::now();
+            let weights = fathomdb_embedder::loader::load_pinned_default_embedder()
+                .map_err(|err| default_embedder_load_error("loader", err))?;
+            let events = weights.events.clone();
+            let download_ms = if weights.bytes_downloaded > 0 {
+                Some(u64::try_from(download_start.elapsed().as_millis()).unwrap_or(u64::MAX))
+            } else {
+                None
+            };
+            let embedder =
+                fathomdb_embedder::CandleBgeEmbedder::new_from_weights_with_device_resolution(
+                    weights,
+                    &device_resolution,
+                )
+                .map_err(|err| default_embedder_load_error("construct", err))?;
+            let candle = Arc::new(embedder);
+            let token_lengths_fn: Option<crate::projection_runtime::TokenLengthFn> = if matches!(
+                device_resolution.effective_device,
+                fathomdb_embedder::EffectiveEmbedDevice::Cpu
+            ) {
+                // Capture a `Weak` reference so `token_lengths_fn` can never extend
+                // `CandleBgeEmbedder` (or its private CPU Rayon pool) past `Engine::close()`.
+                let tok_embedder = Arc::downgrade(&candle);
+                Some(Arc::new(move |inputs: &[&str]| {
+                    let Some(emb) = tok_embedder.upgrade() else {
+                        return Err(fathomdb_embedder_api::EmbedderError::Failed {
+                            message: "embedder closed before token_lengths_batch".to_string(),
+                        });
+                    };
+                    emb.token_lengths_batch(inputs)
+                }))
+            } else {
+                None
+            };
+            let embedder: Arc<dyn Embedder> = candle;
+            let identity = embedder.identity();
+            let loader_info =
+                LoaderInfo { download_ms, events, device_resolution, gpu_allocation_witness };
+            Ok((identity, embedder, token_lengths_fn, loader_info))
+        })();
+        let (identity, embedder, token_lengths_fn, loader_info) = match loaded {
             Ok(loaded) => loaded,
             Err(error) => {
                 drop(pre_locked_rlock);
@@ -2035,6 +2060,7 @@ impl Engine {
             },
             identity,
             Some(embedder),
+            token_lengths_fn,
             Some(loader_info),
             &mut |_| {},
             None,
@@ -2094,6 +2120,7 @@ impl Engine {
                 current_policy_prevalidated: false,
             },
             default_embedder_identity(),
+            None,
             None,
             None,
             &mut emit_migration_event,
@@ -2192,6 +2219,7 @@ impl Engine {
             },
             embedder_identity,
             runtime_embedder,
+            None,
             loader_info,
             emit_migration_event,
             initial_subscriber,
@@ -2216,6 +2244,7 @@ impl Engine {
                 current_policy_prevalidated: false,
             },
             default_embedder_identity(),
+            None,
             None,
             None,
             &mut |_| {},
@@ -2243,16 +2272,19 @@ impl Engine {
             default_embedder_identity(),
             None,
             None,
+            None,
             &mut |_| {},
             None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn open_with_migrations(
         path: impl Into<PathBuf>,
         plan: DatabaseOpenPlan,
         embedder_identity: EmbedderIdentity,
         runtime_embedder: Option<Arc<dyn Embedder>>,
+        token_lengths_fn: Option<crate::projection_runtime::TokenLengthFn>,
         loader_info: Option<LoaderInfo>,
         emit_migration_event: &mut impl FnMut(&MigrationStepReport),
         initial_subscriber: Option<Arc<dyn lifecycle::Subscriber>>,
@@ -2364,10 +2396,16 @@ impl Engine {
             pending_lock.cleanup_if_created();
             return Err(report_preopen_error(error));
         }
-        let embed_dispatch = match EmbedDispatcher::new(
+        let cpu_pacing = crate::projection_runtime::CpuBatchPacingConfig::resolve_for_cpu(
+            resolved_config.embedder_pool_size,
+            token_lengths_fn.is_some(),
+        );
+        let token_lengths_fn = if cpu_pacing.enabled { token_lengths_fn } else { None };
+        let embed_dispatch = match EmbedDispatcher::new_with_pacing(
             runtime_embedder.clone(),
             resolved_config.embedder_pool_size,
             Duration::from_millis(resolved_config.embedder_call_timeout_ms),
+            cpu_pacing.dispatch_pacing(),
         ) {
             Ok(dispatch) => Arc::new(dispatch),
             Err(error) => {
@@ -2614,6 +2652,8 @@ impl Engine {
                     Arc::clone(&counters),
                     Arc::clone(&wal_attribution),
                     resolved_config.clone(),
+                    cpu_pacing,
+                    token_lengths_fn,
                     #[cfg(any(test, feature = "test-hooks"))]
                     Arc::clone(&managed_connections),
                 )?;

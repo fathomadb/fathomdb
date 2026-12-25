@@ -406,8 +406,8 @@ fn migrate_root_parses_backup_dir_json_and_db_path() {
 }
 
 #[test]
-fn all_twenty_doctor_verbs_remain_parseable_alongside_migrate() {
-    let cases: [&[&str]; 21] = [
+fn all_twenty_three_doctor_verbs_remain_parseable_alongside_migrate() {
+    let cases: [&[&str]; 23] = [
         &["doctor", "gpu", "--json"],
         &["doctor", "platform", "--json"],
         &["doctor", "reranker-gpu", "--json"],
@@ -437,6 +437,8 @@ fn all_twenty_doctor_verbs_remain_parseable_alongside_migrate() {
         &["doctor", "verify-export", "--json", "/tmp/snap.sqlite"],
         &["doctor", "compact", "--max-pages", "256", "--json", "/tmp/db.sqlite"],
         &["doctor", "status", "--wal-warn-bytes", "1024", "--json", "/tmp/db.sqlite"],
+        &["doctor", "catalog", "--json", "/tmp/db.sqlite"],
+        &["doctor", "metrics", "--json", "/tmp/db.sqlite"],
     ];
     let mut parsed_count = 0usize;
     for argv in cases {
@@ -462,10 +464,12 @@ fn all_twenty_doctor_verbs_remain_parseable_alongside_migrate() {
             | DoctorCommand::MigrationHistory(_)
             | DoctorCommand::VerifyExport(_)
             | DoctorCommand::Compact(_)
-            | DoctorCommand::Status(_) => parsed_count += 1,
+            | DoctorCommand::Status(_)
+            | DoctorCommand::Catalog(_)
+            | DoctorCommand::Metrics(_) => parsed_count += 1,
         }
     }
-    assert_eq!(parsed_count, 21);
+    assert_eq!(parsed_count, 23);
 
     Cli::try_parse_from([
         "fathomdb",
@@ -476,6 +480,12 @@ fn all_twenty_doctor_verbs_remain_parseable_alongside_migrate() {
         "/tmp/db.sqlite",
     ])
     .expect_err("doctor status must reject --wal-warn-bytes 0");
+
+    Cli::try_parse_from(["fathomdb", "doctor", "catalog", "--accept-data-loss", "/tmp/db.sqlite"])
+        .expect_err("doctor catalog must reject --accept-data-loss");
+
+    Cli::try_parse_from(["fathomdb", "doctor", "metrics", "--accept-data-loss", "/tmp/db.sqlite"])
+        .expect_err("doctor metrics must reject --accept-data-loss");
 }
 
 #[test]

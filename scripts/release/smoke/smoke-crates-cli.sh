@@ -106,6 +106,30 @@ if [ "$BEFORE" != "$AFTER" ]; then
   exit 1
 fi
 
+CATALOG_OUT="$("$WORK/bin/fathomdb" doctor catalog --json "$DB")"
+printf '%s\n' "$CATALOG_OUT" | jq -e \
+  '.verb == "catalog" and .schema_version == 1 and .exact == true' >/dev/null
+
+METRICS_OUT="$("$WORK/bin/fathomdb" doctor metrics --json "$DB")"
+printf '%s\n' "$METRICS_OUT" | jq -e \
+  '.verb == "metrics" and .counter_scope == "process_cold_open" and .storage_gauges_available == true and (.status | has("wal_replication_mode") | not)' >/dev/null
+
+MISSING_DB="$WORK/missing.fdb"
+missing_exit=0
+MISSING_OUT="$("$WORK/bin/fathomdb" doctor catalog --json "$MISSING_DB")" || missing_exit=$?
+if [ "$missing_exit" -ne 70 ]; then
+  printf 'smoke-crates-cli: missing DB probe expected exit 70, got %s\n' "$missing_exit" >&2
+  exit 1
+fi
+printf '%s\n' "$MISSING_OUT" | jq -e \
+  '.status == "error" and .verb == "catalog" and .code == "DatabaseNotFoundError" and .category == "caller" and .is_retryable == false' >/dev/null
+for suffix in '' '.lock' '.rlock' '-wal' '-shm' '-journal'; do
+  if [ -e "${MISSING_DB}${suffix}" ]; then
+    printf 'smoke-crates-cli: missing DB probe created unexpected sidecar %s\n' "${MISSING_DB}${suffix}" >&2
+    exit 1
+  fi
+done
+
 smoke_complete=1
-printf 'smoke-crates-cli: ok — fathomdb-cli %s identified; legacy and immutable integrity returned valid JSON\n' \
+printf 'smoke-crates-cli: ok — fathomdb-cli %s identified; integrity, catalog, metrics, and error envelope verified\n' \
   "$VERSION"

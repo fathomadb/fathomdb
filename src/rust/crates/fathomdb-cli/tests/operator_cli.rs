@@ -44,6 +44,8 @@ const DOCTOR_VERBS: &[&str] = &[
     "migration-history",
     "verify-export",
     "compact",
+    "catalog",
+    "metrics",
 ];
 
 const RECOVER_FLAGS: &[&str] = &[
@@ -1569,4 +1571,329 @@ fn t_s55_p6_reader_only_rlock_blocks_all_8_exclusive_cli_verbs_without_creating_
     let _: Value = serde_json::from_slice(&imp_out.stdout).expect("import exit-71 strict json");
     assert!(!import_lock.exists(), "import leaked newly-created .lock on shared .rlock refusal");
     drop(rlock_holder);
+}
+
+#[test]
+fn t_s60_doctor_catalog_and_metrics_live_ro_and_errors() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let dir = TempDir::new().expect("tempdir");
+
+    // (a) Empty store exits 0 for both `doctor catalog` and `doctor metrics`.
+    let empty_db = dir.path().join("s60-empty.sqlite");
+    {
+        let opened =
+            Engine::open_with_choice(empty_db.clone(), fathomdb_engine::EmbedderChoice::None)
+                .expect("open empty db");
+        opened.engine.close().expect("close empty db");
+    }
+    let empty_cat_out = fathomdb()
+        .args(["doctor", "catalog", "--json", empty_db.to_str().unwrap()])
+        .output()
+        .expect("spawn doctor catalog on empty db");
+    assert_eq!(empty_cat_out.status.code(), Some(exit_code::OK));
+    let empty_cat: Value = serde_json::from_slice(&empty_cat_out.stdout).expect("empty cat json");
+    assert_eq!(empty_cat["verb"], "catalog");
+    assert_eq!(empty_cat["schema_version"], 1);
+    assert_eq!(empty_cat["db_schema_version"], 41);
+    assert_eq!(empty_cat["exact"], true);
+    assert_eq!(empty_cat["namespace_counts"]["nodes"], 0);
+    assert_eq!(empty_cat["namespace_counts"]["edges"], 0);
+
+    let empty_met_out = fathomdb()
+        .args(["doctor", "metrics", "--json", empty_db.to_str().unwrap()])
+        .output()
+        .expect("spawn doctor metrics on empty db");
+    assert_eq!(empty_met_out.status.code(), Some(exit_code::OK));
+    let empty_met: Value = serde_json::from_slice(&empty_met_out.stdout).expect("empty met json");
+    assert_eq!(empty_met["verb"], "metrics");
+    assert_eq!(empty_met["counter_scope"], "process_cold_open");
+    assert_eq!(empty_met["storage_gauges_available"], true);
+    assert!(empty_met["db_bytes"].as_u64().unwrap_or(0) > 0);
+    assert!(empty_met["status"].get("wal_replication_mode").is_none());
+
+    // (b) Seeded real DB: nodes, edges, declared F3 filterable+searchable property,
+    //     user append_only_log collection, and redacted erasure_pending_redaction row.
+    let db = dir.path().join("s60-seeded.sqlite");
+    let seed_cfg = fathomdb::EngineConfig {
+        physical_erasure_policy: Some(fathomdb::PhysicalErasurePolicy::ExplicitMaintenance),
+        ..fathomdb::EngineConfig::default()
+    };
+    {
+        let opened = Engine::open_with_choice_and_config(
+            db.clone(),
+            fathomdb_engine::EmbedderChoice::None,
+            seed_cfg,
+        )
+        .expect("open seeded db");
+        opened
+            .engine
+            .configure_projections(
+                &[fathomdb::ProjectionSpec {
+                    name: "tag".into(),
+                    entity_class: fathomdb::PropertyEntityClass::Node,
+                    roles: BTreeSet::from([
+                        fathomdb::ProjectionRole::Filterable,
+                        fathomdb::ProjectionRole::Searchable,
+                    ]),
+                    fts: Some(fathomdb::ProjectionFts { tokenizer: Some("unicode61".into()) }),
+                    vector: None,
+                    source: None,
+                }],
+                &[],
+            )
+            .expect("configure F3 projection");
+        let mut props = BTreeMap::new();
+        props.insert("tag".to_string(), fathomdb::PropertyValue::String("ops".into()));
+        opened
+            .engine
+            .write(&[
+                PreparedWrite::Node {
+                    kind: "doc".into(),
+                    body: "seed doc body".into(),
+                    source_id: fathomdb::SourceId::new("s60:src:1").unwrap(),
+                    logical_id: Some("doc-1".into()),
+                    state: fathomdb::InitialState::Active,
+                    reason: None,
+                    valid_from: None,
+                    valid_until: None,
+                    properties: Some(props),
+                },
+                PreparedWrite::Node {
+                    kind: "person".into(),
+                    body: "alice".into(),
+                    source_id: fathomdb::SourceId::new("s60:src:2").unwrap(),
+                    logical_id: Some("person-1".into()),
+                    state: fathomdb::InitialState::Active,
+                    reason: None,
+                    valid_from: None,
+                    valid_until: None,
+                    properties: None,
+                },
+                PreparedWrite::Edge {
+                    kind: "mentions".into(),
+                    from: "doc-1".into(),
+                    to: "person-1".into(),
+                    body: Some("doc mentions person".into()),
+                    source_id: fathomdb::SourceId::new("s60:src:3").unwrap(),
+                    logical_id: Some("edge-1".into()),
+                    confidence: None,
+                    t_valid: None,
+                    t_invalid: None,
+                    extractor_model_id: None,
+                    temporal_fallback: None,
+                    properties: None,
+                },
+                PreparedWrite::AdminSchema {
+                    name: "events".into(),
+                    kind: "append_only_log".into(),
+                    schema_json: "{\"type\":\"object\"}".into(),
+                    retention_json: "{}".into(),
+                },
+            ])
+            .expect("seed canonical + register opstore collection");
+        opened
+            .engine
+            .write(&[PreparedWrite::OpStore {
+                collection: "events".into(),
+                record_key: "ev-1".into(),
+                schema_id: None,
+                body: "{\"ok\":true}".into(),
+            }])
+            .expect("append opstore row");
+        opened.engine.close().expect("close seeded db");
+    }
+    // Seed sensitive erasure_pending_redaction collection row to verify D01 redaction.
+    {
+        let conn = rusqlite::Connection::open(&db).expect("open rusqlite");
+        conn.execute(
+            "INSERT OR IGNORE INTO operational_collections(name, kind, schema_json, retention_json, format_version, created_at)
+             VALUES('erasure_pending_redaction', 'append_only_log', '{}', '{}', 1, 100)",
+            [],
+        )
+        .expect("seed sensitive collection");
+        conn.execute(
+            "INSERT INTO operational_mutations(collection_name, record_key, op_kind, payload_json, schema_id, write_cursor, scope)
+             VALUES('erasure_pending_redaction', 'secret-rk', 'append', '{}', NULL, 9001, '')",
+            [],
+        )
+        .expect("seed sensitive row");
+    }
+
+    // (c) Concurrent live writer coexistence with ExternalLitestream + live WAL write.
+    let cfg = fathomdb::EngineConfig {
+        physical_erasure_policy: Some(fathomdb::PhysicalErasurePolicy::ExplicitMaintenance),
+        wal_replication_mode: Some(fathomdb::WalReplicationMode::ExternalLitestream),
+        ..fathomdb::EngineConfig::default()
+    };
+    let writer =
+        Engine::open_with_choice_and_config(db.clone(), fathomdb_engine::EmbedderChoice::None, cfg)
+            .expect("open live writer");
+    writer
+        .engine
+        .write(&[PreparedWrite::Node {
+            kind: "doc".into(),
+            body: "w".repeat(8192),
+            source_id: fathomdb::SourceId::new("s60:live").unwrap(),
+            logical_id: Some("doc-live".into()),
+            state: fathomdb::InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: None,
+        }])
+        .expect("live writer batch");
+
+    let live_cat_out = fathomdb()
+        .args(["doctor", "catalog", "--json", db.to_str().unwrap()])
+        .output()
+        .expect("spawn concurrent doctor catalog");
+    assert_eq!(
+        live_cat_out.status.code(),
+        Some(exit_code::OK),
+        "concurrent doctor catalog must exit 0; stdout={} stderr={}",
+        String::from_utf8_lossy(&live_cat_out.stdout),
+        String::from_utf8_lossy(&live_cat_out.stderr),
+    );
+    let live_cat: Value = serde_json::from_slice(&live_cat_out.stdout).expect("live cat json");
+    assert_eq!(live_cat["verb"], "catalog");
+    assert_eq!(live_cat["exact"], true);
+    assert_eq!(live_cat["namespace_counts"]["nodes"], 3);
+    assert_eq!(live_cat["namespace_counts"]["edges"], 1);
+    assert_eq!(live_cat["embedder"]["runtime_available"], false);
+    assert_eq!(live_cat["embedder"]["runtime_unavailability_reason"], "no_runtime");
+    let prop_keys = live_cat["property_keys"].as_array().expect("property_keys array");
+    let tag_prop = prop_keys.iter().find(|p| p["key"] == "tag").expect("tag property key");
+    assert_eq!(tag_prop["entity_class"], "node");
+    assert_eq!(tag_prop["declared_filterable"], true);
+    assert_eq!(tag_prop["declared_searchable"], true);
+    let colls = live_cat["operational_collections"].as_array().expect("collections array");
+    let events_coll = colls.iter().find(|c| c["name"] == "events").expect("events collection");
+    assert_eq!(events_coll["payload_available"], true);
+    assert_eq!(events_coll["scoped_entry_count"], 1);
+    let redacted_coll = colls
+        .iter()
+        .find(|c| c["name"] == "erasure_pending_redaction")
+        .expect("erasure_pending_redaction entry");
+    assert_eq!(redacted_coll["payload_available"], false);
+    assert!(redacted_coll["scoped_entry_count"].is_null());
+
+    let live_met_out = fathomdb()
+        .args(["doctor", "metrics", "--json", db.to_str().unwrap()])
+        .output()
+        .expect("spawn concurrent doctor metrics");
+    assert_eq!(
+        live_met_out.status.code(),
+        Some(exit_code::OK),
+        "concurrent doctor metrics must exit 0; stdout={} stderr={}",
+        String::from_utf8_lossy(&live_met_out.stdout),
+        String::from_utf8_lossy(&live_met_out.stderr),
+    );
+    let live_met: Value = serde_json::from_slice(&live_met_out.stdout).expect("live met json");
+    assert_eq!(live_met["verb"], "metrics");
+    assert_eq!(live_met["counter_scope"], "process_cold_open");
+    assert_eq!(live_met["status"]["wal_exists"], true);
+    assert!(live_met["status"]["wal_bytes"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(live_met["status"]["is_readonly"], true);
+    assert!(
+        live_met["status"].get("wal_replication_mode").is_none(),
+        "doctor metrics must omit non-persisted status.wal_replication_mode"
+    );
+    assert_eq!(live_met["counters"]["writes"], 0);
+    assert_eq!(live_met["storage_gauges_available"], true);
+    assert!(live_met["db_bytes"].as_u64().unwrap_or(0) > 0);
+    assert!(live_met["page_count"].as_u64().unwrap_or(0) > 0);
+    assert!(live_met["page_size"].as_u64().unwrap_or(0) > 0);
+
+    // (g) `doctor compact` while writer holds lock -> exit 71 with E_LOCK_HELD + category/is_retryable.
+    let compact_locked_out = fathomdb()
+        .args(["doctor", "compact", "--json", db.to_str().unwrap()])
+        .output()
+        .expect("spawn locked doctor compact");
+    assert_eq!(compact_locked_out.status.code(), Some(exit_code::LOCK_HELD));
+    let compact_locked: Value =
+        serde_json::from_slice(&compact_locked_out.stdout).expect("compact locked json");
+    assert_eq!(compact_locked["verb"], "compact");
+    assert_eq!(compact_locked["status"], "error");
+    assert_eq!(compact_locked["code"], "E_LOCK_HELD");
+    assert_eq!(compact_locked["category"], "transient");
+    assert_eq!(compact_locked["is_retryable"], true);
+
+    writer.engine.close().expect("close live writer");
+    drop(writer);
+
+    // (d) Missing DB -> exit 70, zero sidecars, category == "caller", is_retryable == false.
+    let missing_db = dir.path().join("s60-missing.sqlite");
+    for verb in ["catalog", "metrics"] {
+        let out = fathomdb()
+            .args(["doctor", verb, "--json", missing_db.to_str().unwrap()])
+            .output()
+            .expect("spawn missing db probe");
+        assert_eq!(out.status.code(), Some(exit_code::UNRECOVERABLE));
+        let err_json: Value = serde_json::from_slice(&out.stdout).expect("missing db error json");
+        assert_eq!(err_json["status"], "error");
+        assert_eq!(err_json["verb"], verb);
+        assert_eq!(err_json["code"], "DatabaseNotFoundError");
+        assert_eq!(err_json["category"], "caller");
+        assert_eq!(err_json["is_retryable"], false);
+        assert!(!missing_db.exists());
+        for suffix in [".rlock", ".lock", "-wal", "-shm", "-journal"] {
+            let sidecar = std::path::PathBuf::from(format!("{}{suffix}", missing_db.display()));
+            assert!(!sidecar.exists(), "missing DB probe for {verb} created sidecar {sidecar:?}");
+        }
+    }
+
+    // (e) Exclusive `.rlock` held -> exit 71, category == "transient", is_retryable == true.
+    let rlock_path = std::path::PathBuf::from(format!("{}.rlock", db.display()));
+    let rlock_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&rlock_path)
+        .expect("open .rlock");
+    rlock_file.try_lock().expect("acquire exclusive .rlock");
+    for verb in ["catalog", "metrics"] {
+        let out = fathomdb()
+            .args(["doctor", verb, "--json", db.to_str().unwrap()])
+            .output()
+            .expect("spawn locked doctor verb");
+        assert_eq!(out.status.code(), Some(exit_code::LOCK_HELD));
+        let err_json: Value = serde_json::from_slice(&out.stdout).expect("locked error json");
+        assert_eq!(err_json["status"], "error");
+        assert_eq!(err_json["verb"], verb);
+        assert_eq!(err_json["code"], "DatabaseLockedError");
+        assert_eq!(err_json["category"], "transient");
+        assert_eq!(err_json["is_retryable"], true);
+    }
+    drop(rlock_file);
+
+    // (f) Corrupt `-wal` symlink on `doctor metrics` -> exit 70, IoError, fatal / false.
+    #[cfg(unix)]
+    {
+        let symlink_db = dir.path().join("s60-symlink-wal.sqlite");
+        {
+            let opened =
+                Engine::open_with_choice(symlink_db.clone(), fathomdb_engine::EmbedderChoice::None)
+                    .expect("open symlink-wal db");
+            opened.engine.close().expect("close symlink-wal db");
+        }
+        let wal_path = std::path::PathBuf::from(format!("{}-wal", symlink_db.display()));
+        let _ = std::fs::remove_file(&wal_path);
+        let dummy_target = dir.path().join("dummy-wal-target");
+        std::fs::write(&dummy_target, b"not-a-wal").expect("write dummy target");
+        std::os::unix::fs::symlink(&dummy_target, &wal_path).expect("create -wal symlink");
+
+        let sym_out = fathomdb()
+            .args(["doctor", "metrics", "--json", symlink_db.to_str().unwrap()])
+            .output()
+            .expect("spawn doctor metrics on symlink -wal");
+        assert_eq!(sym_out.status.code(), Some(exit_code::UNRECOVERABLE));
+        let sym_json: Value = serde_json::from_slice(&sym_out.stdout).expect("symlink error json");
+        assert_eq!(sym_json["status"], "error");
+        assert_eq!(sym_json["verb"], "metrics");
+        assert_eq!(sym_json["code"], "IoError");
+        assert_eq!(sym_json["category"], "fatal");
+        assert_eq!(sym_json["is_retryable"], false);
+    }
 }

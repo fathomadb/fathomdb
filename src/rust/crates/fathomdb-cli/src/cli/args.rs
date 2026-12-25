@@ -248,6 +248,10 @@ pub enum DoctorCommand {
     Compact(CompactArgs),
     /// Read-only live `-wal` growth and persisted erasure-policy health probe (`ADR-0.8.38 #109`).
     Status(StatusArgs),
+    /// Read-only bounded store catalog (`ADR-0.8.39 #112`): kinds, properties, collections, projections, and stored embedder profile.
+    Catalog(SimpleDoctorArgs),
+    /// Read-only operational metrics snapshot (`ADR-0.8.39 #110`): live on-disk gauges plus cold-open process counters.
+    Metrics(SimpleDoctorArgs),
 }
 
 /// Argument set for the database-free `doctor gpu` diagnostic.

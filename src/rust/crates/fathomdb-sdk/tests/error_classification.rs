@@ -215,3 +215,106 @@ fn sdk_write_validation_zero_echo_and_metrics_snapshot_roundtrip() {
 
     engine.close().unwrap();
 }
+
+#[test]
+fn sdk_error_category_delegates_in_lockstep_with_engine_single_source() {
+    use fathomdb_embedder::{RerankerDevicePolicyError, RerankerDeviceResolutionError};
+    use fathomdb_embedder_api::EmbedderError as RuntimeEmbedderError;
+    use fathomdb_engine::EngineOpenError;
+    use std::path::PathBuf;
+
+    let engine_cases = vec![
+        EngineError::Overloaded,
+        EngineError::Scheduler,
+        EngineError::Storage,
+        EngineError::Closing,
+        EngineError::ReadOnly,
+        EngineError::write_validation(Some("batch"), "empty_batch"),
+        EngineError::FrozenRead(FrozenReadError {
+            reason: FrozenReadErrorReason::StateDrifted,
+            field_path: "/context".into(),
+        }),
+        EngineError::FrozenRead(FrozenReadError {
+            reason: FrozenReadErrorReason::TokenMalformed,
+            field_path: "/token".into(),
+        }),
+        EngineError::Maintenance(MaintenanceError::MaintenanceBusy),
+        EngineError::Maintenance(MaintenanceError::Capacity),
+        EngineError::Maintenance(MaintenanceError::InvalidKey),
+        EngineError::ErasureIncomplete { stage: "wal_checkpoint".into(), detail: "busy".into() },
+        EngineError::ErasureIncomplete {
+            stage: "telemetry_redaction".into(),
+            detail: "busy".into(),
+        },
+        EngineError::ErasureIncomplete {
+            stage: "physical_admission".into(),
+            detail: "refused".into(),
+        },
+        EngineError::RerankerDevicePolicy(RerankerDevicePolicyError::ModelBusy),
+        EngineError::RerankerDevicePolicy(RerankerDevicePolicyError::CudaPoolExhausted {
+            ordinal: 0,
+            max_size_bytes: 64 << 20,
+            message: "oom".into(),
+        }),
+        EngineError::RerankerDevicePolicy(RerankerDevicePolicyError::CudaContextLost {
+            recorded_context_id: 1,
+            current_context_id: None,
+            driver_error: "err".into(),
+            operation: "op".into(),
+        }),
+        EngineError::RerankerDevicePolicy(RerankerDevicePolicyError::CudaPrivateBuildRefused {
+            ordinal: 0,
+            message: "refused".into(),
+        }),
+        EngineError::RerankerDevicePolicy(RerankerDevicePolicyError::Resolution(
+            RerankerDeviceResolutionError::CudaNotCompiled { ordinal: 0 },
+        )),
+    ];
+
+    for err in engine_cases {
+        let expected_label = err.category_label();
+        let expected_retryable = err.is_retryable();
+        let direct = Error::Engine(err.clone());
+        assert_eq!(direct.category().as_str(), expected_label, "direct Engine: {err:?}");
+        assert_eq!(direct.is_retryable(), expected_retryable, "direct Engine retry: {err:?}");
+        let converted = Error::from(err.clone());
+        assert_eq!(converted.category().as_str(), expected_label, "from Engine: {err:?}");
+        assert_eq!(converted.is_retryable(), expected_retryable, "from Engine retry: {err:?}");
+    }
+
+    let open_cases = vec![
+        EngineOpenError::DatabaseLocked { holder_pid: Some(1234) },
+        EngineOpenError::DatabaseNotFound { path: PathBuf::from("/missing.fdb") },
+        EngineOpenError::Io { message: "io".into() },
+        EngineOpenError::IncompatibleSchemaVersion { seen: 40, supported: 41 },
+        EngineOpenError::Embedder(RuntimeEmbedderError::CudaPoolExhausted {
+            ordinal: 0,
+            max_size_bytes: 64 << 20,
+            message: "oom".into(),
+        }),
+        EngineOpenError::Embedder(RuntimeEmbedderError::Timeout),
+        EngineOpenError::RerankerDevicePolicy(RerankerDevicePolicyError::ModelBusy),
+        EngineOpenError::RerankerDevicePolicy(RerankerDevicePolicyError::CudaPoolExhausted {
+            ordinal: 0,
+            max_size_bytes: 64 << 20,
+            message: "oom".into(),
+        }),
+        EngineOpenError::RerankerDevicePolicy(RerankerDevicePolicyError::CudaContextLost {
+            recorded_context_id: 1,
+            current_context_id: None,
+            driver_error: "err".into(),
+            operation: "op".into(),
+        }),
+    ];
+
+    for err in open_cases {
+        let expected_label = err.category_label();
+        let expected_retryable = err.is_retryable();
+        let direct = Error::Open(err.clone());
+        assert_eq!(direct.category().as_str(), expected_label, "direct Open: {err:?}");
+        assert_eq!(direct.is_retryable(), expected_retryable, "direct Open retry: {err:?}");
+        let converted = Error::from(err.clone());
+        assert_eq!(converted.category().as_str(), expected_label, "from Open: {err:?}");
+        assert_eq!(converted.is_retryable(), expected_retryable, "from Open retry: {err:?}");
+    }
+}

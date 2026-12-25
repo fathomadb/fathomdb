@@ -99,6 +99,12 @@ assert_contains "smoke-crates-cli: default 12 retry attempts" "$CRATES" \
 # JSON parses post-run.
 assert_contains "smoke-crates-cli: jq parses check-integrity output" "$CRATES" \
   'jq -e . >/dev/null'
+assert_contains "smoke-crates-cli: runs doctor catalog --json" "$CRATES" \
+  'doctor catalog --json "$DB"'
+assert_contains "smoke-crates-cli: runs doctor metrics --json" "$CRATES" \
+  'doctor metrics --json "$DB"'
+assert_contains "smoke-crates-cli: validates missing-DB structured error probe" "$CRATES" \
+  '.status == "error" and .verb == "catalog" and .code == "DatabaseNotFoundError" and .category == "caller" and .is_retryable == false'
 
 check_common "$PYPI" "smoke-pypi-wheel"
 assert_contains "smoke-pypi-wheel: fresh venv" "$PYPI" 'python3 -m venv'

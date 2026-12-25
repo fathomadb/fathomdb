@@ -319,6 +319,7 @@ fn doctor_inventory_and_selected_refusal_effects_are_exact() {
     assert_eq!(
         names,
         vec![
+            "catalog",
             "check-integrity",
             "compact",
             "cuda-allocator",
@@ -329,6 +330,7 @@ fn doctor_inventory_and_selected_refusal_effects_are_exact() {
             "dump-row-counts",
             "dump-schema",
             "gpu",
+            "metrics",
             "migration-history",
             "orphan-provenance",
             "platform",

@@ -10,9 +10,9 @@ use super::doctor_gpu::{
     run_doctor_reranker_gpu, run_doctor_warm_cache,
 };
 use super::output::{
-    data_plane_integrity_outcome, dump_profile_report_json, dump_row_counts_report_json,
-    dump_schema_report_json, emit_data_plane_integrity_error,
-    emit_data_plane_integrity_error_fields, integrity_report_with_erasures,
+    catalog_report_json, data_plane_integrity_outcome, dump_profile_report_json,
+    dump_row_counts_report_json, dump_schema_report_json, emit_data_plane_integrity_error,
+    emit_data_plane_integrity_error_fields, integrity_report_with_erasures, metrics_report_json,
     orphan_provenance_report_json, recompute_mean_report_json, run_doctor_verb_exclusive,
     run_doctor_verb_readonly, run_doctor_verb_readonly_with_error_outcome,
     run_doctor_verb_recovery, safe_export_json, trace_report_json, verify_embedder_report_json,
@@ -272,6 +272,8 @@ pub(crate) fn run_doctor(cmd: DoctorCommand) -> i32 {
                     "status": "error",
                     "db_path": args.db_path.to_string_lossy(),
                     "code": code,
+                    "category": err.category_label(),
+                    "is_retryable": err.is_retryable(),
                     "message": err.to_string(),
                 });
                 println!("{payload}");
@@ -306,6 +308,12 @@ pub(crate) fn run_doctor(cmd: DoctorCommand) -> i32 {
                 ))
             })
         }
+        DoctorCommand::Catalog(args) => run_doctor_verb_readonly(&args.db_path, "catalog", |e| {
+            e.read_catalog().map(|c| (catalog_report_json(&c), CliOutcome::Clean))
+        }),
+        DoctorCommand::Metrics(args) => run_doctor_verb_readonly(&args.db_path, "metrics", |e| {
+            e.metrics_snapshot().map(|m| (metrics_report_json(&m), CliOutcome::Clean))
+        }),
         DoctorCommand::RecomputeMean(args) => {
             run_doctor_verb_exclusive(&args.db_path, "recompute-mean", |e| {
                 e.recompute_mean().map(|r| (recompute_mean_report_json(&r), CliOutcome::Clean))

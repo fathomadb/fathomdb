@@ -99,6 +99,8 @@ fn slice56_randomized_cli_try_parse_from_1200_cases() {
         &["doctor", "dump-mutations"],
         &["doctor", "compact"],
         &["doctor", "status"],
+        &["doctor", "catalog"],
+        &["doctor", "metrics"],
         &["doctor", "safe-export"],
         &["doctor", "check-integrity"],
         &["doctor", "verify-export"],

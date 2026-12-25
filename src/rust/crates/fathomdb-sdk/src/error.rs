@@ -270,24 +270,12 @@ impl Error {
     #[must_use]
     pub fn category(&self) -> ErrorCategory {
         match self {
-            Self::Engine(EngineError::FrozenRead(fe)) => {
-                if fe.reason == fathomdb_engine::FrozenReadErrorReason::StateDrifted {
-                    ErrorCategory::Transient
-                } else {
-                    ErrorCategory::Caller
-                }
-            }
-            Self::Engine(EngineError::Maintenance(me)) => match me {
-                fathomdb_engine::MaintenanceError::MaintenanceBusy => ErrorCategory::Transient,
-                fathomdb_engine::MaintenanceError::Capacity => ErrorCategory::Capacity,
-                _ => ErrorCategory::Caller,
-            },
-            Self::Engine(EngineError::ErasureIncomplete { stage, .. }) => match stage.as_str() {
-                "wal_checkpoint" | "telemetry_redaction" => ErrorCategory::Transient,
-                _ => ErrorCategory::Caller,
-            },
+            Self::Engine(error) => parse_category_label(error.category_label()),
+            Self::Open(error) => parse_category_label(error.category_label()),
+            Self::RuntimeConfiguration(_) => ErrorKind::RuntimeConfiguration.category(),
             Self::Sdk { kind: ErrorKind::ErasureIncomplete, .. } => ErrorCategory::Caller,
-            _ => self.kind().category(),
+            Self::Sdk { kind, .. } => kind.category(),
+            Self::Cuda(details) => details.kind().category(),
         }
     }
 
@@ -296,6 +284,19 @@ impl Error {
     #[must_use]
     pub fn is_retryable(&self) -> bool {
         self.category().is_retryable()
+    }
+}
+
+fn parse_category_label(label: &str) -> ErrorCategory {
+    match label {
+        "transient" => ErrorCategory::Transient,
+        "caller" => ErrorCategory::Caller,
+        "capacity" => ErrorCategory::Capacity,
+        "fatal" => ErrorCategory::Fatal,
+        other => {
+            debug_assert!(false, "unexpected EngineError/EngineOpenError category_label: {other}");
+            ErrorCategory::Fatal
+        }
     }
 }
 

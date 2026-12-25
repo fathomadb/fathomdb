@@ -202,6 +202,58 @@ pub enum EngineOpenError {
     },
 }
 
+fn reranker_category_label(error: &RerankerDevicePolicyError) -> &'static str {
+    match error {
+        RerankerDevicePolicyError::CudaPoolExhausted { .. } => "capacity",
+        RerankerDevicePolicyError::CudaContextLost { .. }
+        | RerankerDevicePolicyError::CudaPrivateBuildRefused { .. } => "fatal",
+        RerankerDevicePolicyError::ModelBusy
+        | RerankerDevicePolicyError::InvalidPolicy(_)
+        | RerankerDevicePolicyError::Resolution(_) => "caller",
+    }
+}
+
+impl EngineOpenError {
+    /// Stable lowercase programmatic error category matching `fathomdb_sdk::ErrorCategory`
+    /// (`"transient"`, `"caller"`, `"capacity"`, or `"fatal"`, `ADR-0.8.39 #110`).
+    #[must_use]
+    pub fn category_label(&self) -> &'static str {
+        match self {
+            Self::CudaPoolExhausted { .. } => "capacity",
+            Self::DatabaseLocked { .. } => "transient",
+            Self::Embedder(err) => match err {
+                RuntimeEmbedderError::CudaPoolExhausted { .. } => "capacity",
+                RuntimeEmbedderError::CudaContextLost { .. }
+                | RuntimeEmbedderError::CudaPrivateBuildRefused { .. } => "fatal",
+                RuntimeEmbedderError::Failed { .. } | RuntimeEmbedderError::Timeout => "fatal",
+                _ => "fatal",
+            },
+            Self::RerankerDevicePolicy(err) => reranker_category_label(err),
+            Self::RuntimeConfiguration(_)
+            | Self::EngineConfiguration(_)
+            | Self::DatabaseNotFound { .. }
+            | Self::EmbedderIdentityMismatch { .. }
+            | Self::EmbedderDimensionMismatch { .. }
+            | Self::EmbedDevicePolicy(_) => "caller",
+            Self::Corruption(_)
+            | Self::IncompatibleSchemaVersion { .. }
+            | Self::MigrationError { .. }
+            | Self::VectorEquivalenceMismatch { .. }
+            | Self::VectorVerification { .. }
+            | Self::CudaContextLost { .. }
+            | Self::CudaPrivateBuildRefused { .. }
+            | Self::Io { .. } => "fatal",
+        }
+    }
+
+    /// Whether retrying the open may succeed (`category_label()` is
+    /// `"transient"` or `"capacity"`).
+    #[must_use]
+    pub fn is_retryable(&self) -> bool {
+        matches!(self.category_label(), "transient" | "capacity")
+    }
+}
+
 impl Display for EngineOpenError {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -767,6 +819,75 @@ impl EngineError {
         Self::WriteValidation { field, reason }
     }
 
+    /// Stable lowercase programmatic error category matching `fathomdb_sdk::ErrorCategory`
+    /// (`"transient"`, `"caller"`, `"capacity"`, or `"fatal"`, `ADR-0.8.39 #110`).
+    #[must_use]
+    pub fn category_label(&self) -> &'static str {
+        match self {
+            Self::Overloaded | Self::CudaPoolExhausted { .. } => "capacity",
+            Self::Scheduler => "transient",
+            Self::Maintenance(me) => match me {
+                MaintenanceError::MaintenanceBusy => "transient",
+                MaintenanceError::Capacity => "capacity",
+                _ => "caller",
+            },
+            Self::FrozenRead(fe) => {
+                if fe.reason == FrozenReadErrorReason::StateDrifted {
+                    "transient"
+                } else {
+                    "caller"
+                }
+            }
+            Self::ErasureIncomplete { stage, .. } => match stage.as_str() {
+                "wal_checkpoint" | "telemetry_redaction" => "transient",
+                _ => "caller",
+            },
+            Self::RerankerDevicePolicy(err) => reranker_category_label(err),
+            Self::EmbedderNotConfigured
+            | Self::EmbedderRequired(_)
+            | Self::KindNotVectorIndexed
+            | Self::EmbedderDimensionMismatch { .. }
+            | Self::OpStore
+            | Self::WriteValidation { .. }
+            | Self::SchemaValidation
+            | Self::Provenance(_)
+            | Self::Dependency(_)
+            | Self::DependencyClosure(_)
+            | Self::Actuation(_)
+            | Self::Page(_)
+            | Self::Evidence(_)
+            | Self::DependencyTrace(_)
+            | Self::GraphExpansion(_)
+            | Self::InvalidFilter { .. }
+            | Self::InvalidArgument { .. }
+            | Self::IllegalTransition { .. }
+            | Self::NotLifecycleAddressable { .. }
+            | Self::ProjectionDestructive { .. }
+            | Self::ScopeViolation { .. }
+            | Self::ReadOnly => "caller",
+            Self::Storage
+            | Self::Projection
+            | Self::Vector
+            | Self::Embedder
+            | Self::CudaContextLost { .. }
+            | Self::CudaPrivateBuildRefused { .. }
+            | Self::ProjectionGeneration(_)
+            | Self::Closing
+            | Self::Extractor
+            | Self::Consolidator
+            | Self::VectorEquivalenceMismatch { .. } => "fatal",
+            #[cfg(feature = "operator")]
+            Self::DataPlaneIntegrity(_) => "fatal",
+        }
+    }
+
+    /// Whether retrying the operation may succeed (`category_label()` is
+    /// `"transient"` or `"capacity"`).
+    #[must_use]
+    pub fn is_retryable(&self) -> bool {
+        matches!(self.category_label(), "transient" | "capacity")
+    }
+
     /// Stable machine-readable code for `errors_by_code` keys.
     ///
     /// Names match the binding-facing class stems in
@@ -1014,5 +1135,486 @@ mod tests {
             found_open_anchors > 0,
             "expected to inspect at least one doc_anchor literal in open.rs"
         );
+    }
+
+    #[test]
+    fn engine_error_category_label_and_retryability_cover_all_variants() {
+        use fathomdb_embedder::{
+            RerankerDevicePolicyError, RerankerDevicePolicyParseError,
+            RerankerDeviceResolutionError,
+        };
+
+        let cases: Vec<(EngineError, &'static str, bool)> = vec![
+            // Capacity (retryable)
+            (EngineError::Overloaded, "capacity", true),
+            (
+                EngineError::CudaPoolExhausted {
+                    ordinal: 0,
+                    max_size_bytes: 64 << 20,
+                    message: "oom".into(),
+                },
+                "capacity",
+                true,
+            ),
+            (EngineError::Maintenance(MaintenanceError::Capacity), "capacity", true),
+            (
+                EngineError::RerankerDevicePolicy(RerankerDevicePolicyError::CudaPoolExhausted {
+                    ordinal: 0,
+                    max_size_bytes: 64 << 20,
+                    message: "oom".into(),
+                }),
+                "capacity",
+                true,
+            ),
+            // Transient (retryable)
+            (EngineError::Scheduler, "transient", true),
+            (EngineError::Maintenance(MaintenanceError::MaintenanceBusy), "transient", true),
+            (
+                EngineError::FrozenRead(FrozenReadError {
+                    reason: FrozenReadErrorReason::StateDrifted,
+                    field_path: "/context".into(),
+                }),
+                "transient",
+                true,
+            ),
+            (
+                EngineError::ErasureIncomplete {
+                    stage: "wal_checkpoint".into(),
+                    detail: "busy".into(),
+                },
+                "transient",
+                true,
+            ),
+            (
+                EngineError::ErasureIncomplete {
+                    stage: "telemetry_redaction".into(),
+                    detail: "busy".into(),
+                },
+                "transient",
+                true,
+            ),
+            // Caller (non-retryable)
+            (EngineError::Maintenance(MaintenanceError::InvalidKey), "caller", false),
+            (
+                EngineError::FrozenRead(FrozenReadError {
+                    reason: FrozenReadErrorReason::TokenMalformed,
+                    field_path: "/token".into(),
+                }),
+                "caller",
+                false,
+            ),
+            (
+                EngineError::ErasureIncomplete {
+                    stage: "physical_admission".into(),
+                    detail: "refused".into(),
+                },
+                "caller",
+                false,
+            ),
+            // Direct RerankerDevicePolicy(ModelBusy) stays "caller"; From converts to Overloaded ("capacity").
+            (
+                EngineError::RerankerDevicePolicy(RerankerDevicePolicyError::ModelBusy),
+                "caller",
+                false,
+            ),
+            (EngineError::from(RerankerDevicePolicyError::ModelBusy), "capacity", true),
+            (
+                EngineError::RerankerDevicePolicy(RerankerDevicePolicyError::InvalidPolicy(
+                    RerankerDevicePolicyParseError::InvalidPolicy { raw: "bad".into() },
+                )),
+                "caller",
+                false,
+            ),
+            (
+                EngineError::RerankerDevicePolicy(RerankerDevicePolicyError::Resolution(
+                    RerankerDeviceResolutionError::CudaNotCompiled { ordinal: 0 },
+                )),
+                "caller",
+                false,
+            ),
+            (EngineError::EmbedderNotConfigured, "caller", false),
+            (
+                EngineError::EmbedderRequired(EmbedderRequired {
+                    code: "FDB_EMBEDDER_REQUIRED",
+                    operation: EmbeddingOperation::GraphEdgeBodyProjection,
+                    state: EmbeddingReadinessState::Blocked,
+                    remediations: vec!["configure_default_embedder"],
+                    documentation_url: "https://fathomdb.dev/errors/FDB_EMBEDDER_REQUIRED",
+                }),
+                "caller",
+                false,
+            ),
+            (EngineError::KindNotVectorIndexed, "caller", false),
+            (
+                EngineError::EmbedderDimensionMismatch { expected: 384, actual: 768 },
+                "caller",
+                false,
+            ),
+            (EngineError::OpStore, "caller", false),
+            (EngineError::write_validation(Some("batch"), "empty_batch"), "caller", false),
+            (EngineError::SchemaValidation, "caller", false),
+            (
+                EngineError::Provenance(ProvenanceError::new(
+                    ProvenanceErrorReason::RevisionIdInvalid,
+                    "/revisionId",
+                )),
+                "caller",
+                false,
+            ),
+            (
+                EngineError::Dependency(DependencyError::new(
+                    DependencyErrorReason::DependencyIdInvalid,
+                    "/dependencyId",
+                )),
+                "caller",
+                false,
+            ),
+            (
+                EngineError::DependencyClosure(DependencyClosureError::new(
+                    DependencyClosureErrorReason::ClosureOperationIdInvalid,
+                    "/operationId",
+                )),
+                "caller",
+                false,
+            ),
+            (
+                EngineError::Actuation(ActuationError::new(
+                    ActuationErrorReason::FieldMissing,
+                    "/field",
+                )),
+                "caller",
+                false,
+            ),
+            (
+                EngineError::Page(PageError::new(PageErrorReason::CursorMalformed, "/cursor")),
+                "caller",
+                false,
+            ),
+            (
+                EngineError::Evidence(EvidenceErrorV1::new(
+                    EvidenceErrorReasonV1::EvidenceUnavailable,
+                    "/evidenceRef",
+                )),
+                "caller",
+                false,
+            ),
+            (
+                EngineError::DependencyTrace(DependencyTraceErrorV1::new(
+                    DependencyTraceErrorReasonV1::TraceRootInvalid,
+                    "/root",
+                )),
+                "caller",
+                false,
+            ),
+            (
+                EngineError::GraphExpansion(GraphExpansionErrorV1 {
+                    schema_version: 1,
+                    reason: GraphExpansionErrorReasonV1::GraphSeedInvalid,
+                    field_path: "/seed".into(),
+                }),
+                "caller",
+                false,
+            ),
+            (EngineError::InvalidFilter { reason: "bad".into() }, "caller", false),
+            (EngineError::InvalidArgument { msg: "bad".into() }, "caller", false),
+            (
+                EngineError::IllegalTransition {
+                    from_state: LifecycleState::Active,
+                    to_state: LifecycleState::Purged,
+                    legal: vec![LifecycleState::Deleted],
+                },
+                "caller",
+                false,
+            ),
+            (
+                EngineError::NotLifecycleAddressable { id_space: IdSpaceKind::Content },
+                "caller",
+                false,
+            ),
+            (
+                EngineError::ProjectionDestructive { name: "p".into(), delta: "role".into() },
+                "caller",
+                false,
+            ),
+            (EngineError::ScopeViolation { detail: "denied".into() }, "caller", false),
+            (EngineError::ReadOnly, "caller", false),
+            // Fatal (non-retryable)
+            (EngineError::Storage, "fatal", false),
+            (EngineError::Projection, "fatal", false),
+            (EngineError::Vector, "fatal", false),
+            (EngineError::Embedder, "fatal", false),
+            (
+                EngineError::CudaContextLost {
+                    recorded_context_id: 1,
+                    current_context_id: None,
+                    driver_error: "err".into(),
+                    operation: "op".into(),
+                },
+                "fatal",
+                false,
+            ),
+            (
+                EngineError::CudaPrivateBuildRefused { ordinal: 0, message: "refused".into() },
+                "fatal",
+                false,
+            ),
+            (
+                EngineError::RerankerDevicePolicy(RerankerDevicePolicyError::CudaContextLost {
+                    recorded_context_id: 1,
+                    current_context_id: None,
+                    driver_error: "err".into(),
+                    operation: "op".into(),
+                }),
+                "fatal",
+                false,
+            ),
+            (
+                EngineError::RerankerDevicePolicy(
+                    RerankerDevicePolicyError::CudaPrivateBuildRefused {
+                        ordinal: 0,
+                        message: "refused".into(),
+                    },
+                ),
+                "fatal",
+                false,
+            ),
+            (
+                EngineError::ProjectionGeneration(ProjectionGenerationError {
+                    reason: ProjectionGenerationErrorReason::ProjectionGenerationCorrupt,
+                    field_path: "/projectionGenerationId".into(),
+                }),
+                "fatal",
+                false,
+            ),
+            (EngineError::Closing, "fatal", false),
+            (EngineError::Extractor, "fatal", false),
+            (EngineError::Consolidator, "fatal", false),
+            (EngineError::VectorEquivalenceMismatch { reason: "drift".into() }, "fatal", false),
+        ];
+
+        for (err, expected_label, expected_retryable) in cases {
+            assert_eq!(err.category_label(), expected_label, "EngineError: {err:?}");
+            assert_eq!(err.is_retryable(), expected_retryable, "EngineError retryable: {err:?}");
+        }
+
+        #[cfg(feature = "operator")]
+        {
+            let dpi = EngineError::DataPlaneIntegrity(DataPlaneIntegrityErrorV1::new(
+                DataPlaneIntegrityErrorReasonV1::InspectionNotQuiescent,
+                "",
+            ));
+            assert_eq!(dpi.category_label(), "fatal");
+            assert!(!dpi.is_retryable());
+        }
+    }
+
+    #[test]
+    fn engine_open_error_category_label_and_retryability_cover_all_variants() {
+        use fathomdb_embedder::{
+            DeviceResolutionError, EmbedDevicePolicyError, RerankerDevicePolicyError,
+            RerankerDevicePolicyParseError, RerankerDeviceResolutionError,
+        };
+
+        let sample_identity =
+            EmbedderIdentity { name: "model-a".into(), revision: "rev-1".into(), dimension: 384 };
+        let cases: Vec<(EngineOpenError, &'static str, bool)> = vec![
+            // Capacity (retryable)
+            (
+                EngineOpenError::CudaPoolExhausted {
+                    ordinal: 0,
+                    max_size_bytes: 64 << 20,
+                    message: "oom".into(),
+                },
+                "capacity",
+                true,
+            ),
+            (
+                EngineOpenError::Embedder(RuntimeEmbedderError::CudaPoolExhausted {
+                    ordinal: 0,
+                    max_size_bytes: 64 << 20,
+                    message: "oom".into(),
+                }),
+                "capacity",
+                true,
+            ),
+            (
+                EngineOpenError::RerankerDevicePolicy(
+                    RerankerDevicePolicyError::CudaPoolExhausted {
+                        ordinal: 0,
+                        max_size_bytes: 64 << 20,
+                        message: "oom".into(),
+                    },
+                ),
+                "capacity",
+                true,
+            ),
+            // Transient (retryable)
+            (EngineOpenError::DatabaseLocked { holder_pid: Some(42) }, "transient", true),
+            // Caller (non-retryable)
+            (
+                EngineOpenError::RuntimeConfiguration(RuntimeConfigurationError::TooLate),
+                "caller",
+                false,
+            ),
+            (
+                EngineOpenError::EngineConfiguration(
+                    EngineConfigurationError::PhysicalErasurePolicyMismatch,
+                ),
+                "caller",
+                false,
+            ),
+            (
+                EngineOpenError::DatabaseNotFound { path: PathBuf::from("/missing.fdb") },
+                "caller",
+                false,
+            ),
+            (
+                EngineOpenError::EmbedderIdentityMismatch {
+                    stored: sample_identity.clone(),
+                    supplied: sample_identity,
+                },
+                "caller",
+                false,
+            ),
+            (
+                EngineOpenError::EmbedderDimensionMismatch { stored: 384, supplied: 768 },
+                "caller",
+                false,
+            ),
+            (
+                EngineOpenError::EmbedDevicePolicy(EmbedDevicePolicyError::Resolution(
+                    DeviceResolutionError::CudaNotCompiled { ordinal: 0 },
+                )),
+                "caller",
+                false,
+            ),
+            (
+                EngineOpenError::RerankerDevicePolicy(RerankerDevicePolicyError::ModelBusy),
+                "caller",
+                false,
+            ),
+            (
+                EngineOpenError::RerankerDevicePolicy(RerankerDevicePolicyError::InvalidPolicy(
+                    RerankerDevicePolicyParseError::InvalidPolicy { raw: "bad".into() },
+                )),
+                "caller",
+                false,
+            ),
+            (
+                EngineOpenError::RerankerDevicePolicy(RerankerDevicePolicyError::Resolution(
+                    RerankerDeviceResolutionError::CudaNotCompiled { ordinal: 0 },
+                )),
+                "caller",
+                false,
+            ),
+            // Fatal (non-retryable)
+            (
+                EngineOpenError::Corruption(CorruptionDetail {
+                    kind: CorruptionKind::HeaderMalformed,
+                    stage: OpenStage::HeaderProbe,
+                    locator: CorruptionLocator::FileOffset { offset: 0 },
+                    recovery_hint: RecoveryHint {
+                        code: "E_CORRUPT_HEADER",
+                        doc_anchor: "design/recovery.md#header-malformed",
+                    },
+                }),
+                "fatal",
+                false,
+            ),
+            (
+                EngineOpenError::IncompatibleSchemaVersion { seen: 40, supported: 41 },
+                "fatal",
+                false,
+            ),
+            (
+                EngineOpenError::MigrationError {
+                    schema_version_before: 40,
+                    schema_version_current: 40,
+                    step_id: 41,
+                },
+                "fatal",
+                false,
+            ),
+            (EngineOpenError::VectorEquivalenceMismatch { reason: "drift".into() }, "fatal", false),
+            (
+                EngineOpenError::VectorVerification {
+                    probe_ordinal: 0,
+                    cause: VectorVerificationFailure::NotConfigured,
+                },
+                "fatal",
+                false,
+            ),
+            (
+                EngineOpenError::Embedder(RuntimeEmbedderError::Failed {
+                    message: "failed".into(),
+                }),
+                "fatal",
+                false,
+            ),
+            (EngineOpenError::Embedder(RuntimeEmbedderError::Timeout), "fatal", false),
+            (
+                EngineOpenError::Embedder(RuntimeEmbedderError::CudaContextLost {
+                    recorded_context_id: 1,
+                    current_context_id: None,
+                    driver_error: "err".into(),
+                    operation: "op".into(),
+                }),
+                "fatal",
+                false,
+            ),
+            (
+                EngineOpenError::Embedder(RuntimeEmbedderError::CudaPrivateBuildRefused {
+                    ordinal: 0,
+                    message: "refused".into(),
+                }),
+                "fatal",
+                false,
+            ),
+            (
+                EngineOpenError::RerankerDevicePolicy(RerankerDevicePolicyError::CudaContextLost {
+                    recorded_context_id: 1,
+                    current_context_id: None,
+                    driver_error: "err".into(),
+                    operation: "op".into(),
+                }),
+                "fatal",
+                false,
+            ),
+            (
+                EngineOpenError::RerankerDevicePolicy(
+                    RerankerDevicePolicyError::CudaPrivateBuildRefused {
+                        ordinal: 0,
+                        message: "refused".into(),
+                    },
+                ),
+                "fatal",
+                false,
+            ),
+            (
+                EngineOpenError::CudaContextLost {
+                    recorded_context_id: 1,
+                    current_context_id: None,
+                    driver_error: "err".into(),
+                    operation: "op".into(),
+                },
+                "fatal",
+                false,
+            ),
+            (
+                EngineOpenError::CudaPrivateBuildRefused { ordinal: 0, message: "refused".into() },
+                "fatal",
+                false,
+            ),
+            (EngineOpenError::Io { message: "io".into() }, "fatal", false),
+        ];
+
+        for (err, expected_label, expected_retryable) in cases {
+            assert_eq!(err.category_label(), expected_label, "EngineOpenError: {err:?}");
+            assert_eq!(
+                err.is_retryable(),
+                expected_retryable,
+                "EngineOpenError retryable: {err:?}"
+            );
+        }
     }
 }

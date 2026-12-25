@@ -147,13 +147,19 @@ fn build_direct_neighbors_sql(
     // rather than `(e.from_id = a.logical_id OR e.to_id = a.logical_id)` with a
     // `CASE WHEN` join key, which causes SQLite to fall back to an O(N^2) nested
     // loop when paginated with a keyset cursor.
+    //
+    // `CROSS JOIN` + `INDEXED BY` locks both join order (`anchor -> e` and
+    // `direct_edges -> next_n`) and the active partial edge indexes (`e.superseded_at IS NULL`
+    // is hardcoded on every arm) so SQLite cannot flip to a scan or the wrong edge index
+    // under cursor predicates or post-`ANALYZE` statistics.
     let direct_edges_sql = match direction {
         TraversalDirection::Outgoing => {
             let ks = edge_keyset("e.to_id");
             format!(
                 "SELECT DISTINCT e.scope, e.to_id AS target_id
     FROM anchor a
-    JOIN canonical_edges e ON e.scope = a.scope AND e.from_id = a.logical_id
+    CROSS JOIN canonical_edges e INDEXED BY canonical_edges_scope_from_active_idx
+      ON e.scope = a.scope AND e.from_id = a.logical_id
     WHERE e.superseded_at IS NULL{edge_valid}
       AND e.to_id != ?1{ks}"
             )
@@ -163,7 +169,8 @@ fn build_direct_neighbors_sql(
             format!(
                 "SELECT DISTINCT e.scope, e.from_id AS target_id
     FROM anchor a
-    JOIN canonical_edges e ON e.scope = a.scope AND e.to_id = a.logical_id
+    CROSS JOIN canonical_edges e INDEXED BY canonical_edges_scope_to_active_idx
+      ON e.scope = a.scope AND e.to_id = a.logical_id
     WHERE e.superseded_at IS NULL{edge_valid}
       AND e.from_id != ?1{ks}"
             )
@@ -174,13 +181,15 @@ fn build_direct_neighbors_sql(
             format!(
                 "SELECT e.scope, e.to_id AS target_id
     FROM anchor a
-    JOIN canonical_edges e ON e.scope = a.scope AND e.from_id = a.logical_id
+    CROSS JOIN canonical_edges e INDEXED BY canonical_edges_scope_from_active_idx
+      ON e.scope = a.scope AND e.from_id = a.logical_id
     WHERE e.superseded_at IS NULL{edge_valid}
       AND e.to_id != ?1{ks_out}
     UNION
     SELECT e.scope, e.from_id AS target_id
     FROM anchor a
-    JOIN canonical_edges e ON e.scope = a.scope AND e.to_id = a.logical_id
+    CROSS JOIN canonical_edges e INDEXED BY canonical_edges_scope_to_active_idx
+      ON e.scope = a.scope AND e.to_id = a.logical_id
     WHERE e.superseded_at IS NULL{edge_valid}
       AND e.from_id != ?1{ks_in}"
             )
@@ -204,7 +213,7 @@ fn build_direct_neighbors_sql(
     SELECT next_n.scope, next_n.logical_id, next_n.kind, next_n.body, next_n.write_cursor, next_n.properties,
       ROW_NUMBER() OVER (PARTITION BY next_n.scope, next_n.logical_id ORDER BY next_n.write_cursor DESC) AS rev_rank
     FROM direct_edges de
-    JOIN canonical_nodes next_n ON next_n.scope = de.scope AND next_n.logical_id = de.target_id{next_node}
+    CROSS JOIN canonical_nodes next_n ON next_n.scope = de.scope AND next_n.logical_id = de.target_id{next_node}
   )
 SELECT logical_id, kind, body, write_cursor, properties, scope
 FROM direct_hits
@@ -871,11 +880,13 @@ pub(crate) fn search_expand_on_snapshot<H: RankedHit>(
 /// SQL for the given depth (`depth == 1` direct keyset vs `depth > 1` BFS CTE)
 /// and return the plan `detail` column (column index 3) for each row.
 #[cfg(any(test, feature = "test-hooks"))]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn explain_graph_neighbors_in_tx(
     reader: &mut Connection,
     root_logical_id: &str,
     depth: u32,
     direction: TraversalDirection,
+    after: Option<(u32, &str, &str)>,
     scope: &ScopePredicate,
     attribution: &Arc<WalAttributionCollector>,
     worker_idx: usize,
@@ -895,12 +906,12 @@ pub(crate) fn explain_graph_neighbors_in_tx(
             direction,
             &view,
             scope,
-            None,
+            after.map(|(_, id, s)| (id, s)),
             DEFAULT_NEIGHBORS_LIMIT + 1,
             &mut binds,
         )
     } else {
-        build_bfs_sql(direction, &view, scope, None, DEFAULT_NEIGHBORS_LIMIT + 1, &mut binds)
+        build_bfs_sql(direction, &view, scope, after, DEFAULT_NEIGHBORS_LIMIT + 1, &mut binds)
     };
     let explain_sql = format!("EXPLAIN QUERY PLAN {sql}");
     let tx = begin_attributed_reader_tx(reader, attribution, worker_idx)?;

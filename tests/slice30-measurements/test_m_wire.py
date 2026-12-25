@@ -19,10 +19,36 @@ KINDS = {
 COUNTS = {
     "status": "available",
     "exact": True,
-    "time_capped": False,
     "nodes": 1,
     "edges": 0,
-    "operational_collections": 0,
+    "operational_state_entries": 0,
+    "operational_mutation_entries": 0,
+    "nodes_exact": True,
+    "edges_exact": True,
+    "operational_state_exact": True,
+    "operational_mutations_exact": True,
+}
+SCHEMA = {
+    "edge_kinds": {
+        "status": "available",
+        "exact": True,
+        "time_capped": False,
+        "items": [{"kind": "supports", "name_complete": True, "count": 1, "exact": True}],
+    },
+    "property_keys": {
+        "status": "available",
+        "exact": True,
+        "time_capped": False,
+        "items": [
+            {
+                "entity_class": "node",
+                "key": "topic",
+                "name_complete": True,
+                "declared_filterable": True,
+                "declared_searchable": False,
+            }
+        ],
+    },
 }
 PROFILE = {"key": "default", "name": "fixture", "revision": "1", "dimension": 8}
 AVAILABLE = {
@@ -49,21 +75,31 @@ def message(text, structured=None):
     return {"result": result}
 
 
-def orient(coverage):
+def orient(coverage, *, kinds=KINDS, counts=COUNTS, schema=None):
     """Build the authored orient text with its exact compact byte count."""
-    template = "\n".join(
-        [
-            'orient store="a" epoch=1 validity_instant=0 tokens={used}/4000',
-            "not_in_this_release=" + json.dumps(DISCLOSURE, separators=(",", ":")),
-            'projection "body" class=node roles=searchable fts=true vector=false dense=not_declared',
-            'embedding: state=blocked usable_embedder=false pending=2 affected_kinds=["note"]',
-            "runtime_embedder: available=false reason=no_runtime",
-            'vector_unsupported_kinds=["edge"]',
-            "coverage: " + json.dumps(coverage, separators=(",", ":")),
-            "kinds: " + json.dumps(KINDS, separators=(",", ":")),
-            "counts: " + json.dumps(COUNTS, separators=(",", ":")),
-        ]
-    )
+    lines = [
+        'orient store="a" epoch=1 validity_instant=0 tokens={used}/4000',
+        "not_in_this_release=" + json.dumps(DISCLOSURE, separators=(",", ":")),
+        'projection "body" class=node roles=searchable fts=true vector=false dense=not_declared',
+        'embedding: state=blocked usable_embedder=false pending=2 affected_kinds=["note"]',
+        "runtime_embedder: available=false reason=no_runtime",
+        'vector_unsupported_kinds=["edge"]',
+        "coverage: " + json.dumps(coverage, separators=(",", ":")),
+        "kinds: " + json.dumps(kinds, separators=(",", ":")),
+        "counts: " + json.dumps(counts, separators=(",", ":")),
+    ]
+    if schema is not None:
+        if "edge_kinds" in schema:
+            lines.append(
+                "edge_kinds: "
+                + json.dumps(schema["edge_kinds"], separators=(",", ":"))
+            )
+        if "property_keys" in schema:
+            lines.append(
+                "property_keys: "
+                + json.dumps(schema["property_keys"], separators=(",", ":"))
+            )
+    template = "\n".join(lines)
     used = 0
     for _ in range(4):
         text = template.replace("{used}", str(used))
@@ -171,6 +207,64 @@ class CurrentMetadataTests(unittest.TestCase):
         ]:
             with self.subTest(text=changed), self.assertRaises(ValueError):
                 decode_tool(message(changed))
+
+    def test_orient_validates_catalog_kinds_counts_and_optional_schema(self):
+        text = orient(AVAILABLE, schema=SCHEMA)
+        payload = decode_tool(message(text))["payload"]
+        self.assertEqual(payload["schema"], SCHEMA)
+        self.assertEqual(
+            decode_tool(message("unused", payload))["payload"], payload
+        )
+
+        malformed_kinds = [
+            dict(KINDS, status="unknown"),
+            dict(KINDS, exact="true"),
+            dict(KINDS, extra=1),
+            {k: v for k, v in KINDS.items() if k != "time_capped"},
+            dict(KINDS, items=[dict(KINDS["items"][0], count=True)]),
+            dict(KINDS, items=[dict(KINDS["items"][0], count=-1)]),
+            dict(KINDS, items=[dict(KINDS["items"][0], extra=True)]),
+        ]
+        for bad in malformed_kinds:
+            with self.subTest(kinds=bad), self.assertRaises(ValueError):
+                decode_tool(message(orient(AVAILABLE, kinds=bad)))
+
+        malformed_counts = [
+            dict(COUNTS, status="unavailable"),
+            dict(COUNTS, time_capped=False),
+            {k: v for k, v in COUNTS.items() if k != "operational_mutations_exact"},
+            dict(COUNTS, nodes=True),
+            dict(COUNTS, edges=-1),
+            dict(COUNTS, nodes_exact=1),
+        ]
+        for bad in malformed_counts:
+            with self.subTest(counts=bad), self.assertRaises(ValueError):
+                decode_tool(message(orient(AVAILABLE, counts=bad)))
+
+        malformed_schemas = [
+            {"edge_kinds": SCHEMA["edge_kinds"]},
+            {"property_keys": SCHEMA["property_keys"]},
+            dict(SCHEMA, edge_kinds=dict(SCHEMA["edge_kinds"], status="bad")),
+            dict(
+                SCHEMA,
+                property_keys=dict(
+                    SCHEMA["property_keys"],
+                    items=[
+                        dict(
+                            SCHEMA["property_keys"]["items"][0],
+                            declared_filterable="yes",
+                        )
+                    ],
+                ),
+            ),
+        ]
+        for bad in malformed_schemas:
+            with self.subTest(schema=bad), self.assertRaises(ValueError):
+                decode_tool(message(orient(AVAILABLE, schema=bad)))
+        with self.assertRaises(ValueError):
+            bad_structured = copy.deepcopy(payload)
+            bad_structured["schema"]["extra"] = True
+            decode_tool(message("unused", bad_structured))
 
     def test_coverage_keeps_exact_large_decimal_domains_and_null_shares(self):
         coverage = copy.deepcopy(AVAILABLE)

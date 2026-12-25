@@ -187,6 +187,94 @@ def _coverage(value):
             raise ValueError("inconsistent unreduced coverage share")
 
 
+def _is_u64(value):
+    return type(value) is int and 0 <= value <= 2**64 - 1
+
+
+def _catalog_kinds(value):
+    if (
+        type(value) is not dict
+        or set(value) != {"status", "exact", "time_capped", "items"}
+        or value["status"] not in ("available", "partial")
+        or type(value["exact"]) is not bool
+        or type(value["time_capped"]) is not bool
+        or type(value["items"]) is not list
+    ):
+        raise ValueError("invalid orient kinds catalog")
+    for item in value["items"]:
+        if (
+            type(item) is not dict
+            or set(item) != {"kind", "name_complete", "count", "exact"}
+            or type(item["kind"]) is not str
+            or type(item["name_complete"]) is not bool
+            or not _is_u64(item["count"])
+            or type(item["exact"]) is not bool
+        ):
+            raise ValueError("invalid orient kind catalog item")
+
+
+def _catalog_counts(value):
+    count_fields = (
+        "nodes",
+        "edges",
+        "operational_state_entries",
+        "operational_mutation_entries",
+    )
+    exact_fields = (
+        "exact",
+        "nodes_exact",
+        "edges_exact",
+        "operational_state_exact",
+        "operational_mutations_exact",
+    )
+    expected = {"status", *count_fields, *exact_fields}
+    if (
+        type(value) is not dict
+        or set(value) != expected
+        or value["status"] not in ("available", "partial")
+        or any(not _is_u64(value[field]) for field in count_fields)
+        or any(type(value[field]) is not bool for field in exact_fields)
+    ):
+        raise ValueError("invalid orient counts catalog")
+
+
+def _catalog_property_keys(value):
+    if (
+        type(value) is not dict
+        or set(value) != {"status", "exact", "time_capped", "items"}
+        or value["status"] not in ("available", "partial")
+        or type(value["exact"]) is not bool
+        or type(value["time_capped"]) is not bool
+        or type(value["items"]) is not list
+    ):
+        raise ValueError("invalid orient property_keys catalog")
+    for item in value["items"]:
+        if (
+            type(item) is not dict
+            or set(item)
+            != {
+                "entity_class",
+                "key",
+                "name_complete",
+                "declared_filterable",
+                "declared_searchable",
+            }
+            or type(item["entity_class"]) is not str
+            or type(item["key"]) is not str
+            or type(item["name_complete"]) is not bool
+            or type(item["declared_filterable"]) is not bool
+            or type(item["declared_searchable"]) is not bool
+        ):
+            raise ValueError("invalid orient property_key catalog item")
+
+
+def _orient_schema(value):
+    if type(value) is not dict or set(value) != {"edge_kinds", "property_keys"}:
+        raise ValueError("invalid orient schema catalog")
+    _catalog_kinds(value["edge_kinds"])
+    _catalog_property_keys(value["property_keys"])
+
+
 def _current_metadata(payload):
     if type(payload) is not dict:
         raise ValueError("tool payload must be an object")
@@ -221,10 +309,10 @@ def _current_metadata(payload):
         if payload.get("not_in_this_release") != ["verdict"]:
             raise ValueError("invalid unsupported-capability disclosure")
         _coverage(payload.get("vector_coverage"))
-        if type(payload.get("kinds")) is not dict:
-            raise ValueError("invalid orient kinds catalog")
-        if type(payload.get("counts")) is not dict:
-            raise ValueError("invalid orient counts catalog")
+        _catalog_kinds(payload.get("kinds"))
+        _catalog_counts(payload.get("counts"))
+        if "schema" in payload:
+            _orient_schema(payload["schema"])
     return payload
 
 

@@ -8,6 +8,11 @@ fn main() {
         println!("{}", fixtures::comparison_policy(&dir).display());
         return;
     }
+    #[cfg(feature = "cached-cpu")]
+    if std::env::args().nth(2).as_deref() == Some("parity-0839-vector") {
+        println!("{}", fixtures::parity_0839_vector(&dir).display());
+        return;
+    }
     if std::env::args().nth(2).as_deref() == Some("parity-0838-wal-warning") {
         use std::io::{BufRead, Write};
         let path = dir.join("parity-0838.sqlite");
@@ -107,6 +112,7 @@ fn main() {
         Some("linked") => fixtures::add_related(&path),
         Some("erasure") => fixtures::add_erasure_cases(&path),
         Some("scoped") => fixtures::add_scoped(&path),
+        Some("parity-0839") => fixtures::add_parity_0839(&path),
         None => {}
         Some(_) => panic!("unknown fixture"),
     }

@@ -8,6 +8,19 @@ pub(crate) enum Phase {
     Read,
     Transport,
 }
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct ValidationDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) field: Option<String>,
+    pub(crate) reason: String,
+}
+
+fn is_static_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Failure {
     pub(crate) error: &'static str,
@@ -16,6 +29,8 @@ pub(crate) struct Failure {
     pub(crate) effects_possible: bool,
     pub(crate) supported_schema: Option<u32>,
     pub(crate) observed_schema: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) validation: Option<ValidationDetail>,
 }
 impl Failure {
     pub(crate) fn read(error: &'static str) -> Self {
@@ -48,7 +63,18 @@ impl Failure {
             effects_possible: true,
             supported_schema: None,
             observed_schema: None,
+            validation: None,
         }
+    }
+    pub(crate) fn write_validation(field: Option<&'static str>, reason: &'static str) -> Self {
+        let mut failure = Self::read("invalid_range");
+        if is_static_token(reason) && field.is_none_or(is_static_token) {
+            failure.validation = Some(ValidationDetail {
+                field: field.map(str::to_string),
+                reason: reason.to_string(),
+            });
+        }
+        failure
     }
     pub(crate) fn preflight(error: &'static str) -> Self {
         Self {
@@ -126,8 +152,16 @@ impl Failure {
         ];
         let object = value.as_object().ok_or("invalid_frame")?;
         if object.keys().any(|k| {
-            !["error", "status", "phase", "effects_possible", "supported_schema", "observed_schema"]
-                .contains(&k.as_str())
+            ![
+                "error",
+                "status",
+                "phase",
+                "effects_possible",
+                "supported_schema",
+                "observed_schema",
+                "validation",
+            ]
+            .contains(&k.as_str())
         }) {
             return Err("invalid_frame");
         }
@@ -160,6 +194,26 @@ impl Failure {
             && (failure.supported_schema.is_some() || failure.observed_schema.is_some())
         {
             return Err("invalid_frame");
+        }
+        if let Some(val) = object.get("validation") {
+            if code != "invalid_range" {
+                return Err("invalid_frame");
+            }
+            // Reject explicit `"validation": null` (skip_serializing_if = "Option::is_none").
+            let val_obj = val.as_object().ok_or("invalid_frame")?;
+            if val_obj.keys().any(|k| !["field", "reason"].contains(&k.as_str())) {
+                return Err("invalid_frame");
+            }
+            let reason = val_obj.get("reason").and_then(Value::as_str).ok_or("invalid_frame")?;
+            if !is_static_token(reason) {
+                return Err("invalid_frame");
+            }
+            let field = match val_obj.get("field") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if is_static_token(s) => Some(s.clone()),
+                _ => return Err("invalid_frame"),
+            };
+            failure.validation = Some(ValidationDetail { field, reason: reason.to_string() });
         }
         Ok(failure)
     }

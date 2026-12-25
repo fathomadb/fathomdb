@@ -66,3 +66,50 @@ export function formatWalHealth(database) {
       : null,
   };
 }
+
+/** Format a telemetry counter or gauge value, making D01 scope redaction explicit. */
+export function formatMetricsCounter(value) {
+  if (value === null) return 'Redacted (scoped session — D01)';
+  if (value === undefined) return 'unavailable';
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return String(value);
+}
+
+/** Format a 24-bucket engine latency histogram snapshot using server-computed quantiles. */
+export function formatHistogramSummary(hist) {
+  if (!hist || !Number.isFinite(Number(hist.count)) || Number(hist.count) === 0) {
+    return 'count 0 · no samples';
+  }
+  const p50 = hist.p50_us ?? 'n/a';
+  const p95 = hist.p95_us ?? 'n/a';
+  const p99 = hist.p99_us ?? 'n/a';
+  return `count ${hist.count} · max ${hist.max_us} us · p50 <= ${p50} us · p95 <= ${p95} us · p99 <= ${p99} us`;
+}
+
+/** Parse an optional JSON array draft of F3 property predicates before submitting to /api. */
+export function parsePredicateDraft(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return { ok: true, value: [] };
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return {
+      ok: false,
+      message: 'Invalid predicate JSON: enter a JSON array of predicate objects.',
+    };
+  }
+  if (!Array.isArray(parsed)) {
+    return {
+      ok: false,
+      message: 'Invalid predicate JSON: expected a JSON array of predicate objects.',
+    };
+  }
+  if (parsed.some((item) => !item || typeof item !== 'object' || Array.isArray(item))) {
+    return {
+      ok: false,
+      message: 'Invalid predicate JSON: each entry must be a JSON object.',
+    };
+  }
+  return { ok: true, value: parsed };
+}

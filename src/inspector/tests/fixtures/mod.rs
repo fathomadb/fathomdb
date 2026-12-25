@@ -1293,3 +1293,284 @@ pub(crate) fn add_scoped(path: &Path) {
         opened.engine.close().unwrap();
     }
 }
+
+#[allow(dead_code)]
+pub(crate) fn add_parity_0839(path: &Path) {
+    use fathomdb_engine::{
+        ArtifactRevisionId, CanonicalHash, PropertyMap, PropertyValue, ScopePolicy, SourceLocator,
+        SourceRevisionId, SourceVersionId,
+    };
+    use sha2::{Digest, Sha256};
+
+    let open_scoped = |policy: ScopePolicy| {
+        Engine::open_with_choice_and_config(
+            path,
+            EmbedderChoice::None,
+            EngineConfig { scope_policy: policy, ..EngineConfig::default() },
+        )
+        .unwrap()
+    };
+
+    let seed_scope = |policy: ScopePolicy,
+                      prefix: &str,
+                      specs: &[(&str, &str, f64, i64, i64, &str, bool)]| {
+        let opened = open_scoped(policy);
+        if prefix == "default" {
+            opened
+                .engine
+                .configure_projections(
+                    &[
+                        projection_spec("tier", &[ProjectionRole::Filterable], None, None, None),
+                        projection_spec("score", &[ProjectionRole::Filterable], None, None, None),
+                        projection_spec("rank", &[ProjectionRole::Filterable], None, None, None),
+                        projection_spec(
+                            "summary",
+                            &[ProjectionRole::Filterable, ProjectionRole::Searchable],
+                            Some(ProjectionFts::default()),
+                            None,
+                            None,
+                        ),
+                    ],
+                    &[],
+                )
+                .unwrap();
+        }
+        let src_body = format!("parity 0839 canonical source for {prefix}");
+        let digest: String =
+            Sha256::digest(src_body.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        let src_rev = format!("{prefix}-p0839-src-r1");
+        let src_ver = format!("{prefix}-p0839-v1");
+        let derived = |rev: &str| {
+            WriteProvenanceV1::derived(
+                ArtifactRevisionId::new(rev).unwrap(),
+                SourceVersionId::new(&src_ver).unwrap(),
+                SourceRevisionId::new(&src_rev).unwrap(),
+                SourceLocator::whole_body(),
+                CanonicalHash::sha256(digest.clone()).unwrap(),
+            )
+        };
+
+        let mut root_props = PropertyMap::new();
+        root_props.insert("tier".into(), PropertyValue::String("root".into()));
+        root_props.insert("score".into(), PropertyValue::Float(1.0));
+        root_props.insert("rank".into(), PropertyValue::Int(0));
+
+        let mut writes = vec![
+            provenanced_node(
+                Some(&format!("{prefix}-p0839-src")),
+                &src_body,
+                "fixture:parity0839",
+                None,
+                WriteProvenanceV1::canonical(
+                    ArtifactRevisionId::new(&src_rev).unwrap(),
+                    SourceVersionId::new(&src_ver).unwrap(),
+                ),
+            ),
+            PreparedWrite::ProvenancedNode(fathomdb_engine::ProvenancedNodeV1 {
+                kind: "document".into(),
+                body: format!(
+                    r#"{{"title":"Parity Root {prefix}","summary":"parity root beacon {prefix}"}}"#
+                ),
+                source_id: SourceId::new("fixture:parity0839").unwrap(),
+                logical_id: Some("parity-root".into()),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: Some(root_props),
+                provenance: derived(&format!("{prefix}-p0839-root-r1")),
+            }),
+        ];
+
+        for &(id, tier, score, rank, priority, tag, active) in specs {
+            let mut nprops = PropertyMap::new();
+            nprops.insert("tier".into(), PropertyValue::String(tier.into()));
+            nprops.insert("score".into(), PropertyValue::Float(score));
+            nprops.insert("rank".into(), PropertyValue::Int(rank));
+            writes.push(PreparedWrite::ProvenancedNode(fathomdb_engine::ProvenancedNodeV1 {
+                kind: "document".into(),
+                body: format!(
+                    r#"{{"title":"{id}","summary":"parity orchid {prefix} {tier} {tag} item {rank}"}}"#
+                ),
+                source_id: SourceId::new("fixture:parity0839").unwrap(),
+                logical_id: Some(id.into()),
+                state: InitialState::Active,
+                reason: None,
+                valid_from: None,
+                valid_until: None,
+                properties: Some(nprops),
+                provenance: derived(&format!("{prefix}-{id}-r1")),
+            }));
+
+            let mut eprops = PropertyMap::new();
+            eprops.insert("priority".into(), PropertyValue::Int(priority));
+            eprops.insert("tag".into(), PropertyValue::String(tag.into()));
+            eprops.insert("active".into(), PropertyValue::Bool(active));
+            writes.push(PreparedWrite::ProvenancedEdge(fathomdb_engine::ProvenancedEdgeV1 {
+                kind: "links".into(),
+                from: "parity-root".into(),
+                to: id.into(),
+                source_id: SourceId::new("fixture:parity0839").unwrap(),
+                logical_id: Some(format!("edge-{id}")),
+                body: None,
+                t_valid: None,
+                t_invalid: None,
+                confidence: Some(0.95),
+                extractor_model_id: None,
+                temporal_fallback: None,
+                properties: Some(eprops),
+                provenance: derived(&format!("{prefix}-edge-{id}-r1")),
+            }));
+        }
+
+        opened.engine.write(&writes).unwrap();
+        opened.engine.drain(15_000).unwrap();
+        opened.engine.close().unwrap();
+    };
+
+    seed_scope(
+        ScopePolicy::Unscoped,
+        "default",
+        &[
+            ("parity-target-1", "gold", 0.95, 1, 10, "alpha", true),
+            ("parity-target-2", "gold", 0.85, 2, 8, "beta", true),
+            ("parity-target-3", "silver", 0.70, 3, 6, "alpha", false),
+            ("parity-target-4", "silver", 0.55, 4, 4, "gamma", true),
+            ("parity-target-5", "bronze", 0.35, 5, 2, "beta", false),
+            ("parity-target-6", "bronze", 0.15, 6, 1, "delta", true),
+        ],
+    );
+    seed_scope(
+        ScopePolicy::single("alpha"),
+        "alpha",
+        &[
+            ("parity-target-1", "gold", 0.90, 1, 10, "alpha", true),
+            ("parity-target-2", "gold", 0.75, 2, 6, "beta", true),
+            ("parity-target-3", "silver", 0.40, 3, 2, "alpha", false),
+        ],
+    );
+    seed_scope(
+        ScopePolicy::single("beta"),
+        "beta",
+        &[
+            ("parity-target-1", "beta_only", 0.80, 11, 9, "beta", true),
+            ("parity-target-2", "beta_only", 0.50, 12, 3, "delta", false),
+        ],
+    );
+}
+
+#[cfg(feature = "cached-cpu")]
+#[allow(dead_code)]
+pub(crate) fn parity_0839_vector(dir: &Path) -> PathBuf {
+    use fathomdb_engine::{PropertyMap, PropertyValue};
+
+    configure_runtime(RuntimeSqliteMode::Diagnostics).unwrap();
+    let path = dir.join("parity-0839-vector.sqlite");
+    let opened = Engine::open_with_choice_and_config(
+        &path,
+        EmbedderChoice::Default,
+        EngineConfig {
+            scheduler_runtime_threads: Some(1),
+            embedder_pool_size: Some(1),
+            embedder_call_timeout_ms: Some(25_000),
+            ..EngineConfig::default()
+        },
+    )
+    .unwrap();
+    opened
+        .engine
+        .configure_projections(
+            &[
+                projection_spec("tier", &[ProjectionRole::Filterable], None, None, None),
+                projection_spec("rank", &[ProjectionRole::Filterable], None, None, None),
+                projection_spec(
+                    "summary",
+                    &[ProjectionRole::Searchable],
+                    None,
+                    Some(projection_vector(None)),
+                    None,
+                ),
+            ],
+            &[],
+        )
+        .unwrap();
+
+    let mk_node = |id: &str, body: &str, tier: &str, rank: i64| {
+        let mut props = PropertyMap::new();
+        props.insert("tier".into(), PropertyValue::String(tier.into()));
+        props.insert("rank".into(), PropertyValue::Int(rank));
+        PreparedWrite::Node {
+            kind: "doc".into(),
+            body: body.into(),
+            source_id: SourceId::new("fixture:parity0839-vec").unwrap(),
+            logical_id: Some(id.into()),
+            state: InitialState::Active,
+            reason: None,
+            valid_from: None,
+            valid_until: None,
+            properties: Some(props),
+        }
+    };
+    opened
+        .engine
+        .write(&[
+            mk_node(
+                "vec-anchor-gold",
+                r#"{"summary":"orbital telemetry calibration beacon primary gold station"}"#,
+                "gold",
+                1,
+            ),
+            mk_node(
+                "vec-peer-silver",
+                r#"{"summary":"orbital telemetry calibration beacon secondary silver station"}"#,
+                "silver",
+                2,
+            ),
+            mk_node(
+                "vec-neighbor-gold",
+                r#"{"summary":"lunar relay dish gold maintenance checklist"}"#,
+                "gold",
+                3,
+            ),
+            mk_node(
+                "vec-neighbor-silver",
+                r#"{"summary":"deep space antenna silver schedule"}"#,
+                "silver",
+                4,
+            ),
+            edge(
+                "links",
+                "vec-anchor-gold",
+                "vec-neighbor-gold",
+                "fixture:parity0839-vec",
+                Some("vec-edge-1"),
+                Some("links gold anchor to lunar relay".into()),
+            ),
+            edge(
+                "links",
+                "vec-anchor-gold",
+                "vec-neighbor-silver",
+                "fixture:parity0839-vec",
+                Some("vec-edge-2"),
+                Some("links gold anchor to antenna".into()),
+            ),
+        ])
+        .unwrap();
+    opened.engine.drain(60_000).unwrap();
+    opened.engine.close().unwrap();
+
+    // Establish Engine-owned 45-probe baseline for read-only cached-cpu attachment.
+    let baseline = Engine::open_with_choice_and_config(
+        &path,
+        EmbedderChoice::Default,
+        EngineConfig {
+            scheduler_runtime_threads: Some(1),
+            embedder_pool_size: Some(1),
+            embedder_call_timeout_ms: Some(25_000),
+            ..EngineConfig::default()
+        },
+    )
+    .unwrap();
+    baseline.engine.close().unwrap();
+    path
+}

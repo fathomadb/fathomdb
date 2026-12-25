@@ -167,8 +167,19 @@ impl Reader {
         locator: &Locator,
         budget: &mut Budget,
     ) -> Result<Option<Value>, &'static str> {
+        let mut ignored_truncated = false;
+        self.graph_record_checked(c, locator, budget, &mut ignored_truncated)
+    }
+    fn graph_record_checked(
+        &mut self,
+        c: &crate::session::ReadConnection,
+        locator: &Locator,
+        budget: &mut Budget,
+        page_truncated: &mut bool,
+    ) -> Result<Option<Value>, &'static str> {
         if budget.work == 0 {
             budget.partial = true;
+            *page_truncated = true;
             return Ok(None);
         }
         let (mut record, classification) = match Self::summary_fields_budget(
@@ -181,6 +192,7 @@ impl Reader {
             Ok(v) => v,
             Err("budget_exhausted" | "unknown_classification") => {
                 budget.partial = true;
+                *page_truncated = true;
                 return Ok(None);
             }
             Err(e) => return Err(e),
@@ -925,13 +937,50 @@ impl Reader {
         depth: usize,
         as_of: AsOf,
     ) -> Result<Value, &'static str> {
+        self.graph_serving_with_options(handle, direction, kind, depth, as_of, &[], &[], None, None)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn graph_serving_with_options(
+        &mut self,
+        handle: &str,
+        direction: Direction,
+        kind: Option<String>,
+        depth: usize,
+        as_of: AsOf,
+        edge_predicates: &[super::predicates::PredicateWire],
+        target_predicates: &[super::predicates::PredicateWire],
+        cursor: Option<&str>,
+        result_limit: Option<usize>,
+    ) -> Result<Value, &'static str> {
         use fathomdb_engine::{
-            GraphExpandRequestV1, GraphReadContextV1, GraphSeedV1, ReadContextV1, ReadView,
-            SearchFilter, TraversalDirection,
+            EngineError, GraphExpandRequestV1, GraphExpansionErrorReasonV1, GraphReadContextV1,
+            GraphSeedV1, GraphTruncationReasonV1, ReadContextV1, ReadView, SearchFilter,
+            TraversalDirection,
         };
-        if !(1..=3).contains(&depth) || kind.as_ref().is_some_and(|s| s.len() > 4096) {
+        use sha2::{Digest, Sha256};
+
+        const MAX_WORK_UNITS: u64 = 1000;
+        let limit = result_limit.unwrap_or(50);
+        if !(1..=3).contains(&depth)
+            || !(1..=50).contains(&limit)
+            || kind.as_ref().is_some_and(|s| s.len() > 4096)
+        {
             return Err("invalid_range");
         }
+        let edge_preds = super::predicates::parse_predicates(edge_predicates)?;
+        let target_preds = super::predicates::parse_predicates(target_predicates)?;
+        let edge_wire = super::predicates::to_wire(&edge_preds);
+        let target_wire = super::predicates::to_wire(&target_preds);
+
+        if let Some(c) = cursor {
+            let valid_shape = c.len() == 33
+                && c.starts_with('g')
+                && c[1..].bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+            if c.starts_with("fdbgc1.") || !valid_shape {
+                return Err("reference_expired");
+            }
+        }
+
         let seed = self.handles.get(handle).cloned().ok_or("reference_expired")?;
         if seed.class != Class::Node {
             return Err("unsupported_constraint");
@@ -948,16 +997,82 @@ impl Reader {
             let seed_scope = Self::graph_text(&c, &seed, "scope")?.unwrap_or_default();
             (id, seed_scope)
         };
+
+        let request_fingerprint: [u8; 32] = {
+            let mut h = Sha256::new();
+            h.update(b"inspector-graph-cursor-v1\0");
+            h.update((seed_scope.len() as u64).to_be_bytes());
+            h.update(seed_scope.as_bytes());
+            h.update((id.len() as u64).to_be_bytes());
+            h.update(id.as_bytes());
+            h.update([match direction {
+                Direction::Incoming => 0u8,
+                Direction::Outgoing => 1u8,
+                Direction::Both => 2u8,
+            }]);
+            match kind.as_deref() {
+                None => h.update([0u8]),
+                Some(k) => {
+                    h.update([1u8]);
+                    h.update((k.len() as u64).to_be_bytes());
+                    h.update(k.as_bytes());
+                }
+            }
+            h.update((depth as u32).to_be_bytes());
+            match as_of {
+                AsOf::Current => h.update([0u8]),
+                AsOf::WriteCursor(c) => {
+                    h.update([1u8]);
+                    h.update(c.to_be_bytes());
+                }
+                AsOf::EpochMs(ms) => {
+                    h.update([2u8]);
+                    h.update(ms.to_be_bytes());
+                }
+            }
+            h.update((limit as u32).to_be_bytes());
+            h.update(MAX_WORK_UNITS.to_be_bytes());
+            super::predicates::hash_predicates(&mut h, &edge_preds);
+            super::predicates::hash_predicates(&mut h, &target_preds);
+            h.update([
+                u8::from(self.session.policy.no_show_inactive),
+                u8::from(self.session.policy.show_erased),
+                u8::from(self.session.policy.show_payloads),
+            ]);
+            h.finalize().into()
+        };
+
+        let resumed = if let Some(cursor_handle) = cursor {
+            let entry = self.graph_cursors.get(cursor_handle).ok_or("reference_expired")?;
+            if entry.engine_scope != seed_scope
+                || entry.engine_scope != self.session.engine_scope
+                || entry.policy != self.session.policy
+                || entry.request_fingerprint != request_fingerprint
+            {
+                return Err("reference_expired");
+            }
+            Some((entry.raw_cursor.clone(), entry.frozen.clone()))
+        } else {
+            None
+        };
+
         let admission = self.graph_admission()?;
-        self.session.ensure_engine_scope(&seed_scope).map_err(|f| f.error)?;
-        let frozen = self
-            .session
-            .engine()?
-            .freeze_read_context(
-                &ReadContextV1::new(ReadView::default(), SearchFilter::default())
-                    .map_err(|_| "native_query_refused")?,
-            )
-            .map_err(|_| "native_query_refused")?;
+        self.switch_engine_scope(&seed_scope).map_err(|f| f.error)?;
+        let (raw_cursor, frozen) = match resumed {
+            Some((raw, frozen)) => (Some(raw), frozen),
+            None => {
+                let frozen = self
+                    .session
+                    .engine()?
+                    .freeze_read_context(
+                        &ReadContextV1::new(ReadView::default(), SearchFilter::default())
+                            .map_err(|_| "native_query_refused")?,
+                    )
+                    .map_err(|_| "native_query_refused")?;
+                (None, frozen)
+            }
+        };
+
         let mut expand_request = GraphExpandRequestV1::new(
             GraphSeedV1::Explicit {
                 schema_version: 1,
@@ -970,12 +1085,17 @@ impl Reader {
             },
             GraphReadContextV1::Frozen { schema_version: 1, context: frozen.clone() },
             depth as u32,
-            50,
-            1000,
+            limit as u32,
+            MAX_WORK_UNITS,
         )
         .with_edge_kinds(kind.clone().into_iter().collect())
+        .with_edge_predicates(edge_preds)
+        .with_target_predicates(target_preds)
         .with_explanation(true)
         .with_evidence(true);
+        if let Some(raw) = raw_cursor {
+            expand_request = expand_request.with_cursor(raw);
+        }
         expand_request = match as_of {
             AsOf::Current => expand_request,
             AsOf::WriteCursor(cursor) => expand_request.with_as_of_write_cursor(cursor),
@@ -997,21 +1117,37 @@ impl Reader {
         let scope = Self::graph_text(&c, &seed, "scope")?.unwrap_or_default();
         let result = match expand_result {
             Ok(result) => result,
-            Err(fathomdb_engine::EngineError::GraphExpansion(err))
+            Err(EngineError::GraphExpansion(err))
                 if as_of != AsOf::Current
-                    && err.reason
-                        == fathomdb_engine::GraphExpansionErrorReasonV1::GraphSeedUnavailable =>
+                    && err.reason == GraphExpansionErrorReasonV1::GraphSeedUnavailable =>
             {
-                let value = json!({"status":"complete","items":[],"admission":admission,"request":{"seed_kind":"explicit_logical; not_exact_historical_revision","seed_logical_id":id,"seed_reference":{"class":"node","key":key(&seed),"handle":handle},"direction":direction,"kind":kind,"depth":depth,"as_of":as_of_meta,"result_limit":50,"max_work_units":1000},"query_context":{"route":"engine_frozen_graph_expand","engine_scope":self.session.engine_scope,"snapshot":"native_frozen_graph_expand","as_of":as_of_meta,"read_started_epoch_ms":started.to_string(),"read_ended_epoch_ms":ended.to_string(),"effective_valid_at":frozen.effective_valid_at.to_string(),"frozen_token":frozen.token,"work_units":0,"complete":true,"read_mode":"Frozen","correlation_id":null,"projection_origin":null,"projection_readiness":null,"seed_absent_at_as_of":true},"context":Self::finished(context),"scope":{"route":"actual_serving_graph_evidence","as_of":as_of_meta,"native_returned":0,"returned":0,"withheld":0,"hydration_snapshot":"separate_later_policy_read","absence_cause":"seed_absent_at_as_of","rank":"not_applicable","policy":self.session.policy}});
-                if serde_json::to_vec(&value).map_err(|_| "storage")?.len() > RESPONSE {
+                let value = json!({"status":"complete","items":[],"admission":admission,"request":{"seed_kind":"explicit_logical; not_exact_historical_revision","seed_logical_id":id,"seed_reference":{"class":"node","key":key(&seed),"handle":handle},"direction":direction,"kind":kind,"depth":depth,"as_of":as_of_meta,"result_limit":limit,"max_work_units":MAX_WORK_UNITS,"edge_predicates":edge_wire,"target_predicates":target_wire,"cursor":cursor},"query_context":{"route":"engine_frozen_graph_expand","engine_scope":self.session.engine_scope,"snapshot":"native_frozen_graph_expand","as_of":as_of_meta,"read_started_epoch_ms":started.to_string(),"read_ended_epoch_ms":ended.to_string(),"effective_valid_at":frozen.effective_valid_at.to_string(),"frozen_token":frozen.token,"work_units":0,"complete":true,"truncation_reason":Value::Null,"next_cursor":Value::Null,"read_mode":"Frozen","correlation_id":null,"projection_origin":null,"projection_readiness":null,"seed_absent_at_as_of":true},"context":Self::finished(context),"scope":{"route":"actual_serving_graph_evidence","as_of":as_of_meta,"native_returned":0,"returned":0,"withheld":0,"hydration_snapshot":"separate_later_policy_read","absence_cause":"seed_absent_at_as_of","rank":"not_applicable","policy":self.session.policy}});
+                let bytes = serde_json::to_vec(&value).map_err(|_| "storage")?;
+                if bytes.len() > RESPONSE {
                     return Err("budget_exhausted");
                 }
+                if bytes.windows(7).any(|w| w == b"fdbgc1.") {
+                    return Err("storage");
+                }
                 return Ok(value);
+            }
+            Err(EngineError::GraphExpansion(err))
+                if matches!(
+                    err.reason,
+                    GraphExpansionErrorReasonV1::GraphEdgePredicatesInvalid
+                        | GraphExpansionErrorReasonV1::GraphTargetPredicatesInvalid
+                ) =>
+            {
+                return Err("invalid_range");
+            }
+            Err(EngineError::FrozenRead(_) | EngineError::Page(_)) => {
+                return Err("reference_expired");
             }
             Err(_) => return Err("native_query_refused"),
         };
         let mut items = vec![];
         let mut withheld = 0;
+        let mut page_truncated = false;
         let evidence = result.evidence.as_ref().ok_or("native_evidence_unavailable")?;
         for (index, target) in result.targets.iter().enumerate() {
             let sidecar = evidence
@@ -1043,7 +1179,9 @@ impl Reader {
                     allowed = false;
                     break;
                 };
-                if let Some(record) = self.graph_record(&c, &locator, &mut budget)? {
+                if let Some(record) =
+                    self.graph_record_checked(&c, &locator, &mut budget, &mut page_truncated)?
+                {
                     origins.push(record);
                 } else {
                     allowed = false;
@@ -1069,11 +1207,15 @@ impl Reader {
                 withheld += 1;
                 continue;
             };
-            let Some(target_record) = self.graph_record(&c, &target_locator, &mut budget)? else {
+            let Some(target_record) =
+                self.graph_record_checked(&c, &target_locator, &mut budget, &mut page_truncated)?
+            else {
                 withheld += 1;
                 continue;
             };
-            let Some(edge) = self.graph_record(&c, &edge_locator, &mut budget)? else {
+            let Some(edge) =
+                self.graph_record_checked(&c, &edge_locator, &mut budget, &mut page_truncated)?
+            else {
                 withheld += 1;
                 continue;
             };
@@ -1090,14 +1232,36 @@ impl Reader {
                 property_map_json(target.origin.terminal_edge_properties.as_ref())?;
             let item = json!({"payload":{"text":payload_text,"total_bytes":target.body.len().to_string(),"complete":payload_bytes==target.body.len(),"properties":target_properties,"terminal_edge_properties":terminal_edge_properties,"scope":"native_frozen_graph_expand"},"target":target_record,"terminal_edge":edge,"origin_records":origins,"evidence":{"target_revision":sidecar.target_artifact_revision_id.as_str(),"terminal_edge_revision":sidecar.terminal_edge_artifact_revision_id.as_str(),"target_reference":sidecar.target_evidence_ref.as_str(),"edge_reference":sidecar.terminal_edge_evidence_ref.as_str(),"hop_count":target.origin.hop_count,"terminal_direction":format!("{:?}",target.origin.terminal_direction),"lifecycle":explanation.map(|e|format!("{:?}",e.lifecycle_state)),"dependency":explanation.map(|e|format!("{:?}",e.dependency_state)),"scope":"actual_frozen_selected_artifacts"}});
             if !budget.include(&item, items.len() * 4) {
+                page_truncated = true;
                 break;
             }
             items.push(item);
         }
+        let complete = result.complete && !page_truncated;
+        let truncation_reason = result.truncation_reason.map(|r| r.as_str());
+        let next_cursor = if result.truncation_reason == Some(GraphTruncationReasonV1::ResultLimit)
+            && !page_truncated
+        {
+            result.next_cursor.map(|raw_cursor| {
+                self.insert_graph_cursor(GraphCursorEntry {
+                    raw_cursor,
+                    frozen: frozen.clone(),
+                    engine_scope: seed_scope.clone(),
+                    policy: self.session.policy,
+                    request_fingerprint,
+                })
+            })
+        } else {
+            None
+        };
         let explanation = result.explanation.as_ref();
-        let value = json!({"status":if budget.partial{"partial"}else{"complete"},"items":items,"admission":admission,"request":{"seed_kind":"explicit_logical; not_exact_historical_revision","seed_logical_id":id,"seed_reference":{"class":"node","key":key(&seed),"handle":handle},"direction":direction,"kind":kind,"depth":depth,"as_of":as_of_meta,"result_limit":50,"max_work_units":1000},"query_context":{"route":"engine_frozen_graph_expand","engine_scope":self.session.engine_scope,"snapshot":"native_frozen_graph_expand","as_of":as_of_meta,"read_started_epoch_ms":started.to_string(),"read_ended_epoch_ms":ended.to_string(),"effective_valid_at":frozen.effective_valid_at.to_string(),"frozen_token":frozen.token,"work_units":result.work_units,"complete":result.complete,"read_mode":explanation.map(|e|format!("{:?}",e.read_mode)),"correlation_id":explanation.map(|e|&e.correlation_id),"projection_origin":explanation.map(|e|format!("{:?}",e.projection_origin)),"projection_readiness":explanation.map(|e|format!("{:?}",e.projection_readiness))},"context":Self::finished(context),"scope":{"route":"actual_serving_graph_evidence","as_of":as_of_meta,"native_returned":result.targets.len(),"returned":items.len(),"withheld":withheld,"hydration_snapshot":"separate_later_policy_read","absence_cause":"undetermined","rank":"not_applicable","policy":self.session.policy}});
-        if serde_json::to_vec(&value).map_err(|_| "storage")?.len() > RESPONSE {
+        let value = json!({"status":if budget.partial{"partial"}else{"complete"},"items":items,"admission":admission,"request":{"seed_kind":"explicit_logical; not_exact_historical_revision","seed_logical_id":id,"seed_reference":{"class":"node","key":key(&seed),"handle":handle},"direction":direction,"kind":kind,"depth":depth,"as_of":as_of_meta,"result_limit":limit,"max_work_units":MAX_WORK_UNITS,"edge_predicates":edge_wire,"target_predicates":target_wire,"cursor":cursor},"query_context":{"route":"engine_frozen_graph_expand","engine_scope":self.session.engine_scope,"snapshot":"native_frozen_graph_expand","as_of":as_of_meta,"read_started_epoch_ms":started.to_string(),"read_ended_epoch_ms":ended.to_string(),"effective_valid_at":frozen.effective_valid_at.to_string(),"frozen_token":frozen.token,"work_units":result.work_units,"complete":complete,"truncation_reason":truncation_reason,"next_cursor":next_cursor,"read_mode":explanation.map(|e|format!("{:?}",e.read_mode)),"correlation_id":explanation.map(|e|&e.correlation_id),"projection_origin":explanation.map(|e|format!("{:?}",e.projection_origin)),"projection_readiness":explanation.map(|e|format!("{:?}",e.projection_readiness))},"context":Self::finished(context),"scope":{"route":"actual_serving_graph_evidence","as_of":as_of_meta,"native_returned":result.targets.len(),"returned":items.len(),"withheld":withheld,"hydration_snapshot":"separate_later_policy_read","absence_cause":"undetermined","rank":"not_applicable","policy":self.session.policy}});
+        let bytes = serde_json::to_vec(&value).map_err(|_| "storage")?;
+        if bytes.len() > RESPONSE {
             return Err("budget_exhausted");
+        }
+        if bytes.windows(7).any(|w| w == b"fdbgc1.") {
+            return Err("storage");
         }
         Ok(value)
     }

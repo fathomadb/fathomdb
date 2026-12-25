@@ -550,6 +550,12 @@ mod boundary_tests {
             fathomdb_engine::EngineConfig::default(),
         )
         .expect("Engine::open_readonly must succeed on 0555 RO dir under confinement");
+        let ro_snap = opened
+            .engine
+            .metrics_snapshot()
+            .expect("Engine::metrics_snapshot must succeed on 0555 RO dir under confinement");
+        assert!(ro_snap.status.is_readonly);
+        assert!(ro_snap.storage_gauges_available);
         let bak_path = work.join("ro-confined-backup.sqlite");
         let report = opened
             .engine
@@ -593,6 +599,13 @@ mod boundary_tests {
             fathomdb_engine::EngineConfig::default(),
         )
         .unwrap();
+        let snap = opened
+            .engine
+            .metrics_snapshot()
+            .expect("Engine::metrics_snapshot must succeed under Landlock + deny_dense_writes()");
+        assert!(snap.status.is_readonly);
+        assert!(snap.storage_gauges_available);
+        assert!(snap.db_bytes.unwrap_or(0) > 0);
         let bak_path = work.join("confined-backup.sqlite");
         let report = opened
             .engine

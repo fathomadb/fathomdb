@@ -28,6 +28,7 @@
 compile_error!("fathomdb-embedder default path requires a little-endian target");
 
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::bge_tokenizer::BgeTokenizer;
 use candle_core::{DType, Device, Tensor};
@@ -162,6 +163,35 @@ fn cls_pool(hidden: &Tensor) -> candle_core::Result<Tensor> {
     hidden.narrow(1, 0, 1)?.squeeze(1)
 }
 
+/// Resolve the private CPU Rayon thread count for [`CandleBgeEmbedder`].
+///
+/// A valid trimmed `RAYON_NUM_THREADS` override (`>= 1`) always wins.
+/// Empty, whitespace-only, zero, negative, or non-numeric values fall back
+/// safely to `available.max(1).clamp(1, 4)` so multi-core hosts avoid
+/// oversubscription under 4-core CPU affinity without mutating any host
+/// process's global Rayon pool.
+#[must_use]
+pub fn resolve_cpu_rayon_threads(env_override: Option<&str>, available: usize) -> usize {
+    if let Some(parsed) =
+        env_override.and_then(|s| s.trim().parse::<usize>().ok()).filter(|&n| n >= 1)
+    {
+        return parsed;
+    }
+    available.max(1).clamp(1, 4)
+}
+
+fn same_length_batch_has_no_padding(
+    encodings: &[tokenizers::Encoding],
+    attn: &[u32],
+    max_len: usize,
+) -> bool {
+    if encodings.iter().all(|e| e.get_ids().len() == max_len) {
+        attn.iter().all(|&m| m == 1)
+    } else {
+        true
+    }
+}
+
 /// Default embedder backed by `candle-transformers` BERT.
 pub struct CandleBgeEmbedder {
     identity: EmbedderIdentity,
@@ -169,6 +199,7 @@ pub struct CandleBgeEmbedder {
     model: BertModel,
     device: Device,
     pooling: Pooling,
+    cpu_pool: Option<Arc<rayon::ThreadPool>>,
     // Declared last so it drops after `model` and `device`: the close
     // release must see the model's buffers already freed.
     _pool_guard: crate::cuda_pool_policy::PrivatePoolModelGuard,
@@ -694,6 +725,22 @@ impl CandleBgeEmbedder {
             let identity =
                 EmbedderIdentity::new(DEFAULT_EMBEDDER_NAME, HF_REVISION, DEFAULT_EMBEDDER_DIM);
 
+            let cpu_pool = if matches!(device.location(), candle_core::DeviceLocation::Cpu) {
+                let available = std::thread::available_parallelism().map(usize::from).unwrap_or(1);
+                let env_override = std::env::var("RAYON_NUM_THREADS").ok();
+                let num_threads = resolve_cpu_rayon_threads(env_override.as_deref(), available);
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(num_threads)
+                    .thread_name(|i| format!("fathomdb-cpu-{i}"))
+                    .build()
+                    .map_err(|error| EmbedderLoadError::DeviceInitialization {
+                        message: format!("failed to build CPU rayon thread pool: {error}"),
+                    })?;
+                Some(Arc::new(pool))
+            } else {
+                None
+            };
+
             let pool_guard = crate::cuda_pool_policy::PrivatePoolModelGuard::new(&device);
             Ok(Self {
                 identity,
@@ -701,6 +748,7 @@ impl CandleBgeEmbedder {
                 model,
                 device,
                 pooling: Pooling::Mean,
+                cpu_pool,
                 _pool_guard: pool_guard,
             })
         })
@@ -742,6 +790,34 @@ impl CandleBgeEmbedder {
                 crate::module_models::ModuleModelDevice::Cpu
             }
         }
+    }
+
+    /// Returns the number of worker threads in the embedder's private CPU Rayon
+    /// pool, or `None` when constructed for a non-CPU device (e.g., CUDA).
+    #[must_use]
+    pub fn cpu_rayon_threads(&self) -> Option<usize> {
+        self.cpu_pool.as_ref().map(|pool| pool.current_num_threads())
+    }
+
+    fn run_in_cpu_pool<R: Send>(&self, work: impl FnOnce() -> R + Send) -> R {
+        if let Some(pool) = &self.cpu_pool {
+            pool.install(work)
+        } else {
+            work()
+        }
+    }
+
+    /// Returns the exact post-truncation token length of each input using the
+    /// same tokenizer and truncation policy as `embed()` and `embed_batch()`.
+    /// Runs on the embedder's private CPU Rayon pool when configured.
+    pub fn token_lengths_batch(&self, inputs: &[&str]) -> Result<Vec<usize>, EmbedderError> {
+        if inputs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let encodings = self
+            .run_in_cpu_pool(|| self.tokenizer.encode_batch_fast(inputs))
+            .map_err(|e| EmbedderError::Failed { message: format!("tokenize: {e}") })?;
+        Ok(encodings.into_iter().map(|encoding| encoding.get_ids().len()).collect())
     }
 }
 
@@ -811,7 +887,7 @@ impl Embedder for CandleBgeEmbedder {
                 Ok(v)
             };
 
-            embed_impl()
+            self.run_in_cpu_pool(embed_impl)
                 .map_err(|e| crate::cuda_pool_policy::forward_error(e, &self.device, "forward"))
         })
     }
@@ -829,8 +905,7 @@ impl Embedder for CandleBgeEmbedder {
             // turns minutes into seconds; on CPU it is a modest win.
 
             let encodings = self
-                .tokenizer
-                .encode_batch_fast(inputs)
+                .run_in_cpu_pool(|| self.tokenizer.encode_batch_fast(inputs))
                 .map_err(|e| EmbedderError::Failed { message: format!("tokenize: {e}") })?;
             let batch = inputs.len();
             // tokenizer truncation pins each row <= MAX_SEQUENCE_TOKENS, so max_len <= 512.
@@ -849,6 +924,10 @@ impl Embedder for CandleBgeEmbedder {
                     attn[base + col] = mask;
                 }
             }
+            debug_assert!(
+                same_length_batch_has_no_padding(&encodings, &attn, max_len),
+                "exact same-length batch must contain zero padding tokens"
+            );
 
             let embed_impl = || -> candle_core::Result<Vec<Vec<f32>>> {
                 let input_ids = Tensor::from_vec(ids, (batch, max_len), &self.device)?;
@@ -865,7 +944,7 @@ impl Embedder for CandleBgeEmbedder {
                 normed.to_vec2::<f32>() // Vec<Vec<f32>>, one row per input
             };
 
-            embed_impl().map_err(|e| {
+            self.run_in_cpu_pool(embed_impl).map_err(|e| {
                 crate::cuda_pool_policy::forward_error(e, &self.device, "batch forward")
             })
         })
@@ -899,7 +978,8 @@ impl CandleBgeEmbedder {
                 let cls = l2_normalize(&cls_pool(&hidden)?)?.squeeze(0)?.to_vec1()?;
                 Ok((mean, cls))
             };
-            dual().map_err(|e| crate::cuda_pool_policy::forward_error(e, &self.device, "forward"))
+            self.run_in_cpu_pool(dual)
+                .map_err(|e| crate::cuda_pool_policy::forward_error(e, &self.device, "forward"))
         })
     }
 }
@@ -988,6 +1068,189 @@ mod tests {
         assert_eq!(
             crate::bge_tokenizer::MAX_SEQUENCE_TOKENS, 512,
             "Re-evaluate dev/notes/production-readiness/vector-scaling-chunking-and-index-hold-note.md: MAX_SEQUENCE_TOKENS"
+        );
+    }
+
+    #[test]
+    fn resolve_cpu_rayon_threads_policy_and_validation() {
+        // Valid trimmed overrides always win (>= 1).
+        assert_eq!(resolve_cpu_rayon_threads(Some("1"), 24), 1);
+        assert_eq!(resolve_cpu_rayon_threads(Some("2"), 24), 2);
+        assert_eq!(resolve_cpu_rayon_threads(Some("8"), 4), 8);
+        assert_eq!(resolve_cpu_rayon_threads(Some("  6 \n"), 4), 6);
+
+        // Invalid overrides fall back to available.max(1).clamp(1, 4).
+        for bad in ["", "   ", "0", "-1", "abc", "4x"] {
+            assert_eq!(resolve_cpu_rayon_threads(Some(bad), 24), 4, "bad override {bad:?}");
+            assert_eq!(resolve_cpu_rayon_threads(Some(bad), 2), 2, "bad override {bad:?}");
+            assert_eq!(resolve_cpu_rayon_threads(Some(bad), 0), 1, "bad override {bad:?}");
+        }
+
+        // Unset clamps cleanly to [1, 4].
+        assert_eq!(resolve_cpu_rayon_threads(None, 24), 4);
+        assert_eq!(resolve_cpu_rayon_threads(None, 4), 4);
+        assert_eq!(resolve_cpu_rayon_threads(None, 2), 2);
+        assert_eq!(resolve_cpu_rayon_threads(None, 1), 1);
+        assert_eq!(resolve_cpu_rayon_threads(None, 0), 1);
+    }
+
+    static CPU_POOL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[cfg(target_os = "linux")]
+    fn current_process_thread_count() -> usize {
+        let status = std::fs::read_to_string("/proc/self/status").expect("read /proc/self/status");
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("Threads:"))
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .expect("parse Threads from /proc/self/status")
+    }
+
+    fn load_cached_cpu_embedder_for_test() -> CandleBgeEmbedder {
+        let weights = load_pinned_default_embedder().expect("cached default BGE weights");
+        CandleBgeEmbedder::new_from_weights_on_device(weights, Device::Cpu)
+            .expect("construct CPU CandleBgeEmbedder")
+    }
+
+    #[test]
+    fn token_lengths_batch_matches_encode_fast_and_uses_private_pool() {
+        let _guard = CPU_POOL_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let embedder = load_cached_cpu_embedder_for_test();
+        let expected_threads = resolve_cpu_rayon_threads(
+            std::env::var("RAYON_NUM_THREADS").ok().as_deref(),
+            std::thread::available_parallelism().map(usize::from).unwrap_or(1),
+        );
+        assert_eq!(embedder.cpu_rayon_threads(), Some(expected_threads));
+        assert_eq!(
+            embedder.run_in_cpu_pool(rayon::current_num_threads),
+            expected_threads,
+            "private CPU pool must execute with exact resolved thread count"
+        );
+
+        let long_truncated = "architecture benchmark latency throughput vector ".repeat(150);
+        let samples: Vec<&str> = vec![
+            "",
+            "   \t\n  ",
+            "hello, world! (123) [a/b/c]",
+            "日本語のテキストと中文测试",
+            "rocket 🚀 spark ✨ emoji test",
+            "fn main() { let x: Vec<usize> = (0..10).collect(); println!(\"{x:?}\"); }",
+            "short query about fathomdb storage",
+            "medium length sentence describing SQLite WAL durability and concurrent readers in detail",
+            long_truncated.as_str(),
+        ];
+
+        assert_eq!(embedder.token_lengths_batch(&[]).unwrap(), Vec::<usize>::new());
+        let batch_lens = embedder.token_lengths_batch(&samples).unwrap();
+        assert_eq!(batch_lens.len(), samples.len());
+        for (sample, batch_len) in samples.iter().zip(batch_lens.iter()) {
+            let single_len = embedder.tokenizer.encode_fast(sample).unwrap().get_ids().len();
+            assert_eq!(
+                *batch_len, single_len,
+                "token_lengths_batch must exactly match encode_fast for {sample:?}"
+            );
+        }
+        assert_eq!(*batch_lens.last().unwrap(), crate::bge_tokenizer::MAX_SEQUENCE_TOKENS);
+    }
+
+    #[test]
+    fn same_length_embed_batch_is_bit_identical_to_single_embed_across_shapes() {
+        let _guard = CPU_POOL_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let embedder = load_cached_cpu_embedder_for_test();
+        let build_distinct_same_len =
+            |target_len: usize, count: usize, prefix: &str| -> Vec<String> {
+                let mut out = Vec::with_capacity(count);
+                for i in 0..count {
+                    let mut words = vec![format!("{prefix}{i}")];
+                    let mut step = 0usize;
+                    loop {
+                        let candidate = words.join(" ");
+                        let len =
+                            embedder.tokenizer.encode_fast(&candidate).unwrap().get_ids().len();
+                        if len == target_len {
+                            out.push(candidate);
+                            break;
+                        }
+                        assert!(len < target_len, "overshot target_len {target_len} at {len}");
+                        let vocab = ["cat", "dog", "sun", "red", "blue", "tree", "book", "star"];
+                        words.push(vocab[(i + step) % vocab.len()].to_owned());
+                        step += 1;
+                    }
+                }
+                out
+            };
+
+        let shapes: &[(usize, &[usize], &str)] =
+            &[(14, &[2, 4, 8, 16], "short"), (64, &[2, 4, 8], "med"), (128, &[2, 4], "long")];
+
+        for &(target_len, batch_sizes, prefix) in shapes {
+            let max_b = *batch_sizes.iter().max().unwrap();
+            let docs = build_distinct_same_len(target_len, max_b, prefix);
+            let refs: Vec<&str> = docs.iter().map(String::as_str).collect();
+            let lens = embedder.token_lengths_batch(&refs).unwrap();
+            assert!(lens.iter().all(|&l| l == target_len));
+
+            let singles: Vec<Vector> =
+                refs.iter().map(|s| embedder.embed(s).expect("single embed")).collect();
+
+            for &b in batch_sizes {
+                let batch_vecs = embedder.embed_batch(&refs[..b]).expect("same-length embed_batch");
+                assert_eq!(batch_vecs.len(), b);
+                for row in 0..b {
+                    let a = &singles[row];
+                    let bv = &batch_vecs[row];
+                    let l2: f64 = a
+                        .iter()
+                        .zip(bv.iter())
+                        .map(|(x, y)| {
+                            let d = f64::from(*x) - f64::from(*y);
+                            d * d
+                        })
+                        .sum::<f64>()
+                        .sqrt();
+                    assert_eq!(
+                        l2, 0.0,
+                        "shape L={target_len} B={b} row={row} must have literal L2 == 0.0 (got {l2:e})"
+                    );
+                    let bits_match =
+                        a.iter().zip(bv.iter()).all(|(x, y)| x.to_bits() == y.to_bits());
+                    assert!(
+                        bits_match,
+                        "shape L={target_len} B={b} row={row} must be to_bits() equal"
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cpu_pool_drops_threads_cleanly_on_embedder_drop() {
+        let _guard = CPU_POOL_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let baseline = current_process_thread_count();
+        let embedder = load_cached_cpu_embedder_for_test();
+        let pool_threads = embedder.cpu_rayon_threads().expect("CPU pool configured");
+        assert!(pool_threads >= 1);
+        let _ = embedder.token_lengths_batch(&["warmup thread pool"]).unwrap();
+        let while_alive = current_process_thread_count();
+        assert!(
+            while_alive >= baseline + pool_threads,
+            "expected at least {} threads while pool alive, got {} (baseline={})",
+            baseline + pool_threads,
+            while_alive,
+            baseline
+        );
+        drop(embedder);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut observed = current_process_thread_count();
+        while observed > baseline && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            observed = current_process_thread_count();
+        }
+        assert!(
+            observed <= baseline,
+            "private CPU rayon pool threads must tear down cleanly: baseline={baseline}, after_drop={observed}"
         );
     }
 }

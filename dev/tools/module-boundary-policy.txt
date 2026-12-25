@@ -133,6 +133,7 @@ reported projection_registry::historical_reconciliation_tests
 reported projection_registry::span_erasure_tests
 reported projection_runtime
 reported projection_worker
+reported projection_worker::s53_pacing_tests
 reported properties
 reported properties::tests
 reported provenance
@@ -329,7 +330,7 @@ unparsed-macro data_plane_integrity_cursor::proptest_cursor <module> proptest 83
 unparsed-macro evidence::tests <module> proptest 39ea3703360d140f
 unparsed-macro evidence::witness::tests <module> proptest 3d65f30200ee159b
 unparsed-macro frozen_read::tests <module> proptest 81ed53be41c8e4d9
-unparsed-macro graph_expand::cursor::tests <module> proptest 6c5c767573eafda8
+unparsed-macro graph_expand::cursor::tests <module> proptest 4814c968e691e258
 unparsed-macro packed_vector::tests <module> proptest 3c28ba8bfccd54ba
 unparsed-macro pagination::tests <module> proptest b18a9c1d1a2ce7f9
 unparsed-macro properties::tests <module> proptest 3b56deac565d8a69

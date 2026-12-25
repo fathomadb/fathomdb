@@ -519,8 +519,18 @@ pub(crate) fn projection_worker_loop(
         // wedge into `EngineError::Scheduler` (Finding A). Mirrors the
         // reader pool's `LiveGuard` panic-safety. The local commit tx rolls
         // back on unwind, leaving the connection clean for reuse.
+        // Slice 53 (`P2-2`): lift `uncommitted_indices` outside `catch_unwind`
+        // so early-committed rows under contention are never overwritten with
+        // `ProjectionPanic` if a subsequent micro-batch panics.
+        let mut uncommitted_indices: Vec<usize> = (0..jobs.len()).collect();
         let commit_result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_projection_jobs(&shared, &mut connection, &jobs, worker_idx)
+            run_projection_jobs(
+                &shared,
+                &mut connection,
+                &jobs,
+                worker_idx,
+                &mut uncommitted_indices,
+            )
         })) {
             Ok(result) => result,
             Err(_)
@@ -528,7 +538,18 @@ pub(crate) fn projection_worker_loop(
                     .db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER)
                     .unwrap_or(false) =>
             {
-                commit_projection_panic_failures(&shared, &mut connection, &jobs, worker_idx)
+                if uncommitted_indices.is_empty() {
+                    Ok(())
+                } else {
+                    let remaining: Vec<ProjectionJob> =
+                        uncommitted_indices.iter().map(|&idx| jobs[idx].clone()).collect();
+                    commit_projection_panic_failures(
+                        &shared,
+                        &mut connection,
+                        &remaining,
+                        worker_idx,
+                    )
+                }
             }
             Err(_) => Err(rusqlite::Error::InvalidQuery),
         };
@@ -620,14 +641,215 @@ pub(crate) enum ProjectionOutcome {
     Deferred,
 }
 
+const EARLY_COMMIT_MIN_ITEMS: usize = 8;
+const EARLY_COMMIT_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Partition `jobs` into exact-token-length micro-batches so every multi-row
+/// batch has zero padding tokens, `group.len() <= max_batch`, and
+/// `group.len() * token_len <= token_budget`. Buckets are ordered by ascending
+/// token length while preserving FIFO index order within each bucket.
+pub(crate) fn pack_exact_len_microbatches(
+    jobs: &[ProjectionJob],
+    token_lengths: &[usize],
+    max_batch: usize,
+    token_budget: usize,
+) -> Vec<Vec<usize>> {
+    debug_assert_eq!(jobs.len(), token_lengths.len());
+    let mut buckets: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (idx, &tok_len) in token_lengths.iter().enumerate() {
+        buckets.entry(tok_len).or_default().push(idx);
+    }
+    let max_b = max_batch.max(1);
+    let mut groups = Vec::new();
+    for (tok_len, idxs) in buckets {
+        let cap = (token_budget / tok_len.max(1)).clamp(1, max_b);
+        for chunk in idxs.chunks(cap) {
+            groups.push(chunk.to_vec());
+        }
+    }
+    groups
+}
+
+fn flush_pending_commit(
+    shared: &ProjectionRuntimeShared,
+    connection: &mut Connection,
+    worker_idx: usize,
+    pending_commit: &mut Vec<(usize, ProjectionOutcome)>,
+    uncommitted_indices: &mut Vec<usize>,
+) -> rusqlite::Result<()> {
+    if pending_commit.is_empty() {
+        return Ok(());
+    }
+    // Restore original `jobs` (`write_cursor`) order before committing so
+    // uncontended single-tx commits feed `MeanAccumulator` identically to `batch = 1`.
+    pending_commit.sort_by_key(|(idx, _)| *idx);
+    let committed_set: BTreeSet<usize> = pending_commit.iter().map(|(idx, _)| *idx).collect();
+    let outcomes: Vec<ProjectionOutcome> =
+        pending_commit.drain(..).map(|(_, outcome)| outcome).collect();
+    commit_projection_outcomes(connection, &outcomes, shared, worker_idx)?;
+    uncommitted_indices.retain(|idx| !committed_set.contains(idx));
+    Ok(())
+}
+
+fn run_projection_jobs_paced(
+    shared: &ProjectionRuntimeShared,
+    connection: &mut Connection,
+    jobs: &[ProjectionJob],
+    worker_idx: usize,
+    uncommitted_indices: &mut Vec<usize>,
+) -> rusqlite::Result<()> {
+    let pacing = shared.cpu_pacing;
+    let body_refs: Vec<&str> = jobs.iter().map(|job| job.body.as_str()).collect();
+    let lengths = shared
+        .token_lengths_fn
+        .as_ref()
+        .and_then(|f| f(&body_refs).ok())
+        .filter(|lens| lens.len() == jobs.len());
+    let Some(token_lengths) = lengths else {
+        // Defensive fallback on tokenizer error or mismatched length: per-row `embed()`.
+        let outcomes: Vec<ProjectionOutcome> =
+            jobs.iter().map(|job| run_projection_job(shared, job)).collect();
+        commit_projection_outcomes(connection, &outcomes, shared, worker_idx)?;
+        uncommitted_indices.clear();
+        return Ok(());
+    };
+
+    let groups =
+        pack_exact_len_microbatches(jobs, &token_lengths, pacing.max_batch, pacing.token_budget);
+    let total_groups = groups.len();
+    let yield_max_wait = Duration::from_millis(pacing.yield_max_wait_ms);
+    let mut pending_commit: Vec<(usize, ProjectionOutcome)> = Vec::with_capacity(jobs.len());
+    let mut last_commit_at = Instant::now();
+
+    'groups: for (group_pos, group) in groups.into_iter().enumerate() {
+        if shared.state.lock().map(|state| state.stopping).unwrap_or(true) {
+            break;
+        }
+        if pacing.yield_proj_to_fg
+            && !shared.embed_dispatch.wait_for_foreground_idle(yield_max_wait, || {
+                shared.state.lock().map(|state| state.stopping).unwrap_or(true)
+            })
+        {
+            break;
+        }
+
+        if group.len() == 1 {
+            let idx = group[0];
+            pending_commit.push((idx, run_projection_job(shared, &jobs[idx])));
+        } else {
+            let bodies: Vec<String> = group.iter().map(|&idx| jobs[idx].body.clone()).collect();
+            let vectors = loop {
+                #[cfg(all(feature = "slice30-observer", feature = "test-hooks"))]
+                let observation = crate::slice30_observer::span("projection_embed_dispatch_wall");
+                #[cfg(feature = "test-hooks")]
+                let owner = Some(crate::embed_dispatch::d27_observation::Owner::Projection {
+                    projection_cursors: group.iter().map(|&idx| jobs[idx].cursor).collect(),
+                });
+                #[cfg(feature = "test-hooks")]
+                let result = crate::embed_dispatch::d27_observation::with_owner(owner, || {
+                    shared
+                        .embed_dispatch
+                        .submit_projection_batch(bodies.clone())
+                        .and_then(EmbedReply::wait)
+                });
+                #[cfg(not(feature = "test-hooks"))]
+                let result = shared
+                    .embed_dispatch
+                    .submit_projection_batch(bodies.clone())
+                    .and_then(EmbedReply::wait);
+                #[cfg(all(feature = "slice30-observer", feature = "test-hooks"))]
+                {
+                    let group_cursors: Vec<u64> =
+                        group.iter().map(|&idx| jobs[idx].cursor).collect();
+                    observation.projection_result(&group_cursors, result.is_ok(), None);
+                    drop(observation);
+                }
+                match result {
+                    Ok(EmbedOutput::Projection(vectors)) => break Some(vectors),
+                    Err(DispatchError::Saturated | DispatchError::QueuedExpired) => {
+                        if !wait_for_projection_retry(shared, Duration::from_millis(25)) {
+                            break 'groups;
+                        }
+                    }
+                    Err(DispatchError::Closing | DispatchError::Cancelled) => {
+                        break 'groups;
+                    }
+                    Err(DispatchError::Panic(payload)) => std::panic::resume_unwind(payload),
+                    _ => {
+                        for &idx in &group {
+                            pending_commit.push((idx, run_projection_job(shared, &jobs[idx])));
+                        }
+                        break None;
+                    }
+                }
+            };
+            if let Some(vectors) = vectors {
+                if vectors.len() != group.len() {
+                    for &idx in &group {
+                        pending_commit.push((idx, run_projection_job(shared, &jobs[idx])));
+                    }
+                } else {
+                    for (&idx, projected) in group.iter().zip(vectors) {
+                        let job = &jobs[idx];
+                        let blob = encode_vector_blob(&projected.vector);
+                        pending_commit.push((
+                            idx,
+                            ProjectionOutcome::Success {
+                                cursor: job.cursor,
+                                kind: job.kind.clone(),
+                                bin_blob: blob.clone(),
+                                blob,
+                                body_length: job.body.len(),
+                                byte_end: projected.byte_end,
+                                generation_id: job.generation_id.clone(),
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+
+        let is_last_group = group_pos + 1 == total_groups;
+        if !is_last_group
+            && !pending_commit.is_empty()
+            && shared.embed_dispatch.has_foreground_pending()
+            && (pending_commit.len() >= EARLY_COMMIT_MIN_ITEMS
+                || last_commit_at.elapsed() >= EARLY_COMMIT_INTERVAL)
+        {
+            flush_pending_commit(
+                shared,
+                connection,
+                worker_idx,
+                &mut pending_commit,
+                uncommitted_indices,
+            )?;
+            last_commit_at = Instant::now();
+        }
+    }
+
+    flush_pending_commit(shared, connection, worker_idx, &mut pending_commit, uncommitted_indices)
+}
+
 fn run_projection_jobs(
     shared: &ProjectionRuntimeShared,
     connection: &mut Connection,
     jobs: &[ProjectionJob],
     worker_idx: usize,
+    uncommitted_indices: &mut Vec<usize>,
 ) -> rusqlite::Result<()> {
+    if shared.has_embedder && shared.cpu_pacing.enabled && shared.token_lengths_fn.is_some() {
+        return run_projection_jobs_paced(
+            shared,
+            connection,
+            jobs,
+            worker_idx,
+            uncommitted_indices,
+        );
+    }
     let outcomes = embed_projection_batch(shared, jobs);
-    commit_projection_outcomes(connection, &outcomes, shared, worker_idx)
+    commit_projection_outcomes(connection, &outcomes, shared, worker_idx)?;
+    uncommitted_indices.clear();
+    Ok(())
 }
 
 /// The optional batch fast path uses the same fixed provider slot and single
@@ -1387,4 +1609,601 @@ fn dispatcher_cursor_repair_refuses_committed_armed_visibility() {
     assert!(result.is_err(), "dispatcher admitted a durable cursor repair while armed");
     assert_eq!(load_projection_cursor(connection).unwrap(), 5);
     assert_eq!(connection.total_changes(), changes);
+}
+
+#[cfg(test)]
+mod s53_pacing_tests {
+    use super::*;
+    use crate::embed_dispatch::CpuDispatchPacing;
+    use crate::projection_runtime::{CpuBatchPacingConfig, ProjectionRuntimeState, TokenLengthFn};
+    use fathomdb_embedder_api::{EmbedderError, Vector};
+    use proptest::prelude::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    fn make_job(cursor: u64, body: &str) -> ProjectionJob {
+        ProjectionJob {
+            cursor,
+            kind: "doc".to_string(),
+            body: body.to_string(),
+            generation_id: ProjectionGenerationId::new(
+                "pgen1:deadbeefdeadbeefdeadbeefdeadbeef".to_string(),
+            )
+            .expect("gen id"),
+            #[cfg(all(feature = "slice30-observer", feature = "test-hooks"))]
+            observation: None,
+        }
+    }
+
+    #[test]
+    fn pack_exact_len_microbatches_invariants() {
+        let mut runner = proptest::test_runner::TestRunner::default();
+        let strategy = (prop::collection::vec(1usize..=600, 0..=64), 1usize..=16, 1usize..=1024);
+        runner
+            .run(&strategy, |(lens, max_batch, token_budget)| {
+                let jobs: Vec<ProjectionJob> = lens
+                    .iter()
+                    .enumerate()
+                    .map(|(i, _)| make_job((i + 1) as u64, &format!("body-{i}")))
+                    .collect();
+                let groups = pack_exact_len_microbatches(&jobs, &lens, max_batch, token_budget);
+
+                let mut seen = vec![false; jobs.len()];
+                for group in &groups {
+                    prop_assert!(!group.is_empty());
+                    prop_assert!(group.len() <= max_batch);
+                    let first_len = lens[group[0]];
+                    if group.len() >= 2 {
+                        for &idx in group {
+                            prop_assert_eq!(
+                                lens[idx],
+                                first_len,
+                                "all rows in multi-item batch must share exact token length"
+                            );
+                        }
+                        prop_assert!(group.len() * first_len <= token_budget);
+                    }
+                    for &idx in group {
+                        prop_assert!(!seen[idx], "duplicate job index {idx}");
+                        seen[idx] = true;
+                    }
+                }
+                prop_assert!(seen.into_iter().all(|v| v), "bijection over 0..jobs.len()");
+                Ok(())
+            })
+            .expect("pack_exact_len_microbatches invariants");
+    }
+
+    #[test]
+    fn pack_exact_len_microbatches_emits_singleton_when_len_exceeds_budget() {
+        let jobs = vec![make_job(1, "a"), make_job(2, "b"), make_job(3, "c")];
+        let lens = vec![512, 512, 16];
+        let groups = pack_exact_len_microbatches(&jobs, &lens, 8, 256);
+        assert_eq!(groups, vec![vec![2], vec![0], vec![1]]);
+    }
+
+    #[test]
+    fn cpu_pacing_config_defaults_kill_switch_and_bounds() {
+        // Phase-1 qualification default is enabled = false when env unset.
+        let default_cfg = CpuBatchPacingConfig::resolve_for_cpu_with_env(5, true, |_| None);
+        assert!(!default_cfg.enabled);
+        assert_eq!(default_cfg.dispatch_pacing(), CpuDispatchPacing::disabled());
+
+        // Missing token_lengths_fn (CUDA / readonly / None / test embedder) stays disabled even if env=1.
+        let no_tok = CpuBatchPacingConfig::resolve_for_cpu_with_env(5, false, |k| {
+            (k == "FATHOMDB_CPU_PACING").then(|| "1".to_string())
+        });
+        assert!(!no_tok.enabled);
+
+        // Kill-switch = 0 forces disabled.
+        let killed = CpuBatchPacingConfig::resolve_for_cpu_with_env(5, true, |k| match k {
+            "FATHOMDB_CPU_PACING" => Some("0".to_string()),
+            _ => None,
+        });
+        assert!(!killed.enabled);
+
+        // Enabled with out-of-range/invalid overrides clamps safely without panicking or zeroing.
+        let enabled = CpuBatchPacingConfig::resolve_for_cpu_with_env(5, true, |k| match k {
+            "FATHOMDB_CPU_PACING" => Some("1".to_string()),
+            "FATHOMDB_PROJECTION_MAX_ACTIVE" => Some("0".to_string()),
+            "FATHOMDB_PROJECTION_MAX_CONSECUTIVE_FG" => Some("999".to_string()),
+            "FATHOMDB_PROJECTION_MAX_BATCH" => Some("999".to_string()),
+            "FATHOMDB_PROJECTION_TOKEN_BUDGET" => Some("bad".to_string()),
+            "FATHOMDB_PROJECTION_YIELD_MAX_MS" => Some("5000".to_string()),
+            _ => None,
+        });
+        assert!(enabled.enabled);
+        assert!(enabled.priority_fg);
+        assert!(enabled.yield_proj_to_fg);
+        assert_eq!(enabled.max_active_proj, 1);
+        assert_eq!(enabled.max_consecutive_fg, 64);
+        assert_eq!(enabled.max_batch, PROJECTION_COMMIT_BATCH);
+        assert_eq!(enabled.token_budget, 256);
+        assert_eq!(enabled.yield_max_wait_ms, 1000);
+        assert_eq!(enabled.proj_queue_capacity, 10);
+    }
+
+    type FgHoldGate = (mpsc::Sender<()>, Mutex<Option<mpsc::Receiver<()>>>);
+
+    struct CountingTestEmbedder {
+        single_calls: AtomicUsize,
+        batch_calls: AtomicUsize,
+        panic_on_prefix: Option<String>,
+        hold_fg: Option<FgHoldGate>,
+    }
+
+    impl CountingTestEmbedder {
+        fn new(panic_on_prefix: Option<&str>) -> Arc<Self> {
+            Arc::new(Self {
+                single_calls: AtomicUsize::new(0),
+                batch_calls: AtomicUsize::new(0),
+                panic_on_prefix: panic_on_prefix.map(ToOwned::to_owned),
+                hold_fg: None,
+            })
+        }
+
+        fn with_fg_hold(
+            panic_on_prefix: Option<&str>,
+        ) -> (Arc<Self>, mpsc::Receiver<()>, mpsc::Sender<()>) {
+            let (entered_tx, entered_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            let emb = Arc::new(Self {
+                single_calls: AtomicUsize::new(0),
+                batch_calls: AtomicUsize::new(0),
+                panic_on_prefix: panic_on_prefix.map(ToOwned::to_owned),
+                hold_fg: Some((entered_tx, Mutex::new(Some(release_rx)))),
+            });
+            (emb, entered_rx, release_tx)
+        }
+    }
+
+    impl Embedder for CountingTestEmbedder {
+        fn identity(&self) -> EmbedderIdentity {
+            EmbedderIdentity::new("s53-test-emb", "rev-1", 4)
+        }
+
+        fn embed(&self, text: &str) -> Result<Vector, EmbedderError> {
+            if text == "HOLD_FG" {
+                if let Some((tx, rx)) = &self.hold_fg {
+                    let _ = tx.send(());
+                    if let Some(rx) = rx.lock().unwrap().take() {
+                        let _ = rx.recv_timeout(Duration::from_secs(5));
+                    }
+                }
+                return Ok(vec![1.0, 0.0, 0.0, 0.0]);
+            }
+            if let Some(prefix) = &self.panic_on_prefix {
+                if text.starts_with(prefix) {
+                    panic!("injected s53 embed panic on {text}");
+                }
+            }
+            self.single_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![1.0, 0.0, 0.0, 0.0])
+        }
+
+        fn embed_batch(&self, inputs: &[&str]) -> Result<Vec<Vector>, EmbedderError> {
+            if let Some(prefix) = &self.panic_on_prefix {
+                if inputs.iter().any(|s| s.starts_with(prefix)) {
+                    panic!("injected s53 batch panic");
+                }
+            }
+            self.batch_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![vec![1.0, 0.0, 0.0, 0.0]; inputs.len()])
+        }
+    }
+
+    fn setup_seeded_db_and_jobs(
+        dir: &tempfile::TempDir,
+        name: &str,
+        embedder: Arc<dyn Embedder>,
+        bodies: &[&str],
+    ) -> (Engine, Vec<ProjectionJob>) {
+        let path = dir.path().join(name);
+        let opened = Engine::open_with_embedder_for_test(&path, embedder).expect("open base db");
+        opened.engine.projection_runtime.shared.state.lock().unwrap().frozen = true;
+        let guard = opened.engine.connection.lock().unwrap();
+        let conn = guard.as_ref().unwrap();
+        crate::projection_registry::register_vector_kind(conn, "doc").unwrap();
+        let gen_id: String = conn
+            .query_row(
+                "SELECT generation_id FROM _fathomdb_projection_generation_current WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let gen = ProjectionGenerationId::new(gen_id).unwrap();
+        let mut jobs = Vec::with_capacity(bodies.len());
+        for (idx, body) in bodies.iter().enumerate() {
+            let cursor = (idx + 1) as u64;
+            conn.execute(
+                "INSERT INTO canonical_nodes(write_cursor, kind, body, source_id) VALUES (?1, 'doc', ?2, 'test:s53')",
+                params![cursor, body],
+            )
+            .unwrap();
+            jobs.push(ProjectionJob {
+                cursor,
+                kind: "doc".to_string(),
+                body: (*body).to_string(),
+                generation_id: gen.clone(),
+                #[cfg(all(feature = "slice30-observer", feature = "test-hooks"))]
+                observation: None,
+            });
+        }
+        drop(guard);
+        (opened.engine, jobs)
+    }
+
+    fn make_shared_for_paced_test(
+        base_engine: &Engine,
+        embedder: Arc<dyn Embedder>,
+        pacing: CpuBatchPacingConfig,
+        token_lengths_fn: Option<TokenLengthFn>,
+    ) -> Arc<ProjectionRuntimeShared> {
+        let dispatch = Arc::new(
+            EmbedDispatcher::new_with_pacing(
+                Some(embedder.clone()),
+                2,
+                Duration::from_secs(5),
+                pacing.dispatch_pacing(),
+            )
+            .unwrap(),
+        );
+        let base = &base_engine.projection_runtime.shared;
+        Arc::new(ProjectionRuntimeShared {
+            path: base.path.clone(),
+            sync_mode: base.sync_mode,
+            wal_replication_mode: base.wal_replication_mode,
+            worker_count: 1,
+            admission_capacity: 64,
+            has_embedder: true,
+            embedder_identity: embedder.identity(),
+            subscribers: Arc::clone(&base.subscribers),
+            counters: Arc::clone(&base.counters),
+            wal_attribution: Arc::clone(&base.wal_attribution),
+            managed_connections: Arc::clone(&base.managed_connections),
+            runtime_inventory_request: Mutex::new(None),
+            runtime_native_state_request: Mutex::new(None),
+            state: Mutex::new(ProjectionRuntimeState::default()),
+            state_cvar: Condvar::new(),
+            queue: Mutex::new(VecDeque::new()),
+            queue_cvar: Condvar::new(),
+            retry_delays_ms: Mutex::new(vec![10]),
+            embed_dispatch: dispatch,
+            cpu_pacing: pacing,
+            token_lengths_fn,
+            mean_accumulator: Mutex::new(None),
+            pending_events: Mutex::new(Vec::new()),
+            commit_gate: Mutex::new(()),
+            search_limit_override: AtomicUsize::new(SEARCH_RERANK_LIMIT),
+            recency_reweight_enabled: AtomicBool::new(false),
+            importance_reweight_enabled: AtomicBool::new(false),
+            vector_stage_only_for_test: AtomicBool::new(false),
+            force_recompute_failure: AtomicBool::new(false),
+            force_projection_commit_failure: AtomicUsize::new(0),
+            projection_commit_failure_pause: Mutex::new(None),
+            projection_worker_transaction_pause: Mutex::new(None),
+            projection_scan_pause: Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
+            projection_worker_queued_pause: Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
+            projection_worker_before_write_lock_pause: Mutex::new(None),
+            projection_stop_ack: Mutex::new(None),
+        })
+    }
+
+    #[test]
+    fn token_lengths_fn_err_and_len_mismatch_fall_back_to_per_row_embed() {
+        for mode in ["err", "mismatch"] {
+            let dir = tempfile::tempdir().unwrap();
+            let emb = CountingTestEmbedder::new(None);
+            let (engine, jobs) =
+                setup_seeded_db_and_jobs(&dir, "fallback.sqlite", emb.clone(), &["a", "b", "c"]);
+            let pacing = CpuBatchPacingConfig {
+                enabled: true,
+                priority_fg: true,
+                yield_proj_to_fg: false,
+                max_active_proj: 1,
+                max_consecutive_fg: 4,
+                proj_queue_capacity: 4,
+                max_batch: 8,
+                token_budget: 256,
+                yield_max_wait_ms: 0,
+            };
+            let tok_fn: TokenLengthFn = if mode == "err" {
+                Arc::new(|_| Err(EmbedderError::Failed { message: "injected tok err".to_string() }))
+            } else {
+                Arc::new(|_| Ok(vec![10])) // mismatched len != 3
+            };
+            let shared = make_shared_for_paced_test(&engine, emb.clone(), pacing, Some(tok_fn));
+            let mut conn = open_runtime_connection(
+                &shared.path,
+                shared.sync_mode,
+                shared.wal_replication_mode,
+                ManagedConnectionCategory::ProjectionWorker,
+                &shared.managed_connections,
+            )
+            .unwrap();
+            let mut uncommitted: Vec<usize> = (0..jobs.len()).collect();
+            run_projection_jobs(&shared, &mut conn, &jobs, 0, &mut uncommitted).unwrap();
+            assert!(uncommitted.is_empty());
+            assert_eq!(
+                emb.batch_calls.load(Ordering::SeqCst),
+                0,
+                "mode={mode} must fall back to embed()"
+            );
+            assert_eq!(
+                emb.single_calls.load(Ordering::SeqCst),
+                3,
+                "mode={mode} must embed all 3 rows"
+            );
+            shared.embed_dispatch.close();
+        }
+    }
+
+    #[test]
+    fn early_commit_under_contention_and_panic_on_later_group_preserves_committed_success_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        // Group 1 (len 10): 8 rows ("ok-0".."ok-7") -> reaches early-commit threshold (>= 8 items)!
+        // Group 2 (len 20): 2 rows ("PANIC-8", "PANIC-9") -> panics during batch embed!
+        let bodies: Vec<String> = (0..8)
+            .map(|i| format!("ok-{i}"))
+            .chain(["PANIC-8".to_string(), "PANIC-9".to_string()])
+            .collect();
+        let body_refs: Vec<&str> = bodies.iter().map(String::as_str).collect();
+        let (emb, fg_entered, fg_release) = CountingTestEmbedder::with_fg_hold(Some("PANIC-"));
+        let (engine, jobs) =
+            setup_seeded_db_and_jobs(&dir, "early-panic.sqlite", emb.clone(), &body_refs);
+        let pacing = CpuBatchPacingConfig {
+            enabled: true,
+            priority_fg: true,
+            yield_proj_to_fg: false,
+            max_active_proj: 1,
+            max_consecutive_fg: 4,
+            proj_queue_capacity: 4,
+            max_batch: 8,
+            token_budget: 256,
+            yield_max_wait_ms: 0,
+        };
+        let tok_fn: TokenLengthFn = Arc::new(|inputs| {
+            Ok(inputs.iter().map(|s| if s.starts_with("ok-") { 10 } else { 20 }).collect())
+        });
+        let shared = make_shared_for_paced_test(&engine, emb.clone(), pacing, Some(tok_fn));
+
+        // Hold a foreground request active so `has_foreground_pending()` is true!
+        let fg_reply = shared.embed_dispatch.submit_text("HOLD_FG".to_string()).unwrap();
+        fg_entered.recv_timeout(Duration::from_secs(2)).expect("fg active");
+
+        let mut conn = open_runtime_connection(
+            &shared.path,
+            shared.sync_mode,
+            shared.wal_replication_mode,
+            ManagedConnectionCategory::ProjectionWorker,
+            &shared.managed_connections,
+        )
+        .unwrap();
+        let mut uncommitted: Vec<usize> = (0..jobs.len()).collect();
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_projection_jobs(&shared, &mut conn, &jobs, 0, &mut uncommitted)
+        }));
+        assert!(res.is_err(), "group 2 panic must unwind out of run_projection_jobs");
+        // Group 1 (indices 0..8) was already committed early and pruned from uncommitted_indices!
+        assert_eq!(uncommitted, vec![8, 9]);
+
+        let remaining_jobs: Vec<ProjectionJob> =
+            uncommitted.iter().map(|&i| jobs[i].clone()).collect();
+        commit_projection_panic_failures(&shared, &mut conn, &remaining_jobs, 0).unwrap();
+
+        let ok_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM _fathomdb_projection_terminal WHERE write_cursor BETWEEN 1 AND 8 AND state = 'up_to_date'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let fail_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM _fathomdb_projection_terminal WHERE write_cursor BETWEEN 9 AND 10 AND state = 'failed'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            ok_count, 8,
+            "early-committed Success rows must never be overwritten by ProjectionPanic"
+        );
+        assert_eq!(fail_count, 2, "uncommitted rows 9..=10 must record ProjectionPanic failure");
+
+        let _ = fg_release.send(());
+        let _ = fg_reply.wait();
+        shared.embed_dispatch.close();
+    }
+
+    #[test]
+    fn early_commit_error_aborts_immediately_without_embedding_later_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        // Group 1 (len 10): 8 rows; Group 2 (len 20): 2 rows
+        let bodies: Vec<String> = (0..8)
+            .map(|i| format!("g1-{i}"))
+            .chain(["g2-8".to_string(), "g2-9".to_string()])
+            .collect();
+        let body_refs: Vec<&str> = bodies.iter().map(String::as_str).collect();
+        let (emb, fg_entered, fg_release) = CountingTestEmbedder::with_fg_hold(None);
+        let (engine, jobs) =
+            setup_seeded_db_and_jobs(&dir, "early-err.sqlite", emb.clone(), &body_refs);
+        let pacing = CpuBatchPacingConfig {
+            enabled: true,
+            priority_fg: true,
+            yield_proj_to_fg: false,
+            max_active_proj: 1,
+            max_consecutive_fg: 4,
+            proj_queue_capacity: 4,
+            max_batch: 8,
+            token_budget: 256,
+            yield_max_wait_ms: 0,
+        };
+        let tok_fn: TokenLengthFn = Arc::new(|inputs| {
+            Ok(inputs.iter().map(|s| if s.starts_with("g1-") { 10 } else { 20 }).collect())
+        });
+        let shared = make_shared_for_paced_test(&engine, emb.clone(), pacing, Some(tok_fn));
+        // Inject one-shot commit failure on group 1 early commit.
+        shared.force_projection_commit_failure.store(1, Ordering::SeqCst);
+
+        let fg_reply = shared.embed_dispatch.submit_text("HOLD_FG".to_string()).unwrap();
+        fg_entered.recv_timeout(Duration::from_secs(2)).expect("fg active");
+
+        let mut conn = open_runtime_connection(
+            &shared.path,
+            shared.sync_mode,
+            shared.wal_replication_mode,
+            ManagedConnectionCategory::ProjectionWorker,
+            &shared.managed_connections,
+        )
+        .unwrap();
+        let mut uncommitted: Vec<usize> = (0..jobs.len()).collect();
+        let err = run_projection_jobs(&shared, &mut conn, &jobs, 0, &mut uncommitted);
+        assert!(err.is_err(), "early commit failure must abort and return Err immediately");
+        assert_eq!(
+            emb.batch_calls.load(Ordering::SeqCst),
+            1,
+            "must NOT embed group 2 after group 1 early commit returned Err"
+        );
+        assert_eq!(uncommitted.len(), 10, "failed early commit must NOT prune uncommitted_indices");
+
+        let _ = fg_release.send(());
+        let _ = fg_reply.wait();
+        shared.embed_dispatch.close();
+    }
+
+    #[test]
+    fn uncontended_paced_commit_restores_original_write_cursor_order() {
+        let dir = tempfile::tempdir().unwrap();
+        // Token lengths [30, 10, 30, 10] pack into [1, 3] (len 10) then [0, 2] (len 30).
+        // Restored commit order MUST feed MeanAccumulator in original write_cursor order [0, 1, 2, 3].
+        struct OrderEmbedder;
+        impl Embedder for OrderEmbedder {
+            fn identity(&self) -> EmbedderIdentity {
+                EmbedderIdentity::new("s53-order", "rev-1", 4)
+            }
+            fn embed(&self, text: &str) -> Result<Vector, EmbedderError> {
+                let tag = text.rsplit('-').next().unwrap().parse::<f32>().unwrap();
+                Ok(vec![tag + 1.0, 0.0, 0.0, 0.0])
+            }
+            fn embed_batch(&self, inputs: &[&str]) -> Result<Vec<Vector>, EmbedderError> {
+                inputs.iter().map(|s| self.embed(s)).collect()
+            }
+        }
+
+        let emb = Arc::new(OrderEmbedder);
+        let (engine, jobs) = setup_seeded_db_and_jobs(
+            &dir,
+            "order.sqlite",
+            emb.clone(),
+            &["long-0", "short-1", "long-2", "short-3"],
+        );
+        let pacing = CpuBatchPacingConfig {
+            enabled: true,
+            priority_fg: true,
+            yield_proj_to_fg: false,
+            max_active_proj: 1,
+            max_consecutive_fg: 4,
+            proj_queue_capacity: 4,
+            max_batch: 8,
+            token_budget: 256,
+            yield_max_wait_ms: 0,
+        };
+        let tok_fn: TokenLengthFn = Arc::new(|inputs| {
+            Ok(inputs.iter().map(|s| if s.starts_with("short-") { 10 } else { 30 }).collect())
+        });
+        let shared = make_shared_for_paced_test(&engine, emb, pacing, Some(tok_fn));
+        let mut conn = open_runtime_connection(
+            &shared.path,
+            shared.sync_mode,
+            shared.wal_replication_mode,
+            ManagedConnectionCategory::ProjectionWorker,
+            &shared.managed_connections,
+        )
+        .unwrap();
+        let mut uncommitted: Vec<usize> = (0..jobs.len()).collect();
+        run_projection_jobs(&shared, &mut conn, &jobs, 0, &mut uncommitted).unwrap();
+        assert!(uncommitted.is_empty());
+
+        let stored_cursors: Vec<u64> = conn
+            .prepare("SELECT write_cursor FROM _fathomdb_projection_terminal ORDER BY rowid ASC")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            stored_cursors,
+            vec![1, 2, 3, 4],
+            "uncontended single-tx commit must preserve exact original write_cursor order"
+        );
+        shared.embed_dispatch.close();
+    }
+
+    #[test]
+    fn rate_limited_early_commit_does_not_commit_singletons_unconditionally_and_readonly_is_inert()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        // 3 singletons (unique token lengths 10, 11, 12) < EARLY_COMMIT_MIN_ITEMS (8) and < 50ms.
+        let (emb, fg_entered, fg_release) = CountingTestEmbedder::with_fg_hold(None);
+        let (engine, jobs) =
+            setup_seeded_db_and_jobs(&dir, "rate.sqlite", emb.clone(), &["a", "b", "c"]);
+        let pacing = CpuBatchPacingConfig {
+            enabled: true,
+            priority_fg: true,
+            yield_proj_to_fg: false,
+            max_active_proj: 1,
+            max_consecutive_fg: 4,
+            proj_queue_capacity: 4,
+            max_batch: 8,
+            token_budget: 256,
+            yield_max_wait_ms: 0,
+        };
+        let tok_fn: TokenLengthFn = Arc::new(|_| Ok(vec![10, 11, 12]));
+        let shared = make_shared_for_paced_test(&engine, emb.clone(), pacing, Some(tok_fn));
+        let fg_reply = shared.embed_dispatch.submit_text("HOLD_FG".to_string()).unwrap();
+        fg_entered.recv_timeout(Duration::from_secs(2)).expect("fg active");
+
+        let mut conn = open_runtime_connection(
+            &shared.path,
+            shared.sync_mode,
+            shared.wal_replication_mode,
+            ManagedConnectionCategory::ProjectionWorker,
+            &shared.managed_connections,
+        )
+        .unwrap();
+        let commits = Arc::new(AtomicUsize::new(0));
+        let commits_hook = Arc::clone(&commits);
+        let _ = conn.commit_hook(Some(move || {
+            commits_hook.fetch_add(1, Ordering::SeqCst);
+            false
+        }));
+        let mut uncommitted: Vec<usize> = (0..jobs.len()).collect();
+        run_projection_jobs(&shared, &mut conn, &jobs, 0, &mut uncommitted).unwrap();
+        assert!(uncommitted.is_empty());
+        assert_eq!(emb.single_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            commits.load(Ordering::SeqCst),
+            1,
+            "3 singletons (< 8 items, < 50 ms) must not commit unconditionally on every singleton"
+        );
+
+        let _ = fg_release.send(());
+        let _ = fg_reply.wait();
+        shared.embed_dispatch.close();
+
+        // Readonly engine always leaves token_lengths_fn = None and cpu_pacing disabled.
+        let ro_path = dir.path().join("rate.sqlite");
+        drop(conn);
+        drop(engine);
+        let ro = Engine::open_readonly_with_choice_and_config(
+            &ro_path,
+            EmbedderChoice::None,
+            EngineConfig::default(),
+        )
+        .unwrap();
+        assert!(!ro.engine.projection_runtime.shared.cpu_pacing.enabled);
+        assert!(ro.engine.projection_runtime.shared.token_lengths_fn.is_none());
+    }
 }

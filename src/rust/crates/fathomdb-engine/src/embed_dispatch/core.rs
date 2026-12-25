@@ -80,11 +80,43 @@ impl DispatchAccounting {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CpuDispatchPacing {
+    pub(crate) priority_fg: bool,
+    pub(crate) yield_proj_to_fg: bool,
+    pub(crate) max_active_proj: usize,
+    /// Maximum consecutive foreground requests dispatched while at least one
+    /// non-expired projection request waits and `active_proj < max_active_proj`.
+    pub(crate) max_consecutive_fg: usize,
+    /// Reserved admission slots for `waiting_proj` when `priority_fg` is true,
+    /// ensuring a foreground queue flood cannot reject projection submissions.
+    pub(crate) proj_queue_capacity: usize,
+}
+
+impl CpuDispatchPacing {
+    #[allow(dead_code)] // Standalone dispatcher tests and non-CPU paths use disabled pacing.
+    pub(crate) const fn disabled() -> Self {
+        Self {
+            priority_fg: false,
+            yield_proj_to_fg: false,
+            max_active_proj: usize::MAX,
+            max_consecutive_fg: usize::MAX,
+            proj_queue_capacity: 0,
+        }
+    }
+}
+
 enum RequestBody {
     One(String),
     Batch(Vec<String>),
     ProjectionOne(String),
     ProjectionBatch(Vec<String>),
+}
+
+impl RequestBody {
+    fn is_foreground(&self) -> bool {
+        matches!(self, Self::One(_) | Self::Batch(_))
+    }
 }
 
 #[allow(dead_code)] // Standalone dispatcher tests include this module without Engine.
@@ -334,17 +366,46 @@ pub(crate) type ReleasedProvider = Option<Arc<dyn Embedder>>;
 
 struct QueueState {
     waiting: VecDeque<Request>,
+    waiting_fg: VecDeque<Request>,
+    waiting_proj: VecDeque<Request>,
     active: Vec<Arc<ReplyState>>,
+    active_fg: usize,
+    active_proj: usize,
+    consecutive_fg: usize,
     closing: bool,
     live_workers: usize,
     late_results: usize,
     late_panics: usize,
 }
 
+impl QueueState {
+    fn queued_len(&self) -> usize {
+        self.waiting.len() + self.waiting_fg.len() + self.waiting_proj.len()
+    }
+
+    fn has_fg_pending(&self) -> bool {
+        self.active_fg > 0
+            || !self.waiting_fg.is_empty()
+            || self.waiting.iter().any(|req| req.body.is_foreground())
+    }
+
+    fn assert_active_invariant(&self) {
+        debug_assert_eq!(
+            self.active_fg + self.active_proj,
+            self.active.len(),
+            "active_fg ({}) + active_proj ({}) must equal active.len() ({})",
+            self.active_fg,
+            self.active_proj,
+            self.active.len()
+        );
+    }
+}
+
 struct Shared {
     provider: Mutex<Option<Arc<dyn Embedder>>>,
     dimension: usize,
     queue_capacity: usize,
+    pacing: CpuDispatchPacing,
     timeout_ms: AtomicU64,
     state: Mutex<QueueState>,
     changed: Condvar,
@@ -358,7 +419,7 @@ impl Shared {
         let state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         DispatchSnapshot {
             queue_capacity: self.queue_capacity,
-            queued: state.waiting.len(),
+            queued: state.queued_len(),
             active: state.active.len(),
             live_workers: state.live_workers,
             late_results: state.late_results,
@@ -403,6 +464,15 @@ impl EmbedDispatcher {
         pool_size: usize,
         timeout: Duration,
     ) -> io::Result<Self> {
+        Self::new_with_pacing(provider, pool_size, timeout, CpuDispatchPacing::disabled())
+    }
+
+    pub(crate) fn new_with_pacing(
+        provider: Option<Arc<dyn Embedder>>,
+        pool_size: usize,
+        timeout: Duration,
+        pacing: CpuDispatchPacing,
+    ) -> io::Result<Self> {
         let Some(provider) = provider else {
             return Ok(Self {
                 shared: None,
@@ -420,15 +490,48 @@ impl EmbedDispatcher {
         let queue_capacity = pool_size
             .checked_mul(4)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "embed queue overflow"))?;
+        let pacing = if pacing.priority_fg {
+            CpuDispatchPacing {
+                priority_fg: true,
+                yield_proj_to_fg: pacing.yield_proj_to_fg,
+                max_active_proj: pacing.max_active_proj.clamp(1, pool_size),
+                max_consecutive_fg: pacing.max_consecutive_fg.max(1),
+                proj_queue_capacity: if pacing.proj_queue_capacity == 0 {
+                    pool_size.saturating_mul(2).max(1)
+                } else {
+                    pacing.proj_queue_capacity
+                },
+            }
+        } else {
+            CpuDispatchPacing::disabled()
+        };
         let dimension = provider.identity().dimension as usize;
         let shared = Arc::new(Shared {
             provider: Mutex::new(Some(provider)),
             dimension,
             queue_capacity,
+            pacing,
             timeout_ms: AtomicU64::new(timeout.as_millis() as u64),
             state: Mutex::new(QueueState {
-                waiting: VecDeque::with_capacity(queue_capacity),
+                waiting: VecDeque::with_capacity(if pacing.priority_fg {
+                    0
+                } else {
+                    queue_capacity
+                }),
+                waiting_fg: VecDeque::with_capacity(if pacing.priority_fg {
+                    queue_capacity
+                } else {
+                    0
+                }),
+                waiting_proj: VecDeque::with_capacity(if pacing.priority_fg {
+                    pacing.proj_queue_capacity
+                } else {
+                    0
+                }),
                 active: Vec::with_capacity(pool_size),
+                active_fg: 0,
+                active_proj: 0,
+                consecutive_fg: 0,
                 closing: false,
                 live_workers: 0,
                 late_results: 0,
@@ -517,14 +620,19 @@ impl EmbedDispatcher {
         }
         let now = Instant::now();
         let mut newly_expired: usize = 0;
-        state.waiting.retain(|request| match request.reply.check_queued_retention(now) {
-            RetainDisposition::Keep => true,
-            RetainDisposition::NewlyExpired => {
-                newly_expired += 1;
-                false
-            }
-            RetainDisposition::AlreadyFinished => false,
-        });
+        let mut prune_queue = |queue: &mut VecDeque<Request>| {
+            queue.retain(|request| match request.reply.check_queued_retention(now) {
+                RetainDisposition::Keep => true,
+                RetainDisposition::NewlyExpired => {
+                    newly_expired += 1;
+                    false
+                }
+                RetainDisposition::AlreadyFinished => false,
+            });
+        };
+        prune_queue(&mut state.waiting);
+        prune_queue(&mut state.waiting_fg);
+        prune_queue(&mut state.waiting_proj);
         if newly_expired > 0 {
             if let Some(sink) = shared.metrics.get() {
                 for _ in 0..newly_expired {
@@ -532,7 +640,17 @@ impl EmbedDispatcher {
                 }
             }
         }
-        if state.waiting.len() == shared.queue_capacity {
+        let is_fg = body.is_foreground();
+        let saturated = if shared.pacing.priority_fg {
+            if is_fg {
+                state.waiting_fg.len() == shared.queue_capacity
+            } else {
+                state.waiting_proj.len() == shared.pacing.proj_queue_capacity
+            }
+        } else {
+            state.waiting.len() == shared.queue_capacity
+        };
+        if saturated {
             if let Some(sink) = shared.metrics.get() {
                 sink.record_overloaded();
             }
@@ -542,9 +660,68 @@ impl EmbedDispatcher {
         }
         #[cfg(feature = "test-hooks")]
         reply.observe_queued();
-        state.waiting.push_back(Request { body, reply: Arc::clone(&reply), queued_at: now });
-        shared.changed.notify_one();
+        let request = Request { body, reply: Arc::clone(&reply), queued_at: now };
+        if shared.pacing.priority_fg {
+            if is_fg {
+                state.waiting_fg.push_back(request);
+            } else {
+                state.waiting_proj.push_back(request);
+            }
+        } else {
+            state.waiting.push_back(request);
+        }
+        shared.changed.notify_all();
         Ok(EmbedReply { reply })
+    }
+
+    #[allow(dead_code)] // Standalone dispatcher tests include this module without Engine.
+    pub(crate) fn has_foreground_pending(&self) -> bool {
+        let Some(shared) = &self.shared else {
+            return false;
+        };
+        let state = shared.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.has_fg_pending()
+    }
+
+    #[allow(dead_code)] // Standalone dispatcher tests include this module without Engine.
+    pub(crate) fn wait_for_foreground_idle(
+        &self,
+        timeout: Duration,
+        should_stop: impl Fn() -> bool,
+    ) -> bool {
+        let Some(shared) = &self.shared else {
+            return !should_stop();
+        };
+        let deadline = Instant::now() + timeout;
+        let mut state = shared.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            if should_stop() || state.closing {
+                return false;
+            }
+            if !state.has_fg_pending() {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return true;
+            }
+            let slice = deadline.saturating_duration_since(now).min(Duration::from_millis(5));
+            state = shared
+                .changed
+                .wait_timeout(state, slice)
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)] // Standalone dispatcher tests verify unconditional active-lane invariants.
+    pub(crate) fn active_lane_counts_for_test(&self) -> (usize, usize, usize) {
+        let Some(shared) = &self.shared else {
+            return (0, 0, 0);
+        };
+        let state = shared.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        (state.active_fg, state.active_proj, state.active.len())
     }
 
     #[allow(dead_code)] // Standalone dispatcher tests include this module without Engine.
@@ -734,6 +911,12 @@ fn stop(shared: &Shared) {
     for request in state.waiting.drain(..) {
         request.reply.resolve(Err(DispatchError::Closing));
     }
+    for request in state.waiting_fg.drain(..) {
+        request.reply.resolve(Err(DispatchError::Closing));
+    }
+    for request in state.waiting_proj.drain(..) {
+        request.reply.resolve(Err(DispatchError::Closing));
+    }
     for reply in &state.active {
         reply.resolve(Err(DispatchError::Closing));
     }
@@ -822,6 +1005,60 @@ fn projection_output(
     Ok(EmbedOutput::Projection(rows))
 }
 
+fn try_start_request(shared: &Shared, state: &mut QueueState, request: Request) -> Option<Request> {
+    match request.reply.start() {
+        StartDisposition::Started => {
+            let waited = request.queued_at.elapsed();
+            request
+                .reply
+                .queue_wait_us
+                .store(u64::try_from(waited.as_micros()).unwrap_or(u64::MAX), Ordering::Relaxed);
+            if let Some(sink) = shared.metrics.get() {
+                sink.record_wait(waited);
+            }
+            if request.body.is_foreground() {
+                state.active_fg += 1;
+            } else {
+                state.active_proj += 1;
+            }
+            state.active.push(Arc::clone(&request.reply));
+            state.assert_active_invariant();
+            Some(request)
+        }
+        StartDisposition::NewlyExpired => {
+            if let Some(sink) = shared.metrics.get() {
+                sink.record_overloaded();
+            }
+            None
+        }
+        StartDisposition::AlreadyFinished => None,
+    }
+}
+
+struct ActiveSlotGuard<'a> {
+    shared: &'a Shared,
+    reply: &'a Arc<ReplyState>,
+    is_fg: bool,
+    armed: bool,
+}
+
+impl Drop for ActiveSlotGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut state = self.shared.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.is_fg {
+            state.active_fg = state.active_fg.saturating_sub(1);
+        } else {
+            state.active_proj = state.active_proj.saturating_sub(1);
+        }
+        state.active.retain(|reply| !Arc::ptr_eq(reply, self.reply));
+        state.assert_active_invariant();
+        self.shared.changed.notify_all();
+    }
+}
+
 fn worker_loop(shared: Arc<Shared>) {
     {
         let mut state = shared.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -835,39 +1072,69 @@ fn worker_loop(shared: Arc<Shared>) {
                 if state.closing {
                     break None;
                 }
-                if let Some(request) = state.waiting.pop_front() {
-                    match request.reply.start() {
-                        StartDisposition::Started => {
-                            let waited = request.queued_at.elapsed();
-                            request.reply.queue_wait_us.store(
-                                u64::try_from(waited.as_micros()).unwrap_or(u64::MAX),
-                                Ordering::Relaxed,
-                            );
-                            if let Some(sink) = shared.metrics.get() {
-                                sink.record_wait(waited);
+                if shared.pacing.priority_fg {
+                    let proj_eligible = state.active_proj < shared.pacing.max_active_proj
+                        && !state.waiting_proj.is_empty();
+                    if proj_eligible && state.consecutive_fg >= shared.pacing.max_consecutive_fg {
+                        if let Some(request) = state.waiting_proj.pop_front() {
+                            if let Some(started) = try_start_request(&shared, &mut state, request) {
+                                state.consecutive_fg = 0;
+                                break Some(started);
                             }
-                            state.active.push(Arc::clone(&request.reply));
-                            break Some(request);
+                            continue;
                         }
-                        StartDisposition::NewlyExpired => {
-                            if let Some(sink) = shared.metrics.get() {
-                                sink.record_overloaded();
+                    }
+                    if let Some(request) = state.waiting_fg.pop_front() {
+                        if let Some(started) = try_start_request(&shared, &mut state, request) {
+                            if !state.waiting_proj.is_empty() {
+                                state.consecutive_fg = state.consecutive_fg.saturating_add(1);
+                            } else {
+                                state.consecutive_fg = 0;
                             }
+                            break Some(started);
                         }
-                        StartDisposition::AlreadyFinished => {}
+                        continue;
+                    }
+                    if proj_eligible && (!shared.pacing.yield_proj_to_fg || !state.has_fg_pending())
+                    {
+                        if let Some(request) = state.waiting_proj.pop_front() {
+                            if let Some(started) = try_start_request(&shared, &mut state, request) {
+                                state.consecutive_fg = 0;
+                                break Some(started);
+                            }
+                            continue;
+                        }
+                    }
+                    state =
+                        shared.changed.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+                } else if let Some(request) = state.waiting.pop_front() {
+                    if let Some(started) = try_start_request(&shared, &mut state, request) {
+                        break Some(started);
                     }
                     continue;
+                } else {
+                    state =
+                        shared.changed.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
                 }
-                state = shared.changed.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
             }
         };
         let Some(request) = request else {
             break;
         };
+        let is_fg = request.body.is_foreground();
+        let mut active_guard =
+            ActiveSlotGuard { shared: &shared, reply: &request.reply, is_fg, armed: true };
         let result = invoke(&shared, request.body);
         let is_panic = matches!(result, Err(DispatchError::Panic(_)));
         let mut state = shared.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        active_guard.armed = false;
+        if is_fg {
+            state.active_fg = state.active_fg.saturating_sub(1);
+        } else {
+            state.active_proj = state.active_proj.saturating_sub(1);
+        }
         state.active.retain(|reply| !Arc::ptr_eq(reply, &request.reply));
+        state.assert_active_invariant();
         if !request.reply.resolve(result) {
             if is_panic {
                 state.late_panics += 1;

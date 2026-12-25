@@ -8,9 +8,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-// Only used by `calibrate_cte_n`, gated `#[cfg(debug_assertions)]` below for
-// its `Engine::execute_for_test` hook.
-#[cfg(debug_assertions)]
 use std::time::{Duration, Instant};
 
 use fathomdb_engine::lifecycle::{

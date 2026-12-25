@@ -204,7 +204,7 @@ fn fixture(
     }
     Ok(json!({"status":"complete","effects":"fixture_coexisting_writer_transition"}))
 }
-fn dispatch(reader: &mut Reader, value: Value) -> Result<Value, &'static str> {
+pub(crate) fn dispatch(reader: &mut Reader, value: Value) -> Result<Value, &'static str> {
     match serde_json::from_value(value).map_err(|_| "unsupported_operation")? {
         Request::Catalog { scope } => reader.catalog_scoped(scope.as_deref()),
         Request::Check { handle, handles, metadata_handles } => {

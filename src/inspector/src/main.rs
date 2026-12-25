@@ -148,6 +148,11 @@ mod preflight_guard_tests;
 #[cfg(target_os = "linux")]
 mod parity_0838_tests;
 
+#[cfg(test)]
+#[path = "../tests/integration/slice53_consumer_0839.rs"]
+#[cfg(target_os = "linux")]
+mod slice53_consumer_0839_tests;
+
 #[cfg(target_os = "linux")]
 mod failure;
 

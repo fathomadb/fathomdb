@@ -36,6 +36,7 @@ candle-transformers = { package = "candle-transformers-fathomdb", version = "=0.
 # Match Candle's cudarc version exactly without enabling extra features.
 cudarc-fathomdb     = { version = "=0.21.0", optional = true, default-features = false }
 tokenizers          = { version = "0.20", optional = true, default-features = false, features = ["onig"] }
+rayon               = { version = "1", optional = true }
 
 # Standalone/evaluation ONNX backend. Production engines accept only the pinned
 # built-in provider or None; enabling this feature does not restore injection.
@@ -58,6 +59,7 @@ default-embedder = [
     "dep:candle-nn",
     "dep:candle-transformers",
     "dep:tokenizers",
+    "dep:rayon",
 ]
 # 0.8.2 Slice E1 — the default cross-encoder reranker (TinyBERT-L-2). Pulls
 # the SAME Candle + tokenizers + loader stack as `default-embedder`,

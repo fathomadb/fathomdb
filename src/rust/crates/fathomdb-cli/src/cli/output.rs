@@ -147,17 +147,21 @@ pub(crate) fn emit_engine_error(verb: &str, err: &EngineError) -> i32 {
     emit_engine_error_with_outcome(verb, err, engine_error_to_outcome(err))
 }
 
+pub(crate) fn engine_error_json(verb: &str, err: &EngineError) -> Value {
+    json!({
+        "status": "error",
+        "verb": verb,
+        "code": engine_error_code(err),
+        "detail": err.to_string(),
+    })
+}
+
 pub(crate) fn emit_engine_error_with_outcome(
     verb: &str,
     err: &EngineError,
     outcome: CliOutcome,
 ) -> i32 {
-    let payload = json!({
-        "status": "error",
-        "verb": verb,
-        "code": engine_error_code(err),
-        "detail": err.to_string(),
-    });
+    let payload = engine_error_json(verb, err);
     println!("{payload}");
     outcome_to_exit_code(outcome)
 }
@@ -713,4 +717,65 @@ pub(crate) fn complete_erasures_report_json(r: &CompleteErasuresReport) -> Value
         "log_frames": r.log_frames,
         "checkpointed_frames": r.checkpointed_frames,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fathomdb::{InitialState, PreparedWrite, SourceId};
+
+    #[test]
+    fn write_validation_error_renders_static_zero_echo_json() {
+        const SENTINEL: &str = "S53_CLI_ZERO_ECHO_SENTINEL_918273";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("cli_wv.sqlite");
+        let opened = Engine::open(db).expect("open real engine");
+
+        let empty_err =
+            opened.engine.write(&[]).expect_err("empty batch must return WriteValidation");
+        assert!(matches!(
+            empty_err,
+            EngineError::WriteValidation { field: Some("batch"), reason: "empty_batch" }
+        ));
+        let empty_payload = engine_error_json("write", &empty_err);
+        assert_eq!(empty_payload["status"], "error");
+        assert_eq!(empty_payload["code"], "WriteValidationError");
+        let empty_detail = empty_payload["detail"].as_str().expect("detail str");
+        assert!(empty_detail.contains("batch"), "expected field in detail: {empty_detail}");
+        assert!(empty_detail.contains("empty_batch"), "expected reason in detail: {empty_detail}");
+
+        let inv_err = opened
+            .engine
+            .write(&[PreparedWrite::Node {
+                kind: "doc".to_string(),
+                body: SENTINEL.to_string(),
+                source_id: SourceId::new("slice53:cli").expect("source id"),
+                logical_id: Some(format!("id-{SENTINEL}")),
+                state: InitialState::Active,
+                reason: Some(SENTINEL.to_string()),
+                valid_from: Some(200),
+                valid_until: Some(100),
+                properties: None,
+            }])
+            .expect_err("inverted validity window must return WriteValidation");
+        assert!(matches!(
+            inv_err,
+            EngineError::WriteValidation {
+                field: Some("valid_from"),
+                reason: "inverted_validity_window",
+            }
+        ));
+        let inv_payload = engine_error_json("write", &inv_err);
+        assert_eq!(inv_payload["code"], "WriteValidationError");
+        let serialized = inv_payload.to_string();
+        assert!(
+            serialized.contains("valid_from") && serialized.contains("inverted_validity_window"),
+            "expected static (field, reason) in serialized payload: {serialized}"
+        );
+        assert!(
+            !serialized.contains(SENTINEL),
+            "WriteValidation JSON must never echo caller sentinel bytes: {serialized}"
+        );
+        opened.engine.close().expect("close engine");
+    }
 }

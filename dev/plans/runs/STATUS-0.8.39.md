@@ -4,7 +4,7 @@ Baseline `origin/main` commit `f5edfd54879199138d5c419c513d983e0263022e`. Profil
 
 ## Current state
 
-<!-- BEGIN GENERATED release-state:0.8.39:status-current-state -->**Next is Slice 80 (QUALIFICATION-DOCS-AND-PREPUBLISH), NOT_STARTED.** Completed on local `dev/0.8.39` per release state: 10 (`5993806ba`) · 20 (`69c378556`) · 30 (`dfa54ea1c`) · 40 (`a50e955a4`) · 50 (`8cdfd90b7`) · 52 (`5ee58f9ed`) · 53 (`0f3d678e1`) · 60 (`ce1818601`) · 64 (`6f027200e`) · 68 (`2c13fd9e1`) · 72 (`3246ca3b9`) · 75 (`c8a3ebffc`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.39:status-current-state -->
+<!-- BEGIN GENERATED release-state:0.8.39:status-current-state -->**Next is Slice 80 (QUALIFICATION-DOCS-AND-PREPUBLISH), PREP_COMPLETE_PUBLISH_HELD.** Completed on local `dev/0.8.39` per release state: 10 (`5993806ba`) · 20 (`69c378556`) · 30 (`dfa54ea1c`) · 40 (`a50e955a4`) · 50 (`8cdfd90b7`) · 52 (`5ee58f9ed`) · 53 (`0f3d678e1`) · 60 (`ce1818601`) · 64 (`6f027200e`) · 68 (`2c13fd9e1`) · 72 (`3246ca3b9`) · 75 (`c8a3ebffc`) — state-owned, not an `origin/main` claim.<!-- END GENERATED release-state:0.8.39:status-current-state -->
 
 - **Prework (`Slices 0–9`) & Gate 1 (`seq-456`):** Complete and independently reviewed (`APPROVE` after `FIX-1`, [`review-gate-1.md`](../0.8.39/prework/review-gate-1.md)). All five Gate 1 decisions are **RULED** in [`gate-1-rulings.md`](../0.8.39/prework/gate-1-rulings.md), backed by empirical Spikes `3a` & `3b` ([`spike-3a-candle-cpu-batching.md`](../0.8.39/research/spike-3a-candle-cpu-batching.md), [`spike-3b-jetson-node-lts.md`](../0.8.39/research/spike-3b-jetson-node-lts.md)) and the per-release CUDA version review ([`cuda-version-adoption.md`](../0.8.39/research/cuda-version-adoption.md)).
 - **Schema version:** `41` unchanged (owner-ratified `seq-456`; zero DDL/migrations).
@@ -13,7 +13,7 @@ Baseline `origin/main` commit `f5edfd54879199138d5c419c513d983e0263022e`. Profil
 
 ## Next action
 
-<!-- BEGIN GENERATED release-state:0.8.39:status-next-action -->**Commission Slice 80 (QUALIFICATION-DOCS-AND-PREPUBLISH)** — Public docs sync, version-pin audit, full clean-tree qualification (local, AGENT_LONG, low-core, Windows VM, RTX 3090, Jetson, hosted 5-platform ci.yml, CodeQL, security-audit), Trusted Publisher preflight, and pre-publish hold awaiting owner authorization. **Remaining ladder:** 80.<!-- END GENERATED release-state:0.8.39:status-next-action -->
+<!-- BEGIN GENERATED release-state:0.8.39:status-next-action -->**Await explicit publication authorization for Slice 80 (QUALIFICATION-DOCS-AND-PREPUBLISH)** — Public docs sync, version-pin audit, full clean-tree qualification (local, AGENT_LONG, low-core, Windows VM, RTX 3090, Jetson, hosted 5-platform ci.yml, CodeQL, security-audit), Trusted Publisher preflight, and pre-publish hold awaiting owner authorization. **Remaining ladder:** 80.<!-- END GENERATED release-state:0.8.39:status-next-action -->
 
 ## Implementation ladder
 
@@ -31,4 +31,4 @@ Baseline `origin/main` commit `f5edfd54879199138d5c419c513d983e0263022e`. Profil
 | 68 | Bring `fathomdb-inspector` (`0.3.0`) up to `0.8.39` engine parity: `1F` graph pagination UI, lexical/serving `F3` predicates & `timings_ms`/`graph_frontier`, read-only `metrics` op & telemetry UI panel under Landlock/seccomp/CSP, and `parity-0839.mjs` Playwright smoke | LANDED (`2c13fd9e1`) |
 | 72 | Add pure-language `HistogramSnapshot.percentile_upper_us(p)` in Python & TS, bring `registry-python.py` / `registry-node.mjs` / `installed-graph-evidence.mts` to `0.8.39` smoke parity, clear Slice `30` test tightenings, and sync `cross-cutting-change-checklist.md` counts | LANDED (`3246ca3b9`) |
 | 75 | Pre-tag adversarial `$almost-escape-hunt` hardening pass (`DEF-S75-01`/`02`, `CAR-1..5`, `1,143,859` fuzz runs, 2-core concurrency, RTX 3090 `CUDA 12.6`) | LANDED (`c8a3ebffc`) |
-| 80 | Public docs sync, version-pin audit, full clean-tree qualification (local, `AGENT_LONG`, low-core, Windows VM, RTX 3090, Jetson, hosted 5-platform `ci.yml`, CodeQL, `security-audit`), Trusted Publisher preflight, and pre-publish hold awaiting owner authorization | NOT_STARTED |
+| 80 | Public docs sync, version-pin audit, full clean-tree qualification (local, `AGENT_LONG`, low-core, Windows VM, RTX 3090, Jetson, hosted 5-platform `ci.yml`, CodeQL, `security-audit`), Trusted Publisher preflight, and pre-publish hold awaiting owner authorization | PREP_COMPLETE_PUBLISH_HELD (`a60319c79`) |

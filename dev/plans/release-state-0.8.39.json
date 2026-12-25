@@ -272,9 +272,10 @@
       "depends_on": [
         75
       ],
-      "status": "NOT_STARTED",
+      "status": "PREP_COMPLETE_PUBLISH_HELD",
       "design_refs": [
-        "dev/plans/0.8.39/plan.md"
+        "dev/plans/0.8.39/plan.md",
+        "dev/plans/0.8.39/slice-80/status.md"
       ]
     }
   ],
@@ -349,7 +350,7 @@
     "scope": "Pre-publish hold active until all 0.8.39 slices (10-80), local + hosted qualification gates, and owner single-envelope $release-publish-gate authorization complete."
   },
   "release_readiness": {
-    "status": "PREWORK_COMPLETE_EXECUTION_READY",
+    "status": "QUALIFIED_PREPUBLISH_HELD",
     "publication_authorized": false,
     "pages_publication_authorized": false
   },

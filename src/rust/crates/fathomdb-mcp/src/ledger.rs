@@ -309,6 +309,14 @@ pub(crate) fn canonical_search_owned_bytes(c: &CanonicalSearch) -> usize {
             .saturating_add(qv.vector_sha256.capacity())
             .saturating_add(qv.value_bits.capacity().saturating_mul(size_of::<u32>()));
     }
+    bytes = bytes.saturating_add(
+        c.property_predicates
+            .capacity()
+            .saturating_mul(size_of::<crate::predicates::CanonicalPropertyPredicate>()),
+    );
+    for pred in &c.property_predicates {
+        bytes = bytes.saturating_add(crate::predicates::property_predicate_owned_bytes(pred));
+    }
     bytes
 }
 
@@ -633,6 +641,8 @@ fn update_pairs(h: &mut Sha256, pairs: &[(u32, u32)]) {
     }
 }
 
+// Intentionally excludes run-varying `trace.timings_ms` so grouped continuation
+// replay never drifts on wall-clock variance (`MR-043`, Slice 64).
 fn update_trace(h: &mut Sha256, trace: &QueryTrace) {
     h.update(trace.query_chars.to_le_bytes());
     h.update(trace.k.to_le_bytes());
@@ -1318,6 +1328,7 @@ mod tests {
             explain: false,
             collapse: None,
             query_vector: None,
+            property_predicates: Vec::new(),
         };
         let without_qv = canonical_search_owned_bytes(&base);
 
@@ -1342,5 +1353,59 @@ mod tests {
         base.query_vector = Some(qv);
         let with_qv = canonical_search_owned_bytes(&base);
         assert_eq!(with_qv - without_qv, expected_added);
+    }
+
+    #[test]
+    fn canonical_search_owned_bytes_charges_nested_property_predicates_and_preserves_empty_baseline(
+    ) {
+        use crate::predicates::{validate_property_predicate_list, PropertyPredicateArg};
+
+        let mut base = CanonicalSearch {
+            query: "story".into(),
+            mode: "hybrid",
+            kind: None,
+            source_type: None,
+            status: None,
+            created_after: None,
+            attributes: Vec::new(),
+            as_of: Some(1_900_000_000),
+            include_superseded: false,
+            include_inactive: false,
+            limit: 6,
+            explain: true,
+            collapse: None,
+            query_vector: None,
+            property_predicates: Vec::new(),
+        };
+        // Exact pre-Slice-64 serialized JSON string pinned by `tests/hints_baseline.rs:114`.
+        assert_eq!(
+            serde_json::to_string(&base).unwrap(),
+            r#"{"query":"story","mode":"hybrid","kind":null,"source_type":null,"status":null,"created_after":null,"attributes":[],"as_of":1900000000,"limit":6,"explain":true}"#
+        );
+
+        let before = canonical_search_owned_bytes(&base);
+        let raw: Vec<PropertyPredicateArg> = serde_json::from_value(serde_json::json!([
+            {
+                "op": "or",
+                "predicates": [
+                    {"key": "tag", "op": "in", "values": ["x".repeat(4096), "y".repeat(4096)]},
+                    {
+                        "op": "and",
+                        "predicates": [
+                            {"key": "note", "op": "eq", "value": "z".repeat(8192)}
+                        ]
+                    }
+                ]
+            }
+        ]))
+        .unwrap();
+        let preds = validate_property_predicate_list(&raw).unwrap();
+        base.property_predicates = preds;
+        let after = canonical_search_owned_bytes(&base);
+        assert!(
+            after - before >= 4096 + 4096 + 8192,
+            "nested predicate string/vec capacities must be fully charged: delta={}",
+            after - before
+        );
     }
 }

@@ -68,7 +68,7 @@ Extend the closed `PropertyPredicate` filter grammar (no raw SQL, no JSON-path D
    - `as_of` historical, superseded, and inactive rows,
    - multi-scope `ScopePolicy` nondisclosure.
 3. **Query surface coverage:** Cover SQL compilation across `search`, `read.canonical_page` (`src/rust/crates/fathomdb-engine/src/read.rs:660-680`), `read.list` (`read.rs:442-460`), and `graph.expand`, with Rust, `fathomdb-sdk`, Python, and TypeScript parity (zero new governed verbs; existing pin counts unchanged by `#111`).
-4. **MCP exclusion (`seq-456`):** `fathomdb-mcp` intentionally **does not expose `property_predicates`** (including `in` or OR) in `0.8.39`. Revisit in a subsequent release with dedicated MCP schema/prompt-budget review.
+4. **MCP exposure (amended `seq-457`, Slice `64`):** Superseding the interim `seq-456` Slice `40` exclusion, `fathomdb-mcp` exposes closed bounded `F3` predicates (`search.property_predicates`, `expand.edge_predicates`, and `expand.target_predicates`) using the exact `graph_expand/codec.rs` JSON wire grammar and the same fail-closed bounds (`1..=64` homogeneous `in`, `1..=8` `and`/`or` branches, depth `<= 2`, `<= 64` leaf terms, `<= 512` raw binds, zero caller-data echo). The `7` read-only / `9` write-enabled tool counts, `+0` governed-surface pin, `collapse` `16,384 B` / `49,152 B` working ceilings, `1 MiB` / `16 MiB` grouped continuation caps, and default `0 B` baseline serialization (`hints_off_baseline.jsonl`) are preserved.
 
 ## Verification
 

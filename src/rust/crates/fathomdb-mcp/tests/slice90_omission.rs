@@ -1,12 +1,30 @@
 mod common;
 
 use common::{node, Fixture, Harness};
+use fathomdb_sdk::{Engine, OpenOptions, ProjectionRole, ProjectionSpec, PropertyEntityClass};
 use serde_json::json;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn s90_unsupported_fields_are_absent_and_disclosed() {
     let fixture = Fixture::new();
-    fixture.store("a.sqlite", vec![node("n", "note", "river crossing")]);
+    let db_path = fixture.store("a.sqlite", vec![node("n", "note", "river crossing")]);
+    {
+        let engine = Engine::open(&db_path, OpenOptions::default()).unwrap();
+        engine
+            .configure_projections(
+                &[ProjectionSpec {
+                    name: "tag".to_string(),
+                    roles: [ProjectionRole::Filterable].into_iter().collect(),
+                    fts: None,
+                    vector: None,
+                    source: None,
+                    entity_class: PropertyEntityClass::Node,
+                }],
+                &[],
+            )
+            .unwrap();
+        engine.close().unwrap();
+    }
     let harness = Harness::start(fixture.config(json!({
         "stores": {"a": {"path": "a.sqlite"}}, "default_store": "a"
     })))
@@ -32,12 +50,18 @@ async fn s90_unsupported_fields_are_absent_and_disclosed() {
     assert_eq!(orient["counts"]["edges_exact"], true);
     assert_eq!(orient["counts"]["operational_state_exact"], true);
     assert_eq!(orient["counts"]["operational_mutations_exact"], true);
+    assert!(orient.get("schema").is_none(), "default orient must omit opt-in schema: {orient}");
+    let orient_schema = harness.ok("orient", json!({"include_schema": true})).await;
+    assert_eq!(orient_schema["schema"]["edge_kinds"]["status"], "available");
+    assert_eq!(orient_schema["schema"]["edge_kinds"]["exact"], true);
+    assert_eq!(orient_schema["schema"]["property_keys"]["status"], "available");
+    assert_eq!(orient_schema["schema"]["property_keys"]["exact"], true);
     let search = harness.ok("search", json!({"query": "river"})).await;
     assert_eq!(search["state"]["status"], "available");
     assert!(search.get("verdict").is_none(), "unavailable-only verdict must be absent");
-    // Slice 40: MCP search & expand MUST still reject property_predicates as unknown_argument.
-    let search_err = harness
-        .err(
+    // Slice 64 (`seq-457`): `search.property_predicates` is active closed F3; empty `in` fails closed.
+    let search_f3 = harness
+        .ok(
             "search",
             json!({
                 "query": "river",
@@ -45,8 +69,19 @@ async fn s90_unsupported_fields_are_absent_and_disclosed() {
             }),
         )
         .await;
-    assert_eq!(search_err["class"], "invalid_request");
-    assert_eq!(search_err["code"], "unknown_argument");
+    assert_eq!(search_f3["results"].as_array().unwrap().len(), 0);
+    let search_bad = harness
+        .err(
+            "search",
+            json!({
+                "query": "river",
+                "property_predicates": [{"key": "tag", "op": "in", "values": []}]
+            }),
+        )
+        .await;
+    assert_eq!(search_bad["class"], "invalid_request");
+    assert_eq!(search_bad["code"], "bad_argument");
+    // `expand` exposes `edge_predicates` / `target_predicates` (NOT `property_predicates`).
     let expand_err = harness
         .err(
             "expand",
@@ -58,6 +93,28 @@ async fn s90_unsupported_fields_are_absent_and_disclosed() {
         .await;
     assert_eq!(expand_err["class"], "invalid_request");
     assert_eq!(expand_err["code"], "unknown_argument");
+    let expand_f3 = harness
+        .ok(
+            "expand",
+            json!({
+                "refs": ["l:n"],
+                "edge_predicates": [{"key": "w", "op": "gte", "value": 1}],
+                "target_predicates": [{"key": "tag", "op": "in", "values": ["a"]}]
+            }),
+        )
+        .await;
+    assert_eq!(expand_f3["complete"], true);
+    let expand_bad = harness
+        .err(
+            "expand",
+            json!({
+                "refs": ["l:n"],
+                "edge_predicates": [{"op": "or", "predicates": []}]
+            }),
+        )
+        .await;
+    assert_eq!(expand_bad["class"], "invalid_request");
+    assert_eq!(expand_bad["code"], "bad_argument");
     for (tool, args) in [("fetch", json!({"refs": ["l:n"]})), ("expand", json!({"refs": ["l:n"]}))]
     {
         assert_eq!(harness.ok(tool, args).await["state"]["status"], "available", "{tool}");

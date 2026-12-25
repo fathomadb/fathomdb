@@ -53,7 +53,8 @@ fn error(out: &mut BTreeSet<String>, prefix: &str) {
     add(
         out,
         prefix,
-        "class code message remedy candidates[] detail argument accepted[] \
+        "class code message remedy candidates[] detail category is_retryable \
+         validation.field validation.reason argument accepted[] \
          refs_not_in_response[] refs_omitted observed_write_boundary \
          busy.reason busy.in_flight busy.queued busy.abandoned busy.stuck",
     );
@@ -110,6 +111,13 @@ fn expected(tool: &str) -> BTreeSet<String> {
                  counts.status counts.exact counts.nodes counts.edges \
                  counts.operational_state_entries counts.operational_mutation_entries \
                  counts.nodes_exact counts.edges_exact counts.operational_state_exact counts.operational_mutations_exact \
+                 schema.edge_kinds.status schema.edge_kinds.exact schema.edge_kinds.time_capped \
+                 schema.edge_kinds.items[].kind schema.edge_kinds.items[].name_complete \
+                 schema.edge_kinds.items[].count schema.edge_kinds.items[].exact \
+                 schema.property_keys.status schema.property_keys.exact schema.property_keys.time_capped \
+                 schema.property_keys.items[].entity_class schema.property_keys.items[].key \
+                 schema.property_keys.items[].name_complete schema.property_keys.items[].declared_filterable \
+                 schema.property_keys.items[].declared_searchable \
                  not_in_this_release[]",
             );
             add(&mut out, "vector_coverage.", "status population reason profile.key profile.name profile.revision profile.dimension records known_records unknown_records truncated_known_records known_body_bytes unrepresented_known_bytes unattributed_heads truncated_known_share.numerator truncated_known_share.denominator unrepresented_known_byte_share.numerator unrepresented_known_byte_share.denominator");
@@ -127,7 +135,19 @@ fn expected(tool: &str) -> BTreeSet<String> {
                 "ref kind snippet snippet_cut snippet_anchor scored_bytes highlights[][] \
                  source_id score arm ce_score evidence_ref artifact_revision_id",
             );
-            add(&mut out, "explanation.trace.", "query_chars k rerank_depth pool_n alpha use_graph_arm recency embedder_id ce_active vector_hits text_hits graph_hits dropped_edge_hits");
+            add(
+                &mut out,
+                "explanation.trace.",
+                "query_chars k rerank_depth pool_n alpha use_graph_arm recency embedder_id \
+                 ce_active vector_hits text_hits graph_hits dropped_edge_hits \
+                 timings_ms.embed_wait_ms timings_ms.embed_compute_ms timings_ms.fts_node_ms \
+                 timings_ms.fts_edge_ms timings_ms.vec_phase1_bit_ms timings_ms.vec_phase2_f32_ms \
+                 timings_ms.graph_arm_ms timings_ms.fusion_ms timings_ms.rerank_ms \
+                 timings_ms.snapshot_wait_ms timings_ms.total_tx_ms \
+                 graph_frontier.seeds_considered graph_frontier.seeds_resolved \
+                 graph_frontier.frontier_nonempty graph_frontier.graph_candidates_emitted \
+                 graph_frontier.bound_reached",
+            );
             add(
                 &mut out,
                 "explanation.per_hit[].",

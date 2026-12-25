@@ -446,8 +446,16 @@ fn estimate_dom_nodes(
             nodes += 12;
         }
     }
-    if explanation.is_some() {
+    if let Some(expl) = explanation {
         nodes += 20;
+        if let ExplanationView::Detail { trace, .. } = expl {
+            if trace.timings_ms.is_some() {
+                nodes += 12;
+            }
+            if trace.graph_frontier.is_some() {
+                nodes += 6;
+            }
+        }
     }
     nodes
 }
@@ -1000,6 +1008,7 @@ mod tests {
             explain: false,
             collapse: Some(CanonicalCollapse { collapse_by: "doc_id".into(), max_per_group: 1 }),
             query_vector: None,
+            property_predicates: Vec::new(),
         };
         let canonical_json = serde_json::to_string(&canonical).unwrap();
         let page = vec![sample_hit(0, "river crossing")];
@@ -1069,6 +1078,7 @@ mod tests {
             explain: false,
             collapse: Some(CanonicalCollapse { collapse_by: "doc_id".into(), max_per_group: 1 }),
             query_vector: None,
+            property_predicates: Vec::new(),
         };
         let canonical_json = serde_json::to_string(&canonical).unwrap();
         let page = vec![sample_hit(0, "river")];
@@ -1168,6 +1178,8 @@ mod tests {
             text_hits: 1,
             graph_hits: 0,
             dropped_edge_hits: 0,
+            timings_ms: None,
+            graph_frontier: None,
         };
         let degradation =
             vec![Degradation { arm: "vector".into(), reason: "embedder_absent".into() }];
@@ -1221,5 +1233,111 @@ mod tests {
             hints,
         };
         assert_eq!(view_json, serde_json::to_value(&owned).unwrap());
+    }
+
+    #[test]
+    fn search_output_view_matches_owned_search_output_with_timings_and_graph_frontier() {
+        use crate::output::{
+            Envelope, ExplanationOut, GraphFrontierStatsOut, PerHitOut, QueryTimingsOut,
+            SearchOutput,
+        };
+        let mut page = vec![sample_hit(0, "river crossing")];
+        page[0].2 = Some(PerHitOut {
+            reference: "l:doc:0".into(),
+            arm: "text".into(),
+            vector_rank: None,
+            text_rank: Some(0),
+            graph_rank: None,
+            fused_score: 0.75,
+            ce_score: None,
+            blended: 0.75,
+        });
+        let grouping = sample_grouping();
+        let trace = TraceOut {
+            query_chars: 5,
+            k: 100,
+            rerank_depth: 0,
+            pool_n: 0,
+            alpha: 0.3,
+            use_graph_arm: true,
+            recency: false,
+            embedder_id: String::new(),
+            ce_active: false,
+            vector_hits: 0,
+            text_hits: 1,
+            graph_hits: 2,
+            dropped_edge_hits: 0,
+            timings_ms: Some(QueryTimingsOut {
+                embed_wait_ms: 0.1,
+                embed_compute_ms: 0.2,
+                fts_node_ms: 0.3,
+                fts_edge_ms: 0.4,
+                vec_phase1_bit_ms: 0.5,
+                vec_phase2_f32_ms: 0.6,
+                graph_arm_ms: 0.7,
+                fusion_ms: 0.8,
+                rerank_ms: 0.9,
+                snapshot_wait_ms: 1.0,
+                total_tx_ms: 5.5,
+            }),
+            graph_frontier: Some(GraphFrontierStatsOut {
+                seeds_considered: 4,
+                seeds_resolved: 2,
+                frontier_nonempty: true,
+                graph_candidates_emitted: 2,
+                bound_reached: false,
+            }),
+        };
+        let budget = Budget { max_tokens: 4000, used_tokens: 200, cut: false };
+        let view = SearchOutputView {
+            store: "s",
+            epoch: 2,
+            validity_instant: 1_900_000_000,
+            state: None,
+            degradation: &[],
+            budget: Some(budget.clone()),
+            mode: ModeWord::Hybrid,
+            response_id: "r2-0000000000000000",
+            results: HitsSliceView(&page),
+            completeness: Completeness::Complete,
+            continuation: None,
+            continuation_exact: None,
+            frozen_context: None,
+            explanation: Some(ExplanationView::Detail {
+                trace: &trace,
+                per_hit: PerHitSliceView(&page),
+            }),
+            grouping: &grouping,
+            hints: &[],
+        };
+        let view_str = serde_json::to_string(&view).unwrap();
+        let owned = SearchOutput {
+            envelope: Envelope {
+                store: "s".into(),
+                epoch: 2,
+                validity_instant: 1_900_000_000,
+                state: None,
+                degradation: Vec::new(),
+                budget,
+            },
+            mode: ModeWord::Hybrid,
+            response_id: "r2-0000000000000000".into(),
+            results: vec![page[0].0.clone()],
+            completeness: Completeness::Complete,
+            verdict: None,
+            continuation: None,
+            continuation_exact: None,
+            frozen_context: None,
+            explanation: Some(ExplanationOut::Detail {
+                trace,
+                per_hit: vec![page[0].2.clone().unwrap()],
+            }),
+            grouping: Some(grouping),
+            hints: Vec::new(),
+        };
+        let owned_str = serde_json::to_string(&owned).unwrap();
+        assert_eq!(view_str, owned_str);
+        assert!(view_str.contains("\"timings_ms\":{"));
+        assert!(view_str.contains("\"graph_frontier\":{"));
     }
 }

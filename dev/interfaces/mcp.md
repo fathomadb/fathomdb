@@ -1,7 +1,7 @@
 ---
 title: MCP Server Interface (fathomdb-mcp)
-date: 2026-12-19
-target_release: 0.8.38
+date: 2026-12-24
+target_release: 0.8.39
 desc: Launch contract, JSON config, SC-01..SC-11 startup matrix, read-only coexistence, continuations/frozen_context, error model, and embedded Rust Adapter API for fathomdb-mcp
 blast_radius: src/rust/crates/fathomdb-mcp/**; dev/design/mcp-adapter/*.md; docs/reference/mcp.md; docs/guides/mcp-server.md
 status: locked
@@ -9,10 +9,11 @@ status: locked
 
 # MCP Server Interface (`fathomdb-mcp`)
 
-Authoritative server/runtime contract for `fathomdb-mcp` (`0.8.38`,
+Authoritative server/runtime contract for `fathomdb-mcp` (`0.8.39`,
 [`ADR-0.8.32-mcp-read-write-and-distribution.md`](../adr/ADR-0.8.32-mcp-read-write-and-distribution.md),
 [`ADR-0.8.32-caller-scope-isolation.md`](../adr/ADR-0.8.32-caller-scope-isolation.md),
-and [`ADR-0.8.38-cross-process-readonly-lock-coexistence.md`](../adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md)).
+[`ADR-0.8.38-cross-process-readonly-lock-coexistence.md`](../adr/ADR-0.8.38-cross-process-readonly-lock-coexistence.md),
+and `0.8.39` ADRs `#110`–`#113` / `seq-457`).
 Behavioral requirements live in [`dev/design/mcp-adapter/requirements.md`](../design/mcp-adapter/requirements.md)
 (`MR-###`, `AC32-MCP-SAFETY-01`–`09`). Common tool arguments, compact text
 grammar, field census, hints vocabulary, and per-tool schemas (`7` read + `2`
@@ -96,8 +97,9 @@ Enforced identically by `--check-config`, `Config::{load,from_json_str,validate}
   on scoped stores (`AC32-MCP-SAFETY-04`).
 - Continuation calls accept **only** `store`, `continuation`, `max_tokens`,
   `hints`, and `highlights` (anything else, including `collapse`,
-  `collapse: null`, `query_vector`, or `query_vector: null` ->
-  `invalid_request/bad_argument`).
+  `collapse: null`, `query_vector`, `query_vector: null`,
+  `property_predicates`, `property_predicates: null`, `include_timings`, or
+  `include_timings: null` -> `invalid_request/bad_argument`).
 - Standalone read-only continuations are exact within an epoch; embedded
   continuations are best-effort and emit `continuation_exact: false`.
 - **Grouped bounded continuations (`ADR-0.8.37` §§8–9):**
@@ -147,8 +149,17 @@ Enforced identically by `--check-config`, `Config::{load,from_json_str,validate}
     `<= 16 MiB` aggregate across the entire session across all `(store, scope_key)`
     buckets with global LRU eviction and lifetime-aware `Arc` drop accounting
     (eviction never releases bytes while an in-flight handler still owns the
-    shared allocation); canonical `query_vector` buffer and string capacities
-    are charged inside `canonical_search_owned_bytes` under these same caps.
+    shared allocation); canonical `query_vector` buffer/string capacities and
+    nested `property_predicates` vector/string capacities are charged inside
+    `canonical_search_owned_bytes` under these same caps.
+- **Graph expansion cursors (`ADR-0.8.39 #113`, `seq-457`):** `expand`
+  pagination handles (`g<epoch>-<16hex>`, LRU-bounded at `256` per
+  `(store, scope_key)`) retain fixed 32-byte domain-separated SHA-256 digests
+  for canonical `edge_predicates` and `target_predicates`
+  (`"fathomdb.mcp.graph-cursor-preds.v1\0"`). Resuming a `cursor` with altered
+  or swapped predicates fails closed with `invalid_request/bad_argument` before
+  store acquisition (with engine `expand_request_digest` verification retained
+  as backstop), and raw `fdbgc1.` cursor bytes never leave the server.
 - **Frozen contexts (`ADR-0.8.32 #103`):** Drift authority delegates exclusively
   to Schema 41 partitioned watermark validation (surviving idle close/reopen
   epoch bumps and unrelated additive/cross-scope writes). Partitioned drift
@@ -158,9 +169,15 @@ Enforced identically by `--check-config`, `Config::{load,from_json_str,validate}
 ## 4. Errors
 
 Tool errors return MCP results with `isError: true` (structured:
-`{error: {class, code, message, remedy, candidates?, detail?, busy?}}`; compact:
-rendered error line). `detail` carries the SDK `ErrorKind` name; messages use
-fixed templates and never quote raw SDK message text. Protocol faults and
+`{error: {class, code, message, remedy, candidates?, detail?, category?, is_retryable?, validation?, busy?}}`;
+compact: rendered error line). When an error originates from `fathomdb-sdk`
+(`from_sdk` or `from_open`), `detail` carries the SDK `ErrorKind` name,
+`category` carries the SDK category (`transient | caller | capacity | fatal`),
+`is_retryable` carries the SDK retryability flag, and `EngineError::WriteValidation`
+additionally attaches static zero-echo `validation: {field?, reason}` (using
+`'static` identifiers only; never echoes caller text). Adapter-synthesized
+errors omit `detail`, `category`, `is_retryable`, and `validation`. Messages
+use fixed templates and never quote raw SDK message text. Protocol faults and
 panicking handlers return JSON-RPC errors (`MR-002.2`).
 
 | `class` | Typical `code`s | Source |

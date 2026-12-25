@@ -83,7 +83,7 @@ fn unknown_argument_remedy(tool: &str) -> &'static str {
     match tool {
         "list_stores" => "use hints to control suggestions; list_stores takes no other arguments",
         "use_store" => "pass store and optionally hints; use a listed store name",
-        "orient" => "pass store and optionally hints",
+        "orient" => "pass store and optionally include_schema and hints",
         "search" => "use only the accepted search arguments; continuation calls take only store, continuation, max_tokens, hints and highlights",
         "fetch" => "fetch takes no limit; pass fewer refs, or max_tokens to bound the size",
         "expand" => "use only the accepted expand arguments; lower limit or max_depth to bound work",
@@ -303,7 +303,7 @@ impl FathomServer {
 
     #[tool(
         name = "orient",
-        description = "Summarize a store: live visibility state, declared projections (keyed by entity_class and name), projection and embedding readiness, and vector coverage. Kind enumeration and counts are reported as unavailable.",
+        description = "Summarize a store: live visibility state, declared projections (keyed by entity_class and name), projection and embedding readiness, vector coverage, governed node kinds, and namespace counts. Pass include_schema: true to also return bounded D01-scoped edge_kinds and store-level declared property_keys.",
         input_schema = input::<OrientArgs>(),
         output_schema = output::<OrientOutput>(),
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
@@ -318,7 +318,7 @@ impl FathomServer {
 
     #[tool(
         name = "search",
-        description = "Search a store. Returns references (l:<logical id>), kinds, snippets of at most the configured snippet_bytes (each with snippet_anchor), provenance and scores in engine rank order, with completeness and degradation labels. mode \"text\" is lexical only; \"hybrid\" adds the vector arm. Optional query_vector supplies a compatible precomputed query vector (defaults mode to \"hybrid\" when mode is omitted, even without a runtime embedder; incompatible with mode \"text\"). Optional collapse ({collapse_by, max_per_group?}) bounds per-group rows over a fixed-100 list. Optional freeze: true or frozen_context binds exact evidence_refs. Both modes accept kind, source_type, status, created_after and attributes filters. The response fits max_tokens (bytes / 4; default 4000); when cut it carries a continuation: call search again with only that continuation (and optionally store, max_tokens, hints, highlights).",
+        description = "Search a store. Returns references (l:<logical id>), kinds, snippets of at most the configured snippet_bytes (each with snippet_anchor), provenance and scores in engine rank order, with completeness and degradation labels. mode \"text\" is lexical only; \"hybrid\" adds the vector arm. Optional query_vector supplies a compatible precomputed query vector (defaults mode to \"hybrid\" when mode is omitted, even without a runtime embedder; incompatible with mode \"text\"). Optional collapse ({collapse_by, max_per_group?}) bounds per-group rows over a fixed-100 list. Optional freeze: true or frozen_context binds exact evidence_refs. Both modes accept kind, source_type, status, created_after, attributes, and closed bounded F3 property_predicates ({key, op, value}, {key, op: \"in\", values}, or {op: \"and\"|\"or\", predicates}). Pass explain: true with include_timings: true in hybrid mode for per-stage timings_ms. The response fits max_tokens (bytes / 4; default 4000); when cut it carries a continuation: call search again with only that continuation (and optionally store, max_tokens, hints, highlights).",
         input_schema = input::<SearchArgs>(),
         output_schema = output::<SearchOutput>(),
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
@@ -348,7 +348,7 @@ impl FathomServer {
 
     #[tool(
         name = "expand",
-        description = "Follow graph edges from 1 to 10 l: references: direction out (default), in or both; max_depth 0 to 3 (default 1); limit 1 to 50 targets (default 20); optional edge_kinds, target_kinds, frozen_context, and include_evidence_refs. Returns targets with hop counts, terminal edge kind, optional graph_evidence_ref, and bound.",
+        description = "Follow graph edges from 1 to 10 l: references: direction out (default), in or both; max_depth 0 to 3 (default 1); limit 1 to 50 targets (default 20); optional edge_kinds, target_kinds, closed bounded F3 edge_predicates and target_predicates, frozen_context, cursor, and include_evidence_refs. Returns targets with hop counts, terminal edge kind, optional graph_evidence_ref, next_cursor, and bound.",
         input_schema = input::<ExpandArgs>(),
         output_schema = output::<ExpandOutput>(),
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)

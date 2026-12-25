@@ -388,12 +388,28 @@ impl Engine {
         depth: u32,
         direction: TraversalDirection,
     ) -> Result<Vec<String>, EngineError> {
+        self.explain_graph_neighbors_after_for_test(root_logical_id, depth, direction, None)
+    }
+
+    /// Slice 50 / Slice 80 test seam — run `EXPLAIN QUERY PLAN` on the `graph_neighbors`
+    /// SQL with an optional `(min_depth, after_logical_id, after_scope)` keyset cursor
+    /// bound, returning the plan detail lines.
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub fn explain_graph_neighbors_after_for_test(
+        &self,
+        root_logical_id: &str,
+        depth: u32,
+        direction: TraversalDirection,
+        after: Option<(u32, &str, &str)>,
+    ) -> Result<Vec<String>, EngineError> {
         let _operation = self.ensure_open()?;
         let (response_tx, response_rx) = mpsc::sync_channel(1);
         let request = ReaderRequest::explain_graph_neighbors(
             root_logical_id.to_string(),
             depth,
             direction,
+            after.map(|(d, id, s)| (d, id.to_string(), s.to_string())),
             response_tx,
         );
         if self.reader_pool.dispatch(request).is_err() {

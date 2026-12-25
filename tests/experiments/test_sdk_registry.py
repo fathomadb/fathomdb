@@ -23,7 +23,9 @@ def test_registry_covers_each_live_governed_operation():
         if operation["state"] == "live"
     }
     registry = sdk_registry.load_registry()
-    assert len(live) == 64
+    assert len(live) == 66
+    assert registry["engine.metrics_snapshot"]["disposition"] == "observe"
+    assert registry["read.catalog"]["disposition"] == "observe"
     assert registry["engine.erase_sources"]["disposition"] == "excluded_with_reason"
     assert registry["engine.open_readonly"]["disposition"] == "excluded_with_reason"
     assert live <= set(registry)

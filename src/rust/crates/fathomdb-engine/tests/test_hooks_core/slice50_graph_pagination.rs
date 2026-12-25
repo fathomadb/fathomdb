@@ -139,7 +139,7 @@ fn edge_with_props(
 }
 
 fn write_batched(engine: &Engine, writes: &[PreparedWrite]) {
-    for chunk in writes.chunks(500) {
+    for chunk in writes.chunks(6000) {
         engine.write(chunk).expect("batched write");
     }
 }
@@ -261,44 +261,42 @@ fn graph_neighbors_direct_completeness_matrix_across_directions_and_limits() {
     }
 }
 
+fn assert_direct_2600_neighbors_bypasses_cte_cap(direction: TraversalDirection) {
+    let dir = TempDir::new().unwrap();
+    let engine = open_fast(&db_path(&dir, &format!("star-2600-{direction:?}")));
+    build_star(&engine, "ROOT", 2600, direction);
+
+    // limit = 50 -> 52 exact pages
+    let (nodes_50, pages_50) =
+        collect_all_neighbor_pages(&engine, "ROOT", 1, direction, &ReadView::default(), Some(50));
+    assert_eq!(pages_50, 52, "2600 / 50 = 52 pages ({direction:?})");
+    assert_eq!(nodes_50.len(), 2600);
+    let expected: Vec<String> = (0..2600).map(|i| format!("nbr-{i:04}")).collect();
+    assert_eq!(nodes_50.iter().map(|n| n.logical_id.clone()).collect::<Vec<_>>(), expected);
+
+    // limit = 250 -> 11 pages (10 * 250 + 100)
+    let (nodes_250, pages_250) =
+        collect_all_neighbor_pages(&engine, "ROOT", 1, direction, &ReadView::default(), Some(250));
+    assert_eq!(pages_250, 11, "2600 / 250 = 11 pages ({direction:?})");
+    assert_eq!(nodes_250.len(), 2600);
+    assert_eq!(nodes_250.iter().map(|n| n.logical_id.clone()).collect::<Vec<_>>(), expected);
+
+    engine.close().unwrap();
+}
+
 #[test]
-fn graph_neighbors_direct_2600_neighbors_bypasses_cte_cap_completely() {
-    for direction in
-        [TraversalDirection::Outgoing, TraversalDirection::Incoming, TraversalDirection::Both]
-    {
-        let dir = TempDir::new().unwrap();
-        let engine = open_fast(&db_path(&dir, &format!("star-2600-{direction:?}")));
-        build_star(&engine, "ROOT", 2600, direction);
+fn graph_neighbors_direct_2600_outgoing_bypasses_cte_cap() {
+    assert_direct_2600_neighbors_bypasses_cte_cap(TraversalDirection::Outgoing);
+}
 
-        // limit = 50 -> 52 exact pages
-        let (nodes_50, pages_50) = collect_all_neighbor_pages(
-            &engine,
-            "ROOT",
-            1,
-            direction,
-            &ReadView::default(),
-            Some(50),
-        );
-        assert_eq!(pages_50, 52, "2600 / 50 = 52 pages ({direction:?})");
-        assert_eq!(nodes_50.len(), 2600);
-        let expected: Vec<String> = (0..2600).map(|i| format!("nbr-{i:04}")).collect();
-        assert_eq!(nodes_50.iter().map(|n| n.logical_id.clone()).collect::<Vec<_>>(), expected);
+#[test]
+fn graph_neighbors_direct_2600_incoming_bypasses_cte_cap() {
+    assert_direct_2600_neighbors_bypasses_cte_cap(TraversalDirection::Incoming);
+}
 
-        // limit = 250 -> 11 pages (10 * 250 + 100)
-        let (nodes_250, pages_250) = collect_all_neighbor_pages(
-            &engine,
-            "ROOT",
-            1,
-            direction,
-            &ReadView::default(),
-            Some(250),
-        );
-        assert_eq!(pages_250, 11, "2600 / 250 = 11 pages ({direction:?})");
-        assert_eq!(nodes_250.len(), 2600);
-        assert_eq!(nodes_250.iter().map(|n| n.logical_id.clone()).collect::<Vec<_>>(), expected);
-
-        engine.close().unwrap();
-    }
+#[test]
+fn graph_neighbors_direct_2600_both_bypasses_cte_cap() {
+    assert_direct_2600_neighbors_bypasses_cte_cap(TraversalDirection::Both);
 }
 
 #[test]
@@ -496,35 +494,121 @@ fn search_expand_reports_cte_cap_including_zero_expanded_and_result_limit_withou
 #[test]
 fn explain_graph_neighbors_uses_indexes_for_all_directions_at_depth1_and_depth2() {
     let dir = TempDir::new().unwrap();
-    let engine = open_fast(&db_path(&dir, "explain-matrix"));
-    build_star(&engine, "ROOT", 10, TraversalDirection::Both);
-
-    for depth in [1u32, 2u32] {
-        for direction in
-            [TraversalDirection::Outgoing, TraversalDirection::Incoming, TraversalDirection::Both]
-        {
-            let plan =
-                engine.explain_graph_neighbors_for_test("ROOT", depth, direction).expect("explain");
-            let has_index = plan
-                .iter()
-                .any(|line| line.contains("canonical_edges") && line.contains("USING INDEX"));
-            let has_full_scan = plan
-                .iter()
-                .any(|line| line.contains("SCAN canonical_edges") && !line.contains("USING INDEX"));
-            assert!(
-                has_index,
-                "depth={depth} direction={direction:?} must use an index on canonical_edges:\n{}",
-                plan.join("\n")
-            );
-            assert!(
-                !has_full_scan,
-                "depth={depth} direction={direction:?} must NOT full-scan canonical_edges:\n{}",
-                plan.join("\n")
-            );
-        }
+    let path = db_path(&dir, "explain-matrix");
+    {
+        let engine = open_fast(&path);
+        build_star(&engine, "ROOT", 100, TraversalDirection::Both);
+        engine.close().unwrap();
     }
 
-    engine.close().unwrap();
+    type AfterCursor<'a> = (u32, &'a str, &'a str);
+    let sqlite_version = rusqlite::version();
+    let after_cases: [(&str, Option<AfterCursor<'_>>); 2] =
+        [("after=None", None), ("after=Some", Some((1, "nbr-0050", "")))];
+
+    for (phase, run_analyze) in [("pre-ANALYZE", false), ("post-ANALYZE", true)] {
+        if run_analyze {
+            let conn = rusqlite::Connection::open(&path).expect("open for ANALYZE");
+            conn.execute_batch("ANALYZE;").expect("ANALYZE");
+        }
+        let engine = open_fast(&path);
+        for depth in [1u32, 2u32] {
+            for direction in [
+                TraversalDirection::Outgoing,
+                TraversalDirection::Incoming,
+                TraversalDirection::Both,
+            ] {
+                for (after_label, after) in after_cases {
+                    let plan = engine
+                        .explain_graph_neighbors_after_for_test("ROOT", depth, direction, after)
+                        .expect("explain");
+                    let joined = plan.join("\n");
+                    eprintln!(
+                        "[EQP sqlite={sqlite_version} {phase} depth={depth} dir={direction:?} {after_label}]\n{joined}"
+                    );
+
+                    // Never allow table scans or index scans on `canonical_edges` (`e`) or `next_n`.
+                    let has_edge_scan = plan.iter().any(|line| {
+                        line.contains("SCAN e ")
+                            || line.ends_with("SCAN e")
+                            || line.contains("SCAN canonical_edges")
+                    });
+                    let has_next_node_scan = plan
+                        .iter()
+                        .any(|line| line.contains("SCAN next_n ") || line.ends_with("SCAN next_n"));
+                    assert!(
+                        !has_edge_scan,
+                        "{phase} depth={depth} dir={direction:?} {after_label} must NOT scan edges (`SCAN e` / `SCAN e USING INDEX`):\n{joined}"
+                    );
+                    assert!(
+                        !has_next_node_scan,
+                        "{phase} depth={depth} dir={direction:?} {after_label} must NOT scan `next_n`:\n{joined}"
+                    );
+
+                    if depth == 1 {
+                        let has_from_seek = plan.iter().any(|line| {
+                            line.contains(
+                                "SEARCH e USING INDEX canonical_edges_scope_from_active_idx (scope=? AND from_id=?)",
+                            )
+                        });
+                        let has_to_seek = plan.iter().any(|line| {
+                            line.contains(
+                                "SEARCH e USING INDEX canonical_edges_scope_to_active_idx (scope=? AND to_id=?)",
+                            )
+                        });
+                        let has_next_node_seek = plan.iter().any(|line| {
+                            line.contains(
+                                "SEARCH next_n USING INDEX canonical_nodes_scope_logical_active_idx (scope=? AND logical_id=?)",
+                            )
+                        });
+                        match direction {
+                            TraversalDirection::Outgoing => {
+                                assert!(
+                                    has_from_seek,
+                                    "{phase} depth=1 Outgoing {after_label} must seek canonical_edges_scope_from_active_idx:\n{joined}"
+                                );
+                                assert!(
+                                    !has_to_seek,
+                                    "{phase} depth=1 Outgoing {after_label} must not touch canonical_edges_scope_to_active_idx:\n{joined}"
+                                );
+                            }
+                            TraversalDirection::Incoming => {
+                                assert!(
+                                    has_to_seek,
+                                    "{phase} depth=1 Incoming {after_label} must seek canonical_edges_scope_to_active_idx:\n{joined}"
+                                );
+                                assert!(
+                                    !has_from_seek,
+                                    "{phase} depth=1 Incoming {after_label} must not touch canonical_edges_scope_from_active_idx:\n{joined}"
+                                );
+                            }
+                            TraversalDirection::Both => {
+                                assert!(
+                                    has_from_seek && has_to_seek,
+                                    "{phase} depth=1 Both {after_label} must seek BOTH from_active and to_active edge indexes:\n{joined}"
+                                );
+                            }
+                        }
+                        assert!(
+                            has_next_node_seek,
+                            "{phase} depth=1 {direction:?} {after_label} must seek next_n via canonical_nodes_scope_logical_active_idx:\n{joined}"
+                        );
+                    } else {
+                        let has_index_seek = plan.iter().any(|line| {
+                            line.contains("SEARCH e USING")
+                                && line.contains("INDEX")
+                                && line.contains("canonical_edges_scope_")
+                        });
+                        assert!(
+                            has_index_seek,
+                            "{phase} depth={depth} dir={direction:?} {after_label} must use an indexed seek on canonical_edges:\n{joined}"
+                        );
+                    }
+                }
+            }
+        }
+        engine.close().unwrap();
+    }
 }
 
 // ===========================================================================

@@ -659,10 +659,31 @@ def test_hipporag2_summary_timers_storage_and_circuit_breaker(
     monkeypatch.setattr(hipporag2_track3, "resolve_hipporag_python", lambda: fake_py)
 
     def _fake_subproc(*args: Any, **kwargs: Any) -> Any:
-        # Simulate HippoRAG writing an index directory
-        idx_dir = art / "hipporag_index"
+        # Simulate HippoRAG writing an index directory and reconciled spend ledger entry
+        req = json.loads(kwargs["input"])
+        idx_dir = Path(req["save_dir"])
         idx_dir.mkdir(parents=True, exist_ok=True)
         (idx_dir / "graph.bin").write_bytes(b"x" * 1024)
+        ledger_path = Path(req["spend_ledger_path"])
+        ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        with ledger_path.open("a", encoding="utf-8") as handle:
+            handle.write(
+                json.dumps(
+                    {
+                        "op_id": "fake-hipporag-op-1",
+                        "state": "reconciled",
+                        "stage": "hipporag2_llm",
+                        "item_id": None,
+                        "cost_usd": 0.0045,
+                        "prompt_tokens": 1000,
+                        "completion_tokens": 200,
+                        "thoughts_tokens": 0,
+                        "total_tokens": 1200,
+                        "model": req.get("llm_model", "gemini-hydrogen"),
+                    }
+                )
+                + "\n"
+            )
         return types.SimpleNamespace(
             returncode=0,
             stderr="",
@@ -673,7 +694,17 @@ def test_hipporag2_summary_timers_storage_and_circuit_breaker(
                     "ingest_s": 0.42,
                     "query_latencies_ms": {"q1": 12.5},
                     "usage": {"prompt_tokens": 1000, "completion_tokens": 200},
-                    "results": [{"id": "q1", "retrieved_ids": ["n2"]}],
+                    "results": [
+                        {
+                            "id": "q1",
+                            "retrieved_ids": ["n2"],
+                            "raw_candidate_ids": ["n2"],
+                            "post_filter_dropped_foreign_count": 0,
+                            "unmappable_passage_count": 0,
+                            "ambiguous_body_matches": 0,
+                            "scope_observation_mode": "adapter_post_filtered",
+                        }
+                    ],
                 }
             ),
         )

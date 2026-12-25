@@ -344,6 +344,7 @@ pub(crate) enum ReaderRequest {
         root_logical_id: String,
         depth: u32,
         direction: TraversalDirection,
+        after: Option<(u32, String, String)>,
         respond: SyncSender<rusqlite::Result<Vec<String>>>,
     },
     Shutdown,
@@ -657,9 +658,10 @@ impl ReaderRequest {
         root_logical_id: String,
         depth: u32,
         direction: TraversalDirection,
+        after: Option<(u32, String, String)>,
         respond: SyncSender<rusqlite::Result<Vec<String>>>,
     ) -> Self {
-        Self::ExplainGraphNeighbors { root_logical_id, depth, direction, respond }
+        Self::ExplainGraphNeighbors { root_logical_id, depth, direction, after, respond }
     }
 }
 
@@ -1235,12 +1237,20 @@ fn reader_worker_loop(
                 let _ = respond.send(result);
             }
             #[cfg(any(test, feature = "test-hooks"))]
-            ReaderRequest::ExplainGraphNeighbors { root_logical_id, depth, direction, respond } => {
+            ReaderRequest::ExplainGraphNeighbors {
+                root_logical_id,
+                depth,
+                direction,
+                after,
+                respond,
+            } => {
+                let after_ref = after.as_ref().map(|(d, id, s)| (*d, id.as_str(), s.as_str()));
                 let result = explain_graph_neighbors_in_tx(
                     &mut connection,
                     &root_logical_id,
                     depth,
                     direction,
+                    after_ref,
                     &scope,
                     &wal_attribution,
                     worker_idx,

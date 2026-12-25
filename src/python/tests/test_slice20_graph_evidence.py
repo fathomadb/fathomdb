@@ -20,7 +20,7 @@ def _native_result() -> SimpleNamespace:
         terminal_direction="outgoing",
     )
     return SimpleNamespace(
-        schema_version=1,
+        schema_version=2,
         seeds=[
             SimpleNamespace(schema_version=1, logical_id="root", seed_ordinal=0, query_score=None)
         ],
@@ -36,6 +36,8 @@ def _native_result() -> SimpleNamespace:
         ],
         work_units="1",
         complete=True,
+        truncation_reason=None,
+        next_cursor=None,
         degradation_codes=[],
         explanation=None,
         evidence=SimpleNamespace(

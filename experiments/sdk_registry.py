@@ -55,6 +55,8 @@ _OBSERVE = {
     "engine.trace_dependency",
     "engine.physical_erasure_policy",
     "engine.physical_erasure_status",
+    "engine.metrics_snapshot",
+    "read.catalog",
     "read.collection",
     "read.mutations",
     "read.list",

@@ -255,7 +255,13 @@ def test_graph_neighbors_calls_public_binding_with_bound(tmp_path, monkeypatch):
     sdk.graph = SimpleNamespace(
         neighbors=lambda engine, logical_id, depth, *, view: (
             calls.append(("graph.neighbors", logical_id, depth, view.valid_as_of))
-            or [SimpleNamespace(logical_id="node-b")]
+            or SimpleNamespace(
+                schema_version=1,
+                nodes=[SimpleNamespace(logical_id="node-b")],
+                complete=True,
+                truncation_reason=None,
+                next_cursor=None,
+            )
         )
     )
     ticks = iter([100, 123])

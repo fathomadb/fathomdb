@@ -83,6 +83,6 @@ Executed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.39:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 75** (`ALMOST-ESCAPE-HUNT`) — Pre-tag adversarial almost-escape-hunt hardening pass across new 0.8.39 engine and non-engine surfaces, 2-core constrained concurrency, local Windows VM, RTX 3090, Jetson Orin, and bounded fuzz runs, fixing all verified defects via TDD
+**IMMEDIATE NEXT: Slice 80** (`QUALIFICATION-DOCS-AND-PREPUBLISH`) — Public docs sync, version-pin audit, full clean-tree qualification (local, AGENT_LONG, low-core, Windows VM, RTX 3090, Jetson, hosted 5-platform ci.yml, CodeQL, security-audit), Trusted Publisher preflight, and pre-publish hold awaiting owner authorization
 
-**Remaining ladder:** 75 → 80.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->
+**Remaining ladder:** 80.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->

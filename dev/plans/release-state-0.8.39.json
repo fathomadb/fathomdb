@@ -255,10 +255,13 @@
         68,
         72
       ],
-      "status": "NOT_STARTED",
+      "status": "LANDED",
+      "sha": "c8a3ebffc",
       "design_refs": [
         "dev/plans/0.8.39/plan.md",
-        "dev/plans/0.8.39/slice-75/plan.md"
+        "dev/plans/0.8.39/slice-75/plan.md",
+        "dev/plans/0.8.39/slice-75/results.md",
+        "dev/plans/0.8.39/slice-75/status.md"
       ]
     },
     {
@@ -285,13 +288,13 @@
     60,
     64,
     68,
-    72
+    72,
+    75
   ],
   "remaining_ladder": [
-    75,
     80
   ],
-  "next_slice": 75,
+  "next_slice": 80,
   "decisions": {
     "ruled": [
       {

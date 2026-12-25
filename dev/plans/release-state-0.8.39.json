@@ -340,22 +340,30 @@
         "status": "RULED",
         "source": "dev/steward/steward-ledger.jsonl seq-457",
         "record": "dev/plans/0.8.39/plan.md"
+      },
+      {
+        "id": "PUBLISH-039-AUTHORIZED",
+        "topic": "Owner authorized full FathomDB 0.8.39 release envelope: multi-registry (crates.io, PyPI, npm), GitHub Release (incl. 5-target prebuilt CLI binaries, Inspector, RTX 3090 CUDA), Jetson Tegra Pages, Docs Pages, and post-release closeout (v0.8.39)",
+        "status": "RULED",
+        "source": "dev/steward/steward-ledger.jsonl seq-458",
+        "publication_authorized": true,
+        "pages_publication_authorized": true
       }
     ],
     "unruled": []
   },
   "publish_gate": {
-    "status": "HELD",
-    "publication_authorized": false,
-    "scope": "Pre-publish hold active until all 0.8.39 slices (10-80), local + hosted qualification gates, and owner single-envelope $release-publish-gate authorization complete."
+    "status": "HITL_AUTHORIZED",
+    "publication_authorized": true,
+    "scope": "Slices 10, 20, 30, 40, 50, 52, 53, 60, 64, 68, 72, 75, and Slice 80 landed on main (a0228d2ee); hosted main CI (51798100195, 28/28 green), CodeQL (51798095383, 4/4 green), docs-pages.yml auth-skip (51798100184), release/0.8.39 CI (51753178660, 28/28 green on a60319c79), security-audit.yml (51753200857, green on a60319c79), and local-dry-run.sh (5/5) all green; owner explicitly authorized full 0.8.39 release envelope (v0.8.39 tag push, multi-registry publish, Jetson Tegra Pages, Docs Pages deployment, and post-release closeout; seq-458, 2026-12-25)."
   },
   "release_readiness": {
-    "status": "QUALIFIED_PREPUBLISH_HELD",
-    "publication_authorized": false,
-    "pages_publication_authorized": false
+    "status": "HITL_AUTHORIZED",
+    "publication_authorized": true,
+    "pages_publication_authorized": true
   },
-  "publication_authorized": false,
-  "pages_publication_authorized": false,
+  "publication_authorized": true,
+  "pages_publication_authorized": true,
   "planning_review": {
     "status": "APPROVE_AFTER_FIX1",
     "report": "dev/plans/0.8.39/prework/review-gate-1.md",

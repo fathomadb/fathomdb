@@ -83,6 +83,6 @@ Executed [`dev/design/cuda-version-support-review.md`](../../design/cuda-version
 ## 6. Immediate Next Slice
 
 <!-- BEGIN GENERATED release-state:0.8.39:plan-immediate-next -->
-**IMMEDIATE NEXT: Slice 60** (`CLI-INSPECTION-AND-ERROR-ERGONOMICS`) — Single-source EngineError category/retryability in fathomdb-engine, fathomdb doctor catalog & doctor metrics (open_readonly), structured JSON error keys (category, is_retryable, static WriteValidation field/reason), ADR-0.6.0-cli-scope & cli.md updates, and CLI smoke coverage
+**IMMEDIATE NEXT: Slice 64** (`MCP-F3-PREDICATES-AND-PARITY`) — Amend ADR #111 s4.4 per seq-457 to expose bounded F3 predicates on MCP search & expand (validation, ledger byte accounting, continuation hash, fail-closed collapse ceiling), opt-in TraceOut timings_ms/graph_frontier, static WriteValidation ToolError diagnostics, field_census/mcp-tools updates, and mcp-stdio-smoke --with-fixture
 
-**Remaining ladder:** 60 → 64 → 68 → 72 → 75 → 80.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->
+**Remaining ladder:** 64 → 68 → 72 → 75 → 80.<!-- END GENERATED release-state:0.8.39:plan-immediate-next -->

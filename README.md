@@ -7,23 +7,25 @@ with zero `sqlite-vec` in SDK/wheel/npm/MCP builds) in your process: open a
 local database file, write records with provenance, and retrieve them through
 the Python, TypeScript, or Rust application SDK.
 
-## Release 0.8.38
+## Release 0.8.39
 
 FathomDB is pre-1.0 beta; public contracts can change between micro releases.
-**0.8.38** is the current published release (`2026-12-22`, tag `v0.8.38`,
-commit `ecea52b20`; newest published release: `0.8.38`).
-Release `0.8.38` keeps store format **41** (pure-Rust SIMD Path A
-packed-BLOB vector engine via `fathomdb-vector-simd`) and adds cross-process
-`Engine::open_readonly` / `openReadonly` with dual-lockfile (`<db>.lock` +
-`<db>.rlock`) coexistence (`64` governed SDK operations, `50` shared error
-classes including `ReadOnly`), live out-of-process CLI `doctor safe-export` and
-read-only `fathomdb-mcp` (`SC-10`/`SC-11`), Stage 1 single-writer replication
-(`Engine::backup` snapshots and opt-in `WalReplicationMode::ExternalLitestream`
-reconciled with `ExplicitMaintenance` GDPR erasure), coordinated post-`drain()`
-and bulk-ingest WAL checkpoints, and `fathomdb-inspector` `0.8.38` parity,
-building on `0.8.37` CE observations/windows, exact evidence packaging,
-group-aware bounded search (`grouped_v1`), and precomputed query-vector search.
-See the [0.8.38 release notes](docs/release-notes/0.8.38.md) and the
+**0.8.39** is prepared on `dev/0.8.39` awaiting publication authorization
+(newest published release: `0.8.38`).
+Release `0.8.39` keeps store format **41** (pure-Rust SIMD Path A
+packed-BLOB vector engine via `fathomdb-vector-simd`), expands the governed SDK
+surface to `66` operations (`110` allowlist members, `78` facade types, `50`
+shared error classes), and adds low-latency lock-free observability +
+`metrics_snapshot()` / `metricsSnapshot()` + `is_retryable()` / `category` +
+zero-echo `WriteValidationError` (`ADR #110`), bounded `read.catalog()`
+(`ADR #112`), `F3` `PropertyPredicate` `in` + bounded `or`/`and` groups
+(`ADR #111`), `1F` truthful graph truncation + authenticated `fdbgc1.` cursor
+pagination (`ADR #113`), the Node `24 LTS + 26 LTS` support window + 5-target
+prebuilt `fathomdb` CLI GitHub Release binaries (`ADR #114`), fail-closed
+opt-in Candle CPU batch pacing (`enabled = false` default, `PART A: DEFERRED`,
+`ADR #115`), and CLI (`23` `doctor` verbs), MCP (`F3` predicates + opt-in
+timings), and `fathomdb-inspector` (`0.3.0`) `0.8.39` parity.
+See the [0.8.39 release notes](docs/release-notes/0.8.39.md) and the
 [changelog](CHANGELOG.md).
 
 ## What you can build
@@ -81,9 +83,9 @@ error classes. See [SDK parity](docs/positions/sdk-parity.md).
 
 | Language | Package and installation | Import | Documentation |
 | --- | --- | --- | --- |
-| Python | `python -m pip install fathomdb==0.8.38` | `from fathomdb import Engine, read, graph, admin` | [Install](docs/install/python.md) · [API](docs/reference/python-api.md) |
-| TypeScript / Node.js | `npm install --save-exact fathomdb@0.8.38` | `import { Engine, read, graph, admin } from "fathomdb"` | [Install](docs/install/typescript.md) · [API](docs/reference/typescript-api.md) |
-| Rust application SDK | `cargo add fathomdb-sdk@=0.8.38` | `use fathomdb_sdk::{Engine, read, graph, admin};` | [Install](docs/install/rust.md#install-the-application-sdk) · [API](docs/reference/rust-sdk.md) |
+| Python | `python -m pip install fathomdb==0.8.39` | `from fathomdb import Engine, read, graph, admin` | [Install](docs/install/python.md) · [API](docs/reference/python-api.md) |
+| TypeScript / Node.js | `npm install --save-exact fathomdb@0.8.39` | `import { Engine, read, graph, admin } from "fathomdb"` | [Install](docs/install/typescript.md) · [API](docs/reference/typescript-api.md) |
+| Rust application SDK | `cargo add fathomdb-sdk@=0.8.39` | `use fathomdb_sdk::{Engine, read, graph, admin};` | [Install](docs/install/rust.md#install-the-application-sdk) · [API](docs/reference/rust-sdk.md) |
 
 The [`fathomdb` Rust crate](docs/reference/rust-api.md) is the
 lower-level engine facade. The application SDK is `fathomdb-sdk`.
@@ -127,14 +129,15 @@ CPU and CUDA paths for embedding and reranking; generic Linux AArch64, macOS,
 and Windows artifacts are CPU-only. The default `auto` policy uses CPU when
 no usable GPU is available. Retrieval, fusion, graph traversal, and SQLite
 vector stages run on CPU. See the [compatibility matrix](docs/compatibility/index.md)
-for exact versions, ABI floors, and the Node 25/26 contract. Classic Jetson Orin
-uses a separate `0.8.38+tegra` Python wheel and matching `0.8.38` Node addon
-target through first-party GitHub Pages (newest published release: `0.8.38`,
-with verified `0.8.38+tegra` / `0.8.38` URLs and digests in the
-[retained manifest](scripts/release/tegra-pages-retained.json)). Keep the Node
-main/addon versions matched; omit the addon to use the generic ARM64 CPU
-package. Earlier verified Tegra artifacts remain available.
-CUDA 13 artifact delivery is deferred beyond `0.8.38` (`0.8.38` retains the CUDA 12.6 + classic Jetson Orin stack).
+for exact versions, ABI floors, and the Node 24 LTS + 26 LTS contract. Classic
+Jetson Orin uses a separate `0.8.39+tegra` Python wheel and matching `0.8.39`
+Node addon target through first-party GitHub Pages once published (newest
+published release: `0.8.38`, with verified `0.8.38+tegra` / `0.8.38` URLs and
+digests in the [retained manifest](scripts/release/tegra-pages-retained.json)).
+Keep the Node main/addon versions matched; omit the addon to use the generic
+ARM64 CPU package. Earlier verified Tegra artifacts remain available.
+CUDA 13 artifact delivery is deferred beyond `0.8.39` (`0.8.39` retains the
+CUDA 12.6 + classic Jetson Orin stack).
 See [Python installation](docs/install/python.md#jetson-tegra-cuda) and
 [Node installation](docs/install/typescript.md#classic-jetson-orin-with-cuda).
 
@@ -146,16 +149,18 @@ device selection, shared-GPU limits, and
 Explicit release drops cached standalone CLS and cross-encoder models while
 engine-owned Mean providers retain their own close lifecycle.
 
-Install the operator CLI from crates.io or via the lockstep `fathomdb-cli` PyPI
-binary wheel (`pip install 'fathomdb[cli]==0.8.38'`, keeping the base `fathomdb`
-SDK wheel free of console scripts):
+Install the operator CLI from 5-target prebuilt GitHub Release binaries
+(`fathomdb-<version>-<target>.{tar.gz,zip}` with `.sha256`, built with
+`--features default-embedder`), from crates.io, or via the lockstep
+`fathomdb-cli` PyPI binary wheel (`pip install 'fathomdb[cli]==0.8.39'`, keeping
+the base `fathomdb` SDK wheel free of console scripts):
 
 ```bash
-cargo install fathomdb-cli --version '=0.8.38' --locked
+cargo install fathomdb-cli --version '=0.8.39' --locked
 ```
 
-Install the `fathomdb-mcp` stdio server via `pip install 'fathomdb[mcp]==0.8.38'`,
-`cargo install fathomdb-mcp --version '=0.8.38' --locked`, or the 5-target
+Install the `fathomdb-mcp` stdio server via `pip install 'fathomdb[mcp]==0.8.39'`,
+`cargo install fathomdb-mcp --version '=0.8.39' --locked`, or the 5-target
 GitHub Releases binaries.
 
 Use the [CLI reference](docs/reference/cli.md) and

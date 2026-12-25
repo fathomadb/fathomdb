@@ -1,10 +1,12 @@
 # Python API
 
 Module: `fathomdb`. Authoritative spec:
-[`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/dev/interfaces/python.md).
+[`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/dev/interfaces/python.md).
 
-> **Release 0.8.38, pre-1.0 beta.**
-> Published on PyPI (newest published release: `0.8.38`).
+> **Release 0.8.39 (prepared; newest published release: `0.8.38`), pre-1.0 beta.**
+> Release `0.8.39` is prepared awaiting publication authorization (newest
+> published release: `0.8.38` on PyPI). Ships PEP 561 `py.typed` inline typing
+> markers (`0.8.39`).
 
 ## Representative top-level imports
 
@@ -95,8 +97,11 @@ handle.
   `PRAGMA synchronous = NORMAL` checkpoint-bounded atomic prefix recovery;
   opt-in `"full"` sets `PRAGMA synchronous = FULL` per-commit WAL `fsync` on
   both writer and projection/runtime connections; invalid values raise
-  `ValueError` before opening any database or lock file). Mutually exclusive
-  with `config`.
+  `ValueError` before opening any database or lock file), and
+  `wal_replication_mode: Literal["standard", "external_litestream"] | None = None`
+  (defaults to `"standard"` with coordinated post-`drain()` / bulk-ingest WAL
+  checkpoints; `"external_litestream"` disables autonomous checkpoints for Stage
+  1 external WAL replication). Mutually exclusive with `config`.
 
 Raises `EngineError` subclasses on failure: `DatabaseLockedError`,
 `DatabaseNotFoundError` (when `create_if_missing=False` on a missing or zero-length path),
@@ -104,8 +109,14 @@ Raises `EngineError` subclasses on failure: `DatabaseLockedError`,
 `MigrationError`, `EmbedderIdentityMismatchError`,
 `EmbedderDimensionMismatchError`. See [errors](errors.md).
 
-The structured open report is available after open via
-`engine.open_report()` (below).
+`Engine` supports the context-manager protocol (`with Engine.open(...) as engine:`),
+calling `engine.close()` automatically on exit (`0.8.39`). For concurrent
+cross-process readers alongside an active writer, use
+`Engine.open_readonly(path, ...)` (`<db>.rlock` + `0555` `immutable=1`
+fallback; any mutating verb raises `ReadOnlyError`). Lightweight WAL/policy
+health is available via `engine.status()` (SQLite-lock-free), and full
+pull-first telemetry via `engine.metrics_snapshot()`. The structured open
+report is available after open via `engine.open_report()` (below).
 
 ### `engine.open_report() -> OpenReport`
 
@@ -682,10 +693,15 @@ Each predicate dict has the shape:
 ```
 
 `path` must be from the engine allowlist: `$.status`, `$.priority`,
-`$.tags`, `$.kind`, `$.created_at`. A non-allowlisted path raises
+`$.tags`, `$.kind`, `$.created_at`, `$.action_kind`. A non-allowlisted path raises
 `InvalidFilterError` (never a panic). Values are **always bound as
 parameterized SQL** — never interpolated (injection-safe per ADR
 D-F4). An empty `predicates` (or `None`) is the unfiltered path.
+
+For bounded, snapshot-consistent store metadata discovery (`kinds`, `edge_kinds`,
+`property_keys`, `operational_collections`, `projections`, `embedder`, and
+`namespace_counts`), use `read.catalog(engine) -> CatalogV1` (`0.8.39`,
+`open_readonly`-compatible).
 
 ```python
 from fathomdb import Engine, read
@@ -1029,9 +1045,13 @@ Returned by `graph.search_expand`. `all_logical_ids` contains the
 
 ## Errors
 
-`fathomdb.errors` exports `EngineError` (the catch-all base) plus **48**
-concrete leaf classes below it (`49` shared error classes total), including
-`ScopeViolationError` and `DatabaseNotFoundError` (`0.8.32`). See
+`fathomdb.errors` exports `EngineError` (the catch-all base) plus **49**
+concrete leaf classes below it (`50` shared error classes total), including
+`ReadOnlyError` (`0.8.38`), `ScopeViolationError`, and `DatabaseNotFoundError`
+(`0.8.32`). Every `EngineError` exposes a `category` property (`ErrorCategory`:
+`TRANSIENT`, `CALLER`, `CAPACITY`, `FATAL`) and `is_retryable() -> bool`, and
+`WriteValidationError` carries static zero-echo `field: str | None` and
+`reason: str` attributes (`0.8.39`, `ADR #110`). See
 [errors reference](errors.md) for the full matrix and recovery-hint codes.
 
 The lifecycle / erasure verbs raise `IllegalTransitionError`,
@@ -1179,7 +1199,7 @@ raise `WriteValidationError` and cross-scope evidence tokens raise
 - [Config knobs](config.md)
 - [Errors](errors.md)
 - [Erasure](../operations/erasure.md)
-- Locked spec: [`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/dev/interfaces/python.md)
+- Locked spec: [`dev/interfaces/python.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/dev/interfaces/python.md)
 
 ## 0.8.37 retrieval, evidence helpers, bounded grouping, and precomputed query vectors
 
@@ -1285,3 +1305,30 @@ option/`query_vector` validation, and profile identity checks compatibility only
   `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = 0`, reconciles fail-closed with
   `ExplicitMaintenance` GDPR physical erasure, and exposes lightweight
   `stat("-wal")` health telemetry via `engine.status()`).
+
+## 0.8.39 observability, `read.catalog()`, `F3` predicates & `1F` graph pagination
+
+- **Governed `engine.metrics_snapshot()` & error ergonomics (`ADR #110`, `66`
+  governed operations / `110` allowlist members):** Adds
+  `engine.metrics_snapshot() -> MetricsSnapshot` (composing SQLite-lock-free
+  `EngineStatus` with storage/WAL/freelist/model gauges, 24-bucket
+  `HistogramSnapshot` distributions with `percentile_upper_us(p) -> int | None`,
+  and non-blocking `dropped_events`), restores `CounterSnapshot.errors_by_code`,
+  adds opt-in `QueryTrace.timings_ms` (`QueryTimings`) and `GraphFrontierStats`,
+  adds `EngineError.category` (`ErrorCategory`) / `is_retryable()`, static
+  zero-echo `WriteValidationError.{field, reason}`, `py.typed`, and `Engine`
+  context-manager (`__enter__`/`__exit__`) support.
+- **Governed `read.catalog(engine)` (`ADR #112`) & `F3` predicates
+  (`ADR #111`):** Adds `read.catalog(engine) -> CatalogV1` (bounded,
+  snapshot-consistent, `open_readonly`-compatible, `D01` scope-isolated).
+  Extends `PropertyPredicate` with closed homogeneous scalar `in` (`1..=64`
+  items) and bounded `and`/`or` groups (`1..=8` branches) across `search`,
+  `read.canonical_page`, `read.list`, and `graph.expand`, with additive
+  `0x50 0x02` `FrozenReadContextV1` framing and Path A pushdown.
+- **`1F` graph pagination (`ADR #113`):** Replaces bare-list `graph.neighbors`
+  in place with `GraphNeighborsPageV1` (`schema_version`, `nodes`, `complete`,
+  `truncation_reason`, `next_cursor`), adds closed `truncation_reason`
+  (`"result_limit"`, `"work_limit"`, `"cte_cap"`), bumps root
+  `GraphExpandResultV1` schema version to `2`, detects `cte_cap = 2500`
+  truncation at depth `2..=3`, and supports bounded authenticated `fdbgc1.`
+  (`<= 2,048 B`) cursor pagination across `graph.neighbors` and `graph.expand`.

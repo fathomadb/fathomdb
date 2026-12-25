@@ -1,6 +1,6 @@
 # Inspection views
 
-Inspector implements these views for FathomDB 0.8.38 (Schema 41 Path A). They
+Inspector implements these views for FathomDB 0.8.39 (Schema 41 Path A). They
 coordinate exact record identity and separately observed context; physical
 representations may contain copied content. Installed technical checks cover
 the selected `D4 = B` Ubuntu 24.04 pairing; the unperformed five-person study
@@ -10,9 +10,10 @@ remains removed by owner decision.
 | --- | --- | --- |
 | Structure and contents | FathomDB nodes, edges, kinds/roles, active-`scope` switcher (subordinate to `D-01`), operational collections, projections (with `entity_class` / `vector_kinds`), and scoped counts. | Select an active scope (on multi-scope stores), choose a category, and browse an index-backed bounded page. |
 | Record detail | Readable plain-text or JSON `body`, expandable outside-`body` `properties` tree and exact copy (preserving 64-bit integer lexemes outside `2^53`), record `scope`, attributes, exact identity/revision, and recorded metadata. | Open complete `body` or `properties`, copy exact values, and follow a verified relationship within the record's scope. |
-| FTS/BM25 | Indexed content and origins, scope selector, node-eligible declared property choices, actual request route, ranked matches, and available lexical evidence. | Run a scoped text request and navigate from a result to its record. |
-| Vectors | Profile/dimension/representation facts, custom enrolled vector kinds, serving scope selector, readiness, and a scope-isolated metric-faithful similarity neighborhood. | Inspect measured distances and candidate-selection scope, then open an origin. |
-| Graph | Directed nodes/edges within the seed's scope, kinds, selectable detail (including inline node/edge `properties` when permitted), current or historical `as_of` snapshot selector (`as_of_write_cursor` or `as_of_epoch_ms`), and bounded expansion/collapse. | Expand a current or historical `as_of` neighborhood (stored or native) and inspect an edge's own content and properties. |
+| FTS/BM25 | Indexed content and origins, scope selector, node-eligible declared property choices, bounded `F3` `property_predicates`, actual request route, ranked matches, and available lexical evidence. | Run a scoped text request and navigate from a result to its record. |
+| Vectors | Profile/dimension/representation facts, custom enrolled vector kinds, serving scope selector, bounded `F3` `property_predicates`, opt-in `use_graph_arm`, `timings_ms`/`graph_frontier` trace diagnostics, readiness, and a scope-isolated metric-faithful similarity neighborhood. | Inspect measured distances, stage timings, and candidate-selection scope, then open an origin. |
+| Graph | Directed nodes/edges within the seed's scope, kinds, selectable detail (including inline node/edge `properties` when permitted), `F3` `edge_predicates`/`target_predicates`, `1F` opaque `g<32-hex>` cursor pagination ("Load next page") with truthful `truncation_reason`, current or historical `as_of` snapshot selector (`as_of_write_cursor` or `as_of_epoch_ms`), and bounded expansion/collapse. | Expand and page through a current or historical `as_of` neighborhood (stored or native) and inspect an edge's own content and properties. |
+| Telemetry | Read-only `"metrics"` snapshot (`metrics_snapshot()` under Landlock/seccomp `deny_dense_writes()`), server-side 24-bucket histogram quantiles, WAL health, and `D01` scoped redaction of SQLite gauges. | Inspect live latency histograms, counters, and WAL health without mutating the store. |
 | Associations and results | Verified scope-qualified record-to-representation links (including node and edge `canonical_property_values`) and retained request observations. | Pin two bounded observations (including distinct `as_of` graph snapshots); compare typed membership and actual per-method rank/metric beside original requests/contexts. |
 | Database actions | Whole-database **Backup DB** (`VACUUM INTO` + `.sha256` sidecar) and **Export Archive (v2)** (`fathomdb.logical-export/v2` `dir` or `.tar`, optional vectors, `--show-erased`-gated audit). | Enter a non-existing absolute destination path, run backup or logical export, and verify the returned SHA-256 / manifest summary without losing the active inspection session. |
 

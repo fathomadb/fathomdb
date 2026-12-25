@@ -53,7 +53,7 @@ omitted (or all-empty) filter is the unfiltered path.
 | `created_after`                            | inclusive projection time >= bound (unix seconds)                            |
 | `status`                                   | the `status` metadata column (see the caveat below)                          |
 | `attributes`                               | ordered AND equality over `filterable` projections                           |
-| `property_predicates` / `propertyPredicates` | closed inline `PropertyPredicate` filters (`eq`, `ne`, `lt`, `lte`, `gt`, `gte`) over materialized properties |
+| `property_predicates` / `propertyPredicates` | closed inline `PropertyPredicate` filters (`eq`, `ne`, `lt`, `lte`, `gt`, `gte`, plus `0.8.39` `F3` homogeneous scalar `in` `1..=64` and bounded `and` / `or` groups `1..=8`) over materialized properties |
 
 The filter prunes the vector branch inside the single phase-1 KNN statement and
 constrains the text branch by the same metadata. On the optimized node-only

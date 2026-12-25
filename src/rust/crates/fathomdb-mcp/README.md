@@ -9,8 +9,11 @@ and served over stdio (standalone binary) or embedded as a Rust library via
 - **Default read-only (`allow_writes: false`):** Read-only profiles open stores
   via live cross-process `Engine::open_readonly` (shared `<db>.rlock` or `0555`
   `immutable=1`) so they coexist concurrently alongside an active writer
-  process, expose exactly 7 tools (`list_stores`, `use_store`, `orient`,
-  `search`, `fetch`, `expand`, `feedback`) including bounded exact
+  process, expose exactly 7 tools (`list_stores`, `use_store`, `orient` with
+  `read.catalog()` + opt-in `include_schema`, `search` with bounded `F3`
+  `property_predicates` + opt-in `include_timings`, `fetch`, `expand` with
+  bounded `F3` `edge_predicates`/`target_predicates` and `1F` opaque
+  `g<epoch>-<16hex>` pagination, `feedback`) including bounded exact
   frozen-evidence retrieval, and enforce fail-closed telemetry isolation
   (`SC-11`). Direct invocation of write tools against a read-only store fails
   with `invalid_request/writes_disabled` and zero database mutation.

@@ -1,6 +1,6 @@
 # Rust SDK
 
-Crate: `fathomdb-sdk` (`0.8.38`; import `fathomdb_sdk`; newest published release: `0.8.38`). It has the same
+Crate: `fathomdb-sdk` (`0.8.39` prepared; import `fathomdb_sdk`; newest published release: `0.8.38`). It has the same
 surface as the Python
 and TypeScript SDKs:
 
@@ -181,9 +181,10 @@ is added.
   Same-batch forward references and active self-loops succeed. `Engine::actuate`
   applies `1–128` operations atomically per batch (split larger derivations
   across sequential batches) and retains `ActuationOutcomeV1::Refused`
-  (`ReferenceUnavailable`). `graph::neighbors` is hard-capped at `50` results
-  (use `graph::expand` or indexed `read::canonical_page` / `read::list` for
-  larger fan-out).
+  (`ReferenceUnavailable`). Prior to `0.8.39`, `graph::neighbors` was
+  hard-capped at `50` results; in `0.8.39` (`ADR #113`) it returns
+  `GraphNeighborsPageV1` with truthful `complete`, `truncation_reason`, and
+  bounded `fdbgc1.` cursor pagination.
 - **Bounded `graph::expand` predicates and historical reconstruction:**
   Construct `GraphExpandRequestV1` via `GraphExpandRequestV1::new(...)`
   (`#[non_exhaustive]`) and optional fluent builders `.with_edge_predicates(...)`
@@ -345,7 +346,7 @@ is added.
   until rebuilt via `fathomdb export` and `fathomdb import`.
 - **Opt-in open-time migration (`OpenOptions::with_migrate`):**
   Default `Engine::open` remains strictly `CurrentOnly` (`40` in `0.8.35`;
-  Schema `41` Path A in `0.8.36`–`0.8.38`). Calling
+  Schema `41` Path A in `0.8.36`–`0.8.39`). Calling
   `OpenOptions::default().with_migrate(backup_dir)` (or setting `migrate = true`
   and `migrate_backup_dir = Some(dir)`) requires a non-empty backup directory
   distinct from the database parent directory. Under `ADR-0.8.36` (`H2`),
@@ -457,3 +458,31 @@ only (not cryptographic provenance). `TextSearchOptions`,
   `wal_autocheckpoint = 0`, `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = 0`, fail-closed
   `ExplicitMaintenance` GDPR physical-erasure reconciliation, and `stat("-wal")`
   health telemetry via `Engine::status` / `EngineStatus`).
+
+## 0.8.39 observability, `read::catalog`, `F3` predicates & `1F` graph pagination
+
+- **Governed `Engine::metrics_snapshot()` & error ergonomics (`ADR #110`, `66`
+  governed operations / `110` allowlist members):** Adds
+  `Engine::metrics_snapshot(&self) -> Result<MetricsSnapshot>` with lock-free
+  counters, 24-bucket `HistogramSnapshot` (`percentile_upper_us(p)`), storage/
+  WAL/freelist/model gauges, and non-blocking `dropped_events`; opt-in
+  `QueryTrace.timings_ms` (`QueryTimings`) and `GraphFrontierStats`;
+  `Error::category(&self) -> ErrorCategory` (`Transient | Caller | Capacity |
+  Fatal`) and `Error::is_retryable(&self) -> bool`; and static zero-echo
+  `WriteValidation` `field`/`reason` diagnostics on
+  `Error::Engine(EngineError::WriteValidation { field, reason })`.
+- **Governed `read::catalog(&engine)` (`ADR #112`) & `F3` predicates
+  (`ADR #111`):** Adds `read::catalog(&engine) -> Result<CatalogV1>` running
+  on a single deferred reader transaction compatible with `Engine::open_readonly`
+  with five `CatalogBoundsV1` bounds, exactness flags, and `D01` nondisclosure.
+  Extends `PropertyPredicate` with `In` (`1..=64` homogeneous scalars), `And`,
+  and `Or` (`1..=8` branches) across `search`, `read::canonical_page`,
+  `read::list`, and `graph::expand`, using additive `0x50 0x02`
+  `FrozenReadContextV1` framing and Path A `InSet` pushdown.
+- **`1F` graph pagination (`ADR #113`):** Replaces bare-list `graph::neighbors`
+  in place with `GraphNeighborsPageV1` (`schema_version`, `nodes`, `complete`,
+  `truncation_reason`, `next_cursor`), adds `GraphTruncationReasonV1`
+  (`ResultLimit`, `WorkLimit`, `CteCap`), bumps root `GraphExpandResultV1`
+  schema version to `2`, detects `cte_cap = 2500` saturation at depth `2..=3`,
+  and adds bounded authenticated `fdbgc1.` (`<= 2,048 B`) pagination across
+  `graph::neighbors` and `graph::expand`.

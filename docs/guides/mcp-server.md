@@ -1,7 +1,8 @@
 # MCP Server (`fathomdb-mcp`)
 
-> **Release 0.8.38, pre-1.0 beta.**
-> Published across crates.io, PyPI, and GitHub Releases (newest published release: `0.8.38`).
+> **Release 0.8.39 (prepared; newest published release: `0.8.38`), pre-1.0 beta.**
+> Release `0.8.39` is prepared awaiting publication authorization (newest
+> published release: `0.8.38` across crates.io, PyPI, and GitHub Releases).
 
 `fathomdb-mcp` exposes FathomDB databases to Model Context Protocol (MCP)
 clients over stdio (or embedded in a Rust host via `fathomdb_mcp::Adapter`). It
@@ -23,9 +24,9 @@ and supports per-store opt-in governed writes bound to an explicit caller
   `feedback`) and refuse direct calls to write tools with
   `invalid_request/writes_disabled` and zero database mutation.
 
-## Installation channels (`0.8.38`)
+## Installation channels (`0.8.39`)
 
-`fathomdb-mcp` is published across three synchronized channels for `0.8.38`
+`fathomdb-mcp` targets three synchronized channels for `0.8.39` once published
 (newest published release: `0.8.38`;
 npm wrapper packaging is deferred):
 
@@ -87,12 +88,21 @@ extra tools:
    (`{ collapse_by, max_per_group?: 1..=100 }` under `grouped_v1`, active rows
    only) and optional closed `query_vector` (`uncentered_normalized_f32`
    `384`-d default BGE cohort for provider-free hybrid search, incompatible
-   with `mode: "text"` and `continuation`). CE observation/window controls
+   with `mode: "text"` and `continuation`). In `0.8.39`, `search` also accepts
+   bounded `F3` `property_predicates` (`in`, `and`, `or`) across all 6 search
+   routes and opt-in `include_timings: true` (requiring both `explain: true` and
+   `mode: "hybrid"`, failing closed with `invalid_request/bad_argument`
+   otherwise; surfaces `TraceOut.timings_ms` and `graph_frontier`, `0 B` default
+   delta), while `orient` adopts `read.catalog()` with opt-in
+   `include_schema: true`. CE observation/window controls
    (`ce_observations: true`, `ce_windows`) fail closed with
    `invalid_request/bad_argument`, and `pack_evidence` /
    `map_ce_winner_to_evidence` remain SDK-only.
 2. Optionally pass `"frozen_context"` and `"include_evidence_refs": true` to
-   `expand` to obtain `graph_evidence_ref`s.
+   `expand` to obtain `graph_evidence_ref`s. In `0.8.39`, `expand` also accepts
+   bounded `F3` `edge_predicates` / `target_predicates` and supports `1F`
+   pagination via opaque `g<epoch>-<16hex>` cursor handles (never exposing raw
+   `fdbgc1.` bytes).
 3. Call `fetch` with `"frozen_context"` and `"evidence_refs"` (or
    `"graph_evidence_refs"`) to resolve exact UTF-8 bytes,
    `artifact_revision_id`, caller-scope filtering, and typed `state_drift`,

@@ -1,10 +1,10 @@
 # CLI
 
-Binary: `fathomdb` (`0.8.38`; newest published release: `0.8.38`). Operator-only; the CLI does **not** ship application-surface verbs
+Binary: `fathomdb` (`0.8.39` prepared; newest published release: `0.8.38`). Operator-only; the CLI does **not** ship application-surface verbs
 like `search`, `get`, or `list`. Use the SDK for those.
 
 Authoritative spec:
-[`dev/interfaces/cli.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/dev/interfaces/cli.md);
+[`dev/interfaces/cli.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/dev/interfaces/cli.md);
 recovery semantics owned by `dev/design/recovery.md`.
 
 ## Roots
@@ -12,7 +12,7 @@ recovery semantics owned by `dev/design/recovery.md`.
 The CLI exposes five roots:
 
 - `fathomdb doctor <verb> ...` — read-only, maintenance, or artifact-producing
-  diagnostics (`21` subcommands).
+  diagnostics (`23` subcommands).
 - `fathomdb recover --accept-data-loss <sub-flag> ...` — the only
   lossy / non-bit-preserving root.
 - `fathomdb migrate` (`--backup-dir <dir> [--allow-current]`,
@@ -21,7 +21,7 @@ The CLI exposes five roots:
   `37..=39 -> 40`; `fathomdb-cli` carries `legacy-vec0-migrate` for offline
   pre-`41` `vec0` -> Schema `41` Path A upgrades).
 - `fathomdb export` / `fathomdb import` — streaming `fathomdb.logical-export/v2`
-  logical export and import roots (`0.8.38`).
+  logical export and import roots (`0.8.39`).
 
 ## Output
 
@@ -31,6 +31,10 @@ The CLI exposes five roots:
 - `recover --json` emits an NDJSON progress stream plus a final
   summary object. All other verbs emit a single JSON object.
 - Doctor wrap shape: `{ "verb": "<verb-name>", ...flattened_report_fields... }`.
+- Structured JSON errors (`0.8.39`) add `"category"` (`"transient"`,
+  `"caller"`, `"capacity"`, `"fatal"`), `"is_retryable"` (`bool`), and static
+  zero-echo `"field"` / `"reason"` on `WriteValidation` while preserving all
+  existing error codes and exit codes (`0/64/65/66/70/71`).
 - Field names: serde `snake_case`.
 
 ## Doctor verbs
@@ -57,20 +61,24 @@ The CLI exposes five roots:
 | `compact`         | `fathomdb doctor compact [--max-pages <n>] [--json] <db_path>` — run offline `PRAGMA incremental_vacuum` compaction (default `--max-pages 4096`) and passive WAL checkpoint (`CompactReport`; skips vacuum on legacy `auto_vacuum = NONE` stores while still running `wal_checkpoint(PASSIVE)`) | `0 / 65 / 70 / 71` |
 | `migration-history` | `fathomdb doctor migration-history [--json] <db_path>` — inspect `_fathomdb_schema_migrations` ledger rows | `0 / 70 / 71` |
 | `verify-export`   | `fathomdb doctor verify-export [--json] <snapshot_path>` — verify an `Engine::backup` / `safe-export` SQLite snapshot (`.sha256` sidecar + `immutable=1` `PRAGMA quick_check`) | `0 / 65 / 70` |
-| `status`          | `fathomdb doctor status [--wal-warn-bytes <n>] [--json] <db_path>` — live read-only `-wal` byte growth and `physical_erasure_policy` health check (default `64 MiB` warning threshold) | `0 / 70 / 71` |
+| `status`          | `fathomdb doctor status [--wal-warn-bytes <n>] [--json] <db_path>` — live read-only SQLite-lock-free `-wal` byte growth and `physical_erasure_policy` health check (default `64 MiB` warning threshold) | `0 / 70 / 71` |
+| `catalog`         | `fathomdb doctor catalog [--json] <db_path>` — bounded, snapshot-consistent read-only store catalog (`CatalogV1` via `Engine::open_readonly`) | `0 / 70 / 71` |
+| `metrics`         | `fathomdb doctor metrics [--json] <db_path>` — live read-only operational telemetry (`MetricsSnapshot` via `Engine::open_readonly`; cold-open process counters reflect the CLI invocation) | `0 / 70 / 71` |
 
 `verify-embedder` reports identity/dimension match or mismatch in its JSON and
 returns 0 for either completed comparison; a mismatch is not exit 65. Ordinary
 Engine-open failures still return 70 or 71. `trace` is the source-event diagnostic,
 not governed `trace_dependency` / `traceDependency`.
 
-In `0.8.38` (`ADR #108`), the nine read-only database `doctor` verbs — live
-out-of-process `doctor safe-export`, `status`, `verify-embedder`, `trace`,
-`dump-schema`, `dump-row-counts`, `dump-profile`, `dump-mutations`, and
-`orphan-provenance` — open via mutation-free `Engine::open_readonly`
-(`<db>.rlock`) so they can run concurrently alongside an active writer process
-without bootstrapping a missing path or starting workers (`migration-history`
-reads the migration ledger directly without acquiring an exclusive writer lock).
+In `0.8.39` (`ADR #108` + Slice `60`), the eleven read-only database `doctor`
+verbs — live out-of-process `doctor safe-export`, `status`, `catalog`,
+`metrics`, `verify-embedder`, `trace`, `dump-schema`, `dump-row-counts`,
+`dump-profile`, `dump-mutations`, and `orphan-provenance` — open via
+mutation-free `Engine::open_readonly` (`<db>.rlock`) so they can run
+concurrently alongside an active writer process without bootstrapping a missing
+path or starting workers (`doctor status` stays strictly SQLite-lock-free, and
+`migration-history` reads the migration ledger directly without acquiring an
+exclusive writer lock).
 `safe-export` includes committed WAL data via SQLite `VACUUM INTO`, then writes
 the export manifest; occupied output/export failure returns `66`, while an
 earlier open refusal retains `70`/`71`. Offline exclusive maintenance verbs
@@ -140,16 +148,20 @@ Inspection failures use `inspection_unavailable`, `inspection_lock_missing`,
 `database_schema_mismatch`, or `integrity_corrupt` without exposing raw SQLite
 diagnostics.
 
-Install the 0.8.38 CLI at the exact version (newest published release: `0.8.38`) and confirm its identity:
+Install the `0.8.39` CLI at the exact version once published (newest published
+release: `0.8.38`) from 5-target prebuilt GitHub Release binaries
+(`fathomdb-0.8.39-<target>.{tar.gz,zip}` + `.sha256`, built with
+`--features default-embedder`), from crates.io, or via PyPI, and confirm its
+identity:
 
 ```bash
-cargo install fathomdb-cli --version '=0.8.38' --locked
+cargo install fathomdb-cli --version '=0.8.39' --locked
 fathomdb --version
 ```
 
 The operator CLI is also packaged as a lockstep `fathomdb-cli` PyPI binary
-wheel installable via `pip install 'fathomdb[cli]==0.8.38'`
-(`pip install fathomdb-cli==0.8.38`) without requiring a Rust toolchain (while
+wheel installable via `pip install 'fathomdb[cli]==0.8.39'`
+(`pip install fathomdb-cli==0.8.39`) without requiring a Rust toolchain (while
 keeping the base `fathomdb` SDK package free of console scripts).
 
 For source builds, use the [Rust install procedure](../install/rust.md).
@@ -173,7 +185,7 @@ CUDA-provider diagnostic instead.
 `fathomdb doctor platform [--json]` is the companion database-free classifier.
 Its JSON record is `fathomdb.doctor.platform.v1` with ordered fields
 `schema_version`, `platform_class`, `tegra_family`, `sbsa_capable`,
-`l4t_release`, and `reason`. `platform_class` is one of `tegra`,
+`l4t_release`, `reason`, and compile-time `default_embedder_compiled` (`0.8.39`). `platform_class` is one of `tegra`,
 `arm64_sbsa`, `generic_aarch64`, `non_aarch64`, or `unknown`. The classifier
 uses filesystem Tier 1 plus an ordered absolute `nvidia-smi` Tier 2 probe; an
 unavailable, timed-out, or nonzero Tier 2 result is `unknown` and exits `70`.
@@ -213,9 +225,9 @@ version, and whether one is refused. Its JSON record is
 exits `70`; otherwise it exits `0`. See
 [GPU acceleration](../embedder.md#cuda-library-and-gpu-requirements).
 
-For a confirmed classic Jetson/Tegra CUDA host, use the separate 0.8.38
+For a confirmed classic Jetson/Tegra CUDA host, use the separate `0.8.39`
 [Python installation route](../install/python.md#jetson-tegra-cuda) after
-manifest verification: `fathomdb==0.8.38+tegra` from
+manifest verification: `fathomdb==0.8.39+tegra` from
 `https://fathomadb.github.io/fathomdb/tegra/simple/`. It uses one index and an
 exact version; do not use a floating requirement or `--extra-index-url`.
 Unsupported targets have no supported Tegra CUDA route.
@@ -475,4 +487,4 @@ See [Python API](python-api.md) / [TypeScript API](typescript-api.md).
 
 - [Errors](errors.md)
 - [Install — Rust / CLI](../install/rust.md)
-- Locked spec: [`dev/interfaces/cli.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/dev/interfaces/cli.md)
+- Locked spec: [`dev/interfaces/cli.md`](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/dev/interfaces/cli.md)

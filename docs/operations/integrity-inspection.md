@@ -7,11 +7,12 @@ authority.
 ## Before you run it
 
 1. Install the exact CLI version paired with the store and confirm
-   `fathomdb --version`. For `0.8.38` (newest published
-   release: `0.8.38`), use
-   `cargo install fathomdb-cli --version '=0.8.38' --locked` or install the
-   lockstep `fathomdb-cli` PyPI binary wheel via `pip install 'fathomdb[cli]==0.8.38'`
-   (`pip install fathomdb-cli==0.8.38`).
+   `fathomdb --version`. For target release `0.8.39` (newest published
+   release: `0.8.38`), download the 5-target prebuilt GitHub Release archive
+   (`fathomdb-0.8.39-<target>.{tar.gz,zip}` + `.sha256`), use
+   `cargo install fathomdb-cli --version '=0.8.39' --locked`, or install the
+   lockstep `fathomdb-cli` PyPI binary wheel via `pip install 'fathomdb[cli]==0.8.39'`
+   (`pip install fathomdb-cli==0.8.39`).
 2. Stop every FathomDB writer and reader process using the database. The product
    `.lock` (and `.rlock` exclusive coordination in `0.8.38`) must be acquirable
    without contention (exits `71` when held). Raw external SQLite writers do
@@ -67,10 +68,10 @@ reviewed recovery procedure if a finding requires mutation.
 
 ## Upgrading a Schema 37–40 database before inspection
 
-In `0.8.36`–`0.8.38` (Schema 41 Path A; `0.8.34`/`0.8.35` used Schema 40, `0.8.32` used
+In `0.8.36`–`0.8.39` (Schema 41 Path A; `0.8.34`/`0.8.35` used Schema 40, `0.8.32` used
 Schema 39), `fathomdb doctor data-plane-integrity` and default `Engine::open`
 both require `user_version == 41`. To upgrade an existing quiescent Schema
-37–40 store before inspecting or opening it under `0.8.38`, run the offline
+37–40 store before inspecting or opening it under `0.8.39`, run the offline
 migrate command:
 
 ```bash

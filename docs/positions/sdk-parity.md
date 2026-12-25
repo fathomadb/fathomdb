@@ -1,10 +1,10 @@
 # SDK Parity
 
 Python, TypeScript, and Rust (`fathomdb-sdk`) share the high-level application
-operation surface (**`64`** governed ops / `50` shared error classes in
-`0.8.38`, adding `open_readonly` / `openReadonly` and `ReadOnly` over
-`0.8.37`'s `63` ops, `0.8.36`'s `61` ops, `0.8.34`'s `60` ops, and `0.8.32`'s
-`58` ops).
+operation surface (**`66`** governed ops / `110` allowlist members / `50`
+shared error classes in `0.8.39`, adding `metrics_snapshot` / `metricsSnapshot`
+and `read.catalog` over `0.8.38`'s `64` ops, `0.8.37`'s `63` ops, `0.8.36`'s
+`61` ops, `0.8.34`'s `60` ops, and `0.8.32`'s `58` ops).
 The CLI remains a separate operator surface.
 
 ## Shared behavior
@@ -20,12 +20,17 @@ The SDKs provide:
   `read.get_many` / `read.getMany` and `erase_source` / `eraseSource`;
 - equivalent error categories and structured payloads: Python uses
   `EngineError` subclasses, TypeScript uses `FathomDbError` subclasses, and
-  Rust uses one `Error` with an `ErrorKind` for each category. Release `0.8.38`
-  exposes `50` total shared error classes (`base + 49 leaf`), adding `ReadOnly`
-  alongside the three typed CUDA allocator and context errors, `ScopeViolation`,
-  `DatabaseNotFound`, and typed `MigrationError` attributes
-  (`schema_version_before`, `schema_version_current`, `step_id`);
-- equivalent result shapes, including typed `SearchHit.id`.
+  Rust uses one `Error` with an `ErrorKind` for each category. Release `0.8.39`
+  retains `50` total shared error classes (`base + 49 leaf`), adding closed
+  four-variant programmatic error categories (`transient`, `caller`, `capacity`,
+  `fatal`), `is_retryable()` / `isRetryable()`, and static zero-echo
+  `WriteValidationError` `field`/`reason` diagnostics (`ADR #110`) alongside
+  `ReadOnly`, CUDA allocator/context errors, `ScopeViolation`,
+  `DatabaseNotFound`, and typed `MigrationError` attributes;
+- equivalent result shapes, including typed `SearchHit.id`, `CatalogV1`,
+  `MetricsSnapshot` + `HistogramSnapshot` quantile helpers
+  (`percentile_upper_us` / `histogramPercentileUpperUs`), and paginated
+  `GraphNeighborsPageV1`.
 
 ## Language conventions and boundaries
 

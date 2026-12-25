@@ -26,7 +26,7 @@ so call `configure_runtime` or open the first Engine before it. This API does no
 
 ## Engine configuration
 
-Engine-owned runtime knobs (**0.8.38**; GPU pool settings introduced in 0.8.28). The same knobs are exposed by
+Engine-owned runtime knobs (**0.8.39**; GPU pool settings introduced in 0.8.28). The same knobs are exposed by
 every binding in idiomatic spelling (Python snake_case, TS camelCase,
 Rust snake_case).
 
@@ -222,7 +222,10 @@ Python executor usage is caller-owned and is not an engine config
 field. Path is positional on `Engine.open` and is not a config field. The
 process-start SQLite mode above is also intentionally separate from
 `EngineConfig` because it applies to the loaded runtime before any connection
-exists.
+exists. Candle CPU batch pacing (`ADR #115`, `0.8.39`) is likewise not an
+`EngineConfig` field: it remains a fail-closed opt-in (`enabled = false`
+default, `PART A: DEFERRED`, `1H-3` unparked); see
+[Default Embedder](../embedder.md#caveats-and-limitations).
 
 ## Mutable-at-runtime
 

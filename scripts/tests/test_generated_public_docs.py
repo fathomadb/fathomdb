@@ -41,10 +41,12 @@ class GeneratedDocs(unittest.TestCase):
         pages = self.generate()
         text = pages[0].read_text()
         operations = json.loads((self.root / 'src/conformance/governed-operation-parity.json').read_text())['operations']
-        self.assertEqual(len(operations), 64)
+        self.assertEqual(len(operations), 66)
         operation_ids = {operation["id"] for operation in operations}
         self.assertIn("engine.erase_sources", operation_ids)
         self.assertIn("engine.open_readonly", operation_ids)
+        self.assertIn("engine.metrics_snapshot", operation_ids)
+        self.assertIn("read.catalog", operation_ids)
         self.assertEqual(len([line for line in text.splitlines() if line.startswith('| `')]), len(operations))
         for operation in operations:
             row = next(line for line in text.splitlines() if line.startswith(f"| `{operation['id']}` |"))
@@ -63,15 +65,15 @@ class GeneratedDocs(unittest.TestCase):
     def test_generated_source_links_use_publication_release_branch(self):
         for page in self.generate():
             text = page.read_text()
-            self.assertIn('https://github.com/fathomadb/fathomdb/blob/release/0.8.38/', text)
+            self.assertIn('https://github.com/fathomadb/fathomdb/blob/release/0.8.39/', text)
             self.assertNotIn('https://github.com/fathomadb/fathomdb/blob/main/', text)
 
         cargo = self.root / 'Cargo.toml'
-        cargo.write_text(cargo.read_text().replace('version = "0.8.38"', 'version = "0.8.39"', 1))
+        cargo.write_text(cargo.read_text().replace('version = "0.8.39"', 'version = "0.8.40"', 1))
         for page in self.generate():
             text = page.read_text()
-            self.assertIn('https://github.com/fathomadb/fathomdb/blob/release/0.8.39/', text)
-            self.assertNotIn('https://github.com/fathomadb/fathomdb/blob/release/0.8.38/', text)
+            self.assertIn('https://github.com/fathomadb/fathomdb/blob/release/0.8.40/', text)
+            self.assertNotIn('https://github.com/fathomadb/fathomdb/blob/release/0.8.39/', text)
 
     def test_changed_source_stale_check_is_read_only(self):
         pages = self.generate()

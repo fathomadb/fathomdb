@@ -4,22 +4,26 @@ Rust application code uses `fathomdb-sdk`, the peer of the Python and
 TypeScript SDKs. The lower-level facade and operator CLI remain separate
 consumption routes:
 
-- **`fathomdb-sdk`** (`0.8.38`) — the
+- **`fathomdb-sdk`** (`0.8.39`) — the
   [Rust SDK](../reference/rust-sdk.md) with the Python/TypeScript surface.
 - **`fathomdb` facade crate** — re-exports the runtime verbs from
   `fathomdb-engine` for downstream Rust libraries and applications.
-- **`fathomdb-cli` operator CLI** — `fathomdb doctor`, `fathomdb recover`,
-  `fathomdb export` / `import`, and offline `fathomdb migrate` verbs.
+- **`fathomdb-cli` operator CLI** — `fathomdb doctor` (`23` verbs),
+  `fathomdb recover`, `fathomdb export` / `import`, and offline
+  `fathomdb migrate` verbs. Available via 5-target prebuilt GitHub Release
+  binaries (`fathomdb-<version>-<target>.{tar.gz,zip}` + `.sha256`, built with
+  `--features default-embedder`), `crates.io`, and PyPI `fathomdb[cli]`.
   Operator-only; does **not** ship `search` / `get` / `list` query verbs.
-- **`fathomdb-mcp` MCP server** (`0.8.38`) — stdio MCP
+- **`fathomdb-mcp` MCP server** (`0.8.39`) — stdio MCP
   server and embeddable Rust library over `fathomdb-sdk` with default read-only
   posture (`allow_writes: false`, live cross-process `open_readonly` with
   `SC-10`/`SC-11` guards) and opt-in per-store scoped writes (`default = []`
   on crates.io; pass `--features default-embedder` for hybrid search). See the
   [MCP reference](../reference/mcp.md).
 
-> **Release 0.8.38, pre-1.0 beta.**
-> Published on crates.io (newest published release: `0.8.38`).
+> **Release 0.8.39 (prepared; newest published release: `0.8.38`), pre-1.0 beta.**
+> Release `0.8.39` is prepared awaiting publication authorization (newest
+> published release: `0.8.38` on crates.io).
 
 ## Requirements
 
@@ -37,25 +41,27 @@ consumption routes:
 
 ## Install the lower-level facade, CLI, and MCP server
 
-Use the exact-version commands on this page for `0.8.38` (newest published release: `0.8.38`). Source consumers can use the trusted
-release checkout.
+Use the exact-version commands on this page for target release `0.8.39` once
+published (newest published release: `0.8.38`). Source consumers can use the
+trusted release checkout.
 
 Lower-level library:
 
 ```bash
-cargo add fathomdb@=0.8.38
+cargo add fathomdb@=0.8.39
 ```
 
-CLI:
+CLI (or download the 5-target prebuilt `fathomdb-<version>-<target>.{tar.gz,zip}`
+binary + `.sha256` from GitHub Releases):
 
 ```bash
-cargo install fathomdb-cli --version '=0.8.38' --locked
+cargo install fathomdb-cli --version '=0.8.39' --locked
 ```
 
 MCP server (`default = []`; add `--features default-embedder` for CPU hybrid search):
 
 ```bash
-cargo install fathomdb-mcp --version '=0.8.38' --locked
+cargo install fathomdb-mcp --version '=0.8.39' --locked
 ```
 
 Since 0.8.28, source crates use `rusqlite` 0.41.1 / `libsqlite3-sys` 0.39.1
@@ -64,15 +70,15 @@ per connection without a caller flag. Pin the application SDK and CLI to the
 matching release; source consumers must also keep sibling crate versions and
 required repository patches aligned.
 
-For the immutable 0.8.38 data-plane inspection route, pin the exact version and
+For the immutable `0.8.39` data-plane inspection route, pin the exact version and
 verify the discovered binary:
 
 ```bash
-cargo install fathomdb-cli --version '=0.8.38' --locked
+cargo install fathomdb-cli --version '=0.8.39' --locked
 fathomdb --version
 ```
 
-Release target `0.8.38` bootstraps a missing or zero-length path directly at
+Release target `0.8.39` bootstraps a missing or zero-length path directly at
 schema **41** (Path A; `40` in `0.8.34`/`0.8.35`; `39` in `0.8.32`) with
 `PRAGMA auto_vacuum = INCREMENTAL`, and default opens accept a non-empty
 database only when its committed schema matches. Under `ADR-0.8.36` (`H2`),
@@ -88,7 +94,7 @@ automatic-upgrade route on `Engine::open`.
 For the application surface shared with Python and TypeScript:
 
 ```bash
-cargo add fathomdb-sdk@=0.8.38
+cargo add fathomdb-sdk@=0.8.39
 ```
 
 Use this complete program in `src/main.rs`, then run `cargo run`:
@@ -107,7 +113,7 @@ fn main() -> fathomdb_sdk::Result<()> {
 
 See the [Rust SDK reference](../reference/rust-sdk.md) for operations and
 option defaults. To build from source, use a trusted
-`release/0.8.38` checkout beside the application:
+`release/0.8.39` checkout beside the application:
 
 ```bash
 cargo add fathomdb-sdk --path ../fathomdb/src/rust/crates/fathomdb-sdk

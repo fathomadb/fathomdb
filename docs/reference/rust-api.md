@@ -1,6 +1,6 @@
 # Rust API
 
-Crate: `fathomdb` (`0.8.38`; newest published release: `0.8.38`). The facade re-exports the supported application
+Crate: `fathomdb` (`0.8.39` prepared; newest published release: `0.8.38`). The facade re-exports the supported application
 surface from `fathomdb-engine`; generated item-level documentation is published
 at [`docs.rs/fathomdb`](https://docs.rs/fathomdb/). The locked
 [Rust interface](https://github.com/fathomadb/fathomdb/blob/main/dev/interfaces/rust.md)
@@ -9,7 +9,7 @@ owns the contract and feature-gating details.
 ## Surface model
 
 This facade is not namespace-identical to the Python and TypeScript SDKs;
-for that surface in Rust, use [`fathomdb-sdk`](rust-sdk.md) (`0.8.38`). Application
+for that surface in Rust, use [`fathomdb-sdk`](rust-sdk.md) (`0.8.39`). Application
 operations are inherent `Engine` methods and public carriers are facade
 re-exports. The default feature set contains no recovery-named or raw-SQL
 method. The `operator` feature enables the diagnostic and recovery seam used by
@@ -74,7 +74,7 @@ See [filter semantics](../guides/hybrid-search-filtering.md) for metadata and
 historical-view limits. Application SDK users pass `TextSearchOptions.filter`.
 
 `0.8.28–0.8.30` used format 37, `0.8.31` used format 38, `0.8.32` used format
-39, `0.8.34`/`0.8.35` used format 40, and `0.8.36`–`0.8.38` use format 41 Path A
+39, `0.8.34`/`0.8.35` used format 40, and `0.8.36`–`0.8.39` use format 41 Path A
 (`_fathomdb_schema_migrations` ledger + fresh `PRAGMA auto_vacuum = INCREMENTAL`;
 under `ADR-0.8.36` `H2`, `37..=40 -> 41` requires explicit offline
 `fathomdb migrate`, while SDK `migrate = true` refuses `< 41` stores fail-closed
@@ -118,10 +118,10 @@ is built-in default or none, with no caller-provider injection.
   Same-batch forward references and active self-loops commit normally;
   `Engine::actuate` applies `1–128` operations atomically per batch (split
   larger derivations across sequential batches) and retains
-  `ActuationOutcomeV1::Refused` (`ReferenceUnavailable`). `Engine::graph_neighbors`
-  enforces a hard `50`-result cap (`LIMIT 50`; use `Engine::graph_expand` or
-  indexed `Engine::read_canonical_page` / `Engine::read_list_filter` for larger
-  fan-out).
+  `ActuationOutcomeV1::Refused` (`ReferenceUnavailable`). Prior to `0.8.39`,
+  `Engine::graph_neighbors` enforced a silent `50`-result cap; in `0.8.39`
+  (`ADR #113`) it returns `GraphNeighborsPageV1` with truthful `complete`,
+  `truncation_reason`, and authenticated `fdbgc1.` cursor pagination.
 - `GraphExpandRequestV1` is `#[non_exhaustive]` with
   `GraphExpandRequestV1::new(...)` and fluent builders for closed inline
   `edge_predicates` and `target_predicates` (`<= 32` each, implicit `AND`;
@@ -241,7 +241,7 @@ is built-in default or none, with no caller-provider injection.
 
 - **Schema 40/41 & opt-in open-time migration (`Engine::open_with_choice_config_create_and_migrate`):**
   Fresh/empty stores bootstrap at the release's current schema (`40` in
-  `0.8.35`; Schema `41` Path A in `0.8.36`–`0.8.38`, with `_fathomdb_schema_migrations`
+  `0.8.35`; Schema `41` Path A in `0.8.36`–`0.8.39`, with `_fathomdb_schema_migrations`
   ledger + `PRAGMA auto_vacuum = INCREMENTAL`). Existing Schema 37–39 stores
   upgraded in place retain `PRAGMA auto_vacuum = NONE` until rebuilt via
   `fathomdb export` / `fathomdb import`. Default opens remain strictly
@@ -375,3 +375,34 @@ cryptographic provenance); lexical and `search_expand*` routes exclude
   (`wal_autocheckpoint = 0`, `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE = 0`), reconciles
   fail-closed with `ExplicitMaintenance` GDPR physical erasure, and surfaces
   lightweight `stat("-wal")` health telemetry via `Engine::status()`.
+
+## 0.8.39 observability, `read_catalog`, `F3` predicates & `1F` graph pagination
+
+- **Low-latency observability & error ergonomics (`ADR #110`):** Re-exports
+  `MetricsSnapshot`, `HistogramSnapshot` (24 power-of-2 microsecond buckets with
+  `percentile_upper_us(p)`), `ModelDeviceState`, `QueryTimings` (11 opt-in
+  stage-timing fields on `QueryTrace.timings_ms`), and `GraphFrontierStats`.
+  `Engine::metrics_snapshot(&self)` composes SQLite-lock-free `EngineStatus`
+  with on-demand storage/WAL/freelist/model/erasure gauges and non-blocking
+  drop-on-full `dropped_events`. `EngineError` and `EngineOpenError` expose
+  `category_label(&self) -> &'static str` and `is_retryable(&self) -> bool`,
+  and `EngineError::WriteValidation { field, reason }` carries static zero-echo
+  diagnostics. Internal `tracing::debug_span!` spans are gated behind the
+  default-off `tracing-spans` Cargo feature.
+- **Bounded store catalog (`ADR #112`) & `F3` predicates (`ADR #111`):**
+  Adds `Engine::read_catalog(&self) -> Result<CatalogV1, EngineError>`
+  (re-exporting `CatalogV1`, `CatalogBoundsV1`, `CatalogKindCountV1`,
+  `CatalogPropertyKeyV1`, `CatalogCollectionEntryV1`, `CatalogProjectionEntryV1`,
+  `CatalogEmbedderSummaryV1`, and `CatalogNamespaceCountsV1`, running on a
+  single deferred reader tx compatible with `open_readonly`). Extends
+  `PropertyPredicate` with `In { key, values }`, `And(Vec<PropertyPredicate>)`,
+  and `Or(Vec<PropertyPredicate>)`, additive encode-only `0x50 0x02`
+  `FrozenReadContextV1` framing, and Path A `PackedAttrOp::InSet` pushdown.
+- **`1F` graph pagination (`ADR #113`) & opt-in CPU pacing (`ADR #115`):**
+  Re-exports `GraphNeighborsPageV1` and `GraphTruncationReasonV1` (`ResultLimit`,
+  `WorkLimit`, `CteCap`), bringing the governed facade to `78` exported types.
+  Bumps root `GraphExpandResultV1` schema version to `2`, detects `cte_cap = 2500`
+  truncation at depth `2..=3`, and adds authenticated `fdbgc1.` (`<= 2,048 B`)
+  cursor pagination across `graph_neighbors` and `graph_expand`. Candle CPU
+  batch pacing (`ADR #115`) remains fail-closed opt-in (`enabled = false`
+  default, `PART A: DEFERRED`, `1H-3` unparked).

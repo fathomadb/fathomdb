@@ -1,8 +1,9 @@
 # MCP Server Reference (`fathomdb-mcp`)
 
-> **Release 0.8.38, pre-1.0 beta.**
-> Published across crates.io, PyPI, and GitHub Releases (newest published
-> release: `0.8.38`). `fathomdb-mcp` opens
+> **Release 0.8.39 (prepared; newest published release: `0.8.38`), pre-1.0 beta.**
+> Target distribution across crates.io, PyPI (`fathomdb[mcp]`), and 5-target
+> GitHub Releases (`0.8.39` is prepared awaiting publication authorization;
+> newest published release: `0.8.38`). `fathomdb-mcp` opens
 > stores strictly `CurrentOnly` (no automatic migration; upgrade legacy
 > pre-Schema-`41` stores offline via `fathomdb migrate`), using live
 > cross-process `Engine::open_readonly` (`<db>.rlock`) by default for read-only
@@ -97,10 +98,10 @@ store with `allow_writes: true` + writable `scope`) expose **9 tools**.
 | --- | --- | --- |
 | `list_stores` | Read + Write | List addressable store names and readiness (never filesystem paths). |
 | `use_store` | Read + Write | Set session default store. |
-| `orient` | Read + Write | Report projections (keyed by `(entity_class, name)`), projection status, embedding readiness, and `vector_coverage`. |
-| `search` | Read + Write | Lexical or hybrid search with closed filters, continuations, explanations, highlights, optional `collapse` bounded grouping (`grouped_v1`), optional `query_vector` provider-free hybrid search, and optional `freeze` / `frozen_context` exact evidence. |
+| `orient` | Read + Write | Report projections (keyed by `(entity_class, name)`), projection status, embedding readiness, `vector_coverage`, and bounded `read.catalog()` store kinds/counts (plus opt-in `include_schema: true` for `edge_kinds` / `property_keys`). |
+| `search` | Read + Write | Lexical or hybrid search with closed filters, bounded `F3` `property_predicates` (`in`, `and`, `or`), continuations, explanations, opt-in `include_timings: true` (requires `explain: true` and `mode: "hybrid"`; surfaces `timings_ms` and `graph_frontier`), highlights, optional `collapse` bounded grouping (`grouped_v1`), optional `query_vector` provider-free hybrid search, and optional `freeze` / `frozen_context` exact evidence. |
 | `fetch` | Read + Write | Logical-ref retrieval (`l:<id>`) or exact frozen-evidence resolution (`frozen_context` + `evidence_refs` / `graph_evidence_refs`). |
-| `expand` | Read + Write | Bounded graph expansion with optional `frozen_context` and `include_evidence_refs`. |
+| `expand` | Read + Write | Bounded graph expansion with optional `frozen_context`, `include_evidence_refs`, bounded `F3` `edge_predicates`/`target_predicates`, truthful `complete` + closed `truncation_reason`, and opaque `g<epoch>-<16hex>` cursor pagination (never exposing raw `fdbgc1.` bytes). |
 | `feedback` | Read + Write | Record agent relevance labels against a cached hybrid `response_id`. |
 | `actuate` | Write-enabled only | Atomic strict-only `ActuationBatchV1` (`1–128` operations per batch: `PutCanonicalNode`, `PutDerivedNode`, `PutDerivedEdge`, `RegisterSourceDependency`, `TransitionLifecycle`, `PutLatestState`) with `operation_id` replay, CAS `expected_write_boundary`, and optional `decision_policy_id`. |
 | `put_latest_state` | Write-enabled only | Ergonomic atomic `latest_state` checkpoint wrapper over `ActuationBatchV1` (`PutLatestState`) with optional `decision_policy_id`. |
@@ -137,6 +138,34 @@ Store-bound responses populate `state` from `read::visibility_state` (`EP-01`):
   `invalid_request/bad_argument` (directing callers to SDK ordinary, frozen, or
   evidence routes). Stateless `pack_evidence` / `map_ce_winner_to_evidence`
   helpers are intentionally SDK-only and have no MCP tool.
+
+### `0.8.39` `F3` predicates, `orient` catalog, `1F` pagination & observability
+
+- **Bounded `F3` predicates (amended `ADR #111` §4.4, `seq-457`):** `search`
+  accepts optional `property_predicates` across all 6 search routes, and
+  `expand` accepts optional `edge_predicates` and `target_predicates` (while
+  `expand.property_predicates` remains rejected as `unknown_argument`). Inputs
+  are parsed via a streaming duplicate-key-rejecting `DeserializeSeed` enforcing
+  closed shapes, depth/branch/list caps, and recursive ledger byte accounting.
+- **Catalog-backed `orient`:** `orient` adopts governed `read.catalog()` to
+  surface bounded caller-scoped node `kinds` and `counts` (clearing `kinds` and
+  `counts` from `not_in_this_release`, leaving only `["verdict"]`) and accepts
+  opt-in `include_schema: bool = false` for declared `edge_kinds` and
+  `property_keys`.
+- **`1F` graph pagination on `expand`:** Replaces `"unspecified"` truncation
+  with closed `truncation_reason` values and mints per-`(store, scope_key)`
+  opaque `g<epoch>-<16hex>` handles backed by a bounded LRU (`256` per store)
+  so raw `fdbgc1.` engine cursors never leave the MCP process. Pairing `as_of`
+  with `cursor` fails closed.
+- **Opt-in timings & zero-echo error metadata:** `search` accepts
+  `include_timings: bool = false` to populate `explanation.trace.timings_ms`
+  and `explanation.trace.graph_frontier` (`0 B` default delta when omitted).
+  Passing `include_timings: true` requires **both** `explain: true` and
+  `mode: "hybrid"` (otherwise failing closed with `invalid_request/bad_argument`
+  via `ToolError::bad_argument`). On SDK-originated errors, `ToolError`
+  flattens static zero-echo metadata JSON keys `detail` (`error.kind().name()`),
+  `category`, `is_retryable`, and (for `WriteValidation` only) nested
+  `validation: { field?, reason }`.
 
 ## Error classes
 

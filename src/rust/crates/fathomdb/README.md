@@ -5,22 +5,22 @@ and agent workloads, built on SQLite.
 
 For the application surface shared with the Python and TypeScript SDKs
 (`Engine`, `read`, `graph`, `admin`, and the same option defaults and error
-categories), use `fathomdb-sdk` (`0.8.38`); follow the [SDK installation route](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/docs/install/rust.md#install-the-application-sdk). This crate remains the lower-level engine facade. It is a thin
+categories), use `fathomdb-sdk` (`0.8.39`); follow the [SDK installation route](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/docs/install/rust.md#install-the-application-sdk). This crate remains the lower-level engine facade. It is a thin
 re-export of the public surface of [`fathomdb-engine`](https://crates.io/crates/fathomdb-engine), so
 you get one dependency and one import path instead of the workspace's internal crate split.
 
 ## Status: pre-1.0, beta
 
-Release **0.8.38** is the current published release (Schema **41** Path A
-packed-BLOB vectors; newest published release: `0.8.38`). The public surface can change
-between minor releases, and scale/stability guarantees are staged for 0.9.x and
-later. Do not read the release engineering maturity of the 0.8.x publish pipeline
-as an API stability promise.
+Release **0.8.39** is prepared awaiting publication authorization (Schema **41**
+Path A packed-BLOB vectors; newest published release: `0.8.38`). The public
+surface can change between minor releases, and scale/stability guarantees are
+staged for 0.9.x and later. Do not read the release engineering maturity of the
+0.8.x publish pipeline as an API stability promise.
 
 ## Install
 
 ```bash
-cargo add fathomdb@=0.8.38
+cargo add fathomdb@=0.8.39
 ```
 
 ## Example
@@ -69,7 +69,9 @@ With default features the crate exposes the *governed application surface*:
   `EngineOpenError::MigrationError`, opt-in `ScopePolicy` isolation defaulting
   to `ScopePolicy::Unscoped`, `SyncMode::{Normal, Full}`, and
   `WalReplicationMode::{Standard, ExternalLitestream}` with coordinated post-`drain()`
-  WAL checkpoints), `Engine::status` (`EngineStatus` `-wal` health telemetry),
+  WAL checkpoints), `Engine::status` (SQLite-lock-free `EngineStatus` `-wal`
+  health telemetry), `Engine::metrics_snapshot` (`MetricsSnapshot`, 24-bucket
+  `HistogramSnapshot`, storage/WAL/model gauges, `dropped_events`),
   `OpenReport` capability booleans (`reranker_compiled`, `cuda_compiled`,
   `rerank_available`), plus engine counters and a subscriber seam
 - `write` of canonical nodes and edges (plus opt-in
@@ -77,15 +79,18 @@ With default features the crate exposes the *governed application surface*:
   `ActuationOperationV1::PutLatestState`), with mandatory `source_id`
   provenance and optional inline JSON `properties`
 - hybrid retrieval — `search`, `search_filter`, `search_reranked`, `search_explained`,
-  `search_text_only`, opt-in CE observations and bounded original-byte windows
-  (`CeWindowOptions`), opt-in group-aware bounded collapsing (`CollapseOptions`,
-  `GroupingDiagnostics`), compatible precomputed query-vector input
-  (`QueryVectorInput`, `QueryVectorRepresentation`), opt-in agent search `hints`,
-  frozen reads with bounded `resolve_evidence_many`, and graph-expanded
-  `search_expand`
-- read verbs — `read_get`, `read_get_many`, `read_list`, `read_collection`,
-  `read_operational_collections`, `read_operational_collection_info`,
-  `read_mutations`, `read_visibility_state`, `graph_neighbors`, `graph_expand`,
+  `search_text_only`, `F3` `PropertyPredicate` (`In`, `And`, `Or`), opt-in
+  `QueryTrace.timings_ms` / `GraphFrontierStats`, opt-in CE observations and
+  bounded original-byte windows (`CeWindowOptions`), opt-in group-aware bounded
+  collapsing (`CollapseOptions`, `GroupingDiagnostics`), compatible precomputed
+  query-vector input (`QueryVectorInput`, `QueryVectorRepresentation`), opt-in
+  agent search `hints`, frozen reads with bounded `resolve_evidence_many`, and
+  graph-expanded `search_expand`
+- read verbs — `read_get`, `read_get_many`, `read_list`, `read_catalog`
+  (`CatalogV1`), `read_collection`, `read_operational_collections`,
+  `read_operational_collection_info`, `read_mutations`, `read_visibility_state`,
+  paginated `graph_neighbors` (`GraphNeighborsPageV1`) and `graph_expand`
+  (schema version `2`, `GraphTruncationReasonV1`, `fdbgc1.` cursors),
   `crossed_boundary_since`
 - record lifecycle — `transition`, `purge`, `erase_source`
 - Day-2 maintenance — `Engine::backup` (`BackupReport`, `VACUUM INTO` hot

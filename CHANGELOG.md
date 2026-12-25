@@ -10,6 +10,126 @@ AC-050c) gates merges against this invariant.
 
 ## Unreleased
 
+## 0.8.39 — Unreleased (prepared)
+
+Prepared on `dev/0.8.39`, awaiting qualification and owner publication
+authorization (Schema **41** unchanged, Axis W `0.8.39`, Axis E
+`fathomdb-embedder-api` unchanged at `0.8.0`, `fathomdb-inspector` version
+unchanged at `0.3.0` and updated in place for `0.8.39` parity; newest published
+release: `0.8.38`). Registry publication across
+`crates.io`, PyPI, npm, GitHub Releases, and Jetson Tegra Pages remains pending.
+
+### Added
+
+- **Low-Latency Observability & Error Ergonomics (`PR-14` / `ADR #110`, Slice 30 & Slice 72):**
+  Replaced hot-path counter mutexes with lock-free atomics; added fixed
+  24-bucket power-of-2 microsecond `HistogramSnapshot` distributions
+  (`write_commit`, `writer_lock_wait`, `embed_dispatch_wait`,
+  `reader_pool_wait`) with matching `percentile_upper_us(p)` (Rust/Python) and
+  `histogramPercentileUpperUs(snapshot, p)` (TypeScript); added governed
+  pull-first `metrics_snapshot()` / `metricsSnapshot()` (`64 -> 65` ops,
+  `107 -> 109` allowlist members) composing SQLite-lock-free `EngineStatus`
+  with on-demand storage/WAL/freelist gauges, model device state, and
+  non-blocking drop-on-full event accounting (`dropped_events`, synchronous
+  re-entry refusal); restored `errors_by_code` / `errorsByCode` in Python and
+  TypeScript; added opt-in `QueryTrace.timings_ms` (11-field `QueryTimings`),
+  `GraphFrontierStats`, and default-off `tracing-spans` Cargo feature; added
+  closed four-variant error categories (`transient`, `caller`, `capacity`,
+  `fatal`) and `is_retryable()` / `isRetryable()` across Rust, Python, and
+  TypeScript plus static zero-echo `WriteValidation` / `WriteValidationError`
+  `field`/`reason` diagnostics; added `py.typed`, Python `Engine.__enter__` /
+  `__exit__`, and TypeScript `Symbol.asyncDispose` + `drain(timeoutMs?)`.
+- **Governed `read.catalog()` & `F3` Property Predicates (`ADR #112` & `ADR #111`, Slice 40):**
+  Added bounded, snapshot-consistent, `open_readonly`-compatible `read.catalog()`
+  (`65 -> 66` governed ops, `109 -> 110` allowlist members, `68 -> 76` facade
+  types) enforcing five `CatalogBoundsV1` limits, exactness flags, and `D01`
+  nondisclosure, and adopted it in `fathomdb-mcp` `orient`. Extended
+  `PropertyPredicate` with closed homogeneous scalar `In` (`1..=64` items) and
+  bounded `And` / `Or` groups (`1..=8` branches) across `search`,
+  `read.canonical_page`, `read.list`, and `graph.expand` in Rust, Python, and
+  TypeScript with additive encode-only `0x50 0x02` `FrozenReadContextV1`
+  framing (`<= 1,024 B` cap), `fdbgev1.` tag `4`, and Path A `PackedAttrOp::InSet`
+  pushdown verified against a canonical SQL differential oracle.
+- **`1F` Graph Truncation Truthfulness & Bounded Pagination (`ADR #113`, Slice 50):**
+  Added closed `GraphTruncationReasonV1` (`ResultLimit`, `WorkLimit`, `CteCap`),
+  root `GraphExpandResultV1` schema version `2`, `LIMIT 2501` `cte_cap = 2500`
+  sentinel detection at depth `2..=3`, `GraphNeighborsPageV1` (`76 -> 78` facade
+  types), and authenticated HMAC-SHA256 CTR `fdbgc1.` (`<= 2,048 B`) cursor
+  pagination across `graph.neighbors` and `graph.expand` in Rust, Python,
+  TypeScript, and `fathomdb-mcp` (via opaque `g<epoch>-<16hex>` handles).
+- **Prebuilt 5-Target `fathomdb` CLI Binaries (`PR-10` / `ADR #114`, Slice 52):**
+  Added deterministic 5-target GitHub Release CLI binary archives
+  (`fathomdb-<version>-<target>.{tar.gz,zip}`, built with
+  `--features default-embedder`, including pinned `manylinux_2_28` for Linux
+  `x86_64`) + LF-normalized `.sha256` checksums, and added
+  `default_embedder_compiled` to `fathomdb doctor platform --json`.
+- **Opt-In Candle CPU Batch Pacing (`ADR #115`, Slice 53):**
+  Added fail-closed opt-in exact-token-length-bucketed Candle CPU micro-batch
+  pacing (`CpuBatchPacingConfig.enabled = false` default, `PART A: DEFERRED`,
+  `1H-3` unparked) with private drop-clean `fathomdb-cpu-*` Rayon pools and
+  `max_consecutive_fg` foreground anti-starvation yielding.
+- **CLI, MCP & Inspector `0.8.39` Surface Parity (Slices 60, 64 & 68):**
+  Added `fathomdb doctor catalog [--json]` and `fathomdb doctor metrics [--json]`
+  (`21 -> 23` doctor verbs, `9 -> 11` live `Engine::open_readonly` verbs) and
+  additive CLI JSON error keys (`category`, `is_retryable`, static
+  `WriteValidation` `field`/`reason`); amended `ADR #111` §4.4 (`seq-457`) to
+  expose bounded `F3` predicates on `fathomdb-mcp` `search` (`property_predicates`)
+  and `expand` (`edge_predicates`, `target_predicates`), opt-in
+  `orient(include_schema)` and `search(include_timings)`, and zero-echo
+  `ToolError` metadata (preserving `7`/`9` tools); brought `fathomdb-inspector`
+  (`0.3.0`) to `0.8.39` parity with `1F` graph pagination UI, Lexical/Serving
+  `F3` predicates & timings/frontier, read-only `"metrics"` op + zero-CDN
+  Telemetry view under Landlock/seccomp, and duplicate-JSON-key rejection.
+
+### Changed
+
+- **Node `24 LTS + 26 LTS` Support Window (`PR-10` / `ADR #114`, Slice 52):**
+  Updated `src/ts/package.json` `engines.node` to `>=24 <25 || >=26 <27`,
+  retired EOL Node `25.9.0` across CI/release/Tegra workflows and containers,
+  and unified `npm@11.21.0` across manifests and release lanes.
+- **In-Place `graph.neighbors` Pagination Return Shape (`ADR #113`, Slice 50):**
+  Replaced bare-list `graph.neighbors` returns with `GraphNeighborsPageV1`
+  (`schema_version`, `nodes`, `complete`, `truncation_reason`, `next_cursor`)
+  and bumped root `GraphExpandResultV1` wire `schema_version` to `2`.
+- **Documentation & Governance Sync (Slice 80):**
+  Updated Axis W to `0.8.39` (keeping Axis E `0.8.0`, Inspector `0.3.0`,
+  Schema `41`, and pre-publish `newest published release: 0.8.38` boundaries),
+  regenerated `docs/generated/{sdk-operation-map,contributor-map}.md` (`66`
+  governed ops), and synced public references, guides, and shipped READMEs.
+
+### Fixed
+
+- **Security & CI Hardening (Slice 10):**
+  Resolved deferred Rust and JS advisories (`serde_json 1.0.157`, `url 2.5.9`,
+  `rustix 1.1.6` in root `Cargo.lock` and `rustix 1.1.7` in
+  `experiments/sdk_drivers/rust/Cargo.lock`, `webpki-roots 1.0.12` retaining
+  `0.26.11` in root `Cargo.lock`, `rmcp = "=3.9.0"` + manifest feature guard,
+  `dompurify 3.5.2` in `dev/tools/mermaid/package-lock.json`), hardened
+  `security-audit.yml` (`if: always()`) and `ci.yml` rerun artifact naming,
+  wired `--release` `perf_gates` into `check.sh`, and added dual-partition
+  disk/hygiene checks to `preflight.sh`.
+- **8-Item Cross-Release Remediation (Slice 20):**
+  Fixed packed-vector active-mask popcount validation (`EXT-P2-03`), borrowed
+  pre-allocation FTS5 `highlight()` budget enforcement (`EXT-P2-06`),
+  `MigrationPartitionBufferPool` capacity/key accounting (`EXT-P2-02`), shared
+  cumulative benchmark spending authority (`EXT-P1-03`), effective `cache_state`
+  derivation (`FOLLOWUP-02`), pre-filter cross-adapter scope observation
+  (`FOLLOWUP-03`), and public benchmark Grounded/Attribution qualifications
+  (`FOLLOWUP-01`) while keeping both `EXT-P1-02` (Track 3) and `FOLLOWUP-01`
+  (Track 1/2) live replacement campaigns `PARTIALLY_REMEDIATED` / held
+  (`$0.00` spend).
+- **Almost-Escape-Hunt Hardening (Slice 75):**
+  Fixed `frozen_read_state_drifted_count` / `errors_by_code` omission across 9
+  drifted read/graph/search/evidence/trace engine surfaces (`DEF-S75-01`),
+  hardened parallel CUDA CPU-pool thread-teardown checks (`DEF-S75-02`), and
+  completed `1,143,859` crash-free `libFuzzer` runs across 5 targets.
+
+### Removed
+
+- **`fathomdb_mcp::output::Unavailable` (Slice 40):** Removed the placeholder
+  `orient` stub type, replaced by catalog-backed `CatalogKindsOut` and
+  `CatalogCountsOut` (via governed `read.catalog()`).
+
 ## 0.8.38 — 2026-12-22
 
 Published `2026-12-22` (tag `v0.8.38`, commit `ecea52b20`, release run

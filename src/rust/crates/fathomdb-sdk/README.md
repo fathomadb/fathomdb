@@ -16,44 +16,35 @@ If you are writing a Rust application against FathomDB, depend on this crate.
 
 ## Status: pre-1.0, beta
 
-Release **0.8.38** is the current published release (`2026-12-22`, tag `v0.8.38`,
-commit `ecea52b20`; newest published release: `0.8.38`). It uses store format **41**
-(Path A packed-BLOB Rust SIMD vector storage with zero `sqlite-vec` in SDK
-builds, `PRAGMA auto_vacuum = INCREMENTAL` on fresh databases, governed batch
-`erase_sources`, and indexed property pagination), and adds cross-process
-`Engine::open_readonly` with dual-lockfile (`<db>.lock` + `<db>.rlock`)
-coexistence (`64` governed operations, `50` shared error classes including
-`ErrorKind::ReadOnly`), Stage 1 single-writer replication (`Engine::backup`
-snapshots and opt-in `WalReplicationMode::ExternalLitestream` reconciled with
-`ExplicitMaintenance` GDPR erasure, plus `Engine::status` `-wal` health
-telemetry), and coordinated post-`drain()` / bulk-ingest WAL checkpoints —
-building on `0.8.37` CE observations/windows (`ce_observations` /
-`CeWindowOptions`), stateless exact evidence helpers (`pack_evidence` /
-`map_ce_winner_to_evidence`), group-aware bounded search (`CollapseOptions` /
-`GroupingDiagnostics`, `grouped_v1`), and precomputed query-vector search
-(`QueryVectorInput`), alongside standing multi-version migration (offline
-`fathomdb migrate` is required for pre-`41` `vec0` -> `41` upgrades under
-`ADR-0.8.36` `H2`, while opt-in `OpenOptions::with_migrate` refuses `< 41`
-fail-closed and handles future `41 -> 42+` upgrades), governed Day-2
-maintenance (`Engine::backup` and `Engine::compact`), typed `MigrationError`
-attributes (`schema_version_before`, `schema_version_current`, `step_id`),
-`.lock`/`.rlock` symlink/reparse hardening, and Schema 39 opt-in `ScopePolicy`
-caller isolation (single-scope default), `SyncMode::{Normal, Full}` WAL
-durability, `write_with_options`, `read::visibility_state`,
-`OpenOptions.create_if_missing`, `ActuationOperationV1::PutLatestState`, and
-partitioned frozen-read additive stability (`ADR #103`). Public contracts may
-change between micro releases.
+Release **0.8.39** is prepared awaiting publication authorization (newest
+published release: `0.8.38`). It retains store format **41** (Path A
+packed-BLOB Rust SIMD vector storage with zero `sqlite-vec` in SDK builds),
+expands the governed SDK surface to **`66` operations (`110` allowlist members,
+`50` shared error classes)**, and adds low-latency observability
+(`Engine::metrics_snapshot`, 24-bucket `HistogramSnapshot::percentile_upper_us`,
+opt-in `QueryTrace.timings_ms` / `GraphFrontierStats`, `Error::category()` /
+`is_retryable()`, static zero-echo `WriteValidation` `field`/`reason` per
+`ADR #110`), bounded `read::catalog` (`ADR #112`), `F3` `PropertyPredicate`
+`In` / `And` / `Or` (`ADR #111`), and `1F` truthful graph truncation +
+authenticated `fdbgc1.` cursor pagination across `graph::neighbors`
+(`GraphNeighborsPageV1`) and `graph::expand` (`ADR #113`) — building on
+`0.8.38` cross-process `Engine::open_readonly` (`<db>.rlock`), Stage 1
+replication (`Engine::backup` and `WalReplicationMode::ExternalLitestream`),
+and coordinated WAL checkpoints, plus `0.8.37` CE observations/windows,
+`pack_evidence` / `map_ce_winner_to_evidence`, `CollapseOptions`
+(`grouped_v1`), and `QueryVectorInput`. Public contracts may change between
+micro releases.
 
 ## Install
 
 ```bash
-cargo add fathomdb-sdk@=0.8.38
+cargo add fathomdb-sdk@=0.8.39
 ```
 
 To enable the pinned default embedder, add `--features default-embedder` to
 that command. Model use can download weights; the example below requires no
 model feature. See the
-[Rust install guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/docs/install/rust.md).
+[Rust install guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/docs/install/rust.md).
 
 ## Example
 
@@ -90,8 +81,8 @@ fn main() -> fathomdb_sdk::Result<()> {
 identity under the default autonomous policy. Stores using explicit-maintenance
 policy require the exclusive maintenance API; queued intents do not delete or
 hide rows, and only a Complete result certifies cleanup. See the
-[maintenance guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/docs/operations/erasure.md)
-and the [SDK reference](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/docs/reference/rust-sdk.md)
+[maintenance guide](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/docs/operations/erasure.md)
+and the [SDK reference](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/docs/reference/rust-sdk.md)
 for hybrid search, graph operations, Day-2 `backup` / `compact`, opt-in
 `OpenOptions::with_migrate`, and option defaults.
 
@@ -128,7 +119,7 @@ cross-encoder caches before success. Loading, cache waits, inference or another
 release returns `ErrorKind::Overloaded` immediately and changes neither cache.
 Empty/repeated calls construct nothing; healthy later calls reload on demand.
 Engine-owned Mean providers close separately with their Engine. Terminal CUDA
-loss still requires process restart. See [model lifetime](https://github.com/fathomadb/fathomdb/blob/release/0.8.38/docs/embedder.md#release-module-models).
+loss still requires process restart. See [model lifetime](https://github.com/fathomadb/fathomdb/blob/release/0.8.39/docs/embedder.md#release-module-models).
 
 ## Not in this crate
 
